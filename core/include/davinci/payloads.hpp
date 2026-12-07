@@ -1,0 +1,63 @@
+#pragma once
+#include <unordered_map>
+#include <vector>
+
+#include "davinci/world.hpp"
+
+namespace dv {
+
+struct Hash128Hash {
+    size_t operator()(const Hash128& h) const { return size_t(h.lo ^ (h.hi * 0x9E3779B97F4A7C15ull)); }
+};
+
+Hash128 content_hash(const void* data, size_t n);
+
+// Calls f(hash) for each non-empty Hash128 field of id's component t.
+template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
+    if (t >= s.type_count()) return;
+    const std::byte* v = static_cast<const std::byte*>(s.get(id, t));
+    if (!v) return;
+    for (const FieldInfo& fi : s.type(t).fields) {
+        if (fi.kind != Scalar::Hash128) continue;
+        for (uint32_t k = 0; k < fi.count; ++k) {
+            Hash128 h;
+            std::memcpy(&h, v + fi.offset + k * sizeof(Hash128), sizeof(h));
+            if (h) f(h);
+        }
+    }
+}
+
+// Heavy data (stroke outlines, meshes, images) stored once by content hash. Components refer to it through Hash128
+// fields; track() counts those references from the world's changes, and sweep() frees what nothing refers to.
+class Payloads {
+public:
+    Hash128 put(const void* data, size_t n, uint64_t step = 0);
+    const std::vector<std::byte>* get(Hash128 h) const;
+    bool has(Hash128 h) const { return get(h) != nullptr; }
+    void pin(Hash128 h, bool on);
+    uint32_t refs(Hash128 h) const;
+    size_t count() const { return map_.size(); }
+    size_t bytes() const { return bytes_; }
+
+    // Keeps reference counts in step with every component that has Hash128 fields.
+    void track(World& w);
+    // Frees payloads nothing refers to, that are not pinned and have not been touched for `grace` steps.
+    size_t sweep(uint64_t step, uint64_t grace);
+
+private:
+    struct Entry {
+        std::vector<std::byte> data;
+        uint32_t refs = 0;
+        bool pinned = false, stored = false;
+        uint64_t touched = 0;
+    };
+    void ref(Hash128 h, int delta, uint64_t step);
+    void observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops);
+
+    std::unordered_map<Hash128, Entry, Hash128Hash> map_;
+    std::unordered_map<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
+    std::vector<uint8_t> has_hash_fields_;
+    size_t bytes_ = 0;
+};
+
+} // namespace dv

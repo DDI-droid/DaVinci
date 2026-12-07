@@ -172,6 +172,8 @@ void World::collect(Author author) {
 // returns the author to what it was before the step.
 void World::step() {
     Author base = author_;
+    // Changes made since the last step belong to the world's own author, before any hook applies others' changes.
+    collect(base);
     for (size_t i = 0; i < step_begin_.size(); ++i) {
         HookFn h = step_begin_[i];
         h(*this);

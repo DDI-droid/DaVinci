@@ -1,0 +1,328 @@
+// One node and three iPads in one process, linked in memory: the multi-device scenarios from the design.
+#include <doctest/doctest.h>
+
+#include "davinci/sync_client.hpp"
+#include "davinci/sync_server.hpp"
+#include "davinci/tcp.hpp"
+
+using namespace dv;
+using namespace dv::sync;
+
+namespace st {
+struct Stroke {
+    float width;
+    uint32_t color;
+};
+struct Ball {
+    Vec2 pos;
+};
+struct Shape {
+    Hash128 outline;
+};
+} // namespace st
+
+DV_FIELDS(st::Stroke, width, color)
+DV_FIELDS(st::Ball, pos)
+DV_FIELDS(st::Shape, outline)
+
+namespace {
+
+struct Device {
+    std::unique_ptr<World> world;
+    std::unique_ptr<Client> client;
+    World& w() { return *world; }
+};
+
+struct Rig {
+    std::unique_ptr<World> node = World::create(0, size_t(1) << 30);
+    std::unique_ptr<Server> server;
+    std::vector<Device> ipads;
+    Timing timing{60, 2, 2};
+
+    explicit Rig(int n) {
+        server = std::make_unique<Server>(*node, 42, timing);
+        node->component<st::Stroke>(Storage::Table);
+        node->component<st::Ball>(Storage::Table);
+        node->component<st::Shape>(Storage::Table);
+        for (int i = 0; i < n; ++i) {
+            Device d;
+            d.world = World::create(0, size_t(1) << 30);
+            d.client = std::make_unique<Client>(*d.world, 1000 + uint64_t(i), timing);
+            ipads.push_back(std::move(d));
+            connect(i);
+        }
+        run(6);
+    }
+    void connect(int i) {
+        auto [a, b] = loop_pair();
+        server->attach(std::move(a));
+        ipads[size_t(i)].client->connect(std::move(b));
+    }
+    void run(int rounds) {
+        for (int r = 0; r < rounds; ++r) {
+            node->step();
+            for (auto& d : ipads) d.world->step();
+        }
+    }
+    World& ip(int i) { return *ipads[size_t(i)].world; }
+    Client& cl(int i) { return *ipads[size_t(i)].client; }
+};
+
+} // namespace
+
+TEST_CASE("sync: iPads join, get device numbers, viewers, and the board") {
+    Rig rig(0);
+    Id early = rig.node->create();
+    rig.node->set(early, st::Ball{{1, 2}});
+    rig.run(1);
+    Device d;
+    d.world = World::create(0, size_t(1) << 30);
+    d.client = std::make_unique<Client>(*d.world, 7, rig.timing);
+    rig.ipads.push_back(std::move(d));
+    rig.connect(0);
+    rig.run(4);
+    Client& c = rig.cl(0);
+    REQUIRE(c.joined());
+    CHECK(c.device() == 1);
+    CHECK(c.owns(c.viewer()));
+    REQUIRE(rig.ip(0).alive(early));
+    CHECK(rig.ip(0).get<st::Ball>(early)->pos.x == 1);
+    Id late = rig.node->create();
+    rig.node->set(late, st::Ball{{3, 4}});
+    rig.run(4);
+    REQUIRE(rig.ip(0).alive(late));
+    CHECK(rig.ip(0).get<st::Ball>(late)->pos.y == 4);
+    CHECK(rig.server->connected() == 1);
+}
+
+TEST_CASE("sync: an iPad's own elements reach the node and the other iPads") {
+    Rig rig(3);
+    World& a = rig.ip(0);
+    Id s = a.create();
+    a.set(s, st::Stroke{2.5f, 0xff0000});
+    rig.run(6);
+    REQUIRE(rig.node->alive(s));
+    CHECK(rig.node->get<st::Stroke>(s)->width == 2.5f);
+    REQUIRE(rig.ip(1).alive(s));
+    REQUIRE(rig.ip(2).alive(s));
+    a.set(s, st::Stroke{4, 0xff0000});
+    rig.run(6);
+    CHECK(rig.node->get<st::Stroke>(s)->width == 4);
+    CHECK(rig.ip(2).get<st::Stroke>(s)->width == 4);
+    a.destroy(s);
+    rig.run(4);
+    CHECK(!rig.node->alive(s));
+    CHECK(!rig.ip(1).alive(s));
+}
+
+TEST_CASE("sync: writing someone else's element becomes a request the owner decides") {
+    Rig rig(3);
+    World& a = rig.ip(0);
+    Id s = a.create();
+    a.set(s, st::Stroke{1, 1});
+    rig.run(6);
+    rig.ip(1).set(s, st::Stroke{9, 1});
+    rig.run(8);
+    CHECK(a.get<st::Stroke>(s)->width == 9);
+    CHECK(rig.node->get<st::Stroke>(s)->width == 9);
+    CHECK(rig.ip(2).get<st::Stroke>(s)->width == 9);
+
+    rig.cl(0).request_policy = [](World&, const RequestView&) { return false; };
+    rig.ip(1).set(s, st::Stroke{20, 1});
+    rig.run(10);
+    CHECK(a.get<st::Stroke>(s)->width == 9);
+    CHECK(rig.ip(1).get<st::Stroke>(s)->width == 9);
+}
+
+TEST_CASE("sync: node-owned elements take requests; node writes to iPad elements are requests too") {
+    Rig rig(2);
+    Id ball = rig.node->create();
+    rig.node->set(ball, st::Ball{{0, 0}});
+    rig.run(4);
+    rig.ip(0).set(ball, st::Ball{{5, 5}});
+    rig.run(6);
+    CHECK(rig.node->get<st::Ball>(ball)->pos.x == 5);
+    CHECK(rig.ip(1).get<st::Ball>(ball)->pos.x == 5);
+
+    Id s = rig.ip(1).create();
+    rig.ip(1).set(s, st::Stroke{1, 7});
+    rig.run(6);
+    rig.node->set(s, st::Stroke{3, 7});
+    rig.run(8);
+    CHECK(rig.ip(1).get<st::Stroke>(s)->width == 3);
+    CHECK(rig.ip(0).get<st::Stroke>(s)->width == 3);
+}
+
+TEST_CASE("sync: authority moves from the node and between iPads, by handshake") {
+    Rig rig(2);
+    Id ball = rig.node->create();
+    rig.node->set(ball, st::Ball{{0, 0}});
+    rig.run(4);
+    rig.server->move(ball, rig.cl(0).device());
+    rig.run(4);
+    CHECK(rig.cl(0).owns(ball));
+    CHECK(authority_of(*rig.node, ball).number == 1);
+    rig.ip(0).set(ball, st::Ball{{7, 0}});
+    rig.run(6);
+    CHECK(rig.node->get<st::Ball>(ball)->pos.x == 7);
+    CHECK(rig.ip(1).get<st::Ball>(ball)->pos.x == 7);
+
+    rig.server->move(ball, rig.cl(1).device());
+    rig.run(6);
+    CHECK(rig.cl(1).owns(ball));
+    CHECK(!rig.cl(0).owns(ball));
+    CHECK(authority_of(*rig.node, ball).number == 2);
+    rig.ip(1).set(ball, st::Ball{{8, 0}});
+    rig.run(6);
+    CHECK(rig.ip(0).get<st::Ball>(ball)->pos.x == 8);
+
+    uint64_t req = rig.cl(0).take(ball);
+    rig.run(8);
+    REQUIRE(rig.cl(0).result(req));
+    CHECK(*rig.cl(0).result(req) == Status::Refused);
+}
+
+TEST_CASE("sync: audiences hide elements from chosen viewers; overrides give one viewer its own values") {
+    Rig rig(2);
+    Id secret = rig.node->create();
+    rig.node->set(secret, st::Ball{{1, 1}});
+    Audience au;
+    uint16_t slot_b = rig.node->get<Viewer>(rig.server->viewer_of(rig.cl(1).device()))->slot;
+    au.mask[slot_b >> 6] |= uint64_t(1) << (slot_b & 63);
+    rig.node->set(secret, au);
+    rig.run(4);
+    CHECK(rig.ip(0).alive(secret));
+    CHECK(!rig.ip(1).alive(secret));
+    rig.node->remove<Audience>(secret);
+    rig.run(4);
+    CHECK(rig.ip(1).alive(secret));
+
+    uint16_t slot_a = rig.node->get<Viewer>(rig.server->viewer_of(rig.cl(0).device()))->slot;
+    Id ov = rig.node->create();
+    rig.node->set(ov, OverrideOf{secret, slot_a});
+    rig.node->set(ov, st::Ball{{100, 100}});
+    rig.node->set(secret, st::Ball{{2, 2}});
+    rig.run(6);
+    CHECK(rig.ip(0).get<st::Ball>(secret)->pos.x == 100);
+    CHECK(rig.ip(1).get<st::Ball>(secret)->pos.x == 2);
+    CHECK(!rig.ip(0).alive(ov));
+}
+
+TEST_CASE("sync: state sync repairs a copy that drifted, in both directions") {
+    Rig rig(2);
+    Id ball = rig.node->create();
+    rig.node->set(ball, st::Ball{{1, 1}});
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, st::Stroke{5, 5});
+    rig.run(6);
+    World& b = rig.ip(1);
+    b.set_author(Author{kNodeDevice, 0});
+    b.set(ball, st::Ball{{66, 66}});
+    b.collect(Author{kNodeDevice, 0});
+    b.set_author(Author{});
+    rig.node->set_author(Author{rig.cl(0).device(), 0});
+    rig.node->set(s, st::Stroke{77, 5});
+    rig.node->collect(Author{rig.cl(0).device(), 0});
+    rig.node->set_author(Author{});
+    rig.run(24);
+    CHECK(b.get<st::Ball>(ball)->pos.x == 1);
+    CHECK(rig.node->get<st::Stroke>(s)->width == 5);
+}
+
+TEST_CASE("sync: an iPad keeps working offline and catches up on reconnect") {
+    Rig rig(2);
+    Id ball = rig.node->create();
+    rig.node->set(ball, st::Ball{{1, 1}});
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, st::Stroke{1, 1});
+    rig.run(6);
+    REQUIRE(rig.node->alive(s));
+
+    rig.cl(0).disconnect();
+    rig.run(2);
+    Id offline = rig.ip(0).create();
+    rig.ip(0).set(offline, st::Stroke{3, 3});
+    rig.ip(0).set(s, st::Stroke{2, 1});
+    rig.node->destroy(ball);
+    rig.run(6);
+    CHECK(!rig.node->alive(offline));
+    CHECK(rig.ip(0).alive(ball));
+
+    rig.connect(0);
+    rig.run(10);
+    CHECK(rig.node->alive(offline));
+    CHECK(rig.node->get<st::Stroke>(s)->width == 2);
+    CHECK(rig.ip(1).alive(offline));
+    CHECK(!rig.ip(0).alive(ball));
+}
+
+TEST_CASE("sync: payloads go up before the writes that use them, come down on demand, and are freed when unused") {
+    Rig rig(2);
+    rig.server->payload_grace = 4;
+    std::vector<float> outline(1000);
+    for (size_t i = 0; i < outline.size(); ++i) outline[i] = float(i) * 0.5f;
+    Hash128 h = rig.cl(0).payloads.put(outline.data(), outline.size() * sizeof(float));
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, st::Shape{h});
+    rig.run(6);
+    REQUIRE(rig.server->payloads.get(h));
+    CHECK(rig.server->payloads.refs(h) == 1);
+    REQUIRE(rig.ip(1).alive(s));
+    CHECK(!rig.cl(1).payloads.get(h));
+    rig.cl(1).want(rig.ip(1).get<st::Shape>(s)->outline);
+    rig.run(4);
+    REQUIRE(rig.cl(1).payloads.get(h));
+    CHECK(rig.cl(1).payloads.get(h)->size() == outline.size() * sizeof(float));
+    rig.ip(0).destroy(s);
+    rig.run(20);
+    CHECK(rig.server->payloads.refs(h) == 0);
+    CHECK(!rig.server->payloads.get(h));
+}
+
+TEST_CASE("sync: an iPad joins over TCP") {
+    auto node = World::create(0, size_t(1) << 30);
+    Server server(*node, 1, Timing{60, 2, 2});
+    node->component<st::Ball>(Storage::Table);
+    Id ball = node->create();
+    node->set(ball, st::Ball{{4, 2}});
+    auto listener = TcpListener::listen(0);
+    REQUIRE(listener);
+    auto ipad = World::create(0, size_t(1) << 30);
+    Client client(*ipad, 99, Timing{60, 2, 2});
+    auto link = tcp_connect("127.0.0.1", listener->port());
+    REQUIRE(link);
+    client.connect(std::move(link));
+    for (int i = 0; i < 200 && !client.joined(); ++i) {
+        if (auto l = listener->accept()) server.attach(std::move(l));
+        node->step();
+        ipad->step();
+    }
+    REQUIRE(client.joined());
+    REQUIRE(ipad->alive(ball));
+    CHECK(ipad->get<st::Ball>(ball)->pos.x == 4);
+    Id mine = ipad->create();
+    ipad->set(mine, st::Ball{{1, 1}});
+    for (int i = 0; i < 50 && !node->alive(mine); ++i) {
+        node->step();
+        ipad->step();
+    }
+    CHECK(node->alive(mine));
+}
+
+TEST_CASE("sync: presence lives only while its iPad is connected; live sync outruns the state tick") {
+    Rig rig(2);
+    Id pen = rig.ip(0).create();
+    rig.ip(0).add<Transient>(pen);
+    rig.ip(0).set(pen, LiveSync{60, 0});
+    rig.ip(0).set(pen, st::Ball{{0, 0}});
+    rig.run(4);
+    REQUIRE(rig.ip(1).alive(pen));
+    rig.ip(0).set(pen, st::Ball{{3, 3}});
+    rig.run(2);
+    CHECK(rig.ip(1).get<st::Ball>(pen)->pos.x == 3);
+
+    rig.cl(0).disconnect();
+    rig.run(4);
+    CHECK(!rig.node->alive(pen));
+    CHECK(!rig.ip(1).alive(pen));
+}
