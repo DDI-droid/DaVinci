@@ -28,6 +28,14 @@ const std::vector<std::byte>* Payloads::get(Hash128 h) const {
     return it == map_.end() || !it->second.stored ? nullptr : &it->second.data;
 }
 
+const std::vector<std::byte>* Payloads::fetch(Hash128 h, uint64_t step) {
+    if (const auto* d = get(h)) return d;
+    std::vector<std::byte> data;
+    if (!backing || !backing(h, data) || content_hash(data.data(), data.size()) != h) return nullptr;
+    put(data.data(), data.size(), step);
+    return get(h);
+}
+
 void Payloads::pin(Hash128 h, bool on) {
     auto it = map_.find(h);
     if (it != map_.end()) it->second.pinned = on;

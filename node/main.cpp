@@ -1,0 +1,101 @@
+// davinci-node: hosts a board, saves it continuously, and serves iPads over the development TCP link.
+#include <csignal>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <string>
+#include <thread>
+
+#include "davinci/save.hpp"
+#include "davinci/sync_server.hpp"
+#include "davinci/tcp.hpp"
+
+namespace {
+
+volatile std::sig_atomic_t g_stop = 0;
+
+void on_signal(int) { g_stop = 1; }
+
+struct Args {
+    std::string board = "board";
+    uint16_t port = 7700;
+    float rate = 60;
+    bool all_interfaces = false;
+};
+
+Args parse(int argc, char** argv) {
+    Args a;
+    for (int i = 1; i < argc; ++i) {
+        std::string k = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "%s needs a value\n", k.c_str());
+                std::exit(2);
+            }
+            return argv[++i];
+        };
+        if (k == "--board") a.board = next();
+        else if (k == "--port") a.port = uint16_t(std::stoi(next()));
+        else if (k == "--rate") a.rate = std::stof(next());
+        else if (k == "--all-interfaces") a.all_interfaces = true;
+        else {
+            std::fprintf(stderr, "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces]\n");
+            std::exit(2);
+        }
+    }
+    return a;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    using namespace dv;
+    Args args = parse(argc, argv);
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGTERM, on_signal);
+
+    save::Loaded loaded = save::load(args.board);
+    std::unique_ptr<World> world = std::move(loaded.world);
+    uint64_t board_id = loaded.board_id;
+    if (!world) {
+        world = World::create(0);
+        std::random_device rd;
+        board_id = (uint64_t(rd()) << 32) ^ rd();
+        std::printf("new board %016llx in %s\n", (unsigned long long)board_id, args.board.c_str());
+    } else {
+        std::printf("loaded board %016llx at step %llu from %s\n", (unsigned long long)board_id, (unsigned long long)loaded.step,
+                    args.board.c_str());
+    }
+
+    sync::Timing timing;
+    timing.steps_per_second = args.rate;
+    sync::Server server(*world, board_id, timing);
+    std::string dir = args.board;
+    server.payloads.backing = [dir](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir, h, out); };
+    save::Saver saver(*world, args.board, board_id, save::Config{}, &server.payloads);
+
+    auto listener = sync::TcpListener::listen(args.port, !args.all_interfaces);
+    if (!listener) {
+        std::fprintf(stderr, "cannot listen on port %u\n", args.port);
+        return 1;
+    }
+    std::printf("listening on %s:%u, %.0f steps a second, run %016llx\n", args.all_interfaces ? "0.0.0.0" : "127.0.0.1", listener->port(), args.rate,
+                (unsigned long long)server.run_id());
+    std::fflush(stdout);
+
+    auto period = std::chrono::duration<double>(1.0 / std::max(1.0f, args.rate));
+    auto next = std::chrono::steady_clock::now();
+    while (!g_stop) {
+        while (auto link = listener->accept()) server.attach(std::move(link));
+        world->step();
+        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(period);
+        auto now = std::chrono::steady_clock::now();
+        if (next < now) next = now;
+        std::this_thread::sleep_until(next);
+    }
+    saver.flush();
+    std::printf("stopped at step %llu\n", (unsigned long long)world->step_number());
+    return 0;
+}

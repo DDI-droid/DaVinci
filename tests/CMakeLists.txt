@@ -3,6 +3,7 @@ add_executable(dv_tests
   arena_test.cpp
   bulk_test.cpp
   review_test.cpp
+  save_test.cpp
   sync_test.cpp
   store_test.cpp
   world_test.cpp

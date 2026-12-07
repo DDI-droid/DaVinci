@@ -285,7 +285,7 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     }
     case Msg::BlobWant: {
         Hash128 h{r.u64(), r.u64()};
-        if (const auto* data = payloads.get(h); data && !data->empty()) {
+        if (const auto* data = payloads.fetch(h, w_.step_number()); data && !data->empty()) {
             p.out.begin(Msg::Blob);
             p.out.w.u64(h.lo);
             p.out.w.u64(h.hi);

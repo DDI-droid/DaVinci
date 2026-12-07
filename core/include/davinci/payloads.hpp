@@ -33,6 +33,9 @@ class Payloads {
 public:
     Hash128 put(const void* data, size_t n, uint64_t step = 0);
     const std::vector<std::byte>* get(Hash128 h) const;
+    // Like get, but loads from `backing` (such as the board's payload files) when the payload is not in memory.
+    const std::vector<std::byte>* fetch(Hash128 h, uint64_t step = 0);
+    std::function<bool(Hash128, std::vector<std::byte>&)> backing;
     bool has(Hash128 h) const { return get(h) != nullptr; }
     void pin(Hash128 h, bool on);
     uint32_t refs(Hash128 h) const;

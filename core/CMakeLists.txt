@@ -2,6 +2,7 @@ add_library(dv_core STATIC
   src/arena.cpp
   src/bulk.cpp
   src/payloads.cpp
+  src/save.cpp
   src/store.cpp
   src/sync.cpp
   src/sync_client.cpp
