@@ -1,0 +1,27 @@
+set(DV_BENCH_FLAGS -O3 -march=native -DNDEBUG)
+
+# The core is compiled into each benchmark at the same flags as the code it is compared with.
+add_executable(bench_store ecs/bench_store.cpp ${PROJECT_SOURCE_DIR}/core/src/arena.cpp ${PROJECT_SOURCE_DIR}/core/src/store.cpp
+                           ${PROJECT_SOURCE_DIR}/core/src/world.cpp)
+target_include_directories(bench_store PRIVATE ${PROJECT_SOURCE_DIR}/core/include)
+target_link_libraries(bench_store PRIVATE dv_xxhash)
+target_compile_options(bench_store PRIVATE ${DV_BENCH_FLAGS})
+
+add_executable(store_micro ecs/store_micro.cpp ${PROJECT_SOURCE_DIR}/core/src/arena.cpp ${PROJECT_SOURCE_DIR}/core/src/store.cpp
+                           ${PROJECT_SOURCE_DIR}/core/src/world.cpp)
+target_include_directories(store_micro PRIVATE ${PROJECT_SOURCE_DIR}/core/include)
+target_link_libraries(store_micro PRIVATE dv_xxhash)
+target_compile_options(store_micro PRIVATE ${DV_BENCH_FLAGS})
+
+add_executable(bench_prototype ecs/prototype/bench_prototype.cpp)
+target_compile_options(bench_prototype PRIVATE ${DV_BENCH_FLAGS})
+
+add_executable(bench_paired ecs/paired.cpp ${PROJECT_SOURCE_DIR}/core/src/arena.cpp ${PROJECT_SOURCE_DIR}/core/src/store.cpp
+                            ${PROJECT_SOURCE_DIR}/core/src/world.cpp)
+target_include_directories(bench_paired PRIVATE ${PROJECT_SOURCE_DIR}/core/include)
+target_link_libraries(bench_paired PRIVATE dv_xxhash)
+target_compile_options(bench_paired PRIVATE ${DV_BENCH_FLAGS})
+
+add_executable(bench_handoff handoff/handoff_bench.cpp)
+target_link_libraries(bench_handoff PRIVATE dv_core)
+target_compile_options(bench_handoff PRIVATE ${DV_BENCH_FLAGS})

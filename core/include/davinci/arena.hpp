@@ -1,0 +1,79 @@
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+#include "davinci/base.hpp"
+
+namespace dv {
+
+// One contiguous region holding a board's world. The allocator's own state lives inside the region, so a second
+// process that maps the same memory at the same address can allocate and read through plain pointers.
+// Allocation is TLSF: O(1) alloc and free with bounded fragmentation.
+class Arena {
+public:
+    static constexpr size_t kAlign = 16;
+    static constexpr uint64_t kMagic = 0x4441564E41524E41ull;
+
+    static Arena* create_private(size_t reserve);
+#if defined(__linux__)
+    static Arena* create_shared(size_t reserve, void* fixed_addr, int* out_fd);
+    static Arena* attach(int fd, void* fixed_addr, size_t reserve);
+#endif
+    static void destroy(Arena* a);
+
+    void* alloc(size_t size, size_t align = kAlign);
+    void free(void* p);
+    void* realloc(void* p, size_t size, size_t align = kAlign);
+    static size_t usable_size(const void* p);
+
+    template <class T> T* make() { return new (alloc(sizeof(T), alignof(T) < kAlign ? kAlign : alignof(T))) T(); }
+
+    size_t used() const { return used_; }
+    size_t heap_size() const;
+    size_t reserved() const { return reserve_; }
+    bool owns(const void* p) const { auto u = uintptr_t(p); return u >= base_ && u < base_ + reserve_; }
+    bool check() const;
+
+    void* root = nullptr;
+
+    struct Block;
+
+private:
+    static constexpr int kSLLog2 = 5;
+    static constexpr int kSLCount = 1 << kSLLog2;
+    static constexpr int kFLShift = kSLLog2 + 4;
+    static constexpr int kFLCount = 48 - kFLShift + 2;
+    static constexpr size_t kSmall = size_t(1) << kFLShift;
+    static constexpr size_t kHeader = 16;
+    static constexpr size_t kMinBlock = 32;
+    static constexpr size_t kReleaseMin = size_t(2) << 20;
+
+    void init(size_t reserve, bool shared);
+    void lock();
+    void unlock();
+    void* alloc_locked(size_t size, size_t align);
+    void free_locked(void* p);
+    Block* find_free(size_t need);
+    Block* grow(size_t need);
+    void insert(Block* b);
+    void remove(Block* b);
+    void split(Block* b, size_t need);
+    void release(uintptr_t from, uintptr_t to);
+    static void map_insert(size_t size, int& fl, int& sl);
+
+    uint64_t magic_ = 0;
+    size_t reserve_ = 0;
+    uintptr_t base_ = 0;
+    uintptr_t heap_begin_ = 0;
+    Block* sentinel_ = nullptr;
+    size_t used_ = 0;
+    size_t released_top_ = 0;
+    std::atomic<uint32_t> lock_{0};
+    uint32_t shared_ = 0;
+    uint64_t fl_bitmap_ = 0;
+    uint32_t sl_bitmap_[kFLCount] = {};
+    Block* heads_[kFLCount][kSLCount] = {};
+};
+
+} // namespace dv

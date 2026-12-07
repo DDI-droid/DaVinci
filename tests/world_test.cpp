@@ -1,0 +1,154 @@
+#include <doctest/doctest.h>
+
+#include <set>
+
+#include "test_components.hpp"
+
+using namespace dv;
+
+TEST_CASE("query: table and sparse components, exclusions") {
+    auto w = World::create(0, size_t(1) << 30);
+    for (int i = 0; i < 100; ++i) {
+        Id e = w->create();
+        w->set(e, t::Pos{float(i), 0});
+        if (i % 2 == 0) w->set(e, t::Vel{1, 0});
+        if (i % 10 == 0) w->set(e, t::Selected{uint32_t(i)});
+        if (i % 4 == 0) w->add<t::Frozen>(e);
+    }
+    CHECK(w->query<t::Pos>().count() == 100);
+    CHECK(w->query<t::Pos, const t::Vel>().count() == 50);
+    CHECK(w->query<t::Pos, t::Selected>().count() == 10);
+    CHECK(w->query<t::Selected>().count() == 10);
+    auto q = w->query<t::Pos, const t::Vel>();
+    q.without<t::Frozen>();
+    CHECK(q.count() == 25);
+    int n = 0;
+    q.each([&](Id, t::Pos& p, const t::Vel& v) {
+        p.x += v.x;
+        ++n;
+    });
+    CHECK(n == 25);
+    float sum = 0;
+    w->query<const t::Selected>().each([&](Id, const t::Selected& s) { sum += float(s.by); });
+    CHECK(sum == 0 + 10 + 20 + 30 + 40 + 50 + 60 + 70 + 80 + 90);
+}
+
+TEST_CASE("query: each marks writable columns, each_tracked marks only what is written") {
+    auto w = World::create(0, size_t(1) << 30);
+    Store& s = w->store();
+    std::vector<Id> ids;
+    for (int i = 0; i < 200; ++i) {
+        Id e = w->create();
+        w->set(e, t::Pos{float(i), 0});
+        w->set(e, t::Vel{0, 0});
+        ids.push_back(e);
+    }
+    s.drain_changes([](Id, TypeId, const void*) {});
+    size_t n = 0;
+    w->query<t::Pos, const t::Vel>().each([](Id, t::Pos&, const t::Vel&) {});
+    s.drain_changes([&](Id, TypeId ty, const void*) { n += ty == w->type<t::Pos>(); });
+    CHECK(n == 200);
+    n = 0;
+    w->query<t::Pos, const t::Vel>().each_tracked([](Id, Mut<t::Pos> p, const t::Vel&) {
+        if (int(p.get().x) % 50 == 0) p->y = 1;
+    });
+    std::set<uint64_t> changed;
+    s.drain_changes([&](Id id, TypeId, const void*) { changed.insert(id.v); });
+    CHECK(changed.size() == 4);
+    CHECK(changed.count(ids[50].v) == 1);
+}
+
+TEST_CASE("query: structural changes inside iteration are deferred and applied after") {
+    auto w = World::create(0, size_t(1) << 30);
+    for (int i = 0; i < 50; ++i) w->set(w->create(), t::Pos{float(i), 0});
+    std::vector<Id> spawned;
+    w->query<const t::Pos>().each([&](Id e, const t::Pos& p) {
+        if (int(p.x) % 10 == 0) {
+            Id c = w->create(e);
+            w->set(c, t::Vel{p.x, 0});
+            spawned.push_back(c);
+        }
+        if (int(p.x) == 3) w->destroy(e);
+        if (int(p.x) == 4) w->set(e, t::Mass{2});
+    });
+    CHECK(spawned.size() == 5);
+    for (Id c : spawned) {
+        REQUIRE(w->alive(c));
+        CHECK(w->has<t::Vel>(c));
+        CHECK(w->parent(c));
+    }
+    CHECK(w->query<t::Pos>().count() == 49);
+    CHECK(w->query<t::Mass>().count() == 1);
+}
+
+TEST_CASE("step: systems in order, observers after, publish with authors") {
+    auto w = World::create(0, size_t(1) << 30);
+    std::vector<std::string> order;
+    Id ball = w->create();
+    w->set(ball, t::Pos{0, 10});
+    w->set(ball, t::Vel{0, -1});
+    w->system("gravity", [&](World& wd) {
+        order.push_back("gravity");
+        wd.query<t::Vel>().each([](Id, t::Vel& v) { v.y -= 1; });
+    }, Author{0, 7});
+    w->system("move", [&](World& wd) {
+        order.push_back("move");
+        wd.query<t::Pos, const t::Vel>().each([](Id, t::Pos& p, const t::Vel& v) { p.y += v.y; });
+    }, Author{0, 8});
+    w->system_before("move", "hits", [&](World& wd) {
+        order.push_back("hits");
+        wd.query<const t::Pos>().each([&](Id e, const t::Pos& p) {
+            if (p.y < 5) wd.emit(e, t::Hit{p.y});
+        });
+    }, Author{0, 9});
+    int hits = 0, set_seen = 0, added = 0;
+    w->on<t::Hit>([&](World&, Id, const t::Hit&) { ++hits; });
+    w->on_set<t::Pos>([&](World&, Id, const t::Pos&) { ++set_seen; });
+    w->on_add<t::Mass>([&](World&, Id) { ++added; });
+    std::vector<Change> last;
+    w->on_publish([&](World&, std::span<const Change> ch, std::span<const LoggedOp>) { last.assign(ch.begin(), ch.end()); });
+    w->step();
+    CHECK(order == std::vector<std::string>{"gravity", "hits", "move"});
+    bool vel_by_7 = false, pos_by_8 = false;
+    for (auto& c : last) {
+        vel_by_7 |= c.type == w->type<t::Vel>() && c.author.agent == 7;
+        pos_by_8 |= c.type == w->type<t::Pos>() && c.author.agent == 8;
+    }
+    CHECK(vel_by_7);
+    CHECK(pos_by_8);
+    CHECK(set_seen >= 1);
+    for (int i = 0; i < 5; ++i) w->step();
+    CHECK(hits > 0);
+    w->set(ball, t::Mass{1});
+    w->step();
+    CHECK(added == 1);
+    CHECK(w->step_number() == 7);
+}
+
+TEST_CASE("observers: components an element is created with count as added") {
+    auto w = World::create(0, size_t(1) << 30);
+    Store& s = w->store();
+    TypeId key[2] = {std::min(w->type<t::Pos>(), w->type<t::Vel>()), std::max(w->type<t::Pos>(), w->type<t::Vel>())};
+    uint32_t table = s.table_for(key, 2);
+    int pos_added = 0, vel_added = 0;
+    w->on_add<t::Pos>([&](World&, Id) { ++pos_added; });
+    w->on_add<t::Vel>([&](World&, Id) { ++vel_added; });
+    Id parent = w->create();
+    for (int i = 0; i < 5; ++i) s.create_in(table, parent);
+    w->step();
+    CHECK(pos_added == 5);
+    CHECK(vel_added == 5);
+    CHECK(w->kids(parent).size() == 5);
+}
+
+TEST_CASE("systems: replace and disable at runtime") {
+    auto w = World::create(0, size_t(1) << 30);
+    int a = 0;
+    w->system("tick", [&](World&) { a += 1; });
+    w->step();
+    w->replace_system("tick", [&](World&) { a += 10; });
+    w->step();
+    w->enable_system("tick", false);
+    w->step();
+    CHECK(a == 11);
+}

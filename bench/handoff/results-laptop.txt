@@ -1,0 +1,16 @@
+# 2026-12-08 Intel Core Ultra 7 255H (16 cores), WSL2, main pinned to cpu 0, agent process to cpu 2, 20000 steps each
+RESULT handoff rows=0 wait=block round_trip_us p50=17.71 p99=72.65 p999=158.37 | main_reads_after_us p50=0.02 p99=0.09
+RESULT handoff rows=0 wait=spin20us_then_block round_trip_us p50=0.15 p99=0.21 p999=0.22 | main_reads_after_us p50=0.01 p99=0.02
+RESULT handoff rows=0 wait=spin200us_then_block round_trip_us p50=0.15 p99=0.21 p999=0.26 | main_reads_after_us p50=0.01 p99=0.02
+RESULT handoff rows=0 wait=spin round_trip_us p50=0.15 p99=0.19 p999=0.27 | main_reads_after_us p50=0.01 p99=0.02
+RESULT in_process rows=0 system_us p50=0.01 p99=0.02 | reads_after_us p50=0.01 p99=0.02
+RESULT handoff rows=10000 wait=block round_trip_us p50=27.89 p99=111.30 p999=296.38 | main_reads_after_us p50=10.85 p99=19.95
+RESULT handoff rows=10000 wait=spin20us_then_block round_trip_us p50=9.37 p99=77.92 p999=280.76 | main_reads_after_us p50=13.48 p99=23.31
+RESULT handoff rows=10000 wait=spin200us_then_block round_trip_us p50=9.94 p99=54.54 p999=305.67 | main_reads_after_us p50=13.62 p99=33.51
+RESULT handoff rows=10000 wait=spin round_trip_us p50=9.53 p99=34.26 p999=193.37 | main_reads_after_us p50=13.53 p99=25.32
+RESULT in_process rows=10000 system_us p50=5.68 p99=13.08 | reads_after_us p50=3.88 p99=8.27
+RESULT handoff rows=100000 wait=block round_trip_us p50=130.13 p99=584.09 p999=3751.46 | main_reads_after_us p50=56.98 p99=403.41
+RESULT handoff rows=100000 wait=spin20us_then_block round_trip_us p50=136.27 p99=588.78 p999=3956.83 | main_reads_after_us p50=58.10 p99=408.92
+RESULT handoff rows=100000 wait=spin200us_then_block round_trip_us p50=98.61 p99=713.70 p999=5900.86 | main_reads_after_us p50=60.82 p99=351.93
+RESULT handoff rows=100000 wait=spin round_trip_us p50=97.66 p99=513.55 p999=9952.93 | main_reads_after_us p50=60.56 p99=302.73
+RESULT in_process rows=100000 system_us p50=62.78 p99=264.65 | reads_after_us p50=42.18 p99=205.56
