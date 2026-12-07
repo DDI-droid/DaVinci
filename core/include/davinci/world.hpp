@@ -137,6 +137,11 @@ public:
     template <class T> TypeId type();
     template <class T> TypeId component(Storage storage, uint32_t flags = 0);
     TypeId component(const TypeDesc& d);
+    // An iPad's world takes every type from the board's registry instead of registering its own.
+    void follow_registry(bool on) { follows_registry_ = on; }
+    bool follows_registry() const { return follows_registry_; }
+    // Forgets cached type numbers, after the registry is replaced.
+    void reset_types() { slots_.clear(); }
 
     Id create(Id parent = {});
     void destroy(Id id);
@@ -250,9 +255,11 @@ private:
     std::vector<std::byte> events_, events_work_;
     std::vector<Change> changes_;
     std::vector<LoggedOp> ops_;
+    size_t seen_changes_ = 0, seen_ops_ = 0;
     std::vector<PublishFn> publish_;
     std::vector<HookFn> step_begin_;
     int iterating_ = 0;
+    bool follows_registry_ = false;
     Author author_;
 };
 
@@ -323,31 +330,39 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
 template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F&& f) {
     refresh();
     Store& s = *w_->s_;
-    ++w_->iterating_;
+    // Structural changes made inside f are applied when the outermost iteration ends, even if f throws.
+    struct Iterating {
+        World* w;
+        explicit Iterating(World* w) : w(w) { ++w->iterating_; }
+        ~Iterating() {
+            if (--w->iterating_ == 0) w->flush();
+        }
+    } guard(w_);
     constexpr std::array<bool, N> writable{!std::is_const_v<Ts>...};
     std::array<Pool*, N> pools{};
     for (size_t k = 0; k < N; ++k)
-        if (sparse_[k]) pools[k] = &s.pools[s.meta[ids_[k]].pool];
+        if (sparse_[k]) pools[k] = &s.pools[size_t(s.meta[ids_[k]].pool)];
     const bool check_sparse = !sparse_req_.empty() || !sparse_excl_.empty();
+    std::byte* tag = s.tag_dummy;
 
-    // Visits one element; returns false if a sparse requirement or exclusion rules it out.
+    // Visits one element, unless a sparse requirement or exclusion rules it out.
     auto visit = [&](Table& tb, const std::array<Column*, N>& cols, uint32_t row) {
         Id e = tb.ids[row];
         std::array<std::byte*, N> ptr{};
         std::array<int32_t, N> slot{};
         if (check_sparse) {
             for (TypeId t : sparse_excl_)
-                if (s.pool_get(s.pools[s.meta[t].pool], e)) return;
+                if (s.pool_get(s.pools[size_t(s.meta[t].pool)], e)) return;
         }
         for (size_t k = 0; k < N; ++k) {
             if (!sparse_[k]) {
-                ptr[k] = cols[k]->data + size_t(row) * cols[k]->elem;
+                ptr[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
                 continue;
             }
             int32_t* sl = s.pool_slot(*pools[k], e, false);
             if (!sl || *sl < 0) return;
             slot[k] = *sl;
-            ptr[k] = pools[k]->data + size_t(*sl) * pools[k]->elem;
+            ptr[k] = pools[k]->elem ? pools[k]->data + size_t(*sl) * pools[k]->elem : tag;
         }
         [&]<size_t... I>(std::index_sequence<I...>) {
             if constexpr (Tracked) {
@@ -368,12 +383,19 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                 f(e, arg(std::integral_constant<size_t, I>{})...);
             } else {
                 f(e, *reinterpret_cast<Ts*>(ptr[I])...);
-                for (size_t k = 0; k < N; ++k)
-                    if (writable[k] && sparse_[k] && pools[k]->elem) {
+                for (size_t k = 0; k < N; ++k) {
+                    if (!writable[k]) continue;
+                    if (sparse_[k] && pools[k]->elem) {
                         set_bit(pools[k]->dirty, uint32_t(slot[k]));
                         pools[k]->dirty_flag = 1;
                         s.any_dirty = 1;
+                    } else if (!sparse_[k] && check_sparse && cols[k]->elem) {
+                        set_bit(cols[k]->dirty, row);
+                        cols[k]->dirty_flag = 1;
+                        tb.dirty_flag = 1;
+                        s.any_dirty = 1;
                     }
+                }
             }
         }(std::index_sequence_for<Ts...>{});
     };
@@ -389,7 +411,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
         // Only sparse components: walk the smallest pool's owners.
         Pool* smallest = nullptr;
         for (TypeId t : sparse_req_) {
-            Pool* p = &s.pools[s.meta[t].pool];
+            Pool* p = &s.pools[size_t(s.meta[t].pool)];
             if (!smallest || p->count < smallest->count) smallest = p;
         }
         for (uint32_t i = 0; i < smallest->count; ++i) {
@@ -405,7 +427,8 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
             auto cols = columns(ti);
             for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row);
             if constexpr (!Tracked) {
-                for (size_t k = 0; k < N; ++k) {
+                // Every row was visited, so whole columns are marked at once.
+                for (size_t k = 0; k < N && !check_sparse; ++k) {
                     if (!writable[k] || sparse_[k] || !cols[k]->elem) continue;
                     Column* c = cols[k];
                     uint32_t full = rows / 64;
@@ -418,7 +441,6 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
             }
         }
     }
-    if (--w_->iterating_ == 0) w_->flush();
 }
 
 } // namespace dv

@@ -1,8 +1,10 @@
 #include "davinci/arena.hpp"
 
+#include <sched.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -64,10 +66,10 @@ static void prefer_huge_pages(void* p, size_t n) {
 Arena* Arena::create_private(size_t reserve) {
     reserve = align_up(reserve, page_size());
     void* p = MAP_FAILED;
-    while (reserve >= (size_t(64) << 20)) {
+    for (;;) {
         p = mmap(nullptr, reserve, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | kNoReserve, -1, 0);
-        if (p != MAP_FAILED) break;
-        reserve /= 2;
+        if (p != MAP_FAILED || reserve < (size_t(128) << 20)) break;
+        reserve = align_up(reserve / 2, page_size());
     }
     DV_CHECK(p != MAP_FAILED, "arena: cannot reserve address space (%s)", strerror(errno));
     prefer_huge_pages(p, reserve);
@@ -303,6 +305,8 @@ void Arena::release(uintptr_t from, uintptr_t to) {
     if (to <= from) return;
 #if defined(__linux__)
     madvise(reinterpret_cast<void*>(from), to - from, shared_ ? MADV_REMOVE : MADV_DONTNEED);
+#elif defined(__APPLE__)
+    madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE_REUSABLE);
 #else
     madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE);
 #endif
@@ -343,7 +347,7 @@ void* Arena::realloc(void* p, size_t size, size_t align) {
         }
     }
     void* q = alloc_locked(size, align);
-    std::memcpy(q, p, b->size() - kHeader);
+    std::memcpy(q, p, std::min(b->size() - kHeader, size));
     free_locked(p);
     unlock();
     return q;

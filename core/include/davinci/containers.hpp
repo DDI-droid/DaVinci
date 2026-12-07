@@ -59,6 +59,23 @@ template <class T> struct Vec {
     }
 };
 
+// Like Vec, but each element lives in its own arena block, so references to elements stay valid as it grows.
+template <class T> struct StableVec {
+    static_assert(std::is_trivially_copyable_v<T>);
+    Vec<T*> ptrs;
+    size_t n = 0;
+
+    size_t size() const { return n; }
+    T& operator[](size_t i) { return *ptrs.data[i]; }
+    const T& operator[](size_t i) const { return *ptrs.data[i]; }
+    void push(Arena* a, const T& v) {
+        T* p = static_cast<T*>(a->alloc(sizeof(T), alignof(T) < 16 ? 16 : alignof(T)));
+        std::memcpy(static_cast<void*>(p), &v, sizeof(T));
+        ptrs.push(a, p);
+        n = ptrs.n;
+    }
+};
+
 struct Str {
     char* p = nullptr;
     uint32_t len = 0;

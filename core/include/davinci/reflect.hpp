@@ -22,21 +22,20 @@ template <class T> struct HasReflect<T, std::void_t<decltype(Reflect<T>::name)>>
 
 namespace detail {
 
+// Integers are classified by size and signedness, so `long` and `long long` mean the same on every platform; plain
+// char is always I8 because its signedness differs between ARM Linux and Apple.
 template <class F> constexpr Scalar scalar_of() {
     if constexpr (std::is_same_v<F, float>) return Scalar::F32;
     else if constexpr (std::is_same_v<F, double>) return Scalar::F64;
     else if constexpr (std::is_same_v<F, bool>) return Scalar::Bool;
-    else if constexpr (std::is_same_v<F, int8_t> || std::is_same_v<F, char>) return Scalar::I8;
-    else if constexpr (std::is_same_v<F, int16_t>) return Scalar::I16;
-    else if constexpr (std::is_same_v<F, int32_t>) return Scalar::I32;
-    else if constexpr (std::is_same_v<F, int64_t>) return Scalar::I64;
-    else if constexpr (std::is_same_v<F, uint8_t>) return Scalar::U8;
-    else if constexpr (std::is_same_v<F, uint16_t>) return Scalar::U16;
-    else if constexpr (std::is_same_v<F, uint32_t>) return Scalar::U32;
-    else if constexpr (std::is_same_v<F, uint64_t>) return Scalar::U64;
+    else if constexpr (std::is_same_v<F, char>) return Scalar::I8;
     else if constexpr (std::is_same_v<F, Id>) return Scalar::Id;
     else if constexpr (std::is_same_v<F, Hash128>) return Scalar::Hash128;
     else if constexpr (std::is_enum_v<F>) return scalar_of<std::underlying_type_t<F>>();
+    else if constexpr (std::is_integral_v<F> && std::is_signed_v<F>)
+        return sizeof(F) == 1 ? Scalar::I8 : sizeof(F) == 2 ? Scalar::I16 : sizeof(F) == 4 ? Scalar::I32 : Scalar::I64;
+    else if constexpr (std::is_integral_v<F>)
+        return sizeof(F) == 1 ? Scalar::U8 : sizeof(F) == 2 ? Scalar::U16 : sizeof(F) == 4 ? Scalar::U32 : Scalar::U64;
     else return Scalar::Bytes;
 }
 

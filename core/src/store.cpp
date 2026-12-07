@@ -58,7 +58,10 @@ TypeId Store::register_type(const TypeDesc& d) {
     uint32_t found;
     auto same = [&](uint32_t t) { return types[t].name.view() == d.name && types[t].version == d.version; };
     if (type_by_name.find(h, same, found)) {
-        DV_CHECK(types[found].layout_hash == lh, "type %s v%u registered again with a different layout", d.name.c_str(), d.version);
+        const TypeInfo& had = types[found];
+        DV_CHECK(had.layout_hash == lh, "type %s v%u registered again with a different layout", d.name.c_str(), d.version);
+        DV_CHECK(had.storage == d.storage && (had.flags & ~uint32_t(kTypeTag)) == (d.flags & ~uint32_t(kTypeTag)),
+                 "type %s was registered earlier with different storage or flags; register it explicitly before first use", d.name.c_str());
         return found;
     }
     TypeId id = TypeId(types.n);
@@ -338,8 +341,8 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
         tb.dirty_flag = 1;
         any_dirty = 1;
     }
-    // A new element has no children, so no parent can close a cycle.
-    if (parent && !alive(parent)) parent = Id{};
+    // A new element has no children, so no parent but itself can close a cycle.
+    if (parent == id || (parent && !alive(parent))) parent = Id{};
     if (parent) attach(id, link(id), parent);
     push_log(Op::Create, id, table, parent);
     return true;
@@ -361,16 +364,20 @@ void Store::destroy(Id id) {
         free_kid_lists.push(arena, k->kids);
         k->kids = 0;
     }
+    Id parent = k->parent;
     if (k->parent) detach(k);
     if (k->nsparse)
         for (size_t i = 0; i < pools.n; ++i) {
             int32_t* slot = pool_slot(pools[i], id, false);
-            if (slot && *slot >= 0) pool_remove_slot(pools[i], slot);
+            if (!slot || *slot < 0) continue;
+            pool_remove_slot(pools[i], slot);
+            push_log(Op::Remove, id, pools[i].type);
         }
+    uint32_t table = l->table;
     table_remove_row(l->table, l->row);
     l->table = 0;
     --live;
-    push_log(Op::Destroy, id);
+    push_log(Op::Destroy, id, table, parent);
     free_rec(id);
 }
 

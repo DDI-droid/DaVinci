@@ -44,9 +44,12 @@ struct IdHash { size_t operator()(Id id) const { uint64_t x = id.v * 0x9E3779B97
 using TypeId = uint32_t;
 constexpr TypeId kNoType = 0xFFFFFFFFu;
 
-// Author of a change: a device, and on the node a code author (library or an agent).
+// The device a world belongs to, before it is resolved to a number.
+constexpr uint16_t kLocalDevice = 0xFFFF;
+
+// Author of a change: a device, and on that device a code author (library or an agent).
 struct Author {
-    uint16_t device = 0;
+    uint16_t device = kLocalDevice;
     uint16_t agent = 0;
     constexpr bool operator==(const Author&) const = default;
 };

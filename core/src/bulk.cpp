@@ -10,12 +10,29 @@ namespace {
 template <class F> void each2(F32 dst, F32 a, F&& f) {
     size_t n = std::min(dst.n, a.n);
     if (dst.stride == 1 && a.stride == 1) {
-        float* __restrict d = dst.p;
-        const float* __restrict s = a.p;
+        float* d = dst.p;
+        const float* s = a.p;
         for (size_t i = 0; i < n; ++i) d[i] = f(d[i], s[i]);
     } else {
         for (size_t i = 0; i < n; ++i) dst[i] = f(dst[i], a[i]);
     }
+}
+
+constexpr int32_t kMaxCellsPerAxis = 4096;
+
+// Cell index of v, clamped to [0, n) before converting, so huge or non-finite coordinates stay defined.
+int32_t cell_of(float v, float origin, float cell, int32_t n) {
+    float c = (v - origin) / cell;
+    if (!(c > 0)) return 0;
+    if (c >= float(n - 1)) return n - 1;
+    return int32_t(c);
+}
+
+// Cells along an extent, at most kMaxCellsPerAxis; grows the cell size when the extent would need more.
+int32_t axis_cells(float extent, float& cell) {
+    if (!(extent > 0)) return 1;
+    if (extent / cell >= float(kMaxCellsPerAxis)) cell = extent / float(kMaxCellsPerAxis - 1);
+    return std::max(1, int32_t(extent / cell) + 1);
 }
 
 template <class F> void each3(F32 dst, F32 a, F32 b, F&& f) {
@@ -95,20 +112,16 @@ void Grid::build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell) {
     }
     x0_ = lx;
     y0_ = ly;
-    nx_ = std::max(1, int32_t((hx - lx) / cell_) + 1);
-    ny_ = std::max(1, int32_t((hy - ly) / cell_) + 1);
-    if (int64_t(nx_) * ny_ > int64_t(1) << 24) {
-        float grow = std::sqrt(float(int64_t(nx_) * ny_) / float(1 << 24));
-        cell_ *= grow;
-        nx_ = std::max(1, int32_t((hx - lx) / cell_) + 1);
-        ny_ = std::max(1, int32_t((hy - ly) / cell_) + 1);
-    }
+    float extent = std::max(hx - lx, hy - ly);
+    axis_cells(extent, cell_);
+    nx_ = axis_cells(hx - lx, cell_);
+    ny_ = axis_cells(hy - ly, cell_);
     start_.assign(size_t(nx_) * ny_ + 1, 0);
     auto range = [&](size_t i, int32_t& cx0, int32_t& cy0, int32_t& cx1, int32_t& cy1) {
-        cx0 = std::clamp(int32_t((minx[i] - x0_) / cell_), 0, nx_ - 1);
-        cy0 = std::clamp(int32_t((miny[i] - y0_) / cell_), 0, ny_ - 1);
-        cx1 = std::clamp(int32_t((maxx[i] - x0_) / cell_), 0, nx_ - 1);
-        cy1 = std::clamp(int32_t((maxy[i] - y0_) / cell_), 0, ny_ - 1);
+        cx0 = cell_of(minx[i], x0_, cell_, nx_);
+        cy0 = cell_of(miny[i], y0_, cell_, ny_);
+        cx1 = cell_of(maxx[i], x0_, cell_, nx_);
+        cy1 = cell_of(maxy[i], y0_, cell_, ny_);
     };
     for (size_t i = 0; i < n; ++i) {
         int32_t cx0, cy0, cx1, cy1;
@@ -132,10 +145,8 @@ size_t Grid::pairs(F32 x, F32 y, F32 r, std::vector<int32_t>& point_out, std::ve
     if (!nx_) return 0;
     for (size_t i = 0; i < x.n; ++i) {
         float px = x[i], py = y[i], rad = r.n ? r[i] : 0;
-        int32_t cx0 = std::clamp(int32_t((px - rad - x0_) / cell_), 0, nx_ - 1);
-        int32_t cx1 = std::clamp(int32_t((px + rad - x0_) / cell_), 0, nx_ - 1);
-        int32_t cy0 = std::clamp(int32_t((py - rad - y0_) / cell_), 0, ny_ - 1);
-        int32_t cy1 = std::clamp(int32_t((py + rad - y0_) / cell_), 0, ny_ - 1);
+        int32_t cx0 = cell_of(px - rad, x0_, cell_, nx_), cx1 = cell_of(px + rad, x0_, cell_, nx_);
+        int32_t cy0 = cell_of(py - rad, y0_, cell_, ny_), cy1 = cell_of(py + rad, y0_, cell_, ny_);
         size_t first = box_out.size();
         for (int32_t cy = cy0; cy <= cy1; ++cy)
             for (int32_t cx = cx0; cx <= cx1; ++cx) {
@@ -165,28 +176,24 @@ size_t point_pairs(F32 x, F32 y, F32 r, float cell, std::vector<int32_t>& a_out,
         hy = std::max(hy, y[i]);
     }
     cell = cell > 0 ? cell : 1;
-    int32_t nx = std::max(1, int32_t((hx - lx) / cell) + 1), ny = std::max(1, int32_t((hy - ly) / cell) + 1);
-    if (int64_t(nx) * ny > int64_t(1) << 24) {
-        cell *= std::sqrt(float(int64_t(nx) * ny) / float(1 << 24));
-        nx = std::max(1, int32_t((hx - lx) / cell) + 1);
-        ny = std::max(1, int32_t((hy - ly) / cell) + 1);
-    }
+    axis_cells(std::max(hx - lx, hy - ly), cell);
+    int32_t nx = axis_cells(hx - lx, cell), ny = axis_cells(hy - ly, cell);
     std::vector<uint32_t> start(size_t(nx) * ny + 1, 0);
-    std::vector<int32_t> cell_of(n);
+    std::vector<int32_t> home(n);
     for (size_t i = 0; i < n; ++i) {
-        int32_t cx = std::clamp(int32_t((x[i] - lx) / cell), 0, nx - 1), cy = std::clamp(int32_t((y[i] - ly) / cell), 0, ny - 1);
-        cell_of[i] = cy * nx + cx;
-        ++start[size_t(cell_of[i]) + 1];
+        home[i] = cell_of(y[i], ly, cell, ny) * nx + cell_of(x[i], lx, cell, nx);
+        ++start[size_t(home[i]) + 1];
     }
     for (size_t c = 1; c < start.size(); ++c) start[c] += start[c - 1];
     std::vector<int32_t> items(n);
     std::vector<uint32_t> fill(start.begin(), start.end() - 1);
-    for (size_t i = 0; i < n; ++i) items[fill[size_t(cell_of[i])]++] = int32_t(i);
+    for (size_t i = 0; i < n; ++i) items[fill[size_t(home[i])]++] = int32_t(i);
     float rmax = 0;
     for (size_t i = 0; i < r.n; ++i) rmax = std::max(rmax, r[i]);
-    int32_t reach = int32_t(std::ceil(2 * rmax / cell));
+    float reach_f = std::ceil(2 * rmax / cell);
+    int32_t reach = reach_f >= float(std::max(nx, ny)) || !(reach_f >= 0) ? std::max(nx, ny) : int32_t(reach_f);
     for (size_t i = 0; i < n; ++i) {
-        int32_t cx = cell_of[i] % nx, cy = cell_of[i] / nx;
+        int32_t cx = home[i] % nx, cy = home[i] / nx;
         for (int32_t gy = std::max(0, cy - reach); gy <= std::min(ny - 1, cy + reach); ++gy)
             for (int32_t gx = std::max(0, cx - reach); gx <= std::min(nx - 1, cx + reach); ++gx) {
                 size_t c = size_t(gy) * nx + gx;

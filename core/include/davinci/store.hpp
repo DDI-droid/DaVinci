@@ -104,6 +104,7 @@ struct DeviceDir {
 enum class Op : uint8_t { Create, Destroy, Add, Remove, Parent };
 
 // Create: `type` is the table the element starts in (its initial components), `other` its parent.
+// Destroy: `type` is the table it was last in, `other` its parent; its sparse components are logged as Removes.
 // Add/Remove: `type` is the component. Parent: `other` is the new parent (none if orphaned).
 struct StructOp {
     Op op;
@@ -118,7 +119,8 @@ struct TypeMeta {
 };
 
 // The board's data. Lives entirely inside one Arena, so the main process and the board's agent process can share it.
-// Not thread-safe for structural changes; component writes to distinct rows may run in parallel.
+// Single-threaded for structural changes and change marks; component values of distinct rows may be written in
+// parallel, with their marks set afterwards from one thread.
 struct Store {
     Arena* arena = nullptr;
     uint16_t device = 0;
@@ -129,9 +131,9 @@ struct Store {
     Vec<TypeInfo> types;
     Vec<TypeMeta> meta;
     HashIndex type_by_name;
-    Vec<Table> tables;
+    StableVec<Table> tables;
     HashIndex table_by_key;
-    Vec<Pool> pools;
+    StableVec<Pool> pools;
     Vec<DeviceDir> devices;
     std::byte** col_base = nullptr;
     int16_t* col_index = nullptr;
@@ -193,7 +195,7 @@ struct Store {
     }
     void* get_sparse(Id id, const Loc* l, TypeId t) const {
         if (!l->table || t >= meta.n || meta.data[t].pool < 0) return nullptr;
-        return pool_get(pools.data[meta.data[t].pool], id);
+        return pool_get(pools[size_t(meta.data[t].pool)], id);
     }
     bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
 
@@ -202,7 +204,8 @@ struct Store {
     void mark(Id id, TypeId t);
 
     bool set_parent(Id id, Id parent);
-    // The children in insertion order; valid until the hierarchy next changes.
+    // The children, in no fixed order (removal swaps the last child in); valid until the hierarchy next changes.
+    // Drawing order comes from Placement::layer, never from this list.
     std::span<const Id> kids(Id id) const {
         Link* l = link(id);
         if (!l || !l->kids) return {};
@@ -271,7 +274,7 @@ template <class F> void Store::drain_changes(F&& f) {
     if (!any_dirty) return;
     any_dirty = 0;
     for (size_t ti = 1; ti < tables.n; ++ti) {
-        Table& t = tables.data[ti];
+        Table& t = tables[ti];
         if (!t.dirty_flag) continue;
         t.dirty_flag = 0;
         for (uint32_t c = 0; c < t.ntypes; ++c) {
@@ -292,7 +295,7 @@ template <class F> void Store::drain_changes(F&& f) {
         }
     }
     for (size_t pi = 0; pi < pools.n; ++pi) {
-        Pool& p = pools.data[pi];
+        Pool& p = pools[pi];
         if (!p.dirty_flag) continue;
         p.dirty_flag = 0;
         uint32_t words = (p.count + 63) / 64;

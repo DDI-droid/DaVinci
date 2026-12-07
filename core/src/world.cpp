@@ -39,14 +39,23 @@ World::~World() {
     if (owned_arena_) Arena::destroy(owned_arena_);
 }
 
+// A lookup by C++ type finds the board's entry for that name and layout, whatever storage it was registered with.
 TypeId World::resolve(uint32_t slot, TypeDesc (*describe_fn)()) {
-    TypeId t = s_->register_type(describe_fn());
+    TypeDesc d = describe_fn();
+    TypeId t = s_->find_type(d.name);
+    if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = component(d);
     if (slot >= slots_.size()) slots_.resize(slot + 1, kNoType);
     slots_[slot] = t;
     return t;
 }
 
-TypeId World::component(const TypeDesc& d) { return s_->register_type(d); }
+TypeId World::component(const TypeDesc& d) {
+    if (!follows_registry_) return s_->register_type(d);
+    TypeId t = s_->find_type(d.name);
+    DV_CHECK(t != kNoType, "type %s is not on this board (the node defines every type)", d.name.c_str());
+    DV_CHECK(s_->type(t).layout_hash == layout_hash(d), "type %s here differs from the board's version", d.name.c_str());
+    return t;
+}
 
 Id World::create(Id parent) {
     if (!iterating_) return s_->create(parent);
@@ -60,8 +69,10 @@ void World::destroy(Id id) {
     cmds_.push_back({CmdKind::Destroy, kNoType, id, {}, {}, 0, 0, false});
 }
 
+// While iterating, a write that needs no structural change runs at once, unless earlier writes are already queued:
+// then it queues too, so writes land in the order code made them.
 void World::set_raw(Id id, TypeId t, const void* value) {
-    if (!iterating_ || (s_->alive(id) && s_->has(id, t))) {
+    if (!iterating_ || (cmds_.empty() && s_->alive(id) && s_->has(id, t))) {
         s_->add(id, t, value);
         return;
     }
@@ -152,17 +163,25 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size) {
 }
 
 void World::collect(Author author) {
+    if (author.device == kLocalDevice) author.device = s_->device;
     s_->drain_changes([&](Id id, TypeId t, const void*) { changes_.push_back({id, t, author}); });
     s_->drain_log([&](const StructOp& op) { ops_.push_back({op, author}); });
 }
 
+// Systems run from a snapshot of the list, so code that adds or reorders systems takes effect next step. Each phase
+// returns the author to what it was before the step.
 void World::step() {
-    for (auto& h : step_begin_) h(*this);
-    collect(author_);
+    Author base = author_;
+    for (size_t i = 0; i < step_begin_.size(); ++i) {
+        HookFn h = step_begin_[i];
+        h(*this);
+    }
+    author_ = base;
+    collect(base);
+    std::vector<std::shared_ptr<System>> run = systems_;
     bool any = false;
-    Author cur;
-    for (size_t i = 0; i < systems_.size(); ++i) {
-        std::shared_ptr<System> sys = systems_[i];
+    Author cur = base;
+    for (auto& sys : run) {
         if (!sys->enabled) continue;
         if (any && !(sys->author == cur)) collect(cur);
         cur = sys->author;
@@ -172,10 +191,16 @@ void World::step() {
         flush();
     }
     if (any) collect(cur);
+    author_ = base;
     dispatch_observers();
-    for (auto& p : publish_) p(*this, changes_, ops_);
+    author_ = base;
+    for (size_t i = 0; i < publish_.size(); ++i) {
+        PublishFn p = publish_[i];
+        p(*this, changes_, ops_);
+    }
     changes_.clear();
     ops_.clear();
+    seen_ops_ = seen_changes_ = 0;
     ++s_->step;
 }
 
@@ -198,12 +223,17 @@ void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map,
     if (it != map.end()) run_list(it->second, id, data);
 }
 
+// Observers see each change and structural op once: the cursors persist until step() clears the lists, so a
+// dispatch() outside a step does not replay what an earlier one handled.
 void World::dispatch_observers() {
     if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty()) {
         events_.clear();
+        seen_ops_ = ops_.size();
+        seen_changes_ = changes_.size();
         return;
     }
-    size_t ci = 0, oi = 0;
+    size_t& ci = seen_changes_;
+    size_t& oi = seen_ops_;
     for (int round = 0; round < 64; ++round) {
         size_t before = changes_.size() + ops_.size();
         if (!on_add_.empty() || !on_remove_.empty())
@@ -211,9 +241,11 @@ void World::dispatch_observers() {
                 StructOp op = ops_[oi].op;
                 if (op.op == Op::Add) run_observers(on_add_, op.type, op.id, nullptr);
                 else if (op.op == Op::Remove) run_observers(on_remove_, op.type, op.id, nullptr);
-                else if (op.op == Op::Create && !on_add_.empty() && op.type < s_->tables.n)
-                    for (uint32_t i = 0; i < s_->tables[op.type].ntypes; ++i)
-                        run_observers(on_add_, s_->tables[op.type].types[i], op.id, nullptr);
+                else if ((op.op == Op::Create || op.op == Op::Destroy) && op.type < s_->tables.n) {
+                    auto& map = op.op == Op::Create ? on_add_ : on_remove_;
+                    if (map.empty()) continue;
+                    for (uint32_t i = 0; i < s_->tables[op.type].ntypes; ++i) run_observers(map, s_->tables[op.type].types[i], op.id, nullptr);
+                }
             }
         oi = ops_.size();
         if (!on_set_.empty())
