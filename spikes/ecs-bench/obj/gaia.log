@@ -1,8 +1,0 @@
-bench_gaia.cpp: In member function ‘void Store::buildTree(const Tree&)’:
-bench_gaia.cpp:157:24: warning: ignoring return value of ‘gaia::ecs::detail::QueryImpl::OrderByTravView gaia::ecs::detail::QueryImpl::order_by(gaia::ecs::Entity, gaia::ecs::TravOrder)’, declared with attribute ‘nodiscard’ [-Wunused-result]
-  157 |         qProp->order_by(ecs::Parent, ecs::TravOrder::Down);
-      |         ~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-In file included from bench_gaia.cpp:8:
-gaia-ecs/single_include/gaia.h:60780:64: note: declared here
-60780 |                                 GAIA_NODISCARD OrderByTravView order_by(Entity relation, TravOrder order) {
-      |                                                                ^~~~~~~~
