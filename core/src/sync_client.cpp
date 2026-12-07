@@ -12,18 +12,20 @@ constexpr Author kFromNode{kNodeDevice, 0};
 
 Client::Client(World& w, uint64_t device_key, Timing timing) : w_(w), s_(w.store()), key_(device_key), timing_(timing) {
     w_.follow_registry(true);
-    w_.on_step_begin([this](World&) { step_begin(); });
+    hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
     payloads.track(w_);
-    w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+    hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+}
+
+Client::~Client() {
+    w_.remove_hook(hook_begin_);
+    w_.remove_hook(hook_publish_);
+    if (link_) link_->close();
 }
 
 void Client::want(Hash128 h) {
     if (!h || payloads.get(h)) return;
-    if (batch_open_) {
-        out_.begin(Msg::WriteEnd);
-        out_.end();
-        batch_open_ = false;
-    }
+    write_op_end();
     out_.begin(Msg::BlobWant);
     out_.w.u64(h.lo);
     out_.w.u64(h.hi);
@@ -37,11 +39,7 @@ void Client::upload(Id id, TypeId t) {
         const auto* data = payloads.get(h);
         if (!data || data->empty()) return;
         bool reopen = batch_open_;
-        if (batch_open_) {
-            out_.begin(Msg::WriteEnd);
-            out_.end();
-            batch_open_ = false;
-        }
+        write_op_end();
         out_.begin(Msg::Blob);
         out_.w.u64(h.lo);
         out_.w.u64(h.hi);
@@ -63,6 +61,7 @@ void Client::connect(std::unique_ptr<Link> link) {
     link_ = std::move(link);
     closed_ = false;
     joined_ = false;
+    uploaded_.clear();
     in_.clear();
     pending_.clear();
     in_step_ = false;
@@ -77,9 +76,20 @@ void Client::connect(std::unique_ptr<Link> link) {
     link_->send(f.w.buf().data(), f.w.size());
 }
 
+// The element's Authority component when it has one; the map only answers for elements already deleted.
 uint16_t Client::owner_of(Id id) const {
+    if (s_.alive(id) && t_auth_ != kNoType)
+        if (auto* a = static_cast<const Authority*>(s_.get(id, t_auth_))) return a->device;
+    if (s_.alive(id)) return id.device();
     auto it = moved_.find(id.v);
     return it == moved_.end() ? id.device() : it->second.device;
+}
+
+uint32_t Client::number_of(Id id) const {
+    if (s_.alive(id) && t_auth_ != kNoType)
+        if (auto* a = static_cast<const Authority*>(s_.get(id, t_auth_))) return a->number;
+    auto it = moved_.find(id.v);
+    return it == moved_.end() ? 0 : it->second.number;
 }
 
 bool Client::owns(Id id) const { return s_.alive(id) && owner_of(id) == s_.device; }
@@ -129,11 +139,7 @@ void Client::refresh(std::vector<uint64_t>& sums, std::vector<uint8_t>& dirty, b
 
 // Frames are sent at the end of each local step; while offline they wait in the outbox.
 void Client::flush_out() {
-    if (batch_open_) {
-        out_.begin(Msg::WriteEnd);
-        out_.end();
-        batch_open_ = false;
-    }
+    write_op_end();
     if (!out_.w.size()) return;
     if (joined_ && online()) {
         if (!link_->send(out_.w.buf().data(), out_.w.size())) {
@@ -155,12 +161,15 @@ void Client::write_op_begin() {
     batch_open_ = true;
 }
 
+void Client::write_op_end() {
+    if (!batch_open_) return;
+    out_.begin(Msg::WriteEnd);
+    out_.end();
+    batch_open_ = false;
+}
+
 void Client::send_request(ReqOp op, Id target, TypeId type, Id parent, const void* data, size_t size, uint64_t req) {
-    if (batch_open_) {
-        out_.begin(Msg::WriteEnd);
-        out_.end();
-        batch_open_ = false;
-    }
+    write_op_end();
     out_.begin(Msg::Request);
     out_.w.u64(req);
     out_.w.u16(s_.device);
@@ -260,11 +269,7 @@ void Client::handle(Msg kind, Reader& r) {
                     out_.end();
                 }
         }
-        if (batch_open_) {
-            out_.begin(Msg::WriteEnd);
-            out_.end();
-            batch_open_ = false;
-        }
+        write_op_end();
         std::vector<std::byte> queued;
         queued.swap(outbox_);
         out_.w.raw(queued.data(), queued.size());
@@ -282,42 +287,18 @@ void Client::handle(Msg kind, Reader& r) {
         w_.set_author(Author{});
         break;
     case Msg::MoveAsk: {
+        // Released at publish, after every write made to the element so far has gone out.
         Id id = r.id();
         r.u16();
         uint32_t number = r.u32();
-        std::vector<std::pair<Id, TypeId>> keep;
-        for (auto [e, t] : deferred_) {
-            if (e != id) {
-                keep.push_back({e, t});
-                continue;
-            }
-            if (const void* v = s_.get(e, t)) {
-                write_op_begin();
-                out_.begin(Msg::Set);
-                out_.w.id(e);
-                out_.w.u32(t);
-                out_.w.u32(number);
-                out_.w.bytes(v, s_.meta[t].size);
-                out_.end();
-            }
-        }
-        deferred_.swap(keep);
-        if (batch_open_) {
-            out_.begin(Msg::WriteEnd);
-            out_.end();
-            batch_open_ = false;
-        }
-        out_.begin(Msg::Release);
-        out_.w.id(id);
-        out_.w.u32(number);
-        out_.end();
-        flush_out();
+        releases_.push_back({id, number});
         break;
     }
     case Msg::Request: request_in(r); break;
     case Msg::Result: {
         uint64_t req = r.u64();
         results_[req] = Status(r.u8());
+        while (results_.size() > 4096) results_.erase(results_.begin());
         break;
     }
     case Msg::Summary: {
@@ -336,6 +317,7 @@ void Client::handle(Msg kind, Reader& r) {
     }
     case Msg::GroupHashes: {
         uint32_t g = r.u32();
+        if (g >= kGroups) break;
         refresh(held_sums_, held_dirty_, false);
         std::vector<uint32_t> want;
         for (uint32_t k = 0; k < 256; ++k)
@@ -351,6 +333,7 @@ void Client::handle(Msg kind, Reader& r) {
     }
     case Msg::BucketData: {
         uint32_t b = r.u32(), n = r.u32();
+        if (b >= kBuckets) break;
         std::vector<Id> got;
         w_.set_author(kFromNode);
         for (uint32_t i = 0; i < n && !r.failed(); ++i) {
@@ -419,14 +402,30 @@ void Client::handle(Msg kind, Reader& r) {
     }
 }
 
-// The node never sends state for elements this iPad owns, except their authority and, on a fresh pairing, the
-// elements it created on this iPad's behalf.
+// The owner named inside an encoded element: its Authority component, else the device that created it.
+uint16_t Client::incoming_owner(Reader peek) const {
+    Id id = peek.id();
+    peek.id();
+    uint32_t n = peek.u32();
+    for (uint32_t i = 0; i < n && !peek.failed(); ++i) {
+        TypeId t = peek.u32();
+        auto [p, size] = peek.bytes();
+        if (t == t_auth_ && size == sizeof(Authority)) {
+            Authority a;
+            std::memcpy(&a, p, sizeof(a));
+            return a.device;
+        }
+    }
+    return id.device();
+}
+
+// A node copy of an element this iPad owns is applied only when it names another owner.
 void Client::apply_remote(Msg kind, Reader& r) {
     if (kind == Msg::Create) {
         Reader peek = r;
         Id id = peek.id();
         confirmed_.set(id, true);
-        if (s_.alive(id) && owner_of(id) == s_.device) {
+        if (s_.alive(id) && owner_of(id) == s_.device && incoming_owner(r) == s_.device) {
             skip_element(r);
             return;
         }
@@ -487,18 +486,23 @@ void Client::request_in(Reader& r) {
     } else {
         RequestView v{requester, op, target, type, parent, data, size};
         bool ok = !request_policy || request_policy(w_, v);
+        // Applied as this iPad's own write, so it goes out to the node like any other.
+        w_.set_author(Author{});
         if (ok) {
             switch (op) {
             case ReqOp::Set:
-                if (type < s_.meta.n && size == s_.meta[type].size && synced(s_, type)) s_.add(target, type, size ? data : nullptr);
+                if (type < s_.meta.n && size == s_.meta[type].size && synced(s_, type) && type != t_auth_) s_.add(target, type, size ? data : nullptr);
                 else ok = false;
                 break;
-            case ReqOp::Remove: s_.remove(target, type); break;
+            case ReqOp::Remove:
+                if (type != t_auth_) s_.remove(target, type);
+                break;
             case ReqOp::Destroy: s_.destroy(target); break;
             case ReqOp::Parent: ok = s_.set_parent(target, s_.alive(parent) ? parent : Id{}); break;
             case ReqOp::TakeAuthority: ok = false; break;
             }
         }
+        w_.collect(Author{});
         st = ok ? Status::Applied : Status::Refused;
     }
     out_.begin(Msg::Result);
@@ -506,6 +510,42 @@ void Client::request_in(Reader& r) {
     out_.w.u8(uint8_t(st));
     out_.w.u64(applied_);
     out_.end();
+}
+
+void Client::send_set(Id id, TypeId t) {
+    const void* v = s_.get(id, t);
+    if (!v) return;
+    upload(id, t);
+    write_op_begin();
+    out_.begin(Msg::Set);
+    out_.w.id(id);
+    out_.w.u32(t);
+    out_.w.u32(number_of(id));
+    out_.w.bytes(v, s_.meta[t].size);
+    out_.end();
+}
+
+// Every write made to an element goes out before the Release that hands it over.
+void Client::send_releases() {
+    if (releases_.empty()) return;
+    auto by_id = [](const auto& a, const auto& b) { return a.first.v < b.first.v; };
+    std::sort(releases_.begin(), releases_.end(), by_id);
+    auto releasing = [&](Id id) { return std::binary_search(releases_.begin(), releases_.end(), std::pair<Id, uint32_t>{id, 0}, by_id); };
+    for (auto* list : {&live_pending_, &deferred_}) {
+        auto mid = std::stable_partition(list->begin(), list->end(), [&](const auto& e) { return !releasing(e.first); });
+        for (auto it = mid; it != list->end(); ++it)
+            if (owns(it->first)) send_set(it->first, it->second);
+        list->erase(mid, list->end());
+    }
+    write_op_end();
+    for (auto [id, number] : releases_) {
+        if (!owns(id) || number_of(id) != number) continue;
+        out_.begin(Msg::Release);
+        out_.w.id(id);
+        out_.w.u32(number);
+        out_.end();
+    }
+    releases_.clear();
 }
 
 void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
@@ -516,13 +556,14 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     }
     for (const Change& c : changes) mark_dirty(c.id);
 
+    using Key = std::pair<Id, TypeId>;
+    auto key_less = [](const Key& a, const Key& b) { return a.first.v != b.first.v ? a.first.v < b.first.v : a.second < b.second; };
+    std::vector<Key> sent;
     for (const LoggedOp& lo : ops) {
         if (lo.author.device != me) continue;
         const StructOp& op = lo.op;
         Id id = op.id;
-        uint16_t owner = owner_of(id);
-        uint32_t number = 0;
-        if (auto it = moved_.find(id.v); it != moved_.end()) number = it->second.number;
+        bool mine = owner_of(id) == me;
         switch (op.op) {
         case Op::Create:
             if (!s_.alive(id)) break;
@@ -533,24 +574,25 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
             out_.end();
             break;
         case Op::Destroy:
-            if (owner == me) {
+            if (mine) {
                 write_op_begin();
                 out_.begin(Msg::Destroy);
                 out_.w.id(id);
-                out_.w.u32(number);
+                out_.w.u32(number_of(id));
                 out_.end();
             } else {
                 send_request(ReqOp::Destroy, id, kNoType, Id{}, nullptr, 0, next_req_++);
             }
             moved_.erase(id.v);
+            live_due_.erase(id.v);
             break;
         case Op::Parent:
             if (!s_.alive(id)) break;
-            if (owner == me) {
+            if (mine) {
                 write_op_begin();
                 out_.begin(Msg::Parent);
                 out_.w.id(id);
-                out_.w.u32(number);
+                out_.w.u32(number_of(id));
                 out_.w.id(s_.parent(id));
                 out_.end();
             } else {
@@ -560,76 +602,75 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         case Op::Add:
         case Op::Remove: {
             if (!s_.alive(id) || !synced(s_, op.type) || op.type == t_auth_) break;
-            const void* v = op.op == Op::Add ? s_.get(id, op.type) : nullptr;
-            if (op.op == Op::Add && !v) break;
-            if (v) upload(id, op.type);
-            if (owner == me) {
+            bool add = op.op == Op::Add;
+            const void* v = add ? s_.get(id, op.type) : nullptr;
+            if (add && !v) break;
+            if (add) sent.push_back({id, op.type});
+            if (mine && add) {
+                send_set(id, op.type);
+            } else if (mine) {
                 write_op_begin();
-                out_.begin(op.op == Op::Add ? Msg::Set : Msg::Remove);
+                out_.begin(Msg::Remove);
                 out_.w.id(id);
                 out_.w.u32(op.type);
-                out_.w.u32(number);
-                if (op.op == Op::Add) out_.w.bytes(v, s_.meta[op.type].size);
+                out_.w.u32(number_of(id));
                 out_.end();
             } else {
-                send_request(op.op == Op::Add ? ReqOp::Set : ReqOp::Remove, id, op.type, Id{}, v, v ? s_.meta[op.type].size : 0, next_req_++);
+                if (v) upload(id, op.type);
+                send_request(add ? ReqOp::Set : ReqOp::Remove, id, op.type, Id{}, v, v ? s_.meta[op.type].size : 0, next_req_++);
             }
             break;
         }
         }
     }
+    std::sort(sent.begin(), sent.end(), key_less);
+    std::vector<Key> asks;
     for (const Change& c : changes) {
         if (c.author.device != me || !s_.alive(c.id) || !synced(s_, c.type) || c.type == t_auth_) continue;
-        if (owner_of(c.id) == me) {
-            if ((t_live_ != kNoType && s_.has(c.id, t_live_)) || (t_tr_ != kNoType && s_.has(c.id, t_tr_))) live_pending_.push_back({c.id, c.type});
-            else deferred_.push_back({c.id, c.type});
-        } else if (const void* v = s_.get(c.id, c.type)) {
-            upload(c.id, c.type);
-            send_request(ReqOp::Set, c.id, c.type, Id{}, v, s_.meta[c.type].size, next_req_++);
-        }
+        Key k{c.id, c.type};
+        if (std::binary_search(sent.begin(), sent.end(), k, key_less)) continue;
+        if (owner_of(c.id) != me) asks.push_back(k);
+        else if ((t_live_ != kNoType && s_.has(c.id, t_live_)) || (t_tr_ != kNoType && s_.has(c.id, t_tr_))) live_pending_.push_back(k);
+        else deferred_.push_back(k);
     }
+    std::sort(asks.begin(), asks.end(), key_less);
+    asks.erase(std::unique(asks.begin(), asks.end()), asks.end());
+    for (auto [id, t] : asks)
+        if (const void* v = s_.get(id, t)) {
+            upload(id, t);
+            send_request(ReqOp::Set, id, t, Id{}, v, s_.meta[t].size, next_req_++);
+        }
 
     ++steps_;
     bool tick = steps_ % std::max<uint32_t>(1, timing_.state_ticks) == 0;
     bool summary = tick && ++ticks_ % std::max<uint32_t>(1, timing_.summary_every) == 0;
-    auto send_sets = [&](std::vector<std::pair<Id, TypeId>>& list, bool rate_limited) {
-        std::sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.first.v != b.first.v ? a.first.v < b.first.v : a.second < b.second; });
+    auto send_sets = [&](std::vector<Key>& list, bool rate_limited) {
+        std::sort(list.begin(), list.end(), key_less);
         list.erase(std::unique(list.begin(), list.end()), list.end());
-        std::vector<std::pair<Id, TypeId>> later;
+        std::vector<Key> later;
+        Id cur;
+        bool due_now = true;
         for (auto [id, t] : list) {
             if (!owns(id)) continue;
-            if (rate_limited) {
+            if (rate_limited && id != cur) {
+                cur = id;
                 uint64_t& due = live_due_[id.v];
-                if (due > steps_) {
-                    later.push_back({id, t});
-                    continue;
+                due_now = due <= steps_;
+                if (due_now) {
+                    const LiveSync* ls = t_live_ != kNoType ? static_cast<const LiveSync*>(s_.get(id, t_live_)) : nullptr;
+                    float hz = ls && ls->rate_hz > 0 ? ls->rate_hz : 1e9f;
+                    due = steps_ + uint64_t(timing_.steps_per_second / hz);
                 }
-                const LiveSync* ls = t_live_ != kNoType ? static_cast<const LiveSync*>(s_.get(id, t_live_)) : nullptr;
-                float hz = ls && ls->rate_hz > 0 ? ls->rate_hz : 1e9f;
-                due = steps_ + uint64_t(timing_.steps_per_second / hz);
             }
-            const void* v = s_.get(id, t);
-            if (!v) continue;
-            uint32_t number = 0;
-            if (auto it = moved_.find(id.v); it != moved_.end()) number = it->second.number;
-            upload(id, t);
-            write_op_begin();
-            out_.begin(Msg::Set);
-            out_.w.id(id);
-            out_.w.u32(t);
-            out_.w.u32(number);
-            out_.w.bytes(v, s_.meta[t].size);
-            out_.end();
+            if (rate_limited && !due_now) later.push_back({id, t});
+            else send_set(id, t);
         }
         list.swap(later);
     };
     send_sets(live_pending_, !summary);
     if (tick) send_sets(deferred_, false);
-    if (batch_open_) {
-        out_.begin(Msg::WriteEnd);
-        out_.end();
-        batch_open_ = false;
-    }
+    send_releases();
+    write_op_end();
     if (summary && joined_) {
         refresh(owned_sums_, owned_dirty_, true);
         out_.begin(Msg::Summary);

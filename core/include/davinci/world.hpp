@@ -195,8 +195,17 @@ public:
 
     using PublishFn = std::function<void(World&, std::span<const Change>, std::span<const LoggedOp>)>;
     using HookFn = std::function<void(World&)>;
-    void on_publish(PublishFn fn) { publish_.push_back(std::move(fn)); }
-    void on_step_begin(HookFn fn) { step_begin_.push_back(std::move(fn)); }
+    // Hooks return an id; whoever registered one removes it before it goes away.
+    uint64_t on_publish(PublishFn fn) {
+        publish_.push_back({++next_hook_, std::move(fn)});
+        return next_hook_;
+    }
+    uint64_t on_step_begin(HookFn fn) {
+        step_begin_.push_back({++next_hook_, std::move(fn)});
+        return next_hook_;
+    }
+    void remove_hook(uint64_t id);
+    void remove_system(const std::string& name);
 
     // Order inside a step: incoming changes (step-begin hooks), systems in registered order, observers, publish.
     void step();
@@ -256,8 +265,9 @@ private:
     std::vector<Change> changes_;
     std::vector<LoggedOp> ops_;
     size_t seen_changes_ = 0, seen_ops_ = 0;
-    std::vector<PublishFn> publish_;
-    std::vector<HookFn> step_begin_;
+    std::vector<std::pair<uint64_t, PublishFn>> publish_;
+    std::vector<std::pair<uint64_t, HookFn>> step_begin_;
+    uint64_t next_hook_ = 0;
     int iterating_ = 0;
     bool follows_registry_ = false;
     Author author_;

@@ -1,5 +1,7 @@
 #include "davinci/sync_server.hpp"
 
+#include <xxhash.h>
+
 #include <algorithm>
 #include <chrono>
 #include <random>
@@ -10,27 +12,29 @@ struct Server::Peer {
     std::unique_ptr<Link> link;
     std::vector<std::byte> in;
     FrameWriter out;
-    bool live = false, closed = false;
+    bool live = false, closed = false, dead = false;
     uint64_t key = 0;
     uint16_t device = 0, slot = 0;
     Id viewer, conn;
     IdSet held;
+    size_t types_sent = 0;
     std::vector<std::pair<Id, TypeId>> deferred, live_pending;
     std::unordered_map<uint64_t, uint64_t> live_due;
     std::vector<uint64_t> sums = std::vector<uint64_t>(kBuckets, 0);
     std::vector<uint8_t> dirty = std::vector<uint8_t>(kBuckets, 0);
-    uint64_t write_seq = 0;
 };
 
 namespace {
 
 Author as(uint16_t device) { return Author{device, 0}; }
 
+constexpr size_t kQueueLimit = 100000;
+
 } // namespace
 
 Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()), board_(board_id), timing_(timing) {
     register_framework(w_);
-    w_.component<Paired>(Storage::Sparse, kTypeNoSync);
+    w_.component<Paired>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
     t_auth_ = w_.type<Authority>();
     t_over_ = w_.type<OverrideOf>();
     t_aud_ = w_.type<Audience>();
@@ -40,15 +44,21 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     run_ = (uint64_t(rd()) << 32) ^ rd() ^ uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
     if (!run_) run_ = 1;
     w_.query<const Authority>().each([&](Id id, const Authority& a) { moved_[id.v] = a; });
-    w_.query<const OverrideOf>().each([&](Id id, const OverrideOf& o) { overrides_[{o.target.v, o.slot}] = id; });
+    w_.query<const OverrideOf>().each([&](Id id, const OverrideOf& o) {
+        overrides_[{o.target.v, o.slot}] = id;
+        override_key_[id.v] = {o.target.v, o.slot};
+    });
     for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
         for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) index_.add(s_.tables[ti].ids[r]);
-    w_.on_step_begin([this](World&) { step_begin(); });
+    hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
     payloads.track(w_);
-    w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+    hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
-Server::~Server() = default;
+Server::~Server() {
+    w_.remove_hook(hook_begin_);
+    w_.remove_hook(hook_publish_);
+}
 
 size_t Server::connected() const {
     size_t n = 0;
@@ -136,30 +146,26 @@ void Server::refresh_sums(Peer& p) {
         }
 }
 
+// A peer whose link failed during publish is cleaned up here, between steps, then dropped.
 void Server::step_begin() {
+    for (auto& pp : peers_)
+        if (pp->dead && !pp->closed) cleanup(*pp);
+    peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [](auto& p) { return p->closed; }), peers_.end());
     for (size_t i = 0; i < peers_.size(); ++i) {
         Peer& p = *peers_[i];
-        if (p.closed) continue;
         p.link->recv(p.in);
         each_frame(p.in, [&](Msg kind, Reader& r) { handle(p, kind, r); });
-        if (!p.link->up()) disconnect(p);
+        if (!p.link->up() && !p.closed) cleanup(p);
     }
     w_.set_author(as(kNodeDevice));
 }
 
 void Server::handle(Peer& p, Msg kind, Reader& r) {
-    if (!p.live && kind != Msg::Hello) return;
+    if (p.closed || (!p.live && kind != Msg::Hello)) return;
     switch (kind) {
     case Msg::Hello: hello(p, r); break;
     case Msg::WriteBegin:
-        p.write_seq = r.u64();
-        r.u64();
-        w_.set_author(as(p.device));
-        break;
-    case Msg::WriteEnd:
-        w_.collect(as(p.device));
-        w_.set_author(as(kNodeDevice));
-        break;
+    case Msg::WriteEnd: break;
     case Msg::Create:
     case Msg::Destroy:
     case Msg::Parent:
@@ -174,7 +180,12 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     case Msg::Request: {
         uint64_t req = r.u64();
         r.u16();
-        request_in(p.device, req, r);
+        ReqOp op = ReqOp(r.u8());
+        Id target = r.id();
+        TypeId type = r.u32();
+        Id parent = r.id();
+        auto [data, size] = r.bytes();
+        if (!r.failed()) route(p.device, req, op, target, type, parent, data, size);
         break;
     }
     case Msg::Result: result_in(p, r); break;
@@ -197,7 +208,7 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
                 o.sums[b] = owned_sum(b, p.device);
                 o.dirty[b] = 0;
             }
-        for (uint32_t g = 0; g < kGroups; ++g) {
+        for (uint32_t g = 0; g < kGroups && !r.failed(); ++g) {
             uint64_t theirs = r.u64(), mine = 0;
             for (uint32_t k = 0; k < 256; ++k) mine += o.sums[g * 256 + k];
             if (theirs != mine) {
@@ -210,9 +221,10 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     }
     case Msg::GroupHashes: {
         uint32_t g = r.u32();
+        if (g >= kGroups) break;
         OwnedSums& o = owned(p.device);
         std::vector<uint32_t> want;
-        for (uint32_t k = 0; k < 256; ++k) {
+        for (uint32_t k = 0; k < 256 && !r.failed(); ++k) {
             uint32_t b = g * 256 + k;
             if (o.dirty[b]) {
                 o.sums[b] = owned_sum(b, p.device);
@@ -230,28 +242,40 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     }
     case Msg::BucketData: {
         uint32_t b = r.u32(), n = r.u32();
+        if (b >= kBuckets) break;
         std::vector<Id> got;
         w_.set_author(as(p.device));
         for (uint32_t i = 0; i < n && !r.failed(); ++i) {
             Reader peek = r;
-            if (owner_of(peek.id()) != p.device) {
+            Id id = peek.id();
+            bool mine = s_.alive(id) ? owner_of(id) == p.device : id.device() == p.device;
+            if (!mine) {
                 skip_element(r);
                 continue;
             }
+            bool fresh = !s_.alive(id);
             got.push_back(apply_element(w_, r));
-            index_.add(got.back());
+            if (fresh) index_.add(id);
+            p.held.set(id, true);
         }
-        std::vector<Id> stale;
+        w_.collect(as(p.device));
+        // Elements the device created and no longer has were deleted there; ones the node moved to it are re-sent,
+        // since the device may not have heard yet.
+        std::vector<Id> stale, resend;
         index_.each(b, w_, [&](Id id) {
-            if (owner_of(id) == p.device && std::find(got.begin(), got.end(), id) == got.end()) stale.push_back(id);
+            if (owner_of(id) != p.device || std::find(got.begin(), got.end(), id) != got.end()) return;
+            (moved_.count(id.v) ? resend : stale).push_back(id);
         });
         for (Id id : stale) s_.destroy(id);
         w_.collect(as(p.device));
         w_.set_author(as(kNodeDevice));
+        for (Id id : got) fix_authority(id);
+        for (Id id : resend) send_element(p, id);
         break;
     }
     case Msg::WantGroup: {
         uint32_t g = r.u32();
+        if (g >= kGroups) break;
         refresh_sums(p);
         p.out.begin(Msg::GroupHashes);
         p.out.w.u32(g);
@@ -262,7 +286,8 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     case Msg::WantBuckets: {
         uint32_t n = r.u32();
         for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-            uint32_t b = r.u32() % kBuckets;
+            uint32_t b = r.u32();
+            if (b >= kBuckets) continue;
             std::vector<Id> ids;
             index_.each(b, w_, [&](Id id) {
                 if (owner_of(id) != p.device && visible(p, id)) ids.push_back(id);
@@ -314,6 +339,12 @@ void Server::hello(Peer& p, Reader& r) {
         p.closed = true;
         return;
     }
+    // A reconnect replaces any older session of the same device, whose socket may still look open.
+    for (auto& other : peers_)
+        if (other.get() != &p && other->key == key && !other->closed) {
+            other->link->close();
+            other->closed = true;
+        }
     Id viewer;
     uint16_t device = 0, top = 0;
     std::vector<uint8_t> used(kMaxViewers, 0);
@@ -325,6 +356,7 @@ void Server::hello(Peer& p, Reader& r) {
         }
     });
     w_.query<const Viewer>().each([&](Id, const Viewer& v) { used[v.slot % kMaxViewers] = 1; });
+    bool fresh_pairing = !viewer;
     if (!viewer) {
         device = uint16_t(top + 1);
         uint16_t slot = 0;
@@ -332,13 +364,11 @@ void Server::hello(Peer& p, Reader& r) {
         w_.set_author(as(device));
         viewer = s_.create();
         Id conn = s_.create(viewer);
-        w_.set(viewer, Authority{device, 0, 0});
         w_.set(viewer, Viewer{device, slot});
         w_.set(viewer, Paired{key, conn, device});
         w_.collect(as(device));
         w_.set_author(as(kNodeDevice));
-        moved_[viewer.v] = Authority{device, 0, 0};
-        w_.set(conn, Connection{device, 1, 0, 0, w_.step_number()});
+        complete_move(viewer, device);
     }
     p.key = key;
     p.device = device;
@@ -352,7 +382,8 @@ void Server::hello(Peer& p, Reader& r) {
     w_.flush();
     w_.collect(as(kNodeDevice));
 
-    bool resume = last_run == run_;
+    // A device that comes back after a restart of its own keeps its own elements; only a first join gets them.
+    bool include_own = fresh_pairing || last_run == 0;
     uint64_t label = w_.step_number();
     p.out.begin(Msg::Welcome);
     p.out.w.u16(device);
@@ -360,40 +391,55 @@ void Server::hello(Peer& p, Reader& r) {
     p.out.w.u64(board_);
     p.out.w.u64(label);
     p.out.w.id(viewer);
-    p.out.w.u8(resume ? 1 : 0);
+    p.out.w.u8(last_run == run_ ? 1 : 0);
     p.out.end();
     for (TypeId t = 0; t < s_.type_count(); ++t) {
         p.out.begin(Msg::TypeDef);
         write_typedef(s_, t, p.out.w);
         p.out.end();
     }
-    send_snapshot(p, label);
+    p.types_sent = s_.type_count();
+    send_snapshot(p, label, include_own);
     auto q = queued_.find(device);
     if (q != queued_.end()) {
-        for (auto& frame : q->second) p.out.w.raw(frame.data(), frame.size());
+        for (auto& f : q->second) p.out.w.raw(f.frame.data(), f.frame.size());
         queued_.erase(q);
     }
 }
 
-// Everything the peer should hold, ancestors before children, as the state after step `label`.
-void Server::send_snapshot(Peer& p, uint64_t label) {
+// Everything the peer should hold, ancestors before children, as the state after step `label`. The hash sums of
+// what it holds from the node are built from the same pass, so nothing is rehashed later.
+void Server::send_snapshot(Peer& p, uint64_t label, bool include_own) {
     p.out.begin(Msg::StepBegin);
     p.out.w.u64(label);
     p.out.end();
-    std::vector<Id> roots;
+    std::fill(p.sums.begin(), p.sums.end(), 0);
+    std::fill(p.dirty.begin(), p.dirty.end(), 0);
+    std::vector<Id> stack;
     for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
         for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) {
             Id id = s_.tables[ti].ids[r];
-            if (!s_.parent(id)) roots.push_back(id);
+            if (!s_.parent(id)) stack.push_back(id);
         }
-    for (Id root : roots) send_subtree(p, root);
+    while (!stack.empty()) {
+        Id e = stack.back();
+        stack.pop_back();
+        if (!visible(p, e)) continue;
+        bool own = owner_of(e) == p.device;
+        if (own) p.held.set(e, true);
+        if (!own || include_own) {
+            size_t at = p.out.w.size();
+            send_element(p, e);
+            if (!own) p.sums[bucket_of(e)] += XXH3_64bits(p.out.w.buf().data() + at + 5, p.out.w.size() - at - 5);
+        }
+        for (Id c : s_.kids(e)) stack.push_back(c);
+    }
     p.out.begin(Msg::StepEnd);
     p.out.w.u64(label);
     p.out.end();
     p.out.begin(Msg::Joined);
     p.out.w.u64(label);
     p.out.end();
-    std::fill(p.dirty.begin(), p.dirty.end(), 1);
 }
 
 void Server::send_element(Peer& p, Id id) {
@@ -409,18 +455,18 @@ void Server::send_subtree(Peer& p, Id id) {
         Id e = stack.back();
         stack.pop_back();
         if (!visible(p, e)) continue;
-        send_element(p, e);
-        auto kids = s_.kids(e);
-        for (size_t i = kids.size(); i-- > 0;) stack.push_back(kids[i]);
+        if (owner_of(e) != p.device) send_element(p, e);
+        for (Id c : s_.kids(e)) stack.push_back(c);
     }
 }
 
+// The peer's own elements stay with it even when hidden; only what it holds from others goes.
 void Server::hide_subtree(Peer& p, Id id) {
     std::vector<Id> order{id};
     for (size_t i = 0; i < order.size(); ++i)
         for (Id c : s_.kids(order[i])) order.push_back(c);
     for (size_t i = order.size(); i-- > 0;) {
-        if (!p.held.has(order[i])) continue;
+        if (!p.held.has(order[i]) || owner_of(order[i]) == p.device) continue;
         p.out.begin(Msg::Destroy);
         p.out.w.id(order[i]);
         p.out.end();
@@ -441,29 +487,52 @@ void Server::send_set(Peer& p, Id id, TypeId t) {
     p.out.end();
 }
 
+// Only the node writes Authority: whatever a device sends, the element ends up with the node's view of it.
+void Server::fix_authority(Id id) {
+    if (!s_.alive(id)) return;
+    auto it = moved_.find(id.v);
+    const Authority* have = w_.get<Authority>(id);
+    if (it == moved_.end()) {
+        if (have) w_.remove<Authority>(id);
+    } else if (!have || std::memcmp(have, &it->second, sizeof(Authority)) != 0) {
+        w_.set(id, it->second);
+    }
+    w_.collect(as(kNodeDevice));
+}
+
+// A write from a device that no longer owns the element (it moved while the write was in flight, or while the
+// device was offline) becomes a request to the current owner.
 void Server::apply_op(Peer& p, Msg kind, Reader& r) {
     if (kind == Msg::Create) {
         Reader peek = r;
         Id id = peek.id();
-        if (id.device() != p.device || (s_.alive(id) && owner_of(id) != p.device)) return;
+        bool mine = s_.alive(id) ? owner_of(id) == p.device : id.device() == p.device;
+        if (!mine) {
+            skip_element(r);
+            return;
+        }
         bool fresh = !s_.alive(id);
         apply_element(w_, r);
         if (fresh) index_.add(id);
+        p.held.set(id, true);
+        w_.collect(as(p.device));
+        fix_authority(id);
+        w_.set_author(as(p.device));
         return;
     }
     Id id = r.id();
     if (!s_.alive(id)) return;
+    Authority a = authority_of(w_, id);
     if (kind == Msg::Destroy) {
         uint32_t number = r.u32();
-        Authority a = authority_of(w_, id);
         if (a.device == p.device && a.number == number) s_.destroy(id);
+        else route(p.device, 0, ReqOp::Destroy, id, kNoType, Id{}, nullptr, 0);
         return;
     }
     if (kind == Msg::Parent) {
         uint32_t number = r.u32();
         Id parent = r.id();
-        Authority a = authority_of(w_, id);
-        if (a.device != p.device || a.number != number) return;
+        if (a.device != p.device || a.number != number) return route(p.device, 0, ReqOp::Parent, id, kNoType, parent, nullptr, 0);
         if (!s_.set_parent(id, s_.alive(parent) ? parent : Id{})) {
             p.out.begin(Msg::Parent);
             p.out.w.id(id);
@@ -474,19 +543,20 @@ void Server::apply_op(Peer& p, Msg kind, Reader& r) {
     }
     TypeId t = r.u32();
     uint32_t number = r.u32();
-    Authority a = authority_of(w_, id);
-    if (a.device != p.device || a.number != number || t >= s_.meta.n || !synced(s_, t) || t == w_.type<Authority>()) return;
+    if (t >= s_.meta.n || !synced(s_, t) || t == t_auth_) return;
     if (kind == Msg::Remove) {
-        s_.remove(id, t);
+        if (a.device == p.device && a.number == number) s_.remove(id, t);
+        else route(p.device, 0, ReqOp::Remove, id, t, Id{}, nullptr, 0);
         return;
     }
     auto [data, size] = r.bytes();
     if (r.failed() || size != s_.meta[t].size) return;
-    s_.add(id, t, size ? data : nullptr);
+    if (a.device == p.device && a.number == number) s_.add(id, t, size ? data : nullptr);
+    else route(p.device, 0, ReqOp::Set, id, t, Id{}, data, size);
 }
 
 void Server::reply(uint16_t requester, uint64_t req, Status st) {
-    if (requester == kNodeDevice) return;
+    if (requester == kNodeDevice || !req) return;
     Peer* q = peer_of(requester);
     if (!q) return;
     q->out.begin(Msg::Result);
@@ -496,25 +566,19 @@ void Server::reply(uint16_t requester, uint64_t req, Status st) {
     q->out.end();
 }
 
-void Server::request_in(uint16_t requester, uint64_t req, Reader& r) {
-    ReqOp op = ReqOp(r.u8());
-    Id target = r.id();
-    TypeId type = r.u32();
-    Id parent = r.id();
-    auto [data, size] = r.bytes();
-    if (r.failed()) return;
+void Server::route(uint16_t requester, uint64_t req, ReqOp op, Id target, TypeId type, Id parent, const std::byte* data, size_t size) {
     if (!s_.alive(target)) return reply(requester, req, Status::Gone);
+    if (op == ReqOp::Set && (type >= s_.meta.n || type == t_auth_ || !synced(s_, type) || size != s_.meta[type].size))
+        return reply(requester, req, Status::Refused);
     uint16_t owner = owner_of(target);
+    if (owner == requester) return reply(requester, req, Status::Refused);
     if (owner != kNodeDevice) return request_to_owner(owner, requester, req, op, target, type, parent, data, size);
     RequestView v{requester, op, target, type, parent, data, size};
     bool ok = !request_policy || request_policy(w_, v);
     if (ok) {
         w_.set_author(as(requester));
         switch (op) {
-        case ReqOp::Set:
-            if (type < s_.meta.n && size == s_.meta[type].size && synced(s_, type)) s_.add(target, type, size ? data : nullptr);
-            else ok = false;
-            break;
+        case ReqOp::Set: s_.add(target, type, size ? data : nullptr); break;
         case ReqOp::Remove: s_.remove(target, type); break;
         case ReqOp::Destroy: s_.destroy(target); break;
         case ReqOp::Parent: ok = s_.set_parent(target, s_.alive(parent) ? parent : Id{}); break;
@@ -530,6 +594,7 @@ void Server::request_in(uint16_t requester, uint64_t req, Reader& r) {
             if (s_.alive(target) && visible(*q, target)) send_element(*q, target);
 }
 
+// Requests for an owner that is offline wait for it; a newer write of the same component replaces an older one.
 void Server::request_to_owner(uint16_t owner, uint16_t requester, uint64_t req, ReqOp op, Id target, TypeId type, Id parent,
                               const std::byte* data, size_t size) {
     uint64_t fid = next_forward_++;
@@ -544,8 +609,19 @@ void Server::request_to_owner(uint16_t owner, uint16_t requester, uint64_t req, 
     f.w.id(parent);
     f.w.bytes(data, size);
     f.end();
-    if (Peer* q = peer_of(owner)) q->out.w.raw(f.w.buf().data(), f.w.size());
-    else queued_[owner].push_back(f.w.buf());
+    if (Peer* q = peer_of(owner)) {
+        q->out.w.raw(f.w.buf().data(), f.w.size());
+        return;
+    }
+    auto& list = queued_[owner];
+    uint64_t key = op == ReqOp::Set ? target.v * 31 + type + 1 : 0;
+    if (key)
+        for (Queued& q : list)
+            if (q.key == key) {
+                q.frame = f.w.buf();
+                return;
+            }
+    if (list.size() < kQueueLimit) list.push_back({key, f.w.buf()});
 }
 
 void Server::result_in(Peer& p, Reader& r) {
@@ -593,21 +669,27 @@ void Server::take(Id id, uint16_t device) {
 
 void Server::complete_move(Id id, uint16_t to) {
     Authority a = authority_of(w_, id);
+    auth_prev_.emplace(id.v, a.device);
     a.device = to;
     a.number += 1;
+    w_.set_author(as(kNodeDevice));
     w_.set(id, a);
+    w_.collect(as(kNodeDevice));
     moved_[id.v] = a;
 }
 
-void Server::disconnect(Peer& p) {
-    if (p.closed) return;
+// Runs between steps: the device is gone, so its presence goes, its pending moves and requests are answered, and
+// its connection element says so.
+void Server::cleanup(Peer& p) {
     p.closed = true;
-    if (!p.live) return;
+    p.link->close();
+    if (!p.live || peer_of(p.device)) return;
     if (s_.alive(p.conn)) {
         Connection c = *w_.get<Connection>(p.conn);
         c.connected = 0;
         c.last_seen_step = w_.step_number();
         w_.set(p.conn, c);
+        w_.collect(as(kNodeDevice));
     }
     std::vector<Id> transient;
     w_.query<const Transient>().each([&](Id id, const Transient&) {
@@ -617,27 +699,55 @@ void Server::disconnect(Peer& p) {
     for (Id id : transient) s_.destroy(id);
     w_.collect(as(p.device));
     w_.set_author(as(kNodeDevice));
+    for (auto it = moving_.begin(); it != moving_.end();)
+        it = owner_of(Id(it->first)) == p.device ? moving_.erase(it) : std::next(it);
+    std::vector<uint64_t> lost;
+    for (auto& [fid, f] : forwards_)
+        if (s_.alive(f.target) && owner_of(f.target) == p.device) lost.push_back(fid);
+    for (uint64_t fid : lost) {
+        Forward f = forwards_[fid];
+        forwards_.erase(fid);
+        reply(f.requester, f.req, Status::Refused);
+    }
 }
 
 void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     uint64_t label = w_.step_number() + 1;
-    TypeId t_auth = t_auth_, t_over = t_over_;
+    created_.clear();
+    reverts_.clear();
     for (const LoggedOp& lo : ops) {
         const StructOp& op = lo.op;
-        if (op.op == Op::Create) index_.add(op.id);
-        if (op.op == Op::Add && op.type == t_over)
-            if (const OverrideOf* o = w_.get<OverrideOf>(op.id)) overrides_[{o->target.v, o->slot}] = op.id;
-        if ((op.op == Op::Remove && op.type == t_over) || op.op == Op::Destroy)
-            for (auto it = overrides_.begin(); it != overrides_.end();)
-                it = it->second == op.id ? overrides_.erase(it) : std::next(it);
-        if (op.op == Op::Remove && op.type == t_auth) moved_.erase(op.id.v);
+        if (op.op == Op::Create) {
+            index_.add(op.id);
+            created_.set(op.id, true);
+        }
+        if (op.op == Op::Add && op.type == t_over_)
+            if (const OverrideOf* o = w_.get<OverrideOf>(op.id)) {
+                overrides_[{o->target.v, o->slot}] = op.id;
+                override_key_[op.id.v] = {o->target.v, o->slot};
+            }
+        if ((op.op == Op::Remove && op.type == t_over_) || op.op == Op::Destroy) {
+            auto it = override_key_.find(op.id.v);
+            if (it != override_key_.end()) {
+                overrides_.erase(it->second);
+                reverts_.push_back({Id(it->second.first), it->second.second});
+                mark_dirty(Id(it->second.first));
+                override_key_.erase(it);
+            }
+        }
+        if (op.op == Op::Remove && op.type == t_auth_) moved_.erase(op.id.v);
+        if (op.op == Op::Destroy) {
+            moved_.erase(op.id.v);
+            for (auto& pp : peers_) pp->live_due.erase(op.id.v);
+        }
         mark_dirty(op.id);
     }
     for (const Change& c : changes) {
-        if (c.type == t_auth)
+        if (c.type == t_auth_)
             if (const Authority* a = w_.get<Authority>(c.id)) moved_[c.id.v] = *a;
         mark_dirty(c.id);
-        if (const OverrideOf* o = w_.get<OverrideOf>(c.id)) mark_dirty(o->target);
+        auto ov = override_key_.find(c.id.v);
+        if (ov != override_key_.end()) mark_dirty(Id(ov->second.first));
     }
 
     // The node's own writes to elements another device owns become requests to that owner.
@@ -648,14 +758,15 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         if (owner == kNodeDevice) continue;
         if (lo.op.op == Op::Destroy) request_to_owner(owner, kNodeDevice, 0, ReqOp::Destroy, id, kNoType, Id{}, nullptr, 0);
         else if (lo.op.op == Op::Parent) request_to_owner(owner, kNodeDevice, 0, ReqOp::Parent, id, kNoType, lo.op.other, nullptr, 0);
-        else if (lo.op.op == Op::Remove && synced(s_, lo.op.type))
+        else if (lo.op.op == Op::Remove && synced(s_, lo.op.type) && lo.op.type != t_auth_)
             request_to_owner(owner, kNodeDevice, 0, ReqOp::Remove, id, lo.op.type, Id{}, nullptr, 0);
     }
     for (const Change& c : changes) {
-        if (c.author.device != kNodeDevice || c.type == t_auth || !synced(s_, c.type)) continue;
+        if (c.author.device != kNodeDevice || c.type == t_auth_ || !synced(s_, c.type)) continue;
         uint16_t owner = owner_of(c.id);
         if (owner == kNodeDevice) continue;
-        if (const void* v = s_.get(c.id, c.type)) request_to_owner(owner, kNodeDevice, 0, ReqOp::Set, c.id, c.type, Id{}, static_cast<const std::byte*>(v), s_.meta[c.type].size);
+        if (const void* v = s_.get(c.id, c.type))
+            request_to_owner(owner, kNodeDevice, 0, ReqOp::Set, c.id, c.type, Id{}, static_cast<const std::byte*>(v), s_.meta[c.type].size);
     }
 
     ++steps_;
@@ -665,18 +776,24 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     if (summary) payloads.sweep(w_.step_number(), payload_grace);
     for (auto& pp : peers_) {
         Peer& p = *pp;
-        if (!p.live || p.closed) continue;
+        if (!p.live || p.closed || p.dead) continue;
+        for (TypeId t = TypeId(p.types_sent); t < s_.type_count(); ++t) {
+            p.out.begin(Msg::TypeDef);
+            write_typedef(s_, t, p.out.w);
+            p.out.end();
+        }
+        p.types_sent = s_.type_count();
         stream_step(p, label, changes, ops, tick, summary);
         if (!p.out.w.size()) continue;
-        if (!p.link->send(p.out.w.buf().data(), p.out.w.size())) disconnect(p);
+        if (!p.link->send(p.out.w.buf().data(), p.out.w.size())) p.dead = true;
         p.out.w.clear();
     }
+    auth_prev_.clear();
 }
 
 // The owner of an element decides its state: the node never streams other writes to it, only requests (sent
-// separately) and authority changes.
+// separately) and authority changes, which always reach both the old and the new owner.
 void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool tick, bool summary) {
-    TypeId t_aud = t_aud_, t_auth = t_auth_, t_live = t_live_, t_tr = t_tr_;
     p.out.begin(Msg::StepBegin);
     p.out.w.u64(label);
     p.out.end();
@@ -698,7 +815,7 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
             }
             break;
         case Op::Parent:
-            if (!s_.alive(id)) break;
+            if (!s_.alive(id) || created_.has(id)) break;
             if (p.held.has(id)) {
                 if (!visible(p, id)) hide_subtree(p, id);
                 else {
@@ -714,13 +831,13 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
         case Op::Add:
         case Op::Remove:
             if (!s_.alive(id)) break;
-            if (op.type == t_aud) {
+            if (op.type == t_aud_) {
                 bool vis = visible(p, id);
                 if (p.held.has(id) && !vis) hide_subtree(p, id);
                 else if (!p.held.has(id) && vis) send_subtree(p, id);
                 break;
             }
-            if (!p.held.has(id) || !synced(s_, op.type)) break;
+            if (!p.held.has(id) || !synced(s_, op.type) || op.type == t_auth_ || created_.has(id)) break;
             if (op.op == Op::Add) send_set(p, id, op.type);
             else {
                 p.out.begin(Msg::Remove);
@@ -732,27 +849,32 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
             break;
         }
     }
+    for (auto [target, slot] : reverts_)
+        if (slot == p.slot && p.held.has(target) && s_.alive(target)) send_element(p, target);
     for (const Change& c : changes) {
-        if (c.author.device == p.device || !s_.alive(c.id)) continue;
-        if (c.type == t_aud) {
+        if (!s_.alive(c.id)) continue;
+        if (c.type == t_auth_) {
+            auto prev = auth_prev_.find(c.id.v);
+            bool involved = owner_of(c.id) == p.device || (prev != auth_prev_.end() && prev->second == p.device);
+            if (p.held.has(c.id)) send_set(p, c.id, c.type);
+            else if (involved) send_element(p, c.id);
+            continue;
+        }
+        if (c.author.device == p.device) continue;
+        if (c.type == t_aud_) {
             bool vis = visible(p, c.id);
             if (p.held.has(c.id) && !vis) hide_subtree(p, c.id);
             else if (!p.held.has(c.id) && vis) send_subtree(p, c.id);
             continue;
         }
-        if (!synced(s_, c.type)) continue;
+        if (!synced(s_, c.type) || created_.has(c.id)) continue;
         Id target = c.id;
-        if (const OverrideOf* o = w_.get<OverrideOf>(c.id)) {
-            if (o->slot != p.slot) continue;
-            target = o->target;
+        if (auto ov = override_key_.find(c.id.v); ov != override_key_.end()) {
+            if (ov->second.second != p.slot) continue;
+            target = Id(ov->second.first);
         }
-        if (!p.held.has(target) || !s_.get(target, c.type)) continue;
-        if (c.type == t_auth) {
-            send_set(p, target, c.type);
-            continue;
-        }
-        if (owner_of(target) == p.device) continue;
-        if (s_.has(target, t_live) || s_.has(target, t_tr)) p.live_pending.push_back({target, c.type});
+        if (!p.held.has(target) || !s_.get(target, c.type) || owner_of(target) == p.device) continue;
+        if (s_.has(target, t_live_) || s_.has(target, t_tr_)) p.live_pending.push_back({target, c.type});
         else p.deferred.push_back({target, c.type});
     }
     auto flush = [&](std::vector<std::pair<Id, TypeId>>& list, bool rate_limited) {
@@ -760,7 +882,7 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
         list.erase(std::unique(list.begin(), list.end()), list.end());
         std::vector<std::pair<Id, TypeId>> later;
         for (auto [id, t] : list) {
-            if (!p.held.has(id) || !s_.alive(id)) continue;
+            if (!p.held.has(id) || !s_.alive(id) || owner_of(id) == p.device) continue;
             if (rate_limited) {
                 uint64_t& due = p.live_due[id.v];
                 if (due > label) {

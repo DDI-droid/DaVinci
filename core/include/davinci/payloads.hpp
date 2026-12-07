@@ -27,10 +27,14 @@ template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
     }
 }
 
-// Heavy data (stroke outlines, meshes, images) stored once by content hash. Components refer to it through Hash128
-// fields; track() counts those references from the world's changes, and sweep() frees what nothing refers to.
+// Heavy data stored once by content hash, refcounted from components' Hash128 fields.
 class Payloads {
 public:
+    Payloads() = default;
+    ~Payloads();
+    Payloads(const Payloads&) = delete;
+    Payloads& operator=(const Payloads&) = delete;
+
     Hash128 put(const void* data, size_t n, uint64_t step = 0);
     const std::vector<std::byte>* get(Hash128 h) const;
     // Like get, but loads from `backing` (such as the board's payload files) when the payload is not in memory.
@@ -61,6 +65,8 @@ private:
     std::unordered_map<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
     std::vector<uint8_t> has_hash_fields_;
     size_t bytes_ = 0;
+    World* tracked_ = nullptr;
+    uint64_t hook_ = 0;
 };
 
 } // namespace dv

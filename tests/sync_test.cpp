@@ -1,6 +1,9 @@
 // One node and three iPads in one process, linked in memory: the multi-device scenarios from the design.
 #include <doctest/doctest.h>
 
+#include <chrono>
+#include <thread>
+
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
@@ -292,20 +295,22 @@ TEST_CASE("sync: an iPad joins over TCP") {
     auto link = tcp_connect("127.0.0.1", listener->port());
     REQUIRE(link);
     client.connect(std::move(link));
-    for (int i = 0; i < 200 && !client.joined(); ++i) {
-        if (auto l = listener->accept()) server.attach(std::move(l));
-        node->step();
-        ipad->step();
-    }
+    auto pump_until = [&](auto done) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            if (auto l = listener->accept()) server.attach(std::move(l));
+            node->step();
+            ipad->step();
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    };
+    pump_until([&] { return client.joined(); });
     REQUIRE(client.joined());
     REQUIRE(ipad->alive(ball));
     CHECK(ipad->get<st::Ball>(ball)->pos.x == 4);
     Id mine = ipad->create();
     ipad->set(mine, st::Ball{{1, 1}});
-    for (int i = 0; i < 50 && !node->alive(mine); ++i) {
-        node->step();
-        ipad->step();
-    }
+    pump_until([&] { return node->alive(mine); });
     CHECK(node->alive(mine));
 }
 

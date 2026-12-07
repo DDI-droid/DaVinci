@@ -5,6 +5,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -30,7 +31,6 @@ void configure(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 }
 
-// Bytes the kernel would not take yet wait in `pending_` and go out on the next send or recv.
 class TcpLink : public Link {
 public:
     explicit TcpLink(int fd) : fd_(fd) { configure(fd_); }
@@ -38,6 +38,10 @@ public:
 
     bool send(const std::byte* p, size_t n) override {
         if (fd_ < 0) return false;
+        if (pending_.size() - head_ + n > kMaxUnsent) {
+            close();
+            return false;
+        }
         pending_.insert(pending_.end(), p, p + n);
         drain();
         return fd_ >= 0;
@@ -61,31 +65,49 @@ public:
         if (fd_ >= 0) ::close(fd_);
         fd_ = -1;
         pending_.clear();
+        head_ = 0;
     }
 
 private:
     void drain() {
-        size_t off = 0;
-        while (fd_ >= 0 && off < pending_.size()) {
-            ssize_t put = ::send(fd_, pending_.data() + off, pending_.size() - off, kSendFlags);
+        while (fd_ >= 0 && head_ < pending_.size()) {
+            ssize_t put = ::send(fd_, pending_.data() + head_, pending_.size() - head_, kSendFlags);
             if (put > 0) {
-                off += size_t(put);
+                head_ += size_t(put);
                 continue;
             }
             if (put < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
             close();
             return;
         }
-        pending_.erase(pending_.begin(), pending_.begin() + long(off));
+        if (head_ == pending_.size()) {
+            pending_.clear();
+            head_ = 0;
+        } else if (head_ > pending_.size() / 2) {
+            pending_.erase(pending_.begin(), pending_.begin() + long(head_));
+            head_ = 0;
+        }
     }
 
     int fd_;
     std::vector<std::byte> pending_;
+    size_t head_ = 0;
 };
+
+bool connect_within(int fd, const sockaddr* addr, socklen_t len, int timeout_ms) {
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    if (::connect(fd, addr, len) == 0) return true;
+    if (errno != EINPROGRESS) return false;
+    pollfd p{fd, POLLOUT, 0};
+    if (poll(&p, 1, timeout_ms) != 1) return false;
+    int err = 0;
+    socklen_t n = sizeof(err);
+    return getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) == 0 && err == 0;
+}
 
 } // namespace
 
-std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port) {
+std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port, int timeout_ms) {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -95,7 +117,7 @@ std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port) {
     for (addrinfo* a = res; a; a = a->ai_next) {
         fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) continue;
-        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
+        if (connect_within(fd, a->ai_addr, a->ai_addrlen, timeout_ms)) break;
         ::close(fd);
         fd = -1;
     }

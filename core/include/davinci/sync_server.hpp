@@ -43,6 +43,8 @@ class Server {
 public:
     Server(World& w, uint64_t board_id, Timing timing = {});
     ~Server();
+    Server(const Server&) = delete;
+    Server& operator=(const Server&) = delete;
     void attach(std::unique_ptr<Link> link);
     // Moves authority of id to device: at once if the node owns it, else after the owner releases it.
     void move(Id id, uint16_t device);
@@ -72,19 +74,24 @@ private:
         std::vector<uint64_t> sums;
         std::vector<uint8_t> dirty;
     };
+    struct Queued {
+        uint64_t key;
+        std::vector<std::byte> frame;
+    };
 
     void step_begin();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void handle(Peer& p, Msg kind, Reader& r);
     void hello(Peer& p, Reader& r);
     void apply_op(Peer& p, Msg kind, Reader& r);
-    void request_in(uint16_t requester, uint64_t req, Reader& r);
+    void route(uint16_t requester, uint64_t req, ReqOp op, Id target, TypeId type, Id parent, const std::byte* data, size_t size);
     void request_to_owner(uint16_t owner, uint16_t requester, uint64_t req, ReqOp op, Id target, TypeId type, Id parent, const std::byte* data,
                           size_t size);
     void result_in(Peer& p, Reader& r);
     void reply(uint16_t requester, uint64_t req, Status st);
     void complete_move(Id id, uint16_t to);
-    void disconnect(Peer& p);
+    void fix_authority(Id id);
+    void cleanup(Peer& p);
     void stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool tick, bool summary);
     void send_element(Peer& p, Id id);
     void send_subtree(Peer& p, Id id);
@@ -99,7 +106,7 @@ private:
     void refresh_sums(Peer& p);
     Peer* peer_of(uint16_t device);
     void mark_dirty(Id id);
-    void send_snapshot(Peer& p, uint64_t label);
+    void send_snapshot(Peer& p, uint64_t label, bool include_own);
 
     World& w_;
     Store& s_;
@@ -108,14 +115,19 @@ private:
     std::vector<std::unique_ptr<Peer>> peers_;
     BucketIndex index_;
     std::map<std::pair<uint64_t, uint16_t>, Id> overrides_;
+    std::unordered_map<uint64_t, std::pair<uint64_t, uint16_t>> override_key_;
+    std::vector<std::pair<Id, uint16_t>> reverts_;
     std::unordered_map<uint64_t, Authority> moved_;
+    std::unordered_map<uint64_t, uint16_t> auth_prev_;
     std::unordered_map<uint64_t, Forward> forwards_;
     std::unordered_map<uint64_t, uint16_t> moving_;
     std::unordered_map<uint16_t, OwnedSums> owned_;
-    std::unordered_map<uint16_t, std::vector<std::vector<std::byte>>> queued_;
+    std::unordered_map<uint16_t, std::vector<Queued>> queued_;
+    IdSet created_;
     uint64_t next_forward_ = 1;
     uint32_t steps_ = 0, ticks_ = 0;
     TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType, t_tr_ = kNoType;
+    uint64_t hook_begin_ = 0, hook_publish_ = 0;
     Writer scratch_;
 };
 

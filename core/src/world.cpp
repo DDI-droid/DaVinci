@@ -148,6 +148,17 @@ void World::enable_system(const std::string& name, bool on) {
         if (s->name == name) s->enabled = on;
 }
 
+void World::remove_hook(uint64_t id) {
+    for (auto& [hid, fn] : step_begin_)
+        if (hid == id) fn = nullptr;
+    for (auto& [hid, fn] : publish_)
+        if (hid == id) fn = nullptr;
+}
+
+void World::remove_system(const std::string& name) {
+    systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == name; }), systems_.end());
+}
+
 bool World::has_system(const std::string& name) const {
     for (auto& s : systems_)
         if (s->name == name) return true;
@@ -175,8 +186,8 @@ void World::step() {
     // Changes made since the last step belong to the world's own author, before any hook applies others' changes.
     collect(base);
     for (size_t i = 0; i < step_begin_.size(); ++i) {
-        HookFn h = step_begin_[i];
-        h(*this);
+        HookFn h = step_begin_[i].second;
+        if (h) h(*this);
     }
     author_ = base;
     collect(base);
@@ -197,8 +208,8 @@ void World::step() {
     dispatch_observers();
     author_ = base;
     for (size_t i = 0; i < publish_.size(); ++i) {
-        PublishFn p = publish_[i];
-        p(*this, changes_, ops_);
+        PublishFn p = publish_[i].second;
+        if (p) p(*this, changes_, ops_);
     }
     changes_.clear();
     ops_.clear();

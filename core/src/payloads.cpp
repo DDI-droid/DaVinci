@@ -69,8 +69,14 @@ size_t Payloads::sweep(uint64_t step, uint64_t grace) {
     return freed;
 }
 
+Payloads::~Payloads() {
+    if (tracked_) tracked_->remove_hook(hook_);
+}
+
 void Payloads::track(World& w) {
-    w.on_publish([this](World& wd, std::span<const Change> c, std::span<const LoggedOp> o) { observe(wd, c, o); });
+    if (tracked_) tracked_->remove_hook(hook_);
+    tracked_ = &w;
+    hook_ = w.on_publish([this](World& wd, std::span<const Change> c, std::span<const LoggedOp> o) { observe(wd, c, o); });
 }
 
 void Payloads::observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops) {

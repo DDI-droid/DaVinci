@@ -6,12 +6,14 @@
 
 namespace dv::sync {
 
-// The iPad end. Installs itself in the world's step: the node's steps are applied at the start of each local step,
-// and local changes go out at publish: writes for elements this iPad owns, requests for the rest.
+// The iPad end: applies node steps at step begin, sends writes (owned) and requests (others) at publish.
 class Client {
 public:
-    // The world must be empty and created for this purpose; it takes the board's registry from the node.
+    // The world must be empty; it takes the board's registry from the node.
     Client(World& w, uint64_t device_key, Timing timing = {});
+    ~Client();
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
     // First connection, or a new one after the link dropped. Changes made while offline go out after joining.
     void connect(std::unique_ptr<Link> link);
     // Drops the connection; the iPad keeps working and its changes wait in the outbox.
@@ -40,9 +42,14 @@ private:
     void apply_remote(Msg kind, Reader& r);
     void request_in(Reader& r);
     void send_request(ReqOp op, Id target, TypeId type, Id parent, const void* data, size_t size, uint64_t req);
+    void send_set(Id id, TypeId t);
+    void send_releases();
     void write_op_begin();
+    void write_op_end();
     void flush_out();
     uint16_t owner_of(Id id) const;
+    uint32_t number_of(Id id) const;
+    uint16_t incoming_owner(Reader peek) const;
     uint64_t held_sum(uint32_t b);
     uint64_t owned_sum(uint32_t b);
     void mark_dirty(Id id);
@@ -67,6 +74,8 @@ private:
     std::unordered_map<uint64_t, Status> results_;
     std::unordered_map<uint64_t, uint64_t> live_due_;
     std::vector<std::pair<Id, TypeId>> deferred_, live_pending_;
+    std::vector<std::pair<Id, uint32_t>> releases_;
+    uint64_t hook_begin_ = 0, hook_publish_ = 0;
     std::unordered_map<Hash128, bool, Hash128Hash> uploaded_;
     void upload(Id id, TypeId t);
     std::vector<uint64_t> held_sums_ = std::vector<uint64_t>(kBuckets, 0), owned_sums_ = std::vector<uint64_t>(kBuckets, 0);

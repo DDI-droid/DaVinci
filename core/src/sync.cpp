@@ -8,7 +8,7 @@ namespace dv {
 
 void register_framework(World& w) {
     w.component<Placement>(Storage::Table);
-    w.component<Authority>(Storage::Sparse);
+    w.component<Authority>(Storage::Sparse, kTypeNoCopy);
     w.component<LogicOn>(Storage::Sparse);
     w.component<RenderOn>(Storage::Sparse);
     w.component<Viewer>(Storage::Sparse);

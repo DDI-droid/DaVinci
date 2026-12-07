@@ -600,6 +600,7 @@ Id Store::copy(Id src, Id parent, Id root) {
             for (size_t pi = 0; pi < pools.n; ++pi)
                 if (pool_get(pools[pi], s)) comps.push_back(pools[pi].type);
         for (TypeId t : comps) {
+            if (types[t].flags & kTypeNoCopy) continue;
             const void* v = get(s, t);
             if (meta[t].size) v = tmp.hold(v, meta[t].size);
             void* d = add(n, t, v);

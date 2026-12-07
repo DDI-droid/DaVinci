@@ -212,10 +212,11 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Payloa
             if (s.has(id, t_transient_) || s.has(id, t_notsaved_)) unsaved_.set(id, true);
         }
     snapshot_now();
-    w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+    hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
 Saver::~Saver() {
+    w_.remove_hook(hook_);
     flush();
     if (journal_ >= 0) ::close(journal_);
 }
@@ -225,8 +226,12 @@ bool Saver::saved_element(Id id) const { return !unsaved_.has(id); }
 void Saver::store_payloads(Id id, TypeId t) {
     if (!payloads_) return;
     for_each_hash(w_.store(), id, t, [&](Hash128 h) {
+        if (stored_.count(h)) return;
         std::string path = payload_path(dir_, h);
-        if (access(path.c_str(), F_OK) == 0) return;
+        if (access(path.c_str(), F_OK) == 0) {
+            stored_.insert(h);
+            return;
+        }
         const auto* data = payloads_->get(h);
         if (!data) return;
         std::string tmp = path + ".tmp";
@@ -234,7 +239,7 @@ void Saver::store_payloads(Id id, TypeId t) {
         if (fd < 0) return;
         bool ok = write_all(fd, data->data(), data->size());
         ::close(fd);
-        if (ok) ::rename(tmp.c_str(), path.c_str());
+        if (ok && ::rename(tmp.c_str(), path.c_str()) == 0) stored_.insert(h);
     });
 }
 

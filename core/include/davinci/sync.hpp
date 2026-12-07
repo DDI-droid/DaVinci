@@ -77,6 +77,10 @@ template <class F> void each_frame(std::vector<std::byte>& buf, F&& f) {
     while (buf.size() - off >= 5) {
         uint32_t len;
         std::memcpy(&len, buf.data() + off, 4);
+        if (len == 0) {
+            off += 4;
+            continue;
+        }
         if (buf.size() - off - 4 < len) break;
         Msg kind = Msg(uint8_t(buf[off + 4]));
         Reader r(buf.data() + off + 5, len - 1);

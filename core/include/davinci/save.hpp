@@ -2,12 +2,12 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_set>
 
 #include "davinci/payloads.hpp"
 #include "davinci/sync.hpp"
 
-// The board on disk: a snapshot every so often, and a journal of every step since it. Loading takes the last
-// snapshot and replays its journal; the journal is also the change history agents read.
+// The board on disk: periodic snapshots plus a per-step journal, which is also the history agents read.
 namespace dv::save {
 
 // Elements carrying this are not saved (scratch data); Transient elements are never saved either.
@@ -49,6 +49,8 @@ public:
     // Saves w into dir from now on: installs a publish hook and writes a first snapshot.
     Saver(World& w, std::string dir, uint64_t board_id, Config config = {}, Payloads* payloads = nullptr);
     ~Saver();
+    Saver(const Saver&) = delete;
+    Saver& operator=(const Saver&) = delete;
     void snapshot_now();
     void flush();
     const std::string& dir() const { return dir_; }
@@ -69,6 +71,8 @@ private:
     size_t types_written_ = 0;
     sync::IdSet unsaved_;
     TypeId t_transient_ = kNoType, t_notsaved_ = kNoType;
+    std::unordered_set<Hash128, Hash128Hash> stored_;
+    uint64_t hook_ = 0;
 };
 
 struct Loaded {

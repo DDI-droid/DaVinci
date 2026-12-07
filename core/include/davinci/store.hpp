@@ -16,6 +16,8 @@ enum TypeFlag : uint32_t {
     kTypeNoSync = 2,
     kTypeNoSave = 4,
     kTypeRetired = 8,
+    // Not carried over when an element is copied (e.g. who owns the original).
+    kTypeNoCopy = 16,
 };
 
 struct FieldInfo {
