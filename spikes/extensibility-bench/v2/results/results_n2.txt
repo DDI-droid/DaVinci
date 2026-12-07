@@ -1,0 +1,111 @@
+bash: line 16: 1184803 Segmentation fault      timeout 60 $R bin/bench_interp crash $c 2> /dev/null
+users,  load average: 0.80, 1.17, 0.83
+               total        used        free      shared  buff/cache   available
+Mem:          124546       73789       25440        7342       34425       50756
+TICK aot-gcc-O2     ticks=100 p50=40.607ms p99=41.153ms mean=40.645ms checksum5=9914929.4469
+TICK aot-gcc-O0     ticks=20 p50=112.865ms p99=117.590ms mean=113.760ms checksum5=9914929.4471
+IR as handed to JIT (O0): dv_tick allocas=23 insts=256 optnone=1
+compile (parse+jit+lookup)=15.1ms
+TICK jit-O0         ticks=30 p50=129.267ms p99=134.445ms mean=129.632ms checksum5=9914929.4574
+IR as handed to JIT (O2): dv_tick allocas=0 insts=91 optnone=0
+compile (parse+jit+lookup)=10.8ms
+TICK jit-O2         ticks=100 p50=14.914ms p99=15.007ms mean=14.918ms checksum5=9914929.4574
+O2 pipeline on module: allocas 0 -> 0, insts 91 -> 91, 1.3ms
+compile (parse+O2 passes+jit+lookup)=9.1ms
+TICK jit-O2pm       ticks=100 p50=14.914ms p99=15.098ms mean=14.922ms checksum5=9914929.4574
+TICK wasm3          ticks=20 p50=288.510ms p99=292.551ms mean=288.921ms checksum5=9914929.4463 load+init=0.47ms wasm=1451B
+== snippets O0
+OPT O0 create=2.7ms include(scene_api.h)=168.0ms rss: start=23.0MB afterCreate=46.4MB afterInclude=83.7MB
+snippet #1: parse=20.29ms exec=21.60ms total=41.89ms
+after 100 snippets: rss=241.6MB
+snippet total (excl #1)            n=99 p50=29.80ms p99=40.90ms mean=30.21ms
+snippet parse+sema+irgen           n=100 p50=15.70ms p99=23.20ms mean=16.15ms
+snippet jit codegen+link+init      n=100 p50=14.09ms p99=14.66ms mean=14.18ms
+drift: snippets 2..51              n=50 p50=29.62ms p99=34.70ms mean=29.93ms
+drift: last 50                     n=50 p50=29.88ms p99=40.90ms mean=30.48ms
+rss growth over 100 snippets: 157.9MB (1.579MB/snippet) failures=0
+host tickAll over 100 JIT behaviors: first=0.236ms second=0.098ms reports=100 sum=5050 expected=5050 OK
+Undo(50): ok in 1.5ms; rss 241.6MB -> 241.6MB
+re-define snip100 after Undo: ok
+maxrss=248524KB
+== snippets O2
+OPT O2 create=2.8ms include(scene_api.h)=156.1ms rss: start=23.0MB afterCreate=48.3MB afterInclude=85.7MB
+snippet #1: parse=53.13ms exec=16.02ms total=69.16ms
+after 100 snippets: rss=236.2MB
+snippet total (excl #1)            n=99 p50=63.03ms p99=74.07ms mean=63.51ms
+snippet parse+sema+irgen           n=100 p50=48.18ms p99=55.36ms mean=48.68ms
+snippet jit codegen+link+init      n=100 p50=14.86ms p99=15.09ms mean=14.89ms
+drift: snippets 2..51              n=50 p50=62.82ms p99=68.23ms mean=63.23ms
+drift: last 50                     n=50 p50=63.18ms p99=74.07ms mean=63.78ms
+rss growth over 100 snippets: 150.5MB (1.505MB/snippet) failures=0
+host tickAll over 100 JIT behaviors: first=0.096ms second=0.018ms reports=100 sum=5050 expected=5050 OK
+Undo(50): ok in 0.8ms; rss 236.2MB -> 236.2MB
+re-define snip100 after Undo: ok
+maxrss=243000KB
+== live O0
+== live object access ==
+compile live snippet: ok (5.5ms)
+snippet->host: virtual kind()=42 tags=2 x=3.50 children=1 child.kind=45 elements=2 report=42002
+host->snippet vtable: typeid=(host built -fno-rtti) rotation=1.50 last report=100035
+LIVE verdict: probe=OK vtable=OK virtual-dtor=OK literal-pointer+top-level-stmts=OK
+== redefinition / replacement ==
+redefine struct Dup with new field: rejected (error); sizeof(Dup) now=4
+Undo(2) [struct U + sizeof expr]: ok
+struct U sizeof before=4; redefine after Undo: ok; sizeof now=16
+versioned namespaces: after v1 tick x=1, after v2 replaces x=101 (expect 1, 101), behaviors=1
+== compile errors ==
+syntax error 'int x = ;': rejected
+struct Half + call to undeclared fn: rejected
+re-submit fixed Half with same name: ok; sizeof=8
+template error in std::sort: rejected
+unresolved symbol at JIT link: rejected: Failed to materialize symbols: { (main, { $.incr_module_15.__inits.0, __orc_init_func.incr_module_15 }) }
+SESSION after 4 failures: new snippet Failed to materialize symbols: { (main, { __orc_init_func.incr_module_15 }) }, tick FAILED
+Undo(2) of failed PTUs: ok
+SESSION after Undo: new snippet compiles, tick runs OK
+== reflection ==
+AST walk: 2 records in 0.014ms
+  record Replicated size=96 align=8 polymorphic=0
+    hp     int32_t                ast_off=0   size=4   runtime_off=0   offsetof=0   OK
+    pos    float[3]               ast_off=4   size=12  runtime_off=4   offsetof=4   OK
+    t      double                 ast_off=16  size=8   runtime_off=16  offsetof=16  OK
+    alive  _Bool                  ast_off=24  size=1   runtime_off=24  offsetof=24  OK
+    inv    std::vector<int>       ast_off=32  size=24  runtime_off=32  offsetof=32  OK
+    xf     dv::Transform          ast_off=56  size=24  runtime_off=56  offsetof=56  OK
+    tag    char[5]                ast_off=80  size=5   runtime_off=80  offsetof=80  OK
+    owner  uint64_t               ast_off=88  size=8   runtime_off=88  offsetof=88  OK
+    sizeof: ast=96 runtime=96 OK; mismatches=0
+    host AOT-compiled identical struct vs JIT layout: identical offsets+size
+  record RepBeh size=48 align=8 polymorphic=1
+    speed  float                  ast_off=8   size=4   runtime_off=8   offsetof=8   OK
+    trail  std::vector<float>     ast_off=16  size=24  runtime_off=16  offsetof=16  OK
+    lane   int16_t                ast_off=40  size=2   runtime_off=40  offsetof=40  OK
+    sizeof: ast=48 runtime=48 OK; mismatches=0
+--- crash nullderef
+running null deref at top level...
+EXIT nullderef = 139
+--- crash recover_toplevel
+SIGSEGV caught by host handler, longjmp'd out of ParseAndExecute
+after recovery: next snippet compiles, tick OK
+EXIT recover_toplevel = 0
+--- crash recover_tick
+SIGSEGV caught by host handler, longjmp'd out of Behavior::tick called by host
+after recovery: next snippet compiles, tick OK
+EXIT recover_tick = 0
+--- crash throw_init
+host caught exception from snippet init: from snippet init
+after recovery: next snippet compiles, tick OK
+EXIT throw_init = 0
+--- crash throw_tick
+host caught exception thrown by JIT tick: from tick
+after recovery: next snippet compiles, tick OK
+EXIT throw_tick = 0
+--- crash undo_live
+Undo(1) with behavior still attached: ok; ticking it now...
+tick after Undo returned (code still mapped?) reports=1
+EXIT undo_live = 0
+ 12:25:31 up 48 days, 19:35,  2 users,  load average: 1.08, 1.20, 0.85
+== clang-18 AOT baseline (cross-compiled on WSL, linked+run on n2, same pinned core)
+TICK aot-clang18-O2 ticks=100 p50=14.873ms p99=14.933ms mean=14.877ms checksum5=9914929.4574
+TICK aot-clang18-O0 ticks=20 p50=132.392ms p99=133.081ms mean=132.471ms checksum5=9914929.4574
+TICK aot-gcc-O2     ticks=50 p50=40.629ms p99=42.598ms mean=40.701ms checksum5=9914929.4469
+TICK jit-O2         ticks=100 p50=14.921ms p99=15.017ms mean=14.925ms checksum5=9914929.4574

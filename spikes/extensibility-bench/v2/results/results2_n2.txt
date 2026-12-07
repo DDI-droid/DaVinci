@@ -1,0 +1,58 @@
+== n2 pinned cpu5 (Cortex-X925), nice 10
+ 12:44:45 up 48 days, 19:54,  1 user,  load average: 2.54, 1.53, 1.10
+== N=1000
+TICK2 aot-brute            nb=1000   ticks=200 p50=     1.492ms p99=     1.603ms mean=     1.535ms cs1=973559.7679 cs3=973550.5113 calls/tick=-1
+TICK2 jit-O2-brute         nb=1000   ticks=200 p50=     1.492ms p99=     1.651ms mean=     1.498ms cs1=973559.7681 cs3=973550.5109 calls/tick=-1
+      jit compile of brute tick: 25.9ms
+TICK2 aot-grid             nb=1000   ticks=500 p50=     0.020ms p99=     0.025ms mean=     0.019ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+TICK2 jit-O2-grid          nb=1000   ticks=500 p50=     0.020ms p99=     0.023ms mean=     0.019ms cs1=973564.6595 cs3=973557.2388 calls/tick=-1
+      jit compile of grid tick: 15.8ms
+TICK2 aot-bulk             nb=1000   ticks=500 p50=     0.028ms p99=     0.031ms mean=     0.028ms cs1=973564.6586 cs3=973557.2376 calls/tick=54
+      last tick: candidate pairs=2574 contacts=423
+TICK2 wasm3-brute          nb=1000   ticks=20  p50=    30.049ms p99=    30.524ms mean=    30.058ms cs1=973559.7669 cs3=973550.5105 calls/tick=-1
+TICK2 wasm3-grid           nb=1000   ticks=200 p50=     0.160ms p99=     0.180ms mean=     0.161ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+TICK2 wasm3-bulk           nb=1000   ticks=500 p50=     0.029ms p99=     0.033ms mean=     0.029ms cs1=973564.6586 cs3=973557.2376 calls/tick=54
+TICK2 wamr-fast-brute      nb=1000   ticks=20  p50=    38.559ms p99=    39.210ms mean=    38.617ms cs1=973559.7669 cs3=973550.5105 calls/tick=-1
+TICK2 wamr-fast-grid       nb=1000   ticks=200 p50=     0.239ms p99=     0.292ms mean=     0.243ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+TICK2 wamr-fast-bulk       nb=1000   ticks=500 p50=     0.030ms p99=     0.034ms mean=     0.029ms cs1=973564.6586 cs3=973557.2376 calls/tick=54
+== N=10000
+TICK2 aot-brute            nb=10000  ticks=50  p50=    14.913ms p99=    15.453ms mean=    14.958ms cs1=9915337.6438 cs3=9915173.3845 calls/tick=-1
+TICK2 jit-O2-brute         nb=10000  ticks=50  p50=    14.915ms p99=    15.432ms mean=    14.953ms cs1=9915337.6444 cs3=9915173.3851 calls/tick=-1
+      jit compile of brute tick: 8.7ms
+TICK2 aot-grid             nb=10000  ticks=200 p50=     0.302ms p99=     0.317ms mean=     0.301ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+TICK2 jit-O2-grid          nb=10000  ticks=200 p50=     0.297ms p99=     0.309ms mean=     0.296ms cs1=9915442.7685 cs3=9915287.0314 calls/tick=-1
+      jit compile of grid tick: 14.5ms
+TICK2 aot-bulk             nb=10000  ticks=200 p50=     0.403ms p99=     0.507ms mean=     0.410ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=54
+      last tick: candidate pairs=23548 contacts=1673
+TICK2 wasm3-brute          nb=10000  ticks=5   p50=   297.318ms p99=   312.821ms mean=   303.099ms cs1=9915337.6380 cs3=9915173.3742 calls/tick=-1
+TICK2 wasm3-grid           nb=10000  ticks=50  p50=     1.750ms p99=     1.925ms mean=     1.758ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+TICK2 wasm3-bulk           nb=10000  ticks=200 p50=     0.431ms p99=     0.510ms mean=     0.437ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=54
+TICK2 wamr-fast-brute      nb=10000  ticks=5   p50=   404.139ms p99=   404.791ms mean=   403.797ms cs1=9915337.6380 cs3=9915173.3742 calls/tick=-1
+TICK2 wamr-fast-grid       nb=10000  ticks=50  p50=     2.641ms p99=     2.909ms mean=     2.660ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+TICK2 wamr-fast-bulk       nb=10000  ticks=200 p50=     0.429ms p99=     0.506ms mean=     0.437ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=54
+== N=100000
+TICK2 aot-brute            nb=100000 ticks=10  p50=   155.663ms p99=   156.779ms mean=   155.806ms cs1=99911253.6877 cs3=99909838.3249 calls/tick=-1
+TICK2 jit-O2-brute         nb=100000 ticks=10  p50=   156.179ms p99=   156.771ms mean=   155.858ms cs1=99911253.7016 cs3=99909838.3456 calls/tick=-1
+      jit compile of brute tick: 8.7ms
+TICK2 aot-grid             nb=100000 ticks=50  p50=     3.267ms p99=     3.754ms mean=     3.280ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1
+TICK2 jit-O2-grid          nb=100000 ticks=50  p50=     3.187ms p99=     3.814ms mean=     3.190ms cs1=99911367.8018 cs3=99909885.6217 calls/tick=-1
+      jit compile of grid tick: 15.9ms
+TICK2 aot-bulk             nb=100000 ticks=50  p50=     4.875ms p99=    13.013ms mean=     5.069ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=54
+      last tick: candidate pairs=220460 contacts=11251
+TICK2 wasm3-brute          nb=100000 ticks=3   p50=  3113.086ms p99=  3120.786ms mean=  3094.874ms cs1=99911253.6965 cs3=99909838.3351 calls/tick=-1
+TICK2 wasm3-grid           nb=100000 ticks=10  p50=    16.856ms p99=    18.445ms mean=    17.079ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1
+TICK2 wasm3-bulk           nb=100000 ticks=50  p50=     4.736ms p99=    13.572ms mean=     5.027ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=54
+TICK2 wamr-fast-brute      nb=100000 ticks=3   p50=  3926.464ms p99=  3930.283ms mean=  3924.706ms cs1=99911253.6965 cs3=99909838.3351 calls/tick=-1
+TICK2 wamr-fast-grid       nb=100000 ticks=10  p50=    25.420ms p99=    27.244ms mean=    25.602ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1
+TICK2 wamr-fast-bulk       nb=100000 ticks=50  p50=     4.817ms p99=    13.126ms mean=     5.088ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=54
+== per-call overhead
+CALL wasm3-callbench      10000000 wasm->host calls: 6.1 ns/call (sum -2004260032)
+CALL wamr-fast-callbench  10000000 wasm->host calls: 19.7 ns/call (sum -2004260032)
+ 12:45:19 up 48 days, 19:55,  1 user,  load average: 2.79, 1.71, 1.18
+== JIT rows rerun with host init code also built -ffp-contract=off
+TICK2 jit-O2-brute         nb=1000   ticks=200 p50=     1.494ms p99=     1.627ms mean=     1.513ms cs1=973559.7679 cs3=973550.5113 calls/tick=-1
+TICK2 jit-O2-grid          nb=1000   ticks=500 p50=     0.020ms p99=     0.022ms mean=     0.019ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+TICK2 jit-O2-brute         nb=10000  ticks=50  p50=    15.426ms p99=    16.160ms mean=    15.378ms cs1=9915337.6438 cs3=9915173.3845 calls/tick=-1
+TICK2 jit-O2-grid          nb=10000  ticks=200 p50=     0.308ms p99=     0.364ms mean=     0.312ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+TICK2 jit-O2-brute         nb=100000 ticks=10  p50=   156.218ms p99=   156.946ms mean=   156.228ms cs1=99911253.6877 cs3=99909838.3249 calls/tick=-1
+TICK2 jit-O2-grid          nb=100000 ticks=50  p50=     3.184ms p99=     4.060ms mean=     3.206ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1

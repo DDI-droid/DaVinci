@@ -1,0 +1,612 @@
+### BEGIN davinci/default main
+SCALAR davinci_store e2_bulk_load_ms 47.221
+SCALAR davinci_store o_bytes_per_element 79.479
+SCALAR davinci_store frames_done 500.000
+SCALAR davinci_store delta_bytes 280000.000
+SCALAR davinci_store snapshot_bytes 52000000.000
+SCALAR davinci_store j_runtime_register_us 1253.812
+SCALAR davinci_store j_runtime_attach_10k_us 143.904
+SCALAR davinci_store j_compiletime_register_us 0.016
+SCALAR davinci_store j_compiletime_attach_10k_us 218.417
+SCALAR davinci_store o_peak_rss_mb 188.059
+INFO davinci_store tables=4 pools=13
+RESULT davinci_store a_velocity_10k_of_1M p50_us=8.56 p99_us=49.19 n=500
+RESULT davinci_store b_full_pass_1M p50_us=1073.78 p99_us=2942.94 n=500
+RESULT davinci_store c_query_T_V_M p50_us=3.12 p99_us=15.98 n=500
+RESULT davinci_store d_attach_detach_10k p50_us=166.82 p99_us=525.70 n=500
+RESULT davinci_store d_single_attach p50_us=0.03 p99_us=0.19 n=500
+RESULT davinci_store e_create_destroy_10k p50_us=195.12 p99_us=489.33 n=500
+RESULT davinci_store f_children_per_parent p50_us=10.95 p99_us=28.90 n=500
+RESULT davinci_store f_reparent_10k p50_us=342.11 p99_us=1229.46 n=500
+RESULT davinci_store g_random_read_100k p50_us=945.33 p99_us=2412.89 n=500
+RESULT davinci_store h_move_feed_10k p50_us=679.19 p99_us=1828.65 n=500
+RESULT davinci_store h_viewport_read p50_us=107.79 p99_us=404.63 n=500
+RESULT davinci_store i_delta_10k_to_bytes p50_us=455.63 p99_us=1467.65 n=500
+RESULT davinci_store k_events_10k p50_us=173.82 p99_us=545.44 n=500
+RESULT davinci_store h_ref_grid_move_only_10k p50_us=215.14 p99_us=384.19 n=200
+RESULT davinci_store h_ref_grid_query_only p50_us=6.86 p99_us=20.35 n=200
+RESULT davinci_store i_snapshot_1M_to_bytes p50_us=8566.02 p99_us=9283.04 n=20
+RESULT davinci_store j_runtime_iter_10k p50_us=5.18 p99_us=11.02 n=500
+RESULT davinci_store j_compiletime_iter_10k p50_us=2.61 p99_us=2.67 n=500
+### END davinci/default main rc=0 secs=4
+### BEGIN davinci/default tree1
+SCALAR davinci_store tree_nodes 1000000.000
+SCALAR davinci_store f_tree_build_ms 37.776
+SCALAR davinci_store f_propagate_mismatches_of_1000 0.000
+SCALAR davinci_store frames_done 500.000
+SCALAR davinci_store o_peak_rss_mb 132.734
+INFO davinci_store tables=1 pools=0
+RESULT davinci_store f_propagate_depth_1 p50_us=1466.90 p99_us=3357.05 n=500
+### END davinci/default tree1 rc=0 secs=1
+### BEGIN davinci/default tree5
+SCALAR davinci_store tree_nodes 1000000.000
+SCALAR davinci_store f_tree_build_ms 37.703
+SCALAR davinci_store f_propagate_mismatches_of_1000 0.000
+SCALAR davinci_store frames_done 500.000
+SCALAR davinci_store o_peak_rss_mb 132.941
+INFO davinci_store tables=1 pools=0
+RESULT davinci_store f_propagate_depth_5 p50_us=2290.47 p99_us=4610.48 n=500
+### END davinci/default tree5 rc=0 secs=1
+### BEGIN davinci/default tree10
+SCALAR davinci_store tree_nodes 1000000.000
+SCALAR davinci_store f_tree_build_ms 33.297
+SCALAR davinci_store f_propagate_mismatches_of_1000 0.000
+SCALAR davinci_store frames_done 500.000
+SCALAR davinci_store o_peak_rss_mb 133.102
+INFO davinci_store tables=1 pools=0
+RESULT davinci_store f_propagate_depth_10 p50_us=2358.54 p99_us=4741.19 n=500
+### END davinci/default tree10 rc=0 secs=2
+### BEGIN davinci/default treeinc1
+SCALAR davinci_store f_inc_mismatches_of_1000 0.000
+RESULT davinci_store f_propagate_changed_1pct_depth_1 p50_us=828.98 p99_us=1884.66 n=500
+### END davinci/default treeinc1 rc=0 secs=1
+### BEGIN davinci/default treeinc5
+SCALAR davinci_store f_inc_mismatches_of_1000 0.000
+RESULT davinci_store f_propagate_changed_1pct_depth_5 p50_us=1661.38 p99_us=3479.44 n=500
+### END davinci/default treeinc5 rc=0 secs=1
+### BEGIN davinci/default treeinc10
+SCALAR davinci_store f_inc_mismatches_of_1000 0.000
+RESULT davinci_store f_propagate_changed_1pct_depth_10 p50_us=3325.05 p99_us=5523.17 n=500
+### END davinci/default treeinc10 rc=0 secs=2
+### BEGIN davinci/default explode
+SCALAR davinci_store l_bulk_load_ms 112.911
+SCALAR davinci_store l_bytes_per_element 160.633
+SCALAR davinci_store frames_done 500.000
+SCALAR davinci_store o_peak_rss_mb 189.777
+INFO davinci_store tables=4 pools=12
+RESULT davinci_store l_a_velocity p50_us=5.07 p99_us=35.14 n=500
+RESULT davinci_store l_b_full_pass p50_us=988.67 p99_us=2922.03 n=500
+RESULT davinci_store l_c_query_T_V_M p50_us=2.42 p99_us=19.46 n=500
+RESULT davinci_store l_d_attach_detach_10k p50_us=117.25 p99_us=295.22 n=500
+RESULT davinci_store l_d_single_attach p50_us=0.03 p99_us=0.14 n=500
+### END davinci/default explode rc=0 secs=1
+### BEGIN davinci/default scale10000
+SCALAR davinci_store n_bulk_load_ms 1.265
+SCALAR davinci_store n_bytes_per_element 119.603
+SCALAR davinci_store n_dynamic 10000.000
+SCALAR davinci_store o_peak_rss_mb 4.398
+INFO davinci_store tables=4 pools=12
+RESULT davinci_store n_a_velocity_n10000 p50_us=5.90 p99_us=35.22 n=500
+RESULT davinci_store n_b_full_pass_n10000 p50_us=7.38 p99_us=23.81 n=500
+### END davinci/default scale10000 rc=0 secs=0
+### BEGIN davinci/default scale100000
+SCALAR davinci_store n_bulk_load_ms 4.661
+SCALAR davinci_store n_bytes_per_element 83.026
+SCALAR davinci_store n_dynamic 10000.000
+SCALAR davinci_store o_peak_rss_mb 13.836
+INFO davinci_store tables=4 pools=12
+RESULT davinci_store n_a_velocity_n100000 p50_us=3.31 p99_us=8.35 n=500
+RESULT davinci_store n_b_full_pass_n100000 p50_us=33.74 p99_us=62.40 n=500
+### END davinci/default scale100000 rc=0 secs=0
+### BEGIN davinci/default scale1000000
+SCALAR davinci_store n_bulk_load_ms 43.811
+SCALAR davinci_store n_bytes_per_element 79.413
+SCALAR davinci_store n_dynamic 10000.000
+SCALAR davinci_store o_peak_rss_mb 108.297
+INFO davinci_store tables=4 pools=12
+RESULT davinci_store n_a_velocity_n1000000 p50_us=5.07 p99_us=30.02 n=500
+RESULT davinci_store n_b_full_pass_n1000000 p50_us=1004.47 p99_us=2926.46 n=500
+### END davinci/default scale1000000 rc=0 secs=1
+### BEGIN soa/default main
+SCALAR soa e2_bulk_load_ms 45.379
+SCALAR soa o_bytes_per_element 80.544
+SCALAR soa frames_done 500.000
+SCALAR soa delta_bytes 280000.000
+SCALAR soa snapshot_bytes 52000000.000
+SCALAR soa j_runtime_register_us 0.224
+SCALAR soa j_runtime_attach_10k_us 54.944
+SCALAR soa j_compiletime_register_us 0.032
+SCALAR soa j_compiletime_attach_10k_us 75.904
+SCALAR soa o_peak_rss_mb 185.051
+RESULT soa a_velocity_10k_of_1M p50_us=21.41 p99_us=86.31 n=500
+RESULT soa b_full_pass_1M p50_us=917.59 p99_us=2572.82 n=500
+RESULT soa c_query_T_V_M p50_us=52.21 p99_us=185.60 n=500
+RESULT soa d_attach_detach_10k p50_us=79.62 p99_us=368.08 n=500
+RESULT soa d_single_attach p50_us=0.03 p99_us=0.24 n=500
+RESULT soa e_create_destroy_10k p50_us=120.80 p99_us=372.96 n=500
+RESULT soa f_children_per_parent p50_us=4.77 p99_us=14.06 n=500
+RESULT soa f_reparent_10k p50_us=377.73 p99_us=1270.34 n=500
+RESULT soa g_random_read_100k p50_us=458.93 p99_us=1107.19 n=500
+RESULT soa h_move_feed_10k p50_us=300.79 p99_us=901.22 n=500
+RESULT soa h_viewport_read p50_us=55.60 p99_us=147.71 n=500
+RESULT soa i_delta_10k_to_bytes p50_us=172.59 p99_us=575.67 n=500
+RESULT soa k_events_10k p50_us=253.92 p99_us=732.63 n=500
+RESULT soa h_ref_grid_move_only_10k p50_us=219.06 p99_us=369.04 n=200
+RESULT soa h_ref_grid_query_only p50_us=5.78 p99_us=15.90 n=200
+RESULT soa i_snapshot_1M_to_bytes p50_us=7854.49 p99_us=11531.19 n=20
+RESULT soa j_runtime_iter_10k p50_us=5.17 p99_us=8.26 n=500
+RESULT soa j_compiletime_iter_10k p50_us=2.59 p99_us=7.09 n=500
+### END soa/default main rc=0 secs=2
+### BEGIN soa/default tree1
+SCALAR soa tree_nodes 1000000.000
+SCALAR soa f_tree_build_ms 22.262
+SCALAR soa f_propagate_mismatches_of_1000 0.000
+SCALAR soa frames_done 500.000
+SCALAR soa o_peak_rss_mb 105.902
+RESULT soa f_propagate_depth_1 p50_us=978.13 p99_us=3451.44 n=500
+### END soa/default tree1 rc=0 secs=1
+### BEGIN soa/default tree5
+SCALAR soa tree_nodes 1000000.000
+SCALAR soa f_tree_build_ms 16.902
+SCALAR soa f_propagate_mismatches_of_1000 0.000
+SCALAR soa frames_done 500.000
+SCALAR soa o_peak_rss_mb 106.293
+RESULT soa f_propagate_depth_5 p50_us=1203.25 p99_us=4888.13 n=500
+### END soa/default tree5 rc=0 secs=1
+### BEGIN soa/default tree10
+SCALAR soa tree_nodes 1000000.000
+SCALAR soa f_tree_build_ms 16.729
+SCALAR soa f_propagate_mismatches_of_1000 0.000
+SCALAR soa frames_done 500.000
+SCALAR soa o_peak_rss_mb 106.133
+RESULT soa f_propagate_depth_10 p50_us=1337.99 p99_us=4974.82 n=500
+### END soa/default tree10 rc=0 secs=0
+### BEGIN soa/default explode
+SCALAR soa l_bulk_load_ms 86.279
+SCALAR soa l_bytes_per_element 165.425
+SCALAR soa frames_done 500.000
+SCALAR soa o_peak_rss_mb 193.820
+RESULT soa l_a_velocity p50_us=17.30 p99_us=58.88 n=500
+RESULT soa l_b_full_pass p50_us=790.51 p99_us=2540.81 n=500
+RESULT soa l_c_query_T_V_M p50_us=40.91 p99_us=140.75 n=500
+RESULT soa l_d_attach_detach_10k p50_us=65.62 p99_us=225.73 n=500
+RESULT soa l_d_single_attach p50_us=0.03 p99_us=0.13 n=500
+### END soa/default explode rc=0 secs=1
+### BEGIN soa/default scale10000
+SCALAR soa n_bulk_load_ms 0.630
+SCALAR soa n_bytes_per_element 134.758
+SCALAR soa n_dynamic 10000.000
+SCALAR soa o_peak_rss_mb 4.586
+RESULT soa n_a_velocity_n10000 p50_us=3.81 p99_us=4.03 n=500
+RESULT soa n_b_full_pass_n10000 p50_us=2.62 p99_us=2.66 n=500
+### END soa/default scale10000 rc=0 secs=0
+### BEGIN soa/default scale100000
+SCALAR soa n_bulk_load_ms 3.222
+SCALAR soa n_bytes_per_element 85.893
+SCALAR soa n_dynamic 10000.000
+SCALAR soa o_peak_rss_mb 13.934
+RESULT soa n_a_velocity_n100000 p50_us=8.64 p99_us=17.31 n=500
+RESULT soa n_b_full_pass_n100000 p50_us=32.24 p99_us=42.10 n=500
+### END soa/default scale100000 rc=0 secs=0
+### BEGIN soa/default scale1000000
+SCALAR soa n_bulk_load_ms 40.458
+SCALAR soa n_bytes_per_element 80.482
+SCALAR soa n_dynamic 10000.000
+SCALAR soa o_peak_rss_mb 109.141
+RESULT soa n_a_velocity_n1000000 p50_us=21.20 p99_us=81.98 n=500
+RESULT soa n_b_full_pass_n1000000 p50_us=932.02 p99_us=2595.47 n=500
+### END soa/default scale1000000 rc=0 secs=1
+### BEGIN entt/default main
+SCALAR entt e2_bulk_load_ms 114.743
+SCALAR entt o_bytes_per_element 118.854
+SCALAR entt frames_done 500.000
+SCALAR entt delta_bytes 280000.000
+SCALAR entt snapshot_bytes 52000000.000
+SCALAR entt j_runtime_register_us 2.528
+SCALAR entt j_runtime_attach_10k_us 2018.615
+SCALAR entt j_compiletime_register_us 1.232
+SCALAR entt j_compiletime_attach_10k_us 2382.281
+SCALAR entt o_peak_rss_mb 234.234
+RESULT entt a_velocity_10k_of_1M p50_us=149.95 p99_us=762.67 n=500
+RESULT entt b_full_pass_1M p50_us=3095.24 p99_us=7864.03 n=500
+RESULT entt c_query_T_V_M p50_us=192.62 p99_us=823.43 n=500
+RESULT entt d_attach_detach_10k p50_us=862.13 p99_us=2034.13 n=500
+RESULT entt d_single_attach p50_us=0.08 p99_us=0.96 n=500
+RESULT entt e_create_destroy_10k p50_us=1030.82 p99_us=1839.34 n=500
+RESULT entt f_children_per_parent p50_us=12.40 p99_us=34.87 n=500
+RESULT entt f_reparent_10k p50_us=4130.37 p99_us=6818.22 n=500
+RESULT entt g_random_read_100k p50_us=1705.96 p99_us=4318.82 n=500
+RESULT entt h_move_feed_10k p50_us=715.41 p99_us=1913.05 n=500
+RESULT entt h_viewport_read p50_us=190.64 p99_us=622.96 n=500
+RESULT entt i_delta_10k_to_bytes p50_us=1148.02 p99_us=2700.07 n=500
+RESULT entt k_events_10k p50_us=578.77 p99_us=1651.80 n=500
+RESULT entt h_ref_grid_move_only_10k p50_us=228.58 p99_us=618.05 n=200
+RESULT entt h_ref_grid_query_only p50_us=6.91 p99_us=20.22 n=200
+RESULT entt i_snapshot_1M_to_bytes p50_us=9457.03 p99_us=11069.40 n=20
+RESULT entt j_runtime_iter_10k p50_us=5.71 p99_us=21.60 n=500
+RESULT entt j_compiletime_iter_10k p50_us=3.92 p99_us=8.30 n=500
+### END entt/default main rc=0 secs=9
+### BEGIN entt/default tree1
+SCALAR entt tree_nodes 1000000.000
+SCALAR entt f_tree_build_ms 135.142
+SCALAR entt f_propagate_mismatches_of_1000 0.000
+SCALAR entt frames_done 500.000
+SCALAR entt o_peak_rss_mb 141.754
+RESULT entt f_propagate_depth_1 p50_us=6176.47 p99_us=8743.81 n=500
+### END entt/default tree1 rc=0 secs=4
+### BEGIN entt/default tree5
+SCALAR entt tree_nodes 1000000.000
+SCALAR entt f_tree_build_ms 223.739
+SCALAR entt f_propagate_mismatches_of_1000 0.000
+SCALAR entt frames_done 500.000
+SCALAR entt o_peak_rss_mb 141.887
+RESULT entt f_propagate_depth_5 p50_us=9579.20 p99_us=18218.44 n=500
+### END entt/default tree5 rc=0 secs=5
+### BEGIN entt/default tree10
+SCALAR entt tree_nodes 1000000.000
+SCALAR entt f_tree_build_ms 253.131
+SCALAR entt f_propagate_mismatches_of_1000 0.000
+SCALAR entt frames_done 500.000
+SCALAR entt o_peak_rss_mb 141.934
+RESULT entt f_propagate_depth_10 p50_us=7976.78 p99_us=13600.87 n=500
+### END entt/default tree10 rc=0 secs=5
+### BEGIN entt/default explode
+SCALAR entt l_bulk_load_ms 190.154
+SCALAR entt l_bytes_per_element 198.894
+SCALAR entt frames_done 500.000
+SCALAR entt o_peak_rss_mb 230.188
+RESULT entt l_a_velocity p50_us=176.16 p99_us=543.92 n=500
+RESULT entt l_b_full_pass p50_us=2966.06 p99_us=7843.40 n=500
+RESULT entt l_c_query_T_V_M p50_us=208.40 p99_us=683.83 n=500
+RESULT entt l_d_attach_detach_10k p50_us=938.51 p99_us=2002.62 n=500
+RESULT entt l_d_single_attach p50_us=0.08 p99_us=0.40 n=500
+### END entt/default explode rc=0 secs=3
+### BEGIN entt/default scale10000
+SCALAR entt n_bulk_load_ms 2.155
+SCALAR entt n_bytes_per_element 158.925
+SCALAR entt n_dynamic 10000.000
+SCALAR entt o_peak_rss_mb 4.805
+RESULT entt n_a_velocity_n10000 p50_us=20.66 p99_us=34.64 n=500
+RESULT entt n_b_full_pass_n10000 p50_us=20.61 p99_us=30.94 n=500
+### END entt/default scale10000 rc=0 secs=0
+### BEGIN entt/default scale100000
+SCALAR entt n_bulk_load_ms 17.739
+SCALAR entt n_bytes_per_element 122.962
+SCALAR entt n_dynamic 10000.000
+SCALAR entt o_peak_rss_mb 17.680
+RESULT entt n_a_velocity_n100000 p50_us=25.65 p99_us=34.06 n=500
+RESULT entt n_b_full_pass_n100000 p50_us=212.40 p99_us=246.67 n=500
+### END entt/default scale100000 rc=0 secs=0
+### BEGIN entt/default scale1000000
+SCALAR entt n_bulk_load_ms 114.594
+SCALAR entt n_bytes_per_element 118.788
+SCALAR entt n_dynamic 10000.000
+SCALAR entt o_peak_rss_mb 145.758
+RESULT entt n_a_velocity_n1000000 p50_us=192.50 p99_us=781.00 n=500
+RESULT entt n_b_full_pass_n1000000 p50_us=2939.71 p99_us=7140.30 n=500
+### END entt/default scale1000000 rc=0 secs=2
+### BEGIN entt/group main
+SCALAR entt_group e2_bulk_load_ms 116.835
+SCALAR entt_group o_bytes_per_element 118.854
+SCALAR entt_group frames_done 500.000
+SCALAR entt_group delta_bytes 280000.000
+SCALAR entt_group snapshot_bytes 52000000.000
+SCALAR entt_group j_runtime_register_us 1.984
+SCALAR entt_group j_runtime_attach_10k_us 1771.687
+SCALAR entt_group j_compiletime_register_us 0.832
+SCALAR entt_group j_compiletime_attach_10k_us 1608.998
+SCALAR entt_group o_peak_rss_mb 234.219
+RESULT entt_group a_velocity_10k_of_1M p50_us=121.33 p99_us=587.94 n=500
+RESULT entt_group b_full_pass_1M p50_us=2854.62 p99_us=7200.07 n=500
+RESULT entt_group c_query_T_V_M p50_us=8.96 p99_us=30.70 n=500
+RESULT entt_group d_attach_detach_10k p50_us=768.55 p99_us=1973.00 n=500
+RESULT entt_group d_single_attach p50_us=0.13 p99_us=0.43 n=500
+RESULT entt_group e_create_destroy_10k p50_us=1129.75 p99_us=1725.61 n=500
+RESULT entt_group f_children_per_parent p50_us=11.09 p99_us=33.56 n=500
+RESULT entt_group f_reparent_10k p50_us=3735.39 p99_us=7226.97 n=500
+RESULT entt_group g_random_read_100k p50_us=1437.73 p99_us=3861.79 n=500
+RESULT entt_group h_move_feed_10k p50_us=586.37 p99_us=1856.04 n=500
+RESULT entt_group h_viewport_read p50_us=147.99 p99_us=491.30 n=500
+RESULT entt_group i_delta_10k_to_bytes p50_us=896.64 p99_us=2401.42 n=500
+RESULT entt_group k_events_10k p50_us=574.42 p99_us=1547.22 n=500
+RESULT entt_group h_ref_grid_move_only_10k p50_us=156.50 p99_us=324.48 n=200
+RESULT entt_group h_ref_grid_query_only p50_us=4.21 p99_us=11.51 n=200
+RESULT entt_group i_snapshot_1M_to_bytes p50_us=10591.96 p99_us=11108.46 n=20
+RESULT entt_group j_runtime_iter_10k p50_us=5.62 p99_us=10.75 n=500
+RESULT entt_group j_compiletime_iter_10k p50_us=3.90 p99_us=13.15 n=500
+### END entt/group main rc=0 secs=8
+### BEGIN gaia/default main
+SCALAR gaia e2_bulk_load_ms 265.889
+SCALAR gaia o_bytes_per_element 159.318
+SCALAR gaia frames_done 500.000
+SCALAR gaia delta_bytes 280000.000
+SCALAR gaia snapshot_bytes 52000000.000
+SCALAR gaia j_runtime_register_us 7.216
+SCALAR gaia j_runtime_attach_10k_us 7487.626
+SCALAR gaia j_compiletime_register_us 5.168
+SCALAR gaia j_compiletime_attach_10k_us 2216.040
+SCALAR gaia o_peak_rss_mb 888.570
+INFO gaia reparent_replaces_parent=yes; k: no custom event dispatch
+RESULT gaia a_velocity_10k_of_1M p50_us=21.73 p99_us=107.86 n=500
+RESULT gaia b_full_pass_1M p50_us=1533.40 p99_us=4019.57 n=500
+RESULT gaia c_query_T_V_M p50_us=10.11 p99_us=52.85 n=500
+RESULT gaia d_attach_detach_10k p50_us=9577.25 p99_us=20749.69 n=500
+RESULT gaia d_single_attach p50_us=0.75 p99_us=2.91 n=500
+RESULT gaia e_create_destroy_10k p50_us=5238.08 p99_us=23439.64 n=500
+RESULT gaia f_children_per_parent p50_us=224.45 p99_us=454.49 n=500
+RESULT gaia f_reparent_10k p50_us=4999.06 p99_us=8170.38 n=500
+RESULT gaia g_random_read_100k p50_us=14716.61 p99_us=19321.12 n=500
+RESULT gaia h_move_feed_10k p50_us=1473.03 p99_us=3157.58 n=500
+RESULT gaia h_viewport_read p50_us=1660.47 p99_us=3377.15 n=500
+RESULT gaia i_delta_10k_to_bytes p50_us=9829.16 p99_us=12535.02 n=500
+RESULT gaia h_ref_grid_move_only_10k p50_us=186.82 p99_us=370.77 n=200
+RESULT gaia h_ref_grid_query_only p50_us=5.95 p99_us=14.21 n=200
+RESULT gaia i_snapshot_1M_to_bytes p50_us=9821.40 p99_us=12653.12 n=20
+RESULT gaia j_runtime_iter_10k p50_us=5.82 p99_us=8.69 n=500
+RESULT gaia j_compiletime_iter_10k p50_us=3.10 p99_us=5.95 n=500
+### END gaia/default main rc=0 secs=42
+### BEGIN gaia/default tree1
+SCALAR gaia tree_nodes 1000000.000
+SCALAR gaia f_tree_build_ms 219.167
+SCALAR gaia f_propagate_mismatches_of_1000 0.000
+SCALAR gaia frames_done 500.000
+SCALAR gaia o_peak_rss_mb 214.066
+INFO gaia reparent_replaces_parent=NO; k: no custom event dispatch
+RESULT gaia f_propagate_depth_1 p50_us=35933.26 p99_us=40453.79 n=500
+### END gaia/default tree1 rc=0 secs=19
+### BEGIN gaia/default tree5
+SCALAR gaia tree_nodes 1000000.000
+SCALAR gaia f_tree_build_ms 365.337
+SCALAR gaia f_propagate_mismatches_of_1000 0.000
+SCALAR gaia frames_done 500.000
+SCALAR gaia o_peak_rss_mb 362.059
+INFO gaia reparent_replaces_parent=NO; k: no custom event dispatch
+RESULT gaia f_propagate_depth_5 p50_us=33153.75 p99_us=41338.10 n=500
+### END gaia/default tree5 rc=0 secs=18
+### BEGIN gaia/default tree10
+SCALAR gaia tree_nodes 1000000.000
+SCALAR gaia f_tree_build_ms 546.149
+SCALAR gaia f_propagate_mismatches_of_1000 0.000
+SCALAR gaia frames_done 500.000
+SCALAR gaia o_peak_rss_mb 522.574
+INFO gaia reparent_replaces_parent=NO; k: no custom event dispatch
+RESULT gaia f_propagate_depth_10 p50_us=36650.84 p99_us=40189.18 n=500
+### END gaia/default tree10 rc=0 secs=20
+### BEGIN gaia/default explode
+SCALAR gaia l_bulk_load_ms 479.280
+SCALAR gaia l_bytes_per_element 180.990
+SCALAR gaia frames_done 500.000
+SCALAR gaia o_peak_rss_mb 375.164
+INFO gaia reparent_replaces_parent=yes; k: no custom event dispatch
+RESULT gaia l_a_velocity p50_us=23.94 p99_us=100.67 n=500
+RESULT gaia l_b_full_pass p50_us=1742.97 p99_us=5233.07 n=500
+RESULT gaia l_c_query_T_V_M p50_us=14.24 p99_us=56.58 n=500
+RESULT gaia l_d_attach_detach_10k p50_us=16037.48 p99_us=20521.46 n=500
+RESULT gaia l_d_single_attach p50_us=1.66 p99_us=5.73 n=500
+### END gaia/default explode rc=0 secs=10
+### BEGIN gaia/default scale10000
+SCALAR gaia n_bulk_load_ms 6.837
+SCALAR gaia n_bytes_per_element 266.240
+SCALAR gaia n_dynamic 10000.000
+SCALAR gaia o_peak_rss_mb 6.930
+INFO gaia reparent_replaces_parent=yes; k: no custom event dispatch
+RESULT gaia n_a_velocity_n10000 p50_us=7.44 p99_us=21.49 n=500
+RESULT gaia n_b_full_pass_n10000 p50_us=8.35 p99_us=30.98 n=500
+### END gaia/default scale10000 rc=0 secs=0
+### BEGIN gaia/default scale100000
+SCALAR gaia n_bulk_load_ms 48.043
+SCALAR gaia n_bytes_per_element 169.820
+SCALAR gaia n_dynamic 10000.000
+SCALAR gaia o_peak_rss_mb 23.062
+INFO gaia reparent_replaces_parent=yes; k: no custom event dispatch
+RESULT gaia n_a_velocity_n100000 p50_us=4.61 p99_us=9.76 n=500
+RESULT gaia n_b_full_pass_n100000 p50_us=46.77 p99_us=74.54 n=500
+### END gaia/default scale100000 rc=0 secs=0
+### BEGIN gaia/default scale1000000
+SCALAR gaia n_bulk_load_ms 260.347
+SCALAR gaia n_bytes_per_element 159.252
+SCALAR gaia n_dynamic 10000.000
+SCALAR gaia o_peak_rss_mb 185.629
+INFO gaia reparent_replaces_parent=yes; k: no custom event dispatch
+RESULT gaia n_a_velocity_n1000000 p50_us=12.21 p99_us=53.81 n=500
+RESULT gaia n_b_full_pass_n1000000 p50_us=1196.16 p99_us=4425.92 n=500
+### END gaia/default scale1000000 rc=0 secs=1
+### BEGIN flecs/parent_imm main
+SCALAR flecs_parent_imm e2_bulk_load_ms 280.181
+SCALAR flecs_parent_imm o_bytes_per_element 128.520
+SCALAR flecs_parent_imm frames_done 500.000
+SCALAR flecs_parent_imm delta_bytes 280000.000
+SCALAR flecs_parent_imm snapshot_bytes 52000000.000
+SCALAR flecs_parent_imm j_runtime_register_us 25.136
+SCALAR flecs_parent_imm j_runtime_attach_10k_us 5099.564
+SCALAR flecs_parent_imm j_compiletime_register_us 11.248
+SCALAR flecs_parent_imm j_compiletime_attach_10k_us 1870.750
+SCALAR flecs_parent_imm o_peak_rss_mb 268.695
+INFO flecs_parent_imm tables=300 table_change_rows=1000000.000000
+RESULT flecs_parent_imm a_velocity_10k_of_1M p50_us=11.82 p99_us=59.39 n=500
+RESULT flecs_parent_imm b_full_pass_1M p50_us=1023.76 p99_us=3344.25 n=500
+RESULT flecs_parent_imm e_create_destroy_10k_immediate p50_us=8979.43 p99_us=14300.23 n=500
+RESULT flecs_parent_imm i_delta_via_table_change_detection p50_us=9874.70 p99_us=14996.59 n=500
+RESULT flecs_parent_imm c_query_T_V_M p50_us=7.66 p99_us=30.96 n=500
+RESULT flecs_parent_imm d_attach_detach_10k p50_us=6457.75 p99_us=10786.55 n=500
+RESULT flecs_parent_imm d_single_attach p50_us=0.67 p99_us=1.82 n=500
+RESULT flecs_parent_imm e_create_destroy_10k p50_us=10985.75 p99_us=16227.55 n=500
+RESULT flecs_parent_imm f_children_per_parent p50_us=151.91 p99_us=194.04 n=500
+RESULT flecs_parent_imm f_reparent_10k p50_us=10857.69 p99_us=14950.42 n=500
+RESULT flecs_parent_imm g_random_read_100k p50_us=8655.86 p99_us=13115.83 n=500
+RESULT flecs_parent_imm h_move_feed_10k p50_us=1380.43 p99_us=2537.24 n=500
+RESULT flecs_parent_imm h_viewport_read p50_us=1025.57 p99_us=2723.85 n=500
+RESULT flecs_parent_imm i_delta_10k_to_bytes p50_us=5473.58 p99_us=9268.34 n=500
+RESULT flecs_parent_imm k_events_10k p50_us=2005.15 p99_us=3946.94 n=500
+RESULT flecs_parent_imm h_ref_grid_move_only_10k p50_us=213.18 p99_us=468.53 n=200
+RESULT flecs_parent_imm h_ref_grid_query_only p50_us=7.44 p99_us=17.79 n=200
+RESULT flecs_parent_imm i_snapshot_1M_to_bytes p50_us=13203.62 p99_us=17528.66 n=20
+RESULT flecs_parent_imm j_runtime_iter_10k p50_us=5.26 p99_us=8.24 n=500
+RESULT flecs_parent_imm j_compiletime_iter_10k p50_us=2.70 p99_us=2.82 n=500
+### END flecs/parent_imm main rc=0 secs=47
+### BEGIN flecs/parent_imm tree1
+SCALAR flecs_parent_imm tree_nodes 1000000.000
+SCALAR flecs_parent_imm f_tree_build_ms 498.659
+SCALAR flecs_parent_imm f_propagate_mismatches_of_1000 0.000
+SCALAR flecs_parent_imm frames_done 500.000
+SCALAR flecs_parent_imm o_peak_rss_mb 442.930
+INFO flecs_parent_imm tables=279 table_change_rows=0.000000
+RESULT flecs_parent_imm f_propagate_depth_1 p50_us=1954.43 p99_us=7304.44 n=500
+### END flecs/parent_imm tree1 rc=0 secs=1
+### BEGIN flecs/parent_imm tree5
+SCALAR flecs_parent_imm tree_nodes 1000000.000
+SCALAR flecs_parent_imm f_tree_build_ms 701.758
+SCALAR flecs_parent_imm f_propagate_mismatches_of_1000 0.000
+SCALAR flecs_parent_imm frames_done 500.000
+SCALAR flecs_parent_imm o_peak_rss_mb 604.805
+INFO flecs_parent_imm tables=283 table_change_rows=0.000000
+RESULT flecs_parent_imm f_propagate_depth_5 p50_us=11131.30 p99_us=14833.56 n=500
+### END flecs/parent_imm tree5 rc=0 secs=7
+### BEGIN flecs/parent_imm tree10
+SCALAR flecs_parent_imm tree_nodes 1000000.000
+SCALAR flecs_parent_imm f_tree_build_ms 1015.372
+SCALAR flecs_parent_imm f_propagate_mismatches_of_1000 0.000
+SCALAR flecs_parent_imm frames_done 500.000
+SCALAR flecs_parent_imm o_peak_rss_mb 830.660
+INFO flecs_parent_imm tables=288 table_change_rows=0.000000
+RESULT flecs_parent_imm f_propagate_depth_10 p50_us=19098.55 p99_us=22393.85 n=500
+### END flecs/parent_imm tree10 rc=0 secs=12
+### BEGIN flecs/parent_imm explode
+SCALAR flecs_parent_imm l_bulk_load_ms 905.360
+SCALAR flecs_parent_imm l_bytes_per_element 153.846
+SCALAR flecs_parent_imm frames_done 500.000
+SCALAR flecs_parent_imm o_peak_rss_mb 185.801
+INFO flecs_parent_imm tables=2321 table_change_rows=0.000000
+RESULT flecs_parent_imm l_a_velocity p50_us=16.00 p99_us=78.16 n=500
+RESULT flecs_parent_imm l_b_full_pass p50_us=1342.85 p99_us=5189.12 n=500
+RESULT flecs_parent_imm l_c_query_T_V_M p50_us=9.62 p99_us=49.76 n=500
+RESULT flecs_parent_imm l_d_attach_detach_10k p50_us=12732.87 p99_us=16791.11 n=500
+RESULT flecs_parent_imm l_d_single_attach p50_us=1.23 p99_us=3.82 n=500
+### END flecs/parent_imm explode rc=0 secs=9
+### BEGIN flecs/parent_imm scale10000
+SCALAR flecs_parent_imm n_bulk_load_ms 7.956
+SCALAR flecs_parent_imm n_bytes_per_element 250.675
+SCALAR flecs_parent_imm n_dynamic 10000.000
+SCALAR flecs_parent_imm o_peak_rss_mb 7.930
+INFO flecs_parent_imm tables=284 table_change_rows=0.000000
+RESULT flecs_parent_imm n_a_velocity_n10000 p50_us=5.92 p99_us=17.76 n=500
+RESULT flecs_parent_imm n_b_full_pass_n10000 p50_us=7.46 p99_us=12.29 n=500
+### END flecs/parent_imm scale10000 rc=0 secs=0
+### BEGIN flecs/parent_imm scale100000
+SCALAR flecs_parent_imm n_bulk_load_ms 41.677
+SCALAR flecs_parent_imm n_bytes_per_element 146.391
+SCALAR flecs_parent_imm n_dynamic 10000.000
+SCALAR flecs_parent_imm o_peak_rss_mb 22.102
+INFO flecs_parent_imm tables=283 table_change_rows=0.000000
+RESULT flecs_parent_imm n_a_velocity_n100000 p50_us=3.31 p99_us=7.58 n=500
+RESULT flecs_parent_imm n_b_full_pass_n100000 p50_us=35.01 p99_us=66.86 n=500
+### END flecs/parent_imm scale100000 rc=0 secs=0
+### BEGIN flecs/parent_imm scale1000000
+SCALAR flecs_parent_imm n_bulk_load_ms 300.506
+SCALAR flecs_parent_imm n_bytes_per_element 128.455
+SCALAR flecs_parent_imm n_dynamic 10000.000
+SCALAR flecs_parent_imm o_peak_rss_mb 157.109
+INFO flecs_parent_imm tables=283 table_change_rows=0.000000
+RESULT flecs_parent_imm n_a_velocity_n1000000 p50_us=5.07 p99_us=28.96 n=500
+RESULT flecs_parent_imm n_b_full_pass_n1000000 p50_us=983.57 p99_us=3136.64 n=500
+### END flecs/parent_imm scale1000000 rc=0 secs=1
+### BEGIN flecs/parent_imm_traits main
+SCALAR flecs_parent_imm_traits e2_bulk_load_ms 279.066
+SCALAR flecs_parent_imm_traits o_bytes_per_element 128.561
+SCALAR flecs_parent_imm_traits frames_done 500.000
+SCALAR flecs_parent_imm_traits delta_bytes 280000.000
+SCALAR flecs_parent_imm_traits snapshot_bytes 52000000.000
+SCALAR flecs_parent_imm_traits j_runtime_register_us 24.544
+SCALAR flecs_parent_imm_traits j_runtime_attach_10k_us 5325.406
+SCALAR flecs_parent_imm_traits j_compiletime_register_us 12.224
+SCALAR flecs_parent_imm_traits j_compiletime_attach_10k_us 4528.030
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 295.047
+INFO flecs_parent_imm_traits tables=297 table_change_rows=1000000.000000
+RESULT flecs_parent_imm_traits a_velocity_10k_of_1M p50_us=11.12 p99_us=54.16 n=500
+RESULT flecs_parent_imm_traits b_full_pass_1M p50_us=916.64 p99_us=3018.17 n=500
+RESULT flecs_parent_imm_traits e_create_destroy_10k_immediate p50_us=8340.36 p99_us=12982.49 n=500
+RESULT flecs_parent_imm_traits i_delta_via_table_change_detection p50_us=5860.16 p99_us=10552.32 n=500
+RESULT flecs_parent_imm_traits c_query_T_V_M p50_us=7.74 p99_us=30.19 n=500
+RESULT flecs_parent_imm_traits d_attach_detach_10k p50_us=9014.14 p99_us=12866.84 n=500
+RESULT flecs_parent_imm_traits d_single_attach p50_us=0.78 p99_us=2.59 n=500
+RESULT flecs_parent_imm_traits e_create_destroy_10k p50_us=10180.57 p99_us=15079.51 n=500
+RESULT flecs_parent_imm_traits f_children_per_parent p50_us=146.45 p99_us=189.19 n=500
+RESULT flecs_parent_imm_traits f_reparent_10k p50_us=9801.55 p99_us=13743.55 n=500
+RESULT flecs_parent_imm_traits g_random_read_100k p50_us=8257.97 p99_us=12726.94 n=500
+RESULT flecs_parent_imm_traits h_move_feed_10k p50_us=1391.50 p99_us=3399.28 n=500
+RESULT flecs_parent_imm_traits h_viewport_read p50_us=987.57 p99_us=2567.02 n=500
+RESULT flecs_parent_imm_traits i_delta_10k_to_bytes p50_us=5566.25 p99_us=9267.93 n=500
+RESULT flecs_parent_imm_traits k_events_10k p50_us=1919.55 p99_us=3763.18 n=500
+RESULT flecs_parent_imm_traits h_ref_grid_move_only_10k p50_us=143.26 p99_us=295.86 n=200
+RESULT flecs_parent_imm_traits h_ref_grid_query_only p50_us=4.64 p99_us=14.58 n=200
+RESULT flecs_parent_imm_traits i_snapshot_1M_to_bytes p50_us=7634.73 p99_us=11338.97 n=20
+RESULT flecs_parent_imm_traits j_runtime_iter_10k p50_us=5.26 p99_us=5.94 n=500
+RESULT flecs_parent_imm_traits j_compiletime_iter_10k p50_us=2.69 p99_us=3.70 n=500
+### END flecs/parent_imm_traits main rc=0 secs=44
+### BEGIN flecs/parent_imm_traits tree1
+SCALAR flecs_parent_imm_traits tree_nodes 1000000.000
+SCALAR flecs_parent_imm_traits f_tree_build_ms 442.122
+SCALAR flecs_parent_imm_traits f_propagate_mismatches_of_1000 0.000
+SCALAR flecs_parent_imm_traits frames_done 500.000
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 442.957
+INFO flecs_parent_imm_traits tables=280 table_change_rows=0.000000
+RESULT flecs_parent_imm_traits f_propagate_depth_1 p50_us=1858.72 p99_us=6023.66 n=500
+### END flecs/parent_imm_traits tree1 rc=0 secs=1
+### BEGIN flecs/parent_imm_traits tree5
+SCALAR flecs_parent_imm_traits tree_nodes 1000000.000
+SCALAR flecs_parent_imm_traits f_tree_build_ms 705.772
+SCALAR flecs_parent_imm_traits f_propagate_mismatches_of_1000 0.000
+SCALAR flecs_parent_imm_traits frames_done 500.000
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 605.098
+INFO flecs_parent_imm_traits tables=284 table_change_rows=0.000000
+RESULT flecs_parent_imm_traits f_propagate_depth_5 p50_us=10751.50 p99_us=13716.03 n=500
+### END flecs/parent_imm_traits tree5 rc=0 secs=7
+### BEGIN flecs/parent_imm_traits tree10
+SCALAR flecs_parent_imm_traits tree_nodes 1000000.000
+SCALAR flecs_parent_imm_traits f_tree_build_ms 1324.808
+SCALAR flecs_parent_imm_traits f_propagate_mismatches_of_1000 0.000
+SCALAR flecs_parent_imm_traits frames_done 500.000
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 830.812
+INFO flecs_parent_imm_traits tables=289 table_change_rows=0.000000
+RESULT flecs_parent_imm_traits f_propagate_depth_10 p50_us=21816.14 p99_us=23622.58 n=500
+### END flecs/parent_imm_traits tree10 rc=0 secs=13
+### BEGIN flecs/parent_imm_traits explode
+SCALAR flecs_parent_imm_traits l_bulk_load_ms 809.490
+SCALAR flecs_parent_imm_traits l_bytes_per_element 245.596
+SCALAR flecs_parent_imm_traits frames_done 500.000
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 300.484
+INFO flecs_parent_imm_traits tables=284 table_change_rows=0.000000
+RESULT flecs_parent_imm_traits l_a_velocity p50_us=6.34 p99_us=28.62 n=500
+RESULT flecs_parent_imm_traits l_b_full_pass p50_us=1193.71 p99_us=3123.93 n=500
+RESULT flecs_parent_imm_traits l_c_query_T_V_M p50_us=3.36 p99_us=26.45 n=500
+RESULT flecs_parent_imm_traits l_d_attach_detach_10k p50_us=8630.85 p99_us=11273.74 n=500
+RESULT flecs_parent_imm_traits l_d_single_attach p50_us=0.64 p99_us=2.40 n=500
+### END flecs/parent_imm_traits explode rc=0 secs=8
+### BEGIN flecs/parent_imm_traits scale10000
+SCALAR flecs_parent_imm_traits n_bulk_load_ms 4.466
+SCALAR flecs_parent_imm_traits n_bytes_per_element 250.675
+SCALAR flecs_parent_imm_traits n_dynamic 10000.000
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 7.930
+INFO flecs_parent_imm_traits tables=285 table_change_rows=0.000000
+RESULT flecs_parent_imm_traits n_a_velocity_n10000 p50_us=3.02 p99_us=3.62 n=500
+RESULT flecs_parent_imm_traits n_b_full_pass_n10000 p50_us=2.75 p99_us=5.79 n=500
+### END flecs/parent_imm_traits scale10000 rc=0 secs=0
+### BEGIN flecs/parent_imm_traits scale100000
+SCALAR flecs_parent_imm_traits n_bulk_load_ms 29.398
+SCALAR flecs_parent_imm_traits n_bytes_per_element 146.596
+SCALAR flecs_parent_imm_traits n_dynamic 10000.000
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 22.156
+INFO flecs_parent_imm_traits tables=284 table_change_rows=0.000000
+RESULT flecs_parent_imm_traits n_a_velocity_n100000 p50_us=3.25 p99_us=9.04 n=500
+RESULT flecs_parent_imm_traits n_b_full_pass_n100000 p50_us=30.30 p99_us=63.38 n=500
+### END flecs/parent_imm_traits scale100000 rc=0 secs=0
+### BEGIN flecs/parent_imm_traits scale1000000
+SCALAR flecs_parent_imm_traits n_bulk_load_ms 305.439
+SCALAR flecs_parent_imm_traits n_bytes_per_element 128.496
+SCALAR flecs_parent_imm_traits n_dynamic 10000.000
+SCALAR flecs_parent_imm_traits o_peak_rss_mb 157.352
+INFO flecs_parent_imm_traits tables=284 table_change_rows=0.000000
+RESULT flecs_parent_imm_traits n_a_velocity_n1000000 p50_us=5.01 p99_us=32.13 n=500
+RESULT flecs_parent_imm_traits n_b_full_pass_n1000000 p50_us=937.54 p99_us=2847.36 n=500
+### END flecs/parent_imm_traits scale1000000 rc=0 secs=1
+### ALL DONE

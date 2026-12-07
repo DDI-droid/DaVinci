@@ -1,0 +1,64 @@
+== machine
+Model name:                              Intel(R) Core(TM) Ultra 7 255H
+ 07:13:36 up 35 min,  1 user,  load average: 0.42, 0.49, 0.54
+== N=1000
+TICK2 aot-brute            nb=1000   ticks=200 p50=     1.473ms p99=     1.791ms mean=     1.501ms cs1=973559.7669 cs3=973550.5105 calls/tick=-1
+TICK2 jit-O2-brute         nb=1000   ticks=200 p50=     1.482ms p99=     1.800ms mean=     1.510ms cs1=973559.7669 cs3=973550.5105 calls/tick=-1
+      jit compile of brute tick: 10.9ms
+TICK2 aot-grid             nb=1000   ticks=500 p50=     0.027ms p99=     0.051ms mean=     0.027ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+TICK2 jit-O2-grid          nb=1000   ticks=500 p50=     0.027ms p99=     0.048ms mean=     0.027ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+      jit compile of grid tick: 18.5ms
+TICK2 aot-bulk             nb=1000   ticks=500 p50=     0.031ms p99=     0.079ms mean=     0.031ms cs1=973564.6586 cs3=973557.2376 calls/tick=54
+      last tick: candidate pairs=2574 contacts=423
+TICK2 wasm3-brute          nb=1000   ticks=20  p50=    33.531ms p99=    36.226ms mean=    33.697ms cs1=973559.7669 cs3=973550.5105 calls/tick=-1
+TICK2 wasm3-grid           nb=1000   ticks=200 p50=     0.170ms p99=     0.354ms mean=     0.178ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+TICK2 wasm3-bulk           nb=1000   ticks=500 p50=     0.034ms p99=     0.108ms mean=     0.037ms cs1=973564.6586 cs3=973557.2376 calls/tick=54
+TICK2 wamr-fast-brute      nb=1000   ticks=20  p50=    37.259ms p99=    52.565ms mean=    38.846ms cs1=973559.7669 cs3=973550.5105 calls/tick=-1
+TICK2 wamr-fast-grid       nb=1000   ticks=200 p50=     0.216ms p99=     0.409ms mean=     0.231ms cs1=973564.6586 cs3=973557.2376 calls/tick=-1
+TICK2 wamr-fast-bulk       nb=1000   ticks=500 p50=     0.033ms p99=     0.066ms mean=     0.033ms cs1=973564.6586 cs3=973557.2376 calls/tick=54
+TICK2 python-grid          nb=1000   ticks=50  p50=     1.020ms p99=     1.248ms mean=     1.027ms cs1=973564.6555 cs3=973557.2434 calls/tick=-1
+TICK2 python-ctypes-bulk   nb=1000   ticks=500 p50=     0.048ms p99=     0.159ms mean=     0.052ms cs1=973564.6586 cs3=973557.2376 calls/tick=54
+TICK2 python-brute         nb=1000   ticks=3   p50=   131.593ms p99=   136.565ms mean=   132.695ms cs1=973559.7741 cs3=973550.5166 calls/tick=-1
+== N=10000
+TICK2 aot-brute            nb=10000  ticks=50  p50=    14.995ms p99=    16.785ms mean=    15.179ms cs1=9915337.6380 cs3=9915173.3742 calls/tick=-1
+TICK2 jit-O2-brute         nb=10000  ticks=50  p50=    15.242ms p99=    25.128ms mean=    15.858ms cs1=9915337.6380 cs3=9915173.3742 calls/tick=-1
+      jit compile of brute tick: 10.2ms
+TICK2 aot-grid             nb=10000  ticks=200 p50=     0.307ms p99=     0.750ms mean=     0.330ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+TICK2 jit-O2-grid          nb=10000  ticks=200 p50=     0.299ms p99=     0.389ms mean=     0.305ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+      jit compile of grid tick: 21.1ms
+TICK2 aot-bulk             nb=10000  ticks=200 p50=     0.382ms p99=     0.627ms mean=     0.399ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=54
+      last tick: candidate pairs=23548 contacts=1673
+TICK2 wasm3-brute          nb=10000  ticks=5   p50=   333.446ms p99=   343.867ms mean=   334.816ms cs1=9915337.6380 cs3=9915173.3742 calls/tick=-1
+TICK2 wasm3-grid           nb=10000  ticks=50  p50=     1.828ms p99=     2.210ms mean=     1.835ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+TICK2 wasm3-bulk           nb=10000  ticks=200 p50=     0.386ms p99=     0.863ms mean=     0.416ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=54
+TICK2 wamr-fast-brute      nb=10000  ticks=5   p50=   362.089ms p99=   369.613ms mean=   363.597ms cs1=9915337.6380 cs3=9915173.3742 calls/tick=-1
+TICK2 wamr-fast-grid       nb=10000  ticks=50  p50=     2.346ms p99=     3.395ms mean=     2.411ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=-1
+TICK2 wamr-fast-bulk       nb=10000  ticks=200 p50=     0.393ms p99=     0.649ms mean=     0.410ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=54
+TICK2 python-grid          nb=10000  ticks=10  p50=    11.253ms p99=    12.865ms mean=    11.568ms cs1=9915443.1481 cs3=9915287.4127 calls/tick=-1
+TICK2 python-ctypes-bulk   nb=10000  ticks=200 p50=     0.424ms p99=     0.790ms mean=     0.457ms cs1=9915442.7665 cs3=9915287.0279 calls/tick=54
+TICK2 python-brute         nb=10000  ticks=3   p50=  1373.693ms p99=  1569.608ms mean=  1437.448ms cs1=9915337.7219 cs3=9915173.4505 calls/tick=-1
+== N=100000
+TICK2 aot-brute            nb=100000 ticks=10  p50=   156.003ms p99=   172.302ms mean=   160.509ms cs1=99911253.6965 cs3=99909838.3351 calls/tick=-1
+TICK2 jit-O2-brute         nb=100000 ticks=10  p50=   163.796ms p99=   219.635ms mean=   174.180ms cs1=99911253.6965 cs3=99909838.3351 calls/tick=-1
+      jit compile of brute tick: 44.0ms
+TICK2 aot-grid             nb=100000 ticks=50  p50=     3.318ms p99=     4.667ms mean=     3.493ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1
+TICK2 jit-O2-grid          nb=100000 ticks=50  p50=     3.126ms p99=     4.416ms mean=     3.225ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1
+      jit compile of grid tick: 22.8ms
+TICK2 aot-bulk             nb=100000 ticks=50  p50=     5.808ms p99=    24.668ms mean=     6.200ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=54
+      last tick: candidate pairs=220460 contacts=11251
+TICK2 wasm3-brute          nb=100000 ticks=3   p50=  3513.607ms p99=  3639.314ms mean=  3501.000ms cs1=99911253.6965 cs3=99909838.3351 calls/tick=-1
+TICK2 wasm3-grid           nb=100000 ticks=10  p50=    16.581ms p99=    18.495ms mean=    16.976ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1
+TICK2 wasm3-bulk           nb=100000 ticks=50  p50=     5.797ms p99=    16.894ms mean=     5.908ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=54
+TICK2 wamr-fast-brute      nb=100000 ticks=3   p50=  3629.292ms p99=  3670.944ms mean=  3641.694ms cs1=99911253.6965 cs3=99909838.3351 calls/tick=-1
+TICK2 wamr-fast-grid       nb=100000 ticks=10  p50=    22.249ms p99=    22.974ms mean=    22.369ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=-1
+TICK2 wamr-fast-bulk       nb=100000 ticks=50  p50=     5.526ms p99=    14.878ms mean=     5.738ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=54
+TICK2 python-grid          nb=100000 ticks=3   p50=   115.556ms p99=   120.538ms mean=   116.038ms cs1=99911367.8291 cs3=99909885.2642 calls/tick=-1
+TICK2 python-ctypes-bulk   nb=100000 ticks=50  p50=     5.466ms p99=    13.240ms mean=     5.663ms cs1=99911367.7930 cs3=99909885.6105 calls/tick=54
+== per-call overhead
+CALL wasm3-callbench      10000000 wasm->host calls: 4.9 ns/call (sum -2004260032)
+CALL wamr-fast-callbench  10000000 wasm->host calls: 13.4 ns/call (sum -2004260032)
+CALL python-ctypes: dv_noop(int)->int 146 ns/call, dv_add_s(int,float) on empty column 194 ns/call (loop overhead 13 ns subtracted)
+ 07:14:20 up 36 min,  1 user,  load average: 0.93, 0.62, 0.58
+== python brute 100k (1 tick)
+TICK2 python-brute         nb=100000 ticks=1   p50= 13628.903ms p99= 13628.903ms mean= 13628.903ms cs1=99911262.2782 cs3=0.0000 calls/tick=-1
+ 07:14:36 up 36 min,  1 user,  load average: 0.94, 0.63, 0.59

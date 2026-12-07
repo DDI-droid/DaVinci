@@ -1,0 +1,22 @@
+C LLJIT create=0.5ms linker=JITLink rss start=60.5MB
+TICK C empty virtual tick from host: 0.95 ns per call
+C snippet #1: frontend=116.64ms codegen=16.99ms jitlink=0.27ms total=133.89ms
+C RSS after 100 snippets: 976.8MB
+C RSS after 250 snippets: 2276.2MB
+C RSS after 500 snippets: 4442.1MB
+C steady total (2..N)                    n=499 p50=116.62ms p99=383.80ms mean=144.11ms
+C steady frontend (parse..opt, PCH)      n=499 p50=98.71ms p99=329.71ms mean=122.35ms
+C steady codegen to object               n=499 p50=17.48ms p99=58.02ms mean=21.33ms
+C steady JIT add+link+lookup             n=499 p50=0.28ms p99=2.34ms mean=0.42ms
+C failures during the run: 0
+TICK C realistic tick: 0.338 us per behavior per tick (500 live)
+C removed 250 behaviors (every other one) in 37.8ms; RSS 4442.2 -> 4442.3MB (after malloc_trim 4436.9MB)
+C re-added 250 new behaviors (0 failed): RSS 6602.6MB (peak before removal was 4442.2MB)
+C compile-error snippet: compile: expected ';' at end of declaration list; use of undeclared identifier 'undeclared_thing'; 
+C next behavior after it: ok
+JIT session error: Symbols not found: [ _ZN5unres17dv_missing_symbolEi ]
+C unresolved-symbol behavior: Failed to materialize symbols: { (beh753, { _ZTIN2dv8BehaviorE, _ZN2dv8BehaviorD2Ev, _ZTVN5unres3BehE, _ZTIN5unres3BehE, _ZN5unres3Beh4tickERN2dv7ElementEd, dv_make_unres, _ZTSN2dv8BehaviorE, _ZN5unres3BehD0Ev, _ZTSN5unr...
+C   removing its JITDylib: ok
+C follow-up behaviors after the unresolved one: 3 of 3 ok
+C live behaviors still ticking: 504 (10 ticks in 18.2ms)
+PEAK_RSS_KB 6815020 wall 128.91s

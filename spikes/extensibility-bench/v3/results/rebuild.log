@@ -1,0 +1,14 @@
+REBUILD A N=10: fresh session + 10 behaviors from source in 1444.0ms (0 failed), RSS 144.6MB
+PEAK_RSS_KB 148256 wall 1.60s
+REBUILD A N=100: fresh session + 100 behaviors from source in 10308.9ms (0 failed), RSS 260.4MB
+PEAK_RSS_KB 266464 wall 10.35s
+REBUILD B N=10: fresh session + 10 behaviors from source in 874.8ms (0 failed), RSS 125.6MB
+PEAK_RSS_KB 128652 wall 0.90s
+REBUILD B N=100: fresh session + 100 behaviors from source in 9942.7ms (0 failed), RSS 240.9MB
+PEAK_RSS_KB 246680 wall 13.55s
+REBUILD C N=10: fresh JIT + 10 behaviors compiled from source in 1928.1ms (0 failed)
+REBUILD C N=10: fresh JIT + 10 behaviors from cached objects in 1.2ms (0 failed)
+PEAK_RSS_KB 195580 wall 1.94s
+REBUILD C N=100: fresh JIT + 100 behaviors compiled from source in 15033.7ms (0 failed)
+REBUILD C N=100: fresh JIT + 100 behaviors from cached objects in 21.3ms (0 failed)
+PEAK_RSS_KB 996640 wall 15.09s

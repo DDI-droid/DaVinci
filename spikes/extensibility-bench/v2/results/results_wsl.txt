@@ -1,0 +1,162 @@
+0.25 s
+0.23 s
+0.26 s
+bash: line 22: 27675 Segmentation fault      timeout 60 $B/bench_interp crash $c 2> /dev/null
+ltra 7 255H
+6.18.33.2-microsoft-standard-WSL2
+               total        used        free      shared  buff/cache   available
+Mem:           11655        1099        8259          77        2583       10556
+ 06:52:40 up 16 min,  1 user,  load average: 0.53, 0.89, 0.46
+== wasm compile cost (clang -> wasm32, offline step)
+== tick
+TICK aot-O2         ticks=100 p50=15.287ms p99=16.733ms mean=15.416ms checksum5=9914929.4463
+TICK aot-O0         ticks=20 p50=119.902ms p99=122.595ms mean=119.959ms checksum5=9914929.4463
+IR as handed to JIT (O0): dv_tick allocas=23 insts=256 optnone=1
+compile (parse+jit+lookup)=4.5ms
+TICK jit-O0         ticks=30 p50=115.110ms p99=175.374ms mean=121.323ms checksum5=9914929.4463
+IR as handed to JIT (O2): dv_tick allocas=0 insts=92 optnone=0
+compile (parse+jit+lookup)=10.9ms
+TICK jit-O2         ticks=100 p50=15.015ms p99=17.378ms mean=15.248ms checksum5=9914929.4463
+O2 pipeline on module: allocas 0 -> 0, insts 92 -> 91, 2.2ms
+compile (parse+O2 passes+jit+lookup)=13.8ms
+TICK jit-O2pm       ticks=100 p50=15.103ms p99=20.494ms mean=15.443ms checksum5=9914929.4463
+TICK wasm3          ticks=20 p50=340.982ms p99=349.487ms mean=341.181ms checksum5=9914929.4463 load+init=0.51ms wasm=1451B
+TICK lua54-flat     ticks=6 p50=499.664ms p99=501.731ms mean=499.451ms checksum5=9914929.4386
+TICK lua54-obj      ticks=6 p50=732.836ms p99=740.199ms mean=734.858ms checksum5=9914929.4386
+TICK aot-O2-again   ticks=100 p50=14.831ms p99=16.245ms mean=14.990ms checksum5=9914929.4463
+== snippets O0
+OPT O0 create=3.4ms include(scene_api.h)=225.9ms rss: start=58.5MB afterCreate=77.4MB afterInclude=113.5MB
+snippet #1: parse=30.98ms exec=35.10ms total=66.08ms
+after 100 snippets: rss=264.8MB
+after 200 snippets: rss=400.5MB
+after 300 snippets: rss=538.7MB
+after 400 snippets: rss=671.8MB
+after 500 snippets: rss=806.2MB
+snippet total (excl #1)            n=499 p50=46.36ms p99=85.37ms mean=48.77ms
+snippet parse+sema+irgen           n=500 p50=24.41ms p99=54.92ms mean=26.13ms
+snippet jit codegen+link+init      n=500 p50=21.90ms p99=33.69ms mean=22.67ms
+drift: snippets 2..51              n=50 p50=41.98ms p99=50.99ms mean=42.47ms
+drift: last 50                     n=50 p50=57.03ms p99=98.74ms mean=60.50ms
+rss growth over 500 snippets: 692.7MB (1.385MB/snippet) failures=0
+host tickAll over 500 JIT behaviors: first=4.105ms second=2.382ms reports=500 sum=125250 expected=125250 OK
+Undo(250): ok in 17.5ms; rss 806.2MB -> 806.2MB
+re-define snip500 after Undo: ok
+== snippets O2
+OPT O2 create=3.4ms include(scene_api.h)=245.7ms rss: start=58.4MB afterCreate=78.3MB afterInclude=114.5MB
+snippet #1: parse=79.97ms exec=25.63ms total=105.61ms
+after 100 snippets: rss=260.6MB
+after 200 snippets: rss=388.8MB
+after 300 snippets: rss=519.2MB
+after 400 snippets: rss=645.2MB
+after 500 snippets: rss=778.9MB
+snippet total (excl #1)            n=499 p50=113.74ms p99=231.56ms mean=117.09ms
+snippet parse+sema+irgen           n=500 p50=89.87ms p99=184.54ms mean=93.69ms
+snippet jit codegen+link+init      n=500 p50=22.82ms p99=47.28ms mean=23.38ms
+drift: snippets 2..51              n=50 p50=96.78ms p99=125.46ms mean=98.17ms
+drift: last 50                     n=50 p50=90.97ms p99=129.32ms mean=92.51ms
+rss growth over 500 snippets: 664.5MB (1.329MB/snippet) failures=0
+host tickAll over 500 JIT behaviors: first=1.982ms second=0.270ms reports=500 sum=125250 expected=125250 OK
+Undo(250): ok in 6.8ms; rss 778.9MB -> 778.9MB
+re-define snip500 after Undo: ok
+== live O0
+== live object access ==
+compile live snippet: ok (7.5ms)
+snippet->host: virtual kind()=42 tags=2 x=3.50 children=1 child.kind=45 elements=2 report=42002
+host->snippet vtable: typeid=4Spin rotation=1.50 last report=100035
+LIVE verdict: probe=OK vtable=OK virtual-dtor=OK literal-pointer+top-level-stmts=OK
+== redefinition / replacement ==
+redefine struct Dup with new field: rejected (error); sizeof(Dup) now=4
+Undo(2) [struct U + sizeof expr]: ok
+struct U sizeof before=4; redefine after Undo: ok; sizeof now=16
+versioned namespaces: after v1 tick x=1, after v2 replaces x=101 (expect 1, 101), behaviors=1
+== compile errors ==
+syntax error 'int x = ;': rejected
+struct Half + call to undeclared fn: rejected
+re-submit fixed Half with same name: ok; sizeof=8
+template error in std::sort: rejected
+unresolved symbol at JIT link: rejected: Failed to materialize symbols: { (main, { $.incr_module_13.__inits.0, __orc_init_func.incr_module_13 }) }
+SESSION after 4 failures: new snippet Failed to materialize symbols: { (main, { __orc_init_func.incr_module_13 }) }, tick FAILED
+Undo(2) of failed PTUs: ok
+SESSION after Undo: new snippet compiles, tick runs OK
+== reflection ==
+AST walk: 2 records in 0.040ms
+  record Replicated size=96 align=8 polymorphic=0
+    hp     int32_t                ast_off=0   size=4   runtime_off=0   offsetof=0   OK
+    pos    float[3]               ast_off=4   size=12  runtime_off=4   offsetof=4   OK
+    t      double                 ast_off=16  size=8   runtime_off=16  offsetof=16  OK
+    alive  _Bool                  ast_off=24  size=1   runtime_off=24  offsetof=24  OK
+    inv    std::vector<int>       ast_off=32  size=24  runtime_off=32  offsetof=32  OK
+    xf     dv::Transform          ast_off=56  size=24  runtime_off=56  offsetof=56  OK
+    tag    char[5]                ast_off=80  size=5   runtime_off=80  offsetof=80  OK
+    owner  uint64_t               ast_off=88  size=8   runtime_off=88  offsetof=88  OK
+    sizeof: ast=96 runtime=96 OK; mismatches=0
+    host AOT-compiled identical struct vs JIT layout: identical offsets+size
+  record RepBeh size=48 align=8 polymorphic=1
+    speed  float                  ast_off=8   size=4   runtime_off=8   offsetof=8   OK
+    trail  std::vector<float>     ast_off=16  size=24  runtime_off=16  offsetof=16  OK
+    lane   int16_t                ast_off=40  size=2   runtime_off=40  offsetof=40  OK
+    sizeof: ast=48 runtime=48 OK; mismatches=0
+== live O2
+== live object access ==
+compile live snippet: ok (21.9ms)
+snippet->host: virtual kind()=42 tags=2 x=3.50 children=1 child.kind=45 elements=2 report=42002
+host->snippet vtable: typeid=4Spin rotation=1.50 last report=100035
+LIVE verdict: probe=OK vtable=OK virtual-dtor=OK literal-pointer+top-level-stmts=OK
+== redefinition / replacement ==
+redefine struct Dup with new field: rejected (error); sizeof(Dup) now=4
+Undo(2) [struct U + sizeof expr]: ok
+struct U sizeof before=4; redefine after Undo: ok; sizeof now=16
+versioned namespaces: after v1 tick x=1, after v2 replaces x=101 (expect 1, 101), behaviors=1
+== compile errors ==
+syntax error 'int x = ;': rejected
+struct Half + call to undeclared fn: rejected
+re-submit fixed Half with same name: ok; sizeof=8
+template error in std::sort: rejected
+unresolved symbol at JIT link: rejected: Failed to materialize symbols: { (main, { $.incr_module_13.__inits.0, __orc_init_func.incr_module_13 }) }
+SESSION after 4 failures: new snippet Failed to materialize symbols: { (main, { __orc_init_func.incr_module_13 }) }, tick FAILED
+Undo(2) of failed PTUs: ok
+SESSION after Undo: new snippet compiles, tick runs OK
+== reflection ==
+AST walk: 2 records in 0.033ms
+  record Replicated size=96 align=8 polymorphic=0
+    hp     int32_t                ast_off=0   size=4   runtime_off=0   offsetof=0   OK
+    pos    float[3]               ast_off=4   size=12  runtime_off=4   offsetof=4   OK
+    t      double                 ast_off=16  size=8   runtime_off=16  offsetof=16  OK
+    alive  _Bool                  ast_off=24  size=1   runtime_off=24  offsetof=24  OK
+    inv    std::vector<int>       ast_off=32  size=24  runtime_off=32  offsetof=32  OK
+    xf     dv::Transform          ast_off=56  size=24  runtime_off=56  offsetof=56  OK
+    tag    char[5]                ast_off=80  size=5   runtime_off=80  offsetof=80  OK
+    owner  uint64_t               ast_off=88  size=8   runtime_off=88  offsetof=88  OK
+    sizeof: ast=96 runtime=96 OK; mismatches=0
+    host AOT-compiled identical struct vs JIT layout: identical offsets+size
+  record RepBeh size=48 align=8 polymorphic=1
+    speed  float                  ast_off=8   size=4   runtime_off=8   offsetof=8   OK
+    trail  std::vector<float>     ast_off=16  size=24  runtime_off=16  offsetof=16  OK
+    lane   int16_t                ast_off=40  size=2   runtime_off=40  offsetof=40  OK
+    sizeof: ast=48 runtime=48 OK; mismatches=0
+--- crash nullderef
+running null deref at top level...
+EXIT nullderef = 139
+--- crash recover_toplevel
+SIGSEGV caught by host handler, longjmp'd out of ParseAndExecute
+after recovery: next snippet compiles, tick OK
+EXIT recover_toplevel = 0
+--- crash recover_tick
+SIGSEGV caught by host handler, longjmp'd out of Behavior::tick called by host
+after recovery: next snippet compiles, tick OK
+EXIT recover_tick = 0
+--- crash throw_init
+host caught exception from snippet init: from snippet init
+after recovery: next snippet compiles, tick OK
+EXIT throw_init = 0
+--- crash throw_tick
+host caught exception thrown by JIT tick: from tick
+after recovery: next snippet compiles, tick OK
+EXIT throw_tick = 0
+--- crash undo_live
+Undo(1) with behavior still attached: ok; ticking it now...
+tick after Undo returned (code still mapped?) reports=1
+EXIT undo_live = 0
+== done
+               total        used        free      shared  buff/cache   available
+Mem:           11655        1325        7755          77        2861       10330
