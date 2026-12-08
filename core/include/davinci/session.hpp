@@ -298,7 +298,7 @@ private:
     uint64_t forgotten_ = 0;
 };
 
-// Whether a peer may make id exist here: a real counter in the window, never an id deleted here (deletes_final).
+// Whether a peer may make id exist here: a real counter within window (0: any), never an id deleted here (deletes_final).
 bool acceptable_new_id(const Store& s, Id id, bool deletes_final, uint64_t window);
 
 } // namespace dv::sync

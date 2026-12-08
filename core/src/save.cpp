@@ -158,8 +158,8 @@ bool write_snapshot(const Store& s, const std::string& dir, uint64_t board, uint
     out.u64(step);
     out.u32(uint32_t(s.type_count()));
     for (TypeId t = 0; t < s.type_count(); ++t) sync::write_typedef(s, t, out);
-    out.u32(uint32_t(s.devices.n));
-    for (size_t d = 0; d < s.devices.n; ++d) out.u64(s.devices[d].next_counter);
+    out.u32(uint32_t(s.next_counters.n));
+    for (size_t d = 0; d < s.next_counters.n; ++d) out.u64(s.next_counters[d]);
     out.u32(s.next_device);
     size_t count_at = out.size();
     out.u64(0);
@@ -331,12 +331,12 @@ uint64_t saved_through(const std::string& dir) {
 }
 
 // The board as of `until`: the newest snapshot at or before it, then every journal from there, up to the first gap.
-Loaded load_until(const std::string& dir, uint64_t until, size_t reserve, RecordIndex index = RecordIndex::Dense) {
+Loaded load_until(const std::string& dir, uint64_t until, size_t reserve) {
     Loaded out;
     std::vector<uint64_t> snaps = snapshots_in(dir);
     while (!snaps.empty() && snaps.back() > until) snaps.pop_back();
     if (snaps.empty()) return out;
-    auto world = World::create(0, reserve, index);
+    auto world = World::create(0, reserve);
     Store& s = world->store();
     std::string error;
     auto add_type = [&](TypeId id, const TypeDesc& d) {
@@ -837,12 +837,12 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
 
     size_t ncounters_at = rec.mark_u32();
     uint32_t ncounters = 0;
-    if (saved_next_.size() < s.devices.n) saved_next_.resize(s.devices.n, 0);
-    for (size_t d = 0; d < s.devices.n; ++d)
-        if (s.devices[d].next_counter != saved_next_[d]) {
+    if (saved_next_.size() < s.next_counters.n) saved_next_.resize(s.next_counters.n, 0);
+    for (size_t d = 0; d < s.next_counters.n; ++d)
+        if (s.next_counters[d] != saved_next_[d]) {
             rec.u16(uint16_t(d));
-            rec.u64(s.devices[d].next_counter);
-            saved_next_[d] = s.devices[d].next_counter;
+            rec.u64(s.next_counters[d]);
+            saved_next_[d] = s.next_counters[d];
             ++ncounters;
         }
     rec.patch_u32(ncounters_at, ncounters);
@@ -953,7 +953,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     }
 }
 
-Loaded load(const std::string& dir, size_t reserve, RecordIndex index) { return load_until(dir, UINT64_MAX, reserve, index); }
+Loaded load(const std::string& dir, size_t reserve) { return load_until(dir, UINT64_MAX, reserve); }
 
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f) {
     for (uint64_t start : journals_in(dir))

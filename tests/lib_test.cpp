@@ -160,7 +160,7 @@ TEST_CASE("ink: another iPad draws a live stroke from its chunks and tail, never
     Board node;
     sync::Server server(*node.w, 3, timing);
     struct Pad {
-        std::unique_ptr<World> w = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        std::unique_ptr<World> w = World::create(0, size_t(1) << 30);
         std::unique_ptr<sync::Client> c;
     } a, bp;
     a.c = std::make_unique<sync::Client>(*a.w, 1, timing);
@@ -400,7 +400,7 @@ TEST_CASE("board: an iPad opens its library before joining; types bind on join, 
     pp.pos = {10, 0, 0};
     node.w->set(parent, pp);
     Id stroke = ink::create(*node.w, wavy(30), ink::Brush{}, Placement{}, parent);
-    std::unique_ptr<World> pad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    std::unique_ptr<World> pad = World::create(0, size_t(1) << 30);
     sync::Client client(*pad, 11, timing);
     board::Library lib(*pad);
     lib.open();
@@ -487,7 +487,7 @@ TEST_CASE("video: an iPad reads positions from the board step, not from its own 
     sync::Timing timing{60, 2, 2};
     Board node;
     sync::Server server(*node.w, 6, timing);
-    std::unique_ptr<World> pad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    std::unique_ptr<World> pad = World::create(0, size_t(1) << 30);
     sync::Client client(*pad, 12, timing);
     board::Library lib(*pad);
     lib.open();
@@ -529,7 +529,7 @@ TEST_CASE("ink: pen samples reach the node and are saved there; another iPad get
     Board node;
     sync::Server server(*node.w, 5, timing);
     struct Pad {
-        std::unique_ptr<World> w = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        std::unique_ptr<World> w = World::create(0, size_t(1) << 30);
         std::unique_ptr<sync::Client> c;
     } a, bp;
     a.c = std::make_unique<sync::Client>(*a.w, 21, timing);

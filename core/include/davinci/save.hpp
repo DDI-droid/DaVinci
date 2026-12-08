@@ -93,7 +93,7 @@ struct Loaded {
 };
 
 // Rebuilds the board saved in dir; no world if there is none or it cannot be read (see error). An iPad loads with Hashed.
-Loaded load(const std::string& dir, size_t reserve = World::kDefaultReserve, RecordIndex index = RecordIndex::Dense);
+Loaded load(const std::string& dir, size_t reserve = World::kDefaultReserve);
 
 // Calls f(record) for each step saved in dir from `from` to `to`, oldest first.
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f);

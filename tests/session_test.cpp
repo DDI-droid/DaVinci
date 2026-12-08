@@ -230,7 +230,7 @@ TEST_CASE("session: a relaunched iPad sends its offline request once and hears t
     rig.ipads[0].client.reset();
     rig.ipads[0].world.reset();
 
-    save::Loaded l = save::load(world_dir, size_t(1) << 30, RecordIndex::Hashed);
+    save::Loaded l = save::load(world_dir, size_t(1) << 30);
     REQUIRE(l.world);
     rig.ipads[0].world = std::move(l.world);
     rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, client_dir);

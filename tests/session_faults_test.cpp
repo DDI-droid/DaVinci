@@ -143,7 +143,7 @@ TEST_CASE("faults: an iPad back without its session file numbers on from what th
     saver->flush();
     rig.run(4);
     rig.ipads[0].client.reset();
-    rig.ipads[0].world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    rig.ipads[0].world = World::create(0, size_t(1) << 30);
     rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing);
     rig.connect(0);
     rig.run(6);
@@ -437,7 +437,7 @@ TEST_CASE("faults: a slow reader never makes the node queue a payload without bo
     register_types(*node);
     auto listener = TcpListener::listen(0);
     REQUIRE(listener);
-    auto pad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    auto pad = World::create(0, size_t(1) << 30);
     Client client(*pad, 91, t);
     client.connect(tcp_connect("127.0.0.1", listener->port()));
     auto pump_until = [&](auto done, bool pad_reads) {
@@ -550,7 +550,7 @@ TEST_CASE("faults: an iPad that crashes after deciding a forwarded request decid
     saver.reset();
     rig.ipads[0].client.reset();
     rig.ipads[0].world.reset();
-    save::Loaded l = save::load(dir.path + "/saved", size_t(1) << 30, RecordIndex::Hashed);
+    save::Loaded l = save::load(dir.path + "/saved", size_t(1) << 30);
     REQUIRE(l.world);
     rig.ipads[0].world = std::move(l.world);
     REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 1);

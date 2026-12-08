@@ -100,7 +100,7 @@ struct Rig {
     }
     void add(std::string storage = {}) {
         Device d;
-        d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        d.world = World::create(0, size_t(1) << 30);
         d.client = std::make_unique<Client>(*d.world, 3000 + uint64_t(ipads.size()), timing, storage);
         ipads.push_back(std::move(d));
         connect(int(ipads.size()) - 1);

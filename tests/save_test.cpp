@@ -236,7 +236,7 @@ TEST_CASE("save: history records who changed what at which step") {
 TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
     TempDir dir;
     sync::Timing timing{60, 2, 2};
-    auto ipad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    auto ipad = World::create(0, size_t(1) << 30);
     sync::Client client(*ipad, 5, timing);
     Id ball, mine;
     {

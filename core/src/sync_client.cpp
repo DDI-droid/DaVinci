@@ -114,7 +114,6 @@ Client::Client(World& w, uint64_t device_key, Timing timing, std::string storage
     : w_(w), s_(w.store()), key_(device_key), timing_(timing), storage_(std::move(storage)) {
     w_.follow_registry(true);
     s_.wire_mapped = true;
-    if (s_.index != RecordIndex::Hashed) w_.report("sync: an iPad's world should be created with RecordIndex::Hashed");
     for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
         for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) index_.add(s_.tables[ti].ids[r]);
     bind_types();
@@ -661,7 +660,8 @@ uint16_t Client::incoming_owner(Reader peek) const {
 }
 
 // This device's own ids it deleted never come back from a peer.
-bool Client::accept(Id id) const { return acceptable_new_id(s_, id, id.device() == s_.device, timing_.id_window); }
+// An iPad holds only part of the board, so it cannot bound other devices' counters.
+bool Client::accept(Id id) const { return acceptable_new_id(s_, id, id.device() == s_.device, 0); }
 
 // A node copy of an element this iPad owns is applied only when it names another owner.
 void Client::apply_remote(Msg kind, Reader& r) {

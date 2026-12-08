@@ -311,7 +311,7 @@ struct V1Store {
             WorldT* wt = col<WorldT>(ti, cW);
             const dv::Table& tb = s->tables[ti];
             for (uint32_t r = 0; r < tb.rows; ++r) {
-                Id p = s->link(tb.ids[r])->parent;
+                Id p = s->parent(tb.ids[r]);
                 if (!p) wt[r].t = l[r].t;
                 else compose(at<WorldT>(p, cW)->t, l[r].t, wt[r].t);
             }

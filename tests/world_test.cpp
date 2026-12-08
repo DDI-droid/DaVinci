@@ -10,7 +10,7 @@
 using namespace dv;
 
 INDEX_CASE("query: table and sparse components, exclusions") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     for (int i = 0; i < 100; ++i) {
         Id e = w->create();
         w->set(e, t::Pos{float(i), 0});
@@ -37,7 +37,7 @@ INDEX_CASE("query: table and sparse components, exclusions") {
 }
 
 INDEX_CASE("query: each marks writable columns, each_tracked marks only what is written") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();
     std::vector<Id> ids;
     for (int i = 0; i < 200; ++i) {
@@ -62,7 +62,7 @@ INDEX_CASE("query: each marks writable columns, each_tracked marks only what is 
 }
 
 INDEX_CASE("query: structural changes inside iteration are deferred and applied after") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     for (int i = 0; i < 50; ++i) w->set(w->create(), t::Pos{float(i), 0});
     std::vector<Id> spawned;
     w->query<const t::Pos>().each([&](Id e, const t::Pos& p) {
@@ -85,7 +85,7 @@ INDEX_CASE("query: structural changes inside iteration are deferred and applied 
 }
 
 INDEX_CASE("step: systems in order, observers after, publish with authors") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     std::vector<std::string> order;
     Id ball = w->create();
     w->set(ball, t::Pos{0, 10});
@@ -129,7 +129,7 @@ INDEX_CASE("step: systems in order, observers after, publish with authors") {
 }
 
 INDEX_CASE("observers: components an element is created with count as added") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();
     TypeId key[2] = {std::min(w->type<t::Pos>(), w->type<t::Vel>()), std::max(w->type<t::Pos>(), w->type<t::Vel>())};
     uint32_t table = s.table_for(key, 2);
@@ -145,7 +145,7 @@ INDEX_CASE("observers: components an element is created with count as added") {
 }
 
 INDEX_CASE("systems: replace and disable at runtime") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     int a = 0;
     w->system("tick", [&](World&) { a += 1; });
     w->step();
@@ -157,7 +157,7 @@ INDEX_CASE("systems: replace and disable at runtime") {
 }
 
 INDEX_CASE("events: deleting a parent raises ParentGone for each child, also when the delete comes from sync") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     w->component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     std::vector<std::pair<Id, Id>> heard;
     w->on<ParentGone>("listen", [&](World&, Id c, const ParentGone& e) { heard.push_back({c, e.parent}); });
@@ -183,7 +183,7 @@ INDEX_CASE("events: deleting a parent raises ParentGone for each child, also whe
 }
 
 INDEX_CASE("query: chunks hand whole columns to bulk code and mark what they may write") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     for (int i = 0; i < 300; ++i) {
         Id e = w->create();
         w->set(e, t::Pos{float(i), 0});
@@ -209,7 +209,7 @@ INDEX_CASE("query: chunks hand whole columns to bulk code and mark what they may
 }
 
 INDEX_CASE("systems: a named system can be run now, as its author") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     int runs = 0;
     Id e = w->create();
     w->system("bump", [&](World& wd) {
@@ -236,7 +236,7 @@ DV_FIELDS(Ping, n)
 DV_FIELDS(Pong, a, b, c, d)
 
 TEST_CASE("types: each unbound C++ type has a placeholder of its own; observers registered meanwhile fire once it binds") {
-    auto w = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    auto w = World::create(0, size_t(1) << 30);
     w->follow_registry(true);
     w->store().wire_mapped = true;
     std::vector<std::string> errors;
@@ -267,7 +267,7 @@ TEST_CASE("types: each unbound C++ type has a placeholder of its own; observers 
 }
 
 INDEX_CASE("query: a query that writes visits only this device's elements; reads visit all; bulk runs skip the rest") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     w->component<Authority>(Storage::Sparse);
     Store& s = w->store();
     std::vector<Id> ids;

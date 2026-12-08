@@ -79,12 +79,12 @@ class Payloads;
 struct Ownership {
     uint16_t device = 0;
     const Pool* authority = nullptr;
-    DV_INLINE bool owns(const Store& s, Id id) const {
+    DV_INLINE bool owns(const Store& s, Id id, uint32_t slot) const {
         if (authority) {
-            int32_t slot = s.pool_index(*authority, id);
-            if (slot >= 0) {
+            int32_t at = s.pool_index_at(*authority, slot);
+            if (at >= 0) {
                 uint16_t d;
-                std::memcpy(&d, authority->data + size_t(slot) * authority->elem, sizeof(d));
+                std::memcpy(&d, authority->data + size_t(at) * authority->elem, sizeof(d));
                 return d == device;
             }
         }
@@ -194,8 +194,8 @@ class World {
 public:
     static constexpr size_t kDefaultReserve = size_t(64) << 30;
 
-    // A world with its own private arena; an iPad's world uses RecordIndex::Hashed, since it holds part of the board.
-    static std::unique_ptr<World> create(uint16_t device, size_t reserve = kDefaultReserve, RecordIndex index = RecordIndex::Dense);
+    // A world with its own private arena.
+    static std::unique_ptr<World> create(uint16_t device, size_t reserve = kDefaultReserve);
     // A world over an existing store (the node's shared worlds).
     explicit World(Store* s);
     ~World();
@@ -270,7 +270,7 @@ public:
     uint64_t next_request() const { return next_request_; }
     void resume_requests(uint64_t next) { next_request_ = std::max(next_request_, next); }
     Id parent(Id id) const { return s_->parent(id); }
-    std::span<const Id> kids(Id id) const { return s_->kids(id); }
+    Kids kids(Id id) const { return s_->kids(id); }
     template <class F> void children(Id id, F&& f) const { s_->children(id, std::forward<F>(f)); }
     Id copy(Id id);
     Id copy(Id id, Id parent);
@@ -530,9 +530,9 @@ template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
             continue;
         }
         for (uint32_t r = 0; r < rows;) {
-            while (r < rows && !own.owns(s, tb.ids[r])) ++r;
+            while (r < rows && !own.owns(s, tb.ids[r], tb.slots[r])) ++r;
             uint32_t from = r;
-            while (r < rows && own.owns(s, tb.ids[r])) ++r;
+            while (r < rows && own.owns(s, tb.ids[r], tb.slots[r])) ++r;
             if (r > from) run(from, r - from);
         }
     }
@@ -560,20 +560,21 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
     // Visits one element, unless a sparse requirement or exclusion rules it out, or it writes and another device owns it.
     auto visit = [&](Table& tb, const std::array<Column*, N>& cols, uint32_t row) {
         Id e = tb.ids[row];
+        uint32_t es = tb.slots[row];
         if constexpr (kWrites)
-            if (!own.owns(s, e)) return;
+            if (!own.owns(s, e, es)) return;
         std::array<std::byte*, N> ptr{};
         std::array<int32_t, N> slot{};
         if (check_sparse) {
             for (TypeId t : sparse_excl_)
-                if (s.pool_get(s.pools[size_t(s.meta[t].pool)], e)) return;
+                if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], es)) return;
         }
         for (size_t k = 0; k < N; ++k) {
             if (!sparse_[k]) {
                 ptr[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
                 continue;
             }
-            int32_t sl = s.pool_index(*pools[k], e);
+            int32_t sl = s.pool_index_at(*pools[k], es);
             if (sl < 0) return;
             slot[k] = sl;
             ptr[k] = pools[k]->elem ? pools[k]->data + size_t(sl) * pools[k]->elem : tag;
@@ -627,9 +628,9 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
             if (!smallest || p->count < smallest->count) smallest = p;
         }
         for (uint32_t i = 0; i < smallest->count; ++i) {
-            Loc* r = s.loc(smallest->owner[i]);
-            if (!r || !r->table || !matches(r->table)) continue;
-            visit(s.tables[r->table], columns(r->table), r->row);
+            const Loc& r = s.loc_at(smallest->owner_slot[i]);
+            if (!matches(r.table)) continue;
+            visit(s.tables[r.table], columns(r.table), r.row);
         }
     } else {
         for (uint32_t ti : matched_) {

@@ -546,7 +546,7 @@ bool acceptable_new_id(const Store& s, Id id, bool deletes_final, uint64_t windo
     if (s.alive(id)) return true;
     uint64_t c = id.counter(), next = s.next_counter(id.device());
     if (!c || (deletes_final && c < next)) return false;
-    return s.index != RecordIndex::Dense || c < next + window;
+    return !window || c < next + window;
 }
 
 } // namespace dv::sync

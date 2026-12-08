@@ -27,9 +27,9 @@ uint32_t next_type_slot() {
 }
 } // namespace detail
 
-std::unique_ptr<World> World::create(uint16_t device, size_t reserve, RecordIndex index) {
+std::unique_ptr<World> World::create(uint16_t device, size_t reserve) {
     Arena* a = Arena::create_private(reserve);
-    Store* s = Store::create(a, device, index);
+    Store* s = Store::create(a, device);
     a->root = s;
     auto w = std::make_unique<World>(s);
     w->owned_arena_ = a;

@@ -15,7 +15,7 @@
 using namespace dv;
 
 INDEX_CASE("ids: device and counter, never reused") {
-    auto w = World::create(3, size_t(1) << 30, ix);
+    auto w = make_world(3, size_t(1) << 30, ix);
     Id a = w->create();
     Id b = w->create();
     CHECK(a.device() == 3);
@@ -28,7 +28,7 @@ INDEX_CASE("ids: device and counter, never reused") {
 }
 
 INDEX_CASE("reflection: fields, nested vectors, arrays and ids") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     const TypeInfo& link = w->store().type(w->type<t::Link>());
     REQUIRE(link.fields.size() == 2);
     CHECK(link.fields[0].name.view() == "target");
@@ -42,7 +42,7 @@ INDEX_CASE("reflection: fields, nested vectors, arrays and ids") {
 }
 
 INDEX_CASE("components: values survive moves between tables") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     std::vector<Id> ids;
     for (int i = 0; i < 1000; ++i) {
         Id e = w->create();
@@ -65,7 +65,7 @@ INDEX_CASE("components: values survive moves between tables") {
 }
 
 INDEX_CASE("components: more types than the first stride") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Id e = w->create();
     std::vector<TypeId> types;
     for (int i = 0; i < 300; ++i) {
@@ -93,7 +93,7 @@ INDEX_CASE("components: more types than the first stride") {
 }
 
 INDEX_CASE("changes: each changed component is reported once, with moves and deletes") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();
     Id a = w->create(), b = w->create(), c = w->create();
     w->set(a, t::Pos{1, 1});
@@ -116,7 +116,7 @@ INDEX_CASE("changes: each changed component is reported once, with moves and del
 }
 
 INDEX_CASE("hierarchy: links, cycles, and deleting a parent orphans its children") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Id root = w->create();
     Id a = w->create(root), b = w->create(root), a1 = w->create(a);
     CHECK(w->parent(a1) == a);
@@ -135,7 +135,7 @@ INDEX_CASE("hierarchy: links, cycles, and deleting a parent orphans its children
 }
 
 INDEX_CASE("copy: a subtree with fresh ids and remapped internal references") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Id outside = w->create();
     Id root = w->create();
     Id x = w->create(root), y = w->create(root);
@@ -163,21 +163,53 @@ INDEX_CASE("copy: a subtree with fresh ids and remapped internal references") {
     CHECK(w->get<ElementRef>(c)->id == x);
 }
 
-TEST_CASE("records: one table per device indexed by counter, grown in segments that never move; dead ranges are released") {
+TEST_CASE("id table: inserts and erases agree with a reference map while it grows, shrinks and moves") {
+    Arena* a = Arena::create_private(size_t(1) << 30);
+    IdSlots t;
+    std::map<uint64_t, uint32_t> ref;
+    std::mt19937_64 rng(5);
+    uint64_t next = 1;
+    for (int round = 0; round < 400000; ++round) {
+        bool grow = (round / 50000) % 2 == 0;
+        if (ref.empty() || rng() % 100 < (grow ? 70u : 25u)) {
+            uint64_t key = Id(uint16_t(rng() % 4), next++).v;
+            t.insert(a, key, uint32_t(next));
+            ref[key] = uint32_t(next);
+        } else {
+            auto it = ref.lower_bound(rng());
+            if (it == ref.end()) it = ref.begin();
+            t.erase(a, it->first);
+            ref.erase(it);
+        }
+        if (round % 997 == 0) {
+            REQUIRE(t.live == ref.size());
+            for (auto [k, v] : ref) REQUIRE(t.find(k) == v);
+            REQUIRE(t.find(Id(0, next + 5).v) == 0);
+            REQUIRE(t.find(0) == 0);
+            REQUIRE(t.bytes() <= std::max<size_t>(64, ref.size() * 8 + 64) * 4 * sizeof(IdSlots::Entry) + (size_t(1) << 20));
+        }
+    }
+    Arena::destroy(a);
+}
+
+TEST_CASE("records: slots are recycled, records never move while their element lives, the id table follows the live count") {
     auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();
     std::vector<Id> ids;
     for (int i = 0; i < 20000; ++i) ids.push_back(w->create());
     s.drain_log([](const StructOp&) {});
-    CHECK(s.loc(ids[10]) == s.devices[0].loc[0] + ids[10].counter());
-    CHECK(s.loc(ids[5000]) == s.devices[0].loc[1] + (ids[5000].counter() - kRangeIds));
     Loc* early = s.loc(ids[10]);
     for (int i = 0; i < 40000; ++i) w->destroy(w->create());
     CHECK(s.loc(ids[10]) == early);
-    size_t discarded = s.arena->discarded();
+    CHECK(s.next_slot <= 20002);
+    size_t full = s.index.bytes();
     for (Id e : ids) w->destroy(e);
     s.drain_log([](const StructOp&) {});
-    CHECK(s.arena->discarded() > discarded);
+    CHECK(s.index.live == 0);
+    CHECK(s.index.bytes() < full);
+    for (int i = 0; i < 2000; ++i) w->destroy(w->create());
+    CHECK(s.index.bytes() <= 64 * sizeof(IdSlots::Entry));
+    CHECK(!s.alive(Id{}));
     CHECK(!w->alive(ids[10]));
     CHECK(!w->alive(ids.back()));
     Id late(0, ids[5].counter());
@@ -186,18 +218,16 @@ TEST_CASE("records: one table per device indexed by counter, grown in segments t
     CHECK(w->create().counter() > ids.back().counter());
 }
 
-TEST_CASE("records: an iPad's hashed index holds scattered ids from many devices in memory that follows what it holds") {
-    auto w = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+TEST_CASE("records: scattered ids from many devices, handles, and sparse membership by slot") {
+    auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();
-    w->type<t::Pos>();
-    w->type<t::Selected>();
+    TypeId pos = w->type<t::Pos>(), sel = w->type<t::Selected>();
     size_t before = s.arena->used();
     std::vector<Id> ids;
     for (uint16_t d = 1; d <= 40; ++d)
         for (uint64_t k = 1; k <= 50; ++k) ids.push_back(Id(d, k * 1000003ull * d));
-    TypeId pos = w->type<t::Pos>(), sel = w->type<t::Selected>();
     for (Id id : ids) {
-        REQUIRE(s.create_with_id(id));
+        REQUIRE(s.create_with_id(id, id == ids[0] ? Id{} : ids[0]));
         t::Pos p{float(id.counter() % 97), 1};
         t::Selected by{uint32_t(id.device())};
         s.add(id, pos, &p);
@@ -210,20 +240,40 @@ TEST_CASE("records: an iPad's hashed index holds scattered ids from many devices
         REQUIRE(w->alive(id));
         CHECK(w->get<t::Pos>(id)->x == float(id.counter() % 97));
         CHECK(w->get<t::Selected>(id)->by == id.device());
+        Handle h = s.handle(id);
+        CHECK(s.get(h, pos) == s.get(id, pos));
+        CHECK(s.get(Handle{id, h.slot + 1}, pos) == s.get(id, pos));
     }
-    for (size_t i = 0; i < ids.size(); i += 2) s.destroy(ids[i]);
-    for (size_t i = 0; i < ids.size(); ++i) {
+    size_t kids = 0;
+    for (Handle c : s.kids(ids[0])) {
+        CHECK(s.id_at(c.slot) == c.id);
+        ++kids;
+    }
+    CHECK(kids == ids.size() - 1);
+
+    Handle gone = s.handle(ids[1]);
+    s.destroy(ids[1]);
+    Id fresh(77, 1);
+    REQUIRE(s.create_with_id(fresh));
+    CHECK(s.handle(fresh).slot == gone.slot);
+    CHECK(!s.alive(gone));
+    CHECK(!s.get(gone, pos));
+
+    for (size_t i = 2; i < ids.size(); i += 2) s.destroy(ids[i]);
+    for (size_t i = 2; i < ids.size(); ++i) {
         CHECK(w->alive(ids[i]) == (i % 2 == 1));
         CHECK(w->has<t::Selected>(ids[i]) == (i % 2 == 1));
     }
-    for (size_t i = 1; i < ids.size(); i += 2) s.destroy(ids[i]);
-    CHECK(s.records.count == 0);
-    CHECK(s.records.cap <= 64);
-    CHECK(s.pools[size_t(s.meta[w->type<t::Selected>()].pool)].hashed.count == 0);
+    for (size_t i = 3; i < ids.size(); i += 2) s.destroy(ids[i]);
+    s.destroy(ids[0]);
+    s.destroy(fresh);
+    CHECK(s.index.live == 0);
+    CHECK(s.live == 0);
+    CHECK(s.pools[size_t(s.meta[sel].pool)].count == 0);
 }
 
 INDEX_CASE("changes: collecting a few changes among many rows finds exactly those") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();
     std::vector<Id> ids;
     for (int i = 0; i < 100000; ++i) {
@@ -244,7 +294,7 @@ INDEX_CASE("types: a new layout under a used name converts existing values by fi
     struct PosV1 {
         float x, y;
     };
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     TypeDesc v1;
     v1.name = "t::Shape";
     v1.size = 8;
@@ -292,7 +342,7 @@ INDEX_CASE("types: a new layout under a used name converts existing values by fi
     CHECK(w->store().find_type("t::Shape") == b);
     CHECK(errors.size() == 2);
 
-    auto follower = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    auto follower = World::create(0, size_t(1) << 30);
     follower->follow_registry(true);
     follower->store().wire_mapped = true;
     follower->on_error = [&](const std::string& m) { errors.push_back(m); };
@@ -313,7 +363,7 @@ INDEX_CASE("types: a new layout under a used name converts existing values by fi
 }
 
 INDEX_CASE("model check: random operations agree with a reference model") {
-    auto w = World::create(0, size_t(2) << 30, ix);
+    auto w = make_world(0, size_t(2) << 30, ix);
     Store& s = w->store();
     std::mt19937_64 rng(42);
     struct Ref {
@@ -377,7 +427,7 @@ INDEX_CASE("model check: random operations agree with a reference model") {
 }
 
 INDEX_CASE("types: a version chain survives being rebuilt from type definitions; an older layout is not bound again") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     std::vector<std::string> errors;
     w->on_error = [&](const std::string& m) { errors.push_back(m); };
     TypeDesc v1;
@@ -393,7 +443,7 @@ INDEX_CASE("types: a version chain survives being rebuilt from type definitions;
 
     Writer defs;
     for (TypeId t = 0; t < w->store().type_count(); ++t) sync::write_typedef(w->store(), t, defs);
-    auto rebuilt = World::create(0, size_t(1) << 30, ix);
+    auto rebuilt = make_world(0, size_t(1) << 30, ix);
     Reader r(defs.buf());
     for (TypeId t = 0; t < w->store().type_count(); ++t) {
         TypeId wire;
@@ -409,7 +459,7 @@ INDEX_CASE("types: a version chain survives being rebuilt from type definitions;
 }
 
 INDEX_CASE("types: converting between integer and float fields keeps integers exact and saturates") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     TypeDesc from;
     from.name = "t::Nums";
     from.size = 24;
@@ -443,7 +493,7 @@ INDEX_CASE("types: converting between integer and float fields keeps integers ex
 }
 
 INDEX_CASE("hierarchy: deleting children while visiting them is safe however the index moves") {
-    auto w = World::create(0, size_t(1) << 30, ix);
+    auto w = make_world(0, size_t(1) << 30, ix);
     Id parent = w->create();
     std::vector<Id> extra;
     for (int i = 0; i < 2000; ++i) extra.push_back(w->create());

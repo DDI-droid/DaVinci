@@ -74,28 +74,11 @@ struct Table {
     TypeId* types = nullptr;
     Column* cols = nullptr;
     Id* ids = nullptr;
+    uint32_t* slots = nullptr;
     uint32_t ntypes = 0, rows = 0, cap = 0, dirty_flag = 0;
     uint64_t key_hash = 0;
     HashIndex add_edges, remove_edges;
 };
-
-// Per-device tables indexed by counter grow in segments that never move; segment k holds 4096 << k ids.
-constexpr int kSegBits = 12;
-constexpr int kMaxSegs = 37;
-constexpr uint64_t seg_cap(uint32_t nsegs) { return ((uint64_t(1) << nsegs) - 1) << kSegBits; }
-DV_INLINE uint32_t seg_of(uint64_t counter, uint64_t& off) {
-    uint64_t x = counter + (uint64_t(1) << kSegBits);
-    uint32_t k = uint32_t(63 - __builtin_clzll(x)) - kSegBits;
-    off = x - (uint64_t(1) << (k + kSegBits));
-    return k;
-}
-
-// Records are released in ranges of this many ids once every id in the range is dead.
-constexpr int kRangeBits = 12;
-constexpr uint64_t kRangeIds = uint64_t(1) << kRangeBits;
-
-// Dense per-device tables for the node; a hash table keyed by id for an iPad, whose memory follows what it holds.
-enum class RecordIndex : uint8_t { Dense, Hashed };
 
 DV_INLINE uint64_t mix_id(uint64_t x) {
     x ^= x >> 32;
@@ -104,70 +87,76 @@ DV_INLINE uint64_t mix_id(uint64_t x) {
     return x;
 }
 
-// Open addressing with linear probing over keys that are never 0, kept at most half full.
-template <class E> struct IdTable {
-    E* tab = nullptr;
-    uint64_t cap = 0, count = 0;
-    DV_INLINE E* find(uint64_t key) const {
-        if (!cap || !key) return nullptr;
-        for (uint64_t m = cap - 1, i = mix_id(key) & m;; i = (i + 1) & m) {
-            if (tab[i].key == key) return tab + i;
-            if (!tab[i].key) return nullptr;
+// An element's records live in local slots, recycled and bounded by the live count; slot 0 is never used, so 0 means none.
+constexpr uint32_t kPageBits = 12;
+constexpr uint32_t kPageSlots = 1u << kPageBits;
+
+// An id with the slot it was last seen in; the slot is trusted only while it still holds that id, since ids are never reused.
+struct Handle {
+    Id id;
+    uint32_t slot = 0;
+    constexpr operator Id() const { return id; }
+};
+
+// Where an element's row is: read on every lookup, so kept apart from the rest of its record.
+struct Loc {
+    uint32_t table = 0, row = 0;
+};
+
+// The rest of an element's record, linked by slot: parent, place in the parent's child list, child list, sparse count.
+struct Link {
+    uint32_t parent = 0, idx = 0, kids = 0, nsparse = 0;
+};
+
+// Records of 4096 slots; pages never move, so a record's address holds for as long as its element lives.
+struct RecPage {
+    Id id[kPageSlots];
+    Loc loc[kPageSlots];
+    Link link[kPageSlots];
+};
+
+// Permanent id to slot: linear probing, at most half full; resized a few buckets per change, never in one pause.
+struct IdSlots {
+    struct Entry {
+        uint64_t key;
+        uint32_t slot, pad;
+    };
+    static constexpr uint64_t kMove = 8;
+    Entry* tab = nullptr;
+    // The table being drained into `tab`; a slot of 0 there marks an entry deleted since.
+    Entry* old = nullptr;
+    uint64_t cap = 0, used = 0, live = 0, old_cap = 0, moved = 0;
+
+    DV_INLINE uint32_t find(uint64_t key) const {
+        if (uint32_t s = probe(tab, cap, key)) return s;
+        return old ? probe(old, old_cap, key) : 0;
+    }
+    void insert(Arena* a, uint64_t key, uint32_t slot);
+    void erase(Arena* a, uint64_t key);
+    size_t bytes() const { return size_t(cap + old_cap) * sizeof(Entry); }
+
+private:
+    static DV_INLINE uint32_t probe(const Entry* t, uint64_t n, uint64_t key) {
+        if (!n) return 0;
+        for (uint64_t m = n - 1, i = mix_id(key) & m;; i = (i + 1) & m) {
+            if (!t[i].key) return 0;
+            if (t[i].key == key) return t[i].slot;
         }
     }
-    E* insert(Arena* a, uint64_t key);
-    void erase(Arena* a, E* e);
-    void rehash(Arena* a, uint64_t ncap);
+    void resize(Arena* a, uint64_t ncap);
+    void advance(Arena* a);
 };
 
-// One device's sparse membership in a pool: slot + 1 by counter, 0 when absent.
-struct SlotDir {
-    uint32_t* slot[kMaxSegs] = {};
-    uint64_t cap = 0;
-    uint32_t nsegs = 0;
-};
-
-struct SlotEntry {
-    uint64_t key = 0;
-    uint32_t slot = 0, pad = 0;
-};
-
+// A sparse component's values; membership is found by the element's slot, in pages made when first used.
 struct Pool {
     TypeId type = kNoType;
     uint32_t elem = 0, count = 0, cap = 0, dirty_flag = 0;
     std::byte* data = nullptr;
     Id* owner = nullptr;
+    uint32_t* owner_slot = nullptr;
     uint64_t* dirty = nullptr;
     uint64_t* summary = nullptr;
-    Vec<SlotDir> index;
-    IdTable<SlotEntry> hashed;
-};
-
-// Where an element's row is: read on every lookup by id, so kept apart from everything else.
-struct Loc {
-    uint32_t table = 0, row = 0;
-};
-
-// The rest of an element's record: parent, place in the parent's child list, child list, sparse count.
-struct Link {
-    Id parent;
-    uint32_t idx = 0, kids = 0, nsparse = 0, pad = 0;
-};
-
-// One device's records by counter: the device selects this, the counter indexes a segment.
-struct DeviceDir {
-    Loc* loc[kMaxSegs] = {};
-    Link* link[kMaxSegs] = {};
-    uint32_t* live[kMaxSegs] = {};
-    uint64_t cap = 0;
-    uint64_t next_counter = 1;
-    uint32_t nsegs = 0;
-};
-
-struct RecEntry {
-    uint64_t key = 0;
-    Loc loc;
-    Link link;
+    Vec<uint32_t*> member;
 };
 
 // A child left without its parent when the parent was deleted.
@@ -212,10 +201,32 @@ struct TypeMeta {
     int32_t pool;
 };
 
+struct Store;
+
+// An element's children as handles, in no fixed order; valid until the hierarchy next changes.
+struct Kids {
+    const Store* s = nullptr;
+    const uint32_t* first = nullptr;
+    const uint32_t* last = nullptr;
+    struct It {
+        const Store* s;
+        const uint32_t* p;
+        Handle operator*() const;
+        It& operator++() {
+            ++p;
+            return *this;
+        }
+        bool operator!=(const It& o) const { return p != o.p; }
+    };
+    It begin() const { return {s, first}; }
+    It end() const { return {s, last}; }
+    bool empty() const { return first == last; }
+    size_t size() const { return size_t(last - first); }
+};
+
 // The board's data, entirely inside one Arena; structural changes and change marks come from one thread.
 struct Store {
     Arena* arena = nullptr;
-    RecordIndex index = RecordIndex::Dense;
     uint16_t device = 0;
     uint64_t step = 0;
     uint64_t live = 0;
@@ -229,18 +240,22 @@ struct Store {
     StableVec<Table> tables;
     HashIndex table_by_key;
     StableVec<Pool> pools;
-    Vec<DeviceDir> devices;
-    IdTable<RecEntry> records;
+    Vec<RecPage*> pages;
+    Vec<uint32_t> free_slots;
+    uint32_t next_slot = 1;
+    IdSlots index;
+    // The next counter of each device; restoring and receiving only ever raise it.
+    Vec<uint64_t> next_counters;
     std::byte** col_base = nullptr;
     int16_t* col_index = nullptr;
     uint32_t stride = 0, table_cap = 0;
     Vec<StructOp> log;
     Vec<Orphan> orphans;
-    Vec<Vec<Id>> kid_lists;
+    Vec<Vec<uint32_t>> kid_lists;
     Vec<uint32_t> free_kid_lists;
     std::byte tag_dummy[16] = {};
 
-    static Store* create(Arena* a, uint16_t device, RecordIndex index = RecordIndex::Dense);
+    static Store* create(Arena* a, uint16_t device);
 
     TypeId register_type(const TypeDesc& d);
     TypeId find_type(std::string_view name) const;
@@ -275,80 +290,67 @@ struct Store {
         for (size_t i = 0; i < orphans.n; ++i) f(orphans.data[i]);
         orphans.clear();
     }
-    // The next counter of each device, for saving; restoring only ever raises them.
     void set_next_counter(uint16_t device, uint64_t next);
-    uint64_t next_counter(uint16_t device) const { return device < devices.n ? devices[device].next_counter : 1; }
+    uint64_t next_counter(uint16_t device) const { return device < next_counters.n ? next_counters[device] : 1; }
 
-    // Record pointers stay valid until the next element is created or deleted.
-    DV_INLINE Loc* loc(Id id) const {
-        if (index == RecordIndex::Hashed) {
-            RecEntry* e = records.find(id.v);
-            return e ? &e->loc : nullptr;
-        }
-        uint16_t d = id.device();
-        if (DV_UNLIKELY(d >= devices.n)) return nullptr;
-        const DeviceDir& dd = devices.data[d];
-        uint64_t c = id.counter(), off;
-        if (DV_UNLIKELY(c >= dd.cap)) return nullptr;
-        uint32_t k = seg_of(c, off);
-        return dd.loc[k] + off;
+    DV_INLINE RecPage& page(uint32_t s) const { return *pages.data[s >> kPageBits]; }
+    DV_INLINE Id id_at(uint32_t s) const { return page(s).id[s & (kPageSlots - 1)]; }
+    DV_INLINE Loc& loc_at(uint32_t s) const { return page(s).loc[s & (kPageSlots - 1)]; }
+    DV_INLINE Link& link_at(uint32_t s) const { return page(s).link[s & (kPageSlots - 1)]; }
+
+    // The slot of a live element, or 0.
+    DV_INLINE uint32_t slot_of(Id id) const { return index.find(id.v); }
+    DV_INLINE uint32_t slot_of(Handle h) const { return h.id && h.slot && h.slot < next_slot && id_at(h.slot) == h.id ? h.slot : slot_of(h.id); }
+    Handle handle(Id id) const { return {id, slot_of(id)}; }
+
+    // Record pointers stay valid while the element lives.
+    template <class K> DV_INLINE Loc* loc(K key) const {
+        uint32_t s = slot_of(key);
+        return s ? &loc_at(s) : nullptr;
     }
-    DV_INLINE Link* link(Id id) const {
-        if (index == RecordIndex::Hashed) {
-            RecEntry* e = records.find(id.v);
-            return e ? &e->link : nullptr;
-        }
-        uint16_t d = id.device();
-        if (DV_UNLIKELY(d >= devices.n)) return nullptr;
-        const DeviceDir& dd = devices.data[d];
-        uint64_t c = id.counter(), off;
-        if (DV_UNLIKELY(c >= dd.cap)) return nullptr;
-        uint32_t k = seg_of(c, off);
-        return dd.link[k] + off;
+    template <class K> DV_INLINE Link* link(K key) const {
+        uint32_t s = slot_of(key);
+        return s ? &link_at(s) : nullptr;
     }
-    DV_INLINE bool alive(Id id) const {
-        Loc* l = loc(id);
-        return l && l->table;
-    }
+    template <class K> DV_INLINE bool alive(K key) const { return slot_of(key) != 0; }
     Id parent(Id id) const {
-        Loc* l = loc(id);
-        return l && l->table ? link(id)->parent : Id{};
+        uint32_t s = slot_of(id);
+        return s && link_at(s).parent ? id_at(link_at(s).parent) : Id{};
     }
 
     // Table components resolve through col_base in one lookup; sparse and absent types take the slow path.
-    DV_INLINE void* get(Id id, TypeId t) const {
-        Loc* l = loc(id);
-        if (DV_UNLIKELY(!l || t >= stride)) return nullptr;
-        std::byte* b = col_base[size_t(l->table) * stride + t];
-        if (DV_LIKELY(b != nullptr)) return b + size_t(l->row) * meta.data[t].size;
-        return get_sparse(id, l, t);
+    DV_INLINE void* get_at(uint32_t s, TypeId t) const {
+        if (DV_UNLIKELY(!s || t >= stride)) return nullptr;
+        const Loc& l = loc_at(s);
+        std::byte* b = col_base[size_t(l.table) * stride + t];
+        if (DV_LIKELY(b != nullptr)) return b + size_t(l.row) * meta.data[t].size;
+        return get_sparse(s, t);
     }
-    void* get_sparse(Id id, const Loc* l, TypeId t) const {
-        if (!l->table || t >= meta.n || meta.data[t].pool < 0) return nullptr;
-        return pool_get(pools[size_t(meta.data[t].pool)], id);
+    template <class K> DV_INLINE void* get(K key, TypeId t) const { return get_at(slot_of(key), t); }
+    void* get_sparse(uint32_t s, TypeId t) const {
+        if (t >= meta.n || meta.data[t].pool < 0) return nullptr;
+        return pool_get_at(pools[size_t(meta.data[t].pool)], s);
     }
-    bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
+    template <class K> bool has(K key, TypeId t) const { return get(key, t) != nullptr; }
 
     void* add(Id id, TypeId t, const void* value);
     void remove(Id id, TypeId t);
     void mark(Id id, TypeId t);
 
     bool set_parent(Id id, Id parent);
-    // The children, in no fixed order; valid until the hierarchy next changes.
-    std::span<const Id> kids(Id id) const {
-        Link* l = link(id);
-        if (!l || !l->kids) return {};
-        const Vec<Id>& v = kid_lists.data[l->kids];
-        return {v.data, v.n};
+    template <class K> Kids kids(K key) const {
+        uint32_t s = slot_of(key);
+        if (!s || !link_at(s).kids) return {this, nullptr, nullptr};
+        const Vec<uint32_t>& v = kid_lists.data[link_at(s).kids];
+        return {this, v.data, v.data + v.n};
     }
-    // Visits children last to first, so f may unlink or delete the child it is given; the record is looked up again each time.
+    // Visits children last to first, so f may unlink or delete the child it is given; the record is checked again each time.
     template <class F> void children(Id id, F&& f) const {
-        Link* first = link(id);
-        for (size_t i = first && first->kids ? kid_lists.data[first->kids].n : 0; i-- > 0;) {
-            Link* l = link(id);
-            if (!l || !l->kids) return;
-            const Vec<Id>& v = kid_lists.data[l->kids];
-            if (i < v.n) f(Id(v.data[i]));
+        uint32_t s = slot_of(id);
+        for (size_t i = s && link_at(s).kids ? kid_lists.data[link_at(s).kids].n : 0; i-- > 0;) {
+            if (id_at(s) != id || !link_at(s).kids) return;
+            const Vec<uint32_t>& v = kid_lists.data[link_at(s).kids];
+            if (i < v.n) f(id_at(v.data[i]));
         }
     }
 
@@ -363,51 +365,43 @@ struct Store {
     }
     static constexpr size_t kLogKeep = 1 << 16;
 
-    // The element's slot in a pool, or -1.
-    DV_INLINE int32_t pool_index(const Pool& p, Id id) const {
-        if (index == RecordIndex::Hashed) {
-            SlotEntry* e = p.hashed.find(id.v);
-            return e ? int32_t(e->slot) - 1 : -1;
-        }
-        uint16_t d = id.device();
-        if (d >= p.index.n) return -1;
-        const SlotDir& sd = p.index.data[d];
-        uint64_t c = id.counter(), off;
-        if (c >= sd.cap) return -1;
-        uint32_t k = seg_of(c, off);
-        return int32_t(sd.slot[k][off]) - 1;
+    // The element's place in a pool, or -1.
+    DV_INLINE int32_t pool_index_at(const Pool& p, uint32_t s) const {
+        uint32_t pg = s >> kPageBits;
+        if (pg >= p.member.n || !p.member.data[pg]) return -1;
+        return int32_t(p.member.data[pg][s & (kPageSlots - 1)]) - 1;
     }
-    DV_INLINE void* pool_get(const Pool& p, Id id) const {
-        int32_t s = pool_index(p, id);
-        if (s < 0) return nullptr;
-        return p.elem ? p.data + size_t(s) * p.elem : const_cast<std::byte*>(tag_dummy);
+    DV_INLINE int32_t pool_index(const Pool& p, Id id) const { return pool_index_at(p, slot_of(id)); }
+    DV_INLINE void* pool_get_at(const Pool& p, uint32_t s) const {
+        int32_t i = pool_index_at(p, s);
+        if (i < 0) return nullptr;
+        return p.elem ? p.data + size_t(i) * p.elem : const_cast<std::byte*>(tag_dummy);
     }
+    DV_INLINE void* pool_get(const Pool& p, Id id) const { return pool_get_at(p, slot_of(id)); }
 
     uint32_t table_for(const TypeId* sorted, uint32_t n);
     uint32_t table_with(uint32_t from, TypeId add);
     uint32_t table_without(uint32_t from, TypeId rem);
     bool table_has(uint32_t table, TypeId t) const { return t < stride && col_index[size_t(table) * stride + t] >= 0; }
 
-    Loc* ensure_rec(Id id);
-    void free_rec(Id id);
-    void grow_records(DeviceDir& dd, uint64_t need);
-    void discard_range(uint16_t device, uint64_t range);
+    uint32_t take_slot(Id id);
+    void free_slot(uint32_t s);
     void ensure_stride(uint32_t ntypes);
     void ensure_table_cap(uint32_t n);
     void refresh_bases(uint32_t table);
     void table_reserve(Table& t, uint32_t rows);
-    uint32_t table_push(uint32_t table, Id id);
+    uint32_t table_push(uint32_t table, uint32_t s);
     void table_remove_row(uint32_t table, uint32_t row);
-    void move_row(Id id, Loc* l, uint32_t to);
-    uint32_t* dense_slot(Pool& p, Id id, bool create);
-    void pool_set_index(Pool& p, Id id, uint32_t slot);
-    void pool_drop_index(Pool& p, Id id);
-    std::byte* pool_append(Pool& p, Id id);
-    void pool_remove(Pool& p, uint32_t slot);
-    void attach(Id id, Link* l, Id parent);
-    void detach(Link* l);
+    void move_row(uint32_t s, uint32_t to);
+    void pool_set_index(Pool& p, uint32_t s, uint32_t i);
+    std::byte* pool_append(Pool& p, uint32_t s);
+    void pool_remove(Pool& p, uint32_t i);
+    void attach(uint32_t s, uint32_t parent);
+    void detach(uint32_t s);
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
 };
+
+inline Handle Kids::It::operator*() const { return {s->id_at(*p), *p}; }
 
 static inline bool get_bit(const uint64_t* bits, uint32_t i) { return bits[i >> 6] >> (i & 63) & 1; }
 

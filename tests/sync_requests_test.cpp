@@ -73,7 +73,7 @@ struct Rig {
     }
     void add(uint32_t caps = 0) {
         Device d;
-        d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        d.world = World::create(0, size_t(1) << 30);
         d.client = std::make_unique<Client>(*d.world, 1000 + uint64_t(ipads.size()), timing);
         d.client->capabilities = caps;
         ipads.push_back(std::move(d));
@@ -238,7 +238,7 @@ TEST_CASE("requests: requests the node holds survive a node restart") {
         }
     };
     for (int i = 0; i < 2; ++i) {
-        pads[size_t(i)].world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        pads[size_t(i)].world = World::create(0, size_t(1) << 30);
         pads[size_t(i)].client = std::make_unique<Client>(*pads[size_t(i)].world, 500 + uint64_t(i), timing);
         connect(i);
     }
@@ -277,7 +277,7 @@ TEST_CASE("client: an iPad relaunched while offline sends what it did offline af
     Rig rig(0);
     std::string world_dir = dir.path + "/world", client_dir = dir.path + "/client";
     Device d;
-    d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    d.world = World::create(0, size_t(1) << 30);
     d.client = std::make_unique<Client>(*d.world, 77, rig.timing, client_dir);
     rig.ipads.push_back(std::move(d));
     rig.connect(0);
@@ -295,7 +295,7 @@ TEST_CASE("client: an iPad relaunched while offline sends what it did offline af
     saver.reset();
     rig.ipads[0].client.reset();
     rig.ipads[0].world.reset();
-    save::Loaded l = save::load(world_dir, size_t(1) << 30, RecordIndex::Hashed);
+    save::Loaded l = save::load(world_dir, size_t(1) << 30);
     REQUIRE(l.world);
     rig.ipads[0].world = std::move(l.world);
     rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 77, rig.timing, client_dir);
@@ -517,7 +517,7 @@ TEST_CASE("requests over TCP: two iPads, one writes the other's element through 
     REQUIRE(listener);
     std::vector<Device> pads(2);
     for (int i = 0; i < 2; ++i) {
-        pads[size_t(i)].world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        pads[size_t(i)].world = World::create(0, size_t(1) << 30);
         pads[size_t(i)].client = std::make_unique<Client>(*pads[size_t(i)].world, 900 + uint64_t(i), Timing{60, 2, 2});
         auto link = tcp_connect("127.0.0.1", listener->port());
         REQUIRE(link);
@@ -632,7 +632,7 @@ TEST_CASE("save: an iPad's saver built before it joins binds NotSaved once it ha
     Server server(*node, 7, timing);
     register_types(*node);
     save::Saver node_saver(*node, node_dir.path, 7);
-    auto pad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    auto pad = World::create(0, size_t(1) << 30);
     Client client(*pad, 77, timing);
     std::vector<std::string> errors;
     pad->on_error = [&](const std::string& m) { errors.push_back(m); };
@@ -654,7 +654,7 @@ TEST_CASE("save: an iPad's saver built before it joins binds NotSaved once it ha
     pad->add<save::NotSaved>(scratch);
     run(4);
     pad_saver.reset();
-    save::Loaded l = save::load(pad_dir.path, size_t(1) << 30, RecordIndex::Hashed);
+    save::Loaded l = save::load(pad_dir.path, size_t(1) << 30);
     REQUIRE(l.world);
     CHECK(l.world->alive(kept));
     CHECK(!l.world->alive(scratch));
