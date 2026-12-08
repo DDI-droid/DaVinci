@@ -102,6 +102,13 @@ int main(int argc, char** argv) {
                 double(finished_bytes) / double(strokes));
     std::printf("steps %zu: p50 %.3f ms, p99 %.3f ms, worst %.2f ms; final flush %.1f ms; run %.1f s\n", steps_ms.size(), at(0.5), at(0.99), sorted.back(), flush_ms,
                 total_s);
+    std::vector<size_t> order(steps_ms.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    constexpr size_t kShown = 5;
+    std::partial_sort(order.begin(), order.begin() + long(std::min(kShown, order.size())), order.end(), [&](size_t a, size_t b) { return steps_ms[a] > steps_ms[b]; });
+    std::printf("worst steps (step: ms):");
+    for (size_t i = 0; i < std::min(kShown, order.size()); ++i) std::printf(" %zu: %.1f", order[i] + 1, steps_ms[order[i]]);
+    std::printf("; snapshots every %llu steps\n", (unsigned long long)cfg.snapshot_every);
     std::vector<std::byte> got;
     size_t checked = 0, read = 0;
     w->query<const bench::Shape>().each([&](dv::Id, const bench::Shape& s) {

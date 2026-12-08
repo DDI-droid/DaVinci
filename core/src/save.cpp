@@ -629,19 +629,31 @@ struct Saver::Disk {
         if (auto marked = referenced_payloads(dir, cut_start, cut_len)) {
             auto keep = [&](Hash128 h) { return marked->count(h) || protected_payload(h); };
             packs->collect(keep, [&](const std::vector<Hash128>& dropped, const std::function<void()>& swap) {
-                std::lock_guard<std::mutex> g(m);
-                if (std::any_of(dropped.begin(), dropped.end(), [&](Hash128 h) { return recent.count(h) || unrecorded.count(h); })) return false;
-                swap();
-                for (Hash128 h : dropped) {
-                    deleted.insert(h);
-                    removed.push_back(h);
+                {
+                    std::lock_guard<std::mutex> g(m);
+                    if (std::any_of(dropped.begin(), dropped.end(), [&](Hash128 h) { return recent.count(h) || unrecorded.count(h); })) return false;
+                    swap();
                 }
+                mark_dropped(dropped);
                 return true;
             });
         }
         std::lock_guard<std::mutex> g(m);
         collecting = false;
         recent.clear();
+    }
+
+    // Marks dropped payloads a slice at a time, so the step never waits on one long hold; one named since the swap is resent.
+    void mark_dropped(const std::vector<Hash128>& dropped) {
+        constexpr size_t kSlice = 4096;
+        for (size_t at = 0; at < dropped.size(); at += kSlice) {
+            std::lock_guard<std::mutex> g(m);
+            for (size_t i = at; i < std::min(dropped.size(), at + kSlice); ++i) {
+                deleted.insert(dropped[i]);
+                removed.push_back(dropped[i]);
+                if (recent.count(dropped[i])) resend.push_back(dropped[i]);
+            }
+        }
     }
 
     // Takes every waiting job at once: payloads first, made durable together, then records, which may name them.
@@ -819,12 +831,16 @@ void Saver::store_payload(Hash128 h) {
     stored_.insert(h);
 }
 
+// Collection's news; dropped payloads are forgotten a bounded number a step, since one still thought stored is resent anyway.
 void Saver::take_disk_news() {
+    constexpr size_t kForgetPerStep = 8192;
     std::vector<Hash128> removed, resend;
     std::vector<std::string> errors;
     {
         std::lock_guard<std::mutex> g(disk_->m);
-        removed.swap(disk_->removed);
+        size_t n = std::min(disk_->removed.size(), kForgetPerStep);
+        removed.assign(disk_->removed.end() - long(n), disk_->removed.end());
+        disk_->removed.resize(disk_->removed.size() - n);
         resend.swap(disk_->resend);
         errors.swap(disk_->errors);
     }

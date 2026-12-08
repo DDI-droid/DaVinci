@@ -372,11 +372,10 @@ bool Packs::start_pack() {
 // The pack being written becomes read-only behind its sorted index; the next append starts a new one.
 bool Packs::seal() {
     if (!active_) return true;
+    // Only this thread changes the pack being written, so its index is read without holding readers off.
     std::vector<IndexEntry> entries;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        for (auto& [h, l] : active_index_) entries.push_back({h.hi, h.lo, l.base.hi, l.base.lo, l.offset, l.len, l.depth});
-    }
+    entries.reserve(active_index_.size());
+    for (auto& [h, l] : active_index_) entries.push_back({h.hi, h.lo, l.base.hi, l.base.lo, l.offset, l.len, l.depth});
     uint32_t id = active_->id;
     if (sync_data(active_->fd) != 0 || !write_index(path(id, "idx"), id, active_->length, std::move(entries), {}) || !sync_dir(dir_ + "/payloads")) {
         error = errno;
