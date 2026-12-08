@@ -25,7 +25,7 @@ size_t resident_pages(const void* p, size_t n) {
 #else
     std::vector<unsigned char> v((e - a) / ps);
 #endif
-    REQUIRE(mincore(reinterpret_cast<void*>(a), e - a, v.data()) == 0);
+    REQUIRE(mincore(reinterpret_cast<char*>(a), e - a, v.data()) == 0);
     size_t r = 0;
     for (auto c : v) r += c & 1;
     return r;
