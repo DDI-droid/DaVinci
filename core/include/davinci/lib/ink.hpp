@@ -59,12 +59,14 @@ struct Input {
     Vec3 pts[kBlock];
 };
 
-constexpr uint32_t kBlocks = 128;
+constexpr uint32_t kBlocks = 64;
 
-// Sealed blocks of kBlock pen samples, as payloads; local to the drawing device and saved, so a restart can finish the stroke.
+// Sealed pen samples, local to the drawing device and saved; a full block list folds into `earlier`, one payload.
 struct PenBlocks {
+    Hash128 earlier;
+    uint64_t earlier_count = 0;
     uint32_t count = 0;
-    uint32_t pad[3] = {};
+    uint32_t pad = 0;
     Hash128 blocks[kBlocks];
 };
 
@@ -81,7 +83,7 @@ Id begin(World& w, const Brush& brush, const Placement& at = {}, Id parent = {})
 void add(World& w, Id stroke, std::span<const Vec3> points);
 void end(World& w, Id stroke);
 
-// The outline to draw: the stored one when complete, else chunks and tail as they are. Never reshapes.
+// The outline to draw: the stored one when complete and held, else chunks and tail as they are. Never reshapes.
 std::vector<Vec2> outline(World& w, Id stroke);
 
 } // namespace dv::ink
@@ -93,5 +95,5 @@ DV_FIELDS(dv::ink::Tail, left, right, split, count, pts)
 DV_SPARSE(dv::ink::Tail)
 DV_FIELDS(dv::ink::Input, count, ending, shaped, reported, shaped_step, pts)
 DV_SPARSE(dv::ink::Input)
-DV_FIELDS(dv::ink::PenBlocks, count, pad, blocks)
+DV_FIELDS(dv::ink::PenBlocks, earlier, earlier_count, count, pad, blocks)
 DV_SPARSE(dv::ink::PenBlocks)

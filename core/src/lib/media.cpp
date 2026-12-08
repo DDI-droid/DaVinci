@@ -118,7 +118,7 @@ void install(World& w) {
         for (Id id : due) {
             Video v = *w.get<Video>(id);
             double pos = position(w, id);
-            v.anchor_step = w.step_number();
+            v.anchor_step = w.board_step();
             v.anchor_hz = float(hz);
             v.anchor_position = pos;
             if (v.duration > 0 && pos >= v.duration) {
@@ -135,7 +135,7 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
     w.set(id, at);
     Video v;
     v.source = w.payloads().put(data, n, w.step_number());
-    v.anchor_step = w.step_number();
+    v.anchor_step = w.board_step();
     v.anchor_hz = float(steps_per_second(w));
     w.set(id, v);
     return id;
@@ -146,7 +146,7 @@ double position(World& w, Id id) {
     if (!v) return 0;
     if (!v->playing) return v->anchor_position;
     double hz = v->anchor_hz > 0 ? v->anchor_hz : steps_per_second(w);
-    return v->anchor_position + double(w.step_number() - v->anchor_step) * v->rate / hz;
+    return v->anchor_position + double(int64_t(w.board_step() - v->anchor_step)) * v->rate / hz;
 }
 
 void play(World& w, Id id, bool on) {
@@ -154,7 +154,7 @@ void play(World& w, Id id, bool on) {
     if (!cur || bool(cur->playing) == on) return;
     Video v = *cur;
     v.anchor_position = position(w, id);
-    v.anchor_step = w.step_number();
+    v.anchor_step = w.board_step();
     v.anchor_hz = float(steps_per_second(w));
     v.playing = on;
     w.set(id, v);
@@ -165,7 +165,7 @@ void seek(World& w, Id id, double seconds) {
     if (!cur) return;
     Video v = *cur;
     v.anchor_position = seconds;
-    v.anchor_step = w.step_number();
+    v.anchor_step = w.board_step();
     v.anchor_hz = float(steps_per_second(w));
     w.set(id, v);
 }

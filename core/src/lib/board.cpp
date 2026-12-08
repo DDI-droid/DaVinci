@@ -42,6 +42,7 @@ namespace board {
 namespace {
 
 const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"};
+const char* const kObservers[] = {"dv.parent_gone", "dv.ink.recover"};
 
 // Deletes a still-orphaned child this device owns, with its owned descendants; others' children hear of it from their parent.
 void delete_owned(World& w, Id child) {
@@ -85,8 +86,9 @@ Id Library::open() {
     if (w_.has_system("dv.lifetime")) return root_;
 
     w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_owned(w, child); });
+    w_.on<BoardJoined>("dv.ink.recover", [](World& w, Id, const BoardJoined&) { ink::recover(w); });
     w_.system("dv.lifetime", [](World& w) {
-        uint64_t now = w.step_number();
+        uint64_t now = w.board_step();
         w.query<const life::Lifetime>().each([&](Id id, const life::Lifetime& l) {
             if (l.expires_step <= now && authority_of(w, id).device == w.device()) w.destroy(id);
         });
@@ -120,7 +122,7 @@ Library::~Library() {
     if (!hook_) return;
     w_.remove_hook(hook_);
     for (const char* name : kSystems) w_.remove_system(name);
-    w_.remove_observer("dv.parent_gone");
+    for (const char* name : kObservers) w_.remove_observer(name);
 }
 
 void Library::update_subtree(Id id) {

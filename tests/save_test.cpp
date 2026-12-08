@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
+#include <sys/resource.h>
 #include <unistd.h>
+
+#include <csignal>
 
 #include <cmath>
 #include <cstdio>
@@ -383,4 +386,89 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     CHECK(!l.world->has<ink::PenBlocks>(s));
     Id expect = ink::create(*l.world, std::span<const Vec3>(pts.data(), ink::kBlock), ink::Brush{});
     CHECK(st->outline == l.world->get<ink::Stroke>(expect)->outline);
+}
+
+namespace {
+
+std::string saved_file(const std::string& dir, const char* kind, uint64_t step) {
+    char name[64];
+    std::snprintf(name, sizeof(name), "/%s-%020llu.%s", kind, (unsigned long long)step, kind[0] == 's' ? "dvs" : "dvj");
+    return dir + name;
+}
+
+} // namespace
+
+TEST_CASE("save: a gap in the saved history loads the board up to it, says so, and saving goes on from there") {
+    TempDir dir;
+    save::Config cfg;
+    cfg.snapshot_every = 5;
+    cfg.keep_snapshots = 10;
+    {
+        auto w = World::create(0, size_t(1) << 30);
+        register_framework(*w);
+        w->component<t::Pos>(Storage::Table);
+        save::Saver saver(*w, dir.path, 1, cfg);
+        Id e = w->create();
+        for (int i = 0; i < 23; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+    }
+    for (uint64_t step : {10, 15, 20}) std::filesystem::remove(saved_file(dir.path, "snap", step));
+    std::filesystem::remove(saved_file(dir.path, "journal", 5));
+    save::Loaded l = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(l.world);
+    CHECK(l.step == 5);
+    CHECK(!l.warning.empty());
+    {
+        save::Saver saver(*l.world, dir.path, 1, cfg);
+        for (int i = 0; i < 3; ++i) l.world->step();
+        saver.flush();
+    }
+    save::Loaded again = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(again.world);
+    CHECK(again.step == 8);
+    CHECK(again.warning.empty());
+}
+
+TEST_CASE("save: a disk error stops saving and is reported; no record is ever written after a failed one") {
+    TempDir dir;
+    auto w = World::create(0, size_t(1) << 30);
+    register_framework(*w);
+    w->component<t::Pos>(Storage::Table);
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    Id e = w->create();
+    {
+        save::Saver saver(*w, dir.path, 1);
+        for (int i = 0; i < 4; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+        std::string journal = newest_journal(dir.path);
+        auto size = std::filesystem::file_size(journal);
+        std::signal(SIGXFSZ, SIG_IGN);
+        rlimit old{};
+        getrlimit(RLIMIT_FSIZE, &old);
+        rlimit cap = old;
+        cap.rlim_cur = rlim_t(size);
+        setrlimit(RLIMIT_FSIZE, &cap);
+        for (int i = 4; i < 8; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+        setrlimit(RLIMIT_FSIZE, &old);
+        w->step();
+        CHECK(!saver.saving());
+        CHECK(std::filesystem::file_size(journal) == size);
+    }
+    CHECK(errors.size() == 1);
+    save::Loaded l = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(l.world);
+    CHECK(l.step == 4);
+    CHECK(l.warning.empty());
+    CHECK(l.world->get<t::Pos>(e)->x == 3);
 }

@@ -21,17 +21,23 @@ void register_framework(World& w) {
     w.component<LiveSync>(Storage::Sparse);
     w.component<Transient>(Storage::Sparse, kTypeNoSave);
     w.component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<WriteResult>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<BoardJoined>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<StepRate>(Storage::Sparse);
     w.component<SyncRules>(Storage::Sparse);
 }
 
+Hash128 sorted_list(World& w, std::vector<uint64_t> values) {
+    if (values.empty()) return {};
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    return w.payloads().put(values.data(), values.size() * sizeof(uint64_t), w.step_number());
+}
+
 Hash128 viewer_list(World& w, std::span<const Id> viewers) {
-    if (viewers.empty()) return {};
     std::vector<uint64_t> ids;
     for (Id v : viewers) ids.push_back(v.v);
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-    return w.payloads().put(ids.data(), ids.size() * sizeof(uint64_t), w.step_number());
+    return sorted_list(w, std::move(ids));
 }
 
 std::vector<Id> read_viewer_list(World& w, Hash128 list) {
@@ -43,9 +49,9 @@ std::vector<Id> read_viewer_list(World& w, Hash128 list) {
     return out;
 }
 
-bool listed_allows(AudienceMode mode, std::span<const Id> sorted, Id viewer) {
+bool listed_allows(AudienceMode mode, std::span<const uint64_t> sorted, Id viewer) {
     if (mode == AudienceMode::Everyone) return true;
-    bool in = std::binary_search(sorted.begin(), sorted.end(), viewer, [](Id a, Id b) { return a.v < b.v; });
+    bool in = std::binary_search(sorted.begin(), sorted.end(), viewer.v);
     return mode == AudienceMode::Only ? in : !in;
 }
 
@@ -61,7 +67,9 @@ void live_sync(World& w, Id id, float rate_hz, float precision, std::span<const 
     LiveSync ls;
     ls.rate_hz = rate_hz;
     ls.precision = precision;
-    for (size_t i = 0; i < types.size() && i < size_t(kLiveTypes); ++i) ls.types[i] = w.store().to_wire(types[i]);
+    std::vector<uint64_t> wire;
+    for (TypeId t : types) wire.push_back(w.store().to_wire(t));
+    ls.types = sorted_list(w, std::move(wire));
     ls.viewers_mode = viewers_mode;
     ls.viewers = viewers_mode == AudienceMode::Everyone ? Hash128{} : viewer_list(w, viewers);
     w.set(id, ls);
@@ -126,18 +134,32 @@ std::pair<std::unique_ptr<Link>, std::unique_ptr<Link>> loop_pair() {
     return {std::make_unique<LoopLink>(a, b), std::make_unique<LoopLink>(b, a)};
 }
 
+// Values in an older layout go out in the newest one, so every copy encodes and hashes alike.
 void encode_element(World& w, Id id, Id override_el, Writer& out) {
     out.id(id);
     out.id(w.parent(id));
-    size_t count_at = out.mark_u32();
-    uint32_t n = 0;
     const Store& s = w.store();
+    struct Part {
+        TypeId wire;
+        const void* value;
+        size_t size;
+    };
+    std::vector<Part> parts;
+    std::deque<std::vector<std::byte>> converted;
     each_component(w, id, override_el, [&](TypeId t, const void* v, size_t size) {
-        out.u32(s.to_wire(t));
-        out.bytes(v, size);
-        ++n;
+        if (s.type(t).next_version != kNoType)
+            if (TypeId to = upgrade(s, t, v, converted.emplace_back()); to != kNoType) {
+                t = to;
+                size = s.meta[to].size;
+            }
+        parts.push_back({s.to_wire(t), v, size});
     });
-    out.patch_u32(count_at, n);
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.wire < b.wire; });
+    out.u32(uint32_t(parts.size()));
+    for (const Part& p : parts) {
+        out.u32(p.wire);
+        out.bytes(p.value, p.size);
+    }
 }
 
 void encode_placement(World& w, Id id, Writer& out) {
@@ -258,12 +280,18 @@ void round_floats(const TypeInfo& t, std::byte* value, float precision) {
         }
 }
 
-bool live_type(const Store& s, const LiveSync& ls, TypeId t) {
-    if (ls.types[0] == kNoType) return true;
-    TypeId wire = s.to_wire(t);
-    for (TypeId lt : ls.types)
-        if (lt == wire) return true;
-    return false;
+bool live_type(const Store& s, const std::vector<uint64_t>* types, TypeId t) {
+    return !types || types->empty() || std::binary_search(types->begin(), types->end(), uint64_t(s.to_wire(t)));
+}
+
+const std::vector<uint64_t>* ListCache::get(World& w, Hash128 h) {
+    if (!h) return nullptr;
+    if (auto it = lists_.find(h); it != lists_.end()) return &it->second;
+    const auto* data = w.payloads().fetch(h, w.step_number());
+    if (!data) return nullptr;
+    std::vector<uint64_t> values(data->size() / sizeof(uint64_t));
+    std::memcpy(values.data(), data->data(), values.size() * sizeof(uint64_t));
+    return &lists_.emplace(h, std::move(values)).first->second;
 }
 
 TypeDesc read_typedef(Reader& r, TypeId& id) {

@@ -31,6 +31,15 @@ template <class T> struct ComponentTraits {
     };                                                             \
     }
 
+// Device-local types, such as events: never synced or saved, so every device binds them on its own.
+#define DV_LOCAL(T)                                                \
+    namespace dv {                                                 \
+    template <> struct ComponentTraits<T> {                        \
+        static constexpr Storage storage = Storage::Sparse;        \
+        static constexpr uint32_t flags = kTypeNoSync | kTypeNoSave; \
+    };                                                             \
+    }
+
 // Write access that marks the component changed when it is written through.
 template <class T> class Mut {
 public:
@@ -65,8 +74,26 @@ private:
 class World;
 class Payloads;
 
-// What a C++ type resolves to when this world cannot bind it; reads find nothing and writes are reported.
-constexpr TypeId kUnboundType = kNoType - 1;
+// Who may write an element, for queries that write: its creator unless it carries Authority.
+struct Ownership {
+    uint16_t device = 0;
+    const Pool* authority = nullptr;
+    DV_INLINE bool owns(const Store& s, Id id) const {
+        if (authority) {
+            int32_t slot = s.pool_index(*authority, id);
+            if (slot >= 0) {
+                uint16_t d;
+                std::memcpy(&d, authority->data + size_t(slot) * authority->elem, sizeof(d));
+                return d == device;
+            }
+        }
+        return id.device() == device;
+    }
+};
+
+// A C++ type this world cannot bind gets a placeholder number of its own; reads find nothing and writes are reported.
+constexpr TypeId kUnboundBase = 0xF0000000u;
+DV_INLINE bool unbound(TypeId t) { return t >= kUnboundBase && t != kNoType; }
 
 // Raised for each child of a deleted element, on every device that applies the delete.
 struct ParentGone {
@@ -90,6 +117,15 @@ enum class Status : uint8_t { Applied, Refused, Gone };
 struct RequestResult {
     Status status = Status::Applied;
     uint64_t step = 0;
+};
+
+// Raised on the element when a write this device made as its owner arrived after authority moved and went to the new owner.
+struct WriteResult {
+    uint64_t step = 0;
+    TypeId type = kNoType;
+    ReqOp op = ReqOp::Set;
+    Status status = Status::Applied;
+    uint8_t pad[2] = {};
 };
 
 // A write this device may not make itself; it goes to the element's owner, who decides.
@@ -134,11 +170,14 @@ public:
 
     template <class X> Query& without();
 
+    // A query that can write (any non-const component) visits only elements this device owns; read-only ones visit all.
+    static constexpr bool kWrites = (!std::is_const_v<Ts> || ...);
+
     // f(Id, Ts&...). Non-const components are marked changed for every element visited.
     template <class F> void each(F&& f);
     // f(Id, Mut<T> or const T&...). Only components written through Mut are marked changed.
     template <class F> void each_tracked(F&& f);
-    // f(n, ids, T*...) once per table, for bulk operations over whole columns; non-const columns are marked changed.
+    // f(n, ids, T*...) once per run of rows, for bulk operations over whole columns; non-const columns are marked changed.
     template <class F> void each_chunk(F&& f);
 
 private:
@@ -168,6 +207,9 @@ public:
     Payloads& payloads();
     uint16_t device() const { return s_->device; }
     uint64_t step_number() const { return s_->step; }
+    // The board's step: the node's own count; on an iPad, the latest node step it applied.
+    uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
+    void set_board_step(uint64_t step) { board_step_ = step; }
 
     template <class T> TypeId type();
     template <class T> TypeId component(Storage storage, uint32_t flags = 0);
@@ -177,7 +219,7 @@ public:
     bool follows_registry() const { return follows_registry_; }
     // Forgets cached type numbers, after the registry is replaced.
     void reset_types() { slots_.clear(); }
-    // Types this world could not bind are looked up again, after the registry grows.
+    // Types this world could not bind are looked up again after the registry grows; their observers move with them.
     void rebind_types();
     // Converts this device's values of an older layout to a newer one by field name; false if any cannot convert.
     bool convert_owned(TypeId from, TypeId to);
@@ -199,7 +241,7 @@ public:
     template <class T> Mut<T> write(Id id);
     uint64_t set_raw(Id id, TypeId t, const void* value);
     uint64_t remove_raw(Id id, TypeId t);
-    void touch(Id id, TypeId t) { s_->mark(id, t), s_->any_dirty = 1; }
+    void touch(Id id, TypeId t);
     bool set_parent(Id id, Id parent);
 
     // The device allowed to write id: its Authority, else the device that created it.
@@ -212,14 +254,14 @@ public:
     std::optional<RequestResult> result(uint64_t request) const;
     // The request made by the last write this device could not make itself.
     uint64_t last_request() const { return last_request_; }
+    Ownership ownership();
 
-    // For the sync layer: requests to send, their answers, and writes code made to elements it does not own.
+    // For the sync layer: requests to send and their answers.
     std::vector<Request> take_requests();
     // Settles request `last` and, when first < last, this device's earlier Sets of the same component merged into it.
     void settle(uint64_t first, uint64_t last, Status st, uint64_t step);
     uint64_t next_request() const { return next_request_; }
     void resume_requests(uint64_t next) { next_request_ = std::max(next_request_, next); }
-    std::vector<std::pair<Id, TypeId>> take_foreign_writes();
     Id parent(Id id) const { return s_->parent(id); }
     std::span<const Id> kids(Id id) const { return s_->kids(id); }
     template <class F> void children(Id id, F&& f) const { s_->children(id, std::forward<F>(f)); }
@@ -329,12 +371,15 @@ private:
     };
 
     TypeId resolve(uint32_t slot, TypeDesc (*describe_fn)());
+    void remember(uint32_t slot, TypeDesc (*describe_fn)(), TypeId t);
+    TypeId placeholder(uint32_t slot) const { return kUnboundBase + slot; }
+    bool dead(TypeId t) const { return t < s_->types.n && (s_->types[t].flags & kTypeDead); }
+    void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     TypeId authority_type();
     bool may_write(Id id, TypeId t);
     Request& queue_request(ReqOp op, Id target, TypeId type, Id parent = {}, uint16_t device = 0);
     Request& pending_set(Id id, TypeId t);
-    void note_foreign(Id id, TypeId t);
     void apply_commands();
     void dispatch_observers();
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
@@ -345,6 +390,8 @@ private:
     std::unique_ptr<Payloads> payloads_;
     TypeId t_parent_gone_ = kNoType;
     std::vector<TypeId> slots_;
+    std::vector<TypeDesc (*)()> describers_;
+    uint64_t board_step_ = 0;
     std::vector<std::shared_ptr<System>> systems_;
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
@@ -365,8 +412,6 @@ private:
     std::map<std::pair<uint64_t, TypeId>, size_t> pending_sets_;
     std::map<uint64_t, Outstanding> outstanding_;
     std::unordered_map<uint64_t, RequestResult> results_;
-    std::vector<std::pair<Id, TypeId>> foreign_;
-    std::vector<TypeId> foreign_reported_;
     uint64_t next_request_ = 1, last_request_ = 0;
     TypeId t_auth_ = kNoType;
     size_t auth_checked_ = 0;
@@ -378,26 +423,24 @@ template <class T> TypeDesc describe_default() {
     return describe<T>({}, ComponentTraits<T>::storage);
 }
 
+template <class T> TypeDesc describe_registered() {
+    TypeDesc d = describe_default<T>();
+    d.flags |= ComponentTraits<T>::flags;
+    return d;
+}
+
 template <class T> TypeId World::type() {
     uint32_t slot = detail::type_slot<T>();
     if (DV_LIKELY(slot < slots_.size() && slots_[slot] != kNoType)) return slots_[slot];
-    auto fn = +[]() {
-        TypeDesc d = describe_default<T>();
-        d.flags |= ComponentTraits<T>::flags;
-        return d;
-    };
-    return resolve(slot, fn);
+    return resolve(slot, &describe_registered<T>);
 }
 
 template <class T> TypeId World::component(Storage storage, uint32_t flags) {
     TypeDesc d = describe<T>({}, storage);
     d.flags |= flags;
-    TypeId t = component(d);
-    if (t == kNoType) t = kUnboundType;
     uint32_t slot = detail::type_slot<T>();
-    if (slot >= slots_.size()) slots_.resize(slot + 1, kNoType);
-    slots_[slot] = t;
-    return t;
+    remember(slot, &describe_registered<T>, component(d));
+    return slots_[slot];
 }
 
 template <class T> Mut<T> World::write(Id id) {
@@ -454,21 +497,35 @@ template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
         }
     } guard(w_);
     constexpr std::array<bool, N> writable{!std::is_const_v<Ts>...};
+    const Ownership own = kWrites ? w_->ownership() : Ownership{};
     for (uint32_t ti : matched_) {
         Table& tb = s.tables[ti];
         uint32_t rows = tb.rows;
         if (!rows) continue;
         std::array<Column*, N> cols{};
         for (size_t k = 0; k < N; ++k) cols[k] = &tb.cols[s.col_index[size_t(ti) * s.stride + ids_[k]]];
-        [&]<size_t... I>(std::index_sequence<I...>) {
-            f(size_t(rows), static_cast<const Id*>(tb.ids), reinterpret_cast<Ts*>(cols[I]->elem ? cols[I]->data : s.tag_dummy)...);
-        }(std::index_sequence_for<Ts...>{});
-        for (size_t k = 0; k < N; ++k) {
-            if (!writable[k] || !cols[k]->elem) continue;
-            mark_all(cols[k]->dirty, cols[k]->summary, rows);
-            cols[k]->dirty_flag = 1;
-            tb.dirty_flag = 1;
-            s.any_dirty = 1;
+        auto run = [&](uint32_t from, uint32_t n) {
+            [&]<size_t... I>(std::index_sequence<I...>) {
+                f(size_t(n), static_cast<const Id*>(tb.ids) + from,
+                  reinterpret_cast<Ts*>(cols[I]->elem ? cols[I]->data + size_t(from) * cols[I]->elem : s.tag_dummy)...);
+            }(std::index_sequence_for<Ts...>{});
+            for (size_t k = 0; k < N; ++k) {
+                if (!writable[k] || !cols[k]->elem) continue;
+                mark_range(cols[k]->dirty, cols[k]->summary, from, n);
+                cols[k]->dirty_flag = 1;
+                tb.dirty_flag = 1;
+                s.any_dirty = 1;
+            }
+        };
+        if constexpr (!kWrites) {
+            run(0, rows);
+            continue;
+        }
+        for (uint32_t r = 0; r < rows;) {
+            while (r < rows && !own.owns(s, tb.ids[r])) ++r;
+            uint32_t from = r;
+            while (r < rows && own.owns(s, tb.ids[r])) ++r;
+            if (r > from) run(from, r - from);
         }
     }
 }
@@ -485,15 +542,18 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
         }
     } guard(w_);
     constexpr std::array<bool, N> writable{!std::is_const_v<Ts>...};
+    const Ownership own = kWrites ? w_->ownership() : Ownership{};
     std::array<Pool*, N> pools{};
     for (size_t k = 0; k < N; ++k)
         if (sparse_[k]) pools[k] = &s.pools[size_t(s.meta[ids_[k]].pool)];
     const bool check_sparse = !sparse_req_.empty() || !sparse_excl_.empty();
     std::byte* tag = s.tag_dummy;
 
-    // Visits one element, unless a sparse requirement or exclusion rules it out.
+    // Visits one element, unless a sparse requirement or exclusion rules it out, or it writes and another device owns it.
     auto visit = [&](Table& tb, const std::array<Column*, N>& cols, uint32_t row) {
         Id e = tb.ids[row];
+        if constexpr (kWrites)
+            if (!own.owns(s, e)) return;
         std::array<std::byte*, N> ptr{};
         std::array<int32_t, N> slot{};
         if (check_sparse) {
@@ -533,7 +593,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                         mark_bit(pools[k]->dirty, pools[k]->summary, uint32_t(slot[k]));
                         pools[k]->dirty_flag = 1;
                         s.any_dirty = 1;
-                    } else if (!sparse_[k] && check_sparse && cols[k]->elem) {
+                    } else if (!sparse_[k] && (check_sparse || kWrites) && cols[k]->elem) {
                         mark_bit(cols[k]->dirty, cols[k]->summary, row);
                         cols[k]->dirty_flag = 1;
                         tb.dirty_flag = 1;
@@ -570,7 +630,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
             if (!rows) continue;
             auto cols = columns(ti);
             for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row);
-            if constexpr (!Tracked) {
+            if constexpr (!Tracked && !kWrites) {
                 // Every row was visited, so whole columns are marked at once.
                 for (size_t k = 0; k < N && !check_sparse; ++k) {
                     if (!writable[k] || sparse_[k] || !cols[k]->elem) continue;
@@ -588,3 +648,6 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
 } // namespace dv
 
 DV_FIELDS(dv::ParentGone, parent)
+DV_LOCAL(dv::ParentGone)
+DV_FIELDS(dv::WriteResult, step, type, op, status, pad)
+DV_LOCAL(dv::WriteResult)

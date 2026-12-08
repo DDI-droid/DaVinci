@@ -12,15 +12,15 @@ namespace dv::text {
 
 namespace {
 
-// HarfBuzz objects per font payload, kept for the life of the process.
+// HarfBuzz objects per font payload, one shaping font per weight, kept for the life of the process.
 struct Font {
     std::vector<std::byte> data;
     hb_blob_t* blob = nullptr;
     hb_face_t* face = nullptr;
-    hb_font_t* font = nullptr;
+    std::map<float, hb_font_t*> by_weight;
     unsigned upem = 1000;
     ~Font() {
-        if (font) hb_font_destroy(font);
+        for (auto& [weight, font] : by_weight) hb_font_destroy(font);
         if (face) hb_face_destroy(face);
         if (blob) hb_blob_destroy(blob);
     }
@@ -28,6 +28,20 @@ struct Font {
 
 std::mutex g_fonts_mu;
 std::map<std::pair<uint64_t, uint64_t>, std::unique_ptr<Font>> g_fonts;
+
+hb_font_t* at_weight(Font& f, float weight) {
+    std::lock_guard<std::mutex> g(g_fonts_mu);
+    auto it = f.by_weight.find(weight);
+    if (it != f.by_weight.end()) return it->second;
+    hb_font_t* font = hb_font_create(f.face);
+    hb_font_set_scale(font, int(f.upem), int(f.upem));
+    if (weight > 0) {
+        hb_variation_t v{HB_TAG('w', 'g', 'h', 't'), weight};
+        hb_font_set_variations(font, &v, 1);
+    }
+    f.by_weight.emplace(weight, font);
+    return font;
+}
 
 Font* font_for(Payloads& p, Hash128 h) {
     std::lock_guard<std::mutex> g(g_fonts_mu);
@@ -41,8 +55,6 @@ Font* font_for(Payloads& p, Hash128 h) {
     f->blob = hb_blob_create(reinterpret_cast<const char*>(f->data.data()), unsigned(f->data.size()), HB_MEMORY_MODE_READONLY, nullptr, nullptr);
     f->face = hb_face_create(f->blob, 0);
     f->upem = hb_face_get_upem(f->face);
-    f->font = hb_font_create(f->face);
-    hb_font_set_scale(f->font, int(f->upem), int(f->upem));
     Font* out = f.get();
     g_fonts.emplace(key, std::move(f));
     return out;
@@ -100,8 +112,9 @@ bool layout(World& w, Id id) {
     std::string str = get_text(w, id);
     if (!f || (t->nbytes && str.empty())) return false;
     const float scale = t->style.size / float(f->upem);
+    hb_font_t* font = at_weight(*f, t->style.weight);
     hb_font_extents_t ext{};
-    hb_font_get_h_extents(f->font, &ext);
+    hb_font_get_h_extents(font, &ext);
     const float ascent = float(ext.ascender) * scale;
     const float line_h = float(ext.ascender - ext.descender + ext.line_gap) * scale * t->style.line_spacing;
     std::vector<Glyph> out;
@@ -125,7 +138,7 @@ bool layout(World& w, Id id) {
         hb_buffer_reset(buf);
         hb_buffer_add_utf8(buf, str.data(), int(str.size()), unsigned(start), int(end - start));
         hb_buffer_guess_segment_properties(buf);
-        hb_shape(f->font, buf, nullptr, 0);
+        hb_shape(font, buf, nullptr, 0);
         unsigned n = 0;
         hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
         hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &n);

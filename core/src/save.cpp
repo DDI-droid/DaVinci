@@ -43,11 +43,11 @@ std::string payload_path(const std::string& dir, Hash128 h) {
 
 void make_dir(const std::string& p) { mkdir(p.c_str(), 0755); }
 
-void sync_data(int fd) {
+int sync_data(int fd) {
 #if defined(__APPLE__)
-    fsync(fd);
+    return fsync(fd);
 #else
-    fdatasync(fd);
+    return fdatasync(fd);
 #endif
 }
 
@@ -148,8 +148,9 @@ Author get_author(Reader& r) {
     return a;
 }
 
-// Writes a snapshot of every element `keep` accepts, ancestors before descendants; returns the hashes it refers to.
-std::vector<Hash128> write_snapshot(const Store& s, const std::string& dir, uint64_t board, uint64_t step, const std::function<bool(Id)>& keep) {
+// Writes a snapshot of every element `keep` accepts, ancestors before descendants, and collects the hashes it refers to.
+bool write_snapshot(const Store& s, const std::string& dir, uint64_t board, uint64_t step, const std::function<bool(Id)>& keep,
+                    std::vector<Hash128>& refs) {
     Writer out;
     out.u32(kSnapMagic);
     out.u32(kVersion);
@@ -163,7 +164,6 @@ std::vector<Hash128> write_snapshot(const Store& s, const std::string& dir, uint
     size_t count_at = out.size();
     out.u64(0);
     uint64_t n = 0;
-    std::vector<Hash128> refs;
     std::vector<Id> stack;
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
@@ -178,8 +178,7 @@ std::vector<Hash128> write_snapshot(const Store& s, const std::string& dir, uint
         for (TypeId t : saved_types_of(s, id)) for_each_hash(s, id, t, [&](Hash128 h) { refs.push_back(h); });
     }
     std::memcpy(out.buf().data() + count_at, &n, sizeof(n));
-    DV_CHECK(write_file(snap_path(dir, step), out.buf().data(), out.size()), "save: cannot write a snapshot in %s (%s)", dir.c_str(), strerror(errno));
-    return refs;
+    return write_file(snap_path(dir, step), out.buf().data(), out.size());
 }
 
 bool parse_record(Reader& r, Record& rec) {
@@ -317,7 +316,21 @@ struct SnapshotReader {
     }
 };
 
-// The board as of `until`: the newest snapshot at or before it, then every journal from there.
+// The last step the history on disk holds without a gap, from the newest snapshot on; 0 when there is no snapshot.
+uint64_t saved_through(const std::string& dir) {
+    std::vector<uint64_t> snaps = snapshots_in(dir);
+    if (snaps.empty()) return 0;
+    uint64_t at = snaps.back();
+    for (uint64_t start : journals_in(dir)) {
+        if (start < snaps.back()) continue;
+        each_record(journal_path(dir, start), [&](const Record& rec) {
+            if (rec.step == at + 1) at = rec.step;
+        });
+    }
+    return at;
+}
+
+// The board as of `until`: the newest snapshot at or before it, then every journal from there, up to the first gap.
 Loaded load_until(const std::string& dir, uint64_t until, size_t reserve, RecordIndex index = RecordIndex::Dense) {
     Loaded out;
     std::vector<uint64_t> snaps = snapshots_in(dir);
@@ -350,7 +363,11 @@ Loaded load_until(const std::string& dir, uint64_t until, size_t reserve, Record
     for (uint64_t start : journals_in(dir)) {
         if (start < snaps.back() || (until != UINT64_MAX && start >= until)) continue;
         each_record(journal_path(dir, start), [&](const Record& rec) {
-            if (rec.step <= out.step || rec.step > until || !error.empty()) return;
+            if (rec.step <= out.step || rec.step > until || !error.empty() || !out.warning.empty()) return;
+            if (rec.step != out.step + 1) {
+                out.warning = "the saved history has a gap after step " + std::to_string(out.step) + "; the board was loaded as of that step";
+                return;
+            }
             for (size_t i = 0; i < rec.types.size(); ++i)
                 if (!add_type(rec.type_ids[i], rec.types[i])) return;
             for (auto [d, next] : rec.counters) s.set_next_counter(d, next);
@@ -473,10 +490,23 @@ struct Saver::Disk {
     int journal = -1;
     uint64_t journal_start = 0;
     size_t journal_len = 0;
-    bool collecting = false;
-    std::unordered_set<Hash128, Hash128Hash> deleted, recent;
+    bool collecting = false, stopped = false;
+    std::unordered_set<Hash128, Hash128Hash> deleted, recent, unrecorded;
     std::vector<Hash128> inflight;
+    std::vector<std::string> errors;
     std::thread writer, compactor;
+
+    // A disk error stops saving for good, so nothing is ever written after a torn record; the step thread reports it.
+    void fail(const std::string& what, int err) {
+        std::lock_guard<std::mutex> g(m);
+        if (!stopped) errors.push_back("save: " + what + " in " + dir + " (" + strerror(err) + "); saving stopped");
+        stopped = true;
+    }
+
+    bool halted() {
+        std::lock_guard<std::mutex> g(m);
+        return stopped;
+    }
 
     void push(Job j) {
         std::lock_guard<std::mutex> g(m);
@@ -486,72 +516,93 @@ struct Saver::Disk {
     }
 
     // An existing journal is cut back to its last whole record before anything is appended.
-    void open_journal(uint64_t step) {
+    bool open_journal(uint64_t step) {
         if (journal >= 0) {
             fsync(journal);
             ::close(journal);
+            journal = -1;
         }
         std::string path = journal_path(dir, step);
         size_t keep = access(path.c_str(), F_OK) == 0 ? journal_valid_length(path) : 0;
         journal = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-        DV_CHECK(journal >= 0, "save: cannot open %s (%s)", path.c_str(), strerror(errno));
-        DV_CHECK(ftruncate(journal, off_t(keep)) == 0, "save: cannot truncate %s (%s)", path.c_str(), strerror(errno));
-        lseek(journal, off_t(keep), SEEK_SET);
+        if (journal < 0 || ftruncate(journal, off_t(keep)) != 0 || lseek(journal, off_t(keep), SEEK_SET) < 0) {
+            fail("cannot open " + path, errno);
+            return false;
+        }
         if (!keep) {
             Writer h;
             h.u32(kJournalMagic);
             h.u32(kVersion);
             h.u64(board);
             h.u64(step);
-            write_all(journal, h.buf().data(), h.size());
+            if (!write_all(journal, h.buf().data(), h.size())) {
+                fail("cannot start " + path, errno);
+                return false;
+            }
             keep = h.size();
         }
         std::lock_guard<std::mutex> g(m);
         journal_start = step;
         journal_len = keep;
+        return true;
+    }
+
+    // A payload's file lands before the record that names it, and stays protected from collection until that record is written.
+    void write_payload(Job& j) {
+        if (!write_file(payload_path(dir, j.hash), j.payload->data(), j.payload->size())) return fail("cannot write a payload", errno);
+        std::lock_guard<std::mutex> g(m);
+        deleted.erase(j.hash);
+        unrecorded.insert(j.hash);
+    }
+
+    void write_record(Job& j) {
+        {
+            std::lock_guard<std::mutex> g(m);
+            inflight = j.refs;
+            for (Hash128 h : j.refs) {
+                if (collecting) recent.insert(h);
+                if (deleted.erase(h)) resend.push_back(h);
+            }
+        }
+        uint32_t len = uint32_t(j.bytes.size());
+        bool ok = write_all(journal, &len, sizeof(len)) && write_all(journal, j.bytes.data(), j.bytes.size()) && (!j.sync || sync_data(journal) == 0);
+        if (!ok) {
+            int err = errno;
+            size_t good;
+            {
+                std::lock_guard<std::mutex> g(m);
+                good = journal_len;
+                inflight.clear();
+            }
+            if (ftruncate(journal, off_t(good)) == 0) lseek(journal, off_t(good), SEEK_SET);
+            return fail("cannot write the journal", err);
+        }
+        std::lock_guard<std::mutex> g(m);
+        journal_len += sizeof(len) + j.bytes.size();
+        inflight.clear();
+        for (Hash128 h : j.refs) unrecorded.erase(h);
     }
 
     void run_job(Job& j) {
+        if (j.kind != Kind::Ack && halted()) return;
         switch (j.kind) {
-        case Kind::Payload: {
-            write_file(payload_path(dir, j.hash), j.payload->data(), j.payload->size());
-            std::lock_guard<std::mutex> g(m);
-            deleted.erase(j.hash);
-            break;
-        }
-        case Kind::Record: {
-            {
-                std::lock_guard<std::mutex> g(m);
-                inflight = j.refs;
-                for (Hash128 h : j.refs) {
-                    if (collecting) recent.insert(h);
-                    if (deleted.erase(h)) resend.push_back(h);
-                }
-            }
-            uint32_t len = uint32_t(j.bytes.size());
-            write_all(journal, &len, sizeof(len));
-            write_all(journal, j.bytes.data(), j.bytes.size());
-            if (j.sync) sync_data(journal);
-            std::lock_guard<std::mutex> g(m);
-            journal_len += sizeof(len) + j.bytes.size();
-            inflight.clear();
-            break;
-        }
+        case Kind::Payload: return write_payload(j);
+        case Kind::Record: return write_record(j);
         case Kind::Rotate: {
-            open_journal(j.step);
+            if (!open_journal(j.step)) return;
             std::lock_guard<std::mutex> g(m);
             snapshots.push_back(j.step);
             work.notify_all();
-            break;
+            return;
         }
         case Kind::Ack: {
             std::lock_guard<std::mutex> g(m);
             for (Hash128 h : j.refs) deleted.erase(h);
-            break;
+            return;
         }
         case Kind::Sync:
-            if (journal >= 0) fsync(journal);
-            break;
+            if (journal >= 0 && fsync(journal) != 0) fail("cannot flush the journal", errno);
+            return;
         }
     }
 
@@ -581,7 +632,7 @@ struct Saver::Disk {
         }
         for (Hash128 h : candidates) {
             std::lock_guard<std::mutex> g(m);
-            if (recent.count(h)) continue;
+            if (recent.count(h) || unrecorded.count(h)) continue;
             if (::unlink(payload_path(dir, h).c_str()) != 0) continue;
             deleted.insert(h);
             removed.push_back(h);
@@ -621,8 +672,10 @@ struct Saver::Disk {
                 compacting = true;
             }
             Loaded l = load_until(dir, step, World::kDefaultReserve);
-            if (l.world && l.step == step) {
-                write_snapshot(l.world->store(), dir, board, step, nullptr);
+            std::vector<Hash128> refs;
+            if (l.world && l.step == step && !write_snapshot(l.world->store(), dir, board, step, nullptr, refs)) {
+                fail("cannot write a snapshot", errno);
+            } else if (l.world && l.step == step) {
                 std::vector<uint64_t> snaps = snapshots_in(dir);
                 while (snaps.size() > size_t(cfg.keep_snapshots) + 1) {
                     ::unlink(snap_path(dir, snaps.front()).c_str());
@@ -644,8 +697,8 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     : w_(w), dir_(std::move(dir)), board_(board_id), cfg_(config), disk_(std::make_unique<Disk>()) {
     make_dir(dir_);
     make_dir(dir_ + "/payloads");
-    t_transient_ = w_.type<Transient>();
-    t_notsaved_ = w_.component<NotSaved>(Storage::Sparse, kTypeNoSave);
+    if (!w_.follows_registry()) w_.component<NotSaved>(Storage::Sparse, kTypeNoSave);
+    bind_types();
     Store& s = w_.store();
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r) {
@@ -656,9 +709,15 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     disk_->dir = dir_;
     disk_->board = board_;
     disk_->cfg = cfg_;
-    if (snapshots_in(dir_).empty()) {
+    // Journals that start after this world's step belong to a history it never reached, such as one past a gap.
+    for (uint64_t start : journals_in(dir_))
+        if (start > s.step) ::unlink(journal_path(dir_, start).c_str());
+    // A history that does not reach this world's step exactly (none yet, or a gap) starts again from a snapshot of it.
+    if (snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
         types_written_ = s.type_count();
-        for (Hash128 h : write_snapshot(s, dir_, board_, s.step, [this](Id id) { return saved_element(id); })) store_payload(h);
+        std::vector<Hash128> refs;
+        if (!write_snapshot(s, dir_, board_, s.step, [this](Id id) { return saved_element(id); }, refs)) disk_->fail("cannot write a snapshot", errno);
+        for (Hash128 h : refs) store_payload(h);
         for (Disk::Job& j : disk_->jobs) disk_->run_job(j);
         disk_->jobs.clear();
         disk_->enqueued = disk_->done = 0;
@@ -700,6 +759,14 @@ void Saver::flush() {
 
 bool Saver::saved_element(Id id) const { return !unsaved_.has(id); }
 
+bool Saver::saving() const { return !disk_->halted(); }
+
+// Presence and NotSaved are found again each step, since an iPad binds them only once it joins.
+void Saver::bind_types() {
+    t_transient_ = w_.type<Transient>();
+    t_notsaved_ = w_.type<save::NotSaved>();
+}
+
 // Queues the payload's bytes for its file unless it is already on disk.
 void Saver::store_payload(Hash128 h) {
     if (!h || stored_.count(h)) return;
@@ -718,11 +785,14 @@ void Saver::store_payload(Hash128 h) {
 
 void Saver::take_disk_news() {
     std::vector<Hash128> removed, resend;
+    std::vector<std::string> errors;
     {
         std::lock_guard<std::mutex> g(disk_->m);
         removed.swap(disk_->removed);
         resend.swap(disk_->resend);
+        errors.swap(disk_->errors);
     }
+    for (const std::string& e : errors) w_.report("%s", e.c_str());
     for (Hash128 h : removed) stored_.erase(h);
     if (!removed.empty()) {
         Disk::Job ack{Disk::Kind::Ack};
@@ -738,6 +808,7 @@ void Saver::take_disk_news() {
 
 void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     take_disk_news();
+    bind_types();
     Store& s = w_.store();
     uint64_t label = s.step + 1;
     Writer rec;

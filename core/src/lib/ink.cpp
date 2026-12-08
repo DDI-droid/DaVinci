@@ -61,24 +61,31 @@ std::vector<Id> chunks_of(World& w, Id stroke) {
     return out;
 }
 
-// Appends the stroke's pen samples from index `from` on: sealed blocks first, then the open one.
+// Appends samples [from, n) of a payload holding n samples that start at sample `at` of the stroke.
+bool append_payload_samples(World& w, Id id, Hash128 h, size_t at, size_t n, size_t from, std::vector<Vec3>& out) {
+    if (at + n <= from) return true;
+    const auto* d = w.payloads().fetch(h, w.step_number());
+    if (!d || d->size() != n * sizeof(Vec3)) {
+        w.report("ink: saved samples of stroke %llx are missing", (unsigned long long)id.v);
+        return false;
+    }
+    for (size_t k = from > at ? from - at : 0; k < n; ++k) {
+        Vec3 v;
+        std::memcpy(&v, d->data() + k * sizeof(Vec3), sizeof(v));
+        out.push_back(v);
+    }
+    return true;
+}
+
+// Appends the stroke's pen samples from index `from` on: folded ones, sealed blocks, then the open block.
 bool read_samples(World& w, Id id, size_t from, std::vector<Vec3>& out) {
     size_t at = 0;
     if (const PenBlocks* pb = w.get<PenBlocks>(id)) {
         PenBlocks blocks = *pb;
-        for (uint32_t b = 0; b < blocks.count; ++b, at += kBlock) {
-            if (at + kBlock <= from) continue;
-            const auto* d = w.payloads().fetch(blocks.blocks[b], w.step_number());
-            if (!d || d->size() != kBlock * sizeof(Vec3)) {
-                w.report("ink: sample block %u of stroke %llx is missing", b, (unsigned long long)id.v);
-                return false;
-            }
-            for (size_t k = from > at ? from - at : 0; k < kBlock; ++k) {
-                Vec3 v;
-                std::memcpy(&v, d->data() + k * sizeof(Vec3), sizeof(v));
-                out.push_back(v);
-            }
-        }
+        if (blocks.earlier_count && !append_payload_samples(w, id, blocks.earlier, 0, size_t(blocks.earlier_count), from, out)) return false;
+        at = size_t(blocks.earlier_count);
+        for (uint32_t b = 0; b < blocks.count; ++b, at += kBlock)
+            if (!append_payload_samples(w, id, blocks.blocks[b], at, kBlock, from, out)) return false;
     }
     if (const Input* in = w.get<Input>(id))
         for (size_t k = from > at ? from - at : 0; k < in->count; ++k) out.push_back(in->pts[k]);
@@ -88,7 +95,7 @@ bool read_samples(World& w, Id id, size_t from, std::vector<Vec3>& out) {
 size_t recorded(World& w, Id id) {
     const PenBlocks* pb = w.get<PenBlocks>(id);
     const Input* in = w.get<Input>(id);
-    return (pb ? size_t(pb->count) * kBlock : 0) + (in ? in->count : 0);
+    return (pb ? size_t(pb->earlier_count) + size_t(pb->count) * kBlock : 0) + (in ? in->count : 0);
 }
 
 void shape(World& w, Id id, Shaping& sh) {
@@ -150,10 +157,24 @@ void finish(World& w, Id id, std::span<const Vec3> points, const Stroke& s) {
     store_outline(w, id, s, poly);
 }
 
-// Seals the open block of samples into a payload; false when the stroke has no room for another block.
+// A full list of blocks folds into one payload of every sealed sample, so a stroke can be any length.
+bool fold(World& w, Id id, PenBlocks& pb) {
+    std::vector<Vec3> all;
+    all.reserve(size_t(pb.earlier_count) + size_t(pb.count) * kBlock);
+    if (pb.earlier_count && !append_payload_samples(w, id, pb.earlier, 0, size_t(pb.earlier_count), 0, all)) return false;
+    for (uint32_t b = 0; b < pb.count; ++b)
+        if (!append_payload_samples(w, id, pb.blocks[b], size_t(pb.earlier_count) + size_t(b) * kBlock, kBlock, 0, all)) return false;
+    pb.earlier = w.payloads().put(all.data(), all.size() * sizeof(Vec3), w.step_number());
+    pb.earlier_count = all.size();
+    pb.count = 0;
+    std::fill(std::begin(pb.blocks), std::end(pb.blocks), Hash128{});
+    return true;
+}
+
+// Seals the open block of samples into a payload; the samples stay in the open block if they cannot be sealed.
 bool seal(World& w, Id id) {
     PenBlocks pb = w.read<PenBlocks>(id).value_or(PenBlocks{});
-    if (pb.count == kBlocks) return false;
+    if (pb.count == kBlocks && !fold(w, id, pb)) return false;
     const Input* in = w.get<Input>(id);
     pb.blocks[pb.count++] = w.payloads().put(in->pts, sizeof(in->pts), w.step_number());
     w.set(id, pb);
@@ -269,8 +290,7 @@ void add(World& w, Id stroke, std::span<const Vec3> pts) {
         }
         pts = pts.subspan(n);
         if (w.get<Input>(stroke)->count == kBlock && !seal(w, stroke)) {
-            w.report("ink: stroke %llx reached its %u-sample limit; it ends here and %zu samples were not kept", (unsigned long long)stroke.v, kBlock * kBlocks, pts.size());
-            w.write<Input>(stroke)->ending = 1;
+            w.report("ink: stroke %llx could not keep %zu samples; its saved samples are missing", (unsigned long long)stroke.v, pts.size());
             return;
         }
     }
@@ -286,40 +306,52 @@ void end(World& w, Id stroke) {
     if (w.has<Input>(stroke)) w.write<Input>(stroke)->ending = 1;
 }
 
+namespace {
+
+// A tail as another device sent it is used only if its counts fit what it holds.
+bool valid_tail(const Tail& t) { return t.count <= kTail && t.left <= t.count && t.right <= t.count - t.left && t.split <= t.count - t.left - t.right; }
+
+// Settled points along each side, from the chunks that arrived in order; a missing chunk ends that side.
+void chunk_sides(World& w, Id stroke, std::vector<Vec2> (&sides)[2]) {
+    std::vector<std::pair<uint32_t, Id>> chunks[2];
+    w.children(stroke, [&](Id c) {
+        if (const Chunk* ch = w.get<Chunk>(c)) chunks[ch->side & 1].push_back({ch->index, c});
+    });
+    for (uint32_t side = 0; side < 2; ++side) {
+        std::sort(chunks[side].begin(), chunks[side].end());
+        for (size_t i = 0; i < chunks[side].size() && chunks[side][i].first == i; ++i) {
+            const Chunk* ch = w.get<Chunk>(chunks[side][i].second);
+            sides[side].insert(sides[side].end(), ch->pts, ch->pts + std::min(ch->count, kChunk));
+        }
+    }
+}
+
+} // namespace
+
 std::vector<Vec2> outline(World& w, Id stroke) {
     const Stroke* s = w.get<Stroke>(stroke);
     std::vector<Vec2> out;
     if (!s) return out;
-    if (s->complete) {
+    if (s->complete)
         if (const auto* d = w.payloads().fetch(s->outline, w.step_number())) {
             out.resize(d->size() / sizeof(Vec2));
             std::memcpy(out.data(), d->data(), out.size() * sizeof(Vec2));
             return out;
         }
-    }
-    const Tail* t = w.get<Tail>(stroke);
-    if (!t) return out;
-    std::vector<std::pair<uint32_t, Id>> chunks[2];
-    w.children(stroke, [&](Id c) {
-        if (const Chunk* ch = w.get<Chunk>(c)) chunks[ch->side & 1].push_back({ch->index, c});
-    });
     std::vector<Vec2> sides[2];
-    for (uint32_t side = 0; side < 2; ++side) {
-        std::sort(chunks[side].begin(), chunks[side].end());
-        for (size_t i = 0; i < chunks[side].size(); ++i) {
-            if (chunks[side][i].first != i) return {};
-            const Chunk* ch = w.get<Chunk>(chunks[side][i].second);
-            sides[side].insert(sides[side].end(), ch->pts, ch->pts + ch->count);
-        }
+    chunk_sides(w, stroke, sides);
+    const Tail* t = w.get<Tail>(stroke);
+    if (t && !valid_tail(*t)) t = nullptr;
+    uint32_t nlive = t ? t->count - t->left - t->right : 0;
+    const Vec2* live = t ? t->pts + t->left + t->right : nullptr;
+    if (t) {
+        sides[0].insert(sides[0].end(), t->pts, t->pts + t->left);
+        sides[1].insert(sides[1].end(), t->pts + t->left, t->pts + t->left + t->right);
     }
-    sides[0].insert(sides[0].end(), t->pts, t->pts + t->left);
-    sides[1].insert(sides[1].end(), t->pts + t->left, t->pts + t->left + t->right);
-    const Vec2* live = t->pts + t->left + t->right;
-    uint32_t nlive = t->count - t->left - t->right;
     out = sides[0];
-    out.insert(out.end(), live, live + std::min(t->split, nlive));
+    if (t) out.insert(out.end(), live, live + t->split);
     out.insert(out.end(), sides[1].rbegin(), sides[1].rend());
-    out.insert(out.end(), live + std::min(t->split, nlive), live + nlive);
+    if (t) out.insert(out.end(), live + t->split, live + nlive);
     return out;
 }
 

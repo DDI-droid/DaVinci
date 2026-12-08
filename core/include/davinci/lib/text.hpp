@@ -18,6 +18,8 @@ struct Style {
     Align align = Align::Left;
     // Line spacing as a multiple of the font's own; 1 is the font's spacing.
     float line_spacing = 1;
+    // Weight on a variable font's wght axis (400 regular, 700 bold); 0 keeps the font's default.
+    float weight = 0;
 };
 
 struct Text {
@@ -52,5 +54,5 @@ std::vector<Glyph> glyphs(World& w, Id id);
 
 } // namespace dv::text
 
-DV_FIELDS(dv::text::Style, size, max_width, color, align, line_spacing)
+DV_FIELDS(dv::text::Style, size, max_width, color, align, line_spacing, weight)
 DV_FIELDS(dv::text::Text, utf8, font, layout, nbytes, nglyphs, style, extent, version, laid_out)

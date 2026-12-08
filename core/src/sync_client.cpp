@@ -291,7 +291,7 @@ void Client::on_welcome(Reader& r) {
     uint16_t device = r.u16();
     uint64_t run = r.u64();
     board_ = r.u64();
-    applied_ = r.u64();
+    set_applied(r.u64());
     viewer_ = r.id();
     r.u8();
     uint64_t next = r.u64();
@@ -347,13 +347,19 @@ void Client::on_step_end(Reader& r) {
     pending_.clear();
     w_.collect(kFromNode);
     w_.set_author(Author{});
-    applied_ = label;
+    set_applied(label);
     if (!r.failed()) acknowledge(acked);
+}
+
+// The board step library logic runs on, here the node step this iPad last applied.
+void Client::set_applied(uint64_t step) {
+    applied_ = step;
+    w_.set_board_step(step);
 }
 
 // Others' elements the snapshot left out were deleted meanwhile; after a node restart everything this iPad owns goes up again.
 void Client::on_joined(Reader& r) {
-    applied_ = r.u64();
+    set_applied(r.u64());
     joined_ = true;
     std::vector<Id> gone;
     for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
@@ -379,6 +385,7 @@ void Client::on_joined(Reader& r) {
         out_.w.clear();
     }
     transmit_all();
+    w_.emit(viewer_, BoardJoined{applied_});
 }
 
 // A request the node forwarded: the owner's policy decides; a take approved here lets the node move the element.
@@ -432,11 +439,22 @@ void Client::on_request(Reader& r) {
     out_.end();
 }
 
+// Answers to this device's requests settle them; answers to its stale writes, which it never asked about, become events.
 void Client::on_result(Reader& r) {
     uint64_t first = r.u64(), last = r.u64();
     Status st = Status(r.u8());
     uint64_t step = r.u64();
-    if (!r.failed()) w_.settle(first, last, st, step);
+    Id target = r.id();
+    TypeId type = r.u32();
+    ReqOp op = ReqOp(r.u8());
+    if (r.failed()) return;
+    if (!(last & kStaleWrite)) return w_.settle(first, last, st, step);
+    WriteResult ev;
+    ev.step = step;
+    ev.type = type == kNoType ? kNoType : s_.from_wire(type);
+    ev.op = op;
+    ev.status = st;
+    w_.emit(target, ev);
 }
 
 void Client::on_summary(Reader& r) {
@@ -669,11 +687,11 @@ void Client::forget_pending(Id id) {
 }
 
 // Live if the element is presence, or its LiveSync covers this component.
-bool Client::live(Id id, TypeId t, float& precision) const {
+bool Client::live(Id id, TypeId t, float& precision) {
     precision = 0;
     if (t_tr_ != kNoType && s_.has(id, t_tr_)) return true;
     const LiveSync* ls = t_live_ != kNoType ? static_cast<const LiveSync*>(s_.get(id, t_live_)) : nullptr;
-    if (!ls || !live_type(s_, *ls, t)) return false;
+    if (!ls || !live_type(s_, lists_.get(w_, ls->types), t)) return false;
     precision = ls->precision;
     return true;
 }
@@ -759,10 +777,12 @@ void Client::send_requests() {
 
 void Client::write_owned_ops(std::span<const LoggedOp> ops, std::vector<std::pair<Id, TypeId>>& sent) {
     uint16_t me = s_.device;
+    structural_.clear();
     for (const LoggedOp& lo : ops) {
         const StructOp& op = lo.op;
         Id id = op.id;
         if (lo.author.device != me) continue;
+        structural_.add(s_, op);
         bool alive = s_.alive(id);
         if (op.op != Op::Destroy && op.op != Op::Create && owner_of(id) != me) continue;
         switch (op.op) {
@@ -817,7 +837,9 @@ void Client::queue_owned_changes(std::span<const Change> changes, const std::vec
         std::pair<Id, TypeId> k{c.id, c.type};
         if (std::find(sent.begin(), sent.end(), k) != sent.end()) continue;
         float precision;
-        (live(c.id, c.type, precision) ? live_pending_ : deferred_).push_back(k);
+        bool is_live = live(c.id, c.type, precision);
+        if (structural_.covers(s_, c.id)) send_set(c.id, c.type, is_live ? precision : 0);
+        else (is_live ? live_pending_ : deferred_).push_back(k);
     }
 }
 
@@ -864,7 +886,6 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         mark_dirty(lo.op.id);
     }
     for (const Change& c : changes) mark_dirty(c.id);
-    for (auto [id, t] : w_.take_foreign_writes()) mark_dirty(id);
     std::vector<std::pair<Id, TypeId>> sent;
     write_owned_ops(ops, sent);
     queue_owned_changes(changes, sent);
@@ -901,7 +922,7 @@ void Client::restore() {
                 s_.device = device;
                 run_ = run;
                 board_ = board;
-                applied_ = applied;
+                set_applied(applied);
                 seq_ = seq;
                 viewer_ = viewer;
                 w_.resume_requests(next_request);

@@ -92,7 +92,8 @@ private:
     uint16_t owner_of(Id id) const;
     uint32_t number_of(Id id) const;
     uint16_t incoming_owner(Reader peek) const;
-    bool live(Id id, TypeId t, float& precision) const;
+    bool live(Id id, TypeId t, float& precision);
+    void set_applied(uint64_t step);
     uint64_t held_sum(uint32_t b);
     uint64_t owned_sum(uint32_t b);
     void mark_dirty(Id id);
@@ -122,6 +123,8 @@ private:
     std::vector<std::pair<Id, uint32_t>> releases_;
     std::unordered_set<Hash128, Hash128Hash> uploaded_;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> wanted_;
+    ListCache lists_;
+    StructureMarks structural_;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;
     std::vector<uint64_t> held_sums_ = std::vector<uint64_t>(kBuckets, 0), owned_sums_ = std::vector<uint64_t>(kBuckets, 0);
     std::vector<uint8_t> held_dirty_ = std::vector<uint8_t>(kBuckets, 1), owned_dirty_ = std::vector<uint8_t>(kBuckets, 1);

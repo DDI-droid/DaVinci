@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,7 +16,6 @@ enum TypeFlag : uint32_t {
     kTypeTag = 1,
     kTypeNoSync = 2,
     kTypeNoSave = 4,
-    kTypeRetired = 8,
     kTypeNoCopy = 16,
     // A layout whose reshape failed: kept so numbering stays stable, never bound, linked or sent.
     kTypeDead = 32,
@@ -173,6 +173,15 @@ DV_INLINE void mark_bit(uint64_t* bits, uint64_t* summary, uint32_t i) {
     summary[i >> 12] |= uint64_t(1) << ((i >> 6) & 63);
 }
 
+inline void mark_range(uint64_t* bits, uint64_t* summary, uint32_t from, uint32_t n) {
+    for (uint32_t i = from, end = from + n; i < end;) {
+        uint32_t w = i >> 6, b = i & 63, take = std::min<uint32_t>(64 - b, end - i);
+        bits[w] |= (take == 64 ? ~uint64_t(0) : ((uint64_t(1) << take) - 1)) << b;
+        summary[w >> 6] |= uint64_t(1) << (w & 63);
+        i += take;
+    }
+}
+
 inline void mark_all(uint64_t* bits, uint64_t* summary, uint32_t n) {
     uint32_t full = n / 64, words = (n + 63) / 64;
     for (uint32_t i = 0; i < full; ++i) bits[i] = ~uint64_t(0);
@@ -319,14 +328,14 @@ struct Store {
         const Vec<Id>& v = kid_lists.data[l->kids];
         return {v.data, v.n};
     }
-    // Visits children last to first, so f may unlink or delete the child it is given.
+    // Visits children last to first, so f may unlink or delete the child it is given; the record is looked up again each time.
     template <class F> void children(Id id, F&& f) const {
-        Link* l = link(id);
-        if (!l) return;
-        for (size_t i = l->kids ? kid_lists.data[l->kids].n : 0; i-- > 0;) {
-            if (!l->kids) return;
+        Link* first = link(id);
+        for (size_t i = first && first->kids ? kid_lists.data[first->kids].n : 0; i-- > 0;) {
+            Link* l = link(id);
+            if (!l || !l->kids) return;
             const Vec<Id>& v = kid_lists.data[l->kids];
-            if (i < v.n) f(v.data[i]);
+            if (i < v.n) f(Id(v.data[i]));
         }
     }
 

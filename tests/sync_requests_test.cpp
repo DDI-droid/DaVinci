@@ -26,11 +26,15 @@ struct Note {
 struct Pic {
     Hash128 image;
 };
+struct Gallery {
+    Hash128 images[6];
+};
 } // namespace rq
 
 DV_FIELDS(rq::Ball, pos)
 DV_FIELDS(rq::Note, size, color)
 DV_FIELDS(rq::Pic, image)
+DV_FIELDS(rq::Gallery, images)
 
 namespace {
 
@@ -47,6 +51,7 @@ void register_types(World& w) {
     w.component<rq::Ball>(Storage::Table);
     w.component<rq::Note>(Storage::Table);
     w.component<rq::Pic>(Storage::Table);
+    w.component<rq::Gallery>(Storage::Table);
 }
 
 struct Device {
@@ -130,18 +135,39 @@ TEST_CASE("requests: a write to another device's element changes nothing here un
     for (World* w : {rig.node.get(), &rig.ip(0), &rig.ip(1)}) CHECK(w->get<rq::Note>(s)->size == 7);
 }
 
-TEST_CASE("requests: a query that writes another device's element publishes nothing, and state sync restores the copy") {
+TEST_CASE("requests: a query that writes visits only elements this device owns; a taken element is written from then on") {
     Rig rig(1);
-    std::string reported;
-    rig.ip(0).on_error = [&](const std::string& m) { reported = m; };
-    Id ball = rig.node->create();
-    rig.node->set(ball, rq::Ball{{0, 0}});
+    Id mine = rig.node->create();
+    rig.node->set(mine, rq::Ball{{0, 0}});
+    Id theirs = rig.ip(0).create();
+    rig.ip(0).set(theirs, rq::Ball{{0, 0}});
     rig.run(6);
-    rig.ip(0).query<rq::Ball>().each([](Id, rq::Ball& b) { b.pos.x = 50; });
-    rig.run(30);
-    CHECK(!reported.empty());
-    CHECK(rig.node->get<rq::Ball>(ball)->pos.x == 0);
-    CHECK(rig.ip(0).get<rq::Ball>(ball)->pos.x == 0);
+    REQUIRE(rig.node->alive(theirs));
+    std::vector<uint64_t> visited;
+    auto push = [&] {
+        visited.clear();
+        rig.node->query<rq::Ball>().each([&](Id id, rq::Ball& b) {
+            visited.push_back(id.v);
+            b.pos.x += 1;
+        });
+    };
+    push();
+    rig.run(8);
+    CHECK(visited == std::vector<uint64_t>{mine.v});
+    CHECK(rig.node->get<rq::Ball>(theirs)->pos.x == 0);
+    CHECK(rig.ip(0).get<rq::Ball>(theirs)->pos.x == 0);
+    CHECK(rig.ip(0).get<rq::Ball>(mine)->pos.x == 1);
+    size_t read = 0;
+    rig.node->query<const rq::Ball>().each([&](Id, const rq::Ball&) { ++read; });
+    CHECK(read == 2);
+
+    uint64_t req = rig.node->take(theirs);
+    rig.run(10);
+    CHECK(status_of(*rig.node, req) == Status::Applied);
+    push();
+    rig.run(8);
+    CHECK(visited.size() == 2);
+    CHECK(rig.ip(0).get<rq::Ball>(theirs)->pos.x == 1);
 }
 
 TEST_CASE("requests: an answer reaches a requester that was away; a request for a deleted element is gone") {
@@ -546,4 +572,144 @@ TEST_CASE("requests over TCP: two iPads, one writes the other's element through 
     pump_until([&] { return pads[1].world->result(req).has_value(); });
     CHECK(status_of(*pads[1].world, req) == Status::Applied);
     CHECK(pads[0].world->get<rq::Note>(s)->size == 8);
+}
+
+TEST_CASE("sync: values an owner changes in a step with structural changes arrive with them, not at the state tick") {
+    Rig rig(2, Timing{60, 12, 4});
+    Id p = rig.ip(0).create();
+    rig.ip(0).set(p, rq::Note{1, 1});
+    rig.run(30);
+    REQUIRE(rig.ip(1).alive(p));
+    Id c = rig.ip(0).create(p);
+    rig.ip(0).set(c, rq::Ball{{1, 1}});
+    rig.ip(0).set(p, rq::Note{2, 1});
+    rig.run(2);
+    REQUIRE(rig.ip(1).alive(c));
+    CHECK(rig.node->get<rq::Note>(p)->size == 2);
+    CHECK(rig.ip(1).get<rq::Note>(p)->size == 2);
+}
+
+TEST_CASE("requests: a write made under an old authority number has its answer raised on the writer as an event") {
+    Rig rig(1);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, rq::Note{1, 1});
+    rig.run(6);
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.server->take(e);
+    rig.run(2);
+    std::vector<WriteResult> heard;
+    rig.ip(0).on<WriteResult>([&](World&, Id id, const WriteResult& r) {
+        if (id == e) heard.push_back(r);
+    });
+    rig.ip(0).set(e, rq::Note{9, 1});
+    rig.run(2);
+    rig.connect(0);
+    rig.run(12);
+    REQUIRE(heard.size() == 1);
+    CHECK(heard[0].status == Status::Applied);
+    CHECK(heard[0].op == ReqOp::Set);
+    CHECK(rig.node->get<rq::Note>(e)->size == 9);
+}
+
+TEST_CASE("requests: takes are decided in the order they arrive, node code's among them") {
+    Rig rig(2);
+    Id e = rig.ip(1).create();
+    rig.ip(1).set(e, rq::Note{1, 1});
+    rig.run(6);
+    auto refuse_takes = [](World&, const RequestView& v) { return v.op != ReqOp::TakeAuthority; };
+    rig.server->request_policy = refuse_takes;
+    rig.cl(0).request_policy = refuse_takes;
+    uint64_t first = rig.ip(0).take(e);
+    rig.ip(0).step();
+    uint64_t second = rig.node->take(e);
+    rig.run(12);
+    CHECK(status_of(rig.ip(0), first) == Status::Applied);
+    CHECK(status_of(*rig.node, second) == Status::Refused);
+    CHECK(rig.node->owner(e) == rig.cl(0).device());
+}
+
+TEST_CASE("requests: a held request keeps every payload its value names until it ends") {
+    Rig rig(2);
+    rig.server->payload_grace = 1;
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, rq::Gallery{});
+    rig.run(6);
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rq::Gallery g;
+    for (int i = 0; i < 6; ++i) {
+        std::string img = "image " + std::to_string(i);
+        g.images[i] = rig.ip(1).payloads().put(img.data(), img.size(), 0);
+    }
+    rig.ip(1).set(e, g);
+    rig.run(24);
+    CHECK(held_requests(*rig.node) == 1);
+    for (Hash128 h : g.images) CHECK(rig.node->payloads().get(h));
+    rig.connect(0);
+    rig.run(12);
+    CHECK(held_requests(*rig.node) == 0);
+    const rq::Gallery* got = rig.ip(0).get<rq::Gallery>(e);
+    REQUIRE(got);
+    CHECK(std::memcmp(got->images, g.images, sizeof(g.images)) == 0);
+}
+
+TEST_CASE("save: an iPad's saver built before it joins binds NotSaved once it has joined") {
+    TempDir node_dir, pad_dir;
+    Timing timing{60, 2, 2};
+    auto node = World::create(0, size_t(1) << 30);
+    Server server(*node, 7, timing);
+    register_types(*node);
+    save::Saver node_saver(*node, node_dir.path, 7);
+    auto pad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    Client client(*pad, 77, timing);
+    std::vector<std::string> errors;
+    pad->on_error = [&](const std::string& m) { errors.push_back(m); };
+    auto pad_saver = std::make_unique<save::Saver>(*pad, pad_dir.path, 7);
+    auto [a, b] = loop_pair();
+    server.attach(std::move(a));
+    client.connect(std::move(b));
+    auto run = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            node->step();
+            pad->step();
+        }
+    };
+    run(6);
+    REQUIRE(client.joined());
+    Id kept = pad->create(), scratch = pad->create();
+    pad->set(kept, rq::Note{1, 1});
+    pad->set(scratch, rq::Note{2, 1});
+    pad->add<save::NotSaved>(scratch);
+    run(4);
+    pad_saver.reset();
+    save::Loaded l = save::load(pad_dir.path, size_t(1) << 30, RecordIndex::Hashed);
+    REQUIRE(l.world);
+    CHECK(l.world->alive(kept));
+    CHECK(!l.world->alive(scratch));
+    for (const std::string& m : errors) CHECK(m.find("NotSaved") == std::string::npos);
+}
+
+TEST_CASE("sync: an element holding an older layout hashes as its newest, so copies agree across a reshape") {
+    TypeDesc v1;
+    v1.name = "rq::Shape";
+    v1.size = 4;
+    v1.align = 4;
+    v1.fields = {{"a", 0, 4, 1, Scalar::F32}};
+    TypeDesc v2 = v1;
+    v2.size = 8;
+    v2.fields.push_back({"b", 4, 4, 1, Scalar::F32});
+    auto older = World::create(0, size_t(1) << 30), newer = World::create(0, size_t(1) << 30);
+    for (World* w : {older.get(), newer.get()}) {
+        w->component(v1);
+        w->component(v2);
+    }
+    Id e(5, 1);
+    older->store().create_with_id(e);
+    newer->store().create_with_id(e);
+    float a = 3, ab[2] = {3, 0};
+    older->store().add(e, 0, &a);
+    newer->store().add(e, 1, ab);
+    Writer s1, s2;
+    CHECK(hash_element(*older, e, Id{}, s1) == hash_element(*newer, e, Id{}, s2));
 }

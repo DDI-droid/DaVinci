@@ -67,10 +67,17 @@ TypeId World::resolve(uint32_t slot, TypeDesc (*describe_fn)()) {
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
     if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = component(d);
-    if (t == kNoType) t = kUnboundType;
-    if (slot >= slots_.size()) slots_.resize(slot + 1, kNoType);
-    slots_[slot] = t;
-    return t;
+    remember(slot, describe_fn, t);
+    return slots_[slot];
+}
+
+void World::remember(uint32_t slot, TypeDesc (*describe_fn)(), TypeId t) {
+    if (slot >= slots_.size()) {
+        slots_.resize(slot + 1, kNoType);
+        describers_.resize(slot + 1, nullptr);
+    }
+    slots_[slot] = t == kNoType || unbound(t) ? placeholder(slot) : t;
+    describers_[slot] = describe_fn;
 }
 
 // A new layout for a name already in use becomes the next version, and this device's values are converted to it.
@@ -87,16 +94,19 @@ TypeId World::component(const TypeDesc& d) {
     const TypeInfo& ti = s_->type(t);
     if (ti.flags & kTypeDead) {
         report("type %s: this layout could not be installed earlier; it is not bound", d.name.c_str());
-        return kUnboundType;
+        return kNoType;
     }
-    if (ti.flags & kTypeRetired) {
-        report("type %s v%u was replaced by a newer layout; values are not converted back", d.name.c_str(), ti.version);
-    } else if (latest != kNoType && t != latest && ti.layout_hash != s_->type(latest).layout_hash) {
+    if (ti.next_version != kNoType) {
+        report("type %s v%u has a newer layout on this board (v%u); this code's layout is not bound", d.name.c_str(), ti.version,
+               s_->type(s_->latest_version(t)).version);
+        return kNoType;
+    }
+    if (latest != kNoType && t != latest && ti.layout_hash != s_->type(latest).layout_hash) {
         if (iterating_) {
             reshape_defaults_.push_back(d.defaults);
             cmds_.push_back({CmdKind::Reshape, t, {}, {}, {}, latest, uint32_t(reshape_defaults_.size() - 1), false});
         } else if (!reshape(latest, t, d.defaults)) {
-            return kUnboundType;
+            return kNoType;
         }
     } else if (ti.storage != d.storage || (ti.flags & ~uint32_t(kTypeTag)) != (d.flags & ~uint32_t(kTypeTag))) {
         report("type %s was registered earlier with other storage or flags; the earlier ones apply", d.name.c_str());
@@ -105,8 +115,24 @@ TypeId World::component(const TypeDesc& d) {
 }
 
 void World::rebind_types() {
-    for (TypeId& t : slots_)
-        if (t == kUnboundType) t = kNoType;
+    for (uint32_t slot = 0; slot < slots_.size(); ++slot) {
+        TypeId was = slots_[slot];
+        if (!unbound(was) || slot >= describers_.size() || !describers_[slot]) continue;
+        slots_[slot] = kNoType;
+        TypeId now = resolve(slot, describers_[slot]);
+        if (!unbound(now)) move_observers(was, now);
+    }
+}
+
+void World::move_observers(TypeId from, TypeId to) {
+    for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_}) {
+        auto it = map->find(from);
+        if (it == map->end()) continue;
+        std::deque<Observer> moving = std::move(it->second);
+        map->erase(it);
+        std::deque<Observer>& dst = (*map)[to];
+        for (Observer& o : moving) dst.push_back(std::move(o));
+    }
 }
 
 bool World::convert_owned(TypeId from, TypeId to) {
@@ -148,15 +174,14 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
         s_->types[from].next_version = kNoType;
         s_->types[to].flags |= kTypeDead;
-        for (TypeId& slot : slots_)
-            if (slot == to) slot = kUnboundType;
+        for (uint32_t slot = 0; slot < slots_.size(); ++slot)
+            if (slots_[slot] == to) slots_[slot] = placeholder(slot);
         return false;
     }
     for (size_t i = 0; i < ids.size(); ++i) {
         s_->add(ids[i], to, b.size ? values.data() + i * b.size : nullptr);
         s_->remove(ids[i], from);
     }
-    s_->types[from].flags |= kTypeRetired;
     return true;
 }
 
@@ -176,7 +201,7 @@ uint64_t World::destroy(Id id) {
 
 // While iterating, a write that needs no structural change runs at once unless earlier writes are queued.
 uint64_t World::set_raw(Id id, TypeId t, const void* value) {
-    if (t >= s_->meta.n) {
+    if (t >= s_->meta.n || dead(t)) {
         report("write of an unbound type to %llx ignored", (unsigned long long)id.v);
         return 0;
     }
@@ -307,18 +332,16 @@ void World::settle(uint64_t first, uint64_t last, Status st, uint64_t step) {
     results_[last] = RequestResult{st, step};
 }
 
-std::vector<std::pair<Id, TypeId>> World::take_foreign_writes() {
-    std::vector<std::pair<Id, TypeId>> out;
-    out.swap(foreign_);
-    return out;
+Ownership World::ownership() {
+    TypeId ta = authority_type();
+    const Pool* p = ta < s_->meta.n && s_->meta[ta].pool >= 0 ? &s_->pools[size_t(s_->meta[ta].pool)] : nullptr;
+    return Ownership{s_->device, p && p->count ? p : nullptr};
 }
 
-// Code wrote an element through a query that another device owns: the write is not published, only reported once.
-void World::note_foreign(Id id, TypeId t) {
-    foreign_.push_back({id, t});
-    if (std::find(foreign_reported_.begin(), foreign_reported_.end(), t) != foreign_reported_.end()) return;
-    foreign_reported_.push_back(t);
-    report("writes of %s to elements another device owns were not published; set() sends them to the owner as requests", s_->type(t).name.p);
+void World::touch(Id id, TypeId t) {
+    if (!may_write(id, t)) return report("touch of %llx ignored: another device owns it", (unsigned long long)id.v);
+    s_->mark(id, t);
+    s_->any_dirty = 1;
 }
 
 Id World::copy(Id id) { return copy(id, parent(id)); }
@@ -344,9 +367,12 @@ void World::apply_commands() {
         case CmdKind::Create: s_->create_with_id(c.id, s_->alive(c.other) ? c.other : Id{}); break;
         case CmdKind::Destroy: s_->destroy(c.id); break;
         case CmdKind::Set:
-            if (s_->alive(c.id)) s_->add(c.id, c.type, c.has_value ? data.data() + c.off : nullptr);
+            if (dead(c.type)) report("write of %s to %llx ignored: its layout could not be installed", s_->type(c.type).name.p, (unsigned long long)c.id.v);
+            else if (s_->alive(c.id)) s_->add(c.id, c.type, c.has_value ? data.data() + c.off : nullptr);
             break;
-        case CmdKind::Remove: s_->remove(c.id, c.type); break;
+        case CmdKind::Remove:
+            if (!dead(c.type)) s_->remove(c.id, c.type);
+            break;
         case CmdKind::Parent: s_->set_parent(c.id, c.other); break;
         case CmdKind::Copy: s_->copy(c.id, c.other, c.extra); break;
         case CmdKind::Reshape: reshape(TypeId(c.off), c.type, reshape_defaults_[c.size]); break;
@@ -451,11 +477,7 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size) {
 
 void World::collect(Author author) {
     if (author.device == kLocalDevice) author.device = s_->device;
-    bool local = author.device == s_->device;
-    s_->drain_changes([&](Id id, TypeId t, const void*) {
-        if (local && !may_write(id, t)) return note_foreign(id, t);
-        changes_.push_back({id, t, author});
-    });
+    s_->drain_changes([&](Id id, TypeId t, const void*) { changes_.push_back({id, t, author}); });
     s_->drain_log([&](const StructOp& op) { ops_.push_back({op, author}); });
     if (!s_->orphans.n) return;
     if (t_parent_gone_ == kNoType) t_parent_gone_ = s_->find_type(Reflect<ParentGone>::name);

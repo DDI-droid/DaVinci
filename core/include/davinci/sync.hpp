@@ -7,11 +7,15 @@
 
 #include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
+#include "davinci/payloads.hpp"
 
 // What the node and the iPads exchange to keep one board consistent. The node is the hub: iPads talk only to it.
 namespace dv::sync {
 
 constexpr uint16_t kProtocol = 2;
+
+// Ids the node gives writes that arrived under an old authority number; their answers come back as WriteResult events.
+constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {
     Hello = 1,      // iPad: protocol, lasting device key, last run id, last step, capability flags
@@ -27,7 +31,7 @@ enum class Msg : uint8_t {
     WriteBegin,     // iPad: write sequence, step on screen
     WriteEnd,       // iPad
     Request,        // request id, requester, op, target, type, parent, authority number seen, device, bytes
-    Result,         // first and last request id, status, step
+    Result,         // first and last request id, status, step; from the node also target, type, op
     MoveAsk,        // node to owner: id, to device, number
     Release,        // owner to node: id, number, the owner's write sequence that holds its last writes
     Live,           // id, type, bytes (latest value only)
@@ -157,6 +161,30 @@ private:
 
 inline bool synced(const Store& s, TypeId t) { return !(s.type(t).flags & kTypeNoSync); }
 
+// Elements whose structure changed this step, with their parents; their values (and their children's) travel with the structure.
+class StructureMarks {
+public:
+    void clear() { marks_.clear(); }
+    void add(const Store& s, const StructOp& op) {
+        marks_.set(op.id, true);
+        if (op.other) marks_.set(op.other, true);
+        if (Id p = s.parent(op.id)) marks_.set(p, true);
+    }
+    bool covers(const Store& s, Id id) const { return marks_.has(id) || marks_.has(s.parent(id)); }
+
+private:
+    IdSet marks_;
+};
+
+// Payload lists decoded once per hash; a list whose payload is not held yet is not cached.
+class ListCache {
+public:
+    const std::vector<uint64_t>* get(World& w, Hash128 h);
+
+private:
+    std::unordered_map<Hash128, std::vector<uint64_t>, Hash128Hash> lists_;
+};
+
 // Calls f(type, data, size) for each synced component of id in board type order, taking override_el's value where it has one.
 template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
     Store& s = w.store();
@@ -189,7 +217,7 @@ void write_typedef(const Store& s, TypeId t, Writer& w);
 TypeDesc read_typedef(Reader& r, TypeId& id);
 // Rounds the value's float fields to multiples of precision, for live messages.
 void round_floats(const TypeInfo& t, std::byte* value, float precision);
-// Whether a live change of type t (this world's number) goes out live under the element's policy.
-bool live_type(const Store& s, const LiveSync& ls, TypeId t);
+// Whether a live change of type t (this world's number) goes out live; types is the policy's list, none for all.
+bool live_type(const Store& s, const std::vector<uint64_t>* types, TypeId t);
 
 } // namespace dv::sync

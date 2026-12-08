@@ -56,6 +56,8 @@ public:
     // Returns once everything handed over so far is on disk and no snapshot is being built.
     void flush();
     const std::string& dir() const { return dir_; }
+    // False once a disk error stopped saving; the error was reported through the world.
+    bool saving() const;
 
 private:
     struct Disk;
@@ -63,6 +65,7 @@ private:
     void store_payload(Hash128 h);
     void take_disk_news();
     bool saved_element(Id id) const;
+    void bind_types();
 
     World& w_;
     std::string dir_;
@@ -82,7 +85,10 @@ struct Loaded {
     std::unique_ptr<World> world;
     uint64_t board_id = 0;
     uint64_t step = 0;
+    // Why there is no world.
     std::string error;
+    // Why the world stops short of what was saved, such as a gap in the history.
+    std::string warning;
 };
 
 // Rebuilds the board saved in dir; no world if there is none or it cannot be read (see error). An iPad loads with Hashed.

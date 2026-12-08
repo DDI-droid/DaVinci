@@ -206,7 +206,7 @@ TEST_CASE("ink: another iPad draws a live stroke from its chunks and tail, never
 
 TEST_CASE("text: laid out once by its owner when it changes, wrapped and aligned") {
     Board b;
-    std::vector<std::byte> font = read_asset("fonts/DejaVuSans.ttf");
+    std::vector<std::byte> font = read_asset("fonts/InterVariable.ttf");
     REQUIRE(!font.empty());
     Hash128 f = text::add_font(*b.w, font.data(), font.size());
     Id t = text::create(*b.w, "Hello DaVinci", f, text::Style{20}, Placement{}, b.root);
@@ -390,7 +390,7 @@ TEST_CASE("board: an iPad opens its library before joining; types bind on join, 
     sync::Timing timing{60, 2, 2};
     Board node;
     sync::Server server(*node.w, 5, timing);
-    std::vector<std::byte> font = read_asset("fonts/DejaVuSans.ttf");
+    std::vector<std::byte> font = read_asset("fonts/InterVariable.ttf");
     font.resize(font.size() + 4);
     Hash128 f = text::add_font(*node.w, font.data(), font.size());
     Id parent = node.w->create(node.root);
@@ -426,4 +426,97 @@ TEST_CASE("board: an iPad opens its library before joining; types bind on join, 
     run(6);
     CHECK(text::glyphs(*pad, t).size() == 2);
     CHECK(errors.empty());
+}
+
+TEST_CASE("ink: a stroke of any length keeps every sample; a full list of blocks folds into one payload") {
+    Board b;
+    std::vector<Vec3> pts = wavy(int(ink::kBlock * (ink::kBlocks + 6)) + 5);
+    Id s = ink::begin(*b.w, ink::Brush{});
+    ink::add(*b.w, s, pts);
+    const ink::PenBlocks* pb = b.w->get<ink::PenBlocks>(s);
+    REQUIRE(pb);
+    CHECK(pb->earlier_count == uint64_t(ink::kBlock) * ink::kBlocks);
+    CHECK(pb->count == 6);
+    CHECK(b.w->get<ink::Input>(s)->count == 5);
+    ink::end(*b.w, s);
+    b.w->step();
+    REQUIRE(b.w->get<ink::Stroke>(s)->complete == 1);
+    Id once = ink::create(*b.w, pts, ink::Brush{});
+    CHECK(b.w->get<ink::Stroke>(s)->outline == b.w->get<ink::Stroke>(once)->outline);
+}
+
+TEST_CASE("ink: a stroke still draws from its chunks without a tail; tail counts that do not fit are ignored") {
+    Board b;
+    std::vector<Vec3> pts = wavy(160);
+    Id s = ink::begin(*b.w, ink::Brush{});
+    for (size_t i = 0; i < pts.size(); i += 8) {
+        ink::add(*b.w, s, std::span<const Vec3>(pts.data() + i, std::min<size_t>(8, pts.size() - i)));
+        b.w->step();
+    }
+    REQUIRE(chunks_of(*b.w, s) >= 2);
+    std::vector<Vec2> with_tail = ink::outline(*b.w, s);
+    ink::Tail bad = *b.w->get<ink::Tail>(s);
+    bad.left = bad.count + 5;
+    b.w->set(s, bad);
+    std::vector<Vec2> chunks_only = ink::outline(*b.w, s);
+    CHECK(!chunks_only.empty());
+    CHECK(chunks_only.size() < with_tail.size());
+    b.w->remove<ink::Tail>(s);
+    CHECK(same(ink::outline(*b.w, s), chunks_only));
+}
+
+TEST_CASE("ink: a stroke this device was drawing when it stopped is finished once it joins a board") {
+    Board b;
+    Id s = ink::begin(*b.w, ink::Brush{}, Placement{}, b.root);
+    ink::add(*b.w, s, wavy(120));
+    b.w->step();
+    REQUIRE(chunks_of(*b.w, s) >= 1);
+    b.w->remove<ink::Input>(s);
+    b.w->step();
+    CHECK(b.w->get<ink::Stroke>(s)->complete == 0);
+    b.w->emit(b.root, BoardJoined{});
+    b.w->step();
+    CHECK(b.w->get<ink::Stroke>(s)->complete == 1);
+    CHECK(chunks_of(*b.w, s) == 0);
+    CHECK(!ink::outline(*b.w, s).empty());
+}
+
+TEST_CASE("video: an iPad reads positions from the board step, not from its own step count") {
+    sync::Timing timing{60, 2, 2};
+    Board node;
+    sync::Server server(*node.w, 6, timing);
+    std::unique_ptr<World> pad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    sync::Client client(*pad, 12, timing);
+    board::Library lib(*pad);
+    lib.open();
+    for (int i = 0; i < 50; ++i) pad->step();
+    auto [x, y] = sync::loop_pair();
+    server.attach(std::move(x));
+    client.connect(std::move(y));
+    auto run = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            node.w->step();
+            pad->step();
+        }
+    };
+    run(6);
+    const char clip[] = "x";
+    Id v = video::create(*node.w, clip, sizeof(clip), Placement{}, node.root);
+    video::play(*node.w, v, true);
+    run(30);
+    REQUIRE(pad->get<video::Video>(v));
+    CHECK(video::position(*pad, v) == doctest::Approx(video::position(*node.w, v)));
+    for (int i = 0; i < 100; ++i) pad->step();
+    CHECK(video::position(*pad, v) == doctest::Approx(video::position(*node.w, v)));
+}
+
+TEST_CASE("text: a variable font lays out at the weight the style asks for") {
+    Board b;
+    std::vector<std::byte> font = read_asset("fonts/InterVariable.ttf");
+    Hash128 f = text::add_font(*b.w, font.data(), font.size());
+    text::Style regular{40};
+    text::Style bold = regular;
+    bold.weight = 800;
+    Id r = text::create(*b.w, "Weight", f, regular), w = text::create(*b.w, "Weight", f, bold);
+    CHECK(b.w->get<text::Text>(w)->extent.x > b.w->get<text::Text>(r)->extent.x);
 }

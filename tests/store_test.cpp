@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <cmath>
+
+#include "davinci/sync.hpp"
 #include "index_cases.hpp"
 
 #include <map>
@@ -280,12 +283,12 @@ INDEX_CASE("types: a new layout under a used name converts existing values by fi
     bad.fields = {{"y", 0, 8, 1, Scalar::Id}};
     std::vector<std::string> errors;
     w->on_error = [&](const std::string& m) { errors.push_back(m); };
-    CHECK(w->component(bad) == kUnboundType);
+    CHECK(w->component(bad) == kNoType);
     CHECK(errors.size() == 1);
     CHECK(w->store().has(e, b));
     CHECK(w->store().find_type("t::Shape") == b);
     CHECK(w->store().type(b).next_version == kNoType);
-    CHECK(w->component(bad) == kUnboundType);
+    CHECK(w->component(bad) == kNoType);
     CHECK(w->store().find_type("t::Shape") == b);
     CHECK(errors.size() == 2);
 
@@ -293,14 +296,14 @@ INDEX_CASE("types: a new layout under a used name converts existing values by fi
     follower->follow_registry(true);
     follower->store().wire_mapped = true;
     follower->on_error = [&](const std::string& m) { errors.push_back(m); };
-    CHECK(follower->type<t::Pos>() == kUnboundType);
+    CHECK(unbound(follower->type<t::Pos>()));
     Id f = follower->create();
     follower->set(f, t::Pos{1, 2});
     CHECK(!follower->get<t::Pos>(f));
     CHECK(errors.size() == 3);
     TypeId pos = follower->store().register_type(describe<t::Pos>());
     follower->store().map_wire(pos, 7);
-    CHECK(follower->type<t::Pos>() == kUnboundType);
+    CHECK(unbound(follower->type<t::Pos>()));
     follower->rebind_types();
     CHECK(follower->type<t::Pos>() == pos);
     follower->set(f, t::Pos{1, 2});
@@ -371,4 +374,87 @@ INDEX_CASE("model check: random operations agree with a reference model") {
             REQUIRE(s.arena->check());
         }
     }
+}
+
+INDEX_CASE("types: a version chain survives being rebuilt from type definitions; an older layout is not bound again") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    TypeDesc v1;
+    v1.name = "t::Chain";
+    v1.size = 4;
+    v1.align = 4;
+    v1.fields = {{"a", 0, 4, 1, Scalar::F32}};
+    TypeDesc v2 = v1;
+    v2.size = 8;
+    v2.fields.push_back({"b", 4, 4, 1, Scalar::F32});
+    TypeId a = w->component(v1), b = w->component(v2);
+    REQUIRE(w->store().type(a).next_version == b);
+
+    Writer defs;
+    for (TypeId t = 0; t < w->store().type_count(); ++t) sync::write_typedef(w->store(), t, defs);
+    auto rebuilt = World::create(0, size_t(1) << 30, ix);
+    Reader r(defs.buf());
+    for (TypeId t = 0; t < w->store().type_count(); ++t) {
+        TypeId wire;
+        TypeDesc d = sync::read_typedef(r, wire);
+        CHECK(rebuilt->store().register_type(d) == wire);
+    }
+    CHECK(rebuilt->store().type(a).next_version == b);
+    CHECK(rebuilt->store().find_type("t::Chain") == b);
+
+    CHECK(w->component(v1) == kNoType);
+    CHECK(errors.size() == 1);
+    CHECK(w->store().find_type("t::Chain") == b);
+}
+
+INDEX_CASE("types: converting between integer and float fields keeps integers exact and saturates") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    TypeDesc from;
+    from.name = "t::Nums";
+    from.size = 24;
+    from.align = 8;
+    from.fields = {{"big", 0, 8, 1, Scalar::U64}, {"neg", 8, 8, 1, Scalar::I64}, {"nan", 16, 8, 1, Scalar::F64}};
+    TypeId a = w->component(from);
+    Id e = w->create();
+    struct {
+        uint64_t big = (uint64_t(1) << 60) + 3;
+        int64_t neg = -5;
+        double nan = std::nan("");
+    } v;
+    w->store().add(e, a, &v);
+    TypeDesc to;
+    to.name = "t::Nums";
+    to.size = 24;
+    to.align = 8;
+    to.fields = {{"big", 0, 8, 1, Scalar::I64}, {"neg", 8, 4, 1, Scalar::U32}, {"nan", 12, 4, 1, Scalar::I32}, {"wide", 16, 8, 1, Scalar::U64}};
+    TypeId b = w->component(to);
+    REQUIRE(w->store().has(e, b));
+    auto* out = static_cast<const std::byte*>(w->store().get(e, b));
+    int64_t big;
+    uint32_t neg;
+    int32_t nan;
+    std::memcpy(&big, out, 8);
+    std::memcpy(&neg, out + 8, 4);
+    std::memcpy(&nan, out + 12, 4);
+    CHECK(big == (int64_t(1) << 60) + 3);
+    CHECK(neg == 0);
+    CHECK(nan == 0);
+}
+
+INDEX_CASE("hierarchy: deleting children while visiting them is safe however the index moves") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    Id parent = w->create();
+    std::vector<Id> extra;
+    for (int i = 0; i < 2000; ++i) extra.push_back(w->create());
+    for (int i = 0; i < 2000; ++i) w->create(parent);
+    for (Id e : extra) w->destroy(e);
+    size_t seen = 0;
+    w->store().children(parent, [&](Id c) {
+        ++seen;
+        w->store().destroy(c);
+    });
+    CHECK(seen == 2000);
+    CHECK(w->store().kids(parent).empty());
+    CHECK(w->alive(parent));
 }

@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot load the board in %s: %s\n", args.board.c_str(), loaded.error.c_str());
         return 1;
     }
+    if (!loaded.warning.empty()) std::fprintf(stderr, "board in %s: %s\n", args.board.c_str(), loaded.warning.c_str());
     std::unique_ptr<World> world = std::move(loaded.world);
     uint64_t board_id = loaded.board_id;
     bool fresh = !world;

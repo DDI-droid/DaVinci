@@ -81,7 +81,46 @@ Still to do (sync):
 - Held requests keep every payload their value names (derived from the value), not a fixed four.
 - Live sync's component list has no fixed size (a payload list, like viewers).
 - An iPad Saver built before the join binds NotSaved after the join.
-- Waiting on the user: writes through queries to elements this device does not own.
+- Writes through queries visit only elements this device owns (settled 2026-12-08; reads see everything).
+
+Review of 87559b2 (24 findings) traced to three missing general mechanisms; build these, not per-finding patches:
+1. Reliable session between node and each iPad: every frame numbered in both directions, the receiver
+   acknowledges the highest contiguous number it applied, unacknowledged frames are resent after a reconnect,
+   duplicates are skipped; a write batch applies whole or not at all; requests and results are idempotent by
+   request id (a repeat gets the same answer, never a second application); the node acknowledges a batch only
+   once it is durable; replaced sessions are cleaned up like dropped ones; client persistence runs off the step
+   thread and keeps its outbox and meta in step with acknowledgements.
+2. One ownership state machine per element on the node: owned by X, or moving from X to Y. Takes, moves, LogicOn
+   changes, deletes, disconnects and requests are events on it. Requests wait on the element (not on an owner)
+   and go to whoever owns it when the move ends; a move or take during a move queues behind it; a delete during
+   a move answers everything gone; the old owner stops writing when asked to release; the new owner learns of
+   its authority before any request forwarded to it; only the node writes Authority.
+3. What each viewer holds (M5): hides, anchors and audience become one per-viewer held set (view cells, owned,
+   ancestors, pinned, minus audience), which replaces the anchor special case.
+4. A step's changes to an element travel together: once any part of an element's step goes out, all of that
+   step's changes to it go with it; live sync adds frequency, never splits a step (fixes the node's live limiter
+   starving a second component, and the finished-stroke blank).
+
+Patchwork audit of 87559b2: no instance-specific code in the framework. Its findings, as general mechanisms:
+- Policies live in the world, where agent code (a separate process) can reach them: request decisions and
+  "viewer joined" as world events or observers with library defaults; sync timing, payload grace and save
+  settings (snapshot frequency, retention, fsync) as root components, read from the root, never by scanning.
+- Node-owned takes go through the same owner-decides hook as everything else.
+- Writes to a dead or unheld id become requests that end "gone", never a crash.
+- Audience and per-viewer overrides sync like any component, written by the element's owner; the node filters.
+- Transient's three behaviours are separate settings; delete-on-disconnect is a replaceable library observer.
+- Stale-write handling is part of the request the owner's policy sees (board-wide "drop" is just a policy).
+- No fixed sizes: live-sync component lists, payloads held by a request (derived from the value's fields),
+  device capabilities (a list, so a missing feature can be named), observer cascades (budget reported, rest
+  carried to the next step).
+- Element references are a reflected field kind; copy has an on-copy hook.
+- Bulk operations cover f64 and i32 columns and 3D (Placement.pos is a double vector).
+- Payloads are fetched when drawn by default; pushing ahead is a policy (M5 pushes to viewers that draw them).
+- Library: WorldPlacement is written through World; text's change tracking lives in text::install.
+
+Also: one live-rate limiter shared by node and iPad (the node's starves a second component); a Create from a
+device below the node's high-water counter for that device and not alive is a deleted element, never
+re-created; ~Server waits for loop-link deliveries; a move checks Viewer.caps once render features exist (M6).
 - State sync rebuilt on cells, hashed once for the shared board plus each iPad's overrides (with M5).
 
 Review of 3080f76, to fix after the sync work lands (hide-as-destroy, request payload refs, iPad sweep and
@@ -97,7 +136,28 @@ want retry went to the sync work):
 - Saving: payload files written during a collection are protected; I/O errors stop the journal and are
   reported, never leave torn records followed by good ones; load checks for step gaps.
 - ink::outline validates counts that come from peers.
-- Waiting on the user: node id tables under heavy id churn (dense per device can exhaust arena address space).
+- Node id tables under churn: each device's table is dense while its ids are mostly alive and switches to the
+  hash table once most are dead (approved 2026-12-08; written into the doc after the survey confirms it).
+
+Done 2026-12-08 (after 87559b2): board step on iPads; values travel with structure in the same batch; writing
+queries visit only owned elements; unfinished strokes drawn from chunks and finished after join; children() safe
+under deletes; a placeholder per unbound type; type chain rebuilt from next_version; saving stops cleanly on disk
+errors and loads stop at gaps; outline input validated; stale writes reported as WriteResult events; node
+requests in arrival order; held payloads without a cap; live-sync type lists of any length; iPad saver binds
+after join; Inter as default font with weights; strokes of any length.
+
+Open:
+- Ownership filtering cost: writing queries check the Authority pool per row whenever any element carries
+  Authority (always, once viewers exist). Needs a per-table answer (see the store survey) so owned tables keep
+  whole-column speed.
+- Waiting on the user (after the ids/store survey): what happens when compiled code registers an older layout
+  of a type the agent reshaped (e.g. ink::Stroke on restart). Interim: the clash is reported, the old layout
+  is not bound.
+
+Surveys (2026-12-08): every decision is checked against deployed systems before it is built or kept.
+Results land in the session scratchpad as survey-ids-store.md, survey-sync.md, survey-authority.md and
+survey-saving-ink.md; adopted changes go to the user, then the design doc, then code. The sync rebuild waits
+for the sync and authority surveys.
 - [ ] **M5 Board streaming.** Cells in a pyramid of levels, stand-ins for coarse levels, load and keep radii, prediction, per-frame budgets, never blank, disk cache by hash. Simulated pan and zoom over 1M strokes. The join is streamed nearest first, so a large board never hits the dev link's 64 MB send limit.
 - [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Text: fallback between fonts, Noto fonts for scripts Inter lacks, colour emoji. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).

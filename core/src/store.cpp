@@ -3,6 +3,8 @@
 #include <xxhash.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -41,38 +43,101 @@ uint64_t layout_hash(const TypeDesc& d) {
 
 namespace {
 
-bool numeric(Scalar k) { return k != Scalar::Bytes && k != Scalar::Id && k != Scalar::Hash128; }
+enum class NumKind : uint8_t { None, Float, Signed, Unsigned };
 
-double read_num(Scalar k, const std::byte* p) {
+NumKind num_kind(Scalar k) {
     switch (k) {
-    case Scalar::F32: { float v; std::memcpy(&v, p, 4); return v; }
-    case Scalar::F64: { double v; std::memcpy(&v, p, 8); return v; }
-    case Scalar::I8: return double(int8_t(p[0]));
-    case Scalar::I16: { int16_t v; std::memcpy(&v, p, 2); return v; }
-    case Scalar::I32: { int32_t v; std::memcpy(&v, p, 4); return v; }
-    case Scalar::I64: { int64_t v; std::memcpy(&v, p, 8); return double(v); }
-    case Scalar::U8: case Scalar::Bool: return double(uint8_t(p[0]));
-    case Scalar::U16: { uint16_t v; std::memcpy(&v, p, 2); return v; }
-    case Scalar::U32: { uint32_t v; std::memcpy(&v, p, 4); return v; }
-    case Scalar::U64: { uint64_t v; std::memcpy(&v, p, 8); return double(v); }
+    case Scalar::F32:
+    case Scalar::F64: return NumKind::Float;
+    case Scalar::I8:
+    case Scalar::I16:
+    case Scalar::I32:
+    case Scalar::I64: return NumKind::Signed;
+    case Scalar::U8:
+    case Scalar::U16:
+    case Scalar::U32:
+    case Scalar::U64:
+    case Scalar::Bool: return NumKind::Unsigned;
+    default: return NumKind::None;
+    }
+}
+
+// One field value, kept exact: integers never pass through double.
+struct Number {
+    NumKind kind = NumKind::None;
+    double f = 0;
+    int64_t i = 0;
+    uint64_t u = 0;
+};
+
+template <class T> T load(const std::byte* p) {
+    T v;
+    std::memcpy(&v, p, sizeof(T));
+    return v;
+}
+
+Number read_num(Scalar k, const std::byte* p) {
+    Number n;
+    n.kind = num_kind(k);
+    switch (k) {
+    case Scalar::F32: n.f = load<float>(p); break;
+    case Scalar::F64: n.f = load<double>(p); break;
+    case Scalar::I8: n.i = load<int8_t>(p); break;
+    case Scalar::I16: n.i = load<int16_t>(p); break;
+    case Scalar::I32: n.i = load<int32_t>(p); break;
+    case Scalar::I64: n.i = load<int64_t>(p); break;
+    case Scalar::U8:
+    case Scalar::Bool: n.u = load<uint8_t>(p); break;
+    case Scalar::U16: n.u = load<uint16_t>(p); break;
+    case Scalar::U32: n.u = load<uint32_t>(p); break;
+    case Scalar::U64: n.u = load<uint64_t>(p); break;
+    default: break;
+    }
+    return n;
+}
+
+// Out-of-range values saturate; NaN becomes zero.
+template <class T> T to_int(const Number& n) {
+    using L = std::numeric_limits<T>;
+    switch (n.kind) {
+    case NumKind::Float:
+        if (std::isnan(n.f)) return 0;
+        if (n.f <= double(L::min())) return L::min();
+        if (n.f >= double(L::max())) return L::max();
+        return T(n.f);
+    case NumKind::Signed:
+        if constexpr (L::is_signed) return T(std::clamp<int64_t>(n.i, int64_t(L::min()), int64_t(L::max())));
+        else return n.i < 0 ? T(0) : T(std::min<uint64_t>(uint64_t(n.i), uint64_t(L::max())));
+    case NumKind::Unsigned:
+        if constexpr (L::is_signed) return T(std::min<uint64_t>(n.u, uint64_t(L::max())));
+        else return T(std::min<uint64_t>(n.u, uint64_t(L::max())));
     default: return 0;
     }
 }
 
-void write_num(Scalar k, std::byte* p, double v) {
+template <class T> T to_float(const Number& n) {
+    switch (n.kind) {
+    case NumKind::Float: return T(n.f);
+    case NumKind::Signed: return T(n.i);
+    case NumKind::Unsigned: return T(n.u);
+    default: return 0;
+    }
+}
+
+void write_num(Scalar k, std::byte* p, const Number& n) {
     auto put = [&](auto x) { std::memcpy(p, &x, sizeof(x)); };
     switch (k) {
-    case Scalar::F32: put(float(v)); break;
-    case Scalar::F64: put(v); break;
-    case Scalar::I8: put(int8_t(v)); break;
-    case Scalar::I16: put(int16_t(v)); break;
-    case Scalar::I32: put(int32_t(v)); break;
-    case Scalar::I64: put(int64_t(v)); break;
-    case Scalar::U8: put(uint8_t(v)); break;
-    case Scalar::Bool: put(uint8_t(v != 0)); break;
-    case Scalar::U16: put(uint16_t(v)); break;
-    case Scalar::U32: put(uint32_t(v)); break;
-    case Scalar::U64: put(uint64_t(v)); break;
+    case Scalar::F32: put(to_float<float>(n)); break;
+    case Scalar::F64: put(to_float<double>(n)); break;
+    case Scalar::I8: put(to_int<int8_t>(n)); break;
+    case Scalar::I16: put(to_int<int16_t>(n)); break;
+    case Scalar::I32: put(to_int<int32_t>(n)); break;
+    case Scalar::I64: put(to_int<int64_t>(n)); break;
+    case Scalar::U8: put(to_int<uint8_t>(n)); break;
+    case Scalar::Bool: put(uint8_t(n.kind == NumKind::Float ? n.f != 0 : n.kind == NumKind::Signed ? n.i != 0 : n.u != 0)); break;
+    case Scalar::U16: put(to_int<uint16_t>(n)); break;
+    case Scalar::U32: put(to_int<uint32_t>(n)); break;
+    case Scalar::U64: put(to_int<uint64_t>(n)); break;
     default: break;
     }
 }
@@ -90,7 +155,7 @@ bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, 
         uint32_t n = std::min(f.count, g->count);
         if (f.kind == g->kind && f.size == g->size) {
             std::memcpy(out + f.offset, in + g->offset, size_t(n) * f.size);
-        } else if (numeric(f.kind) && numeric(g->kind)) {
+        } else if (num_kind(f.kind) != NumKind::None && num_kind(g->kind) != NumKind::None) {
             for (uint32_t k = 0; k < n; ++k) write_num(f.kind, out + f.offset + k * f.size, read_num(g->kind, in + g->offset + k * g->size));
         } else {
             return false;
@@ -98,7 +163,6 @@ bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, 
     }
     return true;
 }
-
 template <class E> E* IdTable<E>::insert(Arena* a, uint64_t key) {
     if ((count + 1) * 2 > cap) rehash(a, cap ? cap * 2 : 64);
     uint64_t m = cap - 1, i = mix_id(key) & m;
@@ -167,9 +231,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
     auto same_layout = [&](uint32_t t) { return types[t].name.view() == desc.name && types[t].layout_hash == lh; };
     if (type_by_name.find(h, same_layout, found)) return found;
     TypeDesc d = desc;
-    auto latest = [&](uint32_t t) {
-        return types[t].name.view() == d.name && types[t].next_version == kNoType && !(types[t].flags & (kTypeRetired | kTypeDead));
-    };
+    auto latest = [&](uint32_t t) { return types[t].name.view() == d.name && types[t].next_version == kNoType && !(types[t].flags & kTypeDead); };
     uint32_t prev;
     bool has_prev = !(d.flags & kTypeDead) && type_by_name.find(h, latest, prev);
     if (has_prev && types[prev].version >= d.version) d.version = types[prev].version + 1;
@@ -204,9 +266,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
 TypeId Store::find_type(std::string_view name) const {
     uint64_t h = XXH3_64bits(name.data(), name.size());
     uint32_t found;
-    auto latest = [&](uint32_t t) {
-        return types[t].name.view() == name && types[t].next_version == kNoType && !(types[t].flags & (kTypeRetired | kTypeDead));
-    };
+    auto latest = [&](uint32_t t) { return types[t].name.view() == name && types[t].next_version == kNoType && !(types[t].flags & kTypeDead); };
     return type_by_name.find(h, latest, found) ? found : kNoType;
 }
 

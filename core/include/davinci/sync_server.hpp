@@ -42,9 +42,6 @@ struct Paired {
 
 enum class RequestStage : uint8_t { Waiting, Sent, Moving, Answered };
 
-// Payloads a held Set's value refers to, kept referenced (and saved) until the request ends.
-constexpr int kHeldRefs = 4;
-
 // A request the node holds until its owner decides and its requester hears, saved with the board.
 struct PendingRequest {
     Id target, parent;
@@ -52,7 +49,6 @@ struct PendingRequest {
     uint64_t order = 0;
     uint64_t step = 0;
     Hash128 value;
-    Hash128 holds[kHeldRefs];
     TypeId type = kNoType;
     uint32_t number = 0;
     uint16_t requester = 0, owner = 0, device = 0;
@@ -60,6 +56,11 @@ struct PendingRequest {
     RequestStage stage = RequestStage::Waiting;
     Status status = Status::Applied;
     uint8_t pad[7] = {};
+};
+
+// A child of a held request for each payload its value names, keeping that payload referenced and saved until it ends.
+struct HeldPayload {
+    Hash128 hash;
 };
 
 // The node end: applies incoming frames in arrival order at step begin and sends each step's changes at publish.
@@ -109,6 +110,7 @@ private:
     void attach_receiver(Peer& p);
     void wake_receiver();
     std::vector<std::byte> take_inbox();
+    void queue_node_requests();
     Peer* peer_by_serial(uint64_t serial);
     void drop_closed_peers();
 
@@ -125,6 +127,7 @@ private:
     void on_state_op(Peer& p, Msg kind, Reader& r);
     void on_create(Peer& p, Reader& r);
     void on_request(Peer& p, Reader& r);
+    Incoming read_request(Reader& r, uint16_t requester);
     void on_result(Peer& p, Reader& r);
     void on_release(Peer& p, Reader& r);
     void on_summary(Peer& p, Reader& r);
@@ -146,6 +149,8 @@ private:
     void forward(const Incoming& q, uint16_t owner);
     bool merge(const Incoming& q, uint16_t owner);
     void stash(PendingRequest& pr, const Incoming& q);
+    void hold_payloads(Id pending, const Incoming& q);
+    void drop_pending(Id pending);
     void on_take(const Incoming& q);
     void on_move(const Incoming& q);
     void begin_handshake(Id pending);
@@ -158,10 +163,9 @@ private:
     Incoming incoming_of(const PendingRequest& pr);
     void answer(Id pending, Status st, uint64_t step);
     void answer_now(const Incoming& q, Status st);
-    void send_result(Peer& p, uint64_t first, uint64_t last, Status st, uint64_t step);
+    void send_result(Peer& p, uint64_t first, uint64_t last, Status st, uint64_t step, Id target, TypeId type, ReqOp op);
     void deliver_answers(uint16_t requester);
     void put_pending(Id e, const PendingRequest& pr);
-    void run_node_requests();
     void run_logic_moves();
     bool drop_stale_writes();
 
@@ -203,11 +207,12 @@ private:
     std::map<std::pair<uint64_t, uint64_t>, Id> overrides_;
     std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> override_key_;
     std::vector<std::pair<Id, Id>> reverts_;
-    std::unordered_map<Hash128, std::vector<Id>, Hash128Hash> lists_;
+    ListCache lists_;
     std::unordered_map<uint64_t, Authority> moved_;
     std::unordered_map<uint64_t, uint16_t> auth_prev_;
     std::unordered_map<uint16_t, OwnedSums> owned_;
     IdSet created_;
+    StructureMarks structural_;
 
     std::unordered_map<uint16_t, std::map<uint64_t, Id>> waiting_;
     std::unordered_map<uint16_t, Id> last_waiting_;
@@ -215,11 +220,11 @@ private:
     std::unordered_map<uint64_t, Id> moving_;
     std::unordered_set<uint64_t> asked_;
     std::vector<Id> logic_moves_;
-    uint64_t next_order_ = 1;
+    uint64_t next_order_ = 1, next_stale_ = 0;
 
     uint32_t steps_ = 0, ticks_ = 0;
     TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType, t_tr_ = kNoType, t_logic_ = kNoType;
-    TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_viewer_ = kNoType, t_place_ = kNoType;
+    TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_held_ = kNoType, t_viewer_ = kNoType, t_place_ = kNoType;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;
     Writer scratch_;
 };
@@ -228,5 +233,7 @@ private:
 
 DV_FIELDS(dv::sync::Paired, key, connection, device, pad, last_seq)
 DV_SPARSE(dv::sync::Paired)
-DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, value, holds, type, number, requester, owner, device, op, stage, status, pad)
+DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, value, type, number, requester, owner, device, op, stage, status, pad)
 DV_SPARSE(dv::sync::PendingRequest)
+DV_FIELDS(dv::sync::HeldPayload, hash)
+DV_SPARSE(dv::sync::HeldPayload)

@@ -4,6 +4,7 @@
 
 #include <set>
 
+#include "davinci/framework.hpp"
 #include "test_components.hpp"
 
 using namespace dv;
@@ -220,4 +221,82 @@ INDEX_CASE("systems: a named system can be run now, as its author") {
     bool by_agent = false;
     for (const Change& c : w->step_changes()) by_agent |= c.id == e && c.author.agent == 9;
     CHECK(by_agent);
+}
+
+namespace {
+struct Ping {
+    uint32_t n;
+};
+struct Pong {
+    uint64_t a, b, c, d;
+};
+} // namespace
+
+DV_FIELDS(Ping, n)
+DV_FIELDS(Pong, a, b, c, d)
+
+TEST_CASE("types: each unbound C++ type has a placeholder of its own; observers registered meanwhile fire once it binds") {
+    auto w = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    w->follow_registry(true);
+    w->store().wire_mapped = true;
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    TypeId ping = w->type<Ping>(), pong = w->type<Pong>();
+    CHECK(unbound(ping));
+    CHECK(unbound(pong));
+    CHECK(ping != pong);
+    int pings = 0, pongs = 0;
+    w->on<Ping>([&](World&, Id, const Ping& p) { pings += int(p.n); });
+    w->on<Pong>([&](World&, Id, const Pong& p) { pongs += int(p.d); });
+    Id e = w->create();
+    w->emit(e, Ping{3});
+    w->step();
+    CHECK(pings == 3);
+    CHECK(pongs == 0);
+
+    TypeId real = w->store().register_type(describe<Ping>());
+    w->store().map_wire(real, 40);
+    w->rebind_types();
+    CHECK(w->type<Ping>() == real);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].find("Pong") != std::string::npos);
+    w->emit(e, Ping{4});
+    w->step();
+    CHECK(pings == 7);
+    CHECK(pongs == 0);
+}
+
+INDEX_CASE("query: a query that writes visits only this device's elements; reads visit all; bulk runs skip the rest") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    w->component<Authority>(Storage::Sparse);
+    Store& s = w->store();
+    std::vector<Id> ids;
+    t::Pos zero{0, 0};
+    for (uint64_t i = 1; i <= 12; ++i) {
+        Id id(uint16_t(i % 3 == 0 ? 5 : 0), 1000 + i);
+        s.create_with_id(id);
+        s.add(id, w->type<t::Pos>(), &zero);
+        ids.push_back(id);
+    }
+    w->set(ids[0], Authority{5, 0, 1});
+    w->set(ids[2], Authority{0, 0, 1});
+    auto mine = [&](size_t i) { return i == 2 || (i != 0 && ids[i].device() == 0); };
+    s.drain_changes([](Id, TypeId, const void*) {});
+    w->query<t::Pos>().each([](Id, t::Pos& p) { p.x += 1; });
+    size_t runs = 0;
+    w->query<t::Pos>().each_chunk([&](size_t n, const Id*, t::Pos* p) {
+        ++runs;
+        for (size_t i = 0; i < n; ++i) p[i].y += 1;
+    });
+    CHECK(runs > 1);
+    size_t read = 0;
+    w->query<const t::Pos>().each([&](Id, const t::Pos&) { ++read; });
+    CHECK(read == 12);
+    std::set<uint64_t> changed;
+    s.drain_changes([&](Id id, TypeId, const void*) { changed.insert(id.v); });
+    for (size_t i = 0; i < ids.size(); ++i) {
+        CHECK(w->get<t::Pos>(ids[i])->x == (mine(i) ? 1 : 0));
+        CHECK(w->get<t::Pos>(ids[i])->y == (mine(i) ? 1 : 0));
+        CHECK(changed.count(ids[i].v) == size_t(mine(i)));
+    }
 }

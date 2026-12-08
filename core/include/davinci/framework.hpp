@@ -77,13 +77,11 @@ struct OverrideOf {
     Id viewer;
 };
 
-constexpr int kLiveTypes = 6;
-
-// High-frequency sync: which components (board type numbers, none for all), how often, how precisely, to whom.
+// High-frequency sync: which components (a list of board type numbers, none for all), how often, how precisely, to whom.
 struct LiveSync {
     float rate_hz = 60;
     float precision = 0;
-    TypeId types[kLiveTypes] = {kNoType, kNoType, kNoType, kNoType, kNoType, kNoType};
+    Hash128 types;
     Hash128 viewers;
     AudienceMode viewers_mode = AudienceMode::Everyone;
     uint8_t pad[7] = {};
@@ -93,6 +91,11 @@ struct LiveSync {
 struct SyncRules {
     uint8_t drop_stale_writes = 0;
     uint8_t pad[7] = {};
+};
+
+// Raised on the viewer element once this device has joined the board and holds what it should.
+struct BoardJoined {
+    uint64_t step = 0;
 };
 
 // Short-lived elements, such as other users' pens: synced live, never saved, deleted when their device disconnects.
@@ -113,10 +116,12 @@ inline Authority authority_of(World& w, Id id) {
     return Authority{id.device(), 0, 0};
 }
 
+// A sorted, deduplicated list of 64-bit values stored as a payload; none for an empty list.
+Hash128 sorted_list(World& w, std::vector<uint64_t> values);
 // Stores a list of viewers as a payload, sorted, for Audience and LiveSync.
 Hash128 viewer_list(World& w, std::span<const Id> viewers);
 std::vector<Id> read_viewer_list(World& w, Hash128 list);
-bool listed_allows(AudienceMode mode, std::span<const Id> sorted, Id viewer);
+bool listed_allows(AudienceMode mode, std::span<const uint64_t> sorted, Id viewer);
 
 // Shows the element to everyone, only to the listed viewers, or to everyone except them.
 void set_audience(World& w, Id id, AudienceMode mode, std::span<const Id> viewers = {});
@@ -147,6 +152,8 @@ DV_FIELDS(dv::LiveSync, rate_hz, precision, types, viewers, viewers_mode, pad)
 DV_SPARSE(dv::LiveSync)
 DV_FIELDS(dv::SyncRules, drop_stale_writes, pad)
 DV_SPARSE(dv::SyncRules)
+DV_FIELDS(dv::BoardJoined, step)
+DV_LOCAL(dv::BoardJoined)
 DV_TAG(dv::Transient)
 DV_SPARSE(dv::Transient)
 DV_FIELDS(dv::StepRate, hz)
