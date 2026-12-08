@@ -777,16 +777,9 @@ void Client::apply_remote(Msg kind, Reader& r) {
         return;
     }
     Id id = r.id();
-    if (!s_.alive(id)) return;
     mark_dirty(id);
-    if (kind == Msg::Destroy) {
-        s_.destroy(id);
-        moved_.erase(id.v);
-        value_steps_.forget(id);
-        anchors_.set(id, false);
-        holding_.set(id, false);
-        return;
-    }
+    if (kind == Msg::Destroy) return drop(id);
+    if (!s_.alive(id)) return;
     if (kind == Msg::Parent) {
         Id parent = r.id();
         s_.set_parent(id, s_.alive(parent) ? parent : Id{});
@@ -830,6 +823,7 @@ void Client::drop(Id id) {
     value_steps_.forget(id);
     anchors_.set(id, false);
     holding_.set(id, false);
+    std::erase_if(outbox_.releases, [&](const auto& ask) { return ask.first == id; });
 }
 
 // An element the node no longer gives this device stays as a placement while something here sits under it.
@@ -934,7 +928,7 @@ void Client::message(Msg kind, const Writer& body) {
     persist_dirty_ = true;
 }
 
-// A handover: waiting writes join this step's batch, which the Release names; an ask ahead of this view waits for it.
+// A handover: waiting writes join the batch the Release names; an ask this view cannot answer yet waits for it.
 void Client::send_releases() {
     if (outbox_.releases.empty() || !connected()) return;
     auto ready = [&](Id id, uint32_t number) { return owns(id) && number_of(id) == number; };
@@ -943,7 +937,7 @@ void Client::send_releases() {
     seal_batch();
     std::erase_if(outbox_.releases, [&](const auto& ask) {
         auto [id, number] = ask;
-        if (!ready(id, number)) return !s_.alive(id) || number_of(id) >= number;
+        if (!ready(id, number)) return s_.alive(id) && (number_of(id) > number || (number_of(id) == number && !owns(id)));
         Writer body;
         body.id(id);
         body.u32(number);
