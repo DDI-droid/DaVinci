@@ -210,7 +210,7 @@ IdSlots::Entry* find_entry(IdSlots::Entry* t, uint64_t cap, uint64_t key) {
 } // namespace
 
 void IdSlots::insert(Arena* a, uint64_t key, uint32_t slot) {
-    if (!old && (used + 1) * 2 > cap) resize(a, pow2_at_least((live + 1) * 4));
+    if (!old && (used + 1) * 2 > cap) resize(a, pow2_at_least(live * 4));
     put(tab, cap, key, slot);
     ++used;
     ++live;
@@ -221,7 +221,7 @@ void IdSlots::erase(Arena* a, uint64_t key) {
     if (take_out(tab, cap, key)) --used;
     if (Entry* e = old ? find_entry(old, old_cap, key) : nullptr) e->slot = 0;
     --live;
-    if (!old && cap > 64 && live * 8 < cap) resize(a, std::max(pow2_at_least((live + 1) * 4), cap / 16));
+    if (!old && cap > 64 && live * 8 < cap) resize(a, std::max(pow2_at_least(live * 4), cap / 16));
     advance(a);
 }
 

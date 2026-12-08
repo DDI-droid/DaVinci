@@ -202,6 +202,7 @@ TEST_CASE("records: slots are recycled, records never move while their element l
     for (int i = 0; i < 40000; ++i) w->destroy(w->create());
     CHECK(s.loc(ids[10]) == early);
     CHECK(s.next_slot <= 20002);
+    CHECK(s.index.cap == 65536);
     size_t full = s.index.bytes();
     for (Id e : ids) w->destroy(e);
     s.drain_log([](const StructOp&) {});
