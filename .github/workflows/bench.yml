@@ -37,6 +37,7 @@ jobs:
         run: ./build/bench/bench_store_growth | tee store-growth-${{ matrix.os }}.txt
       - name: Memory after a peak
         run: |
+          set -o pipefail
           ./build/bench/bench_store_peak | tee store-peak-${{ matrix.os }}.txt
           if [ "$RUNNER_OS" = Linux ]; then ./build/bench/bench_store_peak --shared | tee -a store-peak-${{ matrix.os }}.txt; fi
       - name: Ink encodings and carriers

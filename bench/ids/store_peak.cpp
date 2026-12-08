@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
     Arena* arena = nullptr;
 #if defined(__linux__)
     int fd = -1;
-    if (shared) arena = Arena::create_shared(World::kDefaultReserve, reinterpret_cast<void*>(uintptr_t(0x7e0000000000)), &fd);
+    if (shared) arena = Arena::create_shared(World::kDefaultReserve, reinterpret_cast<void*>(uintptr_t(0x200000000000)), &fd);
 #endif
     if (!arena) arena = Arena::create_private(World::kDefaultReserve);
     std::printf("== a board of %u elements (112-byte rows, half of them in a sparse pool), %u changes a step, %s arena ==\n", n, step,
