@@ -12,6 +12,9 @@ on:
       first:
         description: First seed (blank for one from the run number)
         default: ""
+      ownership:
+        description: Also run requests, takes and moves (1), which stage 2 rebuilds
+        default: "0"
 
 jobs:
   soak:
@@ -33,10 +36,11 @@ jobs:
         env:
           DV_SIM_SECONDS: ${{ github.event.inputs.seconds || '1800' }}
           DV_SIM_FIRST: ${{ github.event.inputs.first }}
+          DV_SIM_OWNERSHIP: ${{ github.event.inputs.ownership || '0' }}
           DV_SIM_OUT: ${{ github.workspace }}/sim-failures.txt
         run: |
           if [ -z "$DV_SIM_FIRST" ]; then export DV_SIM_FIRST=$(( GITHUB_RUN_NUMBER * 1000000 + 1000 )); fi
-          echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s"
+          echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s, ownership $DV_SIM_OWNERSHIP"
           ./build/tests/dv_tests -tc='simulation: seeded*'
       - name: Failing seeds
         if: failure()

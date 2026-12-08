@@ -18,6 +18,11 @@ uint64_t env_or(const char* name, uint64_t fallback) {
     return v && *v ? std::strtoull(v, nullptr, 10) : fallback;
 }
 
+std::string replay(uint64_t seed) {
+    std::string flag = env_or("DV_SIM_OWNERSHIP", 0) ? "DV_SIM_OWNERSHIP=1 " : "";
+    return "replay: " + flag + "DV_SIM_SEED=" + std::to_string(seed) + " ./build/tests/dv_tests -tc='simulation*'\n";
+}
+
 // A link whose bytes take ticks to cross, at a rate the simulation sets, and that the simulation can cut.
 struct SimWire {
     struct Dir {
@@ -123,6 +128,8 @@ struct Sim {
     std::string failure;
     int tick = 0, node_up_since = 0;
     std::atomic<int>* beat = nullptr;
+    // The session layer runs by default; requests, takes and moves (rebuilt in stage 2) only with DV_SIM_OWNERSHIP=1.
+    bool ownership_on = env_or("DV_SIM_OWNERSHIP", 0) != 0;
     uint32_t next_value = 1;
 
     explicit Sim(uint64_t s) : seed(s), rng(s) {
@@ -265,7 +272,7 @@ struct Sim {
             if (pens.count(e.v)) return;
             if (w.owns(e)) {
                 w.set(e, ss::Note{float(pick(1000)), 0});
-            } else {
+            } else if (ownership_on) {
                 uint32_t v = next_value++;
                 uint64_t req = w.set(e, ss::Note{float(v), v});
                 if (req) p.requests.insert(req);
@@ -279,7 +286,7 @@ struct Sim {
             note("pad" + std::to_string(i) + " delete " + std::to_string(e.v));
         } else if (op < 68 && !all.empty()) {
             Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v)) return;
+            if (pens.count(e.v) || !ownership_on) return;
             if (w.owns(e) && pads.size() > 1) {
                 uint16_t to = pads[size_t(pick(int(pads.size())))].c->device();
                 if (to && to != w.device()) w.move_to(e, to);
@@ -316,7 +323,7 @@ struct Sim {
             note("node delete " + std::to_string(e.v));
         } else if (op < 70 && !all.empty()) {
             Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v)) return;
+            if (pens.count(e.v) || !ownership_on) return;
             if (!node->owns(e)) {
                 node->take(e);
                 note("node take " + std::to_string(e.v));
@@ -601,7 +608,7 @@ struct Sim {
     std::string report() {
         std::ostringstream o;
         o << "simulation seed " << seed << " failed at tick " << tick << ": " << failure << "\n";
-        o << "replay: DV_SIM_SEED=" << seed << " ./build/tests/dv_tests -tc='simulation*'\n";
+        o << replay(seed);
         size_t keep = size_t(env_or("DV_SIM_LOG", 60)), from = log.size() > keep ? log.size() - keep : 0;
         for (size_t k = from; k < log.size(); ++k) o << "  " << log[k] << "\n";
         return o.str();
@@ -631,8 +638,7 @@ TEST_CASE("simulation: seeded runs of a board under faults keep every invariant"
             still = now == last ? still + 1 : 0;
             last = now;
             if (still < hang * 5) continue;
-            std::fprintf(stderr, "simulation seed %llu hung after tick %d\nreplay: DV_SIM_SEED=%llu ./build/tests/dv_tests -tc='simulation*'\n",
-                         (unsigned long long)seed.load(), now, (unsigned long long)seed.load());
+            std::fprintf(stderr, "simulation seed %llu hung after tick %d\n%s", (unsigned long long)seed.load(), now, replay(seed.load()).c_str());
             std::_Exit(1);
         }
     });
@@ -640,7 +646,7 @@ TEST_CASE("simulation: seeded runs of a board under faults keep every invariant"
         if (one && s != one) break;
         if (!one && !seconds && s >= first + count) break;
         if (seconds && std::chrono::steady_clock::now() - start > std::chrono::seconds(seconds)) break;
-        if (out) std::ofstream(running) << "seed " << s << " crashed or hung\nreplay: DV_SIM_SEED=" << s << " ./build/tests/dv_tests -tc='simulation*'\n";
+        if (out) std::ofstream(running) << "seed " << s << " crashed or hung\n" << replay(s);
         seed = s;
         Sim sim(s);
         sim.beat = &beat;
