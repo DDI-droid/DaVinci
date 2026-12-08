@@ -121,6 +121,32 @@ TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
     CHECK(snaps == 3);
 }
 
+TEST_CASE("save: a board loads into the world a given factory builds, such as one on a shared arena") {
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    register_framework(*w);
+    {
+        save::Saver saver(*w, dir.path, 78);
+        for (int step = 0; step < 5; ++step) {
+            w->set(w->create(), t::Pos{float(step), 1});
+            w->step();
+        }
+    }
+    World* made = nullptr;
+    int calls = 0;
+    save::Loaded l = save::load(dir.path, [&] {
+        ++calls;
+        std::unique_ptr<World> fresh = World::create(0, size_t(1) << 30);
+        made = fresh.get();
+        return fresh;
+    });
+    REQUIRE(l.world);
+    CHECK(calls == 1);
+    CHECK(l.world.get() == made);
+    CHECK(l.step == w->step_number());
+    CHECK(contents(*l.world) == contents(*w));
+}
+
 TEST_CASE("save: ids and device numbers are never handed out twice, even after a restart") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);
