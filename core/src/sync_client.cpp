@@ -978,7 +978,8 @@ void Client::retry_wants() {
     for (auto& [h, asked] : payloads_.wanted) {
         Hash128 base;
         uint64_t wait = uint64_t(timing_.pull_wait) << std::min(asked.tries, timing_.ask_backoff);
-        if (now() < asked.at + wait || payloads_.downloads.have(h, base)) continue;
+        bool arriving = payloads_.downloads.have(h, base) && now() < payloads_.downloads.touched(h) + timing_.pull_wait;
+        if (now() < asked.at + wait || arriving) continue;
         asked = Asked{now(), asked.tries + 1};
         ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), h);
     }

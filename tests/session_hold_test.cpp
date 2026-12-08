@@ -242,3 +242,26 @@ TEST_CASE("restart: an unfinished stroke of an iPad that never returns after a n
     CHECK(!l.world->has<ink::Unfinished>(s));
     CHECK(authority_of(*l.world, s).device == kNodeDevice);
 }
+
+TEST_CASE("payloads: a pushed payload the node makes reaches every iPad holding the element unasked, on a new element and a changed one") {
+    Timing t{60, 2, 2};
+    t.pull_wait = 100000;
+    Rig rig(2, t);
+    Id old = rig.node->create();
+    rig.node->set(old, ss::Note{1, 1});
+    rig.run(6);
+    REQUIRE(rig.ip(0).alive(old));
+    auto made = [&](uint32_t seed) {
+        std::vector<uint32_t> pts(512, seed);
+        return rig.node->payloads().put(pts.data(), pts.size() * 4, rig.node->step_number());
+    };
+    Hash128 changed = made(1), fresh = made(2);
+    rig.node->set(old, ss::Outline{changed});
+    Id e = rig.node->create();
+    rig.node->set(e, ss::Outline{fresh});
+    rig.run(10);
+    for (int i : {0, 1}) {
+        CHECK(rig.ip(i).payloads().get(changed));
+        CHECK(rig.ip(i).payloads().get(fresh));
+    }
+}

@@ -1177,7 +1177,7 @@ void Server::serve(Peer& p, Hash128 h, Hash128 base, uint64_t offset) {
     p.pushed.insert(h);
 }
 
-// Pushed fields go unasked to a peer that cannot have them, made after it joined by another device; the rest it pulls.
+// Pushed fields go unasked to a peer that cannot have them: made after it joined, here or by another device; the rest it pulls.
 void Server::offer_payloads(Peer& p, const TypeInfo& t, const void* value) {
     for_each_payload(t, value, [&](Hash128 h, Delivery d) {
         if (d != Delivery::Pushed || p.pushed.count(h)) return;
@@ -1187,7 +1187,7 @@ void Server::offer_payloads(Peer& p, const TypeInfo& t, const void* value) {
             return;
         }
         auto it = origin_.find(h);
-        if (w_.payloads().born(h) <= p.joined_step || it == origin_.end() || it->second == p.device) return;
+        if (w_.payloads().born(h) <= p.joined_step || (it != origin_.end() && it->second == p.device)) return;
         Hash128 base = w_.payloads().previous(h);
         serve(p, h, p.pushed.count(base) ? base : Hash128{}, 0);
     });

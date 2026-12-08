@@ -337,3 +337,32 @@ TEST_CASE("bucket index: a bucket read lists each live id once, however often it
     for (uint32_t bucket : {bucket_of(a), bucket_of(b)}) index.each(bucket, *w, [&](Id id) { seen.push_back(id); });
     CHECK(seen == std::vector<Id>{a});
 }
+
+TEST_CASE("payloads: a transfer restarted from an older offset still completes what an earlier one began") {
+    auto w = test_world(0, size_t(1) << 30);
+    std::vector<std::byte> data(40000);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = std::byte(i * 31 + 7);
+    Hash128 h = content_hash(data.data(), data.size());
+    Timing t;
+    t.chunk_bytes = 8192;
+    Assembly downloads;
+    auto chunk = [&](uint64_t offset, size_t n) {
+        Writer out;
+        out.u64(h.lo);
+        out.u64(h.hi);
+        out.u64(0);
+        out.u64(0);
+        out.u64(data.size());
+        out.u64(offset);
+        out.bytes(data.data() + offset, n);
+        Reader r(out.buf());
+        Hash128 done;
+        return downloads.add(r, w->payloads(), 1, t, done);
+    };
+    CHECK(!chunk(0, 8192));
+    CHECK(!chunk(8192, 7913));
+    bool complete = false;
+    for (uint64_t offset = 8192; offset < data.size(); offset += 8192) complete = chunk(offset, std::min<size_t>(8192, data.size() - offset));
+    CHECK(complete);
+    CHECK(w->payloads().get(h));
+}

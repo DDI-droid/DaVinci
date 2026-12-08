@@ -210,15 +210,21 @@ bool ValueSteps::state(Id id, TypeId t, uint64_t step) {
     return true;
 }
 
+// A chunk is a slice of fixed bytes, so a resend from an older offset still adds what reaches past what is here.
 bool Assembly::add(Reader& r, Payloads& store, uint64_t step, const Timing& t, Hash128& done) {
     Hash128 h{r.u64(), r.u64()}, base{r.u64(), r.u64()};
     uint64_t size = r.u64(), offset = r.u64();
     auto [p, n] = r.bytes();
     if (r.failed() || !h || size > t.max_payload || n > std::max<size_t>(1, t.chunk_bytes) || offset > size || n > size - offset) return false;
-    Part& part = parts_[h];
-    if (offset == 0) part = Part{base, size, step, {}};
-    else if (part.base != base || part.size != size || offset != part.bytes.size()) return false;
-    part.bytes.insert(part.bytes.end(), p, p + n);
+    auto it = parts_.find(h);
+    if (it == parts_.end() || it->second.base != base || it->second.size != size) {
+        if (offset) return false;
+        it = parts_.insert_or_assign(h, Part{base, size, step, {}}).first;
+    }
+    Part& part = it->second;
+    uint64_t have = part.bytes.size();
+    if (offset > have || (n && offset + n <= have)) return false;
+    part.bytes.insert(part.bytes.end(), p + (have - offset), p + n);
     part.touched = step;
     if (part.bytes.size() < size) return false;
     std::vector<std::byte> full;
