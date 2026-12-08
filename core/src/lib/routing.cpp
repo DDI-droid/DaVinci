@@ -22,17 +22,6 @@ Vec2d board_point(const Viewer& v, Vec2 screen) {
     return {v.camera.x + (screen.x - v.screen.x / 2) / zoom, v.camera.y + (screen.y - v.screen.y / 2) / zoom};
 }
 
-void register_types(World& w) {
-    w.component<Input>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<Gesture>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<Action>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<InputRules>(Storage::Sparse);
-    w.component<HitHistory>(Storage::Sparse);
-    w.component<Gestures>(Storage::Sparse);
-    w.component<Focus>(Storage::Sparse);
-    w.component<ActionContext>(Storage::Sparse);
-}
-
 // Recognizer
 
 void Recognizer::accept(uint32_t pointer) { router->arena().accept(pointer, this); }
@@ -265,11 +254,6 @@ void Router::raise_raw(Id element, TypeId t, const void* data, size_t size) {
     else send_event(element, t, data, size);
 }
 
-void Router::send_raw(Id element, Input in) {
-    in.target = element;
-    out_.push(in);
-}
-
 void Router::deliver_to(Id element, Input in) {
     if (!w_.alive(element) || (may_change && !may_change(w_, element))) return;
     in.target = element;
@@ -350,7 +334,7 @@ void Router::route_pointer(const Input& in) {
     }
     if (run_hooks(Hook::Intercept, in)) return;
     if (in.kind == Kind::Pointer && in.phase == Phase::Down) {
-        if (it != pointers_.end()) pointer_end(in.pointer);
+        if (it != pointers_.end()) pointer_end(in.pointer, true);
         Pointer& p = pointers_[in.pointer];
         p.down = in;
         if (loaded && !loaded(Box2::around(in.at, board_units(settings_.hit_radius)))) {
@@ -382,7 +366,7 @@ void Router::route_pointer(const Input& in) {
     }
     if (!p.escaped && !p.consumed) pointer_record(p, in);
     if (p.consumed && ends(in)) apply_actions(in, p.path);
-    if (ends(in)) pointer_end(in.pointer);
+    if (ends(in)) pointer_end(in.pointer, in.phase == Phase::Cancel);
 }
 
 void Router::start(Pointer& p, const Input& down) {
@@ -460,13 +444,14 @@ void Router::deliver_raw(Pointer& p, const Input& in) {
     deliver_to(p.raw_to, r);
 }
 
-void Router::pointer_end(uint32_t id) {
+void Router::pointer_end(uint32_t id, bool cancelled) {
     auto it = pointers_.find(id);
     if (it != pointers_.end() && it->second.raw_to) {
         ended_.push_back({id, it->second.raw_to});
         if (ended_.size() > kSettleMemory) ended_.pop_front();
     }
-    arena_.sweep(id);
+    if (cancelled) arena_.cancel(id);
+    else arena_.sweep(id);
     pointers_.erase(id);
     if (arena_.resolved(id)) arena_.erase(id);
     else lingering_.push_back(id);
@@ -502,7 +487,7 @@ void Router::replay_waiting(uint32_t id) {
         auto it = pointers_.find(id);
         if (it == pointers_.end()) break;
         if (!it->second.escaped && !it->second.consumed) pointer_record(it->second, queued[i]);
-        if (ends(queued[i])) pointer_end(id);
+        if (ends(queued[i])) pointer_end(id, queued[i].phase == Phase::Cancel);
     }
 }
 

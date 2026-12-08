@@ -13,7 +13,7 @@
 namespace dv::input {
 
 // Gesture kinds the recognizers know: an element asks for some (Gestures) and handles some itself (InputRules::handles).
-enum class GestureKind : uint8_t { Tap, DoubleTap, LongPress, Drag, Pinch, Rotate, Ink, Navigate, Erase, Escape, Custom };
+enum class GestureKind : uint8_t { Tap, DoubleTap, LongPress, Drag, Resize, Pinch, Rotate, Ink, Navigate, Erase, Escape, Custom };
 constexpr uint32_t gesture_bit(GestureKind k) { return 1u << uint8_t(k); }
 
 // The gestures an element asks the built-in recognizers for; each one recognized is raised on it as a Gesture event.
@@ -219,8 +219,6 @@ public:
     // Raises an event on the element where its owner runs code: here, or through send_event.
     template <class E> void raise(Id element, const E& e) { raise_raw(element, w_.type<E>(), &e, sizeof(E)); }
     void raise_raw(Id element, TypeId t, const void* data, size_t size);
-    // Raw records for an element whose owner is elsewhere go on the outgoing stream.
-    void send_raw(Id element, Input in);
 
     // Parts other milestones provide; each default suits one device with everything loaded. Access (stage 2a).
     std::function<bool(World&, Id)> may_change;
@@ -257,7 +255,7 @@ private:
     void route_pointer(const Input& in);
     void start(Pointer& p, const Input& down);
     void pointer_record(Pointer& p, const Input& in);
-    void pointer_end(uint32_t id);
+    void pointer_end(uint32_t id, bool cancelled);
     void replay_waiting(uint32_t id);
     void join_arena(Pointer& p, const Input& down);
     Recognizer* recognizer_for(const Entry& e, Handle element);
@@ -295,9 +293,6 @@ private:
     std::vector<uint32_t> lingering_;
     std::deque<std::pair<uint32_t, Id>> ended_;
 };
-
-// Registers the input types; the library calls it when a board opens.
-void register_types(World& w);
 
 } // namespace dv::input
 

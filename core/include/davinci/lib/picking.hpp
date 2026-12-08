@@ -70,8 +70,8 @@ public:
 
     // Elements under p as they were at step, front to back, for one source, after stop, pass and ignore.
     std::vector<Hit> at(Vec2d p, uint64_t step, Source source, double radius);
-    // Elements whose boxes at step overlap box, in no order.
-    std::vector<Handle> within(const Box2& box, uint64_t step);
+    // Every element whose shape at step lies within radius of p, whatever its input rules.
+    std::vector<Handle> touching(Vec2d p, uint64_t step, double radius);
     // The world placement an element had at a step, or none if it did not exist then.
     std::optional<WorldPlacement> placement_at(Handle h, uint64_t step);
 

@@ -1,0 +1,488 @@
+#include <doctest/doctest.h>
+
+#include <map>
+
+#include "input_rig.hpp"
+
+using namespace input_rig;
+
+namespace {
+
+// A hold port the test drives: grants, leaves pending or refuses, and restores the owner's values on a refusal.
+struct FakeHolds : Holds {
+    struct Held {
+        Id element, target;
+        std::vector<TypeId> writes;
+        HoldState state;
+        Placement original;
+    };
+    World& w;
+    HoldState next = HoldState::Granted;
+    std::map<uint64_t, Held> holds;
+    std::vector<uint64_t> ended, cancelled;
+    size_t writes = 0;
+    explicit FakeHolds(World& w) : w(w) {}
+    uint64_t claim(Id element, Id target, std::span<const TypeId> types) override {
+        uint64_t n = holds.size() + 1;
+        const Placement* p = w.get<Placement>(target);
+        holds[n] = {element, target, {types.begin(), types.end()}, next, p ? *p : Placement{}};
+        return n;
+    }
+    HoldState state(uint64_t h) override { return holds.count(h) ? holds[h].state : HoldState::Ended; }
+    bool write(uint64_t h, TypeId t, const void* v) override {
+        Held& x = holds[h];
+        if (x.state == HoldState::Refused || x.state == HoldState::Ended) return false;
+        if (std::find(x.writes.begin(), x.writes.end(), t) == x.writes.end()) return false;
+        ++writes;
+        w.set_raw(x.target, t, v);
+        return true;
+    }
+    void end(uint64_t h) override {
+        ended.push_back(h);
+        holds[h].state = HoldState::Ended;
+    }
+    void cancel(uint64_t h) override {
+        cancelled.push_back(h);
+        holds[h].state = HoldState::Ended;
+    }
+    void refuse(uint64_t h) {
+        holds[h].state = HoldState::Refused;
+        w.set(holds[h].target, holds[h].original);
+    }
+};
+
+struct Board : Rig {
+    FakeHolds holds{*w};
+    std::vector<std::pair<Id, Interaction>> phases;
+    std::vector<std::pair<Id, Cut>> cuts;
+    std::vector<std::pair<Id, TypeId>> sent;
+    Board() {
+        install(*router, holds);
+        w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
+        w->on<Cut>([this](World&, Id id, const Cut& c) { cuts.push_back({id, c}); });
+        router->send_event = [this](Id e, TypeId t, const void*, size_t) { sent.push_back({e, t}); };
+        Viewer v;
+        v.device = kIPad;
+        v.zoom = 1;
+        v.screen = {800, 600};
+        w->set(viewer, v);
+        settle();
+    }
+    std::vector<Stage> stages(Id e) const {
+        std::vector<Stage> out;
+        for (auto& [id, p] : phases)
+            if (id == e) out.push_back(p.stage);
+        return out;
+    }
+    Vec3d pos(Id e) { return w->get<Placement>(e)->pos; }
+    void drag(uint32_t id, Vec2d from, Vec2d to, Source s = Source::Finger) {
+        feed(pointer(id, Phase::Down, from.x, from.y, s));
+        feed(pointer(id, Phase::Move, to.x, to.y, s));
+        feed(pointer(id, Phase::Up, to.x, to.y, s));
+    }
+    Id owned_by_other(double x, double y) {
+        Id e = box(x, y, 10, 10);
+        Authority a;
+        a.device = kOther;
+        w->set(e, Erasable{});
+        w->set(e, a);
+        return e;
+    }
+    Id tool(bool whole) {
+        Id t = w->create();
+        if (whole) w->set(t, ObjectEraser{});
+        else w->set(t, PartialEraser{});
+        w->set(viewer, ActiveTool{t});
+        return t;
+    }
+};
+
+size_t count_strokes(World& w) { return w.query<const ink::Stroke>().count(); }
+
+} // namespace
+
+TEST_CASE("interactions: a drag claims its hold at touch-down, starts past the slop, and writes Placement in the parent's space") {
+    Board b;
+    Placement pp;
+    pp.pos = {100, 0, 0};
+    pp.scale = {2, 2, 1};
+    Id parent = b.w->create(b.root);
+    b.w->set(parent, pp);
+    Id e = b.box(0, 0, 10, 10, parent);
+    b.w->set(e, Draggable{});
+    b.settle();
+    b.feed(pointer(1, Phase::Down, 105, 5));
+    REQUIRE(b.holds.holds.size() == 1);
+    CHECK(b.holds.holds[1].element == e);
+    CHECK(b.holds.holds[1].writes == std::vector<TypeId>{b.w->type<Placement>()});
+    b.feed(pointer(1, Phase::Move, 110, 5));
+    CHECK(b.pos(e).x == 0);
+    CHECK(b.phases.empty());
+    b.feed(pointer(1, Phase::Move, 145, 5));
+    CHECK(b.pos(e).x == doctest::Approx(20));
+    b.feed(pointer(1, Phase::Up, 145, 25));
+    CHECK(b.pos(e).y == doctest::Approx(10));
+    CHECK(b.stages(e) == std::vector<Stage>{Stage::Began, Stage::Changed, Stage::Changed, Stage::Ended});
+    CHECK(b.holds.ended == std::vector<uint64_t>{1});
+    CHECK(b.phases[0].second.viewer == b.viewer);
+}
+
+TEST_CASE("interactions: limits, snapping and axes are the holder's own checks") {
+    Draggable d;
+    d.axes = kAxisX;
+    d.snap = {10, 10};
+    d.min = {0, 0};
+    d.max = {50, 50};
+    Vec2d p = constrain(d, {5, 5}, {23, 40});
+    CHECK(p.x == 20);
+    CHECK(p.y == 5);
+    CHECK(constrain(d, {5, 5}, {97, 0}).x == 50);
+    Resizable r;
+    r.min_scale = {0.5f, 0.5f};
+    r.max_scale = {3, 3};
+    r.snap = 0.25f;
+    Vec2 s = constrain(r, {1, 1}, {1.3f, 9});
+    CHECK(s.x == doctest::Approx(1.25));
+    CHECK(s.y == 3);
+    Rotatable t;
+    t.snap = float(M_PI / 4);
+    t.max_angle = 1;
+    CHECK(constrain(t, 0.5f) == doctest::Approx(M_PI / 4));
+    CHECK(constrain(t, 2.0f) == 1);
+
+    Board b;
+    Id e = b.box(0, 0, 10, 10);
+    Draggable grid;
+    grid.snap = {10, 10};
+    grid.max = {30, 30};
+    b.w->set(e, grid);
+    b.settle();
+    b.drag(1, {5, 5}, {98, 27});
+    CHECK(b.pos(e).x == 30);
+    CHECK(b.pos(e).y == 20);
+}
+
+TEST_CASE("interactions: resize is a drag on a handle that scales the handle's parent about its anchor") {
+    Board b;
+    Id target = b.box(0, 0, 100, 100);
+    Id handle = b.box(100, 100, 10, 10, target);
+    Resizable r;
+    b.w->set(handle, r);
+    b.settle();
+    b.drag(1, {105, 105}, {205, 205});
+    const Placement* p = b.w->get<Placement>(target);
+    CHECK(p->scale.x == doctest::Approx(205.0 / 105.0));
+    CHECK(p->scale.y == doctest::Approx(205.0 / 105.0));
+    CHECK(p->pos.x == 0);
+    CHECK(b.holds.holds[1].element == handle);
+    CHECK(b.holds.holds[1].target == target);
+    REQUIRE(!b.phases.empty());
+    CHECK(b.phases[0].first == target);
+    CHECK(b.phases[0].second.handle == handle);
+    CHECK(b.phases[0].second.kind == GestureKind::Resize);
+
+    Id other = b.box(500, 0, 100, 100);
+    Id corner = b.box(-10, -10, 10, 10, other);
+    r.anchor = {100, 100};
+    r.max_scale = {1.5f, 1.5f};
+    b.w->set(corner, r);
+    b.settle();
+    b.drag(2, {495, -5}, {395, -105});
+    p = b.w->get<Placement>(other);
+    CHECK(p->scale.x == doctest::Approx(1.5));
+    CHECK(p->pos.x == doctest::Approx(500 - 50));
+}
+
+TEST_CASE("interactions: rotate is a drag on a handle that turns the handle's parent about its pivot, snapped") {
+    Board b;
+    Id target = b.box(0, 0, 100, 10);
+    Id handle = b.box(100, 0, 10, 10, target);
+    Rotatable r;
+    r.snap = float(M_PI / 4);
+    b.w->set(handle, r);
+    b.settle();
+    b.drag(1, {105, 5}, {5, 105});
+    const Placement* p = b.w->get<Placement>(target);
+    CHECK(angle_of(p->rot) == doctest::Approx(M_PI / 2));
+    CHECK(p->pos.x == doctest::Approx(0).epsilon(1e-6));
+    CHECK(b.phases.back().second.stage == Stage::Ended);
+    CHECK(b.phases.back().second.kind == GestureKind::Rotate);
+}
+
+TEST_CASE("interactions: a drag Access refuses, or whose hold is refused or ended, raises refused or cancelled and stops") {
+    Board b;
+    Id e = b.box(0, 0, 10, 10);
+    b.w->set(e, Draggable{});
+    b.settle();
+    b.router->may_change = [&](World&, Id x) { return x != e; };
+    b.drag(1, {5, 5}, {50, 5});
+    CHECK(b.holds.holds.empty());
+    CHECK(b.stages(e) == std::vector<Stage>{Stage::Refused});
+    CHECK(b.pos(e).x == 0);
+
+    b.router->may_change = {};
+    b.phases.clear();
+    b.holds.next = HoldState::Pending;
+    b.feed(pointer(2, Phase::Down, 5, 5));
+    b.feed(pointer(2, Phase::Move, 50, 5));
+    CHECK(b.pos(e).x == doctest::Approx(45));
+    b.holds.refuse(1);
+    b.feed(pointer(2, Phase::Move, 60, 5));
+    b.feed(pointer(2, Phase::Up, 60, 5));
+    CHECK(b.pos(e).x == 0);
+    CHECK(b.stages(e) == std::vector<Stage>{Stage::Began, Stage::Changed, Stage::Refused});
+
+    b.phases.clear();
+    b.holds.next = HoldState::Granted;
+    b.feed(pointer(3, Phase::Down, 5, 5));
+    b.feed(pointer(3, Phase::Move, 50, 5));
+    b.holds.holds[2].state = HoldState::Ended;
+    b.router->tick(0);
+    b.w->dispatch();
+    b.feed(pointer(3, Phase::Move, 70, 5));
+    CHECK(b.pos(e).x == doctest::Approx(45));
+    CHECK(b.stages(e) == std::vector<Stage>{Stage::Began, Stage::Changed, Stage::Cancelled});
+}
+
+TEST_CASE("interactions: a hold claimed at touch-down is given up when another gesture wins the touch") {
+    Board b;
+    Id e = b.box(0, 0, 10, 10);
+    b.w->set(e, Draggable{});
+    Gestures g;
+    g.kinds = gesture_bit(GestureKind::Tap);
+    b.w->set(e, g);
+    b.settle();
+    b.feed(pointer(1, Phase::Down, 5, 5));
+    b.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(b.holds.cancelled == std::vector<uint64_t>{1});
+    CHECK(b.phases.empty());
+    REQUIRE(b.gestures.size() == 1);
+    CHECK(b.gestures[0].second.kind == GestureKind::Tap);
+}
+
+TEST_CASE("interactions: a response that runs on the node takes no hold and sends drag gestures to the element's owner") {
+    Board b;
+    Id e = b.box(0, 0, 10, 10);
+    Draggable d;
+    d.runs = RunsOn::Node;
+    b.w->set(e, d);
+    Authority a;
+    a.device = kOther;
+    b.w->set(e, a);
+    b.settle();
+    b.drag(1, {5, 5}, {50, 5});
+    CHECK(b.holds.holds.empty());
+    CHECK(b.pos(e).x == 0);
+    std::vector<TypeId> kinds;
+    for (auto& [id, t] : b.sent)
+        if (id == e) kinds.push_back(t);
+    CHECK(kinds.size() == 3);
+    CHECK(kinds[0] == b.w->type<Gesture>());
+}
+
+TEST_CASE("erasers: an object eraser deletes the Erasable elements on its path and leaves the rest") {
+    Board b;
+    Id gone = b.box(0, 0, 10, 10);
+    b.w->set(gone, Erasable{});
+    Id stays = b.box(40, 0, 10, 10);
+    Id locked = b.box(80, 0, 10, 10);
+    b.w->set(locked, Erasable{});
+    Id away = b.box(0, 100, 10, 10);
+    b.w->set(away, Erasable{});
+    b.tool(true);
+    b.settle();
+    b.router->may_change = [&](World&, Id x) { return x != locked; };
+    b.drag(1, {5, 5}, {95, 5}, Source::Pencil);
+    CHECK_FALSE(b.w->alive(gone));
+    CHECK(b.w->alive(stays));
+    CHECK(b.w->alive(locked));
+    CHECK(b.w->alive(away));
+    CHECK(b.stages(locked) == std::vector<Stage>{Stage::Refused});
+    CHECK(count_strokes(*b.w) == 0);
+    CHECK(b.holds.ended.size() == 1);
+}
+
+TEST_CASE("erasers: a partial eraser sends a cut to each stroke's owner, applied here for its own") {
+    Board b;
+    Id mine = b.box(0, 0, 10, 10);
+    b.w->set(mine, Erasable{});
+    Id theirs = b.owned_by_other(40, 0);
+    b.tool(false);
+    b.settle();
+    b.drag(1, {5, 5}, {45, 5}, Source::Pencil);
+    REQUIRE(!b.cuts.empty());
+    CHECK(b.cuts[0].first == mine);
+    CHECK(b.cuts[0].second.viewer == b.viewer);
+    CHECK(b.w->alive(mine));
+    CHECK(std::any_of(b.sent.begin(), b.sent.end(), [&](auto& s) { return s.first == theirs && s.second == b.w->type<Cut>(); }));
+}
+
+TEST_CASE("ink: the Pencil starts a stroke at touch-down; fingers draw only without Pencil-only; a winning gesture deletes it") {
+    Board b;
+    b.feed(pointer(1, Phase::Down, 10, 10, Source::Pencil));
+    CHECK(count_strokes(*b.w) == 1);
+    for (int i = 1; i <= 20; ++i) b.feed(pointer(1, Phase::Move, 10 + i * 3, 10 + i, Source::Pencil));
+    b.feed(pointer(1, Phase::Up, 70, 30, Source::Pencil));
+    for (int i = 0; i < 3; ++i) b.settle();
+    Id stroke;
+    b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke& s) {
+        stroke = id;
+        CHECK(s.complete);
+        CHECK(s.nsamples == 22);
+    });
+    CHECK(b.w->get<Placement>(stroke)->pos.x == 10);
+
+    b.feed(pointer(2, Phase::Down, 200, 200));
+    CHECK(count_strokes(*b.w) == 1);
+    b.feed(pointer(2, Phase::Up, 200, 200));
+
+    RouterSettings s = b.router->settings();
+    s.pencil_only_draws = false;
+    b.router->set_settings(s);
+    b.feed(pointer(3, Phase::Down, 300, 300));
+    CHECK(count_strokes(*b.w) == 2);
+    b.feed(pointer(3, Phase::Move, 310, 300));
+    Input second = pointer(4, Phase::Down, 400, 300);
+    b.feed(second);
+    CHECK(count_strokes(*b.w) == 1);
+}
+
+TEST_CASE("navigation: one finger pans the viewer's camera, two zoom about the board point under them") {
+    Board b;
+    Input down = pointer(1, Phase::Down, 0, 0);
+    down.screen = {400, 300};
+    b.feed(down);
+    Input move = down;
+    move.phase = Phase::Move;
+    move.screen = {450, 300};
+    b.feed(move);
+    CHECK(b.w->get<Viewer>(b.viewer)->camera.x == doctest::Approx(-50));
+    move.phase = Phase::Up;
+    b.feed(move);
+
+    Viewer v = *b.w->get<Viewer>(b.viewer);
+    Vec2d under = board_point(v, {400, 300});
+    Input a = pointer(2, Phase::Down, 0, 0), c = pointer(3, Phase::Down, 0, 0);
+    a.screen = {300, 300};
+    c.screen = {500, 300};
+    b.feed(a);
+    b.feed(c);
+    a.phase = c.phase = Phase::Move;
+    a.screen = {200, 300};
+    c.screen = {600, 300};
+    b.feed(a);
+    b.feed(c);
+    const Viewer* now = b.w->get<Viewer>(b.viewer);
+    CHECK(now->zoom == doctest::Approx(2));
+    Vec2d still = board_point(*now, {400, 300});
+    CHECK(still.x == doctest::Approx(under.x));
+    CHECK(still.y == doctest::Approx(under.y));
+}
+
+TEST_CASE("gestures: taps, double taps and long presses, as data on the element") {
+    Board b;
+    Id e = b.box(0, 0, 10, 10);
+    Gestures g;
+    g.kinds = gesture_bit(GestureKind::Tap) | gesture_bit(GestureKind::DoubleTap);
+    b.w->set(e, g);
+    b.settle();
+    auto at = [](uint32_t id, Phase ph, uint64_t ms) {
+        Input in = pointer(id, ph, 5, 5);
+        in.time_ns = ms * 1'000'000;
+        return in;
+    };
+    b.feed(at(1, Phase::Down, 0));
+    b.feed(at(1, Phase::Up, 50));
+    b.feed(at(2, Phase::Down, 150));
+    b.feed(at(2, Phase::Up, 200));
+    REQUIRE(b.gestures.size() == 1);
+    CHECK(b.gestures[0].second.kind == GestureKind::DoubleTap);
+
+    b.gestures.clear();
+    b.feed(at(3, Phase::Down, 1000));
+    b.feed(at(3, Phase::Up, 1050));
+    CHECK(b.gestures.empty());
+    b.router->tick(1500'000'000);
+    b.w->dispatch();
+    REQUIRE(b.gestures.size() == 1);
+    CHECK(b.gestures[0].second.kind == GestureKind::Tap);
+
+    b.gestures.clear();
+    g.kinds = gesture_bit(GestureKind::LongPress);
+    b.w->set(e, g);
+    b.settle();
+    b.feed(at(4, Phase::Down, 2000));
+    b.router->tick(2300'000'000);
+    CHECK(b.gestures.empty());
+    b.router->tick(2600'000'000);
+    b.w->dispatch();
+    REQUIRE(b.gestures.size() == 1);
+    CHECK(b.gestures[0].second.kind == GestureKind::LongPress);
+}
+
+TEST_CASE("gestures: a pinch on an element that keeps board navigation out reports its scale") {
+    Board b;
+    Id e = b.box(0, 0, 400, 400);
+    Gestures g;
+    g.kinds = gesture_bit(GestureKind::Pinch);
+    b.w->set(e, g);
+    InputRules r;
+    r.handles = gesture_bit(GestureKind::Navigate);
+    b.w->set(e, r);
+    b.settle();
+    b.feed(pointer(1, Phase::Down, 100, 100));
+    b.feed(pointer(2, Phase::Down, 200, 100));
+    b.feed(pointer(2, Phase::Move, 300, 100));
+    REQUIRE(!b.gestures.empty());
+    CHECK(b.gestures.front().second.stage == Stage::Began);
+    CHECK(b.gestures.back().second.kind == GestureKind::Pinch);
+    CHECK(b.gestures.back().second.scale == doctest::Approx(2));
+    CHECK(b.w->get<Viewer>(b.viewer)->zoom == 1);
+}
+
+TEST_CASE("escape: four fingers drawn together leave anything, raising Escape on the viewer") {
+    Board b;
+    Id game = b.box(0, 0, 800, 600);
+    InputRules r;
+    r.raw = kAllSources;
+    r.handles = ~0u;
+    b.w->set(game, r);
+    b.settle();
+    Vec2 at[4] = {{100, 100}, {300, 100}, {100, 300}, {300, 300}};
+    for (uint32_t i = 0; i < 4; ++i) b.feed(pointer(i + 1, Phase::Down, at[i].x, at[i].y));
+    for (uint32_t i = 0; i < 4; ++i) b.feed(pointer(i + 1, Phase::Move, 200 + (at[i].x - 200) / 4, 200 + (at[i].y - 200) / 4));
+    REQUIRE(!b.gestures.empty());
+    CHECK(b.gestures.back().first == b.viewer);
+    CHECK(b.gestures.back().second.kind == GestureKind::Escape);
+    std::vector<Phase> seen = b.raw_phases(game);
+    CHECK(std::count(seen.begin(), seen.end(), Phase::Cancel) == 4);
+}
+
+TEST_CASE("holds: on one device, a hold on an element this device owns is granted and writes only its listed components") {
+    auto w = test_world(kIPad, size_t(1) << 30);
+    board::Library lib(*w);
+    Id root = lib.open();
+    Id mine = w->create(root);
+    w->set(mine, Placement{});
+    Id theirs = w->create(root);
+    w->set(theirs, Placement{});
+    w->set(theirs, Authority{kOther, 0, 0});
+    LocalHolds holds(*w);
+    TypeId place = w->type<Placement>();
+    uint64_t h = holds.claim(mine, mine, std::span<const TypeId>(&place, 1));
+    CHECK(holds.state(h) == HoldState::Granted);
+    Placement p;
+    p.pos = {3, 4, 0};
+    CHECK(holds.write(h, place, &p));
+    CHECK(w->get<Placement>(mine)->pos.x == 3);
+    Bounds bounds;
+    CHECK_FALSE(holds.write(h, w->type<Bounds>(), &bounds));
+    holds.end(h);
+    CHECK(holds.state(h) == HoldState::Ended);
+    CHECK(holds.state(holds.claim(theirs, theirs, std::span<const TypeId>(&place, 1))) == HoldState::Refused);
+    std::vector<uint64_t> listed{w->type<Bounds>()};
+    Hash128 list = w->payloads().put(listed.data(), listed.size() * sizeof(uint64_t), w->step_number());
+    CHECK(held_components(*w, list, place) == std::vector<TypeId>{w->type<Bounds>()});
+    CHECK(held_components(*w, {}, place) == std::vector<TypeId>{place});
+    CHECK(held_components(*w, {}, kNoType).empty());
+}

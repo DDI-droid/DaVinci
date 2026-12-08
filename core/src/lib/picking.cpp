@@ -158,9 +158,13 @@ std::vector<Hit> Picking::at(Vec2d p, uint64_t step, Source source, double radiu
     return out;
 }
 
-std::vector<Handle> Picking::within(const Box2& box, uint64_t step) {
+std::vector<Handle> Picking::touching(Vec2d p, uint64_t step, double radius) {
     std::vector<Handle> out;
-    candidates(box, step, [&](Handle h, const WorldPlacement&) { out.push_back(h); });
+    candidates(Box2::around(p, radius), step, [&](Handle h, const WorldPlacement& wp) {
+        const InputRules* r = w_.get<InputRules>(h);
+        InputRules rules = r ? *r : InputRules{};
+        if (tested(h.id, wp, rules, to_local(wp, p), float(radius) / largest(wp.scale))) out.push_back(h);
+    });
     return out;
 }
 

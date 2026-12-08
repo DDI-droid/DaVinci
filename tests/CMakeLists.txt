@@ -4,6 +4,7 @@ add_executable(dv_tests
   bulk_test.cpp
   ink_test.cpp
   input_test.cpp
+  interact_test.cpp
   lib_test.cpp
   memory_test.cpp
   render_description_test.cpp

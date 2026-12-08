@@ -1,0 +1,98 @@
+#pragma once
+#include <memory>
+#include <vector>
+
+#include "davinci/lib/interact.hpp"
+#include "test_world.hpp"
+
+// One iPad's world with the board library, a viewer element and a router, recording the events routing raises.
+namespace input_rig {
+
+using namespace dv;
+using namespace dv::input;
+
+constexpr uint16_t kIPad = 1;
+constexpr uint16_t kOther = 2;
+
+inline Input pointer(uint32_t id, Phase phase, double x, double y, Source source = Source::Finger) {
+    Input in;
+    in.kind = Kind::Pointer;
+    in.phase = phase;
+    in.pointer = id;
+    in.source = source;
+    in.at = {x, y};
+    in.screen = {float(x), float(y)};
+    return in;
+}
+
+inline Input key(uint32_t code, Phase phase, Source source = Source::Keyboard) {
+    Input in;
+    in.kind = Kind::Key;
+    in.source = source;
+    in.code = code;
+    in.phase = phase;
+    return in;
+}
+
+struct Rig {
+    std::unique_ptr<World> w = test_world(kIPad, size_t(1) << 30);
+    board::Library lib{*w};
+    Id root = lib.open();
+    Id viewer;
+    std::unique_ptr<Router> router;
+    std::vector<std::pair<Id, Input>> raw;
+    std::vector<std::pair<Id, Gesture>> gestures;
+    std::vector<std::pair<Id, Action>> actions;
+
+    Rig() {
+        viewer = w->create();
+        w->set(viewer, Viewer{kIPad});
+        w->on<Input>([this](World&, Id id, const Input& in) { raw.push_back({id, in}); });
+        w->on<Gesture>([this](World&, Id id, const Gesture& g) { gestures.push_back({id, g}); });
+        w->on<Action>([this](World&, Id id, const Action& a) { actions.push_back({id, a}); });
+        settle();
+        router = std::make_unique<Router>(*w, lib.picking(), viewer);
+        router->on_screen(shown(), 1);
+    }
+    Id box(double x, double y, float width, float height, Id parent = {}, int32_t layer = 0) {
+        Id e = w->create(parent ? parent : root);
+        Placement p;
+        p.pos = {x, y, 0};
+        p.layer = layer;
+        w->set(e, p);
+        w->set(e, Bounds{{0, 0, 0}, {width, height, 0}});
+        return e;
+    }
+    void rules(Id e, Through through, uint8_t raw_sources = 0, uint8_t accepts = kAllSources, uint32_t handles = 0) {
+        InputRules r;
+        r.through = through;
+        r.raw = raw_sources;
+        r.accepts = accepts;
+        r.handles = handles;
+        w->set(e, r);
+    }
+    // Runs a step; the screen then shows the state after it.
+    void settle() {
+        w->step();
+        if (router) router->on_screen(shown(), 1);
+    }
+    uint64_t shown() const { return w->board_step() - 1; }
+    void feed(const Input& in) {
+        router->feed(in);
+        w->dispatch();
+    }
+    std::vector<Id> hit(double x, double y, Source s = Source::Finger) {
+        std::vector<Id> out;
+        for (const Hit& h : lib.picking().at({x, y}, w->board_step(), s, 0)) out.push_back(h.element.id);
+        return out;
+    }
+    std::vector<Phase> raw_phases(Id e) const {
+        std::vector<Phase> out;
+        for (auto& [id, in] : raw)
+            if (id == e && in.kind == Kind::Pointer) out.push_back(in.phase);
+        return out;
+    }
+};
+
+
+} // namespace input_rig

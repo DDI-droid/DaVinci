@@ -28,7 +28,6 @@ public:
     // Adds the element or moves it to box; an empty box removes it.
     void place(Handle h, const Box2& box);
     void remove(Id id);
-    bool has(Id id) const { return find(id) >= 0; }
     size_t size() const { return count_; }
     void clear();
     // f(Handle) for every element whose kept box overlaps box.

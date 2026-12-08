@@ -77,7 +77,6 @@ public:
     uint64_t push(const Input& in);
     // The unsent records, oldest first, handed to the sender.
     std::vector<Input> take();
-    const std::vector<Input>& queued() const { return queue_; }
     uint64_t last() const { return next_ - 1; }
     // After a reconnect, numbering continues past what the receiver applied.
     void resume(uint64_t applied) { next_ = std::max(next_, applied + 1); }
