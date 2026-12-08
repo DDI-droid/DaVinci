@@ -14,7 +14,7 @@ using namespace dv::input;
 constexpr uint16_t kIPad = 1;
 constexpr uint16_t kOther = 2;
 
-inline Input pointer(uint32_t id, Phase phase, double x, double y, Source source = Source::Finger) {
+inline Input pointer(PointerId id, Phase phase, double x, double y, Source source = Source::Finger) {
     Input in;
     in.kind = Kind::Pointer;
     in.phase = phase;

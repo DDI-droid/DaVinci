@@ -88,7 +88,7 @@ public:
         if (lifts(in)) lifted_ = true;
     }
 
-    void won(uint32_t) override {
+    void won(PointerId) override {
         if (lifted_ || done_) return give_up();
         if (refused_ || (hold_ && holds_.state(hold_) == HoldState::Refused)) {
             phase(Stage::Refused);
@@ -99,7 +99,7 @@ public:
         phase(Stage::Began);
     }
 
-    void lost(uint32_t) override {
+    void lost(PointerId) override {
         if (active_) return finish(Stage::Cancelled);
         give_up();
     }
@@ -233,7 +233,7 @@ private:
 
     GestureKind kind_;
     Holds& holds_;
-    uint32_t pointer_ = 0;
+    PointerId pointer_ = 0;
     Input down_, last_;
     Id target_;
     Placement start_;
@@ -274,7 +274,7 @@ public:
         if (in.phase == Phase::Up) ink::end(router->world(), stroke_);
     }
 
-    void lost(uint32_t) override { erase(); }
+    void lost(PointerId) override { erase(); }
 
 private:
     void add(const Input& in) {
@@ -289,7 +289,7 @@ private:
     }
 
     ink::Brush brush_;
-    uint32_t pointer_ = 0;
+    PointerId pointer_ = 0;
     Input down_;
     Id stroke_;
 };
@@ -384,7 +384,7 @@ private:
     }
 
     Holds& holds_;
-    uint32_t pointer_ = 0;
+    PointerId pointer_ = 0;
     Input last_;
     std::optional<ObjectEraser> whole_;
     std::optional<PartialEraser> cut_;
@@ -420,8 +420,8 @@ public:
         if (active_ && engaged_) move();
     }
 
-    void won(uint32_t) override { active_ = true; }
-    void lost(uint32_t pointer) override {
+    void won(PointerId) override { active_ = true; }
+    void lost(PointerId pointer) override {
         points_.erase(pointer);
         active_ = engaged_ = false;
         rebase();
@@ -429,9 +429,9 @@ public:
 
 private:
     void accept_all() {
-        std::vector<uint32_t> ids;
+        std::vector<PointerId> ids;
         for (auto& [id, p] : points_) ids.push_back(id);
-        for (uint32_t id : ids) accept(id);
+        for (PointerId id : ids) accept(id);
     }
 
     Vec2 centre() const {
@@ -466,7 +466,7 @@ private:
         w.set(router->viewer(), v);
     }
 
-    std::map<uint32_t, Vec2> points_;
+    std::map<PointerId, Vec2> points_;
     Viewer start_view_;
     Vec2 start_centre_;
     float start_spread_ = 0;
@@ -521,7 +521,7 @@ public:
         if (kind_ == GestureKind::DoubleTap && first_lifted_ && !second_ && now > first_down_ + settings_.double_tap_ns) fail();
     }
 
-    void won(uint32_t) override {
+    void won(PointerId) override {
         if (fired_) return;
         fired_ = true;
         Gesture g;
@@ -544,7 +544,7 @@ private:
 
     GestureKind kind_;
     InteractSettings settings_;
-    std::optional<uint32_t> first_, second_;
+    std::optional<PointerId> first_, second_;
     bool first_lifted_ = false;
     uint64_t first_down_ = 0;
     Input down_;
@@ -578,13 +578,13 @@ public:
         }
     }
 
-    void won(uint32_t pointer) override {
+    void won(PointerId pointer) override {
         if (active_ || !points_.count(pointer)) return;
         active_ = true;
         raise(Stage::Began, points_[pointer].second);
     }
 
-    void lost(uint32_t) override {
+    void lost(PointerId) override {
         if (active_ && !points_.empty()) raise(Stage::Cancelled, points_.begin()->second.second);
         active_ = false;
         points_.clear();
@@ -612,7 +612,7 @@ private:
     }
 
     GestureKind kind_;
-    std::map<uint32_t, std::pair<Input, Input>> points_;
+    std::map<PointerId, std::pair<Input, Input>> points_;
     bool active_ = false;
 };
 
@@ -642,7 +642,7 @@ public:
 
 private:
     float edge_, travel_;
-    std::map<uint32_t, Vec2> starts_;
+    std::map<PointerId, Vec2> starts_;
 };
 
 template <class T> Router::TypeGetter type_getter() {

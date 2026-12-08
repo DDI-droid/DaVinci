@@ -65,8 +65,8 @@ struct Probe : Recognizer {
         seen.push_back(in);
         if (on_event) on_event(*this, in);
     }
-    void won(uint32_t) override { log->push_back(name + " won"); }
-    void lost(uint32_t) override { log->push_back(name + " lost"); }
+    void won(PointerId) override { log->push_back(name + " won"); }
+    void lost(PointerId) override { log->push_back(name + " lost"); }
     uint32_t waits_for() const override { return waits; }
     bool cancels_raw() const override { return cancel_raw; }
     bool alongside() const override { return beside; }
@@ -92,45 +92,56 @@ template <class T> Router::TypeGetter type_of() {
 
 } // namespace
 
+namespace {
+
+std::vector<Input> all_of(const Stream& s) {
+    std::span<const Input> kept = s.after(0);
+    return {kept.begin(), kept.end()};
+}
+
+Input motion(float dx, float dy) {
+    Input m;
+    m.kind = Kind::Motion;
+    m.source = Source::Mouse;
+    m.delta = {dx, dy};
+    return m;
+}
+
+} // namespace
+
 TEST_CASE("input stream: every contact sample and key is kept, numbered in order") {
     Stream s;
     for (int i = 0; i < 5; ++i) s.push(pointer(1, Phase::Move, i, i, Source::Pencil));
     s.push(key(4, Phase::Down));
     s.push(key(4, Phase::Up));
-    auto out = s.take();
+    auto out = all_of(s);
     REQUIRE(out.size() == 7);
     for (size_t i = 0; i < out.size(); ++i) CHECK(out[i].seq == i + 1);
     CHECK(out[4].at.x == 4);
-    CHECK(s.take().empty());
-    CHECK(s.push(key(5, Phase::Down)) == 8);
-    Stream restarted;
-    restarted.resume(8);
-    CHECK(restarted.push(key(5, Phase::Up)) == 9);
+    CHECK(s.first() == 1);
+    CHECK(s.last() == 7);
 }
 
-TEST_CASE("input stream: hover and mouse positions merge to the latest, relative motion sums, only back to back") {
+TEST_CASE("input stream: hover and axis positions merge to the latest and motion sums, only back to back; drags never merge") {
     Stream s;
     s.push(pointer(1, Phase::Hover, 1, 1, Source::Pencil));
     s.push(pointer(1, Phase::Hover, 2, 2, Source::Pencil));
     s.push(pointer(1, Phase::Hover, 3, 3, Source::Pencil));
-    Input m;
-    m.kind = Kind::Motion;
-    m.source = Source::Mouse;
-    m.delta = {1, 2};
-    s.push(m);
-    s.push(m);
+    s.push(motion(1, 2));
+    s.push(motion(1, 2));
     s.push(key(9, Phase::Down));
-    s.push(m);
+    s.push(motion(1, 2));
     s.push(pointer(2, Phase::Move, 5, 5, Source::Mouse));
     s.push(pointer(2, Phase::Move, 6, 6, Source::Mouse));
-    auto out = s.take();
-    REQUIRE(out.size() == 5);
+    auto out = all_of(s);
+    REQUIRE(out.size() == 6);
     CHECK(out[0].at.x == 3);
     CHECK(out[1].delta.x == 2);
     CHECK(out[1].delta.y == 4);
     CHECK(out[2].kind == Kind::Key);
     CHECK(out[3].delta.x == 1);
-    CHECK(out[4].at.x == 6);
+    CHECK(out[4].at.x == 5);
+    CHECK(out[5].at.x == 6);
     for (size_t i = 0; i < out.size(); ++i) CHECK(out[i].seq == i + 1);
 }
 
@@ -142,7 +153,44 @@ TEST_CASE("input stream: finger contacts and estimated samples never merge") {
     est.flags = kEstimated;
     s.push(est);
     s.push(est);
-    CHECK(s.take().size() == 4);
+    CHECK(all_of(s).size() == 4);
+}
+
+TEST_CASE("input stream: a record that went out never changes; acks free records; after() resends from the node's mark") {
+    Stream s;
+    s.push(motion(1, 0));
+    s.push(motion(1, 0));
+    s.sent(s.last());
+    CHECK(s.push(motion(1, 0)) == 2);
+    CHECK(s.after(0)[0].delta.x == 2);
+    CHECK(s.after(1)[0].delta.x == 1);
+    CHECK(s.push(motion(1, 0)) == 2);
+    CHECK(s.after(1)[0].delta.x == 2);
+    for (int i = 0; i < 3; ++i) s.push(key(uint32_t(10 + i), Phase::Down));
+    CHECK(s.last() == 5);
+    s.ack(3);
+    CHECK(s.first() == 4);
+    CHECK(s.after(0).size() == 2);
+    CHECK(s.after(4).size() == 1);
+    CHECK(s.after(4)[0].seq == 5);
+    CHECK(s.after(5).empty());
+    s.ack(5);
+    CHECK(s.after(0).empty());
+    CHECK(s.first() > s.last());
+}
+
+TEST_CASE("input stream: a fresh stream numbers above the node's mark at its first Welcome; later Welcomes ack") {
+    Stream s;
+    s.push(key(1, Phase::Down));
+    s.push(key(1, Phase::Up));
+    s.welcomed(100);
+    CHECK(s.first() == 101);
+    CHECK(s.after(100)[1].seq == 102);
+    CHECK(s.push(key(2, Phase::Down)) == 103);
+    s.sent(103);
+    s.welcomed(101);
+    CHECK(s.first() == 102);
+    CHECK(s.after(0).size() == 2);
 }
 
 TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are refused") {
@@ -156,7 +204,7 @@ TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are ref
     a.azimuth = 0.3f;
     a.roll = 0.2f;
     a.target = Id(3, 44);
-    a.flags = kEstimated | kPrimary;
+    a.flags = kEstimated;
     in.push_back(a);
     Input t;
     t.kind = Kind::Text;
@@ -189,17 +237,60 @@ TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are ref
     CHECK_FALSE(decode(cut, none));
 }
 
-TEST_CASE("input stream: the receiver applies each record once and in order") {
+TEST_CASE("input stream: the receiver applies each number once and in order, refusing duplicates and gaps") {
     Receiver rx;
     Input a;
-    a.seq = 1;
-    CHECK(rx.accept(a));
-    CHECK_FALSE(rx.accept(a));
-    a.seq = 2;
-    CHECK(rx.accept(a));
-    a.seq = 1;
-    CHECK_FALSE(rx.accept(a));
-    CHECK(rx.applied() == 2);
+    CHECK(rx.accept(1, a));
+    CHECK_FALSE(rx.accept(1, a));
+    CHECK_FALSE(rx.accept(3, a));
+    CHECK(rx.accept(2, a));
+    CHECK(rx.accept(3, a));
+    CHECK_FALSE(rx.accept(2, a));
+    CHECK(rx.applied() == 3);
+}
+
+TEST_CASE("input stream: a peer's NaN or infinity, unknown or predicted flags, or oversized codes are refused whole") {
+    auto bytes = [](Input in) {
+        Writer w;
+        Input ok = pointer(1, Phase::Move, 1, 1);
+        std::vector<Input> two{ok, in};
+        encode(w, two);
+        return w.buf();
+    };
+    auto refused = [&](Input in) {
+        std::vector<std::byte> b = bytes(in);
+        Reader r(b);
+        std::vector<Input> out;
+        bool ok = decode(r, out);
+        return !ok && out.empty();
+    };
+    Input nan = pointer(2, Phase::Move, std::nan(""), 1);
+    CHECK(refused(nan));
+    Input inf = pointer(2, Phase::Move, 1, 1);
+    inf.pressure = INFINITY;
+    CHECK(refused(inf));
+    Input predicted = pointer(2, Phase::Move, 1, 1);
+    predicted.flags = kPredicted;
+    CHECK(refused(predicted));
+    Input unknown = pointer(2, Phase::Move, 1, 1);
+    unknown.flags = 0x80;
+    CHECK(refused(unknown));
+
+    Input big = pointer((PointerId(1) << 32) + 5, Phase::Down, 1, 1);
+    std::vector<std::byte> b = bytes(big);
+    Reader r(b);
+    std::vector<Input> out;
+    REQUIRE(decode(r, out));
+    CHECK(out[1].pointer == (PointerId(1) << 32) + 5);
+
+    Writer w;
+    w.var(1);
+    w.var(1u << 13);
+    for (int i = 0; i < 4; ++i) w.u8(0);
+    w.var(uint64_t(1) << 40);
+    Reader rc(w.buf());
+    std::vector<Input> none;
+    CHECK_FALSE(decode(rc, none));
 }
 
 TEST_CASE("input stream: a delivered record is an Input event on its target") {
@@ -640,7 +731,7 @@ TEST_CASE("routing: the escape gesture sees every touch, even ones a hook takes,
     r.settle();
     r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a", [](Probe& p) { p.cancel_raw = false; }));
     struct Escape : Recognizer {
-        std::set<uint32_t> down;
+        std::set<PointerId> down;
         GestureKind kind() const override { return GestureKind::Escape; }
         bool admit(const Input& in) override { return down.insert(in.pointer).second; }
         void event(const Input& in) override {
@@ -650,7 +741,7 @@ TEST_CASE("routing: the escape gesture sees every touch, even ones a hook takes,
     };
     r.router->reserve_escape([](Router&, Handle) { return std::make_unique<Escape>(); });
     r.router->hook(Hook::Intercept, "takes 4", [](World&, const Input& in) { return in.pointer == 4 ? Flow::Stop : Flow::Pass; });
-    for (uint32_t p = 1; p <= 3; ++p) r.feed(pointer(p, Phase::Down, 5, 5));
+    for (PointerId p = 1; p <= 3; ++p) r.feed(pointer(p, Phase::Down, 5, 5));
     CHECK(r.raw_phases(game).size() == 3);
     r.feed(pointer(4, Phase::Down, 5, 5));
     CHECK(r.raw_phases(game).size() == 6);
@@ -819,7 +910,7 @@ TEST_CASE("routing: a touch on content not loaded waits for it, then routes in o
     for (uint32_t i = 0; i <= r.router->settings().load_wait_steps; ++i) r.settle();
     r.router->tick(0);
     r.feed(pointer(2, Phase::Up, 5, 5));
-    auto out = r.router->outgoing().take();
+    auto out = all_of(r.router->outgoing());
     REQUIRE(out.size() == 2);
     for (const Input& in : out) {
         CHECK((in.flags & kResolve));
@@ -869,7 +960,7 @@ TEST_CASE("routing: records for an element another device owns go out on the str
     r.feed(pointer(1, Phase::Down, 5, 5));
     r.feed(pointer(1, Phase::Up, 5, 5));
     CHECK(r.raw.empty());
-    auto out = r.router->outgoing().take();
+    auto out = all_of(r.router->outgoing());
     REQUIRE(out.size() == 2);
     CHECK(out[0].target == theirs);
     Gesture g;
@@ -879,7 +970,7 @@ TEST_CASE("routing: records for an element another device owns go out on the str
 
     r.router->may_change = [&](World&, Id e) { return e != theirs; };
     r.feed(pointer(2, Phase::Down, 5, 5));
-    CHECK(r.router->outgoing().take().empty());
+    CHECK(all_of(r.router->outgoing()).size() == 2);
 }
 
 TEST_CASE("routing: predicted samples reach recognizers only, and a late settled value reaches the element") {

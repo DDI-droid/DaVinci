@@ -75,7 +75,7 @@ struct Board : Rig {
         return out;
     }
     Vec3d pos(Id e) { return w->get<Placement>(e)->pos; }
-    void drag(uint32_t id, Vec2d from, Vec2d to, Source s = Source::Finger) {
+    void drag(PointerId id, Vec2d from, Vec2d to, Source s = Source::Finger) {
         feed(pointer(id, Phase::Down, from.x, from.y, s));
         feed(pointer(id, Phase::Move, to.x, to.y, s));
         feed(pointer(id, Phase::Up, to.x, to.y, s));
@@ -405,7 +405,7 @@ TEST_CASE("gestures: taps, double taps and long presses, as data on the element"
     g.kinds = gesture_bit(GestureKind::Tap) | gesture_bit(GestureKind::DoubleTap);
     b.w->set(e, g);
     b.settle();
-    auto at = [](uint32_t id, Phase ph, uint64_t ms) {
+    auto at = [](PointerId id, Phase ph, uint64_t ms) {
         Input in = pointer(id, ph, 5, 5);
         in.time_ns = ms * 1'000'000;
         return in;

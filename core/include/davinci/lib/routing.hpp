@@ -96,7 +96,7 @@ private:
     Id find(World& w, const Input& in);
     Picking& picking_;
     double radius_;
-    std::map<uint32_t, Id> captured_;
+    std::map<PointerId, Id> captured_;
 };
 
 class Router;
@@ -112,8 +112,8 @@ public:
     virtual void event(const Input& in) = 0;
     // The platform clock, once per step, for gestures that end by time.
     virtual void tick(uint64_t) {}
-    virtual void won(uint32_t) {}
-    virtual void lost(uint32_t) {}
+    virtual void won(PointerId) {}
+    virtual void lost(PointerId) {}
     // Gesture kinds that must fail before it may win.
     virtual uint32_t waits_for() const { return 0; }
     // Whether winning cancels the raw records of its pointers to the element that receives them.
@@ -125,34 +125,34 @@ public:
     Router* router = nullptr;
 
 protected:
-    void accept(uint32_t pointer);
-    void reject(uint32_t pointer);
+    void accept(PointerId pointer);
+    void reject(PointerId pointer);
     // Keeps the pointer's arena open past its lift, e.g. waiting for a second tap.
-    void hold(uint32_t pointer);
-    void release(uint32_t pointer);
+    void hold(PointerId pointer);
+    void release(PointerId pointer);
 };
 
 // One arena per pointer (Flutter's rules, plus UIKit's wait-for-failure): first to accept or last left wins; lift sweeps.
 class Arena {
 public:
-    void open(uint32_t pointer);
-    void add(uint32_t pointer, Recognizer* r);
+    void open(PointerId pointer);
+    void add(PointerId pointer, Recognizer* r);
     // Members joined; a sole member wins now, and an eager one once nothing it waits for remains.
-    void close(uint32_t pointer);
-    void accept(uint32_t pointer, Recognizer* r);
-    void reject(uint32_t pointer, Recognizer* r);
-    void hold(uint32_t pointer);
-    void release(uint32_t pointer);
+    void close(PointerId pointer);
+    void accept(PointerId pointer, Recognizer* r);
+    void reject(PointerId pointer, Recognizer* r);
+    void hold(PointerId pointer);
+    void release(PointerId pointer);
     // At the lift: resolves in favour of the first member unless held.
-    void sweep(uint32_t pointer);
+    void sweep(PointerId pointer);
     // Every member loses, e.g. when the pointer is cancelled.
-    void cancel(uint32_t pointer);
-    Recognizer* winner(uint32_t pointer) const;
-    std::vector<Recognizer*> members(uint32_t pointer) const;
-    bool resolved(uint32_t pointer) const;
+    void cancel(PointerId pointer);
+    Recognizer* winner(PointerId pointer) const;
+    std::vector<Recognizer*> members(PointerId pointer) const;
+    bool resolved(PointerId pointer) const;
     bool references(const Recognizer* r) const;
-    bool has(uint32_t pointer) const { return arenas_.count(pointer) != 0; }
-    void erase(uint32_t pointer) { arenas_.erase(pointer); }
+    bool has(PointerId pointer) const { return arenas_.count(pointer) != 0; }
+    void erase(PointerId pointer) { arenas_.erase(pointer); }
 
 private:
     struct State {
@@ -161,10 +161,10 @@ private:
         Recognizer* winner = nullptr;
         bool open = true, held = false, swept = false;
     };
-    void try_resolve(uint32_t pointer);
+    void try_resolve(PointerId pointer);
     bool blocked(const State& s, const Recognizer* r) const;
-    void resolve(uint32_t pointer, Recognizer* r);
-    std::map<uint32_t, State> arenas_;
+    void resolve(PointerId pointer, Recognizer* r);
+    std::map<PointerId, State> arenas_;
 };
 
 // Where routing may hook in. Intercept sees every record first; unhandled sees what no element or recognizer took.
@@ -209,11 +209,11 @@ public:
     Stream& outgoing() { return out_; }
 
     // Capture: the pointer's records go to element until it lifts or is released (setPointerCapture).
-    void capture(uint32_t pointer, Id element);
-    void release(uint32_t pointer);
-    Id captured(uint32_t pointer) const;
+    void capture(PointerId pointer, Id element);
+    void release(PointerId pointer);
+    Id captured(PointerId pointer) const;
     // The elements a pointer was routed to at its touch-down, front to back.
-    std::vector<Id> targets(uint32_t pointer) const;
+    std::vector<Id> targets(PointerId pointer) const;
 
     void focus(Id element);
     Id focused() const;
@@ -273,8 +273,8 @@ private:
     void route_pointer(const Input& in);
     void start(Pointer& p, const Input& down);
     void pointer_record(Pointer& p, const Input& in);
-    void pointer_end(uint32_t id, bool cancelled);
-    void replay_waiting(uint32_t id);
+    void pointer_end(PointerId id, bool cancelled);
+    void replay_waiting(PointerId id);
     void join_arena(Pointer& p, const Input& down);
     Recognizer* recognizer_for(const Entry& e, Handle element);
     void deliver_raw(Pointer& p, const Input& in);
@@ -300,16 +300,16 @@ private:
     double zoom_ = 1;
     Stream out_;
     Arena arena_;
-    std::map<uint32_t, Pointer> pointers_;
-    std::map<uint32_t, std::vector<Id>> hover_;
+    std::map<PointerId, Pointer> pointers_;
+    std::map<PointerId, std::vector<Id>> hover_;
     std::vector<std::pair<Hook, std::pair<std::string, HookFn>>> hooks_;
     std::vector<Entry> entries_;
     Factory escape_;
     std::vector<std::unique_ptr<Recognizer>> live_;
     std::unique_ptr<Recognizer> escape_live_;
     std::map<std::pair<uint64_t, std::string>, Recognizer*> by_element_;
-    std::vector<uint32_t> lingering_;
-    std::deque<std::pair<uint32_t, Id>> ended_;
+    std::vector<PointerId> lingering_;
+    std::deque<std::pair<PointerId, Id>> ended_;
 };
 
 } // namespace dv::input

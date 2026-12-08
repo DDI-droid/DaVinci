@@ -1,6 +1,8 @@
 #include "davinci/input.hpp"
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace dv::input {
 
@@ -30,12 +32,8 @@ constexpr float kNoPressure = -1;
 uint64_t zigzag(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
 int64_t unzigzag(uint64_t v) { return int64_t(v >> 1) ^ -int64_t(v & 1); }
 
-bool is_absolute_move(const Input& in) {
-    if (in.kind == Kind::Axis) return true;
-    if (in.kind != Kind::Pointer) return false;
-    if (in.phase == Phase::Hover) return true;
-    return in.phase == Phase::Move && (in.source == Source::Mouse || in.source == Source::Trackpad);
-}
+// Hover and axis positions merge; a contact's samples, a mouse drag's included, never do.
+bool is_absolute_move(const Input& in) { return in.kind == Kind::Axis || (in.kind == Kind::Pointer && in.phase == Phase::Hover); }
 
 bool is_summed(const Input& in) { return in.kind == Kind::Motion || in.kind == Kind::Scroll; }
 
@@ -72,8 +70,23 @@ uint32_t present(const Input& in, const Input& prev) {
     return m;
 }
 
+bool finite(const Input& in) {
+    for (double v : {in.at.x, in.at.y, double(in.screen.x), double(in.screen.y), double(in.delta.x), double(in.delta.y), double(in.pressure),
+                     double(in.altitude), double(in.azimuth), double(in.roll)})
+        if (!std::isfinite(v)) return false;
+    return true;
+}
+
 bool valid(const Input& in) {
-    return uint8_t(in.kind) < kKindCount && uint8_t(in.source) < kSourceCount && uint8_t(in.phase) < kPhaseCount && in.text_len <= kTextBytes;
+    return uint8_t(in.kind) < kKindCount && uint8_t(in.source) < kSourceCount && uint8_t(in.phase) < kPhaseCount && in.text_len <= kTextBytes &&
+           !(in.flags & ~kPeerFlags) && finite(in);
+}
+
+// A 32-bit field from the wire; false when the peer sent more.
+bool narrow(Reader& r, uint32_t& out) {
+    uint64_t v = r.var();
+    out = uint32_t(v);
+    return v <= std::numeric_limits<uint32_t>::max();
 }
 
 } // namespace
@@ -93,24 +106,40 @@ void merge_into(Input& prev, const Input& next) {
 }
 
 uint64_t Stream::push(const Input& in) {
-    if (!queue_.empty() && mergeable(queue_.back(), in)) {
-        merge_into(queue_.back(), in);
-        return queue_.back().seq;
+    if (kept_.size() > head_ && kept_.back().seq > sent_ && mergeable(kept_.back(), in)) {
+        merge_into(kept_.back(), in);
+        return kept_.back().seq;
     }
-    queue_.push_back(in);
-    queue_.back().seq = next_++;
-    return queue_.back().seq;
+    kept_.push_back(in);
+    kept_.back().seq = next_++;
+    return kept_.back().seq;
 }
 
-std::vector<Input> Stream::take() {
-    std::vector<Input> out;
-    out.swap(queue_);
-    return out;
+std::span<const Input> Stream::after(uint64_t seq) const {
+    uint64_t from = std::max(seq + 1, first());
+    if (from > last()) return {};
+    return std::span<const Input>(kept_).subspan(head_ + size_t(from - first()));
 }
 
-bool Receiver::accept(const Input& in) {
-    if (in.seq <= applied_) return false;
-    applied_ = in.seq;
+void Stream::ack(uint64_t upto) {
+    while (head_ < kept_.size() && kept_[head_].seq <= upto) ++head_;
+    if (head_ * 2 >= kept_.size()) {
+        kept_.erase(kept_.begin(), kept_.begin() + std::ptrdiff_t(head_));
+        head_ = 0;
+    }
+}
+
+void Stream::welcomed(uint64_t applied) {
+    if (welcomed_) return ack(applied);
+    welcomed_ = true;
+    uint64_t seq = applied;
+    for (size_t i = head_; i < kept_.size(); ++i) kept_[i].seq = ++seq;
+    next_ = seq + 1;
+}
+
+bool Receiver::accept(uint64_t seq, const Input&) {
+    if (seq != applied_ + 1) return false;
+    applied_ = seq;
     return true;
 }
 
@@ -148,7 +177,9 @@ void encode(Writer& w, std::span<const Input> records) {
     }
 }
 
-bool decode(Reader& r, std::vector<Input>& out) {
+namespace {
+
+bool decode_run(Reader& r, std::vector<Input>& out) {
     uint64_t n = r.var();
     if (r.failed() || n > r.left()) return false;
     Input prev;
@@ -176,9 +207,9 @@ bool decode(Reader& r, std::vector<Input>& out) {
         if (m & kAltitude) in.altitude = r.get<float>();
         if (m & kAzimuth) in.azimuth = r.get<float>();
         if (m & kRoll) in.roll = r.get<float>();
-        if (m & kPointer) in.pointer = uint32_t(r.var());
-        if (m & kCode) in.code = uint32_t(r.var());
-        if (m & kMods) in.mods = uint32_t(r.var());
+        if (m & kPointer) in.pointer = r.var();
+        if ((m & kCode) && !narrow(r, in.code)) return false;
+        if ((m & kMods) && !narrow(r, in.mods)) return false;
         if (m & kText) {
             auto [p, len] = r.bytes();
             if (len > kTextBytes) return false;
@@ -189,6 +220,15 @@ bool decode(Reader& r, std::vector<Input>& out) {
         out.push_back(in);
         prev = in;
     }
+    return true;
+}
+
+} // namespace
+
+bool decode(Reader& r, std::vector<Input>& out) {
+    std::vector<Input> got;
+    if (!decode_run(r, got)) return false;
+    out.insert(out.end(), got.begin(), got.end());
     return true;
 }
 

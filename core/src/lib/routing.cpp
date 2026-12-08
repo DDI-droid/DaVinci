@@ -53,30 +53,30 @@ bool NodeResolver::resolve(World& w, Input& in) {
 
 // Recognizer
 
-void Recognizer::accept(uint32_t pointer) { router->arena().accept(pointer, this); }
-void Recognizer::reject(uint32_t pointer) { router->arena().reject(pointer, this); }
-void Recognizer::hold(uint32_t pointer) { router->arena().hold(pointer); }
-void Recognizer::release(uint32_t pointer) { router->arena().release(pointer); }
+void Recognizer::accept(PointerId pointer) { router->arena().accept(pointer, this); }
+void Recognizer::reject(PointerId pointer) { router->arena().reject(pointer, this); }
+void Recognizer::hold(PointerId pointer) { router->arena().hold(pointer); }
+void Recognizer::release(PointerId pointer) { router->arena().release(pointer); }
 
 // Arena
 
-void Arena::open(uint32_t pointer) { arenas_[pointer] = State{}; }
+void Arena::open(PointerId pointer) { arenas_[pointer] = State{}; }
 
-void Arena::add(uint32_t pointer, Recognizer* r) {
+void Arena::add(PointerId pointer, Recognizer* r) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end() || !it->second.open) return;
     auto& m = it->second.members;
     if (std::find(m.begin(), m.end(), r) == m.end()) m.push_back(r);
 }
 
-void Arena::close(uint32_t pointer) {
+void Arena::close(PointerId pointer) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end()) return;
     it->second.open = false;
     try_resolve(pointer);
 }
 
-void Arena::accept(uint32_t pointer, Recognizer* r) {
+void Arena::accept(PointerId pointer, Recognizer* r) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end() || it->second.winner) return;
     State& s = it->second;
@@ -85,7 +85,7 @@ void Arena::accept(uint32_t pointer, Recognizer* r) {
     try_resolve(pointer);
 }
 
-void Arena::reject(uint32_t pointer, Recognizer* r) {
+void Arena::reject(PointerId pointer, Recognizer* r) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end()) return;
     State& s = it->second;
@@ -97,26 +97,26 @@ void Arena::reject(uint32_t pointer, Recognizer* r) {
     try_resolve(pointer);
 }
 
-void Arena::hold(uint32_t pointer) {
+void Arena::hold(PointerId pointer) {
     auto it = arenas_.find(pointer);
     if (it != arenas_.end()) it->second.held = true;
 }
 
-void Arena::release(uint32_t pointer) {
+void Arena::release(PointerId pointer) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end()) return;
     it->second.held = false;
     try_resolve(pointer);
 }
 
-void Arena::sweep(uint32_t pointer) {
+void Arena::sweep(PointerId pointer) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end()) return;
     it->second.swept = true;
     try_resolve(pointer);
 }
 
-void Arena::cancel(uint32_t pointer) {
+void Arena::cancel(PointerId pointer) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end()) return;
     std::vector<Recognizer*> members = it->second.members;
@@ -124,17 +124,17 @@ void Arena::cancel(uint32_t pointer) {
     for (Recognizer* r : members) r->lost(pointer);
 }
 
-Recognizer* Arena::winner(uint32_t pointer) const {
+Recognizer* Arena::winner(PointerId pointer) const {
     auto it = arenas_.find(pointer);
     return it == arenas_.end() ? nullptr : it->second.winner;
 }
 
-std::vector<Recognizer*> Arena::members(uint32_t pointer) const {
+std::vector<Recognizer*> Arena::members(PointerId pointer) const {
     auto it = arenas_.find(pointer);
     return it == arenas_.end() ? std::vector<Recognizer*>{} : it->second.members;
 }
 
-bool Arena::resolved(uint32_t pointer) const {
+bool Arena::resolved(PointerId pointer) const {
     auto it = arenas_.find(pointer);
     return it == arenas_.end() || it->second.winner || it->second.members.empty();
 }
@@ -154,7 +154,7 @@ bool Arena::blocked(const State& s, const Recognizer* r) const {
     return false;
 }
 
-void Arena::try_resolve(uint32_t pointer) {
+void Arena::try_resolve(PointerId pointer) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end()) return;
     State& s = it->second;
@@ -168,7 +168,7 @@ void Arena::try_resolve(uint32_t pointer) {
     resolve(pointer, s.members[0]);
 }
 
-void Arena::resolve(uint32_t pointer, Recognizer* r) {
+void Arena::resolve(PointerId pointer, Recognizer* r) {
     State& s = arenas_[pointer];
     std::vector<Recognizer*> losers;
     for (Recognizer* m : s.members)
@@ -243,26 +243,26 @@ void Router::escape() {
     retire_recognizers();
 }
 
-void Router::capture(uint32_t pointer, Id element) {
+void Router::capture(PointerId pointer, Id element) {
     auto it = pointers_.find(pointer);
     if (it == pointers_.end()) return;
     it->second.capture = element;
     it->second.raw_to = element;
 }
 
-void Router::release(uint32_t pointer) {
+void Router::release(PointerId pointer) {
     auto it = pointers_.find(pointer);
     if (it == pointers_.end()) return;
     it->second.capture = {};
     it->second.raw_to = raw_consumer(it->second.path, it->second.down.source);
 }
 
-Id Router::captured(uint32_t pointer) const {
+Id Router::captured(PointerId pointer) const {
     auto it = pointers_.find(pointer);
     return it == pointers_.end() ? Id{} : it->second.capture;
 }
 
-std::vector<Id> Router::targets(uint32_t pointer) const {
+std::vector<Id> Router::targets(PointerId pointer) const {
     std::vector<Id> out;
     auto it = pointers_.find(pointer);
     if (it != pointers_.end())
@@ -480,7 +480,7 @@ void Router::deliver_raw(Pointer& p, const Input& in) {
     deliver_to(p.raw_to, r);
 }
 
-void Router::pointer_end(uint32_t id, bool cancelled) {
+void Router::pointer_end(PointerId id, bool cancelled) {
     auto it = pointers_.find(id);
     if (it != pointers_.end() && it->second.raw_to) {
         ended_.push_back({id, it->second.raw_to});
@@ -496,7 +496,7 @@ void Router::pointer_end(uint32_t id, bool cancelled) {
 
 void Router::retire_recognizers() {
     lingering_.erase(std::remove_if(lingering_.begin(), lingering_.end(),
-                                    [&](uint32_t p) {
+                                    [&](PointerId p) {
                                         if (!arena_.resolved(p) || pointers_.count(p)) return false;
                                         arena_.erase(p);
                                         return true;
@@ -516,7 +516,7 @@ void Router::retire_recognizers() {
     }
 }
 
-void Router::replay_waiting(uint32_t id) {
+void Router::replay_waiting(PointerId id) {
     Pointer& p = pointers_[id];
     std::vector<Input> queued;
     queued.swap(p.queued);
@@ -531,14 +531,14 @@ void Router::replay_waiting(uint32_t id) {
 }
 
 void Router::tick(uint64_t now_ns) {
-    std::vector<uint32_t> ready, overdue;
+    std::vector<PointerId> ready, overdue;
     for (auto& [id, p] : pointers_) {
         if (!p.waiting) continue;
         if (!loaded || loaded(Box2::around(p.down.at, board_units(settings_.hit_radius)))) ready.push_back(id);
         else if (screen_step_ >= p.waited_since + settings_.load_wait_steps) overdue.push_back(id);
     }
-    for (uint32_t id : ready) replay_waiting(id);
-    for (uint32_t id : overdue) {
+    for (PointerId id : ready) replay_waiting(id);
+    for (PointerId id : overdue) {
         Pointer& p = pointers_[id];
         p.waiting = false;
         p.node_resolves = true;

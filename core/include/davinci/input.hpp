@@ -33,15 +33,19 @@ enum class Phase : uint8_t { Down, Move, Up, Cancel, Hover, HoverEnd };
 constexpr uint8_t kPhaseCount = 6;
 
 enum Flag : uint8_t {
-    kPredicted = 1,  // a predicted sample: local preview only, never routed into apps or sent
-    kEstimated = 2,  // pressure or angles are estimates; a Settle record names this one later
-    kPrimary = 4,    // the first pointer of its source that is down
-    kResolve = 8,    // the node finds the target: the content was not loaded, or the element is hit-tested there
-    kComposing = 16, // Text: composition in progress, replaced by the next chunk
-    kPositioned = 32, // PencilTap and PencilSqueeze: the device reported the hover position, in at and screen
+    kPredicted = 1,   // a predicted sample: local preview only, never routed into apps or sent
+    kEstimated = 2,   // pressure or angles are estimates; a Settle record with the same `of` follows
+    kResolve = 4,     // the node finds the target: the content was not loaded, or the element is hit-tested there
+    kComposing = 8,   // Text: composition in progress, replaced by the next chunk
+    kPositioned = 16, // PencilTap and PencilSqueeze: the device reported the hover position, in at and screen
 };
+// Flags a record from another device may carry; a predicted sample never leaves its iPad.
+constexpr uint8_t kPeerFlags = kEstimated | kResolve | kComposing | kPositioned;
 
 constexpr size_t kTextBytes = 16;
+
+// A contact or hover pointer, unique on its iPad for the life of the board.
+using PointerId = uint64_t;
 
 // One record: `at` on the board, `screen` in points, `delta` summed motion, `of` the estimation key a Settle shares.
 struct Input {
@@ -55,7 +59,7 @@ struct Input {
     Vec2 delta;
     float pressure = -1;
     float altitude = 0, azimuth = 0, roll = 0;
-    uint32_t pointer = 0;
+    PointerId pointer = 0;
     uint32_t code = 0;
     uint32_t mods = 0;
     Kind kind = Kind::Pointer;
@@ -64,34 +68,42 @@ struct Input {
     uint8_t flags = 0;
     uint8_t text_len = 0;
     char text[kTextBytes] = {};
-    uint8_t pad[7] = {};
+    uint8_t pad[3] = {};
 };
 
-// Whether next, queued right behind prev and both unsent, may fold into prev: latest absolute value, or summed motion.
+// Whether next, right behind prev and both unsent, may fold into prev: hover and axis to the latest, motion summed.
 bool mergeable(const Input& prev, const Input& next);
 void merge_into(Input& prev, const Input& next);
 
-// The outgoing stream of one iPad: numbered in order; the sender delivers it reliably and in order.
+// One iPad's outgoing records, kept until the node acknowledges them; the sync layer numbers frames and resends.
 class Stream {
 public:
-    // Numbers the record and queues it; returns the number of the record that holds it.
+    // Numbers the record, or folds it into the newest unsent one; returns the number that holds it.
     uint64_t push(const Input& in);
-    // The unsent records, oldest first, handed to the sender.
-    std::vector<Input> take();
+    // The records numbered above seq, in order, to send or to resend from the node's applied mark.
+    std::span<const Input> after(uint64_t seq) const;
+    // The oldest unacknowledged number and the newest; first() > last() while nothing is kept.
+    uint64_t first() const { return next_ - (kept_.size() - head_); }
     uint64_t last() const { return next_ - 1; }
-    // After a reconnect, numbering continues past what the receiver applied.
-    void resume(uint64_t applied) { next_ = std::max(next_, applied + 1); }
+    // Records up to here went out and never change again.
+    void sent(uint64_t upto) { sent_ = std::max(sent_, upto); }
+    // Frees the records the node applied.
+    void ack(uint64_t upto);
+    // At a session's Welcome: a fresh Stream renumbers what it holds above the node's mark; otherwise it acks it.
+    void welcomed(uint64_t applied);
 
 private:
-    std::vector<Input> queue_;
-    uint64_t next_ = 1;
+    std::vector<Input> kept_;
+    size_t head_ = 0;
+    uint64_t next_ = 1, sent_ = 0;
+    bool welcomed_ = false;
 };
 
-// One iPad's stream on the receiving side: each record applies once, in order.
+// One iPad's records on the node, kept across sessions: each number applies once, in order.
 class Receiver {
 public:
-    // True for a record not applied yet; repeats are skipped.
-    bool accept(const Input& in);
+    // True once for each new number in order; a duplicate or a record past a gap is refused until it comes in order.
+    bool accept(uint64_t seq, const Input& in);
     uint64_t applied() const { return applied_; }
 
 private:
@@ -100,7 +112,7 @@ private:
 
 // Records on the wire: each field only when it differs from its default.
 void encode(Writer& w, std::span<const Input> records);
-// False if the bytes are not a valid run of records.
+// Appends the records, or nothing if the bytes are not a valid run: no NaN or infinity, known kinds and flags only.
 bool decode(Reader& r, std::vector<Input>& out);
 
 // On the receiving device: raises the record as an Input event on its target; false if the target is gone.
