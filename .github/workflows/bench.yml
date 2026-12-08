@@ -26,7 +26,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
       - name: Build
-        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_ink -j 4
+        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_store_peak bench_ink -j 4
       - name: Correctness of every id candidate
         run: ./build/bench/bench_ids --check --n 50000
       - name: Id lookup
@@ -35,6 +35,10 @@ jobs:
         run: ./build/bench/bench_store_ids | tee store-ids-${{ matrix.os }}.txt
       - name: Store growth and whole-column passes
         run: ./build/bench/bench_store_growth | tee store-growth-${{ matrix.os }}.txt
+      - name: Memory after a peak
+        run: |
+          ./build/bench/bench_store_peak | tee store-peak-${{ matrix.os }}.txt
+          if [ "$RUNNER_OS" = Linux ]; then ./build/bench/bench_store_peak --shared | tee -a store-peak-${{ matrix.os }}.txt; fi
       - name: Ink encodings and carriers
         run: ./build/bench/bench_ink --synthetic 20000 --speed | tee ink-${{ matrix.os }}.txt
       - uses: actions/upload-artifact@v4
