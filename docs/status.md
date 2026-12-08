@@ -20,7 +20,7 @@ Nothing.
 - **Memory after a peak:** built, as you approved: the lowest free slots are reused first, and pages left empty go back to the system. The survey agreed and added a short wait and a cap per step, as allocators do.
   - A cleared 10M-element board falls from 2.0 GB to 42 MB on Linux. On the M1, the memory iOS counts falls from 2.0 GB to 131 MB. It takes a few seconds after the clear.
   - It grows back in the same place.
-  - Giving memory back costs any step 3 ms at most. Creating and deleting elements costs about 10% more.
+  - Giving memory back costs a step under 4 ms (1.3 ms on Linux, 3.7 ms on the node's shared memory). Creating and deleting elements is no slower, within measurement noise.
 - **Access:** approved and in the doc (rev 163).
   - Access is a component any element can carry. An element without one uses its nearest ancestor element's Access, and enforced Access overrides everything below it.
   - Defaults: an element's owner can do anything to it, every iPad can add elements to the board, and the node can do everything.

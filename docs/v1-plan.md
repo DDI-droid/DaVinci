@@ -226,7 +226,7 @@ Decided 2026-12-08 and written into the doc:
   node and macOS (a column grows in place to 4 GB), 8 GB on iOS; a world reports when it got less than it asked.
 - Memory after a peak (user 2026-12-08: "reuse the lowest free slots first so live elements pack at the start and
   empty pages at the end go back to the system; survey before building"; survey in the session scratchpad,
-  survey-memory-return.md; doc rev 315, store paragraph; measured on CI, see Measurements). New elements take the
+  survey-memory-return.md; doc rev 316, store paragraph; measured on CI, see Measurements). New elements take the
   lowest free slot from a six-level bitmap (1 bit per slot), which replaces the LIFO list. Memory that has held
   nothing for 120 board steps goes back at the end of World::step, at most 8 MB a step:
   - record pages, 16 at a time (one 2 MB range, so no huge page is split);
@@ -240,7 +240,8 @@ Decided 2026-12-08 and written into the doc:
   are MADV_DONTNEED on Linux private memory and MADV_REMOVE on the shared arena. Apple gets MADV_FREE_REUSABLE,
   then MADV_FREE_REUSE before reuse. After a peak, the page directory, the free-slot bitmap and the tables' change
   bits stay, about 1 bit per slot or row. A board that shrinks by scattered deletes keeps the pages its survivors
-  sit on, and lowest-first reuse packs them as new elements arrive. Built 2026-12-08 (11bdba4, 736f289, 0c28d4c).
+  sit on, and lowest-first reuse packs them as new elements arrive. Built 2026-12-08 (11bdba4, 736f289, 0c28d4c;
+  budget ba3346c).
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
@@ -626,15 +627,28 @@ step; worst steps in ms, column passes in ns per row). Before: runs 48041894750 
   48073992526, the bench's own id list still resident) showed 860 before and 572 after. The give-back steps cost
   at most 2.1 ms. The runner is noisy: unchanged read paths took 45 ns in one run and 77 in the other. To check on
   an iPad.
-- **Per-op cost** (bench_store_ids, the same runs, scaled by the Linux by-id read ratio of 0.60):
-  - Lowest-first reuse and page counts cost about 10-15% more per create plus delete (ratio 0.70), and about 5-8%
-    more per sparse attach plus detach (0.65).
-  - Bytes per live element under ink churn fell from 125.6 to 121.7: 1 bit per free slot instead of 4 bytes.
-  - The 4M-row growth bench's worst step was 6.0 ms after (8.1 ms before, on the slower CPU).
 - **Budget.** The runs above gave back 16 MB a step. Main's run 48078375316 (AMD EPYC 9V74) repeated them, with
   idle steps at most 2.6 ms on the private arena. On the shared arena, where a 16 MB hole punch cost up to 7.6 ms
   (p99 3.7), the budget is now 8 MB a step. Memory then comes back in about 7 s after a 10M clear at 60 steps a
   second, instead of 4 s.
+- **At 8 MB a step** (run 48080447556, AMD EPYC 9V74):
+  - Linux, private arena, worst step: grow 3.7 ms, clear 6.5, idle 1.3, grow again 5.9. Resident memory after the
+    idle steps is 42 MB.
+  - Shared arena: idle steps at most 3.7 ms (p99 2.3), and 24 MB after them.
+  - M1: idle steps at most 1.8 ms, and 131 MB of footprint.
+- **Per-op cost.** That run used the same CPU model as the first before-run, 48068871546, so bench_store_ids
+  compares directly (ink churn / no churn, ns per op). Within runner noise, nothing is slower:
+
+  | | before | after |
+  |---|---|---|
+  | create + delete | 166 / 177 | 156 / 153 |
+  | sparse attach + detach | 168 / 203 | 135 / 147 |
+  | read by id, cold (code unchanged) | 90 / 95 | 77 / 78 |
+  | 4M-row growth bench, worst step (ms) | 4.3 | 3.5 |
+
+  - Bytes per live element under ink churn fell from 125.6 to 121.7: 1 bit per free slot instead of 4 bytes.
+  - Scaling across the different CPUs of the paired runs had suggested up to 10-15% more per create plus delete,
+    which reads as an upper bound.
 
 **Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
 from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no
