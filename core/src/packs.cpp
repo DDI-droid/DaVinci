@@ -10,7 +10,9 @@
 #include <cerrno>
 #include <cinttypes>
 #include <cstdio>
+#include <climits>
 #include <cstring>
+#include <filesystem>
 #include <set>
 #include <string_view>
 
@@ -357,14 +359,28 @@ bool name_rewrite(const std::string& dir, const std::string& data_path, const st
 
 } // namespace
 
+namespace {
+
+// One key for every spelling of a directory, such as with a trailing slash.
+std::string store_key(const std::string& dir) {
+    char real[PATH_MAX];
+    if (::realpath(dir.c_str(), real)) return real;
+    std::string p = std::filesystem::absolute(dir).lexically_normal().string();
+    while (p.size() > 1 && p.back() == '/') p.pop_back();
+    return p;
+}
+
+} // namespace
+
 std::shared_ptr<Packs> Packs::view(const std::string& dir) {
     static std::mutex mu;
     static std::unordered_map<std::string, std::weak_ptr<Packs>> stores;
+    std::string key = store_key(dir);
     std::lock_guard<std::mutex> g(mu);
-    if (auto p = stores[dir].lock()) return p;
+    if (auto p = stores[key].lock()) return p;
     std::shared_ptr<Packs> p(new Packs(dir));
     p->read_dir();
-    stores[dir] = p;
+    stores[key] = p;
     return p;
 }
 
@@ -560,7 +576,8 @@ bool Packs::start_pack() {
         std::lock_guard<std::mutex> g(m_);
         p->id = next_id_++;
     }
-    p->fd = ::open(path(p->id, "dvp").c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    // A new pack never overwrites a file already there.
+    p->fd = ::open(path(p->id, "dvp").c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     std::vector<std::byte> header = pack_header(p->id);
     if (p->fd < 0 || !write_at(p->fd, header.data(), header.size(), 0)) {
         error = errno;

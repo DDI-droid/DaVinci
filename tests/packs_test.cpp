@@ -456,6 +456,23 @@ TEST_CASE("packs: a collection that meets a kept record failing its check, or a 
     CHECK(reads_back(*p, junk.back()));
 }
 
+TEST_CASE("packs: every spelling of one board directory gives the same store") {
+    PackDir dir;
+    std::vector<std::byte> a = bytes_of(200, 2), b = bytes_of(200, 3);
+    {
+        auto p1 = Packs::open(dir.path), p2 = Packs::open(dir.path + "/"), p3 = Packs::open(dir.path + "/./");
+        CHECK(p1 == p2);
+        CHECK(p1 == p3);
+        REQUIRE(p1->append(hash_of(a), a));
+        REQUIRE(p1->sync());
+        REQUIRE(p2->append(hash_of(b), b));
+        REQUIRE(p2->sync());
+    }
+    auto p = Packs::open(dir.path);
+    CHECK(reads_back(*p, a));
+    CHECK(reads_back(*p, b));
+}
+
 TEST_CASE("packs: loose payload files from an older board are packed on open") {
     PackDir dir;
     std::vector<std::byte> b = bytes_of(77, 11);
