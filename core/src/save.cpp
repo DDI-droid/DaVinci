@@ -737,7 +737,7 @@ struct Saver::Disk {
         }
         if (auto marked = referenced_payloads(dir, cut_start, cut_len)) {
             auto keep = [&](Hash128 h) { return marked->count(h) || protected_payload(h); };
-            packs->collect(keep, [&](const std::vector<Hash128>& dropped, const std::function<void()>& swap) {
+            Packs::Collected c = packs->collect(keep, [&](const std::vector<Hash128>& dropped, const std::function<void()>& swap) {
                 {
                     std::lock_guard<std::mutex> g(m);
                     if (std::any_of(dropped.begin(), dropped.end(), [&](Hash128 h) { return recent.count(h) || unrecorded.count(h); })) return false;
@@ -746,6 +746,7 @@ struct Saver::Disk {
                 mark_dropped(dropped);
                 return true;
             });
+            if (c.error) fail("cannot collect payloads", c.error);
         }
         std::lock_guard<std::mutex> g(m);
         collecting = false;

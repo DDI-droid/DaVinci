@@ -55,6 +55,8 @@ public:
     using Commit = std::function<bool(const std::vector<Hash128>& dropped, const std::function<void()>& swap)>;
     struct Collected {
         size_t rewritten = 0, deleted = 0, dropped = 0;
+        // Why collection stopped: a record that does not read, or a failed write.
+        int error = 0;
     };
     // Rewrites the oldest sealed packs with enough garbage into one, keeping what keep() names; a kept extension whose base goes is written whole.
     Collected collect(const std::function<bool(Hash128)>& keep, const Commit& commit);

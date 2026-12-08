@@ -412,10 +412,48 @@ TEST_CASE("packs: a rewrite whose write fails deletes nothing, leaves no files b
         });
     }
     CHECK(got.deleted == 0);
-    CHECK(p->error != 0);
+    CHECK(got.error != 0);
     CHECK(packs_in(dir.path) == files);
     CHECK(temp_files(dir.path) == 0);
     CHECK(unreadable(*p, c.all) == 0);
+}
+
+TEST_CASE("packs: a collection that meets a kept record failing its check, or a base that does not read, changes nothing and says why") {
+    PackDir dir;
+    save::PackConfig cfg;
+    cfg.pack_bytes = 1500;
+    std::vector<std::vector<std::byte>> grown = versions(3, 100, 90);
+    std::vector<std::vector<std::byte>> junk;
+    {
+        auto p = Packs::open(dir.path, cfg);
+        for (size_t k = 0; k < grown.size(); ++k)
+            REQUIRE(p->append(hash_of(grown[k]), grown[k], k ? hash_of(grown[k - 1]) : Hash128{}, k ? grown[k - 1].size() : 0));
+        for (uint32_t k = 0; k < 12; ++k) {
+            junk.push_back(bytes_of(120, 500 + k));
+            REQUIRE(p->append(hash_of(junk.back()), junk.back()));
+            REQUIRE(p->sync());
+        }
+    }
+    flip_byte(packs_in(dir.path).front(), kInFirstPayload);
+    auto p = Packs::open(dir.path, cfg);
+    auto files = packs_in(dir.path);
+    auto swap_all = [](const std::vector<Hash128>&, const std::function<void()>& swap) {
+        swap();
+        return true;
+    };
+    SUBCASE("a kept record") {
+        Packs::Collected c = p->collect([&](Hash128 h) { return h == hash_of(grown[0]) || h == hash_of(junk.back()); }, swap_all);
+        CHECK(c.error == EIO);
+        CHECK(c.deleted == 0);
+    }
+    SUBCASE("the base of a kept version whose base goes") {
+        Packs::Collected c = p->collect([&](Hash128 h) { return h == hash_of(grown.back()) || h == hash_of(junk.back()); }, swap_all);
+        CHECK(c.error == EIO);
+        CHECK(c.deleted == 0);
+    }
+    CHECK(packs_in(dir.path) == files);
+    CHECK(temp_files(dir.path) == 0);
+    CHECK(reads_back(*p, junk.back()));
 }
 
 TEST_CASE("packs: loose payload files from an older board are packed on open") {
@@ -602,6 +640,33 @@ TEST_CASE("save: a record naming a payload collection dropped waits until it is 
         CHECK(!saver.saving());
         CHECK(std::filesystem::file_size(journal) == before);
     }
+}
+
+TEST_CASE("save: a collection that meets a payload record failing its check stops saving and says so") {
+    PackDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    w->component<packtest::Shape>(Storage::Table);
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    Id kept = w->create(), churned = w->create();
+    save::Config cfg{6, 0, 1};
+    cfg.packs.pack_bytes = 512;
+    cfg.packs.rewrite_garbage = 0;
+    save::Saver saver(*w, dir.path, 61, cfg);
+    auto put = [&](Id e, uint32_t seed) {
+        std::vector<std::byte> b = bytes_of(200, seed);
+        w->set(e, packtest::Shape{w->payloads().put(b.data(), b.size(), w->step_number())});
+        w->step();
+    };
+    put(kept, 100);
+    for (uint32_t k = 0; k < 3; ++k) put(churned, 101 + k);
+    saver.flush();
+    flip_byte(packs_in(dir.path).front(), kInFirstPayload);
+    for (uint32_t k = 0; k < 6; ++k) put(churned, 110 + k);
+    saver.flush();
+    w->step();
+    CHECK(!saver.saving());
+    CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("cannot collect payloads") != std::string::npos; }));
 }
 
 TEST_CASE("save: a saver's first snapshot is written only once the payloads it names are durable") {

@@ -692,104 +692,121 @@ Durable Packs::durable() {
 
 namespace {
 
-// Which records of a sealed pack keep() names; a base nothing names goes when its pack is rewritten.
-std::vector<bool> kept_records(const Packs::Pack& p, const std::function<bool(Hash128)>& keep) {
-    std::vector<bool> live(p.count);
-    for (size_t i = 0; i < p.count; ++i) live[i] = keep(Hash128{p.entries[i].lo, p.entries[i].hi});
-    return live;
+struct Pick {
+    std::shared_ptr<Packs::Pack> pack;
+    std::vector<bool> live;
+};
+
+// The oldest sealed packs whose garbage passes the set share, within one collection's budget.
+std::vector<Pick> pick_packs(const std::vector<std::shared_ptr<Packs::Pack>>& sealed, const std::function<bool(Hash128)>& keep, const PackConfig& cfg) {
+    std::vector<Pick> picks;
+    size_t budget = 0;
+    for (auto& p : sealed) {
+        if (budget >= cfg.rewrite_budget) break;
+        std::vector<bool> live(p->count);
+        uint64_t kept = 0;
+        for (size_t i = 0; i < p->count; ++i) {
+            live[i] = keep(Hash128{p->entries[i].lo, p->entries[i].hi});
+            kept += live[i] ? p->entries[i].len : 0;
+        }
+        uint64_t held = p->length - kPackHeader;
+        if (!held || double(held - kept) < cfg.rewrite_garbage * double(held)) continue;
+        budget += p->length;
+        picks.push_back({p, std::move(live)});
+    }
+    return picks;
+}
+
+struct Rewrite {
+    std::vector<std::byte> body;
+    std::vector<IndexEntry> index;
+    std::vector<Hash128> dropped;
+    std::vector<uint32_t> sources;
+};
+
+// The kept records in file order, each checked; one whose base goes is written whole. EIO when a record or base does not read.
+int copy_kept(const std::vector<Pick>& picks, Rewrite& rw, const std::function<bool(Hash128, std::vector<std::byte>&)>& whole) {
+    std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
+    for (const Pick& k : picks) {
+        const Packs::Pack& p = *k.pack;
+        rw.sources.push_back(p.id);
+        std::vector<size_t> order(p.count);
+        for (size_t i = 0; i < p.count; ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p.entries[a].offset < p.entries[b].offset; });
+        for (size_t i : order) {
+            const IndexEntry& e = p.entries[i];
+            Hash128 h{e.lo, e.hi}, base{e.base_lo, e.base_hi}, got, got_base;
+            if (!k.live[i]) {
+                rw.dropped.push_back(h);
+                continue;
+            }
+            std::vector<std::byte> rec;
+            std::span<const std::byte> data;
+            auto b = base ? depth.find(base) : depth.end();
+            if (base && b == depth.end()) {
+                std::vector<std::byte> bytes;
+                if (!whole(h, bytes)) return EIO;
+                rec = record(h, Hash128{}, bytes);
+                base = {};
+            } else if (!p.read(e.offset, e.len, rec) || !parse_record(rec, got, got_base, data) || got != h) {
+                return EIO;
+            }
+            uint32_t d = base ? b->second + 1 : 0;
+            depth[h] = d;
+            rw.index.push_back({h.hi, h.lo, base.hi, base.lo, uint64_t(rw.body.size()), uint32_t(rec.size()), d});
+            rw.body.insert(rw.body.end(), rec.begin(), rec.end());
+        }
+    }
+    return 0;
 }
 
 } // namespace
 
 Packs::Collected Packs::collect(const std::function<bool(Hash128)>& keep, const Commit& commit) {
     Collected out;
-    if (!writable()) return out;
+    if (!writing_) {
+        out.error = EBADF;
+        return out;
+    }
     std::vector<std::shared_ptr<Pack>> sealed;
     {
         std::lock_guard<std::mutex> g(m_);
         sealed = sealed_;
     }
-    struct Pick {
-        std::shared_ptr<Pack> pack;
-        std::vector<bool> live;
-    };
-    std::vector<Pick> picks;
-    size_t budget = 0;
-    for (auto& p : sealed) {
-        if (budget >= cfg_.rewrite_budget) break;
-        std::vector<bool> live = kept_records(*p, keep);
-        uint64_t kept = 0;
-        for (size_t i = 0; i < p->count; ++i) kept += live[i] ? p->entries[i].len : 0;
-        uint64_t held = p->length - kPackHeader;
-        if (!held || double(held - kept) < cfg_.rewrite_garbage * double(held)) continue;
-        budget += p->length;
-        picks.push_back({p, std::move(live)});
-    }
+    std::vector<Pick> picks = pick_packs(sealed, keep, cfg_);
     if (picks.empty()) return out;
-
     uint32_t id;
     {
         std::lock_guard<std::mutex> g(m_);
         id = next_id_++;
     }
-    std::vector<std::byte> body = pack_header(id);
-    std::vector<IndexEntry> index;
-    std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
-    std::vector<Hash128> dropped;
-    std::vector<uint32_t> sources;
-    for (Pick& k : picks) {
-        const Pack& p = *k.pack;
-        sources.push_back(p.id);
-        std::vector<size_t> order(p.count);
-        for (size_t i = 0; i < p.count; ++i) order[i] = i;
-        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p.entries[a].offset < p.entries[b].offset; });
-        for (size_t i : order) {
-            const IndexEntry& e = p.entries[i];
-            Hash128 h{e.lo, e.hi}, base{e.base_lo, e.base_hi};
-            if (!k.live[i]) {
-                dropped.push_back(h);
-                continue;
-            }
-            std::vector<std::byte> rec;
-            auto b = base ? depth.find(base) : depth.end();
-            if (base && b == depth.end()) {
-                std::vector<std::byte> whole;
-                if (!get(h, whole)) return out;
-                rec = record(h, Hash128{}, whole);
-                base = {};
-            } else if (!p.read(e.offset, e.len, rec)) {
-                return out;
-            }
-            uint32_t d = base ? b->second + 1 : 0;
-            depth[h] = d;
-            index.push_back({h.hi, h.lo, base.hi, base.lo, uint64_t(body.size()), uint32_t(rec.size()), d});
-            body.insert(body.end(), rec.begin(), rec.end());
-        }
-    }
+    Rewrite rw;
+    rw.body = pack_header(id);
+    if ((out.error = copy_kept(picks, rw, [this](Hash128 h, std::vector<std::byte>& b) { return get(h, b); }))) return out;
     std::string data_path = path(id, "dvp"), index_path = path(id, "idx");
     std::shared_ptr<Pack> made;
-    if (!index.empty() && !(made = write_unnamed(data_path, index_path, id, body, std::move(index), sources, error))) return out;
+    if (!rw.index.empty() && !(made = write_unnamed(data_path, index_path, id, rw.body, std::move(rw.index), rw.sources, out.error))) return out;
     auto swap = [&] {
         std::lock_guard<std::mutex> g(m_);
-        std::erase_if(sealed_, [&](const auto& p) { return std::find(sources.begin(), sources.end(), p->id) != sources.end(); });
+        std::erase_if(sealed_, [&](const auto& p) { return std::find(rw.sources.begin(), rw.sources.end(), p->id) != rw.sources.end(); });
         if (made) sealed_.push_back(made);
     };
-    if (!commit(dropped, swap)) {
+    if (!commit(rw.dropped, swap)) {
         if (made) remove_unnamed(data_path, index_path);
         return out;
     }
     if (made && !name_rewrite(dir_ + "/payloads", data_path, index_path)) {
-        error = errno;
+        out.error = errno;
         return out;
     }
-    for (uint32_t s : sources) {
+    for (uint32_t s : rw.sources) {
         ::unlink(path(s, "idx").c_str());
         ::unlink(path(s, "dvp").c_str());
     }
-    if (!sync_dir(dir_ + "/payloads")) error = errno;
+    if (!sync_dir(dir_ + "/payloads")) out.error = errno;
     out.rewritten = made ? picks.size() : 0;
     out.deleted = picks.size();
-    out.dropped = dropped.size();
+    out.dropped = rw.dropped.size();
     return out;
 }
 
