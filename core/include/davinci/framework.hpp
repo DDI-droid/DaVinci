@@ -4,17 +4,23 @@
 // Components DaVinci itself needs. Code reads and writes them like any other component.
 namespace dv {
 
-// Where an element sits, relative to its parent. Positions are doubles so huge boards keep precision.
+// Where an element sits, relative to its parent; mask is a shape-mask payload, none for its bounds.
 struct Placement {
     Vec3d pos;
     Quat rot;
     Vec3 scale{1, 1, 1};
     int32_t layer = 0;
     Vec3 bmin, bmax;
+    Hash128 mask;
 };
 
-// The one device allowed to write the element, and how many times authority has moved. Elements without it are
-// owned by the device that created them (their id's device) at number 0.
+// An element on this board (board 0) or on another board.
+struct ElementRef {
+    uint64_t board = 0;
+    Id id;
+};
+
+// The one device allowed to write the element; absent means its creator at authority number 0.
 struct Authority {
     uint16_t device = 0;
     uint16_t pad = 0;
@@ -79,6 +85,11 @@ struct LiveSync {
 // Short-lived elements, such as other users' pens: synced live, never saved, deleted when their device disconnects.
 struct Transient {};
 
+// The board's step rate, set by code on the root; the node advances the board at this rate.
+struct StepRate {
+    float hz = 60;
+};
+
 constexpr uint16_t kNodeDevice = 0;
 constexpr uint16_t kMaxViewers = 256;
 
@@ -97,7 +108,8 @@ inline bool audience_allows(const Audience& a, uint16_t slot) {
 
 } // namespace dv
 
-DV_FIELDS(dv::Placement, pos, rot, scale, layer, bmin, bmax)
+DV_FIELDS(dv::Placement, pos, rot, scale, layer, bmin, bmax, mask)
+DV_FIELDS(dv::ElementRef, board, id)
 DV_FIELDS(dv::Authority, device, pad, number)
 DV_SPARSE(dv::Authority)
 DV_FIELDS(dv::LogicOn, device, pad)
@@ -116,3 +128,5 @@ DV_FIELDS(dv::LiveSync, rate_hz, precision)
 DV_SPARSE(dv::LiveSync)
 DV_TAG(dv::Transient)
 DV_SPARSE(dv::Transient)
+DV_FIELDS(dv::StepRate, hz)
+DV_SPARSE(dv::StepRate)

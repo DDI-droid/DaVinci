@@ -7,9 +7,7 @@
 
 namespace dv {
 
-// One contiguous region holding a board's world. The allocator's own state lives inside the region, so a second
-// process that maps the same memory at the same address can allocate and read through plain pointers.
-// Allocation is TLSF: O(1) alloc and free with bounded fragmentation.
+// One region holding a board's world, allocator state included, so another process can map it at the same address.
 class Arena {
 public:
     static constexpr size_t kAlign = 16;
@@ -26,6 +24,11 @@ public:
     void free(void* p);
     void* realloc(void* p, size_t size, size_t align = kAlign);
     static size_t usable_size(const void* p);
+    // Frees the physical memory of whole pages in [p, p + n); their contents are lost.
+    void discard(void* p, size_t n);
+    // Zeroes [p, p + n), dropping whole pages instead of writing them where the OS refills them with zeros.
+    void zero(void* p, size_t n);
+    size_t discarded() const { return discarded_; }
 
     template <class T> T* make() { return new (alloc(sizeof(T), alignof(T) < kAlign ? kAlign : alignof(T))) T(); }
 
@@ -69,6 +72,7 @@ private:
     Block* sentinel_ = nullptr;
     size_t used_ = 0;
     size_t released_top_ = 0;
+    size_t discarded_ = 0;
     std::atomic<uint32_t> lock_{0};
     uint32_t shared_ = 0;
     uint64_t fl_bitmap_ = 0;

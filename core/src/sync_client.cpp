@@ -12,19 +12,26 @@ constexpr Author kFromNode{kNodeDevice, 0};
 
 Client::Client(World& w, uint64_t device_key, Timing timing) : w_(w), s_(w.store()), key_(device_key), timing_(timing) {
     w_.follow_registry(true);
+    s_.wire_mapped = true;
+    if (s_.index != RecordIndex::Hashed) w_.report("sync: an iPad's world should be created with RecordIndex::Hashed");
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
-    payloads.track(w_);
+    if (!w_.payloads().backing)
+        w_.payloads().backing = [this](Hash128 h, std::vector<std::byte>&) {
+            want(h);
+            return false;
+        };
     hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
 Client::~Client() {
+    w_.payloads().backing = nullptr;
     w_.remove_hook(hook_begin_);
     w_.remove_hook(hook_publish_);
     if (link_) link_->close();
 }
 
 void Client::want(Hash128 h) {
-    if (!h || payloads.get(h)) return;
+    if (!h || w_.payloads().get(h) || !wanted_.insert(h).second) return;
     write_op_end();
     out_.begin(Msg::BlobWant);
     out_.w.u64(h.lo);
@@ -36,7 +43,7 @@ void Client::want(Hash128 h) {
 void Client::upload(Id id, TypeId t) {
     for_each_hash(s_, id, t, [&](Hash128 h) {
         if (uploaded_.count(h)) return;
-        const auto* data = payloads.get(h);
+        const auto* data = w_.payloads().get(h);
         if (!data || data->empty()) return;
         bool reopen = batch_open_;
         write_op_end();
@@ -60,8 +67,10 @@ void Client::connect(std::unique_ptr<Link> link) {
     if (link_) link_->close();
     link_ = std::move(link);
     closed_ = false;
+    refused_ = false;
     joined_ = false;
     uploaded_.clear();
+    wanted_.clear();
     in_.clear();
     pending_.clear();
     in_step_ = false;
@@ -175,7 +184,7 @@ void Client::send_request(ReqOp op, Id target, TypeId type, Id parent, const voi
     out_.w.u16(s_.device);
     out_.w.u8(uint8_t(op));
     out_.w.id(target);
-    out_.w.u32(type);
+    out_.w.u32(type == kNoType ? kNoType : s_.to_wire(type));
     out_.w.id(parent);
     out_.w.bytes(data, size);
     out_.end();
@@ -186,10 +195,15 @@ void Client::step_begin() {
     if (!link_->up()) closed_ = true;
     link_->recv(in_);
     each_frame(in_, [&](Msg kind, Reader& r) { handle(kind, r); });
+    if (types_changed_) {
+        w_.rebind_types();
+        types_changed_ = false;
+    }
     w_.set_author(Author{});
 }
 
 void Client::handle(Msg kind, Reader& r) {
+    if (refused_) return;
     bool state_op = kind == Msg::Create || kind == Msg::Destroy || kind == Msg::Parent || kind == Msg::Set || kind == Msg::Remove;
     if (in_step_ && state_op) {
         size_t n = r.left();
@@ -205,23 +219,39 @@ void Client::handle(Msg kind, Reader& r) {
         applied_ = r.u64();
         viewer_ = r.id();
         r.u8();
-        if (s_.device != device) {
-            DV_CHECK(s_.live == 0, "sync: this world belongs to device %u but the node paired it as %u", s_.device, device);
-            s_.device = device;
+        uint64_t next = r.u64();
+        if (s_.device != device && s_.live) {
+            w_.report("sync: this world holds elements of device %u but the node paired it as %u; it cannot join", s_.device, device);
+            refused_ = true;
+            disconnect();
+            return;
         }
+        s_.device = device;
+        s_.set_next_counter(device, next);
         fresh_run_ = run != run_;
         run_ = run;
         confirmed_.clear();
         break;
     }
     case Msg::TypeDef: {
-        TypeId id;
-        TypeDesc d = read_typedef(r, id);
+        TypeId wire;
+        TypeDesc d = read_typedef(r, wire);
+        if (r.failed() || (d.flags & (kTypeNoSync | kTypeDead))) break;
+        TypeId prev = s_.find_type(d.name);
         TypeId got = s_.register_type(d);
-        DV_CHECK(got == id, "sync: type %s is %u here but %u on the board; this world cannot join it", d.name.c_str(), got, id);
-        if (d.name == "dv::Authority") t_auth_ = id;
-        if (d.name == "dv::LiveSync") t_live_ = id;
-        if (d.name == "dv::Transient") t_tr_ = id;
+        if (s_.type(got).flags & kTypeNoSync) {
+            w_.report("sync: type %s is local here but synced on the board; this world cannot join it", d.name.c_str());
+            refused_ = true;
+            disconnect();
+            return;
+        }
+        s_.map_wire(got, wire);
+        if (d.name == "dv::Authority") t_auth_ = got;
+        if (d.name == "dv::LiveSync") t_live_ = got;
+        if (d.name == "dv::Transient") t_tr_ = got;
+        if (prev != kNoType && prev != got && s_.type(prev).next_version == got && !w_.convert_owned(prev, got))
+            w_.report("sync: this device's values of %s could not be converted to the board's new layout", d.name.c_str());
+        types_changed_ = true;
         break;
     }
     case Msg::StepBegin:
@@ -385,7 +415,8 @@ void Client::handle(Msg kind, Reader& r) {
     case Msg::Blob: {
         Hash128 h{r.u64(), r.u64()};
         auto [data, size] = r.bytes();
-        if (!r.failed() && content_hash(data, size) == h) payloads.put(data, size, applied_);
+        if (!r.failed() && content_hash(data, size) == h) w_.payloads().put(data, size, applied_);
+        wanted_.erase(h);
         break;
     }
     case Msg::Resend: {
@@ -408,7 +439,7 @@ uint16_t Client::incoming_owner(Reader peek) const {
     peek.id();
     uint32_t n = peek.u32();
     for (uint32_t i = 0; i < n && !peek.failed(); ++i) {
-        TypeId t = peek.u32();
+        TypeId t = s_.from_wire(peek.u32());
         auto [p, size] = peek.bytes();
         if (t == t_auth_ && size == sizeof(Authority)) {
             Authority a;
@@ -447,7 +478,7 @@ void Client::apply_remote(Msg kind, Reader& r) {
         s_.set_parent(id, s_.alive(parent) ? parent : Id{});
         return;
     }
-    TypeId t = r.u32();
+    TypeId t = s_.from_wire(r.u32());
     r.u32();
     if (t >= s_.meta.n) return;
     if (t != t_auth_ && owner_of(id) == s_.device) return;
@@ -456,9 +487,20 @@ void Client::apply_remote(Msg kind, Reader& r) {
         if (t == t_auth_) moved_.erase(id.v);
         return;
     }
-    auto [data, size] = r.bytes();
+    auto [bytes, size] = r.bytes();
     if (r.failed() || size != s_.meta[t].size) return;
-    s_.add(id, t, size ? data : nullptr);
+    const void* data = bytes;
+    std::vector<std::byte> buf;
+    TypeId to = upgrade(s_, t, data, buf);
+    if (to == kNoType) {
+        w_.report("sync: a value of %s arrived in an old layout that cannot be converted; skipped", s_.type(t).name.p);
+        return;
+    }
+    if (to != t) {
+        s_.remove(id, t);
+        t = to;
+    }
+    s_.add(id, t, s_.meta[t].size ? data : nullptr);
     if (t == t_auth_) {
         Authority a;
         std::memcpy(&a, data, sizeof(a));
@@ -478,13 +520,20 @@ void Client::request_in(Reader& r) {
     Id target = r.id();
     TypeId type = r.u32();
     Id parent = r.id();
-    auto [data, size] = r.bytes();
+    auto [bytes, size] = r.bytes();
     Status st = Status::Applied;
     if (r.failed()) return;
+    if (type != kNoType) type = s_.from_wire(type);
+    const void* data = bytes;
+    std::vector<std::byte> buf;
+    if (op == ReqOp::Set && type < s_.meta.n && size == s_.meta[type].size) {
+        type = upgrade(s_, type, data, buf);
+        if (type != kNoType) size = s_.meta[type].size;
+    }
     if (!s_.alive(target) || !owns(target)) {
         st = s_.alive(target) ? Status::Refused : Status::Gone;
     } else {
-        RequestView v{requester, op, target, type, parent, data, size};
+        RequestView v{requester, op, target, type, parent, static_cast<const std::byte*>(data), size};
         bool ok = !request_policy || request_policy(w_, v);
         // Applied as this iPad's own write, so it goes out to the node like any other.
         w_.set_author(Author{});
@@ -519,7 +568,7 @@ void Client::send_set(Id id, TypeId t) {
     write_op_begin();
     out_.begin(Msg::Set);
     out_.w.id(id);
-    out_.w.u32(t);
+    out_.w.u32(s_.to_wire(t));
     out_.w.u32(number_of(id));
     out_.w.bytes(v, s_.meta[t].size);
     out_.end();
@@ -612,7 +661,7 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
                 write_op_begin();
                 out_.begin(Msg::Remove);
                 out_.w.id(id);
-                out_.w.u32(op.type);
+                out_.w.u32(s_.to_wire(op.type));
                 out_.w.u32(number_of(id));
                 out_.end();
             } else {

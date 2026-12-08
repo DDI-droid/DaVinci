@@ -7,8 +7,7 @@
 
 namespace dv {
 
-// Arena-backed vector of trivially copyable values. Mutating calls take the arena, so the vector itself is three words
-// and can live inside shared memory.
+// Arena-backed vector of trivially copyable values; three words, so it can live inside shared memory.
 template <class T> struct Vec {
     static_assert(std::is_trivially_copyable_v<T>);
     T* data = nullptr;
@@ -91,8 +90,7 @@ struct Str {
     void free(Arena* a) { a->free(p); p = nullptr; len = 0; }
 };
 
-// Open-addressing multimap from a 64-bit hash to a 32-bit value. Callers verify the full key, so different keys with
-// equal hashes coexist.
+// Open-addressing multimap from a 64-bit hash to a 32-bit value; callers verify the full key.
 struct HashIndex {
     struct Slot {
         uint64_t key;

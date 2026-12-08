@@ -3,8 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-// Column operations over whole component columns. Agent code that loops over elements in these calls runs at native
-// speed on both devices: compiled C++ on the node, and on the iPad the interpreter only directs these native loops.
+// Operations over whole component columns, native on both devices; on the iPad the interpreter only directs them.
 namespace dv::bulk {
 
 // A float column, possibly strided (a field inside an array of component structs).
@@ -46,8 +45,7 @@ void select_lt0(F32 dst, F32 cond, F32 a);
 // Writes the indices i with a[i] < lo into out; returns how many.
 size_t select_idx(I32 out, F32 a, float lo);
 
-// Uniform grid over boxes, for finding which points are near which boxes (or other points) without testing all pairs.
-// The box columns given to build() must stay valid until the last pairs() call.
+// Uniform grid over boxes for near pairs without testing all pairs; build()'s columns must outlive the pairs() calls.
 class Grid {
 public:
     void build(F32 minx, F32 miny, F32 maxx, F32 maxy, float cell);

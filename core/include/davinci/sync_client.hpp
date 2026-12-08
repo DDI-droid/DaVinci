@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "davinci/sync_server.hpp"
 
@@ -30,8 +31,6 @@ public:
     std::optional<Status> result(uint64_t request) const;
     // Decides requests aimed at elements this iPad owns; the default applies them in arrival order.
     std::function<bool(World&, const RequestView&)> request_policy;
-    // Payloads this iPad holds. Those it creates are uploaded before the writes that refer to them.
-    Payloads payloads;
     // Asks the node for a payload, typically when an element that refers to it is about to be drawn.
     void want(Hash128 h);
 
@@ -64,7 +63,7 @@ private:
     FrameWriter out_;
     std::vector<std::byte> outbox_;
     std::vector<std::pair<Msg, std::vector<std::byte>>> pending_;
-    bool in_step_ = false, joined_ = false, closed_ = false, batch_open_ = false, fresh_run_ = false;
+    bool in_step_ = false, joined_ = false, closed_ = false, batch_open_ = false, fresh_run_ = false, refused_ = false, types_changed_ = false;
     Id viewer_;
     uint64_t run_ = 0, board_ = 0, applied_ = 0, seq_ = 0, next_req_ = 1;
     uint32_t steps_ = 0, ticks_ = 0;
@@ -75,6 +74,7 @@ private:
     std::unordered_map<uint64_t, uint64_t> live_due_;
     std::vector<std::pair<Id, TypeId>> deferred_, live_pending_;
     std::vector<std::pair<Id, uint32_t>> releases_;
+    std::unordered_set<Hash128, Hash128Hash> wanted_;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;
     std::unordered_map<Hash128, bool, Hash128Hash> uploaded_;
     void upload(Id id, TypeId t);

@@ -17,6 +17,8 @@ void register_framework(World& w) {
     w.component<OverrideOf>(Storage::Sparse, kTypeNoSync);
     w.component<LiveSync>(Storage::Sparse);
     w.component<Transient>(Storage::Sparse, kTypeNoSave);
+    w.component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<StepRate>(Storage::Sparse);
 }
 
 namespace sync {
@@ -72,8 +74,9 @@ void encode_element(World& w, Id id, Id override_el, Writer& out) {
     out.id(w.parent(id));
     size_t count_at = out.mark_u32();
     uint32_t n = 0;
+    const Store& s = w.store();
     each_component(w, id, override_el, [&](TypeId t, const void* v, size_t size) {
-        out.u32(t);
+        out.u32(s.to_wire(t));
         out.bytes(v, size);
         ++n;
     });
@@ -95,13 +98,26 @@ Id apply_element(World& w, Reader& r) {
     if (s.parent(id) != parent) s.set_parent(id, s.alive(parent) ? parent : Id{});
     std::vector<TypeId> present;
     present.reserve(n);
+    std::vector<std::byte> buf;
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-        TypeId t = r.u32();
+        TypeId wire = r.u32();
         auto [p, size] = r.bytes();
-        if (r.failed() || t >= s.meta.n || size != s.meta[t].size) continue;
+        if (r.failed()) break;
+        TypeId t = s.from_wire(wire);
+        if (t >= s.meta.n || size != s.meta[t].size) {
+            w.report("sync: component %u of %llx arrived with %zu bytes, which does not match this board; skipped", wire, (unsigned long long)id.v, size);
+            continue;
+        }
+        const void* v = p;
+        t = upgrade(s, t, v, buf);
+        if (t == kNoType) {
+            w.report("sync: component %u of %llx is in an old layout that cannot be converted; skipped", wire, (unsigned long long)id.v);
+            continue;
+        }
         present.push_back(t);
         void* cur = s.get(id, t);
-        if (!cur || (size && std::memcmp(cur, p, size) != 0)) s.add(id, t, size ? p : nullptr);
+        size_t sz = s.meta[t].size;
+        if (!cur || (sz && std::memcmp(cur, v, sz) != 0)) s.add(id, t, sz ? v : nullptr);
     }
     std::vector<TypeId> extra;
     each_component(w, id, Id{}, [&](TypeId t, const void*, size_t) {
@@ -119,6 +135,17 @@ void skip_element(Reader& r) {
         r.u32();
         r.bytes();
     }
+}
+
+TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byte>& buf) {
+    TypeId to = s.latest_version(t);
+    if (to == t || to >= s.meta.n) return t;
+    const TypeInfo& b = s.type(to);
+    buf.assign(b.size, std::byte{0});
+    if (b.defaults.n == b.size && b.size) std::memcpy(buf.data(), b.defaults.data, b.size);
+    if (b.size && !convert_by_name(s.type(t), data, b, buf.data())) return kNoType;
+    data = buf.data();
+    return to;
 }
 
 void write_typedef(const Store& s, TypeId t, Writer& w) {
@@ -139,6 +166,7 @@ void write_typedef(const Store& s, TypeId t, Writer& w) {
         w.u32(f.count);
         w.u8(uint8_t(f.kind));
     }
+    w.bytes(ti.defaults.data, ti.defaults.n);
 }
 
 TypeDesc read_typedef(Reader& r, TypeId& id) {
@@ -161,6 +189,8 @@ TypeDesc read_typedef(Reader& r, TypeId& id) {
         f.kind = Scalar(r.u8());
         d.fields.push_back(std::move(f));
     }
+    auto [p, size] = r.bytes();
+    if (!r.failed() && size) d.defaults.assign(p, p + size);
     return d;
 }
 

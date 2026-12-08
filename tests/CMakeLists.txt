@@ -2,6 +2,7 @@ add_executable(dv_tests
   main.cpp
   arena_test.cpp
   bulk_test.cpp
+  lib_test.cpp
   review_test.cpp
   save_test.cpp
   sync_test.cpp
@@ -9,4 +10,6 @@ add_executable(dv_tests
   world_test.cpp
 )
 target_link_libraries(dv_tests PRIVATE dv_core dv_doctest dv_warnings)
+target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
+target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
 add_test(NAME dv_tests COMMAND dv_tests)

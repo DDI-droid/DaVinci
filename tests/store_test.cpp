@@ -1,15 +1,18 @@
 #include <doctest/doctest.h>
 
+#include "index_cases.hpp"
+
 #include <map>
 #include <random>
 #include <set>
 
+#include "davinci/framework.hpp"
 #include "test_components.hpp"
 
 using namespace dv;
 
-TEST_CASE("ids: device and counter, never reused") {
-    auto w = World::create(3, size_t(1) << 30);
+INDEX_CASE("ids: device and counter, never reused") {
+    auto w = World::create(3, size_t(1) << 30, ix);
     Id a = w->create();
     Id b = w->create();
     CHECK(a.device() == 3);
@@ -21,8 +24,8 @@ TEST_CASE("ids: device and counter, never reused") {
     CHECK(w->alive(c));
 }
 
-TEST_CASE("reflection: fields, nested vectors, arrays and ids") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("reflection: fields, nested vectors, arrays and ids") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     const TypeInfo& link = w->store().type(w->type<t::Link>());
     REQUIRE(link.fields.size() == 2);
     CHECK(link.fields[0].name.view() == "target");
@@ -35,8 +38,8 @@ TEST_CASE("reflection: fields, nested vectors, arrays and ids") {
     CHECK(w->store().type(w->type<t::Selected>()).storage == Storage::Sparse);
 }
 
-TEST_CASE("components: values survive moves between tables") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("components: values survive moves between tables") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     std::vector<Id> ids;
     for (int i = 0; i < 1000; ++i) {
         Id e = w->create();
@@ -58,8 +61,8 @@ TEST_CASE("components: values survive moves between tables") {
     }
 }
 
-TEST_CASE("components: more types than the first stride") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("components: more types than the first stride") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     Id e = w->create();
     std::vector<TypeId> types;
     for (int i = 0; i < 300; ++i) {
@@ -86,8 +89,8 @@ TEST_CASE("components: more types than the first stride") {
     }
 }
 
-TEST_CASE("changes: each changed component is reported once, with moves and deletes") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("changes: each changed component is reported once, with moves and deletes") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     Store& s = w->store();
     Id a = w->create(), b = w->create(), c = w->create();
     w->set(a, t::Pos{1, 1});
@@ -109,8 +112,8 @@ TEST_CASE("changes: each changed component is reported once, with moves and dele
     CHECK(seen.empty());
 }
 
-TEST_CASE("hierarchy: links, cycles, orphaning and whole-tree deletes") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("hierarchy: links, cycles, and deleting a parent orphans its children") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     Id root = w->create();
     Id a = w->create(root), b = w->create(root), a1 = w->create(a);
     CHECK(w->parent(a1) == a);
@@ -118,23 +121,26 @@ TEST_CASE("hierarchy: links, cycles, orphaning and whole-tree deletes") {
     std::vector<Id> kids;
     w->children(root, [&](Id c) { kids.push_back(c); });
     CHECK(kids.size() == 2);
-    w->store().destroy(a);
+    w->destroy(a);
     CHECK(w->alive(a1));
     CHECK(!w->parent(a1));
     w->set_parent(a1, b);
     w->destroy(root);
-    CHECK(!w->alive(b));
-    CHECK(!w->alive(a1));
+    CHECK(w->alive(b));
+    CHECK(!w->parent(b));
+    CHECK(w->parent(a1) == b);
 }
 
-TEST_CASE("copy: a subtree with fresh ids and remapped internal references") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("copy: a subtree with fresh ids and remapped internal references") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     Id outside = w->create();
     Id root = w->create();
     Id x = w->create(root), y = w->create(root);
     w->set(root, t::Pos{5, 6});
     w->set(x, t::Link{y, {outside, root}});
     w->set(y, t::Selected{7});
+    w->set(y, ElementRef{0, x});
+    w->set(root, ElementRef{9, x});
     Id c = w->copy(root, Id{});
     REQUIRE(w->alive(c));
     CHECK(w->get<t::Pos>(c)->x == 5);
@@ -149,24 +155,159 @@ TEST_CASE("copy: a subtree with fresh ids and remapped internal references") {
     CHECK(l->more[0] == outside);
     CHECK(l->more[1] == c);
     CHECK(w->get<t::Selected>(cy)->by == 7);
+    CHECK(w->get<ElementRef>(cy)->id == cx);
+    CHECK(w->get<ElementRef>(c)->board == 9);
+    CHECK(w->get<ElementRef>(c)->id == x);
 }
 
-TEST_CASE("pages: records of deleted elements are freed") {
+TEST_CASE("records: one table per device indexed by counter, grown in segments that never move; dead ranges are released") {
     auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();
     std::vector<Id> ids;
     for (int i = 0; i < 20000; ++i) ids.push_back(w->create());
     s.drain_log([](const StructOp&) {});
-    size_t used = s.arena->used();
+    CHECK(s.loc(ids[10]) == s.devices[0].loc[0] + ids[10].counter());
+    CHECK(s.loc(ids[5000]) == s.devices[0].loc[1] + (ids[5000].counter() - kRangeIds));
+    Loc* early = s.loc(ids[10]);
+    for (int i = 0; i < 40000; ++i) w->destroy(w->create());
+    CHECK(s.loc(ids[10]) == early);
+    size_t discarded = s.arena->discarded();
     for (Id e : ids) w->destroy(e);
     s.drain_log([](const StructOp&) {});
-    CHECK(s.arena->used() < used);
-    CHECK(!s.loc(ids[10]));
+    CHECK(s.arena->discarded() > discarded);
+    CHECK(!w->alive(ids[10]));
     CHECK(!w->alive(ids.back()));
+    Id late(0, ids[5].counter());
+    CHECK(s.create_with_id(late));
+    CHECK(w->alive(late));
+    CHECK(w->create().counter() > ids.back().counter());
 }
 
-TEST_CASE("model check: random operations agree with a reference model") {
-    auto w = World::create(0, size_t(2) << 30);
+TEST_CASE("records: an iPad's hashed index holds scattered ids from many devices in memory that follows what it holds") {
+    auto w = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    Store& s = w->store();
+    w->type<t::Pos>();
+    w->type<t::Selected>();
+    size_t before = s.arena->used();
+    std::vector<Id> ids;
+    for (uint16_t d = 1; d <= 40; ++d)
+        for (uint64_t k = 1; k <= 50; ++k) ids.push_back(Id(d, k * 1000003ull * d));
+    for (Id id : ids) {
+        REQUIRE(s.create_with_id(id));
+        w->set(id, t::Pos{float(id.counter() % 97), 1});
+        w->set(id, t::Selected{uint32_t(id.device())});
+    }
+    s.drain_log([](const StructOp&) {});
+    s.drain_changes([](Id, TypeId, const void*) {});
+    CHECK(s.arena->used() - before < (size_t(1) << 20));
+    for (Id id : ids) {
+        REQUIRE(w->alive(id));
+        CHECK(w->get<t::Pos>(id)->x == float(id.counter() % 97));
+        CHECK(w->get<t::Selected>(id)->by == id.device());
+    }
+    for (size_t i = 0; i < ids.size(); i += 2) w->destroy(ids[i]);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        CHECK(w->alive(ids[i]) == (i % 2 == 1));
+        CHECK(w->has<t::Selected>(ids[i]) == (i % 2 == 1));
+    }
+    for (size_t i = 1; i < ids.size(); i += 2) w->destroy(ids[i]);
+    CHECK(s.records.count == 0);
+    CHECK(s.records.cap <= 64);
+    CHECK(s.pools[size_t(s.meta[w->type<t::Selected>()].pool)].hashed.count == 0);
+}
+
+INDEX_CASE("changes: collecting a few changes among many rows finds exactly those") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    Store& s = w->store();
+    std::vector<Id> ids;
+    for (int i = 0; i < 100000; ++i) {
+        ids.push_back(w->create());
+        w->set(ids.back(), t::Pos{float(i), 0});
+    }
+    s.drain_changes([](Id, TypeId, const void*) {});
+    for (int i : {3, 70000, 99999}) w->write<t::Pos>(ids[size_t(i)])->x = -1;
+    std::set<uint64_t> seen;
+    s.drain_changes([&](Id id, TypeId, const void*) { seen.insert(id.v); });
+    CHECK(seen == std::set<uint64_t>{ids[3].v, ids[70000].v, ids[99999].v});
+    seen.clear();
+    s.drain_changes([&](Id id, TypeId, const void*) { seen.insert(id.v); });
+    CHECK(seen.empty());
+}
+
+INDEX_CASE("types: a new layout under a used name converts existing values by field name") {
+    struct PosV1 {
+        float x, y;
+    };
+    auto w = World::create(0, size_t(1) << 30, ix);
+    TypeDesc v1;
+    v1.name = "t::Shape";
+    v1.size = 8;
+    v1.align = 4;
+    v1.fields = {{"x", 0, 4, 1, Scalar::F32}, {"y", 4, 4, 1, Scalar::F32}};
+    TypeId a = w->component(v1);
+    Id e = w->create();
+    PosV1 val{3, 4};
+    w->store().add(e, a, &val);
+    TypeDesc v2;
+    v2.name = "t::Shape";
+    v2.size = 16;
+    v2.align = 8;
+    v2.fields = {{"y", 0, 8, 1, Scalar::F64}, {"z", 8, 4, 1, Scalar::F32}};
+    double defaults_y = 0;
+    float defaults_z = 9;
+    v2.defaults.resize(16);
+    std::memcpy(v2.defaults.data(), &defaults_y, 8);
+    std::memcpy(v2.defaults.data() + 8, &defaults_z, 4);
+    TypeId b = w->component(v2);
+    REQUIRE(b != a);
+    CHECK(w->store().type(b).version == 2);
+    CHECK(!w->store().has(e, a));
+    REQUIRE(w->store().has(e, b));
+    double y;
+    float z;
+    std::memcpy(&y, w->store().get(e, b), 8);
+    std::memcpy(&z, static_cast<const std::byte*>(w->store().get(e, b)) + 8, 4);
+    CHECK(y == 4);
+    CHECK(z == 9);
+
+    TypeDesc bad;
+    bad.name = "t::Shape";
+    bad.size = 8;
+    bad.align = 8;
+    bad.fields = {{"y", 0, 8, 1, Scalar::Id}};
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    CHECK(w->component(bad) == kUnboundType);
+    CHECK(errors.size() == 1);
+    CHECK(w->store().has(e, b));
+    CHECK(w->store().find_type("t::Shape") == b);
+    CHECK(w->store().type(b).next_version == kNoType);
+    CHECK(w->component(bad) == kUnboundType);
+    CHECK(w->store().find_type("t::Shape") == b);
+    CHECK(errors.size() == 2);
+
+    auto follower = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    follower->follow_registry(true);
+    follower->store().wire_mapped = true;
+    follower->on_error = [&](const std::string& m) { errors.push_back(m); };
+    CHECK(follower->type<t::Pos>() == kUnboundType);
+    Id f = follower->create();
+    follower->set(f, t::Pos{1, 2});
+    CHECK(!follower->get<t::Pos>(f));
+    CHECK(errors.size() == 3);
+    TypeId pos = follower->store().register_type(describe<t::Pos>());
+    follower->store().map_wire(pos, 7);
+    CHECK(follower->type<t::Pos>() == kUnboundType);
+    follower->rebind_types();
+    CHECK(follower->type<t::Pos>() == pos);
+    follower->set(f, t::Pos{1, 2});
+    CHECK(follower->get<t::Pos>(f)->y == 2);
+    CHECK(follower->store().to_wire(pos) == 7);
+    CHECK(follower->store().from_wire(7) == pos);
+}
+
+INDEX_CASE("model check: random operations agree with a reference model") {
+    auto w = World::create(0, size_t(2) << 30, ix);
     Store& s = w->store();
     std::mt19937_64 rng(42);
     struct Ref {

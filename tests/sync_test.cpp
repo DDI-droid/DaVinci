@@ -4,6 +4,8 @@
 #include <chrono>
 #include <thread>
 
+#include "davinci/bulk.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
@@ -49,7 +51,7 @@ struct Rig {
         node->component<st::Shape>(Storage::Table);
         for (int i = 0; i < n; ++i) {
             Device d;
-            d.world = World::create(0, size_t(1) << 30);
+            d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
             d.client = std::make_unique<Client>(*d.world, 1000 + uint64_t(i), timing);
             ipads.push_back(std::move(d));
             connect(i);
@@ -79,7 +81,7 @@ TEST_CASE("sync: iPads join, get device numbers, viewers, and the board") {
     rig.node->set(early, st::Ball{{1, 2}});
     rig.run(1);
     Device d;
-    d.world = World::create(0, size_t(1) << 30);
+    d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
     d.client = std::make_unique<Client>(*d.world, 7, rig.timing);
     rig.ipads.push_back(std::move(d));
     rig.connect(0);
@@ -264,22 +266,39 @@ TEST_CASE("sync: payloads go up before the writes that use them, come down on de
     rig.server->payload_grace = 4;
     std::vector<float> outline(1000);
     for (size_t i = 0; i < outline.size(); ++i) outline[i] = float(i) * 0.5f;
-    Hash128 h = rig.cl(0).payloads.put(outline.data(), outline.size() * sizeof(float));
+    Hash128 h = rig.ip(0).payloads().put(outline.data(), outline.size() * sizeof(float));
     Id s = rig.ip(0).create();
     rig.ip(0).set(s, st::Shape{h});
     rig.run(6);
-    REQUIRE(rig.server->payloads.get(h));
-    CHECK(rig.server->payloads.refs(h) == 1);
+    REQUIRE(rig.node->payloads().get(h));
+    CHECK(rig.node->payloads().refs(h) == 1);
     REQUIRE(rig.ip(1).alive(s));
-    CHECK(!rig.cl(1).payloads.get(h));
+    CHECK(!rig.ip(1).payloads().get(h));
     rig.cl(1).want(rig.ip(1).get<st::Shape>(s)->outline);
     rig.run(4);
-    REQUIRE(rig.cl(1).payloads.get(h));
-    CHECK(rig.cl(1).payloads.get(h)->size() == outline.size() * sizeof(float));
+    REQUIRE(rig.ip(1).payloads().get(h));
+    CHECK(rig.ip(1).payloads().get(h)->size() == outline.size() * sizeof(float));
     rig.ip(0).destroy(s);
     rig.run(20);
-    CHECK(rig.server->payloads.refs(h) == 0);
-    CHECK(!rig.server->payloads.get(h));
+    CHECK(rig.node->payloads().refs(h) == 0);
+    CHECK(!rig.node->payloads().get(h));
+}
+
+TEST_CASE("sync: bulk column writes on the node reach the iPads") {
+    Rig rig(1);
+    std::vector<Id> balls;
+    for (int i = 0; i < 200; ++i) {
+        balls.push_back(rig.node->create());
+        rig.node->set(balls.back(), st::Ball{{float(i), 0}});
+    }
+    rig.run(8);
+    REQUIRE(rig.ip(0).alive(balls[150]));
+    rig.node->query<st::Ball>().each_chunk([](size_t n, const Id*, st::Ball* b) {
+        bulk::add_s({&b[0].pos.y, n, sizeof(st::Ball) / sizeof(float)}, 5);
+    });
+    rig.run(8);
+    CHECK(rig.ip(0).get<st::Ball>(balls[150])->pos.y == 5);
+    CHECK(rig.ip(0).get<st::Ball>(balls[150])->pos.x == 150);
 }
 
 TEST_CASE("sync: an iPad joins over TCP") {
@@ -290,7 +309,7 @@ TEST_CASE("sync: an iPad joins over TCP") {
     node->set(ball, st::Ball{{4, 2}});
     auto listener = TcpListener::listen(0);
     REQUIRE(listener);
-    auto ipad = World::create(0, size_t(1) << 30);
+    auto ipad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
     Client client(*ipad, 99, Timing{60, 2, 2});
     auto link = tcp_connect("127.0.0.1", listener->port());
     REQUIRE(link);
@@ -330,4 +349,67 @@ TEST_CASE("sync: presence lives only while its iPad is connected; live sync outr
     rig.run(4);
     CHECK(!rig.node->alive(pen));
     CHECK(!rig.ip(1).alive(pen));
+}
+
+TEST_CASE("sync: a relaunched iPad never hands out an id it used before") {
+    Rig rig(1);
+    Id last;
+    for (int i = 0; i < 5; ++i) last = rig.ip(0).create();
+    rig.run(4);
+    rig.ip(0).destroy(last);
+    rig.run(4);
+    rig.ipads[0].client.reset();
+    rig.ipads[0].world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    rig.ipads[0].client = std::make_unique<Client>(*rig.ipads[0].world, 1000, rig.timing);
+    rig.connect(0);
+    rig.run(6);
+    REQUIRE(rig.cl(0).joined());
+    Id fresh = rig.ip(0).create();
+    CHECK(fresh.device() == last.device());
+    CHECK(fresh.counter() > last.counter());
+}
+
+TEST_CASE("sync: a reshaped type is converted by each owner, and every copy ends on the new layout") {
+    Rig rig(1);
+    TypeDesc v1;
+    v1.name = "t::Gauge";
+    v1.size = 4;
+    v1.align = 4;
+    v1.fields = {{"x", 0, 4, 1, Scalar::F32}};
+    TypeId n1 = rig.node->component(v1);
+    rig.run(4);
+    World& ip = rig.ip(0);
+    TypeId i1 = ip.store().find_type("t::Gauge");
+    REQUIRE(i1 != kNoType);
+    Id theirs = ip.create();
+    float a = 3, b = 5;
+    ip.store().add(theirs, i1, &a);
+    Id ours = rig.node->create();
+    rig.node->store().add(ours, n1, &b);
+    rig.run(6);
+    REQUIRE(rig.node->alive(theirs));
+    REQUIRE(ip.alive(ours));
+    TypeDesc v2;
+    v2.name = "t::Gauge";
+    v2.size = 16;
+    v2.align = 8;
+    v2.fields = {{"x", 0, 8, 1, Scalar::F64}, {"z", 8, 4, 1, Scalar::F32}};
+    TypeId n2 = rig.node->component(v2);
+    REQUIRE(n2 != n1);
+    CHECK(rig.node->store().has(ours, n2));
+    CHECK(rig.node->store().has(theirs, n1));
+    rig.run(8);
+    for (World* w : {rig.node.get(), &ip}) {
+        TypeId t2 = w->store().find_type("t::Gauge"), t1 = w == &ip ? i1 : n1;
+        REQUIRE(t2 != t1);
+        double x = 0;
+        for (Id e : {theirs, ours}) {
+            REQUIRE(w->store().has(e, t2));
+            CHECK(!w->store().has(e, t1));
+        }
+        std::memcpy(&x, w->store().get(theirs, t2), 8);
+        CHECK(x == 3);
+        std::memcpy(&x, w->store().get(ours, t2), 8);
+        CHECK(x == 5);
+    }
 }

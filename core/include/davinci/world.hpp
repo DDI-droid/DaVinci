@@ -33,8 +33,8 @@ template <class T> struct ComponentTraits {
 // Write access that marks the component changed when it is written through.
 template <class T> class Mut {
 public:
-    Mut(T* p, uint64_t* word, uint64_t bit, uint32_t* col_flag, uint32_t* table_flag, uint32_t* any)
-        : p_(p), word_(word), bit_(bit), col_flag_(col_flag), table_flag_(table_flag), any_(any) {}
+    Mut(T* p, uint64_t* bits, uint64_t* summary, uint32_t index, uint32_t* col_flag, uint32_t* table_flag, uint32_t* any)
+        : p_(p), bits_(bits), summary_(summary), index_(index), col_flag_(col_flag), table_flag_(table_flag), any_(any) {}
     T* operator->() const {
         touch();
         return p_;
@@ -47,20 +47,30 @@ public:
 
 private:
     void touch() const {
-        *word_ |= bit_;
+        mark_bit(bits_, summary_, index_);
         *col_flag_ = 1;
         if (table_flag_) *table_flag_ = 1;
         *any_ = 1;
     }
     T* p_;
-    uint64_t* word_;
-    uint64_t bit_;
+    uint64_t* bits_;
+    uint64_t* summary_;
+    uint32_t index_;
     uint32_t* col_flag_;
     uint32_t* table_flag_;
     uint32_t* any_;
 };
 
 class World;
+class Payloads;
+
+// What a C++ type resolves to when this world cannot bind it; reads find nothing and writes are reported.
+constexpr TypeId kUnboundType = kNoType - 1;
+
+// Raised for each child of a deleted element, on every device that applies the delete.
+struct ParentGone {
+    Id parent;
+};
 
 struct Change {
     Id id;
@@ -107,6 +117,8 @@ public:
     template <class F> void each(F&& f);
     // f(Id, Mut<T> or const T&...). Only components written through Mut are marked changed.
     template <class F> void each_tracked(F&& f);
+    // f(n, ids, T*...) once per table, for bulk operations over whole columns; non-const columns are marked changed.
+    template <class F> void each_chunk(F&& f);
 
 private:
     friend class World;
@@ -121,8 +133,8 @@ class World {
 public:
     static constexpr size_t kDefaultReserve = size_t(64) << 30;
 
-    // A world with its own private arena (the iPad, tests, tools).
-    static std::unique_ptr<World> create(uint16_t device, size_t reserve = kDefaultReserve);
+    // A world with its own private arena; an iPad's world uses RecordIndex::Hashed, since it holds part of the board.
+    static std::unique_ptr<World> create(uint16_t device, size_t reserve = kDefaultReserve, RecordIndex index = RecordIndex::Dense);
     // A world over an existing store (the node's shared worlds).
     explicit World(Store* s);
     ~World();
@@ -131,6 +143,8 @@ public:
 
     Store& store() { return *s_; }
     const Store& store() const { return *s_; }
+    // Heavy data by content hash, one store per world.
+    Payloads& payloads();
     uint16_t device() const { return s_->device; }
     uint64_t step_number() const { return s_->step; }
 
@@ -142,8 +156,13 @@ public:
     bool follows_registry() const { return follows_registry_; }
     // Forgets cached type numbers, after the registry is replaced.
     void reset_types() { slots_.clear(); }
+    // Types this world could not bind are looked up again, after the registry grows.
+    void rebind_types();
+    // Converts this device's values of an older layout to a newer one by field name; false if any cannot convert.
+    bool convert_owned(TypeId from, TypeId to);
 
     Id create(Id parent = {});
+    // Deletes the element; each child is orphaned and gets a ParentGone event.
     void destroy(Id id);
     bool alive(Id id) const { return s_->alive(id); }
     template <class T> void set(Id id, const T& v) { set_raw(id, type<T>(), &v); }
@@ -174,22 +193,30 @@ public:
     void replace_system(const std::string& name, SystemFn fn);
     void enable_system(const std::string& name, bool on);
     bool has_system(const std::string& name) const;
+    // Runs a named system now, as its author.
+    void run_system(const std::string& name);
 
     using ObserverFn = std::function<void(World&, Id, const void*)>;
     // f(World&, Id, const E&) for each event of type E emitted this step.
     template <class E, class F> void on(F&& fn, Author author = {}) {
-        on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author});
+        on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, {}});
     }
+    // A named observer, which code can remove (and so replace) by name.
+    template <class E, class F> void on(const std::string& name, F&& fn, Author author = {}) {
+        on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, name});
+    }
+    void remove_observer(const std::string& name);
+    bool has_observer(const std::string& name) const;
     template <class E> void emit(Id id, const E& e) { emit_raw(type<E>(), id, &e, sizeof(E)); }
     // f(World&, Id) when an element gains or loses T; f(World&, Id, const T&) when T changes.
     template <class T, class F> void on_add(F&& fn, Author author = {}) {
-        on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author});
+        on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
     }
     template <class T, class F> void on_remove(F&& fn, Author author = {}) {
-        on_remove_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author});
+        on_remove_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
     }
     template <class T, class F> void on_set(F&& fn, Author author = {}) {
-        on_set_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const T*>(d)); }, author});
+        on_set_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const T*>(d)); }, author, {}});
     }
     void emit_raw(TypeId t, Id id, const void* data, size_t size);
 
@@ -211,12 +238,18 @@ public:
     void step();
     void dispatch() { dispatch_observers(); }
     void collect(Author author);
+    // This step's changes and structural ops so far, pending ones collected first.
+    std::span<const Change> step_changes();
+    std::span<const LoggedOp> step_ops();
     void flush() {
         if (!cmds_.empty() && !iterating_) apply_commands();
     }
     bool iterating() const { return iterating_ > 0; }
     Author author() const { return author_; }
     void set_author(Author a) { author_ = a; }
+    // Problems that are not fatal, such as a type this world cannot bind; the default prints them.
+    std::function<void(const std::string&)> on_error;
+    void report(const char* fmt, ...);
 
 private:
     template <class... Ts> friend class Query;
@@ -231,8 +264,9 @@ private:
     struct Observer {
         ObserverFn fn;
         Author author;
+        std::string name;
     };
-    enum class CmdKind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy };
+    enum class CmdKind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Reshape };
     struct Cmd {
         CmdKind kind;
         TypeId type;
@@ -240,8 +274,7 @@ private:
         uint32_t off, size;
         bool has_value;
     };
-    // Events are packed as header + payload (8-byte aligned). Handlers emit into events_ while events_work_ is read,
-    // so a payload never moves while a handler holds it.
+    // Events pack as header + 8-aligned payload; handlers emit into events_ while events_work_ is read.
     struct EventHdr {
         TypeId type;
         uint32_t size;
@@ -249,6 +282,7 @@ private:
     };
 
     TypeId resolve(uint32_t slot, TypeDesc (*describe_fn)());
+    bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     void apply_commands();
     void dispatch_observers();
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
@@ -256,11 +290,14 @@ private:
 
     Store* s_;
     Arena* owned_arena_ = nullptr;
+    std::unique_ptr<Payloads> payloads_;
+    TypeId t_parent_gone_ = kNoType;
     std::vector<TypeId> slots_;
     std::vector<std::shared_ptr<System>> systems_;
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
+    std::vector<std::vector<std::byte>> reshape_defaults_;
     std::vector<std::byte> events_, events_work_;
     std::vector<Change> changes_;
     std::vector<LoggedOp> ops_;
@@ -292,6 +329,7 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
     TypeDesc d = describe<T>({}, storage);
     d.flags |= flags;
     TypeId t = component(d);
+    if (t == kNoType) t = kUnboundType;
     uint32_t slot = detail::type_slot<T>();
     if (slot >= slots_.size()) slots_.resize(slot + 1, kNoType);
     slots_[slot] = t;
@@ -301,18 +339,16 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
 template <class T> Mut<T> World::write(Id id) {
     TypeId t = type<T>();
     Loc* r = s_->loc(id);
-    DV_CHECK(r && r->table && s_->has(id, t), "write: element has no %s", s_->type(t).name.p);
+    DV_CHECK(r && r->table && s_->has(id, t), "write: element has no %s", t < s_->meta.n ? s_->type(t).name.p : "unbound type");
     const TypeMeta m = s_->meta[t];
     if (m.pool >= 0) {
         Pool& p = s_->pools[m.pool];
-        int32_t slot = *s_->pool_slot(p, id, false);
-        return Mut<T>(reinterpret_cast<T*>(p.data + size_t(slot) * p.elem), &p.dirty[slot >> 6], uint64_t(1) << (slot & 63),
-                      &p.dirty_flag, nullptr, &s_->any_dirty);
+        int32_t slot = s_->pool_index(p, id);
+        return Mut<T>(reinterpret_cast<T*>(p.data + size_t(slot) * p.elem), p.dirty, p.summary, uint32_t(slot), &p.dirty_flag, nullptr, &s_->any_dirty);
     }
     Table& tb = s_->tables[r->table];
     Column& c = tb.cols[s_->col_index[size_t(r->table) * s_->stride + t]];
-    return Mut<T>(reinterpret_cast<T*>(c.data + size_t(r->row) * c.elem), &c.dirty[r->row >> 6], uint64_t(1) << (r->row & 63),
-                  &c.dirty_flag, &tb.dirty_flag, &s_->any_dirty);
+    return Mut<T>(reinterpret_cast<T*>(c.data + size_t(r->row) * c.elem), c.dirty, c.summary, r->row, &c.dirty_flag, &tb.dirty_flag, &s_->any_dirty);
 }
 
 template <class... Ts> Query<Ts...> World::query() {
@@ -320,7 +356,7 @@ template <class... Ts> Query<Ts...> World::query() {
     std::array<bool, sizeof...(Ts)> sparse{};
     std::vector<TypeId> table_req, sparse_req;
     for (size_t i = 0; i < ids.size(); ++i) {
-        sparse[i] = s_->meta[ids[i]].pool >= 0;
+        sparse[i] = ids[i] < s_->meta.n && s_->meta[ids[i]].pool >= 0;
         (sparse[i] ? sparse_req : table_req).push_back(ids[i]);
     }
     return Query<Ts...>(this, std::move(table_req), std::move(sparse_req), ids, sparse);
@@ -328,7 +364,7 @@ template <class... Ts> Query<Ts...> World::query() {
 
 template <class... Ts> template <class X> Query<Ts...>& Query<Ts...>::without() {
     TypeId t = w_->type<X>();
-    (w_->s_->meta[t].pool >= 0 ? sparse_excl_ : table_excl_).push_back(t);
+    (t < w_->s_->meta.n && w_->s_->meta[t].pool >= 0 ? sparse_excl_ : table_excl_).push_back(t);
     matched_.clear();
     seen_ = 0;
     return *this;
@@ -336,6 +372,37 @@ template <class... Ts> template <class X> Query<Ts...>& Query<Ts...>::without() 
 
 template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) { run<false>(std::forward<F>(f)); }
 template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f) { run<true>(std::forward<F>(f)); }
+
+template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
+    DV_CHECK(sparse_req_.empty() && sparse_excl_.empty(), "each_chunk: every component must be stored in tables");
+    refresh();
+    Store& s = *w_->s_;
+    struct Iterating {
+        World* w;
+        explicit Iterating(World* w) : w(w) { ++w->iterating_; }
+        ~Iterating() {
+            if (--w->iterating_ == 0) w->flush();
+        }
+    } guard(w_);
+    constexpr std::array<bool, N> writable{!std::is_const_v<Ts>...};
+    for (uint32_t ti : matched_) {
+        Table& tb = s.tables[ti];
+        uint32_t rows = tb.rows;
+        if (!rows) continue;
+        std::array<Column*, N> cols{};
+        for (size_t k = 0; k < N; ++k) cols[k] = &tb.cols[s.col_index[size_t(ti) * s.stride + ids_[k]]];
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            f(size_t(rows), static_cast<const Id*>(tb.ids), reinterpret_cast<Ts*>(cols[I]->elem ? cols[I]->data : s.tag_dummy)...);
+        }(std::index_sequence_for<Ts...>{});
+        for (size_t k = 0; k < N; ++k) {
+            if (!writable[k] || !cols[k]->elem) continue;
+            mark_all(cols[k]->dirty, cols[k]->summary, rows);
+            cols[k]->dirty_flag = 1;
+            tb.dirty_flag = 1;
+            s.any_dirty = 1;
+        }
+    }
+}
 
 template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F&& f) {
     refresh();
@@ -369,10 +436,10 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                 ptr[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
                 continue;
             }
-            int32_t* sl = s.pool_slot(*pools[k], e, false);
-            if (!sl || *sl < 0) return;
-            slot[k] = *sl;
-            ptr[k] = pools[k]->elem ? pools[k]->data + size_t(*sl) * pools[k]->elem : tag;
+            int32_t sl = s.pool_index(*pools[k], e);
+            if (sl < 0) return;
+            slot[k] = sl;
+            ptr[k] = pools[k]->elem ? pools[k]->data + size_t(sl) * pools[k]->elem : tag;
         }
         [&]<size_t... I>(std::index_sequence<I...>) {
             if constexpr (Tracked) {
@@ -382,12 +449,10 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                         return static_cast<const T&>(*reinterpret_cast<T*>(ptr[K]));
                     } else if (sparse_[K]) {
                         Pool* p = pools[K];
-                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), &p->dirty[slot[K] >> 6], uint64_t(1) << (slot[K] & 63), &p->dirty_flag,
-                                      nullptr, &s.any_dirty);
+                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), p->dirty, p->summary, uint32_t(slot[K]), &p->dirty_flag, nullptr, &s.any_dirty);
                     } else {
                         Column* c = cols[K];
-                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), &c->dirty[row >> 6], uint64_t(1) << (row & 63), &c->dirty_flag,
-                                      &tb.dirty_flag, &s.any_dirty);
+                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), c->dirty, c->summary, row, &c->dirty_flag, &tb.dirty_flag, &s.any_dirty);
                     }
                 };
                 f(e, arg(std::integral_constant<size_t, I>{})...);
@@ -396,11 +461,11 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                 for (size_t k = 0; k < N; ++k) {
                     if (!writable[k]) continue;
                     if (sparse_[k] && pools[k]->elem) {
-                        set_bit(pools[k]->dirty, uint32_t(slot[k]));
+                        mark_bit(pools[k]->dirty, pools[k]->summary, uint32_t(slot[k]));
                         pools[k]->dirty_flag = 1;
                         s.any_dirty = 1;
                     } else if (!sparse_[k] && check_sparse && cols[k]->elem) {
-                        set_bit(cols[k]->dirty, row);
+                        mark_bit(cols[k]->dirty, cols[k]->summary, row);
                         cols[k]->dirty_flag = 1;
                         tb.dirty_flag = 1;
                         s.any_dirty = 1;
@@ -441,9 +506,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                 for (size_t k = 0; k < N && !check_sparse; ++k) {
                     if (!writable[k] || sparse_[k] || !cols[k]->elem) continue;
                     Column* c = cols[k];
-                    uint32_t full = rows / 64;
-                    for (uint32_t i = 0; i < full; ++i) c->dirty[i] = ~uint64_t(0);
-                    if (rows & 63) c->dirty[full] |= (uint64_t(1) << (rows & 63)) - 1;
+                    mark_all(c->dirty, c->summary, rows);
                     c->dirty_flag = 1;
                     tb.dirty_flag = 1;
                     s.any_dirty = 1;
@@ -454,3 +517,5 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
 }
 
 } // namespace dv
+
+DV_FIELDS(dv::ParentGone, parent)

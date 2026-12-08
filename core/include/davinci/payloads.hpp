@@ -1,5 +1,7 @@
 #pragma once
+#include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "davinci/world.hpp"
@@ -37,6 +39,8 @@ public:
 
     Hash128 put(const void* data, size_t n, uint64_t step = 0);
     const std::vector<std::byte>* get(Hash128 h) const;
+    // The same bytes as get, shareable with other threads; payload bytes never change once stored.
+    std::shared_ptr<const std::vector<std::byte>> share(Hash128 h) const;
     // Like get, but loads from `backing` (such as the board's payload files) when the payload is not in memory.
     const std::vector<std::byte>* fetch(Hash128 h, uint64_t step = 0);
     std::function<bool(Hash128, std::vector<std::byte>&)> backing;
@@ -46,23 +50,25 @@ public:
     size_t count() const { return map_.size(); }
     size_t bytes() const { return bytes_; }
 
-    // Keeps reference counts in step with every component that has Hash128 fields.
+    // Counts every reference the world holds now, then keeps the counts in step with its changes.
     void track(World& w);
-    // Frees payloads nothing refers to, that are not pinned and have not been touched for `grace` steps.
+    // Frees unpinned payloads nothing has referred to for `grace` steps; visits only those without references.
     size_t sweep(uint64_t step, uint64_t grace);
 
 private:
     struct Entry {
-        std::vector<std::byte> data;
+        std::shared_ptr<const std::vector<std::byte>> data;
         uint32_t refs = 0;
         bool pinned = false, stored = false;
         uint64_t touched = 0;
     };
     void ref(Hash128 h, int delta, uint64_t step);
+    void refresh(Store& s, Id id, TypeId t, uint64_t step);
     void observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops);
 
     std::unordered_map<Hash128, Entry, Hash128Hash> map_;
     std::unordered_map<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
+    std::unordered_set<Hash128, Hash128Hash> unreferenced_;
     std::vector<uint8_t> has_hash_fields_;
     size_t bytes_ = 0;
     World* tracked_ = nullptr;

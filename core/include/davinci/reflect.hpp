@@ -22,8 +22,7 @@ template <class T> struct HasReflect<T, std::void_t<decltype(Reflect<T>::name)>>
 
 namespace detail {
 
-// Integers are classified by size and signedness, so `long` and `long long` mean the same on every platform; plain
-// char is always I8 because its signedness differs between ARM Linux and Apple.
+// Integers classify by size and signedness so every platform agrees; plain char is always I8.
 template <class F> constexpr Scalar scalar_of() {
     if constexpr (std::is_same_v<F, float>) return Scalar::F32;
     else if constexpr (std::is_same_v<F, double>) return Scalar::F64;

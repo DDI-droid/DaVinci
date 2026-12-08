@@ -1,9 +1,14 @@
 #include <doctest/doctest.h>
 #include <unistd.h>
 
+#include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <random>
 
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/freehand.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
 #include "davinci/sync_client.hpp"
 #include "test_components.hpp"
@@ -24,6 +29,19 @@ struct TempDir {
 struct Shape {
     Hash128 outline;
 };
+
+std::string newest_journal(const std::string& dir) {
+    std::string out;
+    for (auto& f : std::filesystem::directory_iterator(dir))
+        if (f.path().filename().string().rfind("journal-", 0) == 0 && f.path().string() > out) out = f.path();
+    return out;
+}
+
+size_t count_files(const std::string& dir, const char* prefix) {
+    size_t n = 0;
+    for (auto& e : std::filesystem::directory_iterator(dir)) n += e.path().filename().string().rfind(prefix, 0) == 0;
+    return n;
+}
 
 // Every saved component of every element, as bytes, keyed by id and type.
 std::map<std::pair<uint64_t, TypeId>, std::vector<std::byte>> contents(World& w) {
@@ -50,9 +68,9 @@ TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
     TempDir dir;
     auto w = World::create(0, size_t(1) << 30);
     register_framework(*w);
-    Payloads payloads;
+    Payloads& payloads = w->payloads();
     {
-        save::Saver saver(*w, dir.path, 77, save::Config{25, 2, 10}, &payloads);
+        save::Saver saver(*w, dir.path, 77, save::Config{25, 2, 10});
         std::mt19937 rng(9);
         std::vector<Id> ids;
         for (int step = 0; step < 120; ++step) {
@@ -97,6 +115,48 @@ TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
     size_t snaps = 0;
     for (auto& e : std::filesystem::directory_iterator(dir.path)) snaps += e.path().filename().string().rfind("snap-", 0) == 0;
     CHECK(snaps == 3);
+}
+
+TEST_CASE("save: ids and device numbers are never handed out twice, even after a restart") {
+    TempDir dir;
+    auto w = World::create(0, size_t(1) << 30);
+    Id gone;
+    {
+        save::Saver saver(*w, dir.path, 5, save::Config{3, 2, 1});
+        for (int i = 0; i < 10; ++i) w->create();
+        gone = w->create();
+        w->step();
+        w->destroy(gone);
+        w->store().next_device = 12;
+        for (int i = 0; i < 6; ++i) w->step();
+        saver.flush();
+    }
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    CHECK(!l.world->alive(gone));
+    CHECK(l.world->create().counter() > gone.counter());
+    CHECK(l.world->store().next_device == 12);
+}
+
+TEST_CASE("save: payload files that no kept snapshot or journal refers to are deleted") {
+    TempDir dir;
+    auto w = World::create(0, size_t(1) << 30);
+    Hash128 old_h, new_h;
+    {
+        save::Saver saver(*w, dir.path, 6, save::Config{5, 1, 1});
+        Id e = w->create();
+        float a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8};
+        old_h = w->payloads().put(a, sizeof(a));
+        w->set(e, Shape{old_h});
+        w->step();
+        new_h = w->payloads().put(b, sizeof(b));
+        w->set(e, Shape{new_h});
+        for (int i = 0; i < 30; ++i) w->step();
+        saver.flush();
+    }
+    std::vector<std::byte> bytes;
+    CHECK(!save::load_payload(dir.path, old_h, bytes));
+    CHECK(save::load_payload(dir.path, new_h, bytes));
 }
 
 TEST_CASE("save: a torn last record from a crash is ignored") {
@@ -173,13 +233,13 @@ TEST_CASE("save: history records who changed what at which step") {
 TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
     TempDir dir;
     sync::Timing timing{60, 2, 2};
-    auto ipad = World::create(0, size_t(1) << 30);
+    auto ipad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
     sync::Client client(*ipad, 5, timing);
     Id ball, mine;
     {
         auto node = World::create(0, size_t(1) << 30);
         sync::Server server(*node, 9, timing);
-        save::Saver saver(*node, dir.path, 9, save::Config{}, &server.payloads);
+        save::Saver saver(*node, dir.path, 9);
         ball = node->create();
         node->set(ball, t::Pos{3, 3});
         auto [a, b] = sync::loop_pair();
@@ -217,4 +277,110 @@ TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
     CHECK(l.world->alive(ball));
     CHECK(ipad->alive(ball));
     CHECK(l.world->get<t::Pos>(mine)->x == 9);
+}
+
+TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on restart; later history and snapshots continue") {
+    TempDir dir;
+    auto w = World::create(0, size_t(1) << 30);
+    Id e = w->create();
+    {
+        save::Saver saver(*w, dir.path, 4, save::Config{5, 3, 1});
+        for (int i = 0; i < 10; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+    }
+    std::string torn = newest_journal(dir.path);
+    {
+        std::FILE* f = std::fopen(torn.c_str(), "ab");
+        uint32_t len = 4000;
+        std::fwrite(&len, 4, 1, f);
+        std::fwrite("partial", 7, 1, f);
+        std::fclose(f);
+    }
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    uint64_t resumed = l.step;
+    size_t snaps_before = count_files(dir.path, "snap-");
+    {
+        save::Saver saver(*l.world, dir.path, 4, save::Config{5, 3, 1});
+        for (int i = 0; i < 12; ++i) {
+            l.world->set(e, t::Pos{float(100 + i), 0});
+            l.world->step();
+        }
+        saver.flush();
+    }
+    save::Loaded again = save::load(dir.path);
+    REQUIRE(again.world);
+    CHECK(again.step == resumed + 12);
+    CHECK(again.world->get<t::Pos>(e)->x == 111);
+    CHECK(count_files(dir.path, "snap-") > snaps_before - 1);
+    size_t records = 0;
+    save::history(dir.path, resumed + 1, resumed + 12, [&](const save::Record&) { ++records; });
+    CHECK(records == 12);
+}
+
+TEST_CASE("save: payload collection deletes nothing while a kept journal cannot be read in full") {
+    TempDir dir;
+    auto w = World::create(0, size_t(1) << 30);
+    std::string orphan = dir.path + "/payloads/00000000000000010000000000000002";
+    {
+        save::Saver saver(*w, dir.path, 8, save::Config{5, 3, 1});
+        Id e = w->create();
+        for (int i = 0; i < 12; ++i) {
+            w->set(e, t::Pos{float(i), 1});
+            w->step();
+        }
+        saver.flush();
+        std::string oldest = dir.path + "/journal-00000000000000000000.dvj";
+        REQUIRE(std::filesystem::exists(oldest));
+        {
+            std::FILE* f = std::fopen(oldest.c_str(), "r+b");
+            uint32_t junk = 0;
+            std::fwrite(&junk, 4, 1, f);
+            std::fclose(f);
+        }
+        std::FILE* f = std::fopen(orphan.c_str(), "wb");
+        std::fputs("nobody refers to this", f);
+        std::fclose(f);
+        for (int i = 0; i < 6; ++i) {
+            w->set(e, t::Pos{float(20 + i), 1});
+            w->step();
+        }
+        saver.flush();
+        CHECK(count_files(dir.path, "snap-") == 4);
+        CHECK(std::filesystem::exists(orphan));
+    }
+}
+
+TEST_CASE("ink: a stroke being drawn when its device stopped is finished from its saved samples on load") {
+    TempDir dir;
+    auto w = World::create(0, size_t(1) << 30);
+    board::Library lib(*w);
+    Id root = lib.open();
+    std::vector<Vec3> pts;
+    for (int i = 0; i < int(ink::kBlock) + 44; ++i) pts.push_back({float(i) * 2, 40 + 20 * std::sin(float(i) * 0.1f), 0.5f});
+    Id s;
+    {
+        save::Saver saver(*w, dir.path, 3);
+        s = ink::begin(*w, ink::Brush{}, Placement{}, root);
+        ink::add(*w, s, pts);
+        w->step();
+        w->step();
+        saver.flush();
+    }
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    l.world->payloads().backing = [&](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir.path, h, out); };
+    REQUIRE(l.world->alive(s));
+    CHECK(!l.world->has<ink::Input>(s));
+    board::Library again(*l.world);
+    again.open();
+    const ink::Stroke* st = l.world->get<ink::Stroke>(s);
+    REQUIRE(st);
+    CHECK(st->complete == 1);
+    CHECK(!l.world->has<ink::PenBlocks>(s));
+    Id expect = ink::create(*l.world, std::span<const Vec3>(pts.data(), ink::kBlock), ink::Brush{});
+    CHECK(st->outline == l.world->get<ink::Stroke>(expect)->outline);
 }

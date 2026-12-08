@@ -22,6 +22,7 @@ struct Server::Peer {
     std::unordered_map<uint64_t, uint64_t> live_due;
     std::vector<uint64_t> sums = std::vector<uint64_t>(kBuckets, 0);
     std::vector<uint8_t> dirty = std::vector<uint8_t>(kBuckets, 0);
+    std::unordered_set<Hash128, Hash128Hash> pushed;
 };
 
 namespace {
@@ -51,7 +52,7 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
         for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) index_.add(s_.tables[ti].ids[r]);
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
-    payloads.track(w_);
+    w_.payloads();
     hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
@@ -259,8 +260,7 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
             p.held.set(id, true);
         }
         w_.collect(as(p.device));
-        // Elements the device created and no longer has were deleted there; ones the node moved to it are re-sent,
-        // since the device may not have heard yet.
+        // Its own missing elements were deleted there; ones the node moved to it are re-sent in case it has not heard.
         std::vector<Id> stale, resend;
         index_.each(b, w_, [&](Id id) {
             if (owner_of(id) != p.device || std::find(got.begin(), got.end(), id) != got.end()) return;
@@ -310,7 +310,7 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     }
     case Msg::BlobWant: {
         Hash128 h{r.u64(), r.u64()};
-        if (const auto* data = payloads.fetch(h, w_.step_number()); data && !data->empty()) {
+        if (const auto* data = w_.payloads().fetch(h, w_.step_number()); data && !data->empty()) {
             p.out.begin(Msg::Blob);
             p.out.w.u64(h.lo);
             p.out.w.u64(h.hi);
@@ -322,7 +322,7 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     case Msg::Blob: {
         Hash128 h{r.u64(), r.u64()};
         auto [data, size] = r.bytes();
-        if (!r.failed() && content_hash(data, size) == h) payloads.put(data, size, w_.step_number());
+        if (!r.failed() && content_hash(data, size) == h) w_.payloads().put(data, size, w_.step_number());
         break;
     }
     default: break;
@@ -346,10 +346,10 @@ void Server::hello(Peer& p, Reader& r) {
             other->closed = true;
         }
     Id viewer;
-    uint16_t device = 0, top = 0;
+    uint16_t device = 0;
     std::vector<uint8_t> used(kMaxViewers, 0);
     w_.query<const Paired>().each([&](Id id, const Paired& pr) {
-        top = std::max(top, pr.device);
+        if (pr.device >= s_.next_device) s_.next_device = uint32_t(pr.device) + 1;
         if (pr.key == key) {
             viewer = id;
             device = pr.device;
@@ -358,7 +358,7 @@ void Server::hello(Peer& p, Reader& r) {
     w_.query<const Viewer>().each([&](Id, const Viewer& v) { used[v.slot % kMaxViewers] = 1; });
     bool fresh_pairing = !viewer;
     if (!viewer) {
-        device = uint16_t(top + 1);
+        device = uint16_t(s_.next_device++);
         uint16_t slot = 0;
         while (slot < kMaxViewers - 1 && used[slot]) ++slot;
         w_.set_author(as(device));
@@ -392,8 +392,10 @@ void Server::hello(Peer& p, Reader& r) {
     p.out.w.u64(label);
     p.out.w.id(viewer);
     p.out.w.u8(last_run == run_ ? 1 : 0);
+    p.out.w.u64(device < s_.devices.n ? s_.devices[device].next_counter : 1);
     p.out.end();
     for (TypeId t = 0; t < s_.type_count(); ++t) {
+        if (s_.type(t).flags & kTypeDead) continue;
         p.out.begin(Msg::TypeDef);
         write_typedef(s_, t, p.out.w);
         p.out.end();
@@ -407,8 +409,7 @@ void Server::hello(Peer& p, Reader& r) {
     }
 }
 
-// Everything the peer should hold, ancestors before children, as the state after step `label`. The hash sums of
-// what it holds from the node are built from the same pass, so nothing is rehashed later.
+// Everything the peer should hold after step `label`, ancestors first, hashing it in the same pass.
 void Server::send_snapshot(Peer& p, uint64_t label, bool include_own) {
     p.out.begin(Msg::StepBegin);
     p.out.w.u64(label);
@@ -474,11 +475,27 @@ void Server::hide_subtree(Peer& p, Id id) {
     }
 }
 
+// A changed payload reference brings its payload along, so the peer never draws a hash it cannot resolve.
+void Server::push_payloads(Peer& p, Id id, TypeId t) {
+    for_each_hash(s_, id, t, [&](Hash128 h) {
+        if (p.pushed.count(h)) return;
+        const auto* data = w_.payloads().get(h);
+        if (!data || data->empty()) return;
+        p.pushed.insert(h);
+        p.out.begin(Msg::Blob);
+        p.out.w.u64(h.lo);
+        p.out.w.u64(h.hi);
+        p.out.w.bytes(data->data(), data->size());
+        p.out.end();
+    });
+}
+
 void Server::send_set(Peer& p, Id id, TypeId t) {
     Id ov = override_for(id, p.slot);
     const void* v = ov ? s_.get(ov, t) : nullptr;
     if (!v) v = s_.get(id, t);
     if (!v) return;
+    push_payloads(p, ov && s_.get(ov, t) ? ov : id, t);
     p.out.begin(Msg::Set);
     p.out.w.id(id);
     p.out.w.u32(t);
@@ -500,8 +517,7 @@ void Server::fix_authority(Id id) {
     w_.collect(as(kNodeDevice));
 }
 
-// A write from a device that no longer owns the element (it moved while the write was in flight, or while the
-// device was offline) becomes a request to the current owner.
+// A write from a device that no longer owns the element becomes a request to the current owner.
 void Server::apply_op(Peer& p, Msg kind, Reader& r) {
     if (kind == Msg::Create) {
         Reader peek = r;
@@ -549,10 +565,19 @@ void Server::apply_op(Peer& p, Msg kind, Reader& r) {
         else route(p.device, 0, ReqOp::Remove, id, t, Id{}, nullptr, 0);
         return;
     }
-    auto [data, size] = r.bytes();
+    auto [bytes, size] = r.bytes();
     if (r.failed() || size != s_.meta[t].size) return;
-    if (a.device == p.device && a.number == number) s_.add(id, t, size ? data : nullptr);
-    else route(p.device, 0, ReqOp::Set, id, t, Id{}, data, size);
+    const void* v = bytes;
+    std::vector<std::byte> buf;
+    TypeId to = upgrade(s_, t, v, buf);
+    if (to == kNoType) {
+        w_.report("sync: a value of %s from device %u is in an old layout that cannot be converted; skipped", s_.type(t).name.p, p.device);
+        return;
+    }
+    auto* data = static_cast<const std::byte*>(v);
+    if (a.device != p.device || a.number != number) return route(p.device, 0, ReqOp::Set, id, to, Id{}, data, s_.meta[to].size);
+    if (to != t) s_.remove(id, t);
+    s_.add(id, to, s_.meta[to].size ? data : nullptr);
 }
 
 void Server::reply(uint16_t requester, uint64_t req, Status st) {
@@ -678,8 +703,7 @@ void Server::complete_move(Id id, uint16_t to) {
     moved_[id.v] = a;
 }
 
-// Runs between steps: the device is gone, so its presence goes, its pending moves and requests are answered, and
-// its connection element says so.
+// Between steps: a gone device loses its presence, its moves and requests are answered, its connection says so.
 void Server::cleanup(Peer& p) {
     p.closed = true;
     p.link->close();
@@ -773,11 +797,12 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     bool tick = steps_ % std::max<uint32_t>(1, timing_.state_ticks) == 0;
     bool summary = false;
     if (tick) summary = ++ticks_ % std::max<uint32_t>(1, timing_.summary_every) == 0;
-    if (summary) payloads.sweep(w_.step_number(), payload_grace);
+    if (summary) w_.payloads().sweep(w_.step_number(), payload_grace);
     for (auto& pp : peers_) {
         Peer& p = *pp;
         if (!p.live || p.closed || p.dead) continue;
         for (TypeId t = TypeId(p.types_sent); t < s_.type_count(); ++t) {
+            if (s_.type(t).flags & kTypeDead) continue;
             p.out.begin(Msg::TypeDef);
             write_typedef(s_, t, p.out.w);
             p.out.end();
@@ -791,8 +816,7 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     auth_prev_.clear();
 }
 
-// The owner of an element decides its state: the node never streams other writes to it, only requests (sent
-// separately) and authority changes, which always reach both the old and the new owner.
+// Owners get no writes for their elements, only requests and authority changes, which reach old and new owner.
 void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool tick, bool summary) {
     p.out.begin(Msg::StepBegin);
     p.out.w.u64(label);

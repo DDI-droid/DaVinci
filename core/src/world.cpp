@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "davinci/framework.hpp"
+#include "davinci/payloads.hpp"
+
 namespace dv {
 
 void fatal(const char* fmt, ...) {
@@ -24,19 +27,39 @@ uint32_t next_type_slot() {
 }
 } // namespace detail
 
-std::unique_ptr<World> World::create(uint16_t device, size_t reserve) {
+std::unique_ptr<World> World::create(uint16_t device, size_t reserve, RecordIndex index) {
     Arena* a = Arena::create_private(reserve);
-    Store* s = Store::create(a, device);
+    Store* s = Store::create(a, device, index);
     a->root = s;
     auto w = std::make_unique<World>(s);
     w->owned_arena_ = a;
     return w;
 }
 
-World::World(Store* s) : s_(s) {}
+World::World(Store* s) : s_(s) {
+    on_error = [](const std::string& m) { std::fprintf(stderr, "davinci: %s\n", m.c_str()); };
+}
 
 World::~World() {
+    payloads_.reset();
     if (owned_arena_) Arena::destroy(owned_arena_);
+}
+
+Payloads& World::payloads() {
+    if (!payloads_) {
+        payloads_ = std::make_unique<Payloads>();
+        payloads_->track(*this);
+    }
+    return *payloads_;
+}
+
+void World::report(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (on_error) on_error(buf);
 }
 
 // A lookup by C++ type finds the board's entry for that name and layout, whatever storage it was registered with.
@@ -44,17 +67,97 @@ TypeId World::resolve(uint32_t slot, TypeDesc (*describe_fn)()) {
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
     if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = component(d);
+    if (t == kNoType) t = kUnboundType;
     if (slot >= slots_.size()) slots_.resize(slot + 1, kNoType);
     slots_[slot] = t;
     return t;
 }
 
+// A new layout for a name already in use becomes the next version, and this device's values are converted to it.
 TypeId World::component(const TypeDesc& d) {
-    if (!follows_registry_) return s_->register_type(d);
-    TypeId t = s_->find_type(d.name);
-    DV_CHECK(t != kNoType, "type %s is not on this board (the node defines every type)", d.name.c_str());
-    DV_CHECK(s_->type(t).layout_hash == layout_hash(d), "type %s here differs from the board's version", d.name.c_str());
+    TypeId latest = s_->find_type(d.name);
+    if (follows_registry_ && !(d.flags & kTypeNoSync)) {
+        if (latest != kNoType && s_->type(latest).layout_hash == layout_hash(d)) return latest;
+        if (!s_->local_of.n) return kNoType;
+        if (latest == kNoType) report("type %s is not on this board; the node defines every synced type", d.name.c_str());
+        else report("type %s here differs from the board's; it is not bound", d.name.c_str());
+        return kNoType;
+    }
+    TypeId t = s_->register_type(d);
+    const TypeInfo& ti = s_->type(t);
+    if (ti.flags & kTypeDead) {
+        report("type %s: this layout could not be installed earlier; it is not bound", d.name.c_str());
+        return kUnboundType;
+    }
+    if (ti.flags & kTypeRetired) {
+        report("type %s v%u was replaced by a newer layout; values are not converted back", d.name.c_str(), ti.version);
+    } else if (latest != kNoType && t != latest && ti.layout_hash != s_->type(latest).layout_hash) {
+        if (iterating_) {
+            reshape_defaults_.push_back(d.defaults);
+            cmds_.push_back({CmdKind::Reshape, t, {}, {}, {}, latest, uint32_t(reshape_defaults_.size() - 1), false});
+        } else if (!reshape(latest, t, d.defaults)) {
+            return kUnboundType;
+        }
+    } else if (ti.storage != d.storage || (ti.flags & ~uint32_t(kTypeTag)) != (d.flags & ~uint32_t(kTypeTag))) {
+        report("type %s was registered earlier with other storage or flags; the earlier ones apply", d.name.c_str());
+    }
     return t;
+}
+
+void World::rebind_types() {
+    for (TypeId& t : slots_)
+        if (t == kUnboundType) t = kNoType;
+}
+
+bool World::convert_owned(TypeId from, TypeId to) {
+    const TypeInfo& b = s_->type(to);
+    std::vector<std::byte> defaults(b.defaults.data, b.defaults.data + b.defaults.n);
+    return reshape(from, to, defaults);
+}
+
+// Converts this device's values of `from` to `to` by field name; other owners convert theirs. All or nothing.
+bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults) {
+    TypeId t_auth = type<Authority>();
+    const TypeInfo& a = s_->type(from);
+    const TypeInfo& b = s_->type(to);
+    std::vector<Id> ids;
+    std::vector<std::byte> values;
+    auto owned = [&](Id id) {
+        auto* au = static_cast<const Authority*>(t_auth < s_->meta.n ? s_->get(id, t_auth) : nullptr);
+        return (au ? au->device : id.device()) == s_->device;
+    };
+    auto take = [&](Id id) {
+        if (!owned(id)) return true;
+        std::vector<std::byte> v(b.size);
+        if (defaults.size() == b.size) v = defaults;
+        if (b.size && !convert_by_name(a, s_->get(id, from), b, v.data())) return false;
+        ids.push_back(id);
+        values.insert(values.end(), v.begin(), v.end());
+        return true;
+    };
+    bool ok = true;
+    if (a.pool >= 0) {
+        const Pool& p = s_->pools[size_t(a.pool)];
+        for (uint32_t i = 0; i < p.count && ok; ++i) ok = take(p.owner[i]);
+    } else {
+        for (uint32_t ti = 1; ti < s_->tables.n && ok; ++ti)
+            if (s_->table_has(ti, from))
+                for (uint32_t r = 0; r < s_->tables[ti].rows && ok; ++r) ok = take(s_->tables[ti].ids[r]);
+    }
+    if (!ok) {
+        report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
+        s_->types[from].next_version = kNoType;
+        s_->types[to].flags |= kTypeDead;
+        for (TypeId& slot : slots_)
+            if (slot == to) slot = kUnboundType;
+        return false;
+    }
+    for (size_t i = 0; i < ids.size(); ++i) {
+        s_->add(ids[i], to, b.size ? values.data() + i * b.size : nullptr);
+        s_->remove(ids[i], from);
+    }
+    s_->types[from].flags |= kTypeRetired;
+    return true;
 }
 
 Id World::create(Id parent) {
@@ -65,13 +168,16 @@ Id World::create(Id parent) {
 }
 
 void World::destroy(Id id) {
-    if (!iterating_) return s_->destroy_tree(id);
+    if (!iterating_) return s_->destroy(id);
     cmds_.push_back({CmdKind::Destroy, kNoType, id, {}, {}, 0, 0, false});
 }
 
-// While iterating, a write that needs no structural change runs at once, unless earlier writes are already queued:
-// then it queues too, so writes land in the order code made them.
+// While iterating, a write that needs no structural change runs at once unless earlier writes are queued.
 void World::set_raw(Id id, TypeId t, const void* value) {
+    if (t >= s_->meta.n) {
+        report("write of an unbound type to %llx ignored", (unsigned long long)id.v);
+        return;
+    }
     if (!iterating_ || (cmds_.empty() && s_->alive(id) && s_->has(id, t))) {
         s_->add(id, t, value);
         return;
@@ -107,16 +213,21 @@ void World::apply_commands() {
     std::vector<std::byte> data;
     cmds.swap(cmds_);
     data.swap(cmd_data_);
+    struct ClearDefaults {
+        std::vector<std::vector<std::byte>>& v;
+        ~ClearDefaults() { v.clear(); }
+    } clear{reshape_defaults_};
     for (const Cmd& c : cmds) {
         switch (c.kind) {
         case CmdKind::Create: s_->create_with_id(c.id, s_->alive(c.other) ? c.other : Id{}); break;
-        case CmdKind::Destroy: s_->destroy_tree(c.id); break;
+        case CmdKind::Destroy: s_->destroy(c.id); break;
         case CmdKind::Set:
             if (s_->alive(c.id)) s_->add(c.id, c.type, c.has_value ? data.data() + c.off : nullptr);
             break;
         case CmdKind::Remove: s_->remove(c.id, c.type); break;
         case CmdKind::Parent: s_->set_parent(c.id, c.other); break;
         case CmdKind::Copy: s_->copy(c.id, c.other, c.extra); break;
+        case CmdKind::Reshape: reshape(TypeId(c.off), c.type, reshape_defaults_[c.size]); break;
         }
     }
 }
@@ -165,6 +276,49 @@ bool World::has_system(const std::string& name) const {
     return false;
 }
 
+void World::run_system(const std::string& name) {
+    for (auto& sp : systems_) {
+        if (sp->name != name || !sp->enabled) continue;
+        std::shared_ptr<System> sys = sp;
+        Author prev = author_;
+        collect(prev);
+        author_ = sys->author;
+        sys->fn(*this);
+        flush();
+        collect(sys->author);
+        author_ = prev;
+        return;
+    }
+}
+
+void World::remove_observer(const std::string& name) {
+    for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_})
+        for (auto& [t, list] : *map)
+            for (Observer& o : list)
+                if (o.name == name) {
+                    o.fn = nullptr;
+                    o.name.clear();
+                }
+}
+
+bool World::has_observer(const std::string& name) const {
+    for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_})
+        for (auto& [t, list] : *map)
+            for (const Observer& o : list)
+                if (o.fn && o.name == name) return true;
+    return false;
+}
+
+std::span<const Change> World::step_changes() {
+    collect(author_);
+    return changes_;
+}
+
+std::span<const LoggedOp> World::step_ops() {
+    collect(author_);
+    return ops_;
+}
+
 void World::emit_raw(TypeId t, Id id, const void* data, size_t size) {
     size_t at = events_.size(), padded = align_up(size, 8);
     events_.resize(at + sizeof(EventHdr) + padded);
@@ -177,10 +331,15 @@ void World::collect(Author author) {
     if (author.device == kLocalDevice) author.device = s_->device;
     s_->drain_changes([&](Id id, TypeId t, const void*) { changes_.push_back({id, t, author}); });
     s_->drain_log([&](const StructOp& op) { ops_.push_back({op, author}); });
+    if (!s_->orphans.n) return;
+    if (t_parent_gone_ == kNoType) t_parent_gone_ = s_->find_type(Reflect<ParentGone>::name);
+    s_->drain_orphans([&](const Orphan& o) {
+        ParentGone e{o.parent};
+        if (t_parent_gone_ != kNoType) emit_raw(t_parent_gone_, o.child, &e, sizeof(e));
+    });
 }
 
-// Systems run from a snapshot of the list, so code that adds or reorders systems takes effect next step. Each phase
-// returns the author to what it was before the step.
+// Systems run from a snapshot of the list, so systems added during a step start next step.
 void World::step() {
     Author base = author_;
     // Changes made since the last step belong to the world's own author, before any hook applies others' changes.
@@ -217,16 +376,17 @@ void World::step() {
     ++s_->step;
 }
 
-// Changes are collected only when the next observer has a different author, so every change keeps its author
-// without a drain per call.
+// Changes are collected only when the next observer's author differs, so each change keeps its author.
 void World::run_list(std::deque<Observer>& list, Id id, const void* data) {
     for (size_t i = 0, n = list.size(); i < n; ++i) {
         const Observer& o = list[i];
+        if (!o.fn) continue;
         if (!(o.author == author_)) {
             collect(author_);
             author_ = o.author;
         }
-        o.fn(*this, id, data);
+        ObserverFn fn = o.fn;
+        fn(*this, id, data);
         flush();
     }
 }
@@ -236,8 +396,7 @@ void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map,
     if (it != map.end()) run_list(it->second, id, data);
 }
 
-// Observers see each change and structural op once: the cursors persist until step() clears the lists, so a
-// dispatch() outside a step does not replay what an earlier one handled.
+// Cursors persist until step() clears the lists, so observers see each change and op once.
 void World::dispatch_observers() {
     if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty()) {
         events_.clear();
@@ -271,11 +430,13 @@ void World::dispatch_observers() {
                     const void* d = s_->get(c.id, c.type);
                     if (!d) break;
                     const Observer& o = list[i];
+                    if (!o.fn) continue;
                     if (!(o.author == author_)) {
                         collect(author_);
                         author_ = o.author;
                     }
-                    o.fn(*this, c.id, d);
+                    ObserverFn fn = o.fn;
+                    fn(*this, c.id, d);
                     flush();
                 }
             }

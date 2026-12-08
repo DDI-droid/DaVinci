@@ -39,9 +39,116 @@ uint64_t layout_hash(const TypeDesc& d) {
     return XXH3_64bits_digest(&st);
 }
 
-Store* Store::create(Arena* a, uint16_t device) {
+namespace {
+
+bool numeric(Scalar k) { return k != Scalar::Bytes && k != Scalar::Id && k != Scalar::Hash128; }
+
+double read_num(Scalar k, const std::byte* p) {
+    switch (k) {
+    case Scalar::F32: { float v; std::memcpy(&v, p, 4); return v; }
+    case Scalar::F64: { double v; std::memcpy(&v, p, 8); return v; }
+    case Scalar::I8: return double(int8_t(p[0]));
+    case Scalar::I16: { int16_t v; std::memcpy(&v, p, 2); return v; }
+    case Scalar::I32: { int32_t v; std::memcpy(&v, p, 4); return v; }
+    case Scalar::I64: { int64_t v; std::memcpy(&v, p, 8); return double(v); }
+    case Scalar::U8: case Scalar::Bool: return double(uint8_t(p[0]));
+    case Scalar::U16: { uint16_t v; std::memcpy(&v, p, 2); return v; }
+    case Scalar::U32: { uint32_t v; std::memcpy(&v, p, 4); return v; }
+    case Scalar::U64: { uint64_t v; std::memcpy(&v, p, 8); return double(v); }
+    default: return 0;
+    }
+}
+
+void write_num(Scalar k, std::byte* p, double v) {
+    auto put = [&](auto x) { std::memcpy(p, &x, sizeof(x)); };
+    switch (k) {
+    case Scalar::F32: put(float(v)); break;
+    case Scalar::F64: put(v); break;
+    case Scalar::I8: put(int8_t(v)); break;
+    case Scalar::I16: put(int16_t(v)); break;
+    case Scalar::I32: put(int32_t(v)); break;
+    case Scalar::I64: put(int64_t(v)); break;
+    case Scalar::U8: put(uint8_t(v)); break;
+    case Scalar::Bool: put(uint8_t(v != 0)); break;
+    case Scalar::U16: put(uint16_t(v)); break;
+    case Scalar::U32: put(uint32_t(v)); break;
+    case Scalar::U64: put(uint64_t(v)); break;
+    default: break;
+    }
+}
+
+} // namespace
+
+bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, void* dst) {
+    auto* in = static_cast<const std::byte*>(src);
+    auto* out = static_cast<std::byte*>(dst);
+    for (const FieldInfo& f : to.fields) {
+        const FieldInfo* g = nullptr;
+        for (const FieldInfo& c : from.fields)
+            if (c.name.view() == f.name.view()) g = &c;
+        if (!g) continue;
+        uint32_t n = std::min(f.count, g->count);
+        if (f.kind == g->kind && f.size == g->size) {
+            std::memcpy(out + f.offset, in + g->offset, size_t(n) * f.size);
+        } else if (numeric(f.kind) && numeric(g->kind)) {
+            for (uint32_t k = 0; k < n; ++k) write_num(f.kind, out + f.offset + k * f.size, read_num(g->kind, in + g->offset + k * g->size));
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <class E> E* IdTable<E>::insert(Arena* a, uint64_t key) {
+    if ((count + 1) * 2 > cap) rehash(a, cap ? cap * 2 : 64);
+    uint64_t m = cap - 1, i = mix_id(key) & m;
+    while (tab[i].key) i = (i + 1) & m;
+    tab[i] = E{};
+    tab[i].key = key;
+    ++count;
+    return tab + i;
+}
+
+// Backward-shift deletion keeps every probe chain unbroken without tombstones.
+template <class E> void IdTable<E>::erase(Arena* a, E* e) {
+    uint64_t m = cap - 1, i = uint64_t(e - tab), j = i;
+    for (;;) {
+        j = (j + 1) & m;
+        if (!tab[j].key) break;
+        uint64_t k = mix_id(tab[j].key) & m;
+        bool stays = i <= j ? (i < k && k <= j) : (i < k || k <= j);
+        if (stays) continue;
+        tab[i] = tab[j];
+        i = j;
+    }
+    tab[i].key = 0;
+    --count;
+    if (cap > 64 && count * 8 < cap) rehash(a, cap / 2);
+}
+
+template <class E> void IdTable<E>::rehash(Arena* a, uint64_t ncap) {
+    E* old = tab;
+    uint64_t ocap = cap;
+    tab = static_cast<E*>(a->alloc(ncap * sizeof(E), 64));
+    for (uint64_t i = 0; i < ncap; ++i) tab[i].key = 0;
+    cap = ncap;
+    uint64_t m = ncap - 1;
+    for (uint64_t i = 0; i < ocap; ++i) {
+        if (!old[i].key) continue;
+        uint64_t k = mix_id(old[i].key) & m;
+        while (tab[k].key) k = (k + 1) & m;
+        tab[k] = old[i];
+    }
+    if (old) a->free(old);
+}
+
+template struct IdTable<RecEntry>;
+template struct IdTable<SlotEntry>;
+
+Store* Store::create(Arena* a, uint16_t device, RecordIndex index) {
     Store* s = a->make<Store>();
     s->arena = a;
+    s->index = index;
     s->device = device;
     s->ensure_stride(64);
     s->ensure_table_cap(16);
@@ -52,18 +159,20 @@ Store* Store::create(Arena* a, uint16_t device) {
     return s;
 }
 
-TypeId Store::register_type(const TypeDesc& d) {
-    uint64_t h = XXH3_64bits(d.name.data(), d.name.size());
-    uint64_t lh = layout_hash(d);
+// The same name with a layout already registered returns that type; a new layout becomes the next version.
+TypeId Store::register_type(const TypeDesc& desc) {
+    uint64_t h = XXH3_64bits(desc.name.data(), desc.name.size());
+    uint64_t lh = layout_hash(desc);
     uint32_t found;
-    auto same = [&](uint32_t t) { return types[t].name.view() == d.name && types[t].version == d.version; };
-    if (type_by_name.find(h, same, found)) {
-        const TypeInfo& had = types[found];
-        DV_CHECK(had.layout_hash == lh, "type %s v%u registered again with a different layout", d.name.c_str(), d.version);
-        DV_CHECK(had.storage == d.storage && (had.flags & ~uint32_t(kTypeTag)) == (d.flags & ~uint32_t(kTypeTag)),
-                 "type %s was registered earlier with different storage or flags; register it explicitly before first use", d.name.c_str());
-        return found;
-    }
+    auto same_layout = [&](uint32_t t) { return types[t].name.view() == desc.name && types[t].layout_hash == lh; };
+    if (type_by_name.find(h, same_layout, found)) return found;
+    TypeDesc d = desc;
+    auto latest = [&](uint32_t t) {
+        return types[t].name.view() == d.name && types[t].next_version == kNoType && !(types[t].flags & (kTypeRetired | kTypeDead));
+    };
+    uint32_t prev;
+    bool has_prev = !(d.flags & kTypeDead) && type_by_name.find(h, latest, prev);
+    if (has_prev && types[prev].version >= d.version) d.version = types[prev].version + 1;
     TypeId id = TypeId(types.n);
     TypeInfo ti;
     ti.name = Str::make(arena, d.name);
@@ -75,6 +184,8 @@ TypeId Store::register_type(const TypeDesc& d) {
     ti.storage = d.storage;
     ti.layout_hash = lh;
     for (const FieldDesc& f : d.fields) ti.fields.push(arena, FieldInfo{Str::make(arena, f.name), f.offset, f.size, f.count, f.kind});
+    if (d.defaults.size() == d.size)
+        for (std::byte b : d.defaults) ti.defaults.push(arena, b);
     if (d.storage == Storage::Sparse) {
         Pool p;
         p.type = id;
@@ -82,9 +193,6 @@ TypeId Store::register_type(const TypeDesc& d) {
         ti.pool = int32_t(pools.n);
         pools.push(arena, p);
     }
-    auto latest = [&](uint32_t t) { return types[t].name.view() == d.name && types[t].next_version == kNoType; };
-    uint32_t prev;
-    bool has_prev = type_by_name.find(h, latest, prev);
     types.push(arena, ti);
     meta.push(arena, TypeMeta{d.size, ti.pool});
     type_by_name.insert(arena, h, id);
@@ -96,8 +204,17 @@ TypeId Store::register_type(const TypeDesc& d) {
 TypeId Store::find_type(std::string_view name) const {
     uint64_t h = XXH3_64bits(name.data(), name.size());
     uint32_t found;
-    auto latest = [&](uint32_t t) { return types[t].name.view() == name && types[t].next_version == kNoType; };
+    auto latest = [&](uint32_t t) {
+        return types[t].name.view() == name && types[t].next_version == kNoType && !(types[t].flags & (kTypeRetired | kTypeDead));
+    };
     return type_by_name.find(h, latest, found) ? found : kNoType;
+}
+
+void Store::map_wire(TypeId local, TypeId wire) {
+    if (local >= wire_of.n) wire_of.resize(arena, size_t(local) + 1, kNoType);
+    if (wire >= local_of.n) local_of.resize(arena, size_t(wire) + 1, kNoType);
+    wire_of[local] = wire;
+    local_of[wire] = local;
 }
 
 void Store::ensure_stride(uint32_t ntypes) {
@@ -207,12 +324,14 @@ void Store::table_reserve(Table& t, uint32_t rows) {
     uint32_t nc = t.cap ? t.cap : 64;
     while (nc < rows) nc *= 2;
     t.ids = static_cast<Id*>(arena->realloc(t.ids, size_t(nc) * sizeof(Id)));
-    size_t ow = t.cap / 64, nw = nc / 64;
+    size_t ow = t.cap / 64, nw = nc / 64, os = (ow + 63) / 64, ns = (nw + 63) / 64;
     for (uint32_t i = 0; i < t.ntypes; ++i) {
         Column& c = t.cols[i];
         if (c.elem) c.data = static_cast<std::byte*>(arena->realloc(c.data, size_t(nc) * c.elem, 64));
         c.dirty = static_cast<uint64_t*>(arena->realloc(c.dirty, nw * sizeof(uint64_t)));
         std::memset(c.dirty + ow, 0, (nw - ow) * sizeof(uint64_t));
+        c.summary = static_cast<uint64_t*>(arena->realloc(c.summary, ns * sizeof(uint64_t)));
+        std::memset(c.summary + os, 0, (ns - os) * sizeof(uint64_t));
     }
     t.cap = nc;
 }
@@ -237,9 +356,8 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
         for (uint32_t i = 0; i < t.ntypes; ++i) {
             Column& c = t.cols[i];
             if (c.elem) std::memcpy(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
-            uint64_t m = uint64_t(1) << (row & 63);
-            if (get_bit(c.dirty, last)) c.dirty[row >> 6] |= m;
-            else c.dirty[row >> 6] &= ~m;
+            if (get_bit(c.dirty, last)) mark_bit(c.dirty, c.summary, row);
+            else c.dirty[row >> 6] &= ~(uint64_t(1) << (row & 63));
         }
         Id moved = t.ids[last];
         t.ids[row] = moved;
@@ -263,7 +381,7 @@ void Store::move_row(Id id, Loc* l, uint32_t to) {
         Column& sc = src.cols[si];
         if (dc.elem) std::memcpy(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
         if (get_bit(sc.dirty, srow)) {
-            set_bit(dc.dirty, drow);
+            mark_bit(dc.dirty, dc.summary, drow);
             dc.dirty_flag = 1;
             dst.dirty_flag = 1;
         }
@@ -277,26 +395,58 @@ Loc* Store::ensure_rec(Id id) {
     uint16_t d = id.device();
     if (d >= devices.n) devices.resize(arena, size_t(d) + 1, DeviceDir{});
     DeviceDir& dd = devices[d];
-    uint64_t p = id.counter() >> kPageBits;
-    if (p >= dd.pages.n) {
-        dd.pages.resize(arena, p + 1, nullptr);
-        dd.live.resize(arena, p + 1, 0);
+    uint64_t c = id.counter();
+    if (c >= dd.next_counter) dd.next_counter = c + 1;
+    if (index == RecordIndex::Hashed) {
+        RecEntry* e = records.find(id.v);
+        return e ? &e->loc : &records.insert(arena, id.v)->loc;
     }
-    if (!dd.pages[p]) {
-        dd.pages[p] = static_cast<RecPage*>(arena->alloc(sizeof(RecPage), 64));
-        std::memset(static_cast<void*>(dd.pages[p]), 0, sizeof(RecPage));
+    if (c >= dd.cap) grow_records(dd, c + 1);
+    return loc(id);
+}
+
+// New segments are added; existing ones never move, so growth never copies the id history.
+void Store::grow_records(DeviceDir& dd, uint64_t need) {
+    constexpr size_t kPage = 4096;
+    while (dd.cap < need) {
+        uint32_t k = dd.nsegs;
+        DV_CHECK(k < kMaxSegs, "store: id counter out of range");
+        uint64_t n = uint64_t(kRangeIds) << k;
+        dd.loc[k] = static_cast<Loc*>(arena->alloc(n * sizeof(Loc), kPage));
+        dd.link[k] = static_cast<Link*>(arena->alloc(n * sizeof(Link), kPage));
+        dd.live[k] = static_cast<uint32_t*>(arena->alloc((n / kRangeIds) * sizeof(uint32_t)));
+        arena->zero(dd.loc[k], n * sizeof(Loc));
+        arena->zero(dd.link[k], n * sizeof(Link));
+        std::memset(dd.live[k], 0, (n / kRangeIds) * sizeof(uint32_t));
+        dd.nsegs = k + 1;
+        dd.cap = seg_cap(dd.nsegs);
     }
-    if (id.counter() >= dd.next_counter) dd.next_counter = id.counter() + 1;
-    return &dd.pages[p]->loc[id.counter() & kPageMask];
+}
+
+// A dead range is never touched again (ids are not reused), so its records and pool slots give back their memory.
+void Store::discard_range(uint16_t d, uint64_t r) {
+    Id first(d, r << kRangeBits);
+    arena->discard(loc(first), kRangeIds * sizeof(Loc));
+    arena->discard(link(first), kRangeIds * sizeof(Link));
+    for (size_t i = 0; i < pools.n; ++i) {
+        Pool& p = pools[i];
+        if (d >= p.index.n || first.counter() >= p.index[d].cap) continue;
+        uint64_t off;
+        uint32_t k = seg_of(first.counter(), off);
+        arena->discard(p.index[d].slot[k] + off, kRangeIds * sizeof(uint32_t));
+    }
 }
 
 void Store::free_rec(Id id) {
-    DeviceDir& dd = devices[id.device()];
-    uint64_t p = id.counter() >> kPageBits;
-    if (--dd.live[p] == 0 && (p + 1) * kPageSize <= dd.next_counter) {
-        arena->free(dd.pages[p]);
-        dd.pages[p] = nullptr;
+    if (index == RecordIndex::Hashed) {
+        if (RecEntry* e = records.find(id.v)) records.erase(arena, e);
+        return;
     }
+    DeviceDir& dd = devices[id.device()];
+    uint64_t off;
+    uint32_t k = seg_of(id.counter(), off);
+    uint64_t r = id.counter() >> kRangeBits;
+    if (--dd.live[k][off >> kRangeBits] == 0 && (r + 1) * kRangeIds <= dd.next_counter) discard_range(id.device(), r);
 }
 
 Id Store::new_id() {
@@ -304,6 +454,11 @@ Id Store::new_id() {
     DeviceDir& dd = devices[device];
     DV_CHECK(dd.next_counter <= Id::kCounterMask, "store: device %u ran out of ids", device);
     return Id(device, dd.next_counter++);
+}
+
+void Store::set_next_counter(uint16_t d, uint64_t next) {
+    if (d >= devices.n) devices.resize(arena, size_t(d) + 1, DeviceDir{});
+    if (next > devices[d].next_counter) devices[d].next_counter = next;
 }
 
 Id Store::create(Id parent) {
@@ -327,14 +482,18 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     *link(id) = Link{};
     l->table = table;
     l->row = table_push(table, id);
-    ++devices[id.device()].live[id.counter() >> kPageBits];
+    if (index == RecordIndex::Dense) {
+        uint64_t off;
+        uint32_t k = seg_of(id.counter(), off);
+        ++devices[id.device()].live[k][off >> kRangeBits];
+    }
     ++live;
     Table& tb = tables[table];
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
         Column& c = tb.cols[i];
         if (!c.elem) continue;
         std::memset(c.data + size_t(l->row) * c.elem, 0, c.elem);
-        set_bit(c.dirty, l->row);
+        mark_bit(c.dirty, c.summary, l->row);
         c.dirty_flag = 1;
     }
     if (tb.ntypes) {
@@ -359,6 +518,7 @@ void Store::destroy(Id id) {
             ck->parent = Id{};
             ck->idx = 0;
             push_log(Op::Parent, v[i]);
+            orphans.push(arena, Orphan{v[i], id});
         }
         v.free(arena);
         free_kid_lists.push(arena, k->kids);
@@ -368,9 +528,9 @@ void Store::destroy(Id id) {
     if (k->parent) detach(k);
     if (k->nsparse)
         for (size_t i = 0; i < pools.n; ++i) {
-            int32_t* slot = pool_slot(pools[i], id, false);
-            if (!slot || *slot < 0) continue;
-            pool_remove_slot(pools[i], slot);
+            int32_t slot = pool_index(pools[i], id);
+            if (slot < 0) continue;
+            pool_remove(pools[i], uint32_t(slot));
             push_log(Op::Remove, id, pools[i].type);
         }
     uint32_t table = l->table;
@@ -379,13 +539,6 @@ void Store::destroy(Id id) {
     --live;
     push_log(Op::Destroy, id, table, parent);
     free_rec(id);
-}
-
-void Store::destroy_tree(Id id) {
-    std::vector<Id> order{id};
-    for (size_t i = 0; i < order.size(); ++i)
-        for (Id c : kids(order[i])) order.push_back(c);
-    for (size_t i = order.size(); i-- > 0;) destroy(order[i]);
 }
 
 void* Store::add(Id id, TypeId t, const void* value) {
@@ -397,17 +550,18 @@ void* Store::add(Id id, TypeId t, const void* value) {
     if (value && m.size && arena->owns(value)) value = tmp.hold(value, m.size);
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
-        int32_t* slot = pool_slot(p, id, true);
-        bool had = *slot >= 0;
-        std::byte* d = had ? (p.elem ? p.data + size_t(*slot) * p.elem : nullptr) : pool_append(p, id, slot);
+        int32_t slot = pool_index(p, id);
+        bool had = slot >= 0;
+        std::byte* d = had ? (p.elem ? p.data + size_t(slot) * p.elem : nullptr) : pool_append(p, id);
         if (!had) {
+            slot = int32_t(p.count - 1);
             ++link(id)->nsparse;
             push_log(Op::Add, id, t);
         }
         if (!p.elem) return tag_dummy;
         if (value) std::memcpy(d, value, p.elem);
         else if (!had) std::memset(d, 0, p.elem);
-        set_bit(p.dirty, uint32_t(*slot));
+        mark_bit(p.dirty, p.summary, uint32_t(slot));
         p.dirty_flag = 1;
         any_dirty = 1;
         return d;
@@ -421,7 +575,7 @@ void* Store::add(Id id, TypeId t, const void* value) {
     std::byte* d = c.data + size_t(l->row) * c.elem;
     if (value) std::memcpy(d, value, c.elem);
     else if (!had) std::memset(d, 0, c.elem);
-    set_bit(c.dirty, l->row);
+    mark_bit(c.dirty, c.summary, l->row);
     c.dirty_flag = 1;
     tb.dirty_flag = 1;
     any_dirty = 1;
@@ -434,9 +588,9 @@ void Store::remove(Id id, TypeId t) {
     const TypeMeta m = meta[t];
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
-        int32_t* slot = pool_slot(p, id, false);
-        if (!slot || *slot < 0) return;
-        pool_remove_slot(p, slot);
+        int32_t slot = pool_index(p, id);
+        if (slot < 0) return;
+        pool_remove(p, uint32_t(slot));
         --link(id)->nsparse;
         push_log(Op::Remove, id, t);
         return;
@@ -453,9 +607,9 @@ void Store::mark(Id id, TypeId t) {
     if (!m.size) return;
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
-        int32_t* s = pool_slot(p, id, false);
-        if (!s || *s < 0) return;
-        set_bit(p.dirty, uint32_t(*s));
+        int32_t s = pool_index(p, id);
+        if (s < 0) return;
+        mark_bit(p.dirty, p.summary, uint32_t(s));
         p.dirty_flag = 1;
         any_dirty = 1;
         return;
@@ -463,62 +617,85 @@ void Store::mark(Id id, TypeId t) {
     int16_t ci = col_index[size_t(l->table) * stride + t];
     if (ci < 0) return;
     Table& tb = tables[l->table];
-    set_bit(tb.cols[ci].dirty, l->row);
+    mark_bit(tb.cols[ci].dirty, tb.cols[ci].summary, l->row);
     tb.cols[ci].dirty_flag = 1;
     tb.dirty_flag = 1;
     any_dirty = 1;
 }
 
-int32_t* Store::pool_slot(Pool& p, Id id, bool create) {
+uint32_t* Store::dense_slot(Pool& p, Id id, bool create) {
     uint16_t d = id.device();
     if (d >= p.index.n) {
         if (!create) return nullptr;
-        p.index.resize(arena, size_t(d) + 1, Vec<int32_t*>{});
+        p.index.resize(arena, size_t(d) + 1, SlotDir{});
     }
-    Vec<int32_t*>& pages = p.index[d];
-    uint64_t pg = id.counter() >> kPageBits;
-    if (pg >= pages.n) {
+    SlotDir& sd = p.index[d];
+    uint64_t c = id.counter(), off;
+    while (c >= sd.cap) {
         if (!create) return nullptr;
-        pages.resize(arena, pg + 1, nullptr);
+        uint32_t k = sd.nsegs;
+        DV_CHECK(k < kMaxSegs, "store: id counter out of range");
+        uint64_t n = uint64_t(kRangeIds) << k;
+        sd.slot[k] = static_cast<uint32_t*>(arena->alloc(n * sizeof(uint32_t), 4096));
+        arena->zero(sd.slot[k], n * sizeof(uint32_t));
+        sd.nsegs = k + 1;
+        sd.cap = seg_cap(sd.nsegs);
     }
-    if (!pages[pg]) {
-        if (!create) return nullptr;
-        pages[pg] = static_cast<int32_t*>(arena->alloc(kPageSize * sizeof(int32_t)));
-        std::memset(pages[pg], 0xFF, kPageSize * sizeof(int32_t));
-    }
-    return &pages[pg][id.counter() & kPageMask];
+    uint32_t k = seg_of(c, off);
+    return sd.slot[k] + off;
 }
 
-std::byte* Store::pool_append(Pool& p, Id id, int32_t* slot) {
+void Store::pool_set_index(Pool& p, Id id, uint32_t slot) {
+    if (index == RecordIndex::Hashed) {
+        SlotEntry* e = p.hashed.find(id.v);
+        if (!e) e = p.hashed.insert(arena, id.v);
+        e->slot = slot + 1;
+        return;
+    }
+    *dense_slot(p, id, true) = slot + 1;
+}
+
+void Store::pool_drop_index(Pool& p, Id id) {
+    if (index == RecordIndex::Hashed) {
+        if (SlotEntry* e = p.hashed.find(id.v)) p.hashed.erase(arena, e);
+        return;
+    }
+    if (uint32_t* s = dense_slot(p, id, false)) *s = 0;
+}
+
+std::byte* Store::pool_append(Pool& p, Id id) {
     if (p.count == p.cap) {
         uint32_t nc = p.cap ? p.cap * 2 : 64;
         if (p.elem) p.data = static_cast<std::byte*>(arena->realloc(p.data, size_t(nc) * p.elem, 64));
         p.owner = static_cast<Id*>(arena->realloc(p.owner, size_t(nc) * sizeof(Id)));
         p.dirty = static_cast<uint64_t*>(arena->realloc(p.dirty, size_t(nc / 64) * sizeof(uint64_t)));
         std::memset(p.dirty + p.cap / 64, 0, size_t(nc / 64 - p.cap / 64) * sizeof(uint64_t));
+        size_t os = (p.cap / 64 + 63) / 64, ns = (nc / 64 + 63) / 64;
+        p.summary = static_cast<uint64_t*>(arena->realloc(p.summary, ns * sizeof(uint64_t)));
+        std::memset(p.summary + os, 0, (ns - os) * sizeof(uint64_t));
         p.cap = nc;
     }
     uint32_t s = p.count++;
     p.owner[s] = id;
     p.dirty[s >> 6] &= ~(uint64_t(1) << (s & 63));
-    *slot = int32_t(s);
+    pool_set_index(p, id, s);
     return p.elem ? p.data + size_t(s) * p.elem : nullptr;
 }
 
-void Store::pool_remove_slot(Pool& p, int32_t* slot) {
-    uint32_t s = uint32_t(*slot), last = p.count - 1;
+void Store::pool_remove(Pool& p, uint32_t s) {
+    uint32_t last = p.count - 1;
+    Id gone = p.owner[s];
     if (s != last) {
         if (p.elem) std::memcpy(p.data + size_t(s) * p.elem, p.data + size_t(last) * p.elem, p.elem);
         Id moved = p.owner[last];
         p.owner[s] = moved;
-        uint64_t m = uint64_t(1) << (s & 63);
-        if (get_bit(p.dirty, last)) p.dirty[s >> 6] |= m;
-        else p.dirty[s >> 6] &= ~m;
-        *pool_slot(p, moved, false) = int32_t(s);
+        if (get_bit(p.dirty, last)) mark_bit(p.dirty, p.summary, s);
+        else p.dirty[s >> 6] &= ~(uint64_t(1) << (s & 63));
+        pool_set_index(p, moved, s);
     }
     p.dirty[last >> 6] &= ~(uint64_t(1) << (last & 63));
     p.count = last;
-    *slot = -1;
+    pool_drop_index(p, gone);
 }
 
 void Store::attach(Id id, Link* k, Id parent) {
@@ -589,6 +766,29 @@ Id Store::copy(Id src, Id parent, Id root) {
         auto it = map.find(v);
         return it == map.end() ? v : it->second;
     };
+    // Id fields to remap per type, with the offset of a sibling `board` field (references into another board stay).
+    struct IdField {
+        uint32_t offset;
+        int64_t board;
+    };
+    std::unordered_map<TypeId, std::vector<IdField>> id_fields;
+    auto fields_of = [&](TypeId t) -> const std::vector<IdField>& {
+        auto [it, fresh_type] = id_fields.try_emplace(t);
+        if (!fresh_type) return it->second;
+        const TypeInfo& ti = types[t];
+        for (const FieldInfo& f : ti.fields) {
+            if (f.kind != Scalar::Id) continue;
+            std::string_view name = f.name.view();
+            int64_t board = -1;
+            if (name.size() >= 2 && name.substr(name.size() - 2) == "id" && (name.size() == 2 || name[name.size() - 3] == '.')) {
+                std::string want = std::string(name.substr(0, name.size() - 2)) + "board";
+                for (const FieldInfo& g : ti.fields)
+                    if (g.kind == Scalar::U64 && g.name.view() == want) board = g.offset;
+            }
+            for (uint32_t k = 0; k < f.count; ++k) it->second.push_back({f.offset + k * uint32_t(sizeof(Id)), board});
+        }
+        return it->second;
+    };
     TempValue tmp;
     for (size_t i = 0; i < order.size(); ++i) {
         Id s = order[i], n = fresh[i];
@@ -603,14 +803,18 @@ Id Store::copy(Id src, Id parent, Id root) {
             if (types[t].flags & kTypeNoCopy) continue;
             const void* v = get(s, t);
             if (meta[t].size) v = tmp.hold(v, meta[t].size);
-            void* d = add(n, t, v);
+            auto* d = static_cast<std::byte*>(add(n, t, v));
             if (!meta[t].size) continue;
-            for (const FieldInfo& f : types[t].fields) {
-                if (f.kind != Scalar::Id) continue;
-                for (uint32_t k = 0; k < f.count; ++k) {
-                    Id* field = reinterpret_cast<Id*>(static_cast<std::byte*>(d) + f.offset + k * sizeof(Id));
-                    *field = mapped(*field);
+            for (const IdField& f : fields_of(t)) {
+                if (f.board >= 0) {
+                    uint64_t board;
+                    std::memcpy(&board, d + f.board, sizeof(board));
+                    if (board) continue;
                 }
+                Id field;
+                std::memcpy(&field, d + f.offset, sizeof(field));
+                field = mapped(field);
+                std::memcpy(d + f.offset, &field, sizeof(field));
             }
         }
     }

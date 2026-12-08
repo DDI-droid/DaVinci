@@ -8,15 +8,20 @@
 #include <algorithm>
 #include <cerrno>
 #include <cinttypes>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <thread>
 
 namespace dv::save {
 
 namespace {
 
-constexpr uint32_t kSnapMagic = 0x31535644;  // "DVS1"
-constexpr uint32_t kJournalMagic = 0x314A5644;  // "DVJ1"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kSnapMagic = 0x31535644;
+constexpr uint32_t kJournalMagic = 0x314A5644;
+constexpr uint32_t kVersion = 3;
 
 std::string snap_path(const std::string& dir, uint64_t step) {
     char name[64];
@@ -60,6 +65,16 @@ bool write_all(int fd, const void* p, size_t n) {
     return true;
 }
 
+bool write_file(const std::string& path, const void* p, size_t n) {
+    std::string tmp = path + ".tmp";
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    bool ok = write_all(fd, p, n);
+    if (ok) fsync(fd);
+    ::close(fd);
+    return ok && ::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
 bool read_file(const std::string& path, std::vector<std::byte>& out) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -78,51 +93,46 @@ bool read_file(const std::string& path, std::vector<std::byte>& out) {
 }
 
 // Steps of the files in dir with the given prefix, ascending.
-std::vector<uint64_t> list_steps(const std::string& dir, const char* prefix) {
+std::vector<uint64_t> list_steps(const std::string& dir, const char* prefix, const char* suffix) {
     std::vector<uint64_t> steps;
     DIR* d = opendir(dir.c_str());
     if (!d) return steps;
-    size_t plen = std::strlen(prefix);
-    while (dirent* e = readdir(d))
-        if (!std::strncmp(e->d_name, prefix, plen)) steps.push_back(std::strtoull(e->d_name + plen, nullptr, 10));
+    size_t plen = std::strlen(prefix), slen = std::strlen(suffix);
+    while (dirent* e = readdir(d)) {
+        size_t n = std::strlen(e->d_name);
+        if (n > plen + slen && !std::strncmp(e->d_name, prefix, plen) && !std::strcmp(e->d_name + n - slen, suffix))
+            steps.push_back(std::strtoull(e->d_name + plen, nullptr, 10));
+    }
     closedir(d);
     std::sort(steps.begin(), steps.end());
     return steps;
 }
 
+std::vector<uint64_t> snapshots_in(const std::string& dir) { return list_steps(dir, "snap-", ".dvs"); }
+std::vector<uint64_t> journals_in(const std::string& dir) { return list_steps(dir, "journal-", ".dvj"); }
+
 bool saved_type(const Store& s, TypeId t) { return t < s.type_count() && !(s.type(t).flags & kTypeNoSave); }
 
-// Element as saved: id, parent, then every component except NoSave types.
-void encode_saved(World& w, Id id, Writer& out) {
-    Store& s = w.store();
-    out.id(id);
-    out.id(s.parent(id));
-    size_t at = out.mark_u32();
-    uint32_t n = 0;
-    Loc* l = s.loc(id);
-    std::vector<TypeId> types(s.tables[l->table].types, s.tables[l->table].types + s.tables[l->table].ntypes);
+std::vector<TypeId> saved_types_of(const Store& s, Id id) {
+    const Loc* l = s.loc(id);
+    std::vector<TypeId> types;
+    for (uint32_t i = 0; i < s.tables[l->table].ntypes; ++i)
+        if (saved_type(s, s.tables[l->table].types[i])) types.push_back(s.tables[l->table].types[i]);
     if (s.link(id)->nsparse)
         for (size_t pi = 0; pi < s.pools.n; ++pi)
-            if (s.pool_get(s.pools[pi], id)) types.push_back(s.pools[pi].type);
+            if (s.pool_get(s.pools[pi], id) && saved_type(s, s.pools[pi].type)) types.push_back(s.pools[pi].type);
     std::sort(types.begin(), types.end());
-    for (TypeId t : types) {
-        if (!saved_type(s, t)) continue;
-        out.u32(t);
-        out.bytes(s.get(id, t), s.meta[t].size);
-        ++n;
-    }
-    out.patch_u32(at, n);
+    return types;
 }
 
-void apply_saved(Store& s, Reader& r) {
-    Id id = r.id(), parent = r.id();
-    uint32_t n = r.u32();
-    if (r.failed() || !id) return;
-    if (!s.alive(id)) s.create_with_id(id, s.alive(parent) ? parent : Id{});
-    for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-        TypeId t = r.u32();
-        auto [p, size] = r.bytes();
-        if (t < s.meta.n && size == s.meta[t].size) s.add(id, t, size ? p : nullptr);
+void encode_saved(const Store& s, Id id, Writer& out) {
+    out.id(id);
+    out.id(s.parent(id));
+    std::vector<TypeId> types = saved_types_of(s, id);
+    out.u32(uint32_t(types.size()));
+    for (TypeId t : types) {
+        out.u32(t);
+        out.bytes(s.get(id, t), s.meta[t].size);
     }
 }
 
@@ -138,6 +148,40 @@ Author get_author(Reader& r) {
     return a;
 }
 
+// Writes a snapshot of every element `keep` accepts, ancestors before descendants; returns the hashes it refers to.
+std::vector<Hash128> write_snapshot(const Store& s, const std::string& dir, uint64_t board, uint64_t step, const std::function<bool(Id)>& keep) {
+    Writer out;
+    out.u32(kSnapMagic);
+    out.u32(kVersion);
+    out.u64(board);
+    out.u64(step);
+    out.u32(uint32_t(s.type_count()));
+    for (TypeId t = 0; t < s.type_count(); ++t) sync::write_typedef(s, t, out);
+    out.u32(uint32_t(s.devices.n));
+    for (size_t d = 0; d < s.devices.n; ++d) out.u64(s.devices[d].next_counter);
+    out.u32(s.next_device);
+    size_t count_at = out.size();
+    out.u64(0);
+    uint64_t n = 0;
+    std::vector<Hash128> refs;
+    std::vector<Id> stack;
+    for (uint32_t ti = 1; ti < s.tables.n; ++ti)
+        for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
+            if (!s.parent(s.tables[ti].ids[r])) stack.push_back(s.tables[ti].ids[r]);
+    while (!stack.empty()) {
+        Id id = stack.back();
+        stack.pop_back();
+        for (Id c : s.kids(id)) stack.push_back(c);
+        if (keep && !keep(id)) continue;
+        encode_saved(s, id, out);
+        ++n;
+        for (TypeId t : saved_types_of(s, id)) for_each_hash(s, id, t, [&](Hash128 h) { refs.push_back(h); });
+    }
+    std::memcpy(out.buf().data() + count_at, &n, sizeof(n));
+    DV_CHECK(write_file(snap_path(dir, step), out.buf().data(), out.size()), "save: cannot write a snapshot in %s (%s)", dir.c_str(), strerror(errno));
+    return refs;
+}
+
 bool parse_record(Reader& r, Record& rec) {
     rec = Record{};
     rec.step = r.u64();
@@ -147,6 +191,12 @@ bool parse_record(Reader& r, Record& rec) {
         rec.types.push_back(sync::read_typedef(r, id));
         rec.type_ids.push_back(id);
     }
+    uint32_t ncounters = r.u32();
+    for (uint32_t i = 0; i < ncounters && !r.failed(); ++i) {
+        uint16_t d = r.u16();
+        rec.counters.push_back({d, r.u64()});
+    }
+    rec.next_device = r.u32();
     uint32_t nops = r.u32();
     for (uint32_t i = 0; i < nops && !r.failed(); ++i) {
         Record::OpEntry e;
@@ -178,14 +228,38 @@ bool parse_record(Reader& r, Record& rec) {
     return !r.failed();
 }
 
-// Calls f for each complete record of a journal file; a torn record at the end (a crash mid-write) is ignored.
-void each_record(const std::string& path, const std::function<void(const Record&)>& f) {
+// Calls f for each complete record in the first `limit` bytes; false if any of those bytes are not whole records.
+bool each_record(const std::string& path, const std::function<void(const Record&)>& f, size_t limit = SIZE_MAX) {
     std::vector<std::byte> data;
-    if (!read_file(path, data)) return;
+    if (!read_file(path, data)) return false;
+    if (data.size() > limit) data.resize(limit);
     Reader r(data);
-    if (r.u32() != kJournalMagic || r.u32() != kVersion) return;
+    if (r.u32() != kJournalMagic || r.u32() != kVersion) return false;
     r.u64();
     r.u64();
+    if (r.failed()) return false;
+    while (r.left() >= 4) {
+        uint32_t len = r.u32();
+        const std::byte* p = r.raw(len);
+        if (!p) return false;
+        Reader rr(p, len);
+        Record rec;
+        if (!parse_record(rr, rec)) return false;
+        f(rec);
+    }
+    return r.left() == 0;
+}
+
+// Bytes of the journal's header and whole records; 0 when the header itself is unreadable.
+size_t journal_valid_length(const std::string& path) {
+    std::vector<std::byte> data;
+    if (!read_file(path, data)) return 0;
+    Reader r(data);
+    if (r.u32() != kJournalMagic || r.u32() != kVersion) return 0;
+    r.u64();
+    r.u64();
+    if (r.failed()) return 0;
+    size_t end = data.size() - r.left();
     while (r.left() >= 4) {
         uint32_t len = r.u32();
         const std::byte* p = r.raw(len);
@@ -193,14 +267,381 @@ void each_record(const std::string& path, const std::function<void(const Record&
         Reader rr(p, len);
         Record rec;
         if (!parse_record(rr, rec)) break;
-        f(rec);
+        end = data.size() - r.left();
     }
+    return end;
+}
+
+// Reads a snapshot: types, counters, then each element as (id, parent, [(type, bytes)]).
+struct SnapshotReader {
+    std::function<bool(TypeId, const TypeDesc&)> type;
+    std::function<void(uint16_t, uint64_t)> counter;
+    std::function<void(uint32_t)> next_device;
+    std::function<void(Id, Id, std::span<const std::pair<TypeId, std::span<const std::byte>>>)> element;
+    uint64_t board = 0, step = 0;
+
+    bool read(const std::string& path) {
+        std::vector<std::byte> data;
+        if (!read_file(path, data)) return false;
+        Reader r(data);
+        if (r.u32() != kSnapMagic || r.u32() != kVersion) return false;
+        board = r.u64();
+        step = r.u64();
+        uint32_t ntypes = r.u32();
+        for (uint32_t i = 0; i < ntypes && !r.failed(); ++i) {
+            TypeId id;
+            TypeDesc d = sync::read_typedef(r, id);
+            if (type && !type(id, d)) return false;
+        }
+        uint32_t ndev = r.u32();
+        for (uint32_t d = 0; d < ndev && !r.failed(); ++d) {
+            uint64_t next = r.u64();
+            if (counter) counter(uint16_t(d), next);
+        }
+        uint32_t nd = r.u32();
+        if (next_device) next_device(nd);
+        uint64_t n = r.u64();
+        std::vector<std::pair<TypeId, std::span<const std::byte>>> comps;
+        for (uint64_t i = 0; i < n && !r.failed(); ++i) {
+            Id id = r.id(), parent = r.id();
+            uint32_t nc = r.u32();
+            comps.clear();
+            for (uint32_t k = 0; k < nc && !r.failed(); ++k) {
+                TypeId t = r.u32();
+                auto [p, size] = r.bytes();
+                comps.push_back({t, std::span<const std::byte>(p, size)});
+            }
+            if (!r.failed() && element) element(id, parent, comps);
+        }
+        return !r.failed();
+    }
+};
+
+// The board as of `until`: the newest snapshot at or before it, then every journal from there.
+Loaded load_until(const std::string& dir, uint64_t until, size_t reserve) {
+    Loaded out;
+    std::vector<uint64_t> snaps = snapshots_in(dir);
+    while (!snaps.empty() && snaps.back() > until) snaps.pop_back();
+    if (snaps.empty()) return out;
+    auto world = World::create(0, reserve);
+    Store& s = world->store();
+    std::string error;
+    auto add_type = [&](TypeId id, const TypeDesc& d) {
+        if (s.register_type(d) == id) return true;
+        error = "type " + d.name + " does not land on its saved number";
+        return false;
+    };
+    SnapshotReader snap;
+    snap.type = add_type;
+    snap.counter = [&](uint16_t d, uint64_t next) { s.set_next_counter(d, next); };
+    snap.next_device = [&](uint32_t nd) { s.next_device = std::max(s.next_device, nd); };
+    snap.element = [&](Id id, Id parent, std::span<const std::pair<TypeId, std::span<const std::byte>>> comps) {
+        if (!s.alive(id)) s.create_with_id(id, s.alive(parent) ? parent : Id{});
+        for (auto& [t, v] : comps)
+            if (t < s.meta.n && v.size() == s.meta[t].size) s.add(id, t, v.empty() ? nullptr : v.data());
+    };
+    if (!snap.read(snap_path(dir, snaps.back()))) {
+        out.error = error.empty() ? "cannot read the snapshot in " + dir : error;
+        return out;
+    }
+    out.board_id = snap.board;
+    out.step = snap.step;
+    s.step = out.step;
+    for (uint64_t start : journals_in(dir)) {
+        if (start < snaps.back() || (until != UINT64_MAX && start >= until)) continue;
+        each_record(journal_path(dir, start), [&](const Record& rec) {
+            if (rec.step <= out.step || rec.step > until || !error.empty()) return;
+            for (size_t i = 0; i < rec.types.size(); ++i)
+                if (!add_type(rec.type_ids[i], rec.types[i])) return;
+            for (auto [d, next] : rec.counters) s.set_next_counter(d, next);
+            s.next_device = std::max(s.next_device, rec.next_device);
+            for (const Record::OpEntry& e : rec.ops) {
+                switch (e.op) {
+                case Op::Create:
+                    if (!s.alive(e.id)) s.create_with_id(e.id, s.alive(e.other) ? e.other : Id{});
+                    for (TypeId t : e.types)
+                        if (t < s.meta.n) s.add(e.id, t, nullptr);
+                    break;
+                case Op::Destroy: s.destroy(e.id); break;
+                case Op::Parent: s.set_parent(e.id, s.alive(e.other) ? e.other : Id{}); break;
+                case Op::Add:
+                    if (s.alive(e.id) && e.type < s.meta.n) s.add(e.id, e.type, nullptr);
+                    break;
+                case Op::Remove: s.remove(e.id, e.type); break;
+                }
+            }
+            for (const Record::SetEntry& e : rec.sets)
+                if (s.alive(e.id) && e.type < s.meta.n && s.has(e.id, e.type) && e.value.size() == s.meta[e.type].size) s.add(e.id, e.type, e.value.data());
+            s.step = rec.step;
+            out.step = rec.step;
+        });
+    }
+    if (!error.empty()) {
+        out.error = error;
+        return out;
+    }
+    s.drain_changes([](Id, TypeId, const void*) {});
+    s.drain_log([](const StructOp&) {});
+    s.drain_orphans([](const Orphan&) {});
+    out.world = std::move(world);
+    return out;
+}
+
+// Hashes every kept snapshot and journal refer to, the cut journal read up to cut_len; nothing if any is unreadable.
+std::optional<std::unordered_set<Hash128, Hash128Hash>> referenced_payloads(const std::string& dir, uint64_t cut_start, size_t cut_len) {
+    std::unordered_set<Hash128, Hash128Hash> marked;
+    std::vector<uint64_t> snaps = snapshots_in(dir);
+    if (snaps.empty()) return std::nullopt;
+    std::vector<std::vector<FieldDesc>> hash_fields;
+    auto add_type = [&](TypeId id, const TypeDesc& d) {
+        if (id >= hash_fields.size()) hash_fields.resize(size_t(id) + 1);
+        hash_fields[id].clear();
+        for (const FieldDesc& f : d.fields)
+            if (f.kind == Scalar::Hash128) hash_fields[id].push_back(f);
+        return true;
+    };
+    auto mark = [&](TypeId t, std::span<const std::byte> v) {
+        if (t >= hash_fields.size()) return;
+        for (const FieldDesc& f : hash_fields[t])
+            for (uint32_t k = 0; k < f.count; ++k) {
+                if (f.offset + (k + 1) * sizeof(Hash128) > v.size()) break;
+                Hash128 h;
+                std::memcpy(&h, v.data() + f.offset + k * sizeof(Hash128), sizeof(h));
+                if (h) marked.insert(h);
+            }
+    };
+    for (uint64_t step : snaps) {
+        hash_fields.clear();
+        SnapshotReader snap;
+        snap.type = add_type;
+        snap.element = [&](Id, Id, std::span<const std::pair<TypeId, std::span<const std::byte>>> comps) {
+            for (auto& [t, v] : comps) mark(t, v);
+        };
+        if (!snap.read(snap_path(dir, step))) return std::nullopt;
+    }
+    for (uint64_t start : journals_in(dir)) {
+        if (start < snaps.front() || start > cut_start) continue;
+        bool whole = each_record(
+            journal_path(dir, start),
+            [&](const Record& rec) {
+                for (size_t i = 0; i < rec.types.size(); ++i) add_type(rec.type_ids[i], rec.types[i]);
+                for (const Record::SetEntry& e : rec.sets) mark(e.type, e.value);
+            },
+            start == cut_start ? cut_len : SIZE_MAX);
+        if (!whole) return std::nullopt;
+    }
+    return marked;
+}
+
+bool parse_payload_name(const char* name, Hash128& h) {
+    if (std::strlen(name) != 32) return false;
+    char hi[17] = {}, lo[17] = {};
+    std::memcpy(hi, name, 16);
+    std::memcpy(lo, name + 16, 16);
+    char* end = nullptr;
+    h.hi = std::strtoull(hi, &end, 16);
+    if (*end) return false;
+    h.lo = std::strtoull(lo, &end, 16);
+    return !*end;
 }
 
 } // namespace
 
-Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Payloads* payloads)
-    : w_(w), dir_(std::move(dir)), board_(board_id), cfg_(config), payloads_(payloads) {
+// Disk work off the step thread: a writer applies jobs in order; a snapshot thread builds snapshots, then collects payloads.
+struct Saver::Disk {
+    enum class Kind : uint8_t { Payload, Record, Rotate, Ack, Sync };
+    struct Job {
+        Kind kind;
+        uint64_t step = 0;
+        bool sync = false;
+        Hash128 hash;
+        std::shared_ptr<const std::vector<std::byte>> payload;
+        std::vector<std::byte> bytes;
+        std::vector<Hash128> refs;
+    };
+
+    std::string dir;
+    uint64_t board = 0;
+    Config cfg;
+    std::mutex m;
+    std::condition_variable work, idle;
+    std::deque<Job> jobs;
+    std::deque<uint64_t> snapshots;
+    uint64_t enqueued = 0, done = 0;
+    bool compacting = false, stop = false;
+    std::vector<Hash128> removed, resend;
+    int journal = -1;
+    uint64_t journal_start = 0;
+    size_t journal_len = 0;
+    bool collecting = false;
+    std::unordered_set<Hash128, Hash128Hash> deleted, recent;
+    std::vector<Hash128> inflight;
+    std::thread writer, compactor;
+
+    void push(Job j) {
+        std::lock_guard<std::mutex> g(m);
+        jobs.push_back(std::move(j));
+        ++enqueued;
+        work.notify_all();
+    }
+
+    // An existing journal is cut back to its last whole record before anything is appended.
+    void open_journal(uint64_t step) {
+        if (journal >= 0) {
+            fsync(journal);
+            ::close(journal);
+        }
+        std::string path = journal_path(dir, step);
+        size_t keep = access(path.c_str(), F_OK) == 0 ? journal_valid_length(path) : 0;
+        journal = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        DV_CHECK(journal >= 0, "save: cannot open %s (%s)", path.c_str(), strerror(errno));
+        DV_CHECK(ftruncate(journal, off_t(keep)) == 0, "save: cannot truncate %s (%s)", path.c_str(), strerror(errno));
+        lseek(journal, off_t(keep), SEEK_SET);
+        if (!keep) {
+            Writer h;
+            h.u32(kJournalMagic);
+            h.u32(kVersion);
+            h.u64(board);
+            h.u64(step);
+            write_all(journal, h.buf().data(), h.size());
+            keep = h.size();
+        }
+        std::lock_guard<std::mutex> g(m);
+        journal_start = step;
+        journal_len = keep;
+    }
+
+    void run_job(Job& j) {
+        switch (j.kind) {
+        case Kind::Payload: {
+            write_file(payload_path(dir, j.hash), j.payload->data(), j.payload->size());
+            std::lock_guard<std::mutex> g(m);
+            deleted.erase(j.hash);
+            break;
+        }
+        case Kind::Record: {
+            {
+                std::lock_guard<std::mutex> g(m);
+                inflight = j.refs;
+                for (Hash128 h : j.refs) {
+                    if (collecting) recent.insert(h);
+                    if (deleted.erase(h)) resend.push_back(h);
+                }
+            }
+            uint32_t len = uint32_t(j.bytes.size());
+            write_all(journal, &len, sizeof(len));
+            write_all(journal, j.bytes.data(), j.bytes.size());
+            if (j.sync) sync_data(journal);
+            std::lock_guard<std::mutex> g(m);
+            journal_len += sizeof(len) + j.bytes.size();
+            inflight.clear();
+            break;
+        }
+        case Kind::Rotate: {
+            open_journal(j.step);
+            std::lock_guard<std::mutex> g(m);
+            snapshots.push_back(j.step);
+            work.notify_all();
+            break;
+        }
+        case Kind::Ack: {
+            std::lock_guard<std::mutex> g(m);
+            for (Hash128 h : j.refs) deleted.erase(h);
+            break;
+        }
+        case Kind::Sync:
+            if (journal >= 0) fsync(journal);
+            break;
+        }
+    }
+
+    // Deletes payload files nothing kept on disk refers to; records written meanwhile protect what they name.
+    void collect() {
+        uint64_t cut_start;
+        size_t cut_len;
+        {
+            std::lock_guard<std::mutex> g(m);
+            collecting = true;
+            recent.clear();
+            recent.insert(inflight.begin(), inflight.end());
+            cut_start = journal_start;
+            cut_len = journal_len;
+        }
+        auto marked = referenced_payloads(dir, cut_start, cut_len);
+        std::vector<Hash128> candidates;
+        if (marked) {
+            std::string pdir = dir + "/payloads";
+            if (DIR* d = opendir(pdir.c_str())) {
+                while (dirent* e = readdir(d)) {
+                    Hash128 h;
+                    if (parse_payload_name(e->d_name, h) && !marked->count(h)) candidates.push_back(h);
+                }
+                closedir(d);
+            }
+        }
+        for (Hash128 h : candidates) {
+            std::lock_guard<std::mutex> g(m);
+            if (recent.count(h)) continue;
+            if (::unlink(payload_path(dir, h).c_str()) != 0) continue;
+            deleted.insert(h);
+            removed.push_back(h);
+        }
+        std::lock_guard<std::mutex> g(m);
+        collecting = false;
+        recent.clear();
+    }
+
+    void writer_loop() {
+        for (;;) {
+            Job j;
+            {
+                std::unique_lock<std::mutex> g(m);
+                work.wait(g, [&] { return stop || !jobs.empty(); });
+                if (jobs.empty()) return;
+                j = std::move(jobs.front());
+                jobs.pop_front();
+            }
+            run_job(j);
+            std::lock_guard<std::mutex> g(m);
+            ++done;
+            idle.notify_all();
+        }
+    }
+
+    // Builds snapshot `step` from the files, drops history beyond what is kept, then collects payloads; one at a time.
+    void compactor_loop() {
+        for (;;) {
+            uint64_t step;
+            {
+                std::unique_lock<std::mutex> g(m);
+                work.wait(g, [&] { return stop || !snapshots.empty(); });
+                if (snapshots.empty()) return;
+                step = snapshots.front();
+                snapshots.pop_front();
+                compacting = true;
+            }
+            Loaded l = load_until(dir, step, World::kDefaultReserve);
+            if (l.world && l.step == step) {
+                write_snapshot(l.world->store(), dir, board, step, nullptr);
+                std::vector<uint64_t> snaps = snapshots_in(dir);
+                while (snaps.size() > size_t(cfg.keep_snapshots) + 1) {
+                    ::unlink(snap_path(dir, snaps.front()).c_str());
+                    snaps.erase(snaps.begin());
+                }
+                for (uint64_t start : journals_in(dir))
+                    if (start < snaps.front()) ::unlink(journal_path(dir, start).c_str());
+                l.world.reset();
+                collect();
+            }
+            std::lock_guard<std::mutex> g(m);
+            compacting = false;
+            idle.notify_all();
+        }
+    }
+};
+
+Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
+    : w_(w), dir_(std::move(dir)), board_(board_id), cfg_(config), disk_(std::make_unique<Disk>()) {
     make_dir(dir_);
     make_dir(dir_ + "/payloads");
     t_transient_ = w_.type<Transient>();
@@ -211,133 +652,121 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config, Payloa
             Id id = s.tables[ti].ids[r];
             if (s.has(id, t_transient_) || s.has(id, t_notsaved_)) unsaved_.set(id, true);
         }
-    snapshot_now();
+    journal_step_ = last_sync_ = s.step;
+    disk_->dir = dir_;
+    disk_->board = board_;
+    disk_->cfg = cfg_;
+    if (snapshots_in(dir_).empty()) {
+        types_written_ = s.type_count();
+        for (Hash128 h : write_snapshot(s, dir_, board_, s.step, [this](Id id) { return saved_element(id); })) store_payload(h);
+        for (Disk::Job& j : disk_->jobs) disk_->run_job(j);
+        disk_->jobs.clear();
+        disk_->enqueued = disk_->done = 0;
+    }
+    for (uint64_t start : journals_in(dir_)) {
+        std::string path = journal_path(dir_, start);
+        size_t keep = journal_valid_length(path);
+        struct stat st {};
+        if (keep && stat(path.c_str(), &st) == 0 && size_t(st.st_size) > keep && truncate(path.c_str(), off_t(keep)) != 0)
+            w_.report("save: cannot cut the torn end off %s", path.c_str());
+    }
+    disk_->open_journal(s.step);
+    disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
+    disk_->compactor = std::thread([d = disk_.get()] { d->compactor_loop(); });
     hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
 Saver::~Saver() {
     w_.remove_hook(hook_);
     flush();
-    if (journal_ >= 0) ::close(journal_);
+    {
+        std::lock_guard<std::mutex> g(disk_->m);
+        disk_->stop = true;
+        disk_->work.notify_all();
+    }
+    disk_->writer.join();
+    disk_->compactor.join();
+    if (disk_->journal >= 0) {
+        fsync(disk_->journal);
+        ::close(disk_->journal);
+    }
+}
+
+void Saver::flush() {
+    disk_->push(Disk::Job{Disk::Kind::Sync});
+    std::unique_lock<std::mutex> g(disk_->m);
+    disk_->idle.wait(g, [&] { return disk_->done == disk_->enqueued && !disk_->compacting && disk_->snapshots.empty(); });
 }
 
 bool Saver::saved_element(Id id) const { return !unsaved_.has(id); }
 
-void Saver::store_payloads(Id id, TypeId t) {
-    if (!payloads_) return;
-    for_each_hash(w_.store(), id, t, [&](Hash128 h) {
-        if (stored_.count(h)) return;
-        std::string path = payload_path(dir_, h);
-        if (access(path.c_str(), F_OK) == 0) {
-            stored_.insert(h);
-            return;
-        }
-        const auto* data = payloads_->get(h);
-        if (!data) return;
-        std::string tmp = path + ".tmp";
-        int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-        if (fd < 0) return;
-        bool ok = write_all(fd, data->data(), data->size());
-        ::close(fd);
-        if (ok && ::rename(tmp.c_str(), path.c_str()) == 0) stored_.insert(h);
-    });
+// Queues the payload's bytes for its file unless it is already on disk.
+void Saver::store_payload(Hash128 h) {
+    if (!h || stored_.count(h)) return;
+    if (access(payload_path(dir_, h).c_str(), F_OK) == 0) {
+        stored_.insert(h);
+        return;
+    }
+    auto data = w_.payloads().share(h);
+    if (!data) return;
+    Disk::Job j{Disk::Kind::Payload};
+    j.hash = h;
+    j.payload = std::move(data);
+    disk_->push(std::move(j));
+    stored_.insert(h);
 }
 
-void Saver::snapshot_now() {
-    Store& s = w_.store();
-    uint64_t step = s.step;
-    Writer out;
-    out.u32(kSnapMagic);
-    out.u32(kVersion);
-    out.u64(board_);
-    out.u64(step);
-    out.u32(uint32_t(s.type_count()));
-    for (TypeId t = 0; t < s.type_count(); ++t) sync::write_typedef(s, t, out);
-    size_t count_at = out.size();
-    out.u64(0);
-    uint64_t n = 0;
-    std::vector<Id> stack;
-    for (uint32_t ti = 1; ti < s.tables.n; ++ti)
-        for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
-            if (!s.parent(s.tables[ti].ids[r])) stack.push_back(s.tables[ti].ids[r]);
-    // Saved children of an unsaved element are kept as roots, which is also what replaying the journal gives.
-    while (!stack.empty()) {
-        Id id = stack.back();
-        stack.pop_back();
-        if (!saved_element(id)) {
-            for (Id c : s.kids(id)) stack.push_back(c);
-            continue;
-        }
-        encode_saved(w_, id, out);
-        ++n;
-        for (Id c : s.kids(id)) stack.push_back(c);
-        Loc* l = s.loc(id);
-        for (uint32_t i = 0; i < s.tables[l->table].ntypes; ++i) store_payloads(id, s.tables[l->table].types[i]);
+void Saver::take_disk_news() {
+    std::vector<Hash128> removed, resend;
+    {
+        std::lock_guard<std::mutex> g(disk_->m);
+        removed.swap(disk_->removed);
+        resend.swap(disk_->resend);
     }
-    std::memcpy(out.buf().data() + count_at, &n, sizeof(n));
-    std::string path = snap_path(dir_, step), tmp = path + ".tmp";
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    DV_CHECK(fd >= 0, "save: cannot write %s (%s)", tmp.c_str(), strerror(errno));
-    DV_CHECK(write_all(fd, out.buf().data(), out.size()), "save: write failed for %s", tmp.c_str());
-    fsync(fd);
-    ::close(fd);
-    ::rename(tmp.c_str(), path.c_str());
-    types_written_ = s.type_count();
-    open_journal(step);
-    std::vector<uint64_t> snaps = list_steps(dir_, "snap-");
-    while (snaps.size() > size_t(cfg_.keep_snapshots) + 1) {
-        ::unlink(snap_path(dir_, snaps.front()).c_str());
-        ::unlink(journal_path(dir_, snaps.front()).c_str());
-        snaps.erase(snaps.begin());
+    for (Hash128 h : removed) stored_.erase(h);
+    if (!removed.empty()) {
+        Disk::Job ack{Disk::Kind::Ack};
+        ack.refs = removed;
+        disk_->push(std::move(ack));
     }
-}
-
-void Saver::open_journal(uint64_t step) {
-    if (journal_ >= 0) {
-        fsync(journal_);
-        ::close(journal_);
+    for (Hash128 h : resend) {
+        stored_.erase(h);
+        store_payload(h);
+        if (!stored_.count(h)) w_.report("save: payload %016llx%016llx was collected while still in use and is no longer held", (unsigned long long)h.hi, (unsigned long long)h.lo);
     }
-    std::string path = journal_path(dir_, step);
-    journal_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    DV_CHECK(journal_ >= 0, "save: cannot open %s (%s)", path.c_str(), strerror(errno));
-    Writer h;
-    h.u32(kJournalMagic);
-    h.u32(kVersion);
-    h.u64(board_);
-    h.u64(step);
-    write_all(journal_, h.buf().data(), h.size());
-    journal_step_ = step;
-}
-
-void Saver::flush() {
-    if (journal_ >= 0) fsync(journal_);
 }
 
 void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+    take_disk_news();
     Store& s = w_.store();
     uint64_t label = s.step + 1;
     Writer rec;
     rec.u64(label);
-    size_t ntypes = s.type_count() - types_written_;
-    rec.u32(uint32_t(ntypes));
+    rec.u32(uint32_t(s.type_count() - types_written_));
     for (TypeId t = TypeId(types_written_); t < s.type_count(); ++t) sync::write_typedef(s, t, rec);
     types_written_ = s.type_count();
+
+    size_t ncounters_at = rec.mark_u32();
+    uint32_t ncounters = 0;
+    if (saved_next_.size() < s.devices.n) saved_next_.resize(s.devices.n, 0);
+    for (size_t d = 0; d < s.devices.n; ++d)
+        if (s.devices[d].next_counter != saved_next_[d]) {
+            rec.u16(uint16_t(d));
+            rec.u64(s.devices[d].next_counter);
+            saved_next_[d] = s.devices[d].next_counter;
+            ++ncounters;
+        }
+    rec.patch_u32(ncounters_at, ncounters);
+    rec.u32(s.next_device);
 
     size_t nops_at = rec.mark_u32();
     uint32_t nops = 0;
     auto unsaved_now = [&](Id id) { return s.has(id, t_transient_) || s.has(id, t_notsaved_); };
-    auto write_create = [&](Id id, Id parent, Author a) {
+    auto write_create = [&](Id id, Id parent, Author a, const std::vector<TypeId>& types) {
         rec.u8(uint8_t(Op::Create));
         rec.id(id);
         put_author(rec, a);
         rec.id(parent);
-        Loc* l = s.loc(id);
-        std::vector<TypeId> types;
-        for (uint32_t i = 0; i < s.tables[l->table].ntypes; ++i)
-            if (saved_type(s, s.tables[l->table].types[i])) types.push_back(s.tables[l->table].types[i]);
-        if (s.link(id)->nsparse)
-            for (size_t pi = 0; pi < s.pools.n; ++pi)
-                if (s.pool_get(s.pools[pi], id) && saved_type(s, s.pools[pi].type)) types.push_back(s.pools[pi].type);
         rec.u32(uint32_t(types.size()));
         for (TypeId t : types) rec.u32(t);
         ++nops;
@@ -348,25 +777,18 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         Id id = op.id;
         bool was_unsaved = unsaved_.has(id);
         switch (op.op) {
-        case Op::Create:
+        case Op::Create: {
             if (s.alive(id) && unsaved_now(id)) {
                 unsaved_.set(id, true);
                 continue;
             }
-            rec.u8(uint8_t(Op::Create));
-            rec.id(id);
-            put_author(rec, lo.author);
-            rec.id(op.other);
-            {
-                std::vector<TypeId> types;
-                if (op.type < s.tables.n)
-                    for (uint32_t i = 0; i < s.tables[op.type].ntypes; ++i)
-                        if (saved_type(s, s.tables[op.type].types[i])) types.push_back(s.tables[op.type].types[i]);
-                rec.u32(uint32_t(types.size()));
-                for (TypeId t : types) rec.u32(t);
-            }
-            ++nops;
+            std::vector<TypeId> types;
+            if (op.type < s.tables.n)
+                for (uint32_t i = 0; i < s.tables[op.type].ntypes; ++i)
+                    if (saved_type(s, s.tables[op.type].types[i])) types.push_back(s.tables[op.type].types[i]);
+            write_create(id, op.other, lo.author, types);
             continue;
+        }
         case Op::Destroy:
             unsaved_.set(id, false);
             if (was_unsaved) continue;
@@ -376,7 +798,6 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
             if (op.type == t_transient_ || op.type == t_notsaved_) {
                 bool now = s.alive(id) && unsaved_now(id);
                 if (now && !was_unsaved) {
-                    // Becoming unsaved: as far as the saved board knows, it is gone.
                     unsaved_.set(id, true);
                     rec.u8(uint8_t(Op::Destroy));
                     rec.id(id);
@@ -384,7 +805,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
                     ++nops;
                 } else if (!now && was_unsaved && s.alive(id)) {
                     unsaved_.set(id, false);
-                    write_create(id, s.parent(id), lo.author);
+                    write_create(id, s.parent(id), lo.author, saved_types_of(s, id));
                     recreated.push_back({id, lo.author});
                 }
                 continue;
@@ -406,6 +827,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
 
     size_t nsets_at = rec.mark_u32();
     uint32_t nsets = 0;
+    std::vector<Hash128> refs;
     auto write_set = [&](Id id, TypeId t, Author a) {
         const void* v = s.get(id, t);
         if (!v || !s.meta[t].size) return;
@@ -413,7 +835,10 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         rec.u32(t);
         put_author(rec, a);
         rec.bytes(v, s.meta[t].size);
-        store_payloads(id, t);
+        for_each_hash(s, id, t, [&](Hash128 h) {
+            store_payload(h);
+            refs.push_back(h);
+        });
         ++nsets;
     };
     for (const Change& c : changes) {
@@ -421,76 +846,27 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         write_set(c.id, c.type, c.author);
     }
     for (auto [id, a] : recreated)
-        sync::each_component(w_, id, Id{}, [&](TypeId t, const void*, size_t) {
-            if (saved_type(s, t)) write_set(id, t, a);
-        });
+        for (TypeId t : saved_types_of(s, id)) write_set(id, t, a);
     rec.patch_u32(nsets_at, nsets);
 
-    uint32_t len = uint32_t(rec.size());
-    write_all(journal_, &len, sizeof(len));
-    write_all(journal_, rec.buf().data(), rec.size());
-    if (cfg_.sync_every && label - last_sync_ >= cfg_.sync_every) {
-        sync_data(journal_);
-        last_sync_ = label;
-    }
+    Disk::Job j{Disk::Kind::Record};
+    j.bytes = std::move(rec.buf());
+    j.refs = std::move(refs);
+    j.sync = cfg_.sync_every && label - last_sync_ >= cfg_.sync_every;
+    if (j.sync) last_sync_ = label;
+    disk_->push(std::move(j));
     if (cfg_.snapshot_every && label - journal_step_ >= cfg_.snapshot_every) {
-        s.step = label;
-        snapshot_now();
-        s.step = label - 1;
+        Disk::Job r{Disk::Kind::Rotate};
+        r.step = label;
+        disk_->push(std::move(r));
+        journal_step_ = label;
     }
 }
 
-Loaded load(const std::string& dir, size_t reserve) {
-    Loaded out;
-    std::vector<uint64_t> snaps = list_steps(dir, "snap-");
-    if (snaps.empty()) return out;
-    std::vector<std::byte> data;
-    DV_CHECK(read_file(snap_path(dir, snaps.back()), data), "load: cannot read the snapshot in %s", dir.c_str());
-    Reader r(data);
-    DV_CHECK(r.u32() == kSnapMagic && r.u32() == kVersion, "load: %s holds no DaVinci snapshot", dir.c_str());
-    out.board_id = r.u64();
-    out.step = r.u64();
-    out.world = World::create(0, reserve);
-    Store& s = out.world->store();
-    uint32_t ntypes = r.u32();
-    for (uint32_t i = 0; i < ntypes && !r.failed(); ++i) {
-        TypeId id;
-        TypeDesc d = sync::read_typedef(r, id);
-        DV_CHECK(s.register_type(d) == id, "load: type %s does not land on its saved number", d.name.c_str());
-    }
-    uint64_t n = r.u64();
-    for (uint64_t i = 0; i < n && !r.failed(); ++i) apply_saved(s, r);
-    s.step = out.step;
-    each_record(journal_path(dir, snaps.back()), [&](const Record& rec) {
-        if (rec.step <= out.step) return;
-        for (size_t i = 0; i < rec.types.size(); ++i)
-            DV_CHECK(s.register_type(rec.types[i]) == rec.type_ids[i], "load: type %s does not land on its saved number", rec.types[i].name.c_str());
-        for (const Record::OpEntry& e : rec.ops) {
-            switch (e.op) {
-            case Op::Create:
-                if (!s.alive(e.id)) s.create_with_id(e.id, s.alive(e.other) ? e.other : Id{});
-                for (TypeId t : e.types) s.add(e.id, t, nullptr);
-                break;
-            case Op::Destroy: s.destroy(e.id); break;
-            case Op::Parent: s.set_parent(e.id, s.alive(e.other) ? e.other : Id{}); break;
-            case Op::Add:
-                if (s.alive(e.id)) s.add(e.id, e.type, nullptr);
-                break;
-            case Op::Remove: s.remove(e.id, e.type); break;
-            }
-        }
-        for (const Record::SetEntry& e : rec.sets)
-            if (s.alive(e.id) && s.has(e.id, e.type) && e.value.size() == s.meta[e.type].size) s.add(e.id, e.type, e.value.data());
-        s.step = rec.step;
-        out.step = rec.step;
-    });
-    s.drain_changes([](Id, TypeId, const void*) {});
-    s.drain_log([](const StructOp&) {});
-    return out;
-}
+Loaded load(const std::string& dir, size_t reserve) { return load_until(dir, UINT64_MAX, reserve); }
 
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f) {
-    for (uint64_t start : list_steps(dir, "journal-"))
+    for (uint64_t start : journals_in(dir))
         each_record(journal_path(dir, start), [&](const Record& rec) {
             if (rec.step >= from && rec.step <= to) f(rec);
         });

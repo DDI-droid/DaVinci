@@ -1,0 +1,86 @@
+#pragma once
+#include <vector>
+
+#include "davinci/framework.hpp"
+
+// Images, 3D models and video: the encoded file is a payload; decoding for drawing belongs to each device's renderer.
+namespace dv::image {
+
+struct Image {
+    Hash128 encoded;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t channels = 0;
+    uint32_t pad = 0;
+};
+
+void register_types(World& w);
+// From any format stb_image reads; bounds default to the pixel size. Returns no element if the bytes are not an image.
+Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
+// Straight-alpha RGBA8 pixels in the file's own colour space.
+bool decode_rgba(const std::vector<std::byte>& encoded, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+
+} // namespace dv::image
+
+namespace dv::model {
+
+struct Model {
+    Hash128 file;
+    Vec3 bmin, bmax;
+    uint32_t meshes = 0;
+    uint32_t triangles = 0;
+};
+
+void register_types(World& w);
+// From a binary glTF (.glb) or a glTF with embedded buffers; bounds come from the model.
+Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
+
+} // namespace dv::model
+
+namespace dv::video {
+
+// Playback runs from `anchor_position` seconds at `anchor_step`, at `rate`, with the board stepping `anchor_hz` times a second.
+struct Video {
+    Hash128 source;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    double duration = 0;
+    double anchor_position = 0;
+    uint64_t anchor_step = 0;
+    float rate = 1;
+    uint32_t playing = 0;
+    uint32_t loop = 0;
+    float anchor_hz = 0;
+};
+
+void register_types(World& w);
+// Installs "dv.video.clock": loops or stops videos this device owns at their end, re-anchors them when the step rate changes.
+void install(World& w);
+Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
+// Seconds into the video at the current step.
+double position(World& w, Id id);
+void play(World& w, Id id, bool on);
+void seek(World& w, Id id, double seconds);
+
+} // namespace dv::video
+
+namespace dv::life {
+
+enum class Action : uint32_t { Delete = 0 };
+
+// The element goes away once the board reaches `expires_step`; its owner carries that out.
+struct Lifetime {
+    uint64_t expires_step = 0;
+    Action action = Action::Delete;
+    uint32_t pad = 0;
+};
+
+void register_types(World& w);
+
+} // namespace dv::life
+
+DV_FIELDS(dv::image::Image, encoded, width, height, channels, pad)
+DV_FIELDS(dv::model::Model, file, bmin, bmax, meshes, triangles)
+DV_FIELDS(dv::video::Video, source, width, height, duration, anchor_position, anchor_step, rate, playing, loop, anchor_hz)
+DV_FIELDS(dv::life::Lifetime, expires_step, action, pad)
+DV_SPARSE(dv::life::Lifetime)

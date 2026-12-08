@@ -8,6 +8,7 @@
 #include <string>
 #include <thread>
 
+#include "davinci/lib/board.hpp"
 #include "davinci/save.hpp"
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
@@ -57,8 +58,13 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, on_signal);
 
     save::Loaded loaded = save::load(args.board);
+    if (!loaded.error.empty()) {
+        std::fprintf(stderr, "cannot load the board in %s: %s\n", args.board.c_str(), loaded.error.c_str());
+        return 1;
+    }
     std::unique_ptr<World> world = std::move(loaded.world);
     uint64_t board_id = loaded.board_id;
+    bool fresh = !world;
     if (!world) {
         world = World::create(0);
         std::random_device rd;
@@ -69,28 +75,36 @@ int main(int argc, char** argv) {
                     args.board.c_str());
     }
 
-    sync::Timing timing;
-    timing.steps_per_second = args.rate;
-    sync::Server server(*world, board_id, timing);
     std::string dir = args.board;
-    server.payloads.backing = [dir](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir, h, out); };
-    save::Saver saver(*world, args.board, board_id, save::Config{}, &server.payloads);
+    world->payloads().backing = [dir](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir, h, out); };
+    board::Library library(*world);
+    Id root = library.open();
+    if (fresh || !world->has<StepRate>(root)) world->set(root, StepRate{args.rate});
+    auto rate = [&] {
+        const StepRate* r = world->get<StepRate>(root);
+        return r && r->hz > 0 ? r->hz : args.rate;
+    };
+    sync::Timing timing;
+    timing.steps_per_second = rate();
+    sync::Server server(*world, board_id, timing);
+    save::Saver saver(*world, args.board, board_id);
 
     auto listener = sync::TcpListener::listen(args.port, !args.all_interfaces);
     if (!listener) {
         std::fprintf(stderr, "cannot listen on port %u\n", args.port);
         return 1;
     }
-    std::printf("listening on %s:%u, %.0f steps a second, run %016llx\n", args.all_interfaces ? "0.0.0.0" : "127.0.0.1", listener->port(), args.rate,
+    std::printf("listening on %s:%u, %.0f steps a second, run %016llx\n", args.all_interfaces ? "0.0.0.0" : "127.0.0.1", listener->port(), double(rate()),
                 (unsigned long long)server.run_id());
     std::fflush(stdout);
 
-    auto period = std::chrono::duration<double>(1.0 / std::max(1.0f, args.rate));
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
         while (auto link = listener->accept()) server.attach(std::move(link));
         world->step();
-        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(period);
+        float hz = std::max(1.0f, rate());
+        server.set_steps_per_second(hz);
+        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));
         auto now = std::chrono::steady_clock::now();
         if (next < now) next = now;
         std::this_thread::sleep_until(next);

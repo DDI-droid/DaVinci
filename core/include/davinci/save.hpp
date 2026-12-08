@@ -16,7 +16,7 @@ struct NotSaved {};
 struct Config {
     // Steps between snapshots; each starts a new journal.
     uint64_t snapshot_every = 36000;
-    // Snapshots and their journals kept besides the newest; older history is deleted.
+    // Snapshots kept besides the newest; older history and payloads only it refers to are deleted.
     uint32_t keep_snapshots = 4;
     // Steps between forced writes to the disk (fsync); 0 leaves it to the OS.
     uint64_t sync_every = 60;
@@ -40,54 +40,58 @@ struct Record {
     };
     std::vector<TypeDesc> types;
     std::vector<TypeId> type_ids;
+    std::vector<std::pair<uint16_t, uint64_t>> counters;
+    uint32_t next_device = 0;
     std::vector<OpEntry> ops;
     std::vector<SetEntry> sets;
 };
 
 class Saver {
 public:
-    // Saves w into dir from now on: installs a publish hook and writes a first snapshot.
-    Saver(World& w, std::string dir, uint64_t board_id, Config config = {}, Payloads* payloads = nullptr);
+    // Saves w into dir from now on. The step only builds records; a writer thread and a snapshot thread do the disk work.
+    Saver(World& w, std::string dir, uint64_t board_id, Config config = {});
     ~Saver();
     Saver(const Saver&) = delete;
     Saver& operator=(const Saver&) = delete;
-    void snapshot_now();
+    // Returns once everything handed over so far is on disk and no snapshot is being built.
     void flush();
     const std::string& dir() const { return dir_; }
 
 private:
+    struct Disk;
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
-    void open_journal(uint64_t step);
-    void store_payloads(Id id, TypeId t);
+    void store_payload(Hash128 h);
+    void take_disk_news();
     bool saved_element(Id id) const;
 
     World& w_;
     std::string dir_;
     uint64_t board_;
     Config cfg_;
-    Payloads* payloads_;
-    int journal_ = -1;
     uint64_t journal_step_ = 0, last_sync_ = 0;
     size_t types_written_ = 0;
+    std::vector<uint64_t> saved_next_;
     sync::IdSet unsaved_;
     TypeId t_transient_ = kNoType, t_notsaved_ = kNoType;
     std::unordered_set<Hash128, Hash128Hash> stored_;
     uint64_t hook_ = 0;
+    std::unique_ptr<Disk> disk_;
 };
 
 struct Loaded {
     std::unique_ptr<World> world;
     uint64_t board_id = 0;
     uint64_t step = 0;
+    std::string error;
 };
 
-// Rebuilds the board saved in dir; returns no world if there is none.
+// Rebuilds the board saved in dir; no world if there is none or it cannot be read (see error).
 Loaded load(const std::string& dir, size_t reserve = World::kDefaultReserve);
 
 // Calls f(record) for each step saved in dir from `from` to `to`, oldest first.
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f);
 
-// Reads payload files for hashes the store does not hold.
+// Reads the payload file for h.
 bool load_payload(const std::string& dir, Hash128 h, std::vector<std::byte>& out);
 
 } // namespace dv::save

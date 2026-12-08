@@ -152,8 +152,7 @@ private:
 
 inline bool synced(const Store& s, TypeId t) { return !(s.type(t).flags & kTypeNoSync); }
 
-// Calls f(type, data, size) for each synced component of id in type order. Values come from override_el instead
-// where it holds the same type.
+// Calls f(type, data, size) for each synced component of id in board type order, taking override_el's value where it has one.
 template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
     Store& s = w.store();
     Loc* l = s.loc(id);
@@ -162,9 +161,10 @@ template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
     if (s.link(id)->nsparse)
         for (size_t pi = 0; pi < s.pools.n; ++pi)
             if (s.pool_get(s.pools[pi], id)) types.push_back(s.pools[pi].type);
-    std::sort(types.begin(), types.end());
+    if (s.wire_mapped) std::sort(types.begin(), types.end(), [&](TypeId a, TypeId b) { return s.to_wire(a) < s.to_wire(b); });
+    else std::sort(types.begin(), types.end());
     for (TypeId t : types) {
-        if (!synced(s, t)) continue;
+        if (!synced(s, t) || s.to_wire(t) == kNoType) continue;
         const void* v = override_el ? s.get(override_el, t) : nullptr;
         if (!v) v = s.get(id, t);
         f(t, v, size_t(s.meta[t].size));
@@ -176,6 +176,8 @@ uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch);
 // Reads one element as encode_element wrote it and makes the local copy match it exactly. Returns its id.
 Id apply_element(World& w, Reader& r);
 void skip_element(Reader& r);
+// A value in an older layout of its type, converted by field name to the latest; kNoType if it cannot convert.
+TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byte>& buf);
 void write_typedef(const Store& s, TypeId t, Writer& w);
 TypeDesc read_typedef(Reader& r, TypeId& id);
 

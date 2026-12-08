@@ -1,13 +1,15 @@
 #include <doctest/doctest.h>
 
+#include "index_cases.hpp"
+
 #include <set>
 
 #include "test_components.hpp"
 
 using namespace dv;
 
-TEST_CASE("query: table and sparse components, exclusions") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("query: table and sparse components, exclusions") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     for (int i = 0; i < 100; ++i) {
         Id e = w->create();
         w->set(e, t::Pos{float(i), 0});
@@ -33,8 +35,8 @@ TEST_CASE("query: table and sparse components, exclusions") {
     CHECK(sum == 0 + 10 + 20 + 30 + 40 + 50 + 60 + 70 + 80 + 90);
 }
 
-TEST_CASE("query: each marks writable columns, each_tracked marks only what is written") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("query: each marks writable columns, each_tracked marks only what is written") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     Store& s = w->store();
     std::vector<Id> ids;
     for (int i = 0; i < 200; ++i) {
@@ -58,8 +60,8 @@ TEST_CASE("query: each marks writable columns, each_tracked marks only what is w
     CHECK(changed.count(ids[50].v) == 1);
 }
 
-TEST_CASE("query: structural changes inside iteration are deferred and applied after") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("query: structural changes inside iteration are deferred and applied after") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     for (int i = 0; i < 50; ++i) w->set(w->create(), t::Pos{float(i), 0});
     std::vector<Id> spawned;
     w->query<const t::Pos>().each([&](Id e, const t::Pos& p) {
@@ -81,8 +83,8 @@ TEST_CASE("query: structural changes inside iteration are deferred and applied a
     CHECK(w->query<t::Mass>().count() == 1);
 }
 
-TEST_CASE("step: systems in order, observers after, publish with authors") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("step: systems in order, observers after, publish with authors") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     std::vector<std::string> order;
     Id ball = w->create();
     w->set(ball, t::Pos{0, 10});
@@ -125,8 +127,8 @@ TEST_CASE("step: systems in order, observers after, publish with authors") {
     CHECK(w->step_number() == 7);
 }
 
-TEST_CASE("observers: components an element is created with count as added") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("observers: components an element is created with count as added") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     Store& s = w->store();
     TypeId key[2] = {std::min(w->type<t::Pos>(), w->type<t::Vel>()), std::max(w->type<t::Pos>(), w->type<t::Vel>())};
     uint32_t table = s.table_for(key, 2);
@@ -141,8 +143,8 @@ TEST_CASE("observers: components an element is created with count as added") {
     CHECK(w->kids(parent).size() == 5);
 }
 
-TEST_CASE("systems: replace and disable at runtime") {
-    auto w = World::create(0, size_t(1) << 30);
+INDEX_CASE("systems: replace and disable at runtime") {
+    auto w = World::create(0, size_t(1) << 30, ix);
     int a = 0;
     w->system("tick", [&](World&) { a += 1; });
     w->step();
@@ -151,4 +153,71 @@ TEST_CASE("systems: replace and disable at runtime") {
     w->enable_system("tick", false);
     w->step();
     CHECK(a == 11);
+}
+
+INDEX_CASE("events: deleting a parent raises ParentGone for each child, also when the delete comes from sync") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    w->component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    std::vector<std::pair<Id, Id>> heard;
+    w->on<ParentGone>("listen", [&](World&, Id c, const ParentGone& e) { heard.push_back({c, e.parent}); });
+    Id p = w->create(), a = w->create(p), b = w->create(p);
+    w->step();
+    w->destroy(p);
+    w->step();
+    CHECK(heard.size() == 2);
+    for (auto [c, parent] : heard) {
+        CHECK(parent == p);
+        CHECK((c == a || c == b));
+    }
+    heard.clear();
+    Id q = w->create(), c = w->create(q);
+    w->step();
+    w->store().destroy(q);
+    w->collect(Author{1, 0});
+    w->step();
+    REQUIRE(heard.size() == 1);
+    CHECK(heard[0].first == c);
+    w->remove_observer("listen");
+    CHECK(!w->has_observer("listen"));
+}
+
+INDEX_CASE("query: chunks hand whole columns to bulk code and mark what they may write") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    for (int i = 0; i < 300; ++i) {
+        Id e = w->create();
+        w->set(e, t::Pos{float(i), 0});
+        w->set(e, t::Vel{1, 2});
+        if (i % 3 == 0) w->add<t::Frozen>(e);
+    }
+    w->step();
+    size_t rows = 0, chunks = 0;
+    w->query<t::Pos, const t::Vel>().each_chunk([&](size_t n, const Id*, t::Pos* p, const t::Vel* v) {
+        for (size_t i = 0; i < n; ++i) p[i].x += v[i].x;
+        rows += n;
+        ++chunks;
+    });
+    CHECK(rows == 300);
+    CHECK(chunks == 2);
+    size_t pos_changes = 0, vel_changes = 0;
+    for (const Change& c : w->step_changes()) {
+        pos_changes += c.type == w->type<t::Pos>();
+        vel_changes += c.type == w->type<t::Vel>();
+    }
+    CHECK(pos_changes == 300);
+    CHECK(vel_changes == 0);
+}
+
+INDEX_CASE("systems: a named system can be run now, as its author") {
+    auto w = World::create(0, size_t(1) << 30, ix);
+    int runs = 0;
+    Id e = w->create();
+    w->system("bump", [&](World& wd) {
+        ++runs;
+        wd.set(e, t::Pos{1, 1});
+    }, Author{0, 9});
+    w->run_system("bump");
+    CHECK(runs == 1);
+    bool by_agent = false;
+    for (const Change& c : w->step_changes()) by_agent |= c.id == e && c.author.agent == 9;
+    CHECK(by_agent);
 }

@@ -39,10 +39,47 @@ Status: `[ ]` not started, `[~]` in progress, `[x]` done (tests pass, reviewed, 
 ### Node repo
 
 - [x] **M0 Skeleton.** CMake build for Linux and iOS, pinned dependencies, test runner, CI.
-- [x] **M1 World.** 64-bit ids (device + counter, paged, never reused); type registry with field layouts and versions; the hybrid store (archetype tables, sparse pools, per-column dirty bits, parent links that never fragment); everything allocated from one arena that can live in shared memory at a fixed address; queries, systems in registered order, observers and events, deferred structural commands, `copy`; bulk column operations. Tests, and the 15 store workloads against the prototype's numbers.
-- [x] **M2 Authority and sync.** Done; shaders in the join sequence come with M6, the node-restart path is tested with M3, and a rejoin currently resends a full snapshot (resuming by hashes is a later optimization). Framework components (placement, logic, render, authority, audience, per-viewer overrides); owner write numbering; requests and their results; the move handshake with authority numbers; structural changes; live sync per element (latest value only); state sync by hashing changed cells; what each iPad holds (view plus margin, owned, ancestors, pinned); viewer elements and joining; presence; payloads by content hash with reference counts; a loopback link and a TCP dev link. Scenario tests with one node and three simulated iPads.
+- [x] **M1 World.** 64-bit ids (device + counter, never reused, saved with the board; lookup is two hops: the device selects a dense table, the counter indexes it); type registry with field layouts and versions; the hybrid store (archetype tables, sparse pools, per-column dirty bits, parent links that never fragment); everything allocated from one arena that can live in shared memory at a fixed address; queries, systems in registered order, observers and events, deferred structural commands, `copy`; bulk column operations. Tests, and the 15 store workloads against the prototype's numbers.
+- [~] **M2 Authority and sync.** Reopened 2026-12-08: the audit found it does not match the design (see "Design fidelity" below). "What each iPad holds" and state sync by cells were never built; they are built with M5. Shaders in the join sequence come with M6. Framework components (placement, logic, render, authority, audience, per-viewer overrides); owner write numbering; requests and their results; the move handshake with authority numbers; structural changes; live sync per element (latest value only); state sync by hashing changed cells; what each iPad holds (view plus margin, owned, ancestors, pinned); viewer elements and joining; presence; payloads by content hash with reference counts; a loopback link and a TCP dev link. Scenario tests with one node and three simulated iPads.
 - [x] **M3 Saving.** Also the node executable (`davinci-node`): one board per process for now, saved continuously, served over TCP. Journal of every step plus snapshots; run id; load replays the journal; change history with who made each change; elements code marks as not saved.
-- [ ] **M4 Ready-made elements.** Ink (perfect-freehand in C++, shaped once, tail-only updates, settled outline stored by hash), text, images, 3D models (glTF), timed lifetime; their create functions and systems; a board opens ready.
+- [~] **M4 Ready-made elements.** Ink (shaped once by its creator, tail-only updates, settled outline points streamed as they settle, final outline stored by hash), text (HarfBuzz on both devices, fonts as payloads), images, 3D models (glTF), video (component and playback clock; decoding with the renderer), timed lifetime; their create functions and replaceable systems; a board opens ready, on the node too.
+
+## Design fidelity
+
+Rule: before building a component, read its section of the design doc and build exactly that. A divergence is
+raised with the user and, once decided, written into the doc. Nothing is marked done while a listed item is missing.
+
+Decided 2026-12-08 and written into the doc:
+- Writes with an old authority number become requests to the current owner; code can set a board to drop them.
+- State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
+- Text layout is HarfBuzz on both devices, fonts shipped as payloads.
+- State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
+  every iPad holds the coarsest levels.
+- Id lookup: the node uses dense per-device tables (two hops); an iPad uses a hash table keyed by id, so its memory
+  follows what it holds. To measure on the node machine and an iPad: lookup cost of both.
+- A stroke stores only its outline, as the doc says; pen samples are not kept. Revisit if partial erasing or
+  restyling with another brush becomes a feature.
+
+Done in the working tree (audit items): two-hop record lookup; ids and device numbers never reused, saved; parent
+gone event with a replaceable default; one payload store per world, refcounts rebuilt on load, sweep over
+candidates only; text layout only for changed text; change collection proportional to changes; bulk operations on
+world columns that mark changes; one-line comments; step rate set by code; placement mask; element references with
+board id; video component; ink per the design; node opens the library; saving off the step thread; payload files
+removed when nothing kept refers to them; layout mismatch converts by field name or reports, never aborts.
+
+Still to do (sync, after the decisions above):
+- One writer per element: a write by a non-owner never touches the local copy; it becomes a request.
+- Requests always end as applied, refused or gone, reported to the sender; no silent drops, no invented caps.
+- The node's request queue is saved; an offline iPad saves its unsynced changes to disk.
+- Audience and per-viewer overrides keyed by viewer id, no slot limit.
+- Incoming changes applied in arrival order across iPads.
+- Owner sequence numbers order and deduplicate writes; Release carries the last one.
+- Live sync policy: which components, rate, precision, which viewers.
+- Device capabilities reported at join and kept on the viewer element.
+- Any device can take any element; a competing take becomes a request to the new owner.
+- Setting where an element's logic runs moves its authority; the iPad can move its own elements.
+- Sparse pool lookup in two hops, like records.
+- State sync rebuilt on cells, hashed once for the shared board plus each iPad's overrides (with M5).
 - [ ] **M5 Board streaming.** Cells in a pyramid of levels, stand-ins for coarse levels, load and keep radii, prediction, per-frame budgets, never blank, disk cache by hash. Simulated pan and zoom over 1M strokes.
 - [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
@@ -71,10 +108,10 @@ frame, so a noisy machine affects both equally. On the laptop (memory under pres
 | Reads by id, viewport reads, children, events, reparent, delta collection | about 2–2.3× |
 | Sparse attach and detach of 10k | 6.8× |
 
-Finding an element's location goes through a page table (device, then page, then record) and costs 2.5× the
-prototype's flat array; reading the component data itself was not slower. Candidates to measure on the node: a flat
-location array per device, sparse membership bits so attach skips the index miss, and dropping the per-element sparse
-count. The microbenchmark (`bench/ecs/store_micro.cpp`) showed the v1 store ahead of the prototype on reads when the
+Those numbers were taken with a three-hop page table (device, then page, then record), 2.5× the prototype's flat
+array. Lookup now follows the design: two hops, a dense table per device indexed by counter, with memory of fully dead
+id ranges released. Still to measure on the node: the new lookup against the prototype, sparse membership bits so
+attach skips the index miss, and dropping the per-element sparse count. The microbenchmark (`bench/ecs/store_micro.cpp`) showed the v1 store ahead of the prototype on reads when the
 machine was quiet, so the node numbers decide.
 
 ## Deferred to later phases (from the design)

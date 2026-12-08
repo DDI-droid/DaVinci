@@ -1,3 +1,7 @@
+add_library(dv_harfbuzz STATIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/harfbuzz.cc)
+target_include_directories(dv_harfbuzz SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src)
+target_compile_options(dv_harfbuzz PRIVATE -w)
+
 add_library(dv_core STATIC
   src/arena.cpp
   src/bulk.cpp
@@ -9,6 +13,14 @@ add_library(dv_core STATIC
   src/sync_server.cpp
   src/tcp.cpp
   src/world.cpp
+  src/lib/board.cpp
+  src/lib/freehand.cpp
+  src/lib/ink.cpp
+  src/lib/media.cpp
+  src/lib/text.cpp
+  src/lib/vendor_impl.cpp
 )
 target_include_directories(dv_core PUBLIC include)
-target_link_libraries(dv_core PUBLIC dv_xxhash PRIVATE dv_warnings)
+target_include_directories(dv_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb ${PROJECT_SOURCE_DIR}/third_party/cgltf)
+target_link_libraries(dv_core PUBLIC dv_xxhash PRIVATE dv_harfbuzz dv_warnings)
+set_source_files_properties(src/lib/vendor_impl.cpp PROPERTIES COMPILE_OPTIONS -w)

@@ -1,0 +1,59 @@
+#pragma once
+#include <unordered_set>
+
+#include "davinci/framework.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/text.hpp"
+
+namespace dv {
+
+// An element's placement in board space, computed on each device from the Placement chain. Never synced or saved.
+struct WorldPlacement {
+    Vec3d pos;
+    Quat rot;
+    Vec3 scale{1, 1, 1};
+    int32_t layer = 0;
+    Vec3d bmin, bmax;
+};
+
+Vec3 rotate(const Quat& q, const Vec3& v);
+Quat multiply(const Quat& a, const Quat& b);
+WorldPlacement compose(const WorldPlacement& parent, const Placement& local);
+
+namespace board {
+
+// The board's root element.
+struct Root {};
+
+// The library on one device: its systems, its default observers and the world placements it keeps current.
+class Library {
+public:
+    explicit Library(World& w);
+    ~Library();
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+    // Registers library types and systems; the node also creates the root. Nothing waits for an agent.
+    Id open();
+    Id root() const { return root_; }
+    // Recomputes every world placement, e.g. after loading or joining.
+    void update_all();
+
+private:
+    void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void update_subtree(Id id);
+    void bind_types();
+
+    World& w_;
+    Id root_;
+    TypeId t_place_ = kNoType, t_world_ = kNoType, t_text_ = kNoType;
+    uint64_t hook_ = 0;
+    std::unordered_set<uint64_t> text_dirty_;
+};
+
+} // namespace board
+} // namespace dv
+
+DV_FIELDS(dv::WorldPlacement, pos, rot, scale, layer, bmin, bmax)
+DV_TAG(dv::board::Root)
+DV_SPARSE(dv::board::Root)

@@ -10,7 +10,7 @@
 namespace dv::sync {
 
 struct Timing {
-    // The board's step rate, which LiveSync rates are measured against.
+    // The board's step rate; LiveSync rates are relative to it.
     float steps_per_second = 60;
     // Steps between batched syncs of elements without LiveSync (12 steps is 5 Hz at 60 steps a second).
     uint32_t state_ticks = 12;
@@ -37,8 +37,7 @@ struct Paired {
     uint16_t pad[3] = {};
 };
 
-// The node end. Installs itself in the world's step: incoming writes and requests are applied at the start of each
-// step in arrival order, and each step's changes go out at publish.
+// The node end: applies incoming writes and requests at step begin and sends each step's changes at publish.
 class Server {
 public:
     Server(World& w, uint64_t board_id, Timing timing = {});
@@ -56,9 +55,9 @@ public:
     std::function<void(World&, Id viewer)> on_join;
     size_t connected() const;
     uint64_t run_id() const { return run_; }
+    // Follows the board's step rate as code changes it.
+    void set_steps_per_second(float hz) { timing_.steps_per_second = hz; }
     Id viewer_of(uint16_t device) const;
-    // Payloads of the board; iPads fetch them by hash and upload the ones they create.
-    Payloads payloads;
     // Steps an unreferenced payload is kept before it is freed.
     uint64_t payload_grace = 600;
 
@@ -97,6 +96,7 @@ private:
     void send_subtree(Peer& p, Id id);
     void hide_subtree(Peer& p, Id id);
     void send_set(Peer& p, Id id, TypeId t);
+    void push_payloads(Peer& p, Id id, TypeId t);
     bool visible(const Peer& p, Id id) const;
     uint16_t owner_of(Id id) const;
     Id override_for(Id id, uint16_t slot) const;
