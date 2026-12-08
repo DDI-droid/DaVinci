@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "agent/agent_process.hpp"
+#include "agent/commands.hpp"
 #include "davinci/bytes.hpp"
 
 using namespace dv;
@@ -36,6 +37,19 @@ Answer sleep_then_answer(AgentRuntime& rt, std::span<const std::byte> call) {
     return {agent_test::kSleep, {}};
 }
 
+Answer commands(std::span<const std::byte> call) {
+    Reader r(call.data(), call.size());
+    uint64_t n = r.u64();
+    std::vector<std::byte> pad(r.u32());
+    CommandBuffer cb;
+    for (uint64_t i = 0; i < n; ++i)
+        cb.add(agent_test::kNumbered, [&](Writer& w) {
+            w.u64(i);
+            w.raw(pad.data(), pad.size());
+        });
+    return {agent_test::kCommands, cb.take()};
+}
+
 Answer big(std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     Answer a{agent_test::kBig, std::vector<std::byte>(size_t(r.u64()))};
@@ -52,5 +66,6 @@ int main(int argc, char** argv) {
         rt.on(agent_test::kCrash, [&rt](auto call) { return crash(rt, call); });
         rt.on(agent_test::kSleep, [&rt](auto call) { return sleep_then_answer(rt, call); });
         rt.on(agent_test::kBig, big);
+        rt.on(agent_test::kCommands, commands);
     });
 }
