@@ -274,6 +274,34 @@ TEST_CASE("text: line separators, vertical tabs and form feeds end lines inside 
     }
 }
 
+TEST_CASE("text: a language set by code picks its glyph forms and line breaks; none by default") {
+    Board b;
+    auto with_language = [](const char* tag, float max_width = 0) {
+        text::Style s = sized(max_width);
+        REQUIRE(text::set_language(s, tag));
+        return s;
+    };
+    const char* const examples[][2] = {{"б", "sr"}, {"直", "ja"}, {"۴", "ur"}};
+    for (const auto& [s, tag] : examples) {
+        INFO(tag);
+        CHECK(lay_in(b, b.noto, s).g.glyphs.at(0).id != lay_in(b, b.noto, s, with_language(tag)).g.glyphs.at(0).id);
+    }
+
+    // Japanese breaks strictly: no line starts with a small kana.
+    const float width = 4.5f * kSize;
+    Laid normal = lay_in(b, b.noto, "あいうえッお", sized(width));
+    Laid japanese = lay_in(b, b.noto, "あいうえッお", with_language("ja", width));
+    REQUIRE(normal.g.lines.size() == 2);
+    REQUIRE(japanese.g.lines.size() == 2);
+    CHECK(normal.line(1) == "ッお");
+    CHECK(japanese.line(1) == "えッお");
+
+    text::Style s = sized();
+    CHECK(s.language[0] == 0);
+    CHECK_FALSE(text::set_language(s, "zh-Hant-TW-u-nu-hanidec"));
+    CHECK(s.language[0] == 0);
+}
+
 TEST_CASE("text: a tab or other control shows as a space") {
     Board b;
     Laid space = lay(b, "a b");

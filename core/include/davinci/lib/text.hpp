@@ -16,9 +16,12 @@ inline constexpr uint32_t kOldestReadableLayout = 4;
 // The largest text size in board units; a larger or unusable style value lays out at a usable one.
 inline constexpr float kMaxSize = 1 << 20;
 
+// Room for a BCP 47 language tag such as "ja" or "sr-Latn", with its terminating zero.
+inline constexpr size_t kLanguageBytes = 16;
+
 // Start and End follow each paragraph's direction.
 enum class Align : uint32_t { Left = 0, Center = 1, Right = 2, Start = 3, End = 4 };
-// Auto takes each paragraph's direction from its first strong character (UAX #9 P2, P3).
+// Auto takes each paragraph's direction from its first strong character, or the paragraph before when it has none.
 enum class Direction : uint32_t { Auto = 0, LeftToRight = 1, RightToLeft = 2 };
 
 struct Style {
@@ -32,7 +35,12 @@ struct Style {
     // Weight on a variable font's wght axis (400 regular, 700 bold); 0 keeps the font's default.
     float weight = 0;
     Direction direction = Direction::Auto;
+    // Set by code for language-specific glyph forms and line breaks; none by default, never a device's locale.
+    char language[kLanguageBytes] = {};
 };
+
+// Sets the style's language tag; false, changing nothing, when it does not fit.
+bool set_language(Style& s, std::string_view bcp47);
 
 struct Text {
     Hash128 utf8;
@@ -110,6 +118,6 @@ bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::text
 
-DV_FIELDS(dv::text::Style, size, max_width, color, align, line_spacing, weight, direction)
+DV_FIELDS(dv::text::Style, size, max_width, color, align, line_spacing, weight, direction, language)
 DV_FIELDS(dv::text::Text, utf8, font, layout, nbytes, style, extent, version, laid_out, layout_version)
 DV_DELIVERY(dv::text::Text, ::dv::Delivery::Pushed, layout)

@@ -1,7 +1,9 @@
 #include "text_layout.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -75,10 +77,20 @@ std::vector<SBScript> scripts_of(const SBCodepointSequence& seq, size_t n) {
     return out;
 }
 
-// UAX #14 per byte: whether a line may or must break after it.
-std::vector<char> breaks_of(std::string_view s) {
+// The style's language tag, bounded even when a peer sent it unterminated.
+std::string_view language_of(const Style& s) { return {s.language, strnlen(s.language, kLanguageBytes)}; }
+
+// The tag libunibreak tailors breaks by; Japanese breaks strictly, as Android does by default.
+std::string unibreak_language(std::string_view tag) {
+    const bool japanese = tag == "ja" || tag.substr(0, 3) == "ja-";
+    return std::string(tag) + (japanese ? "-strict" : "");
+}
+
+// UAX #14 per byte, tailored to the language when there is one: whether a line may or must break after it.
+std::vector<char> breaks_of(std::string_view s, const std::string& language) {
     std::vector<char> out(s.size());
-    if (!s.empty()) set_linebreaks_utf8(reinterpret_cast<const utf8_t*>(s.data()), s.size(), nullptr, out.data());
+    if (!s.empty())
+        set_linebreaks_utf8(reinterpret_cast<const utf8_t*>(s.data()), s.size(), language.empty() ? nullptr : language.c_str(), out.data());
     return out;
 }
 
@@ -153,6 +165,7 @@ private:
     SBAlgorithmRef bidi_ = nullptr;
     std::vector<SBScript> scripts_;
     std::vector<char> breaks_;
+    hb_language_t language_;
     hb_buffer_t* buffer_;
     hb_codepoint_t space_ = 0;
     int32_t space_advance_ = 0;
@@ -164,7 +177,9 @@ private:
 
 Layouter::Layouter(std::string_view s, const ShapingFont& font, const Style& style)
     : s_(s), font_(font), style_(style), scale_(style.size / float(font.upem)), seq_{SBStringEncodingUTF8, s.data(), s.size()},
-      scripts_(scripts_of(seq_, s.size())), breaks_(breaks_of(s)), buffer_(hb_buffer_create()) {
+      scripts_(scripts_of(seq_, s.size())), breaks_(breaks_of(s, unibreak_language(language_of(style)))),
+      language_(language_of(style).empty() ? HB_LANGUAGE_INVALID : hb_language_from_string(style.language, int(language_of(style).size()))),
+      buffer_(hb_buffer_create()) {
     if (!s.empty()) bidi_ = SBAlgorithmCreate(&seq_);
     hb_font_extents_t ext{};
     hb_font_get_h_extents(font.font, &ext);
@@ -278,12 +293,13 @@ void Layouter::itemize(SBParagraphRef p, uint32_t start, uint32_t end) {
     }
 }
 
-// Shaped with the paragraph as context; no language, since HarfBuzz's default comes from the process locale.
+// Shaped with the paragraph as context, in the style's language only: HarfBuzz's own default is the process locale.
 void Layouter::shape(ShapedRun& r, uint32_t start, uint32_t end) {
     hb_buffer_clear_contents(buffer_);
     hb_buffer_add_utf8(buffer_, s_.data() + start, int(end - start), r.start - start, int(r.end - r.start));
     hb_buffer_set_direction(buffer_, is_rtl(r.level) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
     hb_buffer_set_script(buffer_, r.script);
+    hb_buffer_set_language(buffer_, language_);
     unsigned flags = HB_BUFFER_FLAG_DEFAULT;
     if (r.start == start) flags |= HB_BUFFER_FLAG_BOT;
     if (r.end == end) flags |= HB_BUFFER_FLAG_EOT;

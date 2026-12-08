@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -117,6 +118,13 @@ void lay_out_pending(World& w, Pending& pending) {
 } // namespace
 
 void register_types(World& w) { w.component<Text>(Storage::Table); }
+
+bool set_language(Style& s, std::string_view bcp47) {
+    if (bcp47.size() >= kLanguageBytes) return false;
+    std::memset(s.language, 0, sizeof(s.language));
+    std::memcpy(s.language, bcp47.data(), bcp47.size());
+    return true;
+}
 
 uint64_t install(World& w) {
     if (w.has_system("dv.text.layout")) return 0;
