@@ -5,6 +5,7 @@ add_executable(dv_tests
   ink_test.cpp
   lib_test.cpp
   memory_test.cpp
+  packs_test.cpp
   review_test.cpp
   save_test.cpp
   sync_test.cpp

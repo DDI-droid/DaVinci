@@ -35,12 +35,6 @@ std::string journal_path(const std::string& dir, uint64_t step) {
     return dir + name;
 }
 
-std::string payload_path(const std::string& dir, Hash128 h) {
-    char name[80];
-    std::snprintf(name, sizeof(name), "/payloads/%016" PRIx64 "%016" PRIx64, h.hi, h.lo);
-    return dir + name;
-}
-
 void make_dir(const std::string& p) { mkdir(p.c_str(), 0755); }
 
 // Present only while no Saver runs on the directory, so its absence at start means the last run stopped without one.
@@ -459,18 +453,6 @@ std::optional<std::unordered_set<Hash128, Hash128Hash>> referenced_payloads(cons
     return marked;
 }
 
-bool parse_payload_name(const char* name, Hash128& h) {
-    if (std::strlen(name) != 32) return false;
-    char hi[17] = {}, lo[17] = {};
-    std::memcpy(hi, name, 16);
-    std::memcpy(lo, name + 16, 16);
-    char* end = nullptr;
-    h.hi = std::strtoull(hi, &end, 16);
-    if (*end) return false;
-    h.lo = std::strtoull(lo, &end, 16);
-    return !*end;
-}
-
 } // namespace
 
 // Disk work off the step thread: a writer applies jobs in order; a snapshot thread builds snapshots, then collects payloads.
@@ -480,7 +462,8 @@ struct Saver::Disk {
         Kind kind;
         uint64_t step = 0;
         bool sync = false;
-        Hash128 hash;
+        Hash128 hash, base;
+        size_t base_len = 0;
         std::shared_ptr<const std::vector<std::byte>> payload;
         std::vector<std::byte> bytes;
         std::vector<Hash128> refs;
@@ -489,6 +472,7 @@ struct Saver::Disk {
     std::string dir;
     uint64_t board = 0;
     Config cfg;
+    std::shared_ptr<Packs> packs;
     std::mutex m;
     std::condition_variable work, idle;
     std::deque<Job> jobs;
@@ -559,9 +543,9 @@ struct Saver::Disk {
         return true;
     }
 
-    // A payload's file lands before the record that names it, and stays protected from collection until that record is written.
+    // A payload is in a pack before the record that names it, and protected from collection until that record is written.
     void write_payload(Job& j) {
-        if (!write_file(payload_path(dir, j.hash), j.payload->data(), j.payload->size())) return fail("cannot write a payload", errno);
+        if (!packs->append(j.hash, *j.payload, j.base, j.base_len)) return fail("cannot write a payload", packs->error);
         std::lock_guard<std::mutex> g(m);
         deleted.erase(j.hash);
         unrecorded.insert(j.hash);
@@ -617,13 +601,20 @@ struct Saver::Disk {
             return;
         }
         case Kind::Sync:
+            if (!packs->sync()) return fail("cannot flush the payload packs", packs->error);
             if (journal >= 0 && fsync(journal) != 0) return fail("cannot flush the journal", errno);
             if (on_durable && written) on_durable(written);
             return;
         }
     }
 
-    // Deletes payload files nothing kept on disk refers to; records written meanwhile protect what they name.
+    // Payloads written but not yet named, or named by records written while collecting, are kept.
+    bool protected_payload(Hash128 h) {
+        std::lock_guard<std::mutex> g(m);
+        return recent.count(h) || unrecorded.count(h);
+    }
+
+    // Rewrites packs whose payloads nothing kept on disk refers to; records written meanwhile protect what they name.
     void collect() {
         uint64_t cut_start;
         size_t cut_len;
@@ -635,43 +626,42 @@ struct Saver::Disk {
             cut_start = journal_start;
             cut_len = journal_len;
         }
-        auto marked = referenced_payloads(dir, cut_start, cut_len);
-        std::vector<Hash128> candidates;
-        if (marked) {
-            std::string pdir = dir + "/payloads";
-            if (DIR* d = opendir(pdir.c_str())) {
-                while (dirent* e = readdir(d)) {
-                    Hash128 h;
-                    if (parse_payload_name(e->d_name, h) && !marked->count(h)) candidates.push_back(h);
+        if (auto marked = referenced_payloads(dir, cut_start, cut_len)) {
+            auto keep = [&](Hash128 h) { return marked->count(h) || protected_payload(h); };
+            packs->collect(keep, [&](const std::vector<Hash128>& dropped, const std::function<void()>& swap) {
+                std::lock_guard<std::mutex> g(m);
+                if (std::any_of(dropped.begin(), dropped.end(), [&](Hash128 h) { return recent.count(h) || unrecorded.count(h); })) return false;
+                swap();
+                for (Hash128 h : dropped) {
+                    deleted.insert(h);
+                    removed.push_back(h);
                 }
-                closedir(d);
-            }
-        }
-        for (Hash128 h : candidates) {
-            std::lock_guard<std::mutex> g(m);
-            if (recent.count(h) || unrecorded.count(h)) continue;
-            if (::unlink(payload_path(dir, h).c_str()) != 0) continue;
-            deleted.insert(h);
-            removed.push_back(h);
+                return true;
+            });
         }
         std::lock_guard<std::mutex> g(m);
         collecting = false;
         recent.clear();
     }
 
+    // Takes every waiting job at once: payloads first, made durable together, then records, which may name them.
     void writer_loop() {
         for (;;) {
-            Job j;
+            std::deque<Job> batch;
             {
                 std::unique_lock<std::mutex> g(m);
                 work.wait(g, [&] { return stop || !jobs.empty(); });
                 if (jobs.empty()) return;
-                j = std::move(jobs.front());
-                jobs.pop_front();
+                batch.swap(jobs);
             }
-            run_job(j);
+            bool appended = false;
+            for (Job& j : batch)
+                if (j.kind == Kind::Payload) run_job(j), appended = true;
+            if (appended && !halted() && !packs->sync()) fail("cannot flush the payload packs", packs->error);
+            for (Job& j : batch)
+                if (j.kind != Kind::Payload) run_job(j);
             std::lock_guard<std::mutex> g(m);
-            ++done;
+            done += batch.size();
             idle.notify_all();
         }
     }
@@ -733,6 +723,8 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     }
     ::unlink(clean_path(dir_).c_str());
     disk_->dir = dir_;
+    disk_->packs = Packs::open(dir_, cfg_.packs);
+    for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());
     disk_->board = board_;
     disk_->cfg = cfg_;
     // Journals that start after this world's step belong to a history it never reached, such as one past a gap.
@@ -797,10 +789,19 @@ void Saver::bind_types() {
     t_notsaved_ = w_.type<save::NotSaved>();
 }
 
-// Queues the payload's bytes for its file unless it is already on disk; one named before it arrived is stored on arrival.
+// The payload h replaced, when it was stored and is a prefix of h: h can be kept as only its new bytes.
+void Saver::extension_base(Hash128 h, const std::vector<std::byte>& data, Hash128& base, size_t& base_len) {
+    Hash128 prev = w_.payloads().previous(h);
+    const auto* b = prev && stored_.count(prev) ? w_.payloads().get(prev) : nullptr;
+    if (!b || b->size() > data.size() || !std::equal(b->begin(), b->end(), data.begin())) return;
+    base = prev;
+    base_len = b->size();
+}
+
+// Queues the payload's bytes for its pack unless it is already on disk; one named before it arrived is stored on arrival.
 void Saver::store_payload(Hash128 h) {
     if (!h || stored_.count(h)) return;
-    if (access(payload_path(dir_, h).c_str(), F_OK) == 0) {
+    if (disk_->packs->has(h)) {
         stored_.insert(h);
         return;
     }
@@ -812,6 +813,7 @@ void Saver::store_payload(Hash128 h) {
     awaited_.erase(h);
     Disk::Job j{Disk::Kind::Payload};
     j.hash = h;
+    extension_base(h, *data, j.base, j.base_len);
     j.payload = std::move(data);
     disk_->push(std::move(j));
     stored_.insert(h);
@@ -992,6 +994,6 @@ void history(const std::string& dir, uint64_t from, uint64_t to, const std::func
         });
 }
 
-bool load_payload(const std::string& dir, Hash128 h, std::vector<std::byte>& out) { return read_file(payload_path(dir, h), out); }
+bool load_payload(const std::string& dir, Hash128 h, std::vector<std::byte>& out) { return Packs::open(dir)->get(h, out); }
 
 } // namespace dv::save

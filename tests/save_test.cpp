@@ -142,12 +142,14 @@ TEST_CASE("save: ids and device numbers are never handed out twice, even after a
     CHECK(l.world->store().next_device == 12);
 }
 
-TEST_CASE("save: payload files that no kept snapshot or journal refers to are deleted") {
+TEST_CASE("save: payloads that no kept snapshot or journal refers to are deleted") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);
     Hash128 old_h, new_h;
+    save::Config cfg{5, 1, 1};
+    cfg.packs.pack_bytes = 1;
     {
-        save::Saver saver(*w, dir.path, 6, save::Config{5, 1, 1});
+        save::Saver saver(*w, dir.path, 6, cfg);
         Id e = w->create();
         float a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8};
         old_h = w->payloads().put(a, sizeof(a));
@@ -328,9 +330,12 @@ TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on
 TEST_CASE("save: payload collection deletes nothing while a kept journal cannot be read in full") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);
-    std::string orphan = dir.path + "/payloads/00000000000000010000000000000002";
+    const char text[] = "nobody refers to this";
+    Hash128 orphan = content_hash(text, sizeof(text));
+    save::Config cfg{5, 3, 1};
+    cfg.packs.pack_bytes = 1;
     {
-        save::Saver saver(*w, dir.path, 8, save::Config{5, 3, 1});
+        save::Saver saver(*w, dir.path, 8, cfg);
         Id e = w->create();
         for (int i = 0; i < 12; ++i) {
             w->set(e, t::Pos{float(i), 1});
@@ -345,16 +350,16 @@ TEST_CASE("save: payload collection deletes nothing while a kept journal cannot 
             std::fwrite(&junk, 4, 1, f);
             std::fclose(f);
         }
-        std::FILE* f = std::fopen(orphan.c_str(), "wb");
-        std::fputs("nobody refers to this", f);
-        std::fclose(f);
+        auto packs = save::Packs::open(dir.path);
+        REQUIRE(packs->append(orphan, std::as_bytes(std::span(text))));
+        REQUIRE(packs->sync());
         for (int i = 0; i < 6; ++i) {
             w->set(e, t::Pos{float(20 + i), 1});
             w->step();
         }
         saver.flush();
         CHECK(count_files(dir.path, "snap-") == 4);
-        CHECK(std::filesystem::exists(orphan));
+        CHECK(packs->has(orphan));
     }
 }
 

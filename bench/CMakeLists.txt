@@ -51,3 +51,7 @@ add_executable(bench_ink ink/ink_bench.cpp)
 target_include_directories(bench_ink SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_link_libraries(bench_ink PRIVATE dv_core)
 target_compile_options(bench_ink PRIVATE ${DV_EXPERIMENT_FLAGS})
+
+add_executable(bench_packs save/payload_packs.cpp)
+target_link_libraries(bench_packs PRIVATE dv_core)
+target_compile_options(bench_packs PRIVATE ${DV_EXPERIMENT_FLAGS})

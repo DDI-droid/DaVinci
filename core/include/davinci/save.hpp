@@ -4,6 +4,7 @@
 #include <string>
 #include <unordered_set>
 
+#include "davinci/packs.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/sync.hpp"
 
@@ -20,6 +21,8 @@ struct Config {
     uint32_t keep_snapshots = 4;
     // Steps between forced writes to the disk (fsync); 0 leaves it to the OS.
     uint64_t sync_every = 60;
+    // How payloads are packed on disk.
+    PackConfig packs;
 };
 
 // One step's entry in the history.
@@ -63,6 +66,7 @@ private:
     struct Disk;
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void store_payload(Hash128 h);
+    void extension_base(Hash128 h, const std::vector<std::byte>& data, Hash128& base, size_t& base_len);
     void take_disk_news();
     bool saved_element(Id id) const;
     void bind_types();
@@ -98,7 +102,7 @@ Loaded load(const std::string& dir, size_t reserve = World::kDefaultReserve);
 // Calls f(record) for each step saved in dir from `from` to `to`, oldest first.
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f);
 
-// Reads the payload file for h.
+// Reads payload h from the board's packs.
 bool load_payload(const std::string& dir, Hash128 h, std::vector<std::byte>& out);
 
 } // namespace dv::save

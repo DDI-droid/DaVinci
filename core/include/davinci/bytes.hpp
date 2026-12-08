@@ -8,6 +8,9 @@
 
 namespace dv {
 
+// CRC32C (Castagnoli) of n bytes, continuing from crc; checks saved records and entries.
+uint32_t crc32c(const void* data, size_t n, uint32_t crc = 0);
+
 // Little-endian writer for wire messages and saved data.
 class Writer {
 public:

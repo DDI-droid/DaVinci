@@ -1,0 +1,323 @@
+// Payloads on disk in pack files: records, extensions, sealing, torn tails, collection and reopening.
+#include <doctest/doctest.h>
+#include <unistd.h>
+
+#include <filesystem>
+#include <random>
+
+#include "davinci/bytes.hpp"
+#include "davinci/packs.hpp"
+#include "davinci/save.hpp"
+#include "test_world.hpp"
+
+namespace packtest {
+struct Shape {
+    dv::Hash128 outline;
+};
+} // namespace packtest
+
+DV_FIELDS(packtest::Shape, outline)
+
+using namespace dv;
+using save::Packs;
+
+namespace {
+
+struct PackDir {
+    std::string path;
+    PackDir() {
+        char tmpl[] = "/tmp/dvpacks-XXXXXX";
+        path = mkdtemp(tmpl);
+    }
+    ~PackDir() { std::filesystem::remove_all(path); }
+};
+
+std::vector<std::byte> bytes_of(size_t n, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::vector<std::byte> out(n);
+    for (std::byte& b : out) b = std::byte(rng());
+    return out;
+}
+
+Hash128 hash_of(const std::vector<std::byte>& b) { return content_hash(b.data(), b.size()); }
+
+bool reads_back(Packs& p, const std::vector<std::byte>& b) {
+    std::vector<std::byte> got;
+    return p.get(hash_of(b), got) && got == b;
+}
+
+std::vector<std::filesystem::path> packs_in(const std::string& dir) {
+    std::vector<std::filesystem::path> out;
+    for (auto& f : std::filesystem::directory_iterator(dir + "/payloads"))
+        if (f.path().extension() == ".dvp") out.push_back(f.path());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// A payload grown in steps, each version the last plus more bytes.
+std::vector<std::vector<std::byte>> versions(size_t count, size_t step, uint32_t seed) {
+    std::vector<std::byte> all = bytes_of(count * step, seed);
+    std::vector<std::vector<std::byte>> out;
+    for (size_t k = 1; k <= count; ++k) out.emplace_back(all.begin(), all.begin() + long(k * step));
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("crc32c: the Castagnoli check value, and continuing a running checksum") {
+    const char* text = "123456789";
+    CHECK(crc32c(text, 9) == 0xE3069283u);
+    CHECK(crc32c(text + 4, 5, crc32c(text, 4)) == 0xE3069283u);
+    CHECK(crc32c(nullptr, 0) == 0);
+}
+
+TEST_CASE("packs: payloads come back after a reopen; an extension is kept as only its new bytes") {
+    PackDir dir;
+    std::vector<std::vector<std::byte>> grown = versions(6, 40, 1);
+    std::vector<std::byte> other = bytes_of(5000, 2);
+    {
+        auto p = Packs::open(dir.path);
+        uint64_t before = 0;
+        for (size_t k = 0; k < grown.size(); ++k) {
+            REQUIRE(p->append(hash_of(grown[k]), grown[k], k ? hash_of(grown[k - 1]) : Hash128{}, k ? grown[k - 1].size() : 0));
+            REQUIRE(p->sync());
+            uint64_t now = p->bytes();
+            if (k) CHECK(now - before == 40 + 40);
+            before = now;
+        }
+        REQUIRE(p->append(hash_of(other), other));
+        REQUIRE(p->append(hash_of(other), other));
+        REQUIRE(p->sync());
+        CHECK(p->files() == 1);
+    }
+    auto p = Packs::open(dir.path);
+    for (auto& v : grown) CHECK(reads_back(*p, v));
+    CHECK(reads_back(*p, other));
+    std::vector<std::byte> got;
+    CHECK(!p->get(Hash128{1, 2}, got));
+    CHECK(save::load_payload(dir.path, hash_of(other), got));
+}
+
+TEST_CASE("packs: a stop mid-append leaves a torn record that open cuts off; what was synced before it reads back") {
+    PackDir dir;
+    std::vector<std::byte> kept = bytes_of(300, 3), torn = bytes_of(300, 4);
+    {
+        auto p = Packs::open(dir.path);
+        REQUIRE(p->append(hash_of(kept), kept));
+        REQUIRE(p->sync());
+        REQUIRE(p->append(hash_of(torn), torn));
+    }
+    auto file = packs_in(dir.path).front();
+    std::filesystem::resize_file(file, std::filesystem::file_size(file) - 100);
+    auto p = Packs::open(dir.path);
+    REQUIRE(p->notes.size() == 1);
+    CHECK(p->notes[0].find("cut off") != std::string::npos);
+    CHECK(reads_back(*p, kept));
+    CHECK(!p->has(hash_of(torn)));
+    std::vector<std::byte> again = bytes_of(64, 5);
+    REQUIRE(p->append(hash_of(again), again));
+    REQUIRE(p->sync());
+    CHECK(reads_back(*p, again));
+}
+
+TEST_CASE("packs: a record whose bytes changed on disk is refused, never returned") {
+    PackDir dir;
+    std::vector<std::byte> a = bytes_of(200, 6), b = bytes_of(200, 7);
+    {
+        auto p = Packs::open(dir.path);
+        REQUIRE(p->append(hash_of(a), a));
+        REQUIRE(p->append(hash_of(b), b));
+        REQUIRE(p->sync());
+    }
+    auto file = packs_in(dir.path).front();
+    {
+        std::FILE* f = std::fopen(file.c_str(), "r+b");
+        std::fseek(f, 16 + 40 + 100, SEEK_SET);
+        std::fputc(0x5A, f);
+        std::fclose(f);
+    }
+    auto p = Packs::open(dir.path);
+    std::vector<std::byte> got;
+    CHECK(!p->get(hash_of(a), got));
+    CHECK(!p->has(hash_of(b)));
+}
+
+TEST_CASE("packs: full packs are sealed behind a sorted index and read back through it; a chain never crosses packs") {
+    PackDir dir;
+    save::PackConfig cfg;
+    cfg.pack_bytes = 4096;
+    std::vector<std::vector<std::byte>> all;
+    std::vector<std::vector<std::byte>> grown = versions(40, 100, 8);
+    {
+        auto p = Packs::open(dir.path, cfg);
+        for (uint32_t k = 0; k < 200; ++k) {
+            all.push_back(bytes_of(100 + k, 100 + k));
+            REQUIRE(p->append(hash_of(all.back()), all.back()));
+            REQUIRE(p->sync());
+        }
+        for (size_t k = 0; k < grown.size(); ++k) {
+            REQUIRE(p->append(hash_of(grown[k]), grown[k], k ? hash_of(grown[k - 1]) : Hash128{}, k ? grown[k - 1].size() : 0));
+            REQUIRE(p->sync());
+        }
+        CHECK(packs_in(dir.path).size() > 5);
+    }
+    size_t indexes = 0;
+    for (auto& f : std::filesystem::directory_iterator(dir.path + "/payloads")) indexes += f.path().extension() == ".idx";
+    CHECK(indexes + 1 >= packs_in(dir.path).size());
+    auto p = Packs::open(dir.path, cfg);
+    CHECK(p->notes.empty());
+    for (auto& b : all) CHECK(reads_back(*p, b));
+    for (auto& v : grown) CHECK(reads_back(*p, v));
+}
+
+TEST_CASE("packs: collection rewrites a sealed pack with enough garbage, keeps what is named, and writes a kept version whole once its base goes") {
+    PackDir dir;
+    save::PackConfig cfg;
+    cfg.pack_bytes = 4000;
+    std::vector<std::vector<std::byte>> grown = versions(12, 30, 9), junk;
+    auto p = Packs::open(dir.path, cfg);
+    for (size_t k = 0; k < grown.size(); ++k) {
+        REQUIRE(p->append(hash_of(grown[k]), grown[k], k ? hash_of(grown[k - 1]) : Hash128{}, k ? grown[k - 1].size() : 0));
+        junk.push_back(bytes_of(150, uint32_t(200 + k)));
+        REQUIRE(p->append(hash_of(junk.back()), junk.back()));
+    }
+    std::vector<std::byte> fresh = bytes_of(1500, 300), later = bytes_of(90, 301);
+    REQUIRE(p->append(hash_of(fresh), fresh));
+    REQUIRE(p->sync());
+    REQUIRE(p->append(hash_of(later), later));
+    REQUIRE(p->sync());
+    REQUIRE(packs_in(dir.path).size() == 2);
+    uint64_t before = p->bytes();
+    auto keep = [&](Hash128 h) { return h == hash_of(grown.back()) || h == hash_of(grown[5]) || h == hash_of(fresh) || h == hash_of(later); };
+    std::vector<Hash128> dropped;
+    Packs::Collected c = p->collect(keep, [&](const std::vector<Hash128>& d, const std::function<void()>& swap) {
+        dropped = d;
+        swap();
+        return true;
+    });
+    CHECK(c.deleted == 1);
+    CHECK(c.dropped == dropped.size());
+    CHECK(p->bytes() < before);
+    for (size_t k : {size_t(5), size_t(11)}) CHECK(reads_back(*p, grown[k]));
+    CHECK(reads_back(*p, fresh));
+    CHECK(reads_back(*p, later));
+    for (auto& j : junk) CHECK(!p->has(hash_of(j)));
+    CHECK(std::find(dropped.begin(), dropped.end(), hash_of(grown[2])) != dropped.end());
+    CHECK(!p->has(hash_of(grown[10])));
+    p.reset();
+    auto q = Packs::open(dir.path, cfg);
+    CHECK(q->notes.empty());
+    CHECK(reads_back(*q, grown.back()));
+    CHECK(!q->has(hash_of(junk.front())));
+}
+
+TEST_CASE("packs: a refused swap keeps the old packs; a rewrite that stopped before deleting them is finished on open") {
+    PackDir dir;
+    save::PackConfig cfg;
+    cfg.pack_bytes = 1500;
+    std::vector<std::vector<std::byte>> all;
+    {
+        auto p = Packs::open(dir.path, cfg);
+        for (uint32_t k = 0; k < 30; ++k) {
+            all.push_back(bytes_of(120, 400 + k));
+            REQUIRE(p->append(hash_of(all.back()), all.back()));
+            REQUIRE(p->sync());
+        }
+        auto keep = [&](Hash128 h) { return h == hash_of(all[0]) || h == hash_of(all[29]); };
+        auto files = packs_in(dir.path);
+        Packs::Collected refused = p->collect(keep, [](const std::vector<Hash128>&, const std::function<void()>&) { return false; });
+        CHECK(refused.deleted == 0);
+        CHECK(packs_in(dir.path) == files);
+        for (auto& b : all) CHECK(reads_back(*p, b));
+        std::filesystem::path saved = dir.path + "/saved";
+        std::filesystem::copy(dir.path + "/payloads", saved);
+        p->collect(keep, [](const std::vector<Hash128>&, const std::function<void()>& swap) {
+            swap();
+            return true;
+        });
+        CHECK(!p->has(hash_of(all[5])));
+        for (auto& f : std::filesystem::directory_iterator(saved))
+            if (!std::filesystem::exists(dir.path + "/payloads/" + f.path().filename().string()))
+                std::filesystem::copy(f.path(), dir.path + "/payloads/" + f.path().filename().string());
+        std::filesystem::remove_all(saved);
+    }
+    auto p = Packs::open(dir.path, cfg);
+    REQUIRE(!p->notes.empty());
+    CHECK(p->notes[0].find("replaced by a rewrite") != std::string::npos);
+    CHECK(reads_back(*p, all[0]));
+    CHECK(reads_back(*p, all[29]));
+    CHECK(!p->has(hash_of(all[5])));
+}
+
+TEST_CASE("packs: loose payload files from an older board are packed on open") {
+    PackDir dir;
+    std::filesystem::create_directories(dir.path + "/payloads");
+    std::vector<std::byte> b = bytes_of(77, 11);
+    Hash128 h = hash_of(b);
+    char name[40];
+    std::snprintf(name, sizeof(name), "%016llx%016llx", (unsigned long long)h.hi, (unsigned long long)h.lo);
+    {
+        std::FILE* f = std::fopen((dir.path + "/payloads/" + name).c_str(), "wb");
+        std::fwrite(b.data(), 1, b.size(), f);
+        std::fclose(f);
+    }
+    auto p = Packs::open(dir.path);
+    CHECK(reads_back(*p, b));
+    CHECK(!std::filesystem::exists(dir.path + "/payloads/" + name));
+}
+
+TEST_CASE("packs: collection while saving keeps every payload the board names and frees the rest") {
+    PackDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    w->component<packtest::Shape>(Storage::Table);
+    std::vector<Id> ids;
+    for (int i = 0; i < 20; ++i) ids.push_back(w->create());
+    save::Config cfg{8, 1, 1};
+    cfg.packs.pack_bytes = 2048;
+    cfg.packs.rewrite_garbage = 0.3;
+    std::mt19937 rng(12);
+    {
+        save::Saver saver(*w, dir.path, 21, cfg);
+        for (int step = 0; step < 300; ++step) {
+            for (int k = 0; k < 3; ++k) {
+                std::vector<std::byte> b = bytes_of(60 + rng() % 200, rng());
+                Hash128 h = w->payloads().put(b.data(), b.size(), w->step_number());
+                w->set(ids[rng() % ids.size()], packtest::Shape{h});
+            }
+            w->step();
+        }
+        saver.flush();
+        size_t files = Packs::open(dir.path)->files();
+        CHECK(files < 40);
+    }
+    std::vector<std::byte> got;
+    size_t named = 0;
+    for (Id id : ids)
+        if (const packtest::Shape* s = w->get<packtest::Shape>(id)) {
+            ++named;
+            CHECK(save::load_payload(dir.path, s->outline, got));
+        }
+    CHECK(named > 10);
+}
+
+TEST_CASE("packs: a million strokes' payloads fit in a handful of files") {
+    PackDir dir;
+    constexpr size_t kStrokes = 1000000;
+    {
+        auto p = Packs::open(dir.path);
+        std::vector<std::byte> b(48);
+        for (size_t k = 0; k < kStrokes; ++k) {
+            std::memcpy(b.data(), &k, sizeof(k));
+            REQUIRE(p->append(hash_of(b), b));
+            if (k % 1000 == 999) REQUIRE(p->sync());
+        }
+        REQUIRE(p->sync());
+    }
+    auto p = Packs::open(dir.path);
+    CHECK(p->files() <= 10);
+    std::vector<std::byte> b(48), got;
+    for (size_t k : {size_t(0), kStrokes / 2, kStrokes - 1}) {
+        std::memcpy(b.data(), &k, sizeof(k));
+        CHECK((p->get(hash_of(b), got) && got == b));
+    }
+}
