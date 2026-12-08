@@ -38,7 +38,7 @@ DV_FIELDS(ss::Outline, points)
 DV_DELIVERY(ss::Outline, ::dv::Delivery::Pushed, points)
 DV_FIELDS(ss::Path, count, pts)
 
-namespace {
+namespace dvtest {
 
 struct TempDir {
     std::string path;
@@ -73,7 +73,7 @@ private:
     std::shared_ptr<Stats> stats_;
 };
 
-void register_types(World& w) {
+inline void register_types(World& w) {
     w.component<ss::Note>(Storage::Table);
     w.component<ss::Pic>(Storage::Table);
     w.component<ss::Outline>(Storage::Table);
@@ -163,7 +163,7 @@ struct RawDevice {
     void send(FrameWriter& f) { link->send(f.w.buf().data(), f.w.size()); }
 };
 
-void begin_batch(FrameWriter& f, uint64_t epoch, uint64_t seq) {
+inline void begin_batch(FrameWriter& f, uint64_t epoch, uint64_t seq) {
     f.begin(Msg::WriteBegin);
     f.w.u64(epoch);
     f.w.u64(seq);
@@ -171,12 +171,12 @@ void begin_batch(FrameWriter& f, uint64_t epoch, uint64_t seq) {
     f.end();
 }
 
-void end_batch(FrameWriter& f) {
+inline void end_batch(FrameWriter& f) {
     f.begin(Msg::WriteEnd);
     f.end();
 }
 
-void create(FrameWriter& f, Id id) {
+inline void create(FrameWriter& f, Id id) {
     f.begin(Msg::Create);
     f.w.id(id);
     f.w.id(Id{});
@@ -184,7 +184,7 @@ void create(FrameWriter& f, Id id) {
     f.end();
 }
 
-void set_note(FrameWriter& f, Id id, TypeId t, float size) {
+inline void set_note(FrameWriter& f, Id id, TypeId t, float size) {
     ss::Note n{size, 1};
     f.begin(Msg::Set);
     f.w.id(id);
@@ -194,7 +194,7 @@ void set_note(FrameWriter& f, Id id, TypeId t, float size) {
     f.end();
 }
 
-void live_note(FrameWriter& f, uint64_t epoch, uint64_t tag, Id id, TypeId t, float size) {
+inline void live_note(FrameWriter& f, uint64_t epoch, uint64_t tag, Id id, TypeId t, float size) {
     ss::Note n{size, 1};
     f.begin(Msg::Live);
     f.w.u64(epoch);
@@ -208,12 +208,14 @@ void live_note(FrameWriter& f, uint64_t epoch, uint64_t tag, Id id, TypeId t, fl
 }
 
 // Byte counts are taken without the hash backstop's summaries in between.
-const Timing kQuiet{60, 2, 100000};
+inline const Timing kQuiet{60, 2, 100000};
 
-Status status_of(World& w, uint64_t req) {
+inline Status status_of(World& w, uint64_t req) {
     auto r = w.result(req);
     REQUIRE(r);
     return r->status;
 }
 
-} // namespace
+} // namespace dvtest
+
+using namespace dvtest;
