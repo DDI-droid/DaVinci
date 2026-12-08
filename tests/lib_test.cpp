@@ -139,7 +139,9 @@ TEST_CASE("ink: a finished stroke stores its outline and its samples once") {
     CHECK(same(ink::outline(*b.w, s), kept(freehand::outline(points_of(s60), shaping(ink::Brush{}, true)))));
     CHECK(b.w->get<ink::Samples>(s)->count == 60);
     CHECK(ink::samples(*b.w, s).size() == 60);
-    CHECK(b.w->get<Placement>(s)->bmax.x > 100);
+    b.w->step();
+    REQUIRE(b.w->get<Bounds>(s));
+    CHECK(b.w->get<Bounds>(s)->max.x > 100);
 }
 
 TEST_CASE("ink: drawn live, settled points extend the outline payload in sealed blocks; no child elements; ending gives the stroke made at once") {
@@ -406,6 +408,50 @@ TEST_CASE("ink: a viewer whose payloads are late keeps drawing an earlier state 
     CHECK(same(ink::outline(*t.b.w, s), ink::outline(*t.a.w, s)));
 }
 
+TEST_CASE("bounds: each device derives them from the shape it holds; a growing stroke's widen on a viewer as blocks arrive; never sent or saved") {
+    Trio t(6);
+    TypeId tb = t.node.w->type<Bounds>();
+    CHECK((t.node.w->store().type(tb).flags & (kTypeNoSync | kTypeNoSave)) == (kTypeNoSync | kTypeNoSave));
+    std::vector<ink::Sample> pts = pen(240);
+    Id s = ink::begin(*t.a.w, ink::Brush{}, ink::Pen{}, Placement{}, t.node.root);
+    Placement start = *t.a.w->get<Placement>(s);
+    float widest = -INFINITY;
+    size_t widened = 0;
+    for (size_t i = 0; i < pts.size(); i += 6) {
+        ink::add(*t.a.w, s, part(pts, i, 6));
+        t.run(1);
+        const Bounds* there = t.b.w->get<Bounds>(s);
+        if (!there) continue;
+        CHECK(there->max.x >= widest);
+        widened += there->max.x > widest;
+        widest = there->max.x;
+    }
+    CHECK(widened >= 5);
+    CHECK(std::memcmp(t.a.w->get<Placement>(s), &start, sizeof(start)) == 0);
+    ink::end(*t.a.w, s);
+    t.run(6);
+    for (World* w : {t.a.w.get(), t.b.w.get(), t.node.w.get()}) {
+        Bounds want;
+        REQUIRE(ink::bounds(*w, s, want));
+        REQUIRE(w->get<Bounds>(s));
+        CHECK(std::memcmp(w->get<Bounds>(s), &want, sizeof(want)) == 0);
+        CHECK(w->get<WorldPlacement>(s)->bmax.x == doctest::Approx(want.max.x));
+    }
+    ScratchDir dir;
+    {
+        save::Saver saver(*t.node.w, dir.path, 12);
+        saver.flush();
+    }
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    CHECK(!l.world->has<Bounds>(s));
+    l.world->payloads().local = [&](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir.path, h, out); };
+    board::Library lib(*l.world);
+    lib.open();
+    REQUIRE(l.world->get<Bounds>(s));
+    CHECK(std::memcmp(l.world->get<Bounds>(s), t.node.w->get<Bounds>(s), sizeof(Bounds)) == 0);
+}
+
 TEST_CASE("ink: pen samples reach the node and are saved there; another iPad gets them only when it asks") {
     ScratchDir dir;
     Trio t(4);
@@ -627,7 +673,8 @@ TEST_CASE("image and model: created from their files, sized from them") {
     Id img = image::create(*b.w, png.data(), png.size(), Placement{}, b.root);
     REQUIRE(img);
     CHECK(b.w->get<image::Image>(img)->width == 4);
-    CHECK(b.w->get<Placement>(img)->bmax.y == 3);
+    b.w->step();
+    CHECK(b.w->get<Bounds>(img)->max.y == 3);
     std::vector<uint8_t> rgba;
     uint32_t iw, ih;
     REQUIRE(image::decode_rgba(*b.w->payloads().get(b.w->get<image::Image>(img)->encoded), rgba, iw, ih));
@@ -694,9 +741,8 @@ TEST_CASE("board: opens ready with a root and step rate, keeps world placements 
     Id child = b.w->create(parent);
     Placement cp;
     cp.pos = {5, 0, 0};
-    cp.bmin = {0, 0, 0};
-    cp.bmax = {2, 1, 0};
     b.w->set(child, cp);
+    b.w->set(child, Bounds{{0, 0, 0}, {2, 1, 0}});
     b.w->step();
     REQUIRE(b.w->get<WorldPlacement>(child));
     CHECK(b.w->get<WorldPlacement>(child)->pos.x == 15);

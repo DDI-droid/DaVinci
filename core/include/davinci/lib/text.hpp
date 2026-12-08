@@ -51,6 +51,8 @@ std::string get_text(World& w, Id id);
 // Lays the text out and stores it; the library does this for changed elements this device owns.
 bool layout(World& w, Id id);
 std::vector<Glyph> glyphs(World& w, Id id);
+// The box its layout covers.
+bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::text
 

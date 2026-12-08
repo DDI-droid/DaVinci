@@ -183,10 +183,13 @@ bool layout(World& w, Id id) {
     t->extent = {t->style.max_width > 0 ? t->style.max_width : width, float(line) * line_h};
     t->laid_out = t->version;
     w.set(id, *t);
-    Placement pl = w.read<Placement>(id).value_or(Placement{});
-    pl.bmin = {0, 0, 0};
-    pl.bmax = {t->extent.x, t->extent.y, 0};
-    w.set(id, pl);
+    return true;
+}
+
+bool bounds(World& w, Id id, Bounds& out) {
+    const Text* t = w.get<Text>(id);
+    if (!t) return false;
+    out = Bounds{{0, 0, 0}, {t->extent.x, t->extent.y, 0}};
     return true;
 }
 

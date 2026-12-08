@@ -135,6 +135,8 @@ void end(World& w, Id stroke);
 
 // The outline to draw: the newest outline payload held, then the unsettled end while drawn. Never reshapes.
 std::vector<Vec2> outline(World& w, Id stroke);
+// The box around the outline held here, never asking a peer; false while the stroke's own outline is not here.
+bool bounds(World& w, Id stroke, Bounds& out);
 // The stroke's pen samples once held; asking fetches them, so they may arrive a few steps later.
 std::vector<Sample> samples(World& w, Id stroke);
 

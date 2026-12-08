@@ -19,7 +19,7 @@ Quat multiply(const Quat& a, const Quat& b) {
 }
 
 // Scale applies per axis before rotation; world bounds are the box around the eight transformed local corners.
-WorldPlacement compose(const WorldPlacement& parent, const Placement& local) {
+WorldPlacement compose(const WorldPlacement& parent, const Placement& local, const Bounds* bounds) {
     WorldPlacement out;
     Vec3 scaled{float(local.pos.x) * parent.scale.x, float(local.pos.y) * parent.scale.y, float(local.pos.z) * parent.scale.z};
     Vec3 moved = rotate(parent.rot, scaled);
@@ -29,8 +29,9 @@ WorldPlacement compose(const WorldPlacement& parent, const Placement& local) {
     out.layer = local.layer;
     out.bmin = {INFINITY, INFINITY, INFINITY};
     out.bmax = {-INFINITY, -INFINITY, -INFINITY};
+    Bounds b = bounds && bounds->min.x <= bounds->max.x ? *bounds : Bounds{Vec3{}, Vec3{}};
     for (int c = 0; c < 8; ++c) {
-        Vec3 v{c & 1 ? local.bmax.x : local.bmin.x, c & 2 ? local.bmax.y : local.bmin.y, c & 4 ? local.bmax.z : local.bmin.z};
+        Vec3 v{c & 1 ? b.max.x : b.min.x, c & 2 ? b.max.y : b.min.y, c & 4 ? b.max.z : b.min.z};
         Vec3 r = rotate(out.rot, {v.x * out.scale.x, v.y * out.scale.y, v.z * out.scale.z});
         Vec3d p{out.pos.x + r.x, out.pos.y + r.y, out.pos.z + r.z};
         out.bmin = {std::min(out.bmin.x, p.x), std::min(out.bmin.y, p.y), std::min(out.bmin.z, p.z)};
@@ -92,6 +93,33 @@ void Library::bind_types() {
     t_place_ = w_.type<Placement>();
     t_world_ = w_.type<WorldPlacement>();
     t_text_ = w_.type<text::Text>();
+    t_bounds_ = w_.type<Bounds>();
+}
+
+void Library::derive_bounds(TypeGetter shape, BoundsFn fn) { bounds_from_.push_back({std::move(shape), std::move(fn)}); }
+
+bool Library::is_shape(TypeId t) {
+    return std::any_of(bounds_from_.begin(), bounds_from_.end(), [&](const auto& b) { return b.first(w_) == t; });
+}
+
+// Bounds from the first shape the element carries; true when they changed. A shape not here yet is tried again next step.
+bool Library::update_bounds(Id id) {
+    Store& s = w_.store();
+    for (auto& [shape, fn] : bounds_from_) {
+        TypeId t = shape(w_);
+        if (t >= s.meta.n || !s.has(id, t)) continue;
+        Bounds b;
+        if (!fn(w_, id, b)) {
+            bounds_waiting_.insert(id.v);
+            return false;
+        }
+        bounds_waiting_.erase(id.v);
+        const void* cur = s.get(id, t_bounds_);
+        if (cur && std::memcmp(cur, &b, sizeof(b)) == 0) return false;
+        s.add(id, t_bounds_, &b);
+        return true;
+    }
+    return false;
 }
 
 Id Library::open() {
@@ -143,6 +171,11 @@ Id Library::open() {
     });
     ink::install(w_);
     video::install(w_);
+    derive_bounds([](World& w) { return w.type<ink::Stroke>(); }, ink::bounds);
+    derive_bounds([](World& w) { return w.type<ink::Unsettled>(); }, ink::bounds);
+    derive_bounds([](World& w) { return w.type<text::Text>(); }, text::bounds);
+    derive_bounds([](World& w) { return w.type<image::Image>(); }, image::bounds);
+    derive_bounds([](World& w) { return w.type<model::Model>(); }, model::bounds);
     hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
     update_all();
     return root_;
@@ -168,7 +201,7 @@ void Library::update_subtree(Id id) {
             WorldPlacement base;
             if (parent)
                 if (auto* pw = static_cast<const WorldPlacement*>(s.get(parent, t_world_))) base = *pw;
-            WorldPlacement wp = compose(base, *local);
+            WorldPlacement wp = compose(base, *local, static_cast<const Bounds*>(s.get(e, t_bounds_)));
             void* cur = s.get(e, t_world_);
             if (!cur || std::memcmp(cur, &wp, sizeof(wp)) != 0) s.add(e, t_world_, &wp);
         }
@@ -179,22 +212,32 @@ void Library::update_subtree(Id id) {
 void Library::update_all() {
     bind_types();
     Store& s = w_.store();
+    std::vector<Id> all;
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
-        for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
-            if (!s.parent(s.tables[ti].ids[r])) update_subtree(s.tables[ti].ids[r]);
+        for (uint32_t r = 0; r < s.tables[ti].rows; ++r) all.push_back(s.tables[ti].ids[r]);
+    for (Id id : all) update_bounds(id);
+    for (Id id : all)
+        if (!s.parent(id)) update_subtree(id);
 }
 
-// Recomputes only subtrees whose placement or parent changed, each once from its topmost changed root.
+// Recomputes bounds whose shape changed, then only subtrees whose placement, bounds or parent changed, each once from its topmost root.
 void Library::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     bind_types();
     Store& s = w_.store();
-    std::unordered_set<uint64_t> dirty;
+    std::unordered_set<uint64_t> dirty, shaped(bounds_waiting_.begin(), bounds_waiting_.end());
     for (const Change& c : changes) {
-        if (c.type == t_place_) dirty.insert(c.id.v);
+        if (c.type == t_place_ || c.type == t_bounds_) dirty.insert(c.id.v);
         else if (c.type == t_text_) text_dirty_.insert(c.id.v);
+        if (is_shape(c.type)) shaped.insert(c.id.v);
     }
-    for (const LoggedOp& lo : ops)
+    for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Parent || lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) dirty.insert(lo.op.id.v);
+        if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);
+    }
+    for (uint64_t v : shaped) {
+        if (!s.alive(Id(v))) bounds_waiting_.erase(v);
+        else if (update_bounds(Id(v))) dirty.insert(v);
+    }
     std::vector<Id> roots;
     for (uint64_t v : dirty) {
         Id id(v);

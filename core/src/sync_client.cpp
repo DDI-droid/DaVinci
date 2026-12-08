@@ -123,6 +123,7 @@ Client::Client(World& w, uint64_t device_key, Timing timing, std::string storage
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
     // A payload not in memory is looked for where this device keeps its own, then asked of the node.
     local_backing_ = std::move(w_.payloads().backing);
+    w_.payloads().local = local_backing_;
     w_.payloads().backing = [this](Hash128 h, std::vector<std::byte>& out) {
         if (local_backing_ && local_backing_(h, out)) return true;
         want(h);
@@ -133,6 +134,7 @@ Client::Client(World& w, uint64_t device_key, Timing timing, std::string storage
 
 Client::~Client() {
     w_.payloads().backing = std::move(local_backing_);
+    w_.payloads().local = w_.payloads().backing;
     w_.remove_hook(hook_begin_);
     w_.remove_hook(hook_publish_);
     if (wire_.link) wire_.link->close();
@@ -478,14 +480,7 @@ void Client::apply_live(Reader& r) {
     for (uint32_t i = 0; i < h.count && !r.failed(); ++i) apply_value(h.id, s_.from_wire(r.u32()), r, h.step, true);
 }
 
-// A payload in memory, or kept on this device's disk.
-bool Client::held_here(Hash128 h) {
-    if (w_.payloads().get(h)) return true;
-    std::vector<std::byte> data;
-    if (!local_backing_ || !local_backing_(h, data) || content_hash(data.data(), data.size()) != h) return false;
-    w_.payloads().put(data.data(), data.size(), w_.step_number());
-    return true;
-}
+bool Client::held_here(Hash128 h) { return w_.payloads().held(h, w_.step_number()) != nullptr; }
 
 // Pushed payloads a value names that are not here yet.
 void Client::note_missing(TypeId t, const std::vector<std::byte>& value, Missing& missing) {

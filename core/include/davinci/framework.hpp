@@ -1,4 +1,6 @@
 #pragma once
+#include <cmath>
+
 #include "davinci/world.hpp"
 
 // Components DaVinci itself needs. Code reads and writes them like any other component.
@@ -10,8 +12,13 @@ struct Placement {
     Quat rot;
     Vec3 scale{1, 1, 1};
     int32_t layer = 0;
-    Vec3 bmin, bmax;
     Hash128 mask;
+};
+
+// The element's extent in its own space, derived on each device from its shape; never synced or saved. Empty while min > max.
+struct Bounds {
+    Vec3 min{INFINITY, INFINITY, INFINITY};
+    Vec3 max{-INFINITY, -INFINITY, -INFINITY};
 };
 
 // An element on this board (board 0) or on another board.
@@ -144,7 +151,8 @@ void live_sync(World& w, Id id, float rate_hz = 60, float precision = 0, std::sp
 
 } // namespace dv
 
-DV_FIELDS(dv::Placement, pos, rot, scale, layer, bmin, bmax, mask)
+DV_FIELDS(dv::Placement, pos, rot, scale, layer, mask)
+DV_FIELDS(dv::Bounds, min, max)
 DV_FIELDS(dv::ElementRef, board, id)
 DV_FIELDS(dv::Authority, device, pad, number)
 DV_SPARSE(dv::Authority)

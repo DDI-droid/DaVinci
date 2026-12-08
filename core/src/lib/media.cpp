@@ -16,14 +16,16 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
     int iw = 0, ih = 0, comp = 0;
     if (!stbi_info_from_memory(static_cast<const stbi_uc*>(data), int(n), &iw, &ih, &comp)) return Id{};
     Id id = w.create(parent);
-    Placement pl = at;
-    if (pl.bmin.x == pl.bmax.x && pl.bmin.y == pl.bmax.y) {
-        pl.bmin = {0, 0, 0};
-        pl.bmax = {float(iw), float(ih), 0};
-    }
-    w.set(id, pl);
+    w.set(id, at);
     w.set(id, Image{w.payloads().put(data, n, w.step_number()), uint32_t(iw), uint32_t(ih), uint32_t(comp), 0});
     return id;
+}
+
+bool bounds(World& w, Id id, Bounds& out) {
+    const Image* im = w.get<Image>(id);
+    if (!im) return false;
+    out = Bounds{{0, 0, 0}, {float(im->width), float(im->height), 0}};
+    return true;
 }
 
 bool decode_rgba(const std::vector<std::byte>& encoded, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
@@ -82,12 +84,16 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
     cgltf_free(gl);
     if (lo.x > hi.x) lo = hi = Vec3{};
     Id id = w.create(parent);
-    Placement pl = at;
-    pl.bmin = lo;
-    pl.bmax = hi;
-    w.set(id, pl);
+    w.set(id, at);
     w.set(id, Model{w.payloads().put(data, n, w.step_number()), lo, hi, meshes, tris});
     return id;
+}
+
+bool bounds(World& w, Id id, Bounds& out) {
+    const Model* m = w.get<Model>(id);
+    if (!m) return false;
+    out = Bounds{m->bmin, m->bmax};
+    return true;
 }
 
 } // namespace dv::model

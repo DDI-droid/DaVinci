@@ -43,6 +43,24 @@ const std::vector<std::byte>* Payloads::fetch(Hash128 h, uint64_t step) {
     return get(h);
 }
 
+const std::vector<std::byte>* Payloads::held(Hash128 h, uint64_t step) {
+    if (const auto* d = get(h)) return d;
+    std::vector<std::byte> data;
+    if (!local || !local(h, data) || content_hash(data.data(), data.size()) != h) return nullptr;
+    put(data.data(), data.size(), step);
+    return get(h);
+}
+
+const std::vector<std::byte>* Payloads::newest_held(Hash128 h, uint64_t step, bool ask, bool& exact) {
+    constexpr int kVersions = 64;
+    exact = true;
+    if (const auto* d = ask ? fetch(h, step) : held(h, step)) return d;
+    exact = false;
+    for (int k = 0; k < kVersions && (h = previous(h)); ++k)
+        if (const auto* d = get(h)) return d;
+    return nullptr;
+}
+
 void Payloads::pin(Hash128 h, bool on) {
     auto it = map_.find(h);
     if (it != map_.end()) it->second.pinned = on;

@@ -15,10 +15,12 @@ struct Image {
 };
 
 void register_types(World& w);
-// From any format stb_image reads; bounds default to the pixel size. Returns no element if the bytes are not an image.
+// From any format stb_image reads. Returns no element if the bytes are not an image.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
 // Straight-alpha RGBA8 pixels in the file's own colour space.
 bool decode_rgba(const std::vector<std::byte>& encoded, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+// Its pixel size, one point per pixel.
+bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::image
 
@@ -32,8 +34,10 @@ struct Model {
 };
 
 void register_types(World& w);
-// From a binary glTF (.glb) or a glTF with embedded buffers; bounds come from the model.
+// From a binary glTF (.glb) or a glTF with embedded buffers.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
+// The box around its meshes.
+bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::model
 

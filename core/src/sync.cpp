@@ -26,6 +26,7 @@ void register_framework(World& w) {
     w.component<StepRate>(Storage::Sparse);
     w.component<SyncRules>(Storage::Sparse);
     w.component<Root>(Storage::Sparse);
+    w.component<Bounds>(Storage::Table, kTypeNoSync | kTypeNoSave);
 }
 
 Id root(World& w) {

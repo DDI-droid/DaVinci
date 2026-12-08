@@ -19,7 +19,8 @@ struct WorldPlacement {
 
 Vec3 rotate(const Quat& q, const Vec3& v);
 Quat multiply(const Quat& a, const Quat& b);
-WorldPlacement compose(const WorldPlacement& parent, const Placement& local);
+// Without bounds, an element's world bounds are its world position.
+WorldPlacement compose(const WorldPlacement& parent, const Placement& local, const Bounds* bounds = nullptr);
 
 namespace board {
 
@@ -39,19 +40,26 @@ public:
     // Registers library types and systems; the node also creates the root. Nothing waits for an agent.
     Id open();
     Id root() const { return root_; }
-    // Recomputes every world placement, e.g. after loading or joining.
+    // Recomputes every element's bounds and world placement, e.g. after loading or joining.
     void update_all();
+    // How elements carrying a shape type get their bounds; the function returns false while the shape is not here yet.
+    using TypeGetter = std::function<TypeId(World&)>;
+    using BoundsFn = std::function<bool(World&, Id, Bounds&)>;
+    void derive_bounds(TypeGetter shape, BoundsFn fn);
 
 private:
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void update_subtree(Id id);
     void bind_types();
+    bool is_shape(TypeId t);
+    bool update_bounds(Id id);
 
     World& w_;
     Id root_;
-    TypeId t_place_ = kNoType, t_world_ = kNoType, t_text_ = kNoType;
+    TypeId t_place_ = kNoType, t_world_ = kNoType, t_text_ = kNoType, t_bounds_ = kNoType;
     uint64_t hook_ = 0;
-    std::unordered_set<uint64_t> text_dirty_;
+    std::unordered_set<uint64_t> text_dirty_, bounds_waiting_;
+    std::vector<std::pair<TypeGetter, BoundsFn>> bounds_from_;
 };
 
 } // namespace board

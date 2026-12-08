@@ -247,37 +247,6 @@ std::vector<Vec2> polygon(const pack::Lanes& l) {
     return out;
 }
 
-struct Box {
-    Vec2 lo{INFINITY, INFINITY}, hi{-INFINITY, -INFINITY};
-    void add(std::span<const Vec2> pts) {
-        for (const Vec2& v : pts) {
-            lo = {std::min(lo.x, v.x), std::min(lo.y, v.y)};
-            hi = {std::max(hi.x, v.x), std::max(hi.y, v.y)};
-        }
-    }
-};
-
-void set_bounds(World& w, Id id, const Box& b) {
-    if (b.lo.x > b.hi.x) return;
-    Placement pl = w.read<Placement>(id).value_or(Placement{});
-    Vec3 lo{b.lo.x, b.lo.y, 0}, hi{b.hi.x, b.hi.y, 0};
-    if (pl.bmin.x == lo.x && pl.bmin.y == lo.y && pl.bmax.x == hi.x && pl.bmax.y == hi.y) return;
-    pl.bmin = lo;
-    pl.bmax = hi;
-    w.set(id, pl);
-}
-
-// The payload h, or the newest earlier version of it held here; exact says which.
-const std::vector<std::byte>* newest_held(World& w, Hash128 h, bool& exact) {
-    Payloads& p = w.payloads();
-    exact = true;
-    if (const auto* d = p.fetch(h, w.step_number())) return d;
-    exact = false;
-    for (int hops = 0; hops < 64 && (h = p.previous(h)); ++hops)
-        if (const auto* d = p.get(h)) return d;
-    return nullptr;
-}
-
 Hash128 store(World& w, const std::vector<std::byte>& bytes) { return w.payloads().put(bytes.data(), bytes.size(), w.step_number()); }
 
 // Derived from the stroke's components and rebuilt from them when missing: a cache, not state.
@@ -288,8 +257,6 @@ struct Shaping {
     pack::State packer;
     std::vector<std::byte> bytes;
     size_t sealed[2] = {0, 0};
-    size_t boxed[2] = {0, 0};
-    Box settled;
 };
 
 // Per device: shaping of strokes drawn here, and unfinished strokes already handed on or reported.
@@ -404,13 +371,6 @@ void shape(World& w, Id id, Shaping& sh) {
     if (live.empty()) return;
     seal_outline(w, id, sh, sides);
     write_end(w, id, sh, sides, live, sh.live.split());
-    for (uint32_t side = 0; side < 2; ++side) {
-        sh.settled.add(sides[side].subspan(std::min(sh.boxed[side], sides[side].size())));
-        sh.boxed[side] = sides[side].size();
-    }
-    Box b = sh.settled;
-    b.add(live);
-    set_bounds(w, id, b);
 }
 
 bool same_points(std::span<const Vec2> a, std::span<const Vec2> b, const pack::State& s) {
@@ -450,9 +410,6 @@ void finish(World& w, Id id, Shaping& sh, Stroke s) {
     s.noutline = uint32_t(poly.size());
     s.complete = 1;
     w.set(id, s);
-    Box b;
-    b.add(poly);
-    set_bounds(w, id, b);
     w.remove<Unsettled>(id);
     w.remove<LiveSync>(id);
     w.remove<Input>(id);
@@ -631,17 +588,39 @@ void attach_end(pack::Lanes& lanes, const Unsettled& u) {
     lanes[kAfter] = std::move(end[kAfter]);
 }
 
+// The stroke as drawn here: the newest outline payload held, then the end it follows; true when that payload is the stroke's own.
+bool drawn(World& w, Id stroke, bool ask, pack::Lanes& lanes) {
+    const Stroke* s = w.get<Stroke>(stroke);
+    if (!s) return false;
+    bool complete = s->complete != 0, exact = !s->outline;
+    if (s->outline)
+        if (const auto* d = w.payloads().newest_held(s->outline, w.step_number(), ask, exact); d && !pack::unpack(*d, lanes)) {
+            for (auto& lane : lanes) lane.clear();
+            exact = false;
+        }
+    if (!(complete && exact))
+        if (const Unsettled* u = w.get<Unsettled>(stroke)) attach_end(lanes, *u);
+    return exact;
+}
+
 } // namespace
 
 std::vector<Vec2> outline(World& w, Id stroke) {
-    const Stroke* s = w.get<Stroke>(stroke);
-    if (!s) return {};
-    bool complete = s->complete != 0, exact = false;
     pack::Lanes lanes;
-    if (const auto* d = s->outline ? newest_held(w, s->outline, exact) : nullptr; d && !pack::unpack(*d, lanes)) exact = false;
-    if (!(complete && exact))
-        if (const Unsettled* u = w.get<Unsettled>(stroke)) attach_end(lanes, *u);
+    drawn(w, stroke, true, lanes);
     return polygon(lanes);
+}
+
+bool bounds(World& w, Id stroke, Bounds& out) {
+    pack::Lanes lanes;
+    if (!drawn(w, stroke, false, lanes)) return false;
+    out = Bounds{};
+    for (const auto& lane : lanes)
+        for (const Sample& p : lane) {
+            out.min = {std::min(out.min.x, p.x), std::min(out.min.y, p.y), 0};
+            out.max = {std::max(out.max.x, p.x), std::max(out.max.y, p.y), 0};
+        }
+    return true;
 }
 
 std::vector<Sample> samples(World& w, Id stroke) {
