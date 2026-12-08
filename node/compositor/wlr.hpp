@@ -1,9 +1,25 @@
 #pragma once
+// The headers wlroots pulls in come first, so the spellings defined away below reach only wlroots itself.
+#include <limits.h>
+#include <math.h>
+#include <pixman.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-server-core.h>
+#include <wayland-server-protocol.h>
+#include <xkbcommon/xkbcommon.h>
+
 // wlroots is C: its headers use [static N] array parameters and a field named class, so they are read as gamescope does.
 extern "C" {
 #define static
 #define class class_
-#include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
 #include <wlr/interfaces/wlr_keyboard.h>
@@ -24,8 +40,6 @@ extern "C" {
 #include <wlr/types/wlr_text_input_v3.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
-#include <wlr/xwayland.h>
-#include <xkbcommon/xkbcommon.h>
 #undef class
 #undef static
 }

@@ -50,8 +50,9 @@ target_include_directories(dv_wayland_client SYSTEM INTERFACE ${DV_WLROOTS_PREFI
 target_link_libraries(dv_wayland_client INTERFACE ${DV_WLROOTS_LIBDIR}/libwayland-client.so)
 target_link_options(dv_wayland_client INTERFACE "-Wl,--disable-new-dtags,-rpath,${DV_WLROOTS_LIBDIR}")
 
-set(DV_WAYLAND_SCANNER ${DV_WLROOTS_PREFIX}/bin/wayland-scanner)
-set(DV_WAYLAND_PROTOCOLS ${DV_WLROOTS_PREFIX}/share/wayland-protocols)
+# Cached so the tests' directory sees them too.
+set(DV_WAYLAND_SCANNER ${DV_WLROOTS_PREFIX}/bin/wayland-scanner CACHE INTERNAL "")
+set(DV_WAYLAND_PROTOCOLS ${DV_WLROOTS_PREFIX}/share/wayland-protocols CACHE INTERNAL "")
 
 # Generates the server or client code for one protocol XML into OUT_DIR: <name>-protocol.h/.c.
 function(dv_wayland_protocol out_var side xml out_dir)
