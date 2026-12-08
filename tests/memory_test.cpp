@@ -39,7 +39,7 @@ constexpr bool kGoneAtOnce =
     false;
 #endif
 
-void idle(World& w, uint64_t steps = Store::kIdleSteps + 2) {
+void idle(World& w, uint64_t steps = Store::kIdleSteps + 16) {
     for (uint64_t i = 0; i < steps; ++i) w.step();
 }
 
@@ -227,7 +227,7 @@ TEST_CASE("memory: pages that empty and fill again within the idle steps stay, a
     for (Id e : high) w->destroy(e);
     idle(*w, Store::kIdleSteps + 1);
     CHECK(tail.high > 0);
-    idle(*w, 10);
+    idle(*w, 16);
     CHECK(tail.high == 0);
     if (kGoneAtOnce) CHECK(resident_pages(col, size_t(kBig) * sizeof(t::Big)) == 0);
     CHECK(s.pages.groups[1].given_back);

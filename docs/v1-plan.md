@@ -228,7 +228,7 @@ Decided 2026-12-08 and written into the doc:
   empty pages at the end go back to the system; survey before building"; survey in the session scratchpad,
   survey-memory-return.md; doc rev 315, store paragraph; measured on CI, see Measurements). New elements take the
   lowest free slot from a six-level bitmap (1 bit per slot), which replaces the LIFO list. Memory that has held
-  nothing for 120 board steps goes back at the end of World::step, at most 16 MB a step:
+  nothing for 120 board steps goes back at the end of World::step, at most 8 MB a step:
   - record pages, 16 at a time (one 2 MB range, so no huge page is split);
   - pool membership pages;
   - whole 2 MB blocks of table columns and pool arrays past their live entries;
@@ -631,6 +631,10 @@ step; worst steps in ms, column passes in ns per row). Before: runs 48041894750 
     more per sparse attach plus detach (0.65).
   - Bytes per live element under ink churn fell from 125.6 to 121.7: 1 bit per free slot instead of 4 bytes.
   - The 4M-row growth bench's worst step was 6.0 ms after (8.1 ms before, on the slower CPU).
+- **Budget.** The runs above gave back 16 MB a step. Main's run 48078375316 (AMD EPYC 9V74) repeated them, with
+  idle steps at most 2.6 ms on the private arena. On the shared arena, where a 16 MB hole punch cost up to 7.6 ms
+  (p99 3.7), the budget is now 8 MB a step. Memory then comes back in about 7 s after a 10M clear at 60 steps a
+  second, instead of 4 s.
 
 **Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
 from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no

@@ -472,7 +472,7 @@ struct Store {
     // Memory unused for this many steps goes back to the system, at most kGiveBackBytes a step, looking at no more than
     // kGiveBackLooks waiting entries.
     static constexpr uint64_t kIdleSteps = 120;
-    static constexpr size_t kGiveBackBytes = size_t(16) << 20, kGiveBackLooks = size_t(1) << 16;
+    static constexpr size_t kGiveBackBytes = size_t(8) << 20, kGiveBackLooks = size_t(1) << 16;
     // Gives back what has held nothing for kIdleSteps; called once per board step.
     void give_back();
 
