@@ -27,7 +27,7 @@ add_executable(dv_tests
 )
 target_link_libraries(dv_tests PRIVATE dv_core dv_harfbuzz dv_doctest dv_warnings)
 target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
-target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
+target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME dv_tests COMMAND dv_tests)
 
 # GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.

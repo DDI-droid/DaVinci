@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstring>
+#include <set>
 #include <string>
 
 #include "assets.hpp"
@@ -16,17 +18,18 @@ namespace {
 
 constexpr float kSize = 20;
 
-Hash128 add_inter(World& w) {
-    std::vector<std::byte> f = read_asset("fonts/InterVariable.ttf");
+Hash128 add_font_bytes(World& w, const std::vector<std::byte>& f) {
     REQUIRE(!f.empty());
     return text::add_font(w, f.data(), f.size());
 }
 
+// Inter, the shipped font, and a Noto subset with real Hebrew, Arabic, Thai and CJK glyphs for the tests.
 struct Board {
     std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
     board::Library lib{*w};
     Id root = lib.open();
-    Hash128 font = add_inter(*w);
+    Hash128 font = add_font_bytes(*w, read_asset("fonts/InterVariable.ttf"));
+    Hash128 noto = add_font_bytes(*w, read_test_file("fonts/NotoTestSubset.ttf"));
 };
 
 text::Style sized(float max_width = 0, text::Direction d = text::Direction::Auto) {
@@ -139,6 +142,58 @@ TEST_CASE("text: Hebrew and Arabic side by side in a Latin paragraph form one ri
     std::vector<uint32_t> scripts;
     for (const text::Run& r : l.runs(0)) scripts.push_back(r.script);
     CHECK(scripts == std::vector<uint32_t>{tag("Latn"), tag("Arab"), tag("Hebr"), tag("Arab"), tag("Latn")});
+}
+
+TEST_CASE("text: Arabic letters join, taking their initial, medial and final forms, and lam-alef is one ligature") {
+    Board b;
+    const uint32_t alone = lay_in(b, b.noto, "ب").g.glyphs.at(0).id;
+    Laid three = lay_in(b, b.noto, "ببب");
+    REQUIRE(three.g.glyphs.size() == 3);
+    std::vector<uint32_t> forms;
+    for (const text::Glyph& g : three.g.glyphs) forms.push_back(g.id);
+    CHECK(alone != 0);
+    CHECK(std::count(forms.begin(), forms.end(), alone) == 0);
+    CHECK(std::set<uint32_t>(forms.begin(), forms.end()).size() == 3);
+    Laid lam_alef = lay_in(b, b.noto, "لا");
+    CHECK(lam_alef.g.glyphs.size() == 1);
+}
+
+TEST_CASE("text: Hebrew points, Thai marks and CJK come from the font, positioned by it") {
+    Board b;
+    Laid hebrew = lay_in(b, b.noto, "שָׁלוֹם");
+    for (const text::Glyph& g : hebrew.g.glyphs) CHECK(g.id != 0);
+    const std::vector<uint32_t> points = hebrew.clusters(0);
+    CHECK(std::set<uint32_t>(points.begin(), points.end()).size() == 4);
+
+    // A tone mark sits higher, or takes another form, over a vowel mark than straight over its consonant.
+    Laid over_consonant = lay_in(b, b.noto, "ท่"), over_vowel = lay_in(b, b.noto, "ที่");
+    REQUIRE(over_consonant.g.glyphs.size() == 2);
+    REQUIRE(over_vowel.g.glyphs.size() == 3);
+    const text::Glyph& a = over_consonant.g.glyphs[1];
+    const text::Glyph& c = over_vowel.g.glyphs[2];
+    CHECK((a.id != c.id || a.y != c.y));
+    for (const text::Glyph& g : over_vowel.g.glyphs) CHECK(g.cluster == 0);
+
+    Laid cjk = lay_in(b, b.noto, "日本語");
+    for (const text::Glyph& g : cjk.g.glyphs) CHECK(g.id != 0);
+    CHECK(cjk.g.lines[0].width == doctest::Approx(3 * kSize));
+}
+
+TEST_CASE("text: Hebrew, Arabic and Latin shaped by a font that has them keep their runs and visual order") {
+    Board b;
+    Laid l = lay_in(b, b.noto, "Hello עולם مرحبا world");
+    REQUIRE(l.g.lines.size() == 1);
+    std::vector<uint32_t> scripts;
+    for (const text::Run& r : l.runs(0)) {
+        scripts.push_back(r.script);
+        std::vector<uint32_t> c;
+        for (uint32_t k = r.first; k < r.first + r.count; ++k) c.push_back(l.g.glyphs[k].cluster);
+        if (r.level % 2) CHECK(std::is_sorted(c.rbegin(), c.rend()));
+        else CHECK(std::is_sorted(c.begin(), c.end()));
+    }
+    CHECK(scripts == std::vector<uint32_t>{tag("Latn"), tag("Arab"), tag("Hebr"), tag("Arab"), tag("Latn")});
+    for (const text::Glyph& g : l.g.glyphs) CHECK(g.id != 0);
+    CHECK(l.left_to_right(0));
 }
 
 TEST_CASE("text: brackets in right-to-left text are mirrored") {
