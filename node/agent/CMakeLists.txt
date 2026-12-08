@@ -3,7 +3,7 @@
 find_program(DV_LLVM_CONFIG NAMES llvm-config-18 llvm-config PATHS /usr/lib/llvm-18/bin NO_CACHE)
 set(DV_LLVM_CONFIG "${DV_LLVM_CONFIG}" CACHE FILEPATH "llvm-config of the LLVM 18 that provides Clang-REPL")
 if(NOT DV_LLVM_CONFIG)
-  message(FATAL_ERROR "Agent code needs LLVM and Clang 18 (apt: llvm-18-dev libclang-cpp18-dev libclang-common-18-dev). "
+  message(FATAL_ERROR "Agent code needs LLVM and Clang 18 (apt: llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev). "
                       "Set DV_LLVM_CONFIG, or configure with -DDV_BUILD_AGENT=OFF.")
 endif()
 execute_process(COMMAND ${DV_LLVM_CONFIG} --version OUTPUT_VARIABLE DV_LLVM_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
