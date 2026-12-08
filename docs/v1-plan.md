@@ -645,6 +645,12 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     on the node's side; the app reads each fd number from a variable). Trees an earlier run left are killed at start
     and removed without waiting. Tests run real trees in a delegated cgroup, also under ASan and UBSan (CI job
     `process`). Review fixes: scratchpad review/review-process.md.
+  - Compositor, first piece: wlroots 0.20.2 pinned and built with meson (`cmake/Wlroots.cmake`,
+    `-DDV_BUILD_COMPOSITOR=ON`, CI job `compositor`). `davinci-compositor` runs one app as its child, headless, with
+    one output the app fills; each committed output buffer goes to the node on the display channel as dmabuf or
+    shared-memory fds until the node returns FrameDone, and Resize, Key, PointerMotion and PointerButton come back
+    (`display.hpp`, the seam for M8 surfaces and M7 input). Tested on CI: an app's frame reaches the node with its
+    pixels, and a key reaches the app. Next: Xwayland, the cursor, relative pointer and locking, tablet-v2, text-input-v3.
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
 ### iOS repo
