@@ -97,6 +97,18 @@ Decided 2026-12-08 and written into the doc:
   tables, the iPad hash of whole records and the approved dense/hash switch. Built 2026-12-08 (4964019, 329158a,
   124e45d); the spatial index gets its hints when it exists (M7). The id window on new ids now goes by role: the
   node bounds its peers' counters, an iPad (which holds part of the board) does not, as before.
+  Review fixes (1774c84): a kept Kids range ends instead of yielding other elements after a slot is reused;
+  children() is exact for any change made in its callback and yields handles; Store and World take a Handle in
+  every per-element call (an Id converts without a hint); World::write looks the element up once.
+- Table growth (closes the divergence found 2026-12-08; doc rev 164, store paragraph): table columns, their ids
+  and slots, and pool arrays are heap blocks up to 256 KB, then move once into an address range the arena reserves
+  from the top of its address space, and grow there as pages are first written, so columns stay contiguous. A
+  range is at least 1/256 of the arena's reserve; an array that outgrows it moves to one four times larger, and
+  with no address left it goes back to the heap. Ranges keep to the top half of the reserve and an eighth of it
+  clear of the heap. The id table touches its next size at 256 bytes per change from 3/8 full, so a switch never
+  waits on page faults; between 3/8 and 1/2 full it holds that table too (about 40% of board sizes). zero()
+  replaces whole pages on every platform. The reserve is per platform and checked at start: 1 TB of address on the
+  node and macOS (a column grows in place to 4 GB), 8 GB on iOS; a world reports when it got less than it asked.
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
@@ -295,6 +307,11 @@ Open:
     version, the deadline and the stale flag; returns applied, refused(reason) or a rewritten value); "viewer
     joined" as a world event; takes and moves, the node's forced takes included, as world requests the policy
     decides. The doc still says "owner-decides hook" and a "viewer joined" observer.
+- Memory after a peak (raised by the review of the id index, 2026-12-08): nothing is given back when a board
+  shrinks. About 320 MB stays resident after a 10M-element board is cleared: column ranges keep their committed
+  pages, the id table shrinks only as changes come, record pages and free slots stay. The doc says nothing about
+  it. Design question: whether and when the store returns memory (decommit range tails past the live rows, fold
+  record pages, shrink the id table eagerly), and what that may cost a step.
 - Bounds of a growing element (found by the ink measurements): a stroke being drawn writes its Placement every
   step to widen its bounds, about 4.7 KB per stroke on the wire and in the journal, more than its outline. General,
   not ink-specific: any element whose bounds grow each step pays it. Candidates: the per-component save rate and
@@ -328,6 +345,10 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 
 ### iOS repo
 
+- The iPad app needs the Extended Virtual Addressing capability (`com.apple.developer.kernel.extended-virtual-addressing`)
+  before boards outgrow the world's 8 GB default reserve on iOS. Without it xnu caps an app's address map at
+  0xFC0000000 (about 63 GB), and developers report usable space from a few GB to tens of GB by device; Apple
+  documents the entitlement but no numbers. With it the app may pass a larger reserve to World::create.
 - [ ] **I1 App skeleton.** Fresh app on `main`, the core as a submodule compiled into the app, Swift and C++ talking directly, CI building the app.
 - [ ] **I2 Metal backend.** Executes render descriptions; Metal shaders from Slang; draws the ready-made elements.
 - [ ] **I3 Input.** Touches and Pencil samples (coalesced, predicted, hover, double-tap, squeeze) into the core's routing; local ink; pan and zoom.
@@ -411,10 +432,30 @@ row from the same job. Timings are from run 48037293756; memory is from run 4803
 | bytes per live element, ink / no churn | 125.6 / 69.7, flat after 36M ids of churn | 125.6 / 69.8 |
 
 - Walking children by handle instead of by id saves 35–42%.
-- The store's worst growth step is 8–24 ms (one noisy M1 run reached 109 ms), against 4–15 ms for the model's
-  incremental table. The likely remainder is table columns, which still grow by reallocating and copying. The doc
-  says "Tables grow without copying whole columns", which is not built yet. To fix with the store survey's item and
-  verify on the node machine.
+- The store's worst growth step was 8–24 ms (one noisy M1 run reached 109 ms). Table columns grew by copying;
+  see "Table growth" below for the fix and its measurements.
+
+**Table growth** (`bench/ecs/store_growth.cpp`: a table growing to 4M rows of 96 + 16 + 16 + 4 bytes, 10k rows a
+step; worst steps in ms, column passes in ns per row). Before: runs 48041894750 (Linux Xeon 8573C, M1). After: run
+48050122875 (Linux Xeon 8573C, the same as before, M1). Runner CPUs vary between runs, so compare shapes more than absolute values.
+
+| | Linux before | Linux after | M1 before | M1 after |
+|---|---|---|---|---|
+| four worst steps, 4M-row table | 77, 40, 23, 10 | 7.1, 7.0, 6.9, 6.7 | 287, 170, 88, 40 | 36, 36, 31, 29 |
+| worst step, store under ink churn (1M live) | 9.4 | 6.8 | 96 | 81 |
+| worst step, store with no churn (1M live) | 10.1 | 6.3 | 42 | 29 |
+| column passes: read one / read two, write one / 96-byte + 16-byte | 1.12 / 1.67 / 5.79 | 1.24 / 1.86 / 5.10 | 1.28 / 1.29 / 3.72 | 1.02 / 0.81 / 2.00 |
+
+- Before, the worst steps fell where a table doubled and copied its columns. After, columns stay contiguous and
+  the passes are unchanged within noise.
+- On the way, two pauses outside the columns: the id table's switch waited on the OS to fault in and zero the new
+  table (62 ms on Linux, 148 ms on M1 at 2.1M elements), and on macOS zero() wrote every byte. Both are fixed
+  (447d82a, 8727db6, and the fixed touch rate). A narrower prepare band (15/32) touched about 10 MB per step and
+  cost up to 116 ms on the M1 runner, so the rate per change is fixed instead.
+- The id table holds its prepared next size between 3/8 and 1/2 full: the no-churn bench ends there and shows
+  136 B per live element instead of 70.
+- The M1 runner is noisy: its worst steps now fall while the next id table is touched (3.16M rows), 29-36 ms here,
+  where an earlier run of nearly the same code showed 4.5 ms. To check on an iPad, which uses the 8 GB reserve.
 
 **Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
 from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no
