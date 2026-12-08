@@ -363,15 +363,18 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     auto w = test_world(0, size_t(1) << 30);
     board::Library lib(*w);
     Id root = lib.open();
-    std::vector<Vec3> pts;
-    for (int i = 0; i < int(ink::kBlock) + 44; ++i) pts.push_back({float(i) * 2, 40 + 20 * std::sin(float(i) * 0.1f), 0.5f});
+    std::vector<ink::Sample> pts;
+    for (int i = 0; i < 300; ++i) pts.push_back({float(i) * 2, 40 + 20 * std::sin(float(i) * 0.1f), 0.5f, float(i) * 4.17f});
     Id s;
+    Hash128 drawn;
     {
         save::Saver saver(*w, dir.path, 3);
-        s = ink::begin(*w, ink::Brush{}, Placement{}, root);
-        ink::add(*w, s, pts);
-        w->step();
-        w->step();
+        s = ink::begin(*w, ink::Brush{}, ink::Pen{}, Placement{}, root);
+        for (size_t i = 0; i < pts.size(); i += 10) {
+            ink::add(*w, s, std::span<const ink::Sample>(pts).subspan(i, 10));
+            w->step();
+        }
+        drawn = w->get<ink::Stroke>(s)->outline;
         saver.flush();
     }
     save::Loaded l = save::load(dir.path);
@@ -379,15 +382,20 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     l.world->payloads().backing = [&](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir.path, h, out); };
     REQUIRE(l.world->alive(s));
     CHECK(!l.world->has<ink::Input>(s));
+    CHECK(!l.world->has<ink::Unsettled>(s));
+    CHECK(l.world->get<ink::Stroke>(s)->outline == drawn);
     board::Library again(*l.world);
     again.open();
     const ink::Stroke* st = l.world->get<ink::Stroke>(s);
     REQUIRE(st);
     CHECK(st->complete == 1);
-    REQUIRE(l.world->has<ink::PenBlocks>(s));
-    CHECK(l.world->get<ink::PenBlocks>(s)->earlier_count == ink::kBlock);
-    Id expect = ink::create(*l.world, std::span<const Vec3>(pts.data(), ink::kBlock), ink::Brush{});
-    CHECK(st->outline == l.world->get<ink::Stroke>(expect)->outline);
+    REQUIRE(l.world->has<ink::Samples>(s));
+    size_t saved = pts.size() / ink::pack::kBlock * ink::pack::kBlock;
+    CHECK(l.world->get<ink::Samples>(s)->count == saved);
+    Id expect = ink::create(*l.world, std::span<const ink::Sample>(pts.data(), saved), ink::Brush{});
+    std::vector<Vec2> got = ink::outline(*l.world, s), want = ink::outline(*l.world, expect);
+    REQUIRE(got.size() == want.size());
+    CHECK(std::memcmp(got.data(), want.data(), got.size() * sizeof(Vec2)) == 0);
 }
 
 namespace {

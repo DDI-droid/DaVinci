@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -17,7 +18,69 @@ struct Brush {
     uint32_t pad = 0;
 };
 
-// The outline is relative to the element's placement; a payload once the stroke is complete.
+// One pen sample: points relative to the stroke's placement, pressure 0..1 (negative when the pen has none),
+// milliseconds since the stroke began, and the pen's altitude, azimuth and roll in radians when it reports them.
+struct Sample {
+    float x = 0, y = 0;
+    float pressure = -1;
+    float t = 0;
+    float altitude = 0, azimuth = 0, roll = 0;
+};
+
+// What a pen reports besides position, pressure and time, and the zoom its stroke is drawn at.
+struct Pen {
+    float zoom = 1;
+    bool tilt = false;
+    bool roll = false;
+};
+
+// The packed encoding samples and outline points share. Each field is quantized (positions to a step set per
+// stream, pressure 1/1024, time 0.01 ms, angles 1/2048 rad), predicted from the one or two values before it in
+// its lane, and the residuals are bit-packed in blocks of up to 16; added blocks leave the old bytes a prefix.
+namespace pack {
+
+constexpr uint32_t kFields = 7;
+constexpr uint32_t kBlock = 16;
+constexpr uint32_t kLanes = 4;
+
+enum Field : uint8_t { kX = 1, kY = 2, kPressure = 4, kTime = 8, kAltitude = 16, kAzimuth = 32, kRoll = 64 };
+constexpr uint8_t kPoint = kX | kY;
+constexpr uint8_t kPen = kX | kY | kPressure | kTime;
+
+// The step positions are kept to: 1/64 point at the zoom the stroke is drawn at.
+float position_step(float zoom);
+// The step each field is kept to.
+float step_of(uint32_t field, float position);
+
+// One lane's last two values of each field, quantized.
+struct Lane {
+    int64_t last[kFields][2] = {};
+    uint64_t count = 0;
+};
+
+// A stream's fields and position step, its lanes, and the record written last in any lane.
+struct State {
+    uint8_t fields = kPoint;
+    uint8_t pad[3] = {};
+    float position = 1.f / 64;
+    int64_t prev[kFields] = {};
+    Lane lanes[kLanes];
+};
+
+using Lanes = std::vector<Sample>[kLanes];
+
+// Starts a stream: its header, then blocks.
+void begin(std::vector<std::byte>& out, State& s);
+// Appends records to one lane, in blocks of kBlock and a last shorter one.
+void append(std::vector<std::byte>& out, State& s, uint32_t lane, std::span<const Sample> records);
+// Reads a whole stream into its lanes, and where its encoder stood after it; false if the bytes are not one.
+bool unpack(std::span<const std::byte> in, Lanes& lanes, State* end = nullptr);
+// A record as a stream keeps it: each field it holds rounded to its step, the others at their defaults.
+Sample kept(const Sample& record, const State& s);
+
+} // namespace pack
+
+// The outline is relative to the element's placement: sealed blocks while drawn, the whole polygon once complete.
 struct Stroke {
     Hash128 outline;
     uint32_t noutline = 0;
@@ -25,49 +88,35 @@ struct Stroke {
     Brush brush;
 };
 
-constexpr uint32_t kChunk = 32;
-
-// Settled outline points of a stroke being drawn, along one side (0 left, 1 right); a child of the stroke.
-struct Chunk {
-    uint32_t side = 0;
-    uint32_t index = 0;
+// The stroke's pen samples, packed; saved on the node and fetched by viewers only when code asks.
+struct Samples {
+    Hash128 packed;
     uint32_t count = 0;
     uint32_t pad = 0;
-    Vec2 pts[kChunk];
 };
 
-constexpr uint32_t kTail = 512;
+constexpr uint32_t kEndBytes = 2048;
 
-// The rest of a stroke being drawn: unchunked settled left, then right, then the live end with `split` points first.
-struct Tail {
+// The outline points of a stroke being drawn that are not in sealed blocks, packed; unused bytes are zero.
+struct Unsettled {
     uint32_t left = 0;
     uint32_t right = 0;
-    uint32_t split = 0;
-    uint32_t count = 0;
-    Vec2 pts[kTail];
+    uint32_t size = 0;
+    uint32_t pad = 0;
+    uint8_t bytes[kEndBytes] = {};
 };
 
-constexpr uint32_t kBlock = 256;
+constexpr uint32_t kPending = 256;
 
-// Pen samples of a stroke being drawn that are not in a sealed block yet; local to the drawing device, not saved.
+// Pen samples of a stroke being drawn here that are not sealed yet; local to the drawing device, not saved.
 struct Input {
     uint32_t count = 0;
     uint32_t ending = 0;
     uint32_t shaped = 0;
     uint32_t reported = 0;
     uint64_t shaped_step = 0;
-    Vec3 pts[kBlock];
-};
-
-constexpr uint32_t kBlocks = 64;
-
-// Sealed pen samples, saved with the board; viewers get their payloads only on request. A full list folds into `earlier`.
-struct PenBlocks {
-    Hash128 earlier;
-    uint64_t earlier_count = 0;
-    uint32_t count = 0;
-    uint32_t pad = 0;
-    Hash128 blocks[kBlocks];
+    pack::State packer;
+    Sample pts[kPending];
 };
 
 void register_types(World& w);
@@ -76,26 +125,27 @@ void install(World& w);
 // Finishes strokes this device was drawing when it stopped, from the samples that were saved.
 void recover(World& w);
 
-// A finished stroke from points (x, y, pressure; pressure < 0 if the pen had none).
-Id create(World& w, std::span<const Vec3> points, const Brush& brush, const Placement& at = {}, Id parent = {});
+// A finished stroke from its samples.
+Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen = {}, const Placement& at = {}, Id parent = {});
 // A stroke drawn live: begin, add samples as they arrive, end. The shaping system does the rest each step.
-Id begin(World& w, const Brush& brush, const Placement& at = {}, Id parent = {});
-void add(World& w, Id stroke, std::span<const Vec3> points);
+Id begin(World& w, const Brush& brush, const Pen& pen = {}, const Placement& at = {}, Id parent = {});
+void add(World& w, Id stroke, std::span<const Sample> samples);
 void end(World& w, Id stroke);
 
-// The outline to draw: the stored one when complete and held, else chunks and tail as they are. Never reshapes.
+// The outline to draw: the newest outline payload held, then the unsettled end while drawn. Never reshapes.
 std::vector<Vec2> outline(World& w, Id stroke);
+// The stroke's pen samples once held; asking fetches them, so they may arrive a few steps later.
+std::vector<Sample> samples(World& w, Id stroke);
 
 } // namespace dv::ink
 
 DV_FIELDS(dv::ink::Brush, size, thinning, smoothing, streamline, color, simulate_pressure, pad)
 DV_FIELDS(dv::ink::Stroke, outline, noutline, complete, brush)
 DV_DELIVERY(dv::ink::Stroke, ::dv::Delivery::Pushed, outline)
-DV_FIELDS(dv::ink::Chunk, side, index, count, pad, pts)
-DV_FIELDS(dv::ink::Tail, left, right, split, count, pts)
-DV_SPARSE(dv::ink::Tail)
-DV_FIELDS(dv::ink::Input, count, ending, shaped, reported, shaped_step, pts)
+DV_FIELDS(dv::ink::Samples, packed, count, pad)
+DV_DELIVERY(dv::ink::Samples, ::dv::Delivery::OnRequest, packed)
+DV_SPARSE(dv::ink::Samples)
+DV_FIELDS(dv::ink::Unsettled, left, right, size, pad, bytes)
+DV_SPARSE(dv::ink::Unsettled)
+DV_FIELDS(dv::ink::Input, count, ending, shaped, reported, shaped_step, packer, pts)
 DV_SPARSE(dv::ink::Input)
-DV_FIELDS(dv::ink::PenBlocks, earlier, earlier_count, count, pad, blocks)
-DV_DELIVERY(dv::ink::PenBlocks, ::dv::Delivery::OnRequest, earlier, blocks)
-DV_SPARSE(dv::ink::PenBlocks)

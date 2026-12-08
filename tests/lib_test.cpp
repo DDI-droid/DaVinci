@@ -1,12 +1,16 @@
 #include <doctest/doctest.h>
 
+#include <unistd.h>
+
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/save.hpp"
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 
@@ -38,14 +42,63 @@ struct Board {
     Id root = lib.open();
 };
 
-size_t chunks_of(World& w, Id s) {
+// Synthetic pen samples at the Pencil's 240 Hz.
+std::vector<ink::Sample> pen(int n) {
+    std::vector<ink::Sample> out;
+    for (const Vec3& p : wavy(n)) out.push_back({p.x, p.y, p.z, float(out.size()) * 1000.f / 240.f});
+    return out;
+}
+
+std::span<const ink::Sample> part(const std::vector<ink::Sample>& s, size_t at, size_t n) {
+    return std::span<const ink::Sample>(s).subspan(at, std::min(n, s.size() - at));
+}
+
+size_t children_of(World& w, Id s) {
     size_t n = 0;
-    w.children(s, [&](Id c) { n += w.has<ink::Chunk>(c); });
+    w.children(s, [&](Id) { ++n; });
     return n;
 }
 
 bool same(const std::vector<Vec2>& a, const std::vector<Vec2>& b) {
     return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(Vec2)) == 0;
+}
+
+// Points as an outline keeps them: positions to 1/64 point at zoom 1.
+std::vector<Vec2> kept(std::span<const Vec2> pts) {
+    ink::pack::State s;
+    std::vector<Vec2> out;
+    for (const Vec2& p : pts) {
+        ink::Sample k = ink::pack::kept({p.x, p.y}, s);
+        out.push_back({k.x, k.y});
+    }
+    return out;
+}
+
+freehand::Options shaping(const ink::Brush& b, bool last) {
+    freehand::Options o;
+    o.size = b.size;
+    o.thinning = b.thinning;
+    o.smoothing = b.smoothing;
+    o.streamline = b.streamline;
+    o.last = last;
+    return o;
+}
+
+std::vector<Vec3> points_of(std::span<const ink::Sample> s) {
+    std::vector<Vec3> out;
+    ink::pack::State st;
+    st.fields = ink::pack::kPen;
+    for (const ink::Sample& p : s) {
+        ink::Sample k = ink::pack::kept(p, st);
+        out.push_back({k.x, k.y, k.pressure});
+    }
+    return out;
+}
+
+const std::vector<std::byte>* bytes_of(World& w, Hash128 h) { return w.payloads().get(h); }
+
+bool starts_with(const std::vector<std::byte>& a, const std::vector<std::byte>& prefix) {
+    return a.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), a.begin());
 }
 
 } // namespace
@@ -75,62 +128,74 @@ TEST_CASE("freehand: shaping a stroke frame by frame gives exactly the whole-str
     }
 }
 
-TEST_CASE("ink: a finished stroke stores only its outline, once") {
+TEST_CASE("ink: a finished stroke stores its outline and its samples once") {
     Board b;
-    Id s = ink::create(*b.w, wavy(60), ink::Brush{}, Placement{}, b.root);
+    std::vector<ink::Sample> s60 = pen(60);
+    Id s = ink::create(*b.w, s60, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
     const ink::Stroke* st = b.w->get<ink::Stroke>(s);
     REQUIRE(st);
     CHECK(st->complete == 1);
     CHECK(ink::outline(*b.w, s).size() == st->noutline);
+    CHECK(same(ink::outline(*b.w, s), kept(freehand::outline(points_of(s60), shaping(ink::Brush{}, true)))));
+    CHECK(b.w->get<ink::Samples>(s)->count == 60);
+    CHECK(ink::samples(*b.w, s).size() == 60);
     CHECK(b.w->get<Placement>(s)->bmax.x > 100);
 }
 
-TEST_CASE("ink: drawn live, settled outline points become chunks; ending stores the same outline as a stroke made at once") {
+TEST_CASE("ink: drawn live, settled points extend the outline payload in sealed blocks; no child elements; ending gives the stroke made at once") {
     Board b;
-    std::vector<Vec3> pts = wavy(160);
+    std::vector<ink::Sample> pts = pen(160);
     ink::Brush brush;
-    Id s = ink::begin(*b.w, brush, Placement{}, b.root);
-    freehand::Options o;
-    o.size = brush.size;
-    o.thinning = brush.thinning;
-    o.smoothing = brush.smoothing;
-    o.streamline = brush.streamline;
-    freehand::Live reference(o);
+    Id s = ink::begin(*b.w, brush, ink::Pen{}, Placement{}, b.root);
+    std::vector<Vec3> kept_pts = points_of(pts);
+    freehand::Live reference(shaping(brush, false));
     std::vector<Vec2> expect;
+    std::vector<std::byte> last;
+    size_t versions = 0;
     for (size_t i = 0; i < pts.size(); i += 7) {
-        size_t n = std::min<size_t>(7, pts.size() - i);
-        ink::add(*b.w, s, std::span<const Vec3>(pts.data() + i, n));
+        ink::add(*b.w, s, part(pts, i, 7));
         b.w->step();
-        expect = reference.frame(std::span<const Vec3>(pts.data(), i + n));
+        expect = reference.frame(std::span<const Vec3>(kept_pts.data(), std::min(i + 7, pts.size())));
+        const ink::Stroke* st = b.w->get<ink::Stroke>(s);
+        if (!st->outline) continue;
+        const std::vector<std::byte>* now = bytes_of(*b.w, st->outline);
+        REQUIRE(now);
+        CHECK(starts_with(*now, last));
+        versions += *now != last;
+        last = *now;
     }
-    CHECK(chunks_of(*b.w, s) >= 2);
-    CHECK(same(ink::outline(*b.w, s), expect));
+    CHECK(versions >= 3);
+    CHECK(children_of(*b.w, s) == 0);
+    CHECK(b.w->get<ink::Stroke>(s)->noutline % ink::pack::kBlock == 0);
+    CHECK(b.w->get<ink::Unsettled>(s)->size > 0);
+    CHECK(same(ink::outline(*b.w, s), kept(expect)));
     CHECK(b.w->get<ink::Input>(s)->shaped == pts.size());
     ink::end(*b.w, s);
     b.w->step();
     b.w->step();
-    CHECK(chunks_of(*b.w, s) == 0);
-    CHECK(!b.w->has<ink::Tail>(s));
+    CHECK(!b.w->has<ink::Unsettled>(s));
     CHECK(!b.w->has<ink::Input>(s));
     REQUIRE(b.w->get<ink::Stroke>(s)->complete == 1);
+    CHECK(starts_with(*bytes_of(*b.w, b.w->get<ink::Stroke>(s)->outline), last));
     Id once = ink::create(*b.w, pts, brush);
-    CHECK(b.w->get<ink::Stroke>(s)->outline == b.w->get<ink::Stroke>(once)->outline);
+    CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
+    CHECK(b.w->get<ink::Samples>(s)->count == pts.size());
+    CHECK(b.w->get<ink::Samples>(s)->packed == b.w->get<ink::Samples>(once)->packed);
 }
 
-TEST_CASE("ink: samples beyond one block between steps go into sealed blocks, are shaped, and are kept once finished") {
+TEST_CASE("ink: more samples than wait between steps go into the samples payload, are shaped, and are kept once finished") {
     Board b;
-    std::vector<Vec3> pts = wavy(int(ink::kBlock) * 3 + 17);
+    std::vector<ink::Sample> pts = pen(int(ink::kPending) * 3 + 17);
     Id s = ink::begin(*b.w, ink::Brush{});
     ink::add(*b.w, s, pts);
-    CHECK(b.w->get<ink::PenBlocks>(s)->count == 3);
+    CHECK(b.w->get<ink::Samples>(s)->count == ink::kPending * 3);
     CHECK(b.w->get<ink::Input>(s)->count == 17);
     ink::end(*b.w, s);
     b.w->step();
-    REQUIRE(b.w->has<ink::PenBlocks>(s));
-    CHECK(b.w->get<ink::PenBlocks>(s)->earlier_count == pts.size());
-    CHECK(b.w->get<ink::PenBlocks>(s)->count == 0);
+    REQUIRE(b.w->has<ink::Samples>(s));
+    CHECK(b.w->get<ink::Samples>(s)->count == pts.size());
     Id once = ink::create(*b.w, pts, ink::Brush{});
-    CHECK(b.w->get<ink::Stroke>(s)->outline == b.w->get<ink::Stroke>(once)->outline);
+    CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
 }
 
 TEST_CASE("ink: the shaping system can be replaced on one board; unshaped samples are kept and reported, never looped on") {
@@ -140,71 +205,245 @@ TEST_CASE("ink: the shaping system can be replaced on one board; unshaped sample
     b.w->on_error = [&](const std::string& m) { errors.push_back(m); };
     b.w->replace_system("dv.ink.shape", [&](World&) { ++ran; });
     Id s = ink::begin(*b.w, ink::Brush{});
-    ink::add(*b.w, s, wavy(40));
+    ink::add(*b.w, s, pen(40));
     b.w->step();
     CHECK(ran == 1);
-    CHECK(chunks_of(*b.w, s) == 0);
-    CHECK(b.w->get<ink::Tail>(s)->count == 0);
+    CHECK(!b.w->get<ink::Stroke>(s)->outline);
+    CHECK(b.w->get<ink::Unsettled>(s)->size == 0);
     CHECK(errors.empty());
     for (int i = 0; i < 3; ++i) b.w->step();
-    ink::add(*b.w, s, wavy(int(ink::kBlock) * 4));
-    CHECK(b.w->get<ink::PenBlocks>(s)->count == 4);
+    ink::add(*b.w, s, pen(int(ink::kPending) * 4));
+    CHECK(b.w->get<ink::Samples>(s)->count == ink::kPending * 4);
     REQUIRE(errors.size() == 1);
     CHECK(errors[0].find("not being shaped") != std::string::npos);
     b.w->enable_system("dv.ink.shape", false);
-    ink::add(*b.w, s, wavy(10));
+    ink::add(*b.w, s, pen(10));
     CHECK(errors.size() == 1);
 }
 
-TEST_CASE("ink: another iPad draws a live stroke from its chunks and tail, never reshaping or fetching") {
+namespace {
+
+// Passes a link's traffic through and counts what it carries.
+class Counting : public sync::Link {
+public:
+    explicit Counting(std::unique_ptr<sync::Link> l) : l_(std::move(l)) {}
+    bool send(const std::byte* p, size_t n) override {
+        bytes += n;
+        pending_.insert(pending_.end(), p, p + n);
+        sync::each_frame(pending_, [&](sync::Msg kind, Reader& r) {
+            if (kind != sync::Msg::BlobChunk) return;
+            for (int i = 0; i < 6; ++i) r.u64();
+            blob_bytes += r.bytes().second;
+        });
+        return l_->send(p, n);
+    }
+    void recv(std::vector<std::byte>& into) override { l_->recv(into); }
+    bool up() const override { return l_->up(); }
+    void close() override { l_->close(); }
+    int fd() const override { return l_->fd(); }
+    void on_arrival(std::function<void()> f) override { l_->on_arrival(std::move(f)); }
+    size_t unsent() const override { return l_->unsent(); }
+    size_t bytes = 0, blob_bytes = 0;
+
+private:
+    std::unique_ptr<sync::Link> l_;
+    std::vector<std::byte> pending_;
+};
+
+struct ScratchDir {
+    std::string path;
+    ScratchDir() {
+        char tmpl[] = "/tmp/dvink-XXXXXX";
+        path = mkdtemp(tmpl);
+    }
+    ~ScratchDir() { std::filesystem::remove_all(path); }
+};
+
+// A node and two iPads on loop links; the node's links to them are counted.
+struct Trio {
     sync::Timing timing{60, 2, 2};
     Board node;
-    sync::Server server(*node.w, 3, timing);
+    std::unique_ptr<sync::Server> server;
     struct Pad {
         std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
         std::unique_ptr<sync::Client> c;
-    } a, bp;
-    a.c = std::make_unique<sync::Client>(*a.w, 1, timing);
-    bp.c = std::make_unique<sync::Client>(*bp.w, 2, timing);
-    for (auto* pad : {&a, &bp}) {
-        auto [x, y] = sync::loop_pair();
-        server.attach(std::move(x));
-        pad->c->connect(std::move(y));
+        Counting* down = nullptr;
+        std::unique_ptr<board::Library> lib;
+    } a, b;
+    explicit Trio(uint64_t key) {
+        timing.pull_wait = 4;
+        server = std::make_unique<sync::Server>(*node.w, key, timing);
+        a.c = std::make_unique<sync::Client>(*a.w, key * 10 + 1, timing);
+        b.c = std::make_unique<sync::Client>(*b.w, key * 10 + 2, timing);
+        for (Pad* pad : {&a, &b}) {
+            auto [x, y] = sync::loop_pair();
+            auto counted = std::make_unique<Counting>(std::move(x));
+            pad->down = counted.get();
+            server->attach(std::move(counted));
+            pad->c->connect(std::move(y));
+        }
+        run(6);
+        for (Pad* pad : {&a, &b}) {
+            pad->lib = std::make_unique<board::Library>(*pad->w);
+            pad->lib->open();
+        }
     }
-    auto run = [&](int n) {
+    void run(int n) {
         for (int i = 0; i < n; ++i) {
             node.w->step();
             a.w->step();
-            bp.w->step();
+            b.w->step();
         }
-    };
-    run(6);
-    board::Library la(*a.w), lb(*bp.w);
-    la.open();
-    lb.open();
-    std::vector<Vec3> pts = wavy(120);
-    Id s = ink::begin(*a.w, ink::Brush{}, Placement{}, node.root);
-    for (size_t i = 0; i < 90; i += 6) {
-        ink::add(*a.w, s, std::span<const Vec3>(pts.data() + i, 6));
-        run(1);
     }
-    run(8);
-    REQUIRE(bp.w->alive(s));
-    CHECK(chunks_of(*bp.w, s) >= 1);
-    CHECK(!bp.w->has<ink::Input>(s));
-    std::vector<Vec2> here = ink::outline(*a.w, s), there = ink::outline(*bp.w, s);
+};
+
+} // namespace
+
+TEST_CASE("ink: another iPad gets settled blocks as payload extensions and the end live; the finished stroke reaches it whole and identical") {
+    Trio t(3);
+    std::vector<ink::Sample> pts = pen(240);
+    Id s = ink::begin(*t.a.w, ink::Brush{}, ink::Pen{}, Placement{}, t.node.root);
+    std::vector<Hash128> seen;
+    for (size_t i = 0; i < 180; i += 6) {
+        ink::add(*t.a.w, s, part(pts, i, 6));
+        t.run(1);
+        if (const ink::Stroke* st = t.b.w->get<ink::Stroke>(s); st && st->outline && (seen.empty() || seen.back() != st->outline)) seen.push_back(st->outline);
+    }
+    t.run(8);
+    REQUIRE(t.b.w->alive(s));
+    CHECK(seen.size() >= 3);
+    CHECK(children_of(*t.b.w, s) == 0);
+    CHECK(!t.b.w->has<ink::Input>(s));
+    REQUIRE(t.b.w->has<ink::Unsettled>(s));
+    std::vector<Vec2> here = ink::outline(*t.a.w, s), there = ink::outline(*t.b.w, s);
     REQUIRE(!there.empty());
     CHECK(same(here, there));
-    CHECK(bp.w->payloads().count() == 0);
-    ink::add(*a.w, s, std::span<const Vec3>(pts.data() + 90, 30));
-    ink::end(*a.w, s);
-    run(8);
-    const ink::Stroke* seen = bp.w->get<ink::Stroke>(s);
-    REQUIRE(seen);
-    REQUIRE(seen->complete == 1);
-    CHECK(chunks_of(*bp.w, s) == 0);
-    CHECK(bp.w->payloads().get(seen->outline));
-    CHECK(same(ink::outline(*bp.w, s), ink::outline(*a.w, s)));
+    Hash128 drawn = t.b.w->get<ink::Stroke>(s)->outline;
+    REQUIRE(bytes_of(*t.b.w, drawn));
+    CHECK(t.b.down->blob_bytes == bytes_of(*t.b.w, drawn)->size());
+
+    ink::add(*t.a.w, s, part(pts, 180, 60));
+    t.run(4);
+    std::vector<Vec2> before = ink::outline(*t.b.w, s);
+    CHECK(same(before, ink::outline(*t.a.w, s)));
+    ink::end(*t.a.w, s);
+    std::vector<Vec2> done;
+    for (int i = 0; i < 8; ++i) {
+        t.run(1);
+        std::vector<Vec2> now = ink::outline(*t.b.w, s);
+        CHECK((same(now, before) || same(now, ink::outline(*t.a.w, s))));
+        done = now;
+    }
+    const ink::Stroke* final_b = t.b.w->get<ink::Stroke>(s);
+    REQUIRE(final_b);
+    REQUIRE(final_b->complete == 1);
+    CHECK(final_b->outline == t.a.w->get<ink::Stroke>(s)->outline);
+    CHECK(same(done, ink::outline(*t.a.w, s)));
+    CHECK(!t.b.w->has<ink::Unsettled>(s));
+    const std::vector<std::byte>* whole = bytes_of(*t.b.w, final_b->outline);
+    REQUIRE(whole);
+    CHECK(t.b.down->blob_bytes == whole->size());
+    Id once = ink::create(*t.a.w, pts, ink::Brush{});
+    CHECK(same(done, ink::outline(*t.a.w, once)));
+}
+
+TEST_CASE("ink: pen samples reach the node and are saved there; another iPad gets them only when it asks") {
+    ScratchDir dir;
+    Trio t(4);
+    save::Saver saver(*t.node.w, dir.path, 77);
+    std::vector<ink::Sample> pts = pen(150);
+    ink::Pen tilted;
+    tilted.tilt = true;
+    for (size_t i = 0; i < pts.size(); ++i) pts[i].altitude = 0.9f + 0.001f * float(i), pts[i].azimuth = 2.f - 0.002f * float(i);
+    Id s = ink::begin(*t.a.w, ink::Brush{}, tilted, Placement{}, t.node.root);
+    std::vector<Hash128> on_b;
+    for (size_t i = 0; i < pts.size(); i += 5) {
+        ink::add(*t.a.w, s, part(pts, i, 5));
+        t.run(1);
+        if (const ink::Samples* sm = t.b.w->get<ink::Samples>(s)) on_b.push_back(sm->packed);
+    }
+    ink::end(*t.a.w, s);
+    t.run(20);
+    const ink::Samples* on_node = t.node.w->get<ink::Samples>(s);
+    REQUIRE(on_node);
+    CHECK(on_node->count == pts.size());
+    CHECK(t.node.w->payloads().get(on_node->packed));
+    saver.flush();
+    std::vector<std::byte> file;
+    CHECK(save::load_payload(dir.path, on_node->packed, file));
+    const ink::Samples* sm_b = t.b.w->get<ink::Samples>(s);
+    REQUIRE(sm_b);
+    on_b.push_back(sm_b->packed);
+    REQUIRE(on_b.size() >= 3);
+    for (Hash128 h : on_b) CHECK(!t.b.w->payloads().get(h));
+    CHECK(ink::samples(*t.b.w, s).empty());
+    t.run(6);
+    std::vector<ink::Sample> got = ink::samples(*t.b.w, s);
+    REQUIRE(got.size() == pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) {
+        CHECK(std::fabs(got[i].x - pts[i].x) <= 1.f / 128 + 1e-4f);
+        CHECK(std::fabs(got[i].altitude - pts[i].altitude) <= 1.f / 4096 + 1e-6f);
+        CHECK(got[i].roll == 0);
+    }
+}
+
+TEST_CASE("ink: a stroke still draws from its sealed blocks without its unsettled end; an end that does not read is ignored") {
+    Board b;
+    std::vector<ink::Sample> pts = pen(160);
+    Id s = ink::begin(*b.w, ink::Brush{});
+    for (size_t i = 0; i < pts.size(); i += 8) {
+        ink::add(*b.w, s, part(pts, i, 8));
+        b.w->step();
+    }
+    REQUIRE(b.w->get<ink::Stroke>(s)->noutline >= 2 * ink::pack::kBlock);
+    std::vector<Vec2> with_end = ink::outline(*b.w, s);
+    ink::Unsettled bad = *b.w->get<ink::Unsettled>(s);
+    bad.bytes[0] = 0xFF;
+    b.w->set(s, bad);
+    std::vector<Vec2> sealed_only = ink::outline(*b.w, s);
+    CHECK(sealed_only.size() == b.w->get<ink::Stroke>(s)->noutline);
+    CHECK(sealed_only.size() < with_end.size());
+    bad.size = ink::kEndBytes + 1;
+    b.w->set(s, bad);
+    CHECK(same(ink::outline(*b.w, s), sealed_only));
+    b.w->remove<ink::Unsettled>(s);
+    CHECK(same(ink::outline(*b.w, s), sealed_only));
+}
+
+TEST_CASE("ink: a stroke this device was drawing when it stopped is finished once it joins a board") {
+    Board b;
+    std::vector<ink::Sample> pts = pen(120);
+    Id s = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    ink::add(*b.w, s, pts);
+    b.w->step();
+    REQUIRE(b.w->get<ink::Stroke>(s)->outline);
+    b.w->remove<ink::Input>(s);
+    b.w->step();
+    CHECK(b.w->get<ink::Stroke>(s)->complete == 0);
+    b.w->emit(b.root, BoardJoined{});
+    b.w->step();
+    CHECK(b.w->get<ink::Stroke>(s)->complete == 1);
+    CHECK(!b.w->has<ink::Unsettled>(s));
+    size_t kept_samples = pts.size() / ink::pack::kBlock * ink::pack::kBlock;
+    CHECK(b.w->get<ink::Samples>(s)->count == kept_samples);
+    Id once = ink::create(*b.w, part(pts, 0, kept_samples), ink::Brush{});
+    CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
+}
+
+TEST_CASE("ink: a stroke of any length keeps every sample in one payload") {
+    Board b;
+    std::vector<ink::Sample> pts = pen(20000);
+    Id s = ink::begin(*b.w, ink::Brush{});
+    ink::add(*b.w, s, pts);
+    ink::end(*b.w, s);
+    b.w->step();
+    REQUIRE(b.w->get<ink::Stroke>(s)->complete == 1);
+    std::vector<ink::Sample> back = ink::samples(*b.w, s);
+    REQUIRE(back.size() == pts.size());
+    CHECK(std::fabs(back.back().x - pts.back().x) <= 1.f / 128);
+    CHECK(std::fabs(back.back().t - pts.back().t) <= 0.005f + std::fabs(pts.back().t) * 2.4e-7f);
+    Id once = ink::create(*b.w, pts, ink::Brush{});
+    CHECK(b.w->get<ink::Stroke>(s)->outline == b.w->get<ink::Stroke>(once)->outline);
 }
 
 TEST_CASE("text: laid out once by its owner when it changes, wrapped and aligned") {
@@ -400,7 +639,7 @@ TEST_CASE("board: an iPad opens its library before joining; types bind on join, 
     Placement pp;
     pp.pos = {10, 0, 0};
     node.w->set(parent, pp);
-    Id stroke = ink::create(*node.w, wavy(30), ink::Brush{}, Placement{}, parent);
+    Id stroke = ink::create(*node.w, pen(30), ink::Brush{}, ink::Pen{}, Placement{}, parent);
     std::unique_ptr<World> pad = test_world(0, size_t(1) << 30);
     sync::Client client(*pad, 11, timing);
     board::Library lib(*pad);
@@ -429,59 +668,6 @@ TEST_CASE("board: an iPad opens its library before joining; types bind on join, 
     run(6);
     CHECK(text::glyphs(*pad, t).size() == 2);
     CHECK(errors.empty());
-}
-
-TEST_CASE("ink: a stroke of any length keeps every sample; a full list of blocks folds into one payload") {
-    Board b;
-    std::vector<Vec3> pts = wavy(int(ink::kBlock * (ink::kBlocks + 6)) + 5);
-    Id s = ink::begin(*b.w, ink::Brush{});
-    ink::add(*b.w, s, pts);
-    const ink::PenBlocks* pb = b.w->get<ink::PenBlocks>(s);
-    REQUIRE(pb);
-    CHECK(pb->earlier_count == uint64_t(ink::kBlock) * ink::kBlocks);
-    CHECK(pb->count == 6);
-    CHECK(b.w->get<ink::Input>(s)->count == 5);
-    ink::end(*b.w, s);
-    b.w->step();
-    REQUIRE(b.w->get<ink::Stroke>(s)->complete == 1);
-    Id once = ink::create(*b.w, pts, ink::Brush{});
-    CHECK(b.w->get<ink::Stroke>(s)->outline == b.w->get<ink::Stroke>(once)->outline);
-}
-
-TEST_CASE("ink: a stroke still draws from its chunks without a tail; tail counts that do not fit are ignored") {
-    Board b;
-    std::vector<Vec3> pts = wavy(160);
-    Id s = ink::begin(*b.w, ink::Brush{});
-    for (size_t i = 0; i < pts.size(); i += 8) {
-        ink::add(*b.w, s, std::span<const Vec3>(pts.data() + i, std::min<size_t>(8, pts.size() - i)));
-        b.w->step();
-    }
-    REQUIRE(chunks_of(*b.w, s) >= 2);
-    std::vector<Vec2> with_tail = ink::outline(*b.w, s);
-    ink::Tail bad = *b.w->get<ink::Tail>(s);
-    bad.left = bad.count + 5;
-    b.w->set(s, bad);
-    std::vector<Vec2> chunks_only = ink::outline(*b.w, s);
-    CHECK(!chunks_only.empty());
-    CHECK(chunks_only.size() < with_tail.size());
-    b.w->remove<ink::Tail>(s);
-    CHECK(same(ink::outline(*b.w, s), chunks_only));
-}
-
-TEST_CASE("ink: a stroke this device was drawing when it stopped is finished once it joins a board") {
-    Board b;
-    Id s = ink::begin(*b.w, ink::Brush{}, Placement{}, b.root);
-    ink::add(*b.w, s, wavy(120));
-    b.w->step();
-    REQUIRE(chunks_of(*b.w, s) >= 1);
-    b.w->remove<ink::Input>(s);
-    b.w->step();
-    CHECK(b.w->get<ink::Stroke>(s)->complete == 0);
-    b.w->emit(b.root, BoardJoined{});
-    b.w->step();
-    CHECK(b.w->get<ink::Stroke>(s)->complete == 1);
-    CHECK(chunks_of(*b.w, s) == 0);
-    CHECK(!ink::outline(*b.w, s).empty());
 }
 
 TEST_CASE("video: an iPad reads positions from the board step, not from its own step count") {
@@ -522,48 +708,4 @@ TEST_CASE("text: a variable font lays out at the weight the style asks for") {
     bold.weight = 800;
     Id r = text::create(*b.w, "Weight", f, regular), w = text::create(*b.w, "Weight", f, bold);
     CHECK(b.w->get<text::Text>(w)->extent.x > b.w->get<text::Text>(r)->extent.x);
-}
-
-TEST_CASE("ink: pen samples reach the node and are saved there; another iPad gets them only when it asks") {
-    sync::Timing timing{60, 2, 2};
-    timing.pull_wait = 4;
-    Board node;
-    sync::Server server(*node.w, 5, timing);
-    struct Pad {
-        std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
-        std::unique_ptr<sync::Client> c;
-    } a, bp;
-    a.c = std::make_unique<sync::Client>(*a.w, 21, timing);
-    bp.c = std::make_unique<sync::Client>(*bp.w, 22, timing);
-    for (auto* pad : {&a, &bp}) {
-        auto [x, y] = sync::loop_pair();
-        server.attach(std::move(x));
-        pad->c->connect(std::move(y));
-    }
-    auto run = [&](int n) {
-        for (int i = 0; i < n; ++i) {
-            node.w->step();
-            a.w->step();
-            bp.w->step();
-        }
-    };
-    run(6);
-    board::Library la(*a.w), lb(*bp.w);
-    la.open();
-    lb.open();
-    std::vector<Vec3> pts = wavy(int(ink::kBlock) * 2 + 10);
-    Id s = ink::begin(*a.w, ink::Brush{}, Placement{}, node.root);
-    ink::add(*a.w, s, pts);
-    ink::end(*a.w, s);
-    run(20);
-    const ink::PenBlocks* on_node = node.w->get<ink::PenBlocks>(s);
-    REQUIRE(on_node);
-    CHECK(on_node->earlier_count == pts.size());
-    CHECK(node.w->payloads().get(on_node->earlier));
-    const ink::PenBlocks* on_b = bp.w->get<ink::PenBlocks>(s);
-    REQUIRE(on_b);
-    CHECK(!bp.w->payloads().get(on_b->earlier));
-    bp.c->want(on_b->earlier);
-    run(6);
-    CHECK(bp.w->payloads().get(on_b->earlier));
 }

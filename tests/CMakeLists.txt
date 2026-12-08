@@ -2,6 +2,7 @@ add_executable(dv_tests
   main.cpp
   arena_test.cpp
   bulk_test.cpp
+  ink_test.cpp
   lib_test.cpp
   memory_test.cpp
   review_test.cpp
