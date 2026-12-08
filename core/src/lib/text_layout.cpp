@@ -10,7 +10,7 @@
 namespace dv::text {
 
 // The engine's pinned parts: a change to any of them can move glyphs, so it comes with a new kLayoutVersion.
-static_assert(HB_VERSION_MAJOR == 10 && HB_VERSION_MINOR == 1 && HB_VERSION_MICRO == 0, "HarfBuzz changed: bump kLayoutVersion");
+static_assert(HB_VERSION_MAJOR == 15 && HB_VERSION_MINOR == 2 && HB_VERSION_MICRO == 0, "HarfBuzz changed: bump kLayoutVersion");
 static_assert(SHEENBIDI_VERSION_MAJOR == 2 && SHEENBIDI_VERSION_MINOR == 9 && SHEENBIDI_VERSION_PATCH == 0, "SheenBidi changed: bump kLayoutVersion");
 static_assert(UNIBREAK_VERSION == 0x0800, "libunibreak changed: bump kLayoutVersion");
 

@@ -253,13 +253,23 @@ TEST_CASE("text: a word wider than the line breaks between its clusters; trailin
     CHECK(spaced.g.lines[0].width == doctest::Approx(hello));
 }
 
-TEST_CASE("text: each laid-out text records its layout version; its owner lays out again a layout this build cannot read") {
+TEST_CASE("text: each laid-out text records its layout version; an older one this build reads stays as stored, the rest are laid out again") {
     Board b;
     Id t = text::create(*b.w, "Hello", b.font, sized(), Placement{}, b.root);
     b.w->step();
     text::Text stored = *b.w->get<text::Text>(t);
     CHECK(stored.layout_version == text::kLayoutVersion);
     CHECK_FALSE(text::needs_layout(stored));
+
+    static_assert(text::kOldestReadableLayout < text::kLayoutVersion);
+    text::Text readable = stored;
+    readable.layout_version = text::kOldestReadableLayout;
+    b.w->set(t, readable);
+    for (int i = 0; i < 3; ++i) b.w->step();
+    CHECK(b.w->get<text::Text>(t)->layout_version == text::kOldestReadableLayout);
+    text::set_text(*b.w, t, "Hello");
+    b.w->step();
+    CHECK(b.w->get<text::Text>(t)->layout_version == text::kLayoutVersion);
 
     // As boards saved before layouts had versions: a bare glyph list.
     const std::vector<std::byte> old(32);

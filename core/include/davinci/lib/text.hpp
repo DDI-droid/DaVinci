@@ -10,7 +10,7 @@
 namespace dv::text {
 
 // The layout engine's version; each laid-out text records the one that produced it.
-inline constexpr uint32_t kLayoutVersion = 2;
+inline constexpr uint32_t kLayoutVersion = 3;
 // Stored layouts from this version on are read and drawn as stored; older ones are laid out again by their owner.
 inline constexpr uint32_t kOldestReadableLayout = 2;
 
