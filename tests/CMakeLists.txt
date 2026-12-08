@@ -77,3 +77,7 @@ if(TARGET dv_render_metal)
   target_compile_definitions(dv_metal_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
   add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()
+
+if(DV_BUILD_NODE AND DV_BUILD_AGENT)
+  add_subdirectory(agent)
+endif()

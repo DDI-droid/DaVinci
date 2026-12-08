@@ -40,6 +40,11 @@ if(DV_BUILD_COMPOSITOR)
   target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
 endif()
 
+# Agent code: the board's agent process and the Clang CLI (needs LLVM 18).
+if(DV_BUILD_AGENT)
+  add_subdirectory(agent)
+endif()
+
 # The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.
 set(DV_SLANG_DIR "" CACHE PATH "A Slang release unpacked here (it holds lib64/cmake/slang)")
 set(DV_SLANG_VERSION "2026.23.1")

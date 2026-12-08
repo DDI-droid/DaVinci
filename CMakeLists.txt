@@ -23,6 +23,7 @@ endif()
 option(DV_BUILD_NODE "Build the node (Linux only)" ${DV_IS_NODE})
 option(DV_BUILD_TESTS "Build tests" ${DV_IS_NODE})
 option(DV_BUILD_BENCH "Build benchmarks" ${DV_IS_NODE})
+option(DV_BUILD_AGENT "Build agent code: the agent process, Clang-REPL and the Clang CLI (needs LLVM and Clang 18)" ${DV_IS_NODE})
 option(DV_WERROR "Treat warnings as errors" OFF)
 
 add_library(dv_warnings INTERFACE)
