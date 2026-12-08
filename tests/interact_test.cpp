@@ -303,6 +303,24 @@ TEST_CASE("erasers: an object eraser deletes the Erasable elements on its path a
     CHECK(b.holds.ended.size() == 1);
 }
 
+TEST_CASE("erasers: ready-made ink is Erasable by default, so an object eraser deletes it with no agent code") {
+    Board b;
+    std::vector<ink::Sample> line;
+    for (int i = 0; i <= 30; ++i) line.push_back({float(i) * 3, 5, 0.5f, float(i) * 1000.f / 240.f});
+    Id made = ink::create(*b.w, line, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    Id drawn = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    for (Id s : {made, drawn}) {
+        const Erasable* e = b.w->get<Erasable>(s);
+        REQUIRE(e);
+        CHECK(e->whole == 1);
+        CHECK(e->cut == 1);
+    }
+    b.tool(true);
+    b.settle();
+    b.drag(1, {45, -10}, {45, 20}, Source::Pencil);
+    CHECK_FALSE(b.w->alive(made));
+}
+
 TEST_CASE("erasers: a partial eraser sends a cut to each stroke's owner, applied here for its own") {
     Board b;
     Id mine = b.box(0, 0, 10, 10);

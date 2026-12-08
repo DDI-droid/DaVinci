@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "davinci/lib/freehand.hpp"
+#include "davinci/lib/interact.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::ink {
@@ -400,9 +401,20 @@ void install(World& w) {
     });
 }
 
-Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
+namespace {
+
+// A new stroke element, which erasers may erase with no agent code.
+Id new_stroke(World& w, const Placement& at, Id parent) {
     Id id = w.create(parent);
     w.set(id, at);
+    w.set(id, input::Erasable{});
+    return id;
+}
+
+} // namespace
+
+Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
+    Id id = new_stroke(w, at, parent);
     packed::State st = pen_stream(pen);
     Shaping sh(brush, st.step);
     std::vector<Sample> kept;
@@ -426,8 +438,7 @@ Id create(World& w, std::span<const Sample> samples, const Brush& brush, const P
 }
 
 Id begin(World& w, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
-    Id id = w.create(parent);
-    w.set(id, at);
+    Id id = new_stroke(w, at, parent);
     Stroke s;
     s.brush = brush;
     w.set(id, s);
