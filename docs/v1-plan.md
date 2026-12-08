@@ -780,6 +780,17 @@ step; worst steps in ms, column passes in ns per row). Before: runs 48041894750 
   - Steps that only give memory back stay under 0.6 ms on Linux, 2.1 ms on the shared arena and 1.9 ms on the M1.
   - Without the id table's shrink pace, the same bench kept 299 MB after the idle steps: a 256 MB id table the
     clear never finished shrinking (run 48090463142).
+- **After the second review** (run 48103507989, Xeon 6975P-C):
+
+  | 10M board | Linux private | shared arena | M1 |
+  |---|---|---|---|
+  | after the idle steps (MB, footprint on M1) | 18.0 | 15.3 | 92.0 |
+  | worst step (ms): grow / clear / idle / grow again | 6.5 / 6.9 / 0.7 / 7.1 | 16 / 25 / 1.5 / 17 | 44 / 205 / 1.3 / 106 |
+
+  - Ranges grow back in exactly the same place. The heap (9.6 MB) holds the range links, among other things.
+  - Linux private dropped from 34.8 to 18 MB once a released range was no longer faulted back in by its own
+    free-list link.
+  - The M1's 106 ms regrow step is a single outlier (p99 18.7). The earlier run measured 27.
 
 **Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
 from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no
