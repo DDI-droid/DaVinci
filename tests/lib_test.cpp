@@ -421,7 +421,11 @@ TEST_CASE("bounds: each device derives them from the shape it holds; a growing s
         widest = there->max.x;
     }
     CHECK(widened >= 5);
-    CHECK(std::memcmp(t.a.w->get<Placement>(s), &start, sizeof(start)) == 0);
+    // Drawing never moves the stroke; only its order key is given, once, in the step it was made.
+    Placement now = *t.a.w->get<Placement>(s);
+    CHECK(order::key_of(now) != 0);
+    std::memset(now.order, 0, sizeof(now.order));
+    CHECK(std::memcmp(&now, &start, sizeof(start)) == 0);
     ink::end(*t.a.w, s);
     t.run(6);
     for (World* w : {t.a.w.get(), t.b.w.get(), t.node.w.get()}) {
