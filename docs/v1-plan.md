@@ -254,6 +254,23 @@ Decided 2026-12-08 and written into the doc:
   per million strokes. While drawing, the settled outline grows the outline payload in whole sealed blocks of
   16 points. Old bytes stay a prefix, so payload extension sends only new bytes, and the same blocks are stored on
   disk. The unsettled end goes live, and zero packing makes it cost only its used part. No chunk child elements.
+  Built 2026-12-08 (f92ea3a; measured by b2bbeb6, see Measurements, "Built ink"). Erasers wait for stage 2:
+  - `ink::pack` is the one codec. A stream is a header (fields held, position step) and blocks of up to 16 records
+    in one of four lanes; each lane predicts from its own last two values, and a lane's first value is written as its
+    difference from the record before it. Added blocks leave the old bytes a prefix.
+  - `ink::Samples` (on request) holds the packed samples: x, y, pressure, time, plus altitude and azimuth or roll
+    when the `ink::Pen` reports them. Sealed in blocks of 16 as the stroke is drawn, so the drawing device and the
+    node save them as it goes. A separate component because a type declares one delivery mode; it is copied with
+    the stroke.
+  - The outline payload's lanes are the settled left and right sides, then the rest of the polygon before and after
+    the reversed right side. Whole blocks of 16 settled points per side extend it while drawing; the finished
+    outline appends the rest, so the sealed blocks stay its prefix (packed anew in the rare case the finished
+    polygon does not keep them).
+  - `ink::Unsettled` holds the packed unsettled end in a fixed 2 KB buffer, synced live and never saved; a frame
+    that does not fit is skipped and reported.
+  - Shaping uses samples as they are kept, so reshaping stored samples gives the same outline.
+  - Every version of a growing payload is its own payload file until history is collected (Saving keeps the
+    history agents read); the finished outline is the same blocks that were sent.
 - Compiled library types are fixed per app build; agents extend ready-made elements by adding components and
   never reshape library types (doc rev 150, Ready-made elements).
 - Proven refinements from the four surveys, all adopted (doc rev 150; details and sources in the scratchpad
@@ -378,9 +395,9 @@ Done (re-review of 9e41c86 and a9ede98, and the simulation, 2026-12-08):
   node restart refused the owner's writes.
 - Lane::Input waits for M7's Pencil input stream; nothing writes it yet.
 
-Still open from the doc (not built yet): the stroke's single `samples` hash, its encoding by measurement and
-append-to-stroke streaming (ink stage); additive per-viewer cell hashes (M5); move deadlines and request base
-versions (stage 2); Timing as replicated root settings (waits on the policies decision).
+Still open from the doc (not built yet): additive per-viewer cell hashes (M5); move deadlines and request base
+versions (stage 2); Timing as replicated root settings (waits on the policies decision). The ink stage is built
+(see Decided, "Ink encoding and live strokes").
 
 Next sync stages:
 - Stage 2: the ownership state machine (item 2 below) with move deadlines, group moves, base versions and
@@ -433,8 +450,12 @@ re-created; ~Server waits for loop-link deliveries; a move checks Viewer.caps on
 Review of 3080f76, to fix after the sync work lands (hide-as-destroy, request payload refs, iPad sweep and
 want retry went to the sync work):
 - Board time on iPads: library logic (video position, lifetime) uses the board step, not the iPad's local step count.
-- Finishing a stroke reaches others in one piece: the complete outline goes out before the chunks are removed.
-- Unfinished iPad-owned strokes stay visible from their chunks without a Tail, and are finished after join too.
+- Finishing a stroke reaches others in one piece: the finished outline extends the sealed blocks the viewer holds;
+  tested over a node and two iPads, where the viewer reads either the drawing or the finished stroke at every step.
+  Under a backed-up link the last extension waits behind bulk traffic, and until it arrives the viewer draws the
+  sealed blocks without the end.
+- Unfinished iPad-owned strokes stay visible from their sealed outline blocks without the unsettled end, and are
+  finished after join too.
 - Store::children stays safe when the callback deletes children (hashed index moves entries).
 - Each unbound C++ type gets its own placeholder id; observers registered while unbound fire after rebind.
 - Type versions: the retired flag is saved; the chain survives reload and join; registering an earlier layout
@@ -460,6 +481,11 @@ Open:
   step to widen its bounds, about 4.7 KB per stroke on the wire and in the journal, more than its outline. General,
   not ink-specific: any element whose bounds grow each step pays it. Candidates: the per-component save rate and
   the live lane for Placement while it changes, or bounds derived by the receiver from the data it already holds.
+  The doc does not decide it; waiting on the user (survey 2026-12-08). tldraw, Unity, Unreal, Godot and Figma derive
+  bounds from geometry the receiver holds and never sync them; Excalidraw stores width and height and resends them
+  with every point, the cost seen here. Fat margins (Box2D, Bullet, Godot's cull margin) are used locally inside the
+  index that reads the bounds, never on the wire. Recommended: bounds derived on each device from the element's
+  render data, with a local margin; the risk is a reader without that data (node-side culling, a journal reader).
 - Generality audit after c22bd79: scratchpad review/audit-generality.md (top five: policies and settings in the
   world; applied or refused(reason); Audience synced plus held sets; split Transient; per-field delivery and
   importance x age).
@@ -691,6 +717,35 @@ synthetic strokes.
 - Found on the way: a growing stroke's bounds cost 4.7 KB per stroke on the wire and in the journal, one Placement
   per step. That is more than the outline itself, the same for every carrier, and to be fixed with the save rate and
   live-lane work.
+
+**Built ink** (`bench_ink` section (c), run 48084459957; Linux EPYC 7763 and M1 give the same bytes). The same
+20,000 synthetic strokes; the live run draws 3,000 of them on one iPad, seen by a second through a real node that
+saves the board, on counted loop links. Steps at 120 Hz. KB/stroke here is a mean; the carriers table above used
+the median.
+
+| | built | plan's figure |
+|---|---|---|
+| B/sample x,y,p,t / with tilt | 3.12 / 4.65 | 3.1 / 4.7 |
+| B/outline point | 1.91 | 1.9 |
+| samples per 1M strokes | 0.258 GB | 0.26 GB |
+| max x,y error | 0.0078 pt | 0.0078 pt |
+| encode / decode, ns per sample (Linux; M1) | 43.5 / 18.8; 26.8 / 17.9 | decode 11.8; 11.3 |
+| node to viewer while drawing, live 60 Hz | 22.0 KB/s, 7.62 KB/stroke | 12.4 KB/s |
+| the same without the bounds | 18.1 KB/s | |
+| node to viewer, library default (live every step) | 33.9 KB/s, 11.72 KB/stroke | |
+| drawing iPad to node, live 60 Hz | 31.5 KB/s (27.5 without the bounds) | |
+
+- Per stroke to a viewer at live 60 Hz: the unsettled end 3.48 KB, bounds 1.35, live frame headers 0.71, stroke and
+  samples values 0.62, outline blocks 0.41, element create 0.15, other traffic 0.91. Idle traffic (11.1 KB/s of
+  step framing and summaries) is taken out.
+- Above the plan's 12.4 KB/s for three reasons. The plan's carrier appended settled points every step; sealing in
+  blocks of 16 keeps up to 15 settled points per side in the live end. Its model counted about 18 B of live
+  framing; a real Live frame has 37. It left out the bounds and the stroke and samples values that ride each step.
+- All 3,000 finished outlines reached the viewer as extensions only: it received exactly the finished outline's
+  bytes (0.218 KB/stroke).
+- Node disk: journal 6.30 KB/stroke, mostly the bounds. Payload files 0.93 KB/stroke in 4.5 files, because every
+  version of a growing outline and of the samples is its own file until history is collected; the finished pair
+  is about 0.41 KB.
 
 ## Deferred to later phases (from the design)
 

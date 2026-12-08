@@ -4,7 +4,7 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-Nothing.
+- **Bounds of a stroke being drawn.** Its owner widens the stroke's bounds every step, so the bounds cost more on the wire and in the journal than the stroke's own outline. The doc doesn't decide how to fix it. Every system surveyed (tldraw, Unity, Unreal, Godot, Figma) works the bounds out on each device from the shape it already has and never sends them; Excalidraw sends them with every point and pays this same cost. Recommended: each device derives bounds from the element's render data, with a small margin. The catch: anything that has no render data (culling on the node, a reader of the journal) then has to derive them too. Your call before it's built.
 
 ## Things you need to know
 - **Doc audit:** an independent check of the whole doc found 47 issues. Every wording fix that follows your decisions is applied (doc rev 288): one name for the board's agent process, "iPad" instead of "user", one "board step", "hold" only for interactions, the built store's real numbers, and the address reserve per platform.
@@ -46,9 +46,11 @@ Nothing.
   - Tables now grow without copying. Worst pause on Linux dropped from 77 ms to 7 ms; the M1 runner still shows about 30 ms, to check on a real iPad.
   - The iPad reserves 8 GB of address space (1 TB elsewhere). Going past 8 GB needs Apple's extended-addressing entitlement in the iPad app.
   - A trade-off: the next id table is prepared early to avoid a pause, so some board sizes briefly hold about 2x id-table memory.
-- **Ink:** decided and in the doc; it gets built after the sync work.
-  - Pen samples are kept, packed to about 3 bytes per point: 0.26 GB of node disk per million strokes, and nothing extra goes to the iPad.
-  - Strokes grow by appending blocks: 12 KB/s per viewer while drawing, down from 214 KB/s.
+- **Ink:** built and on main, as the doc says.
+  - Pen samples are kept, packed to 3.1 bytes each (4.7 with tilt). That's 0.26 GB of node disk per million strokes. Other iPads get them only when code asks.
+  - A stroke being drawn reaches other iPads as sealed blocks of 16 points plus its live end. Each viewer gets only the new bytes, and the finished stroke arrives whole and identical.
+  - While drawing, a viewer receives 22 KB/s at 60 live updates a second. The plan estimated 12 KB/s; its model left out real message headers and the points that wait for a block to fill. 4 KB/s of the 22 is the bounds question above.
+  - No more child elements per stroke. Erasers come with stage 2.
 - **Sync stage 1** (reliable reconnects, lanes, catch-up) is built. A second round of fixes is in progress:
   - delete markers, so a reinstalled iPad can't delete its own old work;
   - full fixes for message numbering, live updates during big transfers, and big snapshots on slow links;
@@ -75,7 +77,7 @@ Nothing.
 ## Coming next
 1. Finish the sync fixes and their review.
 2. Stage 2: access and ownership.
-3. The ink build.
+3. Ink: the bounds fix once you decide; erasers with stage 2.
 4. Stage 3: the audit items (settings in the board moved to the next version).
 5. M5: board streaming.
 
