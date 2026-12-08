@@ -36,6 +36,35 @@ INDEX_CASE("query: table and sparse components, exclusions") {
     CHECK(sum == 0 + 10 + 20 + 30 + 40 + 50 + 60 + 70 + 80 + 90);
 }
 
+INDEX_CASE("query: results carry handles that find their element without the id table") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    std::vector<Id> ids;
+    for (int i = 0; i < 300; ++i) {
+        ids.push_back(w->create());
+        w->set(ids.back(), t::Pos{float(i), 0});
+        if (i % 3 == 0) w->set(ids.back(), t::Selected{uint32_t(i)});
+    }
+    std::vector<Handle> seen;
+    w->query<const t::Pos>().each([&](Handle h, const t::Pos& p) {
+        CHECK(w->store().id_at(h.slot) == h.id);
+        CHECK(w->get<t::Pos>(h) == &p);
+        seen.push_back(h);
+    });
+    REQUIRE(seen.size() == ids.size());
+    size_t sparse = 0;
+    w->query<const t::Selected>().each([&](Handle h, const t::Selected& s) {
+        CHECK(w->get<t::Selected>(h) == &s);
+        ++sparse;
+    });
+    CHECK(sparse == 100);
+    w->destroy(seen[0].id);
+    CHECK(!w->alive(seen[0]));
+    Id fresh = w->create();
+    CHECK(w->handle(fresh).slot == seen[0].slot);
+    CHECK(!w->get<t::Pos>(seen[0]));
+    CHECK(w->alive(seen[1]));
+}
+
 INDEX_CASE("query: each marks writable columns, each_tracked marks only what is written") {
     auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();

@@ -236,11 +236,15 @@ public:
     // Deletes the element; each child is orphaned and gets a ParentGone event.
     uint64_t destroy(Id id);
     bool alive(Id id) const { return s_->alive(id); }
+    // Queries hand out handles; code that keeps one finds the element again without the id table.
+    Handle handle(Id id) const { return s_->handle(id); }
+    bool alive(Handle h) const { return s_->alive(h); }
     template <class T> uint64_t set(Id id, const T& v) { return set_raw(id, type<T>(), &v); }
     template <class T> uint64_t add(Id id) { return set_raw(id, type<T>(), nullptr); }
     template <class T> uint64_t remove(Id id) { return remove_raw(id, type<T>()); }
     template <class T> bool has(Id id) { return s_->has(id, type<T>()); }
     template <class T> const T* get(Id id) { return static_cast<const T*>(s_->get(id, type<T>())); }
+    template <class T> const T* get(Handle h) { return static_cast<const T*>(s_->get(h, type<T>())); }
     template <class T> std::optional<T> read(Id id) {
         const T* p = get<T>(id);
         return p ? std::optional<T>(*p) : std::nullopt;
@@ -593,9 +597,9 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                         return Mut<T>(reinterpret_cast<T*>(ptr[K]), c->dirty, c->summary, row, &c->dirty_flag, &tb.dirty_flag, &s.any_dirty);
                     }
                 };
-                f(e, arg(std::integral_constant<size_t, I>{})...);
+                f(Handle{e, es}, arg(std::integral_constant<size_t, I>{})...);
             } else {
-                f(e, *reinterpret_cast<Ts*>(ptr[I])...);
+                f(Handle{e, es}, *reinterpret_cast<Ts*>(ptr[I])...);
                 for (size_t k = 0; k < N; ++k) {
                     if (!writable[k]) continue;
                     if (sparse_[k] && pools[k]->elem) {

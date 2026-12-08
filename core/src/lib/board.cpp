@@ -160,9 +160,9 @@ Library::~Library() {
 void Library::update_subtree(Id id) {
     Store& s = w_.store();
     if (t_place_ >= s.meta.n || t_world_ >= s.meta.n) return;
-    std::vector<Id> stack{id};
+    std::vector<Handle> stack{s.handle(id)};
     while (!stack.empty()) {
-        Id e = stack.back();
+        Handle e = stack.back();
         stack.pop_back();
         if (!s.alive(e)) continue;
         if (auto* local = static_cast<const Placement*>(s.get(e, t_place_))) {
@@ -174,7 +174,7 @@ void Library::update_subtree(Id id) {
             void* cur = s.get(e, t_world_);
             if (!cur || std::memcmp(cur, &wp, sizeof(wp)) != 0) s.add(e, t_world_, &wp);
         }
-        for (Id c : s.kids(e)) stack.push_back(c);
+        for (Handle c : s.kids(e)) stack.push_back(c);
     }
 }
 
