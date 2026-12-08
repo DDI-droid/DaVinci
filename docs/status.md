@@ -59,8 +59,7 @@ Nothing.
 - **Sync stage 1** (reliable reconnects, lanes, catch-up, resumable snapshots, delete markers): **done**.
   The final 30-minute simulation passed clean on GitHub (33,000+ random scenarios, Linux and Mac). A last
   independent review of it is running; stage 2a (Access, writes, events) has started.
-- **Memory back after a big board is cleared:** built; review fixes in progress (a real 8 MB-per-step cap,
-  the 120-step wait everywhere, a queue that grew under churn).
+- **Memory back after a big board is cleared:** built, and the review fixes are done. There is a real 8 MB-per-step cap, the 120-step wait applies everywhere, the queue no longer grows under churn, and the id table shrinks all the way. The numbers are above.
 - **Measurements** run on GitHub's machines (Linux and an Apple M1), never on your laptop.
 - **Standing rules, saved in memory:**
   - survey deployed systems before every solution;
