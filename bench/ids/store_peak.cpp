@@ -52,12 +52,13 @@ Resident resident() {
 #endif
 }
 
-// The store's once-per-step give-back, where the store has one.
+// The end of a board step as World::step does it: the store's give-back, where it has one, then the step count.
 template <class S> void end_step(S* s) {
-    if constexpr (requires { s->give_back(); }) s->give_back();
     s->drain_log([](const StructOp&) {});
     s->drain_orphans([](const Orphan&) {});
     s->drain_changes([](Id, TypeId, const void*) {});
+    if constexpr (requires { s->give_back(); }) s->give_back();
+    ++s->step;
 }
 
 TypeId add_type(Store* s, const char* name, uint32_t size, Storage st) {
@@ -97,6 +98,7 @@ struct Board {
     std::vector<double> grow(uint32_t n, uint32_t step) {
         std::vector<double> ms;
         uint32_t v = 1;
+        live.reserve(n);
         while (live.size() < n) {
             Timer t;
             for (uint32_t j = 0; j < step && live.size() < n; ++j) {
@@ -124,6 +126,8 @@ struct Board {
             end_step(s);
             ms.push_back(t.ms());
         }
+        // The bench's own list of ids goes too, so resident memory from here on is the store's.
+        std::vector<Id>().swap(live);
         return ms;
     }
 
