@@ -39,3 +39,7 @@ if(DV_HAS_RENDER_NODE)
   target_compile_definitions(dv_gpu_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders")
   add_test(NAME dv_gpu_tests COMMAND dv_gpu_tests)
 endif()
+
+if(DV_BUILD_NODE AND DV_BUILD_AGENT)
+  add_subdirectory(agent)
+endif()

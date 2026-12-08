@@ -14,3 +14,7 @@ if(Vulkan_FOUND AND slang_FOUND)
 else()
   message(STATUS "Node renderer not built: Vulkan found=${Vulkan_FOUND}, Slang found=${slang_FOUND} (set DV_SLANG_DIR)")
 endif()
+
+if(DV_BUILD_AGENT)
+  add_subdirectory(agent)
+endif()

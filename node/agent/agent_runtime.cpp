@@ -1,0 +1,60 @@
+#include "agent/agent_runtime.hpp"
+
+#include <signal.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#include "agent/wire.hpp"
+
+namespace dv::agent {
+
+void quit(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::fputs("davinci-agent: ", stderr);
+    std::vfprintf(stderr, fmt, ap);
+    std::fputc('\n', stderr);
+    va_end(ap);
+    std::_Exit(1);
+}
+
+AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc, argv)) {
+    if (!args_.error.empty()) quit("%s", args_.error.c_str());
+    std::string error;
+    world_ = SharedWorld::map(kWorldFd, args_.place, &error);
+    if (!world_) quit("%s", error.c_str());
+    // The process goes when the main process does, even if it died before this line.
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (getppid() != args_.parent) quit("the main process is gone");
+    turns_ = Turns::map(kTurnsFd, &error);
+    if (!turns_) quit("%s", error.c_str());
+}
+
+bool AgentRuntime::send(uint32_t kind, std::span<const std::byte> body) {
+    std::lock_guard lock(send_mu_);
+    return send_frame(kControlFd, kind, body);
+}
+
+void AgentRuntime::serve() {
+    std::vector<std::byte> call;
+    for (;;) {
+        uint32_t kind = turns_->next();
+        std::span<const std::byte> req = turns_->request();
+        call.assign(req.begin(), req.end());
+        auto it = handlers_.find(kind);
+        if (it == handlers_.end()) {
+            turns_->reply(kUnknownCall, 0);
+            continue;
+        }
+        auto [answer_kind, bytes] = it->second(call, turns_->message());
+        turns_->set_running(0);
+        turns_->reply(answer_kind, bytes);
+    }
+}
+
+} // namespace dv::agent
