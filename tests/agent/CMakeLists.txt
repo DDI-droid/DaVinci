@@ -9,6 +9,7 @@ add_executable(dv_agent_tests
   cli_test.cpp
   engine_test.cpp
   host_test.cpp
+  session_record_test.cpp
   shared_world_test.cpp
   turns_test.cpp
 )
