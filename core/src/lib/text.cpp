@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <unordered_set>
 
 namespace dv::text {
 
@@ -143,9 +144,45 @@ bool unpack(std::span<const std::byte> in, GlyphRuns& g) {
     return consistent(g);
 }
 
+// Texts changed since they were last looked at; a loaded board's are all looked at once.
+using Pending = std::unordered_set<uint64_t>;
+
+void note_changes(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops, Pending& pending) {
+    const TypeId t = w.type<Text>();
+    const Store& s = w.store();
+    for (const Change& c : changes)
+        if (c.type == t) pending.insert(c.id.v);
+    for (const LoggedOp& o : ops)
+        if ((o.op.op == Op::Add && o.op.type == t) || (o.op.op == Op::Create && o.op.type < s.tables.n && s.table_has(o.op.type, t)))
+            pending.insert(o.op.id.v);
+}
+
+// The pending texts this device owns that need it are laid out; one whose font is not here yet waits.
+void lay_out_pending(World& w, Pending& pending) {
+    std::vector<Id> due;
+    for (uint64_t v : pending) {
+        const Text* t = w.get<Text>(Id(v));
+        if (t && needs_layout(*t) && authority_of(w, Id(v)).device == w.device()) due.push_back(Id(v));
+    }
+    pending.clear();
+    for (Id id : due)
+        if (!layout(w, id)) pending.insert(id.v);
+}
+
 } // namespace
 
 void register_types(World& w) { w.component<Text>(Storage::Table); }
+
+uint64_t install(World& w) {
+    if (w.has_system("dv.text.layout")) return 0;
+    auto pending = std::make_shared<Pending>();
+    w.query<const Text>().each([&](Id id, const Text&) { pending->insert(id.v); });
+    w.system("dv.text.layout", [pending](World& w) {
+        note_changes(w, w.step_changes(), w.step_ops(), *pending);
+        lay_out_pending(w, *pending);
+    });
+    return w.on_publish([pending](World& w, std::span<const Change> c, std::span<const LoggedOp> o) { note_changes(w, c, o, *pending); });
+}
 
 Hash128 add_font(World& w, const void* data, size_t n) { return w.payloads().put(data, n, w.step_number()); }
 

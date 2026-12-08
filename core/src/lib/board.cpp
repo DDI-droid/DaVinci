@@ -100,7 +100,6 @@ Library::Library(World& w) : w_(w), picking_(std::make_unique<input::Picking>(w)
 void Library::bind_types() {
     t_place_ = w_.type<Placement>();
     t_world_ = w_.type<WorldPlacement>();
-    t_text_ = w_.type<text::Text>();
     t_bounds_ = w_.type<Bounds>();
 }
 
@@ -161,23 +160,7 @@ Id Library::open() {
             if (l.expires_step <= now && authority_of(w, id).device == w.device()) w.destroy(id);
         });
     });
-    w_.system("dv.text.layout", [this](World& w) {
-        bind_types();
-        for (const Change& c : w.step_changes())
-            if (c.type == t_text_) text_dirty_.insert(c.id.v);
-        const Store& s = w.store();
-        for (const LoggedOp& o : w.step_ops())
-            if ((o.op.op == Op::Add && o.op.type == t_text_) || (o.op.op == Op::Create && o.op.type < s.tables.n && s.table_has(o.op.type, t_text_)))
-                text_dirty_.insert(o.op.id.v);
-        std::vector<Id> stale;
-        for (uint64_t v : text_dirty_) {
-            const text::Text* t = w.get<text::Text>(Id(v));
-            if (t && text::needs_layout(*t) && authority_of(w, Id(v)).device == w.device()) stale.push_back(Id(v));
-        }
-        text_dirty_.clear();
-        for (Id id : stale)
-            if (!text::layout(w, id)) text_dirty_.insert(id.v);
-    });
+    text_hook_ = text::install(w_);
     ink::install(w_);
     video::install(w_);
     derive_bounds([](World& w) { return w.type<ink::Stroke>(); }, ink::bounds);
@@ -195,6 +178,7 @@ Id Library::open() {
 Library::~Library() {
     if (!hook_) return;
     w_.remove_hook(hook_);
+    w_.remove_hook(text_hook_);
     for (const char* name : kSystems) w_.remove_system(name);
     for (const char* name : kObservers) w_.remove_observer(name);
 }
@@ -245,7 +229,6 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
     std::unordered_set<uint64_t> dirty, shaped(bounds_waiting_.begin(), bounds_waiting_.end());
     for (const Change& c : changes) {
         if (c.type == t_place_ || c.type == t_bounds_) dirty.insert(c.id.v);
-        else if (c.type == t_text_) text_dirty_.insert(c.id.v);
         if (is_shape(c.type)) shaped.insert(c.id.v);
     }
     for (const LoggedOp& lo : ops) {

@@ -87,6 +87,8 @@ struct GlyphRuns {
 };
 
 void register_types(World& w);
+// The system that lays out, each step, the changed texts this device owns; returns the hook the caller removes.
+uint64_t install(World& w);
 Hash128 add_font(World& w, const void* data, size_t n);
 
 Id create(World& w, std::string_view utf8, Hash128 font, const Style& style = {}, const Placement& at = {}, Id parent = {});

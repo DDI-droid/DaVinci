@@ -292,6 +292,27 @@ TEST_CASE("text: Thai breaks where UAX #14 allows without a dictionary, at space
     }
 }
 
+TEST_CASE("text: its own install lays out changed texts each step, without the board library; installing twice adds nothing") {
+    std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    register_framework(*w);
+    text::register_types(*w);
+    const uint64_t hook = text::install(*w);
+    CHECK(hook != 0);
+    CHECK(text::install(*w) == 0);
+    const Hash128 font = add_font_bytes(*w, read_asset("fonts/InterVariable.ttf"));
+    Id id = w->create();
+    text::Text t;
+    t.utf8 = w->payloads().put("Hi", 2);
+    t.nbytes = 2;
+    t.font = font;
+    t.style = sized();
+    t.version = 1;
+    w->set(id, t);
+    w->step();
+    CHECK(text::glyph_runs(*w, id).glyphs.size() == 2);
+    w->remove_hook(hook);
+}
+
 TEST_CASE("text: a paragraph whose every glyph HarfBuzz deletes is an empty line") {
     Board b;
     const std::vector<std::byte> junk(64, std::byte{0x41});

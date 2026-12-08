@@ -64,9 +64,9 @@ private:
 
     World& w_;
     Id root_;
-    TypeId t_place_ = kNoType, t_world_ = kNoType, t_text_ = kNoType, t_bounds_ = kNoType;
-    uint64_t hook_ = 0;
-    std::unordered_set<uint64_t> text_dirty_, bounds_waiting_;
+    TypeId t_place_ = kNoType, t_world_ = kNoType, t_bounds_ = kNoType;
+    uint64_t hook_ = 0, text_hook_ = 0;
+    std::unordered_set<uint64_t> bounds_waiting_;
     std::vector<std::pair<TypeGetter, BoundsFn>> bounds_from_;
     std::unique_ptr<input::Picking> picking_;
     bool bulk_ = false;
