@@ -48,6 +48,9 @@ struct LineExtent {
 
 using ClusterRange = std::pair<uint32_t, uint32_t>;
 
+// A letter, which never forces a break: a break before it is forced only by what precedes it.
+constexpr utf32_t kAnyLetter = 'a';
+
 // Every glyph comes from the style's font until text falls back between fonts.
 constexpr uint32_t kStyleFont = 0;
 
@@ -125,6 +128,7 @@ private:
     SBCodepoint code_point(uint32_t at) const;
     uint32_t separator_start(uint32_t start, uint32_t end) const;
     void paragraph(SBParagraphRef p, uint32_t start, uint32_t end);
+    bool ends_with_hard_break(uint32_t start, uint32_t end) const;
     void itemize(SBParagraphRef p, uint32_t start, uint32_t end);
     void shape(ShapedRun& r, uint32_t start, uint32_t end);
     void show_controls_as_spaces(ShapedRun& r) const;
@@ -251,6 +255,14 @@ void Layouter::paragraph(SBParagraphRef p, uint32_t start, uint32_t end) {
     if (clusters_.empty()) return empty_line(start, rtl);
     mark_breaks();
     for (ClusterRange r : break_lines()) place_line(p, rtl, r);
+    if (ends_with_hard_break(start, end)) empty_line(end, rtl);
+}
+
+// A line separator, form feed or vertical tab at the paragraph's end still starts a line after it (UAX #14 BK).
+bool Layouter::ends_with_hard_break(uint32_t start, uint32_t end) const {
+    uint32_t last = end - 1;
+    while (last > start && !starts_code_point(s_[last])) --last;
+    return is_line_breakable(code_point(last), kAnyLetter, nullptr) == LINEBREAK_MUSTBREAK;
 }
 
 // Runs of one bidi level and one script, in logical order.

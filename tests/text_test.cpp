@@ -261,6 +261,19 @@ TEST_CASE("text: a blank or neutral paragraph follows the direction of the one b
     for (const text::Line& l : forced.g.lines) CHECK(l.left == 0);
 }
 
+TEST_CASE("text: line separators, vertical tabs and form feeds end lines inside a paragraph, also at its end") {
+    Board b;
+    const std::vector<std::pair<const char*, size_t>> cases{
+        {"a b", 2}, {"a ", 2}, {"a  ", 3}, {"a \nb", 3}, {"a\vb", 2},
+        {"a\v", 2},      {"a\fb", 2},    {"a\f", 2},           {"a\u0085b", 2},   {"a b", 2}};
+    for (const auto& [s, lines] : cases) {
+        INFO(std::string(s));
+        Laid l = lay(b, s);
+        CHECK(l.g.lines.size() == lines);
+        CHECK(l.g.lines.back().count == (std::string(s).back() == 'b' ? 1u : 0u));
+    }
+}
+
 TEST_CASE("text: a tab or other control shows as a space") {
     Board b;
     Laid space = lay(b, "a b");
