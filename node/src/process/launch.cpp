@@ -1,6 +1,9 @@
 #include "davinci/process/launch.hpp"
 
+#include <cmath>
 #include <set>
+
+#include "davinci/process/launcher.hpp"
 
 extern char** environ;
 
@@ -8,7 +11,6 @@ namespace dv::process {
 
 namespace {
 
-constexpr const char* kPreloadVar = "LD_PRELOAD";
 constexpr const char* kLayerPathVar = "VK_LAYER_PATH";
 constexpr const char* kAddLayerPathVar = "VK_ADD_LAYER_PATH";
 constexpr const char* kLayersEnableVar = "VK_LOADER_LAYERS_ENABLE";
@@ -65,7 +67,9 @@ void add_preload(Environment& env, const Preload& p) {
         env.append(kPreloadVar, p.path, kPathSeparator);
         return;
     }
-    env.append(env.get(kLayerPathVar) ? kLayerPathVar : kAddLayerPathVar, p.path, kPathSeparator);
+    // The loader ignores the added path once VK_LAYER_PATH is set to something.
+    auto replaced = env.get(kLayerPathVar);
+    env.append(replaced && !replaced->empty() ? kLayerPathVar : kAddLayerPathVar, p.path, kPathSeparator);
     env.append(kLayersEnableVar, p.layer, kLayerListSeparator);
 }
 
@@ -73,23 +77,44 @@ bool valid_name(const std::string& s) {
     return !s.empty() && s.find('=') == std::string::npos;
 }
 
+bool preload_variable(const std::string& name) {
+    for (const char* v : {kPreloadVar, kLayerPathVar, kAddLayerPathVar, kLayersEnableVar}) {
+        if (name == v) return true;
+    }
+    return false;
+}
+
+std::optional<std::string> invalid_channels(const std::vector<Channel>& channels) {
+    std::set<std::string> names, variables;
+    for (const auto& c : channels) {
+        if (c.name.empty()) return "a channel has no name";
+        if (!valid_name(c.env)) return "channel " + c.name + " has no valid variable";
+        if (preload_variable(c.env)) return "channel " + c.name + " would overwrite " + c.env;
+        if (!names.insert(c.name).second) return "channel " + c.name + " appears twice";
+        if (!variables.insert(c.env).second) return "two channels use the variable " + c.env;
+    }
+    return std::nullopt;
+}
+
 } // namespace
+
+std::optional<std::string> invalid(const Limits& l) {
+    if (!std::isfinite(l.cpus) || l.cpus < 0) return "cpus must be a finite number, zero or more";
+    if (l.cpus > 0 && (l.cpus < kMinCpus || l.cpus > kMaxCpus)) {
+        return "cpus must be between " + std::to_string(kMinCpus) + " and " + std::to_string(kMaxCpus);
+    }
+    if (l.cpu_weight > kCpuWeightMax) return "cpu_weight is above " + std::to_string(kCpuWeightMax);
+    return std::nullopt;
+}
 
 std::optional<std::string> invalid(const LaunchSpec& spec) {
     if (spec.argv.empty() || spec.argv[0].empty()) return "argv is empty";
-    std::set<std::string> names;
-    for (const auto& c : spec.channels) {
-        if (c.name.empty()) return "a channel has no name";
-        if (!valid_name(c.env)) return "channel " + c.name + " has no valid variable";
-        if (!names.insert(c.name).second) return "channel " + c.name + " appears twice";
-    }
+    if (auto why = invalid_channels(spec.channels)) return why;
     for (const auto& p : spec.preload) {
         if (p.path.empty()) return "a preload has no path";
         if (p.kind == PreloadKind::VulkanLayer && p.layer.empty()) return "Vulkan layer " + p.path + " has no name";
     }
-    if (spec.limits.cpus < 0) return "cpus is negative";
-    if (spec.limits.cpu_weight > kCpuWeightMax) return "cpu_weight is above 10000";
-    return std::nullopt;
+    return invalid(spec.limits);
 }
 
 std::vector<std::string> build_environment(const LaunchSpec& spec, const std::vector<std::string>& base) {

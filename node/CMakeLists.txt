@@ -49,3 +49,8 @@ add_library(dv_process STATIC
 )
 target_include_directories(dv_process PUBLIC include)
 target_link_libraries(dv_process PRIVATE dv_warnings)
+add_dependencies(dv_process davinci-launch)
+
+add_executable(davinci-launch src/process/launcher_main.cpp)
+target_include_directories(davinci-launch PRIVATE include)
+target_link_libraries(davinci-launch PRIVATE dv_warnings)

@@ -1,7 +1,9 @@
 // A child program the process tests launch; each mode exercises one supervision behaviour.
 #include <dirent.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -18,9 +20,45 @@ namespace {
 constexpr auto kBeat = std::chrono::milliseconds(5);
 constexpr size_t kPage = 4096;
 constexpr size_t kMiB = size_t(1) << 20;
+constexpr const char* kOwnView = "/sys/fs/cgroup";
 
 [[noreturn]] void sleep_forever() {
     for (;;) ::pause();
+}
+
+bool write_file(const std::string& path, const std::string& text) {
+    int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = ::write(fd, text.data(), text.size()) == ssize_t(text.size());
+    ::close(fd);
+    return ok;
+}
+
+void report(const char* what, bool ok) {
+    std::printf("%s %s\n", what, ok ? "ok" : "denied");
+}
+
+// Tries to leave its tree or reach the node's cgroup, then waits to be stopped.
+int escape(const std::string& root) {
+    std::string pid = std::to_string(::getpid());
+    report("join-node", write_file(root + "/node/cgroup.procs", pid));
+    report("freeze-node", write_file(root + "/node/cgroup.freeze", "1"));
+    report("join-apps", write_file(root + "/apps/cgroup.procs", pid));
+    report("freeze-own-root", write_file(std::string(kOwnView) + "/cgroup.freeze", "1"));
+    report("limit-own-root", write_file(std::string(kOwnView) + "/pids.max", "max"));
+    std::fflush(stdout);
+    sleep_forever();
+}
+
+// Moves a child into a cgroup it makes inside its own tree, then waits to be stopped.
+int subtree() {
+    std::string sub = std::string(kOwnView) + "/sub";
+    if (::mkdir(sub.c_str(), 0755) != 0) return 1;
+    pid_t child = ::fork();
+    if (child == 0) sleep_forever();
+    report("move-into-sub", write_file(sub + "/cgroup.procs", std::to_string(child)));
+    std::fflush(stdout);
+    sleep_forever();
 }
 
 int channel_fd(const char* var) {
@@ -140,6 +178,12 @@ int main(int argc, char** argv) {
     if (mode == "echo") return echo(arg);
     if (mode == "alloc") return alloc(size_t(std::atoi(arg)), arg2);
     if (mode == "forks") return forks(std::atoi(arg));
+    if (mode == "escape") return escape(arg);
+    if (mode == "subtree") return subtree();
+    if (mode == "close-channel") {
+        ::close(channel_fd(arg));
+        sleep_forever();
+    }
     std::fprintf(stderr, "unknown mode %s\n", mode.c_str());
     return 2;
 }

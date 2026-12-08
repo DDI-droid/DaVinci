@@ -1,8 +1,7 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
+  push: {}
   workflow_dispatch: {}
 
 jobs:
@@ -24,10 +23,10 @@ jobs:
       - name: Test on recycled slots
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
 
-  # DaVinciProcess launches real process trees, so its tests run in a cgroup systemd delegates to the runner's user.
+  # Real process trees in a cgroup systemd delegates to the runner's user, as built and under the sanitizers.
   process:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,15 +34,27 @@ jobs:
       - name: Toolchain
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
-      - name: Build
-        run: cmake --build build --target dv_process_tests
-      - name: Test in a delegated cgroup
         run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
+          cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON \
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
+      - name: Build
+        run: cmake --build build --target dv_process_tests && cmake --build build-san --target dv_process_tests
+      - name: Prepare the runner
+        run: |
+          # Each tree gets its own user namespace; Ubuntu's AppArmor default refuses them to unconfined programs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # A small queue lets the overflow test fill it in a second.
+          sudo sysctl -w fs.inotify.max_queued_events=64
           sudo loginctl enable-linger "$USER"
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          timeout 30 bash -c 'until test -S "$XDG_RUNTIME_DIR/systemd/private"; do sleep 0.2; done'
-          systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/process/dv_process_tests
+          timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+      - name: Test in a delegated cgroup
+        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/process/dv_process_tests
+      - name: Test under the sanitizers
+        run: |
+          export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build-san/tests/process/dv_process_tests
 
   # Address and undefined-behaviour sanitizers over the whole suite; any finding fails the job.
   sanitizers:

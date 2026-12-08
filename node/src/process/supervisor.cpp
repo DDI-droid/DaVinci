@@ -8,16 +8,19 @@
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <set>
+
+#include "davinci/process/launcher.hpp"
 
 // glibc 2.39's header lacks C linkage.
 extern "C" {
@@ -28,6 +31,9 @@ namespace dv::process {
 
 namespace {
 
+using Clock = std::chrono::steady_clock;
+using std::chrono::milliseconds;
+
 constexpr const char* kControllers[] = {"cpu", "memory", "pids"};
 constexpr const char* kProcName = "p";
 constexpr const char* kDevNull = "/dev/null";
@@ -36,6 +42,7 @@ constexpr int kMaxEpollEvents = 64;
 constexpr int kInotifyBuffer = 4096;
 constexpr int kSignalPasses = 16;
 constexpr int kDefaultWeight = 100;
+constexpr size_t kReportMax = 512;
 
 // What an epoll entry is: the low bits name the source, the rest the process.
 constexpr int kTagBits = 2;
@@ -64,10 +71,61 @@ std::string parent_of(const std::string& path) {
     return slash == 0 || slash == std::string::npos ? "/" : path.substr(0, slash);
 }
 
+std::string errno_text(const std::string& what) { return what + ": " + std::strerror(errno); }
+
+milliseconds left_until(Clock::time_point deadline) {
+    return std::max(milliseconds(0), std::chrono::duration_cast<milliseconds>(deadline - Clock::now()));
+}
+
+bool owned_by_caller(const Cgroup& g) {
+    struct stat st {};
+    return ::fstat(g.dir_fd(), &st) == 0 && st.st_uid == ::geteuid();
+}
+
+// systemd before 256 marks only user@UID.service, not the scopes its user manager delegates inside it.
+bool inside_own_user_manager(const Cgroup& g) {
+    if (::geteuid() == 0 || !owned_by_caller(g)) return false;
+    std::string manager = "user@" + std::to_string(::geteuid()) + ".service";
+    for (std::string p = parent_of(g.path()); p != "/"; p = parent_of(p)) {
+        if (basename_of(p) != manager) continue;
+        auto m = Cgroup::open(p);
+        return m && m->delegated();
+    }
+    return false;
+}
+
+std::optional<std::string> root_path(const SupervisorSettings& s) {
+    if (!s.root.empty()) return s.root;
+    auto own = Cgroup::of();
+    if (!own) return std::nullopt;
+    // A restarted node is already in its leaf.
+    return basename_of(*own) == kNodeLeaf ? parent_of(*own) : *own;
+}
+
+std::optional<std::string> take_over(const Cgroup& root, std::optional<Cgroup>& apps) {
+    auto node = root.child_or_make(kNodeLeaf);
+    if (!node) return errno_text("cannot create " + root.path() + "/" + kNodeLeaf);
+    for (auto procs = root.procs(); !procs.empty(); procs = root.procs()) {
+        for (pid_t pid : procs) {
+            if (!node->move_in(pid) && errno != ESRCH) return errno_text("cannot move process " + std::to_string(pid));
+        }
+    }
+    std::vector<std::string> wanted;
+    auto available = root.controllers();
+    for (const char* c : kControllers) {
+        if (std::find(available.begin(), available.end(), c) != available.end()) wanted.emplace_back(c);
+    }
+    if (!root.enable_for_children(wanted)) return errno_text("cannot enable controllers in " + root.path());
+    apps = root.child_or_make(kAppsGroup);
+    if (!apps || !apps->enable_for_children(wanted)) return errno_text("cannot prepare " + root.path() + "/" + kAppsGroup);
+    return std::nullopt;
+}
+
 std::string limit_value(uint64_t v) { return v ? std::to_string(v) : "max"; }
 
-// Writes every limit, unlimited ones as "max", so a change can lift a cap again.
+// Every limit is written, unlimited ones as "max", so a change can lift a cap again.
 std::optional<std::string> apply_limits(const Cgroup& g, const Limits& l) {
+    if (auto why = invalid(l)) return why;
     struct Entry {
         const char* file;
         std::string value;
@@ -78,6 +136,8 @@ std::optional<std::string> apply_limits(const Cgroup& g, const Limits& l) {
         : "max " + std::to_string(kCpuPeriodUs);
     const Entry entries[] = {
         {"memory.max", limit_value(l.memory_max), l.memory_max != 0},
+        // With swap left open, memory.max would only push the tree into swap.
+        {"memory.swap.max", l.memory_max ? "0" : "max", false},
         {"memory.high", limit_value(l.memory_high), l.memory_high != 0},
         {"cpu.max", cpu_max, l.cpus > 0},
         {"cpu.weight", std::to_string(l.cpu_weight ? l.cpu_weight : kDefaultWeight), l.cpu_weight != 0},
@@ -88,17 +148,14 @@ std::optional<std::string> apply_limits(const Cgroup& g, const Limits& l) {
             if (e.wanted) return std::string(e.file) + " is not available: its controller is not delegated";
             continue;
         }
-        if (!g.write(e.file, e.value)) return std::string("cannot write ") + e.file + ": " + std::strerror(errno);
+        if (!g.write(e.file, e.value)) return errno_text(std::string("cannot write ") + e.file);
     }
     return std::nullopt;
 }
 
 bool in_cgroup(pid_t pid, const std::string& path) {
-    std::ifstream in("/proc/" + std::to_string(pid) + "/cgroup");
-    std::string line;
-    if (!std::getline(in, line) || line.rfind("0::", 0) != 0) return false;
-    std::string own = line.substr(3);
-    return own == path || own.rfind(path + "/", 0) == 0;
+    auto own = Cgroup::of(pid);
+    return own && (*own == path || own->rfind(path + "/", 0) == 0);
 }
 
 ExitStatus status_of(const siginfo_t& info) {
@@ -106,19 +163,84 @@ ExitStatus status_of(const siginfo_t& info) {
     return {0, info.si_status};
 }
 
-// Holds the posix_spawn attribute objects for one launch.
-struct SpawnSetup {
+std::string default_launcher() {
+    char exe[PATH_MAX] = {};
+    ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    return n > 0 ? parent_of(std::string(exe, size_t(n))) + "/" + kLauncherName : kLauncherName;
+}
+
+// The posix_spawn objects for one launch, remembering the first call that failed.
+struct SpawnPlan {
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
-    SpawnSetup() {
-        posix_spawn_file_actions_init(&actions);
-        posix_spawnattr_init(&attr);
+    int rc = 0;
+    SpawnPlan() {
+        step(posix_spawn_file_actions_init(&actions));
+        step(posix_spawnattr_init(&attr));
     }
-    ~SpawnSetup() {
+    ~SpawnPlan() {
         posix_spawn_file_actions_destroy(&actions);
         posix_spawnattr_destroy(&attr);
     }
+    void step(int r) {
+        if (rc == 0) rc = r;
+    }
 };
+
+// Child-side setup: fds in place, default signals, a new session, the tree's cgroup.
+void plan_spawn(SpawnPlan& s, const LaunchSpec& spec, const std::vector<Fd>& app_ends, const Fd& log, const Fd& report,
+                int report_fd, int cgroup_fd) {
+    if (!spec.cwd.empty()) s.step(posix_spawn_file_actions_addchdir_np(&s.actions, spec.cwd.c_str()));
+    s.step(posix_spawn_file_actions_addopen(&s.actions, STDIN_FILENO, kDevNull, O_RDONLY, 0));
+    if (log) {
+        s.step(posix_spawn_file_actions_adddup2(&s.actions, log.get(), STDOUT_FILENO));
+        s.step(posix_spawn_file_actions_adddup2(&s.actions, log.get(), STDERR_FILENO));
+    }
+    for (size_t i = 0; i < app_ends.size(); ++i) {
+        s.step(posix_spawn_file_actions_adddup2(&s.actions, app_ends[i].get(), kFirstChannelFd + int(i)));
+    }
+    s.step(posix_spawn_file_actions_adddup2(&s.actions, report.get(), report_fd));
+    s.step(posix_spawn_file_actions_addclosefrom_np(&s.actions, report_fd + 1));
+
+    sigset_t none, all;
+    sigemptyset(&none);
+    sigfillset(&all);
+    sigdelset(&all, SIGKILL);
+    sigdelset(&all, SIGSTOP);
+    s.step(posix_spawnattr_setsigmask(&s.attr, &none));
+    s.step(posix_spawnattr_setsigdefault(&s.attr, &all));
+    s.step(posix_spawnattr_setcgroup_np(&s.attr, cgroup_fd));
+    s.step(posix_spawnattr_setflags(&s.attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSID |
+                                                 POSIX_SPAWN_SETCGROUP));
+}
+
+void stash_preload(std::vector<std::string>& env) {
+    std::string prefix = std::string(kPreloadVar) + "=";
+    for (auto& e : env) {
+        if (e.compare(0, prefix.size(), prefix) == 0) e = std::string(kStashedPreloadVar) + "=" + e.substr(prefix.size());
+    }
+}
+
+// davinci-launch writes "ERRNO what" when it cannot start the app; an exec closes the pipe instead.
+std::optional<std::string> read_report(int fd, milliseconds wait) {
+    auto deadline = Clock::now() + wait;
+    std::string text;
+    char buf[kReportMax];
+    for (;;) {
+        pollfd p{fd, POLLIN, 0};
+        int ready = ::poll(&p, 1, int(left_until(deadline).count()));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) return "davinci-launch did not start the app in time";
+        ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        text.append(buf, size_t(n));
+    }
+    if (text.empty()) return std::nullopt;
+    auto space = text.find(' ');
+    int err = std::atoi(text.c_str());
+    return text.substr(space == std::string::npos ? 0 : space + 1) + ": " + std::strerror(err);
+}
 
 } // namespace
 
@@ -129,20 +251,25 @@ struct Supervisor::Proc {
     Fd pidfd;
     pid_t pid = 0;
     Fd timer;
+    Clock::time_point deadline{};
     std::map<std::string, Fd> channels;
     std::vector<int> watches;
+    bool leftover = false;
     bool outlives_main = false;
-    std::chrono::milliseconds grace{0};
+    milliseconds grace{0};
     State state = State::Running;
     bool main_reaped = false;
     bool populated = true;
     bool requested = false;
+    bool paused_reported = false;
     ExitStatus status;
     uint64_t oom_kills = 0;
 };
 
 Supervisor::Supervisor(Cgroup root, Cgroup apps, SupervisorSettings settings)
-    : root_(std::move(root)), apps_(std::move(apps)), settings_(std::move(settings)) {}
+    : root_(std::move(root)), apps_(std::move(apps)), settings_(std::move(settings)) {
+    if (settings_.launcher.empty()) settings_.launcher = default_launcher();
+}
 
 std::unique_ptr<Supervisor> Supervisor::open(const SupervisorSettings& settings, std::string* error) {
     auto fail = [&](std::string why) -> std::unique_ptr<Supervisor> {
@@ -150,39 +277,24 @@ std::unique_ptr<Supervisor> Supervisor::open(const SupervisorSettings& settings,
         return nullptr;
     };
     if (!Cgroup::unified()) return fail("cgroup v2 is not mounted at /sys/fs/cgroup");
-    std::string path = settings.root;
-    if (path.empty()) {
-        auto own = Cgroup::own_path();
-        if (!own) return fail("cannot read /proc/self/cgroup");
-        path = basename_of(*own) == kNodeLeaf ? parent_of(*own) : *own;
-    }
-    auto root = Cgroup::open(path);
-    if (!root) return fail("cannot open cgroup " + path);
-    if (::faccessat(root->dir_fd(), "cgroup.subtree_control", W_OK, 0) != 0 ||
-        ::faccessat(root->dir_fd(), "cgroup.procs", W_OK, 0) != 0) {
-        return fail("cgroup " + path + " is not delegated to this process; run it in a systemd unit with Delegate=yes");
+    auto path = root_path(settings);
+    if (!path) return fail("cannot read /proc/self/cgroup");
+    auto root = Cgroup::open(*path);
+    if (!root) return fail("cannot open cgroup " + *path);
+    if (!root->delegated() && !inside_own_user_manager(*root)) {
+        return fail("cgroup " + *path + " is not delegated to this process; run it in a systemd unit with Delegate=yes");
     }
     if (!root->has("cgroup.kill") || !root->has("cgroup.freeze")) {
         return fail("the kernel lacks cgroup.kill or cgroup.freeze (Linux 5.14 or later is needed)");
     }
-    auto node = root->child_or_make(kNodeLeaf);
-    if (!node) return fail("cannot create " + path + "/" + kNodeLeaf);
-    for (auto procs = root->procs(); !procs.empty(); procs = root->procs()) {
-        for (pid_t pid : procs) {
-            if (!node->move_in(pid) && errno != ESRCH) return fail("cannot move process " + std::to_string(pid) + " into the node's leaf");
-        }
-    }
-    std::vector<std::string> wanted;
-    auto available = root->controllers();
-    for (const char* c : kControllers) {
-        if (std::find(available.begin(), available.end(), c) != available.end()) wanted.emplace_back(c);
-    }
-    if (!root->enable_for_children(wanted)) return fail("cannot enable controllers in " + path);
-    auto apps = root->child_or_make(kAppsGroup);
-    if (!apps || !apps->enable_for_children(wanted)) return fail("cannot prepare " + path + "/" + kAppsGroup);
+    if (!root->lock()) return fail("another supervisor already manages cgroup " + *path);
+    std::optional<Cgroup> apps;
+    if (auto why = take_over(*root, apps)) return fail(*why);
+    // A write to a channel whose app has gone must not kill the node.
+    ::signal(SIGPIPE, SIG_IGN);
 
     std::unique_ptr<Supervisor> s(new Supervisor(std::move(*root), std::move(*apps), settings));
-    if (!s->init_fds()) return fail(std::string("cannot create the event fds: ") + std::strerror(errno));
+    if (!s->init_fds()) return fail(errno_text("cannot create the event fds"));
     s->kill_leftovers();
     return s;
 }
@@ -196,39 +308,51 @@ bool Supervisor::init_fds() {
 }
 
 Supervisor::~Supervisor() {
-    for (auto& [n, p] : procs_) p->group->kill();
-    for (auto& [n, p] : procs_) {
-        bool gone = drain(*p->group);
+    for (auto& [v, p] : procs_) p->group->kill();
+    drain_all();
+    for (auto& [v, p] : procs_) {
         siginfo_t info{};
-        if (gone && p->pidfd) ::waitid(P_PIDFD, p->pidfd.get(), &info, WEXITED);
+        if (!p->populated && p->pidfd) ::waitid(P_PIDFD, p->pidfd.get(), &info, WEXITED);
         release(*p);
     }
 }
 
-void Supervisor::kill_leftovers() {
-    for (const auto& name : apps_.children()) {
-        if (auto g = apps_.child(name)) {
-            g->kill();
-            drain(*g);
+// One wait for every tree together, bounded by drain_wait in all.
+void Supervisor::drain_all() {
+    auto deadline = Clock::now() + settings_.drain_wait;
+    char buf[kInotifyBuffer];
+    for (;;) {
+        bool any = false;
+        for (auto& [v, p] : procs_) {
+            p->populated = p->group->events().populated;
+            any = any || p->populated;
         }
-        remove_tree(apps_, name);
-        ++leftovers_killed_;
+        auto left = left_until(deadline);
+        if (!any || left.count() == 0) return;
+        pollfd pfd{inotify_.get(), POLLIN, 0};
+        ::poll(&pfd, 1, int(left.count()));
+        while (::read(inotify_.get(), buf, sizeof(buf)) > 0) {}
     }
 }
 
-bool Supervisor::drain(const Cgroup& group) const {
-    Fd in(::inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
-    if (!in || ::inotify_add_watch(in.get(), fd_path(group.dir_fd(), "cgroup.events").c_str(), IN_MODIFY) < 0) return false;
-    auto deadline = std::chrono::steady_clock::now() + settings_.drain_wait;
-    char buf[kInotifyBuffer];
-    while (group.events().populated) {
-        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-        if (left.count() <= 0) return false;
-        pollfd pfd{in.get(), POLLIN, 0};
-        ::poll(&pfd, 1, int(left.count()));
-        while (::read(in.get(), buf, sizeof(buf)) > 0) {}
+// Killed now; poll() removes their cgroups once they are empty, so open() never waits.
+void Supervisor::kill_leftovers() {
+    for (const auto& name : apps_.children()) {
+        auto p = std::make_unique<Proc>();
+        p->handle = Handle{next_++};
+        p->name = name;
+        p->group = apps_.child(name);
+        p->leftover = true;
+        p->main_reaped = true;
+        p->requested = true;
+        p->state = State::Stopping;
+        if (!p->group) continue;
+        p->group->kill();
+        watch(*p);
+        p->populated = p->group->events().populated;
+        procs_.emplace(p->handle.v, std::move(p));
+        ++leftovers_killed_;
     }
-    return true;
 }
 
 void Supervisor::remove_tree(const Cgroup& parent, const std::string& name) const {
@@ -240,21 +364,35 @@ void Supervisor::remove_tree(const Cgroup& parent, const std::string& name) cons
 
 Supervisor::Proc* Supervisor::find(Handle h) const {
     auto it = procs_.find(h.v);
-    return it == procs_.end() ? nullptr : it->second.get();
+    return it == procs_.end() || it->second->leftover ? nullptr : it->second.get();
 }
 
-Launched Supervisor::launch(const LaunchSpec& spec) {
-    if (auto why = invalid(spec)) return {{}, *why};
+size_t Supervisor::live() const {
+    return size_t(std::count_if(procs_.begin(), procs_.end(), [](const auto& e) { return !e.second->leftover; }));
+}
+
+std::unique_ptr<Supervisor::Proc> Supervisor::new_proc(std::string& error) {
     auto p = std::make_unique<Proc>();
     for (;; ++next_) {
         p->name = kProcName + std::to_string(next_);
         p->group = apps_.make_child(p->name);
         if (p->group) break;
-        if (errno != EEXIST) return {{}, "cannot create cgroup " + apps_.path() + "/" + p->name + ": " + std::strerror(errno)};
+        if (errno != EEXIST) {
+            error = errno_text("cannot create cgroup " + apps_.path() + "/" + p->name);
+            return nullptr;
+        }
     }
     p->handle = Handle{next_++};
+    return p;
+}
+
+Launched Supervisor::launch(const LaunchSpec& spec) {
+    if (auto why = invalid(spec)) return {{}, *why};
+    std::string error;
+    auto p = new_proc(error);
+    if (!p) return {{}, error};
     p->outlives_main = spec.outlives_main;
-    p->grace = std::chrono::milliseconds(spec.stop_grace_ms);
+    p->grace = milliseconds(spec.stop_grace_ms);
     auto fail = [&](std::string why) -> Launched {
         release(*p);
         return {{}, std::move(why)};
@@ -262,9 +400,15 @@ Launched Supervisor::launch(const LaunchSpec& spec) {
     if (auto why = apply_limits(*p->group, spec.limits)) return fail(*why);
     if (!watch(*p)) return fail("cannot watch " + p->group->path());
     if (auto why = spawn(*p, spec)) return fail(*why);
-    if (!epoll_add(epoll_.get(), p->pidfd.get(), tag(p->handle.v, kTagPidfd))) return fail("cannot watch the pidfd");
     Handle h = p->handle;
+    bool watched = epoll_add(epoll_.get(), p->pidfd.get(), tag(h.v, kTagPidfd));
+    Proc& kept = *p;
     procs_.emplace(h.v, std::move(p));
+    if (!watched) {
+        std::string why = errno_text("cannot watch the pidfd");
+        abandon(kept);
+        return {{}, why};
+    }
     return {h, {}};
 }
 
@@ -280,61 +424,76 @@ bool Supervisor::watch(Proc& p) {
 }
 
 std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
-    // App ends of the channels first go above every target fd, so placing them never overwrites one another.
-    int first_free = kFirstChannelFd + int(spec.channels.size());
+    // The fds the app gets are first placed above every target number, so no dup2 overwrites another.
+    int report_fd = kFirstChannelFd + int(spec.channels.size());
+    int high = report_fd + 1;
     std::vector<Fd> app_ends;
     for (const auto& c : spec.channels) {
         int type = (c.kind == ChannelKind::Stream ? SOCK_STREAM : SOCK_SEQPACKET) | SOCK_CLOEXEC;
         int sv[2];
-        if (::socketpair(AF_UNIX, type, 0, sv) != 0) return std::string("socketpair: ") + std::strerror(errno);
-        p.channels[c.name] = Fd(sv[0]);
-        Fd app(sv[1]);
-        app_ends.emplace_back(::fcntl(app.get(), F_DUPFD_CLOEXEC, first_free));
-        if (!app_ends.back()) return std::string("cannot place a channel: ") + std::strerror(errno);
+        if (::socketpair(AF_UNIX, type, 0, sv) != 0) return errno_text("socketpair");
+        Fd node(sv[0]), app(sv[1]);
+        if (::fcntl(node.get(), F_SETFL, O_NONBLOCK) != 0) return errno_text("cannot make a channel non-blocking");
+        p.channels[c.name] = std::move(node);
+        app_ends.emplace_back(::fcntl(app.get(), F_DUPFD_CLOEXEC, high));
+        if (!app_ends.back()) return errno_text("cannot place a channel");
     }
     Fd log;
     if (!spec.log.empty()) {
         Fd opened(::open(spec.log.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, kLogMode));
-        if (!opened) return "cannot open the log " + spec.log + ": " + std::strerror(errno);
-        log.reset(::fcntl(opened.get(), F_DUPFD_CLOEXEC, first_free));
-        if (!log) return std::string("cannot place the log: ") + std::strerror(errno);
+        if (!opened) return errno_text("cannot open the log " + spec.log);
+        log.reset(::fcntl(opened.get(), F_DUPFD_CLOEXEC, high));
+        if (!log) return errno_text("cannot place the log");
     }
+    int pipe_fds[2];
+    if (::pipe2(pipe_fds, O_CLOEXEC) != 0) return errno_text("pipe");
+    Fd report_read(pipe_fds[0]), report_write_low(pipe_fds[1]);
+    Fd report_write(::fcntl(report_write_low.get(), F_DUPFD_CLOEXEC, high));
+    report_write_low.reset();
+    if (!report_write) return errno_text("cannot place the report pipe");
 
-    SpawnSetup s;
-    if (!spec.cwd.empty()) posix_spawn_file_actions_addchdir_np(&s.actions, spec.cwd.c_str());
-    posix_spawn_file_actions_addopen(&s.actions, STDIN_FILENO, kDevNull, O_RDONLY, 0);
-    if (log) {
-        posix_spawn_file_actions_adddup2(&s.actions, log.get(), STDOUT_FILENO);
-        posix_spawn_file_actions_adddup2(&s.actions, log.get(), STDERR_FILENO);
-    }
-    for (size_t i = 0; i < app_ends.size(); ++i) {
-        posix_spawn_file_actions_adddup2(&s.actions, app_ends[i].get(), kFirstChannelFd + int(i));
-    }
-    posix_spawn_file_actions_addclosefrom_np(&s.actions, first_free);
-
-    sigset_t none, all;
-    sigemptyset(&none);
-    sigfillset(&all);
-    sigdelset(&all, SIGKILL);
-    sigdelset(&all, SIGSTOP);
-    posix_spawnattr_setsigmask(&s.attr, &none);
-    posix_spawnattr_setsigdefault(&s.attr, &all);
-    posix_spawnattr_setcgroup_np(&s.attr, p.group->dir_fd());
-    posix_spawnattr_setflags(&s.attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSID | POSIX_SPAWN_SETCGROUP);
+    SpawnPlan plan;
+    plan_spawn(plan, spec, app_ends, log, report_write, report_fd, p.group->dir_fd());
+    if (plan.rc != 0) return std::string("cannot prepare the launch: ") + std::strerror(plan.rc);
 
     auto env = build_environment(spec, current_environment());
+    stash_preload(env);
+    std::vector<std::string> args = {settings_.launcher, std::to_string(report_fd)};
+    args.insert(args.end(), spec.argv.begin(), spec.argv.end());
     std::vector<char*> argv, envp;
-    for (const auto& a : spec.argv) argv.push_back(const_cast<char*>(a.c_str()));
+    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
     for (const auto& e : env) envp.push_back(const_cast<char*>(e.c_str()));
     envp.push_back(nullptr);
 
     int pidfd = -1;
-    int rc = pidfd_spawnp(&pidfd, argv[0], &s.actions, &s.attr, argv.data(), envp.data());
-    if (rc != 0) return "cannot launch " + spec.argv[0] + ": " + std::strerror(rc);
+    int rc = pidfd_spawn(&pidfd, settings_.launcher.c_str(), &plan.actions, &plan.attr, argv.data(), envp.data());
+    if (rc != 0) return "cannot run " + settings_.launcher + ": " + std::strerror(rc);
     p.pidfd.reset(pidfd);
     p.pid = pidfd_getpid(pidfd);
-    return std::nullopt;
+    report_write.reset();
+    auto why = read_report(report_read.get(), settings_.launch_wait);
+    if (why) {
+        // davinci-launch exits right after reporting; one that never answered is killed.
+        p.group->kill();
+        siginfo_t info{};
+        ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED);
+        p.pidfd.reset();
+    }
+    return why;
+}
+
+// After a launch that cannot be watched: killed and reaped now, its cgroup removed by poll() once empty.
+void Supervisor::abandon(Proc& p) {
+    p.group->kill();
+    siginfo_t info{};
+    ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED);
+    p.pidfd.reset();
+    p.main_reaped = true;
+    p.leftover = true;
+    p.requested = true;
+    p.state = State::Stopping;
+    p.channels.clear();
 }
 
 bool Supervisor::pause(Handle h) {
@@ -344,7 +503,8 @@ bool Supervisor::pause(Handle h) {
     p->state = State::Pausing;
     if (p->group->events().frozen) {
         p->state = State::Paused;
-        notify({h, Event::Kind::Paused});
+        if (!p->paused_reported) notify({h, Event::Kind::Paused});
+        p->paused_reported = true;
     }
     return true;
 }
@@ -356,7 +516,8 @@ bool Supervisor::resume(Handle h) {
     p->state = State::Resuming;
     if (!p->group->events().frozen) {
         p->state = State::Running;
-        notify({h, Event::Kind::Resumed});
+        if (p->paused_reported) notify({h, Event::Kind::Resumed});
+        p->paused_reported = false;
     }
     return true;
 }
@@ -366,28 +527,31 @@ bool Supervisor::stop(Handle h) {
     return p && stop(h, p->grace);
 }
 
-bool Supervisor::stop(Handle h, std::chrono::milliseconds grace) {
+bool Supervisor::stop(Handle h, milliseconds grace) {
     Proc* p = find(h);
     if (!p) return false;
     p->requested = true;
     if (p->state != State::Stopping) begin_stop(*p, grace);
+    else if (grace.count() <= 0) p->group->kill();
+    else if (!p->timer || Clock::now() + grace < p->deadline) arm_grace(*p, grace);
     return true;
 }
 
 bool Supervisor::kill(Handle h) {
     Proc* p = find(h);
-    if (!p) return false;
+    if (!p || !p->group->kill()) return false;
     p->requested = true;
     p->state = State::Stopping;
-    return p->group->kill();
+    return true;
 }
 
-bool Supervisor::set_limits(Handle h, const Limits& limits) {
+std::optional<std::string> Supervisor::set_limits(Handle h, const Limits& limits) {
     Proc* p = find(h);
-    return p && !apply_limits(*p->group, limits);
+    if (!p) return "no such process tree";
+    return apply_limits(*p->group, limits);
 }
 
-void Supervisor::begin_stop(Proc& p, std::chrono::milliseconds grace) {
+void Supervisor::begin_stop(Proc& p, milliseconds grace) {
     bool was_frozen = p.state == State::Paused || p.state == State::Pausing;
     p.state = State::Stopping;
     // A handler for SIGTERM cannot run while the tree is frozen.
@@ -397,34 +561,42 @@ void Supervisor::begin_stop(Proc& p, std::chrono::milliseconds grace) {
         return;
     }
     signal_tree(p, SIGTERM);
-    p.timer.reset(::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC));
+    if (!arm_grace(p, grace)) p.group->kill();
+}
+
+bool Supervisor::arm_grace(Proc& p, milliseconds grace) {
+    if (!p.timer) {
+        p.timer.reset(::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC));
+        if (!p.timer || !epoll_add(epoll_.get(), p.timer.get(), tag(p.handle.v, kTagTimer))) return false;
+    }
+    p.deadline = Clock::now() + grace;
     itimerspec when{};
     auto secs = std::chrono::duration_cast<std::chrono::seconds>(grace);
     when.it_value.tv_sec = secs.count();
     when.it_value.tv_nsec = std::chrono::duration_cast<std::chrono::nanoseconds>(grace - secs).count();
-    if (!p.timer || ::timerfd_settime(p.timer.get(), 0, &when, nullptr) != 0 ||
-        !epoll_add(epoll_.get(), p.timer.get(), tag(p.handle.v, kTagTimer))) {
-        p.group->kill();
-    }
+    return ::timerfd_settime(p.timer.get(), 0, &when, nullptr) == 0;
 }
 
-// Signals by pidfd, after checking the process is still in the tree, so a recycled pid is never hit.
+// Signals by pidfd after checking the process is in the tree, then wakes it with SIGCONT, as systemd does.
 void Supervisor::signal_tree(Proc& p, int sig) {
     std::set<pid_t> done;
     for (int pass = 0; pass < kSignalPasses; ++pass) {
         bool any = false;
-        for (pid_t pid : p.group->procs()) {
+        for (pid_t pid : p.group->procs_below()) {
             if (!done.insert(pid).second) continue;
             any = true;
             Fd fd(::pidfd_open(pid, 0));
             if (!fd || !in_cgroup(pid, p.group->path())) continue;
-            if (::pidfd_send_signal(fd.get(), 0, nullptr, 0) == 0) ::pidfd_send_signal(fd.get(), sig, nullptr, 0);
+            ::pidfd_send_signal(fd.get(), sig, nullptr, 0);
+            ::pidfd_send_signal(fd.get(), SIGCONT, nullptr, 0);
         }
         if (!any) return;
     }
 }
 
 void Supervisor::on_grace_over(Proc& p) {
+    uint64_t expirations;
+    [[maybe_unused]] ssize_t n = ::read(p.timer.get(), &expirations, sizeof(expirations));
     if (p.populated) p.group->kill();
 }
 
@@ -435,13 +607,18 @@ void Supervisor::notify(Event ev) {
 }
 
 void Supervisor::poll(int timeout_ms, std::vector<Event>& out) {
+    // Events from pause() and resume() happened first.
+    bool had_pending = !pending_.empty();
+    out.insert(out.end(), pending_.begin(), pending_.end());
+    pending_.clear();
     epoll_event evs[kMaxEpollEvents];
-    int n = ::epoll_wait(epoll_.get(), evs, kMaxEpollEvents, pending_.empty() ? timeout_ms : 0);
+    int n = ::epoll_wait(epoll_.get(), evs, kMaxEpollEvents, had_pending ? 0 : timeout_ms);
     std::vector<uint64_t> changed;
     for (int i = 0; i < n; ++i) {
         uint64_t data = evs[i].data.u64;
-        uint64_t source = data & ((1u << kTagBits) - 1);
-        Proc* p = find(Handle{data >> kTagBits});
+        uint64_t source = data & ((uint64_t(1) << kTagBits) - 1);
+        auto it = procs_.find(data >> kTagBits);
+        Proc* p = it == procs_.end() ? nullptr : it->second.get();
         if (source == kTagInotify) read_inotify(changed);
         else if (source == kTagWake) {
             uint64_t count;
@@ -449,14 +626,12 @@ void Supervisor::poll(int timeout_ms, std::vector<Event>& out) {
         } else if (p && source == kTagPidfd) on_pidfd(*p, out);
         else if (p && source == kTagTimer) on_grace_over(*p);
     }
-    out.insert(out.end(), pending_.begin(), pending_.end());
-    pending_.clear();
     for (uint64_t v : changed) {
-        if (Proc* p = find(Handle{v})) on_cgroup_change(*p, out);
+        if (auto it = procs_.find(v); it != procs_.end()) on_cgroup_change(*it->second, out);
     }
     std::vector<uint64_t> done;
     for (auto& [v, p] : procs_) {
-        if (ended(*p)) done.push_back(v);
+        if (p->main_reaped && !p->populated) done.push_back(v);
     }
     for (uint64_t v : done) {
         finish(*procs_[v], out);
@@ -466,56 +641,74 @@ void Supervisor::poll(int timeout_ms, std::vector<Event>& out) {
 
 void Supervisor::read_inotify(std::vector<uint64_t>& changed) {
     alignas(inotify_event) char buf[kInotifyBuffer];
+    auto mark = [&](uint64_t v) {
+        if (std::find(changed.begin(), changed.end(), v) == changed.end()) changed.push_back(v);
+    };
     for (;;) {
         ssize_t n = ::read(inotify_.get(), buf, sizeof(buf));
         if (n <= 0) return;
         for (char* at = buf; at < buf + n;) {
             auto* ev = reinterpret_cast<inotify_event*>(at);
-            if (auto it = watches_.find(ev->wd); it != watches_.end()) {
-                if (std::find(changed.begin(), changed.end(), it->second) == changed.end()) changed.push_back(it->second);
-                if (ev->mask & IN_IGNORED) watches_.erase(it);
-            }
             at += sizeof(inotify_event) + ev->len;
+            // A full queue drops events, so every tree is read again.
+            if (ev->mask & IN_Q_OVERFLOW) {
+                for (auto& [v, p] : procs_) mark(v);
+                continue;
+            }
+            auto it = watches_.find(ev->wd);
+            if (it == watches_.end()) continue;
+            mark(it->second);
+            if (ev->mask & IN_IGNORED) watches_.erase(it);
         }
     }
 }
 
 void Supervisor::on_pidfd(Proc& p, std::vector<Event>& out) {
     siginfo_t info{};
-    if (::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED | WNOHANG) != 0 || info.si_pid == 0) return;
+    int rc = ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED | WNOHANG);
+    if (rc != 0 && errno != ECHILD) return;
+    if (rc == 0 && info.si_pid == 0) return;
+    // ECHILD: something else in the node reaped it, or SIGCHLD is ignored.
+    p.status = rc == 0 ? status_of(info) : ExitStatus{0, 0, true};
     ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.pidfd.get(), nullptr);
     p.pidfd.reset();
     p.main_reaped = true;
-    p.status = status_of(info);
-    out.push_back({p.handle, Event::Kind::MainExited, p.status});
     p.populated = p.group->events().populated;
+    if (p.leftover) return;
+    out.push_back({p.handle, Event::Kind::MainExited, p.status});
     if (!p.outlives_main && p.populated && p.state != State::Stopping) begin_stop(p, p.grace);
 }
 
 void Supervisor::on_cgroup_change(Proc& p, std::vector<Event>& out) {
     auto ev = p.group->events();
     p.populated = ev.populated;
+    if (p.leftover) return;
     if (p.state == State::Pausing && ev.frozen) {
         p.state = State::Paused;
-        out.push_back({p.handle, Event::Kind::Paused});
+        if (!p.paused_reported) out.push_back({p.handle, Event::Kind::Paused});
+        p.paused_reported = true;
     } else if (p.state == State::Resuming && !ev.frozen) {
         p.state = State::Running;
-        out.push_back({p.handle, Event::Kind::Resumed});
+        if (p.paused_reported) out.push_back({p.handle, Event::Kind::Resumed});
+        p.paused_reported = false;
     }
-    uint64_t oom = p.group->keyed("memory.events", "oom_kill").value_or(p.oom_kills);
-    if (oom > p.oom_kills) {
-        p.oom_kills = oom;
-        out.push_back({p.handle, Event::Kind::OutOfMemory, {}, false, oom});
-    }
+    check_oom(p, out);
 }
 
-bool Supervisor::ended(const Proc& p) const {
-    return p.main_reaped && !p.populated;
+void Supervisor::check_oom(Proc& p, std::vector<Event>& out) {
+    uint64_t oom = p.group->keyed("memory.events", "oom_kill").value_or(p.oom_kills);
+    if (oom <= p.oom_kills) return;
+    p.oom_kills = oom;
+    out.push_back({p.handle, Event::Kind::OutOfMemory, {}, false, oom});
 }
 
 void Supervisor::finish(Proc& p, std::vector<Event>& out) {
     p.state = State::Ended;
-    out.push_back({p.handle, Event::Kind::Ended, p.status, p.requested, p.oom_kills});
+    if (!p.leftover) {
+        // The kill may end the tree before memory.events reports it.
+        check_oom(p, out);
+        out.push_back({p.handle, Event::Kind::Ended, p.status, p.requested, p.oom_kills});
+    }
     release(p);
 }
 

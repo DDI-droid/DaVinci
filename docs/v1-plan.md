@@ -633,14 +633,18 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M9 Agent code.** The world in shared memory; one agent process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
 - [~] **M10 DaVinciProcess.** Launch specs; cgroup and pidfd supervision; pause and resume through the freezer; environment, preload and channel primitives; a wlroots compositor per app (xdg-shell, keyboard, pointer, relative pointer and locking, tablet-v2 pen, text-input-v3, dmabuf and shm buffers, Xwayland); app frames into M8 surfaces; input from M7; gamepads through uhid; the Vulkan hook layer rewritten.
   - Supervisor built (`node/include/davinci/process`; survey in the session scratchpad, survey-process.md). The node
-    takes over a cgroup systemd delegates to it, keeps itself in a `node` leaf and starts each tree straight into its
-    own cgroup under `apps` with glibc 2.39's `pidfd_spawnp` (CLONE_INTO_CGROUP). A tree is tracked by its pidfd and
-    `cgroup.events`. Stop is SIGTERM to every process, then `cgroup.kill` after the spec's grace. Pause and resume
-    write `cgroup.freeze` and report once `cgroup.events` agrees. Limits: memory.max and high, cpu.max and weight,
-    pids.max; OOM kills are reported. A launch spec carries argv, environment sets and unsets, working directory, log,
-    preloads (a library through LD_PRELOAD; a Vulkan layer added to the loader's search path and enable list, never
-    replacing the user's) and channels (socket pairs; the app reads each fd number from a variable). Trees an earlier
-    run left are killed at start. Tests run real trees in a delegated cgroup (CI job `process`).
+    takes over a cgroup systemd delegates to it (checked by systemd's delegate attribute, one node per cgroup through
+    a lock), keeps itself in a `node` leaf and starts each tree straight into its own cgroup under `apps` with glibc
+    2.39's `pidfd_spawn` (CLONE_INTO_CGROUP). `davinci-launch` then gives the tree its own user, mount and cgroup
+    namespaces, with its own cgroup2 view, and becomes the app. A tree is tracked by its pidfd and `cgroup.events`.
+    Stop is SIGTERM and SIGCONT to every process, then `cgroup.kill` after the spec's grace. Pause and resume write
+    `cgroup.freeze` and report once `cgroup.events` agrees. Limits: memory.max (with swap closed) and high, cpu.max
+    and weight, pids.max; OOM kills are reported. A launch spec carries argv (looked up in the app's PATH),
+    environment sets and unsets, working directory, log, preloads (a library through LD_PRELOAD; a Vulkan layer added
+    to the loader's search path and enable list, never replacing the user's) and channels (socket pairs, non-blocking
+    on the node's side; the app reads each fd number from a variable). Trees an earlier run left are killed at start
+    and removed without waiting. Tests run real trees in a delegated cgroup, also under ASan and UBSan (CI job
+    `process`). Review fixes: scratchpad review/review-process.md.
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
 ### iOS repo

@@ -9,7 +9,7 @@ namespace dv::process {
 
 // Caps on a process tree; zero leaves a resource unlimited.
 struct Limits {
-    uint64_t memory_max = 0;  // bytes; past it the kernel's OOM killer acts inside the tree
+    uint64_t memory_max = 0;  // bytes of memory and swap together; past it the OOM killer acts inside the tree
     uint64_t memory_high = 0; // bytes; past it the tree is throttled, never killed
     double cpus = 0;          // CPU time as a number of whole CPUs, such as 1.5
     uint32_t cpu_weight = 0;  // share against the other trees, 1 to 10000
@@ -36,7 +36,7 @@ struct Preload {
 };
 
 struct LaunchSpec {
-    std::vector<std::string> argv;  // argv[0] is looked up in PATH
+    std::vector<std::string> argv;  // argv[0] is looked up in the app's own PATH
     std::vector<std::string> env;   // "NAME=value" sets and "NAME" unsets, over the node's environment
     std::string cwd;                // empty: the node's
     std::string log;                // stdout and stderr appended here; empty: the node's
@@ -51,12 +51,15 @@ struct LaunchSpec {
 constexpr int kFirstChannelFd = 3;
 constexpr uint32_t kCpuWeightMax = 10000;
 constexpr uint64_t kCpuPeriodUs = 100000;
+// The kernel's smallest cpu.max quota is 1 ms, a hundredth of the period.
+constexpr double kMinCpus = 0.01;
+constexpr double kMaxCpus = 65536;
 
-// Why a spec cannot launch, or nothing.
+// Why a spec or a set of limits cannot be applied, or nothing.
 std::optional<std::string> invalid(const LaunchSpec& spec);
+std::optional<std::string> invalid(const Limits& limits);
 
-// The app's environment: base, then spec.env, then the variables preloads and channels add.
-// Layers and libraries are appended to what the base or spec already set, never replacing it.
+// The app's environment: base, then spec.env, then what preloads and channels add, appended and never replacing.
 std::vector<std::string> build_environment(const LaunchSpec& spec, const std::vector<std::string>& base);
 
 // The node's own environment, as "NAME=value" entries.

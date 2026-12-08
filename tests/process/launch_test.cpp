@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "davinci/process/launch.hpp"
 
@@ -35,6 +37,28 @@ TEST_CASE("process: a spec needs a program, named channels with variables, and l
     CHECK(invalid(s));
 }
 
+TEST_CASE("process: channels may not share a variable or take one a preload writes") {
+    LaunchSpec s;
+    s.argv = {"true"};
+    s.channels = {{"a", "SAME_FD"}, {"b", "SAME_FD"}};
+    CHECK(invalid(s));
+    for (const char* v : {"LD_PRELOAD", "VK_LAYER_PATH", "VK_ADD_LAYER_PATH", "VK_LOADER_LAYERS_ENABLE"}) {
+        s.channels = {{"a", v}};
+        CHECK(invalid(s));
+    }
+}
+
+TEST_CASE("process: CPU limits are finite and within what cpu.max takes") {
+    Limits l;
+    CHECK_FALSE(invalid(l));
+    for (double cpus : {0.001, -1.0, kMaxCpus * 2, std::nan(""), std::numeric_limits<double>::infinity()}) {
+        l.cpus = cpus;
+        CHECK(invalid(l));
+    }
+    l.cpus = kMinCpus;
+    CHECK_FALSE(invalid(l));
+}
+
 TEST_CASE("process: the environment is the node's, then the spec's sets and unsets") {
     LaunchSpec s;
     s.argv = {"true"};
@@ -59,6 +83,12 @@ TEST_CASE("process: preloads add to what is set and never replace it") {
         auto e = build_environment(s, {"VK_LAYER_PATH=/user/layers"});
         CHECK(has(e, "VK_LAYER_PATH=/user/layers:/l/dv.json"));
         CHECK_FALSE(names(e, "VK_ADD_LAYER_PATH"));
+    }
+
+    SUBCASE("an empty replaced search path stays empty, so the loader's own paths still count") {
+        auto e = build_environment(s, {"VK_LAYER_PATH="});
+        CHECK(has(e, "VK_LAYER_PATH="));
+        CHECK(has(e, "VK_ADD_LAYER_PATH=/l/dv.json"));
     }
 }
 

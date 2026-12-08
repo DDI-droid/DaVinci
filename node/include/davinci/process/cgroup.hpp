@@ -23,8 +23,8 @@ class Cgroup {
 public:
     // Opens an existing cgroup by its absolute path in the hierarchy ("/" is the root).
     static std::optional<Cgroup> open(const std::string& path);
-    // The calling process's own cgroup, from /proc/self/cgroup.
-    static std::optional<std::string> own_path();
+    // The cgroup a process is in, from /proc/<pid>/cgroup; 0 means the caller.
+    static std::optional<std::string> of(pid_t pid = 0);
     // True when /sys/fs/cgroup is a cgroup v2 mount.
     static bool unified();
 
@@ -42,11 +42,18 @@ public:
     std::optional<std::string> read(const char* file) const;
     bool has(const char* file) const;
 
-    // Controllers this cgroup may hand to its children, and those it does.
+    // True when systemd delegated this cgroup: its user.delegate or trusted.delegate attribute is set.
+    bool delegated() const;
+    // An exclusive lock that lasts as long as this object; false while another holder has it.
+    bool lock() const;
+
+    // Controllers this cgroup may hand to its children.
     std::vector<std::string> controllers() const;
     bool enable_for_children(const std::vector<std::string>& controllers) const;
 
     std::vector<pid_t> procs() const;
+    // Processes here and in every cgroup below.
+    std::vector<pid_t> procs_below() const;
     bool move_in(pid_t pid) const;
 
     CgroupEvents events() const;
