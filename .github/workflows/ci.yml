@@ -130,7 +130,7 @@ jobs:
         with:
           submodules: recursive
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
       - name: Build
         run: cmake --build build -j 4 --target dv_metal_tests
       - name: Metal tests

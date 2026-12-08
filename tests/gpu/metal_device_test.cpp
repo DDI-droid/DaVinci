@@ -11,5 +11,5 @@ TEST_CASE("metal: the device takes Metal source, its clip-space y grows upward, 
     CHECK_FALSE(d->clip_y_down());
     uint32_t always = kFeatureCompute | kFeatureIndirect | kFeatureDepth | kFeaturePersistent;
     CHECK((d->features() & always) == always);
-    CHECK_FALSE(d->features() & kFeatureTextureSource);
+    CHECK((d->features() & kFeatureTextureSource) == 0);
 }

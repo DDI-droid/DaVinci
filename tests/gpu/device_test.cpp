@@ -248,8 +248,13 @@ TEST_CASE("device: an element's persistent buffer and texture start zeroed") {
     field.kind = Kind::Texture;
     field.origin = Origin::Persistent;
     field.extent = {false, float(kOddWidth), float(kOddHeight)};
+    // A pass that keeps the texture, so it is made as an attachment; no shaders run.
+    Pass keep;
+    keep.name = "keep";
+    keep.color = {{1, Load::Keep, {}}};
     Description kept;
     kept.resources = {counter, field};
+    kept.passes = {keep};
     REQUIRE(validate(kept).empty());
     Hash128 h = put(*w, kept);
     Id id = w->create(lib.root());
