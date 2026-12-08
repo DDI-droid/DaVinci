@@ -5,6 +5,7 @@
 
 #include <csignal>
 #include <filesystem>
+#include <map>
 #include <random>
 
 #include "davinci/bytes.hpp"
@@ -71,6 +72,31 @@ size_t unreadable(Packs& p, const std::vector<std::vector<std::byte>>& all) {
     size_t n = 0;
     for (auto& b : all) n += !reads_back(p, b);
     return n;
+}
+
+void append_bytes(const std::filesystem::path& f, size_t n) {
+    std::FILE* out = std::fopen(f.c_str(), "ab");
+    for (size_t i = 0; i < n; ++i) std::fputc(0x7F, out);
+    std::fclose(out);
+}
+
+// A payload as an older board kept it: one file named by its hash.
+std::string write_loose(const std::string& dir, const std::vector<std::byte>& b) {
+    std::filesystem::create_directories(dir + "/payloads");
+    Hash128 h = hash_of(b);
+    char name[40];
+    std::snprintf(name, sizeof(name), "%016llx%016llx", (unsigned long long)h.hi, (unsigned long long)h.lo);
+    std::string path = dir + "/payloads/" + name;
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    std::fwrite(b.data(), 1, b.size(), f);
+    std::fclose(f);
+    return path;
+}
+
+std::map<std::string, uintmax_t> files_and_sizes(const std::string& dir) {
+    std::map<std::string, uintmax_t> out;
+    for (auto& f : std::filesystem::directory_iterator(dir + "/payloads")) out[f.path().filename().string()] = f.file_size();
+    return out;
 }
 
 size_t temp_files(const std::string& dir) {
@@ -141,7 +167,7 @@ TEST_CASE("packs: payloads come back after a reopen; an extension is kept as onl
     CHECK(reads_back(*p, other));
     std::vector<std::byte> got;
     CHECK(!p->get(Hash128{1, 2}, got));
-    CHECK(save::load_payload(dir.path, hash_of(other), got));
+    CHECK(save::payload_reader(dir.path)(hash_of(other), got));
 }
 
 TEST_CASE("packs: a stop mid-append leaves a torn record that open cuts off; what was synced before it reads back") {
@@ -343,19 +369,58 @@ TEST_CASE("packs: a rewrite whose write fails deletes nothing, leaves no files b
 
 TEST_CASE("packs: loose payload files from an older board are packed on open") {
     PackDir dir;
-    std::filesystem::create_directories(dir.path + "/payloads");
     std::vector<std::byte> b = bytes_of(77, 11);
-    Hash128 h = hash_of(b);
-    char name[40];
-    std::snprintf(name, sizeof(name), "%016llx%016llx", (unsigned long long)h.hi, (unsigned long long)h.lo);
-    {
-        std::FILE* f = std::fopen((dir.path + "/payloads/" + name).c_str(), "wb");
-        std::fwrite(b.data(), 1, b.size(), f);
-        std::fclose(f);
-    }
+    std::string loose = write_loose(dir.path, b);
     auto p = Packs::open(dir.path);
     CHECK(reads_back(*p, b));
-    CHECK(!std::filesystem::exists(dir.path + "/payloads/" + name));
+    CHECK(!std::filesystem::exists(loose));
+}
+
+TEST_CASE("packs: a payload reader opens the board's packs once, holds them, and never changes a file") {
+    PackDir dir;
+    std::vector<std::byte> a = bytes_of(300, 1), b = bytes_of(90, 2);
+    {
+        auto p = Packs::open(dir.path);
+        REQUIRE(p->append(hash_of(a), a));
+        REQUIRE(p->sync());
+    }
+    append_bytes(packs_in(dir.path).front(), 100);
+    write_loose(dir.path, b);
+    append_bytes(dir.path + "/payloads/pack-00000009.idx.tmp", 10);
+    auto before = files_and_sizes(dir.path);
+    auto read = save::payload_reader(dir.path);
+    std::vector<std::byte> got;
+    for (int k = 0; k < 3; ++k) {
+        CHECK((read(hash_of(a), got) && got == a));
+        CHECK((read(hash_of(b), got) && got == b));
+    }
+    CHECK(files_and_sizes(dir.path) == before);
+    std::filesystem::remove_all(dir.path + "/payloads");
+    CHECK((read(hash_of(a), got) && got == a));
+}
+
+TEST_CASE("packs: a saver's open after a reader shares the reader's store and finishes what a stop left") {
+    PackDir dir;
+    std::vector<std::byte> a = bytes_of(300, 3), b = bytes_of(90, 4), c = bytes_of(120, 5);
+    {
+        auto p = Packs::open(dir.path);
+        REQUIRE(p->append(hash_of(a), a));
+        REQUIRE(p->sync());
+    }
+    append_bytes(packs_in(dir.path).front(), 100);
+    std::string loose = write_loose(dir.path, b);
+    append_bytes(dir.path + "/payloads/pack-00000009.idx.tmp", 10);
+    auto read = save::payload_reader(dir.path);
+    auto p = Packs::open(dir.path);
+    REQUIRE(p->notes.size() == 2);
+    CHECK(p->notes[0].find("100 bytes after its last whole record were cut off") != std::string::npos);
+    CHECK(p->notes[1].find("1 loose payload files were packed") != std::string::npos);
+    CHECK(!std::filesystem::exists(loose));
+    CHECK(temp_files(dir.path) == 0);
+    REQUIRE(p->append(hash_of(c), c));
+    REQUIRE(p->sync());
+    std::vector<std::byte> got;
+    for (auto* bytes : {&a, &b, &c}) CHECK((read(hash_of(*bytes), got) && got == *bytes));
 }
 
 TEST_CASE("packs: collection while saving keeps every payload the board names and frees the rest") {
@@ -387,7 +452,7 @@ TEST_CASE("packs: collection while saving keeps every payload the board names an
     for (Id id : ids)
         if (const packtest::Shape* s = w->get<packtest::Shape>(id)) {
             ++named;
-            CHECK(save::load_payload(dir.path, s->outline, got));
+            CHECK(save::payload_reader(dir.path)(s->outline, got));
         }
     CHECK(named > 10);
 }

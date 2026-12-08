@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -25,7 +26,9 @@ struct PackConfig {
 
 class Packs {
 public:
-    // The store for dir: one per directory in a process, shared by its saver and its readers.
+    // The store for dir as it is on disk, one per directory in a process; reading it never changes a file.
+    static std::shared_ptr<Packs> view(const std::string& dir);
+    // The same store readied for its one writer: what a stop left is finished, and a torn tail cut off.
     static std::shared_ptr<Packs> open(const std::string& dir, const PackConfig& cfg = {});
     ~Packs();
     Packs(const Packs&) = delete;
@@ -63,9 +66,23 @@ public:
     };
 
 private:
-    Packs(std::string dir, const PackConfig& cfg);
-    void load();
-    bool resume_pack(uint32_t id);
+    // What a stop left that only the writer removes.
+    struct Leftovers {
+        std::vector<std::string> temps;
+        std::vector<uint32_t> stale_indexes, replaced, headless, unreadable;
+    };
+    explicit Packs(std::string dir);
+    void read_dir();
+    void read_unsealed(uint32_t id);
+    bool begin_writing(const PackConfig& cfg);
+    void remove_leftovers();
+    bool resume_unsealed();
+    bool resume(const std::shared_ptr<Pack>& found);
+    bool cut_tail(Pack& p);
+    void pack_loose();
+    bool read_loose(Hash128 h, std::vector<std::byte>& out);
+    std::string loose_path(Hash128 h) const;
+    bool writable();
     bool start_pack();
     bool seal();
     bool find(Hash128 h, std::shared_ptr<Pack>& pack, Loc& loc);
@@ -79,6 +96,10 @@ private:
     std::unordered_map<Hash128, Loc, Hash128Hash> active_index_;
     uint32_t next_id_ = 1;
     bool unsynced_ = false, new_file_ = false;
+    std::mutex begin_m_;
+    std::atomic<bool> writing_{false};
+    Leftovers left_;
+    std::unordered_set<Hash128, Hash128Hash> loose_;
 };
 
 } // namespace dv::save

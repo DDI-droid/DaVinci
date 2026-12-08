@@ -26,7 +26,10 @@ constexpr uint32_t kFormat = 1;
 constexpr size_t kPackHeader = 16;
 // A record: CRC32C of the rest, length of the rest, hash, base (zero for a whole payload), then its bytes.
 constexpr size_t kRecordHeader = 40;
-constexpr size_t kRecordFields = kRecordHeader - 8;
+// The CRC32C and the length, which counts the rest of the record.
+constexpr size_t kRecordPrefix = 8;
+constexpr size_t kLengthAt = 4;
+constexpr size_t kRecordFields = kRecordHeader - kRecordPrefix;
 // Bases followed when reading, whatever chain length the writer used.
 constexpr uint32_t kMaxChainRead = 4096;
 constexpr size_t kHexName = 32;
@@ -168,6 +171,60 @@ bool read_whole(const std::string& path, std::vector<std::byte>& out) {
     return ok;
 }
 
+bool valid_header(std::span<const std::byte> bytes, uint32_t id) {
+    uint32_t h[4] = {};
+    if (bytes.size() < kPackHeader) return false;
+    std::memcpy(h, bytes.data(), kPackHeader);
+    return h[0] == kPackMagic && h[1] == kFormat && h[2] == id;
+}
+
+// Index entries for a pack's whole records, in file order; returns where the last whole record ends.
+uint64_t index_records(std::span<const std::byte> bytes, std::vector<IndexEntry>& out) {
+    std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
+    uint64_t at = kPackHeader;
+    while (at + kRecordPrefix <= bytes.size()) {
+        uint32_t len;
+        std::memcpy(&len, bytes.data() + at + kLengthAt, sizeof(len));
+        Hash128 h, base;
+        std::span<const std::byte> data;
+        if (at + kRecordPrefix + len > bytes.size() || !parse_record(bytes.subspan(at, kRecordPrefix + size_t(len)), h, base, data)) break;
+        auto b = base ? depth.find(base) : depth.end();
+        uint32_t d = b == depth.end() ? 0 : b->second + 1;
+        depth[h] = d;
+        out.push_back({h.hi, h.lo, base.hi, base.lo, at, uint32_t(kRecordPrefix + len), d});
+        at += kRecordPrefix + len;
+    }
+    return at;
+}
+
+void sort_by_hash(std::vector<IndexEntry>& entries) {
+    std::sort(entries.begin(), entries.end(), [](const IndexEntry& a, const IndexEntry& b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); });
+}
+
+// What a board's payload directory holds, by name.
+struct Listing {
+    std::set<uint32_t> data, index;
+    std::vector<std::string> temps;
+    std::vector<Hash128> loose;
+};
+
+Listing list_payloads(const std::string& pdir) {
+    Listing l;
+    DIR* d = opendir(pdir.c_str());
+    if (!d) return l;
+    while (dirent* e = readdir(d)) {
+        std::string n = e->d_name;
+        uint32_t id = 0;
+        Hash128 h;
+        if (n.ends_with(kTemp)) l.temps.push_back(n);
+        else if (parse_pack_name(n, ".dvp", id)) l.data.insert(id);
+        else if (parse_pack_name(n, ".idx", id)) l.index.insert(id);
+        else if (parse_hex_name(n, h)) l.loose.push_back(h);
+    }
+    closedir(d);
+    return l;
+}
+
 } // namespace
 
 struct Packs::Pack {
@@ -179,6 +236,8 @@ struct Packs::Pack {
     const IndexEntry* entries = nullptr;
     size_t count = 0;
     std::vector<uint32_t> sources;
+    // The index of a pack a stop left unsealed, read from its records.
+    std::vector<IndexEntry> owned;
 
     ~Pack() {
         if (map) munmap(map, map_len);
@@ -198,7 +257,7 @@ namespace {
 
 // The index of a pack's records, sorted by hash, naming the packs a rewrite replaces.
 std::vector<std::byte> index_file(uint32_t id, uint64_t data_len, std::vector<IndexEntry> entries, const std::vector<uint32_t>& sources) {
-    std::sort(entries.begin(), entries.end(), [](const IndexEntry& a, const IndexEntry& b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); });
+    sort_by_hash(entries);
     IndexHeader h{kIndexMagic, kFormat, id, uint32_t(entries.size()), data_len, uint32_t(sources.size()), 0};
     Writer w;
     w.put(h);
@@ -268,18 +327,24 @@ bool name_rewrite(const std::string& dir, const std::string& data_path, const st
 
 } // namespace
 
-std::shared_ptr<Packs> Packs::open(const std::string& dir, const PackConfig& cfg) {
+std::shared_ptr<Packs> Packs::view(const std::string& dir) {
     static std::mutex mu;
     static std::unordered_map<std::string, std::weak_ptr<Packs>> stores;
     std::lock_guard<std::mutex> g(mu);
     if (auto p = stores[dir].lock()) return p;
-    std::shared_ptr<Packs> p(new Packs(dir, cfg));
-    p->load();
+    std::shared_ptr<Packs> p(new Packs(dir));
+    p->read_dir();
     stores[dir] = p;
     return p;
 }
 
-Packs::Packs(std::string dir, const PackConfig& cfg) : dir_(std::move(dir)), cfg_(cfg) {}
+std::shared_ptr<Packs> Packs::open(const std::string& dir, const PackConfig& cfg) {
+    std::shared_ptr<Packs> p = view(dir);
+    p->begin_writing(cfg);
+    return p;
+}
+
+Packs::Packs(std::string dir) : dir_(std::move(dir)) {}
 
 Packs::~Packs() = default;
 
@@ -289,98 +354,161 @@ std::string Packs::path(uint32_t id, const char* ext) const {
     return dir_ + name;
 }
 
-// Sealed packs mapped, an interrupted rewrite finished, the pack being written cut back to whole records, loose files packed.
-void Packs::load() {
-    std::string pdir = dir_ + "/payloads";
-    std::set<uint32_t> data, index;
-    std::vector<std::string> loose;
-    if (DIR* d = opendir(pdir.c_str())) {
-        while (dirent* e = readdir(d)) {
-            std::string n = e->d_name;
-            uint32_t id = 0;
-            Hash128 h;
-            if (n.ends_with(kTemp)) ::unlink((pdir + "/" + n).c_str());
-            else if (parse_pack_name(n, ".dvp", id)) data.insert(id);
-            else if (parse_pack_name(n, ".idx", id)) index.insert(id);
-            else if (parse_hex_name(n, h)) loose.push_back(n);
-        }
-        closedir(d);
-    }
-    for (uint32_t id : index) {
-        auto p = data.count(id) ? open_sealed(path(id, "dvp"), path(id, "idx"), id) : nullptr;
+std::string Packs::loose_path(Hash128 h) const {
+    char name[kHexName + 1];
+    std::snprintf(name, sizeof(name), "%016" PRIx64 "%016" PRIx64, h.hi, h.lo);
+    return dir_ + "/payloads/" + name;
+}
+
+// Sealed packs through their index, unsealed ones through their whole records, leaving out what a named rewrite replaced; nothing is changed.
+void Packs::read_dir() {
+    Listing l = list_payloads(dir_ + "/payloads");
+    for (uint32_t id : l.index) {
+        auto p = l.data.count(id) ? open_sealed(path(id, "dvp"), path(id, "idx"), id) : nullptr;
         if (p) sealed_.push_back(p);
-        else ::unlink(path(id, "idx").c_str());
+        else left_.stale_indexes.push_back(id);
     }
     std::set<uint32_t> replaced;
     for (auto& p : sealed_)
         for (uint32_t s : p->sources)
-            if (data.count(s)) replaced.insert(s);
+            if (l.data.count(s)) replaced.insert(s);
     std::erase_if(sealed_, [&](const auto& p) { return replaced.count(p->id) != 0; });
-    for (uint32_t id : replaced) {
-        ::unlink(path(id, "idx").c_str());
-        ::unlink(path(id, "dvp").c_str());
-        data.erase(id);
-        notes.push_back("payload pack " + std::to_string(id) + " was replaced by a rewrite that finished before a stop; removed");
-    }
-    for (uint32_t id : data) next_id_ = std::max(next_id_, id + 1);
-    for (uint32_t id : index) next_id_ = std::max(next_id_, id + 1);
-    std::vector<uint32_t> unindexed;
-    for (uint32_t id : data)
-        if (std::none_of(sealed_.begin(), sealed_.end(), [&](const auto& p) { return p->id == id; })) unindexed.push_back(id);
-    for (uint32_t id : unindexed) {
-        active_.reset();
-        active_index_.clear();
-        if (!resume_pack(id)) continue;
-        if (id != unindexed.back()) seal();
-    }
-    std::vector<std::string> packed;
-    for (const std::string& n : loose) {
-        std::vector<std::byte> bytes;
-        Hash128 h;
-        parse_hex_name(n, h);
-        if (read_whole(pdir + "/" + n, bytes) && content_hash(bytes.data(), bytes.size()) == h && append(h, bytes)) packed.push_back(n);
-    }
-    if (!packed.empty() && sync()) {
-        for (const std::string& n : packed) ::unlink((pdir + "/" + n).c_str());
-        notes.push_back(std::to_string(packed.size()) + " loose payload files were packed");
-    }
+    left_.replaced.assign(replaced.begin(), replaced.end());
+    for (uint32_t id : l.data)
+        if (!replaced.count(id) && std::none_of(sealed_.begin(), sealed_.end(), [&](const auto& p) { return p->id == id; })) read_unsealed(id);
+    for (uint32_t id : l.data) next_id_ = std::max(next_id_, id + 1);
+    for (uint32_t id : l.index) next_id_ = std::max(next_id_, id + 1);
+    left_.temps = std::move(l.temps);
+    loose_.insert(l.loose.begin(), l.loose.end());
     std::sort(sealed_.begin(), sealed_.end(), [](const auto& a, const auto& b) { return a->id < b->id; });
 }
 
-// Opens an unsealed pack to append to, after its last whole record; a torn tail is cut off.
-bool Packs::resume_pack(uint32_t id) {
+// A pack a stop left unsealed, indexed in memory up to its last whole record.
+void Packs::read_unsealed(uint32_t id) {
     std::vector<std::byte> bytes;
-    if (!read_whole(path(id, "dvp"), bytes)) return false;
-    uint32_t h[4] = {};
-    if (bytes.size() >= kPackHeader) std::memcpy(h, bytes.data(), kPackHeader);
-    if (h[0] != kPackMagic || h[1] != kFormat || h[2] != id) {
-        notes.push_back("payload pack " + std::to_string(id) + " has no valid header; set aside");
-        ::rename(path(id, "dvp").c_str(), (path(id, "dvp") + ".bad").c_str());
-        return false;
+    if (!read_whole(path(id, "dvp"), bytes)) {
+        left_.unreadable.push_back(id);
+        return;
+    }
+    if (!valid_header(bytes, id)) {
+        left_.headless.push_back(id);
+        return;
     }
     auto p = std::make_shared<Pack>();
     p->id = id;
-    uint64_t at = kPackHeader;
-    while (at + 8 <= bytes.size()) {
-        uint32_t len;
-        std::memcpy(&len, bytes.data() + at + 4, 4);
-        Hash128 hash, base;
-        std::span<const std::byte> payload;
-        if (at + 8 + len > bytes.size() || !parse_record(std::span<const std::byte>(bytes).subspan(at, 8 + size_t(len)), hash, base, payload)) break;
-        auto b = base ? active_index_.find(base) : active_index_.end();
-        uint32_t depth = b == active_index_.end() ? 0 : b->second.depth + 1;
-        active_index_[hash] = Loc{at, uint32_t(8 + len), depth, base};
-        at += 8 + len;
+    p->length = index_records(bytes, p->owned);
+    sort_by_hash(p->owned);
+    p->entries = p->owned.data();
+    p->count = p->owned.size();
+    p->fd = ::open(path(id, "dvp").c_str(), O_RDONLY | O_CLOEXEC);
+    if (p->fd < 0) left_.unreadable.push_back(id);
+    else sealed_.push_back(p);
+}
+
+// Finishes what a stop left, so the one writer only ever appends after whole records.
+bool Packs::begin_writing(const PackConfig& cfg) {
+    std::lock_guard<std::mutex> g(begin_m_);
+    if (writing_) return error == 0;
+    cfg_ = cfg;
+    remove_leftovers();
+    if (!resume_unsealed()) return false;
+    writing_ = true;
+    pack_loose();
+    return error == 0;
+}
+
+// Files a stop left that no reader uses: temporary files, indexes without their pack, packs a named rewrite replaced, packs without a header.
+void Packs::remove_leftovers() {
+    std::string pdir = dir_ + "/payloads";
+    for (const std::string& n : left_.temps) ::unlink((pdir + "/" + n).c_str());
+    for (uint32_t id : left_.stale_indexes) ::unlink(path(id, "idx").c_str());
+    for (uint32_t id : left_.replaced) {
+        ::unlink(path(id, "idx").c_str());
+        ::unlink(path(id, "dvp").c_str());
+        notes.push_back("payload pack " + std::to_string(id) + " was replaced by a rewrite that finished before a stop; removed");
     }
-    p->fd = ::open(path(id, "dvp").c_str(), O_RDWR | O_CLOEXEC);
-    if (p->fd < 0) return false;
-    if (at < bytes.size()) {
-        notes.push_back("payload pack " + std::to_string(id) + ": " + std::to_string(bytes.size() - at) + " bytes after its last whole record were cut off");
-        if (ftruncate(p->fd, off_t(at)) != 0 || sync_data(p->fd) != 0) return false;
+    for (uint32_t id : left_.headless) {
+        ::rename(path(id, "dvp").c_str(), (path(id, "dvp") + ".bad").c_str());
+        notes.push_back("payload pack " + std::to_string(id) + " has no valid header; set aside");
     }
-    p->length = at;
-    active_ = p;
+    for (uint32_t id : left_.unreadable) notes.push_back("payload pack " + std::to_string(id) + " cannot be read; left as it is");
+    left_ = {};
+}
+
+// Each pack a stop left unsealed but the newest is sealed; the newest is written to from its last whole record.
+bool Packs::resume_unsealed() {
+    std::vector<std::shared_ptr<Pack>> found;
+    for (auto& p : sealed_)
+        if (!p->map) found.push_back(p);
+    for (auto& p : found)
+        if (!resume(p) || (p != found.back() && !seal())) return false;
     return true;
+}
+
+bool Packs::resume(const std::shared_ptr<Pack>& found) {
+    auto p = std::make_shared<Pack>();
+    p->id = found->id;
+    p->length = found->length;
+    p->fd = ::open(path(p->id, "dvp").c_str(), O_RDWR | O_CLOEXEC);
+    if (p->fd < 0 || !cut_tail(*p)) {
+        error = errno;
+        return false;
+    }
+    std::lock_guard<std::mutex> g(m_);
+    std::erase(sealed_, found);
+    active_ = p;
+    active_index_.clear();
+    for (const IndexEntry& e : found->owned) active_index_[Hash128{e.lo, e.hi}] = Loc{e.offset, e.len, e.depth, Hash128{e.base_lo, e.base_hi}};
+    return true;
+}
+
+// Cuts what follows a pack's last whole record, such as a record a stop tore.
+bool Packs::cut_tail(Pack& p) {
+    struct stat st {};
+    if (fstat(p.fd, &st) != 0) return false;
+    if (uint64_t(st.st_size) <= p.length) return true;
+    notes.push_back("payload pack " + std::to_string(p.id) + ": " + std::to_string(uint64_t(st.st_size) - p.length) +
+                    " bytes after its last whole record were cut off");
+    return ftruncate(p.fd, off_t(p.length)) == 0 && sync_data(p.fd) == 0;
+}
+
+// Payloads an older board kept a file each, moved into the pack being written.
+void Packs::pack_loose() {
+    std::unordered_set<Hash128, Hash128Hash> loose;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        loose.swap(loose_);
+    }
+    std::vector<Hash128> packed;
+    for (Hash128 h : loose) {
+        std::vector<std::byte> bytes;
+        if (read_whole(loose_path(h), bytes) && content_hash(bytes.data(), bytes.size()) == h && append(h, bytes)) packed.push_back(h);
+    }
+    if (!packed.empty() && sync()) {
+        for (Hash128 h : packed) {
+            ::unlink(loose_path(h).c_str());
+            loose.erase(h);
+        }
+        notes.push_back(std::to_string(packed.size()) + " loose payload files were packed");
+    }
+    std::lock_guard<std::mutex> g(m_);
+    loose_ = std::move(loose);
+}
+
+// A payload an older board kept in its own file, until the writer packs it.
+bool Packs::read_loose(Hash128 h, std::vector<std::byte>& out) {
+    {
+        std::lock_guard<std::mutex> g(m_);
+        if (!loose_.count(h)) return false;
+    }
+    return read_whole(loose_path(h), out) && content_hash(out.data(), out.size()) == h;
+}
+
+// Only the writer's open makes a store writable; a view never changes a file.
+bool Packs::writable() {
+    if (writing_) return true;
+    if (!error) error = EBADF;
+    return false;
 }
 
 bool Packs::start_pack() {
@@ -448,10 +576,13 @@ bool Packs::find(Hash128 h, std::shared_ptr<Pack>& pack, Loc& loc) {
 bool Packs::has(Hash128 h) {
     std::shared_ptr<Pack> pack;
     Loc loc;
-    return find(h, pack, loc);
+    if (find(h, pack, loc)) return true;
+    std::lock_guard<std::mutex> g(m_);
+    return loose_.count(h) != 0;
 }
 
 bool Packs::get(Hash128 h, std::vector<std::byte>& out) {
+    if (read_loose(h, out)) return true;
     std::vector<std::vector<std::byte>> parts;
     Hash128 want = h;
     for (uint32_t k = 0; want && k < kMaxChainRead; ++k) {
@@ -471,6 +602,7 @@ bool Packs::get(Hash128 h, std::vector<std::byte>& out) {
 }
 
 bool Packs::append(Hash128 h, std::span<const std::byte> data, Hash128 base, size_t base_len) {
+    if (!writable()) return false;
     if (has(h)) return true;
     if (!active_ && !start_pack()) return false;
     uint32_t depth = 0;
@@ -520,6 +652,7 @@ std::vector<bool> kept_records(const Packs::Pack& p, const std::function<bool(Ha
 
 Packs::Collected Packs::collect(const std::function<bool(Hash128)>& keep, const Commit& commit) {
     Collected out;
+    if (!writable()) return out;
     std::vector<std::shared_ptr<Pack>> sealed;
     {
         std::lock_guard<std::mutex> g(m_);

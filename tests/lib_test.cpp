@@ -439,7 +439,7 @@ TEST_CASE("bounds: each device derives them from the shape it holds; a growing s
     save::Loaded l = save::load(dir.path);
     REQUIRE(l.world);
     CHECK(!l.world->has<Bounds>(s));
-    l.world->payloads().local = [&](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir.path, h, out); };
+    l.world->payloads().local = save::payload_reader(dir.path);
     board::Library lib(*l.world);
     lib.open();
     REQUIRE(l.world->get<Bounds>(s));
@@ -469,7 +469,7 @@ TEST_CASE("ink: pen samples reach the node and are saved there; another iPad get
     CHECK(t.node.w->payloads().get(on_node->samples));
     saver.flush();
     std::vector<std::byte> file;
-    CHECK(save::load_payload(dir.path, on_node->samples, file));
+    CHECK(save::payload_reader(dir.path)(on_node->samples, file));
     const ink::Stroke* sm_b = t.b.w->get<ink::Stroke>(s);
     REQUIRE(sm_b);
     on_b.push_back(sm_b->samples);

@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
     saver->flush();
     double flush_ms = ms(Clock::now() - f0), total_s = ms(Clock::now() - t0) / 1000;
     saver.reset();
-    auto packs = dv::save::Packs::open(dir);
+    auto packs = dv::save::Packs::view(dir);
     size_t files = packs->files();
     double bytes = double(packs->bytes());
     std::vector<double> sorted = steps_ms;

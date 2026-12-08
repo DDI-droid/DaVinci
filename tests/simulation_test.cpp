@@ -153,7 +153,7 @@ struct Sim {
 
     void start_node(std::unique_ptr<World> loaded) {
         node = loaded ? std::move(loaded) : World::create(0, size_t(1) << 30);
-        node->payloads().backing = [d = dir.path + "/node"](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(d, h, out); };
+        node->payloads().backing = save::payload_reader(dir.path + "/node");
         server = std::make_unique<Server>(*node, 1, t);
         register_types(*node);
         node->component<save::NotSaved>(Storage::Sparse, kTypeNoSave);
@@ -203,7 +203,7 @@ struct Sim {
         p.c.reset();
         p.saver.reset();
         p.w = std::move(w);
-        p.w->payloads().backing = [d = p.world_dir](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(d, h, out); };
+        p.w->payloads().backing = save::payload_reader(p.world_dir);
         p.c = std::make_unique<Client>(*p.w, p.key, t, p.storage);
         p.c->request_policy = [this, i](World&, const RequestView& v) { return decide(pads[i].decided, "pad" + std::to_string(i), v); };
         p.requests.clear();
@@ -390,7 +390,7 @@ struct Sim {
     // Payloads held only by a world that crashes or is wiped are gone with it, unless what it keeps holds them.
     void lose_payloads(World& w, int pad, const std::string& kept) {
         std::vector<std::byte> bytes;
-        auto on_disk = [&](const std::string& d, Hash128 h) { return !d.empty() && save::load_payload(d, h, bytes); };
+        auto on_disk = [&](const std::string& d, Hash128 h) { return !d.empty() && save::payload_reader(d)(h, bytes); };
         w.query<const ss::Outline>().each([&](Id, const ss::Outline& o) {
             Hash128 h = o.points;
             bool safe = on_disk(kept, h) || (pad >= 0 && (node->payloads().get(h) || on_disk(dir.path + "/node", h)));

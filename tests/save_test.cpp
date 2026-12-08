@@ -115,7 +115,7 @@ TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
     Hash128 any;
     w->query<const Shape>().each([&](Id, const Shape& s) { any = s.outline; });
     std::vector<std::byte> bytes;
-    CHECK(save::load_payload(dir.path, any, bytes));
+    CHECK(save::payload_reader(dir.path)(any, bytes));
     size_t snaps = 0;
     for (auto& e : std::filesystem::directory_iterator(dir.path)) snaps += e.path().filename().string().rfind("snap-", 0) == 0;
     CHECK(snaps == 3);
@@ -161,8 +161,8 @@ TEST_CASE("save: payloads that no kept snapshot or journal refers to are deleted
         saver.flush();
     }
     std::vector<std::byte> bytes;
-    CHECK(!save::load_payload(dir.path, old_h, bytes));
-    CHECK(save::load_payload(dir.path, new_h, bytes));
+    CHECK(!save::payload_reader(dir.path)(old_h, bytes));
+    CHECK(save::payload_reader(dir.path)(new_h, bytes));
 }
 
 TEST_CASE("save: a torn last record from a crash is ignored") {
@@ -384,7 +384,7 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     }
     save::Loaded l = save::load(dir.path);
     REQUIRE(l.world);
-    l.world->payloads().backing = [&](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir.path, h, out); };
+    l.world->payloads().backing = save::payload_reader(dir.path);
     REQUIRE(l.world->alive(s));
     CHECK(!l.world->has<ink::Input>(s));
     CHECK(!l.world->has<ink::Unsettled>(s));

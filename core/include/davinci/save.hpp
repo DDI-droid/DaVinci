@@ -102,8 +102,8 @@ Loaded load(const std::string& dir, size_t reserve = World::kDefaultReserve);
 // Calls f(record) for each step saved in dir from `from` to `to`, oldest first.
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f);
 
-// Reads payload h from the board's packs.
-bool load_payload(const std::string& dir, Hash128 h, std::vector<std::byte>& out);
+// Reads payloads from the board's packs, which stay open while it lives; reading never changes them.
+std::function<bool(Hash128, std::vector<std::byte>&)> payload_reader(const std::string& dir);
 
 } // namespace dv::save
 

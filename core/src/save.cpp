@@ -1010,6 +1010,8 @@ void history(const std::string& dir, uint64_t from, uint64_t to, const std::func
         });
 }
 
-bool load_payload(const std::string& dir, Hash128 h, std::vector<std::byte>& out) { return Packs::open(dir)->get(h, out); }
+std::function<bool(Hash128, std::vector<std::byte>&)> payload_reader(const std::string& dir) {
+    return [packs = Packs::view(dir)](Hash128 h, std::vector<std::byte>& out) { return packs->get(h, out); };
+}
 
 } // namespace dv::save

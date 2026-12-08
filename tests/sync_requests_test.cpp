@@ -260,7 +260,7 @@ TEST_CASE("requests: requests the node holds survive a node restart") {
     save::Loaded l = save::load(dir.path, size_t(1) << 30);
     REQUIRE(l.world);
     node = std::move(l.world);
-    node->payloads().backing = [&](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir.path, h, out); };
+    node->payloads().backing = save::payload_reader(dir.path);
     server = std::make_unique<Server>(*node, 9, timing);
     saver = std::make_unique<save::Saver>(*node, dir.path, 9);
     CHECK(held_requests(*node) == 1);

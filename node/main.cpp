@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
     }
 
     std::string dir = args.board;
-    world->payloads().backing = [dir](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir, h, out); };
+    world->payloads().backing = save::payload_reader(dir);
     world->payloads().local = world->payloads().backing;
     board::Library library(*world);
     Id root = library.open();
