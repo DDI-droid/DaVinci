@@ -35,7 +35,7 @@ enum class Kind : uint8_t { Buffer, Texture, Sampler };
 // Where a resource's contents come from.
 enum class Origin : uint8_t {
     Transient,  // made for one rendering; its contents start undefined
-    Persistent, // kept for the element while this device draws it; local, never synced or saved
+    Persistent, // kept for the element while this device draws it, starting zeroed; local, never synced or saved
     Constant,   // bytes the description holds
     World,      // bound from the world each rendering
 };

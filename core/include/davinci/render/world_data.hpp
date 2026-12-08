@@ -1,0 +1,58 @@
+#pragma once
+#include "davinci/framework.hpp"
+#include "davinci/lib/board.hpp"
+
+// The values a render description binds from the world, laid out as shaders/davinci.slang declares them.
+namespace dv::render {
+
+// What one viewer sees: the board point at the screen centre, screen points per board unit, the screen in points,
+// and pixels per point. Board y points down, as screen y does.
+struct ViewParams {
+    Vec3d camera;
+    float zoom = 1;
+    Vec2 screen;
+    float scale = 1;
+};
+
+ViewParams view_of(const Viewer& v);
+// The pixel a board point falls on, and back: screen point = (board - camera) * zoom + screen / 2.
+Vec2 pixel_of(const ViewParams& v, Vec3d board);
+Vec3d board_of(const ViewParams& v, Vec2 pixel);
+
+// A double as a float and the float remainder, so positions far from the origin keep their precision on the GPU.
+struct Split {
+    Vec3 hi, lo;
+};
+Split split(Vec3d p);
+
+struct ViewData {
+    Vec4 camera_hi;
+    Vec4 camera_lo;
+    Vec4 screen;
+    Vec4 clip;
+};
+
+struct TimeData {
+    uint32_t step_lo = 0, step_hi = 0;
+    float seconds = 0;
+    float step_rate = 0;
+};
+
+struct ElementData {
+    Vec4 pos_hi;
+    Vec4 pos_lo;
+    Vec4 rot;
+    Vec4 scale;
+    Vec4 bmin;
+    Vec4 bmax;
+    uint32_t id[4] = {};
+};
+
+static_assert(sizeof(ViewData) == 64 && sizeof(TimeData) == 16 && sizeof(ElementData) == 112);
+
+// A target of width x height pixels; clip_y_down is the device's clip-space convention.
+ViewData view_data(const ViewParams& v, uint32_t width, uint32_t height, bool clip_y_down);
+TimeData time_data(World& w);
+ElementData element_data(Id id, const WorldPlacement& at, const Bounds& local);
+
+} // namespace dv::render
