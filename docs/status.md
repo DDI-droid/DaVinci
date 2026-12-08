@@ -4,11 +4,7 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-| # | Decision | Recommendation |
-|---|---|---|
-| 1 | **Requests for agent code.** When agent code changes an element an iPad owns, it sends the change to that iPad, and gets a reason back if the change fails. | Yes |
-| 2 | **Settings live in the board.** Request decisions, what happens when an iPad joins, and timing and save settings become board components and events that agent code can change. This also fixes the take bug. | Yes |
-(3. Memory comes back after a huge board is cleared: **you said yes**, 2026-12-08. It will be surveyed, then built.)
+Nothing right now. (Memory comes back after a huge board is cleared: **you said yes**, 2026-12-08. It will be surveyed, then built.)
 
 ## Things you need to know
 - **Access:** approved and in the doc (rev 163).
@@ -23,6 +19,12 @@ This is the short version, kept up to date. The design doc holds the details: ht
   - Node-rendered elements move locally on the iPad; resize and rotate stretch the last frame until the new one arrives.
   - Elements the agent makes are open to every iPad; your own stay protected. Nothing is drawn by default (no outlines, no cursors).
   - The whole doc was checked and brought in line (one writer per component, holds instead of takes for dragging, presence not drawn).
+- **Writes and events replace requests** (in the doc, rev 196).
+  - Agent code just writes. If it owns the element, the write applies at once. If Access allows it, the write goes to the owner and is applied there. If not, the call returns false and nothing is sent.
+  - A write to someone else's element shows on your iPad once the owner has applied it, so it never snaps back. Dragging stays instant through holds.
+  - Events are the one other path: intents like "add 1", all-or-nothing changes, one-off effects, and notices such as "your write was dropped". Nothing is answered; results come back as changes or more events.
+  - Offline and stale writes are checked against Access when they arrive: live values are dropped, the rest applied if allowed, otherwise dropped with a notice.
+- **Deferred to the next version:** settings in the board (sync timing and save settings as board components) and "an iPad joined" as an event. Both belong to the DaVinci process and connection layer, not the library.
 - **Ids:** replaced with recycled slots plus one id table, built and on main.
   - It uses 126 bytes per live element instead of 322–435, and stays flat under churn.
   - Reads with the slot hint are as fast as before.
@@ -45,7 +47,7 @@ This is the short version, kept up to date. The design doc holds the details: ht
   - code must match the doc.
 
 ## Decided by you (record)
-- Stale writes: live values dropped, the rest forwarded to the owner.
+- Stale writes: live values dropped, the rest applied if Access allows (now part of writes and events).
 - Ink pen samples kept.
 - Library component types are fixed per app build.
 - All the survey refinements: sync, authority, saving, types, store, text.
@@ -53,12 +55,14 @@ This is the short version, kept up to date. The design doc holds the details: ht
 - Ids: measure, then build the winner.
 - Access: nearest ancestor element wins, plus enforced; keyed on the iPad; the defaults above.
 - Interactions: affordance components, holds separate from ownership (one writer per component), claims at touch-down, nothing drawn by default.
+- No requests: writes routed to the owner plus events; a routed write shows once applied.
+- Deferred: settings in the board and "an iPad joined" as an event.
 
 ## Coming next
 1. Finish the sync fixes and their review.
 2. Stage 2: access and ownership.
 3. The ink build.
-4. Stage 3: settings and the audit items.
+4. Stage 3: the audit items (settings in the board moved to the next version).
 5. M5: board streaming.
 
 Later, a benchmark rerun on the real node machine. You'll be told when.

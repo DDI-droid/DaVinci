@@ -55,7 +55,9 @@ Decided 2026-12-08 and written into the doc:
   component, tagged with the authority number and step they were written under. The library's default policy
   refuses stale values of components listed in the element's LiveSync ("live" is declared by code, never
   measured) and forwards the rest to the owner as requests. Agent code replaces the policy per board through the
-  owner-decides hook; SyncRules' drop-all becomes one such policy.
+  owner-decides hook; SyncRules' drop-all becomes one such policy. Superseded 2026-12-08 by "Writes and events"
+  below: stale and offline writes are re-checked against Access on arrival; live values dropped; the rest applied
+  if Access allows, otherwise dropped with a notice event. No request, no owner-decides hook.
 - Access (approved by the user 2026-12-08, "add this in the design doc and I mean it"; doc rev 163, "Where things
   run": "Who may change an element is its Access", the one-writer rule, "The node is the board's home",
   Requests, the lasting device id, Several iPads row 24 and Q16). Survey: scratchpad survey-access.md.
@@ -82,7 +84,8 @@ Decided 2026-12-08 and written into the doc:
     see Interactions below; the snap-back rule now applies to hold claims).
   - Requests shrink to two uses: edits where Access lets an iPad ask the owner, who stays in charge; and timing
     leftovers (offline edits, writes in flight across an ownership or Access change). Offline changes are
-    re-checked against the current Access on arrival. Stale writes go on this same request path.
+    re-checked against the current Access on arrival. Stale writes go on this same request path. (Superseded
+    2026-12-08: requests are gone; see "Writes and events" below.)
 - Interactions (approved by the user 2026-12-08, "lock it in"; doc rev 182, new "Interactions" section after
   Input, plus consistency fixes across the doc). Survey: scratchpad survey-interactions.md, sections 0-8.
   - Four layers: affordances are ordinary components (Draggable, Resizable, Rotatable, Erasable...) with settings
@@ -101,7 +104,7 @@ Decided 2026-12-08 and written into the doc:
     release. Undo of a held interaction reverts only what the hold wrote. While a hold lasts, anything the owner
     derives from Placement (child layout, the rendered frame) lags by one round trip. Precedents: SpatialOS
     per-component write access, Unity Netcode per-variable writer, Photon input vs state authority, RDP RemoteApp.
-  - Claims: at touch-down, usually answered within the touch slop; the node arbitrates, first to arrive wins; the
+  - Claims: at touch-down, usually granted within the touch slop; the node arbitrates, first to arrive wins; the
     loser's local motion glides back (the only live visible correction). Ownership moves only by handoff at rest,
     when the computation should move (agent code decides); iPad-to-iPad handoffs go through the node. Remote
     motion is shown through a short buffer keyed by step.
@@ -116,7 +119,36 @@ Decided 2026-12-08 and written into the doc:
     sentence; Access "take ownership" clarified and agent-made default; touching node-simulated content and Q3 now
     use a hold, not a handoff; node-home take sentences; scenario 22; several-iPads rows 24 and 26, mechanism 5,
     the closing paragraph and Q16; presence not drawn by default.
-  - Still held for the user, not written: requests for agent code with reasons; settings in the board.
+  - Requests for agent code were replaced by writes and events (below); settings in the board were deferred.
+- Writes and events (decided by the user 2026-12-08; doc rev 196, Time and order: "Writes reach the owner;
+  nothing is answered" and "Events", replacing the Requests bullet). Survey: survey-interactions.md section 9.
+  - Requests are gone from the library. Agent code reads and writes components, creates and destroys elements,
+    changes ownership (a handoff at rest that moves computation) and sets Access; holds come from interactions.
+  - A write applies directly if the writer owns the element; if Access allows it, it is routed internally to the
+    owner and applied there, ownership unchanged; if Access does not allow it, it is refused locally (the call
+    returns false) and nothing is sent.
+  - Events are the one other path: ordered, lossless, step-tagged, like input events. Code emits them; systems
+    react wherever the element lives. They cover intents applied against current state ("add 1"),
+    all-or-nothing changes across several elements applied by one system, one-off effects, and notices such as
+    a write dropped because its element is gone. Nothing is answered; results come back as component changes or
+    further events.
+  - Removed: the owner-decides hook, request outcomes (applied/refused/gone), base versions, deadlines and
+    previews on requests. Policy is Access, which agent code changes at any time; checking after the fact is an
+    observer.
+  - Framework rules: pending routed writes are merged to the latest value per component and applied in each
+    writer's order; a component the owner recomputes every step needs a hold, not a routed write.
+  - Stale and offline writes are re-checked against Access on arrival: live values dropped; the rest applied if
+    Access allows, otherwise dropped with a notice event.
+  - A routed write shows on the writing device only once the owner has applied it, so it never snaps back;
+    manipulation stays instant through holds.
+  - Precedents: Figma, Firestore rules, Unity Netcode per-variable writers, SpatialOS; Croquet for events.
+  - Doc fixes (rev 183-196): Requests bullet replaced by two bullets; "Moving an element" stale writes; the
+    one-writer rule (write routed to the owner); Access "Checked locally" (allowed writes routed to the owner);
+    delete bullet (dropped with a notice event); node restart (routed writes waiting are saved); scenarios 16,
+    19 and 22; Q14; claim "granted" instead of "answered"; Deferred gains the two items below.
+- Deferred to the next version (decided by the user 2026-12-08; doc rev 196, Deferred), with the DaVinci process
+  and connection layer, not the library: settings and policies in the board (sync timing and save settings as
+  board components); "an iPad joined" as an event (the "viewer joined" observer stands until then).
 - State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
@@ -180,7 +212,7 @@ Decided 2026-12-08 and written into the doc:
   - Authority (Time and order): the node is the board's home (saved copy, arbitrates moves); move deadlines, a
     timed-out or orphaned move completes from the node's copy at the old owner's last acknowledged write; group
     takes and moves, all or none; who may take is set by Access (replaces the ownership-mode presets, see Access);
-    requests carry their base version and an optional deadline (expiry ends refused); optional request preview;
+    requests with base versions, deadlines and previews (removed 2026-12-08 with requests, see Writes and events);
     prediction resets and replays the iPad's inputs, smoothing only the drawing; hit tests against a code-set
     history of placements.
   - Saving (Saving and recovery): per-component save rate; snapshots triggered by journal size; CRC32C per
@@ -304,7 +336,9 @@ Review of 87559b2 (24 findings) traced to three missing general mechanisms; buil
    step's changes to it go with it; live sync adds frequency, never splits a step (fixes the node's live limiter
    starving a second component, and the finished-stroke blank).
 
-Patchwork audit of 87559b2: no instance-specific code in the framework. Its findings, as general mechanisms:
+Patchwork audit of 87559b2: no instance-specific code in the framework. Its findings, as general mechanisms
+(2026-12-08: the request, owner-decides and "gone" items are superseded by Writes and events; policies in the
+world and "viewer joined" as an event are deferred to the next version, see Decided):
 - Policies live in the world, where agent code (a separate process) can reach them: request decisions and
   "viewer joined" as world events or observers with library defaults; sync timing, payload grace and save
   settings (snapshot frequency, retention, fsync) as root components, read from the root, never by scanning.
@@ -352,14 +386,6 @@ Open:
 - Ownership filtering cost: writing queries check the Authority pool per row whenever any element carries
   Authority (always, once viewers exist). Needs a per-table answer (see the store survey) so owned tables keep
   whole-column speed.
-- Access is decided (see Decided above, doc rev 163). Two related items are held, awaiting the user's OK (not in
-  the doc; its current wording stays):
-  - Request outcomes as "applied, or refused with a reason" (gone, stale, expired, access, busy, invalid,
-    policy, or a reason the owner's code gives). The doc still says applied (at step S), refused or element gone.
-  - Policies in the world: the request decision as a named world observer with a library default (sees the base
-    version, the deadline and the stale flag; returns applied, refused(reason) or a rewritten value); "viewer
-    joined" as a world event; takes and moves, the node's forced takes included, as world requests the policy
-    decides. The doc still says "owner-decides hook" and a "viewer joined" observer.
 - Memory after a peak (raised by the review of the id index, 2026-12-08): nothing is given back when a board
   shrinks. About 320 MB stays resident after a 10M-element board is cleared: column ranges keep their committed
   pages, the id table shrinks only as changes come, record pages and free slots stay. The doc says nothing about
@@ -555,6 +581,9 @@ synthetic strokes.
 ## Deferred to later phases (from the design)
 
 Networking and resource limits (gaps 19–23, Q10), the harness itself, audio with speech and conversation, iPad testing through TestFlight.
+
+Next version, with the DaVinci process and connection layer (decided 2026-12-08): settings and policies in the
+board (sync timing and save settings as board components); "an iPad joined" as an event.
 
 Placeholders that wait for those phases:
 - The dev TCP link closes a peer that leaves more than 64 MB unsent; the networking phase replaces it with real limits.
