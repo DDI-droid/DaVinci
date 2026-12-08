@@ -571,13 +571,14 @@ TEST_CASE("text: a layout that does not make sense, or asks for more drawing tha
 
     // At most HarfBuzz's own limit of glyphs: 65,536 for a short text.
     text::GlyphRuns many = good;
+    const text::Glyph first = good.glyphs[0];
     many.lines = {many.lines[0]};
     many.lines[0].count = 1;
     many.runs = {many.runs[0]};
-    many.glyphs.assign(65536, many.glyphs[0]);
+    many.glyphs.assign(65536, first);
     many.runs[0].count = uint32_t(many.glyphs.size());
     CHECK(reads(many));
-    many.glyphs.push_back(many.glyphs[0]);
+    many.glyphs.push_back(first);
     many.runs[0].count += 1;
     CHECK_FALSE(reads(many));
 }
