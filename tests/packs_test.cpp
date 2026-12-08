@@ -74,6 +74,20 @@ size_t unreadable(Packs& p, const std::vector<std::vector<std::byte>>& all) {
     return n;
 }
 
+// A pack's header, then the first record's own header, then into its payload.
+constexpr size_t kPackHeaderBytes = 16;
+constexpr size_t kInFirstPayload = kPackHeaderBytes + 40 + 50;
+
+// One bit of rot on disk.
+void flip_byte(const std::filesystem::path& f, uint64_t at) {
+    std::FILE* io = std::fopen(f.c_str(), "r+b");
+    std::fseek(io, long(at), SEEK_SET);
+    int was = std::fgetc(io);
+    std::fseek(io, long(at), SEEK_SET);
+    std::fputc(was ^ 0x01, io);
+    std::fclose(io);
+}
+
 void append_bytes(const std::filesystem::path& f, size_t n) {
     std::FILE* out = std::fopen(f.c_str(), "ab");
     for (size_t i = 0; i < n; ++i) std::fputc(0x7F, out);
@@ -192,26 +206,56 @@ TEST_CASE("packs: a stop mid-append leaves a torn record that open cuts off; wha
     CHECK(reads_back(*p, again));
 }
 
-TEST_CASE("packs: a record whose bytes changed on disk is refused, never returned") {
+TEST_CASE("packs: a record that fails its check inside what the journal names is damage: nothing is cut, writing stops, and the records after it still read") {
     PackDir dir;
-    std::vector<std::byte> a = bytes_of(200, 6), b = bytes_of(200, 7);
+    std::vector<std::byte> a = bytes_of(200, 6), b = bytes_of(200, 7), c = bytes_of(64, 8);
+    save::Durable named;
     {
         auto p = Packs::open(dir.path);
         REQUIRE(p->append(hash_of(a), a));
         REQUIRE(p->append(hash_of(b), b));
         REQUIRE(p->sync());
+        named = p->durable();
     }
     auto file = packs_in(dir.path).front();
-    {
-        std::FILE* f = std::fopen(file.c_str(), "r+b");
-        std::fseek(f, 16 + 40 + 100, SEEK_SET);
-        std::fputc(0x5A, f);
-        std::fclose(f);
-    }
-    auto p = Packs::open(dir.path);
+    auto size = std::filesystem::file_size(file);
+    flip_byte(file, kInFirstPayload);
+    auto p = Packs::open(dir.path, {}, named);
+    CHECK(p->error != 0);
+    REQUIRE(p->notes.size() == 1);
+    CHECK(p->notes[0].find("fails its check") != std::string::npos);
+    CHECK(std::filesystem::file_size(file) == size);
     std::vector<std::byte> got;
     CHECK(!p->get(hash_of(a), got));
+    CHECK(reads_back(*p, b));
+    CHECK(!p->append(hash_of(c), c));
+    CHECK(std::filesystem::file_size(file) == size);
+}
+
+TEST_CASE("packs: a record that fails its check past what the journal names is a torn tail, cut off with the whole records after it") {
+    PackDir dir;
+    std::vector<std::byte> a = bytes_of(200, 9), b = bytes_of(200, 10), c = bytes_of(64, 11);
+    save::Durable named;
+    uint64_t durable_size = 0;
+    {
+        auto p = Packs::open(dir.path);
+        REQUIRE(p->append(hash_of(a), a));
+        REQUIRE(p->sync());
+        named = p->durable();
+        durable_size = std::filesystem::file_size(packs_in(dir.path).front());
+        REQUIRE(p->append(hash_of(b), b));
+        REQUIRE(p->append(hash_of(c), c));
+    }
+    auto file = packs_in(dir.path).front();
+    flip_byte(file, durable_size + kInFirstPayload - kPackHeaderBytes);
+    auto p = Packs::open(dir.path, {}, named);
+    CHECK(p->error == 0);
+    REQUIRE(p->notes.size() == 1);
+    CHECK(p->notes[0].find("cut off") != std::string::npos);
+    CHECK(std::filesystem::file_size(file) == durable_size);
+    CHECK(reads_back(*p, a));
     CHECK(!p->has(hash_of(b)));
+    CHECK(!p->has(hash_of(c)));
 }
 
 TEST_CASE("packs: full packs are sealed behind a sorted index and read back through it; a chain never crosses packs") {
@@ -413,7 +457,7 @@ TEST_CASE("packs: a saver's open after a reader shares the reader's store and fi
     auto read = save::payload_reader(dir.path);
     auto p = Packs::open(dir.path);
     REQUIRE(p->notes.size() == 2);
-    CHECK(p->notes[0].find("100 bytes after its last whole record were cut off") != std::string::npos);
+    CHECK(p->notes[0].find("100 bytes from its first bad record on were cut off") != std::string::npos);
     CHECK(p->notes[1].find("1 loose payload files were packed") != std::string::npos);
     CHECK(!std::filesystem::exists(loose));
     CHECK(temp_files(dir.path) == 0);
@@ -455,6 +499,56 @@ TEST_CASE("packs: collection while saving keeps every payload the board names an
             CHECK(save::payload_reader(dir.path)(s->outline, got));
         }
     CHECK(named > 10);
+}
+
+TEST_CASE("save: damage inside the payloads the journal names stops saving and is reported; a torn tail past them is cut and saving goes on") {
+    PackDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    w->component<packtest::Shape>(Storage::Table);
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    Id e = w->create();
+    std::vector<std::vector<std::byte>> named;
+    {
+        save::Saver saver(*w, dir.path, 31);
+        for (uint32_t k = 0; k < 3; ++k) {
+            named.push_back(bytes_of(200, 50 + k));
+            w->set(e, packtest::Shape{w->payloads().put(named.back().data(), named.back().size(), w->step_number())});
+            w->step();
+        }
+        saver.flush();
+    }
+    auto pack = packs_in(dir.path).front();
+    auto on_disk = [&](const std::vector<std::byte>& b) {
+        std::vector<std::byte> got;
+        return save::payload_reader(dir.path)(hash_of(b), got) && got == b;
+    };
+    SUBCASE("a torn tail past them") {
+        {
+            auto p = Packs::open(dir.path);
+            std::vector<std::byte> unnamed = bytes_of(300, 60);
+            REQUIRE(p->append(hash_of(unnamed), unnamed));
+            REQUIRE(p->sync());
+        }
+        std::filesystem::resize_file(pack, std::filesystem::file_size(pack) - 100);
+        auto torn = std::filesystem::file_size(pack);
+        save::Saver saver(*w, dir.path, 31);
+        w->step();
+        CHECK(saver.saving());
+        CHECK(std::filesystem::file_size(pack) < torn);
+        for (auto& b : named) CHECK(on_disk(b));
+    }
+    SUBCASE("damage inside them") {
+        auto size = std::filesystem::file_size(pack);
+        flip_byte(pack, kInFirstPayload);
+        save::Saver saver(*w, dir.path, 31);
+        w->step();
+        CHECK(!saver.saving());
+        CHECK(std::filesystem::file_size(pack) == size);
+        CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("fails its check") != std::string::npos; }));
+        CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("saving stopped") != std::string::npos; }));
+        for (size_t k = 1; k < named.size(); ++k) CHECK(on_disk(named[k]));
+    }
 }
 
 TEST_CASE("packs: a million strokes' payloads fit in a handful of files") {

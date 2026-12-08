@@ -64,6 +64,7 @@ public:
 
 private:
     struct Disk;
+    void continue_history(bool crashed);
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void store_payload(Hash128 h);
     void extension_base(Hash128 h, const std::vector<std::byte>& data, Hash128& base, size_t& base_len);

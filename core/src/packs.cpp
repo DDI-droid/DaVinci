@@ -178,23 +178,46 @@ bool valid_header(std::span<const std::byte> bytes, uint32_t id) {
     return h[0] == kPackMagic && h[1] == kFormat && h[2] == id;
 }
 
-// Index entries for a pack's whole records, in file order; returns where the last whole record ends.
-uint64_t index_records(std::span<const std::byte> bytes, std::vector<IndexEntry>& out) {
+// The record at `at`, if whole and its checksum holds; `next` is where the following one starts, 0 if its length runs past the end.
+bool whole_record(std::span<const std::byte> bytes, uint64_t at, Hash128& h, Hash128& base, uint64_t& next) {
+    next = 0;
+    if (at + kRecordPrefix > bytes.size()) return false;
+    uint32_t len;
+    std::memcpy(&len, bytes.data() + at + kLengthAt, sizeof(len));
+    if (at + kRecordPrefix + len > bytes.size()) return false;
+    next = at + kRecordPrefix + len;
+    std::span<const std::byte> data;
+    return parse_record(bytes.subspan(at, kRecordPrefix + size_t(len)), h, base, data);
+}
+
+constexpr uint64_t kNone = UINT64_MAX;
+
+struct Scan {
+    // Where the last whole record read ends, and where the first record failing its check starts.
+    uint64_t end = kPackHeader, bad = kNone;
+};
+
+// Index entries for a pack's records in file order; a record failing its check is stepped over when the one after it holds.
+Scan index_records(std::span<const std::byte> bytes, std::vector<IndexEntry>& out) {
+    Scan s;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
-    uint64_t at = kPackHeader;
-    while (at + kRecordPrefix <= bytes.size()) {
-        uint32_t len;
-        std::memcpy(&len, bytes.data() + at + kLengthAt, sizeof(len));
+    uint64_t at = kPackHeader, next = 0;
+    while (at < bytes.size()) {
         Hash128 h, base;
-        std::span<const std::byte> data;
-        if (at + kRecordPrefix + len > bytes.size() || !parse_record(bytes.subspan(at, kRecordPrefix + size_t(len)), h, base, data)) break;
+        if (!whole_record(bytes, at, h, base, next)) {
+            if (s.bad == kNone) s.bad = at;
+            uint64_t after = 0;
+            if (!next || !whole_record(bytes, next, h, base, after)) break;
+            at = next;
+            continue;
+        }
         auto b = base ? depth.find(base) : depth.end();
         uint32_t d = b == depth.end() ? 0 : b->second + 1;
         depth[h] = d;
-        out.push_back({h.hi, h.lo, base.hi, base.lo, at, uint32_t(kRecordPrefix + len), d});
-        at += kRecordPrefix + len;
+        out.push_back({h.hi, h.lo, base.hi, base.lo, at, uint32_t(next - at), d});
+        s.end = at = next;
     }
-    return at;
+    return s;
 }
 
 void sort_by_hash(std::vector<IndexEntry>& entries) {
@@ -236,8 +259,9 @@ struct Packs::Pack {
     const IndexEntry* entries = nullptr;
     size_t count = 0;
     std::vector<uint32_t> sources;
-    // The index of a pack a stop left unsealed, read from its records.
+    // The index of a pack a stop left unsealed, read from its records, and where its first bad record starts.
     std::vector<IndexEntry> owned;
+    uint64_t bad = kNone;
 
     ~Pack() {
         if (map) munmap(map, map_len);
@@ -302,6 +326,12 @@ std::shared_ptr<Packs::Pack> open_sealed(const std::string& data_path, const std
     return p;
 }
 
+// Bytes of pack p the journal may name: all of a pack older than its mark, none of a newer one.
+uint64_t named_bytes(const Packs::Pack& p, Durable named) {
+    if (named.pack == p.id) return named.length;
+    return named.pack > p.id ? kNone : 0;
+}
+
 void remove_unnamed(const std::string& data_path, const std::string& index_path) {
     ::unlink(temp_name(index_path).c_str());
     ::unlink(temp_name(data_path).c_str());
@@ -338,9 +368,9 @@ std::shared_ptr<Packs> Packs::view(const std::string& dir) {
     return p;
 }
 
-std::shared_ptr<Packs> Packs::open(const std::string& dir, const PackConfig& cfg) {
+std::shared_ptr<Packs> Packs::open(const std::string& dir, const PackConfig& cfg, Durable named) {
     std::shared_ptr<Packs> p = view(dir);
-    p->begin_writing(cfg);
+    p->begin_writing(cfg, named);
     return p;
 }
 
@@ -396,7 +426,9 @@ void Packs::read_unsealed(uint32_t id) {
     }
     auto p = std::make_shared<Pack>();
     p->id = id;
-    p->length = index_records(bytes, p->owned);
+    Scan scan = index_records(bytes, p->owned);
+    p->length = scan.end;
+    p->bad = scan.bad;
     sort_by_hash(p->owned);
     p->entries = p->owned.data();
     p->count = p->owned.size();
@@ -406,12 +438,12 @@ void Packs::read_unsealed(uint32_t id) {
 }
 
 // Finishes what a stop left, so the one writer only ever appends after whole records.
-bool Packs::begin_writing(const PackConfig& cfg) {
+bool Packs::begin_writing(const PackConfig& cfg, Durable named) {
     std::lock_guard<std::mutex> g(begin_m_);
     if (writing_) return error == 0;
     cfg_ = cfg;
     remove_leftovers();
-    if (!resume_unsealed()) return false;
+    if (!resume_unsealed(named)) return false;
     writing_ = true;
     pack_loose();
     return error == 0;
@@ -435,22 +467,30 @@ void Packs::remove_leftovers() {
     left_ = {};
 }
 
-// Each pack a stop left unsealed but the newest is sealed; the newest is written to from its last whole record.
-bool Packs::resume_unsealed() {
+// Each pack a stop left unsealed but the newest is sealed, the newest written to from its first bad record on; a bad record the journal names is damage.
+bool Packs::resume_unsealed(Durable named) {
     std::vector<std::shared_ptr<Pack>> found;
     for (auto& p : sealed_)
         if (!p->map) found.push_back(p);
-    for (auto& p : found)
-        if (!resume(p) || (p != found.back() && !seal())) return false;
+    for (auto& p : found) {
+        if (p->bad < named_bytes(*p, named)) {
+            notes.push_back("payload pack " + std::to_string(p->id) + " fails its check at byte " + std::to_string(p->bad) +
+                            ", inside what the journal names; left as it is and not written to");
+            error = EIO;
+            return false;
+        }
+        if (!resume(p, std::min(p->bad, p->length)) || (p != found.back() && !seal())) return false;
+    }
     return true;
 }
 
-bool Packs::resume(const std::shared_ptr<Pack>& found) {
+bool Packs::resume(const std::shared_ptr<Pack>& found, uint64_t keep) {
     auto p = std::make_shared<Pack>();
     p->id = found->id;
-    p->length = found->length;
+    p->length = keep;
     p->fd = ::open(path(p->id, "dvp").c_str(), O_RDWR | O_CLOEXEC);
-    if (p->fd < 0 || !cut_tail(*p)) {
+    // Bytes a stopped process left in the page cache are made durable before the journal can name them.
+    if (p->fd < 0 || !cut_tail(*p) || sync_data(p->fd) != 0) {
         error = errno;
         return false;
     }
@@ -458,7 +498,9 @@ bool Packs::resume(const std::shared_ptr<Pack>& found) {
     std::erase(sealed_, found);
     active_ = p;
     active_index_.clear();
-    for (const IndexEntry& e : found->owned) active_index_[Hash128{e.lo, e.hi}] = Loc{e.offset, e.len, e.depth, Hash128{e.base_lo, e.base_hi}};
+    for (const IndexEntry& e : found->owned)
+        if (e.offset < keep) active_index_[Hash128{e.lo, e.hi}] = Loc{e.offset, e.len, e.depth, Hash128{e.base_lo, e.base_hi}};
+    durable_ = {p->id, keep};
     return true;
 }
 
@@ -468,8 +510,8 @@ bool Packs::cut_tail(Pack& p) {
     if (fstat(p.fd, &st) != 0) return false;
     if (uint64_t(st.st_size) <= p.length) return true;
     notes.push_back("payload pack " + std::to_string(p.id) + ": " + std::to_string(uint64_t(st.st_size) - p.length) +
-                    " bytes after its last whole record were cut off");
-    return ftruncate(p.fd, off_t(p.length)) == 0 && sync_data(p.fd) == 0;
+                    " bytes from its first bad record on were cut off");
+    return ftruncate(p.fd, off_t(p.length)) == 0;
 }
 
 // Payloads an older board kept a file each, moved into the pack being written.
@@ -636,7 +678,16 @@ bool Packs::sync() {
         return false;
     }
     unsynced_ = new_file_ = false;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        durable_ = {active_->id, active_->length};
+    }
     return active_->length < cfg_.pack_bytes || seal();
+}
+
+Durable Packs::durable() {
+    std::lock_guard<std::mutex> g(m_);
+    return durable_;
 }
 
 namespace {

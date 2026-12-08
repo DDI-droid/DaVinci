@@ -24,12 +24,19 @@ struct PackConfig {
     size_t rewrite_budget = size_t(256) << 20;
 };
 
+// How far the pack being written was durable; the journal keeps it, so open tells a torn tail from damage.
+struct Durable {
+    uint32_t pack = 0;
+    uint64_t length = 0;
+    bool operator==(const Durable&) const = default;
+};
+
 class Packs {
 public:
     // The store for dir as it is on disk, one per directory in a process; reading it never changes a file.
     static std::shared_ptr<Packs> view(const std::string& dir);
-    // The same store readied for its one writer: what a stop left is finished, and a torn tail cut off.
-    static std::shared_ptr<Packs> open(const std::string& dir, const PackConfig& cfg = {});
+    // The same store readied for its one writer: a torn tail past `named` is cut off; damage before it stops all writing.
+    static std::shared_ptr<Packs> open(const std::string& dir, const PackConfig& cfg = {}, Durable named = {});
     ~Packs();
     Packs(const Packs&) = delete;
     Packs& operator=(const Packs&) = delete;
@@ -41,6 +48,8 @@ public:
     bool append(Hash128 h, std::span<const std::byte> data, Hash128 base = {}, size_t base_len = 0);
     // Makes every appended record durable, then seals the pack being written once it is full.
     bool sync();
+    // How far the pack being written is durable now.
+    Durable durable();
 
     // Decides a rewrite's swap under the caller's lock: false keeps the old packs; true swaps and drops `dropped`.
     using Commit = std::function<bool(const std::vector<Hash128>& dropped, const std::function<void()>& swap)>;
@@ -74,10 +83,10 @@ private:
     explicit Packs(std::string dir);
     void read_dir();
     void read_unsealed(uint32_t id);
-    bool begin_writing(const PackConfig& cfg);
+    bool begin_writing(const PackConfig& cfg, Durable named);
     void remove_leftovers();
-    bool resume_unsealed();
-    bool resume(const std::shared_ptr<Pack>& found);
+    bool resume_unsealed(Durable named);
+    bool resume(const std::shared_ptr<Pack>& found, uint64_t keep);
     bool cut_tail(Pack& p);
     void pack_loose();
     bool read_loose(Hash128 h, std::vector<std::byte>& out);
@@ -96,6 +105,7 @@ private:
     std::unordered_map<Hash128, Loc, Hash128Hash> active_index_;
     uint32_t next_id_ = 1;
     bool unsynced_ = false, new_file_ = false;
+    Durable durable_;
     std::mutex begin_m_;
     std::atomic<bool> writing_{false};
     Leftovers left_;

@@ -227,8 +227,8 @@ bool parse_record(Reader& r, Record& rec) {
     return !r.failed();
 }
 
-// Calls f for each complete record in the first `limit` bytes; false if any of those bytes are not whole records.
-bool each_record(const std::string& path, const std::function<void(const Record&)>& f, size_t limit = SIZE_MAX) {
+// Calls f for each complete record in the first `limit` bytes, with the rest of its frame; false if any of those bytes are not whole records.
+bool each_frame(const std::string& path, const std::function<void(const Record&, Reader& rest)>& f, size_t limit = SIZE_MAX) {
     std::vector<std::byte> data;
     if (!read_file(path, data)) return false;
     if (data.size() > limit) data.resize(limit);
@@ -244,9 +244,40 @@ bool each_record(const std::string& path, const std::function<void(const Record&
         Reader rr(p, len);
         Record rec;
         if (!parse_record(rr, rec)) return false;
-        f(rec);
+        f(rec, rr);
     }
     return r.left() == 0;
+}
+
+bool each_record(const std::string& path, const std::function<void(const Record&)>& f, size_t limit = SIZE_MAX) {
+    return each_frame(path, [&](const Record& rec, Reader&) { f(rec); }, limit);
+}
+
+// A record ends with how far the pack being written was durable whenever that changed since the record before it in its journal.
+constexpr size_t kMarkBytes = sizeof(uint32_t) + sizeof(uint64_t);
+
+void put_mark(std::vector<std::byte>& record, Durable d) {
+    Writer w;
+    w.u32(d.pack);
+    w.u64(d.length);
+    record.insert(record.end(), w.buf().begin(), w.buf().end());
+}
+
+// The newest durable point of the pack being written that a journal records, read up to the journal's first bad record.
+Durable journal_mark(const std::string& dir) {
+    std::vector<uint64_t> starts = journals_in(dir);
+    for (auto start = starts.rbegin(); start != starts.rend(); ++start) {
+        std::optional<Durable> mark;
+        each_frame(journal_path(dir, *start), [&](const Record&, Reader& rest) {
+            if (rest.left() != kMarkBytes) return;
+            Durable d;
+            d.pack = rest.u32();
+            d.length = rest.u64();
+            mark = d;
+        });
+        if (mark) return *mark;
+    }
+    return {};
 }
 
 // Bytes of the journal's header and whole records; 0 when the header itself is unreadable.
@@ -491,6 +522,8 @@ struct Saver::Disk {
     // Told the step of each record once it is on disk.
     std::function<void(uint64_t)> on_durable;
     uint64_t written = 0;
+    // The durable point of the pack being written last put in this journal.
+    std::optional<Durable> mark;
 
     // A disk error stops saving for good, so nothing is ever written after a torn record; the step thread reports it.
     void fail(const std::string& what, int err) {
@@ -537,6 +570,7 @@ struct Saver::Disk {
             }
             keep = h.size();
         }
+        mark.reset();
         std::lock_guard<std::mutex> g(m);
         journal_start = step;
         journal_len = keep;
@@ -560,6 +594,9 @@ struct Saver::Disk {
                 if (deleted.erase(h)) resend.push_back(h);
             }
         }
+        Durable now = packs->durable();
+        bool marked = mark != now;
+        if (marked) put_mark(j.bytes, now);
         uint32_t len = uint32_t(j.bytes.size());
         bool ok = write_all(journal, &len, sizeof(len)) && write_all(journal, j.bytes.data(), j.bytes.size()) && (!j.sync || sync_data(journal) == 0);
         if (!ok) {
@@ -579,6 +616,7 @@ struct Saver::Disk {
             inflight.clear();
             for (Hash128 h : j.refs) unrecorded.erase(h);
         }
+        if (marked) mark = now;
         written = j.step;
         if ((j.sync || !cfg.sync_every) && on_durable) on_durable(written);
     }
@@ -735,10 +773,22 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     }
     ::unlink(clean_path(dir_).c_str());
     disk_->dir = dir_;
-    disk_->packs = Packs::open(dir_, cfg_.packs);
-    for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());
     disk_->board = board_;
     disk_->cfg = cfg_;
+    disk_->packs = Packs::open(dir_, cfg_.packs, journal_mark(dir_));
+    for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());
+    if (disk_->packs->error) disk_->fail("cannot open the payload packs", disk_->packs->error);
+    if (!disk_->halted()) continue_history(crashed);
+    w_.set_durable_step(s.step);
+    disk_->on_durable = [w = &w_](uint64_t step) { w->set_durable_step(step); };
+    disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
+    disk_->compactor = std::thread([d = disk_.get()] { d->compactor_loop(); });
+    hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+}
+
+// The saved history continues from this world's step: journals past it go, a snapshot starts it again if needed, torn journal ends are cut.
+void Saver::continue_history(bool crashed) {
+    Store& s = w_.store();
     // Journals that start after this world's step belong to a history it never reached, such as one past a gap.
     for (uint64_t start : journals_in(dir_))
         if (start > s.step) ::unlink(journal_path(dir_, start).c_str());
@@ -761,11 +811,6 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
             w_.report("save: cannot cut the torn end off %s", path.c_str());
     }
     disk_->open_journal(s.step);
-    w_.set_durable_step(s.step);
-    disk_->on_durable = [w = &w_](uint64_t step) { w->set_durable_step(step); };
-    disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
-    disk_->compactor = std::thread([d = disk_.get()] { d->compactor_loop(); });
-    hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
 Saver::~Saver() {
