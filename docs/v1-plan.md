@@ -259,14 +259,20 @@ Decided 2026-12-08 and written into the doc:
   row. A board that shrinks by scattered deletes keeps the pages its survivors sit on, and lowest-first reuse packs
   them as new elements arrive.
 
-  The id table resizes only as changes come (doc, Ids). So after a partial shrink, an old table still being moved
-  stays until more changes come. Finishing it at the end of each step would need the doc to say so. Not done;
-  raised with the user.
+  The id table resizes only per change (doc, Ids). A shrink moves buckets 4x faster (at most 32 per change), and
+  the next shrink starts in the change that empties the old table. A clear down to 0, 10 or 5,000 survivors
+  therefore leaves at most 0.5 MB, where the earlier per-change rules left up to 1.6 GB at 10M (scratchpad
+  idsim.py).
 
   Built 2026-12-08 (11bdba4, 736f289, 0c28d4c; budget ba3346c). Review fixes (scratchpad
-  review/review-memory-return.md): the real cap, the tail peak, the 120-step wait for dropped id tables, one queue
-  entry per group, fresh pages for the free lists on Apple, membership pages in their own ranges, and the id
-  table's per-step work removed.
+  review/review-memory-return.md), 886f944 and the shrink pace:
+  - the real cap;
+  - the tail peak;
+  - the 120-step wait for dropped id tables;
+  - one queue entry per group;
+  - fresh pages for the free lists on Apple;
+  - membership pages in their own ranges;
+  - the id table's per-step work replaced by the per-change shrink pace.
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a

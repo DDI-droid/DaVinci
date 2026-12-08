@@ -297,6 +297,23 @@ TEST_CASE("memory: a dropped id table waits the idle steps, then goes back withi
     }
 }
 
+TEST_CASE("memory: the id table shrinks to fit as a board is cleared, a few buckets per change") {
+    for (uint32_t survivors : {0u, 10u, 5000u}) {
+        auto w = test_world(0);
+        Store& s = w->store();
+        std::vector<Id> ids;
+        for (int i = 0; i < 1000000; ++i) ids.push_back(w->create());
+        std::shuffle(ids.begin(), ids.end(), std::mt19937(survivors));
+        while (ids.size() > survivors) {
+            w->destroy(ids.back());
+            ids.pop_back();
+        }
+        CHECK(!s.index.old);
+        CHECK(s.index.bytes() <= std::max<size_t>(survivors, 64) * 128 * sizeof(IdSlots::Entry));
+        for (Id e : ids) CHECK(w->alive(e));
+    }
+}
+
 TEST_CASE("memory: the waiting queue holds one entry per group, table or pool however hard slots churn") {
     auto w = test_world(0);
     Store& s = w->store();

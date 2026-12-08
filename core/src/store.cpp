@@ -263,10 +263,11 @@ void IdSlots::resize(Arena* a, uint64_t ncap) {
     used = 0;
 }
 
-// Moves enough old buckets per change that the old table is empty before the new one is half full.
+// Moves enough old buckets per change that the old table is empty before the new one is half full, or a shrink is due.
 void IdSlots::advance(Arena* a) {
     if (!old) return prepare(a);
-    for (uint64_t end = std::min(moved + std::max(kMove, old_cap * kSpread / cap), old_cap); moved < end; ++moved)
+    uint64_t pace = std::max(kMove, old_cap * kSpread / cap) * (old_cap > cap ? kShrinkPace : 1);
+    for (uint64_t end = std::min(moved + pace, old_cap); moved < end; ++moved)
         if (old[moved].key && old[moved].slot) {
             put(tab, cap, old[moved].key, old[moved].slot);
             ++used;
@@ -275,6 +276,7 @@ void IdSlots::advance(Arena* a) {
     drop(a, old, old_cap);
     old = nullptr;
     old_cap = 0;
+    if (oversized()) resize(a, std::max(pow2_at_least(live * kSpread), cap / kMaxShrink));
 }
 
 // The next table is touched at a fixed rate before the switch, so neither the switch nor any step waits on the OS to
