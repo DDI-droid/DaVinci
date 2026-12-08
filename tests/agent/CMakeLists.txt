@@ -6,12 +6,14 @@ set_target_properties(dv_test_agent PROPERTIES ENABLE_EXPORTS ON)
 
 add_executable(dv_agent_tests
   main.cpp
+  cli_test.cpp
   engine_test.cpp
   host_test.cpp
   shared_world_test.cpp
   turns_test.cpp
 )
 target_link_libraries(dv_agent_tests PRIVATE dv_agent dv_doctest dv_warnings)
-target_compile_definitions(dv_agent_tests PRIVATE DV_TEST_AGENT="$<TARGET_FILE:dv_test_agent>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>")
-add_dependencies(dv_agent_tests dv_test_agent dv_clang)
+target_compile_definitions(dv_agent_tests PRIVATE DV_TEST_AGENT="$<TARGET_FILE:dv_test_agent>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>"
+                                                  DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>")
+add_dependencies(dv_agent_tests dv_test_agent dv_clang davinci-clang)
 add_test(NAME dv_agent_tests COMMAND dv_agent_tests)

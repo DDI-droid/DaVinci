@@ -1,13 +1,16 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 #include <sys/types.h>
 
+#include "agent/protocol.hpp"
 #include "agent/shared_world.hpp"
 #include "agent/turns.hpp"
 #include "agent/wire.hpp"
@@ -40,10 +43,12 @@ struct Crash {
     int status = 0;
     uint64_t running = 0;
     bool in_turn = false;
+    // A successor that died while it loaded; the running agent process carried on.
+    bool successor = false;
     std::string what;
 };
 
-// The main process's side of one board's agent process: starts it, hands it turns, notices a crash and restarts it.
+// The main process's side of a board's agent process: turns, compiles, restarts after a crash, retiring.
 class Host {
 public:
     Host(SharedWorld& world, HostSettings settings);
@@ -55,47 +60,65 @@ public:
     void start();
     // Kills the agent process and starts none again.
     void stop();
-    // Once a step: notices a crash, restarts when due, attaches a loaded agent and passes on its messages.
+    // Once a step, between turns: notices crashes, restarts when due, attaches, switches to a loaded successor.
     void poll();
 
     AgentState state() const { return state_; }
     bool attached() const { return state_ == AgentState::Attached; }
-    pid_t pid() const { return pid_; }
+    pid_t pid() const;
     size_t starts() const { return starts_; }
 
     // Where a turn's message is written; valid while attached.
-    std::span<std::byte> message() { return turns_->message(); }
+    std::span<std::byte> message();
     // Hands the agent a turn; Gone when it died during it, and the crash has been handled.
     Waited call(uint32_t kind, size_t bytes);
-    uint32_t answer_kind() const { return turns_->answer_kind(); }
-    std::span<const std::byte> answer() const { return turns_->answer(); }
+    uint32_t answer_kind() const;
+    std::span<const std::byte> answer() const;
 
-    // Queues a control frame for the agent process, written as its socket takes it; false when none is running.
-    bool send(uint32_t kind, std::span<const std::byte> body);
+    // C++ into the board's session, from `agent`; the result comes back through on_compiled. Held while retiring.
+    uint64_t compile(std::string source, uint16_t agent);
+    // The snippets that compiled, in order: what every new agent process compiles before it attaches.
+    const std::vector<std::string>& session() const { return session_; }
+    void set_session(std::vector<std::string> snippets) { session_ = std::move(snippets); }
 
-    // What each agent process compiles before it attaches: the snippets that make up the board's session.
-    std::function<std::vector<std::string>()> session;
-    std::function<void(const Frame&)> on_message;
+    // A fresh agent process loads the session beside the running one and takes over at a step boundary.
+    void retire();
+    bool retiring() const { return retiring_; }
+
+    std::function<void(const CompileResult&)> on_compiled;
+    // Every agent process that becomes the running one, with what its load did.
+    std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;
 
 private:
-    void spawn();
-    bool alive();
+    struct Process;
+    struct Pending {
+        uint64_t id;
+        std::string source;
+        uint16_t agent;
+    };
+
+    std::unique_ptr<Process> spawn();
+    void read(Process& p, bool& ready, LoadResult& loaded);
+    void become_running(std::unique_ptr<Process> p);
     void ended(bool in_turn);
-    void close_process();
+    void successor_ended();
+    void send_compile(const Pending& c);
+    void send_held();
     std::chrono::milliseconds restart_delay() const;
 
     SharedWorld& world_;
     HostSettings settings_;
     AgentState state_ = AgentState::Stopped;
-    pid_t pid_ = 0;
-    int pidfd_ = -1, control_ = -1;
-    std::unique_ptr<Turns> turns_;
-    FrameReader reader_;
-    FrameWriter writer_;
+    std::unique_ptr<Process> now_, next_;
+    bool retiring_ = false;
+    std::vector<std::string> session_;
+    // Sent to the running process and not answered yet, then held while retiring, in order.
+    std::deque<Pending> sent_, held_;
+    uint64_t next_compile_ = 1;
     size_t starts_ = 0;
     uint32_t crashes_in_a_row_ = 0;
-    Clock::time_point started_at_, restart_at_;
+    Clock::time_point restart_at_;
 };
 
 } // namespace dv::agent
