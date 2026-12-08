@@ -22,7 +22,9 @@ public:
     static Arena* create_shared(size_t reserve, void* fixed_addr, int* out_fd);
     static Arena* attach(int fd, void* fixed_addr, size_t reserve);
 #endif
+    // Unmaps the arena, a slice at a time where pages can be, so freeing gigabytes never holds up another thread for long.
     static void destroy(Arena* a);
+    static constexpr size_t kTeardownSlice = size_t(16) << 20;
 
     void* alloc(size_t size, size_t align = kAlign);
     void free(void* p);

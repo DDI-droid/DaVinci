@@ -26,7 +26,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
       - name: Build
-        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_store_peak bench_ink bench_packs -j 4
+        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_store_peak bench_ink bench_packs bench_teardown -j 4
       - name: Correctness of every id candidate
         run: ./build/bench/bench_ids --check --n 50000
       - name: Id lookup
@@ -46,6 +46,10 @@ jobs:
         run: |
           set -o pipefail
           ./build/bench/bench_packs --strokes 1000000 | tee packs-${{ matrix.os }}.txt
+      - name: Steps while another thread tears down a scratch world
+        run: |
+          set -o pipefail
+          ./build/bench/bench_teardown | tee teardown-${{ matrix.os }}.txt
       - uses: actions/upload-artifact@v4
         with:
           name: results-${{ matrix.os }}

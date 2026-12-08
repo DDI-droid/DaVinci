@@ -107,8 +107,24 @@ Arena* Arena::attach(int fd, void* fixed_addr, size_t reserve) {
 }
 #endif
 
+// Unmaps [from, to) top down a slice at a time, letting other threads in between.
+static void unmap_in_slices(uintptr_t from, uintptr_t to) {
+    while (to > from) {
+        uintptr_t at = to - std::min<uintptr_t>(to - from, Arena::kTeardownSlice);
+        munmap(reinterpret_cast<void*>(at), to - at);
+        to = at;
+        sched_yield();
+    }
+}
+
+// The parts that can hold pages go a slice at a time, the untouched middle in one call.
 void Arena::destroy(Arena* a) {
-    if (a) munmap(reinterpret_cast<void*>(a->base_), a->reserve_);
+    if (!a) return;
+    uintptr_t base = a->base_, top = base + a->reserve_, ranges = a->range_low_;
+    uintptr_t heap_end = std::min(ranges, align_up(uintptr_t(a->sentinel_) + 16, page_size()));
+    unmap_in_slices(ranges, top);
+    if (ranges > heap_end) munmap(reinterpret_cast<void*>(heap_end), ranges - heap_end);
+    unmap_in_slices(base, heap_end);
 }
 
 void Arena::init(size_t reserve, bool shared) {
