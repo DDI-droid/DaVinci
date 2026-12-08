@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <string_view>
 
 #include "davinci/bytes.hpp"
 
@@ -29,6 +30,10 @@ constexpr size_t kRecordFields = kRecordHeader - 8;
 // Bases followed when reading, whatever chain length the writer used.
 constexpr uint32_t kMaxChainRead = 4096;
 constexpr size_t kHexName = 32;
+// A file not yet given its name; open deletes these.
+constexpr std::string_view kTemp = ".tmp";
+
+std::string temp_name(const std::string& path) { return path + std::string(kTemp); }
 
 // A sealed pack's index entry, sorted by hash.
 struct IndexEntry {
@@ -84,14 +89,21 @@ bool read_at(int fd, void* p, size_t n, uint64_t at) {
     return true;
 }
 
-// A file written whole under a temporary name, made durable, then given its name.
-bool write_file_durably(const std::string& path, const std::vector<std::byte>& bytes) {
-    std::string tmp = path + ".tmp";
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+// A file written whole and made durable under the name given.
+bool write_durable(const std::string& path, const std::vector<std::byte>& bytes) {
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return false;
     bool ok = write_at(fd, bytes.data(), bytes.size(), 0) && sync_data(fd) == 0;
+    int err = errno;
     ::close(fd);
-    return ok && ::rename(tmp.c_str(), path.c_str()) == 0;
+    errno = err;
+    return ok;
+}
+
+// A file written whole under a temporary name, made durable, then given its name.
+bool write_file_durably(const std::string& path, const std::vector<std::byte>& bytes) {
+    std::string tmp = temp_name(path);
+    return write_durable(tmp, bytes) && ::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
 std::vector<std::byte> record(Hash128 h, Hash128 base, std::span<const std::byte> data) {
@@ -184,8 +196,8 @@ struct Packs::Pack {
 
 namespace {
 
-// The index of a pack's records, sorted by hash, written durably beside it.
-bool write_index(const std::string& path, uint32_t id, uint64_t data_len, std::vector<IndexEntry> entries, const std::vector<uint32_t>& sources) {
+// The index of a pack's records, sorted by hash, naming the packs a rewrite replaces.
+std::vector<std::byte> index_file(uint32_t id, uint64_t data_len, std::vector<IndexEntry> entries, const std::vector<uint32_t>& sources) {
     std::sort(entries.begin(), entries.end(), [](const IndexEntry& a, const IndexEntry& b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); });
     IndexHeader h{kIndexMagic, kFormat, id, uint32_t(entries.size()), data_len, uint32_t(sources.size()), 0};
     Writer w;
@@ -194,7 +206,7 @@ bool write_index(const std::string& path, uint32_t id, uint64_t data_len, std::v
     if (sources.size() % 2) w.u32(0);
     for (const IndexEntry& e : entries) w.put(e);
     w.u32(crc32c(w.buf().data(), w.size()));
-    return write_file_durably(path, w.buf());
+    return std::move(w.buf());
 }
 
 // Maps a sealed pack's index once its checksum, header and data file agree.
@@ -231,6 +243,29 @@ std::shared_ptr<Packs::Pack> open_sealed(const std::string& data_path, const std
     return p;
 }
 
+void remove_unnamed(const std::string& data_path, const std::string& index_path) {
+    ::unlink(temp_name(index_path).c_str());
+    ::unlink(temp_name(data_path).c_str());
+}
+
+// A rewrite made durable under temporary names, which open deletes: until its commit names it, a stop keeps the old packs.
+std::shared_ptr<Packs::Pack> write_unnamed(const std::string& data_path, const std::string& index_path, uint32_t id, const std::vector<std::byte>& body,
+                                           std::vector<IndexEntry> index, const std::vector<uint32_t>& sources, int& error) {
+    std::shared_ptr<Packs::Pack> p;
+    if (!write_durable(temp_name(index_path), index_file(id, body.size(), std::move(index), sources)) || !write_durable(temp_name(data_path), body))
+        error = errno;
+    else if (!(p = open_sealed(temp_name(data_path), temp_name(index_path), id)))
+        error = EIO;
+    if (!p) remove_unnamed(data_path, index_path);
+    return p;
+}
+
+// Names a committed rewrite, index first: open finishes a rewrite only once both its files carry their names.
+bool name_rewrite(const std::string& dir, const std::string& data_path, const std::string& index_path) {
+    return ::rename(temp_name(index_path).c_str(), index_path.c_str()) == 0 && sync_dir(dir) &&
+           ::rename(temp_name(data_path).c_str(), data_path.c_str()) == 0 && sync_dir(dir);
+}
+
 } // namespace
 
 std::shared_ptr<Packs> Packs::open(const std::string& dir, const PackConfig& cfg) {
@@ -264,7 +299,7 @@ void Packs::load() {
             std::string n = e->d_name;
             uint32_t id = 0;
             Hash128 h;
-            if (n.size() > 4 && n.compare(n.size() - 4, 4, ".tmp") == 0) ::unlink((pdir + "/" + n).c_str());
+            if (n.ends_with(kTemp)) ::unlink((pdir + "/" + n).c_str());
             else if (parse_pack_name(n, ".dvp", id)) data.insert(id);
             else if (parse_pack_name(n, ".idx", id)) index.insert(id);
             else if (parse_hex_name(n, h)) loose.push_back(n);
@@ -377,7 +412,8 @@ bool Packs::seal() {
     entries.reserve(active_index_.size());
     for (auto& [h, l] : active_index_) entries.push_back({h.hi, h.lo, l.base.hi, l.base.lo, l.offset, l.len, l.depth});
     uint32_t id = active_->id;
-    if (sync_data(active_->fd) != 0 || !write_index(path(id, "idx"), id, active_->length, std::move(entries), {}) || !sync_dir(dir_ + "/payloads")) {
+    if (sync_data(active_->fd) != 0 || !write_file_durably(path(id, "idx"), index_file(id, active_->length, std::move(entries), {})) ||
+        !sync_dir(dir_ + "/payloads")) {
         error = errno;
         return false;
     }
@@ -546,34 +582,28 @@ Packs::Collected Packs::collect(const std::function<bool(Hash128)>& keep, const 
             body.insert(body.end(), rec.begin(), rec.end());
         }
     }
-    bool written = !index.empty();
+    std::string data_path = path(id, "dvp"), index_path = path(id, "idx");
     std::shared_ptr<Pack> made;
-    // The index lands before the data, so a stop between them leaves an index with no pack, which open removes.
-    if (written) {
-        if (!write_index(path(id, "idx"), id, body.size(), index, sources) || !write_file_durably(path(id, "dvp"), body) || !sync_dir(dir_ + "/payloads") ||
-            !(made = open_sealed(path(id, "dvp"), path(id, "idx"), id))) {
-            error = errno;
-            return out;
-        }
-    }
+    if (!index.empty() && !(made = write_unnamed(data_path, index_path, id, body, std::move(index), sources, error))) return out;
     auto swap = [&] {
         std::lock_guard<std::mutex> g(m_);
         std::erase_if(sealed_, [&](const auto& p) { return std::find(sources.begin(), sources.end(), p->id) != sources.end(); });
         if (made) sealed_.push_back(made);
     };
     if (!commit(dropped, swap)) {
-        if (written) {
-            ::unlink(path(id, "idx").c_str());
-            ::unlink(path(id, "dvp").c_str());
-        }
+        if (made) remove_unnamed(data_path, index_path);
+        return out;
+    }
+    if (made && !name_rewrite(dir_ + "/payloads", data_path, index_path)) {
+        error = errno;
         return out;
     }
     for (uint32_t s : sources) {
         ::unlink(path(s, "idx").c_str());
         ::unlink(path(s, "dvp").c_str());
     }
-    sync_dir(dir_ + "/payloads");
-    out.rewritten = written ? picks.size() : 0;
+    if (!sync_dir(dir_ + "/payloads")) error = errno;
+    out.rewritten = made ? picks.size() : 0;
     out.deleted = picks.size();
     out.dropped = dropped.size();
     return out;

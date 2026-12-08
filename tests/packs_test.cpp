@@ -1,7 +1,9 @@
 // Payloads on disk in pack files: records, extensions, sealing, torn tails, collection and reopening.
 #include <doctest/doctest.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
+#include <csignal>
 #include <filesystem>
 #include <random>
 
@@ -61,6 +63,50 @@ std::vector<std::vector<std::byte>> versions(size_t count, size_t step, uint32_t
     for (size_t k = 1; k <= count; ++k) out.emplace_back(all.begin(), all.begin() + long(k * step));
     return out;
 }
+
+// The board's payload files as a stop at this moment would leave them.
+void copy_payloads(const std::string& from, const std::string& to) { std::filesystem::copy(from + "/payloads", to + "/payloads"); }
+
+size_t unreadable(Packs& p, const std::vector<std::vector<std::byte>>& all) {
+    size_t n = 0;
+    for (auto& b : all) n += !reads_back(p, b);
+    return n;
+}
+
+size_t temp_files(const std::string& dir) {
+    size_t n = 0;
+    for (auto& f : std::filesystem::directory_iterator(dir + "/payloads")) n += f.path().extension() == ".tmp";
+    return n;
+}
+
+// Every write past `bytes` into one file fails, as on a full disk.
+struct FileSizeCap {
+    rlimit old{};
+    explicit FileSizeCap(size_t bytes) {
+        std::signal(SIGXFSZ, SIG_IGN);
+        getrlimit(RLIMIT_FSIZE, &old);
+        rlimit cap = old;
+        cap.rlim_cur = rlim_t(bytes);
+        setrlimit(RLIMIT_FSIZE, &cap);
+    }
+    ~FileSizeCap() { setrlimit(RLIMIT_FSIZE, &old); }
+};
+
+// 30 payloads over a few sealed packs; keep() names the first and last.
+struct Collectable {
+    save::PackConfig cfg;
+    std::vector<std::vector<std::byte>> all;
+    explicit Collectable(const std::string& dir) {
+        cfg.pack_bytes = 1500;
+        auto p = Packs::open(dir, cfg);
+        for (uint32_t k = 0; k < 30; ++k) {
+            all.push_back(bytes_of(120, 400 + k));
+            REQUIRE(p->append(hash_of(all.back()), all.back()));
+            REQUIRE(p->sync());
+        }
+    }
+    bool keep(Hash128 h) const { return h == hash_of(all.front()) || h == hash_of(all.back()); }
+};
 
 } // namespace
 
@@ -213,22 +259,18 @@ TEST_CASE("packs: collection rewrites a sealed pack with enough garbage, keeps w
 
 TEST_CASE("packs: a refused swap keeps the old packs; a rewrite that stopped before deleting them is finished on open") {
     PackDir dir;
-    save::PackConfig cfg;
-    cfg.pack_bytes = 1500;
-    std::vector<std::vector<std::byte>> all;
+    Collectable c(dir.path);
+    const save::PackConfig& cfg = c.cfg;
+    const std::vector<std::vector<std::byte>>& all = c.all;
     {
         auto p = Packs::open(dir.path, cfg);
-        for (uint32_t k = 0; k < 30; ++k) {
-            all.push_back(bytes_of(120, 400 + k));
-            REQUIRE(p->append(hash_of(all.back()), all.back()));
-            REQUIRE(p->sync());
-        }
-        auto keep = [&](Hash128 h) { return h == hash_of(all[0]) || h == hash_of(all[29]); };
+        auto keep = [&](Hash128 h) { return c.keep(h); };
         auto files = packs_in(dir.path);
         Packs::Collected refused = p->collect(keep, [](const std::vector<Hash128>&, const std::function<void()>&) { return false; });
         CHECK(refused.deleted == 0);
         CHECK(packs_in(dir.path) == files);
-        for (auto& b : all) CHECK(reads_back(*p, b));
+        CHECK(temp_files(dir.path) == 0);
+        CHECK(unreadable(*p, all) == 0);
         std::filesystem::path saved = dir.path + "/saved";
         std::filesystem::copy(dir.path + "/payloads", saved);
         p->collect(keep, [](const std::vector<Hash128>&, const std::function<void()>& swap) {
@@ -247,6 +289,56 @@ TEST_CASE("packs: a refused swap keeps the old packs; a rewrite that stopped bef
     CHECK(reads_back(*p, all[0]));
     CHECK(reads_back(*p, all[29]));
     CHECK(!p->has(hash_of(all[5])));
+}
+
+TEST_CASE("packs: open finishes a rewrite only once its commit named it; a stop at the commit, or with only its index named, keeps every old pack") {
+    PackDir dir, refused, accepted, index_named;
+    Collectable c(dir.path);
+    auto p = Packs::open(dir.path, c.cfg);
+    auto keep = [&](Hash128 h) { return c.keep(h); };
+    p->collect(keep, [&](const std::vector<Hash128>&, const std::function<void()>&) {
+        copy_payloads(dir.path, refused.path);
+        return false;
+    });
+    p->collect(keep, [&](const std::vector<Hash128>&, const std::function<void()>& swap) {
+        copy_payloads(dir.path, accepted.path);
+        copy_payloads(dir.path, index_named.path);
+        swap();
+        return true;
+    });
+    std::vector<std::filesystem::path> unnamed_index;
+    for (auto& f : std::filesystem::directory_iterator(index_named.path + "/payloads"))
+        if (f.path().extension() == ".tmp" && f.path().stem().extension() == ".idx") unnamed_index.push_back(f.path());
+    CHECK(unnamed_index.size() == 1);
+    for (auto& f : unnamed_index) std::filesystem::rename(f, f.parent_path() / f.stem());
+    for (const PackDir* image : {&refused, &accepted, &index_named}) {
+        auto q = Packs::open(image->path, c.cfg);
+        CHECK(unreadable(*q, c.all) == 0);
+        for (const std::string& n : q->notes) CHECK(n.find("replaced by a rewrite") == std::string::npos);
+        CHECK(temp_files(image->path) == 0);
+    }
+}
+
+TEST_CASE("packs: a rewrite whose write fails deletes nothing, leaves no files behind, and says why") {
+    // Room for the rewrite's index but not its pack.
+    constexpr size_t kRoom = 200;
+    PackDir dir;
+    Collectable c(dir.path);
+    auto p = Packs::open(dir.path, c.cfg);
+    auto files = packs_in(dir.path);
+    Packs::Collected got;
+    {
+        FileSizeCap cap(kRoom);
+        got = p->collect([&](Hash128 h) { return c.keep(h); }, [](const std::vector<Hash128>&, const std::function<void()>& swap) {
+            swap();
+            return true;
+        });
+    }
+    CHECK(got.deleted == 0);
+    CHECK(p->error != 0);
+    CHECK(packs_in(dir.path) == files);
+    CHECK(temp_files(dir.path) == 0);
+    CHECK(unreadable(*p, c.all) == 0);
 }
 
 TEST_CASE("packs: loose payload files from an older board are packed on open") {
