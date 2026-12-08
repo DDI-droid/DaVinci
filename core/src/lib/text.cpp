@@ -6,6 +6,8 @@
 #include "text_layout.hpp"
 #include "text_payload.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -23,6 +25,7 @@ struct Loaded {
     hb_face_t* face = nullptr;
     std::map<float, hb_font_t*> by_weight;
     unsigned upem = 1000;
+    uint32_t glyphs = 0;
     ~Loaded() {
         for (auto& [weight, font] : by_weight) hb_font_destroy(font);
         if (face) hb_face_destroy(face);
@@ -59,17 +62,33 @@ Loaded* font_for(Payloads& p, Hash128 h) {
     f->blob = hb_blob_create(reinterpret_cast<const char*>(f->data.data()), unsigned(f->data.size()), HB_MEMORY_MODE_READONLY, nullptr, nullptr);
     f->face = hb_face_create(f->blob, 0);
     f->upem = hb_face_get_upem(f->face);
+    f->glyphs = hb_face_get_glyph_count(f->face);
     Loaded* out = f.get();
     g_fonts.emplace(key, std::move(f));
     return out;
 }
 
-// The text's stored layout, when it is one this build reads and it checks out; a payload not here reads as none.
+// The text's stored layout, when this build reads it and it makes sense; a payload or font not here reads as none.
 bool read(World& w, const Text& t, GlyphRuns& out) {
     const auto* data = w.payloads().fetch(t.layout);
     Expected e;
     e.layout_version = t.layout_version;
+    e.nbytes = t.nbytes;
+    e.glyphs_in = [&w](Hash128 font) -> std::optional<uint32_t> {
+        const Loaded* f = font_for(w.payloads(), font);
+        return f ? std::optional<uint32_t>(f->glyphs) : std::nullopt;
+    };
     return data && decode(*data, e, out);
+}
+
+// A style the engine can lay out: sizes finite and in range, the rest finite.
+Style usable(Style s) {
+    const Style defaults;
+    s.size = std::isfinite(s.size) && s.size > 0 ? std::min(s.size, kMaxSize) : defaults.size;
+    s.max_width = std::isfinite(s.max_width) && s.max_width > 0 ? s.max_width : 0;
+    if (!std::isfinite(s.line_spacing)) s.line_spacing = defaults.line_spacing;
+    if (!std::isfinite(s.weight)) s.weight = defaults.weight;
+    return s;
 }
 
 // Texts changed since they were last looked at; a loaded board's are all looked at once.
@@ -156,9 +175,11 @@ bool layout(World& w, Id id) {
     Loaded* f = font_for(w.payloads(), t->font);
     std::string str = get_text(w, id);
     if (!f || (t->nbytes && str.empty())) return false;
-    const ShapingFont font{at_weight(*f, t->style.weight), t->font, f->upem};
-    const std::vector<std::byte> bytes = encode(lay_out(str, font, t->style, t->extent));
+    const Style style = usable(t->style);
+    const ShapingFont font{at_weight(*f, style.weight), t->font, f->upem};
+    const std::vector<std::byte> bytes = encode(lay_out(str, font, style, t->extent));
     t->layout = w.payloads().put(bytes.data(), bytes.size(), w.step_number());
+    t->nbytes = uint32_t(str.size());
     t->laid_out = t->version;
     t->layout_version = kLayoutVersion;
     w.set(id, *t);

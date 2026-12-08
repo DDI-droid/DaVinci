@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <functional>
 #include <set>
 #include <string>
 
@@ -433,6 +435,80 @@ TEST_CASE("text: a layout payload that does not check out reads as no layout") {
         b.w->set(t, stored);
         CHECK(text::glyph_runs(*b.w, t).lines.empty());
     }
+}
+
+TEST_CASE("text: a layout that does not make sense, or asks for more drawing than its text needs, reads as no layout") {
+    Board b;
+    Id t = text::create(*b.w, "ab\ncd", b.font, sized(), Placement{}, b.root);
+    const text::Text stored = *b.w->get<text::Text>(t);
+    const text::GlyphRuns good = text::glyph_runs(*b.w, t);
+    REQUIRE(good.lines.size() == 2);
+    REQUIRE(good.runs.size() == 2);
+    REQUIRE(good.glyphs.size() == 4);
+    auto reads = [&](const text::GlyphRuns& g) {
+        text::Text with = stored;
+        const std::vector<std::byte> bytes = text::encode(g);
+        with.layout = b.w->payloads().put(bytes.data(), bytes.size());
+        b.w->set(t, with);
+        return !text::glyph_runs(*b.w, t).lines.empty();
+    };
+    CHECK(reads(good));
+    const std::vector<std::pair<const char*, std::function<void(text::GlyphRuns&)>>> broken{
+        {"lines naming the same run", [](text::GlyphRuns& g) { g.lines[1].first = 0; }},
+        {"lines out of order", [](text::GlyphRuns& g) { std::swap(g.lines[0].start, g.lines[1].start); }},
+        {"a line past the text", [](text::GlyphRuns& g) { g.lines[1].end = 99; }},
+        {"a line ending before it starts", [](text::GlyphRuns& g) { g.lines[0].end = 0; }},
+        {"a line at no finite place", [](text::GlyphRuns& g) { g.lines[0].baseline = std::nanf(""); }},
+        {"runs sharing glyphs", [](text::GlyphRuns& g) { g.runs[1].first = 0; }},
+        {"a run with no glyphs", [](text::GlyphRuns& g) { g.runs[1].count = 0; }},
+        {"a run ending before it starts", [](text::GlyphRuns& g) { std::swap(g.runs[0].start, g.runs[0].end); }},
+        {"a run outside its line", [](text::GlyphRuns& g) { g.runs[0].end = 4; }},
+        {"a level past UAX #9's", [](text::GlyphRuns& g) { g.runs[0].level = 999; }},
+        {"a size no text has", [](text::GlyphRuns& g) { g.runs[0].size = 1e30f; }},
+        {"a size that is not a number", [](text::GlyphRuns& g) { g.runs[0].size = std::nanf(""); }},
+        {"a glyph the font lacks", [](text::GlyphRuns& g) { g.glyphs[0].id = 0xFFFFFF; }},
+        {"a glyph at no finite place", [](text::GlyphRuns& g) { g.glyphs[1].x = std::nanf(""); }},
+        {"a glyph at infinity", [](text::GlyphRuns& g) { g.glyphs[1].y = INFINITY; }},
+        {"a cluster past the text", [](text::GlyphRuns& g) { g.glyphs[3].cluster = 123456; }},
+        {"a cluster outside its run", [](text::GlyphRuns& g) { g.glyphs[0].cluster = 3; }},
+        {"a font that is not listed", [](text::GlyphRuns& g) { g.glyphs[0].font = 1; }},
+        {"a font that is not here", [](text::GlyphRuns& g) { g.fonts[0].payload = Hash128{9, 9}; }},
+        {"no fonts for its glyphs", [](text::GlyphRuns& g) { g.fonts.clear(); }},
+        {"no lines", [](text::GlyphRuns& g) { g.lines.clear(); g.runs.clear(); g.glyphs.clear(); }},
+    };
+    for (const auto& [what, breaks] : broken) {
+        text::GlyphRuns g = good;
+        breaks(g);
+        INFO(what);
+        CHECK_FALSE(reads(g));
+    }
+
+    // At most HarfBuzz's own limit of glyphs: 65,536 for a short text.
+    text::GlyphRuns many = good;
+    many.lines = {many.lines[0]};
+    many.lines[0].count = 1;
+    many.runs = {many.runs[0]};
+    many.glyphs.assign(65536, many.glyphs[0]);
+    many.runs[0].count = uint32_t(many.glyphs.size());
+    CHECK(reads(many));
+    many.glyphs.push_back(many.glyphs[0]);
+    many.runs[0].count += 1;
+    CHECK_FALSE(reads(many));
+}
+
+TEST_CASE("text: a style no text can have lays out at a usable one, so its own layout always reads") {
+    Board b;
+    text::Style odd = sized();
+    odd.size = std::nanf("");
+    odd.max_width = -INFINITY;
+    odd.line_spacing = INFINITY;
+    odd.weight = std::nanf("");
+    Laid l = lay(b, "Hi", odd);
+    REQUIRE(l.g.lines.size() == 1);
+    CHECK(l.g.runs[0].size == text::Style{}.size);
+    text::Style huge = sized();
+    huge.size = 1e30f;
+    CHECK(lay(b, "Hi", huge).g.runs.at(0).size == text::kMaxSize);
 }
 
 TEST_CASE("text: an iPad draws the owner's glyph runs and layout version as stored, without laying the text out itself") {

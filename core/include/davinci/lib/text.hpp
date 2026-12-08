@@ -13,6 +13,8 @@ namespace dv::text {
 inline constexpr uint32_t kLayoutVersion = 4;
 // The oldest stored layout this build reads; raise it with any change to the stored form.
 inline constexpr uint32_t kOldestReadableLayout = 4;
+// The largest text size in board units; a larger or unusable style value lays out at a usable one.
+inline constexpr float kMaxSize = 1 << 20;
 
 // Start and End follow each paragraph's direction.
 enum class Align : uint32_t { Left = 0, Center = 1, Right = 2, Start = 3, End = 4 };
