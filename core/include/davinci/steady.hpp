@@ -34,8 +34,8 @@ template <class E> struct SteadyCore {
     static constexpr uint64_t kSpread = 4, kShrinkBelow = 8, kMaxShrink = 16;
     // A shrink moves buckets this many times faster, up to kMostPerChange, so it rarely outlasts the changes.
     static constexpr uint64_t kShrinkPace = 4, kMostPerChange = 32;
-    // The next size is readied this many bytes per change, a page touched at a time, starting just early enough to finish.
-    static constexpr uint64_t kTouchPerChange = 256, kTouchStep = 4096;
+    // The next size is readied a page per change, only as fast as the inserts left before the switch need.
+    static constexpr uint64_t kTouchPerChange = 4096, kTouchStep = 4096;
 
     E* tab = nullptr;
     // The table being drained into `tab`; a moved or erased entry there stays gone, so probe chains hold.
@@ -182,18 +182,18 @@ private:
         old_cap = 0;
         if (oversized()) shrink(s);
     }
-    // The next table is readied at a fixed rate before the switch: touched when new, cleared when a dropped one is reused.
+    // The next table is readied before the switch, paused while erases put it off: touched when new, cleared when reused.
     template <class S> void prepare(S& s) {
+        uint64_t bytes = cap * 2 * sizeof(E);
+        if (!cap || used + (bytes - (next ? touched : 0)) / kTouchPerChange < cap / 2) return;
         if (!next) {
-            uint64_t bytes = cap * 2 * sizeof(E);
-            if (!cap || used + bytes / kTouchPerChange < cap / 2) return;
             next_cap = cap * 2;
             next = s.reuse(next_cap);
             next_reused = next != nullptr;
             if (!next) next = s.make(next_cap);
             touched = 0;
         }
-        uint64_t end = std::min<uint64_t>(next_cap * sizeof(E), touched + kTouchPerChange);
+        uint64_t end = std::min<uint64_t>(bytes, touched + kTouchPerChange);
         auto* p = reinterpret_cast<std::byte*>(next);
         if (next_reused) std::memset(p + touched, 0, end - touched);
         else

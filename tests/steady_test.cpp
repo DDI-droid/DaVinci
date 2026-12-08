@@ -89,6 +89,22 @@ TEST_CASE("steady: no change moves more than a few buckets, growing or shrinking
     core.clear(heap);
 }
 
+TEST_CASE("steady: the next table is readied a page per insert left, paused by erases, and ready at the switch") {
+    HeapTables tables;
+    SteadyHeap<Entry64> heap{tables};
+    Core core;
+    uint64_t k = 1;
+    while (k <= 100000 || !core.next) core.insert(heap, k++);
+    uint64_t bytes = core.next_cap * sizeof(Entry64);
+    CHECK(core.cap / 2 - core.used <= bytes / Core::kTouchPerChange);
+    uint64_t touched = core.touched;
+    for (int i = 0; i < 1000; ++i) core.erase(heap, --k);
+    CHECK(core.touched == touched);
+    for (uint64_t cap = core.cap; core.cap == cap; core.insert(heap, k++))
+        if ((core.used + 1) * 2 > core.cap) CHECK(core.touched == bytes);
+    core.clear(heap);
+}
+
 TEST_CASE("steady: a dropped table goes back a slice per change, and a set shrinks to fit") {
     SteadySet<uint64_t> set;
     for (uint64_t k = 1; k <= 2000000; ++k) CHECK(set.insert(k));
