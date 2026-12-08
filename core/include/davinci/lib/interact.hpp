@@ -140,6 +140,9 @@ struct InteractSettings {
     uint64_t double_tap_ns = 300'000'000;
     // Shortest press that is a long press (UIKit's minimumPressDuration).
     uint64_t long_press_ns = 500'000'000;
+    // The escape gesture: a finger down within this many points of the left screen edge, swiped this far inward.
+    float escape_edge = 24;
+    float escape_travel = 72;
     // The brush of strokes drawn without a tool that names one.
     ink::Brush brush;
 };

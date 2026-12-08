@@ -151,14 +151,15 @@ TEST_CASE("interactions: limits, snapping and axes are the holder's own checks")
     CHECK(constrain(t, 2.0f) == 1);
 
     Board b;
-    Id e = b.box(0, 0, 10, 10);
+    Id e = b.box(100, 0, 10, 10);
     Draggable grid;
     grid.snap = {10, 10};
-    grid.max = {30, 30};
+    grid.min = {100, 0};
+    grid.max = {130, 30};
     b.w->set(e, grid);
     b.settle();
-    b.drag(1, {5, 5}, {98, 27});
-    CHECK(b.pos(e).x == 30);
+    b.drag(1, {105, 5}, {198, 27});
+    CHECK(b.pos(e).x == 130);
     CHECK(b.pos(e).y == 20);
 }
 
@@ -440,7 +441,7 @@ TEST_CASE("gestures: a pinch on an element that keeps board navigation out repor
     CHECK(b.w->get<Viewer>(b.viewer)->zoom == 1);
 }
 
-TEST_CASE("escape: four fingers drawn together leave anything, raising Escape on the viewer") {
+TEST_CASE("escape: a finger swiped in from the left edge leaves anything, raising Escape on the viewer; the Pencil still draws there") {
     Board b;
     Id game = b.box(0, 0, 800, 600);
     InputRules r;
@@ -448,14 +449,23 @@ TEST_CASE("escape: four fingers drawn together leave anything, raising Escape on
     r.handles = ~0u;
     b.w->set(game, r);
     b.settle();
-    Vec2 at[4] = {{100, 100}, {300, 100}, {100, 300}, {300, 300}};
-    for (uint32_t i = 0; i < 4; ++i) b.feed(pointer(i + 1, Phase::Down, at[i].x, at[i].y));
-    for (uint32_t i = 0; i < 4; ++i) b.feed(pointer(i + 1, Phase::Move, 200 + (at[i].x - 200) / 4, 200 + (at[i].y - 200) / 4));
-    REQUIRE(!b.gestures.empty());
-    CHECK(b.gestures.back().first == b.viewer);
-    CHECK(b.gestures.back().second.kind == GestureKind::Escape);
+    b.feed(pointer(1, Phase::Down, 300, 300));
+    b.feed(pointer(2, Phase::Down, 200, 300));
+    b.feed(pointer(2, Phase::Move, 20, 300));
+    b.feed(pointer(3, Phase::Down, 5, 100, Source::Pencil));
+    b.feed(pointer(3, Phase::Move, 150, 100, Source::Pencil));
+    b.feed(pointer(4, Phase::Down, 10, 400));
+    b.feed(pointer(4, Phase::Move, 40, 300));
+    CHECK(b.gestures.empty());
+    b.feed(pointer(5, Phase::Down, 10, 200));
+    b.feed(pointer(5, Phase::Move, 100, 210));
+    REQUIRE(b.gestures.size() == 1);
+    CHECK(b.gestures[0].first == b.viewer);
+    CHECK(b.gestures[0].second.kind == GestureKind::Escape);
     std::vector<Phase> seen = b.raw_phases(game);
-    CHECK(std::count(seen.begin(), seen.end(), Phase::Cancel) == 4);
+    CHECK(std::count(seen.begin(), seen.end(), Phase::Cancel) == 5);
+    b.feed(pointer(1, Phase::Move, 310, 300));
+    CHECK(b.raw_phases(game).size() == seen.size());
 }
 
 TEST_CASE("holds: on one device, a hold on an element this device owns is granted and writes only its listed components") {

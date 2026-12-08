@@ -13,10 +13,6 @@ namespace {
 
 // Below this a length or a ratio's denominator counts as zero.
 constexpr double kTiny = 1e-9;
-// The library's escape gesture: this many fingers drawn together to this share of their spread.
-constexpr size_t kEscapeFingers = 4;
-constexpr float kEscapeSqueeze = 0.6f;
-
 constexpr uint8_t kManipulateSources = bit(Source::Finger) | bit(Source::Mouse) | bit(Source::Trackpad);
 
 float distance(Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -620,41 +616,33 @@ private:
     bool active_ = false;
 };
 
-// The library's escape gesture: four fingers drawn together.
+// The library's escape gesture: one finger swiped in from the left screen edge, which iPadOS leaves to an app that
+// defers that edge (Moonlight and OpenParsec reserve the same swipe). The Pencil still draws from the edge.
 class Escape : public Recognizer {
 public:
+    Escape(float edge, float travel) : edge_(edge), travel_(travel) {}
     GestureKind kind() const override { return GestureKind::Escape; }
     bool admit(const Input& down) override {
-        if (down.source != Source::Finger) return false;
-        points_[down.pointer] = {down.screen, down.screen};
+        if (down.source != Source::Finger || down.screen.x > edge_) return false;
+        starts_[down.pointer] = down.screen;
         return true;
     }
     void event(const Input& in) override {
-        auto it = points_.find(in.pointer);
-        if (it == points_.end() || in.kind != Kind::Pointer) return;
+        auto it = starts_.find(in.pointer);
+        if (it == starts_.end() || in.kind != Kind::Pointer) return;
         if (lifts(in)) {
-            points_.erase(it);
+            starts_.erase(it);
             return;
         }
-        it->second.second = in.screen;
-        if (points_.size() == kEscapeFingers && spread(true) < kEscapeSqueeze * spread(false)) {
-            points_.clear();
-            router->escape();
-        }
+        float across = in.screen.x - it->second.x, along = std::fabs(in.screen.y - it->second.y);
+        if (across < travel_ || across <= along) return;
+        starts_.clear();
+        router->escape();
     }
 
 private:
-    float spread(bool now) const {
-        Vec2 c{};
-        for (auto& [id, p] : points_) {
-            Vec2 v = now ? p.second : p.first;
-            c = {c.x + v.x / float(points_.size()), c.y + v.y / float(points_.size())};
-        }
-        float s = 0;
-        for (auto& [id, p] : points_) s += distance(now ? p.second : p.first, c);
-        return s;
-    }
-    std::map<uint32_t, std::pair<Vec2, Vec2>> points_;
+    float edge_, travel_;
+    std::map<uint32_t, Vec2> starts_;
 };
 
 template <class T> Router::TypeGetter type_getter() {
@@ -752,7 +740,9 @@ void install(Router& router, Holds& holds, InteractSettings settings) {
     router.recognize("dv.ink", type_getter<Root>(), [brush = settings.brush](Router&, Handle) { return std::make_unique<InkStroke>(brush); });
     router.recognize("dv.erase", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<Eraser>(holds); });
     router.recognize("dv.navigate", type_getter<Root>(), [](Router&, Handle) { return std::make_unique<Navigate>(); });
-    router.reserve_escape([](Router&, Handle) { return std::make_unique<Escape>(); });
+    router.reserve_escape([edge = settings.escape_edge, travel = settings.escape_travel](Router&, Handle) {
+        return std::make_unique<Escape>(edge, travel);
+    });
 }
 
 } // namespace dv::input
