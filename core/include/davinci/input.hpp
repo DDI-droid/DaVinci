@@ -38,11 +38,12 @@ enum Flag : uint8_t {
     kPrimary = 4,    // the first pointer of its source that is down
     kResolve = 8,    // the node finds the target: the content was not loaded, or the element is hit-tested there
     kComposing = 16, // Text: composition in progress, replaced by the next chunk
+    kPositioned = 32, // PencilTap and PencilSqueeze: the device reported the hover position, in at and screen
 };
 
 constexpr size_t kTextBytes = 16;
 
-// One input record. Positions: `at` on the board, `screen` in screen points; `delta` for Motion and Scroll.
+// One record: `at` on the board, `screen` in points, `delta` summed motion, `of` the estimation key a Settle shares.
 struct Input {
     uint64_t seq = 0;
     uint64_t step = 0;

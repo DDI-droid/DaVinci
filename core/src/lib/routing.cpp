@@ -576,8 +576,16 @@ void Router::route_focused(const Input& in, bool actions) {
     else run_hooks(Hook::Unhandled, in);
 }
 
-// Double-tap and squeeze go to the element holding the Pencil (down or hovering), else to focus.
+// Pencil gestures with a hover position are hit-tested like a touch, else go to the element holding the Pencil or focus.
 void Router::route_pencil_gesture(const Input& in) {
+    if (in.flags & kPositioned) {
+        std::vector<Id> path = path_at(in);
+        if (apply_actions(in, path)) return;
+        Id to = raw_consumer(path, Source::Pencil);
+        if (to) deliver_to(to, in);
+        else run_hooks(Hook::Unhandled, in);
+        return;
+    }
     if (apply_actions(in, focus_path())) return;
     for (auto& [id, p] : pointers_)
         if (p.down.source == Source::Pencil && p.raw_to) return deliver_to(p.raw_to, in);

@@ -783,6 +783,16 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     r.feed(tap);
     REQUIRE(r.raw.size() == 1);
     CHECK(r.raw[0].first == panel);
+
+    r.raw.clear();
+    Input squeeze;
+    squeeze.kind = Kind::PencilSqueeze;
+    squeeze.source = Source::Pencil;
+    squeeze.flags = kPositioned;
+    squeeze.at = {250, 50};
+    r.feed(squeeze);
+    REQUIRE(r.raw.size() == 1);
+    CHECK(r.raw[0].first == canvas);
 }
 
 TEST_CASE("routing: a touch on content not loaded waits for it, then routes in order; too long and the node resolves it") {
