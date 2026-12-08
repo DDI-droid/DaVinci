@@ -1,8 +1,13 @@
+# Results match across x86, the GB10 and the iPad: the compiler never fuses a multiply and an add into one rounding.
+add_library(dv_exact_float INTERFACE)
+target_compile_options(dv_exact_float INTERFACE -ffp-contract=off)
+
 # HarfBuzz, with its GPU encoders for glyph outlines and colour glyphs (hb-gpu), which share harfbuzz.cc's static data.
 set(DV_HB_SRC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src)
 add_library(dv_harfbuzz STATIC ${DV_HB_SRC}/harfbuzz.cc ${DV_HB_SRC}/hb-gpu.cc ${DV_HB_SRC}/hb-gpu-draw.cc ${DV_HB_SRC}/hb-gpu-paint.cc)
 target_include_directories(dv_harfbuzz SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src)
 target_compile_options(dv_harfbuzz PRIVATE -w)
+target_link_libraries(dv_harfbuzz PRIVATE dv_exact_float)
 
 # Bidi levels and script runs (UAX #9, UAX #24).
 add_library(dv_sheenbidi STATIC ${PROJECT_SOURCE_DIR}/third_party/sheenbidi/Source/SheenBidi.c)
@@ -61,5 +66,5 @@ add_library(dv_core STATIC
 )
 target_include_directories(dv_core PUBLIC include)
 target_include_directories(dv_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb ${PROJECT_SOURCE_DIR}/third_party/cgltf)
-target_link_libraries(dv_core PUBLIC dv_xxhash PRIVATE dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
+target_link_libraries(dv_core PUBLIC dv_xxhash dv_exact_float PRIVATE dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
 set_source_files_properties(src/lib/vendor_impl.cpp PROPERTIES COMPILE_OPTIONS -w)

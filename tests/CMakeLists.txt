@@ -2,6 +2,7 @@ add_executable(dv_tests
   main.cpp
   arena_test.cpp
   bulk_test.cpp
+  float_test.cpp
   ink_test.cpp
   input_test.cpp
   interact_test.cpp
