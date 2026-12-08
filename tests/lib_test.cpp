@@ -6,6 +6,7 @@
 #include <filesystem>
 
 #include "assets.hpp"
+#include "scratch_dir.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
@@ -257,15 +258,6 @@ private:
     std::unique_ptr<sync::Link> l_;
     std::vector<std::byte> pending_;
     std::vector<std::vector<std::byte>> held_;
-};
-
-struct ScratchDir {
-    std::string path;
-    ScratchDir() {
-        char tmpl[] = "/tmp/dvink-XXXXXX";
-        path = mkdtemp(tmpl);
-    }
-    ~ScratchDir() { std::filesystem::remove_all(path); }
 };
 
 // A node and two iPads on loop links; the node's links to them are counted.

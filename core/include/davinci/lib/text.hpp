@@ -10,9 +10,9 @@
 namespace dv::text {
 
 // The layout engine's version; each laid-out text records the one that produced it.
-inline constexpr uint32_t kLayoutVersion = 3;
-// Stored layouts from this version on are read and drawn as stored; older ones are laid out again by their owner.
-inline constexpr uint32_t kOldestReadableLayout = 2;
+inline constexpr uint32_t kLayoutVersion = 4;
+// The oldest stored layout this build reads; raise it with any change to the stored form.
+inline constexpr uint32_t kOldestReadableLayout = 4;
 
 // Start and End follow each paragraph's direction.
 enum class Align : uint32_t { Left = 0, Center = 1, Right = 2, Start = 3, End = 4 };
@@ -97,10 +97,12 @@ void set_style(World& w, Id id, const Style& style);
 std::string get_text(World& w, Id id);
 // Lays the text out and stores it; the library does this for changed elements this device owns.
 bool layout(World& w, Id id);
-// Its text or style changed since it was laid out, or its stored layout is older than this build reads.
-bool needs_layout(const Text& t);
-// The stored layout; empty while it has not arrived or when it does not check out.
+// Its text or style changed since it was laid out, or its stored layout cannot be read: corrupt, lost, too old or too new.
+bool needs_layout(World& w, Id id);
+// The stored layout; empty while it has not arrived or when it cannot be read.
 GlyphRuns glyph_runs(World& w, Id id);
+// The bytes glyph runs are stored as, at this build's layout version.
+std::vector<std::byte> encode(const GlyphRuns& g);
 // The box its layout covers.
 bool bounds(World& w, Id id, Bounds& out);
 

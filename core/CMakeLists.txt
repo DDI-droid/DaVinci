@@ -50,6 +50,7 @@ add_library(dv_core STATIC
   src/lib/routing.cpp
   src/lib/text.cpp
   src/lib/text_layout.cpp
+  src/lib/text_payload.cpp
   src/lib/vendor_impl.cpp
   src/render/description.cpp
   src/render/shader.cpp

@@ -6,8 +6,10 @@
 #include <string>
 
 #include "assets.hpp"
+#include "scratch_dir.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/save.hpp"
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 #include "test_world.hpp"
@@ -361,35 +363,62 @@ TEST_CASE("text: a word wider than the line breaks between its clusters; trailin
     CHECK(spaced.g.lines[0].width == doctest::Approx(hello));
 }
 
-TEST_CASE("text: each laid-out text records its layout version; an older one this build reads stays as stored, the rest are laid out again") {
+TEST_CASE("text: each laid-out text records its layout version; its owner lays out again any layout it cannot read") {
     Board b;
     Id t = text::create(*b.w, "Hello", b.font, sized(), Placement{}, b.root);
     b.w->step();
-    text::Text stored = *b.w->get<text::Text>(t);
+    const text::Text stored = *b.w->get<text::Text>(t);
     CHECK(stored.layout_version == text::kLayoutVersion);
-    CHECK_FALSE(text::needs_layout(stored));
+    CHECK_FALSE(text::needs_layout(*b.w, t));
 
-    static_assert(text::kOldestReadableLayout < text::kLayoutVersion);
-    text::Text readable = stored;
-    readable.layout_version = text::kOldestReadableLayout;
-    b.w->set(t, readable);
-    for (int i = 0; i < 3; ++i) b.w->step();
-    CHECK(b.w->get<text::Text>(t)->layout_version == text::kOldestReadableLayout);
-    text::set_text(*b.w, t, "Hello");
-    b.w->step();
-    CHECK(b.w->get<text::Text>(t)->layout_version == text::kLayoutVersion);
+    const std::vector<std::byte> junk(32, std::byte{7});
+    const Hash128 corrupt = b.w->payloads().put(junk.data(), junk.size());
+    const Hash128 lost{0x1234, 0x5678};
+    // Corrupt, lost, as saved before layouts had versions, from a newer build, and recorded under another version.
+    const std::vector<std::pair<Hash128, uint32_t>> unreadable{
+        {corrupt, text::kLayoutVersion}, {lost, text::kLayoutVersion}, {corrupt, 0},
+        {stored.layout, text::kLayoutVersion + 1}, {stored.layout, text::kOldestReadableLayout - 1}};
+    for (const auto& [layout, version] : unreadable) {
+        text::Text bad = stored;
+        bad.layout = layout;
+        bad.layout_version = version;
+        b.w->set(t, bad);
+        CHECK(text::needs_layout(*b.w, t));
+        CHECK(text::glyph_runs(*b.w, t).lines.empty());
+        b.w->step();
+        CHECK(b.w->get<text::Text>(t)->layout == stored.layout);
+        CHECK(b.w->get<text::Text>(t)->layout_version == text::kLayoutVersion);
+        CHECK(text::glyph_runs(*b.w, t).glyphs.size() == 5);
+    }
+}
 
-    // As boards saved before layouts had versions: a bare glyph list.
-    const std::vector<std::byte> old(32);
-    text::Text unversioned = stored;
-    unversioned.layout = b.w->payloads().put(old.data(), old.size());
-    unversioned.layout_version = 0;
-    b.w->set(t, unversioned);
-    CHECK(text::needs_layout(unversioned));
-    b.w->step();
-    CHECK(b.w->get<text::Text>(t)->layout_version == text::kLayoutVersion);
-    CHECK(b.w->get<text::Text>(t)->layout == stored.layout);
-    CHECK(text::glyph_runs(*b.w, t).glyphs.size() == 5);
+TEST_CASE("text: a saved board whose layout this build cannot read gets it laid out again when it loads") {
+    ScratchDir dir;
+    Hash128 font;
+    Id t;
+    {
+        Board b;
+        font = b.font;
+        t = text::create(*b.w, "Hello", b.font, sized(), Placement{}, b.root);
+        text::Text old = *b.w->get<text::Text>(t);
+        const std::vector<std::byte> bare(5 * 16);
+        old.layout = b.w->payloads().put(bare.data(), bare.size(), b.w->step_number());
+        old.layout_version = 0;
+        b.w->set(t, old);
+        // Not stepped: the library would lay it out again before it is saved.
+        save::Saver saver(*b.w, dir.path, 31);
+        saver.flush();
+    }
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    l.world->payloads().local = l.world->payloads().backing = save::payload_reader(dir.path);
+    REQUIRE(l.world->get<text::Text>(t)->layout_version == 0);
+    board::Library lib(*l.world);
+    lib.open();
+    l.world->step();
+    CHECK(l.world->get<text::Text>(t)->layout_version == text::kLayoutVersion);
+    CHECK(text::glyph_runs(*l.world, t).glyphs.size() == 5);
+    CHECK(text::glyph_runs(*l.world, t).fonts.at(0).payload == font);
 }
 
 TEST_CASE("text: a layout payload that does not check out reads as no layout") {

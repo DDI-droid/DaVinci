@@ -4,8 +4,8 @@
 
 #include "davinci/payloads.hpp"
 #include "text_layout.hpp"
+#include "text_payload.hpp"
 
-#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -64,84 +64,12 @@ Loaded* font_for(Payloads& p, Hash128 h) {
     return out;
 }
 
-// The layout payload: this header, then its fonts, lines, runs and glyphs.
-struct Header {
-    uint32_t format, nfonts, nlines, nruns, nglyphs;
-};
-constexpr uint32_t kFormat = 1;
-
-// Entries are stored field by field with no padding, so equal layouts are equal bytes.
-template <class T> constexpr size_t kBytes = sizeof(T);
-template <> constexpr size_t kBytes<Font> = sizeof(Hash128) + sizeof(float);
-static_assert(sizeof(Header) == 5 * sizeof(uint32_t) && sizeof(Line) == 3 * sizeof(float) + 4 * sizeof(uint32_t));
-static_assert(sizeof(Run) == sizeof(float) + 6 * sizeof(uint32_t) && sizeof(Glyph) == 2 * sizeof(float) + 3 * sizeof(uint32_t));
-
-template <class T> void put(std::vector<std::byte>& out, const T& v) {
-    const auto* b = reinterpret_cast<const std::byte*>(&v);
-    out.insert(out.end(), b, b + sizeof(T));
-}
-
-void put(std::vector<std::byte>& out, const Font& f) {
-    put(out, f.payload);
-    put(out, f.weight);
-}
-
-template <class T> T get(const std::byte*& p) {
-    T v;
-    std::memcpy(&v, p, sizeof(T));
-    p += sizeof(T);
-    return v;
-}
-
-template <> Font get<Font>(const std::byte*& p) {
-    Font f{};
-    f.payload = get<Hash128>(p);
-    f.weight = get<float>(p);
-    return f;
-}
-
-template <class T> void put_all(std::vector<std::byte>& out, const std::vector<T>& v) {
-    for (const T& e : v) put(out, e);
-}
-
-template <class T> void get_all(const std::byte*& p, std::vector<T>& v, uint32_t n) {
-    v.resize(n);
-    for (T& e : v) e = get<T>(p);
-}
-
-std::vector<std::byte> pack(const GlyphRuns& g) {
-    std::vector<std::byte> out;
-    put(out, Header{kFormat, uint32_t(g.fonts.size()), uint32_t(g.lines.size()), uint32_t(g.runs.size()), uint32_t(g.glyphs.size())});
-    put_all(out, g.fonts);
-    put_all(out, g.lines);
-    put_all(out, g.runs);
-    put_all(out, g.glyphs);
-    return out;
-}
-
-// Every line's runs, every run's glyphs and every glyph's font lie inside the payload; it may come from a peer.
-bool consistent(const GlyphRuns& g) {
-    for (const Line& l : g.lines)
-        if (uint64_t(l.first) + l.count > g.runs.size()) return false;
-    for (const Run& r : g.runs)
-        if (uint64_t(r.first) + r.count > g.glyphs.size()) return false;
-    for (const Glyph& gl : g.glyphs)
-        if (gl.font >= g.fonts.size()) return false;
-    return true;
-}
-
-bool unpack(std::span<const std::byte> in, GlyphRuns& g) {
-    if (in.size() < sizeof(Header)) return false;
-    const std::byte* p = in.data();
-    const Header h = get<Header>(p);
-    const uint64_t size = sizeof(Header) + uint64_t(h.nfonts) * kBytes<Font> + uint64_t(h.nlines) * kBytes<Line> +
-                          uint64_t(h.nruns) * kBytes<Run> + uint64_t(h.nglyphs) * kBytes<Glyph>;
-    if (h.format != kFormat || in.size() != size) return false;
-    get_all(p, g.fonts, h.nfonts);
-    get_all(p, g.lines, h.nlines);
-    get_all(p, g.runs, h.nruns);
-    get_all(p, g.glyphs, h.nglyphs);
-    return consistent(g);
+// The text's stored layout, when it is one this build reads and it checks out; a payload not here reads as none.
+bool read(World& w, const Text& t, GlyphRuns& out) {
+    const auto* data = w.payloads().fetch(t.layout);
+    Expected e;
+    e.layout_version = t.layout_version;
+    return data && decode(*data, e, out);
 }
 
 // Texts changed since they were last looked at; a loaded board's are all looked at once.
@@ -160,10 +88,8 @@ void note_changes(World& w, std::span<const Change> changes, std::span<const Log
 // The pending texts this device owns that need it are laid out; one whose font is not here yet waits.
 void lay_out_pending(World& w, Pending& pending) {
     std::vector<Id> due;
-    for (uint64_t v : pending) {
-        const Text* t = w.get<Text>(Id(v));
-        if (t && needs_layout(*t) && authority_of(w, Id(v)).device == w.device()) due.push_back(Id(v));
-    }
+    for (uint64_t v : pending)
+        if (w.has<Text>(Id(v)) && authority_of(w, Id(v)).device == w.device() && needs_layout(w, Id(v))) due.push_back(Id(v));
     pending.clear();
     for (Id id : due)
         if (!layout(w, id)) pending.insert(id.v);
@@ -231,7 +157,7 @@ bool layout(World& w, Id id) {
     std::string str = get_text(w, id);
     if (!f || (t->nbytes && str.empty())) return false;
     const ShapingFont font{at_weight(*f, t->style.weight), t->font, f->upem};
-    const std::vector<std::byte> bytes = pack(lay_out(str, font, t->style, t->extent));
+    const std::vector<std::byte> bytes = encode(lay_out(str, font, t->style, t->extent));
     t->layout = w.payloads().put(bytes.data(), bytes.size(), w.step_number());
     t->laid_out = t->version;
     t->layout_version = kLayoutVersion;
@@ -239,7 +165,11 @@ bool layout(World& w, Id id) {
     return true;
 }
 
-bool needs_layout(const Text& t) { return t.laid_out != t.version || t.layout_version < kOldestReadableLayout; }
+bool needs_layout(World& w, Id id) {
+    const Text* t = w.get<Text>(id);
+    GlyphRuns unused;
+    return t && (t->laid_out != t->version || !read(w, *t, unused));
+}
 
 bool bounds(World& w, Id id, Bounds& out) {
     const Text* t = w.get<Text>(id);
@@ -251,9 +181,7 @@ bool bounds(World& w, Id id, Bounds& out) {
 GlyphRuns glyph_runs(World& w, Id id) {
     const Text* t = w.get<Text>(id);
     GlyphRuns out;
-    if (!t) return out;
-    const auto* data = w.payloads().fetch(t->layout);
-    if (!data || !unpack(*data, out)) return {};
+    if (!t || !read(w, *t, out)) return {};
     return out;
 }
 
