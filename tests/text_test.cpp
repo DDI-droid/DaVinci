@@ -252,6 +252,22 @@ TEST_CASE("text: a tab or other control shows as a space") {
     CHECK(tab.glyph_at(1) == space.glyph_at(1));
 }
 
+TEST_CASE("text: a mark on a tab keeps its own glyph; only the tab becomes a space, in either direction") {
+    Board b;
+    for (const auto& [plain, marked] : {std::pair<const char*, const char*>{"a\tb", "a\t́b"}, {"א\tב", "א\tְב"}}) {
+        INFO(std::string(marked));
+        Laid without = lay_in(b, b.noto, plain), with = lay_in(b, b.noto, marked);
+        const uint32_t space = without.glyph_at(uint32_t(std::string(plain).find('\t')));
+        const uint32_t tab_at = uint32_t(std::string(marked).find('\t'));
+        int spaces = 0, glyphs = 0;
+        for (const text::Glyph& g : with.g.glyphs)
+            if (g.cluster == tab_at) spaces += g.id == space, ++glyphs;
+        CHECK(glyphs == 2);
+        CHECK(spaces == 1);
+        CHECK(with.g.lines[0].width == doctest::Approx(without.g.lines[0].width));
+    }
+}
+
 TEST_CASE("text: Chinese and Japanese break between characters, never before closing punctuation or after opening") {
     Board b;
     const float one = lay(b, "日").g.lines[0].width;

@@ -125,6 +125,7 @@ private:
     void paragraph(SBParagraphRef p, uint32_t start, uint32_t end);
     void itemize(SBParagraphRef p, uint32_t start, uint32_t end);
     void shape(ShapedRun& r, uint32_t start, uint32_t end);
+    void show_controls_as_spaces(ShapedRun& r) const;
     void add_clusters(uint32_t run);
     bool is_control(uint32_t at) const;
     bool hangs(uint32_t at) const;
@@ -259,10 +260,18 @@ void Layouter::shape(ShapedRun& r, uint32_t start, uint32_t end) {
     const hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buffer_, &n);
     const hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buffer_, &n);
     r.glyphs.resize(n);
-    for (unsigned i = 0; i < n; ++i) {
-        const uint32_t cluster = info[i].cluster + start;
-        r.glyphs[i] = is_control(cluster) ? Shaped{space_, cluster, space_advance_, 0, 0}
-                                          : Shaped{info[i].codepoint, cluster, pos[i].x_advance, pos[i].x_offset, pos[i].y_offset};
+    for (unsigned i = 0; i < n; ++i)
+        r.glyphs[i] = {info[i].codepoint, info[i].cluster + start, pos[i].x_advance, pos[i].x_offset, pos[i].y_offset};
+    show_controls_as_spaces(r);
+}
+
+// A control's own glyph, the first of its cluster in logical order, shows as a space; marks on it keep theirs.
+void Layouter::show_controls_as_spaces(ShapedRun& r) const {
+    for (uint32_t i = 0; i < r.glyphs.size();) {
+        uint32_t j = i + 1;
+        while (j < r.glyphs.size() && r.glyphs[j].cluster == r.glyphs[i].cluster) ++j;
+        if (is_control(r.glyphs[i].cluster)) r.glyphs[is_rtl(r.level) ? j - 1 : i] = {space_, r.glyphs[i].cluster, space_advance_, 0, 0};
+        i = j;
     }
 }
 
