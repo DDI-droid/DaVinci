@@ -19,6 +19,7 @@ set(DV_CLANG_RESOURCE_DIR "${DV_LLVM_LIBDIR}/clang/${DV_LLVM_MAJOR}")
 add_library(dv_agent STATIC
   agent_process.cpp
   agent_runtime.cpp
+  cli_server.cpp
   compile_service.cpp
   engine.cpp
   host.cpp
@@ -47,3 +48,7 @@ target_link_libraries(davinci-agent PRIVATE dv_agent dv_warnings)
 target_link_options(davinci-agent PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
 set_target_properties(davinci-agent PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(davinci-agent dv_clang)
+
+# The Clang CLI, the harness's one tool.
+add_executable(davinci-clang clang_cli.cpp)
+target_link_libraries(davinci-clang PRIVATE dv_agent dv_warnings)

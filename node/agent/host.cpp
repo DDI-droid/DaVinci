@@ -11,8 +11,6 @@
 
 #include <cstring>
 
-#include "agent/protocol.hpp"
-
 extern char** environ;
 
 namespace dv::agent {
@@ -34,6 +32,38 @@ std::string describe(int status) {
 
 } // namespace
 
+// One agent process and the channels to it.
+struct Host::Process {
+    pid_t pid = 0;
+    int pidfd = -1, control = -1;
+    std::unique_ptr<Turns> turns;
+    FrameReader reader;
+    FrameWriter writer;
+    Clock::time_point started;
+    bool ready = false;
+    LoadResult loaded;
+
+    ~Process() {
+        if (pid) end();
+        if (pidfd >= 0) close(pidfd);
+        if (control >= 0) close(control);
+    }
+    bool alive() const {
+        pollfd p{pidfd, POLLIN, 0};
+        return ::poll(&p, 1, 0) == 0;
+    }
+    // Kills it if it still runs and returns how it ended.
+    int end() {
+        int status = 0;
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        pid = 0;
+        return status;
+    }
+    // Takes its frames; false once it has closed its end or broken the stream.
+    bool pump() { return writer.flush(control) && reader.pump(control); }
+};
+
 Host::Host(SharedWorld& world, HostSettings settings) : world_(world), settings_(std::move(settings)) {}
 
 Host::~Host() { stop(); }
@@ -41,26 +71,26 @@ Host::~Host() { stop(); }
 void Host::start() {
     if (state_ != AgentState::Stopped) return;
     crashes_in_a_row_ = 0;
-    spawn();
+    restart_at_ = Clock::now();
+    state_ = AgentState::Waiting;
+    poll();
 }
 
 void Host::stop() {
-    if (pid_) {
-        kill(pid_, SIGKILL);
-        waitpid(pid_, nullptr, 0);
-        close_process();
-    }
+    now_.reset();
+    next_.reset();
     state_ = AgentState::Stopped;
 }
 
-void Host::spawn() {
+std::unique_ptr<Host::Process> Host::spawn() {
+    auto p = std::make_unique<Process>();
     std::string error;
-    turns_ = Turns::create(settings_.turn_bytes, settings_.wait, &error);
-    DV_CHECK(turns_, "agent: %s", error.c_str());
+    p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error);
+    DV_CHECK(p->turns, "agent: %s", error.c_str());
     int pair[2];
     DV_CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0, "agent: socketpair failed (%s)", std::strerror(errno));
 
-    const int handed[kHandedFds] = {world_.fd(), turns_->fd(), pair[1]};
+    const int handed[kHandedFds] = {world_.fd(), p->turns->fd(), pair[1]};
     int staged[kHandedFds];
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -75,86 +105,157 @@ void Host::spawn() {
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
 
-    pid_t pid = 0;
-    int rc = posix_spawn(&pid, settings_.program.c_str(), &actions, nullptr, argv.data(), environ);
+    int rc = posix_spawn(&p->pid, settings_.program.c_str(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
     for (int fd : staged) close(fd);
     close(pair[1]);
+    p->control = pair[0];
     ++starts_;
-    started_at_ = Clock::now();
     if (rc != 0) {
-        close(pair[0]);
-        turns_.reset();
-        state_ = AgentState::Waiting;
-        restart_at_ = Clock::now() + restart_delay();
-        ++crashes_in_a_row_;
-        if (on_crash) on_crash(Crash{0, 0, false, std::string("cannot start ") + settings_.program + ": " + std::strerror(rc)});
-        return;
+        p->pid = 0;
+        if (on_crash) on_crash(Crash{0, 0, false, false, "cannot start " + settings_.program + ": " + std::strerror(rc)});
+        return nullptr;
     }
-    pid_ = pid;
-    pidfd_ = open_pidfd(pid);
-    DV_CHECK(pidfd_ >= 0, "agent: pidfd_open failed (%s)", std::strerror(errno));
-    control_ = pair[0];
-    reader_ = FrameReader();
-    writer_ = FrameWriter();
-    state_ = AgentState::Starting;
-    LoadRequest load;
-    if (session) load.sources = session();
-    send(uint32_t(Msg::Load), encode(load));
+    p->pidfd = open_pidfd(p->pid);
+    DV_CHECK(p->pidfd >= 0, "agent: pidfd_open failed (%s)", std::strerror(errno));
+    p->started = Clock::now();
+    p->writer.add(uint32_t(Msg::Load), encode(LoadRequest{session_}));
+    p->writer.flush(p->control);
+    return p;
 }
 
-bool Host::alive() {
-    pollfd p{pidfd_, POLLIN, 0};
-    return ::poll(&p, 1, 0) == 0;
+void Host::read(Process& p, bool& ready, LoadResult& loaded) {
+    Frame f;
+    while (p.reader.next(f)) {
+        if (f.kind == uint32_t(Msg::Ready)) {
+            ready = decode(f.body, loaded);
+            continue;
+        }
+        CompileResult r;
+        if (f.kind != uint32_t(Msg::Compiled) || !decode(f.body, r) || sent_.empty() || sent_.front().id != r.id) continue;
+        if (r.ok) session_.push_back(std::move(sent_.front().source));
+        sent_.pop_front();
+        if (on_compiled) on_compiled(r);
+    }
 }
 
 void Host::poll() {
-    if (state_ == AgentState::Waiting && Clock::now() >= restart_at_) spawn();
-    if (state_ != AgentState::Starting && state_ != AgentState::Attached) return;
-    bool open = writer_.flush(control_) && reader_.pump(control_);
-    Frame f;
-    while (reader_.next(f)) {
-        if (f.kind == uint32_t(Msg::Ready)) state_ = AgentState::Attached;
-        if (on_message) on_message(f);
+    if (state_ == AgentState::Waiting && Clock::now() >= restart_at_) {
+        if (auto p = spawn()) {
+            become_running(std::move(p));
+        } else {
+            restart_at_ = Clock::now() + restart_delay();
+            ++crashes_in_a_row_;
+        }
     }
-    if (!open || !alive()) ended(false);
+    if (now_) {
+        bool open = now_->pump();
+        bool ready = false;
+        read(*now_, ready, now_->loaded);
+        if (ready) {
+            now_->ready = true;
+            state_ = AgentState::Attached;
+            if (on_loaded) on_loaded(now_->loaded);
+        }
+        if (!open || !now_->alive()) ended(false);
+    }
+    if (next_) {
+        bool open = next_->pump();
+        bool ready = false;
+        read(*next_, ready, next_->loaded);
+        next_->ready |= ready;
+        if (!open || !next_->alive()) successor_ended();
+        else if (next_->ready) become_running(std::move(next_));
+    }
+    // The successor loads the session once every snippet sent before the retire has its answer.
+    if (retiring_ && !next_ && sent_.empty() && now_) {
+        next_ = spawn();
+        if (!next_) retiring_ = false;
+    }
+}
+
+pid_t Host::pid() const { return now_ ? now_->pid : 0; }
+
+std::span<std::byte> Host::message() { return now_->turns->message(); }
+
+uint32_t Host::answer_kind() const { return now_->turns->answer_kind(); }
+
+std::span<const std::byte> Host::answer() const { return now_->turns->answer(); }
+
+// A new running process: the one it replaces is killed, and compiles held for it go out.
+void Host::become_running(std::unique_ptr<Process> p) {
+    now_ = std::move(p);
+    retiring_ = false;
+    state_ = now_->ready ? AgentState::Attached : AgentState::Starting;
+    if (now_->ready && on_loaded) on_loaded(now_->loaded);
+    send_held();
+}
+
+void Host::send_held() {
+    while (!held_.empty() && now_ && !retiring_) {
+        send_compile(held_.front());
+        held_.pop_front();
+    }
 }
 
 Waited Host::call(uint32_t kind, size_t bytes) {
     DV_CHECK(attached(), "agent: a turn needs an attached agent process");
-    Waited w = turns_->call(kind, bytes, [this] { return alive(); });
+    Process& p = *now_;
+    Waited w = p.turns->call(kind, bytes, [&p] { return p.alive(); });
     if (w == Waited::Gone) ended(true);
     return w;
 }
 
-bool Host::send(uint32_t kind, std::span<const std::byte> body) {
-    if (state_ != AgentState::Starting && state_ != AgentState::Attached) return false;
-    writer_.add(kind, body);
-    writer_.flush(control_);
-    return true;
+uint64_t Host::compile(std::string source, uint16_t agent) {
+    uint64_t id = next_compile_++;
+    held_.push_back(Pending{id, std::move(source), agent});
+    send_held();
+    return id;
 }
 
+void Host::send_compile(const Pending& c) {
+    now_->writer.add(uint32_t(Msg::Compile), encode(CompileRequest{c.id, c.agent, c.source}));
+    now_->writer.flush(now_->control);
+    sent_.push_back(c);
+}
+
+void Host::retire() {
+    if (now_) retiring_ = true;
+}
+
+// Snippets in flight when a process dies may have killed it, so they fail rather than go again.
 void Host::ended(bool in_turn) {
     Crash c;
     c.in_turn = in_turn;
-    c.running = turns_->running();
-    kill(pid_, SIGKILL);
-    waitpid(pid_, &c.status, 0);
+    c.running = now_->turns->running();
+    Clock::time_point started = now_->started;
+    c.status = now_->end();
     c.what = describe(c.status);
-    close_process();
-    if (Clock::now() - started_at_ >= settings_.restart.healthy) crashes_in_a_row_ = 0;
+    now_.reset();
+    for (const Pending& p : sent_)
+        if (on_compiled) on_compiled(CompileResult{p.id, false, "the agent process ended before this compiled: " + c.what + "\n"});
+    sent_.clear();
+    if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
+    if (on_crash) on_crash(c);
+    if (next_) {
+        become_running(std::move(next_));
+        return;
+    }
     restart_at_ = Clock::now() + restart_delay();
     ++crashes_in_a_row_;
     state_ = AgentState::Waiting;
-    if (on_crash) on_crash(c);
 }
 
-void Host::close_process() {
-    if (pidfd_ >= 0) close(pidfd_);
-    if (control_ >= 0) close(control_);
-    pidfd_ = control_ = -1;
-    pid_ = 0;
-    turns_.reset();
+void Host::successor_ended() {
+    Crash c;
+    c.successor = true;
+    c.running = next_->turns->running();
+    c.status = next_->end();
+    c.what = describe(c.status);
+    next_.reset();
+    retiring_ = false;
+    send_held();
+    if (on_crash) on_crash(c);
 }
 
 std::chrono::milliseconds Host::restart_delay() const {

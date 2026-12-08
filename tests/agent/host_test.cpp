@@ -33,7 +33,8 @@ struct Board {
     std::unique_ptr<Host> host;
     Id element;
     std::vector<Crash> crashes;
-    std::vector<Frame> frames;
+    std::vector<LoadResult> loads;
+    std::vector<CompileResult> compiled;
 
     explicit Board(HostSettings s = test_settings()) {
         shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
@@ -44,7 +45,8 @@ struct Board {
         w.step();
         host = std::make_unique<Host>(*shared, std::move(s));
         host->on_crash = [this](const Crash& c) { crashes.push_back(c); };
-        host->on_message = [this](const Frame& f) { frames.push_back(f); };
+        host->on_loaded = [this](const LoadResult& r) { loads.push_back(r); };
+        host->on_compiled = [this](const CompileResult& r) { compiled.push_back(r); };
     }
     World& world() { return shared->world(); }
 
@@ -73,11 +75,17 @@ struct Board {
         b.u64(value);
         return call(agent_test::kWrite, b);
     }
-    std::vector<Frame> of(Msg kind) const {
-        std::vector<Frame> out;
-        for (const Frame& f : frames)
-            if (f.kind == uint32_t(kind)) out.push_back(f);
-        return out;
+    // Compiles and steps until the answer is back.
+    CompileResult compile(const std::string& source) {
+        uint64_t id = host->compile(source, 0);
+        const CompileResult* got = nullptr;
+        bool answered = step_until([&] {
+            for (const CompileResult& r : compiled)
+                if (r.id == id) got = &r;
+            return got != nullptr;
+        });
+        REQUIRE(answered);
+        return *got;
     }
 };
 
@@ -166,35 +174,91 @@ TEST_CASE("agent process: crashes in a row back off before the next start") {
 
 TEST_CASE("agent process: the session's snippets are compiled before it attaches, every time it starts") {
     Board b;
-    b.host->session = [] { return std::vector<std::string>{extern_c("dv_loaded_one", 1), extern_c("dv_loaded_two", 2)}; };
+    b.host->set_session({extern_c("dv_loaded_one", 1), extern_c("dv_loaded_two", 2)});
     b.host->start();
     REQUIRE(b.attach());
-    auto ready = b.of(Msg::Ready);
-    REQUIRE(ready.size() == 1);
-    LoadResult loaded;
-    REQUIRE(decode(ready[0].body, loaded));
-    CHECK(loaded.loaded == 2);
-    CHECK(loaded.failed == 0);
+    REQUIRE(b.loads.size() == 1);
+    CHECK(b.loads[0].loaded == 2);
+    CHECK(b.loads[0].failed == 0);
 
     kill(b.host->pid(), SIGKILL);
-    REQUIRE(b.step_until([&] { return b.of(Msg::Ready).size() == 2; }));
-    REQUIRE(decode(b.of(Msg::Ready)[1].body, loaded));
-    CHECK(loaded.loaded == 2);
+    REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
+    CHECK(b.loads[1].loaded == 2);
 }
 
-TEST_CASE("agent process: a snippet with an error reports Clang's message and the session goes on") {
+TEST_CASE("agent process: what compiles joins the session; an error reports Clang's message and the session goes on") {
     Board b;
     b.host->start();
+    CompileResult bad = b.compile("int broken = no_such_name;\n");
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.diagnostics.find("no_such_name") != std::string::npos);
+    CompileResult good = b.compile(extern_c("dv_after_error", 3));
+    CHECK(good.ok);
+    REQUIRE(b.host->session().size() == 1);
+    CHECK(b.host->session()[0] == extern_c("dv_after_error", 3));
+
+    // A new process after a crash loads exactly what compiled.
+    kill(b.host->pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
+    CHECK(b.loads[1].loaded == 1);
+    CHECK(b.loads[1].failed == 0);
+}
+
+TEST_CASE("agent process: a snippet that kills the process fails, stays out of the session, and the next one compiles") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.compile(extern_c("dv_before_crash", 1)).ok);
+    CompileResult fatal = b.compile("#include <cstdlib>\nint crash_now = (std::abort(), 0);\n");
+    CHECK_FALSE(fatal.ok);
+    CHECK(fatal.diagnostics.find("ended before this compiled") != std::string::npos);
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.host->session().size() == 1);
+    REQUIRE(b.compile(extern_c("dv_after_crash", 2)).ok);
+    CHECK(b.host->session().size() == 2);
+}
+
+TEST_CASE("agent process: retiring loads a fresh process beside the running one, which takes over at a step boundary") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.compile(extern_c("dv_kept_one", 1)).ok);
+    REQUIRE(b.write(10) == Waited::Answered);
+    pid_t old = b.host->pid();
+
+    b.host->retire();
+    CHECK(b.host->retiring());
+    uint64_t held = b.host->compile(extern_c("dv_after_retire", 2), 0);
+    // The running process keeps taking turns while its successor loads.
+    auto until = std::chrono::steady_clock::now() + kPatience;
+    while (b.host->retiring()) {
+        REQUIRE(std::chrono::steady_clock::now() < until);
+        REQUIRE(b.host->attached());
+        REQUIRE(b.write(11) == Waited::Answered);
+        b.host->poll();
+        b.world().step();
+    }
+    CHECK(b.host->pid() != old);
+    CHECK(b.host->starts() == 2);
+    CHECK(b.crashes.empty());
+    REQUIRE(b.loads.size() == 2);
+    CHECK(b.loads[1].loaded == 1);
+    REQUIRE(b.step_until([&] { return !b.compiled.empty() && b.compiled.back().id == held; }));
+    CHECK(b.compiled.back().ok);
+    CHECK(b.host->session().size() == 2);
+    REQUIRE(b.write(12) == Waited::Answered);
+    CHECK(b.world().get<agent_test::Counter>(b.element)->value == 12);
+}
+
+TEST_CASE("agent process: C++ sent while no agent process runs waits for the next one") {
+    HostSettings s = test_settings();
+    s.restart.again = std::chrono::milliseconds(300);
+    Board b(s);
+    b.host->start();
     REQUIRE(b.attach());
-    b.host->send(uint32_t(Msg::Compile), encode(CompileRequest{1, 0, "int broken = no_such_name;\n"}));
-    b.host->send(uint32_t(Msg::Compile), encode(CompileRequest{2, 0, extern_c("dv_after_error", 3)}));
-    REQUIRE(b.step_until([&] { return b.of(Msg::Compiled).size() == 2; }));
-    CompileResult first, second;
-    REQUIRE(decode(b.of(Msg::Compiled)[0].body, first));
-    REQUIRE(decode(b.of(Msg::Compiled)[1].body, second));
-    CHECK(first.id == 1);
-    CHECK_FALSE(first.ok);
-    CHECK(first.diagnostics.find("no_such_name") != std::string::npos);
-    CHECK(second.id == 2);
-    CHECK(second.ok);
+    kill(b.host->pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return b.host->starts() == 2; }));
+    kill(b.host->pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return b.host->state() == AgentState::Waiting; }));
+    CompileResult r = b.compile(extern_c("dv_while_away", 4));
+    CHECK(r.ok);
+    CHECK(b.host->starts() == 3);
 }
