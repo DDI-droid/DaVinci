@@ -132,10 +132,14 @@ struct IdSlots {
     static constexpr uint64_t kMinCap = 64;
     // A resize leaves the table a quarter full; it shrinks below an eighth, at most 16x per resize.
     static constexpr uint64_t kSpread = 4, kShrinkBelow = 8, kMaxShrink = 16;
+    // The next size is made at 3/8 full and its pages touched one per this many bytes as changes come.
+    static constexpr uint64_t kPrepareEighths = 3, kTouchStep = 4096;
     Entry* tab = nullptr;
     // The table being drained into `tab`; a slot of 0 there marks an entry deleted since.
     Entry* old = nullptr;
-    uint64_t cap = 0, used = 0, live = 0, old_cap = 0, moved = 0;
+    // The table that `tab` grows into next, made ahead of time.
+    Entry* next = nullptr;
+    uint64_t cap = 0, used = 0, live = 0, old_cap = 0, moved = 0, next_cap = 0, touched = 0;
 
     DV_INLINE uint32_t find(uint64_t key) const {
         if (uint64_t i = locate(tab, cap, key); i < cap) return tab[i].slot;
@@ -144,7 +148,7 @@ struct IdSlots {
     }
     void insert(Arena* a, uint64_t key, uint32_t slot);
     void erase(Arena* a, uint64_t key);
-    size_t bytes() const { return size_t(cap + old_cap) * sizeof(Entry); }
+    size_t bytes() const { return size_t(cap + old_cap + next_cap) * sizeof(Entry); }
 
 private:
     // The bucket holding key, or n when it has none.
@@ -157,6 +161,7 @@ private:
     }
     void resize(Arena* a, uint64_t ncap);
     void advance(Arena* a);
+    void prepare(Arena* a);
 };
 
 // A sparse component's values; membership is found by the element's slot, in pages made when first used.

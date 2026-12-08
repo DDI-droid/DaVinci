@@ -218,15 +218,22 @@ void IdSlots::resize(Arena* a, uint64_t ncap) {
     old = cap ? tab : nullptr;
     old_cap = cap;
     moved = 0;
-    tab = static_cast<Entry*>(a->alloc(ncap * sizeof(Entry), 64));
-    a->zero(tab, ncap * sizeof(Entry));
+    if (next && next_cap == ncap) {
+        tab = next;
+    } else {
+        a->free(next);
+        tab = static_cast<Entry*>(a->alloc(ncap * sizeof(Entry), 64));
+        a->zero(tab, ncap * sizeof(Entry));
+    }
+    next = nullptr;
+    next_cap = touched = 0;
     cap = ncap;
     used = 0;
 }
 
 // Moves enough old buckets per change that the old table is empty before the new one is half full.
 void IdSlots::advance(Arena* a) {
-    if (!old) return;
+    if (!old) return prepare(a);
     for (uint64_t end = std::min(moved + std::max(kMove, old_cap * kSpread / cap), old_cap); moved < end; ++moved)
         if (old[moved].key && old[moved].slot) {
             put(tab, cap, old[moved].key, old[moved].slot);
@@ -236,6 +243,21 @@ void IdSlots::advance(Arena* a) {
     a->free(old);
     old = nullptr;
     old_cap = 0;
+}
+
+// The next table is touched within the cap / 8 changes before the switch, so the switch never waits on the OS to
+// fault in and zero a whole table.
+void IdSlots::prepare(Arena* a) {
+    if (!next) {
+        if (!cap || used * 8 < cap * kPrepareEighths) return;
+        next_cap = cap * 2;
+        next = static_cast<Entry*>(a->alloc(next_cap * sizeof(Entry), 64));
+        a->zero(next, next_cap * sizeof(Entry));
+        touched = 0;
+    }
+    uint64_t bytes = next_cap * sizeof(Entry);
+    for (uint64_t end = std::min(bytes, touched + bytes * 8 / cap); touched < end; touched += kTouchStep)
+        reinterpret_cast<volatile char*>(next)[touched] = 0;
 }
 
 Store* Store::create(Arena* a, uint16_t device) {
