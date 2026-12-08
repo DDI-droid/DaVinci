@@ -4,9 +4,10 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-- **Bounds of a stroke being drawn.** Its owner widens the stroke's bounds every step, so the bounds cost more on the wire and in the journal than the stroke's own outline. The doc doesn't decide how to fix it. Every system surveyed (tldraw, Unity, Unreal, Godot, Figma) works the bounds out on each device from the shape it already has and never sends them; Excalidraw sends them with every point and pays this same cost. Recommended: each device derives bounds from the element's render data, with a small margin. The catch: anything that has no render data (culling on the node, a reader of the journal) then has to derive them too. Your call before it's built.
+Nothing.
 
 ## Things you need to know
+- **Bounds are worked out on each device** (you approved; in the doc, rev 319). Every device computes an element's bounds from its shape and never sends or saves them; the node does the same for every shape. This removes about 18% of live ink traffic and most of what the node saved per stroke. The same rule covers any data derived from other data.
 - **Doc audit:** an independent check of the whole doc found 47 issues. Every wording fix that follows your decisions is applied (doc rev 288): one name for the board's agent process, "iPad" instead of "user", one "board step", "hold" only for interactions, the built store's real numbers, and the address reserve per platform.
 - **Your nine answers are in the doc** (rev 314):
   - Erasers are ready-made tools on the iPad: an object eraser deletes whole elements, a partial eraser cuts strokes. On someone else's element (where Access allows) the delete or the cut goes to its owner, whose ink code reshapes the stroke.

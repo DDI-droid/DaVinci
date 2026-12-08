@@ -199,6 +199,14 @@ Decided 2026-12-08 and written into the doc:
   9. Scenario 4: the button mapping is data the input path applies and agent code sets; input to apps never runs
      through agent code. (Doc: scenario 4.)
   Also: "Moving to another parent" renamed "Reparenting"; Q13 and row 18 say "the board's agent process".
+- Bounds are derived, local data (approved by the user 2026-12-08; doc rev 319: "Derived components are local"
+  after the component layers, Framework components, Strokes, Saving "What is saved"). An element's bounds are
+  computed on each device from its shape (a stroke's outline) and never synced or saved: iPads compute them for
+  what they have loaded; the node, which holds every shape, computes them for board streaming's cells; after a
+  saved board loads they are recomputed from the shapes; while a stroke grows its box widens as blocks arrive.
+  General rule: derived components are local, using the existing NoSync/NoSave type flags, and maintained by a
+  library system from the data they derive from. Precedents: tldraw, Figma, Unity, Unreal, Godot. Why: bounds
+  were about 18% of live ink traffic and most of what the node saved per stroke (see the ink measurements).
 - State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
@@ -503,6 +511,7 @@ Open:
   with every point, the cost seen here. Fat margins (Box2D, Bullet, Godot's cull margin) are used locally inside the
   index that reads the bounds, never on the wire. Recommended: bounds derived on each device from the element's
   render data, with a local margin; the risk is a reader without that data (node-side culling, a journal reader).
+  Decided 2026-12-08: bounds are derived, local data (see Decided; doc rev 319).
 - Generality audit after c22bd79: scratchpad review/audit-generality.md (top five: policies and settings in the
   world; applied or refused(reason); Audience synced plus held sets; split Transient; per-field delivery and
   importance x age).
