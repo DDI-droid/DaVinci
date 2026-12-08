@@ -6,6 +6,8 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/order.hpp"
+#include "davinci/lib/picking.hpp"
+#include "davinci/render/renderer.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
@@ -145,4 +147,18 @@ TEST_CASE("order: elements from before order keys keep their made order, and can
     CHECK(b.stack() == std::vector<Id>{old1, old2, moved});
     REQUIRE(order::to_back(*b.w, b.lib.order(), moved));
     CHECK(b.stack() == std::vector<Id>{moved, old1, old2});
+}
+
+TEST_CASE("order: draw order and hit order follow the key: an element moved to the back is drawn first and hit last") {
+    Board b;
+    Id under = b.place(), over = b.place();
+    b.w->step();
+    auto at = [&](Id id) { return *b.w->get<WorldPlacement>(id); };
+    CHECK(render::drawn_before(render::draw_key(at(under), under), render::draw_key(at(over), over)));
+    CHECK(input::in_front(at(over), over, at(under), under));
+    REQUIRE(order::to_back(*b.w, b.lib.order(), over));
+    b.w->step();
+    CHECK(order::key_of(*b.w->get<Placement>(over)) < order::key_of(*b.w->get<Placement>(under)));
+    CHECK(render::drawn_before(render::draw_key(at(over), over), render::draw_key(at(under), under)));
+    CHECK(input::in_front(at(under), under, at(over), over));
 }

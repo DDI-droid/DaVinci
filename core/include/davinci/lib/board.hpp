@@ -19,6 +19,8 @@ struct WorldPlacement {
     Quat rot;
     Vec3 scale{1, 1, 1};
     int32_t layer = 0;
+    // The Placement's order key, so draw order and hit order read it from the world placement.
+    uint8_t order[16] = {};
     Vec3d bmin, bmax;
 };
 
@@ -83,6 +85,6 @@ private:
 } // namespace board
 } // namespace dv
 
-DV_FIELDS(dv::WorldPlacement, pos, rot, scale, layer, bmin, bmax)
+DV_FIELDS(dv::WorldPlacement, pos, rot, scale, layer, order, bmin, bmax)
 DV_TAG(dv::board::Presence)
 DV_SPARSE(dv::board::Presence)

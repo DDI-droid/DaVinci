@@ -38,6 +38,7 @@ struct DrawKey {
     Id id;
 };
 bool drawn_before(const DrawKey& a, const DrawKey& b);
+DrawKey draw_key(const WorldPlacement& at, Id id);
 
 class Renderer {
 public:
