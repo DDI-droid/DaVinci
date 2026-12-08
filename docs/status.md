@@ -4,9 +4,14 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-Nothing.
+Choices that design-doc text is waiting on (the text is drafted and held until you decide):
+- Rendering: drawing order within a layer, how ink outlines are drawn, and what produces the iPad's Metal source (second survey).
+- Input defaults: hit order, empty touches, the escape gesture, Pencil-only, where tools live, erasable ink, touch history.
+- DaVinciProcess: cgroup delegation, stop semantics, tree lifetime, minimum Linux and glibc, the compositor process, the wlroots pin, a display per app, a desired-state component.
+- Text: Thai, Lao, Khmer and Myanmar word breaks; text direction and alignment; how layouts reach iPads; what a newer build does with an older stored layout.
 
 ## Things you need to know
+- **Design doc caught up** (rev 333, after a day it could not be reached): HarfBuzz's GPU path draws glyphs (HarfBuzz 15.2), colour emoji will use COLRv1 with exact blend modes, fonts stay light (Inter only for now), the App Store guideline 2.5.2 risk is listed under Deferred to survey before TestFlight, and built behaviour is now described: bidi and line breaking (SheenBidi, libunibreak), the iPad's device id made on the iPad and kept on it only, the iPad saving cleanly before suspension, and how sync orders and paces what it sends.
 - **Bounds are worked out on each device** (you approved; in the doc, rev 319). Every device computes an element's bounds from its shape and never sends or saves them; the node does the same for every shape. This removes about 18% of live ink traffic and most of what the node saved per stroke. The same rule covers any data derived from other data.
 - **Doc audit:** an independent check of the whole doc found 47 issues. Every wording fix that follows your decisions is applied (doc rev 288): one name for the board's agent process, "iPad" instead of "user", one "board step", "hold" only for interactions, the built store's real numbers, and the address reserve per platform.
 - **Your nine answers are in the doc** (rev 314):
