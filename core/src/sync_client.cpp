@@ -934,21 +934,23 @@ void Client::message(Msg kind, const Writer& body) {
     persist_dirty_ = true;
 }
 
-// An element handed over: its waiting writes go into this step's batch, and the Release names that batch.
+// A handover: waiting writes join this step's batch, which the Release names; an ask ahead of this view waits for it.
 void Client::send_releases() {
     if (outbox_.releases.empty() || !connected()) return;
+    auto ready = [&](Id id, uint32_t number) { return owns(id) && number_of(id) == number; };
     for (auto [id, number] : outbox_.releases)
-        if (owns(id) && number_of(id) == number) write_values(id, state_q_.take(id, steps_));
+        if (ready(id, number)) write_values(id, state_q_.take(id, steps_));
     seal_batch();
-    for (auto [id, number] : outbox_.releases) {
-        if (!owns(id) || number_of(id) != number) continue;
+    std::erase_if(outbox_.releases, [&](const auto& ask) {
+        auto [id, number] = ask;
+        if (!ready(id, number)) return !s_.alive(id) || number_of(id) >= number;
         Writer body;
         body.id(id);
         body.u32(number);
         body.u64(outbox_.batches.last());
         message(Msg::Release, body);
-    }
-    outbox_.releases.clear();
+        return true;
+    });
 }
 
 // Requests code made for elements this iPad does not own, with every payload they name, which this device does not keep.
@@ -1111,7 +1113,12 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         if (lo.op.op == Op::Create) index_.add(lo.op.id);
         mark_dirty(lo.op.id);
     }
-    for (const Change& c : changes) mark_dirty(c.id);
+    // Who owned an element is remembered past its delete, so a delete made here names the owner it was made under.
+    for (const Change& c : changes) {
+        mark_dirty(c.id);
+        if (c.type == t_auth_ && t_auth_ != kNoType)
+            if (const auto* a = static_cast<const Authority*>(s_.get(c.id, t_auth_))) moved_[c.id.v] = *a;
+    }
     std::vector<std::pair<Id, TypeId>> sent;
     write_owned_ops(ops, sent);
     queue_owned_changes(changes, sent);

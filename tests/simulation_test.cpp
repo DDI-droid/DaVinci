@@ -207,7 +207,7 @@ struct Sim {
 
     void fresh_world(size_t i) {
         Pad& p = pads[i];
-        if (p.w) lose_payloads(i, "");
+        if (p.w) lose_payloads(*p.w, int(i), "");
         p.c.reset();
         p.saver.reset();
         std::filesystem::remove_all(p.storage);
@@ -345,6 +345,7 @@ struct Sim {
     void node_crash() {
         if (!node_checkpoint) return;
         note("node crash");
+        lose_payloads(*node, -1, dir.path + "/node_ckpt");
         for (size_t i = 0; i < pads.size(); ++i)
             if (pads[i].wire) pads[i].wire->cut();
         saver.reset();
@@ -379,15 +380,15 @@ struct Sim {
         note("pad" + std::to_string(i) + " checkpoint");
     }
 
-    // Payloads only this pad held, in memory or on disk, are gone with it unless its checkpoint keeps them.
-    void lose_payloads(size_t i, const std::string& kept) {
+    // Payloads held only by a world that crashes or is wiped are gone with it, unless what it keeps holds them.
+    void lose_payloads(World& w, int pad, const std::string& kept) {
         std::vector<std::byte> bytes;
         auto on_disk = [&](const std::string& d, Hash128 h) { return !d.empty() && save::load_payload(d, h, bytes); };
-        pads[i].w->query<const ss::Outline>().each([&](Id, const ss::Outline& o) {
+        w.query<const ss::Outline>().each([&](Id, const ss::Outline& o) {
             Hash128 h = o.points;
-            bool safe = node->payloads().get(h) || on_disk(dir.path + "/node", h) || on_disk(kept, h);
+            bool safe = on_disk(kept, h) || (pad >= 0 && (node->payloads().get(h) || on_disk(dir.path + "/node", h)));
             for (size_t k = 0; k < pads.size() && !safe; ++k)
-                safe = k != i && (pads[k].w->payloads().get(h) || on_disk(pads[k].world_dir, h));
+                safe = int(k) != pad && (pads[k].w->payloads().get(h) || on_disk(pads[k].world_dir, h));
             if (!safe) lost_payloads.insert({h.lo, h.hi});
         });
     }
@@ -396,7 +397,7 @@ struct Sim {
         Pad& p = pads[i];
         if (!p.has_checkpoint) return;
         note("pad" + std::to_string(i) + " crash");
-        lose_payloads(i, p.checkpoint + "/w");
+        lose_payloads(*p.w, int(i), p.checkpoint + "/w");
         disconnect(i);
         p.c.reset();
         p.saver.reset();

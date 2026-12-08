@@ -1453,6 +1453,16 @@ void Server::dispatch(Id e) {
     if (!cur) return;
     PendingRequest pr = *cur;
     if (pr.stage == RequestStage::Moving) {
+        // A move whose element already reached its device is done; one whose element went elsewhere follows it.
+        uint16_t now = owner_of(pr.target);
+        if (s_.alive(pr.target) && now == pr.device) return answer(e, Status::Applied, w_.step_number() + 1);
+        if (now != pr.owner) {
+            forget_messages(e);
+            asked_.erase(e.v);
+            pr.owner = now;
+            put_pending(e, pr);
+        }
+        if (now == kNodeDevice) return finish_move(e);
         if (away(pr.owner)) {
             if (settled(pr.owner)) finish_move(e);
             return;
