@@ -199,6 +199,37 @@ Decided 2026-12-08 and written into the doc:
   9. Scenario 4: the button mapping is data the input path applies and agent code sets; input to apps never runs
      through agent code. (Doc: scenario 4.)
   Also: "Moving to another parent" renamed "Reparenting"; Q13 and row 18 say "the board's agent process".
+- Open decisions, all approved by the user 2026-12-09 (doc rev 334-357; each checked by the coordinator as proven
+  in production or the most flexible general option):
+  - Rendering, draw order: Placement gains an order key, a fractional index within the layer with ties broken by
+    element id (Figma, tldraw, Excalidraw); bring-to-front rewrites one key. The renderer turns keys into dense
+    ranks per layer and draws all built-in 2D kinds from one ordered list through one pipeline that branches on
+    kind; batching by kind with overlap analysis (Skia Graphite, Rive) is a later optimization.
+  - Ink outlines drawn by glyph-style coverage, the text path (hb-gpu, Slug), gated by a measurement of thousands
+    of strokes on CI or Kaggle; fallback a cached triangulation per stroke (Rive). A see-through stroke that crosses
+    itself shows the overlap once by default (PDF, tldraw, Excalidraw); accumulation is a later blend setting.
+  - iPad shaders: Metal source made on the node by Slang -> SPIR-V -> spirv-val -> SPIRV-Cross -> MSL (Godot,
+    MoltenVK, bgfx, SDL); both compiler versions pinned and in the shader hash; no pointers and no float3 buffers
+    in iPad shaders; CI builds every shader both ways and runs test scenes on macOS Metal; Metal Shader Converter
+    watched.
+  - Input defaults (named settings agent code can change): hit order follows draw order; an element without input
+    rules stops the touch, empty space goes to the board element; a reserved escape gesture always works (default
+    one iPadOS doesn't intercept, being checked by the input agent); only the Pencil draws, fingers and mouse drag,
+    resize, rotate (Freeform); the active tool lives on the iPad's viewer element; ready-made ink is Erasable by
+    default; touches checked against 8 steps of placement history.
+  - DaVinciProcess: delegated cgroup (Delegate=yes); stop = SIGTERM + SIGCONT, SIGKILL after the grace (systemd);
+    a tree ends with its main process unless its spec sets outlives_main; Linux 5.14+ and glibc 2.39+; one
+    compositor process per app in the app's cgroup (gamescope, cage); wlroots 0.20 pinned as a subproject; one
+    output per app with fullscreen buffers passed straight through; a desired-state component the node
+    reconciles (Kubernetes), reset to not running when a board loads.
+  - Text: Thai, Lao, Khmer and Myanmar word breaks deferred with the non-Latin font work; a stored layout this
+    build can read is drawn as stored, the owner lays out again only what it can't read; a direction setting
+    (Auto, LTR, RTL) and Start/End alignment (CSS, Flutter, Android); layouts pushed as render data.
+  - Also applied from scratchpad/doc-pending-edits.md (all entries now marked APPLIED or NO DOC CHANGE): the M9
+    agent's built behaviour (agent process started by fork+exec and mapping the world first, kernel address
+    range check, links per snippet, session takeover at a board step, turn watching), the M7 input agent's
+    (dynamic AABB tree, actions placed after intercept, merging only hover/mouse/axis positions, refusal events
+    local), the DaVinciProcess supervision text, and the text agent's glyph runs and older-layout sentences.
 - Bounds are derived, local data (approved by the user 2026-12-08; doc rev 319: "Derived components are local"
   after the component layers, Framework components, Strokes, Saving "What is saved"). An element's bounds are
   computed on each device from its shape (a stroke's outline) and never synced or saved: iPads compute them for
