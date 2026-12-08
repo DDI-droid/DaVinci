@@ -426,13 +426,30 @@ Done (re-review of 9e41c86 and a9ede98, and the simulation, 2026-12-08):
   node restart refused the owner's writes.
 - Lane::Input waits for M7's Pencil input stream; nothing writes it yet.
 
-Still open from the doc (not built yet): additive per-viewer cell hashes (M5); move deadlines and request base
-versions (stage 2); Timing as replicated root settings (waits on the policies decision). The ink stage is built
-(see Decided, "Ink encoding and live strokes").
+Done (stage 1 closed, 2026-12-08; doc rev 316):
+- Found by the soaks on GitHub: a move ask this view had not caught up with, or for an element not here yet, waits
+  for it (298809c, a899a60); who owned an element is kept past its delete, so an offline delete is sent; a move whose
+  element already arrived or went elsewhere finishes or follows it; after a crash the node skips only its own ids
+  (f477c6d); merged requests keep their numbers rising (3b0f68d); the id window is 2^36, room for repeated crashes
+  (43fd127).
+- Rev 316 replaces requests with routed writes and events, and takes with holds, so the simulation's default mix and
+  the nightly soak run the session layer: numbering, tombstones, catch-up, snapshot resume, lanes and backpressure,
+  the offline outbox, crashes and restarts, NotSaved elements, fresh worlds on the same key. Requests, takes and moves
+  run only with DV_SIM_OWNERSHIP=1 until stage 2 replaces them (9dd4558).
+- The re-review probes are unit tests: NotSaved through a node restart, an iPad restored from an older save, a live
+  value every step beside a large payload (42e17de).
+- Closing soak, default mix: 28,052 seeds on Linux and 5,315 on the M1 runner, none failed (run 48088329534).
+- Numbered messages carry only requests, results and releases today, so the default mix soaks batch numbering but not
+  the message log; events take that lane in stage 2 and join the default mix then.
+
+Still open from the doc (not built yet): additive per-viewer cell hashes (M5); move deadlines (stage 2); Timing as
+replicated root settings (waits on the policies decision). The ink stage is built (see Decided, "Ink encoding and live
+strokes").
 
 Next sync stages:
-- Stage 2: the ownership state machine (item 2 below) with move deadlines, group moves, base versions and
-  deadlines on requests, stale writes merged per component under the LiveSync policy, ownership modes as policies.
+- Stage 2 (doc rev 316): Access with its local tags; writes routed to the owner plus events, replacing requests;
+  holds replacing takes; moves at rest by handshake, with deadlines and group moves; stale and offline writes
+  re-checked against Access. It replaces the request, take and move-ask code.
 - Stage 3: the patchwork-audit fixes below, including sync timing (`Timing`) as root components.
 - M5: cells, held sets, additive per-viewer hash corrections, the streamed join.
 
