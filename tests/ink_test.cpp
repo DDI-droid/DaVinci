@@ -232,6 +232,26 @@ TEST_CASE("packed: bytes from a peer that are not a whole, sane stream are refus
     CHECK(!packed::unpack(good, ink::sample_schema(), lanes, nullptr, in.size() - 1));
 }
 
+TEST_CASE("packed: a peer stream decoding past the steps the encoder can write is refused") {
+    std::vector<std::byte> bytes;
+    packed::State st;
+    st.fields = ink::kPointFields;
+    st.step = ink::position_step(1);
+    packed::begin(bytes, st);
+    bytes.push_back(std::byte(0));
+    for (uint64_t v = uint64_t(1) << 61;; v >>= 7) {
+        if (v < 0x80) {
+            bytes.push_back(std::byte(v));
+            break;
+        }
+        bytes.push_back(std::byte((v & 0x7F) | 0x80));
+    }
+    bytes.push_back(std::byte(0));
+    std::vector<Vec2> lanes[packed::kLanes];
+    CHECK(!packed::unpack(std::span<const std::byte>(bytes), ink::point_schema(), lanes));
+    for (auto& l : lanes) CHECK(l.empty());
+}
+
 TEST_CASE("packed: a live end joins only onto exactly the sealed records it follows") {
     std::vector<int> lanes[packed::kLanes] = {{1, 2}, {3}, {}, {}}, end[packed::kLanes] = {{4}, {5}, {6}, {7}};
     uint32_t follows[packed::kLanes] = {2, 1, 0, 0}, older[packed::kLanes] = {3, 1, 0, 0};

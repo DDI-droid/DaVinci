@@ -156,8 +156,10 @@ bool get_block(Reader& r, State& s, const Schema& schema, const std::function<vo
         Run run(ln.last[f], ln.count, m);
         if (!get_field(r, run, s.prev[f])) return false;
         for (uint32_t i = 0; i < m; ++i) {
-            float v = value(run.seq[run.held + i], step_of(schema, s, f));
-            if (!std::isfinite(v)) return false;
+            int64_t q = run.seq[run.held + i];
+            // Only values the encoder could have written decode.
+            if (std::fabs(double(q)) > kLimit) return false;
+            float v = value(q, step_of(schema, s, f));
             std::memcpy(records.data() + size_t(i) * schema.size + schema.fields[f].offset, &v, sizeof(v));
         }
         run.keep(ln.last[f], s.prev[f]);
