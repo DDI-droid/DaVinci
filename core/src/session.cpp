@@ -365,8 +365,8 @@ bool MessageLog::load(Reader& r) {
     return true;
 }
 
-void Batches::add(std::vector<std::byte> body) {
-    if (!body.empty()) list_.push_back(Batch{0, std::move(body)});
+void Batches::add(std::vector<std::byte> body, uint64_t seal) {
+    if (!body.empty()) list_.push_back(Batch{0, seal, std::move(body)});
 }
 
 void Batches::ack(uint64_t upto) {
@@ -377,10 +377,14 @@ void Batches::merge_after(uint64_t applied) {
     auto first = std::find_if(list_.begin(), list_.end(), [&](const Batch& b) { return !b.seq || b.seq > applied; });
     if (first == list_.end() || (std::next(first) == list_.end() && !first->seq)) return;
     std::vector<const std::vector<std::byte>*> bodies;
-    for (auto it = first; it != list_.end(); ++it) bodies.push_back(&it->body);
+    uint64_t seal = 0;
+    for (auto it = first; it != list_.end(); ++it) {
+        bodies.push_back(&it->body);
+        seal = std::max(seal, it->seal);
+    }
     std::vector<std::byte> merged = merge_batches(bodies);
     list_.erase(first, list_.end());
-    add(std::move(merged));
+    add(std::move(merged), seal);
 }
 
 void Batches::save(Writer& w) const {
@@ -388,6 +392,7 @@ void Batches::save(Writer& w) const {
     w.u32(uint32_t(list_.size()));
     for (const Batch& b : list_) {
         w.u64(b.seq);
+        w.u64(b.seal);
         w.bytes(b.body.data(), b.body.size());
     }
 }
@@ -399,6 +404,7 @@ bool Batches::load(Reader& r) {
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
         Batch b;
         b.seq = r.u64();
+        b.seal = r.u64();
         auto [p, len] = r.bytes();
         b.body.assign(p, p + len);
         list.push_back(std::move(b));

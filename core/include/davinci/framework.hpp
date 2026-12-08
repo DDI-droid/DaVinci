@@ -105,6 +105,11 @@ struct SyncRules {
     uint8_t pad[7] = {};
 };
 
+// On an iPad's viewer: the last write batch whose changes its world holds; saved with them, never synced.
+struct WorldBatch {
+    uint64_t seal = 0;
+};
+
 // Raised on the viewer element once this device has joined the board and holds what it should.
 struct BoardJoined {
     uint64_t step = 0;
@@ -176,8 +181,10 @@ DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types, viewers)
 DV_SPARSE(dv::LiveSync)
 DV_FIELDS(dv::SyncRules, drop_stale_writes, pad)
 DV_SPARSE(dv::SyncRules)
+DV_FIELDS(dv::WorldBatch, seal)
 DV_FIELDS(dv::BoardJoined, step)
 DV_LOCAL(dv::BoardJoined)
+DV_SPARSE_LOCAL_SAVED(dv::WorldBatch)
 DV_TAG(dv::Root)
 DV_SPARSE(dv::Root)
 DV_FIELDS(dv::StepRate, hz)

@@ -68,9 +68,12 @@ private:
         Batches batches;
         MessageLog msgs;
         uint64_t node_applied = 0, live_count = 0, live_base = 0;
+        // The last batch sealed, the last one the saved world holds, and when each since was sealed.
+        uint64_t seal = 0, saved_seal = 0;
+        std::deque<std::pair<uint64_t, uint64_t>> sealed;
         std::vector<std::pair<Id, uint32_t>> releases;
-        // Ids the held batches create, delete, and change at all: what the node lacks, must never send back, or holds older.
-        IdSet created, deleted, touched;
+        // Ids the held batches create and delete: what the node lacks, and what it must never send back.
+        IdSet created, deleted;
     };
     // What this device has applied of the node's messages, and per step, so acknowledgements wait for its own disk.
     struct FromNode {
@@ -123,7 +126,8 @@ private:
     void on_blob_chunk(Reader& r);
     bool accept(Id id) const;
     bool decided_before(uint16_t requester, uint64_t req, uint64_t digest, Status& st) const;
-    bool adopt_authority(Id id, const Reader& element);
+    void adopt_authority(Id id, const Reader& element);
+    bool keeps_own(Id id, const Reader& element);
     void apply_remote(Msg kind, Reader& r, uint64_t step);
     void apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live);
     void apply_live(Reader& r);
@@ -160,6 +164,7 @@ private:
     void push(Hash128 h);
     void message(Msg kind, const Writer& body);
     void seal_batch();
+    uint64_t world_seal();
     void transmit();
     void acknowledge_node();
     void mark_step();
@@ -169,7 +174,7 @@ private:
 
     uint16_t owner_of(Id id) const;
     uint32_t number_of(Id id) const;
-    uint16_t incoming_owner(Reader peek) const;
+    Authority incoming_authority(Reader peek) const;
     void set_applied(uint64_t step);
     uint64_t held_sum(uint32_t b);
     uint64_t owned_sum(uint32_t b);
@@ -177,7 +182,6 @@ private:
     bool connected() const { return session_.joined && online(); }
     // The one clock for what this device times itself: downloads, wants, payload grace, send cadence.
     uint64_t now() const { return w_.step_number(); }
-    bool newer_here(Id id) const { return outbox_.touched.has(id) || state_q_.waiting(id) || written_now_.has(id); }
 
     World& w_;
     Store& s_;
@@ -193,7 +197,8 @@ private:
     bool persist_dirty_ = false;
     uint64_t repairs_ = 0;
     BucketIndex index_;
-    IdSet anchors_, written_now_, holding_;
+    // Own elements the node changed after this device's saved world: their node copy stands.
+    IdSet anchors_, holding_, node_newer_;
     std::vector<Id> holders_;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     std::unordered_map<uint64_t, Authority> moved_;

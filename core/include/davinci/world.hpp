@@ -45,6 +45,9 @@ template <class T> struct ComponentTraits {
     };                                                             \
     }
 
+// Device-local types kept with the world on disk, such as what a device's saved world holds of its own writes.
+#define DV_SPARSE_LOCAL_SAVED(T)                                       namespace dv {                                                     template <> struct ComponentTraits<T> {                                static constexpr Storage storage = Storage::Sparse;                static constexpr uint32_t flags = kTypeNoSync;                 };                                                                 }
+
 // Write access that marks the component changed when it is written through.
 template <class T> class Mut {
 public:

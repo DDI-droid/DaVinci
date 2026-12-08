@@ -30,6 +30,7 @@ void send_hello(sync::Link& l, uint64_t key) {
     f.w.u64(0);
     f.w.u64(0);
     f.w.u64(0);
+    f.w.u64(0);
     f.end();
     l.send(f.w.buf().data(), f.w.size());
 }

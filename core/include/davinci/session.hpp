@@ -187,9 +187,11 @@ class Batches {
 public:
     struct Batch {
         uint64_t seq = 0;
+        // Counts sealed batches on this device, so its saved world can say which ones it holds.
+        uint64_t seal = 0;
         std::vector<std::byte> body;
     };
-    void add(std::vector<std::byte> body);
+    void add(std::vector<std::byte> body, uint64_t seal);
     void ack(uint64_t upto);
     // Batches the node has not applied, and any never sent, become one holding the latest of what they changed.
     void merge_after(uint64_t applied);

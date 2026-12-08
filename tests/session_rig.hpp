@@ -149,6 +149,7 @@ struct RawDevice {
         f.w.u64(0);
         f.w.u64(0);
         f.w.u64(0);
+        f.w.u64(0);
         f.end();
         link->send(f.w.buf().data(), f.w.size());
         node.step();
@@ -172,6 +173,7 @@ struct RawDevice {
 inline void begin_batch(FrameWriter& f, uint64_t epoch, uint64_t seq) {
     f.begin(Msg::WriteBegin);
     f.w.u64(epoch);
+    f.w.u64(seq);
     f.w.u64(seq);
     f.w.u64(0);
     f.end();

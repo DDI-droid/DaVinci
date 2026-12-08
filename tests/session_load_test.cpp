@@ -176,3 +176,42 @@ TEST_CASE("pacing: an iPad writing faster than its link sends only the newest of
         CHECK(p.client->bytes_sent() - before < (size_t(4) << 20));
     }
 }
+
+TEST_CASE("crash: a value the iPad's saved world holds but had not sent yet survives the crash and reaches the node") {
+    TempDir dir;
+    Rig rig(0, Timing{60, 12, 4});
+    std::string world_dir = dir.path + "/w", storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    save::Config cfg;
+    cfg.sync_every = 1u << 30;
+    cfg.snapshot_every = 1u << 30;
+    auto saver = std::make_unique<save::Saver>(rig.ip(0), world_dir, 1, cfg);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, ss::Note{1, 1});
+    rig.run(40);
+    REQUIRE(rig.node->get<ss::Note>(e)->size == 1);
+    rig.ip(0).set(e, ss::Note{2, 1});
+    rig.ip(0).step();
+    rig.ip(0).set(e, ss::Note{3, 1});
+    rig.ip(0).step();
+    saver->flush();
+    rig.cl(0).flush_storage();
+    std::filesystem::copy(world_dir, dir.path + "/w0", std::filesystem::copy_options::recursive);
+    std::filesystem::copy(storage, dir.path + "/c0", std::filesystem::copy_options::recursive);
+    rig.cl(0).disconnect();
+    saver.reset();
+    rig.ipads[0].client.reset();
+    rig.ipads[0].world.reset();
+    for (int i = 0; i < 4; ++i) rig.node->step();
+    save::Loaded l = save::load(dir.path + "/w0", size_t(1) << 30);
+    REQUIRE(l.world);
+    rig.ipads[0].world = std::move(l.world);
+    REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 3);
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, dir.path + "/c0");
+    auto saver2 = std::make_unique<save::Saver>(rig.ip(0), dir.path + "/w0", 1, cfg);
+    rig.connect(0);
+    rig.run(80);
+    CHECK(rig.ip(0).get<ss::Note>(e)->size == 3);
+    CHECK(rig.node->get<ss::Note>(e)->size == 3);
+}

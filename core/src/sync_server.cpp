@@ -34,7 +34,8 @@ struct Server::Peer {
     Lanes lanes;
     FrameWriter& out = lanes.lane(Lane::Messages);
     bool live = false, closed = false, dead = false, skipping = false, joining = false, counts_changed = false;
-    uint64_t key = 0, epoch = 0, joined_step = 0, batch_seq = 0, join_since = 0, snap_base = 0;
+    uint64_t key = 0, epoch = 0, joined_step = 0, batch_seq = 0, batch_seal = 0, join_since = 0, snap_base = 0;
+    std::vector<Id> batch_ids;
     uint32_t snap_next = kBuckets;
     std::vector<std::byte> hello;
     uint16_t device = 0;
@@ -538,7 +539,7 @@ void Server::on_hello(Peer& p, Reader& r) {
     uint16_t proto = r.u16();
     uint64_t key = r.u64(), last_run = r.u64(), since = r.u64(), resume_base = r.u64();
     uint32_t resume_next = r.u32(), caps = r.u32();
-    uint64_t node_applied = r.u64(), node_saved = r.u64(), types_held = r.u64();
+    uint64_t node_applied = r.u64(), node_saved = r.u64(), types_held = r.u64(), world_seal = r.u64();
     if (r.failed() || proto != kProtocol || !key) {
         p.link->close();
         p.closed = true;
@@ -592,7 +593,7 @@ void Server::on_hello(Peer& p, Reader& r) {
     w_.collect(as(kNodeDevice));
     acknowledged(p.device, node_saved);
     bool same_run = !fresh_pairing && last_run == run_;
-    welcome(p, same_run ? since : 0, same_run ? resume_base : 0, resume_next, same_run ? types_held : 0);
+    welcome(p, same_run ? since : 0, same_run ? resume_base : 0, resume_next, same_run ? types_held : 0, world_seal);
     d.out.each([&](uint64_t seq, Msg kind, const std::vector<std::byte>& body) { write_reliable(p.out, p.epoch, seq, kind, body.data(), body.size()); });
     dispatch_for(p.device);
     deliver_answers(p.device);
@@ -618,7 +619,7 @@ void Server::redeliver(uint16_t device_number) {
 }
 
 // Welcome, new registry entries, then what was missed: a catch-up, the rest of a snapshot, or a new snapshot.
-void Server::welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t resume_next, uint64_t types_held) {
+void Server::welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t resume_next, uint64_t types_held, uint64_t world_seal) {
     Device& d = device(p.device);
     bool catch_up = since && changes_.covers(since);
     p.ack_sent = d.durable;
@@ -635,6 +636,11 @@ void Server::welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t res
     p.out.w.u64(d.msgs_in);
     p.out.w.u64(d.durable.batches);
     p.out.w.u64(d.durable.msgs);
+    std::vector<Id> newer;
+    for (auto& [seal, ids] : d.after_save)
+        if (seal > world_seal) newer.insert(newer.end(), ids.begin(), ids.end());
+    p.out.w.u32(uint32_t(newer.size()));
+    for (Id id : newer) p.out.w.id(id);
     p.out.end();
     p.types_sent = size_t(std::min<uint64_t>(types_held, s_.type_count()));
     p.registry_seen = s_.registry_revision;
@@ -658,11 +664,15 @@ void Server::send_types(Peer& p) {
     p.registry_seen = s_.registry_revision;
 }
 
+// A batch opens with its number, its seal, and the last seal the device's saved world holds.
 void Server::on_write_begin(Peer& p, Reader& r) {
-    uint64_t epoch = r.u64(), seq = r.u64();
-    r.u64();
-    p.skipping = epoch != p.epoch || (seq && seq <= device(p.device).applied);
+    uint64_t epoch = r.u64(), seq = r.u64(), seal = r.u64(), saved = r.u64();
+    Device& d = device(p.device);
+    while (!d.after_save.empty() && d.after_save.front().first <= saved) d.after_save.pop_front();
+    p.skipping = epoch != p.epoch || (seq && seq <= d.applied);
     p.batch_seq = p.skipping ? 0 : seq;
+    p.batch_seal = seal;
+    p.batch_ids.clear();
 }
 
 // A whole batch is applied: count it, then finish releases that waited for it.
@@ -671,6 +681,7 @@ void Server::on_write_end(Peer& p) {
     if (!p.skipping && p.batch_seq) {
         d.applied = p.batch_seq;
         p.counts_changed = true;
+        d.after_save.push_back({p.batch_seal, std::move(p.batch_ids)});
     }
     p.skipping = false;
     p.batch_seq = 0;
@@ -767,6 +778,7 @@ void Server::on_create(Peer& p, Reader& r) {
         return;
     }
     bool fresh = !s_.alive(id);
+    if (p.batch_seq) p.batch_ids.push_back(id);
     w_.set_author(as(p.device));
     apply_element(w_, r);
     if (fresh) index_.add(id);
@@ -829,6 +841,7 @@ void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
 }
 
 void Server::apply_owner_write(Peer& p, Incoming& q, TypeId sent_type) {
+    if (p.batch_seq) p.batch_ids.push_back(q.target);
     w_.set_author(as(p.device));
     if (q.op == ReqOp::Set && q.type != sent_type) s_.remove(q.target, sent_type);
     if (q.op == ReqOp::Parent && !s_.set_parent(q.target, s_.alive(q.parent) ? q.parent : Id{})) {

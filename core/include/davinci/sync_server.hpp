@@ -106,6 +106,8 @@ private:
         Acked durable;
         Assembly uploads;
         BucketSums owned;
+        // Elements each applied batch wrote, kept until the device says its saved world holds that batch.
+        std::deque<std::pair<uint64_t, std::vector<Id>>> after_save;
         bool known = false;
     };
     struct Arrived {
@@ -185,7 +187,7 @@ private:
     Id pair(uint64_t key);
     Paired paired(uint16_t device) const;
     void put_paired(const Paired& pr);
-    void welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t resume_next, uint64_t types_held);
+    void welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t resume_next, uint64_t types_held, uint64_t world_seal);
     bool upgrade_incoming(Incoming& q, std::vector<std::byte>& buf);
 
     Device& device(uint16_t d);
