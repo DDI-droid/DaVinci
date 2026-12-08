@@ -1,5 +1,7 @@
 #include "davinci/sync_client.hpp"
 
+#include "davinci/save.hpp"
+
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -14,7 +16,7 @@ namespace dv::sync {
 namespace {
 
 constexpr Author kFromNode{kNodeDevice, 0};
-constexpr uint32_t kSessionMagic = 0x44565334;
+constexpr uint32_t kSessionMagic = 0x44565335;
 
 bool is_state_op(Msg kind) {
     return kind == Msg::Create || kind == Msg::Destroy || kind == Msg::Parent || kind == Msg::Set || kind == Msg::Remove || kind == Msg::Hide;
@@ -119,16 +121,18 @@ Client::Client(World& w, uint64_t device_key, Timing timing, std::string storage
     bind_types();
     restore();
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
-    if (!w_.payloads().backing)
-        w_.payloads().backing = [this](Hash128 h, std::vector<std::byte>&) {
-            want(h);
-            return false;
-        };
+    // A payload not in memory is looked for where this device keeps its own, then asked of the node.
+    local_backing_ = std::move(w_.payloads().backing);
+    w_.payloads().backing = [this](Hash128 h, std::vector<std::byte>& out) {
+        if (local_backing_ && local_backing_(h, out)) return true;
+        want(h);
+        return false;
+    };
     hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
 Client::~Client() {
-    w_.payloads().backing = nullptr;
+    w_.payloads().backing = std::move(local_backing_);
     w_.remove_hook(hook_begin_);
     w_.remove_hook(hook_publish_);
     if (wire_.link) wire_.link->close();
@@ -176,7 +180,10 @@ void Client::connect(std::unique_ptr<Link> link) {
     f.w.u64(key_);
     f.w.u64(session_.run);
     f.w.u64(session_.through);
+    f.w.u64(session_.resume_base);
+    f.w.u32(session_.resume_next);
     f.w.u32(capabilities);
+    f.w.u64(from_node_.msgs);
     f.w.u64(from_node_.acked);
     f.w.u64(session_.types_held);
     f.end();
@@ -195,6 +202,7 @@ uint16_t Client::owner_of(Id id) const {
 uint32_t Client::number_of(Id id) const {
     if (s_.alive(id) && t_auth_ != kNoType)
         if (auto* a = static_cast<const Authority*>(s_.get(id, t_auth_))) return a->number;
+    if (s_.alive(id)) return 0;
     auto it = moved_.find(id.v);
     return it == moved_.end() ? 0 : it->second.number;
 }
@@ -243,7 +251,7 @@ void Client::step_begin() {
 
 void Client::handle(Msg kind, Reader& r) {
     if (session_.refused) return;
-    if (wire_.in_step && is_state_op(kind)) {
+    if (wire_.in_step && (is_state_op(kind) || kind == Msg::Joined)) {
         size_t n = r.left();
         const std::byte* p = r.raw(n);
         wire_.step_ops.push_back({kind, std::vector<std::byte>(p, p + n)});
@@ -252,11 +260,7 @@ void Client::handle(Msg kind, Reader& r) {
     switch (kind) {
     case Msg::Welcome: return on_welcome(r);
     case Msg::TypeDef: return on_typedef(r);
-    case Msg::StepBegin:
-        r.u64();
-        wire_.in_step = true;
-        wire_.step_ops.clear();
-        return;
+    case Msg::StepBegin: return on_step_begin(r);
     case Msg::StepEnd: return on_step_end(r);
     case Msg::Joined: return on_joined(r);
     case Msg::Create:
@@ -291,7 +295,7 @@ void Client::on_welcome(Reader& r) {
     session_.board = r.u64();
     set_applied(r.u64());
     session_.viewer = r.id();
-    session_.catch_up = r.u8() != 0;
+    r.u8();
     uint64_t next = r.u64();
     session_.epoch = r.u64();
     uint64_t applied = r.u64(), msgs_applied = r.u64(), batches_saved = r.u64(), msgs_saved = r.u64();
@@ -308,10 +312,10 @@ void Client::on_welcome(Reader& r) {
     outbox_.node_applied = applied;
     outbox_.batches.resume(applied);
     outbox_.batches.ack(batches_saved);
+    track_outbox();
     outbox_.msgs.resume(msgs_applied);
     outbox_.msgs.ack(msgs_saved);
     wire_.msgs_sent = msgs_applied;
-    confirmed_.clear();
     persist_dirty_ = true;
 }
 
@@ -335,9 +339,21 @@ void Client::on_typedef(Reader& r) {
     session_.types_changed = true;
 }
 
+// A node step opens with how many of this device's batches the node has applied; only later ones still speak for it.
+void Client::on_step_begin(Reader& r) {
+    r.u64();
+    uint64_t applied = r.u64();
+    wire_.in_step = true;
+    wire_.step_ops.clear();
+    if (r.failed() || applied <= outbox_.node_applied) return;
+    outbox_.node_applied = applied;
+    track_outbox();
+}
+
 // A node step applies whole; it also says the step through which this device now has every change.
 void Client::on_step_end(Reader& r) {
-    uint64_t label = r.u64(), through = r.u64();
+    uint64_t label = r.u64(), through = r.u64(), resume_base = r.u64();
+    uint32_t resume_next = r.u32();
     wire_.in_step = false;
     set_applied(label);
     w_.set_author(kFromNode);
@@ -346,9 +362,13 @@ void Client::on_step_end(Reader& r) {
         apply_remote(k, pr);
     }
     wire_.step_ops.clear();
+    release_holders();
     w_.collect(kFromNode);
     w_.set_author(Author{});
-    if (!r.failed()) session_.through = through;
+    if (r.failed()) return;
+    session_.through = through;
+    session_.resume_base = resume_base;
+    session_.resume_next = resume_next;
 }
 
 // The board step library logic runs on, here the node step this iPad last applied.
@@ -360,38 +380,25 @@ void Client::set_applied(uint64_t step) {
 void Client::on_joined(Reader& r) {
     set_applied(r.u64());
     session_.joined = true;
-    if (!session_.catch_up) drop_unconfirmed();
-    if (session_.fresh_run) reupload_owned();
+    session_.resume_base = 0;
+    session_.resume_next = 0;
     resume_outbox();
     resume_payloads();
     w_.emit(session_.viewer, BoardJoined{session_.applied});
 }
 
-// After a snapshot, others' elements it left out are gone.
-void Client::drop_unconfirmed() {
-    std::vector<Id> gone;
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t row = 0; row < s_.tables[ti].rows; ++row) {
-            Id id = s_.tables[ti].ids[row];
-            if (owner_of(id) != s_.device && !confirmed_.has(id)) gone.push_back(id);
-        }
-    w_.set_author(kFromNode);
-    for (Id id : gone) s_.destroy(id);
-    w_.collect(kFromNode);
-    w_.set_author(Author{});
-}
-
-// After a node restart, everything this iPad owns goes up again.
-void Client::reupload_owned() {
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t row = 0; row < s_.tables[ti].rows; ++row) {
-            Id id = s_.tables[ti].ids[row];
-            if (owner_of(id) != s_.device || id == session_.viewer) continue;
-            outbox_.batch.begin(Msg::Create);
-            encode_element(w_, id, Id{}, outbox_.batch.w, timing_.zero_run);
-            outbox_.batch.end();
-            each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { offer_payloads(s_.type(t), v); });
-        }
+// What the batches the node has not applied yet create, delete and write; the node decided the rest.
+void Client::track_outbox() {
+    outbox_.created.clear();
+    outbox_.deleted.clear();
+    outbox_.touched.clear();
+    auto note = [&](Msg kind, Id id) {
+        outbox_.touched.set(id, true);
+        if (kind == Msg::Create) outbox_.created.set(id, true);
+        if (kind == Msg::Destroy) outbox_.deleted.set(id, true);
+    };
+    outbox_.batches.each_structure(outbox_.node_applied, note);
+    Batches::each_structure_in(outbox_.batch.w.buf(), note);
 }
 
 // Everything the node has not applied goes as one batch, then the messages after what it applied.
@@ -439,6 +446,7 @@ void Client::on_ack(Reader& r) {
     if (r.failed()) return;
     outbox_.batches.ack(batches);
     outbox_.msgs.ack(msgs);
+    track_outbox();
     persist_dirty_ = true;
 }
 
@@ -477,10 +485,31 @@ void Client::apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live) {
     if (a.device != s_.device) forget_pending(id);
 }
 
-// A request the node forwarded: the owner's policy decides; a take approved here lets the node move the element.
+// The answer this device gave the same request, while that answer is not yet on the node's disk.
+bool Client::decided_before(uint16_t requester, uint64_t req, uint64_t digest, Status& st) const {
+    bool found = false;
+    outbox_.msgs.each([&](uint64_t, Msg kind, const std::vector<std::byte>& body) {
+        if (found || kind != Msg::Result) return;
+        Reader r(body.data(), body.size());
+        r.u64();
+        r.u64();
+        Status s = Status(r.u8());
+        r.u64();
+        uint16_t who = r.u16();
+        uint64_t n = r.u64(), d = r.u64();
+        if (r.failed() || who != requester || n != req || d != digest) return;
+        st = s;
+        found = true;
+    });
+    return found;
+}
+
+// A forwarded request: the owner's policy decides it once however often it comes; an approved take lets the node move it.
 void Client::on_request(Reader& r) {
     uint64_t fid = r.u64();
     uint16_t requester = r.u16();
+    uint64_t req = r.u64();
+    Reader content = r;
     ReqOp op = ReqOp(r.u8());
     Id target = r.id();
     TypeId type = r.u32();
@@ -489,6 +518,8 @@ void Client::on_request(Reader& r) {
     uint16_t device = r.u16();
     auto [bytes, size] = r.bytes();
     if (r.failed()) return;
+    size_t span = content.left() - r.left();
+    uint64_t digest = content_hash(content.raw(span), span).lo;
     if (type != kNoType) type = s_.from_wire(type);
     const void* data = bytes;
     std::vector<std::byte> buf;
@@ -497,8 +528,9 @@ void Client::on_request(Reader& r) {
         if (type != kNoType) size = s_.meta[type].size;
     }
     Status st = Status::Refused;
-    if (!s_.alive(target)) st = Status::Gone;
-    else if (owns(target)) {
+    bool again = decided_before(requester, req, digest, st);
+    if (!again && !s_.alive(target)) st = Status::Gone;
+    else if (!again && owns(target)) {
         RequestView v{requester, op, target, type, parent, device, number, static_cast<const std::byte*>(data), size};
         bool ok = !request_policy || request_policy(w_, v);
         w_.set_author(Author{});
@@ -519,12 +551,16 @@ void Client::on_request(Reader& r) {
         }
         w_.collect(Author{});
         st = ok ? Status::Applied : Status::Refused;
+        written_now_.set(target, true);
     }
     Writer body;
     body.u64(fid);
     body.u64(fid);
     body.u8(uint8_t(st));
     body.u64(session_.applied);
+    body.u16(requester);
+    body.u64(req);
+    body.u64(digest);
     message(Msg::Result, body);
 }
 
@@ -537,7 +573,7 @@ void Client::on_result(Reader& r) {
     TypeId type = r.u32();
     ReqOp op = ReqOp(r.u8());
     if (r.failed()) return;
-    if (!(last & kStaleWrite)) return w_.settle(first, last, st, step);
+    if (!(last & kStaleWrite)) return w_.settle(first, last, st, step, target, op);
     WriteResult ev;
     ev.step = step;
     ev.type = type == kNoType ? kNoType : s_.from_wire(type);
@@ -556,31 +592,77 @@ void Client::on_group_hashes(Reader& r) {
     repairs_ += answer_group(r, held_sums_, wire_.lanes.lane(Lane::Messages));
 }
 
-// The node's copy of one bucket: what this device holds of others there, exactly.
+// The node's copy of a range of buckets: exactly what this device should hold there.
 void Client::on_bucket_data(Reader& r) {
-    uint32_t b = r.u32(), n = r.u32();
-    if (b >= kBuckets) return;
+    uint32_t from = r.u32(), end = r.u32();
+    bool include_own = r.u8() != 0;
+    uint32_t n = r.u32();
+    if (r.failed() || from >= end || end > kBuckets) return;
     std::vector<Id> got;
     w_.set_author(kFromNode);
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
+        uint8_t kind = r.u8();
+        if (kind == 2) {
+            got.push_back(r.id());
+            continue;
+        }
+        bool anchor = kind == 1;
         Reader peek = r;
-        Id id = peek.id();
-        if ((s_.alive(id) && owner_of(id) == s_.device) || !accept(id)) {
+        Id id = peek.id(), parent = peek.id();
+        got.push_back(id);
+        bool newer = !anchor && s_.alive(id) && owner_of(id) == s_.device && newer_here(id);
+        if (newer) newer = adopt_authority(id, r);
+        if (newer || !accept(id)) {
             skip_element(r);
             continue;
         }
-        got.push_back(apply_element(w_, r));
-        index_.add(got.back());
-        value_steps_.forget(got.back());
+        bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
+        apply_element(w_, r, true);
+        if (fresh) index_.add(id);
+        if (orphan && s_.alive(parent)) index_.add(parent);
+        value_steps_.forget(id);
+        holding_.set(id, false);
+        if (anchor) strip_to_placement(id);
+        else anchors_.set(id, false);
+        if (const Authority* a = t_auth_ != kNoType ? static_cast<const Authority*>(s_.get(id, t_auth_)) : nullptr) moved_[id.v] = *a;
     }
-    held_sums_.dirty[b] = 1;
-    std::vector<Id> stale;
-    index_.each(b, w_, [&](Id id) {
-        if (owner_of(id) != s_.device && !anchors_.has(id) && std::find(got.begin(), got.end(), id) == got.end()) stale.push_back(id);
-    });
-    for (Id id : stale) s_.kids(id).empty() ? drop(id) : strip_to_placement(id);
+    std::sort(got.begin(), got.end(), [](Id a, Id b) { return a.v < b.v; });
+    std::vector<Id> gone, upload;
+    for (uint32_t b = from; b < end; ++b) {
+        held_sums_.dirty[b] = 1;
+        owned_sums_.dirty[b] = 1;
+        index_.each(b, w_, [&](Id id) {
+            if (!std::binary_search(got.begin(), got.end(), id, [](Id a, Id c) { return a.v < c.v; })) reconcile(id, include_own, gone, upload);
+        });
+    }
+    for (Id id : gone) drop(id);
+    release_holders();
     w_.collect(kFromNode);
     w_.set_author(Author{});
+    for (Id id : upload) {
+        outbox_.batch.begin(Msg::Create);
+        encode_element(w_, id, Id{}, outbox_.batch.w, timing_.zero_run);
+        outbox_.batch.end();
+        outbox_.created.set(id, true);
+        each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { offer_payloads(s_.type(t), v); });
+    }
+}
+
+// An element the node's range left out: gone, kept for the outbox to make again unmoved, or re-sent if never saved.
+void Client::reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload) {
+    if (owner_of(id) != s_.device) {
+        if (!anchors_.has(id) || include_own) gone.push_back(id);
+        return;
+    }
+    if (!include_own || id == session_.viewer) return;
+    if (outbox_.created.has(id)) {
+        if (t_auth_ != kNoType && s_.has(id, t_auth_)) s_.remove(id, t_auth_);
+        moved_.erase(id.v);
+        return;
+    }
+    TypeId not_saved = bound(w_.type<save::NotSaved>());
+    if (session_.fresh_run && not_saved != kNoType && s_.has(id, not_saved)) upload.push_back(id);
+    else gone.push_back(id);
 }
 
 void Client::on_want_group(Reader& r) {
@@ -602,8 +684,13 @@ void Client::on_want_buckets(Reader& r) {
         });
         out.begin(Msg::BucketData);
         out.w.u32(b);
+        out.w.u32(b + 1);
+        out.w.u8(1);
         out.w.u32(uint32_t(ids.size()));
-        for (Id id : ids) encode_element(w_, id, Id{}, out.w, timing_.zero_run);
+        for (Id id : ids) {
+            out.w.u8(0);
+            encode_element(w_, id, Id{}, out.w, timing_.zero_run);
+        }
         out.end();
     }
 }
@@ -640,47 +727,52 @@ void Client::retry_wants() {
 
 // The owner named inside an encoded element: its Authority component, else the device that created it.
 uint16_t Client::incoming_owner(Reader peek) const {
-    Id id = peek.id();
-    peek.id();
-    uint32_t n = peek.u32();
     std::vector<std::byte> value;
-    for (uint32_t i = 0; i < n && !peek.failed(); ++i) {
-        TypeId t = s_.from_wire(peek.u32());
-        if (t != t_auth_) {
-            peek.bytes();
-            continue;
-        }
-        if (unpack_value(peek, sizeof(Authority), value)) {
-            Authority a;
-            std::memcpy(&a, value.data(), sizeof(a));
-            return a.device;
-        }
-    }
-    return id.device();
+    if (t_auth_ == kNoType || !encoded_component(s_, peek, t_auth_, value) || value.size() != sizeof(Authority)) return peek.id().device();
+    Authority a;
+    std::memcpy(&a, value.data(), sizeof(a));
+    return a.device;
 }
 
-// This device's own ids it deleted never come back from a peer.
-// An iPad holds only part of the board, so it cannot bound other devices' counters.
-bool Client::accept(Id id) const { return acceptable_new_id(s_, id, id.device() == s_.device, 0); }
+// An id this device deleted never comes back from a peer; an iPad sees too little of the board to bound counters.
+bool Client::accept(Id id) const { return acceptable_new_id(s_, id, 0) && !outbox_.deleted.has(id); }
+
+// An element kept as this device has it still takes the node's Authority; true while it is still this device's.
+bool Client::adopt_authority(Id id, const Reader& element) {
+    std::vector<std::byte> v;
+    if (t_auth_ != kNoType && encoded_component(s_, element, t_auth_, v) && v.size() == sizeof(Authority)) {
+        Authority a;
+        std::memcpy(&a, v.data(), sizeof(a));
+        s_.add(id, t_auth_, &a);
+        moved_[id.v] = a;
+    } else if (t_auth_ != kNoType && s_.has(id, t_auth_)) {
+        s_.remove(id, t_auth_);
+        moved_.erase(id.v);
+    }
+    return owner_of(id) == s_.device;
+}
 
 // A node copy of an element this iPad owns is applied only when it names another owner.
 void Client::apply_remote(Msg kind, Reader& r) {
     if (kind == Msg::Hide) return apply_hide(r);
+    if (kind == Msg::Joined) return on_joined(r);
     if (kind == Msg::Create) {
         Reader peek = r;
-        Id id = peek.id();
+        Id id = peek.id(), parent = peek.id();
         mark_dirty(id);
-        confirmed_.set(id, true);
         anchors_.set(id, false);
-        bool mine = s_.alive(id) && owner_of(id) == s_.device && incoming_owner(r) == s_.device;
-        if (mine || !accept(id)) {
+        bool newer = s_.alive(id) && owner_of(id) == s_.device && incoming_owner(r) == s_.device && newer_here(id);
+        if (newer) adopt_authority(id, r);
+        if (newer || !accept(id)) {
             skip_element(r);
             return;
         }
-        bool fresh = !s_.alive(id);
-        apply_element(w_, r);
+        bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
+        apply_element(w_, r, true);
         if (fresh) index_.add(id);
+        if (orphan && s_.alive(parent)) index_.add(parent);
         value_steps_.forget(id);
+        holding_.set(id, false);
         if (const Authority* a = t_auth_ != kNoType ? static_cast<const Authority*>(s_.get(id, t_auth_)) : nullptr) moved_[id.v] = *a;
         return;
     }
@@ -692,6 +784,7 @@ void Client::apply_remote(Msg kind, Reader& r) {
         moved_.erase(id.v);
         value_steps_.forget(id);
         anchors_.set(id, false);
+        holding_.set(id, false);
         return;
     }
     if (kind == Msg::Parent) {
@@ -716,26 +809,46 @@ void Client::apply_hide(Reader& r) {
     Reader peek = r;
     Id id = peek.id();
     mark_dirty(id);
-    confirmed_.set(id, true);
     bool parent_of_held = s_.alive(id) && !s_.kids(id).empty();
     if (keep && accept(id)) {
         bool fresh = !s_.alive(id);
         apply_element(w_, r);
         if (fresh) index_.add(id);
+        holding_.set(id, false);
     } else {
         skip_element(r);
     }
     if (!keep && !parent_of_held) return drop(id);
-    if (!keep) strip_to_placement(id);
+    if (!keep) return hold(id);
     anchors_.set(id, true);
 }
 
-// Only ever called for an element with no children here, so nothing is orphaned.
+// An element the node no longer has goes; children here stay without a parent, as they do on the node.
 void Client::drop(Id id) {
     if (s_.alive(id)) s_.destroy(id);
     moved_.erase(id.v);
     value_steps_.forget(id);
     anchors_.set(id, false);
+    holding_.set(id, false);
+}
+
+// An element the node no longer gives this device stays as a placement while something here sits under it.
+void Client::hold(Id id) {
+    strip_to_placement(id);
+    if (!holding_.has(id)) holders_.push_back(id);
+    holding_.set(id, true);
+}
+
+void Client::release_holders() {
+    for (bool again = true; again;) {
+        again = false;
+        std::erase_if(holders_, [&](Id id) {
+            if (!holding_.has(id) || !s_.alive(id)) return true;
+            if (!s_.kids(id).empty()) return false;
+            drop(id);
+            return again = true;
+        });
+    }
 }
 
 void Client::strip_to_placement(Id id) {
@@ -776,6 +889,7 @@ size_t Client::write_set(Id id, TypeId t) {
     if (!v) return 0;
     offer_payloads(s_.type(t), v);
     FrameWriter& f = outbox_.batch;
+    outbox_.touched.set(id, true);
     size_t at = f.w.size();
     f.begin(Msg::Set);
     f.w.id(id);
@@ -873,6 +987,8 @@ void Client::write_owned_ops(std::span<const LoggedOp> ops, std::vector<std::pai
             f.begin(Msg::Create);
             encode_element(w_, id, Id{}, f.w, timing_.zero_run);
             f.end();
+            outbox_.created.set(id, true);
+            outbox_.touched.set(id, true);
             break;
         case Op::Destroy:
             if (owner_of(id) == me) {
@@ -880,6 +996,8 @@ void Client::write_owned_ops(std::span<const LoggedOp> ops, std::vector<std::pai
                 f.w.id(id);
                 f.w.u32(number_of(id));
                 f.end();
+                outbox_.deleted.set(id, true);
+                outbox_.touched.set(id, true);
             }
             moved_.erase(id.v);
             forget_pending(id);
@@ -953,6 +1071,7 @@ void Client::transmit() {
         f.end();
         wire_.batches_sent = seq;
     }
+    outbox_.msgs.number_new();
     outbox_.msgs.each([&](uint64_t seq, Msg kind, const std::vector<std::byte>& body) {
         if (seq <= wire_.msgs_sent) return;
         write_reliable(f, session_.epoch, seq, kind, body.data(), body.size());
@@ -962,8 +1081,9 @@ void Client::transmit() {
 
 // Where this step leaves the device; a mark counts once its own world has that step on disk.
 void Client::mark_step() {
-    FromNode::Mark now{w_.step_number() + 1, from_node_.msgs, session_.through, session_.applied};
-    if (from_node_.marks.empty() || from_node_.marks.back().msgs != now.msgs || from_node_.marks.back().through != now.through)
+    FromNode::Mark now{w_.step_number() + 1, from_node_.msgs, session_.through, session_.applied, session_.resume_base, session_.resume_next};
+    const FromNode::Mark* last = from_node_.marks.empty() ? &from_node_.saved : &from_node_.marks.back();
+    if (last->msgs != now.msgs || last->through != now.through || last->resume_next != now.resume_next || last->resume_base != now.resume_base)
         from_node_.marks.push_back(now);
     uint64_t durable = w_.durable_step();
     while (!from_node_.marks.empty() && from_node_.marks.front().step <= durable) {
@@ -995,6 +1115,13 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     std::vector<std::pair<Id, TypeId>> sent;
     write_owned_ops(ops, sent);
     queue_owned_changes(changes, sent);
+    written_now_.clear();
+    if (!holders_.empty()) {
+        w_.set_author(kFromNode);
+        release_holders();
+        w_.collect(kFromNode);
+        w_.set_author(Author{});
+    }
     send_requests();
     uint64_t gap = connected() ? std::max<uint32_t>(1, timing_.state_ticks) : 1;
     state_q_.flush(steps_, timing_.frame_budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
@@ -1038,6 +1165,8 @@ void Client::persist() {
     w.u64(session_.board);
     w.u64(saved.applied);
     w.u64(saved.through);
+    w.u64(saved.resume_base);
+    w.u32(saved.resume_next);
     w.id(session_.viewer);
     w.u64(w_.next_request());
     w.u64(saved.msgs);
@@ -1062,7 +1191,8 @@ void Client::restore() {
         Reader r(data);
         bool ok = r.u32() == kSessionMagic;
         uint16_t device = r.u16();
-        uint64_t run = r.u64(), board = r.u64(), applied = r.u64(), through = r.u64();
+        uint64_t run = r.u64(), board = r.u64(), applied = r.u64(), through = r.u64(), resume_base = r.u64();
+        uint32_t resume_next = r.u32();
         Id viewer = r.id();
         uint64_t next_request = r.u64();
         node_msgs = r.u64();
@@ -1081,13 +1211,16 @@ void Client::restore() {
             session_.board = board;
             set_applied(applied);
             session_.through = through;
+            session_.resume_base = resume_base;
+            session_.resume_next = resume_next;
             session_.viewer = viewer;
             w_.resume_requests(next_request);
             from_node_.msgs = from_node_.acked = node_msgs;
-            from_node_.saved = FromNode::Mark{0, node_msgs, through, applied};
+            from_node_.saved = FromNode::Mark{0, node_msgs, through, applied, resume_base, resume_next};
             outbox_.releases = std::move(releases);
             outbox_.batches = std::move(batches);
             outbox_.msgs = std::move(msgs);
+            track_outbox();
         } else {
             node_msgs = 0;
             w_.report("sync: the session file in %s is damaged; this device rejoins from scratch", storage_.c_str());

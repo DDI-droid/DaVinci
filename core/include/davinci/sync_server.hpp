@@ -2,6 +2,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -59,6 +60,14 @@ struct HeldPayload {
     Hash128 hash;
 };
 
+// An owner's answer that reached a restarted node before the request did; the request, when it comes, takes it.
+struct HeldDecision {
+    uint64_t req = 0, digest = 0, step = 0;
+    uint16_t requester = 0, owner = 0;
+    Status status = Status::Applied;
+    uint8_t pad[3] = {};
+};
+
 // The node end: applies incoming frames in arrival order at step begin and sends each step's changes at publish.
 class Server {
 public:
@@ -89,7 +98,7 @@ private:
     };
     // What the node keeps per device across its connections.
     struct Device {
-        uint64_t applied = 0, msgs_in = 0;
+        uint64_t applied = 0, msgs_in = 0, paired_after = 0;
         MessageLog out;
         std::unordered_map<uint64_t, Id> carries;
         std::unordered_map<uint64_t, uint64_t> message_of;
@@ -117,10 +126,19 @@ private:
     struct Missing {
         uint16_t device = 0;
         uint64_t since = 0, asked = 0;
+        size_t turn = 0;
     };
     enum class View : uint8_t { Own, Shown, Hidden, Anchor };
 
     void restore_pending();
+    bool internal(Id id) const;
+    void redeliver(uint16_t device_number);
+    void answer_gone();
+    static void write_request_content(Writer& w, const Incoming& q);
+    uint64_t request_digest(const Incoming& q);
+    void keep_decision(uint16_t owner, uint16_t requester, uint64_t req, uint64_t digest, Status st);
+    bool use_decision(const Incoming& q);
+    void expire_decisions();
     void attach_receiver(Peer& p);
     void wake_receiver();
     void take_inbox();
@@ -150,7 +168,8 @@ private:
     void on_state_op(Peer& p, Msg kind, Reader& r);
     void apply_owner_write(Peer& p, Incoming& q, TypeId sent_type);
     void on_create(Peer& p, Reader& r);
-    bool accept_new(Peer& p, Id id);
+    bool accept_new(Peer& p, Id id, const Reader& element);
+    bool adopt_unsaved(Peer& p, Id id, const Reader& element);
     void on_request(Peer& p, Reader& r);
     Incoming read_request(Reader& r, uint16_t requester);
     void on_result(Peer& p, Reader& r);
@@ -166,7 +185,7 @@ private:
     Id pair(uint64_t key);
     Paired paired(uint16_t device) const;
     void put_paired(const Paired& pr);
-    void welcome(Peer& p, bool catch_up, uint64_t since, uint64_t types_held, bool holds_nothing);
+    void welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t resume_next, uint64_t types_held);
     bool upgrade_incoming(Incoming& q, std::vector<std::byte>& buf);
 
     Device& device(uint16_t d);
@@ -199,6 +218,8 @@ private:
     void put_pending(Id e, const PendingRequest& pr);
     void run_logic_moves();
     bool away(uint16_t device);
+    bool settled(uint16_t device);
+    void advance_durable();
 
     void complete_move(Id id, uint16_t to);
     void fix_authority(Id id);
@@ -211,7 +232,10 @@ private:
     size_t send_live(Peer& p, Id id, const std::vector<TypeId>& types, uint64_t label);
     const LiveSync* live_policy(const Peer& p, Id id);
     template <class F> void each_in_view(Peer& p, F&& f);
-    void send_snapshot(Peer& p, bool include_own);
+    void send_snapshot(Peer& p, uint64_t base, uint32_t next);
+    size_t write_range(Peer& p, uint32_t& next, uint32_t end, bool include_own, FrameWriter& f);
+    void expand_catch_up(Peer& p, uint64_t since);
+    size_t room(Peer& p);
     void send_catch_up(Peer& p, uint64_t since);
     void queue_element(Peer& p, Id id);
     void queue_frame(Peer& p, const FrameWriter& f);
@@ -250,11 +274,13 @@ private:
     ListCache lists_;
     std::unordered_map<uint64_t, Authority> moved_;
     std::unordered_map<uint64_t, uint16_t> auth_prev_;
+    std::vector<uint16_t> rehomed_;
+    bool targets_gone_ = false;
     std::unordered_map<uint16_t, Device> devices_;
     std::unordered_map<Hash128, uint16_t, Hash128Hash> origin_;
     std::unordered_map<Hash128, Missing, Hash128Hash> missing_;
     std::unordered_map<Hash128, std::vector<uint64_t>, Hash128Hash> waiters_;
-    IdSet created_;
+    IdSet created_, deleted_;
     StructureMarks structural_;
 
     std::unordered_map<uint16_t, std::map<uint64_t, Id>> waiting_;
@@ -267,7 +293,8 @@ private:
 
     uint32_t steps_ = 0;
     TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType, t_logic_ = kNoType;
-    TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_held_ = kNoType, t_viewer_ = kNoType, t_place_ = kNoType;
+    TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_held_ = kNoType, t_viewer_ = kNoType, t_place_ = kNoType, t_decided_ = kNoType;
+    std::map<std::tuple<uint16_t, uint64_t, uint64_t>, Id> decisions_;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;
     Writer scratch_;
 };
@@ -280,3 +307,5 @@ DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, val
 DV_SPARSE(dv::sync::PendingRequest)
 DV_FIELDS(dv::sync::HeldPayload, hash)
 DV_SPARSE(dv::sync::HeldPayload)
+DV_FIELDS(dv::sync::HeldDecision, req, digest, step, requester, owner, status, pad)
+DV_SPARSE(dv::sync::HeldDecision)

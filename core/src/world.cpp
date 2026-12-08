@@ -10,6 +10,7 @@
 
 namespace dv {
 
+
 void fatal(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -323,8 +324,9 @@ std::vector<Request> World::take_requests() {
     return out;
 }
 
-void World::settle(uint64_t first, uint64_t last, Status st, uint64_t step) {
+void World::settle(uint64_t first, uint64_t last, Status st, uint64_t step, Id target, ReqOp op) {
     auto it = outstanding_.find(last);
+    if (it != outstanding_.end() && (it->second.target != target || it->second.op != op)) return;
     if (first < last && it != outstanding_.end()) {
         Outstanding o = it->second;
         for (auto i = outstanding_.lower_bound(first); i != outstanding_.end() && i->first <= last;) {
@@ -523,13 +525,16 @@ void World::step() {
     author_ = base;
     dispatch_observers();
     author_ = base;
+    // Publish hooks see this step's changes; whatever they change themselves goes out with the next step.
+    published_changes_.clear();
+    published_ops_.clear();
+    published_changes_.swap(changes_);
+    published_ops_.swap(ops_);
+    seen_ops_ = seen_changes_ = 0;
     for (size_t i = 0; i < publish_.size(); ++i) {
         PublishFn p = publish_[i].second;
-        if (p) p(*this, changes_, ops_);
+        if (p) p(*this, published_changes_, published_ops_);
     }
-    changes_.clear();
-    ops_.clear();
-    seen_ops_ = seen_changes_ = 0;
     ++s_->step;
 }
 

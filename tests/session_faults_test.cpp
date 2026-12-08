@@ -24,7 +24,10 @@ void send_hello(sync::Link& l, uint64_t key) {
     f.w.u64(key);
     f.w.u64(0);
     f.w.u64(0);
+    f.w.u64(0);
     f.w.u32(0);
+    f.w.u32(0);
+    f.w.u64(0);
     f.w.u64(0);
     f.w.u64(0);
     f.end();
@@ -521,7 +524,7 @@ TEST_CASE("faults: payload transfers resume in order, extend a base, and refuse 
     CHECK(prefix_of(store.get(h), wrong) == 0);
 }
 
-TEST_CASE("faults: an iPad that crashes after deciding a forwarded request decides it again from what it saved") {
+TEST_CASE("faults: an iPad that crashes after deciding a forwarded request takes the decided value back from the node") {
     TempDir dir;
     Rig rig(0);
     std::string storage = dir.path + "/c";
@@ -561,13 +564,14 @@ TEST_CASE("faults: an iPad that crashes after deciding a forwarded request decid
     };
     rig.connect(0);
     rig.run(10);
-    CHECK(decided == 2);
+    CHECK(decided == 1);
     CHECK(rig.ip(0).get<ss::Note>(e)->size == 7);
     CHECK(rig.node->get<ss::Note>(e)->size == 7);
 }
 
-TEST_CASE("lanes: messages go first; live is dropped while the link has not drained; payloads share drained room in turns") {
+TEST_CASE("lanes: input always goes; messages, live and payloads wait while the link is backed up, then share it in that order") {
     Timing t;
+    t.link_backlog = 100 << 10;
     t.bulk_budget = 100 << 10;
     t.chunk_bytes = 16 << 10;
     Lanes lanes;
@@ -577,6 +581,9 @@ TEST_CASE("lanes: messages go first; live is dropped while the link has not drai
     lanes.transfer(ha, std::make_shared<std::vector<std::byte>>(a), {}, 0, 0);
     lanes.transfer(hb, std::make_shared<std::vector<std::byte>>(b), {}, 0, 0);
     auto queue_traffic = [&] {
+        FrameWriter& in = lanes.lane(Lane::Input);
+        in.begin(Msg::Hello);
+        in.end();
         FrameWriter& m = lanes.lane(Lane::Messages);
         m.begin(Msg::Ack);
         m.w.u64(1);
@@ -589,23 +596,31 @@ TEST_CASE("lanes: messages go first; live is dropped while the link has not drai
         lanes.live(Id(1, 1), live.w.buf().data(), live.w.size());
     };
     queue_traffic();
-    link.pending = 200 << 10;
+    link.pending = 100 << 10;
     lanes.flush(link, t);
     std::vector<Msg> held = kinds(link.sent);
-    CHECK(std::count(held.begin(), held.end(), Msg::Ack) == 1);
+    CHECK(std::count(held.begin(), held.end(), Msg::Hello) == 1);
+    CHECK(std::count(held.begin(), held.end(), Msg::Ack) == 0);
     CHECK(std::count(held.begin(), held.end(), Msg::Live) == 0);
     CHECK(std::count(held.begin(), held.end(), Msg::BlobChunk) == 0);
     link.sent.clear();
     link.pending = 0;
+    queue_traffic();
     lanes.flush(link, t);
-    std::vector<Hash128> order;
+    std::vector<Msg> order = kinds(link.sent);
+    REQUIRE(order.size() >= 6);
+    CHECK(order[0] == Msg::Hello);
+    CHECK(order[1] == Msg::Ack);
+    CHECK(order[2] == Msg::Ack);
+    CHECK(order[3] == Msg::Live);
+    std::vector<Hash128> chunks;
     std::vector<std::byte> sent = link.sent;
     each_frame(sent, [&](Msg k, Reader& r) {
-        if (k == Msg::BlobChunk) order.push_back(Hash128{r.u64(), r.u64()});
+        if (k == Msg::BlobChunk) chunks.push_back(Hash128{r.u64(), r.u64()});
     });
-    REQUIRE(order.size() >= 4);
-    CHECK(order[0] != order[1]);
-    CHECK(order[1] != order[2]);
+    REQUIRE(chunks.size() >= 3);
+    CHECK(chunks[0] != chunks[1]);
+    CHECK(chunks[1] != chunks[2]);
 }
 
 TEST_CASE("delivery: code changes a payload field's delivery on the node; iPads hear of it and the board saves it") {

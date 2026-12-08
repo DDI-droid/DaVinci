@@ -24,8 +24,9 @@ struct Timing {
     size_t input_budget = size_t(64) << 10;
     size_t message_budget = size_t(4) << 20;
     size_t live_budget = size_t(256) << 10;
-    // Payload bytes a link may hold unsent; chunks only fill what the link has drained.
     size_t bulk_budget = size_t(256) << 10;
+    // Bytes a link may hold unsent across lanes, kernel buffers included; messages, live and payloads fill only this.
+    size_t link_backlog = size_t(1) << 20;
     // Incoming bytes the node applies per step; a link over its share waits for the next step.
     size_t apply_budget = size_t(8) << 20;
     // Steps the node remembers deletes for, so a returning iPad catches up instead of taking a snapshot.
@@ -33,6 +34,8 @@ struct Timing {
     // Steps before a payload asked for, or announced and not arrived, is asked for again.
     uint32_t pull_wait = 30;
     size_t chunk_bytes = size_t(64) << 10;
+    // Size a snapshot range frame grows to before the next range starts.
+    size_t range_bytes = size_t(64) << 10;
     // Shortest run of zero bytes left out of a value on the wire.
     size_t zero_run = 8;
     size_t max_payload = size_t(1) << 30;
@@ -42,6 +45,8 @@ struct Timing {
     uint64_t id_window = uint64_t(1) << 26;
     // Steps an unreferenced payload is kept before it is freed.
     uint64_t payload_grace = 600;
+    // Steps an owner's answer waits for its request after the node restarted between them.
+    uint64_t decision_keep = 216000;
 };
 
 // Traffic classes in the order a link sends them, so a large payload never delays input or a step.
@@ -59,6 +64,8 @@ public:
     bool flush(Link& link, const Timing& t);
     void clear();
     uint64_t bytes_sent() const { return sent_; }
+    // Bytes waiting in the input and message lanes.
+    size_t queued() const;
 
 private:
     struct Queue {
@@ -71,7 +78,7 @@ private:
         size_t skip = 0;
         uint64_t offset = 0;
     };
-    void drain(Queue& q, size_t budget);
+    size_t drain(Queue& q, size_t budget, bool at_least_one);
     size_t chunk(Transfer& t, size_t max);
     Queue input_, messages_;
     std::vector<std::vector<std::byte>> live_;
@@ -130,11 +137,15 @@ bool unpack_value(Reader& r, size_t size, std::vector<std::byte>& out);
 // A numbered message: the receiver applies it once, however often it arrives.
 void write_reliable(FrameWriter& f, uint64_t epoch, uint64_t seq, Msg kind, const std::byte* body, size_t n);
 
-// Messages kept until the other side acknowledges them; a resend carries the same number.
+// Messages kept until the other side acknowledges them; each is numbered when it first goes out, and a resend keeps it.
 class MessageLog {
 public:
-    uint64_t add(Msg kind, const std::byte* body, size_t n);
+    void add(Msg kind, const std::byte* body, size_t n);
+    // Numbers every message not yet numbered, after what the other side has applied; returns the last number.
+    uint64_t number_new();
     void ack(uint64_t upto);
+    // A message that no longer applies is not resent.
+    void cancel(uint64_t seq);
     template <class F> void each(F&& f) const {
         for (const Entry& e : log_) f(e.seq, e.kind, e.body);
     }
@@ -177,6 +188,23 @@ public:
     void resume(uint64_t last) { last_ = std::max(last_, last); }
     void save(Writer& w) const;
     bool load(Reader& r);
+    // Calls f(kind, id) for each frame in the held batches after the given one.
+    template <class F> void each_structure(uint64_t after, F&& f) const {
+        for (const Batch& b : list_)
+            if (!b.seq || b.seq > after) each_structure_in(b.body, f);
+    }
+    template <class F> static void each_structure_in(const std::vector<std::byte>& body, F&& f) {
+        size_t off = 0;
+        while (body.size() - off >= 5) {
+            uint32_t len;
+            std::memcpy(&len, body.data() + off, 4);
+            if (!len || body.size() - off - 4 < len) break;
+            Msg kind = Msg(uint8_t(body[off + 4]));
+            Reader r(body.data() + off + 5, len - 1);
+            f(kind, r.id());
+            off += 4 + len;
+        }
+    }
 
 private:
     std::deque<Batch> list_;
@@ -191,6 +219,7 @@ class SendQueue {
 public:
     void mark(Id id, TypeId t, uint64_t step);
     void forget(Id id);
+    bool waiting(Id id) const;
     // The element's waiting changes, now, ahead of its rate.
     std::vector<TypeId> take(Id id, uint64_t step);
     // send(id, types) returns bytes written; gap(id) is the steps an element waits between sends.
@@ -298,7 +327,7 @@ private:
     uint64_t forgotten_ = 0;
 };
 
-// Whether a peer may make id exist here: a real counter within window (0: any), never an id deleted here (deletes_final).
-bool acceptable_new_id(const Store& s, Id id, bool deletes_final, uint64_t window);
+// A real counter within window of the device's known ids (0: any); deletes are the caller's tombstones, not inferred here.
+bool acceptable_new_id(const Store& s, Id id, uint64_t window);
 
 } // namespace dv::sync

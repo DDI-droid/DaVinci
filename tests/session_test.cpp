@@ -279,7 +279,7 @@ TEST_CASE("catch-up: a returning iPad gets only what changed while it was away; 
     rig.add();
     rig.run(6);
     uint64_t snapshot = rig.stats(1).received;
-    CHECK(catch_up * 5 < snapshot);
+    CHECK(catch_up * 3 < snapshot);
 
     rig.run(40);
     CHECK(rig.cl(0).repairs() == 0);

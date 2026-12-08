@@ -141,7 +141,10 @@ struct RawDevice {
         f.w.u64(key);
         f.w.u64(0);
         f.w.u64(0);
+        f.w.u64(0);
         f.w.u32(0);
+        f.w.u32(0);
+        f.w.u64(0);
         f.w.u64(0);
         f.w.u64(0);
         f.end();

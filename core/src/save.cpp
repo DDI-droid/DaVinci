@@ -43,6 +43,12 @@ std::string payload_path(const std::string& dir, Hash128 h) {
 
 void make_dir(const std::string& p) { mkdir(p.c_str(), 0755); }
 
+// Present only while no Saver runs on the directory, so its absence at start means the last run stopped without one.
+std::string clean_path(const std::string& dir) { return dir + "/stopped-cleanly"; }
+
+// Numbers a world may have handed out after its last save are skipped by this much after a crash.
+constexpr uint64_t kCrashGap = uint64_t(1) << 24;
+
 int sync_data(int fd) {
 #if defined(__APPLE__)
     return fsync(fd);
@@ -717,6 +723,13 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
             if (s.has(id, t_notsaved_)) unsaved_.set(id, true);
         }
     journal_step_ = last_sync_ = s.step;
+    // After a crash, numbers used since the last save are skipped, and the skip is saved first so a second crash skips on.
+    bool crashed = !snapshots_in(dir_).empty() && access(clean_path(dir_).c_str(), F_OK) != 0;
+    if (crashed) {
+        for (size_t d = 0; d < s.next_counters.n; ++d) s.set_next_counter(uint16_t(d), s.next_counters[d] + kCrashGap);
+        w_.resume_requests(w_.next_request() + kCrashGap);
+    }
+    ::unlink(clean_path(dir_).c_str());
     disk_->dir = dir_;
     disk_->board = board_;
     disk_->cfg = cfg_;
@@ -724,7 +737,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     for (uint64_t start : journals_in(dir_))
         if (start > s.step) ::unlink(journal_path(dir_, start).c_str());
     // A history that does not reach this world's step exactly (none yet, or a gap) starts again from a snapshot of it.
-    if (snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
+    if (crashed || snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
         types_written_ = s.type_count();
         revision_written_ = s.registry_revision;
         std::vector<Hash128> refs;
@@ -763,6 +776,7 @@ Saver::~Saver() {
         fsync(disk_->journal);
         ::close(disk_->journal);
     }
+    if (!disk_->halted()) write_file(clean_path(dir_), nullptr, 0);
     w_.set_durable_step(~uint64_t(0));
 }
 
@@ -781,7 +795,7 @@ void Saver::bind_types() {
     t_notsaved_ = w_.type<save::NotSaved>();
 }
 
-// Queues the payload's bytes for its file unless it is already on disk.
+// Queues the payload's bytes for its file unless it is already on disk; one named before it arrived is stored on arrival.
 void Saver::store_payload(Hash128 h) {
     if (!h || stored_.count(h)) return;
     if (access(payload_path(dir_, h).c_str(), F_OK) == 0) {
@@ -789,7 +803,11 @@ void Saver::store_payload(Hash128 h) {
         return;
     }
     auto data = w_.payloads().share(h);
-    if (!data) return;
+    if (!data) {
+        awaited_.insert(h);
+        return;
+    }
+    awaited_.erase(h);
     Disk::Job j{Disk::Kind::Payload};
     j.hash = h;
     j.payload = std::move(data);
@@ -823,6 +841,15 @@ void Saver::take_disk_news() {
 void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     take_disk_news();
     bind_types();
+    if (!awaited_.empty()) {
+        std::vector<Hash128> arrived;
+        for (Hash128 h : awaited_)
+            if (w_.payloads().has(h) || !w_.payloads().refs(h)) arrived.push_back(h);
+        for (Hash128 h : arrived) {
+            awaited_.erase(h);
+            if (w_.payloads().refs(h)) store_payload(h);
+        }
+    }
     Store& s = w_.store();
     uint64_t label = s.step + 1;
     Writer rec;
@@ -951,6 +978,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         disk_->push(std::move(r));
         journal_step_ = label;
     }
+    if (w_.take_durable_need()) flush();
 }
 
 Loaded load(const std::string& dir, size_t reserve) { return load_until(dir, UINT64_MAX, reserve); }

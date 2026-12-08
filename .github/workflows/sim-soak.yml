@@ -1,0 +1,51 @@
+name: sim-soak
+
+# The long sync simulation, fresh seeds nightly and on GitHub only; a failing or hung seed is kept as a replay command.
+on:
+  schedule:
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds of seeds per platform
+        default: "1800"
+      first:
+        description: First seed (blank for one from the run number)
+        default: ""
+
+jobs:
+  soak:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+      - name: Build
+        run: cmake --build build -j 4 --target dv_tests
+      - name: Soak
+        env:
+          DV_SIM_SECONDS: ${{ github.event.inputs.seconds || '1800' }}
+          DV_SIM_FIRST: ${{ github.event.inputs.first }}
+          DV_SIM_OUT: ${{ github.workspace }}/sim-failures.txt
+        run: |
+          if [ -z "$DV_SIM_FIRST" ]; then export DV_SIM_FIRST=$(( GITHUB_RUN_NUMBER * 1000000 + 1000 )); fi
+          echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s"
+          ./build/tests/dv_tests -tc='simulation: seeded*'
+      - name: Failing seeds
+        if: failure()
+        run: cat sim-failures.txt sim-failures.txt.running 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sim-failures-${{ matrix.os }}
+          path: |
+            sim-failures.txt
+            sim-failures.txt.running
+          if-no-files-found: ignore

@@ -225,6 +225,9 @@ public:
     uint64_t durable_step() const { return durable_.load(std::memory_order_acquire); }
     // Called by whatever saves the world, from any thread.
     void set_durable_step(uint64_t step) { durable_.store(step, std::memory_order_release); }
+    // Something that cannot go on until this step is on disk asks for it; whatever saves the world syncs at this step's end.
+    void need_durable() { durable_needed_ = true; }
+    bool take_durable_need() { return std::exchange(durable_needed_, false); }
     // How payloads of a type's field reach iPads; only the registry's owner, the node, changes it.
     void set_delivery(TypeId t, std::string_view field, Delivery d);
 
@@ -276,8 +279,8 @@ public:
 
     // For the sync layer: requests to send and their answers.
     std::vector<Request> take_requests();
-    // Settles request `last` and, when first < last, this device's earlier Sets of the same component merged into it.
-    void settle(uint64_t first, uint64_t last, Status st, uint64_t step);
+    // Settles `last` and the Sets merged into it from `first`; an answer naming another target or op is a lost run's.
+    void settle(uint64_t first, uint64_t last, Status st, uint64_t step, Id target, ReqOp op);
     uint64_t next_request() const { return next_request_; }
     void resume_requests(uint64_t next) { next_request_ = std::max(next_request_, next); }
     Id parent(Handle h) const { return s_->parent(h); }
@@ -413,14 +416,15 @@ private:
     std::vector<TypeDesc (*)()> describers_;
     uint64_t board_step_ = 0;
     std::atomic<uint64_t> durable_{~uint64_t(0)};
+    bool durable_needed_ = false;
     std::vector<std::shared_ptr<System>> systems_;
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
     std::vector<std::vector<std::byte>> reshape_defaults_;
     std::vector<std::byte> events_, events_work_;
-    std::vector<Change> changes_;
-    std::vector<LoggedOp> ops_;
+    std::vector<Change> changes_, published_changes_;
+    std::vector<LoggedOp> ops_, published_ops_;
     size_t seen_changes_ = 0, seen_ops_ = 0;
     std::vector<std::pair<uint64_t, PublishFn>> publish_;
     std::vector<std::pair<uint64_t, HookFn>> step_begin_;

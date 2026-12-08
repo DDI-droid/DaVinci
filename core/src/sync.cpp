@@ -216,12 +216,13 @@ uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
     return XXH3_64bits(scratch.buf().data(), scratch.size());
 }
 
-Id apply_element(World& w, Reader& r) {
+Id apply_element(World& w, Reader& r, bool make_parent) {
     Store& s = w.store();
     Id id = r.id(), parent = r.id();
     uint32_t n = r.u32();
     if (r.failed() || !id.counter()) return Id{};
     if (!s.alive(id)) s.create_with_id(id, Id{});
+    if (make_parent && parent.counter() && parent != id && !s.alive(parent)) s.create_with_id(parent, Id{});
     if (s.parent(id) != parent) s.set_parent(id, s.alive(parent) ? parent : Id{});
     std::vector<TypeId> present;
     present.reserve(n);
@@ -256,6 +257,18 @@ Id apply_element(World& w, Reader& r) {
     });
     for (TypeId t : extra) s.remove(id, t);
     return id;
+}
+
+bool encoded_component(const Store& s, Reader r, TypeId t, std::vector<std::byte>& out) {
+    r.id();
+    r.id();
+    uint32_t n = r.u32();
+    for (uint32_t i = 0; i < n && !r.failed(); ++i) {
+        TypeId got = s.from_wire(r.u32());
+        if (got == t) return got < s.meta.n && unpack_value(r, s.meta[got].size, out);
+        r.bytes();
+    }
+    return false;
 }
 
 void skip_element(Reader& r) {

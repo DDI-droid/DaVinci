@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -24,9 +25,27 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 constexpr int kSendFlags = 0;
 #endif
 
+// Bytes the kernel holds that have not gone out yet, where the platform can tell.
+size_t kernel_unsent(int fd) {
+#if defined(SIOCOUTQNSD)
+    int n = 0;
+    if (ioctl(fd, SIOCOUTQNSD, &n) == 0 && n > 0) return size_t(n);
+#elif defined(SO_NWRITE)
+    int n = 0;
+    socklen_t len = sizeof(n);
+    if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &len) == 0 && n > 0) return size_t(n);
+#endif
+    (void)fd;
+    return 0;
+}
+
 void configure(int fd) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#if defined(TCP_NOTSENT_LOWAT)
+    int lowat = 64 << 10;
+    setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof(lowat));
+#endif
 #if defined(SO_NOSIGPIPE)
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
@@ -73,7 +92,7 @@ public:
     bool up() const override { return open_; }
     size_t unsent() const override {
         std::lock_guard<std::mutex> g(send_mu_);
-        return pending_.size() - head_;
+        return pending_.size() - head_ + (open_ ? kernel_unsent(fd_) : 0);
     }
     void close() override {
         std::lock_guard<std::mutex> g(send_mu_);

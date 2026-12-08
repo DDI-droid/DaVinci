@@ -18,20 +18,20 @@ constexpr uint16_t kProtocol = 4;
 constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {
-    Hello = 1,      // iPad: protocol, lasting device key, last run id, step it has every change through, capabilities, last node message applied, registry entries held
+    Hello = 1,      // iPad: protocol, key, last run, step it has every change through, snapshot base and next bucket, capabilities, node messages applied and saved, registry entries held
     Welcome,        // node: device number, run id, board id, step, viewer element, catch-up flag, next counter, session epoch, batches and messages applied, then on disk
     TypeDef,        // node: one registry entry, in id order
-    StepBegin,      // node: step number; what follows up to StepEnd is that step's changes
+    StepBegin,      // node: step number, this device's batches applied; what follows up to StepEnd is that step's changes
     Create,         // element: id, parent, components
     Destroy,        // id
     Parent,         // id, parent
     Set,            // id, type, authority number, packed value
     Remove,         // id, type, authority number
-    StepEnd,        // step number, step through which every change has gone out
+    StepEnd,        // step number, step through which every change has gone out, snapshot base and next bucket while joining
     WriteBegin,     // iPad: session epoch, write sequence, step on screen
     WriteEnd,       // iPad
-    Request,        // request id, requester, op, target, type, parent, authority number seen, device, bytes
-    Result,         // first and last request id, status, step; from the node also target, type, op
+    Request,        // request id, requester, requester's number, op, target, type, parent, authority number seen, device, bytes
+    Result,         // first and last request id, status, step; from the node also target, type, op; from an owner also requester, number, content digest
     MoveAsk,        // node to owner: id, to device, number
     Release,        // owner to node: id, number, the owner's write sequence that holds its last writes
     Live,           // session epoch, step or write sequence it reflects, id, authority number, components (latest values only)
@@ -39,7 +39,7 @@ enum class Msg : uint8_t {
     WantGroup,      // group number
     GroupHashes,    // group, 256 bucket hashes
     WantBuckets,    // bucket numbers
-    BucketData,     // bucket, elements (authoritative content of that bucket from the sender)
+    BucketData,     // first and end bucket, whether the receiver's own elements come whole, count, then each: 0 element, 1 placement, 2 receiver's own id
     Joined,         // node: snapshot or catch-up done, live from this step
     BlobWant,       // content hash, a base the asker holds, offset to resume from
     BlobChunk,      // content hash, base, part size, offset, bytes
@@ -212,8 +212,11 @@ void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_ru
 void encode_placement(World& w, Id id, Writer& out, size_t zero_run);
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch);
 // Reads one element as encode_element wrote it and makes the local copy match it exactly. Returns its id.
-Id apply_element(World& w, Reader& r);
+// With make_parent, a parent not here yet is made as an empty placeholder that its own frame fills later.
+Id apply_element(World& w, Reader& r, bool make_parent = false);
 void skip_element(Reader& r);
+// The value of component t in an encoded element, read without applying it; false when the element lacks it.
+bool encoded_component(const Store& s, Reader r, TypeId t, std::vector<std::byte>& out);
 // A value in an older layout of its type, converted by field name to the latest; kNoType if it cannot convert.
 TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byte>& buf);
 void write_typedef(const Store& s, TypeId t, Writer& w);

@@ -48,9 +48,10 @@ private:
     struct Disk;
     // Where this device stands with the board: its run, session epoch and the node steps it has applied.
     struct Session {
-        uint64_t run = 0, board = 0, epoch = 0, applied = 0, through = 0, types_held = 0;
+        uint64_t run = 0, board = 0, epoch = 0, applied = 0, through = 0, types_held = 0, resume_base = 0;
+        uint32_t resume_next = 0;
         Id viewer;
-        bool joined = false, catch_up = false, fresh_run = false, refused = false, types_changed = false;
+        bool joined = false, fresh_run = false, refused = false, types_changed = false;
     };
     // The current link and what of the outbox it has carried.
     struct Wire {
@@ -68,11 +69,14 @@ private:
         MessageLog msgs;
         uint64_t node_applied = 0, live_count = 0, live_base = 0;
         std::vector<std::pair<Id, uint32_t>> releases;
+        // Ids the held batches create, delete, and change at all: what the node lacks, must never send back, or holds older.
+        IdSet created, deleted, touched;
     };
     // What this device has applied of the node's messages, and per step, so acknowledgements wait for its own disk.
     struct FromNode {
         struct Mark {
-            uint64_t step = 0, msgs = 0, through = 0, applied = 0;
+            uint64_t step = 0, msgs = 0, through = 0, applied = 0, resume_base = 0;
+            uint32_t resume_next = 0;
         };
         uint64_t msgs = 0, acked = 0;
         std::deque<Mark> marks;
@@ -93,8 +97,8 @@ private:
     void on_typedef(Reader& r);
     void on_step_end(Reader& r);
     void on_joined(Reader& r);
-    void drop_unconfirmed();
-    void reupload_owned();
+    void track_outbox();
+    void reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload);
     void resume_outbox();
     void resume_payloads();
     void on_reliable(Reader& r);
@@ -103,6 +107,7 @@ private:
     void on_request(Reader& r);
     void on_result(Reader& r);
     void on_summary(Reader& r);
+    void on_step_begin(Reader& r);
     void on_group_hashes(Reader& r);
     void on_bucket_data(Reader& r);
     void on_want_group(Reader& r);
@@ -110,11 +115,15 @@ private:
     void on_blob_want(Reader& r);
     void on_blob_chunk(Reader& r);
     bool accept(Id id) const;
+    bool decided_before(uint16_t requester, uint64_t req, uint64_t digest, Status& st) const;
+    bool adopt_authority(Id id, const Reader& element);
     void apply_remote(Msg kind, Reader& r);
     void apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live);
     void apply_hide(Reader& r);
     void drop(Id id);
     void strip_to_placement(Id id);
+    void hold(Id id);
+    void release_holders();
     void forget_pending(Id id);
     void retry_wants();
 
@@ -145,6 +154,7 @@ private:
     uint64_t owned_sum(uint32_t b);
     void mark_dirty(Id id);
     bool connected() const { return session_.joined && online(); }
+    bool newer_here(Id id) const { return outbox_.touched.has(id) || state_q_.waiting(id) || written_now_.has(id); }
 
     World& w_;
     Store& s_;
@@ -160,7 +170,9 @@ private:
     bool persist_dirty_ = false;
     uint64_t steps_ = 0, repairs_ = 0;
     BucketIndex index_;
-    IdSet confirmed_, anchors_;
+    IdSet anchors_, written_now_, holding_;
+    std::vector<Id> holders_;
+    std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     std::unordered_map<uint64_t, Authority> moved_;
     ValueSteps value_steps_;
     SendQueue state_q_, live_q_;

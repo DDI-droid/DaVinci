@@ -70,18 +70,26 @@ void Lanes::transfer(Hash128 h, std::shared_ptr<const std::vector<std::byte>> da
     bulk_.push_back(Transfer{h, base, std::move(data), skip, offset});
 }
 
-void Lanes::drain(Queue& q, size_t budget) {
+size_t Lanes::drain(Queue& q, size_t budget, bool at_least_one) {
     if (q.open.w.size()) {
         q.units.push_back(std::move(q.open.w.buf()));
         q.open.w.clear();
     }
     size_t used = 0;
-    while (!q.units.empty() && (used < budget || !used)) {
+    while (!q.units.empty() && ((used <= budget && q.units.front().size() <= budget - used) || (at_least_one && !used))) {
         auto& u = q.units.front();
         used += u.size();
         buf_.insert(buf_.end(), u.begin(), u.end());
         q.units.pop_front();
     }
+    return used;
+}
+
+size_t Lanes::queued() const {
+    size_t n = input_.open.w.size() + messages_.open.w.size();
+    for (const Queue* q : {&input_, &messages_})
+        for (const auto& u : q->units) n += u.size();
+    return n;
 }
 
 size_t Lanes::chunk(Transfer& t, size_t max) {
@@ -102,25 +110,27 @@ size_t Lanes::chunk(Transfer& t, size_t max) {
     return size_t(n) + 1;
 }
 
+// Input always goes; messages, live, then payload chunks share the drained room, and messages go whole on an empty link.
 bool Lanes::flush(Link& link, const Timing& t) {
     buf_.clear();
-    drain(input_, t.input_budget);
-    drain(messages_, t.message_budget);
+    link.send(nullptr, 0);
+    drain(input_, t.input_budget, true);
     size_t unsent = link.unsent();
-    size_t live_used = 0;
-    if (!unsent)
-        for (auto& frame : live_)
-            if (!frame.empty() && live_used + frame.size() <= t.live_budget) {
-                live_used += frame.size();
-                buf_.insert(buf_.end(), frame.begin(), frame.end());
-            }
+    auto room = [&] { return t.link_backlog > unsent + buf_.size() ? t.link_backlog - unsent - buf_.size() : 0; };
+    drain(messages_, std::min(t.message_budget, room()), unsent == 0);
+    size_t live_room = std::min(t.live_budget, room()), live_used = 0;
+    for (auto& frame : live_)
+        if (!frame.empty() && frame.size() <= live_room - live_used) {
+            live_used += frame.size();
+            buf_.insert(buf_.end(), frame.begin(), frame.end());
+        }
     live_.clear();
     live_at_.clear();
-    size_t room = t.bulk_budget > unsent ? t.bulk_budget - unsent : 0;
-    while (!bulk_.empty() && room) {
+    size_t bulk = std::min(t.bulk_budget, room());
+    while (!bulk_.empty() && bulk) {
         Transfer next = std::move(bulk_.front());
         bulk_.pop_front();
-        room -= std::min(room, chunk(next, std::min(room, std::max<size_t>(1, t.chunk_bytes))));
+        bulk -= std::min(bulk, chunk(next, std::min(bulk, std::max<size_t>(1, t.chunk_bytes))));
         if (next.offset < next.data->size() - next.skip) bulk_.push_back(std::move(next));
     }
     if (buf_.empty()) return link.up();
@@ -269,13 +279,23 @@ void write_reliable(FrameWriter& f, uint64_t epoch, uint64_t seq, Msg kind, cons
     f.end();
 }
 
-uint64_t MessageLog::add(Msg kind, const std::byte* body, size_t n) {
-    log_.push_back(Entry{next_++, kind, std::vector<std::byte>(body, body + n)});
-    return log_.back().seq;
+void MessageLog::add(Msg kind, const std::byte* body, size_t n) {
+    log_.push_back(Entry{0, kind, std::vector<std::byte>(body, body + n)});
+}
+
+uint64_t MessageLog::number_new() {
+    for (Entry& e : log_)
+        if (!e.seq) e.seq = next_++;
+    return next_ - 1;
 }
 
 void MessageLog::ack(uint64_t upto) {
-    while (!log_.empty() && log_.front().seq <= upto) log_.pop_front();
+    while (!log_.empty() && log_.front().seq && log_.front().seq <= upto) log_.pop_front();
+}
+
+void MessageLog::cancel(uint64_t seq) {
+    auto it = std::find_if(log_.begin(), log_.end(), [&](const Entry& e) { return e.seq == seq; });
+    if (it != log_.end()) log_.erase(it);
 }
 
 void MessageLog::save(Writer& w) const {
@@ -410,6 +430,11 @@ void SendQueue::forget(Id id) {
     entries_.erase(it);
 }
 
+bool SendQueue::waiting(Id id) const {
+    auto it = entries_.find(id.v);
+    return it != entries_.end() && !it->second.types.empty();
+}
+
 std::vector<TypeId> SendQueue::take(Id id, uint64_t step) {
     std::vector<TypeId> types;
     auto it = entries_.find(id.v);
@@ -542,11 +567,10 @@ void ChangeIndex::forget_before(uint64_t step) {
     }
 }
 
-bool acceptable_new_id(const Store& s, Id id, bool deletes_final, uint64_t window) {
+bool acceptable_new_id(const Store& s, Id id, uint64_t window) {
     if (s.alive(id)) return true;
-    uint64_t c = id.counter(), next = s.next_counter(id.device());
-    if (!c || (deletes_final && c < next)) return false;
-    return !window || c < next + window;
+    uint64_t c = id.counter();
+    return c && (!window || c < s.next_counter(id.device()) + window);
 }
 
 } // namespace dv::sync
