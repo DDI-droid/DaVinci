@@ -120,6 +120,8 @@ public:
 
 private:
     SBLevel base_level() const;
+    SBLevel following_level(SBLevel resolved) const;
+    bool starts_right_to_left() const;
     SBCodepoint code_point(uint32_t at) const;
     uint32_t separator_start(uint32_t start, uint32_t end) const;
     void paragraph(SBParagraphRef p, uint32_t start, uint32_t end);
@@ -175,28 +177,47 @@ Layouter::~Layouter() {
 GlyphRuns Layouter::run(Vec2& extent) {
     const uint32_t n = uint32_t(s_.size());
     bool open_end = true;
-    bool rtl = is_rtl(base_level());
+    SBLevel level = base_level();
     for (uint32_t at = 0; at < n;) {
-        SBParagraphRef p = SBAlgorithmCreateParagraph(bidi_, at, n - at, base_level());
+        SBParagraphRef p = SBAlgorithmCreateParagraph(bidi_, at, n - at, level);
         const uint32_t end = at + uint32_t(SBParagraphGetLength(p));
         const uint32_t content = separator_start(at, end);
-        rtl = is_rtl(SBParagraphGetBaseLevel(p));
+        level = following_level(SBParagraphGetBaseLevel(p));
         paragraph(p, at, content);
         SBParagraphRelease(p);
         open_end = content != end;
         at = end;
     }
     // Empty text, or a separator at its end, leaves an empty last line.
-    if (open_end) empty_line(n, rtl);
+    if (open_end) empty_line(n, is_rtl(level));
     align(extent);
     out_.fonts = {{font_.id, style_.weight}};
     return std::move(out_);
 }
 
+// Auto: a paragraph without strong characters takes the direction of the text's first strong character.
 SBLevel Layouter::base_level() const {
     if (style_.direction == Direction::LeftToRight) return 0;
     if (style_.direction == Direction::RightToLeft) return 1;
-    return SBLevelDefaultLTR;
+    return starts_right_to_left() ? SBLevelDefaultRTL : SBLevelDefaultLTR;
+}
+
+// Auto: after the first paragraph, one without strong characters takes the direction of the paragraph before it.
+SBLevel Layouter::following_level(SBLevel resolved) const {
+    if (style_.direction != Direction::Auto) return base_level();
+    return is_rtl(resolved) ? SBLevelDefaultRTL : SBLevelDefaultLTR;
+}
+
+// UAX #9 P2 over the whole text: its first strong character outside isolates is right to left.
+bool Layouter::starts_right_to_left() const {
+    int isolates = 0;
+    for (SBUInteger at = 0; at < s_.size();) {
+        const SBBidiType t = SBCodepointGetBidiType(SBCodepointDecodeNextFromUTF8(reinterpret_cast<const SBUInt8*>(s_.data()), s_.size(), &at));
+        if (t == SBBidiTypeLRI || t == SBBidiTypeRLI || t == SBBidiTypeFSI) ++isolates;
+        else if (t == SBBidiTypePDI && isolates > 0) --isolates;
+        else if (isolates == 0 && (t == SBBidiTypeL || t == SBBidiTypeR || t == SBBidiTypeAL)) return t != SBBidiTypeL;
+    }
+    return false;
 }
 
 SBCodepoint Layouter::code_point(uint32_t at) const {

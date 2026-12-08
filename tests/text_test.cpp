@@ -245,6 +245,22 @@ TEST_CASE("text: paragraphs each take their own direction; separators end lines 
     CHECK(separated.line(1) == "b");
 }
 
+TEST_CASE("text: a blank or neutral paragraph follows the direction of the one before it, or of the text's first letter") {
+    Board b;
+    auto starts_right = [](const Laid& l, size_t i) { return l.g.lines[i].left + l.g.lines[i].width == doctest::Approx(300); };
+    Laid arabic = lay(b, "مرحبا\n\nمرحبا\n123\n", sized(300));
+    REQUIRE(arabic.g.lines.size() == 5);
+    for (size_t i = 0; i < 5; ++i) CHECK(starts_right(arabic, i));
+    Laid leading = lay(b, "\nمرحبا", sized(300));
+    CHECK(starts_right(leading, 0));
+    Laid isolated = lay(b, "\n⁦abc⁩ مرحبا", sized(300));
+    CHECK(starts_right(isolated, 0));
+    Laid latin = lay(b, "Hello\n\n123", sized(300));
+    for (const text::Line& l : latin.g.lines) CHECK(l.left == 0);
+    Laid forced = lay(b, "مرحبا\n\n", sized(300, text::Direction::LeftToRight));
+    for (const text::Line& l : forced.g.lines) CHECK(l.left == 0);
+}
+
 TEST_CASE("text: a tab or other control shows as a space") {
     Board b;
     Laid space = lay(b, "a b");
