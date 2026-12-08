@@ -94,7 +94,9 @@ Decided 2026-12-08 and written into the doc:
   probing, at most half full, mixing hash, grown incrementally. Node and iPad use the same structure. Handles,
   query results and the spatial index carry a slot hint checked against the slot's id. Store-internal links
   (kids, parent, pool membership) hold slots; sparse membership is keyed by slot. Replaces the dense per-device
-  tables, the iPad hash of whole records and the approved dense/hash switch.
+  tables, the iPad hash of whole records and the approved dense/hash switch. Built 2026-12-08 (4964019, 329158a,
+  124e45d); the spatial index gets its hints when it exists (M7). The id window on new ids now goes by role: the
+  node bounds its peers' counters, an iPad (which holds part of the board) does not, as before.
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
@@ -391,6 +393,28 @@ rotating order. Medians are ns per op, Linux / M1.
     the dense table, past the survey's 1.3× bar; with the hint they cost 25–32 ns, within 1.3× on M1 and faster on x86.
   - Tables keep the id column beside the slot, because collecting changes through a slot gather cost 2× (63 against
     34 ns on x86).
+
+**The integrated store** (`bench/ids/store_ids.cpp`). It runs the same workloads on `dv::Store` alone in its
+process; the model runs nine candidates in one process, so cache pressure differs. Read each row against the model
+row from the same job. Timings are from run 48037293756; memory is from run 48038530469, after the sizing fix
+124e45d. A later run on the same CPU model was 2–2.7× slower across the board: shared runners.
+
+| ns per op, ink churn, Linux / M1 | store | model slots + linear (same job) |
+|---|---|---|
+| read by id, cold | 23.5 / 35.1 | 44.0 / 30.0 |
+| read by handle | 17.6 / 26.3 | 25.3 / 14.3 |
+| viewport 64 × 3000 | 11.3 / 13.3 | 22.4 / 10.4 |
+| transforms, 10-deep tree, by handle (by id) | 64.9 (112.5) / 117.2 (178.6) | 120.4 / 70.6 |
+| collect 10k changes | 15.1 / 18.8 | 49.2 / 17.4 |
+| sparse attach + detach (store also logs and moves values) | 45.3 / 80.1 | 52.4 / 20.8 |
+| create + delete (store also fills rows and logs) | 64.1 / 84.5 | 64.6 / 41.6 |
+| bytes per live element, ink / no churn | 125.6 / 69.7, flat after 36M ids of churn | 125.6 / 69.8 |
+
+- Walking children by handle instead of by id saves 35–42%.
+- The store's worst growth step is 8–24 ms (one noisy M1 run reached 109 ms), against 4–15 ms for the model's
+  incremental table. The likely remainder is table columns, which still grow by reallocating and copying. The doc
+  says "Tables grow without copying whole columns", which is not built yet. To fix with the store survey's item and
+  verify on the node machine.
 
 **Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
 from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no
