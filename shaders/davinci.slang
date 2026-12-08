@@ -1,0 +1,45 @@
+// What DaVinci binds from the world; the C++ side is davinci/render/world_data.hpp. Members are 16-byte aligned.
+module davinci;
+
+// The viewer drawn for. Board positions are doubles, split into a float and its remainder.
+public struct View {
+    public float4 camera_hi;  // xyz: the board point at the screen centre; w: zoom (screen points per board unit)
+    public float4 camera_lo;  // xyz: the remainder of the camera; w: scale (pixels per screen point)
+    public float4 screen;     // xy: screen size in points; zw: target size in pixels
+    public float4 clip;       // xy: clip units per board unit; zw: unused
+};
+
+public struct Time {
+    public uint2 step;        // the board step, low and high words
+    public float seconds;     // since the board's step 0
+    public float step_rate;   // steps per second
+};
+
+// An element's world placement and local bounds.
+public struct Element {
+    public float4 pos_hi;     // xyz: world position; w: layer
+    public float4 pos_lo;     // xyz: its remainder
+    public float4 rot;        // quaternion
+    public float4 scale;      // xyz
+    public float4 bmin;       // local bounds
+    public float4 bmax;
+    public uint4 id;          // x, y: the element id's low and high words
+};
+
+public float3 rotate(float4 q, float3 v) {
+    float3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+// A point in the element's own space, relative to the camera in board units. `precise` stops the compiler from
+// regrouping the split sums, which would lose the remainders far from the origin.
+public float3 from_camera(View v, Element e, float3 local) {
+    precise float3 hi = e.pos_hi.xyz - v.camera_hi.xyz;
+    precise float3 lo = e.pos_lo.xyz - v.camera_lo.xyz;
+    precise float3 offset = hi + lo;
+    return offset + rotate(e.rot, local * e.scale.xyz);
+}
+
+public float4 clip_position(View v, float3 from_cam) {
+    return float4(from_cam.xy * v.clip.xy, 0.0, 1.0);
+}

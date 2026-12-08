@@ -15,6 +15,12 @@ Vec3 rotate(const Quat& q, const Vec3& v) {
     return {v.x + q.w * tx + (q.y * tz - q.z * ty), v.y + q.w * ty + (q.z * tx - q.x * tz), v.z + q.w * tz + (q.x * ty - q.y * tx)};
 }
 
+Vec3d rotate_double(const Quat& q, const Vec3d& v) {
+    double x = q.x, y = q.y, z = q.z, w = q.w;
+    double tx = 2 * (y * v.z - z * v.y), ty = 2 * (z * v.x - x * v.z), tz = 2 * (x * v.y - y * v.x);
+    return {v.x + w * tx + (y * tz - z * ty), v.y + w * ty + (z * tx - x * tz), v.z + w * tz + (x * ty - y * tx)};
+}
+
 Quat multiply(const Quat& a, const Quat& b) {
     return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
@@ -23,8 +29,8 @@ Quat multiply(const Quat& a, const Quat& b) {
 // Scale applies per axis before rotation; world bounds are the box around the eight transformed local corners.
 WorldPlacement compose(const WorldPlacement& parent, const Placement& local, const Bounds* bounds) {
     WorldPlacement out;
-    Vec3 scaled{float(local.pos.x) * parent.scale.x, float(local.pos.y) * parent.scale.y, float(local.pos.z) * parent.scale.z};
-    Vec3 moved = rotate(parent.rot, scaled);
+    Vec3d scaled{local.pos.x * parent.scale.x, local.pos.y * parent.scale.y, local.pos.z * parent.scale.z};
+    Vec3d moved = rotate_double(parent.rot, scaled);
     out.pos = {parent.pos.x + moved.x, parent.pos.y + moved.y, parent.pos.z + moved.z};
     out.rot = multiply(parent.rot, local.rot);
     out.scale = {parent.scale.x * local.scale.x, parent.scale.y * local.scale.y, parent.scale.z * local.scale.z};

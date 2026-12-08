@@ -1,0 +1,99 @@
+#pragma once
+#include <map>
+#include <memory>
+#include <unordered_map>
+
+#include "davinci/payloads.hpp"
+#include "davinci/render/device.hpp"
+#include "davinci/render/world_data.hpp"
+
+// Draws a board's elements through a device by executing their render descriptions; shared by both backends.
+namespace dv::render {
+
+// Renderings an unused cached resource survives before it is freed.
+constexpr uint64_t kKeepRenderings = 120;
+
+struct RenderOptions {
+    bool clear = true;
+    // One bit per RenderMethod; elements drawn by other methods are skipped.
+    uint32_t methods = ~0u;
+};
+
+struct Refusal {
+    Id element;
+    std::string reason;
+};
+
+struct RenderResult {
+    uint32_t drawn = 0;
+    std::vector<Refusal> refused;
+};
+
+// Board order: lower layers first, then elements in the order they were made.
+bool drawn_before(int32_t layer_a, Id a, int32_t layer_b, Id b);
+
+class Renderer {
+public:
+    Renderer(World& w, Device& d);
+    ~Renderer();
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    // Draws every element in view that carries a render description into `target`, a texture of the working format
+    // that covers the viewer's screen at width x height pixels. Returns once the device has finished it.
+    RenderResult render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options = {});
+
+    // The elements a rendering would draw, in board order.
+    std::vector<Id> visible(const ViewParams& view, uint32_t width, uint32_t height, const RenderOptions& options = {});
+
+    // The device's handle for an element's persistent resource, once a rendering has made it.
+    DeviceHandle persistent(Id element, Hash128 description, std::string_view name) const;
+
+private:
+    struct Prepared;
+    struct Kept {
+        DeviceHandle handle = kNoHandle;
+        uint64_t used = 0;
+    };
+    struct Pooled {
+        BufferInfo buffer;
+        TextureInfo texture;
+        bool is_texture = false;
+        DeviceHandle handle = kNoHandle;
+        bool busy = false;
+    };
+
+    std::shared_ptr<const Description> description(Hash128 h, std::string& error);
+    const Shader* shader(Hash128 h, std::span<const std::byte>& code, std::string& error);
+    bool prepare(Id id, Prepared& p, const ViewParams& view, uint32_t width, uint32_t height, std::string& error);
+    bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
+    bool bind_world(Prepared& p, uint32_t index, const Resource& r, std::string& error);
+    bool make_pipelines(Prepared& p, std::string& error);
+    void record(const Prepared& p, uint32_t width, uint32_t height);
+    DeviceHandle pooled(const Pooled& want);
+    DeviceHandle zeroed_buffer(const BufferInfo& info);
+    DeviceHandle zeroed_texture(const TextureInfo& info);
+    DeviceHandle kept(std::map<std::string, Kept>& in, const std::string& key, const std::function<DeviceHandle()>& make);
+    void sweep(std::map<std::string, Kept>& in);
+    void clear_target(DeviceHandle target, uint32_t width, uint32_t height);
+    uint64_t upload(std::span<const std::byte> bytes);
+    void flush_uploads();
+
+    World& w_;
+    Device& d_;
+    uint64_t rendering_ = 0;
+    std::unordered_map<Hash128, std::shared_ptr<const Description>, Hash128Hash> descriptions_;
+    struct ShaderEntry {
+        Shader shader;
+        std::shared_ptr<const std::vector<std::byte>> code;
+    };
+    std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;
+    std::map<std::string, Kept> pipelines_, samplers_, constants_, payload_buffers_, persistent_;
+    std::vector<Pooled> pool_;
+    std::vector<std::byte> staged_;
+    DeviceHandle upload_buffer_ = kNoHandle;
+    uint64_t upload_capacity_ = 0;
+    Target target_;
+};
+
+} // namespace dv::render
