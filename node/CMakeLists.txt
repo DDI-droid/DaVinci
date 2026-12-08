@@ -62,6 +62,4 @@ if(DV_BUILD_COMPOSITOR)
   add_executable(davinci-compositor compositor/main.cpp)
   target_include_directories(davinci-compositor PRIVATE include)
   target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
-  # wlroots headers are read with their C-only spellings defined away (see compositor/wlr.hpp).
-  target_compile_options(davinci-compositor PRIVATE -Wno-pedantic -Wno-keyword-macro)
 endif()

@@ -61,12 +61,6 @@ struct Hook {
     ~Hook() { disconnect(); }
 };
 
-uint32_t now_ms() {
-    timespec t{};
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return uint32_t(t.tv_sec * 1000 + t.tv_nsec / 1000000);
-}
-
 class Compositor;
 
 // One xdg toplevel, kept the size of the output.
