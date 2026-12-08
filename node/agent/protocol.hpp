@@ -9,17 +9,27 @@
 
 namespace dv::agent {
 
-// Frames on the control socket between the main process and the board's agent process.
+// Frames between the main process and the board's agent process, and on the Clang CLI's socket.
 enum class Msg : uint32_t {
     // Agent: the world is mapped and the session loaded; turns may start. Carries a LoadResult.
     Ready = 1,
-    // Agent: what one Compile did. Carries a CompileResult.
+    // Agent, and the node to the CLI: what one Compile did. Carries a CompileResult.
     Compiled = 2,
+    // Node to the CLI: a fresh session has taken over. Carries its LoadResult.
+    Retired = 3,
     // Main, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
     Load = 16,
-    // Main: C++ to compile into the board's session. Carries a CompileRequest.
+    // Main, and the CLI to the node: C++ to compile into the board's session. Carries a CompileRequest.
     Compile = 17,
+    // CLI: retire the session for a fresh one. Empty.
+    Retire = 18,
 };
+
+// The Clang CLI's socket, in the board's directory.
+constexpr const char* kCliSocketName = "agent.sock";
+
+// What a new agent process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
+constexpr uint64_t kLoadingSnippet = uint64_t(1) << 63;
 
 struct LoadRequest {
     std::vector<std::string> sources;
