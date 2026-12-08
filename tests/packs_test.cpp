@@ -113,6 +113,13 @@ std::map<std::string, uintmax_t> files_and_sizes(const std::string& dir) {
     return out;
 }
 
+std::string newest_journal(const std::string& dir) {
+    std::string out;
+    for (auto& f : std::filesystem::directory_iterator(dir))
+        if (f.path().filename().string().rfind("journal-", 0) == 0 && f.path().string() > out) out = f.path();
+    return out;
+}
+
 size_t temp_files(const std::string& dir) {
     size_t n = 0;
     for (auto& f : std::filesystem::directory_iterator(dir + "/payloads")) n += f.path().extension() == ".tmp";
@@ -548,6 +555,52 @@ TEST_CASE("save: damage inside the payloads the journal names stops saving and i
         CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("fails its check") != std::string::npos; }));
         CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("saving stopped") != std::string::npos; }));
         for (size_t k = 1; k < named.size(); ++k) CHECK(on_disk(named[k]));
+    }
+}
+
+TEST_CASE("save: a record naming a payload collection dropped waits until it is back in a pack; one that cannot go back never reaches the journal") {
+    // Room for journal records but not for the payload written back.
+    constexpr size_t kJournalRoom = 8192;
+    PackDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    w->component<packtest::Shape>(Storage::Table);
+    Id first = w->create(), again = w->create();
+    save::Config cfg;
+    cfg.sync_every = 1;
+    cfg.packs.pack_bytes = 4096;
+    cfg.packs.rewrite_garbage = 0;
+    std::vector<std::byte> big = bytes_of(size_t(64) << 10, 70);
+    Hash128 h = w->payloads().put(big.data(), big.size(), w->step_number());
+    save::Saver saver(*w, dir.path, 41, cfg);
+    w->set(first, packtest::Shape{h});
+    w->step();
+    saver.flush();
+    // The swap of a collection that ran just before a record names h again.
+    auto packs = Packs::open(dir.path, cfg.packs);
+    packs->collect([&](Hash128 x) { return x != h; }, [](const std::vector<Hash128>&, const std::function<void()>& swap) {
+        swap();
+        return true;
+    });
+    REQUIRE(!packs->has(h));
+    std::string journal = newest_journal(dir.path);
+    auto before = std::filesystem::file_size(journal);
+    SUBCASE("written back first") {
+        w->set(again, packtest::Shape{h});
+        w->step();
+        saver.flush();
+        CHECK(saver.saving());
+        CHECK(packs->has(h));
+        CHECK(std::filesystem::file_size(journal) > before);
+    }
+    SUBCASE("cannot be written back") {
+        {
+            FileSizeCap cap(before + kJournalRoom);
+            w->set(again, packtest::Shape{h});
+            w->step();
+            saver.flush();
+        }
+        CHECK(!saver.saving());
+        CHECK(std::filesystem::file_size(journal) == before);
     }
 }
 

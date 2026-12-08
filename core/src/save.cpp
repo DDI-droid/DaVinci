@@ -492,7 +492,7 @@ std::optional<std::unordered_set<Hash128, Hash128Hash>> referenced_payloads(cons
 
 // Disk work off the step thread: a writer applies jobs in order; a snapshot thread builds snapshots, then collects payloads.
 struct Saver::Disk {
-    enum class Kind : uint8_t { Payload, Record, Rotate, Ack, Sync };
+    enum class Kind : uint8_t { Payload, Record, Rotate, Recheck, Sync };
     struct Job {
         Kind kind;
         uint64_t step = 0;
@@ -501,7 +501,8 @@ struct Saver::Disk {
         size_t base_len = 0;
         std::shared_ptr<const std::vector<std::byte>> payload;
         std::vector<std::byte> bytes;
-        std::vector<Hash128> refs;
+        // Payloads the record names, and those of them this board does not hold, so never writes.
+        std::vector<Hash128> refs, unheld;
     };
 
     std::string dir;
@@ -519,8 +520,12 @@ struct Saver::Disk {
     uint64_t journal_start = 0;
     size_t journal_len = 0;
     bool collecting = false, stopped = false;
-    std::unordered_set<Hash128, Hash128Hash> deleted, recent, unrecorded;
+    std::unordered_set<Hash128, Hash128Hash> recent, unrecorded;
     std::vector<Hash128> inflight;
+    // Records waiting for payloads to be back in a pack, with the records and rotations after them.
+    std::deque<Job> held;
+    // Payloads asked of the step thread again, and ones it no longer holds; writer thread only.
+    std::unordered_set<Hash128, Hash128Hash> asked, lost;
     std::vector<std::string> errors;
     std::thread writer, compactor;
     // Told the step of each record once it is on disk.
@@ -584,19 +589,73 @@ struct Saver::Disk {
     // A payload is in a pack before the record that names it, and protected from collection until that record is written.
     void write_payload(Job& j) {
         if (!packs->append(j.hash, *j.payload, j.base, j.base_len)) return fail("cannot write a payload", packs->error);
+        lost.erase(j.hash);
         std::lock_guard<std::mutex> g(m);
-        deleted.erase(j.hash);
         unrecorded.insert(j.hash);
     }
 
-    void write_record(Job& j) {
+    // Records and rotations keep their order; a record waits until every payload it names that this board holds is in a pack.
+    void order(Job& j) {
+        {
+            std::lock_guard<std::mutex> g(m);
+            held.push_back(std::move(j));
+        }
+        release();
+    }
+
+    void release() {
+        for (;;) {
+            Job* front;
+            {
+                std::lock_guard<std::mutex> g(m);
+                if (held.empty() || stopped) return;
+                front = &held.front();
+            }
+            if (front->kind == Kind::Rotate) rotate(*front);
+            else if (!write_record(*front)) return;
+            std::lock_guard<std::mutex> g(m);
+            held.pop_front();
+        }
+    }
+
+    std::vector<Hash128> missing_payloads(const Job& j) {
+        std::vector<Hash128> out;
+        for (Hash128 h : j.refs)
+            if (!lost.count(h) && std::find(j.unheld.begin(), j.unheld.end(), h) == j.unheld.end() && !packs->has(h)) out.push_back(h);
+        return out;
+    }
+
+    // Asks the step thread for payloads a collection dropped again; what waits stays protected from collection meanwhile.
+    void wait_for(const std::vector<Hash128>& missing) {
+        std::vector<Hash128> ask;
+        for (Hash128 h : missing)
+            if (asked.insert(h).second) ask.push_back(h);
+        std::lock_guard<std::mutex> g(m);
+        inflight.clear();
+        resend.insert(resend.end(), ask.begin(), ask.end());
+        for (const Job& w : held) unrecorded.insert(w.refs.begin(), w.refs.end());
+    }
+
+    // The step thread wrote back what it still held; the rest is lost, and records name it anyway.
+    void recheck(const Job& j) {
+        for (Hash128 h : j.refs) {
+            asked.erase(h);
+            if (!packs->has(h)) lost.insert(h);
+        }
+        release();
+    }
+
+    // Its payloads count as named before they are looked for, so a collection either keeps them or is seen to have dropped them.
+    bool write_record(Job& j) {
         {
             std::lock_guard<std::mutex> g(m);
             inflight = j.refs;
-            for (Hash128 h : j.refs) {
-                if (collecting) recent.insert(h);
-                if (deleted.erase(h)) resend.push_back(h);
-            }
+            if (collecting) recent.insert(j.refs.begin(), j.refs.end());
+        }
+        std::vector<Hash128> missing = missing_payloads(j);
+        if (!missing.empty()) {
+            wait_for(missing);
+            return false;
         }
         Durable now = packs->durable();
         bool marked = mark != now;
@@ -612,7 +671,8 @@ struct Saver::Disk {
                 inflight.clear();
             }
             if (ftruncate(journal, off_t(good)) == 0) lseek(journal, off_t(good), SEEK_SET);
-            return fail("cannot write the journal", err);
+            fail("cannot write the journal", err);
+            return false;
         }
         {
             std::lock_guard<std::mutex> g(m);
@@ -623,31 +683,35 @@ struct Saver::Disk {
         if (marked) mark = now;
         written = j.step;
         if ((j.sync || !cfg.sync_every) && on_durable) on_durable(written);
+        return true;
+    }
+
+    void rotate(const Job& j) {
+        if (!open_journal(j.step)) return;
+        std::lock_guard<std::mutex> g(m);
+        snapshots.push_back(j.step);
+        work.notify_all();
     }
 
     void run_job(Job& j) {
-        if (j.kind != Kind::Ack && halted()) return;
+        if (halted()) return;
         switch (j.kind) {
         case Kind::Payload: return write_payload(j);
-        case Kind::Record: return write_record(j);
-        case Kind::Rotate: {
-            if (!open_journal(j.step)) return;
-            std::lock_guard<std::mutex> g(m);
-            snapshots.push_back(j.step);
-            work.notify_all();
-            return;
-        }
-        case Kind::Ack: {
-            std::lock_guard<std::mutex> g(m);
-            for (Hash128 h : j.refs) deleted.erase(h);
-            return;
-        }
+        case Kind::Record:
+        case Kind::Rotate: return order(j);
+        case Kind::Recheck: return recheck(j);
         case Kind::Sync:
             if (!packs->sync()) return fail("cannot flush the payload packs", packs->error);
             if (journal >= 0 && fsync(journal) != 0) return fail("cannot flush the journal", errno);
             if (on_durable && written) on_durable(written);
             return;
         }
+    }
+
+    // A record still waiting for a payload to go back into a pack.
+    bool holding() {
+        std::lock_guard<std::mutex> g(m);
+        return !held.empty() && !stopped;
     }
 
     // Payloads written but not yet named, or named by records written while collecting, are kept.
@@ -685,16 +749,12 @@ struct Saver::Disk {
         recent.clear();
     }
 
-    // Marks dropped payloads a slice at a time, so the step never waits on one long hold; one named since the swap is resent.
+    // Tells the step thread what was dropped a slice at a time, so it never waits on one long hold.
     void mark_dropped(const std::vector<Hash128>& dropped) {
         constexpr size_t kSlice = 4096;
         for (size_t at = 0; at < dropped.size(); at += kSlice) {
             std::lock_guard<std::mutex> g(m);
-            for (size_t i = at; i < std::min(dropped.size(), at + kSlice); ++i) {
-                deleted.insert(dropped[i]);
-                removed.push_back(dropped[i]);
-                if (recent.count(dropped[i])) resend.push_back(dropped[i]);
-            }
+            removed.insert(removed.end(), dropped.begin() + long(at), dropped.begin() + long(std::min(dropped.size(), at + kSlice)));
         }
     }
 
@@ -835,10 +895,17 @@ Saver::~Saver() {
     w_.set_durable_step(~uint64_t(0));
 }
 
+// Payloads a waiting record names are written back meanwhile, so nothing handed over stays waiting.
 void Saver::flush() {
-    disk_->push(Disk::Job{Disk::Kind::Sync});
-    std::unique_lock<std::mutex> g(disk_->m);
-    disk_->idle.wait(g, [&] { return disk_->done == disk_->enqueued && !disk_->compacting && disk_->snapshots.empty(); });
+    for (;;) {
+        disk_->push(Disk::Job{Disk::Kind::Sync});
+        {
+            std::unique_lock<std::mutex> g(disk_->m);
+            disk_->idle.wait(g, [&] { return disk_->done == disk_->enqueued && !disk_->compacting && disk_->snapshots.empty(); });
+        }
+        if (!disk_->holding()) return;
+        take_disk_news();
+    }
 }
 
 bool Saver::saved_element(Id id) const { return !unsaved_.has(id); }
@@ -895,16 +962,15 @@ void Saver::take_disk_news() {
     }
     for (const std::string& e : errors) w_.report("%s", e.c_str());
     for (Hash128 h : removed) stored_.erase(h);
-    if (!removed.empty()) {
-        Disk::Job ack{Disk::Kind::Ack};
-        ack.refs = removed;
-        disk_->push(std::move(ack));
-    }
+    if (resend.empty()) return;
     for (Hash128 h : resend) {
         stored_.erase(h);
         store_payload(h);
         if (!stored_.count(h)) w_.report("save: payload %016llx%016llx was collected while still in use and is no longer held", (unsigned long long)h.hi, (unsigned long long)h.lo);
     }
+    Disk::Job check{Disk::Kind::Recheck};
+    check.refs = std::move(resend);
+    disk_->push(std::move(check));
 }
 
 void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
@@ -1012,7 +1078,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
 
     size_t nsets_at = rec.mark_u32();
     uint32_t nsets = 0;
-    std::vector<Hash128> refs;
+    std::vector<Hash128> refs, unheld;
     auto write_set = [&](Id id, TypeId t, Author a) {
         const void* v = s.get(id, t);
         if (!v || !s.meta[t].size) return;
@@ -1023,6 +1089,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         for_each_hash(s, id, t, [&](Hash128 h) {
             store_payload(h);
             refs.push_back(h);
+            if (awaited_.count(h)) unheld.push_back(h);
         });
         ++nsets;
     };
@@ -1038,6 +1105,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     j.step = label;
     j.bytes = std::move(rec.buf());
     j.refs = std::move(refs);
+    j.unheld = std::move(unheld);
     j.sync = cfg_.sync_every && label - last_sync_ >= cfg_.sync_every;
     if (j.sync) last_sync_ = label;
     disk_->push(std::move(j));
