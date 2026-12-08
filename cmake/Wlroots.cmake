@@ -21,7 +21,7 @@ ExternalProject_Add(wlroots_ext
   URL_HASH SHA256=${DV_WLROOTS_SHA256}
   DOWNLOAD_EXTRACT_TIMESTAMP ON
   CONFIGURE_COMMAND ${DV_MESON} setup <BINARY_DIR> <SOURCE_DIR>
-    --prefix=${DV_WLROOTS_PREFIX} --libdir=lib --buildtype=release --wrap-mode=default
+    --prefix=${DV_WLROOTS_PREFIX} --libdir=lib --buildtype=release --wrap-mode=default -Dwerror=false
     -Dexamples=false -Dbackends=x11 -Drenderers=gles2,vulkan -Dallocators=gbm,udmabuf
     -Dxwayland=enabled -Dsession=disabled -Dcolor-management=disabled
     -Dwayland:dtd_validation=false
