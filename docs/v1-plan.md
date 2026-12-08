@@ -224,6 +224,23 @@ Decided 2026-12-08 and written into the doc:
   waits on page faults; between 3/8 and 1/2 full it holds that table too (about 40% of board sizes). zero()
   replaces whole pages on every platform. The reserve is per platform and checked at start: 1 TB of address on the
   node and macOS (a column grows in place to 4 GB), 8 GB on iOS; a world reports when it got less than it asked.
+- Memory after a peak (user 2026-12-08: "reuse the lowest free slots first so live elements pack at the start and
+  empty pages at the end go back to the system; survey before building"; survey in the session scratchpad,
+  survey-memory-return.md; doc rev 315, store paragraph; measured on CI, see Measurements). New elements take the
+  lowest free slot from a six-level bitmap (1 bit per slot), which replaces the LIFO list. Memory that has held
+  nothing for 120 board steps goes back at the end of World::step, at most 16 MB a step:
+  - record pages, 16 at a time (one 2 MB range, so no huge page is split);
+  - pool membership pages;
+  - whole 2 MB blocks of table columns and pool arrays past their live entries;
+  - id tables that a resize dropped. Tables of 2 MB or more now come from ranges, reused by size, so a board that
+    grows again takes the same address.
+
+  Given-back record and membership pages leave the page directory. A hint therefore never reads one (on the shared
+  arena a read would fault a page back in), and the page returns at the same address when used again. The calls
+  are MADV_DONTNEED on Linux private memory and MADV_REMOVE on the shared arena. Apple gets MADV_FREE_REUSABLE,
+  then MADV_FREE_REUSE before reuse. After a peak, the page directory, the free-slot bitmap and the tables' change
+  bits stay, about 1 bit per slot or row. A board that shrinks by scattered deletes keeps the pages its survivors
+  sit on, and lowest-first reuse packs them as new elements arrive. Built 2026-12-08 (a37cc9a, 776f667, 947a466).
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
@@ -438,12 +455,6 @@ Open:
 - Ownership filtering cost: writing queries check the Authority pool per row whenever any element carries
   Authority (always, once viewers exist). Needs a per-table answer (see the store survey) so owned tables keep
   whole-column speed.
-- Memory after a peak (raised by the review of the id index, 2026-12-08): nothing is given back when a board
-  shrinks. About 320 MB stays resident after a 10M-element board is cleared: column ranges keep their committed
-  pages, the id table shrinks only as changes come, record pages and free slots stay. The doc says nothing about
-  it. Design question: whether and when the store returns memory (decommit range tails past the live rows, fold
-  record pages, shrink the id table eagerly), and what that may cost a step. Decided by the user 2026-12-08:
-  memory comes back after a peak (in the doc, rev 288, store paragraph); the method is chosen by a survey.
 - Bounds of a growing element (found by the ink measurements): a stroke being drawn writes its Placement every
   step to widen its bounds, about 4.7 KB per stroke on the wire and in the journal, more than its outline. General,
   not ink-specific: any element whose bounds grow each step pays it. Candidates: the per-component save rate and
@@ -588,6 +599,38 @@ step; worst steps in ms, column passes in ns per row). Before: runs 48041894750 
   136 B per live element instead of 70.
 - The M1 runner is noisy: its worst steps now fall while the next id table is touched (3.16M rows), 29-36 ms here,
   where an earlier run of nearly the same code showed 4.5 ms. To check on an iPad, which uses the 8 GB reserve.
+
+**Memory after a peak** (`bench/ids/store_peak.cpp`)
+- Workload: 10M elements in a 112-byte table, half of them also in a sparse pool, 10k changes a step. They are
+  deleted in random order, then the board idles for 600 steps, then grows to 10M again.
+- Runs 48075854213 (the store before, branch memory-before) and 48075860772 (after) were dispatched together.
+- Memory is the resident set on Linux, and on the M1 the physical footprint, which iOS counts.
+- The Linux runners differed: Xeon 8370C before and Xeon 6975P-C after, which read 1.65x faster on unchanged
+  paths. Compare memory directly and timings only roughly.
+
+| | Linux before | Linux after | shared arena before | shared after | M1 before | M1 after |
+|---|---|---|---|---|---|---|
+| at the 10M peak (MB) | 2587 | 2344 | 2577 | 2318 | 2526 | 2346 |
+| right after the clear (MB) | 2014 | 601 | 2000 | 586 | 2037 | 693 |
+| after the idle steps (MB) | 2014 | 42 | 2000 | 24 | 2037 | 131 |
+| grown to 10M again (MB) | 2631 | 2350 | 2617 | 2322 | 2585 | 2349 |
+| heap address grown again / at the first peak | 1.72 | 1.04 | 1.72 | 1.04 | 1.72 | 1.03 |
+| worst step (ms): grow / clear / idle / grow again | 9.2 / 14.6 / 0 / 9.0 | 6.4 / 6.0 / 0.7 / 6.9 | 21 / 49 / 0 / 24 | 16 / 22 / 2.7 / 17 | 102 / 447 / 0 / 96 | 137 / 650 / 2.1 / 53 |
+
+- **Memory.** A process starts at 6 MB on Linux and 1 MB of footprint on the M1. Before, the heap address grew 72%
+  on growing again, from id tables that no longer fit the holes the earlier ones left. On the M1 the resident size
+  stays near 2.8 GB, because reusable pages stay resident until the system wants them. The footprint drops.
+- **Shared arena.** Steps are slower in both versions, about 15 ms at p99 while growing, because shmem faults
+  pages in 4 KB at a time with no huge pages.
+- **M1 clear.** The worst clear steps run 450-860 ms in both versions. An earlier pair of runs (48068871546 and
+  48073992526, the bench's own id list still resident) showed 860 before and 572 after. The give-back steps cost
+  at most 2.1 ms. The runner is noisy: unchanged read paths took 45 ns in one run and 77 in the other. To check on
+  an iPad.
+- **Per-op cost** (bench_store_ids, the same runs, scaled by the Linux by-id read ratio of 0.60):
+  - Lowest-first reuse and page counts cost about 10-15% more per create plus delete (ratio 0.70), and about 5-8%
+    more per sparse attach plus detach (0.65).
+  - Bytes per live element under ink churn fell from 125.6 to 121.7: 1 bit per free slot instead of 4 bytes.
+  - The 4M-row growth bench's worst step was 6.0 ms after (8.1 ms before, on the slower CPU).
 
 **Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
 from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no
