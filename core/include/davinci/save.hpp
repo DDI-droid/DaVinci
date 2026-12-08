@@ -92,7 +92,7 @@ struct Loaded {
     std::string warning;
 };
 
-// Rebuilds the board saved in dir; no world if there is none or it cannot be read (see error). An iPad loads with Hashed.
+// Rebuilds the board saved in dir; no world if there is none or it cannot be read (see error).
 Loaded load(const std::string& dir, size_t reserve = World::kDefaultReserve);
 
 // Calls f(record) for each step saved in dir from `from` to `to`, oldest first.

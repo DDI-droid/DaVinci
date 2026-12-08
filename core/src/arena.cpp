@@ -313,13 +313,6 @@ void Arena::release(uintptr_t from, uintptr_t to) {
 #endif
 }
 
-void Arena::discard(void* p, size_t n) {
-    uintptr_t from = align_up(uintptr_t(p), page_size()), to = (uintptr_t(p) + n) & ~(page_size() - 1);
-    if (to <= from) return;
-    release(from, to);
-    discarded_ += to - from;
-}
-
 void Arena::zero(void* p, size_t n) {
 #if defined(__linux__)
     uintptr_t a = uintptr_t(p), e = a + n, from = align_up(a, page_size()), to = e & ~(page_size() - 1);

@@ -2,11 +2,12 @@
 #include <doctest/doctest.h>
 
 #include "test_components.hpp"
+#include "test_world.hpp"
 
 using namespace dv;
 
 TEST_CASE("review: new sparse types registered inside a query do not move the pools it holds") {
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     for (int i = 0; i < 64; ++i) {
         Id e = w->create();
         w->set(e, t::Pos{float(i), 0});
@@ -39,7 +40,7 @@ TEST_CASE("review: new sparse types registered inside a query do not move the po
 }
 
 TEST_CASE("review: writes inside a query land in program order") {
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     Id e = w->create();
     w->set(e, t::Pos{1, 1});
     w->set(e, t::Vel{5, 5});
@@ -57,7 +58,7 @@ TEST_CASE("review: writes inside a query land in program order") {
 }
 
 TEST_CASE("review: a query filtered by a sparse component marks only the rows it visited") {
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     Store& s = w->store();
     for (int i = 0; i < 100; ++i) {
         Id e = w->create();
@@ -72,7 +73,7 @@ TEST_CASE("review: a query filtered by a sparse component marks only the rows it
 }
 
 TEST_CASE("review: authors return to the world's author after systems and observers") {
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     w->set_author(Author{3, 0});
     Id e = w->create();
     w->set(e, t::Pos{0, 0});
@@ -89,7 +90,7 @@ TEST_CASE("review: authors return to the world's author after systems and observ
 }
 
 TEST_CASE("review: dispatch outside a step does not replay what it already handled") {
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     int fired = 0;
     w->on_set<t::Pos>([&](World&, Id, const t::Pos&) { ++fired; });
     Id e = w->create();
@@ -102,7 +103,7 @@ TEST_CASE("review: dispatch outside a step does not replay what it already handl
 }
 
 TEST_CASE("review: deleting an element tells on_remove about each of its components") {
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     int pos_removed = 0, sel_removed = 0;
     w->on_remove<t::Pos>([&](World&, Id) { ++pos_removed; });
     w->on_remove<t::Selected>([&](World&, Id) { ++sel_removed; });
@@ -117,7 +118,7 @@ TEST_CASE("review: deleting an element tells on_remove about each of its compone
 }
 
 TEST_CASE("review: small worlds, self parents, re-registering a type the same way") {
-    auto w = World::create(0, size_t(16) << 20);
+    auto w = test_world(0, size_t(16) << 20);
     Store& s = w->store();
     Id id(0, 500);
     CHECK(s.create_with_id(id, id));
@@ -127,7 +128,7 @@ TEST_CASE("review: small worlds, self parents, re-registering a type the same wa
 }
 
 TEST_CASE("review: queries bind tag components to real memory") {
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     Id e = w->create();
     w->set(e, t::Pos{1, 1});
     w->add<t::Frozen>(e);

@@ -11,6 +11,7 @@
 #include "davinci/session.hpp"
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
+#include "test_world.hpp"
 
 using namespace dv;
 using namespace dv::sync;
@@ -88,7 +89,7 @@ struct Device {
 
 struct Rig {
     Timing timing;
-    std::unique_ptr<World> node = World::create(0, size_t(1) << 30);
+    std::unique_ptr<World> node = test_world(0, size_t(1) << 30);
     std::unique_ptr<Server> server;
     std::vector<Device> ipads;
 
@@ -100,7 +101,7 @@ struct Rig {
     }
     void add(std::string storage = {}) {
         Device d;
-        d.world = World::create(0, size_t(1) << 30);
+        d.world = test_world(0, size_t(1) << 30);
         d.client = std::make_unique<Client>(*d.world, 3000 + uint64_t(ipads.size()), timing, storage);
         ipads.push_back(std::move(d));
         connect(int(ipads.size()) - 1);

@@ -24,11 +24,8 @@ public:
     void free(void* p);
     void* realloc(void* p, size_t size, size_t align = kAlign);
     static size_t usable_size(const void* p);
-    // Frees the physical memory of whole pages in [p, p + n); their contents are lost.
-    void discard(void* p, size_t n);
     // Zeroes [p, p + n), dropping whole pages instead of writing them where the OS refills them with zeros.
     void zero(void* p, size_t n);
-    size_t discarded() const { return discarded_; }
 
     // Address for an array that grows in place, its pages committed when first written; null when none is left.
     void* reserve_range(size_t bytes);
@@ -81,7 +78,6 @@ private:
     Block* sentinel_ = nullptr;
     size_t used_ = 0;
     size_t released_top_ = 0;
-    size_t discarded_ = 0;
     // Ranges take address downward from here; the heap grows up to it.
     uintptr_t range_low_ = 0;
     size_t ranges_ = 0;

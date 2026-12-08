@@ -11,6 +11,7 @@
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
+#include "test_world.hpp"
 
 using namespace dv;
 using namespace dv::sync;
@@ -61,7 +62,7 @@ struct Device {
 
 struct Rig {
     Timing timing;
-    std::unique_ptr<World> node = World::create(0, size_t(1) << 30);
+    std::unique_ptr<World> node = test_world(0, size_t(1) << 30);
     std::unique_ptr<Server> server;
     std::vector<Device> ipads;
 
@@ -73,7 +74,7 @@ struct Rig {
     }
     void add(uint32_t caps = 0) {
         Device d;
-        d.world = World::create(0, size_t(1) << 30);
+        d.world = test_world(0, size_t(1) << 30);
         d.client = std::make_unique<Client>(*d.world, 1000 + uint64_t(ipads.size()), timing);
         d.client->capabilities = caps;
         ipads.push_back(std::move(d));
@@ -221,7 +222,7 @@ TEST_CASE("requests: Sets waiting for an offline owner merge, and every merged r
 TEST_CASE("requests: requests the node holds survive a node restart") {
     TempDir dir;
     Timing timing{60, 2, 2};
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     auto server = std::make_unique<Server>(*node, 9, timing);
     register_types(*node);
     auto saver = std::make_unique<save::Saver>(*node, dir.path, 9);
@@ -238,7 +239,7 @@ TEST_CASE("requests: requests the node holds survive a node restart") {
         }
     };
     for (int i = 0; i < 2; ++i) {
-        pads[size_t(i)].world = World::create(0, size_t(1) << 30);
+        pads[size_t(i)].world = test_world(0, size_t(1) << 30);
         pads[size_t(i)].client = std::make_unique<Client>(*pads[size_t(i)].world, 500 + uint64_t(i), timing);
         connect(i);
     }
@@ -277,7 +278,7 @@ TEST_CASE("client: an iPad relaunched while offline sends what it did offline af
     Rig rig(0);
     std::string world_dir = dir.path + "/world", client_dir = dir.path + "/client";
     Device d;
-    d.world = World::create(0, size_t(1) << 30);
+    d.world = test_world(0, size_t(1) << 30);
     d.client = std::make_unique<Client>(*d.world, 77, rig.timing, client_dir);
     rig.ipads.push_back(std::move(d));
     rig.connect(0);
@@ -510,14 +511,14 @@ TEST_CASE("client payloads: a want the node could not answer is asked again") {
 }
 
 TEST_CASE("requests over TCP: two iPads, one writes the other's element through the node") {
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 1, Timing{60, 2, 2});
     register_types(*node);
     auto listener = TcpListener::listen(0);
     REQUIRE(listener);
     std::vector<Device> pads(2);
     for (int i = 0; i < 2; ++i) {
-        pads[size_t(i)].world = World::create(0, size_t(1) << 30);
+        pads[size_t(i)].world = test_world(0, size_t(1) << 30);
         pads[size_t(i)].client = std::make_unique<Client>(*pads[size_t(i)].world, 900 + uint64_t(i), Timing{60, 2, 2});
         auto link = tcp_connect("127.0.0.1", listener->port());
         REQUIRE(link);
@@ -628,11 +629,11 @@ TEST_CASE("requests: a held request keeps every payload its value names until it
 TEST_CASE("save: an iPad's saver built before it joins binds NotSaved once it has joined") {
     TempDir node_dir, pad_dir;
     Timing timing{60, 2, 2};
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 7, timing);
     register_types(*node);
     save::Saver node_saver(*node, node_dir.path, 7);
-    auto pad = World::create(0, size_t(1) << 30);
+    auto pad = test_world(0, size_t(1) << 30);
     Client client(*pad, 77, timing);
     std::vector<std::string> errors;
     pad->on_error = [&](const std::string& m) { errors.push_back(m); };
@@ -670,7 +671,7 @@ TEST_CASE("sync: an element holding an older layout hashes as its newest, so cop
     TypeDesc v2 = v1;
     v2.size = 8;
     v2.fields.push_back({"b", 4, 4, 1, Scalar::F32});
-    auto older = World::create(0, size_t(1) << 30), newer = World::create(0, size_t(1) << 30);
+    auto older = test_world(0, size_t(1) << 30), newer = test_world(0, size_t(1) << 30);
     for (World* w : {older.get(), newer.get()}) {
         w->component(v1);
         w->component(v2);

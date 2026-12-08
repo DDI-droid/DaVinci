@@ -98,6 +98,9 @@ constexpr uint32_t kPageSlots = 1u << kPageBits;
 struct Handle {
     Id id;
     uint32_t slot = 0;
+    constexpr Handle() = default;
+    // An id alone is a handle without a hint.
+    constexpr Handle(Id i, uint32_t s = 0) : id(i), slot(s) {}
     constexpr operator Id() const { return id; }
 };
 
@@ -124,26 +127,32 @@ struct IdSlots {
         uint64_t key;
         uint32_t slot, pad;
     };
+    // Old buckets moved per change while resizing.
     static constexpr uint64_t kMove = 8;
+    static constexpr uint64_t kMinCap = 64;
+    // A resize leaves the table a quarter full; it shrinks below an eighth, at most 16x per resize.
+    static constexpr uint64_t kSpread = 4, kShrinkBelow = 8, kMaxShrink = 16;
     Entry* tab = nullptr;
     // The table being drained into `tab`; a slot of 0 there marks an entry deleted since.
     Entry* old = nullptr;
     uint64_t cap = 0, used = 0, live = 0, old_cap = 0, moved = 0;
 
     DV_INLINE uint32_t find(uint64_t key) const {
-        if (uint32_t s = probe(tab, cap, key)) return s;
-        return old ? probe(old, old_cap, key) : 0;
+        if (uint64_t i = locate(tab, cap, key); i < cap) return tab[i].slot;
+        if (uint64_t i = locate(old, old_cap, key); i < old_cap) return old[i].slot;
+        return 0;
     }
     void insert(Arena* a, uint64_t key, uint32_t slot);
     void erase(Arena* a, uint64_t key);
     size_t bytes() const { return size_t(cap + old_cap) * sizeof(Entry); }
 
 private:
-    static DV_INLINE uint32_t probe(const Entry* t, uint64_t n, uint64_t key) {
-        if (!n) return 0;
+    // The bucket holding key, or n when it has none.
+    static DV_INLINE uint64_t locate(const Entry* t, uint64_t n, uint64_t key) {
+        if (!n) return n;
         for (uint64_t m = n - 1, i = mix_id(key) & m;; i = (i + 1) & m) {
-            if (!t[i].key) return 0;
-            if (t[i].key == key) return t[i].slot;
+            if (!t[i].key) return n;
+            if (t[i].key == key) return i;
         }
     }
     void resize(Arena* a, uint64_t ncap);
@@ -207,25 +216,26 @@ struct TypeMeta {
 
 struct Store;
 
-// An element's children as handles, in no fixed order; valid until the hierarchy next changes.
+// An element's children as handles, in no fixed order; kept past a change to the hierarchy, it ends instead of yielding.
 struct Kids {
     const Store* s = nullptr;
-    const uint32_t* first = nullptr;
-    const uint32_t* last = nullptr;
+    uint32_t parent = 0, n = 0;
+    uint64_t version = 0;
     struct It {
-        const Store* s;
-        const uint32_t* p;
+        const Kids* k;
+        uint32_t i;
         Handle operator*() const;
         It& operator++() {
-            ++p;
+            ++i;
             return *this;
         }
-        bool operator!=(const It& o) const { return p != o.p; }
+        bool operator!=(const It& o) const { return i != o.i && k->current(); }
     };
-    It begin() const { return {s, first}; }
-    It end() const { return {s, last}; }
-    bool empty() const { return first == last; }
-    size_t size() const { return size_t(last - first); }
+    It begin() const { return {this, 0}; }
+    It end() const { return {this, n}; }
+    bool current() const;
+    bool empty() const { return !n || !current(); }
+    size_t size() const { return current() ? n : 0; }
 };
 
 // The board's data, entirely inside one Arena; structural changes and change marks come from one thread.
@@ -233,7 +243,6 @@ struct Store {
     Arena* arena = nullptr;
     uint16_t device = 0;
     uint64_t step = 0;
-    uint64_t live = 0;
     uint32_t any_dirty = 0;
     // Device numbers the node has handed out; never goes down.
     uint32_t next_device = 1;
@@ -257,6 +266,8 @@ struct Store {
     Vec<Orphan> orphans;
     Vec<Vec<uint32_t>> kid_lists;
     Vec<uint32_t> free_kid_lists;
+    // Rises with every change to a child list or a slot's owner, so a kept Kids range can tell it is stale.
+    uint64_t links_version = 0;
     std::byte tag_dummy[16] = {};
 
     static Store* create(Arena* a, uint16_t device);
@@ -289,7 +300,7 @@ struct Store {
     Id create_in(uint32_t table, Id parent = {});
     bool create_in_with_id(Id id, uint32_t table, Id parent = {});
     // Deletes one element; its children stay, without a parent, and are listed in `orphans`.
-    void destroy(Id id);
+    void destroy(Handle h);
     template <class F> void drain_orphans(F&& f) {
         for (size_t i = 0; i < orphans.n; ++i) f(orphans.data[i]);
         orphans.clear();
@@ -308,17 +319,17 @@ struct Store {
     Handle handle(Id id) const { return {id, slot_of(id)}; }
 
     // Record pointers stay valid while the element lives.
-    template <class K> DV_INLINE Loc* loc(K key) const {
-        uint32_t s = slot_of(key);
+    DV_INLINE Loc* loc(Handle h) const {
+        uint32_t s = slot_of(h);
         return s ? &loc_at(s) : nullptr;
     }
-    template <class K> DV_INLINE Link* link(K key) const {
-        uint32_t s = slot_of(key);
+    DV_INLINE Link* link(Handle h) const {
+        uint32_t s = slot_of(h);
         return s ? &link_at(s) : nullptr;
     }
-    template <class K> DV_INLINE bool alive(K key) const { return slot_of(key) != 0; }
-    Id parent(Id id) const {
-        uint32_t s = slot_of(id);
+    DV_INLINE bool alive(Handle h) const { return slot_of(h) != 0; }
+    Id parent(Handle h) const {
+        uint32_t s = slot_of(h);
         return s && link_at(s).parent ? id_at(link_at(s).parent) : Id{};
     }
 
@@ -330,32 +341,34 @@ struct Store {
         if (DV_LIKELY(b != nullptr)) return b + size_t(l.row) * meta.data[t].size;
         return get_sparse(s, t);
     }
-    template <class K> DV_INLINE void* get(K key, TypeId t) const { return get_at(slot_of(key), t); }
+    DV_INLINE void* get(Handle h, TypeId t) const { return get_at(slot_of(h), t); }
     void* get_sparse(uint32_t s, TypeId t) const {
         if (t >= meta.n || meta.data[t].pool < 0) return nullptr;
         return pool_get_at(pools[size_t(meta.data[t].pool)], s);
     }
-    template <class K> bool has(K key, TypeId t) const { return get(key, t) != nullptr; }
+    bool has(Handle h, TypeId t) const { return get(h, t) != nullptr; }
 
-    void* add(Id id, TypeId t, const void* value);
-    void remove(Id id, TypeId t);
-    void mark(Id id, TypeId t);
+    void* add(Handle h, TypeId t, const void* value);
+    void remove(Handle h, TypeId t);
+    void mark(Handle h, TypeId t);
 
-    bool set_parent(Id id, Id parent);
-    template <class K> Kids kids(K key) const {
-        uint32_t s = slot_of(key);
-        if (!s || !link_at(s).kids) return {this, nullptr, nullptr};
-        const Vec<uint32_t>& v = kid_lists.data[link_at(s).kids];
-        return {this, v.data, v.data + v.n};
+    bool set_parent(Handle h, Handle parent);
+    Kids kids(Handle h) const {
+        uint32_t s = slot_of(h);
+        uint32_t n = s && link_at(s).kids ? uint32_t(kid_lists.data[link_at(s).kids].n) : 0;
+        return {this, s, n, links_version};
     }
-    // Visits children last to first, so f may unlink or delete the child it is given; the record is checked again each time.
-    template <class F> void children(Id id, F&& f) const {
-        uint32_t s = slot_of(id);
-        for (size_t i = s && link_at(s).kids ? kid_lists.data[link_at(s).kids].n : 0; i-- > 0;) {
-            if (id_at(s) != id || !link_at(s).kids) return;
-            const Vec<uint32_t>& v = kid_lists.data[link_at(s).kids];
-            if (i < v.n) f(id_at(v.data[i]));
-        }
+    // Visits, last to first, the children there when it starts that are still children when reached, so f may change anything.
+    template <class F> void children(Handle parent, F&& f) const {
+        uint32_t ps = slot_of(parent);
+        if (!ps || !link_at(ps).kids) return;
+        const Vec<uint32_t>& v = kid_lists.data[link_at(ps).kids];
+        std::vector<Handle> now;
+        now.reserve(v.n);
+        for (size_t i = v.n; i-- > 0;) now.push_back({id_at(v.data[i]), v.data[i]});
+        Id pid = id_at(ps);
+        for (Handle c : now)
+            if (id_at(ps) == pid && id_at(c.slot) == c.id && link_at(c.slot).parent == ps) f(c);
     }
 
     Id copy(Id src, Id parent, Id root = {});
@@ -375,13 +388,13 @@ struct Store {
         if (pg >= p.member.n || !p.member.data[pg]) return -1;
         return int32_t(p.member.data[pg][s & (kPageSlots - 1)]) - 1;
     }
-    DV_INLINE int32_t pool_index(const Pool& p, Id id) const { return pool_index_at(p, slot_of(id)); }
+    DV_INLINE int32_t pool_index(const Pool& p, Handle h) const { return pool_index_at(p, slot_of(h)); }
     DV_INLINE void* pool_get_at(const Pool& p, uint32_t s) const {
         int32_t i = pool_index_at(p, s);
         if (i < 0) return nullptr;
         return p.elem ? p.data + size_t(i) * p.elem : const_cast<std::byte*>(tag_dummy);
     }
-    DV_INLINE void* pool_get(const Pool& p, Id id) const { return pool_get_at(p, slot_of(id)); }
+    DV_INLINE void* pool_get(const Pool& p, Handle h) const { return pool_get_at(p, slot_of(h)); }
 
     uint32_t table_for(const TypeId* sorted, uint32_t n);
     uint32_t table_with(uint32_t from, TypeId add);
@@ -408,7 +421,12 @@ struct Store {
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
 };
 
-inline Handle Kids::It::operator*() const { return {s->id_at(*p), *p}; }
+inline bool Kids::current() const { return s && s->links_version == version; }
+inline Handle Kids::It::operator*() const {
+    if (!k->current()) return {};
+    uint32_t c = k->s->kid_lists.data[k->s->link_at(k->parent).kids].data[i];
+    return {k->s->id_at(c), c};
+}
 
 static inline bool get_bit(const uint64_t* bits, uint32_t i) { return bits[i >> 6] >> (i & 63) & 1; }
 

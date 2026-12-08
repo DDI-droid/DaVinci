@@ -192,7 +192,7 @@ private:
 template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
     Store& s = w.store();
     Loc* l = s.loc(id);
-    if (!l || !l->table) return;
+    if (!l) return;
     std::vector<TypeId> types(s.tables[l->table].types, s.tables[l->table].types + s.tables[l->table].ntypes);
     if (s.link(id)->nsparse)
         for (size_t pi = 0; pi < s.pools.n; ++pi)

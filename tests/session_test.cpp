@@ -26,7 +26,7 @@ TEST_CASE("values: runs of zeros are left out and come back exactly") {
 }
 
 TEST_CASE("session: a write batch that arrives twice is applied once; one from a replaced session is refused") {
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 1, Timing{60, 2, 2});
     register_types(*node);
     RawDevice a(server, *node, 55);
@@ -57,7 +57,7 @@ TEST_CASE("session: a write batch that arrives twice is applied once; one from a
 }
 
 TEST_CASE("session: a batch cut off by a dropped link is never half applied; it arrives whole after the reconnect") {
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 1, Timing{60, 2, 2});
     register_types(*node);
     RawDevice a(server, *node, 56);
@@ -87,7 +87,7 @@ TEST_CASE("session: a batch cut off by a dropped link is never half applied; it 
 }
 
 TEST_CASE("session: values carry their step; one older than what the element holds never overwrites it") {
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 1, Timing{60, 2, 2});
     register_types(*node);
     TypeId note = node->type<ss::Note>();

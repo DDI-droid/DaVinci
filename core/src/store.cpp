@@ -167,7 +167,7 @@ bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, 
 namespace {
 
 uint64_t pow2_at_least(uint64_t n) {
-    uint64_t c = 64;
+    uint64_t c = IdSlots::kMinCap;
     while (c < n) c *= 2;
     return c;
 }
@@ -179,13 +179,8 @@ void put(IdSlots::Entry* t, uint64_t cap, uint64_t key, uint32_t slot) {
 }
 
 // Backward-shift deletion keeps every probe chain unbroken without tombstones.
-bool take_out(IdSlots::Entry* t, uint64_t cap, uint64_t key) {
-    if (!cap) return false;
-    uint64_t m = cap - 1, i = mix_id(key) & m;
-    while (t[i].key != key) {
-        if (!t[i].key) return false;
-        i = (i + 1) & m;
-    }
+void remove_at(IdSlots::Entry* t, uint64_t cap, uint64_t i) {
+    uint64_t m = cap - 1;
     for (uint64_t j = i;;) {
         j = (j + 1) & m;
         if (!t[j].key) break;
@@ -196,21 +191,12 @@ bool take_out(IdSlots::Entry* t, uint64_t cap, uint64_t key) {
         i = j;
     }
     t[i] = {};
-    return true;
-}
-
-IdSlots::Entry* find_entry(IdSlots::Entry* t, uint64_t cap, uint64_t key) {
-    if (!cap) return nullptr;
-    for (uint64_t m = cap - 1, i = mix_id(key) & m;; i = (i + 1) & m) {
-        if (!t[i].key) return nullptr;
-        if (t[i].key == key) return t + i;
-    }
 }
 
 } // namespace
 
 void IdSlots::insert(Arena* a, uint64_t key, uint32_t slot) {
-    if (!old && (used + 1) * 2 > cap) resize(a, pow2_at_least(live * 4));
+    if (!old && (used + 1) * 2 > cap) resize(a, pow2_at_least(live * kSpread));
     put(tab, cap, key, slot);
     ++used;
     ++live;
@@ -218,10 +204,13 @@ void IdSlots::insert(Arena* a, uint64_t key, uint32_t slot) {
 }
 
 void IdSlots::erase(Arena* a, uint64_t key) {
-    if (take_out(tab, cap, key)) --used;
-    if (Entry* e = old ? find_entry(old, old_cap, key) : nullptr) e->slot = 0;
+    if (uint64_t i = locate(tab, cap, key); i < cap) {
+        remove_at(tab, cap, i);
+        --used;
+    }
+    if (uint64_t i = locate(old, old_cap, key); i < old_cap) old[i].slot = 0;
     --live;
-    if (!old && cap > 64 && live * 8 < cap) resize(a, std::max(pow2_at_least(live * 4), cap / 16));
+    if (!old && cap > kMinCap && live * kShrinkBelow < cap) resize(a, std::max(pow2_at_least(live * kSpread), cap / kMaxShrink));
     advance(a);
 }
 
@@ -238,7 +227,7 @@ void IdSlots::resize(Arena* a, uint64_t ncap) {
 // Moves enough old buckets per change that the old table is empty before the new one is half full.
 void IdSlots::advance(Arena* a) {
     if (!old) return;
-    for (uint64_t end = std::min(moved + std::max(kMove, old_cap * 4 / cap), old_cap); moved < end; ++moved)
+    for (uint64_t end = std::min(moved + std::max(kMove, old_cap * kSpread / cap), old_cap); moved < end; ++moved)
         if (old[moved].key && old[moved].slot) {
             put(tab, cap, old[moved].key, old[moved].slot);
             ++used;
@@ -555,14 +544,12 @@ uint32_t Store::take_slot(Id id) {
     return s;
 }
 
+// A freed slot no longer holds its id, so a handle that still names it falls back to the id table.
 void Store::free_slot(uint32_t s) {
     index.erase(arena, id_at(s).v);
-    RecPage& p = page(s);
-    uint32_t i = s & (kPageSlots - 1);
-    p.id[i] = Id{};
-    p.loc[i] = Loc{};
-    p.link[i] = Link{};
+    page(s).id[s & (kPageSlots - 1)] = Id{};
     free_slots.push(arena, s);
+    ++links_version;
 }
 
 Id Store::new_id() {
@@ -598,7 +585,6 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     Loc& l = loc_at(s);
     l.table = table;
     l.row = table_push(table, s);
-    ++live;
     Table& tb = tables[table];
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
         Column& c = tb.cols[i];
@@ -618,9 +604,10 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     return true;
 }
 
-void Store::destroy(Id id) {
-    uint32_t s = slot_of(id);
+void Store::destroy(Handle h) {
+    uint32_t s = slot_of(h);
     if (!s) return;
+    Id id = id_at(s);
     Link& k = link_at(s);
     if (k.kids) {
         Vec<uint32_t>& v = kid_lists[k.kids];
@@ -634,6 +621,7 @@ void Store::destroy(Id id) {
         v.free(arena);
         free_kid_lists.push(arena, k.kids);
         k.kids = 0;
+        ++links_version;
     }
     Id parent = k.parent ? id_at(k.parent) : Id{};
     if (k.parent) detach(s);
@@ -647,14 +635,14 @@ void Store::destroy(Id id) {
     Loc& l = loc_at(s);
     uint32_t table = l.table;
     table_remove_row(l.table, l.row);
-    --live;
     push_log(Op::Destroy, id, table, parent);
     free_slot(s);
 }
 
-void* Store::add(Id id, TypeId t, const void* value) {
-    uint32_t s = slot_of(id);
+void* Store::add(Handle h, TypeId t, const void* value) {
+    uint32_t s = slot_of(h);
     DV_CHECK(s, "store: add to a dead element");
+    Id id = id_at(s);
     DV_CHECK(t < meta.n, "store: unknown type %u", t);
     const TypeMeta m = meta[t];
     TempValue tmp;
@@ -694,9 +682,10 @@ void* Store::add(Id id, TypeId t, const void* value) {
     return d;
 }
 
-void Store::remove(Id id, TypeId t) {
-    uint32_t s = slot_of(id);
+void Store::remove(Handle h, TypeId t) {
+    uint32_t s = slot_of(h);
     if (!s || t >= meta.n) return;
+    Id id = id_at(s);
     const TypeMeta m = meta[t];
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
@@ -713,8 +702,8 @@ void Store::remove(Id id, TypeId t) {
     push_log(Op::Remove, id, t);
 }
 
-void Store::mark(Id id, TypeId t) {
-    uint32_t s = slot_of(id);
+void Store::mark(Handle h, TypeId t) {
+    uint32_t s = slot_of(h);
     if (!s || t >= meta.n) return;
     const TypeMeta m = meta[t];
     if (!m.size) return;
@@ -802,6 +791,7 @@ void Store::attach(uint32_t s, uint32_t parent) {
     k.parent = parent;
     k.idx = uint32_t(v.n);
     v.push(arena, s);
+    ++links_version;
 }
 
 void Store::detach(uint32_t s) {
@@ -819,13 +809,14 @@ void Store::detach(uint32_t s) {
     }
     k.parent = 0;
     k.idx = 0;
+    ++links_version;
 }
 
-bool Store::set_parent(Id id, Id parent) {
-    uint32_t s = slot_of(id);
+bool Store::set_parent(Handle h, Handle parent) {
+    uint32_t s = slot_of(h);
     if (!s) return false;
-    uint32_t ps = parent ? slot_of(parent) : 0;
-    if (parent && (!ps || ps == s)) return false;
+    uint32_t ps = parent.id ? slot_of(parent) : 0;
+    if (parent.id && (!ps || ps == s)) return false;
     Link& k = link_at(s);
     if (k.parent == ps) return true;
     // Only an element with children can become its own ancestor.
@@ -834,7 +825,7 @@ bool Store::set_parent(Id id, Id parent) {
             if (a == s) return false;
     if (k.parent) detach(s);
     if (ps) attach(s, ps);
-    push_log(Op::Parent, id, kNoType, parent);
+    push_log(Op::Parent, id_at(s), kNoType, parent.id);
     return true;
 }
 

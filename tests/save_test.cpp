@@ -15,6 +15,7 @@
 #include "davinci/save.hpp"
 #include "davinci/sync_client.hpp"
 #include "test_components.hpp"
+#include "test_world.hpp"
 
 using namespace dv;
 
@@ -69,7 +70,7 @@ DV_FIELDS(Shape, outline)
 
 TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     register_framework(*w);
     Payloads& payloads = w->payloads();
     {
@@ -122,7 +123,7 @@ TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
 
 TEST_CASE("save: ids and device numbers are never handed out twice, even after a restart") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     Id gone;
     {
         save::Saver saver(*w, dir.path, 5, save::Config{3, 2, 1});
@@ -143,7 +144,7 @@ TEST_CASE("save: ids and device numbers are never handed out twice, even after a
 
 TEST_CASE("save: payload files that no kept snapshot or journal refers to are deleted") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     Hash128 old_h, new_h;
     {
         save::Saver saver(*w, dir.path, 6, save::Config{5, 1, 1});
@@ -164,7 +165,7 @@ TEST_CASE("save: payload files that no kept snapshot or journal refers to are de
 
 TEST_CASE("save: a torn last record from a crash is ignored") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     Id e;
     {
         save::Saver saver(*w, dir.path, 1);
@@ -187,7 +188,7 @@ TEST_CASE("save: a torn last record from a crash is ignored") {
 
 TEST_CASE("save: presence and scratch elements are never saved") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     register_framework(*w);
     Id pen, scratch, keep;
     {
@@ -218,7 +219,7 @@ TEST_CASE("save: presence and scratch elements are never saved") {
 
 TEST_CASE("save: history records who changed what at which step") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     save::Saver saver(*w, dir.path, 1);
     Id e = w->create();
     w->set(e, t::Pos{1, 1});
@@ -236,11 +237,11 @@ TEST_CASE("save: history records who changed what at which step") {
 TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
     TempDir dir;
     sync::Timing timing{60, 2, 2};
-    auto ipad = World::create(0, size_t(1) << 30);
+    auto ipad = test_world(0, size_t(1) << 30);
     sync::Client client(*ipad, 5, timing);
     Id ball, mine;
     {
-        auto node = World::create(0, size_t(1) << 30);
+        auto node = test_world(0, size_t(1) << 30);
         sync::Server server(*node, 9, timing);
         save::Saver saver(*node, dir.path, 9);
         ball = node->create();
@@ -284,7 +285,7 @@ TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
 
 TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on restart; later history and snapshots continue") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     Id e = w->create();
     {
         save::Saver saver(*w, dir.path, 4, save::Config{5, 3, 1});
@@ -326,7 +327,7 @@ TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on
 
 TEST_CASE("save: payload collection deletes nothing while a kept journal cannot be read in full") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     std::string orphan = dir.path + "/payloads/00000000000000010000000000000002";
     {
         save::Saver saver(*w, dir.path, 8, save::Config{5, 3, 1});
@@ -359,7 +360,7 @@ TEST_CASE("save: payload collection deletes nothing while a kept journal cannot 
 
 TEST_CASE("ink: a stroke being drawn when its device stopped is finished from its saved samples on load") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     board::Library lib(*w);
     Id root = lib.open();
     std::vector<Vec3> pts;
@@ -405,7 +406,7 @@ TEST_CASE("save: a gap in the saved history loads the board up to it, says so, a
     cfg.snapshot_every = 5;
     cfg.keep_snapshots = 10;
     {
-        auto w = World::create(0, size_t(1) << 30);
+        auto w = test_world(0, size_t(1) << 30);
         register_framework(*w);
         w->component<t::Pos>(Storage::Table);
         save::Saver saver(*w, dir.path, 1, cfg);
@@ -435,7 +436,7 @@ TEST_CASE("save: a gap in the saved history loads the board up to it, says so, a
 
 TEST_CASE("save: a disk error stops saving and is reported; no record is ever written after a failed one") {
     TempDir dir;
-    auto w = World::create(0, size_t(1) << 30);
+    auto w = test_world(0, size_t(1) << 30);
     register_framework(*w);
     w->component<t::Pos>(Storage::Table);
     std::vector<std::string> errors;

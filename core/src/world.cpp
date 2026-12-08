@@ -21,7 +21,7 @@ void fatal(const char* fmt, ...) {
 }
 
 namespace detail {
-uint32_t next_type_slot() {
+uint32_t next_type_key() {
     static std::atomic<uint32_t> n{0};
     return n.fetch_add(1, std::memory_order_relaxed);
 }
@@ -63,21 +63,21 @@ void World::report(const char* fmt, ...) {
 }
 
 // A lookup by C++ type finds the board's entry for that name and layout, whatever storage it was registered with.
-TypeId World::resolve(uint32_t slot, TypeDesc (*describe_fn)()) {
+TypeId World::resolve(uint32_t key, TypeDesc (*describe_fn)()) {
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
     if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = component(d);
-    remember(slot, describe_fn, t);
-    return slots_[slot];
+    remember(key, describe_fn, t);
+    return type_cache_[key];
 }
 
-void World::remember(uint32_t slot, TypeDesc (*describe_fn)(), TypeId t) {
-    if (slot >= slots_.size()) {
-        slots_.resize(slot + 1, kNoType);
-        describers_.resize(slot + 1, nullptr);
+void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) {
+    if (key >= type_cache_.size()) {
+        type_cache_.resize(key + 1, kNoType);
+        describers_.resize(key + 1, nullptr);
     }
-    slots_[slot] = t == kNoType || unbound(t) ? placeholder(slot) : t;
-    describers_[slot] = describe_fn;
+    type_cache_[key] = t == kNoType || unbound(t) ? placeholder(key) : t;
+    describers_[key] = describe_fn;
 }
 
 // A new layout for a name already in use becomes the next version, and this device's values are converted to it.
@@ -115,11 +115,11 @@ TypeId World::component(const TypeDesc& d) {
 }
 
 void World::rebind_types() {
-    for (uint32_t slot = 0; slot < slots_.size(); ++slot) {
-        TypeId was = slots_[slot];
-        if (!unbound(was) || slot >= describers_.size() || !describers_[slot]) continue;
-        slots_[slot] = kNoType;
-        TypeId now = resolve(slot, describers_[slot]);
+    for (uint32_t key = 0; key < type_cache_.size(); ++key) {
+        TypeId was = type_cache_[key];
+        if (!unbound(was) || key >= describers_.size() || !describers_[key]) continue;
+        type_cache_[key] = kNoType;
+        TypeId now = resolve(key, describers_[key]);
         if (!unbound(now)) move_observers(was, now);
     }
 }
@@ -174,8 +174,8 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
         s_->types[from].next_version = kNoType;
         s_->types[to].flags |= kTypeDead;
-        for (uint32_t slot = 0; slot < slots_.size(); ++slot)
-            if (slots_[slot] == to) slots_[slot] = placeholder(slot);
+        for (uint32_t key = 0; key < type_cache_.size(); ++key)
+            if (type_cache_[key] == to) type_cache_[key] = placeholder(key);
         return false;
     }
     for (size_t i = 0; i < ids.size(); ++i) {
@@ -192,50 +192,51 @@ Id World::create(Id parent) {
     return id;
 }
 
-uint64_t World::destroy(Id id) {
-    if (!may_write(id, kNoType)) return last_request_ = queue_request(ReqOp::Destroy, id, kNoType).id;
-    if (!iterating_) s_->destroy(id);
-    else cmds_.push_back({CmdKind::Destroy, kNoType, id, {}, {}, 0, 0, false});
+uint64_t World::destroy(Handle h) {
+    if (!may_write(h, kNoType)) return last_request_ = queue_request(ReqOp::Destroy, h.id, kNoType).id;
+    if (!iterating_) s_->destroy(h);
+    else cmds_.push_back({CmdKind::Destroy, kNoType, h.id, {}, {}, 0, 0, false});
     return 0;
 }
 
 // While iterating, a write that needs no structural change runs at once unless earlier writes are queued.
-uint64_t World::set_raw(Id id, TypeId t, const void* value) {
+uint64_t World::set_raw(Handle h, TypeId t, const void* value) {
     if (t >= s_->meta.n || dead(t)) {
-        report("write of an unbound type to %llx ignored", (unsigned long long)id.v);
+        report("write of an unbound type to %llx ignored", (unsigned long long)h.id.v);
         return 0;
     }
     uint32_t size = s_->meta[t].size;
-    if (!may_write(id, t)) {
-        Request& q = pending_set(id, t);
+    uint32_t s = s_->slot_of(h);
+    if (!may_write_at(s, h.id, t)) {
+        Request& q = pending_set(h.id, t);
         if (value && size) std::memcpy(q.value.data(), value, size);
         q.written = 1;
         return last_request_ = q.id;
     }
-    if (!iterating_ || (cmds_.empty() && s_->alive(id) && s_->has(id, t))) {
-        s_->add(id, t, value);
+    if (!iterating_ || (cmds_.empty() && s_->get_at(s, t))) {
+        s_->add(Handle{h.id, s}, t, value);
         return 0;
     }
-    Cmd c{CmdKind::Set, t, id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
+    Cmd c{CmdKind::Set, t, h.id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
     if (value && size) cmd_data_.insert(cmd_data_.end(), static_cast<const std::byte*>(value), static_cast<const std::byte*>(value) + size);
     cmds_.push_back(c);
     return 0;
 }
 
-uint64_t World::remove_raw(Id id, TypeId t) {
-    if (t < s_->meta.n && !may_write(id, t)) return last_request_ = queue_request(ReqOp::Remove, id, t).id;
-    if (!iterating_) s_->remove(id, t);
-    else cmds_.push_back({CmdKind::Remove, t, id, {}, {}, 0, 0, false});
+uint64_t World::remove_raw(Handle h, TypeId t) {
+    if (t < s_->meta.n && !may_write(h, t)) return last_request_ = queue_request(ReqOp::Remove, h.id, t).id;
+    if (!iterating_) s_->remove(h, t);
+    else cmds_.push_back({CmdKind::Remove, t, h.id, {}, {}, 0, 0, false});
     return 0;
 }
 
-bool World::set_parent(Id id, Id parent) {
-    if (!may_write(id, kNoType)) {
-        last_request_ = queue_request(ReqOp::Parent, id, kNoType, parent).id;
+bool World::set_parent(Handle h, Handle parent) {
+    if (!may_write(h, kNoType)) {
+        last_request_ = queue_request(ReqOp::Parent, h.id, kNoType, parent.id).id;
         return true;
     }
-    if (!iterating_) return s_->set_parent(id, parent);
-    cmds_.push_back({CmdKind::Parent, kNoType, id, parent, {}, 0, 0, false});
+    if (!iterating_) return s_->set_parent(h, parent);
+    cmds_.push_back({CmdKind::Parent, kNoType, h.id, parent.id, {}, 0, 0, false});
     return true;
 }
 
@@ -247,19 +248,19 @@ TypeId World::authority_type() {
     return t_auth_;
 }
 
-uint16_t World::owner(Id id) {
+uint16_t World::owner_at(uint32_t slot, Id id) {
     TypeId ta = authority_type();
     if (ta != kNoType)
-        if (auto* a = static_cast<const Authority*>(s_->get(id, ta))) return a->device;
+        if (auto* a = static_cast<const Authority*>(s_->get_at(slot, ta))) return a->device;
     return id.device();
 }
 
 // Only the owner writes an element's synced state; the node alone writes Authority; local-only types are free.
-bool World::may_write(Id id, TypeId t) {
-    if (!s_->alive(id)) return true;
+bool World::may_write_at(uint32_t slot, Id id, TypeId t) {
+    if (!slot) return true;
     if (t != kNoType && (t >= s_->meta.n || (s_->types[t].flags & kTypeNoSync))) return true;
     if (t != kNoType && t == authority_type() && s_->device == kNodeDevice) return true;
-    return owner(id) == s_->device;
+    return owner_at(slot, id) == s_->device;
 }
 
 Request& World::queue_request(ReqOp op, Id target, TypeId type, Id parent, uint16_t device) {
@@ -298,9 +299,9 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-uint64_t World::take(Id id) { return last_request_ = queue_request(ReqOp::TakeAuthority, id, kNoType).id; }
+uint64_t World::take(Handle h) { return last_request_ = queue_request(ReqOp::TakeAuthority, h.id, kNoType).id; }
 
-uint64_t World::move_to(Id id, uint16_t device) { return last_request_ = queue_request(ReqOp::Move, id, kNoType, {}, device).id; }
+uint64_t World::move_to(Handle h, uint16_t device) { return last_request_ = queue_request(ReqOp::Move, h.id, kNoType, {}, device).id; }
 
 std::optional<RequestResult> World::result(uint64_t request) const {
     auto it = results_.find(request);
@@ -343,9 +344,9 @@ Ownership World::ownership() {
     return Ownership{s_->device, p && p->count ? p : nullptr};
 }
 
-void World::touch(Id id, TypeId t) {
-    if (!may_write(id, t)) return report("touch of %llx ignored: another device owns it", (unsigned long long)id.v);
-    s_->mark(id, t);
+void World::touch(Handle h, TypeId t) {
+    if (!may_write(h, t)) return report("touch of %llx ignored: another device owns it", (unsigned long long)h.id.v);
+    s_->mark(h, t);
     s_->any_dirty = 1;
 }
 

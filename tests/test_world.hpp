@@ -1,0 +1,34 @@
+#pragma once
+#include <cstdlib>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+#include "davinci/world.hpp"
+
+// A fresh world, or one with recycled slots and an id table that grew, shrank and may still be moving.
+enum class Slots { Fresh, Recycled };
+
+inline std::unique_ptr<dv::World> make_world(uint16_t device, size_t reserve, Slots slots) {
+    auto w = dv::World::create(device, reserve);
+    if (slots == Slots::Fresh) return w;
+    dv::Store& s = w->store();
+    constexpr uint16_t kOther = 999;
+    std::vector<dv::Id> ids;
+    for (uint64_t k = 1; k <= 5000; ++k) {
+        ids.push_back(dv::Id(kOther, k));
+        s.create_with_id(ids.back(), k % 3 ? ids[size_t(k / 3)] : dv::Id{});
+    }
+    for (size_t i = 1; i < ids.size(); i += 2) s.destroy(ids[i]);
+    for (size_t i = 0; i < ids.size(); i += 2) s.destroy(ids[i]);
+    s.drain_log([](const dv::StructOp&) {});
+    s.drain_orphans([](const dv::Orphan&) {});
+    s.drain_changes([](dv::Id, dv::TypeId, const void*) {});
+    return w;
+}
+
+// Worlds for tests that make their own: recycled when DV_TEST_SLOTS=recycled, so CI runs those suites both ways.
+inline std::unique_ptr<dv::World> test_world(uint16_t device, size_t reserve = dv::World::kDefaultReserve) {
+    const char* v = std::getenv("DV_TEST_SLOTS");
+    return make_world(device, reserve, v && std::string_view(v) == "recycled" ? Slots::Recycled : Slots::Fresh);
+}

@@ -21,6 +21,8 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ./build/tests/dv_tests
+      - name: Test on recycled slots
+        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
 
   ios-core:
     runs-on: macos-latest

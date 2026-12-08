@@ -65,6 +65,36 @@ INDEX_CASE("query: results carry handles that find their element without the id 
     CHECK(w->alive(seen[1]));
 }
 
+INDEX_CASE("handles: still find their elements after structural changes deferred during a query") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    for (int i = 0; i < 120; ++i) w->set(w->create(), t::Pos{float(i), 0});
+    std::vector<Handle> keep, gone;
+    std::vector<Id> made;
+    int i = 0;
+    w->query<const t::Pos>().each([&](Handle h, const t::Pos&) {
+        if (i % 3 == 0) {
+            w->destroy(h);
+            gone.push_back(h);
+        } else {
+            w->set(h, t::Vel{1, 2});
+            keep.push_back(h);
+        }
+        if (i % 4 == 0) made.push_back(w->create());
+        ++i;
+    });
+    REQUIRE(!keep.empty());
+    for (Handle h : keep) {
+        REQUIRE(w->alive(h));
+        CHECK(w->store().slot_of(h) == h.slot);
+        CHECK(w->get<t::Vel>(h)->y == 2);
+    }
+    for (Handle h : gone) {
+        CHECK(!w->alive(h));
+        CHECK(!w->get<t::Pos>(h));
+    }
+    for (Id e : made) CHECK(w->alive(e));
+}
+
 INDEX_CASE("query: each marks writable columns, each_tracked marks only what is written") {
     auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();

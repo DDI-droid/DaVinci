@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <unistd.h>
 
 #include "davinci/sync.hpp"
 #include "index_cases.hpp"
@@ -167,19 +168,32 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
     Arena* a = Arena::create_private(size_t(1) << 30);
     IdSlots t;
     std::map<uint64_t, uint32_t> ref;
+    std::vector<uint64_t> dead;
     std::mt19937_64 rng(5);
     uint64_t next = 1;
+    size_t checked_mid_resize = 0;
     for (int round = 0; round < 400000; ++round) {
         bool grow = (round / 50000) % 2 == 0;
         if (ref.empty() || rng() % 100 < (grow ? 70u : 25u)) {
             uint64_t key = Id(uint16_t(rng() % 4), next++).v;
+            if (!dead.empty() && rng() % 3 == 0) {
+                key = dead.back();
+                dead.pop_back();
+            }
             t.insert(a, key, uint32_t(next));
             ref[key] = uint32_t(next);
         } else {
             auto it = ref.lower_bound(rng());
             if (it == ref.end()) it = ref.begin();
             t.erase(a, it->first);
+            dead.push_back(it->first);
             ref.erase(it);
+        }
+        REQUIRE(t.used * 2 <= t.cap);
+        if (t.old && round % 101 == 0) {
+            ++checked_mid_resize;
+            for (auto [k, v] : ref) REQUIRE(t.find(k) == v);
+            for (size_t i = 0; i < dead.size(); i += 5) REQUIRE(t.find(dead[i]) == 0);
         }
         if (round % 997 == 0) {
             REQUIRE(t.live == ref.size());
@@ -189,6 +203,7 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
             REQUIRE(t.bytes() <= std::max<size_t>(64, ref.size() * 8 + 64) * 4 * sizeof(IdSlots::Entry) + (size_t(1) << 20));
         }
     }
+    CHECK(checked_mid_resize > 10);
     Arena::destroy(a);
 }
 
@@ -271,7 +286,6 @@ TEST_CASE("records: slots are recycled, records never move while their element l
     for (int i = 0; i < 40000; ++i) w->destroy(w->create());
     CHECK(s.loc(ids[10]) == early);
     CHECK(s.next_slot <= 20002);
-    CHECK(s.index.cap == 65536);
     size_t full = s.index.bytes();
     for (Id e : ids) w->destroy(e);
     s.drain_log([](const StructOp&) {});
@@ -338,7 +352,6 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     s.destroy(ids[0]);
     s.destroy(fresh);
     CHECK(s.index.live == 0);
-    CHECK(s.live == 0);
     CHECK(s.pools[size_t(s.meta[sel].pool)].count == 0);
 }
 
@@ -442,6 +455,7 @@ INDEX_CASE("model check: random operations agree with a reference model") {
     };
     std::map<uint64_t, Ref> ref;
     std::vector<Id> ids;
+    std::vector<Handle> dead;
     std::vector<TypeId> types = {w->type<t::Pos>(), w->type<t::Vel>(), w->type<t::Mass>(), w->type<t::Selected>(),
                                  w->type<t::Frozen>(), w->type<t::Big>()};
     for (int round = 0; round < 60000; ++round) {
@@ -454,6 +468,7 @@ INDEX_CASE("model check: random operations agree with a reference model") {
         } else if (op == 3) {
             size_t i = rng() % ids.size();
             Id e = ids[i];
+            dead.push_back(s.handle(e));
             s.destroy(e);
             for (auto& [k, r] : ref)
                 if (r.parent == e) r.parent = Id{};
@@ -479,7 +494,20 @@ INDEX_CASE("model check: random operations agree with a reference model") {
             if (w->set_parent(e, p)) ref[e.v].parent = p;
         }
         if (round % 5000 == 0 || round == 59999) {
-            REQUIRE(s.live == ref.size());
+            REQUIRE(s.index.live == ref.size());
+            std::map<uint64_t, std::set<uint64_t>> kids_of;
+            for (auto& [raw, r] : ref)
+                if (r.parent) kids_of[r.parent.v].insert(raw);
+            for (auto& [raw, r] : ref) {
+                std::set<uint64_t> got;
+                for (Handle c : s.kids(Id{raw})) got.insert(c.id.v);
+                REQUIRE(got == kids_of[raw]);
+            }
+            for (Handle h : dead) {
+                REQUIRE(!s.alive(h.id));
+                REQUIRE(!s.alive(h));
+                for (TypeId ty : types) REQUIRE(!s.get(h, ty));
+            }
             for (auto& [raw, r] : ref) {
                 Id e{raw};
                 REQUIRE(w->alive(e));
@@ -561,6 +589,101 @@ INDEX_CASE("types: converting between integer and float fields keeps integers ex
     CHECK(neg == 0);
     CHECK(nan == 0);
 }
+
+TEST_CASE("hierarchy: a kids range kept past a change ends instead of yielding other elements") {
+    auto w = World::create(0, size_t(1) << 30);
+    Store& s = w->store();
+    Id p = w->create();
+    Id a = w->create(p), b = w->create(p);
+    Kids ks = s.kids(p);
+    CHECK(ks.size() == 2);
+    uint32_t bslot = s.handle(b).slot;
+    w->destroy(b);
+    Id c = w->create();
+    CHECK(s.handle(c).slot == bslot);
+    size_t seen = 0;
+    for (Handle h : ks) {
+        CHECK(h.id != c);
+        ++seen;
+    }
+    CHECK(seen == 0);
+    CHECK(ks.empty());
+    Kids again = s.kids(p);
+    REQUIRE(again.size() == 1);
+    CHECK((*again.begin()).id == a);
+    for (Handle h : again) {
+        for (int i = 0; i < 70; ++i) w->create(p);
+        CHECK(h.id == a);
+    }
+}
+
+TEST_CASE("hierarchy: children() visits each child once when the callback deletes or moves siblings") {
+    auto w = World::create(0, size_t(1) << 30);
+    Store& s = w->store();
+    Id p = w->create(), q = w->create();
+    std::vector<Id> kids;
+    for (int i = 0; i < 6; ++i) kids.push_back(w->create(p));
+    std::map<uint64_t, int> visits;
+    s.children(p, [&](Handle c) {
+        ++visits[c.id.v];
+        CHECK(s.id_at(c.slot) == c.id);
+        if (c.id == kids[5]) {
+            s.destroy(kids[1]);
+            s.set_parent(kids[2], q);
+            w->create(p);
+        }
+    });
+    auto count = [&](Id k) { return visits.count(k.v) ? visits[k.v] : 0; };
+    CHECK(count(kids[5]) == 1);
+    CHECK(count(kids[1]) == 0);
+    CHECK(count(kids[2]) == 0);
+    for (int i : {0, 3, 4}) CHECK(count(kids[size_t(i)]) == 1);
+    CHECK(visits.size() == 4);
+}
+
+TEST_CASE("hierarchy: children() stops when the callback deletes the parent, even when its slot is reused") {
+    auto w = World::create(0, size_t(1) << 30);
+    Store& s = w->store();
+    Id p = w->create();
+    for (int i = 0; i < 4; ++i) w->create(p);
+    uint32_t pslot = s.handle(p).slot;
+    int seen = 0;
+    Id q;
+    s.children(p, [&](Handle) {
+        if (++seen > 1) return;
+        s.destroy(p);
+        q = w->create();
+        for (int i = 0; i < 3; ++i) w->create(q);
+    });
+    CHECK(s.handle(q).slot == pslot);
+    CHECK(seen == 1);
+}
+
+#if defined(__linux__)
+TEST_CASE("arena: a shared arena attached again at its fixed address finds its heap and its ranges") {
+    void* addr = reinterpret_cast<void*>(uintptr_t(0x7d0000000000));
+    size_t reserve = size_t(256) << 20;
+    int fd = -1;
+    Arena* a = Arena::create_shared(reserve, addr, &fd);
+    auto* heap = static_cast<uint64_t*>(a->alloc(64));
+    *heap = 42;
+    auto* range = static_cast<uint64_t*>(a->reserve_range(size_t(3) << 20));
+    REQUIRE(range);
+    range[100000] = 7;
+    a->root = heap;
+    Arena::destroy(a);
+    Arena* b = Arena::attach(fd, addr, reserve);
+    REQUIRE(b == addr);
+    CHECK(b->root == heap);
+    CHECK(*static_cast<uint64_t*>(b->root) == 42);
+    CHECK(range[100000] == 7);
+    CHECK(b->range_bytes() == size_t(4) << 20);
+    CHECK(b->reserve_range(size_t(1) << 20));
+    CHECK(b->check());
+    Arena::destroy(b);
+    close(fd);
+}
+#endif
 
 INDEX_CASE("hierarchy: deleting children while visiting them is safe however the index moves") {
     auto w = make_world(0, size_t(1) << 30, ix);

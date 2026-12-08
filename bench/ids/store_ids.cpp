@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
                                         2.0 * double(b.pick.size()), double(b.dirty.size()), 2.0 * kStepIds};
         std::printf("%-28s %10s\n", "p50 ns per op", "store");
         for (int w = 0; w < kWorkCount; ++w) std::printf("%-28s %10.1f\n", kName[w], median(t[size_t(w)]) * 1000 / ops[w]);
-        double live = double(b.s->live);
+        double live = double(b.s->index.live);
         std::printf("index bytes per live element: %.1f", double(b.index_bytes()) / live);
         Timer st;
         uint64_t done = 0;
@@ -307,7 +307,7 @@ int main(int argc, char** argv) {
             b.quiet();
         }
         std::printf(", after %llu more ids created and deleted: %.1f (slots in use %u, id table %.1f MB)\n", (unsigned long long)done,
-                    double(b.index_bytes()) / double(b.s->live), b.s->next_slot, double(b.s->index.bytes()) / 1e6);
+                    double(b.index_bytes()) / double(b.s->index.live), b.s->next_slot, double(b.s->index.bytes()) / 1e6);
     }
     return 0;
 }

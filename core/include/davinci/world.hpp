@@ -142,10 +142,10 @@ struct Request {
 };
 
 namespace detail {
-uint32_t next_type_slot();
-template <class T> uint32_t type_slot() {
-    static const uint32_t slot = next_type_slot();
-    return slot;
+uint32_t next_type_key();
+template <class T> uint32_t type_key() {
+    static const uint32_t key = next_type_key();
+    return key;
 }
 } // namespace detail
 
@@ -225,7 +225,7 @@ public:
     void follow_registry(bool on) { follows_registry_ = on; }
     bool follows_registry() const { return follows_registry_; }
     // Forgets cached type numbers, after the registry is replaced.
-    void reset_types() { slots_.clear(); }
+    void reset_types() { type_cache_.clear(); }
     // Types this world could not bind are looked up again after the registry grows; their observers move with them.
     void rebind_types();
     // Converts this device's values of an older layout to a newer one by field name; false if any cannot convert.
@@ -233,35 +233,32 @@ public:
 
     // Writes to an element this device does not own become requests to its owner and return the request id; else 0.
     Id create(Id parent = {});
-    // Deletes the element; each child is orphaned and gets a ParentGone event.
-    uint64_t destroy(Id id);
-    bool alive(Id id) const { return s_->alive(id); }
-    // Queries hand out handles; code that keeps one finds the element again without the id table.
-    Handle handle(Id id) const { return s_->handle(id); }
+    // Per-element calls take a Handle; an Id converts to one without a hint, and queries hand out handles with one.
+    uint64_t destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }
-    template <class T> uint64_t set(Id id, const T& v) { return set_raw(id, type<T>(), &v); }
-    template <class T> uint64_t add(Id id) { return set_raw(id, type<T>(), nullptr); }
-    template <class T> uint64_t remove(Id id) { return remove_raw(id, type<T>()); }
-    template <class T> bool has(Id id) { return s_->has(id, type<T>()); }
-    template <class T> const T* get(Id id) { return static_cast<const T*>(s_->get(id, type<T>())); }
+    Handle handle(Id id) const { return s_->handle(id); }
+    template <class T> uint64_t set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }
+    template <class T> uint64_t add(Handle h) { return set_raw(h, type<T>(), nullptr); }
+    template <class T> uint64_t remove(Handle h) { return remove_raw(h, type<T>()); }
+    template <class T> bool has(Handle h) { return s_->has(h, type<T>()); }
     template <class T> const T* get(Handle h) { return static_cast<const T*>(s_->get(h, type<T>())); }
-    template <class T> std::optional<T> read(Id id) {
-        const T* p = get<T>(id);
+    template <class T> std::optional<T> read(Handle h) {
+        const T* p = get<T>(h);
         return p ? std::optional<T>(*p) : std::nullopt;
     }
-    template <class T> Mut<T> write(Id id);
-    uint64_t set_raw(Id id, TypeId t, const void* value);
-    uint64_t remove_raw(Id id, TypeId t);
-    void touch(Id id, TypeId t);
-    bool set_parent(Id id, Id parent);
+    template <class T> Mut<T> write(Handle h);
+    uint64_t set_raw(Handle h, TypeId t, const void* value);
+    uint64_t remove_raw(Handle h, TypeId t);
+    void touch(Handle h, TypeId t);
+    bool set_parent(Handle h, Handle parent);
 
-    // The device allowed to write id: its Authority, else the device that created it.
-    uint16_t owner(Id id);
-    bool owns(Id id) { return owner(id) == device(); }
-    // Asks for authority over id.
-    uint64_t take(Id id);
+    // The device allowed to write the element: its Authority, else the device that created it.
+    uint16_t owner(Handle h) { return owner_at(s_->slot_of(h), h.id); }
+    bool owns(Handle h) { return owner(h) == device(); }
+    // Asks for authority over the element.
+    uint64_t take(Handle h);
     // Hands an element this device owns to another device.
-    uint64_t move_to(Id id, uint16_t device);
+    uint64_t move_to(Handle h, uint16_t device);
     std::optional<RequestResult> result(uint64_t request) const;
     // The request made by the last write this device could not make itself.
     uint64_t last_request() const { return last_request_; }
@@ -273,9 +270,9 @@ public:
     void settle(uint64_t first, uint64_t last, Status st, uint64_t step);
     uint64_t next_request() const { return next_request_; }
     void resume_requests(uint64_t next) { next_request_ = std::max(next_request_, next); }
-    Id parent(Id id) const { return s_->parent(id); }
-    Kids kids(Id id) const { return s_->kids(id); }
-    template <class F> void children(Id id, F&& f) const { s_->children(id, std::forward<F>(f)); }
+    Id parent(Handle h) const { return s_->parent(h); }
+    Kids kids(Handle h) const { return s_->kids(h); }
+    template <class F> void children(Handle h, F&& f) const { s_->children(h, std::forward<F>(f)); }
     Id copy(Id id);
     Id copy(Id id, Id parent);
 
@@ -381,14 +378,16 @@ private:
         ReqOp op;
     };
 
-    TypeId resolve(uint32_t slot, TypeDesc (*describe_fn)());
-    void remember(uint32_t slot, TypeDesc (*describe_fn)(), TypeId t);
-    TypeId placeholder(uint32_t slot) const { return kUnboundBase + slot; }
+    TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
+    void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
+    TypeId placeholder(uint32_t key) const { return kUnboundBase + key; }
     bool dead(TypeId t) const { return t < s_->types.n && (s_->types[t].flags & kTypeDead); }
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     TypeId authority_type();
-    bool may_write(Id id, TypeId t);
+    bool may_write(Handle h, TypeId t) { return may_write_at(s_->slot_of(h), h.id, t); }
+    bool may_write_at(uint32_t slot, Id id, TypeId t);
+    uint16_t owner_at(uint32_t slot, Id id);
     Request& queue_request(ReqOp op, Id target, TypeId type, Id parent = {}, uint16_t device = 0);
     Request& pending_set(Id id, TypeId t);
     void apply_commands();
@@ -400,7 +399,7 @@ private:
     Arena* owned_arena_ = nullptr;
     std::unique_ptr<Payloads> payloads_;
     TypeId t_parent_gone_ = kNoType;
-    std::vector<TypeId> slots_;
+    std::vector<TypeId> type_cache_;
     std::vector<TypeDesc (*)()> describers_;
     uint64_t board_step_ = 0;
     std::atomic<uint64_t> durable_{~uint64_t(0)};
@@ -442,37 +441,43 @@ template <class T> TypeDesc describe_registered() {
 }
 
 template <class T> TypeId World::type() {
-    uint32_t slot = detail::type_slot<T>();
-    if (DV_LIKELY(slot < slots_.size() && slots_[slot] != kNoType)) return slots_[slot];
-    return resolve(slot, &describe_registered<T>);
+    uint32_t key = detail::type_key<T>();
+    if (DV_LIKELY(key < type_cache_.size() && type_cache_[key] != kNoType)) return type_cache_[key];
+    return resolve(key, &describe_registered<T>);
 }
 
 template <class T> TypeId World::component(Storage storage, uint32_t flags) {
     TypeDesc d = describe<T>({}, storage);
     d.flags |= flags;
-    uint32_t slot = detail::type_slot<T>();
-    remember(slot, &describe_registered<T>, component(d));
-    return slots_[slot];
+    uint32_t key = detail::type_key<T>();
+    remember(key, &describe_registered<T>, component(d));
+    return type_cache_[key];
 }
 
-template <class T> Mut<T> World::write(Id id) {
+// One lookup: the element's slot finds its owner, its row and its pool entry.
+template <class T> Mut<T> World::write(Handle h) {
     TypeId t = type<T>();
-    if (DV_UNLIKELY(!may_write(id, t))) {
-        Request& q = pending_set(id, t);
+    uint32_t s = s_->slot_of(h);
+    if (DV_UNLIKELY(!may_write_at(s, h.id, t))) {
+        Request& q = pending_set(h.id, t);
         last_request_ = q.id;
         return Mut<T>(reinterpret_cast<T*>(q.value.data()), scratch_bits_, scratch_summary_, 0, &q.written, nullptr, &scratch_any_);
     }
-    Loc* r = s_->loc(id);
-    DV_CHECK(r && r->table && s_->has(id, t), "write: element has no %s", t < s_->meta.n ? s_->type(t).name.p : "unbound type");
+    const char* name = t < s_->meta.n ? s_->type(t).name.p : "unbound type";
+    DV_CHECK(s && t < s_->meta.n, "write: element has no %s", name);
     const TypeMeta m = s_->meta[t];
     if (m.pool >= 0) {
         Pool& p = s_->pools[m.pool];
-        int32_t slot = s_->pool_index(p, id);
-        return Mut<T>(reinterpret_cast<T*>(p.data + size_t(slot) * p.elem), p.dirty, p.summary, uint32_t(slot), &p.dirty_flag, nullptr, &s_->any_dirty);
+        int32_t at = s_->pool_index_at(p, s);
+        DV_CHECK(at >= 0, "write: element has no %s", name);
+        return Mut<T>(reinterpret_cast<T*>(p.data + size_t(at) * p.elem), p.dirty, p.summary, uint32_t(at), &p.dirty_flag, nullptr, &s_->any_dirty);
     }
-    Table& tb = s_->tables[r->table];
-    Column& c = tb.cols[s_->col_index[size_t(r->table) * s_->stride + t]];
-    return Mut<T>(reinterpret_cast<T*>(c.data + size_t(r->row) * c.elem), c.dirty, c.summary, r->row, &c.dirty_flag, &tb.dirty_flag, &s_->any_dirty);
+    const Loc& r = s_->loc_at(s);
+    int16_t ci = s_->col_index[size_t(r.table) * s_->stride + t];
+    DV_CHECK(ci >= 0, "write: element has no %s", name);
+    Table& tb = s_->tables[r.table];
+    Column& c = tb.cols[ci];
+    return Mut<T>(reinterpret_cast<T*>(c.data + size_t(r.row) * c.elem), c.dirty, c.summary, r.row, &c.dirty_flag, &tb.dirty_flag, &s_->any_dirty);
 }
 
 template <class... Ts> Query<Ts...> World::query() {
@@ -568,7 +573,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
         if constexpr (kWrites)
             if (!own.owns(s, e, es)) return;
         std::array<std::byte*, N> ptr{};
-        std::array<int32_t, N> slot{};
+        std::array<int32_t, N> at{};
         if (check_sparse) {
             for (TypeId t : sparse_excl_)
                 if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], es)) return;
@@ -578,10 +583,10 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                 ptr[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
                 continue;
             }
-            int32_t sl = s.pool_index_at(*pools[k], es);
-            if (sl < 0) return;
-            slot[k] = sl;
-            ptr[k] = pools[k]->elem ? pools[k]->data + size_t(sl) * pools[k]->elem : tag;
+            int32_t i = s.pool_index_at(*pools[k], es);
+            if (i < 0) return;
+            at[k] = i;
+            ptr[k] = pools[k]->elem ? pools[k]->data + size_t(i) * pools[k]->elem : tag;
         }
         [&]<size_t... I>(std::index_sequence<I...>) {
             if constexpr (Tracked) {
@@ -591,7 +596,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                         return static_cast<const T&>(*reinterpret_cast<T*>(ptr[K]));
                     } else if (sparse_[K]) {
                         Pool* p = pools[K];
-                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), p->dirty, p->summary, uint32_t(slot[K]), &p->dirty_flag, nullptr, &s.any_dirty);
+                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), p->dirty, p->summary, uint32_t(at[K]), &p->dirty_flag, nullptr, &s.any_dirty);
                     } else {
                         Column* c = cols[K];
                         return Mut<T>(reinterpret_cast<T*>(ptr[K]), c->dirty, c->summary, row, &c->dirty_flag, &tb.dirty_flag, &s.any_dirty);
@@ -603,7 +608,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                 for (size_t k = 0; k < N; ++k) {
                     if (!writable[k]) continue;
                     if (sparse_[k] && pools[k]->elem) {
-                        mark_bit(pools[k]->dirty, pools[k]->summary, uint32_t(slot[k]));
+                        mark_bit(pools[k]->dirty, pools[k]->summary, uint32_t(at[k]));
                         pools[k]->dirty_flag = 1;
                         s.any_dirty = 1;
                     } else if (!sparse_[k] && (check_sparse || kWrites) && cols[k]->elem) {

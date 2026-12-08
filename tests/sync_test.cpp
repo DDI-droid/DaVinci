@@ -10,6 +10,7 @@
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
+#include "test_world.hpp"
 
 using namespace dv;
 using namespace dv::sync;
@@ -41,7 +42,7 @@ struct Device {
 };
 
 struct Rig {
-    std::unique_ptr<World> node = World::create(0, size_t(1) << 30);
+    std::unique_ptr<World> node = test_world(0, size_t(1) << 30);
     std::unique_ptr<Server> server;
     std::vector<Device> ipads;
     Timing timing;
@@ -56,7 +57,7 @@ struct Rig {
     }
     void add() {
         Device d;
-        d.world = World::create(0, size_t(1) << 30);
+        d.world = test_world(0, size_t(1) << 30);
         d.client = std::make_unique<Client>(*d.world, 1000 + uint64_t(ipads.size()), timing);
         ipads.push_back(std::move(d));
         connect(int(ipads.size()) - 1);
@@ -84,7 +85,7 @@ TEST_CASE("sync: iPads join, get device numbers, viewers, and the board") {
     rig.node->set(early, st::Ball{{1, 2}});
     rig.run(1);
     Device d;
-    d.world = World::create(0, size_t(1) << 30);
+    d.world = test_world(0, size_t(1) << 30);
     d.client = std::make_unique<Client>(*d.world, 7, rig.timing);
     rig.ipads.push_back(std::move(d));
     rig.connect(0);
@@ -310,14 +311,14 @@ TEST_CASE("sync: bulk column writes on the node reach the iPads") {
 }
 
 TEST_CASE("sync: an iPad joins over TCP") {
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 1, Timing{60, 2, 2});
     node->component<st::Ball>(Storage::Table);
     Id ball = node->create();
     node->set(ball, st::Ball{{4, 2}});
     auto listener = TcpListener::listen(0);
     REQUIRE(listener);
-    auto ipad = World::create(0, size_t(1) << 30);
+    auto ipad = test_world(0, size_t(1) << 30);
     Client client(*ipad, 99, Timing{60, 2, 2});
     auto link = tcp_connect("127.0.0.1", listener->port());
     REQUIRE(link);
@@ -371,7 +372,7 @@ TEST_CASE("sync: a relaunched iPad never hands out an id it used before") {
     rig.ip(0).destroy(last);
     rig.run(4);
     rig.ipads[0].client.reset();
-    rig.ipads[0].world = World::create(0, size_t(1) << 30);
+    rig.ipads[0].world = test_world(0, size_t(1) << 30);
     rig.ipads[0].client = std::make_unique<Client>(*rig.ipads[0].world, 1000, rig.timing);
     rig.connect(0);
     rig.run(6);

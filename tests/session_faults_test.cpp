@@ -143,7 +143,7 @@ TEST_CASE("faults: an iPad back without its session file numbers on from what th
     saver->flush();
     rig.run(4);
     rig.ipads[0].client.reset();
-    rig.ipads[0].world = World::create(0, size_t(1) << 30);
+    rig.ipads[0].world = test_world(0, size_t(1) << 30);
     rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing);
     rig.connect(0);
     rig.run(6);
@@ -224,7 +224,7 @@ TEST_CASE("faults: an older session file never replays what the node applied, an
 }
 
 TEST_CASE("faults: the old link's last batch, applied in the step the new Hello arrives, is counted in its Welcome") {
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 1, Timing{60, 2, 2});
     register_types(*node);
     auto batch = [&](sync::Link& l, uint64_t epoch, uint64_t seq, Id id) {
@@ -255,7 +255,7 @@ TEST_CASE("faults: the old link's last batch, applied in the step the new Hello 
 }
 
 TEST_CASE("faults: frames a peer should never send are refused, and the node keeps running") {
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Timing t{60, 2, 2};
     t.chunk_bytes = 1024;
     t.max_payload = 1 << 20;
@@ -432,12 +432,12 @@ TEST_CASE("faults: live values go rounded between exact sends, and the exact val
 
 TEST_CASE("faults: a slow reader never makes the node queue a payload without bound, and later changes still arrive") {
     Timing t{60, 2, 100000};
-    auto node = World::create(0, size_t(1) << 30);
+    auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 7, t);
     register_types(*node);
     auto listener = TcpListener::listen(0);
     REQUIRE(listener);
-    auto pad = World::create(0, size_t(1) << 30);
+    auto pad = test_world(0, size_t(1) << 30);
     Client client(*pad, 91, t);
     client.connect(tcp_connect("127.0.0.1", listener->port()));
     auto pump_until = [&](auto done, bool pad_reads) {

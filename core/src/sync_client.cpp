@@ -295,7 +295,7 @@ void Client::on_welcome(Reader& r) {
     uint64_t next = r.u64();
     session_.epoch = r.u64();
     uint64_t applied = r.u64(), msgs_applied = r.u64(), batches_saved = r.u64(), msgs_saved = r.u64();
-    if (s_.device != device && s_.live) {
+    if (s_.device != device && s_.index.live) {
         w_.report("sync: this world holds elements of device %u but the node paired it as %u; it cannot join", s_.device, device);
         session_.refused = true;
         disconnect();
