@@ -240,7 +240,7 @@ Decided 2026-12-08 and written into the doc:
   are MADV_DONTNEED on Linux private memory and MADV_REMOVE on the shared arena. Apple gets MADV_FREE_REUSABLE,
   then MADV_FREE_REUSE before reuse. After a peak, the page directory, the free-slot bitmap and the tables' change
   bits stay, about 1 bit per slot or row. A board that shrinks by scattered deletes keeps the pages its survivors
-  sit on, and lowest-first reuse packs them as new elements arrive. Built 2026-12-08 (a37cc9a, 776f667, 947a466).
+  sit on, and lowest-first reuse packs them as new elements arrive. Built 2026-12-08 (11bdba4, 736f289, 0c28d4c).
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
