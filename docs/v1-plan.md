@@ -57,8 +57,40 @@ Decided 2026-12-08 and written into the doc:
   every iPad holds the coarsest levels.
 - Id lookup: the node uses dense per-device tables (two hops); an iPad uses a hash table keyed by id, so its memory
   follows what it holds. To measure on the node machine and an iPad: lookup cost of both.
-- A stroke stores only its outline, as the doc says; pen samples are not kept. Revisit if partial erasing or
-  restyling with another brush becomes a feature.
+- Ink keeps its pen samples (reverses the outline-only decision; doc rev 150, Rendering, Strokes). The outline
+  stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
+  second payload hash on the stroke, never pushed, fetched only when code asks. Restyling or erasing reshapes
+  from samples and stores a new outline. Live strokes grow by appending to the stroke (no chunk child elements).
+  Cost about 0.2–4 GB of node disk per million strokes, nothing on the iPad link. Encoding chosen by measurement.
+- Compiled library types are fixed per app build; agents extend ready-made elements by adding components and
+  never reshape library types (doc rev 150, Ready-made elements).
+- Proven refinements from the four surveys, all adopted (doc rev 150; details and sources in the scratchpad
+  survey-*.md files):
+  - Sync (Time and order, "Sending"): one pipeline per element (rate, priority that grows while waiting, per-frame
+    budget; live is a high rate on a lossy lane, quantized only there); values carry their step, older never
+    overwrites newer; per-viewer step cursor as the main catch-up, additive cell hashes as the backstop; resend
+    messages only, never superseded state; outbox keeps the latest per element and component; dedupe by
+    per-device high-water mark; session epoch; lanes (input, messages, live, bulk); a cap on one link's share of
+    a step; fixed arrays sent by used count; an append op for list fields; hint-then-pull payloads; held sets
+    are cells in range plus a list of exceptions.
+  - Authority (Time and order): the node is the board's home (saved copy, arbitrates moves); move deadlines, a
+    timed-out or orphaned move completes from the node's copy at the old owner's last acknowledged write; group
+    takes and moves, all or none; ownership modes (fixed, takeover, request, locked) as library policies;
+    requests carry their base version and an optional deadline (expiry ends refused); optional request preview;
+    prediction resets and replays the iPad's inputs, smoothing only the drawing; hit tests against a code-set
+    history of placements.
+  - Saving (Saving and recovery): per-component save rate; snapshots triggered by journal size; CRC32C per
+    record, load stops at the first failing record; group commit; fsync results and directory fsync checked,
+    disk errors stop saving; step index for history; payload reference lists per snapshot and closed journal;
+    BLAKE3 before the networking phase; large payloads in blocks, images and meshes per level of detail.
+  - Types (Identity and structure; Changing a component's shape): registry-assigned field numbers with declared
+    renames; conversion one version at a time; automatic conversion only when nothing is lost (widening);
+    writes in an older layout keep current values for missing fields; namespaced type names.
+  - Store (The world, store paragraph): no unmarked write path; tables grow without copying whole columns; the
+    agent process maps the store first or starts by fork; arm64 address bits checked at start. (Sparse
+    membership keyed by slot goes with the ids decision.)
+  - Text (Rendering): runs by script and direction, bidi and UAX #14 line breaking before M6's Noto work; a
+    layout version; glyphs drawn by DaVinci's renderer on both devices; COLRv1 colour emoji.
 
 Done in the working tree (audit items): two-hop record lookup; ids and device numbers never reused, saved; parent
 gone event with a replaceable default; one payload store per world, refcounts rebuilt on load, sweep over
@@ -150,14 +182,27 @@ Open:
 - Ownership filtering cost: writing queries check the Authority pool per row whenever any element carries
   Authority (always, once viewers exist). Needs a per-table answer (see the store survey) so owned tables keep
   whole-column speed.
-- Waiting on the user (after the ids/store survey): what happens when compiled code registers an older layout
-  of a type the agent reshaped (e.g. ink::Stroke on restart). Interim: the clash is reported, the old layout
-  is not bound.
+
+Survey outcomes (all four in, 2026-12-08). Nothing in the design needs replacing except as marked.
+User's answers (2026-12-08): ids, measure the candidates and build the winner; ink, keep samples and find the best
+encoding and streaming by experiment; stale writes, explained (live = the components in the element's LiveSync list,
+declared by code, not measured), awaiting the user's OK; library types, agreed; refinements, all adopted. The
+node is the board's home: it holds the saved copy and completes timed-out moves from it.
+Measurements run on CI runners (Linux x86, Apple-silicon macOS) and later the node machine, never the laptop.
+Ink, library types and the refinements are in Decided above (doc rev 150). Still open from the surveys:
+- Ids (being measured): keep permanent ids; replace the dense table (and the approved dense/hash switch) with
+  recycled local slots in fixed pages plus one permanent-id-to-slot hash, on node and iPad (flecs, Bevy, Unity,
+  Mass; Unreal NetGUID map); sparse membership keyed by slot. The experiment fork measures the candidates on CI,
+  writes the winner into the doc's Ids paragraph, then it is built.
+- Ink sample encoding and live-stroke carrier (being measured): the doc says "chosen by measurement".
+- Stale writes (awaiting the user's OK): latest-value (live) data is refused; other stale writes are forwarded
+  as requests, merged per component. "Live" means the components listed in the element's LiveSync, declared by
+  code, not measured. The doc still says stale writes become requests (code can set a board to drop them).
 
 Surveys (2026-12-08): every decision is checked against deployed systems before it is built or kept.
 Results land in the session scratchpad as survey-ids-store.md, survey-sync.md, survey-authority.md and
-survey-saving-ink.md; adopted changes go to the user, then the design doc, then code. The sync rebuild waits
-for the sync and authority surveys.
+survey-saving-ink.md; adopted changes go to the user, then the design doc, then code. All four are in and
+adopted into the doc (rev 150); the sync rebuild builds them.
 - [ ] **M5 Board streaming.** Cells in a pyramid of levels, stand-ins for coarse levels, load and keep radii, prediction, per-frame budgets, never blank, disk cache by hash. Simulated pan and zoom over 1M strokes. The join is streamed nearest first, so a large board never hits the dev link's 64 MB send limit.
 - [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Text: fallback between fonts, Noto fonts for scripts Inter lacks, colour emoji. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
