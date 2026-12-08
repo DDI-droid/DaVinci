@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstring>
 
 extern char** environ;
@@ -19,6 +20,7 @@ namespace {
 
 // Handed descriptors are first copied above this, so moving one into place never overwrites another.
 constexpr int kStagingFd = 64;
+constexpr uint64_t kNsPerMs = 1000000;
 
 int open_pidfd(pid_t pid) { return int(syscall(SYS_pidfd_open, pid, 0)); }
 
@@ -101,6 +103,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
     }
     std::vector<std::string> args = {settings_.program, "--world", world_arg(world_.place()), "--parent", std::to_string(getpid())};
     if (!settings_.engine.empty()) args.insert(args.end(), {"--engine", settings_.engine});
+    if (settings_.core_dumps) args.push_back("--core-dumps");
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
@@ -113,13 +116,16 @@ std::unique_ptr<Host::Process> Host::spawn() {
     ++starts_;
     if (rc != 0) {
         p->pid = 0;
-        if (on_crash) on_crash(Crash{0, 0, false, false, "cannot start " + settings_.program + ": " + std::strerror(rc)});
+        Crash c;
+        c.what = "cannot start " + settings_.program + ": " + std::strerror(rc);
+        notice(c.what);
+        if (on_crash) on_crash(c);
         return nullptr;
     }
     p->pidfd = open_pidfd(p->pid);
     DV_CHECK(p->pidfd >= 0, "agent: pidfd_open failed (%s)", std::strerror(errno));
     p->started = Clock::now();
-    p->writer.add(uint32_t(Msg::Load), encode(LoadRequest{session_}));
+    p->writer.add(uint32_t(Msg::Load), encode(LoadRequest{session_.snippets}));
     p->writer.flush(p->control);
     return p;
 }
@@ -133,8 +139,9 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
         }
         CompileResult r;
         if (f.kind != uint32_t(Msg::Compiled) || !decode(f.body, r) || sent_.empty() || sent_.front().id != r.id) continue;
-        if (r.ok) session_.push_back(std::move(sent_.front().source));
+        if (r.ok) session_.snippets.push_back(std::move(sent_.front().source));
         sent_.pop_front();
+        if (r.ok) session_changed();
         if (on_compiled) on_compiled(r);
     }
 }
@@ -157,7 +164,7 @@ void Host::poll() {
             state_ = AgentState::Attached;
             if (on_loaded) on_loaded(now_->loaded);
         }
-        if (!open || !now_->alive()) ended(false);
+        if (!open || !now_->alive()) ended(false, false);
     }
     if (next_) {
         bool open = next_->pump();
@@ -180,7 +187,29 @@ std::span<std::byte> Host::message() { return now_->turns->message(); }
 
 uint32_t Host::answer_kind() const { return now_->turns->answer_kind(); }
 
-std::span<const std::byte> Host::answer() const { return now_->turns->answer(); }
+std::span<const std::byte> Host::answer() const {
+    if (in_parts_) return whole_answer_;
+    return now_->turns->answer();
+}
+
+bool Host::disabled(uint64_t behavior) const {
+    return std::find(session_.disabled.begin(), session_.disabled.end(), behavior) != session_.disabled.end();
+}
+
+StatusReport Host::look() {
+    StatusReport s{uint8_t(state_), pid(), starts_, session_, {notices_.begin(), notices_.end()}};
+    notices_.clear();
+    return s;
+}
+
+void Host::notice(std::string text) {
+    notices_.push_back(std::move(text));
+    while (notices_.size() > settings_.notices_kept) notices_.pop_front();
+}
+
+void Host::session_changed() {
+    if (on_session) on_session(session_);
+}
 
 // A new running process: the one it replaces is killed, and compiles held for it go out.
 void Host::become_running(std::unique_ptr<Process> p) {
@@ -198,11 +227,23 @@ void Host::send_held() {
     }
 }
 
+Waited Host::turn(Process& p, uint32_t kind, size_t bytes) { return p.turns->call(kind, bytes, [&p] { return p.alive(); }); }
+
 Waited Host::call(uint32_t kind, size_t bytes) {
     DV_CHECK(attached(), "agent: a turn needs an attached agent process");
     Process& p = *now_;
-    Waited w = p.turns->call(kind, bytes, [&p] { return p.alive(); });
-    if (w == Waited::Gone) ended(true);
+    Waited w = turn(p, kind, bytes);
+    in_parts_ = w == Waited::Answered && p.turns->answer_continues();
+    if (in_parts_) {
+        std::span<const std::byte> first = p.turns->answer();
+        whole_answer_.assign(first.begin(), first.end());
+        while (w == Waited::Answered && p.turns->answer_continues()) {
+            w = turn(p, kContinueCall, 0);
+            std::span<const std::byte> part = p.turns->answer();
+            if (w == Waited::Answered) whole_answer_.insert(whole_answer_.end(), part.begin(), part.end());
+        }
+    }
+    if (w != Waited::Answered) w = ended(true, w == Waited::Overdue) ? Waited::Overdue : Waited::Gone;
     return w;
 }
 
@@ -223,27 +264,32 @@ void Host::retire() {
     if (now_) retiring_ = true;
 }
 
-// Snippets in flight when a process dies may have killed it, so they fail rather than go again.
-void Host::ended(bool in_turn) {
+// Snippets in flight when a process dies may have killed it, so they fail rather than go again. True when overdue.
+bool Host::ended(bool in_turn, bool overdue) {
     Crash c;
     c.in_turn = in_turn;
     c.running = now_->turns->running();
     Clock::time_point started = now_->started;
     c.status = now_->end();
-    c.what = describe(c.status);
+    // A process that died of its own signal crashed, even if the deadline came while it was still dying.
+    c.overdue = overdue && WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL;
+    c.what = c.overdue ? "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended"
+                       : describe(c.status);
     now_.reset();
     for (const Pending& p : sent_)
         if (on_compiled) on_compiled(CompileResult{p.id, false, "the agent process ended before this compiled: " + c.what + "\n"});
     sent_.clear();
     if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
+    blame(c);
     if (on_crash) on_crash(c);
     if (next_) {
         become_running(std::move(next_));
-        return;
+        return c.overdue;
     }
     restart_at_ = Clock::now() + restart_delay();
     ++crashes_in_a_row_;
     state_ = AgentState::Waiting;
+    return c.overdue;
 }
 
 void Host::successor_ended() {
@@ -255,7 +301,25 @@ void Host::successor_ended() {
     next_.reset();
     retiring_ = false;
     send_held();
+    blame(c);
     if (on_crash) on_crash(c);
+}
+
+// Never restart into the same failure: the behavior that was running is disabled, a snippet that crashed loading is dropped.
+void Host::blame(const Crash& c) {
+    notice("the agent process " + c.what);
+    if (c.running & kLoadingSnippet) {
+        size_t i = size_t(c.running & ~kLoadingSnippet);
+        if (i >= session_.snippets.size()) return;
+        notice("snippet " + std::to_string(i + 1) + " left the session: the agent process ended while loading it:\n" + session_.snippets[i]);
+        session_.snippets.erase(session_.snippets.begin() + ptrdiff_t(i));
+        session_changed();
+        return;
+    }
+    if (!c.running || disabled(c.running)) return;
+    session_.disabled.push_back(c.running);
+    notice("behavior " + std::to_string(c.running) + " is disabled: the agent process ended while it ran");
+    session_changed();
 }
 
 std::chrono::milliseconds Host::restart_delay() const {

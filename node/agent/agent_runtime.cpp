@@ -4,9 +4,11 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include "agent/wire.hpp"
@@ -31,6 +33,8 @@ AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc,
     // The process goes when the main process does, even if it died before this line.
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (getppid() != args_.parent) quit("the main process is gone");
+    // A crash in agent code is an expected event; a core dump of a process holding Clang delays its restart by seconds.
+    if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);
     turns_ = Turns::map(kTurnsFd, &error);
     if (!turns_) quit("%s", error.c_str());
 }
@@ -47,13 +51,23 @@ void AgentRuntime::serve() {
         std::span<const std::byte> req = turns_->request();
         call.assign(req.begin(), req.end());
         auto it = handlers_.find(kind);
-        if (it == handlers_.end()) {
-            turns_->reply(kUnknownCall, 0);
-            continue;
-        }
-        auto [answer_kind, bytes] = it->second(call, turns_->message());
+        Answer a = it == handlers_.end() ? Answer{} : it->second(call);
         turns_->set_running(0);
-        turns_->reply(answer_kind, bytes);
+        reply(a);
+    }
+}
+
+// An answer bigger than one message goes in parts, each fetched by the main process with kContinueCall.
+void AgentRuntime::reply(const Answer& a) {
+    size_t at = 0;
+    for (;;) {
+        size_t n = std::min(a.bytes.size() - at, turns_->capacity());
+        std::memcpy(turns_->message().data(), a.bytes.data() + at, n);
+        at += n;
+        bool continues = at < a.bytes.size();
+        turns_->reply(a.kind, n, continues);
+        if (!continues) return;
+        if (turns_->next() != kContinueCall) quit("the main process stopped reading an answer in parts");
     }
 }
 

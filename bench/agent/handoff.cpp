@@ -55,11 +55,11 @@ float read_back(World& w, uint32_t rows) {
 
 [[noreturn]] void run_as_agent(int argc, char** argv) {
     run_agent_process(argc, argv, [](AgentRuntime& rt) {
-        rt.on(kEmpty, [](auto, auto) { return std::pair<uint32_t, size_t>{kEmpty, 0}; });
-        rt.on(kMove, [&rt](std::span<const std::byte> call, auto) {
+        rt.on(kEmpty, [](auto) { return Answer{kEmpty, {}}; });
+        rt.on(kMove, [&rt](std::span<const std::byte> call) {
             Reader r(call.data(), call.size());
             move(rt.world(), r.u32());
-            return std::pair<uint32_t, size_t>{kMove, 0};
+            return Answer{kMove, {}};
         });
     });
 }

@@ -6,6 +6,7 @@
 #include <span>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "agent/protocol.hpp"
 #include "agent/shared_world.hpp"
@@ -13,8 +14,11 @@
 
 namespace dv::agent {
 
-// The answer to a call nothing here handles.
-constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
+// A turn's answer, of any size: what does not fit one message goes in parts.
+struct Answer {
+    uint32_t kind = kUnknownCall;
+    std::vector<std::byte> bytes;
+};
 
 // Inside the board's agent process: the shared world, mapped before anything else, and the turns it answers.
 class AgentRuntime {
@@ -27,18 +31,17 @@ public:
     int control() const { return kControlFd; }
     const AgentArgs& args() const { return args_; }
 
-    // Writes its answer into `answer` and returns the answer's kind and length.
-    using Handler = std::function<std::pair<uint32_t, size_t>(std::span<const std::byte> call, std::span<std::byte> answer)>;
+    using Handler = std::function<Answer(std::span<const std::byte> call)>;
     void on(uint32_t kind, Handler h) { handlers_[kind] = std::move(h); }
 
     // A control frame to the main process; safe from any thread.
     bool send(uint32_t kind, std::span<const std::byte> body);
-    // The session is loaded: the main process may start handing turns.
-    bool ready() { return send(uint32_t(Msg::Ready), {}); }
     // Answers turns until the main process kills this process or goes away.
     [[noreturn]] void serve();
 
 private:
+    void reply(const Answer& a);
+
     AgentArgs args_;
     std::unique_ptr<SharedWorld> world_;
     std::unique_ptr<Turns> turns_;

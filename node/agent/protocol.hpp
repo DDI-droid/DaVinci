@@ -17,12 +17,16 @@ enum class Msg : uint32_t {
     Compiled = 2,
     // Node to the CLI: a fresh session has taken over. Carries its LoadResult.
     Retired = 3,
+    // Node to the CLI: the agent process's state and what happened since the last look. Carries a StatusReport.
+    Report = 4,
     // Main, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
     Load = 16,
     // Main, and the CLI to the node: C++ to compile into the board's session. Carries a CompileRequest.
     Compile = 17,
     // CLI: retire the session for a fresh one. Empty.
     Retire = 18,
+    // CLI: how is the board's agent process. Empty.
+    Ask = 19,
 };
 
 // The Clang CLI's socket, in the board's directory.
@@ -30,6 +34,26 @@ constexpr const char* kCliSocketName = "agent.sock";
 
 // What a new agent process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
 constexpr uint64_t kLoadingSnippet = uint64_t(1) << 63;
+
+// Turn kinds every agent process knows: the answer to a call nothing handles, and the call for an answer's next part.
+constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
+constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
+
+// What the board's agent session is: the snippets that compiled, in order, and the behaviors disabled after a crash.
+struct SessionState {
+    std::vector<std::string> snippets;
+    std::vector<uint64_t> disabled;
+    bool operator==(const SessionState&) const = default;
+};
+
+// The agent process's state for the harness, and what happened to it since the harness last asked.
+struct StatusReport {
+    uint8_t state = 0;
+    int32_t pid = 0;
+    uint64_t starts = 0;
+    SessionState session;
+    std::vector<std::string> notices;
+};
 
 struct LoadRequest {
     std::vector<std::string> sources;
@@ -57,10 +81,12 @@ std::vector<std::byte> encode(const LoadRequest& m);
 std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
 std::vector<std::byte> encode(const CompileResult& m);
+std::vector<std::byte> encode(const StatusReport& m);
 bool decode(std::span<const std::byte> b, LoadRequest& m);
 bool decode(std::span<const std::byte> b, LoadResult& m);
 bool decode(std::span<const std::byte> b, CompileRequest& m);
 bool decode(std::span<const std::byte> b, CompileResult& m);
+bool decode(std::span<const std::byte> b, StatusReport& m);
 
 // The descriptors the agent process starts with, in this order from kFirstFd.
 enum : int { kFirstFd = 3, kWorldFd = kFirstFd, kTurnsFd, kControlFd, kHandedFds = 3 };
@@ -71,6 +97,8 @@ struct AgentArgs {
     pid_t parent = 0;
     // The Clang engine library; empty means the one beside the agent executable.
     std::string engine;
+    // Leave crashes to the system's core dumps; otherwise the process dies at once and is restarted at once.
+    bool core_dumps = false;
     // A failed parse names the argument.
     std::string error;
 };

@@ -1,9 +1,8 @@
-// The agent process the tests start: a real one, plus calls that write the world, crash or sleep on demand.
+// The agent process the tests start: a real one, plus calls that write the world, crash, sleep or answer big on demand.
 #include "test_agent.hpp"
 
 #include <chrono>
 #include <cstdlib>
-#include <cstring>
 #include <thread>
 
 #include "agent/agent_process.hpp"
@@ -14,29 +13,34 @@ using namespace dv::agent;
 
 namespace {
 
-std::pair<uint32_t, size_t> echo(std::span<const std::byte> call, std::span<std::byte> answer) {
-    std::memcpy(answer.data(), call.data(), call.size());
-    return {agent_test::kEcho, call.size()};
-}
+Answer echo(std::span<const std::byte> call) { return {agent_test::kEcho, {call.begin(), call.end()}}; }
 
-std::pair<uint32_t, size_t> write_counter(AgentRuntime& rt, std::span<const std::byte> call) {
+Answer write_counter(AgentRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     Id id = r.id();
     uint64_t value = r.u64();
     rt.world().write<agent_test::Counter>(id)->value = value;
-    return {agent_test::kWrite, 0};
+    return {agent_test::kWrite, {}};
 }
 
-std::pair<uint32_t, size_t> crash(AgentRuntime& rt, std::span<const std::byte> call) {
+Answer crash(AgentRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     rt.turns().set_running(r.u64());
     std::abort();
 }
 
-std::pair<uint32_t, size_t> sleep_then_answer(std::span<const std::byte> call) {
+Answer sleep_then_answer(AgentRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
+    rt.turns().set_running(r.u64());
     std::this_thread::sleep_for(std::chrono::milliseconds(r.u32()));
-    return {agent_test::kSleep, 0};
+    return {agent_test::kSleep, {}};
+}
+
+Answer big(std::span<const std::byte> call) {
+    Reader r(call.data(), call.size());
+    Answer a{agent_test::kBig, std::vector<std::byte>(size_t(r.u64()))};
+    for (size_t i = 0; i < a.bytes.size(); ++i) a.bytes[i] = std::byte(i % agent_test::kPattern);
+    return a;
 }
 
 } // namespace
@@ -44,8 +48,9 @@ std::pair<uint32_t, size_t> sleep_then_answer(std::span<const std::byte> call) {
 int main(int argc, char** argv) {
     run_agent_process(argc, argv, [](AgentRuntime& rt) {
         rt.on(agent_test::kEcho, echo);
-        rt.on(agent_test::kWrite, [&rt](auto call, auto) { return write_counter(rt, call); });
-        rt.on(agent_test::kCrash, [&rt](auto call, auto) { return crash(rt, call); });
-        rt.on(agent_test::kSleep, [](auto call, auto) { return sleep_then_answer(call); });
+        rt.on(agent_test::kWrite, [&rt](auto call) { return write_counter(rt, call); });
+        rt.on(agent_test::kCrash, [&rt](auto call) { return crash(rt, call); });
+        rt.on(agent_test::kSleep, [&rt](auto call) { return sleep_then_answer(rt, call); });
+        rt.on(agent_test::kBig, big);
     });
 }

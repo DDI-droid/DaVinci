@@ -4,7 +4,6 @@
 #include <deque>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -34,6 +33,10 @@ struct HostSettings {
     size_t turn_bytes = size_t(64) << 20;
     WaitSettings wait;
     RestartSettings restart;
+    // Notices kept for the harness between its looks; the oldest go first.
+    size_t notices_kept = 64;
+    // Agent processes leave a core dump when they crash, for debugging the node; their restart then waits for it.
+    bool core_dumps = false;
 };
 
 enum class AgentState : uint8_t { Starting, Attached, Waiting, Stopped };
@@ -43,6 +46,8 @@ struct Crash {
     int status = 0;
     uint64_t running = 0;
     bool in_turn = false;
+    // A turn ran past its deadline, so the main process ended the agent process.
+    bool overdue = false;
     // A successor that died while it loaded; the running agent process carried on.
     bool successor = false;
     std::string what;
@@ -70,25 +75,32 @@ public:
 
     // Where a turn's message is written; valid while attached.
     std::span<std::byte> message();
-    // Hands the agent a turn; Gone when it died during it, and the crash has been handled.
+    // Hands the agent a turn and takes its whole answer; on Gone or Overdue its process has ended and been handled.
     Waited call(uint32_t kind, size_t bytes);
     uint32_t answer_kind() const;
     std::span<const std::byte> answer() const;
 
     // C++ into the board's session, from `agent`; the result comes back through on_compiled. Held while retiring.
     uint64_t compile(std::string source, uint16_t agent);
-    // The snippets that compiled, in order: what every new agent process compiles before it attaches.
-    const std::vector<std::string>& session() const { return session_; }
-    void set_session(std::vector<std::string> snippets) { session_ = std::move(snippets); }
+    // What every new agent process loads before it attaches, and the behaviors it must not run.
+    const SessionState& session() const { return session_; }
+    void set_session(SessionState s) { session_ = std::move(s); }
+    // A behavior that crashed the agent process; it stays disabled until the session says otherwise.
+    bool disabled(uint64_t behavior) const;
 
     // A fresh agent process loads the session beside the running one and takes over at a step boundary.
     void retire();
     bool retiring() const { return retiring_; }
 
+    // The agent process's state, and the notices since the last look, which this takes.
+    StatusReport look();
+
     std::function<void(const CompileResult&)> on_compiled;
     // Every agent process that becomes the running one, with what its load did.
     std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;
+    // The session changed, so whoever keeps it in the world writes it again.
+    std::function<void(const SessionState&)> on_session;
 
 private:
     struct Process;
@@ -101,8 +113,12 @@ private:
     std::unique_ptr<Process> spawn();
     void read(Process& p, bool& ready, LoadResult& loaded);
     void become_running(std::unique_ptr<Process> p);
-    void ended(bool in_turn);
+    Waited turn(Process& p, uint32_t kind, size_t bytes);
+    bool ended(bool in_turn, bool overdue);
     void successor_ended();
+    void blame(const Crash& c);
+    void notice(std::string text);
+    void session_changed();
     void send_compile(const Pending& c);
     void send_held();
     std::chrono::milliseconds restart_delay() const;
@@ -112,7 +128,11 @@ private:
     AgentState state_ = AgentState::Stopped;
     std::unique_ptr<Process> now_, next_;
     bool retiring_ = false;
-    std::vector<std::string> session_;
+    SessionState session_;
+    std::deque<std::string> notices_;
+    // An answer that came in parts, put together.
+    std::vector<std::byte> whole_answer_;
+    bool in_parts_ = false;
     // Sent to the running process and not answered yet, then held while retiring, in order.
     std::deque<Pending> sent_, held_;
     uint64_t next_compile_ = 1;

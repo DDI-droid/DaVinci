@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -91,7 +92,7 @@ TEST_CASE("Clang CLI: C++ goes into the board's session, and Clang's messages co
     Run bad = n.clang("--agent 2", "int broken = no_such_name;\n");
     CHECK(exit_code(bad) == 1);
     CHECK(bad.output.find("no_such_name") != std::string::npos);
-    CHECK(n.host->session().size() == 1);
+    CHECK(n.host->session().snippets.size() == 1);
 }
 
 TEST_CASE("Clang CLI: --retire starts a fresh session with the same snippets and returns once it has taken over") {
@@ -102,6 +103,23 @@ TEST_CASE("Clang CLI: --retire starts a fresh session with the same snippets and
     CHECK(r.output.find("1 snippets loaded, 0 failed") != std::string::npos);
     CHECK(n.host->starts() == 2);
     CHECK_FALSE(n.host->retiring());
+}
+
+TEST_CASE("Clang CLI: --status tells the harness what happened to the agent process since it last looked") {
+    Node n;
+    REQUIRE(exit_code(n.clang("", "extern \"C\" int dv_seen() { return 1; }\n")) == 0);
+    kill(n.host->pid(), SIGKILL);
+    auto until = std::chrono::steady_clock::now() + kPatience;
+    while (n.host->starts() < 2 && std::chrono::steady_clock::now() < until) {
+        n.host->poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Run r = n.clang("--status");
+    CHECK_MESSAGE(exit_code(r) == 0, r.output);
+    CHECK(r.output.find("session: 1 snippets") != std::string::npos);
+    CHECK(r.output.find("notice: the agent process killed by signal 9") != std::string::npos);
+    Run again = n.clang("--status");
+    CHECK(again.output.find("notice:") == std::string::npos);
 }
 
 TEST_CASE("Clang CLI: no board session at the socket is an error, not a hang") {
