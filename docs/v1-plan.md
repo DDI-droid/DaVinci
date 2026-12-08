@@ -223,6 +223,26 @@ Done (review of c22bd79, 2026-12-08; doc rev 153):
 - Shared code: live frames, live gaps, payload prefix, resume and serve, the hash backstop, one tree walk for
   snapshot and catch-up. Every size is a Timing setting. Client state is in named structs.
 
+Done (re-review of 9e41c86 and a9ede98, and the simulation, 2026-12-08):
+- Deletes are tombstones, never inferred from a counter: the node keeps its own delete record, an iPad the deletes in
+  batches the node has not applied (the node names its applied count in every StepBegin).
+- Hello carries both counts of node messages (applied, for numbering; saved, for acknowledgements). Messages are numbered
+  when they first go out, so a restored or fresh device never reuses a number the other side applied.
+- Lanes: input, messages, live, then bulk in drained room, with the kernel's unsent bytes counted (TCP_NOTSENT_LOWAT);
+  snapshots and the backstop go through the drained budget; a step larger than the backlog goes on an empty link.
+- Snapshots resume: StepEnd carries the resume point, Hello returns it, changes since the base follow as a catch-up.
+- Presence returns to the iPad that reconnects inside the take window; a take from an away owner completes once what it
+  sent is on disk; answered or retargeted requests leave the message log.
+- Found by the simulation (`tests/simulation_test.cpp`, 200 seeds per commit, a nightly soak on GitHub):
+  changes made in publish hooks were lost; requests behind a move or on a deleted element never finished; a request
+  was decided twice across a node restart (owners now answer a repeat from their unacknowledged results, and the node
+  keeps answers that outlive its run); repair ranges dropped elements whose take was in flight; payloads arriving after
+  their reference were never saved, and a restarted node never pulled what it lacked; device numbers could be handed
+  out twice after a crash; ids and request numbers repeated after a crash (now skipped past, durably); a wiped device
+  was never asked again; requests a node applied never reached their requester; authority numbers rolled back by a
+  node restart refused the owner's writes.
+- Lane::Input waits for M7's Pencil input stream; nothing writes it yet.
+
 Still open from the doc (not built yet): the stroke's single `samples` hash, its encoding by measurement and
 append-to-stroke streaming (ink stage); additive per-viewer cell hashes (M5); move deadlines and request base
 versions (stage 2); Timing as replicated root settings (waits on the policies decision).
