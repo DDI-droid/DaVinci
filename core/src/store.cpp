@@ -245,18 +245,18 @@ void IdSlots::advance(Arena* a) {
     old_cap = 0;
 }
 
-// The next table is touched within the cap / 8 changes before the switch, so the switch never waits on the OS to
+// The next table is touched within the inserts left before the switch, so the switch never waits on the OS to
 // fault in and zero a whole table.
 void IdSlots::prepare(Arena* a) {
     if (!next) {
-        if (!cap || used * 8 < cap * kPrepareEighths) return;
+        if (!cap || used * kPrepareOf < cap * kPrepareFrom) return;
         next_cap = cap * 2;
         next = static_cast<Entry*>(a->alloc(next_cap * sizeof(Entry), 64));
         a->zero(next, next_cap * sizeof(Entry));
         touched = 0;
     }
-    uint64_t bytes = next_cap * sizeof(Entry);
-    for (uint64_t end = std::min(bytes, touched + bytes * 8 / cap); touched < end; touched += kTouchStep)
+    uint64_t bytes = next_cap * sizeof(Entry), changes_left = cap / 2 - cap * kPrepareFrom / kPrepareOf;
+    for (uint64_t end = std::min(bytes, touched + bytes / changes_left); touched < end; touched += kTouchStep)
         reinterpret_cast<volatile char*>(next)[touched] = 0;
 }
 
