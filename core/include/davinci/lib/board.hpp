@@ -22,6 +22,8 @@ struct WorldPlacement {
 };
 
 Vec3 rotate(const Quat& q, const Vec3& v);
+// In double, for positions on the board, which keep their precision far from the origin.
+Vec3d rotate_double(const Quat& q, const Vec3d& v);
 Quat multiply(const Quat& a, const Quat& b);
 // Without bounds, an element's world bounds are its world position.
 WorldPlacement compose(const WorldPlacement& parent, const Placement& local, const Bounds* bounds = nullptr);

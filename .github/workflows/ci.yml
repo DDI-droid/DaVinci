@@ -70,3 +70,41 @@ jobs:
         run: cmake --build build -j 4
       - name: Test
         run: ./build/tests/dv_tests
+
+  # The node's renderer on lavapipe (Mesa's Vulkan on the CPU), with the validation layer on: images are checked against
+  # pixels the tests work out, not stored goldens, so Mesa updates do not break them. Correctness only, never timings.
+  # The 128-bit leg runs shaders at a subgroup size of 4 instead of 8.
+  gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        vector_width: ["256", "128"]
+    env:
+      SLANG_VERSION: "2026.23.1"
+      SLANG_SHA256: "1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain, lavapipe and the validation layer
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build mesa-vulkan-drivers libvulkan-dev vulkan-validationlayers
+      - name: Slang
+        run: |
+          curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64-glibc-2.28.tar.gz"
+          echo "${SLANG_SHA256}  slang.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/slang" && tar xzf slang.tar.gz -C "$RUNNER_TEMP/slang"
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
+      - name: Build
+        run: cmake --build build --target dv_gpu_tests
+      - name: GPU tests on lavapipe
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_VULKAN_VALIDATION: "1"
+          LP_NATIVE_VECTOR_WIDTH: ${{ matrix.vector_width }}
+        run: |
+          export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
+          dpkg-query -W mesa-vulkan-drivers vulkan-validationlayers
+          ./build/tests/dv_gpu_tests

@@ -9,6 +9,7 @@ add_executable(dv_tests
   memory_test.cpp
   render_description_test.cpp
   render_shader_test.cpp
+  render_view_test.cpp
   packs_test.cpp
   review_test.cpp
   save_test.cpp
@@ -26,3 +27,12 @@ target_link_libraries(dv_tests PRIVATE dv_core dv_doctest dv_warnings)
 target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
 add_test(NAME dv_tests COMMAND dv_tests)
+
+# GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.
+if(DV_HAS_RENDER_NODE)
+  add_executable(dv_gpu_tests gpu/main.cpp gpu/render_vulkan_test.cpp)
+  target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_doctest dv_warnings)
+  target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_definitions(dv_gpu_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders")
+  add_test(NAME dv_gpu_tests COMMAND dv_gpu_tests)
+endif()

@@ -1,0 +1,534 @@
+#include "davinci/render/renderer.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+
+namespace dv::render {
+
+namespace {
+
+constexpr const char* kBytesView = "bytes";
+constexpr uint64_t kWorldDataAlign = 16;
+constexpr uint64_t kInitialUpload = 64 << 10;
+
+// A resource as one element's rendering uses it: a handle and, for data in the upload buffer, its range.
+struct Bound {
+    DeviceHandle handle = kNoHandle;
+    uint64_t offset = 0, size = 0;
+    bool staged = false;
+    uint32_t width = 0, height = 0;
+    Format format = kWorkingFormat;
+};
+
+uint32_t usage_of(ParamKind k) {
+    switch (k) {
+    case ParamKind::Uniform: return kUseUniform;
+    case ParamKind::Storage:
+    case ParamKind::StorageRW: return kUseStorage;
+    case ParamKind::Texture: return kUseSampled;
+    case ParamKind::StorageTexture: return kUseStorageTexture;
+    case ParamKind::Sampler: return 0;
+    }
+    return 0;
+}
+
+Access access_of(ParamKind k) {
+    switch (k) {
+    case ParamKind::Uniform: return Access::Uniform;
+    case ParamKind::Storage: return Access::StorageRead;
+    case ParamKind::StorageRW: return Access::StorageWrite;
+    case ParamKind::Texture: return Access::Sampled;
+    case ParamKind::StorageTexture: return Access::StorageTextureWrite;
+    case ParamKind::Sampler: return Access::Uniform;
+    }
+    return Access::Uniform;
+}
+
+bool is_world(const Resource& r, Source s) { return r.origin == Origin::World && r.world.source == s; }
+
+std::string hex(Hash128 h) {
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%016llx%016llx", (unsigned long long)h.hi, (unsigned long long)h.lo);
+    return buf;
+}
+
+std::string persistent_key(Id element, Hash128 description, std::string_view name) {
+    return std::to_string(element.v) + "/" + hex(description) + "/" + std::string(name);
+}
+
+uint32_t divide_up(uint64_t n, uint32_t by) { return uint32_t((n + by - 1) / by); }
+
+uint32_t resolve(const Count& c, uint32_t width, uint32_t height) {
+    switch (c.basis) {
+    case Basis::Constant: return c.value;
+    case Basis::Instances: return divide_up(1, c.value);
+    case Basis::TargetWidth: return divide_up(width, c.value);
+    case Basis::TargetHeight: return divide_up(height, c.value);
+    }
+    return 0;
+}
+
+uint32_t extent(float e, bool relative, uint32_t full) { return relative ? std::max(1u, uint32_t(std::ceil(e * float(full)))) : uint32_t(e); }
+
+// Whether world bounds [lo, hi] overlap what the view shows; an element without bounds is always drawn.
+bool in_view(const ViewParams& v, const WorldPlacement& at, bool has_bounds) {
+    if (!has_bounds) return true;
+    double half_w = v.screen.x / 2.0 / v.zoom, half_h = v.screen.y / 2.0 / v.zoom;
+    return at.bmax.x >= v.camera.x - half_w && at.bmin.x <= v.camera.x + half_w && at.bmax.y >= v.camera.y - half_h &&
+           at.bmin.y <= v.camera.y + half_h;
+}
+
+std::vector<std::byte> padded(const void* data, size_t n) {
+    std::vector<std::byte> out(align_up(std::max<size_t>(n, 1), kWorldDataAlign));
+    std::memcpy(out.data(), data, n);
+    return out;
+}
+
+const FieldInfo* hash_field(const TypeInfo& t, std::string_view name) {
+    for (const FieldInfo& f : t.fields)
+        if (f.name.view() == name && f.kind == Scalar::Hash128) return &f;
+    return nullptr;
+}
+
+} // namespace
+
+struct Renderer::Prepared {
+    Id id;
+    Hash128 hash;
+    std::shared_ptr<const Description> d;
+    std::vector<Bound> bound;
+    std::vector<const Shader*> shaders;
+    std::vector<DeviceHandle> pipelines;
+    WorldPlacement at;
+    Bounds local;
+};
+
+bool drawn_before(int32_t layer_a, Id a, int32_t layer_b, Id b) { return layer_a != layer_b ? layer_a < layer_b : a < b; }
+
+Renderer::Renderer(World& w, Device& d) : w_(w), d_(d) {}
+
+Renderer::~Renderer() {
+    for (auto* m : {&pipelines_, &samplers_, &constants_, &payload_buffers_, &persistent_})
+        for (auto& [key, k] : *m) d_.destroy(k.handle);
+    for (const Pooled& p : pool_) d_.destroy(p.handle);
+    if (upload_buffer_) d_.destroy(upload_buffer_);
+}
+
+std::vector<Id> Renderer::visible(const ViewParams& view, uint32_t, uint32_t, const RenderOptions& options) {
+    struct Entry {
+        int32_t layer;
+        Id id;
+    };
+    std::vector<Entry> found;
+    w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
+        const WorldPlacement* at = w_.get<WorldPlacement>(id);
+        if (!at) return;
+        const RenderOn* on = w_.get<RenderOn>(id);
+        RenderMethod method = on ? on->method : RenderMethod::IPadNative;
+        if (!(options.methods & (1u << uint32_t(method)))) return;
+        if (!in_view(view, *at, w_.has<Bounds>(id))) return;
+        found.push_back({at->layer, id});
+    });
+    std::sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) { return drawn_before(a.layer, a.id, b.layer, b.id); });
+    std::vector<Id> out;
+    out.reserve(found.size());
+    for (const Entry& e : found) out.push_back(e.id);
+    return out;
+}
+
+DeviceHandle Renderer::persistent(Id element, Hash128 description, std::string_view name) const {
+    auto it = persistent_.find(persistent_key(element, description, name));
+    return it == persistent_.end() ? kNoHandle : it->second.handle;
+}
+
+std::shared_ptr<const Description> Renderer::description(Hash128 h, std::string& error) {
+    auto it = descriptions_.find(h);
+    if (it != descriptions_.end()) return it->second;
+    std::optional<Description> d = get(w_, h, &error);
+    if (!d) return nullptr;
+    auto shared = std::make_shared<const Description>(std::move(*d));
+    descriptions_.emplace(h, shared);
+    return shared;
+}
+
+const Shader* Renderer::shader(Hash128 h, std::span<const std::byte>& code, std::string& error) {
+    auto it = shaders_.find(h);
+    if (it == shaders_.end()) {
+        std::optional<Shader> s = get_shader(w_, h, &error);
+        if (!s) return nullptr;
+        Hash128 code_hash = d_.code() == Code::Spirv ? s->spirv : s->msl;
+        if (!code_hash || !w_.payloads().fetch(code_hash, w_.step_number())) {
+            error = "the shader's code for this device is not here";
+            return nullptr;
+        }
+        it = shaders_.emplace(h, ShaderEntry{std::move(*s), w_.payloads().share(code_hash)}).first;
+    }
+    code = std::span<const std::byte>(it->second.code->data(), it->second.code->size());
+    return &it->second.shader;
+}
+
+uint64_t Renderer::upload(std::span<const std::byte> bytes) {
+    uint64_t at = align_up(staged_.size(), d_.binding_alignment());
+    staged_.resize(at + bytes.size());
+    std::memcpy(staged_.data() + at, bytes.data(), bytes.size());
+    return at;
+}
+
+void Renderer::flush_uploads() {
+    if (staged_.empty()) return;
+    if (staged_.size() > upload_capacity_) {
+        if (upload_buffer_) d_.destroy(upload_buffer_);
+        upload_capacity_ = std::max<uint64_t>(kInitialUpload, std::bit_ceil(staged_.size()));
+        upload_buffer_ = d_.create_buffer({upload_capacity_, kUseUniform | kUseStorage | kUseUpload});
+    }
+    d_.write_buffer(upload_buffer_, 0, staged_);
+}
+
+DeviceHandle Renderer::kept(std::map<std::string, Kept>& in, const std::string& key, const std::function<DeviceHandle()>& make) {
+    auto it = in.find(key);
+    if (it == in.end()) it = in.emplace(key, Kept{make(), 0}).first;
+    it->second.used = rendering_;
+    return it->second.handle;
+}
+
+void Renderer::sweep(std::map<std::string, Kept>& in) {
+    for (auto it = in.begin(); it != in.end();) {
+        if (rendering_ - it->second.used > kKeepRenderings) {
+            d_.destroy(it->second.handle);
+            it = in.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+DeviceHandle Renderer::pooled(const Pooled& want) {
+    for (Pooled& p : pool_) {
+        if (p.busy || p.is_texture != want.is_texture) continue;
+        bool same = want.is_texture ? (p.texture.width == want.texture.width && p.texture.height == want.texture.height &&
+                                       p.texture.format == want.texture.format && p.texture.usage == want.texture.usage)
+                                    : (p.buffer.bytes == want.buffer.bytes && p.buffer.usage == want.buffer.usage);
+        if (!same) continue;
+        p.busy = true;
+        return p.handle;
+    }
+    Pooled made = want;
+    made.handle = want.is_texture ? d_.create_texture(want.texture) : d_.create_buffer(want.buffer);
+    made.busy = true;
+    pool_.push_back(made);
+    return made.handle;
+}
+
+DeviceHandle Renderer::zeroed_buffer(const BufferInfo& info) {
+    DeviceHandle h = d_.create_buffer(info);
+    d_.write_buffer(h, 0, std::vector<std::byte>(info.bytes));
+    return h;
+}
+
+DeviceHandle Renderer::zeroed_texture(const TextureInfo& info) {
+    DeviceHandle h = d_.create_texture(info);
+    d_.write_texture(h, std::vector<std::byte>(size_t(info.width) * info.height * bytes_per_pixel(info.format)));
+    return h;
+}
+
+bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, std::string& error) {
+    Bound& b = p.bound[index];
+    auto stage = [&](std::vector<std::byte> bytes) {
+        b.offset = upload(bytes);
+        b.size = bytes.size();
+        b.staged = true;
+    };
+    switch (r.world.source) {
+    case Source::Target:
+        b.handle = target_.texture;
+        return true;
+    case Source::View:
+    case Source::Time:
+        return true; // staged once per rendering, see render()
+    case Source::Element: {
+        ElementData e = element_data(p.id, p.at, p.local);
+        stage(padded(&e, sizeof(e)));
+        return true;
+    }
+    case Source::Component: {
+        const Store& s = w_.store();
+        TypeId t = s.find_type(r.world.type);
+        const void* v = t == kNoType ? nullptr : s.get(p.id, t);
+        if (!v) {
+            error = "the element has no component " + r.world.type;
+            return false;
+        }
+        stage(padded(v, s.type(t).size));
+        return true;
+    }
+    case Source::Payload: {
+        if (r.world.view != kBytesView) {
+            error = "this device has no payload view " + r.world.view;
+            return false;
+        }
+        const Store& s = w_.store();
+        TypeId t = s.find_type(r.world.type);
+        const void* v = t == kNoType ? nullptr : s.get(p.id, t);
+        const FieldInfo* f = v ? hash_field(s.type(t), r.world.field) : nullptr;
+        if (!f) {
+            error = "the element has no payload " + r.world.type + "." + r.world.field;
+            return false;
+        }
+        Hash128 h;
+        std::memcpy(&h, static_cast<const std::byte*>(v) + f->offset, sizeof(h));
+        const std::vector<std::byte>* data = h ? w_.payloads().fetch(h, w_.step_number()) : nullptr;
+        if (!data) {
+            error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
+            return false;
+        }
+        std::vector<std::byte> bytes = padded(data->data(), data->size());
+        b.size = bytes.size();
+        b.handle = kept(payload_buffers_, hex(h), [&] {
+            DeviceHandle buf = d_.create_buffer({bytes.size(), kUseStorage | kUseUpload});
+            d_.write_buffer(buf, 0, bytes);
+            return buf;
+        });
+        return true;
+    }
+    case Source::Instances:
+        error = "instances descriptions are drawn by the GPU scene, which is not built yet";
+        return false;
+    case Source::TextureSource:
+        error = "texture sources are not built yet";
+        return false;
+    }
+    error = "unknown world source";
+    return false;
+}
+
+bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
+    const Description& d = *p.d;
+    std::vector<uint32_t> usage(d.resources.size(), 0);
+    for (const Pass& pass : d.passes) {
+        for (const Attachment& a : pass.color) usage[a.resource] |= kUseAttachment;
+        if (pass.depth.resource != kNone) usage[pass.depth.resource] |= kUseAttachment;
+        for (const Command& c : pass.commands) {
+            const Shader* s = p.shaders[c.pipeline];
+            for (const Bind& b : c.binds) usage[b.resource] |= usage_of(find_param(*s, b.param)->kind);
+            if (c.indices != kNone) usage[c.indices] |= kUseIndex;
+            if (c.indirect != kNone) usage[c.indirect] |= kUseIndirect;
+        }
+    }
+    p.bound.assign(d.resources.size(), Bound{});
+    for (uint32_t i = 0; i < d.resources.size(); ++i) {
+        const Resource& r = d.resources[i];
+        Bound& b = p.bound[i];
+        b.format = r.format;
+        if (r.kind == Kind::Texture) {
+            b.width = is_world(r, Source::Target) ? width : extent(r.extent.width, r.extent.relative, width);
+            b.height = is_world(r, Source::Target) ? height : extent(r.extent.height, r.extent.relative, height);
+        }
+        if (r.origin == Origin::World) {
+            if (!bind_world(p, i, r, error)) return false;
+            continue;
+        }
+        std::string key = hex(p.hash) + "/" + r.name;
+        if (r.kind == Kind::Sampler) {
+            b.handle = kept(samplers_, std::to_string(int(r.filter)) + "/" + std::to_string(int(r.address)),
+                            [&] { return d_.create_sampler({r.filter, r.address}); });
+        } else if (r.origin == Origin::Constant) {
+            std::vector<std::byte> bytes = padded(r.data.data(), r.data.size());
+            b.size = bytes.size();
+            b.handle = kept(constants_, key, [&] {
+                DeviceHandle buf = d_.create_buffer({bytes.size(), usage[i] | kUseUpload});
+                d_.write_buffer(buf, 0, bytes);
+                return buf;
+            });
+        } else if (r.kind == Kind::Texture) {
+            TextureInfo t{b.width, b.height, r.format, usage[i]};
+            b.handle = r.origin == Origin::Persistent ? kept(persistent_, persistent_key(p.id, p.hash, r.name), [&] { return zeroed_texture(t); })
+                                                      : pooled({{}, t, true});
+        } else {
+            BufferInfo info{std::max<uint64_t>(r.bytes + r.per_instance, kWorldDataAlign), usage[i]};
+            b.size = info.bytes;
+            b.handle = r.origin == Origin::Persistent ? kept(persistent_, persistent_key(p.id, p.hash, r.name), [&] { return zeroed_buffer(info); })
+                                                      : pooled({info, {}, false});
+        }
+    }
+    return true;
+}
+
+bool Renderer::make_pipelines(Prepared& p, std::string& error) {
+    const Description& d = *p.d;
+    p.pipelines.assign(d.pipelines.size(), kNoHandle);
+    for (const Pass& pass : d.passes) {
+        std::vector<Format> colors;
+        for (const Attachment& a : pass.color) colors.push_back(d.resources[a.resource].format);
+        bool depth = pass.depth.resource != kNone;
+        for (const Command& c : pass.commands) {
+            const Pipeline& pl = d.pipelines[c.pipeline];
+            std::span<const std::byte> code;
+            const Shader* s = shader(pl.shader, code, error);
+            if (!s) return false;
+            std::string key = hex(pl.shader) + "/" + pl.vertex + "/" + pl.fragment + "/" + pl.compute + "/" + std::to_string(int(pl.topology)) +
+                              std::to_string(int(pl.blend)) + std::to_string(int(pl.cull)) + std::to_string(int(pl.depth)) + "/" +
+                              std::to_string(depth);
+            for (Format f : colors) key += "/" + std::to_string(int(f));
+            std::string failed;
+            DeviceHandle h = kept(pipelines_, key, [&] { return d_.create_pipeline({s, code, &pl, colors, depth}, &failed); });
+            if (!h) {
+                pipelines_.erase(key);
+                error = "pipeline: " + failed;
+                return false;
+            }
+            p.pipelines[c.pipeline] = h;
+        }
+    }
+    return true;
+}
+
+bool Renderer::prepare(Id id, Prepared& p, const ViewParams&, uint32_t width, uint32_t height, std::string& error) {
+    const RenderDescription* rd = w_.get<RenderDescription>(id);
+    p.id = id;
+    p.hash = rd->description;
+    p.at = *w_.get<WorldPlacement>(id);
+    if (const Bounds* b = w_.get<Bounds>(id)) p.local = *b;
+    p.d = description(p.hash, error);
+    if (!p.d) return false;
+    if (p.d->scope != Scope::Element) {
+        error = "instances descriptions are drawn by the GPU scene, which is not built yet";
+        return false;
+    }
+    if (std::string missing = missing_features(features(*p.d), d_.features()); !missing.empty()) {
+        error = "this device lacks " + missing;
+        return false;
+    }
+    p.shaders.assign(p.d->pipelines.size(), nullptr);
+    for (uint32_t i = 0; i < p.d->pipelines.size(); ++i) {
+        std::span<const std::byte> code;
+        p.shaders[i] = shader(p.d->pipelines[i].shader, code, error);
+        if (!p.shaders[i]) return false;
+        if (std::string e = check_use(*p.d, i, *p.shaders[i]); !e.empty()) {
+            error = e;
+            return false;
+        }
+    }
+    return bind_resources(p, width, height, error) && make_pipelines(p, error);
+}
+
+void Renderer::record(const Prepared& p, uint32_t width, uint32_t height) {
+    const Description& d = *p.d;
+    auto binding_of = [&](const Shader& s, const Bind& b) {
+        const Bound& r = p.bound[b.resource];
+        DeviceHandle h = r.staged ? upload_buffer_ : r.handle;
+        return Binding{find_param(s, b.param), h, r.offset, r.size};
+    };
+    auto call_of = [&](const Command& c) {
+        const Shader& s = *p.shaders[c.pipeline];
+        Call call;
+        call.action = c.action;
+        call.pipeline = p.pipelines[c.pipeline];
+        for (const Bind& b : c.binds) {
+            call.bindings.push_back(binding_of(s, b));
+            call.uses.push_back({call.bindings.back().resource, access_of(call.bindings.back().param->kind)});
+        }
+        for (int i = 0; i < 3; ++i) call.counts[i] = resolve(c.count[i], width, height);
+        if (c.indices != kNone) {
+            call.indices = p.bound[c.indices].handle;
+            call.uses.push_back({call.indices, Access::Index});
+        }
+        if (c.indirect != kNone) {
+            call.indirect = p.bound[c.indirect].handle;
+            call.indirect_offset = c.indirect_offset;
+            call.uses.push_back({call.indirect, Access::Indirect});
+        }
+        return call;
+    };
+    for (const Pass& pass : d.passes) {
+        if (pass.kind == PassKind::Compute) {
+            for (const Command& c : pass.commands) d_.execute(call_of(c));
+            continue;
+        }
+        RenderPassInfo info;
+        for (const Attachment& a : pass.color) {
+            info.colors.push_back({p.bound[a.resource].handle, a.load, a.clear});
+            info.uses.push_back({info.colors.back().texture, Access::Color});
+        }
+        if (pass.depth.resource != kNone) {
+            info.depth = {p.bound[pass.depth.resource].handle, pass.depth.load, pass.depth.clear};
+            info.uses.push_back({info.depth.texture, Access::Depth});
+        }
+        const Bound& first = p.bound[pass.color.empty() ? pass.depth.resource : pass.color[0].resource];
+        info.width = first.width;
+        info.height = first.height;
+        std::vector<Call> calls;
+        for (const Command& c : pass.commands) {
+            calls.push_back(call_of(c));
+            info.uses.insert(info.uses.end(), calls.back().uses.begin(), calls.back().uses.end());
+        }
+        d_.begin_render_pass(info);
+        for (const Call& c : calls) d_.execute(c);
+        d_.end_render_pass();
+    }
+}
+
+void Renderer::clear_target(DeviceHandle target, uint32_t width, uint32_t height) {
+    RenderPassInfo info;
+    info.colors.push_back({target, Load::Clear, {0, 0, 0, 0}});
+    info.uses.push_back({target, Access::Color});
+    info.width = width;
+    info.height = height;
+    d_.begin_render_pass(info);
+    d_.end_render_pass();
+}
+
+RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options) {
+    ++rendering_;
+    RenderResult result;
+    target_ = {target, Load::Keep, {}};
+    staged_.clear();
+    ViewData vd = view_data(view, width, height, d_.clip_y_down());
+    TimeData td = time_data(w_);
+    uint64_t view_at = upload(std::as_bytes(std::span(&vd, 1)));
+    uint64_t time_at = upload(std::as_bytes(std::span(&td, 1)));
+
+    std::vector<Prepared> ready;
+    for (Id id : visible(view, width, height, options)) {
+        Prepared p;
+        std::string error;
+        if (!prepare(id, p, view, width, height, error)) {
+            result.refused.push_back({id, error});
+            continue;
+        }
+        for (uint32_t i = 0; i < p.d->resources.size(); ++i) {
+            const Resource& r = p.d->resources[i];
+            if (is_world(r, Source::View)) p.bound[i] = {kNoHandle, view_at, sizeof(vd), true};
+            if (is_world(r, Source::Time)) p.bound[i] = {kNoHandle, time_at, sizeof(td), true};
+        }
+        ready.push_back(std::move(p));
+    }
+    flush_uploads();
+    if (options.clear) clear_target(target, width, height);
+    for (const Prepared& p : ready) record(p, width, height);
+    d_.submit();
+    result.drawn = uint32_t(ready.size());
+
+    for (Pooled& p : pool_) p.busy = false;
+    for (auto* m : {&pipelines_, &samplers_, &constants_, &payload_buffers_, &persistent_}) sweep(*m);
+    return result;
+}
+
+uint32_t bytes_per_pixel(Format f) {
+    switch (f) {
+    case Format::RGBA8Unorm: return 4;
+    case Format::RGBA16Float: return 8;
+    case Format::RGBA32Float: return 16;
+    case Format::R8Unorm: return 1;
+    case Format::R16Float: return 2;
+    case Format::R32Float: return 4;
+    case Format::RG16Float: return 4;
+    case Format::RG32Float: return 8;
+    case Format::R32Uint: return 4;
+    case Format::Depth32Float: return 4;
+    }
+    return 0;
+}
+
+} // namespace dv::render
