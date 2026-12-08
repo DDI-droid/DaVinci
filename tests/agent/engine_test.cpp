@@ -1,0 +1,153 @@
+#include <doctest/doctest.h>
+
+#include "agent/engine.hpp"
+#include "davinci/world.hpp"
+
+using namespace dv;
+using namespace dv::agent;
+
+namespace {
+
+// The session lives as long as the process, as in the agent process, which is killed rather than torn down.
+Engine& engine() {
+    static Engine* e = [] {
+        std::string error;
+        auto made = load_engine(DV_CLANG_ENGINE, default_engine_options(), &error);
+        if (!made) FAIL(error);
+        return made.release();
+    }();
+    return *e;
+}
+
+template <class F> F* function(const char* name) { return reinterpret_cast<F*>(engine().symbol(name)); }
+
+const TypeDesc* record(const Compiled& c, const std::string& name) {
+    for (const TypeDesc& d : c.records)
+        if (d.name == name) return &d;
+    return nullptr;
+}
+
+} // namespace
+
+// The same definitions compiled by the host compiler, described through DV_FIELDS, and given to Clang-REPL as text.
+#define PROBE_TYPES                                    \
+    enum class ProbeKind : uint16_t { Small, Large };  \
+    struct ProbeInner {                                \
+        int8_t a;                                      \
+        double b;                                      \
+    };                                                 \
+    struct Probe {                                     \
+        float f;                                       \
+        double d3[3];                                  \
+        bool live;                                     \
+        uint16_t tag;                                  \
+        int64_t big;                                   \
+        char name[5];                                  \
+        unsigned char raw;                             \
+        dv::Id who;                                    \
+        dv::Hash128 shape;                             \
+        dv::Vec3 at;                                   \
+        dv::Vec2d uv;                                  \
+        ProbeInner inner;                              \
+        ProbeKind kind;                                \
+        ProbeInner pair[2];                            \
+    };
+#define PROBE_TEXT_(...) #__VA_ARGS__
+#define PROBE_TEXT(x) PROBE_TEXT_(x)
+
+namespace host_probe {
+PROBE_TYPES
+} // namespace host_probe
+DV_FIELDS(host_probe::ProbeInner, a, b)
+DV_FIELDS(host_probe::Probe, f, d3, live, tag, big, name, raw, who, shape, at, uv, inner, kind, pair)
+
+TEST_CASE("engine: a snippet compiles at -O2 and its functions run natively") {
+    Compiled c = engine().compile("#ifndef __OPTIMIZE__\n#error not optimized\n#endif\nextern \"C\" int dv_sum(int n) { int s = 0; for (int i = 1; i <= n; ++i) s += i; return s; }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    auto* sum = function<int(int)>("dv_sum");
+    REQUIRE(sum);
+    CHECK(sum(100) == 5050);
+}
+
+TEST_CASE("engine: #include lines are compiled at global scope") {
+    Compiled c = engine().compile("#include <vector>\nextern \"C\" int dv_vector_size() { std::vector<int> v{1, 2, 3}; return int(v.size()); }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    CHECK(function<int()>("dv_vector_size")() == 3);
+}
+
+TEST_CASE("engine: a later definition hides the earlier one; code compiled before keeps its own") {
+    Compiled one = engine().compile("struct Velocity { float x, y; };\nextern \"C\" int dv_size_before() { return sizeof(Velocity); }\n");
+    REQUIRE_MESSAGE(one.ok, one.diagnostics);
+    Compiled two = engine().compile("struct Velocity { float x, y, z; int hits; };\n");
+    REQUIRE_MESSAGE(two.ok, two.diagnostics);
+    Compiled three = engine().compile("extern \"C\" int dv_size_after() { Velocity v{}; return sizeof(v); }\n");
+    REQUIRE_MESSAGE(three.ok, three.diagnostics);
+    CHECK(function<int()>("dv_size_before")() == 8);
+    CHECK(function<int()>("dv_size_after")() == 16);
+
+    const TypeDesc* v1 = record(one, "Velocity");
+    const TypeDesc* v2 = record(two, "Velocity");
+    REQUIRE(v1);
+    REQUIRE(v2);
+    CHECK(v1->fields.size() == 2);
+    CHECK(v2->fields.size() == 4);
+    CHECK(layout_hash(*v1) != layout_hash(*v2));
+}
+
+TEST_CASE("engine: a component's layout is read from the compiler and matches the host's reflection exactly") {
+    Compiled c = engine().compile("#include \"davinci/base.hpp\"\n" PROBE_TEXT(PROBE_TYPES) "\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    const TypeDesc* got = record(c, "Probe");
+    REQUIRE(got);
+    TypeDesc want = describe<host_probe::Probe>();
+    CHECK(got->size == want.size);
+    CHECK(got->align == want.align);
+    REQUIRE(got->fields.size() == want.fields.size());
+    for (size_t i = 0; i < want.fields.size(); ++i) {
+        CAPTURE(want.fields[i].name);
+        CHECK(got->fields[i].name == want.fields[i].name);
+        CHECK(got->fields[i].offset == want.fields[i].offset);
+        CHECK(got->fields[i].size == want.fields[i].size);
+        CHECK(got->fields[i].count == want.fields[i].count);
+        CHECK(got->fields[i].kind == want.fields[i].kind);
+    }
+    want.name = got->name;
+    CHECK(layout_hash(*got) == layout_hash(want));
+    CHECK(record(c, "ProbeInner"));
+}
+
+TEST_CASE("engine: only plain data can be a component; an empty struct is a tag; names keep their own namespaces") {
+    Compiled c = engine().compile(
+        "#include <string>\nstruct Named { std::string s; };\nstruct Selected {};\nnamespace phys { struct Spin { float rate; }; }\n"
+        "struct Base { virtual ~Base() = default; };\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    CHECK_FALSE(record(c, "Named"));
+    CHECK_FALSE(record(c, "Base"));
+    const TypeDesc* tag = record(c, "Selected");
+    REQUIRE(tag);
+    CHECK(tag->size == 0);
+    CHECK((tag->flags & kTypeTag));
+    CHECK(record(c, "phys::Spin"));
+}
+
+TEST_CASE("engine: Clang's errors carry the snippet's own lines and names, and nothing of the snippet stays") {
+    Compiled bad = engine().compile("struct Shape { float r; };\n\nint area = Shape{}.radius;\n");
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.diagnostics.find(":3:") != std::string::npos);
+    CHECK(bad.diagnostics.find("radius") != std::string::npos);
+    CHECK(bad.diagnostics.find("__dv") == std::string::npos);
+    Compiled good = engine().compile("struct Shape { double r; };\nextern \"C\" int dv_shape_size() { return sizeof(Shape); }\n");
+    REQUIRE_MESSAGE(good.ok, good.diagnostics);
+    CHECK(function<int()>("dv_shape_size")() == 8);
+}
+
+TEST_CASE("engine: a failed link is reported and leaves the session able to compile") {
+    uint32_t before = engine().snippets();
+    Compiled bad = engine().compile("int never_defined();\nextern \"C\" int dv_uses_missing() { return never_defined(); }\n");
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.diagnostics.find("never_defined") != std::string::npos);
+    CHECK(engine().snippets() == before);
+    Compiled good = engine().compile("extern \"C\" int dv_after_link_error() { return 11; }\n");
+    REQUIRE_MESSAGE(good.ok, good.diagnostics);
+    CHECK(function<int()>("dv_after_link_error")() == 11);
+}
