@@ -82,7 +82,12 @@ private:
     };
 
     std::shared_ptr<const Description> description(Hash128 h, std::string& error);
-    const Shader* shader(Hash128 h, std::span<const std::byte>& code, std::string& error);
+    struct ShaderEntry {
+        Shader shader;
+        std::vector<std::shared_ptr<const std::vector<std::byte>>> code;
+    };
+    const ShaderEntry* shader(Hash128 h, std::string& error);
+    std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
     bool prepare(Id id, Prepared& p, const ViewParams& view, uint32_t width, uint32_t height, std::string& error);
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
@@ -104,10 +109,6 @@ private:
     Device& d_;
     uint64_t rendering_ = 0;
     std::unordered_map<Hash128, std::shared_ptr<const Description>, Hash128Hash> descriptions_;
-    struct ShaderEntry {
-        Shader shader;
-        std::shared_ptr<const std::vector<std::byte>> code;
-    };
     std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;
     std::map<std::string, Kept> pipelines_, samplers_, constants_, persistent_;
     std::map<std::string, PayloadGpu> payload_data_;

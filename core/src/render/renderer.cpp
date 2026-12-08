@@ -159,20 +159,38 @@ std::shared_ptr<const Description> Renderer::description(Hash128 h, std::string&
     return shared;
 }
 
-const Shader* Renderer::shader(Hash128 h, std::span<const std::byte>& code, std::string& error) {
+// The shader record and the code this device runs: the SPIR-V module, or each entry point's Metal source.
+const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
     auto it = shaders_.find(h);
-    if (it == shaders_.end()) {
-        std::optional<Shader> s = get_shader(w_, h, &error);
-        if (!s) return nullptr;
-        Hash128 code_hash = d_.code() == Code::Spirv ? s->spirv : s->msl;
-        if (!code_hash || !w_.payloads().fetch(code_hash, w_.step_number())) {
+    if (it != shaders_.end()) return &it->second;
+    std::optional<Shader> s = get_shader(w_, h, &error);
+    if (!s) return nullptr;
+    ShaderEntry entry;
+    std::vector<Hash128> wanted;
+    if (d_.code() == Code::Spirv) wanted.push_back(s->spirv);
+    else
+        for (const EntryPoint& e : s->entries) wanted.push_back(e.msl);
+    for (Hash128 code : wanted) {
+        if (!code || !w_.payloads().fetch(code, w_.step_number())) {
             error = "the shader's code for this device is not here";
             return nullptr;
         }
-        it = shaders_.emplace(h, ShaderEntry{std::move(*s), w_.payloads().share(code_hash)}).first;
+        entry.code.push_back(w_.payloads().share(code));
     }
-    code = std::span<const std::byte>(it->second.code->data(), it->second.code->size());
-    return &it->second.shader;
+    entry.shader = std::move(*s);
+    return &shaders_.emplace(h, std::move(entry)).first->second;
+}
+
+std::vector<StageCode> Renderer::stages(const ShaderEntry& s, const Pipeline& pl) const {
+    std::vector<StageCode> out;
+    for (const std::string& name : {pl.vertex, pl.fragment, pl.compute}) {
+        if (name.empty()) continue;
+        const EntryPoint* e = find_entry(s.shader, name);
+        size_t at = d_.code() == Code::Spirv ? 0 : size_t(e - s.shader.entries.data());
+        const auto& code = *s.code[at];
+        out.push_back({e->stage, name, std::span<const std::byte>(code.data(), code.size())});
+    }
+    return out;
 }
 
 uint64_t Renderer::upload(std::span<const std::byte> bytes) {
@@ -414,15 +432,14 @@ bool Renderer::make_pipelines(Prepared& p, std::string& error) {
         bool depth = pass.depth.resource != kNone;
         for (const Command& c : pass.commands) {
             const Pipeline& pl = d.pipelines[c.pipeline];
-            std::span<const std::byte> code;
-            const Shader* s = shader(pl.shader, code, error);
+            const ShaderEntry* s = shader(pl.shader, error);
             if (!s) return false;
             std::string key = hex(pl.shader) + "/" + pl.vertex + "/" + pl.fragment + "/" + pl.compute + "/" + std::to_string(int(pl.topology)) +
                               std::to_string(int(pl.blend)) + std::to_string(int(pl.cull)) + std::to_string(int(pl.depth)) + "/" +
                               std::to_string(depth);
             for (Format f : colors) key += "/" + std::to_string(int(f));
             std::string failed;
-            DeviceHandle h = kept(pipelines_, key, [&] { return d_.create_pipeline({s, code, &pl, colors, depth}, &failed); });
+            DeviceHandle h = kept(pipelines_, key, [&] { return d_.create_pipeline({&s->shader, stages(*s, pl), &pl, colors, depth}, &failed); });
             if (!h) {
                 pipelines_.erase(key);
                 error = "pipeline: " + failed;
@@ -452,9 +469,9 @@ bool Renderer::prepare(Id id, Prepared& p, const ViewParams&, uint32_t width, ui
     }
     p.shaders.assign(p.d->pipelines.size(), nullptr);
     for (uint32_t i = 0; i < p.d->pipelines.size(); ++i) {
-        std::span<const std::byte> code;
-        p.shaders[i] = shader(p.d->pipelines[i].shader, code, error);
-        if (!p.shaders[i]) return false;
+        const ShaderEntry* s = shader(p.d->pipelines[i].shader, error);
+        if (!s) return false;
+        p.shaders[i] = &s->shader;
         if (std::string e = check_use(*p.d, i, *p.shaders[i]); !e.empty()) {
             error = e;
             return false;
