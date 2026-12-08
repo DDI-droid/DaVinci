@@ -80,6 +80,9 @@ void CliServer::take(uint64_t who, Client& c) {
         else if (f.kind == uint32_t(Msg::Retire)) {
             retires_.push_back(who);
             host_.retire();
+        } else if (f.kind == uint32_t(Msg::Ask)) {
+            c.writer.add(uint32_t(Msg::Report), encode(host_.look()));
+            c.writer.flush(c.fd);
         }
     }
 }

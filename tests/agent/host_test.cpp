@@ -35,6 +35,7 @@ struct Board {
     std::vector<Crash> crashes;
     std::vector<LoadResult> loads;
     std::vector<CompileResult> compiled;
+    std::vector<SessionState> sessions;
 
     explicit Board(HostSettings s = test_settings()) {
         shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
@@ -47,6 +48,7 @@ struct Board {
         host->on_crash = [this](const Crash& c) { crashes.push_back(c); };
         host->on_loaded = [this](const LoadResult& r) { loads.push_back(r); };
         host->on_compiled = [this](const CompileResult& r) { compiled.push_back(r); };
+        host->on_session = [this](const SessionState& s) { sessions.push_back(s); };
     }
     World& world() { return shared->world(); }
 
@@ -135,6 +137,15 @@ TEST_CASE("agent process: a crash during a turn returns at once, names the behav
     CHECK(b.crashes[0].what.find("signal") != std::string::npos);
     CHECK_FALSE(b.host->attached());
 
+    // The behavior that crashed is disabled, the session says so, and the harness can read why.
+    CHECK(b.host->disabled(kCrashingBehavior));
+    REQUIRE(!b.sessions.empty());
+    CHECK(b.sessions.back().disabled == std::vector<uint64_t>{kCrashingBehavior});
+    StatusReport s = b.host->look();
+    REQUIRE(s.notices.size() == 2);
+    CHECK(s.notices[1].find("behavior 77 is disabled") != std::string::npos);
+    CHECK(b.host->look().notices.empty());
+
     // The board is intact and keeps stepping; the first restart is at once.
     b.world().step();
     CHECK(b.world().get<agent_test::Counter>(b.element)->value == 5);
@@ -142,6 +153,67 @@ TEST_CASE("agent process: a crash during a turn returns at once, names the behav
     CHECK(b.host->starts() == 2);
     REQUIRE(b.write(6) == Waited::Answered);
     CHECK(b.world().get<agent_test::Counter>(b.element)->value == 6);
+}
+
+TEST_CASE("agent process: an answer bigger than a turn's message arrives whole, in parts") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    const size_t size = test_settings().turn_bytes * 3 + test_settings().turn_bytes / 2;
+    Writer ask;
+    ask.u64(size);
+    REQUIRE(b.call(agent_test::kBig, ask) == Waited::Answered);
+    CHECK(b.host->answer_kind() == agent_test::kBig);
+    std::span<const std::byte> got = b.host->answer();
+    REQUIRE(got.size() == size);
+    bool same = true;
+    for (size_t i = 0; i < size; ++i) same &= got[i] == std::byte(i % agent_test::kPattern);
+    CHECK(same);
+    // The next small answer comes in one part again.
+    Writer hello;
+    hello.u32(7);
+    REQUIRE(b.call(agent_test::kEcho, hello) == Waited::Answered);
+    CHECK(b.host->answer().size() == 4);
+}
+
+TEST_CASE("agent process: a turn past its deadline ends the process, disables what ran, and the board goes on") {
+    HostSettings s = test_settings();
+    s.wait.deadline_ns = 300'000'000;
+    Board b(s);
+    b.host->start();
+    REQUIRE(b.attach());
+    Writer slow;
+    slow.u64(kCrashingBehavior);
+    slow.u32(60'000);
+    auto before = std::chrono::steady_clock::now();
+    CHECK(b.call(agent_test::kSleep, slow) == Waited::Overdue);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30));
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].overdue);
+    CHECK(b.crashes[0].in_turn);
+    CHECK(b.crashes[0].what.find("turn deadline") != std::string::npos);
+    CHECK(b.host->disabled(kCrashingBehavior));
+    REQUIRE(b.attach());
+    REQUIRE(b.write(3) == Waited::Answered);
+    CHECK(b.world().get<agent_test::Counter>(b.element)->value == 3);
+}
+
+TEST_CASE("agent process: a snippet that kills the process while loading leaves the session, so the next start loads") {
+    Board b;
+    std::string fatal = "#include <cstdlib>\nint crash_on_load = (std::abort(), 0);\n";
+    b.host->set_session({{extern_c("dv_load_one", 1), fatal, extern_c("dv_load_two", 2)}, {}});
+    b.host->start();
+    REQUIRE(b.attach());
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].running == (kLoadingSnippet | 1));
+    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_load_one", 1), extern_c("dv_load_two", 2)});
+    REQUIRE(!b.sessions.empty());
+    CHECK(b.sessions.back() == b.host->session());
+    REQUIRE(!b.loads.empty());
+    CHECK(b.loads.back().loaded == 2);
+    bool told = false;
+    for (const std::string& n : b.host->look().notices) told |= n.find("crash_on_load") != std::string::npos;
+    CHECK(told);
 }
 
 TEST_CASE("agent process: a crash between turns is noticed by the step's poll") {
@@ -174,7 +246,7 @@ TEST_CASE("agent process: crashes in a row back off before the next start") {
 
 TEST_CASE("agent process: the session's snippets are compiled before it attaches, every time it starts") {
     Board b;
-    b.host->set_session({extern_c("dv_loaded_one", 1), extern_c("dv_loaded_two", 2)});
+    b.host->set_session({{extern_c("dv_loaded_one", 1), extern_c("dv_loaded_two", 2)}, {}});
     b.host->start();
     REQUIRE(b.attach());
     REQUIRE(b.loads.size() == 1);
@@ -194,8 +266,8 @@ TEST_CASE("agent process: what compiles joins the session; an error reports Clan
     CHECK(bad.diagnostics.find("no_such_name") != std::string::npos);
     CompileResult good = b.compile(extern_c("dv_after_error", 3));
     CHECK(good.ok);
-    REQUIRE(b.host->session().size() == 1);
-    CHECK(b.host->session()[0] == extern_c("dv_after_error", 3));
+    REQUIRE(b.host->session().snippets.size() == 1);
+    CHECK(b.host->session().snippets[0] == extern_c("dv_after_error", 3));
 
     // A new process after a crash loads exactly what compiled.
     kill(b.host->pid(), SIGKILL);
@@ -212,9 +284,9 @@ TEST_CASE("agent process: a snippet that kills the process fails, stays out of t
     CHECK_FALSE(fatal.ok);
     CHECK(fatal.diagnostics.find("ended before this compiled") != std::string::npos);
     REQUIRE(b.crashes.size() == 1);
-    CHECK(b.host->session().size() == 1);
+    CHECK(b.host->session().snippets.size() == 1);
     REQUIRE(b.compile(extern_c("dv_after_crash", 2)).ok);
-    CHECK(b.host->session().size() == 2);
+    CHECK(b.host->session().snippets.size() == 2);
 }
 
 TEST_CASE("agent process: retiring loads a fresh process beside the running one, which takes over at a step boundary") {
@@ -243,7 +315,7 @@ TEST_CASE("agent process: retiring loads a fresh process beside the running one,
     CHECK(b.loads[1].loaded == 1);
     REQUIRE(b.step_until([&] { return !b.compiled.empty() && b.compiled.back().id == held; }));
     CHECK(b.compiled.back().ok);
-    CHECK(b.host->session().size() == 2);
+    CHECK(b.host->session().snippets.size() == 2);
     REQUIRE(b.write(12) == Waited::Answered);
     CHECK(b.world().get<agent_test::Counter>(b.element)->value == 12);
 }

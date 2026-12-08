@@ -1,5 +1,6 @@
 #include "agent/protocol.hpp"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -14,12 +15,46 @@ Reader reader_of(std::span<const std::byte> b) { return Reader(b.data(), b.size(
 
 bool finished(const Reader& r) { return !r.failed() && r.done(); }
 
+void put_strings(Writer& w, const std::vector<std::string>& v) {
+    w.var(v.size());
+    for (const std::string& s : v) w.str(s);
+}
+
+std::vector<std::string> get_strings(Reader& r) {
+    std::vector<std::string> v(size_t(std::min<uint64_t>(r.var(), r.left())));
+    for (std::string& s : v) s = r.str();
+    return v;
+}
+
 } // namespace
+
+std::vector<std::byte> encode(const StatusReport& m) {
+    Writer w;
+    w.u8(m.state);
+    w.put(m.pid);
+    w.u64(m.starts);
+    put_strings(w, m.session.snippets);
+    w.var(m.session.disabled.size());
+    for (uint64_t b : m.session.disabled) w.u64(b);
+    put_strings(w, m.notices);
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, StatusReport& m) {
+    Reader r = reader_of(b);
+    m.state = r.u8();
+    m.pid = r.get<int32_t>();
+    m.starts = r.u64();
+    m.session.snippets = get_strings(r);
+    m.session.disabled.resize(size_t(std::min<uint64_t>(r.var(), r.left())));
+    for (uint64_t& d : m.session.disabled) d = r.u64();
+    m.notices = get_strings(r);
+    return finished(r);
+}
 
 std::vector<std::byte> encode(const LoadRequest& m) {
     Writer w;
-    w.var(m.sources.size());
-    for (const std::string& s : m.sources) w.str(s);
+    put_strings(w, m.sources);
     return std::move(w.buf());
 }
 
@@ -49,9 +84,7 @@ std::vector<std::byte> encode(const CompileResult& m) {
 
 bool decode(std::span<const std::byte> b, LoadRequest& m) {
     Reader r = reader_of(b);
-    uint64_t n = r.var();
-    m.sources.clear();
-    for (uint64_t i = 0; i < n && !r.failed(); ++i) m.sources.push_back(r.str());
+    m.sources = get_strings(r);
     return finished(r);
 }
 
@@ -100,6 +133,8 @@ AgentArgs parse_agent_args(int argc, char** argv) {
         } else if (std::strcmp(k, "--engine") == 0 && v) {
             a.engine = v;
             ++i;
+        } else if (std::strcmp(k, "--core-dumps") == 0) {
+            a.core_dumps = true;
         }
     }
     if (!world) a.error = "--world ADDRESS:RESERVE is missing or malformed";

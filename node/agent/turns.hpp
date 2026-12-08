@@ -15,9 +15,11 @@ struct WaitSettings {
     uint32_t spin_ns = 20000;
     // How often the sleeping main process checks that the agent process is still alive.
     uint32_t check_ns = 1000000;
+    // How long one turn may take before the main process gives up on the agent process, a node setting.
+    uint64_t deadline_ns = 1000000000;
 };
 
-enum class Waited : uint8_t { Answered, Gone };
+enum class Waited : uint8_t { Answered, Gone, Overdue };
 
 // A board step handed to the agent process and back through memory both map: a kind and a message each way.
 class Turns {
@@ -35,17 +37,18 @@ public:
     // Where the next call or answer is written.
     std::span<std::byte> message();
 
-    // Main: sends `bytes` of message() as `kind` and waits for the answer, or until `alive` says the agent is gone.
+    // Main: sends `bytes` of message() as `kind`; waits for the answer unless the agent dies or the deadline passes.
     Waited call(uint32_t kind, size_t bytes, const std::function<bool()>& alive);
-    // After a call: the answer's kind and bytes.
+    // After a call: the answer's kind and bytes, and whether more of the answer follows.
     uint32_t answer_kind() const;
     std::span<const std::byte> answer() const;
+    bool answer_continues() const;
 
     // Agent: waits for the next call and returns its kind; its bytes are in request().
     uint32_t next();
     std::span<const std::byte> request() const;
-    // Agent: answers the call with `bytes` of message().
-    void reply(uint32_t kind, size_t bytes);
+    // Agent: answers the call with `bytes` of message(); `continues` when the rest follows on the next call.
+    void reply(uint32_t kind, size_t bytes, bool continues = false);
 
     // What the agent runs now, so a crash names it; 0 between behaviors.
     void set_running(uint64_t behavior);
