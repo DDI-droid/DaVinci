@@ -3,14 +3,20 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/media.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
 #include "render/slang_compiler.hpp"
 #include "render/vulkan_device.hpp"
 #include "test_world.hpp"
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 namespace gputest {
 // A premultiplied colour an element is filled with, read by the fill shader as a component.
@@ -58,24 +64,24 @@ VulkanDevice* device() {
     return d.get();
 }
 
-const Compiled& fill_shader() {
-    static Compiled compiled = [] {
-        std::ifstream f(std::string(DV_SHADERS_DIR) + "/test/fill.slang");
-        std::stringstream src;
-        src << f.rdbuf();
-        SlangCompiler compiler({DV_SHADERS_DIR});
-        std::string error;
-        std::optional<Compiled> c = compiler.compile("fill", src.str(), &error);
-        REQUIRE_MESSAGE(c, error);
-        return *c;
-    }();
-    return compiled;
+// A test shader from shaders/test, compiled once for the run.
+const Compiled& test_shader(const std::string& name) {
+    static SlangCompiler compiler({DV_SHADERS_DIR});
+    static std::map<std::string, Compiled> compiled;
+    auto it = compiled.find(name);
+    if (it != compiled.end()) return it->second;
+    std::ifstream f(std::string(DV_SHADERS_DIR) + "/test/" + name + ".slang");
+    std::stringstream src;
+    src << f.rdbuf();
+    std::string error;
+    std::optional<Compiled> c = compiler.compile(name, src.str(), &error);
+    REQUIRE_MESSAGE(c, error);
+    return compiled.emplace(name, std::move(*c)).first->second;
 }
 
-float half_to_float(uint16_t h) {
-    uint32_t sign = (h >> 15) & 1, exp = (h >> 10) & 0x1F, mant = h & 0x3FF;
-    float v = exp == 0 ? std::ldexp(float(mant), -24) : exp == 31 ? INFINITY : std::ldexp(float(mant | 0x400), int(exp) - 25);
-    return sign ? -v : v;
+Hash128 store_shader(World& w, const std::string& name) {
+    Compiled c = test_shader(name);
+    return store(w, c);
 }
 
 Resource world_resource(std::string name, Kind kind, Source source, std::string type = {}) {
@@ -118,8 +124,7 @@ struct Scene {
     Hash128 tinted;
     Scene() {
         lib.open();
-        Compiled c = fill_shader();
-        shader = store(*w, c);
+        shader = store_shader(*w, "fill");
         tinted = put(*w, fill(shader, world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint")));
     }
     Id square(Vec3d at, float half, Vec4 rgba, int32_t layer = 0, Hash128 description = {}) {
@@ -161,7 +166,7 @@ Image draw(Scene& s, VulkanDevice& d, const ViewParams& view, RenderResult* resu
     for (size_t i = 0; i < img.rgba.size(); ++i) {
         uint16_t h;
         std::memcpy(&h, bytes.data() + i * 2, 2);
-        img.rgba[i] = half_to_float(h);
+        img.rgba[i] = from_half(h);
     }
     return img;
 }
@@ -337,5 +342,63 @@ TEST_CASE("vulkan: a persistent buffer keeps what a compute pass wrote, from one
     std::memcpy(&n, out.data(), 4);
     CHECK(n == 2 * kSize);
     d->destroy(target);
+    check_clean(*d);
+}
+
+TEST_CASE("vulkan: an image payload is drawn through the image view, in the working space") {
+    VulkanDevice* d = device();
+    if (!d) return;
+    Scene s;
+    const uint8_t texels[16] = {255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 255, 0};
+    int length = 0;
+    unsigned char* png = stbi_write_png_to_mem(texels, 2 * 4, 2, 2, 4, &length);
+    REQUIRE(png);
+    Placement at;
+    at.pos = {8, 8, 0};
+    at.scale = {8, 8, 1};
+    Id id = image::create(*s.w, png, size_t(length), at, s.lib.root());
+    STBIW_FREE(png);
+
+    Description shown;
+    Resource image = world_resource("image", Kind::Texture, Source::Payload, "dv::image::Image");
+    image.world.field = "encoded";
+    image.world.view = kImageView;
+    Resource pixels;
+    pixels.name = "pixels";
+    pixels.kind = Kind::Sampler;
+    pixels.origin = Origin::Constant;
+    pixels.filter = Filter::Nearest;
+    shown.resources = {world_resource("target", Kind::Texture, Source::Target), world_resource("view", Kind::Buffer, Source::View),
+                       world_resource("element", Kind::Buffer, Source::Element), image, pixels};
+    Pipeline p;
+    p.shader = store_shader(*s.w, "image");
+    p.vertex = "image_vertex";
+    p.fragment = "image_fragment";
+    p.topology = Topology::TriangleStrip;
+    shown.pipelines = {p};
+    Command quad;
+    quad.pipeline = 0;
+    quad.binds = {{"view", 1}, {"element", 2}, {"image", 3}, {"pixels", 4}};
+    quad.count[0] = Count::of(4);
+    Pass pass;
+    pass.name = "image";
+    pass.color = {{0, Load::Keep, {}}};
+    pass.commands = {quad};
+    shown.passes = {pass};
+    s.w->set(id, RenderDescription{put(*s.w, shown)});
+    s.w->step();
+
+    auto working = [&](int texel) {
+        std::vector<std::byte> px = srgb8_to_working(std::span(texels + texel * 4, 4));
+        uint16_t h[4];
+        std::memcpy(h, px.data(), sizeof(h));
+        return Vec4{from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
+    };
+    Image img = draw(s, *d, unit_view());
+    check_pixel(img, 10, 10, working(0));
+    check_pixel(img, 20, 10, working(1));
+    check_pixel(img, 10, 20, working(2));
+    check_pixel(img, 20, 20, kClear);
+    check_pixel(img, 30, 30, kClear);
     check_clean(*d);
 }

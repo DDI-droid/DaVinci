@@ -5,6 +5,7 @@
 
 #include "davinci/payloads.hpp"
 #include "davinci/render/device.hpp"
+#include "davinci/render/payload_view.hpp"
 #include "davinci/render/world_data.hpp"
 
 // Draws a board's elements through a device by executing their render descriptions; shared by both backends.
@@ -46,6 +47,9 @@ public:
     // The elements a rendering would draw, in board order.
     std::vector<Id> visible(const ViewParams& view, uint32_t width, uint32_t height, const RenderOptions& options = {});
 
+    // The payload views this renderer knows; code adds its own.
+    PayloadViews& views() { return views_; }
+
     // The device's handle for an element's persistent resource, once a rendering has made it.
     DeviceHandle persistent(Id element, Hash128 description, std::string_view name) const;
 
@@ -54,6 +58,13 @@ private:
     struct Kept {
         DeviceHandle handle = kNoHandle;
         uint64_t used = 0;
+    };
+    // A payload made into GPU data through a view.
+    struct PayloadGpu {
+        Kept kept;
+        uint64_t size = 0;
+        uint32_t width = 0, height = 0;
+        Format format = kWorkingFormat;
     };
     struct Pooled {
         BufferInfo buffer;
@@ -67,7 +78,9 @@ private:
     const Shader* shader(Hash128 h, std::span<const std::byte>& code, std::string& error);
     bool prepare(Id id, Prepared& p, const ViewParams& view, uint32_t width, uint32_t height, std::string& error);
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
-    bool bind_world(Prepared& p, uint32_t index, const Resource& r, std::string& error);
+    bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
+    bool bind_payload(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
+    PayloadGpu upload_payload(const GpuData& gpu, uint32_t usage);
     bool make_pipelines(Prepared& p, std::string& error);
     void record(const Prepared& p, uint32_t width, uint32_t height);
     DeviceHandle pooled(const Pooled& want);
@@ -75,6 +88,7 @@ private:
     DeviceHandle zeroed_texture(const TextureInfo& info);
     DeviceHandle kept(std::map<std::string, Kept>& in, const std::string& key, const std::function<DeviceHandle()>& make);
     void sweep(std::map<std::string, Kept>& in);
+    void sweep_payloads();
     void clear_target(DeviceHandle target, uint32_t width, uint32_t height);
     uint64_t upload(std::span<const std::byte> bytes);
     void flush_uploads();
@@ -88,7 +102,9 @@ private:
         std::shared_ptr<const std::vector<std::byte>> code;
     };
     std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;
-    std::map<std::string, Kept> pipelines_, samplers_, constants_, payload_buffers_, persistent_;
+    std::map<std::string, Kept> pipelines_, samplers_, constants_, persistent_;
+    std::map<std::string, PayloadGpu> payload_data_;
+    PayloadViews views_;
     std::vector<Pooled> pool_;
     std::vector<std::byte> staged_;
     DeviceHandle upload_buffer_ = kNoHandle;
