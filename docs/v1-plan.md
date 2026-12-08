@@ -285,23 +285,48 @@ Decided 2026-12-08 and written into the doc:
   per million strokes. While drawing, the settled outline grows the outline payload in whole sealed blocks of
   16 points. Old bytes stay a prefix, so payload extension sends only new bytes, and the same blocks are stored on
   disk. The unsettled end goes live, and zero packing makes it cost only its used part. No chunk child elements.
-  Built 2026-12-08 (f92ea3a; measured by b2bbeb6, see Measurements, "Built ink"). Erasers wait for stage 2:
-  - `ink::pack` is the one codec. A stream is a header (fields held, position step) and blocks of up to 16 records
-    in one of four lanes; each lane predicts from its own last two values, and a lane's first value is written as its
-    difference from the record before it. Added blocks leave the old bytes a prefix.
-  - `ink::Samples` (on request) holds the packed samples: x, y, pressure, time, plus altitude and azimuth or roll
-    when the `ink::Pen` reports them. Sealed in blocks of 16 as the stroke is drawn, so the drawing device and the
-    node save them as it goes. A separate component because a type declares one delivery mode; it is copied with
-    the stroke.
+  Built 2026-12-08 (f92ea3a; review fixes abffc9a, b30492f, 8e3144b; see Measurements, "Built ink"). Erasers wait
+  for stage 2:
+  - `dv::packed` (core) is the codec for any growing list of numeric records, over a schema (each float field's
+    offset and step). A stream is a header (fields held, the stream's own step) and blocks of up to 16 records in
+    one of four lanes; each lane predicts from its own last two values, and a lane's first value is written as its
+    difference from the record before it. Added blocks leave the old bytes a prefix. Values that are not finite or
+    too far off are refused on encode; a peer's stream must name known fields, carry a step in range and decode to
+    finite values under a record limit. Ink keeps only its two schemas.
+  - The pen samples are a field of the stroke, `Stroke::samples`, on request beside the pushed outline
+    (`DV_DELIVERIES` gives each payload field its own delivery): x, y, pressure, time, plus altitude and azimuth or
+    roll when the `ink::Pen` reports them. Sealed in blocks of 16 as the stroke is drawn, so the drawing device and
+    the node save them as it goes.
   - The outline payload's lanes are the settled left and right sides, then the rest of the polygon before and after
     the reversed right side. Whole blocks of 16 settled points per side extend it while drawing; the finished
-    outline appends the rest, so the sealed blocks stay its prefix (packed anew in the rare case the finished
-    polygon does not keep them).
-  - `ink::Unsettled` holds the packed unsettled end in a fixed 2 KB buffer, synced live and never saved; a frame
-    that does not fit is skipped and reported.
+    outline appends the rest, so the sealed blocks stay its prefix (packed anew when the finished polygon does not
+    keep them, such as after code restyles mid-draw).
+  - `ink::Unsettled` holds the packed unsettled end in a fixed 2 KB buffer, synced live and never saved. It names
+    the sealed points per lane it follows and joins only onto exactly those (`packed::join`).
   - Shaping uses samples as they are kept, so reshaping stored samples gives the same outline.
-  - Every version of a growing payload is its own payload file until history is collected (Saving keeps the
-    history agents read); the finished outline is the same blocks that were sent.
+  - An unfinished stroke carries a saved tag. Its owner finishes it from the samples it holds; an iPad without them
+    hands it to the node; the node takes home one whose iPad has been away 30 s (stage 2's move deadline replaces
+    this) and finishes it. Nothing is deleted except a stroke with no samples anywhere, reported.
+  - The library's live rate is 60 Hz; finishing removes only the library's own live policy.
+  - On disk the blocks are stored once, as extensions in pack files (see Decided, "Payload packs").
+- Payload packs (asked for by the user 2026-12-08; survey scratchpad survey-payload-store.md; doc rev 321, Saving,
+  Payloads; built c0c1c43, f72d692): payloads are records appended to one pack at a time, each with its hash and a
+  CRC32C; a full pack (32 MB) is sealed behind a sorted, checksummed index that is mapped, not loaded. An extension
+  of a payload in the same pack is its new bytes and a base reference; chains are capped at 32 and never cross
+  packs. The writer makes a batch's payloads durable with one fsync before the journal records that name them.
+  Collection rewrites the oldest sealed packs past 50% garbage into one, writes a kept version whole once the
+  versions before it go, and deletes packs with nothing kept; its swap is refused if a record named a dropped
+  payload meanwhile. Open cuts a torn tail, finishes an interrupted rewrite and packs loose files from older boards.
+- Review of the ink rework (scratchpad review/review-ink.md), each finding and its fix:
+  - H1 recover deleted a stroke on a fresh-world rejoin: never deleted; finished where the samples are (abffc9a).
+  - H2 a finished stroke reached viewers without its end: an iPad applies a step's changes to an element with the
+    pushed payloads they name (doc rev 320, Sending) (b30492f).
+  - H3 a live end joined onto older blocks: it joins only onto exactly the blocks it follows (b30492f).
+  - M1 unfinished strokes after a node restart: a saved tag finds them; the node takes home and finishes orphans.
+  - M2 every version on disk whole: payload packs. M3 half-decoded outlines: nothing is drawn. M4 copies mid-draw:
+    finished by their owner. L1-L4 zoom, non-finite values and peer data: held and validated in `dv::packed`.
+    L5 reported once. L7 live rate and policy. L8 empty strokes removed. L9 counts clamped (8e3144b).
+  - L6 decoding on every outline() call: still open; the renderer (M6) keeps drawn geometry per version.
 - Compiled library types are fixed per app build; agents extend ready-made elements by adding components and
   never reshape library types (doc rev 150, Ready-made elements).
 - Proven refinements from the four surveys, all adopted (doc rev 150; details and sources in the scratchpad
@@ -534,7 +559,11 @@ Open:
   with every point, the cost seen here. Fat margins (Box2D, Bullet, Godot's cull margin) are used locally inside the
   index that reads the bounds, never on the wire. Recommended: bounds derived on each device from the element's
   render data, with a local margin; the risk is a reader without that data (node-side culling, a journal reader).
-  Decided 2026-12-08: bounds are derived, local data (see Decided; doc rev 319).
+  Decided 2026-12-08: bounds are derived, local data (see Decided; doc rev 319). Built (cb035d8): a framework
+  `Bounds` component (NoSync, NoSave) that the library derives from each kind's shape when it changes, when a payload
+  it needs arrives, and for every element after a load; `Payloads::held` reads only what the device keeps. Measured
+  (runs 48095567567 before, 48096249085 after, same runners): live 60 Hz to a viewer 22.3 to 18.3 KB/s, at the
+  library default 34.1 to 28.2 KB/s, drawing iPad to node 31.6 to 27.7 KB/s, node journal 6.33 to 3.37 KB/stroke.
 - Generality audit after c22bd79: scratchpad review/audit-generality.md (top five: policies and settings in the
   world; applied or refused(reason); Audience synced plus held sets; split Transient; per-field delivery and
   importance x age).
@@ -810,6 +839,24 @@ the median.
 - Node disk: journal 6.30 KB/stroke, mostly the bounds. Payload files 0.93 KB/stroke in 4.5 files, because every
   version of a growing outline and of the samples is its own file until history is collected; the finished pair
   is about 0.41 KB.
+- With derived bounds (run 48096249085): 18.3 KB/s to a viewer at live 60 Hz (6.34 KB/stroke), 28.2 KB/s at the
+  library's old default of live every step; journal 3.37 KB/stroke. The library's live rate is now 60 Hz.
+
+**Payload packs** (`bench_packs`, run 48098308795, before the bookkeeping fix f72d692). A million strokes through
+the real saver, ten a step, each growing like ink's (6 outline versions of 36 B, 4 sample versions of 50 B),
+snapshots every 5,000 steps keeping one.
+
+| | Linux EPYC 9V45 | M1 |
+|---|---|---|
+| payload files | 45 | 32 |
+| bytes per stroke (finished data 416 B) | 706 | 747 |
+| step p50 / p99 | 1.16 / 4.16 ms | 0.95 / 3.05 ms |
+| worst step | 502 ms | 411 ms |
+
+- Before packs: 4.5 files and 0.93 KB per stroke, so about 4.5 million files at this size.
+- Bytes stay above the finished size while history keeps earlier versions, each with a 40-byte record header.
+- The worst step was collection's bookkeeping: the rewrite marked every dropped payload under the saver's lock, and
+  the step forgot them all at once. f72d692 marks them in slices and forgets at most 8192 a step.
 
 ## Deferred to later phases (from the design)
 

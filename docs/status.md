@@ -48,14 +48,14 @@ Nothing.
   - Tables now grow without copying. Worst pause on Linux dropped from 77 ms to 7 ms; the M1 runner still shows about 30 ms, to check on a real iPad.
   - The iPad reserves 8 GB of address space (1 TB elsewhere). Going past 8 GB needs Apple's extended-addressing entitlement in the iPad app.
   - A trade-off: the next id table is prepared early to avoid a pause, so some board sizes briefly hold about 2x id-table memory.
-- **Ink:** built and on main, but an independent review found three serious bugs, which are being fixed now:
-  a stroke could be deleted everywhere when its iPad came back empty; a finished stroke could lose its end
-  for a moment; a late viewer could draw a false line. Next: payloads packed into large files (no more
-  millions of small files), then local bounds.
-  - Pen samples are kept, packed to 3.1 bytes each (4.7 with tilt). That's 0.26 GB of node disk per million strokes. Other iPads get them only when code asks.
-  - A stroke being drawn reaches other iPads as sealed blocks of 16 points plus its live end. Each viewer gets only the new bytes, and the finished stroke arrives whole and identical.
-  - While drawing, a viewer receives 22 KB/s at 60 live updates a second. The plan estimated 12 KB/s; its model left out real message headers and the points that wait for a block to fill. 4 KB/s of the 22 is the bounds question above.
-  - No more child elements per stroke. Erasers come with stage 2.
+- **Ink:** built, and the independent review's findings are fixed and tested.
+  - A stroke is never deleted when its iPad comes back empty: an iPad without the samples hands the stroke to the node, which finishes it. The node also finishes a stroke whose iPad has been gone 30 seconds.
+  - A viewer always draws a consistent stroke. If a piece of it arrives late, the viewer keeps showing the stroke as it was until that piece is there, so a finished stroke never loses its end and a late viewer never draws a false line.
+  - Pen samples are kept, packed to 3.1 bytes each (4.7 with tilt): 0.26 GB of node disk per million strokes. Other iPads get them only when code asks.
+  - While drawing, a viewer receives 18 KB/s at 60 live updates a second, down from 22 now that bounds are worked out locally. The node writes 3.4 KB of journal per stroke, down from 6.3.
+  - The packing is now a general tool any growing list can use; ink only describes its fields.
+  - Still to do: drawing reuses decoded outlines (with the renderer); erasers (with stage 2).
+- **Payloads on disk are packed into a few large files** (in the doc, rev 321). Before, every saved version of a growing stroke was its own small file: a million strokes meant about 4.5 million files. Now a million strokes fit in 32–45 files. A growing payload is stored as only its new bytes, and old versions are cleaned out by rewriting the oldest files.
 - **Sync stage 1** (reliable reconnects, lanes, catch-up, resumable snapshots, delete markers): **done**.
   The final 30-minute simulation passed clean on GitHub (33,000+ random scenarios, Linux and Mac). A last
   independent review of it is running; stage 2a (Access, writes, events) has started.
