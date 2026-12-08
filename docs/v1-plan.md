@@ -60,14 +60,25 @@ Decided 2026-12-08 and written into the doc:
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
   every iPad holds the coarsest levels.
-- Id lookup: the node uses dense per-device tables (two hops); an iPad uses a hash table keyed by id, so its memory
-  follows what it holds. To measure on the node machine and an iPad: lookup cost of both.
+- Id lookup (user 2026-12-08: "measure, then do it"; measured on CI, see Measurements; doc rev 156, Identity and
+  structure, Ids; store paragraph): permanent ids stay the only stored identity. Each process gives a live element
+  a recycled local slot; records sit in fixed 4096-slot pages that never move. One id-to-slot table: linear
+  probing, at most half full, mixing hash, grown incrementally. Node and iPad use the same structure. Handles,
+  query results and the spatial index carry a slot hint checked against the slot's id. Store-internal links
+  (kids, parent, pool membership) hold slots; sparse membership is keyed by slot. Replaces the dense per-device
+  tables, the iPad hash of whole records and the approved dense/hash switch.
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
   second payload hash on the stroke, never pushed, fetched only when code asks. Restyling or erasing reshapes
-  from samples and stores a new outline. Live strokes grow by appending to the stroke (no chunk child elements).
-  Cost about 0.2–4 GB of node disk per million strokes, nothing on the iPad link. Encoding chosen by measurement.
+  from samples and stores a new outline. Nothing on the iPad link.
+- Ink encoding and live strokes (measured on CI, see Measurements; doc rev 156, Rendering, Strokes): samples and
+  outline points share one codec. Fields are quantized (positions 1/64 pt at the drawing zoom, pressure 1/1024,
+  time 0.01 ms, angles 1/2048 rad), predicted from the one or two values before, and the residuals bit-packed in
+  blocks of 16. That is about 3 B per sample (5 with tilt) and 2 per outline point, and about 0.26 GB of samples
+  per million strokes. While drawing, the settled outline grows the outline payload in whole sealed blocks of
+  16 points. Old bytes stay a prefix, so payload extension sends only new bytes, and the same blocks are stored on
+  disk. The unsettled end goes live, and zero packing makes it cost only its used part. No chunk child elements.
 - Compiled library types are fixed per app build; agents extend ready-made elements by adding components and
   never reshape library types (doc rev 150, Ready-made elements).
 - Proven refinements from the four surveys, all adopted (doc rev 150; details and sources in the scratchpad
@@ -206,8 +217,7 @@ want retry went to the sync work):
 - Saving: payload files written during a collection are protected; I/O errors stop the journal and are
   reported, never leave torn records followed by good ones; load checks for step gaps.
 - ink::outline validates counts that come from peers.
-- Node id tables under churn: each device's table is dense while its ids are mostly alive and switches to the
-  hash table once most are dead (approved 2026-12-08; written into the doc after the survey confirms it).
+- Node id tables under churn: superseded by slots plus one id-to-slot table (Decided, doc rev 156).
 
 Done 2026-12-08 (after 87559b2): board step on iPads; values travel with structure in the same batch; writing
 queries visit only owned elements; unfinished strokes drawn from chunks and finished after join; children() safe
@@ -229,6 +239,10 @@ Open:
   The node re-checks everything. Survey: scratchpad survey-access.md, then the doc, then stage 2.
   The user agreed with the direction ("you just can't change what you can't change"); Access is an ordinary
   component that agent code sets through Clang. The survey settles the details (person vs device, structure rights).
+- Bounds of a growing element (found by the ink measurements): a stroke being drawn writes its Placement every
+  step to widen its bounds, about 4.7 KB per stroke on the wire and in the journal, more than its outline. General,
+  not ink-specific: any element whose bounds grow each step pays it. Candidates: the per-component save rate and
+  the live lane for Placement while it changes, or bounds derived by the receiver from the data it already holds.
 - Generality audit after c22bd79: scratchpad review/audit-generality.md (top five: policies and settings in the
   world; applied or refused(reason); Audience synced plus held sets; split Transient; per-field delivery and
   importance x age).
@@ -241,11 +255,8 @@ node is the board's home: it holds the saved copy and completes timed-out moves 
 Measurements run on CI runners (Linux x86, Apple-silicon macOS) and later the node machine, never the laptop.
 Ink, stale writes, library types and the refinements are in Decided above (doc rev 151). Still open from the
 surveys:
-- Ids (being measured): keep permanent ids; replace the dense table (and the approved dense/hash switch) with
-  recycled local slots in fixed pages plus one permanent-id-to-slot hash, on node and iPad (flecs, Bevy, Unity,
-  Mass; Unreal NetGUID map); sparse membership keyed by slot. The experiment fork measures the candidates on CI,
-  writes the winner into the doc's Ids paragraph, then it is built.
-- Ink sample encoding and live-stroke carrier (being measured): the doc says "chosen by measurement".
+- Ids, ink encoding and the live-stroke carrier: measured and decided (Decided above, doc rev 156); the id index is
+  being built on branch `ids`.
 
 Surveys (2026-12-08): every decision is checked against deployed systems before it is built or kept.
 Results land in the session scratchpad as survey-ids-store.md, survey-sync.md, survey-authority.md and
