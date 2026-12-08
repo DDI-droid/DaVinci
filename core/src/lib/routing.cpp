@@ -196,6 +196,8 @@ void Router::reserve_escape(Factory make) {
 void Router::escape() {
     for (auto& [id, p] : pointers_) {
         arena_.cancel(id);
+        for (Recognizer* r : p.alongside) r->lost(id);
+        p.alongside.clear();
         if (p.raw_to && !p.raw_cancelled) {
             Input c = p.down;
             c.phase = Phase::Cancel;
@@ -328,8 +330,10 @@ void Router::route_pointer(const Input& in) {
     }
     auto it = pointers_.find(in.pointer);
     if (in.flags & kPredicted) {
-        if (it != pointers_.end() && !it->second.escaped)
+        if (it != pointers_.end() && !it->second.escaped) {
+            for (Recognizer* r : it->second.alongside) r->event(in);
             for (Recognizer* r : arena_.members(in.pointer)) r->event(in);
+        }
         return;
     }
     if (run_hooks(Hook::Intercept, in)) return;
@@ -411,7 +415,9 @@ void Router::join_arena(Pointer& p, const Input& down) {
             TypeId t = entry.component(w_);
             if (t >= s.meta.n || !s.has(h, t)) continue;
             Recognizer* r = recognizer_for(entry, h);
-            if (r && !(kept_out & gesture_bit(r->kind())) && r->admit(down)) arena_.add(down.pointer, r);
+            if (!r || (kept_out & gesture_bit(r->kind())) || !r->admit(down)) continue;
+            if (r->alongside()) p.alongside.push_back(r);
+            else arena_.add(down.pointer, r);
         }
         if (const InputRules* rules = w_.get<InputRules>(h)) kept_out |= rules->handles;
     }
@@ -419,6 +425,7 @@ void Router::join_arena(Pointer& p, const Input& down) {
 }
 
 void Router::pointer_record(Pointer& p, const Input& in) {
+    for (Recognizer* r : p.alongside) r->event(in);
     for (Recognizer* r : arena_.members(in.pointer)) r->event(in);
     if (!p.escaped) deliver_raw(p, in);
 }
@@ -468,7 +475,10 @@ void Router::retire_recognizers() {
                      lingering_.end());
     for (auto it = by_element_.begin(); it != by_element_.end();) {
         Recognizer* r = it->second;
-        if (arena_.references(r)) {
+        bool beside = std::any_of(pointers_.begin(), pointers_.end(), [&](const auto& p) {
+            return std::find(p.second.alongside.begin(), p.second.alongside.end(), r) != p.second.alongside.end();
+        });
+        if (beside || arena_.references(r)) {
             ++it;
             continue;
         }

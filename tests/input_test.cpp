@@ -33,6 +33,7 @@ struct Probe : Recognizer {
     GestureKind k = GestureKind::Custom;
     uint32_t waits = 0;
     bool cancel_raw = true;
+    bool beside = false;
     std::vector<std::string>* log = nullptr;
     std::function<void(Probe&, const Input&)> on_event;
     std::vector<Input> seen;
@@ -46,6 +47,7 @@ struct Probe : Recognizer {
     void lost(uint32_t) override { log->push_back(name + " lost"); }
     uint32_t waits_for() const override { return waits; }
     bool cancels_raw() const override { return cancel_raw; }
+    bool alongside() const override { return beside; }
     using Recognizer::accept;
     using Recognizer::hold;
     using Recognizer::reject;
@@ -515,6 +517,28 @@ TEST_CASE("arena: a recognizer that waits for another to fail wins only after it
     CHECK(log.empty());
     doubled->reject(2);
     CHECK(log == std::vector<std::string>{"double lost", "single won"});
+}
+
+TEST_CASE("arena: a recognizer that runs alongside sees every record and neither wins nor blocks anyone") {
+    Rig r;
+    std::vector<std::string> log;
+    Id e = r.box(0, 0, 10, 10);
+    r.w->add<it::ProbeA>(e);
+    r.w->add<it::ProbeB>(r.root);
+    r.settle();
+    Probe* side = nullptr;
+    r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a"));
+    r.router->recognize("side", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "side", [&](Probe& p) {
+                            p.beside = true;
+                            side = &p;
+                        }));
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    CHECK(log == std::vector<std::string>{"a won"});
+    r.feed(pointer(1, Phase::Move, 50, 5));
+    REQUIRE(side);
+    CHECK(side->seen.size() == 2);
+    r.feed(pointer(1, Phase::Up, 50, 5));
+    CHECK(log == std::vector<std::string>{"a won"});
 }
 
 TEST_CASE("arena: a winner cancels raw records to the element receiving them, once") {

@@ -489,13 +489,14 @@ public:
 
     bool admit(const Input& down) override {
         if (!is_pointer(down) || !wants(router->world(), element, kind_)) return false;
-        if (kind_ == GestureKind::DoubleTap && first_up_ && !second_ && down.time_ns <= *first_up_ + settings_.double_tap_ns) {
+        if (kind_ == GestureKind::DoubleTap && first_lifted_ && !second_ && down.time_ns <= first_down_ + settings_.double_tap_ns) {
             second_ = down.pointer;
             down_ = down;
             return true;
         }
         if (first_) return false;
         first_ = down.pointer;
+        first_down_ = down.time_ns;
         down_ = down;
         return true;
     }
@@ -508,7 +509,7 @@ public:
         if (kind_ == GestureKind::Tap) return accept(in.pointer);
         if (kind_ == GestureKind::LongPress) return fail();
         if (in.pointer != second_) {
-            first_up_ = in.time_ns;
+            first_lifted_ = true;
             hold(*first_);
             held_ = true;
             return;
@@ -521,7 +522,7 @@ public:
 
     void tick(uint64_t now) override {
         if (kind_ == GestureKind::LongPress && first_ && !fired_ && now >= down_.time_ns + settings_.long_press_ns) accept(*first_);
-        if (kind_ == GestureKind::DoubleTap && first_up_ && !second_ && now > *first_up_ + settings_.double_tap_ns) fail();
+        if (kind_ == GestureKind::DoubleTap && first_lifted_ && !second_ && now > first_down_ + settings_.double_tap_ns) fail();
     }
 
     void won(uint32_t) override {
@@ -548,7 +549,8 @@ private:
     GestureKind kind_;
     InteractSettings settings_;
     std::optional<uint32_t> first_, second_;
-    std::optional<uint64_t> first_up_;
+    bool first_lifted_ = false;
+    uint64_t first_down_ = 0;
     Input down_;
     bool fired_ = false, held_ = false;
 };

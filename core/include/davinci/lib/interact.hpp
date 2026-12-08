@@ -136,9 +136,9 @@ std::vector<TypeId> held_components(World& w, Hash128 list, TypeId fallback);
 
 // The library's settings for the built-in recognizers, in screen points and nanoseconds.
 struct InteractSettings {
-    // Longest wait between the taps of a double tap (UIKit's and Android's default).
+    // Longest time from the first tap's start to the second's (Flutter's kDoubleTapTimeout).
     uint64_t double_tap_ns = 300'000'000;
-    // Shortest press that is a long press (UIKit's default).
+    // Shortest press that is a long press (UIKit's minimumPressDuration).
     uint64_t long_press_ns = 500'000'000;
     // The brush of strokes drawn without a tool that names one.
     ink::Brush brush;

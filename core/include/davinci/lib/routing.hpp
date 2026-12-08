@@ -103,6 +103,8 @@ public:
     virtual uint32_t waits_for() const { return 0; }
     // Whether winning cancels the raw records of its pointers to the element that receives them.
     virtual bool cancels_raw() const { return true; }
+    // Runs alongside the arena instead of competing: it sees every record and never wins or loses.
+    virtual bool alongside() const { return false; }
 
     Handle element;
     Router* router = nullptr;
@@ -244,6 +246,7 @@ private:
         bool waiting = false;
         uint64_t waited_since = 0;
         std::vector<Input> queued;
+        std::vector<Recognizer*> alongside;
     };
     struct Entry {
         std::string name;
