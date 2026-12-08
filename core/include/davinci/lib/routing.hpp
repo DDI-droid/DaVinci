@@ -1,0 +1,315 @@
+#pragma once
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "davinci/lib/picking.hpp"
+
+// Routing on the iPad: capture, hit test, gesture arena, stages, actions and focus, never waiting on the network.
+namespace dv::input {
+
+// Gesture kinds the recognizers know: an element asks for some (Gestures) and handles some itself (InputRules::handles).
+enum class GestureKind : uint8_t { Tap, DoubleTap, LongPress, Drag, Pinch, Rotate, Ink, Navigate, Erase, Escape, Custom };
+constexpr uint32_t gesture_bit(GestureKind k) { return 1u << uint8_t(k); }
+
+// The gestures an element asks the built-in recognizers for; each one recognized is raised on it as a Gesture event.
+struct Gestures {
+    uint32_t kinds = 0;
+    uint32_t pad = 0;
+};
+
+// Stages of a gesture or an interaction: began, changed, ended, cancelled, or refused before it began.
+enum class Stage : uint8_t { Began, Changed, Ended, Cancelled, Refused };
+
+// A recognized gesture on an element. Discrete gestures (taps, long press) arrive as Ended only.
+struct Gesture {
+    GestureKind kind = GestureKind::Tap;
+    Stage stage = Stage::Began;
+    uint8_t pointers = 0;
+    uint8_t pad = 0;
+    uint32_t pad2 = 0;
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+    Vec2d translation;
+    float scale = 1;
+    float rotation = 0;
+};
+
+// The element this iPad's keys and gamepads go to, on the iPad's own viewer element.
+struct Focus {
+    Id element;
+};
+
+enum class Scope : uint8_t { Always, Focused };
+
+// Bindings (a payload of Binding) on an element by priority; a sink consumes them, Focused needs focus in its subtree.
+struct ActionContext {
+    int32_t priority = 0;
+    uint8_t enabled = 1;
+    uint8_t sink = 1;
+    Scope scope = Scope::Always;
+    uint8_t pad = 0;
+    Hash128 bindings;
+};
+
+// An input becomes an action on the context's element, or with remap_to another input on that element (HUD to app).
+struct Binding {
+    uint32_t action = 0;
+    uint32_t code = 0;
+    uint32_t mods = 0;
+    Kind kind = Kind::Key;
+    Source source = Source::Keyboard;
+    Kind remap_kind = Kind::Key;
+    Source remap_source = Source::Keyboard;
+    Id remap_to;
+    uint32_t remap_code = 0;
+    uint32_t pad = 0;
+};
+
+enum class ActionPhase : uint8_t { Pressed, Released };
+
+struct Action {
+    uint32_t action = 0;
+    ActionPhase phase = ActionPhase::Pressed;
+    uint8_t pad[3] = {};
+    uint64_t step = 0;
+    Id viewer;
+};
+
+// The board point under a screen point, from the viewer's camera (the board point at the screen centre) and zoom.
+Vec2d board_point(const Viewer& v, Vec2 screen);
+
+class Router;
+
+// A gesture recognizer for one element, made when a pointer goes down on it or below it.
+class Recognizer {
+public:
+    virtual ~Recognizer() = default;
+    virtual GestureKind kind() const = 0;
+    // Whether this pointer joins it; it may already follow other pointers.
+    virtual bool admit(const Input& down) = 0;
+    // Each record of its pointers while it competes or after it won; predicted samples only preview.
+    virtual void event(const Input& in) = 0;
+    // The platform clock, once per step, for gestures that end by time.
+    virtual void tick(uint64_t) {}
+    virtual void won(uint32_t) {}
+    virtual void lost(uint32_t) {}
+    // Gesture kinds that must fail before it may win.
+    virtual uint32_t waits_for() const { return 0; }
+    // Whether winning cancels the raw records of its pointers to the element that receives them.
+    virtual bool cancels_raw() const { return true; }
+
+    Handle element;
+    Router* router = nullptr;
+
+protected:
+    void accept(uint32_t pointer);
+    void reject(uint32_t pointer);
+    // Keeps the pointer's arena open past its lift, e.g. waiting for a second tap.
+    void hold(uint32_t pointer);
+    void release(uint32_t pointer);
+};
+
+// One arena per pointer (Flutter's rules, plus UIKit's wait-for-failure): first to accept or last left wins; lift sweeps.
+class Arena {
+public:
+    void open(uint32_t pointer);
+    void add(uint32_t pointer, Recognizer* r);
+    // Members joined; a sole member wins now, and an eager one once nothing it waits for remains.
+    void close(uint32_t pointer);
+    void accept(uint32_t pointer, Recognizer* r);
+    void reject(uint32_t pointer, Recognizer* r);
+    void hold(uint32_t pointer);
+    void release(uint32_t pointer);
+    // At the lift: resolves in favour of the first member unless held.
+    void sweep(uint32_t pointer);
+    // Every member loses, e.g. when the pointer is cancelled.
+    void cancel(uint32_t pointer);
+    Recognizer* winner(uint32_t pointer) const;
+    std::vector<Recognizer*> members(uint32_t pointer) const;
+    bool resolved(uint32_t pointer) const;
+    bool references(const Recognizer* r) const;
+    bool has(uint32_t pointer) const { return arenas_.count(pointer) != 0; }
+    void erase(uint32_t pointer) { arenas_.erase(pointer); }
+
+private:
+    struct State {
+        std::vector<Recognizer*> members;
+        std::vector<Recognizer*> accepted;
+        Recognizer* winner = nullptr;
+        bool open = true, held = false, swept = false;
+    };
+    void try_resolve(uint32_t pointer);
+    bool blocked(const State& s, const Recognizer* r) const;
+    void resolve(uint32_t pointer, Recognizer* r);
+    std::map<uint32_t, State> arenas_;
+};
+
+// Where routing may hook in. Intercept sees every record first; unhandled sees what no element or recognizer took.
+enum class Hook : uint8_t { Intercept, Unhandled };
+enum class Flow : uint8_t { Pass, Stop };
+
+struct RouterSettings {
+    // Screen points a pointer moves before a drag is told from a tap (Flutter's kTouchSlop).
+    float slop = 18;
+    // Screen points around a touch that still hit an element.
+    float hit_radius = 4;
+    // Board steps a touch on content not loaded yet waits before the node resolves it.
+    uint32_t load_wait_steps = 30;
+    // The person's "Pencil only draws" setting: fingers then do not draw.
+    bool pencil_only_draws = true;
+};
+
+class Router {
+public:
+    using Settings = RouterSettings;
+
+    Router(World& w, Picking& picking, Id viewer, Settings settings = {});
+    ~Router();
+    Router(const Router&) = delete;
+    Router& operator=(const Router&) = delete;
+
+    World& world() { return w_; }
+    Picking& picking() { return picking_; }
+    Id viewer() const { return viewer_; }
+    const Settings& settings() const { return settings_; }
+    void set_settings(const Settings& s) { settings_ = s; }
+
+    // The board step and zoom on screen now; records fed after this carry the step.
+    void on_screen(uint64_t step, double zoom);
+    uint64_t screen_step() const { return screen_step_; }
+    double zoom() const { return zoom_; }
+    // One record, in the order the platform made it. Pointer numbers are unique per contact and never reused.
+    void feed(Input in);
+    // Once per step, on the records' clock: retries waiting touches, hands overdue ones to the node, times recognizers.
+    void tick(uint64_t now_ns);
+    // Records whose consumer runs on another device, in order.
+    Stream& outgoing() { return out_; }
+
+    // Capture: the pointer's records go to element until it lifts or is released (setPointerCapture).
+    void capture(uint32_t pointer, Id element);
+    void release(uint32_t pointer);
+    Id captured(uint32_t pointer) const;
+    // The elements a pointer was routed to at its touch-down, front to back.
+    std::vector<Id> targets(uint32_t pointer) const;
+
+    void focus(Id element);
+    Id focused() const;
+
+    using HookFn = std::function<Flow(World&, const Input&)>;
+    void hook(Hook at, std::string name, HookFn fn);
+    void unhook(const std::string& name);
+
+    // Elements carrying a component get the recognizer the factory makes; names let code replace one.
+    using TypeGetter = std::function<TypeId(World&)>;
+    using Factory = std::function<std::unique_ptr<Recognizer>(Router&, Handle element)>;
+    void recognize(std::string name, TypeGetter component, Factory make);
+    void forget(const std::string& name);
+    // The escape gesture sees every pointer before anything else, and no element or hook can keep it out.
+    void reserve_escape(Factory make);
+    // Called by the escape recognizer: every pointer is cancelled everywhere and Escape is raised on the viewer.
+    void escape();
+    Arena& arena() { return arena_; }
+
+    // Raises an event on the element where its owner runs code: here, or through send_event.
+    template <class E> void raise(Id element, const E& e) { raise_raw(element, w_.type<E>(), &e, sizeof(E)); }
+    void raise_raw(Id element, TypeId t, const void* data, size_t size);
+    // Raw records for an element whose owner is elsewhere go on the outgoing stream.
+    void send_raw(Id element, Input in);
+
+    // Parts other milestones provide; each default suits one device with everything loaded. Access (stage 2a).
+    std::function<bool(World&, Id)> may_change;
+    // Board streaming: is the detail of this region loaded (M5). Default: yes.
+    std::function<bool(const Box2&)> loaded;
+    // Events to an element another device owns (the sync layer). Default: raised here.
+    std::function<void(Id, TypeId, const void*, size_t)> send_event;
+    // A streamed element's id image: the element under a local point, or none (M8). Default: none.
+    std::function<Id(Id element, Vec2 local)> id_image;
+
+private:
+    struct Pointer {
+        Input down;
+        std::vector<Hit> hits;
+        std::vector<Id> path;
+        Id capture;
+        Id raw_to;
+        bool raw_cancelled = false;
+        bool node_hit = false;
+        bool node_resolves = false;
+        bool consumed = false;
+        bool escaped = false;
+        bool waiting = false;
+        uint64_t waited_since = 0;
+        std::vector<Input> queued;
+    };
+    struct Entry {
+        std::string name;
+        TypeGetter component;
+        Factory make;
+    };
+
+    bool run_hooks(Hook at, const Input& in);
+    void route_pointer(const Input& in);
+    void start(Pointer& p, const Input& down);
+    void pointer_record(Pointer& p, const Input& in);
+    void pointer_end(uint32_t id);
+    void replay_waiting(uint32_t id);
+    void join_arena(Pointer& p, const Input& down);
+    Recognizer* recognizer_for(const Entry& e, Handle element);
+    void deliver_raw(Pointer& p, const Input& in);
+    void deliver_to(Id element, Input in);
+    void route_hover(const Input& in);
+    void route_focused(const Input& in, bool actions);
+    void route_pencil_gesture(const Input& in);
+    bool apply_actions(const Input& in, const std::vector<Id>& under);
+    bool apply_binding(const Binding& b, const Input& in, Id context);
+    Id raw_consumer(const std::vector<Id>& path, Source source);
+    std::vector<Id> path_at(const Input& in);
+    std::vector<Id> ancestry(Id from);
+    std::vector<Id> focus_path();
+    bool owned_here(Id element);
+    void retire_recognizers();
+    double board_units(float points) const { return points / (zoom_ > 0 ? zoom_ : 1); }
+
+    World& w_;
+    Picking& picking_;
+    Id viewer_;
+    Settings settings_;
+    uint64_t screen_step_ = 0;
+    double zoom_ = 1;
+    Stream out_;
+    Arena arena_;
+    std::map<uint32_t, Pointer> pointers_;
+    std::map<uint32_t, std::vector<Id>> hover_;
+    std::vector<std::pair<Hook, std::pair<std::string, HookFn>>> hooks_;
+    std::vector<Entry> entries_;
+    Factory escape_;
+    std::vector<std::unique_ptr<Recognizer>> live_;
+    std::unique_ptr<Recognizer> escape_live_;
+    std::map<std::pair<uint64_t, std::string>, Recognizer*> by_element_;
+    std::vector<uint32_t> lingering_;
+    std::deque<std::pair<uint32_t, Id>> ended_;
+};
+
+// Registers the input types; the library calls it when a board opens.
+void register_types(World& w);
+
+} // namespace dv::input
+
+DV_FIELDS(dv::input::Gestures, kinds, pad)
+DV_SPARSE(dv::input::Gestures)
+DV_FIELDS(dv::input::Gesture, kind, stage, pointers, pad, pad2, step, viewer, at, translation, scale, rotation)
+DV_LOCAL(dv::input::Gesture)
+DV_FIELDS(dv::input::Focus, element)
+DV_SPARSE(dv::input::Focus)
+DV_FIELDS(dv::input::ActionContext, priority, enabled, sink, scope, pad, bindings)
+DV_DELIVERY(dv::input::ActionContext, ::dv::Delivery::Pushed, bindings)
+DV_SPARSE(dv::input::ActionContext)
+DV_FIELDS(dv::input::Binding, action, code, mods, kind, source, remap_kind, remap_source, remap_to, remap_code, pad)
+DV_FIELDS(dv::input::Action, action, phase, pad, step, viewer)
+DV_LOCAL(dv::input::Action)

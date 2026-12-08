@@ -1,5 +1,7 @@
 #include "davinci/lib/board.hpp"
 
+#include "davinci/lib/picking.hpp"
+#include "davinci/lib/routing.hpp"
 #include "davinci/save.hpp"
 
 #include <algorithm>
@@ -87,7 +89,7 @@ void presence(World& w, Id id) {
     live_sync(w, id, steps_per_second(w));
 }
 
-Library::Library(World& w) : w_(w) {}
+Library::Library(World& w) : w_(w), picking_(std::make_unique<input::Picking>(w)) {}
 
 void Library::bind_types() {
     t_place_ = w_.type<Placement>();
@@ -133,6 +135,7 @@ Id Library::open() {
     model::register_types(w_);
     video::register_types(w_);
     life::register_types(w_);
+    input::register_types(w_);
     bind_types();
 
     root_ = dv::root(w_);
@@ -176,6 +179,8 @@ Id Library::open() {
     derive_bounds([](World& w) { return w.type<text::Text>(); }, text::bounds);
     derive_bounds([](World& w) { return w.type<image::Image>(); }, image::bounds);
     derive_bounds([](World& w) { return w.type<model::Model>(); }, model::bounds);
+    picking_->hit_shape([](World& w) { return w.type<ink::Stroke>(); },
+                        [](World& w, Id id, Vec2 local, float tolerance) { return input::outline_hit(ink::outline(w, id), local, tolerance); });
     hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
     update_all();
     return root_;
@@ -202,8 +207,12 @@ void Library::update_subtree(Id id) {
             if (parent)
                 if (auto* pw = static_cast<const WorldPlacement*>(s.get(parent, t_world_))) base = *pw;
             WorldPlacement wp = compose(base, *local, static_cast<const Bounds*>(s.get(e, t_bounds_)));
-            void* cur = s.get(e, t_world_);
-            if (!cur || std::memcmp(cur, &wp, sizeof(wp)) != 0) s.add(e, t_world_, &wp);
+            auto* cur = static_cast<const WorldPlacement*>(s.get(e, t_world_));
+            if (!cur || std::memcmp(cur, &wp, sizeof(wp)) != 0) {
+                std::optional<WorldPlacement> before = cur ? std::optional<WorldPlacement>(*cur) : std::nullopt;
+                s.add(e, t_world_, &wp);
+                picking_->placed(e, wp, before ? &*before : nullptr, bulk_);
+            }
         }
         for (Handle c : s.kids(e)) stack.push_back(c);
     }
@@ -216,8 +225,11 @@ void Library::update_all() {
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r) all.push_back(s.tables[ti].ids[r]);
     for (Id id : all) update_bounds(id);
+    bulk_ = true;
     for (Id id : all)
         if (!s.parent(id)) update_subtree(id);
+    bulk_ = false;
+    picking_->rebuilt();
 }
 
 // Recomputes bounds whose shape changed, then only subtrees whose placement, bounds or parent changed, each once from its topmost root.
@@ -231,6 +243,7 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
         if (is_shape(c.type)) shaped.insert(c.id.v);
     }
     for (const LoggedOp& lo : ops) {
+        if (lo.op.op == Op::Destroy) picking_->removed(lo.op.id);
         if (lo.op.op == Op::Parent || lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) dirty.insert(lo.op.id.v);
         if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);
     }

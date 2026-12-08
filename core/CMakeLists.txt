@@ -6,11 +6,13 @@ add_library(dv_core STATIC
   src/arena.cpp
   src/bulk.cpp
   src/crc32c.cpp
+  src/input.cpp
   src/packed.cpp
   src/packs.cpp
   src/payloads.cpp
   src/save.cpp
   src/session.cpp
+  src/spatial.cpp
   src/store.cpp
   src/sync.cpp
   src/sync_client.cpp
@@ -21,6 +23,8 @@ add_library(dv_core STATIC
   src/lib/freehand.cpp
   src/lib/ink.cpp
   src/lib/media.cpp
+  src/lib/picking.cpp
+  src/lib/routing.cpp
   src/lib/text.cpp
   src/lib/vendor_impl.cpp
   src/render/description.cpp

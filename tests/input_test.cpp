@@ -1,0 +1,921 @@
+#include <doctest/doctest.h>
+
+#include <map>
+#include <random>
+#include <set>
+
+#include "davinci/input.hpp"
+#include "davinci/lib/picking.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/payloads.hpp"
+#include "davinci/spatial.hpp"
+#include "test_world.hpp"
+
+using namespace dv;
+using namespace dv::input;
+
+namespace it {
+struct ProbeA {};
+struct ProbeB {};
+} // namespace it
+DV_TAG(it::ProbeA)
+DV_SPARSE(it::ProbeA)
+DV_TAG(it::ProbeB)
+DV_SPARSE(it::ProbeB)
+
+namespace {
+
+constexpr uint16_t kIPad = 1;
+constexpr uint16_t kOther = 2;
+
+Input pointer(uint32_t id, Phase phase, double x, double y, Source source = Source::Finger) {
+    Input in;
+    in.kind = Kind::Pointer;
+    in.phase = phase;
+    in.pointer = id;
+    in.source = source;
+    in.at = {x, y};
+    in.screen = {float(x), float(y)};
+    return in;
+}
+
+Input key(uint32_t code, Phase phase, Source source = Source::Keyboard) {
+    Input in;
+    in.kind = Kind::Key;
+    in.source = source;
+    in.code = code;
+    in.phase = phase;
+    return in;
+}
+
+struct Rig {
+    std::unique_ptr<World> w = test_world(kIPad, size_t(1) << 30);
+    board::Library lib{*w};
+    Id root = lib.open();
+    Id viewer;
+    std::unique_ptr<Router> router;
+    std::vector<std::pair<Id, Input>> raw;
+    std::vector<std::pair<Id, Gesture>> gestures;
+    std::vector<std::pair<Id, Action>> actions;
+
+    Rig() {
+        viewer = w->create();
+        w->set(viewer, Viewer{kIPad});
+        w->on<Input>([this](World&, Id id, const Input& in) { raw.push_back({id, in}); });
+        w->on<Gesture>([this](World&, Id id, const Gesture& g) { gestures.push_back({id, g}); });
+        w->on<Action>([this](World&, Id id, const Action& a) { actions.push_back({id, a}); });
+        settle();
+        router = std::make_unique<Router>(*w, lib.picking(), viewer);
+        router->on_screen(shown(), 1);
+    }
+    Id box(double x, double y, float width, float height, Id parent = {}, int32_t layer = 0) {
+        Id e = w->create(parent ? parent : root);
+        Placement p;
+        p.pos = {x, y, 0};
+        p.layer = layer;
+        w->set(e, p);
+        w->set(e, Bounds{{0, 0, 0}, {width, height, 0}});
+        return e;
+    }
+    void rules(Id e, Through through, uint8_t raw_sources = 0, uint8_t accepts = kAllSources, uint32_t handles = 0) {
+        InputRules r;
+        r.through = through;
+        r.raw = raw_sources;
+        r.accepts = accepts;
+        r.handles = handles;
+        w->set(e, r);
+    }
+    // Runs a step; the screen then shows the state after it.
+    void settle() {
+        w->step();
+        if (router) router->on_screen(shown(), 1);
+    }
+    uint64_t shown() const { return w->board_step() - 1; }
+    void feed(const Input& in) {
+        router->feed(in);
+        w->dispatch();
+    }
+    std::vector<Id> hit(double x, double y, Source s = Source::Finger) {
+        std::vector<Id> out;
+        for (const Hit& h : lib.picking().at({x, y}, w->board_step(), s, 0)) out.push_back(h.element.id);
+        return out;
+    }
+    std::vector<Phase> raw_phases(Id e) const {
+        std::vector<Phase> out;
+        for (auto& [id, in] : raw)
+            if (id == e && in.kind == Kind::Pointer) out.push_back(in.phase);
+        return out;
+    }
+};
+
+// A recognizer whose choices the test makes; it logs wins and losses.
+struct Probe : Recognizer {
+    std::string name;
+    GestureKind k = GestureKind::Custom;
+    uint32_t waits = 0;
+    bool cancel_raw = true;
+    std::vector<std::string>* log = nullptr;
+    std::function<void(Probe&, const Input&)> on_event;
+    std::vector<Input> seen;
+    GestureKind kind() const override { return k; }
+    bool admit(const Input&) override { return true; }
+    void event(const Input& in) override {
+        seen.push_back(in);
+        if (on_event) on_event(*this, in);
+    }
+    void won(uint32_t) override { log->push_back(name + " won"); }
+    void lost(uint32_t) override { log->push_back(name + " lost"); }
+    uint32_t waits_for() const override { return waits; }
+    bool cancels_raw() const override { return cancel_raw; }
+    using Recognizer::accept;
+    using Recognizer::hold;
+    using Recognizer::reject;
+    using Recognizer::release;
+};
+
+template <class Tag> Router::Factory probe(std::vector<std::string>& log, std::string name, std::function<void(Probe&)> setup = {}) {
+    return [&log, name, setup](Router&, Handle) {
+        auto p = std::make_unique<Probe>();
+        p->name = name;
+        p->log = &log;
+        if (setup) setup(*p);
+        return std::unique_ptr<Recognizer>(std::move(p));
+    };
+}
+
+template <class T> Router::TypeGetter type_of() {
+    return [](World& w) { return w.type<T>(); };
+}
+
+} // namespace
+
+TEST_CASE("input stream: every contact sample and key is kept, numbered in order") {
+    Stream s;
+    for (int i = 0; i < 5; ++i) s.push(pointer(1, Phase::Move, i, i, Source::Pencil));
+    s.push(key(4, Phase::Down));
+    s.push(key(4, Phase::Up));
+    auto out = s.take();
+    REQUIRE(out.size() == 7);
+    for (size_t i = 0; i < out.size(); ++i) CHECK(out[i].seq == i + 1);
+    CHECK(out[4].at.x == 4);
+    CHECK(s.take().empty());
+    CHECK(s.push(key(5, Phase::Down)) == 8);
+}
+
+TEST_CASE("input stream: hover and mouse positions merge to the latest, relative motion sums, only back to back") {
+    Stream s;
+    s.push(pointer(1, Phase::Hover, 1, 1, Source::Pencil));
+    s.push(pointer(1, Phase::Hover, 2, 2, Source::Pencil));
+    s.push(pointer(1, Phase::Hover, 3, 3, Source::Pencil));
+    Input m;
+    m.kind = Kind::Motion;
+    m.source = Source::Mouse;
+    m.delta = {1, 2};
+    s.push(m);
+    s.push(m);
+    s.push(key(9, Phase::Down));
+    s.push(m);
+    s.push(pointer(2, Phase::Move, 5, 5, Source::Mouse));
+    s.push(pointer(2, Phase::Move, 6, 6, Source::Mouse));
+    auto out = s.take();
+    REQUIRE(out.size() == 5);
+    CHECK(out[0].at.x == 3);
+    CHECK(out[1].delta.x == 2);
+    CHECK(out[1].delta.y == 4);
+    CHECK(out[2].kind == Kind::Key);
+    CHECK(out[3].delta.x == 1);
+    CHECK(out[4].at.x == 6);
+    for (size_t i = 0; i < out.size(); ++i) CHECK(out[i].seq == i + 1);
+}
+
+TEST_CASE("input stream: finger contacts and estimated samples never merge") {
+    Stream s;
+    s.push(pointer(1, Phase::Move, 1, 1));
+    s.push(pointer(1, Phase::Move, 2, 2));
+    Input est = pointer(3, Phase::Hover, 1, 1, Source::Pencil);
+    est.flags = kEstimated;
+    s.push(est);
+    s.push(est);
+    CHECK(s.take().size() == 4);
+}
+
+TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are refused") {
+    std::vector<Input> in;
+    Input a = pointer(7, Phase::Down, 1.5, -2.25, Source::Pencil);
+    a.seq = 10;
+    a.step = 99;
+    a.time_ns = 123456789;
+    a.pressure = 0.5f;
+    a.altitude = 1.1f;
+    a.azimuth = 0.3f;
+    a.roll = 0.2f;
+    a.target = Id(3, 44);
+    a.flags = kEstimated | kPrimary;
+    in.push_back(a);
+    Input t;
+    t.kind = Kind::Text;
+    t.source = Source::Keyboard;
+    t.seq = 11;
+    t.step = 99;
+    t.text_len = 5;
+    std::memcpy(t.text, "hello", 5);
+    t.mods = 3;
+    in.push_back(t);
+    Input st;
+    st.kind = Kind::Settle;
+    st.seq = 12;
+    st.of = 10;
+    st.pressure = 0.75f;
+    in.push_back(st);
+    Writer w;
+    encode(w, in);
+    Reader r(w.buf());
+    std::vector<Input> out;
+    REQUIRE(decode(r, out));
+    REQUIRE(out.size() == 3);
+    for (size_t i = 0; i < 3; ++i) CHECK(std::memcmp(&out[i], &in[i], sizeof(Input)) == 0);
+    std::vector<std::byte> bad = w.buf();
+    bad[2] = std::byte(200);
+    Reader rb(bad);
+    std::vector<Input> none;
+    CHECK_FALSE(decode(rb, none));
+    Reader cut(w.buf().data(), w.buf().size() - 3);
+    CHECK_FALSE(decode(cut, none));
+}
+
+TEST_CASE("input stream: the receiver applies each record once and in order") {
+    Receiver rx;
+    Input a;
+    a.seq = 1;
+    CHECK(rx.accept(a));
+    CHECK_FALSE(rx.accept(a));
+    a.seq = 2;
+    CHECK(rx.accept(a));
+    a.seq = 1;
+    CHECK_FALSE(rx.accept(a));
+    CHECK(rx.applied() == 2);
+}
+
+TEST_CASE("input stream: a delivered record is an Input event on its target") {
+    auto w = test_world(0, size_t(1) << 30);
+    register_types(*w);
+    Id e = w->create();
+    std::vector<Id> got;
+    w->on<Input>([&](World&, Id id, const Input&) { got.push_back(id); });
+    Input in = pointer(1, Phase::Down, 0, 0);
+    in.target = e;
+    CHECK(deliver(*w, in));
+    w->dispatch();
+    CHECK(got == std::vector<Id>{e});
+    w->destroy(e);
+    CHECK_FALSE(deliver(*w, in));
+}
+
+TEST_CASE("spatial index: queries match a brute force check through inserts, moves, removals and rebuilds") {
+    SpatialIndex index;
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> pos(-1000, 1000), size(0, 50);
+    std::map<uint64_t, Box2> truth;
+    auto random_box = [&] {
+        double x = pos(rng), y = pos(rng);
+        return Box2{{x, y}, {x + size(rng), y + size(rng)}};
+    };
+    for (int round = 0; round < 4000; ++round) {
+        uint64_t id = 1 + rng() % 600;
+        int op = int(rng() % 10);
+        if (op < 6) {
+            Box2 b = random_box();
+            if (truth.count(id) && op < 3) {
+                Box2 old = truth[id];
+                double dx = size(rng) / 10;
+                b = {{old.min.x + dx, old.min.y}, {old.max.x + dx, old.max.y}};
+            }
+            index.place(Handle{Id(id), uint32_t(id)}, b);
+            truth[id] = b;
+        } else if (op < 9) {
+            index.remove(Id(id));
+            truth.erase(id);
+        } else if (round % 500 == 0) {
+            index.rebuild();
+        }
+        if (round % 97 == 0) REQUIRE(index.valid());
+        Box2 q = random_box();
+        std::set<uint64_t> found;
+        size_t wrong = 0;
+        index.query(q, [&](Handle h) {
+            found.insert(h.id.v);
+            wrong += h.slot != uint32_t(h.id.v) || !truth.count(h.id.v);
+        });
+        for (auto& [k, b] : truth) wrong += b.overlaps(q) && !found.count(k);
+        REQUIRE(wrong == 0);
+    }
+    CHECK(index.size() == truth.size());
+    index.rebuild();
+    CHECK(index.valid());
+    CHECK(index.height() < 40);
+}
+
+TEST_CASE("spatial index: a bulk rebuild of many boxes stays shallow and exact") {
+    SpatialIndex index;
+    for (uint64_t i = 1; i <= 20000; ++i) {
+        double x = double(i % 200) * 10, y = double(i / 200) * 10;
+        index.place(Handle{Id(i), 0}, {{x, y}, {x + 5, y + 5}});
+    }
+    index.rebuild();
+    CHECK(index.valid());
+    CHECK(index.height() <= 16);
+    size_t n = 0;
+    index.query(Box2::around({52, 52}, 1), [&](Handle) { ++n; });
+    CHECK(n == 1);
+}
+
+TEST_CASE("picking: front to back is higher layer first, then children before parents, then the later id") {
+    Rig r;
+    Id low = r.box(0, 0, 100, 100);
+    Id high = r.box(0, 0, 100, 100, {}, 1);
+    Id child = r.box(10, 10, 20, 20, low);
+    Id later = r.box(0, 0, 100, 100);
+    for (Id e : {low, high, child, later}) r.rules(e, Through::Pass);
+    r.settle();
+    CHECK(r.hit(15, 15) == std::vector<Id>{high, child, later, low});
+}
+
+TEST_CASE("picking: stop ends the hits, pass lets what is underneath be hit too, ignore is skipped but its children are hit") {
+    Rig r;
+    Id under = r.box(0, 0, 100, 100);
+    Id pass = r.box(0, 0, 100, 100);
+    Id ignore = r.box(0, 0, 100, 100);
+    Id kid = r.box(0, 0, 10, 10, ignore);
+    r.rules(pass, Through::Pass);
+    r.rules(ignore, Through::Ignore);
+    r.settle();
+    CHECK(r.hit(5, 5) == std::vector<Id>{kid});
+    CHECK(r.hit(50, 50) == std::vector<Id>{pass, under});
+    r.rules(pass, Through::Stop);
+    r.settle();
+    CHECK(r.hit(50, 50) == std::vector<Id>{pass});
+}
+
+TEST_CASE("picking: a source an element does not accept goes through it") {
+    Rig r;
+    Id under = r.box(0, 0, 100, 100);
+    Id fingers = r.box(0, 0, 100, 100);
+    r.rules(fingers, Through::Stop, 0, bit(Source::Finger));
+    r.settle();
+    CHECK(r.hit(5, 5, Source::Finger) == std::vector<Id>{fingers});
+    CHECK(r.hit(5, 5, Source::Pencil) == std::vector<Id>{under});
+}
+
+TEST_CASE("picking: box, shape and alpha modes, in the element's own rotated and scaled space") {
+    Rig r;
+    std::vector<ink::Sample> line;
+    for (int i = 0; i <= 50; ++i) line.push_back({float(i * 4), float(i * 4), 0.5f, float(i) * 4});
+    Placement at;
+    at.pos = {1000, 0, 0};
+    Id stroke = ink::create(*r.w, line, ink::Brush{}, {}, at, r.root);
+    r.settle();
+    r.settle();
+    CHECK(r.hit(1100, 100) == std::vector<Id>{stroke});
+    CHECK(r.hit(1190, 10).empty());
+    InputRules box;
+    box.hit = HitMode::Box;
+    r.w->set(stroke, box);
+    r.settle();
+    CHECK(r.hit(1190, 10) == std::vector<Id>{stroke});
+
+    Id rotated = r.box(0, 0, 100, 10);
+    Placement p = *r.w->get<Placement>(rotated);
+    p.rot = {0, 0, std::sin(float(M_PI) / 4), std::cos(float(M_PI) / 4)};
+    p.scale = {2, 2, 1};
+    r.w->set(rotated, p);
+    r.settle();
+    CHECK(r.hit(-5, 100) == std::vector<Id>{rotated});
+    CHECK(r.hit(100, 5).empty());
+
+    Id sprite = r.box(500, 0, 100, 100);
+    InputRules alpha;
+    alpha.hit = HitMode::Alpha;
+    alpha.alpha = 0.5f;
+    r.w->set(sprite, alpha);
+    r.w->add<it::ProbeA>(sprite);
+    r.lib.picking().alpha_of(type_of<it::ProbeA>(), [](World&, Id, Vec2 local) { return local.x < 50 ? 1.f : 0.f; });
+    r.settle();
+    CHECK(r.hit(510, 50) == std::vector<Id>{sprite});
+    CHECK(r.hit(590, 50).empty());
+}
+
+TEST_CASE("picking: hit tests at an earlier step use the placements of that step") {
+    Rig r;
+    Id e = r.box(0, 0, 10, 10);
+    r.settle();
+    uint64_t before = r.shown();
+    Placement p = *r.w->get<Placement>(e);
+    p.pos = {100, 0, 0};
+    r.w->set(e, p);
+    r.settle();
+    Id born = r.box(0, 0, 10, 10);
+    r.settle();
+    auto at = [&](double x, uint64_t step) {
+        std::vector<Id> out;
+        for (const Hit& h : r.lib.picking().at({x, 5}, step, Source::Finger, 0)) out.push_back(h.element.id);
+        return out;
+    };
+    CHECK(at(5, before) == std::vector<Id>{e});
+    CHECK(at(105, before).empty());
+    CHECK(at(105, r.w->board_step()) == std::vector<Id>{e});
+    CHECK(at(5, r.w->board_step()) == std::vector<Id>{born});
+    CHECK(r.lib.picking().placement_at(e, before)->pos.x == 0);
+    HitHistory none;
+    none.steps = 0;
+    r.w->set(r.root, none);
+    for (int i = 0; i < 3; ++i) r.settle();
+    p.pos = {200, 0, 0};
+    r.w->set(e, p);
+    r.settle();
+    CHECK(at(205, before) == std::vector<Id>{e});
+}
+
+TEST_CASE("routing: a touch is hit-tested once at touch-down and stays captured until it lifts") {
+    Rig r;
+    Id a = r.box(0, 0, 10, 10);
+    Id b = r.box(50, 0, 10, 10);
+    r.rules(a, Through::Stop, kAllSources);
+    r.rules(b, Through::Stop, kAllSources);
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    CHECK(r.router->targets(1) == std::vector<Id>{a});
+    r.feed(pointer(1, Phase::Move, 55, 5));
+    r.feed(pointer(1, Phase::Up, 55, 5));
+    CHECK(r.raw_phases(a) == std::vector<Phase>{Phase::Down, Phase::Move, Phase::Up});
+    CHECK(r.raw_phases(b).empty());
+}
+
+TEST_CASE("routing: raw records go to the target, else up the tree, else to unhandled hooks; intercept hooks see them first") {
+    Rig r;
+    Id parent = r.box(0, 0, 100, 100);
+    Id child = r.box(0, 0, 10, 10, parent);
+    r.rules(parent, Through::Stop, bit(Source::Finger));
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    CHECK(r.raw_phases(parent) == std::vector<Phase>{Phase::Down});
+    CHECK(r.raw_phases(child).empty());
+    r.feed(pointer(1, Phase::Up, 5, 5));
+
+    std::vector<Phase> unhandled;
+    r.router->hook(Hook::Unhandled, "u", [&](World&, const Input& in) {
+        unhandled.push_back(in.phase);
+        return Flow::Pass;
+    });
+    r.feed(pointer(2, Phase::Down, 5, 5, Source::Pencil));
+    r.feed(pointer(2, Phase::Up, 5, 5, Source::Pencil));
+    CHECK(unhandled == std::vector<Phase>{Phase::Down, Phase::Up});
+
+    r.router->hook(Hook::Intercept, "i", [](World&, const Input& in) { return in.source == Source::Finger ? Flow::Stop : Flow::Pass; });
+    r.raw.clear();
+    r.feed(pointer(3, Phase::Down, 5, 5));
+    r.feed(pointer(3, Phase::Up, 5, 5));
+    CHECK(r.raw.empty());
+    r.router->unhook("i");
+    r.feed(pointer(4, Phase::Down, 5, 5));
+    CHECK(r.raw_phases(parent) == std::vector<Phase>{Phase::Down});
+}
+
+TEST_CASE("routing: code takes and releases capture") {
+    Rig r;
+    Id a = r.box(0, 0, 10, 10);
+    Id other = r.box(50, 0, 10, 10);
+    r.rules(a, Through::Stop, kAllSources);
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.router->capture(1, other);
+    CHECK(r.router->captured(1) == other);
+    r.feed(pointer(1, Phase::Move, 6, 5));
+    r.router->release(1);
+    r.feed(pointer(1, Phase::Move, 7, 5));
+    CHECK(r.raw_phases(other) == std::vector<Phase>{Phase::Move});
+    CHECK(r.raw_phases(a) == std::vector<Phase>{Phase::Down, Phase::Move});
+}
+
+TEST_CASE("arena: a sole member wins at once, the first to accept wins, the last one not rejecting wins") {
+    Rig r;
+    std::vector<std::string> log;
+    Id e = r.box(0, 0, 10, 10);
+    r.w->add<it::ProbeA>(e);
+    r.settle();
+    r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a"));
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    CHECK(log == std::vector<std::string>{"a won"});
+    r.feed(pointer(1, Phase::Up, 5, 5));
+
+    log.clear();
+    r.w->add<it::ProbeB>(r.root);
+    r.settle();
+    r.router->recognize("b", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "b", [](Probe& p) {
+                            p.on_event = [](Probe& self, const Input& in) {
+                                if (in.phase == Phase::Move) self.accept(in.pointer);
+                            };
+                        }));
+    r.feed(pointer(2, Phase::Down, 5, 5));
+    CHECK(log.empty());
+    r.feed(pointer(2, Phase::Move, 6, 5));
+    CHECK(log == std::vector<std::string>{"b won", "a lost"});
+    r.feed(pointer(2, Phase::Up, 6, 5));
+
+    log.clear();
+    r.router->recognize("b", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "b", [](Probe& p) {
+                            p.on_event = [](Probe& self, const Input& in) {
+                                if (in.phase == Phase::Move) self.reject(in.pointer);
+                            };
+                        }));
+    r.feed(pointer(3, Phase::Down, 5, 5));
+    r.feed(pointer(3, Phase::Move, 6, 5));
+    CHECK(log == std::vector<std::string>{"b lost", "a won"});
+}
+
+TEST_CASE("arena: at the lift the first member wins, unless the arena is held until release") {
+    Rig r;
+    std::vector<std::string> log;
+    Id e = r.box(0, 0, 10, 10);
+    r.w->add<it::ProbeA>(e);
+    r.w->add<it::ProbeB>(r.root);
+    r.settle();
+    Probe* holder = nullptr;
+    r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a"));
+    r.router->recognize("b", type_of<it::ProbeB>(), [&](Router& router, Handle h) {
+        auto p = probe<it::ProbeB>(log, "b", [&](Probe& p) {
+            holder = &p;
+            p.on_event = [](Probe& self, const Input& in) {
+                if (in.phase == Phase::Up) self.hold(in.pointer);
+            };
+        })(router, h);
+        return p;
+    });
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(log.empty());
+    holder->release(1);
+    CHECK(log == std::vector<std::string>{"a won", "b lost"});
+}
+
+TEST_CASE("arena: a recognizer that waits for another to fail wins only after it fails, and loses if the other wins") {
+    Rig r;
+    std::vector<std::string> log;
+    Id e = r.box(0, 0, 10, 10);
+    r.w->add<it::ProbeA>(e);
+    r.w->add<it::ProbeB>(e);
+    r.settle();
+    Probe* doubled = nullptr;
+    r.router->recognize("single", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "single", [](Probe& p) {
+                            p.k = GestureKind::Tap;
+                            p.waits = gesture_bit(GestureKind::DoubleTap);
+                            p.on_event = [](Probe& self, const Input& in) {
+                                if (in.phase == Phase::Up) self.accept(in.pointer);
+                            };
+                        }));
+    r.router->recognize("double", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "double", [&](Probe& p) {
+                            p.k = GestureKind::DoubleTap;
+                            doubled = &p;
+                        }));
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(log == std::vector<std::string>{"double won", "single lost"});
+
+    log.clear();
+    r.router->recognize("double", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "double", [&](Probe& p) {
+                            p.k = GestureKind::DoubleTap;
+                            doubled = &p;
+                            p.on_event = [](Probe& self, const Input& in) {
+                                if (in.phase == Phase::Up) self.hold(in.pointer);
+                            };
+                        }));
+    r.feed(pointer(2, Phase::Down, 5, 5));
+    r.feed(pointer(2, Phase::Up, 5, 5));
+    CHECK(log.empty());
+    doubled->reject(2);
+    CHECK(log == std::vector<std::string>{"double lost", "single won"});
+}
+
+TEST_CASE("arena: a winner cancels raw records to the element receiving them, once") {
+    Rig r;
+    std::vector<std::string> log;
+    Id e = r.box(0, 0, 10, 10);
+    r.rules(e, Through::Stop, kAllSources);
+    r.w->add<it::ProbeA>(r.root);
+    r.settle();
+    r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a", [](Probe& p) {
+                            p.on_event = [](Probe& self, const Input& in) {
+                                if (in.phase == Phase::Move) self.accept(in.pointer);
+                            };
+                        }));
+    r.w->add<it::ProbeB>(r.root);
+    r.router->recognize("b", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "b"));
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.feed(pointer(1, Phase::Move, 6, 5));
+    r.feed(pointer(1, Phase::Move, 7, 5));
+    r.feed(pointer(1, Phase::Up, 7, 5));
+    CHECK(r.raw_phases(e) == std::vector<Phase>{Phase::Down, Phase::Cancel});
+}
+
+TEST_CASE("arena: gestures an element handles itself keep its ancestors' recognizers of that kind out") {
+    Rig r;
+    std::vector<std::string> log;
+    Id game = r.box(0, 0, 10, 10);
+    r.rules(game, Through::Stop, kAllSources, kAllSources, gesture_bit(GestureKind::Navigate));
+    r.w->add<it::ProbeA>(r.root);
+    r.w->add<it::ProbeB>(r.root);
+    r.settle();
+    r.router->recognize("nav", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "nav", [](Probe& p) { p.k = GestureKind::Navigate; }));
+    r.router->recognize("tap", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "tap", [](Probe& p) { p.k = GestureKind::Tap; }));
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    CHECK(log == std::vector<std::string>{"tap won"});
+    r.feed(pointer(1, Phase::Up, 5, 5));
+    log.clear();
+    r.feed(pointer(2, Phase::Down, 50, 50));
+    r.feed(pointer(2, Phase::Up, 50, 50));
+    CHECK(log == std::vector<std::string>{"nav won", "tap lost"});
+}
+
+TEST_CASE("routing: the escape gesture sees every touch, even ones a hook takes, and cancels everything") {
+    Rig r;
+    std::vector<std::string> log;
+    Id game = r.box(0, 0, 100, 100);
+    r.rules(game, Through::Stop, kAllSources, kAllSources, ~0u);
+    r.w->add<it::ProbeA>(game);
+    r.settle();
+    r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a", [](Probe& p) { p.cancel_raw = false; }));
+    struct Escape : Recognizer {
+        std::set<uint32_t> down;
+        GestureKind kind() const override { return GestureKind::Escape; }
+        bool admit(const Input& in) override { return down.insert(in.pointer).second; }
+        void event(const Input& in) override {
+            if (in.phase == Phase::Up) down.erase(in.pointer);
+            if (down.size() == 4) router->escape();
+        }
+    };
+    r.router->reserve_escape([](Router&, Handle) { return std::make_unique<Escape>(); });
+    r.router->hook(Hook::Intercept, "takes 4", [](World&, const Input& in) { return in.pointer == 4 ? Flow::Stop : Flow::Pass; });
+    for (uint32_t p = 1; p <= 3; ++p) r.feed(pointer(p, Phase::Down, 5, 5));
+    CHECK(r.raw_phases(game).size() == 3);
+    r.feed(pointer(4, Phase::Down, 5, 5));
+    CHECK(r.raw_phases(game).size() == 6);
+    CHECK(std::count(log.begin(), log.end(), "a lost") == 3);
+    REQUIRE(r.gestures.size() == 1);
+    CHECK(r.gestures[0].first == r.viewer);
+    CHECK(r.gestures[0].second.kind == GestureKind::Escape);
+    r.feed(pointer(1, Phase::Move, 6, 5));
+    CHECK(r.raw_phases(game).size() == 6);
+}
+
+TEST_CASE("actions: contexts by priority, a sink consumes, focused contexts apply only with focus inside them") {
+    Rig r;
+    auto bindings = [&](std::vector<Binding> list) { return r.w->payloads().put(list.data(), list.size() * sizeof(Binding), r.w->step_number()); };
+    Binding undo;
+    undo.action = 1;
+    undo.code = 29;
+    Id board = r.root;
+    ActionContext shortcuts;
+    shortcuts.priority = 0;
+    shortcuts.bindings = bindings({undo});
+    r.w->set(board, shortcuts);
+    Id game = r.box(0, 0, 10, 10);
+    r.rules(game, Through::Stop, bit(Source::Keyboard));
+    Binding jump = undo;
+    jump.action = 2;
+    ActionContext play;
+    play.priority = 10;
+    play.scope = Scope::Focused;
+    play.bindings = bindings({jump});
+    r.w->set(game, play);
+    r.settle();
+    r.feed(key(29, Phase::Down));
+    REQUIRE(r.actions.size() == 1);
+    CHECK(r.actions[0].first == board);
+    CHECK(r.actions[0].second.action == 1);
+    CHECK(r.actions[0].second.phase == ActionPhase::Pressed);
+
+    r.actions.clear();
+    r.router->focus(game);
+    CHECK(r.w->get<Focus>(r.viewer)->element == game);
+    r.feed(key(29, Phase::Up));
+    REQUIRE(r.actions.size() == 1);
+    CHECK(r.actions[0].second.action == 2);
+    CHECK(r.actions[0].second.phase == ActionPhase::Released);
+
+    r.actions.clear();
+    play.sink = 0;
+    r.w->set(game, play);
+    r.settle();
+    r.feed(key(29, Phase::Down));
+    CHECK(r.actions.size() == 2);
+
+    r.actions.clear();
+    r.raw.clear();
+    play.enabled = 0;
+    r.w->set(game, play);
+    shortcuts.enabled = 0;
+    r.w->set(board, shortcuts);
+    r.settle();
+    r.feed(key(30, Phase::Down));
+    CHECK(r.actions.empty());
+    REQUIRE(r.raw.size() == 1);
+    CHECK(r.raw[0].first == game);
+}
+
+TEST_CASE("actions: a HUD element's touch is remapped into an app as a key, never through agent code") {
+    Rig r;
+    Id app = r.box(0, 0, 1000, 1000);
+    r.rules(app, Through::Stop, kAllSources);
+    Id button = r.box(10, 10, 20, 20, {}, 5);
+    Binding b;
+    b.kind = Kind::Pointer;
+    b.source = Source::Finger;
+    b.remap_to = app;
+    b.remap_kind = Kind::Key;
+    b.remap_source = Source::Gamepad;
+    b.remap_code = 7;
+    ActionContext hud;
+    hud.bindings = r.w->payloads().put(&b, sizeof(b), r.w->step_number());
+    r.w->set(button, hud);
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 15, 15));
+    r.feed(pointer(1, Phase::Move, 16, 15));
+    r.feed(pointer(1, Phase::Up, 16, 15));
+    REQUIRE(r.raw.size() == 2);
+    for (auto& [id, in] : r.raw) {
+        CHECK(id == app);
+        CHECK(in.kind == Kind::Key);
+        CHECK(in.source == Source::Gamepad);
+        CHECK(in.code == 7);
+    }
+    CHECK(r.raw[0].second.phase == Phase::Down);
+    CHECK(r.raw[1].second.phase == Phase::Up);
+}
+
+TEST_CASE("focus: keys and text go to the focused element and up the tree; Pencil double-tap to the held element, else focus") {
+    Rig r;
+    Id panel = r.box(0, 0, 100, 100);
+    Id field = r.box(0, 0, 10, 10, panel);
+    Id canvas = r.box(200, 0, 100, 100);
+    r.rules(panel, Through::Stop, bit(Source::Keyboard));
+    r.rules(canvas, Through::Stop, bit(Source::Pencil));
+    r.settle();
+    r.router->focus(field);
+    r.feed(key(4, Phase::Down));
+    Input t;
+    t.kind = Kind::Text;
+    t.source = Source::Keyboard;
+    t.text_len = 1;
+    t.text[0] = 'a';
+    r.feed(t);
+    REQUIRE(r.raw.size() == 2);
+    CHECK(r.raw[0].first == panel);
+    CHECK(r.raw[1].second.kind == Kind::Text);
+
+    r.raw.clear();
+    Input tap;
+    tap.kind = Kind::PencilTap;
+    tap.source = Source::Pencil;
+    r.feed(pointer(1, Phase::Down, 250, 50, Source::Pencil));
+    r.feed(tap);
+    REQUIRE(r.raw.size() == 2);
+    CHECK(r.raw[1].first == canvas);
+    CHECK(r.raw[1].second.kind == Kind::PencilTap);
+    r.feed(pointer(1, Phase::Up, 250, 50, Source::Pencil));
+    r.raw.clear();
+    r.rules(panel, Through::Stop, bit(Source::Keyboard) | bit(Source::Pencil));
+    r.settle();
+    r.feed(tap);
+    REQUIRE(r.raw.size() == 1);
+    CHECK(r.raw[0].first == panel);
+}
+
+TEST_CASE("routing: a touch on content not loaded waits for it, then routes in order; too long and the node resolves it") {
+    Rig r;
+    Id e = r.box(0, 0, 10, 10);
+    r.rules(e, Through::Stop, kAllSources);
+    r.settle();
+    bool ready = false;
+    r.router->loaded = [&](const Box2&) { return ready; };
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.feed(pointer(1, Phase::Move, 6, 5));
+    r.router->tick(0);
+    r.w->dispatch();
+    CHECK(r.raw.empty());
+    ready = true;
+    r.router->tick(0);
+    r.w->dispatch();
+    CHECK(r.raw_phases(e) == std::vector<Phase>{Phase::Down, Phase::Move});
+    r.feed(pointer(1, Phase::Up, 6, 5));
+
+    ready = false;
+    r.raw.clear();
+    r.feed(pointer(2, Phase::Down, 5, 5));
+    for (uint32_t i = 0; i <= r.router->settings().load_wait_steps; ++i) r.settle();
+    r.router->tick(0);
+    r.feed(pointer(2, Phase::Up, 5, 5));
+    auto out = r.router->outgoing().take();
+    REQUIRE(out.size() == 2);
+    for (const Input& in : out) {
+        CHECK((in.flags & kResolve));
+        CHECK(!in.target);
+    }
+    CHECK(r.raw.empty());
+}
+
+TEST_CASE("routing: an element hit-tested on the node gets records marked for the node, unless its id image answers") {
+    Rig r;
+    Id view = r.box(0, 0, 100, 100);
+    Id part = r.box(0, 0, 1, 1, view);
+    InputRules rules;
+    rules.hit = HitMode::Node;
+    rules.raw = kAllSources;
+    r.w->set(view, rules);
+    InputRules none;
+    none.through = Through::Ignore;
+    none.raw = kAllSources;
+    r.w->set(part, none);
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 50, 50));
+    REQUIRE(r.raw.size() == 1);
+    CHECK((r.raw[0].second.flags & kResolve));
+    r.feed(pointer(1, Phase::Up, 50, 50));
+    r.raw.clear();
+    r.router->id_image = [&](Id, Vec2) { return part; };
+    r.feed(pointer(2, Phase::Down, 50, 50));
+    REQUIRE(r.raw.size() == 1);
+    CHECK(r.raw[0].first == part);
+    CHECK_FALSE((r.raw[0].second.flags & kResolve));
+}
+
+TEST_CASE("routing: records for an element another device owns go out on the stream; events go through send_event") {
+    Rig r;
+    Id theirs = r.w->create(r.root);
+    Authority a;
+    a.device = kOther;
+    Placement p;
+    r.w->set(theirs, p);
+    r.w->set(theirs, Bounds{{0, 0, 0}, {10, 10, 0}});
+    r.rules(theirs, Through::Stop, kAllSources);
+    r.w->set(theirs, a);
+    r.settle();
+    std::vector<Id> sent;
+    r.router->send_event = [&](Id e, TypeId, const void*, size_t) { sent.push_back(e); };
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(r.raw.empty());
+    auto out = r.router->outgoing().take();
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].target == theirs);
+    Gesture g;
+    r.router->raise(theirs, g);
+    r.router->raise(r.viewer, g);
+    CHECK(sent == std::vector<Id>{theirs});
+
+    r.router->may_change = [&](World&, Id e) { return e != theirs; };
+    r.feed(pointer(2, Phase::Down, 5, 5));
+    CHECK(r.router->outgoing().take().empty());
+}
+
+TEST_CASE("routing: predicted samples reach recognizers only, and a late settled value reaches the element") {
+    Rig r;
+    std::vector<std::string> log;
+    Id e = r.box(0, 0, 10, 10);
+    r.rules(e, Through::Stop, kAllSources);
+    r.w->add<it::ProbeA>(e);
+    r.settle();
+    Probe* seen = nullptr;
+    r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a", [&](Probe& p) {
+                            p.cancel_raw = false;
+                            seen = &p;
+                        }));
+    r.feed(pointer(1, Phase::Down, 5, 5, Source::Pencil));
+    Input predicted = pointer(1, Phase::Move, 6, 5, Source::Pencil);
+    predicted.flags = kPredicted;
+    r.feed(predicted);
+    REQUIRE(seen);
+    CHECK(seen->seen.size() == 2);
+    CHECK(r.raw_phases(e) == std::vector<Phase>{Phase::Down});
+    r.feed(pointer(1, Phase::Up, 6, 5, Source::Pencil));
+    Input settle;
+    settle.kind = Kind::Settle;
+    settle.pointer = 1;
+    settle.of = 1;
+    settle.pressure = 0.4f;
+    r.feed(settle);
+    REQUIRE(r.raw.back().second.kind == Kind::Settle);
+    CHECK(r.raw.back().first == e);
+}
+
+TEST_CASE("routing: the viewer's camera maps screen points to the board") {
+    Viewer v;
+    v.camera = {100, 50, 0};
+    v.zoom = 2;
+    v.screen = {800, 600};
+    Vec2d centre = board_point(v, {400, 300});
+    CHECK(centre.x == 100);
+    CHECK(centre.y == 50);
+    Vec2d corner = board_point(v, {0, 0});
+    CHECK(corner.x == 100 - 200);
+    CHECK(corner.y == 50 - 150);
+}

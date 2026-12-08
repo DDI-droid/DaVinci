@@ -8,6 +8,10 @@
 
 namespace dv {
 
+namespace input {
+class Picking;
+}
+
 // An element's placement in board space, computed on each device from the Placement chain. Never synced or saved.
 struct WorldPlacement {
     Vec3d pos;
@@ -42,6 +46,8 @@ public:
     Id root() const { return root_; }
     // Recomputes every element's bounds and world placement, e.g. after loading or joining.
     void update_all();
+    // Hit testing over the world placements this library keeps.
+    input::Picking& picking() { return *picking_; }
     // How elements carrying a shape type get their bounds; the function returns false while the shape is not here yet.
     using TypeGetter = std::function<TypeId(World&)>;
     using BoundsFn = std::function<bool(World&, Id, Bounds&)>;
@@ -60,6 +66,8 @@ private:
     uint64_t hook_ = 0;
     std::unordered_set<uint64_t> text_dirty_, bounds_waiting_;
     std::vector<std::pair<TypeGetter, BoundsFn>> bounds_from_;
+    std::unique_ptr<input::Picking> picking_;
+    bool bulk_ = false;
 };
 
 } // namespace board
