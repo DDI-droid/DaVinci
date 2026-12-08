@@ -77,8 +77,20 @@ Decided 2026-12-08 and written into the doc:
     overwrites newer; per-viewer step cursor as the main catch-up, additive cell hashes as the backstop; resend
     messages only, never superseded state; outbox keeps the latest per element and component; dedupe by
     per-device high-water mark; session epoch; lanes (input, messages, live, bulk); a cap on one link's share of
-    a step; fixed arrays sent by used count; an append op for list fields; hint-then-pull payloads; held sets
-    are cells in range plus a list of exceptions.
+    a step; held sets are cells in range plus a list of exceptions. (Array, append and payload delivery: see the
+    three 2026-12-08 entries below, doc rev 153.)
+  - Zero packing (approved by the user 2026-12-08; doc rev 153, "Sending"): runs of zero bytes are packed out of
+    every value sent, as Cap'n Proto's packed encoding does, so a fixed-size array costs only its used part with
+    no format change. Code that shortens an array zeroes the freed slots. Replaces "fixed arrays sent by used count".
+  - Payload extension (approved by the user 2026-12-08; doc rev 153, "Sending"): a payload that extends one the
+    receiver already holds is sent as only its new bytes and checked against its hash, so a growing list or a
+    stroke being drawn sends only its new items. Replaces the separate append op for list fields.
+  - Payload delivery (approved by the user 2026-12-08; doc rev 153, "Sending" and "The board tree holds
+    everything"): each payload field has a delivery setting, chosen by its type and changeable by code. Pushed:
+    sent unasked to each iPad that holds the element and cannot already have it (made by another device after it
+    joined); render data such as stroke outlines is pushed, so a finished stroke never blanks. On request:
+    fetched only when code asks (pen samples). Otherwise announced by hash and pulled when drawn, with the margin
+    around the view fetched ahead. Nothing is pushed blind. Replaces "hint-then-pull payloads".
   - Authority (Time and order): the node is the board's home (saved copy, arbitrates moves); move deadlines, a
     timed-out or orphaned move completes from the node's copy at the old owner's last acknowledged write; group
     takes and moves, all or none; ownership modes (fixed, takeover, request, locked) as library policies;
