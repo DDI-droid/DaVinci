@@ -45,3 +45,7 @@ endif()
 if(DV_BUILD_NODE)
   add_subdirectory(process)
 endif()
+
+if(DV_BUILD_COMPOSITOR)
+  add_subdirectory(compositor)
+endif()

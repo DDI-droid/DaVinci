@@ -174,7 +174,8 @@ long sysctl_number(const char* path) {
 void toggle_freeze(const Cgroup& g, bool frozen) {
     REQUIRE(g.freeze(frozen));
     auto deadline = Clock::now() + kWait;
-    while (g.events().frozen != frozen) REQUIRE(Clock::now() < deadline);
+    while (g.events().frozen != frozen && Clock::now() < deadline) {}
+    REQUIRE(g.events().frozen == frozen);
 }
 
 } // namespace

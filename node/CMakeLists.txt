@@ -54,3 +54,14 @@ add_dependencies(dv_process davinci-launch)
 add_executable(davinci-launch src/process/launcher_main.cpp)
 target_include_directories(davinci-launch PRIVATE include)
 target_link_libraries(davinci-launch PRIVATE dv_warnings)
+
+# One headless compositor per app, on wlroots 0.20 built here with meson.
+option(DV_BUILD_COMPOSITOR "Build davinci-compositor (needs meson; builds wlroots 0.20)" OFF)
+if(DV_BUILD_COMPOSITOR)
+  include(${PROJECT_SOURCE_DIR}/cmake/Wlroots.cmake)
+  add_executable(davinci-compositor compositor/main.cpp)
+  target_include_directories(davinci-compositor PRIVATE include)
+  target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
+  # wlroots headers are read with their C-only spellings defined away (see compositor/wlr.hpp).
+  target_compile_options(davinci-compositor PRIVATE -Wno-pedantic -Wno-keyword-macro)
+endif()

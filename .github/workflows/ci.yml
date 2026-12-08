@@ -56,6 +56,34 @@ jobs:
           export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build-san/tests/process/dv_process_tests
 
+  # davinci-compositor on wlroots 0.20 built from source; the package list is what a node needs to build it.
+  compositor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: >
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build meson pkg-config bison libffi-dev
+          libexpat1-dev libegl-dev libgles-dev libgbm-dev libvulkan-dev glslang-tools xwayland xkb-data
+          libxcb1-dev libxcb-composite0-dev libxcb-ewmh-dev libxcb-icccm4-dev libxcb-render0-dev libxcb-res0-dev
+          libxcb-xfixes0-dev libxcb-dri3-dev libxcb-present-dev libxcb-render-util0-dev libxcb-shm0-dev libxcb-xinput-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_COMPOSITOR=ON
+      - name: Build
+        run: cmake --build build --target dv_compositor_tests
+      - name: Prepare the runner
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+      - name: Test in a delegated cgroup
+        run: >
+          WLR_RENDERER=pixman XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/compositor/dv_compositor_tests
+
   # Address and undefined-behaviour sanitizers over the whole suite; any finding fails the job.
   sanitizers:
     runs-on: ubuntu-24.04
