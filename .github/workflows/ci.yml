@@ -118,6 +118,26 @@ jobs:
         run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=OFF
       - name: Build the core for iOS
         run: cmake --build build-ios --config Release --target dv_core -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
+      - name: Build the Metal backend for iOS
+        run: cmake --build build-ios --config Release --target dv_render_metal -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
+
+  # The iPad's Metal backend on the macOS runner's GPU, with Metal's API validation on. Correctness only, never timings.
+  metal:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+      - name: Build
+        run: cmake --build build -j 4 --target dv_metal_tests
+      - name: Metal tests
+        env:
+          DV_REQUIRE_GPU: "1"
+          MTL_DEBUG_LAYER: "1"
+        run: ./build/tests/dv_metal_tests
 
   macos-tests:
     runs-on: macos-latest

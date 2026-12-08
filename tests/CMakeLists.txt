@@ -37,7 +37,7 @@ add_test(NAME dv_tests COMMAND dv_tests)
 
 # GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.
 if(TARGET dv_render_node)
-  add_executable(dv_gpu_tests gpu/main.cpp gpu/render_vulkan_test.cpp gpu/shader_compiler_test.cpp)
+  add_executable(dv_gpu_tests gpu/main.cpp gpu/render_vulkan_test.cpp gpu/shader_compiler_test.cpp gpu/device_test.cpp gpu/vulkan_hook.cpp)
   target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_doctest dv_warnings)
   target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_gpu_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
@@ -51,4 +51,12 @@ endif()
 
 if(TARGET dv_process AND TARGET davinci-compositor)
   add_subdirectory(compositor)
+endif()
+
+# The iPad's Metal backend on the Mac's GPU; on CI on the macOS runner.
+if(TARGET dv_render_metal)
+  add_executable(dv_metal_tests gpu/main.cpp gpu/device_test.cpp gpu/metal_device_test.cpp gpu/metal_hook.cpp)
+  target_link_libraries(dv_metal_tests PRIVATE dv_render_metal dv_doctest dv_warnings)
+  target_include_directories(dv_metal_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()
