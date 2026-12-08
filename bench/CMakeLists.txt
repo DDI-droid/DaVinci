@@ -25,6 +25,20 @@ target_include_directories(bench_paired PRIVATE ${PROJECT_SOURCE_DIR}/core/inclu
 target_link_libraries(bench_paired PRIVATE dv_xxhash)
 target_compile_options(bench_paired PRIVATE ${DV_BENCH_FLAGS})
 
+# Id lookup and ink encoding experiments; also built on macOS (arm64), so no -march=native there.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  set(DV_EXPERIMENT_FLAGS -O3 -march=native -DNDEBUG)
+else()
+  set(DV_EXPERIMENT_FLAGS -O3 -DNDEBUG)
+endif()
+add_executable(bench_ids ids/id_index.cpp)
+target_compile_options(bench_ids PRIVATE ${DV_EXPERIMENT_FLAGS})
+
 add_executable(bench_handoff handoff/handoff_bench.cpp)
 target_link_libraries(bench_handoff PRIVATE dv_core)
 target_compile_options(bench_handoff PRIVATE ${DV_BENCH_FLAGS})
+
+add_executable(bench_ink ink/ink_bench.cpp)
+target_include_directories(bench_ink SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
+target_link_libraries(bench_ink PRIVATE dv_core)
+target_compile_options(bench_ink PRIVATE ${DV_EXPERIMENT_FLAGS})

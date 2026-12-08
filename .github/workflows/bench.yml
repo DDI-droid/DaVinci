@@ -1,0 +1,39 @@
+name: bench
+
+# Measurements run here (and on the node machine), never on a laptop: Linux x86 for the node, Apple silicon for the iPad.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['bench/**', '.github/workflows/bench.yml']
+
+jobs:
+  experiments:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Machine
+        run: |
+          uname -a
+          if command -v lscpu >/dev/null; then lscpu | head -20; free -g; else sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; fi
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
+      - name: Build
+        run: cmake --build build --target bench_ids bench_ink -j 4
+      - name: Correctness of every id candidate
+        run: ./build/bench/bench_ids --check --n 50000
+      - name: Id lookup
+        run: ./build/bench/bench_ids | tee ids-${{ matrix.os }}.txt
+      - name: Ink encodings and carriers
+        run: ./build/bench/bench_ink --synthetic 20000 --speed | tee ink-${{ matrix.os }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.os }}
+          path: '*-${{ matrix.os }}.txt'
