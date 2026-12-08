@@ -1,6 +1,7 @@
 #include "text_layout.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,7 @@ struct Cluster {
     int64_t advance;
     // Whitespace that hangs past a line's end (UAX #9 L1).
     bool hangs;
+    bool may_start = false, must_start = false;
 };
 
 // What aligning a line needs, in font units: where its shown part starts and how wide that is.
@@ -77,6 +79,29 @@ std::vector<char> breaks_of(std::string_view s) {
     return out;
 }
 
+// Greedy line filling at UAX #14 opportunities; each word is measured once and trailing whitespace never counts.
+class LineFiller {
+public:
+    LineFiller(const std::vector<Cluster>& clusters, double max) : c_(clusters), max_(max) {}
+    std::vector<ClusterRange> fill();
+
+private:
+    struct Word {
+        uint32_t start, shown, end;
+        int64_t width, trail;
+    };
+    Word word(uint32_t i) const;
+    void add(const Word& w);
+    void cut(const Word& w);
+    void end_line(uint32_t at);
+
+    const std::vector<Cluster>& c_;
+    const double max_;
+    uint32_t start_ = 0;
+    int64_t width_ = 0, hanging_ = 0;
+    std::vector<ClusterRange> lines_;
+};
+
 float aligned_left(Align a, bool rtl, float box, float width) {
     if (a == Align::Start) a = rtl ? Align::Right : Align::Left;
     else if (a == Align::End) a = rtl ? Align::Left : Align::Right;
@@ -103,10 +128,7 @@ private:
     void add_clusters(uint32_t run);
     bool is_control(uint32_t at) const;
     bool hangs(uint32_t at) const;
-    bool may_break_before(uint32_t at) const;
-    bool must_break_before(uint32_t at) const;
-    uint32_t next_opportunity(uint32_t i) const;
-    uint32_t fitting(uint32_t i, uint32_t j, double max) const;
+    void mark_breaks();
     std::vector<ClusterRange> break_lines() const;
     void place_line(SBParagraphRef p, bool rtl, ClusterRange r);
     int64_t place_bidi_run(const SBRun& br, float baseline, int64_t pen);
@@ -205,6 +227,7 @@ void Layouter::paragraph(SBParagraphRef p, uint32_t start, uint32_t end) {
     }
     // HarfBuzz deletes default ignorables when the font has no space glyph, which can leave nothing to place.
     if (clusters_.empty()) return empty_line(start, rtl);
+    mark_breaks();
     for (ClusterRange r : break_lines()) place_line(p, rtl, r);
 }
 
@@ -269,72 +292,77 @@ bool Layouter::hangs(uint32_t at) const {
     return t == SBBidiTypeWS || t == SBBidiTypeS;
 }
 
-bool Layouter::may_break_before(uint32_t at) const {
-    return at > 0 && (breaks_[at - 1] == LINEBREAK_ALLOWBREAK || breaks_[at - 1] == LINEBREAK_MUSTBREAK);
-}
-
-bool Layouter::must_break_before(uint32_t at) const { return at > 0 && breaks_[at - 1] == LINEBREAK_MUSTBREAK; }
-
-// The next cluster a line may start at, after i.
-uint32_t Layouter::next_opportunity(uint32_t i) const {
-    uint32_t j = i + 1;
-    while (j < clusters_.size() && !may_break_before(clusters_[j].start)) ++j;
-    return j;
-}
-
-// How far from i a word that is too wide fills a line: at least one cluster, at most up to its trailing spaces.
-uint32_t Layouter::fitting(uint32_t i, uint32_t j, double max) const {
-    uint32_t shown = j;
-    while (shown > i + 1 && clusters_[shown - 1].hangs) --shown;
-    uint32_t k = i + 1;
-    int64_t width = clusters_[i].advance;
-    while (k < shown && double(width + clusters_[k].advance) <= max) width += clusters_[k++].advance;
-    return k < shown ? k : j;
-}
-
-// Greedy filling at UAX #14 opportunities; trailing spaces never count against the width.
-std::vector<ClusterRange> Layouter::break_lines() const {
-    const uint32_t n = uint32_t(clusters_.size());
-    const bool wraps = style_.max_width > 0;
-    const double max = wraps ? double(style_.max_width) / double(scale_) : 0;
-    std::vector<ClusterRange> lines;
-    uint32_t start = 0, i = 0;
-    int64_t width = 0, hanging = 0;
-    auto end_line = [&](uint32_t at) {
-        lines.push_back({start, at});
-        start = at;
-        width = hanging = 0;
-    };
-    while (i < n) {
-        const uint32_t j = next_opportunity(i);
-        int64_t word = 0, trail = 0;
-        for (uint32_t k = i; k < j; ++k) {
-            if (clusters_[k].hangs) {
-                trail += clusters_[k].advance;
-            } else {
-                word += trail + clusters_[k].advance;
-                trail = 0;
-            }
-        }
-        if (wraps && word > 0 && double(width + hanging + word) > max) {
-            if (i > start) {
-                end_line(i);
-                continue;
-            }
-            const uint32_t k = fitting(i, j, max);
-            if (k < j) {
-                i = k;
-                end_line(k);
-                continue;
-            }
-        }
-        width += hanging + word;
-        hanging = trail;
-        i = j;
-        if (i < n && must_break_before(clusters_[i].start)) end_line(i);
+// Where lines may and must start among the paragraph's clusters (UAX #14); one inside a cluster is skipped.
+void Layouter::mark_breaks() {
+    for (Cluster& c : clusters_) {
+        const char before = c.start > 0 ? breaks_[c.start - 1] : LINEBREAK_NOBREAK;
+        c.must_start = before == LINEBREAK_MUSTBREAK;
+        c.may_start = c.must_start || before == LINEBREAK_ALLOWBREAK;
     }
-    lines.push_back({start, n});
-    return lines;
+}
+
+std::vector<ClusterRange> Layouter::break_lines() const {
+    const double max = style_.max_width > 0 ? double(style_.max_width) / double(scale_) : std::numeric_limits<double>::infinity();
+    return LineFiller(clusters_, max).fill();
+}
+
+std::vector<ClusterRange> LineFiller::fill() {
+    const uint32_t n = uint32_t(c_.size());
+    for (uint32_t i = 0; i < n;) {
+        const Word w = word(i);
+        if (w.width > 0 && double(width_ + hanging_ + w.width) > max_) {
+            if (i > start_) end_line(i);
+            if (double(w.width) > max_) cut(w);
+            else add(w);
+        } else {
+            add(w);
+        }
+        i = w.end;
+        if (i < n && c_[i].must_start) end_line(i);
+    }
+    lines_.push_back({start_, n});
+    return std::move(lines_);
+}
+
+// The clusters from i to the next opportunity: the width they show and the whitespace that hangs after it.
+LineFiller::Word LineFiller::word(uint32_t i) const {
+    Word w{i, i, i + 1, 0, 0};
+    while (w.end < c_.size() && !c_[w.end].may_start) ++w.end;
+    for (uint32_t k = i; k < w.end; ++k) {
+        if (c_[k].hangs) {
+            w.trail += c_[k].advance;
+            continue;
+        }
+        w.width += w.trail + c_[k].advance;
+        w.trail = 0;
+        w.shown = k + 1;
+    }
+    return w;
+}
+
+void LineFiller::add(const Word& w) {
+    width_ += hanging_ + w.width;
+    hanging_ = w.trail;
+}
+
+// A word wider than a line, alone on it: whole lines of its clusters in one pass, the rest left open.
+void LineFiller::cut(const Word& w) {
+    int64_t piece = 0;
+    for (uint32_t k = w.start; k < w.shown; ++k) {
+        if (k > start_ && double(piece + c_[k].advance) > max_) {
+            end_line(k);
+            piece = 0;
+        }
+        piece += c_[k].advance;
+    }
+    width_ = piece;
+    hanging_ = w.trail;
+}
+
+void LineFiller::end_line(uint32_t at) {
+    lines_.push_back({start_, at});
+    start_ = at;
+    width_ = hanging_ = 0;
 }
 
 float Layouter::next_baseline() const { return ascent_ + float(out_.lines.size()) * line_height_; }

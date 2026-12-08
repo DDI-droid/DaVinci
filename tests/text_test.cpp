@@ -252,6 +252,21 @@ TEST_CASE("text: a paragraph whose every glyph HarfBuzz deletes is an empty line
     CHECK(later.g.lines[1].count == 0);
 }
 
+TEST_CASE("text: a very long word, as minified data, is cut into lines in one pass") {
+    Board b;
+    const std::string word(60000, 'x');
+    const float x = lay(b, "x").g.lines[0].width;
+    const float width = 3.5f * x;
+    Laid l = lay(b, word + " tail", sized(width));
+    REQUIRE(l.g.lines.size() == 20001);
+    for (size_t i = 0; i + 1 < l.g.lines.size(); ++i) {
+        CHECK(l.g.lines[i].width <= width);
+        CHECK(l.g.lines[i].end == l.g.lines[i + 1].start);
+    }
+    CHECK(l.line(19999) == "xxx ");
+    CHECK(l.line(20000) == "tail");
+}
+
 TEST_CASE("text: a word wider than the line breaks between its clusters; trailing spaces hang") {
     Board b;
     const std::string word = "Pneumonoultramicroscopicsilicovolcanoconiosis";
