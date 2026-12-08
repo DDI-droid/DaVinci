@@ -6,6 +6,7 @@ add_executable(dv_tests
   lib_test.cpp
   memory_test.cpp
   render_description_test.cpp
+  render_shader_test.cpp
   packs_test.cpp
   review_test.cpp
   save_test.cpp

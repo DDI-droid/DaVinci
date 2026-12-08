@@ -24,6 +24,7 @@ add_library(dv_core STATIC
   src/lib/text.cpp
   src/lib/vendor_impl.cpp
   src/render/description.cpp
+  src/render/shader.cpp
 )
 target_include_directories(dv_core PUBLIC include)
 target_include_directories(dv_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb ${PROJECT_SOURCE_DIR}/third_party/cgltf)

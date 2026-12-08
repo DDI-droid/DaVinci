@@ -1,0 +1,172 @@
+#include "davinci/render/shader.hpp"
+
+#include <set>
+
+#include "davinci/bytes.hpp"
+#include "davinci/payloads.hpp"
+
+namespace dv::render {
+
+namespace {
+
+constexpr uint32_t kMagic = 0x53525644; // "DVRS"
+
+bool fits(ParamKind p, Kind r) {
+    switch (p) {
+    case ParamKind::Uniform:
+    case ParamKind::Storage:
+    case ParamKind::StorageRW: return r == Kind::Buffer;
+    case ParamKind::Texture:
+    case ParamKind::StorageTexture: return r == Kind::Texture;
+    case ParamKind::Sampler: return r == Kind::Sampler;
+    }
+    return false;
+}
+
+std::string check_entry(const Shader& s, const std::string& name, Stage stage) {
+    const EntryPoint* e = find_entry(s, name);
+    if (!e) return "the shader has no entry point '" + name + "'";
+    if (e->stage != stage) return "entry point '" + name + "' is for another stage";
+    return {};
+}
+
+std::string check_binds(const Description& d, const Command& c, const Shader& s) {
+    for (const Bind& b : c.binds) {
+        const Param* p = find_param(s, b.param);
+        if (!p) return "the shader has no parameter '" + b.param + "'";
+        if (!fits(p->kind, d.resources[b.resource].kind)) return "parameter '" + b.param + "' takes another kind of resource";
+    }
+    return {};
+}
+
+std::string read_str(Reader& r, bool& ok) {
+    auto [p, n] = r.bytes();
+    if (n > kMaxNameBytes) ok = false;
+    return ok && p ? std::string(reinterpret_cast<const char*>(p), n) : std::string{};
+}
+
+template <class E> E read_enum(Reader& r, E last, bool& ok) {
+    uint8_t v = r.u8();
+    if (v > uint8_t(last)) ok = false;
+    return ok ? E(v) : E{};
+}
+
+uint32_t read_count(Reader& r, uint32_t limit, bool& ok) {
+    uint64_t n = r.var();
+    if (n > limit) ok = false;
+    return ok ? uint32_t(n) : 0;
+}
+
+} // namespace
+
+const EntryPoint* find_entry(const Shader& s, std::string_view name) {
+    for (const EntryPoint& e : s.entries)
+        if (e.name == name) return &e;
+    return nullptr;
+}
+
+const Param* find_param(const Shader& s, std::string_view name) {
+    for (const Param& p : s.params)
+        if (p.name == name) return &p;
+    return nullptr;
+}
+
+std::string validate(const Shader& s) {
+    if (s.entries.empty() || s.entries.size() > kMaxEntries || s.params.size() > kMaxParams) return "a shader needs entry points, within the limits";
+    if (!s.spirv && !s.msl) return "a shader needs compiled code";
+    std::set<std::string> names;
+    for (const EntryPoint& e : s.entries) {
+        if (e.name.empty() || e.name.size() > kMaxNameBytes || !names.insert(e.name).second) return "entry point names are unique and short";
+        if (e.stage == Stage::Compute && (e.threads[0] == 0 || e.threads[1] == 0 || e.threads[2] == 0)) return "a compute entry point needs a group size";
+    }
+    names.clear();
+    for (const Param& p : s.params)
+        if (p.name.empty() || p.name.size() > kMaxNameBytes || !names.insert(p.name).second) return "parameter names are unique and short";
+    return {};
+}
+
+std::string check_use(const Description& d, uint32_t pipeline, const Shader& s) {
+    const Pipeline& pl = d.pipelines[pipeline];
+    if (pl.is_compute()) {
+        if (std::string e = check_entry(s, pl.compute, Stage::Compute); !e.empty()) return e;
+    } else {
+        if (std::string e = check_entry(s, pl.vertex, Stage::Vertex); !e.empty()) return e;
+        if (std::string e = check_entry(s, pl.fragment, Stage::Fragment); !e.empty()) return e;
+    }
+    for (const Pass& p : d.passes)
+        for (const Command& c : p.commands)
+            if (c.pipeline == pipeline)
+                if (std::string e = check_binds(d, c, s); !e.empty()) return e;
+    return {};
+}
+
+std::vector<std::byte> encode(const Shader& s) {
+    Writer w;
+    w.u32(kMagic);
+    w.u32(kShaderVersion);
+    w.var(s.entries.size());
+    for (const EntryPoint& e : s.entries) {
+        w.str(e.name);
+        w.u8(uint8_t(e.stage));
+        for (uint32_t t : e.threads) w.u32(t);
+    }
+    w.var(s.params.size());
+    for (const Param& p : s.params) {
+        w.str(p.name);
+        w.u8(uint8_t(p.kind));
+        w.u32(p.vulkan_set);
+        w.u32(p.vulkan_binding);
+        w.u32(p.metal_index);
+    }
+    w.put(s.spirv);
+    w.put(s.msl);
+    return std::move(w.buf());
+}
+
+std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::string* error) {
+    auto fail = [&](std::string why) -> std::optional<Shader> {
+        if (error) *error = std::move(why);
+        return std::nullopt;
+    };
+    Reader r(bytes.data(), bytes.size());
+    if (r.u32() != kMagic) return fail("not a shader");
+    if (uint32_t v = r.u32(); v != kShaderVersion) return fail("unknown shader version " + std::to_string(v));
+    bool ok = true;
+    Shader s;
+    s.entries.resize(read_count(r, kMaxEntries, ok));
+    for (EntryPoint& e : s.entries) {
+        e.name = read_str(r, ok);
+        e.stage = read_enum(r, Stage::Compute, ok);
+        for (uint32_t& t : e.threads) t = r.u32();
+    }
+    s.params.resize(read_count(r, kMaxParams, ok));
+    for (Param& p : s.params) {
+        p.name = read_str(r, ok);
+        p.kind = read_enum(r, ParamKind::Sampler, ok);
+        p.vulkan_set = r.u32();
+        p.vulkan_binding = r.u32();
+        p.metal_index = r.u32();
+    }
+    s.spirv = r.get<Hash128>();
+    s.msl = r.get<Hash128>();
+    if (!ok || r.failed()) return fail("truncated or malformed shader");
+    if (!r.done()) return fail("trailing bytes after the shader");
+    if (std::string e = validate(s); !e.empty()) return fail(e);
+    return s;
+}
+
+Hash128 put(World& w, const Shader& s) {
+    std::vector<std::byte> b = encode(s);
+    return w.payloads().put(b.data(), b.size(), w.step_number());
+}
+
+std::optional<Shader> get_shader(World& w, Hash128 h, std::string* error) {
+    const std::vector<std::byte>* b = w.payloads().fetch(h, w.step_number());
+    if (!b) {
+        if (error) *error = "the shader is not here";
+        return std::nullopt;
+    }
+    return decode_shader(*b, error);
+}
+
+} // namespace dv::render
