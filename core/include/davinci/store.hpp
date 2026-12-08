@@ -132,8 +132,8 @@ struct IdSlots {
     static constexpr uint64_t kMinCap = 64;
     // A resize leaves the table a quarter full; it shrinks below an eighth, at most 16x per resize.
     static constexpr uint64_t kSpread = 4, kShrinkBelow = 8, kMaxShrink = 16;
-    // The next size is made at 15/32 full, so few sizes hold it for long, and its pages are touched as changes come.
-    static constexpr uint64_t kPrepareFrom = 15, kPrepareOf = 32, kTouchStep = 4096;
+    // The next size is touched this many bytes per change, a page at a time, starting just early enough to finish.
+    static constexpr uint64_t kTouchPerChange = 256, kTouchStep = 4096;
     Entry* tab = nullptr;
     // The table being drained into `tab`; a slot of 0 there marks an entry deleted since.
     Entry* old = nullptr;
