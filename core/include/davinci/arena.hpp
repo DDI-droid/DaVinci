@@ -45,7 +45,9 @@ public:
 
     // Address for an array that grows in place, its pages committed when first written; null when none is left.
     void* reserve_range(size_t bytes);
-    void release_range(void* p, size_t bytes);
+    // A range's address goes back for reuse; its pages go back too unless the caller already gave them back.
+    static constexpr bool kPagesGone = true;
+    void release_range(void* p, size_t bytes, bool pages_gone = false);
     // The size a range asked for with `bytes` really has: a power of two, at least one huge page.
     static size_t range_size(size_t bytes);
     size_t range_bytes() const { return ranges_; }
@@ -99,6 +101,10 @@ private:
     // Ranges take address downward from here; the heap grows up to it.
     uintptr_t range_low_ = 0;
     size_t ranges_ = 0;
+    struct RangeLink {
+        uintptr_t next, at;
+    };
+    // Free ranges by size class, each listed by a RangeLink in the heap.
     uintptr_t free_ranges_[kRangeClasses] = {};
     size_t given_back_ = 0, counted_in_ = 0;
     std::atomic<uint32_t> lock_{0};

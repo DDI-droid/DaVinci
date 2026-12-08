@@ -428,10 +428,11 @@ void* Arena::reserve_range(size_t bytes) {
     int c = msb(size) - kRangeMinLog2;
     if (c >= kRangeClasses) return nullptr;
     lock();
-    uintptr_t p = free_ranges_[c];
-    if (p) {
-        free_ranges_[c] = *reinterpret_cast<uintptr_t*>(p);
-        *reinterpret_cast<uintptr_t*>(p) = 0;
+    uintptr_t p = 0;
+    if (auto* link = reinterpret_cast<RangeLink*>(free_ranges_[c])) {
+        free_ranges_[c] = link->next;
+        p = link->at;
+        free_locked(link);
     } else {
         uintptr_t floor = std::max(uintptr_t(sentinel_) + 16 + reserve_ / 8, base_ + reserve_ / 2);
         if (range_low_ < floor + size) {
@@ -446,13 +447,15 @@ void* Arena::reserve_range(size_t bytes) {
     return reinterpret_cast<void*>(p);
 }
 
-void Arena::release_range(void* p, size_t bytes) {
+// A free range is listed from the heap, never from its own pages, so listing it commits none of them again.
+void Arena::release_range(void* p, size_t bytes, bool pages_gone) {
     size_t size = range_size(bytes);
     int c = msb(size) - kRangeMinLog2;
     lock();
-    release(uintptr_t(p), uintptr_t(p) + size);
-    *static_cast<uintptr_t*>(p) = free_ranges_[c];
-    free_ranges_[c] = uintptr_t(p);
+    if (!pages_gone) release(uintptr_t(p), uintptr_t(p) + size);
+    auto* link = static_cast<RangeLink*>(alloc_locked(sizeof(RangeLink), kAlign));
+    *link = RangeLink{free_ranges_[c], uintptr_t(p)};
+    free_ranges_[c] = uintptr_t(link);
     ranges_ -= size;
     unlock();
 }

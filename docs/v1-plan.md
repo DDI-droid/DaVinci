@@ -234,19 +234,21 @@ Decided 2026-12-08 and written into the doc:
   node and macOS (a column grows in place to 4 GB), 8 GB on iOS; a world reports when it got less than it asked.
 - Memory after a peak (user 2026-12-08: "reuse the lowest free slots first so live elements pack at the start and
   empty pages at the end go back to the system; survey before building"; survey in the session scratchpad,
-  survey-memory-return.md; doc rev 316, store paragraph; measured on CI, see Measurements). New elements take the
+  survey-memory-return.md; doc rev 316, store paragraph, and rev 322, Ids; measured on CI, see Measurements). New elements take the
   lowest free slot from a six-level bitmap (1 bit per slot), which replaces the LIFO list. Memory that has held
   nothing for 120 board steps goes back at the end of World::step, at most 8 MB a step, counted in whole 2 MB
   pages:
   - record pages, 16 at a time, in one 2 MB range with huge pages;
-  - pool membership pages, 128 at a time, in one 2 MB range kept to small pages, so a sparse pool never commits a
-    whole huge page;
+  - pool membership pages, one 16 KB page at a time, in 2 MB ranges kept to small pages, so a sparse pool never
+    commits a whole huge page and a scattered survivor keeps only its own page;
   - whole 2 MB pages of table columns and pool arrays above the most entries they held after the step a give-back
     was queued in. Large tails go back top down over several steps;
-  - id tables that a resize dropped, after the same 120 steps. Tables of 2 MB or more come from ranges, reused by
-    size, so a board that grows again takes the same address.
+  - id tables that a resize dropped, after the same 120 steps. A resize takes a dropped table of its size that is
+    still waiting before it reserves new address (a growing table clears it at the touch rate); tables of 2 MB or
+    more come from ranges, reused by size, and a range's free-list link lives in the heap, so listing it commits
+    none of its pages again.
 
-  The waiting queue holds at most one entry per group, table or pool. Given-back record and membership pages
+  The waiting queue holds at most one entry per unit, table or pool, in step order. Given-back record and membership pages
   leave the page directory, so a hint never reads one (on the shared arena a read would fault a page back in), and
   the page returns at the same address when used again. The calls:
   - Linux private memory: MADV_DONTNEED.
@@ -259,20 +261,30 @@ Decided 2026-12-08 and written into the doc:
   row. A board that shrinks by scattered deletes keeps the pages its survivors sit on, and lowest-first reuse packs
   them as new elements arrive.
 
-  The id table resizes only per change (doc, Ids). A shrink moves buckets 4x faster (at most 32 per change), and
-  the next shrink starts in the change that empties the old table. A clear down to 0, 10 or 5,000 survivors
-  therefore leaves at most 0.5 MB, where the earlier per-change rules left up to 1.6 GB at 10M (scratchpad
-  idsim.py).
+  The id table resizes a few buckets per change and, on idle steps, under the give-back budget (doc rev 322, Ids):
+  - A shrink moves buckets 4x faster, at most 32 per change.
+  - The next shrink starts in the change that empties the old table.
+  - On a step with no inserts or erases, a resize goes on at 128 bytes of budget per bucket moved, so a shrink the
+    deletes left unfinished still ends.
+  - Per-change rules alone left up to 1.6 GB at 10M (scratchpad idsim.py), and a shrink stalled at 262,143 live
+    kept 32 MB (second review).
 
   Built 2026-12-08 (11bdba4, 736f289, 0c28d4c; budget ba3346c). Review fixes (scratchpad
-  review/review-memory-return.md), 886f944 and the shrink pace:
+  review/review-memory-return.md, 886f944 and 495e950):
   - the real cap;
   - the tail peak;
   - the 120-step wait for dropped id tables;
   - one queue entry per group;
   - fresh pages for the free lists on Apple;
-  - membership pages in their own ranges;
-  - the id table's per-step work replaced by the per-change shrink pace.
+  - membership pages in their own ranges.
+
+  Second-review fixes (probe scratchpad memrev_probe2.cpp):
+  - idle-step resizes;
+  - membership pages back one by one;
+  - waiting tables reused;
+  - the pace capped at 32;
+  - the queue kept in step order;
+  - range links in the heap.
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a

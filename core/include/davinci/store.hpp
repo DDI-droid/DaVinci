@@ -146,24 +146,29 @@ struct MemberPage {
     uint32_t at[kPageSlots];
 };
 
-// Slot pages that go back together: address, slots in use, when they last went empty, and a give-back queued.
-struct PageGroup {
-    std::byte* base = nullptr;
+// Slot pages that go back together: slots in use, when they last went empty, and whether they went back or wait.
+struct PageUnit {
     uint32_t used = 0;
     uint8_t given_back = 0, queued = 0;
     uint64_t empty_since = 0;
 };
 
-// Fixed pages indexed by slot in huge-page groups; a group that went back leaves the directory, so nothing reads it.
-template <class P, bool HugePages> struct SlotPages {
+// Fixed pages indexed by slot in 2 MB ranges; a unit of them that went back leaves the directory, so nothing reads it.
+template <class P, bool HugePages, uint32_t UnitPages> struct SlotPages {
     static constexpr uint32_t kGroupPages = uint32_t(Arena::kHuge / sizeof(P));
+    static constexpr uint32_t kUnitPages = UnitPages;
+    static constexpr size_t kUnitBytes = size_t(UnitPages) * sizeof(P);
+    static constexpr bool kHugePages = HugePages;
     Vec<P*> at;
-    Vec<PageGroup> groups;
+    // The range of each 2 MB group of pages.
+    Vec<std::byte*> bases;
+    Vec<PageUnit> units;
     DV_INLINE P* get(uint32_t pg) const { return pg < at.n ? at.data[pg] : nullptr; }
+    std::byte* address(uint32_t pg) const { return bases.data[pg / kGroupPages] + size_t(pg % kGroupPages) * sizeof(P); }
 };
-// Records fill densely, so their groups take huge pages; memberships can be sparse, so theirs keep small ones.
-using RecPages = SlotPages<RecPage, true>;
-using MemberPages = SlotPages<MemberPage, false>;
+// Dense records take huge pages and go back a range at a time; sparse memberships keep small pages and go back singly.
+using RecPages = SlotPages<RecPage, true, uint32_t(Arena::kHuge / sizeof(RecPage))>;
+using MemberPages = SlotPages<MemberPage, false, 1>;
 
 // Permanent id to slot: linear probing, at most half full; resized a few buckets per change, never in one pause.
 struct IdSlots {
@@ -176,8 +181,10 @@ struct IdSlots {
     static constexpr uint64_t kMinCap = 64;
     // A resize leaves the table a quarter full; it shrinks below an eighth, at most 16x per resize.
     static constexpr uint64_t kSpread = 4, kShrinkBelow = 8, kMaxShrink = 16;
-    // A shrink moves buckets this many times faster, so it ends before the next is due and a clear leaves a small table.
-    static constexpr uint64_t kShrinkPace = 4;
+    // A shrink moves buckets this many times faster, up to kMostPerChange, so it rarely outlasts the changes.
+    static constexpr uint64_t kShrinkPace = 4, kMostPerChange = 32;
+    // On an idle step a bucket moved costs this many bytes of the give-back budget, about the same time.
+    static constexpr size_t kMoveCharge = 128;
     // The next size is touched this many bytes per change, a page at a time, starting just early enough to finish.
     static constexpr uint64_t kTouchPerChange = 256, kTouchStep = 4096;
     Entry* tab = nullptr;
@@ -186,6 +193,10 @@ struct IdSlots {
     // The table that `tab` grows into next, made ahead of time.
     Entry* next = nullptr;
     uint64_t cap = 0, used = 0, live = 0, old_cap = 0, moved = 0, next_cap = 0, touched = 0;
+    // The next table was dropped earlier and is being cleared, not just touched.
+    bool next_reused = false;
+    // Inserts and erases so far, and as of the last idle-step check.
+    uint64_t changes = 0, changes_seen = 0;
     // A large table a resize dropped, the step it was dropped in, and how much of it has gone back.
     struct Dropped {
         Entry* t;
@@ -204,6 +215,8 @@ struct IdSlots {
     void erase(Arena* a, uint64_t key);
     // Gives back, oldest first, tables dropped `wait` steps before `now`, in huge pages within the budget.
     Released release_dropped(Arena* a, uint64_t now, uint64_t wait, size_t& budget);
+    // On a step with no changes, moves a resize on, or starts a shrink, within the budget.
+    Released settle(Arena* a, size_t& budget);
     size_t bytes() const { return size_t(cap + old_cap + next_cap) * sizeof(Entry); }
 
 private:
@@ -216,10 +229,13 @@ private:
         }
     }
     void resize(Arena* a, uint64_t ncap);
+    void shrink(Arena* a);
     void advance(Arena* a);
+    void move(Arena* a, uint64_t buckets);
     void prepare(Arena* a);
     bool oversized() const { return !old && cap > kMinCap && live * kShrinkBelow < cap; }
-    static Entry* make(Arena* a, uint64_t cap);
+    Entry* make(Arena* a, uint64_t cap);
+    Entry* take_dropped(uint64_t cap);
     void drop(Arena* a, Entry* t, uint64_t cap);
 };
 
@@ -237,11 +253,11 @@ struct Pool {
     Tail tail;
 };
 
-// Memory that went unused at `step`: a group of record or membership pages, or the arrays of a table or pool.
+// Memory that went unused at `step`: a unit of record or membership pages, or the arrays of a table or pool.
 struct Idle {
     enum Kind : uint32_t { Records, Members, TableTail, PoolTail };
     Kind kind;
-    uint32_t owner, group;
+    uint32_t owner, unit;
     uint64_t step;
 };
 
@@ -330,7 +346,7 @@ struct Store {
     LowBits free_slots;
     uint32_t next_slot = 1;
     IdSlots index;
-    // Memory that went unused, waiting for give_back; at most one entry per group, table or pool.
+    // Memory that went unused, in step order, waiting for give_back; at most one entry per unit, table or pool.
     Fifo<Idle> idle;
     // The next counter of each device; restoring and receiving only ever raise it.
     Vec<uint64_t> next_counters;
@@ -509,15 +525,15 @@ struct Store {
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
 
 private:
-    template <class P, bool H> P* page_in(SlotPages<P, H>& sp, uint32_t pg);
-    template <class P, bool H> DV_INLINE void use(SlotPages<P, H>& sp, uint32_t pg) { ++sp.groups.data[pg / sp.kGroupPages].used; }
-    template <class P, bool H> void unuse(SlotPages<P, H>& sp, uint32_t pg, Idle::Kind kind, uint32_t owner);
-    template <class P, bool H> Released release_group(SlotPages<P, H>& sp, const Idle& e, size_t& budget);
+    template <class SP> auto page_in(SP& sp, uint32_t pg);
+    template <class SP> DV_INLINE void use(SP& sp, uint32_t pg) { ++sp.units.data[pg / sp.kUnitPages].used; }
+    template <class SP> void unuse(SP& sp, uint32_t pg, Idle::Kind kind, uint32_t owner);
+    template <class SP> Released release_unit(SP& sp, const Idle& e, size_t& budget);
     template <class T> void shrank(T& obj, Idle::Kind kind, uint32_t owner, uint32_t live);
     template <class T> Released release_tail(T& obj, uint32_t live, const Idle& e, size_t& budget);
     Released release(const Idle& e, size_t& budget);
     std::byte* new_group(bool huge_pages);
-    void went_idle(Idle::Kind kind, uint32_t owner, uint32_t group, uint64_t since);
+    void went_idle(Idle::Kind kind, uint32_t owner, uint32_t unit, uint64_t since);
 };
 
 inline bool Kids::current() const { return s && s->links_version == version; }

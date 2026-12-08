@@ -152,9 +152,8 @@ TEST_CASE("memory: a board cleared after a peak gives back records, memberships 
     };
     std::vector<Id> ids = grow();
     Pool& pool = pool_of(*w, sel);
-    std::vector<std::byte*> records, members;
-    for (const PageGroup& g : s.pages.groups) records.push_back(g.base);
-    for (const PageGroup& g : pool.member.groups) members.push_back(g.base);
+    std::vector<std::byte*> records(s.pages.bases.begin(), s.pages.bases.end());
+    std::vector<std::byte*> members(pool.member.bases.begin(), pool.member.bases.end());
     std::byte* col = column_of(*w, ids[0], big).data;
     size_t col_bytes = size_t(kN) * sizeof(t::Big), heap = s.arena->heap_size(), ranges = s.arena->range_bytes();
     REQUIRE(column_of(*w, ids[0], big).reserved > 0);
@@ -165,29 +164,29 @@ TEST_CASE("memory: a board cleared after a peak gives back records, memberships 
     for (Id e : ids) w->destroy(e);
     steps(*w, settle_steps(size_t(64) << 20));
     for (RecPage* p : s.pages.at) CHECK(!p);
-    for (const PageGroup& g : s.pages.groups) CHECK(g.given_back == 1);
+    for (const PageUnit& u : s.pages.units) CHECK(u.given_back == 1);
     for (MemberPage* m : pool.member.at) CHECK(!m);
-    for (const PageGroup& g : pool.member.groups) CHECK(g.given_back == (g.base != nullptr));
+    for (const PageUnit& u : pool.member.units) CHECK(u.given_back == 1);
     CHECK(s.index.dropped.empty());
     CHECK(s.idle.empty());
     if (kGoneAtOnce) {
-        for (const PageGroup& g : s.pages.groups) CHECK(resident_pages(g.base, Arena::kHuge) == 0);
-        for (const PageGroup& g : pool.member.groups)
-            if (g.base) CHECK(resident_pages(g.base, Arena::kHuge) == 0);
+        for (std::byte* b : s.pages.bases) CHECK(resident_pages(b, Arena::kHuge) == 0);
+        for (std::byte* b : pool.member.bases)
+            if (b) CHECK(resident_pages(b, Arena::kHuge) == 0);
         CHECK(resident_pages(col, col_bytes) == 0);
         CHECK(resident_pages(pool.data, size_t(kN) * sizeof(t::Selected)) == 0);
     }
 
     size_t counted = s.arena->counted_in();
     ids = grow();
-    REQUIRE(s.pages.groups.n == records.size());
-    for (size_t i = 0; i < records.size(); ++i) CHECK(s.pages.groups[i].base == records[i]);
-    for (size_t i = 0; i < members.size(); ++i) CHECK(pool.member.groups[i].base == members[i]);
+    REQUIRE(s.pages.bases.n == records.size());
+    for (size_t i = 0; i < records.size(); ++i) CHECK(s.pages.bases[i] == records[i]);
+    for (size_t i = 0; i < members.size(); ++i) CHECK(pool.member.bases[i] == members[i]);
     CHECK(column_of(*w, ids[0], big).data == col);
     CHECK(s.arena->range_bytes() <= ranges);
     CHECK(s.arena->heap_size() <= heap + (size_t(1) << 20));
-    size_t groups = records.size() + members.size();
-    CHECK(s.arena->counted_in() - counted >= groups * Arena::kHuge + align_up(col_bytes, Arena::kHuge) - Arena::kHuge);
+    size_t member_pages = (size_t(kN) + kPageSlots - 1) / kPageSlots;
+    CHECK(s.arena->counted_in() - counted >= records.size() * Arena::kHuge + member_pages * sizeof(MemberPage) + align_up(col_bytes, Arena::kHuge) - Arena::kHuge);
     for (int i = 0; i < kN; ++i) {
         REQUIRE(w->get<t::Big>(ids[size_t(i)])->m[63] == float(-i));
         REQUIRE(w->get<t::Selected>(ids[size_t(i)])->by == uint32_t(i));
@@ -291,27 +290,123 @@ TEST_CASE("memory: a dropped id table waits the idle steps, then goes back withi
         {
             World w(store);
             CHECK(!a->in_ranges(check(w)));
-            CHECK(!a->in_ranges(store->pages.groups[0].base));
+            CHECK(!a->in_ranges(store->pages.bases[0]));
         }
         Arena::destroy(a);
     }
 }
 
-TEST_CASE("memory: the id table shrinks to fit as a board is cleared, a few buckets per change") {
+TEST_CASE("memory: the id table shrinks to fit as a board is cleared, a few buckets per change and the rest on idle steps") {
     for (uint32_t survivors : {0u, 10u, 5000u}) {
         auto w = test_world(0);
         Store& s = w->store();
         std::vector<Id> ids;
         for (int i = 0; i < 1000000; ++i) ids.push_back(w->create());
         std::shuffle(ids.begin(), ids.end(), std::mt19937(survivors));
+        uint64_t most = 0;
         while (ids.size() > survivors) {
+            const IdSlots::Entry* old = s.index.old;
+            uint64_t moved = s.index.moved;
             w->destroy(ids.back());
             ids.pop_back();
+            if (old && s.index.old == old) most = std::max(most, s.index.moved - moved);
         }
+        CHECK(most <= IdSlots::kMostPerChange);
+        steps(*w, settle_steps(size_t(64) << 20) + Store::kIdleSteps);
         CHECK(!s.index.old);
-        CHECK(s.index.bytes() <= std::max<size_t>(survivors, 64) * 128 * sizeof(IdSlots::Entry));
+        CHECK(s.index.dropped.empty());
+        CHECK(s.index.bytes() <= std::max<size_t>(survivors, 16) * 8 * sizeof(IdSlots::Entry));
         for (Id e : ids) CHECK(w->alive(e));
     }
+}
+
+TEST_CASE("memory: a shrink the deletes left unfinished ends on idle steps, within the budget") {
+    auto w = test_world(0);
+    Store& s = w->store();
+    std::vector<Id> ids;
+    for (int i = 0; i < 1000000; ++i) ids.push_back(w->create());
+    w->step();
+    while (!s.index.old && !ids.empty()) {
+        w->destroy(ids.back());
+        ids.pop_back();
+    }
+    REQUIRE(s.index.old);
+    size_t given = s.arena->given_back();
+    for (uint64_t i = 0; i < settle_steps(size_t(64) << 20) + Store::kIdleSteps; ++i) {
+        w->step();
+        REQUIRE(s.arena->given_back() - given <= Store::kGiveBackBytes);
+        given = s.arena->given_back();
+    }
+    CHECK(!s.index.old);
+    CHECK(s.index.dropped.empty());
+    CHECK(s.index.bytes() <= ids.size() * 8 * sizeof(IdSlots::Entry));
+    for (size_t i = 0; i < ids.size(); i += 97) CHECK(w->alive(ids[i]));
+}
+
+TEST_CASE("memory: a board that grows again within the idle steps reuses the id tables still waiting") {
+    auto w = test_world(0);
+    Store& s = w->store();
+    auto grow = [&] {
+        std::vector<Id> ids;
+        for (int i = 0; i < 600000; ++i) ids.push_back(w->create());
+        w->step();
+        return ids;
+    };
+    std::vector<Id> ids = grow();
+    size_t ranges = s.arena->range_bytes();
+    for (Id e : ids) w->destroy(e);
+    steps(*w, 10);
+    REQUIRE(!s.index.dropped.empty());
+    ids = grow();
+    CHECK(s.arena->range_bytes() <= ranges);
+    for (size_t i = 0; i < ids.size(); i += 101) CHECK(w->alive(ids[i]));
+    steps(*w, settle_steps(size_t(64) << 20));
+    for (size_t i = 0; i < ids.size(); i += 101) CHECK(w->alive(ids[i]));
+}
+
+TEST_CASE("memory: membership pages go back one by one around scattered members that stay") {
+    auto w = test_world(0);
+    Store& s = w->store();
+    Pool& pool = pool_of(*w, w->type<t::Selected>());
+    std::vector<Id> ids;
+    for (int i = 0; i < 200000; ++i) {
+        ids.push_back(w->create());
+        w->set(ids.back(), t::Selected{uint32_t(i)});
+    }
+    w->step();
+    std::set<uint32_t> kept;
+    for (Id e : ids) {
+        uint32_t pg = s.handle(e).slot >> kPageBits;
+        if (pg % 8 == 0 && kept.insert(pg).second) continue;
+        w->destroy(e);
+    }
+    steps(*w, settle_steps(size_t(16) << 20));
+    for (uint32_t pg = 0; pg < pool.member.units.n; ++pg) CHECK(bool(pool.member.units[pg].given_back) == !kept.count(pg));
+    if (kGoneAtOnce) CHECK(resident_pages(pool.member.bases[0], Arena::kHuge) * Arena::page_bytes() == kept.size() * sizeof(MemberPage));
+}
+
+TEST_CASE("memory: a group that emptied again goes back on its own time, not behind later ones") {
+    auto w = test_world(0);
+    Store& s = w->store();
+    std::vector<Id> low, a, b;
+    while (s.next_slot < kGroupSlots) low.push_back(w->create());
+    while (s.next_slot < 2 * kGroupSlots) a.push_back(w->create());
+    while (s.next_slot < 2 * kGroupSlots + 100) b.push_back(w->create());
+    for (Id e : a) w->destroy(e);
+    steps(*w, 10);
+    Id again = w->create();
+    REQUIRE(s.handle(again).slot / kGroupSlots == 1);
+    steps(*w, 40);
+    w->destroy(again);
+    steps(*w, 10);
+    for (Id e : b) w->destroy(e);
+    steps(*w, Store::kIdleSteps - 10);
+    CHECK(!s.pages.units[1].given_back);
+    steps(*w, 1);
+    CHECK(s.pages.units[1].given_back);
+    CHECK(!s.pages.units[2].given_back);
+    steps(*w, 10);
+    CHECK(s.pages.units[2].given_back);
 }
 
 TEST_CASE("memory: the waiting queue holds one entry per group, table or pool however hard slots churn") {
@@ -347,9 +442,9 @@ TEST_CASE("memory: a handle into pages that went back misses without touching th
     for (const Handle& h : hs)
         if (h.slot >= kGroupSlots) w->destroy(h.id);
     steps(*w, settle_steps(size_t(16) << 20));
-    CHECK(!s.pages.groups[0].given_back);
-    CHECK(s.pages.groups[1].given_back);
-    CHECK(s.pages.groups[2].given_back);
+    CHECK(!s.pages.units[0].given_back);
+    CHECK(s.pages.units[1].given_back);
+    CHECK(s.pages.units[2].given_back);
     Handle stale;
     for (const Handle& h : hs) {
         if (h.slot < kGroupSlots) {
@@ -364,14 +459,14 @@ TEST_CASE("memory: a handle into pages that went back misses without touching th
     }
     for (uint32_t pg = RecPages::kGroupPages; pg < s.pages.at.n; ++pg) CHECK(!s.pages.at[pg]);
     if (kGoneAtOnce)
-        for (uint32_t g : {1u, 2u}) CHECK(resident_pages(s.pages.groups[g].base, Arena::kHuge) == 0);
+        for (uint32_t g : {1u, 2u}) CHECK(resident_pages(s.pages.bases[g], Arena::kHuge) == 0);
 
     REQUIRE(stale.slot == kGroupSlots);
     Id fresh = w->create();
     Handle h = s.handle(fresh);
     CHECK(h.slot == kGroupSlots);
-    CHECK(!s.pages.groups[1].given_back);
-    CHECK(s.pages.groups[2].given_back);
+    CHECK(!s.pages.units[1].given_back);
+    CHECK(s.pages.units[2].given_back);
     CHECK(!s.alive(stale));
     CHECK(s.alive(h));
     w->set(fresh, t::Pos{7, 7});
@@ -388,14 +483,14 @@ TEST_CASE("memory: a group that empties and fills again within the idle steps st
     steps(*w, Store::kIdleSteps - 10);
     for (Id& e : high) e = w->create();
     steps(*w, 20);
-    CHECK(!s.pages.groups[1].given_back);
+    CHECK(!s.pages.units[1].given_back);
     CHECK(s.pages.at[RecPages::kGroupPages]);
     for (Id e : high) w->destroy(e);
     steps(*w, Store::kIdleSteps - 10);
-    CHECK(!s.pages.groups[1].given_back);
+    CHECK(!s.pages.units[1].given_back);
     steps(*w, 20);
-    CHECK(s.pages.groups[1].given_back);
-    CHECK(!s.pages.groups[0].given_back);
+    CHECK(s.pages.units[1].given_back);
+    CHECK(!s.pages.units[0].given_back);
     for (Id e : low) CHECK(w->alive(e));
 }
 
@@ -403,15 +498,15 @@ TEST_CASE("memory: record groups use huge pages, membership groups small ones, b
     auto w = test_world(0);
     Store& s = w->store();
     for (int i = 0; i < 10000; ++i) w->set(w->create(), t::Selected{1});
-    const PageGroup& rec = s.pages.groups[0];
-    const PageGroup& mem = pool_of(*w, w->type<t::Selected>()).member.groups[0];
-    for (const PageGroup* g : {&rec, &mem}) {
-        CHECK(s.arena->in_ranges(g->base));
-        CHECK(uintptr_t(g->base) % Arena::kHuge == 0);
+    std::byte* rec = s.pages.bases[0];
+    std::byte* mem = pool_of(*w, w->type<t::Selected>()).member.bases[0];
+    for (std::byte* b : {rec, mem}) {
+        CHECK(s.arena->in_ranges(b));
+        CHECK(uintptr_t(b) % Arena::kHuge == 0);
     }
 #if defined(__linux__) && defined(MADV_NOHUGEPAGE)
-    CHECK(vm_flags(mem.base).find(" nh") != std::string::npos);
-    CHECK(vm_flags(rec.base).find(" nh") == std::string::npos);
+    CHECK(vm_flags(mem).find(" nh") != std::string::npos);
+    CHECK(vm_flags(rec).find(" nh") == std::string::npos);
 #endif
 }
 
@@ -451,7 +546,7 @@ TEST_CASE("memory: a board saved through a peak, a clear and growing again loads
         for (Id e : ids) w->destroy(e);
         ids.clear();
         steps(*w, settle_steps(size_t(32) << 20));
-        REQUIRE(w->store().pages.groups[1].given_back);
+        REQUIRE(w->store().pages.units[1].given_back);
         grow(2);
         saver.flush();
     }
@@ -488,8 +583,8 @@ TEST_CASE("memory: an iPad follows a board through a peak, a clear and growing a
     ids.clear();
     REQUIRE(run_until([&] { return ipad.index.live == base; }));
     rig.run(int(settle_steps(size_t(32) << 20)));
-    CHECK(ipad.pages.groups[1].given_back);
-    CHECK(rig.node->store().pages.groups[1].given_back);
+    CHECK(ipad.pages.units[1].given_back);
+    CHECK(rig.node->store().pages.units[1].given_back);
     grow(2);
     REQUIRE(run_until([&] { return ipad.index.live == base + ids.size(); }));
     for (size_t i = 0; i < ids.size(); ++i) {
@@ -529,8 +624,8 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
         steps(w, settle_steps(size_t(160) << 20));
         CHECK(store->index.dropped.empty());
         CHECK(resident_pages(col, col_bytes) == 0);
-        for (const PageGroup& g : store->pages.groups) CHECK(resident_pages(g.base, Arena::kHuge) == 0);
-        for (const PageGroup& g : pool_of(w, w.type<t::Selected>()).member.groups) CHECK(resident_pages(g.base, Arena::kHuge) == 0);
+        for (std::byte* b : store->pages.bases) CHECK(resident_pages(b, Arena::kHuge) == 0);
+        for (std::byte* b : pool_of(w, w.type<t::Selected>()).member.bases) CHECK(resident_pages(b, Arena::kHuge) == 0);
 
         pid_t pid = fork();
         if (pid == 0) {
@@ -540,7 +635,8 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
             auto* s = static_cast<Store*>(b->root);
             bool ok = b->check() && s->index.live == 0 && resident_pages(col, col_bytes) == 0;
             for (uint32_t pg = 0; pg < s->pages.at.n; ++pg) ok &= !s->pages.at[pg];
-            for (const PageGroup& g : s->pages.groups) ok &= g.given_back && resident_pages(g.base, Arena::kHuge) == 0;
+            for (const PageUnit& u : s->pages.units) ok &= u.given_back;
+            for (std::byte* b : s->pages.bases) ok &= resident_pages(b, Arena::kHuge) == 0;
             _exit(ok ? 0 : 3);
         }
         int status = 0;

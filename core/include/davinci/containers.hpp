@@ -2,6 +2,7 @@
 #include <cstring>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "davinci/arena.hpp"
 
@@ -100,6 +101,11 @@ template <class T> struct Fifo {
     size_t size() const { return items.n - head; }
     T& front() { return items.data[head]; }
     void push(Arena* a, const T& v) { items.push(a, v); }
+    // Pushes v ahead of the items it comes before, keeping an ordered queue ordered; the front stays where it is.
+    template <class Before> void push_ordered(Arena* a, const T& v, Before before) {
+        items.push(a, v);
+        for (size_t i = items.n - 1; i > head + 1 && before(v, items.data[i - 1]); --i) std::swap(items.data[i], items.data[i - 1]);
+    }
     void pop() {
         if (++head == items.n) {
             items.clear();
