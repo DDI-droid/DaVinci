@@ -410,6 +410,78 @@ TEST_CASE("faults: an upload cut off after a node restart, then an offline delet
     CHECK(!rig.ip(0).alive(x));
 }
 
+TEST_CASE("faults: an iPad's NotSaved element outlives a node restart and returns to the node") {
+    TempDir dir;
+    Rig rig(0);
+    rig.node->component<save::NotSaved>(Storage::Sparse, kTypeNoSave);
+    rig.add();
+    rig.run(6);
+    auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42);
+    rig.run(2);
+    Id scratch = rig.ip(0).create();
+    rig.ip(0).set(scratch, ss::Note{1, 1});
+    rig.ip(0).add<save::NotSaved>(scratch);
+    Id kept = rig.ip(0).create();
+    rig.ip(0).set(kept, ss::Note{2, 2});
+    rig.run(6);
+    REQUIRE(rig.node->alive(scratch));
+    saver->flush();
+    saver.reset();
+    rig.server.reset();
+    rig.node.reset();
+    save::Loaded l = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(l.world);
+    rig.node = std::move(l.world);
+    rig.server = std::make_unique<Server>(*rig.node, 42, rig.timing);
+    REQUIRE(!rig.node->alive(scratch));
+    REQUIRE(rig.node->alive(kept));
+    rig.connect(0);
+    rig.run(12);
+    CHECK(rig.ip(0).alive(scratch));
+    CHECK(rig.node->alive(scratch));
+    CHECK(rig.node->get<ss::Note>(scratch)->size == 1);
+    CHECK(rig.node->alive(kept));
+}
+
+TEST_CASE("faults: an iPad restored from an older save of its world and session gets back what it drew since") {
+    TempDir dir;
+    Rig rig(0);
+    std::string world_dir = dir.path + "/w", storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    auto saver = std::make_unique<save::Saver>(rig.ip(0), world_dir, 1);
+    Id x = rig.ip(0).create();
+    rig.ip(0).set(x, ss::Note{1, 1});
+    rig.run(6);
+    saver->flush();
+    rig.run(2);
+    rig.cl(0).flush_storage();
+    copy_tree(world_dir, dir.path + "/w0");
+    copy_tree(storage, dir.path + "/c0");
+    Id y = rig.ip(0).create();
+    rig.ip(0).set(y, ss::Note{2, 2});
+    rig.run(10);
+    REQUIRE(rig.node->alive(y));
+    rig.cl(0).disconnect();
+    saver.reset();
+    rig.ipads[0].client.reset();
+    rig.ipads[0].world.reset();
+    save::Loaded l = save::load(dir.path + "/w0", size_t(1) << 30);
+    REQUIRE(l.world);
+    rig.ipads[0].world = std::move(l.world);
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, dir.path + "/c0");
+    REQUIRE(!rig.ip(0).alive(y));
+    rig.connect(0);
+    rig.run(60);
+    CHECK(rig.node->alive(x));
+    CHECK(rig.node->alive(y));
+    CHECK(rig.ip(0).alive(y));
+    Id z = rig.ip(0).create();
+    rig.run(10);
+    CHECK(z != y);
+    CHECK(rig.node->alive(z));
+}
+
 TEST_CASE("faults: live values go rounded between exact sends, and the exact value repairs them when changes stop") {
     Rig rig(2, Timing{60, 8, 100000});
     Id pen = rig.ip(0).create();
@@ -621,6 +693,33 @@ TEST_CASE("lanes: input always goes; messages, live and payloads wait while the 
     REQUIRE(chunks.size() >= 3);
     CHECK(chunks[0] != chunks[1]);
     CHECK(chunks[1] != chunks[2]);
+}
+
+TEST_CASE("lanes: a live value goes every step while a large payload fills a link slower than the bulk budget") {
+    Timing t;
+    Lanes lanes;
+    HeldLink link;
+    lanes.transfer(Hash128{1, 2}, std::make_shared<const std::vector<std::byte>>(size_t(64) << 20), {}, 0, 0);
+    int with_live = 0;
+    size_t chunks = 0;
+    for (int step = 0; step < 120; ++step) {
+        link.pending -= std::min(link.pending, size_t(128) << 10);
+        FrameWriter f;
+        f.begin(Msg::Live);
+        f.w.u64(0);
+        f.w.u64(uint64_t(step));
+        f.end();
+        lanes.live(Id(1, 1), f.w.buf().data(), f.w.size());
+        link.sent.clear();
+        lanes.flush(link, t);
+        link.pending += link.sent.size();
+        std::vector<Msg> sent = kinds(link.sent);
+        with_live += std::count(sent.begin(), sent.end(), Msg::Live) == 1;
+        chunks += size_t(std::count(sent.begin(), sent.end(), Msg::BlobChunk));
+    }
+    CHECK(with_live == 120);
+    CHECK(chunks > 0);
+    CHECK(link.pending <= t.link_backlog + t.chunk_bytes);
 }
 
 TEST_CASE("delivery: code changes a payload field's delivery on the node; iPads hear of it and the board saves it") {
