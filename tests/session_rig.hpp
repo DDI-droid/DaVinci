@@ -4,7 +4,9 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <deque>
 #include <filesystem>
+#include <functional>
 
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
@@ -210,6 +212,59 @@ inline void live_note(FrameWriter& f, uint64_t epoch, uint64_t tag, Id id, TypeI
     pack_value(f.w, &n, sizeof(n), 8);
     f.end();
 }
+
+// A link whose bytes take ticks to cross, at a rate the simulation sets, and that the simulation can cut.
+struct SimWire {
+    struct Dir {
+        std::deque<std::byte> flight;
+        std::vector<std::byte> arrived;
+        std::function<void()> notify;
+    };
+    Dir to_node, to_pad;
+    bool up = true;
+    size_t rate = SIZE_MAX;
+    void tick() {
+        for (Dir* d : {&to_node, &to_pad}) {
+            size_t n = std::min(rate, d->flight.size());
+            if (!n) continue;
+            d->arrived.insert(d->arrived.end(), d->flight.begin(), d->flight.begin() + long(n));
+            d->flight.erase(d->flight.begin(), d->flight.begin() + long(n));
+            if (d->notify) d->notify();
+        }
+    }
+    void cut() {
+        up = false;
+        for (Dir* d : {&to_node, &to_pad}) {
+            d->flight.clear();
+            d->arrived.clear();
+        }
+    }
+};
+
+class SimEnd : public sync::Link {
+public:
+    SimEnd(std::shared_ptr<SimWire> w, bool node_end) : w_(std::move(w)), node_end_(node_end) {}
+    bool send(const std::byte* p, size_t n) override {
+        if (!w_->up) return false;
+        out().flight.insert(out().flight.end(), p, p + n);
+        return true;
+    }
+    void recv(std::vector<std::byte>& into) override {
+        auto& a = in().arrived;
+        into.insert(into.end(), a.begin(), a.end());
+        a.clear();
+    }
+    bool up() const override { return w_->up; }
+    void close() override { w_->cut(); }
+    void on_arrival(std::function<void()> f) override { in().notify = std::move(f); }
+    size_t unsent() const override { return node_end_ ? w_->to_pad.flight.size() : w_->to_node.flight.size(); }
+
+private:
+    SimWire::Dir& out() const { return node_end_ ? w_->to_pad : w_->to_node; }
+    SimWire::Dir& in() const { return node_end_ ? w_->to_node : w_->to_pad; }
+    std::shared_ptr<SimWire> w_;
+    bool node_end_;
+};
 
 // Byte counts are taken without the hash backstop's summaries in between.
 inline const Timing kQuiet{60, 2, 100000};

@@ -62,6 +62,8 @@ public:
     virtual void on_arrival(std::function<void()>) {}
     // Bytes accepted by send that have not reached the network yet.
     virtual size_t unsent() const { return 0; }
+    // A link left with more than this unsent closes; the session sets it.
+    virtual void limit(size_t) {}
 };
 
 // Two connected in-process links, for tests and for an iPad simulator on the node.

@@ -1,0 +1,134 @@
+// The session under load: steps larger than the link holds, slow links, long transfers, crashes mid-way.
+#include <chrono>
+#include <thread>
+
+#include "davinci/tcp.hpp"
+#include "session_rig.hpp"
+
+namespace {
+
+// Holds what it is sent as unsent until drained, and notes each frame's kind.
+class SlowLink : public sync::Link {
+public:
+    size_t pending = 0;
+    std::vector<Msg> kinds;
+    bool send(const std::byte* p, size_t n) override {
+        std::vector<std::byte> copy(p, p + n);
+        each_frame(copy, [&](Msg k, Reader&) { kinds.push_back(k); });
+        pending += n;
+        return true;
+    }
+    void recv(std::vector<std::byte>&) override {}
+    bool up() const override { return true; }
+    void close() override {}
+    size_t unsent() const override { return pending; }
+};
+
+// A node and one iPad over a simulated wire; the iPad may have stepped on its own first.
+struct Pair {
+    Timing t;
+    std::unique_ptr<World> node = test_world(0, size_t(1) << 30);
+    std::unique_ptr<Server> server;
+    std::unique_ptr<World> pad = test_world(0, size_t(1) << 30);
+    std::unique_ptr<Client> client;
+    std::shared_ptr<SimWire> wire = std::make_shared<SimWire>();
+    explicit Pair(Timing tm, int pre_steps = 0) : t(tm) {
+        server = std::make_unique<Server>(*node, 1, t);
+        register_types(*node);
+        client = std::make_unique<Client>(*pad, 91, t);
+        for (int i = 0; i < pre_steps; ++i) pad->step();
+        server->attach(std::make_unique<SimEnd>(wire, true));
+        client->connect(std::make_unique<SimEnd>(wire, false));
+    }
+    void tick() {
+        wire->tick();
+        node->step();
+        wire->tick();
+        pad->step();
+    }
+    void join(size_t rate) {
+        wire->rate = rate;
+        for (int i = 0; i < 400 && !client->joined(); ++i) tick();
+        REQUIRE(client->joined());
+    }
+};
+
+Hash128 big_payload(World& w, size_t words, uint32_t seed) {
+    std::vector<uint32_t> d(words);
+    for (size_t i = 0; i < d.size(); ++i) d[i] = uint32_t(i * 2654435761u + seed);
+    return w.payloads().put(d.data(), d.size() * 4, w.step_number());
+}
+
+} // namespace
+
+TEST_CASE("lanes: a message larger than a step's drain goes within a few steps, though a payload transfer is under way") {
+    Timing t;
+    Lanes lanes;
+    SlowLink link;
+    lanes.transfer(Hash128{1, 2}, std::make_shared<const std::vector<std::byte>>(size_t(8) << 20), {}, 0, 0);
+    int sent_at = -1;
+    for (int step = 0; step < 6000 && sent_at < 0; ++step) {
+        link.pending -= std::min<size_t>(link.pending, 1500);
+        FrameWriter& m = lanes.lane(Lane::Messages);
+        m.begin(step == 10 ? Msg::Summary : Msg::StepBegin);
+        for (int g = 0; g < (step == 10 ? 256 : 2); ++g) m.w.u64(uint64_t(g));
+        m.end();
+        link.kinds.clear();
+        lanes.flush(link, t);
+        if (std::count(link.kinds.begin(), link.kinds.end(), Msg::Summary)) sent_at = step;
+    }
+    CHECK(sent_at >= 10);
+    CHECK(sent_at < 20);
+}
+
+TEST_CASE("lanes: while a large payload crosses a slow link, a new node element still arrives within a few steps") {
+    for (bool pulling : {false, true}) {
+        Pair p(Timing{});
+        p.join(1500);
+        Hash128 h = big_payload(*p.node, 256 << 10, 1);
+        Id holder = p.node->create();
+        p.node->set(holder, ss::Pic{h});
+        for (int i = 0; i < 20; ++i) p.tick();
+        if (pulling) p.client->want(h);
+        for (int i = 0; i < 60; ++i) p.tick();
+        Id x = p.node->create();
+        p.node->set(x, ss::Note{5, 5});
+        int ticks = 0;
+        for (; ticks < 3000 && !p.pad->alive(x); ++ticks) p.tick();
+        CHECK(ticks < 20);
+    }
+}
+
+TEST_CASE("lanes: an iPad step whose writes exceed what a link may hold unsent goes in parts, and the link stays up") {
+    Timing t{60, 2, 100000};
+    auto node = test_world(0, size_t(1) << 30);
+    Server server(*node, 7, t);
+    register_types(*node);
+    auto listener = TcpListener::listen(0);
+    REQUIRE(listener);
+    auto pad = test_world(0, size_t(4) << 30);
+    Client client(*pad, 91, t);
+    client.connect(tcp_connect("127.0.0.1", listener->port()));
+    auto pump = [&](auto done, int ms) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            if (auto l = listener->accept()) server.attach(std::move(l));
+            node->step();
+            pad->step();
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+    };
+    pump([&] { return client.joined(); }, 2000);
+    REQUIRE(client.joined());
+    ss::Path path;
+    path.count = 1024;
+    for (int i = 0; i < 1024; ++i) path.pts[i] = float(i) + 0.5f;
+    Id last;
+    for (int i = 0; i < 17000; ++i) {
+        last = pad->create();
+        pad->set(last, path);
+    }
+    pump([&] { return node->alive(last); }, 20000);
+    CHECK(node->alive(last));
+    CHECK(client.online());
+}

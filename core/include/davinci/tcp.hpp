@@ -10,9 +10,6 @@ namespace dv::sync {
 // Connects to host:port within timeout_ms; nullptr on failure.
 std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port, int timeout_ms = 3000);
 
-// A link whose peer leaves this much unsent is closed.
-constexpr size_t kMaxUnsent = size_t(64) << 20;
-
 class TcpListener {
 public:
     // Listens on port (0 picks a free one); returns nullptr if it cannot.

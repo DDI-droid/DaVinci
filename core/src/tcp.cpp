@@ -1,5 +1,7 @@
 #include "davinci/tcp.hpp"
 
+#include "davinci/session.hpp"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -25,26 +27,27 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 constexpr int kSendFlags = 0;
 #endif
 
-// Bytes the kernel holds that have not gone out yet, where the platform can tell.
+// The kernel holds at most this much unsent before the socket stops polling writable.
+constexpr int kNotSentLowat = 64 << 10;
+constexpr size_t kRecvChunk = size_t(64) << 10;
+
+// Bytes the kernel holds that have not gone out yet: exact on Linux; elsewhere, writable means under the low mark.
 size_t kernel_unsent(int fd) {
 #if defined(SIOCOUTQNSD)
     int n = 0;
     if (ioctl(fd, SIOCOUTQNSD, &n) == 0 && n > 0) return size_t(n);
-#elif defined(SO_NWRITE)
-    int n = 0;
-    socklen_t len = sizeof(n);
-    if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &len) == 0 && n > 0) return size_t(n);
-#endif
-    (void)fd;
     return 0;
+#else
+    pollfd p{fd, POLLOUT, 0};
+    return poll(&p, 1, 0) == 1 && (p.revents & POLLOUT) ? 0 : size_t(kNotSentLowat);
+#endif
 }
 
 void configure(int fd) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 #if defined(TCP_NOTSENT_LOWAT)
-    int lowat = 64 << 10;
-    setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof(lowat));
+    setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &kNotSentLowat, sizeof(kNotSentLowat));
 #endif
 #if defined(SO_NOSIGPIPE)
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -64,7 +67,7 @@ public:
     bool send(const std::byte* p, size_t n) override {
         std::lock_guard<std::mutex> g(send_mu_);
         if (!open_) return false;
-        if (pending_.size() - head_ + n > kMaxUnsent) {
+        if (pending_.size() - head_ + n > max_unsent_) {
             shut_locked();
             return false;
         }
@@ -78,7 +81,7 @@ public:
             std::lock_guard<std::mutex> g(send_mu_);
             drain_locked();
         }
-        std::byte buf[65536];
+        std::byte buf[kRecvChunk];
         while (open_) {
             ssize_t got = ::recv(fd_, buf, sizeof(buf), 0);
             if (got > 0) {
@@ -99,6 +102,7 @@ public:
         shut_locked();
     }
     int fd() const override { return fd_; }
+    void limit(size_t max_unsent) override { max_unsent_ = max_unsent; }
 
 private:
     void shut_locked() {
@@ -131,6 +135,7 @@ private:
     mutable std::mutex send_mu_;
     std::vector<std::byte> pending_;
     size_t head_ = 0;
+    std::atomic<size_t> max_unsent_{Timing{}.max_unsent};
 };
 
 bool connect_within(int fd, const sockaddr* addr, socklen_t len, int timeout_ms) {

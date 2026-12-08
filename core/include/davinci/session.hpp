@@ -25,14 +25,19 @@ struct Timing {
     size_t message_budget = size_t(4) << 20;
     size_t live_budget = size_t(256) << 10;
     size_t bulk_budget = size_t(256) << 10;
+    // The least payload data a link keeps queued ahead while it drains slower than that.
+    size_t bulk_ahead = size_t(16) << 10;
     // Bytes a link may hold unsent across lanes, kernel buffers included; messages, live and payloads fill only this.
     size_t link_backlog = size_t(1) << 20;
+    // A link left with more unsent than this is closed; nothing the session sends ever reaches it.
+    size_t max_unsent = size_t(64) << 20;
     // Incoming bytes the node applies per step; a link over its share waits for the next step.
     size_t apply_budget = size_t(8) << 20;
     // Steps the node remembers deletes for, so a returning iPad catches up instead of taking a snapshot.
     uint64_t catch_up_steps = 216000;
     // Steps before a payload asked for, or announced and not arrived, is asked for again.
     uint32_t pull_wait = 30;
+    // A payload chunk, and the most of a lane that goes as one unit; a longer frame goes alone.
     size_t chunk_bytes = size_t(64) << 10;
     // Size a snapshot range frame grows to before the next range starts.
     size_t range_bytes = size_t(64) << 10;
@@ -52,7 +57,7 @@ struct Timing {
 // Traffic classes in the order a link sends them, so a large payload never delays input or a step.
 enum class Lane : uint8_t { Input, Messages, Live, Bulk };
 
-// One link's outgoing traffic by lane; live and payload chunks only use what the link has drained.
+// One link's outgoing traffic by lane; live and payload chunks use only drained room no message is waiting for.
 class Lanes {
 public:
     FrameWriter& lane(Lane l) { return l == Lane::Input ? input_.open : messages_.open; }
@@ -78,14 +83,20 @@ private:
         size_t skip = 0;
         uint64_t offset = 0;
     };
+    void seal(Queue& q, size_t max);
     size_t drain(Queue& q, size_t budget, bool at_least_one);
     size_t chunk(Transfer& t, size_t max);
+    void send_live(size_t room);
+    void send_bulk(size_t room, size_t chunk_bytes);
+    size_t bulk_ahead(const Timing& t) const;
     Queue input_, messages_;
     std::vector<std::vector<std::byte>> live_;
     std::unordered_map<uint64_t, size_t> live_at_;
     std::deque<Transfer> bulk_;
     std::vector<std::byte> buf_;
     uint64_t sent_ = 0;
+    // Unsent right after the last flush, and how much of it the link drained since.
+    size_t after_ = 0, drained_ = 0;
 };
 
 // The step of the newest value held per element and component, kept for components that get live values.

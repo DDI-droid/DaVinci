@@ -64,17 +64,34 @@ void Lanes::drop_live(Id id) {
     if (auto it = live_at_.find(id.v); it != live_at_.end()) live_[it->second].clear();
 }
 
+// A transfer asked for again restarts from where the asker stands, since it dropped what came before.
 void Lanes::transfer(Hash128 h, std::shared_ptr<const std::vector<std::byte>> data, Hash128 base, size_t skip, uint64_t offset) {
     if (!data || skip > data->size()) return;
-    if (std::any_of(bulk_.begin(), bulk_.end(), [&](const Transfer& t) { return t.hash == h; })) return;
-    bulk_.push_back(Transfer{h, base, std::move(data), skip, offset});
+    auto it = std::find_if(bulk_.begin(), bulk_.end(), [&](const Transfer& t) { return t.hash == h; });
+    if (it != bulk_.end()) *it = Transfer{h, base, std::move(data), skip, offset};
+    else bulk_.push_back(Transfer{h, base, std::move(data), skip, offset});
+}
+
+// The open buffer becomes units of whole frames up to max bytes; a longer frame is a unit of its own.
+void Lanes::seal(Queue& q, size_t max) {
+    const std::vector<std::byte>& open = q.open.w.buf();
+    size_t start = 0, off = 0;
+    while (open.size() - off >= 4) {
+        uint32_t len;
+        std::memcpy(&len, open.data() + off, 4);
+        size_t next = off + 4 + len;
+        if (next > open.size()) break;
+        if (next - start > max && off > start) {
+            q.units.emplace_back(open.begin() + long(start), open.begin() + long(off));
+            start = off;
+        }
+        off = next;
+    }
+    if (open.size() > start) q.units.emplace_back(open.begin() + long(start), open.end());
+    q.open.w.clear();
 }
 
 size_t Lanes::drain(Queue& q, size_t budget, bool at_least_one) {
-    if (q.open.w.size()) {
-        q.units.push_back(std::move(q.open.w.buf()));
-        q.open.w.clear();
-    }
     size_t used = 0;
     while (!q.units.empty() && ((used <= budget && q.units.front().size() <= budget - used) || (at_least_one && !used))) {
         auto& u = q.units.front();
@@ -107,35 +124,55 @@ size_t Lanes::chunk(Transfer& t, size_t max) {
     f.end();
     buf_.insert(buf_.end(), f.w.buf().begin(), f.w.buf().end());
     t.offset += n;
-    return size_t(n) + 1;
+    return f.w.size();
 }
 
-// Input always goes; messages, live, then payload chunks share the drained room, and messages go whole on an empty link.
-bool Lanes::flush(Link& link, const Timing& t) {
-    buf_.clear();
-    link.send(nullptr, 0);
-    drain(input_, t.input_budget, true);
-    size_t unsent = link.unsent();
-    auto room = [&] { return t.link_backlog > unsent + buf_.size() ? t.link_backlog - unsent - buf_.size() : 0; };
-    drain(messages_, std::min(t.message_budget, room()), unsent == 0);
-    size_t live_room = std::min(t.live_budget, room()), live_used = 0;
+void Lanes::send_live(size_t room) {
+    size_t used = 0;
     for (auto& frame : live_)
-        if (!frame.empty() && frame.size() <= live_room - live_used) {
-            live_used += frame.size();
+        if (!frame.empty() && frame.size() <= room - used) {
+            used += frame.size();
             buf_.insert(buf_.end(), frame.begin(), frame.end());
         }
-    live_.clear();
-    live_at_.clear();
-    size_t bulk = std::min(t.bulk_budget, room());
-    while (!bulk_.empty() && bulk) {
+}
+
+void Lanes::send_bulk(size_t room, size_t chunk_bytes) {
+    while (!bulk_.empty() && room) {
         Transfer next = std::move(bulk_.front());
         bulk_.pop_front();
-        bulk -= std::min(bulk, chunk(next, std::min(bulk, std::max<size_t>(1, t.chunk_bytes))));
+        room -= std::min(room, chunk(next, std::min(room, std::max<size_t>(1, chunk_bytes))));
         if (next.offset < next.data->size() - next.skip) bulk_.push_back(std::move(next));
     }
+}
+
+// Input always goes; messages fill the drained room, whole on an empty link; live and payloads only once no message waits.
+bool Lanes::flush(Link& link, const Timing& t) {
+    buf_.clear();
+    link.limit(t.max_unsent);
+    link.send(nullptr, 0);
+    seal(input_, t.chunk_bytes);
+    seal(messages_, t.chunk_bytes);
+    drain(input_, t.input_budget, true);
+    size_t unsent = link.unsent(), cap = std::min(t.link_backlog, t.max_unsent);
+    drained_ = after_ > unsent ? after_ - unsent : 0;
+    auto room = [&](size_t limit) { return limit > unsent + buf_.size() ? limit - unsent - buf_.size() : 0; };
+    drain(messages_, std::min(t.message_budget, room(cap)), unsent == 0);
+    if (messages_.units.empty()) {
+        send_live(std::min(t.live_budget, room(cap)));
+        send_bulk(std::min(t.bulk_budget, room(bulk_ahead(t))), t.chunk_bytes);
+    }
+    live_.clear();
+    live_at_.clear();
+    after_ = unsent + buf_.size();
     if (buf_.empty()) return link.up();
     sent_ += buf_.size();
     return link.send(buf_.data(), buf_.size());
+}
+
+// Payloads keep a few steps of the link's drain queued ahead, so a message that comes next waits little; a fast link gets the lot.
+size_t Lanes::bulk_ahead(const Timing& t) const {
+    size_t ahead = drained_ >= t.bulk_ahead ? t.bulk_budget : std::max(t.bulk_ahead, 4 * drained_);
+    return std::min({t.link_backlog, t.max_unsent, ahead});
 }
 
 void Lanes::clear() {
