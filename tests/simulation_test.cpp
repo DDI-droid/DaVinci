@@ -413,6 +413,7 @@ struct Sim {
         cfg.snapshot_every = 1u << 30;
         p.saver = std::make_unique<save::Saver>(*p.w, p.world_dir, 1, cfg);
         replace_dir(p.world_dir, p.checkpoint + "/w");
+        note("pad" + std::to_string(i) + " restarts with ids from " + std::to_string(p.w->store().next_counter(p.w->store().device)));
     }
 
     void keep_pen(size_t i) {

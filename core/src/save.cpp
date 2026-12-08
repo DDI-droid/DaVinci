@@ -725,8 +725,10 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     journal_step_ = last_sync_ = s.step;
     // After a crash, numbers used since the last save are skipped, and the skip is saved first so a second crash skips on.
     bool crashed = !snapshots_in(dir_).empty() && access(clean_path(dir_).c_str(), F_OK) != 0;
+    // The node skips only its own numbers, since it tells each device where to go on; an iPad may not know its own yet.
     if (crashed) {
-        for (size_t d = 0; d < s.next_counters.n; ++d) s.set_next_counter(uint16_t(d), s.next_counters[d] + kCrashGap);
+        for (size_t d = 0; d < s.next_counters.n; ++d)
+            if (w_.follows_registry() || d == s.device) s.set_next_counter(uint16_t(d), s.next_counters[d] + kCrashGap);
         w_.resume_requests(w_.next_request() + kCrashGap);
     }
     ::unlink(clean_path(dir_).c_str());
