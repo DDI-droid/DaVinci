@@ -50,14 +50,20 @@ Rule: before building a component, read its section of the design doc and build 
 raised with the user and, once decided, written into the doc. Nothing is marked done while a listed item is missing.
 
 Decided 2026-12-08 and written into the doc:
-- Writes with an old authority number become requests to the current owner; code can set a board to drop them.
+- Stale writes (approved by the user 2026-12-08; doc rev 151, Time and order, "Moving an element"): writes with
+  an old authority number from one device to one element merge into one request holding the latest value per
+  component, tagged with the authority number and step they were written under. The library's default policy
+  refuses stale values of components listed in the element's LiveSync ("live" is declared by code, never
+  measured) and forwards the rest to the owner as requests. Agent code replaces the policy per board through the
+  owner-decides hook; SyncRules' drop-all becomes one such policy.
 - State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
   every iPad holds the coarsest levels.
 - Id lookup: the node uses dense per-device tables (two hops); an iPad uses a hash table keyed by id, so its memory
   follows what it holds. To measure on the node machine and an iPad: lookup cost of both.
-- Ink keeps its pen samples (reverses the outline-only decision; doc rev 150, Rendering, Strokes). The outline
+- Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
+  Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
   second payload hash on the stroke, never pushed, fetched only when code asks. Restyling or erasing reshapes
   from samples and stores a new outline. Live strokes grow by appending to the stroke (no chunk child elements).
@@ -185,24 +191,22 @@ Open:
 
 Survey outcomes (all four in, 2026-12-08). Nothing in the design needs replacing except as marked.
 User's answers (2026-12-08): ids, measure the candidates and build the winner; ink, keep samples and find the best
-encoding and streaming by experiment; stale writes, explained (live = the components in the element's LiveSync list,
-declared by code, not measured), awaiting the user's OK; library types, agreed; refinements, all adopted. The
+encoding and streaming by experiment (samples confirmed); stale writes, approved (live = the components in the
+element's LiveSync list, declared by code, not measured); library types, agreed; refinements, all adopted. The
 node is the board's home: it holds the saved copy and completes timed-out moves from it.
 Measurements run on CI runners (Linux x86, Apple-silicon macOS) and later the node machine, never the laptop.
-Ink, library types and the refinements are in Decided above (doc rev 150). Still open from the surveys:
+Ink, stale writes, library types and the refinements are in Decided above (doc rev 151). Still open from the
+surveys:
 - Ids (being measured): keep permanent ids; replace the dense table (and the approved dense/hash switch) with
   recycled local slots in fixed pages plus one permanent-id-to-slot hash, on node and iPad (flecs, Bevy, Unity,
   Mass; Unreal NetGUID map); sparse membership keyed by slot. The experiment fork measures the candidates on CI,
   writes the winner into the doc's Ids paragraph, then it is built.
 - Ink sample encoding and live-stroke carrier (being measured): the doc says "chosen by measurement".
-- Stale writes (awaiting the user's OK): latest-value (live) data is refused; other stale writes are forwarded
-  as requests, merged per component. "Live" means the components listed in the element's LiveSync, declared by
-  code, not measured. The doc still says stale writes become requests (code can set a board to drop them).
 
 Surveys (2026-12-08): every decision is checked against deployed systems before it is built or kept.
 Results land in the session scratchpad as survey-ids-store.md, survey-sync.md, survey-authority.md and
 survey-saving-ink.md; adopted changes go to the user, then the design doc, then code. All four are in and
-adopted into the doc (rev 150); the sync rebuild builds them.
+adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M5 Board streaming.** Cells in a pyramid of levels, stand-ins for coarse levels, load and keep radii, prediction, per-frame budgets, never blank, disk cache by hash. Simulated pan and zoom over 1M strokes. The join is streamed nearest first, so a large board never hits the dev link's 64 MB send limit.
 - [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Text: fallback between fonts, Noto fonts for scripts Inter lacks, colour emoji. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
