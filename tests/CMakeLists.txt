@@ -15,6 +15,7 @@ add_executable(dv_tests
   session_test.cpp
   session_faults_test.cpp
   simulation_test.cpp
+  steady_test.cpp
   store_test.cpp
   world_test.cpp
 )

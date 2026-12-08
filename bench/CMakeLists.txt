@@ -43,6 +43,10 @@ add_executable(bench_store_peak ids/store_peak.cpp)
 target_link_libraries(bench_store_peak PRIVATE dv_core)
 target_compile_options(bench_store_peak PRIVATE ${DV_EXPERIMENT_FLAGS})
 
+add_executable(bench_steady ids/steady_tables.cpp)
+target_link_libraries(bench_steady PRIVATE dv_core)
+target_compile_options(bench_steady PRIVATE ${DV_EXPERIMENT_FLAGS})
+
 add_executable(bench_handoff handoff/handoff_bench.cpp)
 target_link_libraries(bench_handoff PRIVATE dv_core)
 target_compile_options(bench_handoff PRIVATE ${DV_BENCH_FLAGS})

@@ -26,7 +26,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
       - name: Build
-        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_store_peak bench_ink bench_packs -j 4
+        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_store_peak bench_ink bench_packs bench_steady -j 4
       - name: Correctness of every id candidate
         run: ./build/bench/bench_ids --check --n 50000
       - name: Id lookup
@@ -40,6 +40,12 @@ jobs:
           set -o pipefail
           ./build/bench/bench_store_peak | tee store-peak-${{ matrix.os }}.txt
           if [ "$RUNNER_OS" = Linux ]; then ./build/bench/bench_store_peak --shared | tee -a store-peak-${{ matrix.os }}.txt; fi
+      - name: Hash tables without a rehash pause, 1M to 50M entries
+        run: |
+          set -o pipefail
+          for kind in set map; do for n in 1000000 10000000 50000000; do for impl in std steady; do
+            ./build/bench/bench_steady --kind $kind --impl $impl --n $n | tee -a steady-${{ matrix.os }}.txt
+          done; done; done
       - name: Ink encodings and carriers
         run: ./build/bench/bench_ink --synthetic 20000 --speed | tee ink-${{ matrix.os }}.txt
       - name: Payload packs under a saving board, a million strokes

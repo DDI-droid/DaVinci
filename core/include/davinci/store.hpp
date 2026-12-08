@@ -7,6 +7,7 @@
 
 #include "davinci/containers.hpp"
 #include "davinci/reflect.hpp"
+#include "davinci/steady.hpp"
 
 namespace dv {
 
@@ -170,33 +171,36 @@ template <class P, bool HugePages, uint32_t UnitPages> struct SlotPages {
 using RecPages = SlotPages<RecPage, true, uint32_t(Arena::kHuge / sizeof(RecPage))>;
 using MemberPages = SlotPages<MemberPage, false, 1>;
 
-// Permanent id to slot: linear probing, at most half full; resized a few buckets per change, never in one pause.
-struct IdSlots {
-    struct Entry {
-        uint64_t key;
-        uint32_t slot, pad;
-    };
-    // Old buckets moved per change while resizing.
-    static constexpr uint64_t kMove = 8;
-    static constexpr uint64_t kMinCap = 64;
-    // A resize leaves the table a quarter full; it shrinks below an eighth, at most 16x per resize.
-    static constexpr uint64_t kSpread = 4, kShrinkBelow = 8, kMaxShrink = 16;
-    // A shrink moves buckets this many times faster, up to kMostPerChange, so it rarely outlasts the changes.
-    static constexpr uint64_t kShrinkPace = 4, kMostPerChange = 32;
+// An id table entry: a permanent id and its slot; a slot of 0 under an id marks an entry gone from a table being drained.
+struct IdEntry {
+    using Key = uint64_t;
+    static constexpr bool kPlain = true;
+    uint64_t key;
+    uint32_t slot, pad;
+    static bool empty(const IdEntry& e) { return !e.key; }
+    static bool full(const IdEntry& e) { return e.slot; }
+    static uint64_t key_of(const IdEntry& e) { return e.key; }
+    static uint64_t hash(uint64_t k) { return mix_id(k); }
+    void make(uint64_t k, uint32_t s) {
+        key = k;
+        slot = s;
+    }
+    static void transfer(IdEntry& to, const IdEntry& from) { to = from; }
+    static void bury(IdEntry& e) { e.slot = 0; }
+    static void destroy(IdEntry& e) { e = {}; }
+    static void shift(IdEntry& to, IdEntry& from) {
+        to = from;
+        from = {};
+    }
+};
+
+// Permanent id to slot: SteadyCore over arena tables, whose dropped tables wait their idle steps and go back within a budget.
+struct IdSlots : SteadyCore<IdEntry> {
+    using Entry = IdEntry;
     // On an idle step a bucket moved costs this many bytes of the give-back budget, about the same time.
     static constexpr size_t kMoveCharge = 128;
-    // The next size is touched this many bytes per change, a page at a time, starting just early enough to finish.
-    static constexpr uint64_t kTouchPerChange = 256, kTouchStep = 4096;
-    Entry* tab = nullptr;
-    // The table being drained into `tab`; a slot of 0 there marks an entry deleted since.
-    Entry* old = nullptr;
-    // The table that `tab` grows into next, made ahead of time.
-    Entry* next = nullptr;
-    uint64_t cap = 0, used = 0, live = 0, old_cap = 0, moved = 0, next_cap = 0, touched = 0;
-    // The next table was dropped earlier and is being cleared, not just touched.
-    bool next_reused = false;
-    // Inserts and erases so far, and as of the last idle-step check.
-    uint64_t changes = 0, changes_seen = 0;
+    // Changes as of the last idle-step check.
+    uint64_t changes_seen = 0;
     // A large table a resize dropped, the step it was dropped in, and how much of it has gone back.
     struct Dropped {
         Entry* t;
@@ -207,9 +211,8 @@ struct IdSlots {
     Fifo<Dropped> dropped;
 
     DV_INLINE uint32_t find(uint64_t key) const {
-        if (uint64_t i = locate(tab, cap, key); i < cap) return tab[i].slot;
-        if (uint64_t i = locate(old, old_cap, key); i < old_cap) return old[i].slot;
-        return 0;
+        const Entry* e = entry(key);
+        return e ? e->slot : 0;
     }
     void insert(Arena* a, uint64_t key, uint32_t slot);
     void erase(Arena* a, uint64_t key);
@@ -217,26 +220,18 @@ struct IdSlots {
     Released release_dropped(Arena* a, uint64_t now, uint64_t wait, size_t& budget);
     // On a step with no changes, moves a resize on, or starts a shrink, within the budget.
     Released settle(Arena* a, size_t& budget);
-    size_t bytes() const { return size_t(cap + old_cap + next_cap) * sizeof(Entry); }
+
+    // SteadyCore's tables from the arena: ranges for large ones, a waiting dropped table reused first.
+    struct Tables {
+        Arena* a;
+        IdSlots& slots;
+        Entry* make(uint64_t n);
+        Entry* reuse(uint64_t n) { return slots.take_dropped(n); }
+        void drop(Entry* t, uint64_t n);
+    };
 
 private:
-    // The bucket holding key, or n when it has none.
-    static DV_INLINE uint64_t locate(const Entry* t, uint64_t n, uint64_t key) {
-        if (!n) return n;
-        for (uint64_t m = n - 1, i = mix_id(key) & m;; i = (i + 1) & m) {
-            if (!t[i].key) return n;
-            if (t[i].key == key) return i;
-        }
-    }
-    void resize(Arena* a, uint64_t ncap);
-    void shrink(Arena* a);
-    void advance(Arena* a);
-    void move(Arena* a, uint64_t buckets);
-    void prepare(Arena* a);
-    bool oversized() const { return !old && cap > kMinCap && live * kShrinkBelow < cap; }
-    Entry* make(Arena* a, uint64_t cap);
     Entry* take_dropped(uint64_t cap);
-    void drop(Arena* a, Entry* t, uint64_t cap);
 };
 
 // A sparse component's values; membership is found by the element's slot, in pages made when first used.

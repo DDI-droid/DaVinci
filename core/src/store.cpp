@@ -164,56 +164,14 @@ bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, 
     return true;
 }
 
-namespace {
-
-uint64_t pow2_at_least(uint64_t n) {
-    uint64_t c = IdSlots::kMinCap;
-    while (c < n) c *= 2;
-    return c;
-}
-
-void put(IdSlots::Entry* t, uint64_t cap, uint64_t key, uint32_t slot) {
-    uint64_t m = cap - 1, i = mix_id(key) & m;
-    while (t[i].key) i = (i + 1) & m;
-    t[i] = {key, slot, 0};
-}
-
-// Backward-shift deletion keeps every probe chain unbroken without tombstones.
-void remove_at(IdSlots::Entry* t, uint64_t cap, uint64_t i) {
-    uint64_t m = cap - 1;
-    for (uint64_t j = i;;) {
-        j = (j + 1) & m;
-        if (!t[j].key) break;
-        uint64_t k = mix_id(t[j].key) & m;
-        bool stays = i <= j ? (i < k && k <= j) : (i < k || k <= j);
-        if (stays) continue;
-        t[i] = t[j];
-        i = j;
-    }
-    t[i] = {};
-}
-
-} // namespace
-
 void IdSlots::insert(Arena* a, uint64_t key, uint32_t slot) {
-    ++changes;
-    if (!old && (used + 1) * 2 > cap) resize(a, pow2_at_least(live * kSpread));
-    put(tab, cap, key, slot);
-    ++used;
-    ++live;
-    advance(a);
+    Tables t{a, *this};
+    SteadyCore::insert(t, key, slot);
 }
 
 void IdSlots::erase(Arena* a, uint64_t key) {
-    ++changes;
-    if (uint64_t i = locate(tab, cap, key); i < cap) {
-        remove_at(tab, cap, i);
-        --used;
-    }
-    if (uint64_t i = locate(old, old_cap, key); i < old_cap) old[i].slot = 0;
-    --live;
-    if (oversized()) shrink(a);
-    advance(a);
+    Tables t{a, *this};
+    SteadyCore::erase(t, key);
 }
 
 Released IdSlots::release_dropped(Arena* a, uint64_t now, uint64_t wait, size_t& budget) {
@@ -237,24 +195,28 @@ Released IdSlots::settle(Arena* a, size_t& budget) {
     bool idle = changes == changes_seen;
     changes_seen = changes;
     if (!idle) return Released::Done;
-    while (old || oversized()) {
-        if (!old) shrink(a);
-        uint64_t n = std::min<uint64_t>(old_cap - moved, budget / kMoveCharge);
-        if (!n) return Released::Short;
-        budget -= n * kMoveCharge;
-        move(a, n);
-    }
-    return Released::Done;
+    Tables t{a, *this};
+    uint64_t buckets = budget / kMoveCharge, left = SteadyCore::settle(t, buckets);
+    budget -= (buckets - left) * kMoveCharge;
+    return resizing() ? Released::Short : Released::Done;
 }
 
 // A table still waiting to go back is reused first; otherwise tables of a huge page or more get a range, reused by size.
-IdSlots::Entry* IdSlots::make(Arena* a, uint64_t n) {
+IdSlots::Entry* IdSlots::Tables::make(uint64_t n) {
     size_t bytes = n * sizeof(Entry);
-    void* p = take_dropped(n);
+    void* p = slots.take_dropped(n);
     if (!p && bytes >= Arena::kHuge) p = a->reserve_range(bytes);
     if (!p) p = a->alloc(bytes, 64);
     a->zero(p, bytes);
     return static_cast<Entry*>(p);
+}
+
+// Small tables go back to the heap at once; large ones wait their idle steps and go back within a step's budget.
+void IdSlots::Tables::drop(Entry* t, uint64_t n) {
+    if (!t) return;
+    size_t bytes = n * sizeof(Entry);
+    if (bytes < Arena::kHuge) a->free(t);
+    else slots.dropped.push(a, Dropped{t, bytes, 0, kUnstamped});
 }
 
 // A dropped table of `n` buckets still waiting to go back is taken out of the wait, so a quick regrow reuses it.
@@ -262,78 +224,6 @@ IdSlots::Entry* IdSlots::take_dropped(uint64_t n) {
     for (size_t i = dropped.head; i < dropped.items.n; ++i)
         if (Dropped& d = dropped.items.data[i]; d.t && d.bytes == n * sizeof(Entry)) return std::exchange(d.t, nullptr);
     return nullptr;
-}
-
-// Small tables go back to the heap at once; large ones wait their idle steps and go back within a step's budget.
-void IdSlots::drop(Arena* a, Entry* t, uint64_t n) {
-    if (!t) return;
-    size_t bytes = n * sizeof(Entry);
-    if (bytes < Arena::kHuge) a->free(t);
-    else dropped.push(a, Dropped{t, bytes, 0, kUnstamped});
-}
-
-void IdSlots::resize(Arena* a, uint64_t ncap) {
-    old = cap ? tab : nullptr;
-    old_cap = cap;
-    moved = 0;
-    if (next && next_cap == ncap) {
-        uint64_t bytes = ncap * sizeof(Entry);
-        if (next_reused && touched < bytes) std::memset(reinterpret_cast<std::byte*>(next) + touched, 0, bytes - touched);
-        tab = next;
-    } else {
-        drop(a, next, next_cap);
-        tab = make(a, ncap);
-    }
-    next = nullptr;
-    next_cap = touched = 0;
-    next_reused = false;
-    cap = ncap;
-    used = 0;
-}
-
-void IdSlots::shrink(Arena* a) { resize(a, std::max(pow2_at_least(live * kSpread), cap / kMaxShrink)); }
-
-// Moves enough old buckets per change that the old table is empty before the new one is half full, or a shrink is due.
-void IdSlots::advance(Arena* a) {
-    if (!old) return prepare(a);
-    uint64_t pace = std::max(kMove, old_cap * kSpread / cap);
-    move(a, old_cap > cap ? std::min(pace * kShrinkPace, kMostPerChange) : pace);
-}
-
-// Moves up to `buckets` old buckets; an emptied old table is dropped, and a shrink then due starts at once.
-void IdSlots::move(Arena* a, uint64_t buckets) {
-    for (uint64_t end = std::min(moved + buckets, old_cap); moved < end; ++moved)
-        if (old[moved].key && old[moved].slot) {
-            put(tab, cap, old[moved].key, old[moved].slot);
-            ++used;
-        }
-    if (moved < old_cap) return;
-    drop(a, old, old_cap);
-    old = nullptr;
-    old_cap = 0;
-    if (oversized()) shrink(a);
-}
-
-// The next table is readied at a fixed rate before the switch: touched when new, cleared when a dropped one is reused.
-void IdSlots::prepare(Arena* a) {
-    if (!next) {
-        uint64_t bytes = cap * 2 * sizeof(Entry);
-        if (!cap || used + bytes / kTouchPerChange < cap / 2) return;
-        next_cap = cap * 2;
-        next = take_dropped(next_cap);
-        next_reused = next != nullptr;
-        if (!next) next = make(a, next_cap);
-        touched = 0;
-    }
-    uint64_t bytes = next_cap * sizeof(Entry);
-    if (next_reused) {
-        uint64_t n = std::min(kTouchPerChange, bytes - std::min(bytes, touched));
-        std::memset(reinterpret_cast<std::byte*>(next) + touched, 0, n);
-        touched += n;
-        return;
-    }
-    for (uint64_t end = std::min(bytes, touched + kTouchPerChange); touched < end; touched += kTouchStep)
-        reinterpret_cast<volatile char*>(next)[touched] = 0;
 }
 
 Store* Store::create(Arena* a, uint16_t device) {
