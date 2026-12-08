@@ -49,14 +49,15 @@ struct Rig {
         node->component<st::Stroke>(Storage::Table);
         node->component<st::Ball>(Storage::Table);
         node->component<st::Shape>(Storage::Table);
-        for (int i = 0; i < n; ++i) {
-            Device d;
-            d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
-            d.client = std::make_unique<Client>(*d.world, 1000 + uint64_t(i), timing);
-            ipads.push_back(std::move(d));
-            connect(i);
-        }
+        for (int i = 0; i < n; ++i) add();
         run(6);
+    }
+    void add() {
+        Device d;
+        d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        d.client = std::make_unique<Client>(*d.world, 1000 + uint64_t(ipads.size()), timing);
+        ipads.push_back(std::move(d));
+        connect(int(ipads.size()) - 1);
     }
     void connect(int i) {
         auto [a, b] = loop_pair();
@@ -260,7 +261,7 @@ TEST_CASE("sync: an iPad keeps working offline and catches up on reconnect") {
     CHECK(!rig.ip(0).alive(ball));
 }
 
-TEST_CASE("sync: payloads go up before the writes that use them, come down on demand, and are freed when unused") {
+TEST_CASE("sync: a payload goes along to those who cannot have it, others pull it, and it is freed when unused") {
     Rig rig(2);
     rig.server->payload_grace = 4;
     std::vector<float> outline(1000);
@@ -272,11 +273,16 @@ TEST_CASE("sync: payloads go up before the writes that use them, come down on de
     REQUIRE(rig.node->payloads().get(h));
     CHECK(rig.node->payloads().refs(h) == 1);
     REQUIRE(rig.ip(1).alive(s));
-    CHECK(!rig.ip(1).payloads().get(h));
-    rig.cl(1).want(rig.ip(1).get<st::Shape>(s)->outline);
-    rig.run(4);
     REQUIRE(rig.ip(1).payloads().get(h));
-    CHECK(rig.ip(1).payloads().get(h)->size() == outline.size() * sizeof(float));
+
+    rig.add();
+    rig.run(6);
+    REQUIRE(rig.ip(2).alive(s));
+    CHECK(!rig.ip(2).payloads().get(h));
+    rig.cl(2).want(rig.ip(2).get<st::Shape>(s)->outline);
+    rig.run(4);
+    REQUIRE(rig.ip(2).payloads().get(h));
+    CHECK(rig.ip(2).payloads().get(h)->size() == outline.size() * sizeof(float));
     rig.ip(0).destroy(s);
     rig.run(20);
     CHECK(rig.node->payloads().refs(h) == 0);

@@ -17,6 +17,7 @@ Hash128 Payloads::put(const void* data, size_t n, uint64_t step) {
     if (!e.stored) {
         e.data = std::make_shared<const std::vector<std::byte>>(static_cast<const std::byte*>(data), static_cast<const std::byte*>(data) + n);
         e.stored = true;
+        e.born = step;
         bytes_ += n;
     }
     e.touched = step;
@@ -52,6 +53,16 @@ uint32_t Payloads::refs(Hash128 h) const {
     return it == map_.end() ? 0 : it->second.refs;
 }
 
+uint64_t Payloads::born(Hash128 h) const {
+    auto it = map_.find(h);
+    return it == map_.end() ? 0 : it->second.born;
+}
+
+Hash128 Payloads::previous(Hash128 h) const {
+    auto it = previous_.find(h);
+    return it == previous_.end() ? Hash128{} : it->second;
+}
+
 // References to a payload not held yet are counted too, so it is kept once it arrives.
 void Payloads::ref(Hash128 h, int delta, uint64_t step) {
     if (!h) return;
@@ -70,6 +81,7 @@ size_t Payloads::sweep(uint64_t step, uint64_t grace) {
             it = unreferenced_.erase(it);
         } else if (!e->second.pinned && step >= e->second.touched + grace) {
             bytes_ -= e->second.data ? e->second.data->size() : 0;
+            previous_.erase(e->first);
             map_.erase(e);
             it = unreferenced_.erase(it);
             ++freed;
@@ -134,6 +146,12 @@ void Payloads::refresh(Store& s, Id id, TypeId t, uint64_t step) {
         if (same && k == n) return;
     }
     auto& held = it->second;
+    size_t k = 0;
+    for (const auto& [ht, h] : held)
+        if (ht == t && k < n) {
+            if (h != now[k]) previous_[now[k]] = h;
+            ++k;
+        }
     for (auto e = held.begin(); e != held.end();) {
         if (e->first == t) {
             ref(e->second, -1, step);

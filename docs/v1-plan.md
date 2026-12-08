@@ -113,13 +113,33 @@ capabilities in Hello; takes and moves (competing takes become requests to the n
 authority; hides never delete (Msg::Hide, placement-only anchors); held requests keep their payloads; client sweeps
 payloads; wants are retried.
 
-Still to do (sync):
-- Stale writes turned into requests get ids and their results reach the writing device as an event.
-- Node code's requests take their place in arrival order (stamped at publish), not ahead of frames already received.
-- Held requests keep every payload their value names (derived from the value), not a fixed four.
-- Live sync's component list has no fixed size (a payload list, like viewers).
-- An iPad Saver built before the join binds NotSaved after the join.
-- Writes through queries visit only elements this device owns (settled 2026-12-08; reads see everything).
+Done (sync rebuild stage 1, the reliable session, 2026-12-08; doc rev 151, Time and order, "Sending"):
+- One session layer for node and iPad (`core/session.hpp`): lanes (input, messages, live, bulk); numbered messages
+  kept until acknowledged, resent after a reconnect, skipped by high-water mark; a session epoch per connection
+  fences off a replaced one; a write batch is applied only once whole and skipped by its number; the node
+  acknowledges only what is on disk (`World::durable_step`, set by the saver).
+- The iPad outbox keeps the latest value per element and component: unsent batches merge (create then delete
+  cancels); on reconnect everything the node has not applied merges into one batch. The session file is written
+  off the step thread; node messages are acknowledged once their effects are on the iPad's disk.
+- One send queue per element and peer, the same on node and iPad: a rate, longest-waiting first, a per-step byte
+  budget. Live is that queue at the LiveSync rate on the live lane, carrying the rest of its step, listed components
+  rounded. StepEnd names the step through which every change has gone out.
+- Every value carries its step (live frames tagged; batch numbers from the iPad); older never overwrites newer.
+- Catch-up by step cursor: the iPad says the step it has everything through; the node sends what changed since
+  (last change per element, highest per bucket, deletes kept `catch_up_steps`), or a snapshot when the cursor is
+  older. The hash backstop stays until M5's cells; tests check it repairs nothing after a catch-up.
+- Fair apply: a link over its share of the step's apply budget waits for the next step.
+- Component values travel with zero runs left out, so a fixed array goes by its used part.
+- Payloads are announced and pulled; pushed unasked only to a receiver that cannot have them (made after it joined,
+  by another device); chunked on the bulk lane within a per-step budget, resumed from an offset; a payload that
+  extends one the receiver holds goes as its new bytes.
+- Registry entries a returning device already holds in this run are not resent.
+
+Next sync stages:
+- Stage 2: the ownership state machine (item 2 below) with move deadlines, group moves, base versions and
+  deadlines on requests, stale writes merged per component under the LiveSync policy, ownership modes as policies.
+- Stage 3: the patchwork-audit fixes below, including sync timing (`Timing`) as root components.
+- M5: cells, held sets, additive per-viewer hash corrections, the streamed join.
 
 Review of 87559b2 (24 findings) traced to three missing general mechanisms; build these, not per-finding patches:
 1. Reliable session between node and each iPad: every frame numbered in both directions, the receiver
@@ -127,7 +147,7 @@ Review of 87559b2 (24 findings) traced to three missing general mechanisms; buil
    duplicates are skipped; a write batch applies whole or not at all; requests and results are idempotent by
    request id (a repeat gets the same answer, never a second application); the node acknowledges a batch only
    once it is durable; replaced sessions are cleaned up like dropped ones; client persistence runs off the step
-   thread and keeps its outbox and meta in step with acknowledgements.
+   thread and keeps its outbox and meta in step with acknowledgements. Done in stage 1.
 2. One ownership state machine per element on the node: owned by X, or moving from X to Y. Takes, moves, LogicOn
    changes, deletes, disconnects and requests are events on it. Requests wait on the element (not on an owner)
    and go to whoever owns it when the move ends; a move or take during a move queues behind it; a delete during
@@ -135,7 +155,7 @@ Review of 87559b2 (24 findings) traced to three missing general mechanisms; buil
    its authority before any request forwarded to it; only the node writes Authority.
 3. What each viewer holds (M5): hides, anchors and audience become one per-viewer held set (view cells, owned,
    ancestors, pinned, minus audience), which replaces the anchor special case.
-4. A step's changes to an element travel together: once any part of an element's step goes out, all of that
+4. Done in stage 1 (one send queue per element). A step's changes to an element travel together: once any part of an element's step goes out, all of that
    step's changes to it go with it; live sync adds frequency, never splits a step (fixes the node's live limiter
    starving a second component, and the finished-stroke blank).
 

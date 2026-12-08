@@ -7,6 +7,7 @@ add_library(dv_core STATIC
   src/bulk.cpp
   src/payloads.cpp
   src/save.cpp
+  src/session.cpp
   src/store.cpp
   src/sync.cpp
   src/sync_client.cpp

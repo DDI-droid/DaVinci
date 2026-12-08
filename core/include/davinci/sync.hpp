@@ -12,39 +12,41 @@
 // What the node and the iPads exchange to keep one board consistent. The node is the hub: iPads talk only to it.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 2;
+constexpr uint16_t kProtocol = 3;
 
 // Ids the node gives writes that arrived under an old authority number; their answers come back as WriteResult events.
 constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {
-    Hello = 1,      // iPad: protocol, lasting device key, last run id, last step, capability flags
-    Welcome,        // node: device number, run id, board id, step, viewer element, resume flag, next counter, last applied seq
+    Hello = 1,      // iPad: protocol, lasting device key, last run id, step it has every change through, capabilities, last node message applied, registry entries held
+    Welcome,        // node: device number, run id, board id, step, viewer element, catch-up flag, next counter, batch and message acknowledged, session epoch, batch applied
     TypeDef,        // node: one registry entry, in id order
     StepBegin,      // node: step number; what follows up to StepEnd is that step's changes
     Create,         // element: id, parent, components
     Destroy,        // id
     Parent,         // id, parent
-    Set,            // id, type, authority number, bytes
+    Set,            // id, type, authority number, packed value
     Remove,         // id, type, authority number
-    StepEnd,        // step number, last write sequence applied from the receiver
-    WriteBegin,     // iPad: write sequence, step on screen
+    StepEnd,        // step number, step through which every change has gone out
+    WriteBegin,     // iPad: session epoch, write sequence, step on screen
     WriteEnd,       // iPad
     Request,        // request id, requester, op, target, type, parent, authority number seen, device, bytes
     Result,         // first and last request id, status, step; from the node also target, type, op
     MoveAsk,        // node to owner: id, to device, number
     Release,        // owner to node: id, number, the owner's write sequence that holds its last writes
-    Live,           // id, type, bytes (latest value only)
+    Live,           // session epoch, step or write sequence it reflects, id, authority number, components (latest values only)
     Summary,        // 256 group hashes of what the receiver should hold from the sender
     WantGroup,      // group number
     GroupHashes,    // group, 256 bucket hashes
     WantBuckets,    // bucket numbers
     BucketData,     // bucket, elements (authoritative content of that bucket from the sender)
     Resend,         // id: send me this element as you own it
-    Joined,         // node: snapshot done, live from this step
-    BlobWant,       // content hash
-    Blob,           // content hash, bytes
+    Joined,         // node: snapshot or catch-up done, live from this step
+    BlobWant,       // content hash, a base the asker holds, offset to resume from
+    BlobChunk,      // content hash, base, part size, offset, bytes
     Hide,           // node: keep flag, element with only its placement; the receiver drops it, or keeps it to place its own children
+    Reliable,       // session epoch, number, kind, body: a message applied once however often it arrives
+    Ack,            // write batches and messages applied through (on the node: once on disk)
 };
 
 // A reliable, ordered byte pipe to one peer. send() returns false once the link is down.

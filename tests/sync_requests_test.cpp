@@ -366,55 +366,7 @@ TEST_CASE("arrival order: requests from two iPads apply in the order they arrive
     CHECK(rig.node->get<rq::Ball>(ball)->pos.x == 4);
 }
 
-TEST_CASE("write batches: a batch the node has applied is skipped when it arrives again") {
-    auto node = World::create(0, size_t(1) << 30);
-    Server server(*node, 1, Timing{60, 2, 2});
-    node->component<rq::Note>(Storage::Table);
-    auto [a, b] = loop_pair();
-    server.attach(std::move(a));
-    FrameWriter hello;
-    hello.begin(Msg::Hello);
-    hello.w.u16(kProtocol);
-    hello.w.u64(55);
-    hello.w.u64(0);
-    hello.w.u64(0);
-    hello.w.u32(0);
-    hello.end();
-    b->send(hello.w.buf().data(), hello.w.size());
-    node->step();
-    std::vector<std::byte> in;
-    b->recv(in);
-    uint16_t device = 0;
-    each_frame(in, [&](Msg kind, Reader& r) {
-        if (kind == Msg::Welcome) device = r.u16();
-    });
-    REQUIRE(device != 0);
-    auto batch = [&](uint64_t seq, Id id) {
-        FrameWriter f;
-        f.begin(Msg::WriteBegin);
-        f.w.u64(seq);
-        f.w.u64(0);
-        f.end();
-        f.begin(Msg::Create);
-        f.w.id(id);
-        f.w.id(Id{});
-        f.w.u32(0);
-        f.end();
-        f.begin(Msg::WriteEnd);
-        f.end();
-        b->send(f.w.buf().data(), f.w.size());
-        node->step();
-    };
-    Id x(device, 1), y(device, 2);
-    batch(1, x);
-    CHECK(node->alive(x));
-    batch(1, y);
-    CHECK(!node->alive(y));
-    batch(2, y);
-    CHECK(node->alive(y));
-}
-
-TEST_CASE("live sync: only the listed components, rounded, and only to the listed viewers go out live") {
+TEST_CASE("live sync: between exact sends, listed components go out rounded with the rest of their step, only to listed viewers") {
     Rig rig(3, Timing{60, 1000, 1000});
     Id pen = rig.ip(0).create();
     rig.ip(0).set(pen, rq::Ball{{0, 0}});
@@ -425,13 +377,23 @@ TEST_CASE("live sync: only the listed components, rounded, and only to the liste
     rig.run(4);
     REQUIRE(rig.ip(1).alive(pen));
     REQUIRE(rig.ip(2).alive(pen));
+    rig.ip(0).set(pen, rq::Ball{{0.2f, 0}});
+    rig.run(3);
+    CHECK(rig.node->get<rq::Ball>(pen)->pos.x == 0.2f);
+    CHECK(rig.ip(2).get<rq::Ball>(pen)->pos.x == 0.2f);
+
     rig.ip(0).set(pen, rq::Ball{{1.3f, 0}});
     rig.ip(0).set(pen, rq::Note{2, 1});
     rig.run(3);
     CHECK(rig.node->get<rq::Ball>(pen)->pos.x == 1.5f);
-    CHECK(rig.node->get<rq::Note>(pen)->size == 1);
+    CHECK(rig.node->get<rq::Note>(pen)->size == 2);
     CHECK(rig.ip(1).get<rq::Ball>(pen)->pos.x == 1.5f);
-    CHECK(rig.ip(2).get<rq::Ball>(pen)->pos.x == 0);
+    CHECK(rig.ip(1).get<rq::Note>(pen)->size == 2);
+    CHECK(rig.ip(2).get<rq::Ball>(pen)->pos.x == 0.2f);
+
+    rig.ip(0).set(pen, rq::Note{3, 1});
+    rig.run(3);
+    CHECK(rig.node->get<rq::Note>(pen)->size == 2);
 }
 
 TEST_CASE("capabilities: an iPad reports its flags when it joins") {

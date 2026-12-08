@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "davinci/payloads.hpp"
+#include "davinci/session.hpp"
 
 namespace dv {
 
@@ -158,7 +159,7 @@ void encode_element(World& w, Id id, Id override_el, Writer& out) {
     out.u32(uint32_t(parts.size()));
     for (const Part& p : parts) {
         out.u32(p.wire);
-        out.bytes(p.value, p.size);
+        pack_value(out, p.value, p.size);
     }
 }
 
@@ -171,7 +172,7 @@ void encode_placement(World& w, Id id, Writer& out) {
     out.u32(v ? 1 : 0);
     if (!v) return;
     out.u32(s.to_wire(t));
-    out.bytes(v, s.meta[t].size);
+    pack_value(out, v, s.meta[t].size);
 }
 
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
@@ -189,17 +190,21 @@ Id apply_element(World& w, Reader& r) {
     if (s.parent(id) != parent) s.set_parent(id, s.alive(parent) ? parent : Id{});
     std::vector<TypeId> present;
     present.reserve(n);
-    std::vector<std::byte> buf;
+    std::vector<std::byte> buf, packed;
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
         TypeId wire = r.u32();
-        auto [p, size] = r.bytes();
-        if (r.failed()) break;
         TypeId t = s.from_wire(wire);
-        if (t >= s.meta.n || size != s.meta[t].size) {
-            w.report("sync: component %u of %llx arrived with %zu bytes, which does not match this board; skipped", wire, (unsigned long long)id.v, size);
+        if (t >= s.meta.n) {
+            r.bytes();
+            w.report("sync: component %u of %llx is not on this board; skipped", wire, (unsigned long long)id.v);
             continue;
         }
-        const void* v = p;
+        if (!unpack_value(r, s.meta[t].size, packed)) {
+            if (r.failed()) break;
+            w.report("sync: component %u of %llx does not match this board's layout; skipped", wire, (unsigned long long)id.v);
+            continue;
+        }
+        const void* v = packed.data();
         t = upgrade(s, t, v, buf);
         if (t == kNoType) {
             w.report("sync: component %u of %llx is in an old layout that cannot be converted; skipped", wire, (unsigned long long)id.v);

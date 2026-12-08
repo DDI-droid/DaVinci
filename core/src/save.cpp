@@ -495,6 +495,9 @@ struct Saver::Disk {
     std::vector<Hash128> inflight;
     std::vector<std::string> errors;
     std::thread writer, compactor;
+    // Told the step of each record once it is on disk.
+    std::function<void(uint64_t)> on_durable;
+    uint64_t written = 0;
 
     // A disk error stops saving for good, so nothing is ever written after a torn record; the step thread reports it.
     void fail(const std::string& what, int err) {
@@ -577,10 +580,14 @@ struct Saver::Disk {
             if (ftruncate(journal, off_t(good)) == 0) lseek(journal, off_t(good), SEEK_SET);
             return fail("cannot write the journal", err);
         }
-        std::lock_guard<std::mutex> g(m);
-        journal_len += sizeof(len) + j.bytes.size();
-        inflight.clear();
-        for (Hash128 h : j.refs) unrecorded.erase(h);
+        {
+            std::lock_guard<std::mutex> g(m);
+            journal_len += sizeof(len) + j.bytes.size();
+            inflight.clear();
+            for (Hash128 h : j.refs) unrecorded.erase(h);
+        }
+        written = j.step;
+        if ((j.sync || !cfg.sync_every) && on_durable) on_durable(written);
     }
 
     void run_job(Job& j) {
@@ -601,7 +608,8 @@ struct Saver::Disk {
             return;
         }
         case Kind::Sync:
-            if (journal >= 0 && fsync(journal) != 0) fail("cannot flush the journal", errno);
+            if (journal >= 0 && fsync(journal) != 0) return fail("cannot flush the journal", errno);
+            if (on_durable && written) on_durable(written);
             return;
         }
     }
@@ -730,6 +738,8 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
             w_.report("save: cannot cut the torn end off %s", path.c_str());
     }
     disk_->open_journal(s.step);
+    w_.set_durable_step(s.step);
+    disk_->on_durable = [w = &w_](uint64_t step) { w->set_durable_step(step); };
     disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
     disk_->compactor = std::thread([d = disk_.get()] { d->compactor_loop(); });
     hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
@@ -749,6 +759,7 @@ Saver::~Saver() {
         fsync(disk_->journal);
         ::close(disk_->journal);
     }
+    w_.set_durable_step(~uint64_t(0));
 }
 
 void Saver::flush() {
@@ -921,6 +932,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     rec.patch_u32(nsets_at, nsets);
 
     Disk::Job j{Disk::Kind::Record};
+    j.step = label;
     j.bytes = std::move(rec.buf());
     j.refs = std::move(refs);
     j.sync = cfg_.sync_every && label - last_sync_ >= cfg_.sync_every;

@@ -51,6 +51,10 @@ public:
     bool has(Hash128 h) const { return get(h) != nullptr; }
     void pin(Hash128 h, bool on);
     uint32_t refs(Hash128 h) const;
+    // The step the payload was first stored here.
+    uint64_t born(Hash128 h) const;
+    // The payload h replaced in the same component, when known: a receiver that holds it may get h as an extension of it.
+    Hash128 previous(Hash128 h) const;
     size_t count() const { return map_.size(); }
     size_t bytes() const { return bytes_; }
 
@@ -64,7 +68,7 @@ private:
         std::shared_ptr<const std::vector<std::byte>> data;
         uint32_t refs = 0;
         bool pinned = false, stored = false;
-        uint64_t touched = 0;
+        uint64_t touched = 0, born = 0;
     };
     void ref(Hash128 h, int delta, uint64_t step);
     void refresh(Store& s, Id id, TypeId t, uint64_t step);
@@ -73,6 +77,7 @@ private:
     std::unordered_map<Hash128, Entry, Hash128Hash> map_;
     std::unordered_map<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
     std::unordered_set<Hash128, Hash128Hash> unreferenced_;
+    std::unordered_map<Hash128, Hash128, Hash128Hash> previous_;
     std::vector<uint8_t> has_hash_fields_;
     size_t bytes_ = 0;
     World* tracked_ = nullptr;

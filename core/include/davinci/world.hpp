@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <map>
@@ -210,6 +211,10 @@ public:
     // The board's step: the node's own count; on an iPad, the latest node step it applied.
     uint64_t board_step() const { return follows_registry_ ? board_step_ : s_->step; }
     void set_board_step(uint64_t step) { board_step_ = step; }
+    // The last step whose changes are safely on disk; with nothing saving the world, every step counts.
+    uint64_t durable_step() const { return durable_.load(std::memory_order_acquire); }
+    // Called by whatever saves the world, from any thread.
+    void set_durable_step(uint64_t step) { durable_.store(step, std::memory_order_release); }
 
     template <class T> TypeId type();
     template <class T> TypeId component(Storage storage, uint32_t flags = 0);
@@ -392,6 +397,7 @@ private:
     std::vector<TypeId> slots_;
     std::vector<TypeDesc (*)()> describers_;
     uint64_t board_step_ = 0;
+    std::atomic<uint64_t> durable_{~uint64_t(0)};
     std::vector<std::shared_ptr<System>> systems_;
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
