@@ -814,9 +814,10 @@ struct Runner {
     virtual ~Runner() = default;
     virtual std::string name() const = 0;
     virtual bool hint() const = 0;
-    virtual void build(Board& b, std::vector<double>& steps) = 0;
+    // False when the budget ran out first: the candidate is too slow to measure further.
+    virtual bool build(Board& b, std::vector<double>& steps, double budget_s) = 0;
     virtual double run(Work w, Board& b) = 0;
-    virtual void sustain(u64 ids) = 0;
+    virtual u64 sustain(u64 ids, double budget_s) = 0;
     virtual u64 resident() const = 0;
     virtual u64 reserved() const = 0;
     virtual u64 live() const = 0;
@@ -855,7 +856,8 @@ template <class C> struct RunnerT final : Runner {
         --nlive;
     }
 
-    void build(Board& b, std::vector<double>& steps) override {
+    bool build(Board& b, std::vector<double>& steps, double budget_s) override {
+        Timer total;
         ref.assign(b.n, Ref{});
         std::vector<std::vector<u64>> pending(kChunkLife + 1);
         u32 made = 0;
@@ -882,6 +884,7 @@ template <class C> struct RunnerT final : Runner {
                 due.clear();
             }
             steps.push_back(t.us());
+            if (total.us() > budget_s * 1e6) return false;
         }
         roots.clear();
         for (u32 m : b.roots) roots.push_back(ref[m]);
@@ -889,6 +892,7 @@ template <class C> struct RunnerT final : Runner {
         for (size_t j = 0; j < b.kids.size(); ++j) kidref[j] = ref[b.kids[j]];
         for (u32 m = 0; m < b.n; ++m)
             if (b.list_of[m]) c->link_by_ref(ref[m])->kids = b.list_of[m];
+        return true;
     }
 
     double run(Work w, Board& b) override {
@@ -1000,8 +1004,11 @@ template <class C> struct RunnerT final : Runner {
         last.swap(made);
     }
 
-    void sustain(u64 ids) override {
-        for (u64 done = 0; done < ids; done += kStepIds) churn_step();
+    u64 sustain(u64 ids, double budget_s) override {
+        Timer t;
+        u64 done = 0;
+        for (; done < ids && t.us() < budget_s * 1e6; done += kStepIds) churn_step();
+        return done;
     }
 
     std::string check(Board& b) override {
@@ -1056,6 +1063,10 @@ double pct(std::vector<double> v, double p) {
 } // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    Timer clock;
+    auto progress = [&](const char* what) { std::fprintf(stderr, "[%6.0f s] %s\n", clock.us() / 1e6, what); };
+    constexpr double kBuildBudget = 90, kSustainBudget = 120;
     u32 n = 1000000, frames = 30, reps = 3;
     u64 sustain = 36000000;
     bool check = false;
@@ -1093,7 +1104,7 @@ int main(int argc, char** argv) {
         if (check) {
             for (auto& r : rs) {
                 std::vector<double> steps;
-                r->build(b, steps);
+                r->build(b, steps, 1e9);
                 std::string err = r->check(b);
                 for (int k = 0; k < 3; ++k) r->run(kChurn, b);
                 if (err.empty()) err = r->check(b);
@@ -1104,38 +1115,46 @@ int main(int argc, char** argv) {
         }
 
         // Growth: the worst single step while the board fills, fresh instances, several repetitions.
+        std::vector<char> on(cands.size(), 1);
         std::printf("%-44s %14s %14s %12s\n", "growth from empty (ms)", "worst step", "p99 step", "median step");
         for (size_t ci = 0; ci < cands.size(); ++ci) {
             std::vector<double> worst, p99, mid;
-            for (u32 k = 0; k < reps; ++k) {
+            for (u32 k = 0; k < reps && on[ci]; ++k) {
                 auto r = cands[ci]();
                 std::vector<double> steps;
-                r->build(b, steps);
+                on[ci] = r->build(b, steps, kBuildBudget);
                 worst.push_back(*std::max_element(steps.begin(), steps.end()) / 1000);
                 p99.push_back(pct(steps, 0.99) / 1000);
                 mid.push_back(median(steps) / 1000);
             }
-            std::printf("%-44s %14.2f %14.2f %12.3f\n", rs[ci]->name().c_str(), median(worst), median(p99), median(mid));
+            if (on[ci]) std::printf("%-44s %14.2f %14.2f %12.3f\n", rs[ci]->name().c_str(), median(worst), median(p99), median(mid));
+            else
+                std::printf("%-44s stopped: filling the board took over %.0f s (worst step so far %.0f ms)\n", rs[ci]->name().c_str(),
+                            kBuildBudget, worst.back());
+            progress(rs[ci]->name().c_str());
         }
 
-        for (auto& r : rs) {
+        for (size_t ci = 0; ci < rs.size(); ++ci) {
             std::vector<double> steps;
-            r->build(b, steps);
+            if (on[ci]) on[ci] = rs[ci]->build(b, steps, kBuildBudget);
         }
+        progress("built");
         std::vector<std::vector<std::vector<double>>> t(rs.size(), std::vector<std::vector<double>>(kWorkCount));
         for (u32 f = 0; f < frames + 2; ++f)
             for (int w = 0; w < kWorkCount; ++w)
                 for (size_t k = 0; k < rs.size(); ++k) {
                     size_t ci = (k + f + size_t(w)) % rs.size();
-                    if (w == kHintCold && !rs[ci]->hint()) continue;
+                    if (!on[ci] || (w == kHintCold && !rs[ci]->hint())) continue;
                     double us = rs[ci]->run(Work(w), b);
                     if (f >= 2) t[ci][size_t(w)].push_back(us);
                 }
 
+        progress("frames");
         std::printf("\n%-44s", "p50 ns per op");
         for (int w = 0; w < kWorkCount; ++w) std::printf(" | %s", kWorkName[w]);
         std::printf("\n");
         for (size_t ci = 0; ci < rs.size(); ++ci) {
+            if (!on[ci]) continue;
             std::printf("%-44s", rs[ci]->name().c_str());
             for (int w = 0; w < kWorkCount; ++w) {
                 double us = median(t[ci][size_t(w)]);
@@ -1146,18 +1165,20 @@ int main(int argc, char** argv) {
             std::printf("\n");
         }
 
-        std::printf("\n%-44s %16s %16s %18s %18s\n", "memory", "B/live resident", "MB reserved", "after churn B/live", "after churn MB res.");
-        std::vector<double> before_res(rs.size()), before_rsv(rs.size());
+        std::printf("\n%-44s %16s %14s %20s %20s %14s\n", "memory", "B/live resident", "MB reserved", "after churn B/live", "after churn MB rsv.",
+                    "churn ids");
         for (size_t ci = 0; ci < rs.size(); ++ci) {
-            before_res[ci] = double(rs[ci]->resident()) / double(rs[ci]->live());
-            before_rsv[ci] = double(rs[ci]->reserved()) / 1e6;
+            if (!on[ci]) continue;
+            double res = double(rs[ci]->resident()) / double(rs[ci]->live()), rsv = double(rs[ci]->reserved()) / 1e6;
+            u64 done = rs[ci]->sustain(sustain, kSustainBudget);
+            std::printf("%-44s %16.1f %14.1f %20.1f %20.1f %14llu\n", rs[ci]->name().c_str(), res, rsv,
+                        double(rs[ci]->resident()) / double(rs[ci]->live()), double(rs[ci]->reserved()) / 1e6, (unsigned long long)done);
+            progress(rs[ci]->name().c_str());
         }
-        for (size_t ci = 0; ci < rs.size(); ++ci) {
-            rs[ci]->sustain(sustain);
-            std::printf("%-44s %16.1f %16.1f %18.1f %18.1f\n", rs[ci]->name().c_str(), before_res[ci], before_rsv[ci],
-                        double(rs[ci]->resident()) / double(rs[ci]->live()), double(rs[ci]->reserved()) / 1e6);
-        }
-        std::printf("(sustained churn: %llu more ids created and deleted, %u per step)\n", (unsigned long long)sustain, kStepIds);
+        std::printf("(sustained churn: up to %llu more ids created and deleted, %u per step, %.0f s at most per candidate)\n",
+                    (unsigned long long)sustain, kStepIds, kSustainBudget);
+        rs.clear();
+        progress("mode done");
     }
     return 0;
 }

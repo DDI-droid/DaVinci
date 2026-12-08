@@ -617,6 +617,7 @@ void outline_sizes(const std::vector<Stroke>& strokes, const char* label) {
 } // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::string file;
     size_t synthetic = 20000;
     bool speed = false;
