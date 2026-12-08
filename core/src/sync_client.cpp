@@ -151,8 +151,10 @@ void Client::bind_types() {
     t_place_ = bound(w_.type<Placement>());
 }
 
+// Asks now, even for a payload only expected so far.
 void Client::want(Hash128 h) {
     if (!h || w_.payloads().get(h) || !payloads_.wanted.emplace(h, now()).second) return;
+    payloads_.expected.erase(h);
     if (connected()) ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), h);
 }
 
@@ -539,6 +541,7 @@ bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step
     Id id = change_target(kind, op, nullptr);
     if (!id) return false;
     bool queued = waits(id);
+    if (kind == Msg::Create) return hold_back_element(id, Reader(op), step);
     if (kind != Msg::Set && kind != Msg::Remove && kind != Msg::Parent) {
         waiting_.erase(id.v);
         return false;
@@ -552,34 +555,50 @@ bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step
     return true;
 }
 
+// A pushed payload a held change names comes unasked; it is asked for only once it is late.
 void Client::expect(Waiting& wt, const Missing& missing) {
     for (Hash128 h : missing) {
         wt.missing.insert(h);
-        payloads_.wanted.emplace(h, now());
+        if (!payloads_.wanted.count(h)) payloads_.expected.emplace(h, now());
     }
 }
 
-// A whole element from the node, as the hash backstop resends it, waits like any change to an element held back.
-bool Client::hold_back_element(Id id, Reader element) {
-    if (!s_.alive(id) || owner_of(id) == s_.device) return false;
+// The node's whole element here; a parent not here yet becomes an empty placeholder that its own frame fills.
+void Client::take_element(Id id, Id parent, Reader& r) {
+    bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
+    apply_element(w_, r, true);
+    if (fresh) index_.add(id);
+    if (orphan && s_.alive(parent)) {
+        index_.add(parent);
+        placeholders_.set(parent, true);
+    }
+    placeholders_.set(id, false);
+    value_steps_.forget(id);
+    holding_.set(id, false);
+    if (const Authority* a = t_auth_ != kNoType ? static_cast<const Authority*>(s_.get(id, t_auth_)) : nullptr) moved_[id.v] = *a;
+}
+
+// A whole element from the node waits while it names a pushed payload not here, replacing changes held before it.
+bool Client::hold_back_element(Id id, Reader element, uint64_t step) {
+    if (!s_.alive(id) || placeholders_.has(id) || owner_of(id) == s_.device) return false;
     Reader end = element;
     skip_element(end);
     size_t n = element.left() - end.left();
     const std::byte* p = element.raw(n);
+    Reader r(p, n);
+    r.id();
+    r.id();
+    uint32_t count = r.u32();
     Missing missing;
-    if (!waits(id)) {
-        Reader r(p, n);
-        r.id();
-        r.id();
-        uint32_t count = r.u32();
-        note_missing_in(r, count, missing);
-        if (missing.empty()) return false;
+    note_missing_in(r, count, missing);
+    if (missing.empty()) {
+        waiting_.erase(id.v);
+        return false;
     }
-    Waiting& wt = waiting_[id.v];
+    Waiting& wt = waiting_[id.v] = Waiting{};
     expect(wt, missing);
     wt.ops.push_back({Msg::Create, std::vector<std::byte>(p, p + n)});
-    wt.steps.push_back(session_.applied);
-    wt.live.clear();
+    wt.steps.push_back(step);
     return true;
 }
 
@@ -777,19 +796,13 @@ void Client::on_bucket_data(Reader& r) {
             skip_element(r);
             continue;
         }
-        if (!anchor && hold_back_element(id, r)) {
+        if (!anchor && hold_back_element(id, r, session_.applied)) {
             skip_element(r);
             continue;
         }
-        bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
-        apply_element(w_, r, true);
-        if (fresh) index_.add(id);
-        if (orphan && s_.alive(parent)) index_.add(parent);
-        value_steps_.forget(id);
-        holding_.set(id, false);
+        take_element(id, parent, r);
         if (anchor) strip_to_placement(id);
         else anchors_.set(id, false);
-        if (const Authority* a = t_auth_ != kNoType ? static_cast<const Authority*>(s_.get(id, t_auth_)) : nullptr) moved_[id.v] = *a;
     }
     std::sort(got.begin(), got.end(), [](Id a, Id b) { return a.v < b.v; });
     std::vector<Id> gone, upload;
@@ -871,13 +884,23 @@ void Client::on_blob_chunk(Reader& r) {
     Hash128 done;
     if (!payloads_.downloads.add(r, w_.payloads(), now(), timing_, done)) return;
     payloads_.wanted.erase(done);
+    payloads_.expected.erase(done);
     payloads_.known.insert(done);
     release_waiting([&](Hash128 h) { return h == done; });
 }
 
-// Wants the node could not answer yet are asked again when nothing has arrived for a while.
+// Expected payloads that are late are asked for; wants the node could not answer yet are asked again.
 void Client::retry_wants() {
     release_waiting([&](Hash128 h) { return held_here(h); });
+    for (auto it = payloads_.expected.begin(); it != payloads_.expected.end();) {
+        if (held_here(it->first) || now() - it->second < timing_.pull_wait) {
+            it = held_here(it->first) ? payloads_.expected.erase(it) : std::next(it);
+            continue;
+        }
+        Hash128 h = it->first;
+        it = payloads_.expected.erase(it);
+        want(h);
+    }
     for (auto it = payloads_.wanted.begin(); it != payloads_.wanted.end();) {
         if (w_.payloads().get(it->first)) {
             it = payloads_.wanted.erase(it);
@@ -944,14 +967,7 @@ void Client::apply_remote(Msg kind, Reader& r, uint64_t step) {
             skip_element(r);
             return;
         }
-        bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
-        apply_element(w_, r, true);
-        if (fresh) index_.add(id);
-        if (orphan && s_.alive(parent)) index_.add(parent);
-        value_steps_.forget(id);
-        holding_.set(id, false);
-        if (const Authority* a = t_auth_ != kNoType ? static_cast<const Authority*>(s_.get(id, t_auth_)) : nullptr) moved_[id.v] = *a;
-        return;
+        return take_element(id, parent, r);
     }
     Id id = r.id();
     mark_dirty(id);
@@ -996,6 +1012,7 @@ void Client::apply_hide(Reader& r) {
 // An element the node no longer has goes; children here stay without a parent, as they do on the node.
 void Client::drop(Id id) {
     if (s_.alive(id)) s_.destroy(id);
+    placeholders_.set(id, false);
     waiting_.erase(id.v);
     moved_.erase(id.v);
     value_steps_.forget(id);

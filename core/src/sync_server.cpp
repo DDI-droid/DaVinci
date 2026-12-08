@@ -646,8 +646,11 @@ void Server::welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t res
     p.registry_seen = s_.registry_revision;
     send_types(p);
     p.joining = true;
+    bool resume = !catch_up && resume_base && resume_next < kBuckets && changes_.covers(resume_base);
+    // Pushed payloads made after the point the device's copy stands at could not be there, so they go to it.
+    p.joined_step = catch_up ? since : resume ? resume_base : w_.step_number();
     if (catch_up) send_catch_up(p, since);
-    else if (resume_base && resume_next < kBuckets && changes_.covers(resume_base)) send_snapshot(p, resume_base, resume_next);
+    else if (resume) send_snapshot(p, resume_base, resume_next);
     else send_snapshot(p, w_.step_number() + 1, 0);
 }
 

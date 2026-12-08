@@ -88,7 +88,8 @@ private:
     // Payloads the node has, ones it must still be sent, ones asked for, and transfers coming in.
     struct PayloadState {
         std::unordered_set<Hash128, Hash128Hash> known, owed;
-        std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted;
+        // Asked for, and pushed ones held changes name, each by the step it was asked or expected.
+        std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted, expected;
         Assembly downloads;
     };
     // An element's changes held back, in order, until the pushed payloads they name are here.
@@ -142,7 +143,8 @@ private:
     bool hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step, const HeldElements& held);
     void expect(Waiting& wt, const Missing& missing);
     bool hold_back_live(Id id, Reader frame);
-    bool hold_back_element(Id id, Reader element);
+    bool hold_back_element(Id id, Reader element, uint64_t step);
+    void take_element(Id id, Id parent, Reader& r);
     void release_waiting(const std::function<bool(Hash128)>& here);
     void apply_hide(Reader& r);
     void drop(Id id);
@@ -198,7 +200,7 @@ private:
     uint64_t repairs_ = 0;
     BucketIndex index_;
     // Own elements the node changed after this device's saved world: their node copy stands.
-    IdSet anchors_, holding_, node_newer_;
+    IdSet anchors_, holding_, node_newer_, placeholders_;
     std::vector<Id> holders_;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     std::unordered_map<uint64_t, Authority> moved_;

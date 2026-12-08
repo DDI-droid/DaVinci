@@ -215,3 +215,30 @@ TEST_CASE("crash: a value the iPad's saved world holds but had not sent yet surv
     CHECK(rig.ip(0).get<ss::Note>(e)->size == 3);
     CHECK(rig.node->get<ss::Note>(e)->size == 3);
 }
+
+TEST_CASE("payloads: a viewer back from away gets the pushed payloads made meanwhile, and never draws a stroke without its outline") {
+    Rig rig(2);
+    Hash128 h1 = big_payload(rig.ip(0), 32 << 10, 1);
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, ss::Outline{h1});
+    rig.run(20);
+    REQUIRE(rig.ip(1).alive(s));
+    REQUIRE(rig.ip(1).payloads().get(h1));
+    for (int away : {0, 1}) {
+        Hash128 h = big_payload(rig.ip(0), 32 << 10, 10 + uint32_t(away));
+        if (away) rig.cl(1).disconnect();
+        rig.ip(0).set(s, ss::Outline{h});
+        rig.run(10);
+        REQUIRE(rig.node->payloads().get(h));
+        if (away) rig.connect(1);
+        int blank = 0;
+        for (int i = 0; i < 60; ++i) {
+            rig.run(1);
+            const ss::Outline* o = rig.ip(1).get<ss::Outline>(s);
+            blank += o && !rig.ip(1).payloads().get(o->points);
+        }
+        CHECK(blank == 0);
+        const ss::Outline* o = rig.ip(1).get<ss::Outline>(s);
+        CHECK((o && o->points == h));
+    }
+}
