@@ -1211,6 +1211,8 @@ bool Server::merge(const Incoming& q, uint16_t owner) {
     const auto* cur = static_cast<const PendingRequest*>(s_.get(it->second, t_pending_));
     if (!cur || cur->stage != RequestStage::Waiting || cur->op != ReqOp::Set || !cur->req) return false;
     if (cur->requester != q.requester || cur->target != q.target || cur->type != q.type) return false;
+    // Merged numbers must run upward; a device that started its numbering again gets requests of its own.
+    if (q.req <= cur->req || (q.req | cur->req) & kStaleWrite) return false;
     if (device(owner).message_of.count(it->second.v)) return false;
     PendingRequest pr = *cur;
     pr.req = q.req;
