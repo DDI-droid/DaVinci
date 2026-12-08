@@ -159,7 +159,7 @@ bool Lanes::flush(Link& link, const Timing& t) {
     drain(messages_, std::min(t.message_budget, room(cap)), unsent == 0);
     if (messages_.units.empty()) {
         send_live(std::min(t.live_budget, room(cap)));
-        send_bulk(std::min(t.bulk_budget, room(bulk_ahead(t))), t.chunk_bytes);
+        send_bulk(std::min(t.bulk_budget, room(ahead(t))), t.chunk_bytes);
     }
     live_.clear();
     live_at_.clear();
@@ -169,10 +169,12 @@ bool Lanes::flush(Link& link, const Timing& t) {
     return link.send(buf_.data(), buf_.size());
 }
 
-// Payloads keep a few steps of the link's drain queued ahead, so a message that comes next waits little; a fast link gets the lot.
-size_t Lanes::bulk_ahead(const Timing& t) const {
-    size_t ahead = drained_ >= t.bulk_ahead ? t.bulk_budget : std::max(t.bulk_ahead, 4 * drained_);
-    return std::min({t.link_backlog, t.max_unsent, ahead});
+// About eight steps of what the link drains, so what comes next waits little and nothing queued is long superseded.
+size_t Lanes::ahead(const Timing& t) const { return std::min({t.link_backlog, t.max_unsent, std::max(t.pace_min, 8 * drained_)}); }
+
+size_t link_room(const Link& link, const Lanes& lanes, const Timing& t) {
+    size_t held = link.unsent() + lanes.queued(), a = lanes.ahead(t);
+    return a > held ? a - held : 0;
 }
 
 void Lanes::clear() {

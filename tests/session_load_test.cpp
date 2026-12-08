@@ -148,3 +148,31 @@ TEST_CASE("payloads: an iPad that stepped far ahead of the board, or far behind 
         CHECK(ticks < 200);
     }
 }
+
+TEST_CASE("pacing: an iPad writing faster than its link sends only the newest of each value, which arrives soon after writes stop") {
+    for (int n : {1000, 6000}) {
+        Pair p(Timing{});
+        p.join(3000);
+        std::vector<Id> ids;
+        for (int i = 0; i < n; ++i) {
+            ids.push_back(p.pad->create());
+            p.pad->set(ids.back(), ss::Note{0, 1});
+        }
+        for (int i = 0; i < 3000 && !p.node->alive(ids.back()); ++i) p.tick();
+        for (int i = 0; i < 200; ++i) p.tick();
+        uint64_t before = p.client->bytes_sent();
+        for (int k = 1; k <= 300; ++k) {
+            for (Id e : ids) p.pad->set(e, ss::Note{float(k), 1});
+            p.tick();
+        }
+        auto done = [&] {
+            for (Id e : ids)
+                if (!p.node->alive(e) || p.node->get<ss::Note>(e)->size != 300) return false;
+            return true;
+        };
+        int ticks = 0;
+        for (; ticks < 5000 && !done(); ++ticks) p.tick();
+        CHECK(ticks < 60);
+        CHECK(p.client->bytes_sent() - before < (size_t(4) << 20));
+    }
+}

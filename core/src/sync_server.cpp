@@ -1635,7 +1635,7 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         send_types(p);
         stream_step(p, label, changes, ops);
         record_acks(p, label);
-        if (summary && !p.joining) {
+        if (summary && !p.joining && p.state_q.idle() && p.sends.empty()) {
             p.held_sums.refresh([&](uint32_t b) { return bucket_sum(b, p); });
             write_summary(p.out, p.held_sums);
         }
@@ -1846,10 +1846,7 @@ void Server::queue_change(Peer& p, const Change& c, uint64_t label) {
 }
 
 // Bytes the peer's link can take this step without holding more than the backlog.
-size_t Server::room(Peer& p) {
-    size_t held = p.link->unsent() + p.lanes.queued();
-    return timing_.link_backlog > held ? timing_.link_backlog - held : 0;
-}
+size_t Server::room(Peer& p) { return link_room(*p.link, p.lanes, timing_); }
 
 // Waiting structure and whole elements go in order until the budget is spent; with any budget at all, one goes.
 size_t Server::drain_sends(Peer& p, size_t budget) {

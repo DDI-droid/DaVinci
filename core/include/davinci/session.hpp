@@ -25,8 +25,8 @@ struct Timing {
     size_t message_budget = size_t(4) << 20;
     size_t live_budget = size_t(256) << 10;
     size_t bulk_budget = size_t(256) << 10;
-    // The least payload data a link keeps queued ahead while it drains slower than that.
-    size_t bulk_ahead = size_t(16) << 10;
+    // The least state and payload data a link keeps queued, however slowly it drains.
+    size_t pace_min = size_t(16) << 10;
     // Bytes a link may hold unsent across lanes, kernel buffers included; messages, live and payloads fill only this.
     size_t link_backlog = size_t(1) << 20;
     // A link left with more unsent than this is closed; nothing the session sends ever reaches it.
@@ -71,6 +71,8 @@ public:
     uint64_t bytes_sent() const { return sent_; }
     // Bytes waiting in the input and message lanes.
     size_t queued() const;
+    // How much state and payload data the link should hold queued, from what it drains a step.
+    size_t ahead(const Timing& t) const;
 
 private:
     struct Queue {
@@ -88,7 +90,6 @@ private:
     size_t chunk(Transfer& t, size_t max);
     void send_live(size_t room);
     void send_bulk(size_t room, size_t chunk_bytes);
-    size_t bulk_ahead(const Timing& t) const;
     Queue input_, messages_;
     std::vector<std::vector<std::byte>> live_;
     std::unordered_map<uint64_t, size_t> live_at_;
@@ -98,6 +99,9 @@ private:
     // Unsent right after the last flush, and how much of it the link drained since.
     size_t after_ = 0, drained_ = 0;
 };
+
+// Bytes of state or payloads a link can take this step and stay paced, counting what its lanes still hold.
+size_t link_room(const Link& link, const Lanes& lanes, const Timing& t);
 
 // The step of the newest value held per element and component, kept for components that get live values.
 class ValueSteps {
@@ -237,6 +241,8 @@ public:
     template <class Gap, class Send> size_t flush(uint64_t step, size_t budget, Gap&& gap, Send&& send);
     // Every change marked up to this step has gone out.
     uint64_t through(uint64_t step) const;
+    // Nothing waits to go out.
+    bool idle() const { return since_.empty(); }
     void clear();
 
 private:

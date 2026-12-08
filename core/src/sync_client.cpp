@@ -1294,7 +1294,8 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     }
     send_requests();
     uint64_t gap = connected() ? std::max<uint32_t>(1, timing_.state_ticks) : 1;
-    state_q_.flush(now(), timing_.frame_budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
+    size_t budget = connected() ? std::min(timing_.frame_budget, link_room(*wire_.link, wire_.lanes, timing_)) : timing_.frame_budget;
+    state_q_.flush(now(), budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
     send_releases();
     seal_batch();
     transmit();
@@ -1309,8 +1310,11 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     }
     uint64_t summary_every = uint64_t(std::max<uint32_t>(1, timing_.state_ticks)) * std::max<uint32_t>(1, timing_.summary_every);
     if (connected() && now() % summary_every == 0) {
-        owned_sums_.refresh([&](uint32_t b) { return owned_sum(b); });
-        write_summary(wire_.lanes.lane(Lane::Messages), owned_sums_);
+        // Own changes still waiting would differ from the node's copy without anything being lost, so the backstop waits.
+        if (state_q_.idle()) {
+            owned_sums_.refresh([&](uint32_t b) { return owned_sum(b); });
+            write_summary(wire_.lanes.lane(Lane::Messages), owned_sums_);
+        }
         retry_wants();
         Payloads& pl = w_.payloads();
         pl.sweep(w_.step_number(), timing_.payload_grace);
