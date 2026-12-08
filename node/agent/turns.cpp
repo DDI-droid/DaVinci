@@ -87,6 +87,7 @@ struct Turns::Block {
     Signal to_agent, to_main;
     std::atomic<uint64_t> running{0};
     uint32_t kind = 0;
+    uint32_t continues = 0;
     uint64_t bytes = 0;
 
     static size_t header() { return align_up(sizeof(Block), kLine); }
@@ -151,15 +152,24 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
     DV_CHECK(bytes <= b_->capacity, "turns: a %zu-byte call does not fit %zu bytes", bytes, size_t(b_->capacity));
     b_->kind = kind;
     b_->bytes = bytes;
+    uint64_t until = now_ns() + b_->wait.deadline_ns;
     uint32_t n = b_->to_agent.seq.load(std::memory_order_relaxed) + 1;
     raise_signal(b_->to_agent, n);
     if (spin_for(b_->to_main, n, b_->wait.spin_ns)) return Waited::Answered;
-    return sleep_for(b_->to_main, n, b_->wait.check_ns, &alive) ? Waited::Answered : Waited::Gone;
+    bool gone = false;
+    std::function<bool()> carry_on = [&] {
+        gone = !alive();
+        return !gone && now_ns() < until;
+    };
+    if (sleep_for(b_->to_main, n, b_->wait.check_ns, &carry_on)) return Waited::Answered;
+    return gone ? Waited::Gone : Waited::Overdue;
 }
 
 uint32_t Turns::answer_kind() const { return b_->kind; }
 
 std::span<const std::byte> Turns::answer() const { return {b_->data(), size_t(b_->bytes)}; }
+
+bool Turns::answer_continues() const { return b_->continues != 0; }
 
 uint32_t Turns::next() {
     uint32_t n = seen_ + 1;
@@ -170,10 +180,11 @@ uint32_t Turns::next() {
 
 std::span<const std::byte> Turns::request() const { return {b_->data(), size_t(b_->bytes)}; }
 
-void Turns::reply(uint32_t kind, size_t bytes) {
+void Turns::reply(uint32_t kind, size_t bytes, bool continues) {
     DV_CHECK(bytes <= b_->capacity, "turns: a %zu-byte answer does not fit %zu bytes", bytes, size_t(b_->capacity));
     b_->kind = kind;
     b_->bytes = bytes;
+    b_->continues = continues;
     raise_signal(b_->to_main, seen_);
 }
 

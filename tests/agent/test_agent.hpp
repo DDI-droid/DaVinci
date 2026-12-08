@@ -13,9 +13,13 @@ enum Call : uint32_t {
     kWrite = 2,
     // Names the behavior in its bytes as running, then crashes.
     kCrash = 3,
-    // Sleeps the milliseconds in its bytes, then answers.
+    // Names the behavior (u64) as running, sleeps the milliseconds (u32), then answers.
     kSleep = 4,
+    // Answers with as many bytes as it is asked for (u64), byte i being i mod kPattern.
+    kBig = 5,
 };
+
+constexpr uint32_t kPattern = 251;
 
 struct Counter {
     uint64_t value = 0;
