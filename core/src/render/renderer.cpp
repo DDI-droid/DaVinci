@@ -104,6 +104,12 @@ struct Renderer::Prepared {
     Bounds local;
 };
 
+DrawKey draw_key(const WorldPlacement& at, Id id) {
+    Placement keyed;
+    std::memcpy(keyed.order, at.order, sizeof(keyed.order));
+    return {at.layer, order::key_of(keyed), id};
+}
+
 bool drawn_before(const DrawKey& a, const DrawKey& b) {
     if (a.layer != b.layer) return a.layer < b.layer;
     if (a.key != b.key) return a.key < b.key;
@@ -129,8 +135,7 @@ std::vector<Id> Renderer::visible(const ViewParams& view, uint32_t, uint32_t, co
         RenderMethod method = on ? on->method : RenderMethod::IPadNative;
         if (!(options.methods & (1u << uint32_t(method)))) return;
         if (!in_view(view, *at, w_.has<Bounds>(id))) return;
-        const Placement* local = w_.get<Placement>(id);
-        found.push_back({at->layer, local ? order::key_of(*local) : 0, id});
+        found.push_back(draw_key(*at, id));
     });
     std::sort(found.begin(), found.end(), drawn_before);
     std::vector<Id> out;
