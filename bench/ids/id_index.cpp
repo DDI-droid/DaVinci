@@ -564,7 +564,7 @@ struct Swiss {
 template <class M> struct Incremental {
     static std::string name() { return M::name() + " incremental"; }
     static constexpr u32 kDead = kNone - 1;
-    static constexpr u64 kMove = 64;
+    static constexpr u64 kMove = 8;
     M cur, old;
     u64 cursor = 0;
     bool moving = false;
@@ -1069,7 +1069,7 @@ int main(int argc, char** argv) {
     constexpr double kBuildBudget = 90, kSustainBudget = 120;
     u32 n = 1000000, frames = 30, reps = 3;
     u64 sustain = 36000000;
-    bool check = false;
+    bool check = false, all = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto val = [&] { return std::strtoull(argv[++i], nullptr, 10); };
@@ -1078,20 +1078,24 @@ int main(int argc, char** argv) {
         else if (a == "--reps") reps = u32(val());
         else if (a == "--sustain") sustain = val();
         else if (a == "--check") check = true;
+        else if (a == "--all") all = true;
     }
     std::vector<Factory> cands = {
         make<Dense>(),
         make<Hashed>(),
         make<Slots<Linear<Mix>>>(),
-        make<Slots<Linear<Near>>>(),
         make<Slots<Robin<Mix>>>(),
-        make<Slots<Robin<Near>>>(),
         make<Slots<Swiss>>(),
         make<Slots<Incremental<Linear<Mix>>>>(),
         make<Slots<Incremental<Robin<Mix>>>>(),
         make<Slots<Incremental<Swiss>>>(),
         make<Slots<Robin<Mix>, true>>(),
     };
+    // Locality hashes go quadratic once a device's counters wrap the table (measured 2026-12-08); only with --all.
+    if (all || check) {
+        cands.push_back(make<Slots<Linear<Near>>>());
+        cands.push_back(make<Slots<Robin<Near>>>());
+    }
 
     for (bool ink : {true, false}) {
         Board b;
