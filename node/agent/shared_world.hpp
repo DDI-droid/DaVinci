@@ -34,17 +34,18 @@ public:
     SharedWorld(const SharedWorld&) = delete;
     SharedWorld& operator=(const SharedWorld&) = delete;
 
-    World& world() { return *world_; }
+    // This process's one World over the shared store, which must go before the SharedWorld; null after the first.
+    std::unique_ptr<World> make_world();
     Arena& arena() { return *arena_; }
     int fd() const { return fd_; }
     const WorldPlace& place() const { return place_; }
 
 private:
-    SharedWorld(Arena* a, int fd, const WorldPlace& p);
+    SharedWorld(Arena* a, int fd, const WorldPlace& p) : arena_(a), fd_(fd), place_(p) {}
     Arena* arena_;
     int fd_;
     WorldPlace place_;
-    std::unique_ptr<World> world_;
+    bool made_ = false;
 };
 
 } // namespace dv::agent

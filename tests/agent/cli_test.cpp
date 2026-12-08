@@ -39,12 +39,14 @@ struct Run {
 struct Node {
     TempDir dir;
     std::unique_ptr<SharedWorld> shared;
+    std::unique_ptr<World> board;
     std::unique_ptr<Host> host;
     std::unique_ptr<CliServer> cli;
 
     Node() {
         shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
         REQUIRE(shared);
+        board = shared->make_world();
         HostSettings s;
         s.program = DV_TEST_AGENT;
         s.engine = DV_CLANG_ENGINE;
@@ -73,7 +75,7 @@ struct Node {
         while (!done && std::chrono::steady_clock::now() < until) {
             host->poll();
             cli->poll();
-            shared->world().step();
+            board->step();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         t.join();

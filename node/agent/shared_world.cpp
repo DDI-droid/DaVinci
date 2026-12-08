@@ -50,12 +50,13 @@ std::string check_place(const WorldPlace& p) {
     return {};
 }
 
-SharedWorld::SharedWorld(Arena* a, int fd, const WorldPlace& p) : arena_(a), fd_(fd), place_(p) {
-    world_ = std::make_unique<World>(static_cast<Store*>(a->root));
+std::unique_ptr<World> SharedWorld::make_world() {
+    if (made_) return nullptr;
+    made_ = true;
+    return std::make_unique<World>(static_cast<Store*>(arena_->root));
 }
 
 SharedWorld::~SharedWorld() {
-    world_.reset();
     Arena::destroy(arena_);
     close(fd_);
 }

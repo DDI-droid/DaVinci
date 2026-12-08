@@ -30,6 +30,7 @@ HostSettings test_settings() {
 // A board with one element carrying a counter, and its agent process.
 struct Board {
     std::unique_ptr<SharedWorld> shared;
+    std::unique_ptr<World> board;
     std::unique_ptr<Host> host;
     Id element;
     std::vector<Crash> crashes;
@@ -40,7 +41,8 @@ struct Board {
     explicit Board(HostSettings s = test_settings()) {
         shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
         REQUIRE(shared);
-        World& w = shared->world();
+        board = shared->make_world();
+        World& w = *board;
         element = w.create();
         w.set(element, agent_test::Counter{1});
         w.step();
@@ -50,7 +52,7 @@ struct Board {
         host->on_compiled = [this](const CompileResult& r) { compiled.push_back(r); };
         host->on_session = [this](const SessionState& s) { sessions.push_back(s); };
     }
-    World& world() { return shared->world(); }
+    World& world() { return *board; }
 
     // Steps the board until `done`, as the main process does; false past the patience.
     template <class F> bool step_until(F&& done) {
