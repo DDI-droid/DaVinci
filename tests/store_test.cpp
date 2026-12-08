@@ -192,6 +192,75 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
     Arena::destroy(a);
 }
 
+TEST_CASE("arena: ranges come from the top, commit when written, are reused by size and leave the heap its room") {
+    Arena* a = Arena::create_private(size_t(1) << 30);
+    auto* p = static_cast<std::byte*>(a->reserve_range(size_t(3) << 20));
+    REQUIRE(p);
+    CHECK(Arena::range_size(size_t(3) << 20) == size_t(4) << 20);
+    CHECK(uintptr_t(p) % (size_t(2) << 20) == 0);
+    CHECK(a->range_bytes() == size_t(4) << 20);
+    p[0] = std::byte{1};
+    p[(size_t(4) << 20) - 1] = std::byte{2};
+    auto* q = static_cast<std::byte*>(a->reserve_range(size_t(4) << 20));
+    REQUIRE(q);
+    CHECK(q + (size_t(4) << 20) <= p);
+    a->release_range(p, size_t(3) << 20);
+    CHECK(a->reserve_range(size_t(4) << 20) == p);
+    size_t ranges = 0;
+    while (a->reserve_range(size_t(64) << 20)) ++ranges;
+    CHECK(ranges >= 4);
+    CHECK(a->range_bytes() <= size_t(512) << 20);
+    void* heap = a->alloc(size_t(256) << 20);
+    CHECK(heap);
+    CHECK(a->check());
+    Arena::destroy(a);
+}
+
+TEST_CASE("tables: a large column grows in place in its range; pools too; values survive every move") {
+    auto w = World::create(0, size_t(1) << 30);
+    Store& s = w->store();
+    std::vector<Id> ids;
+    const void* moved_at = nullptr;
+    for (int i = 0; i < 200000; ++i) {
+        ids.push_back(w->create());
+        w->set(ids.back(), t::Pos{float(i), float(-i)});
+        if (i % 2 == 0) w->set(ids.back(), t::Selected{uint32_t(i)});
+        if (i == 100000) moved_at = w->get<t::Pos>(ids[0]);
+    }
+    CHECK(w->get<t::Pos>(ids[0]) == moved_at);
+    const Loc* l = s.loc(ids[0]);
+    const Table& tb = s.tables[l->table];
+    CHECK(tb.cols[s.col_index[size_t(l->table) * s.stride + w->type<t::Pos>()]].reserved > 0);
+    CHECK(tb.ids_reserved > 0);
+    CHECK(s.pools[size_t(s.meta[w->type<t::Selected>()].pool)].data_reserved > 0);
+    CHECK(s.arena->range_bytes() > 0);
+    for (int i = 0; i < 200000; ++i) {
+        REQUIRE(w->get<t::Pos>(ids[size_t(i)])->y == float(-i));
+        if (i % 2 == 0) REQUIRE(w->get<t::Selected>(ids[size_t(i)])->by == uint32_t(i));
+    }
+}
+
+TEST_CASE("tables: an array that outgrows its range moves to a larger one, and to the heap when no address is left") {
+    Arena* a = Arena::create_private(size_t(32) << 20);
+    Store* s = Store::create(a, 0);
+    uint64_t reserved = 0;
+    std::byte* p = nullptr;
+    size_t used = 0;
+    bool was_range = false, back_in_heap = false;
+    for (size_t need = 4096; need <= (size_t(10) << 20); need += need / 2) {
+        p = static_cast<std::byte*>(s->grow_array(p, reserved, used, need, 64));
+        for (size_t i = used; i < need; ++i) p[i] = std::byte(i * 7);
+        used = need;
+        was_range |= reserved != 0;
+        back_in_heap |= was_range && reserved == 0;
+        for (size_t i = 0; i < used; i += 4093) REQUIRE(p[i] == std::byte(i * 7));
+    }
+    CHECK(was_range);
+    CHECK(back_in_heap);
+    CHECK(a->check());
+    Arena::destroy(a);
+}
+
 TEST_CASE("records: slots are recycled, records never move while their element lives, the id table follows the live count") {
     auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();

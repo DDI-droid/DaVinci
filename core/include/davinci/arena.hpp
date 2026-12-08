@@ -30,6 +30,13 @@ public:
     void zero(void* p, size_t n);
     size_t discarded() const { return discarded_; }
 
+    // Address for an array that grows in place, its pages committed when first written; null when none is left.
+    void* reserve_range(size_t bytes);
+    void release_range(void* p, size_t bytes);
+    // The size a range asked for with `bytes` really has: a power of two, at least one huge page.
+    static size_t range_size(size_t bytes);
+    size_t range_bytes() const { return ranges_; }
+
     template <class T> T* make() { return new (alloc(sizeof(T), alignof(T) < kAlign ? kAlign : alignof(T))) T(); }
 
     size_t used() const { return used_; }
@@ -51,6 +58,8 @@ private:
     static constexpr size_t kHeader = 16;
     static constexpr size_t kMinBlock = 32;
     static constexpr size_t kReleaseMin = size_t(2) << 20;
+    static constexpr int kRangeMinLog2 = 21;
+    static constexpr int kRangeClasses = 48 - kRangeMinLog2;
 
     void init(size_t reserve, bool shared);
     void lock();
@@ -73,6 +82,10 @@ private:
     size_t used_ = 0;
     size_t released_top_ = 0;
     size_t discarded_ = 0;
+    // Ranges take address downward from here; the heap grows up to it.
+    uintptr_t range_low_ = 0;
+    size_t ranges_ = 0;
+    uintptr_t free_ranges_[kRangeClasses] = {};
     std::atomic<uint32_t> lock_{0};
     uint32_t shared_ = 0;
     uint64_t fl_bitmap_ = 0;

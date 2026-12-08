@@ -113,6 +113,7 @@ void Arena::init(size_t reserve, bool shared) {
     reserve_ = reserve;
     shared_ = shared ? 1 : 0;
     heap_begin_ = align_up(base_ + sizeof(Arena), 64);
+    range_low_ = (base_ + reserve) & ~((uintptr_t(1) << kRangeMinLog2) - 1);
     sentinel_ = reinterpret_cast<Block*>(heap_begin_);
     sentinel_->prev_size = 0;
     sentinel_->size_flags = 0;
@@ -193,10 +194,10 @@ Arena::Block* Arena::grow(size_t need) {
             last->set(last->size(), false);
             return last;
         }
-        DV_CHECK(uintptr_t(last) + need + 16 <= base_ + reserve_, "arena: out of reserved memory (%zu bytes)", reserve_);
+        DV_CHECK(uintptr_t(last) + need + 16 <= range_low_, "arena: out of reserved memory (%zu bytes)", reserve_);
         last->set(need, false);
     } else {
-        DV_CHECK(uintptr_t(s) + need + 16 <= base_ + reserve_, "arena: out of reserved memory (%zu bytes)", reserve_);
+        DV_CHECK(uintptr_t(s) + need + 16 <= range_low_, "arena: out of reserved memory (%zu bytes)", reserve_);
         last = s;
         last->set(need, false);
     }
@@ -345,7 +346,7 @@ void* Arena::realloc(void* p, size_t size, size_t align) {
         }
         Block* n = b->next();
         if (n == sentinel_) {
-            DV_CHECK(uintptr_t(b) + need + 16 <= base_ + reserve_, "arena: out of reserved memory (%zu bytes)", reserve_);
+            DV_CHECK(uintptr_t(b) + need + 16 <= range_low_, "arena: out of reserved memory (%zu bytes)", reserve_);
             used_ += need - b->size();
             b->set(need, false);
             Block* ns = b->next();
@@ -374,6 +375,47 @@ void* Arena::realloc(void* p, size_t size, size_t align) {
 }
 
 size_t Arena::usable_size(const void* p) { return Block::of(p)->size() - kHeader; }
+
+size_t Arena::range_size(size_t bytes) {
+    size_t s = size_t(1) << kRangeMinLog2;
+    while (s < bytes) s *= 2;
+    return s;
+}
+
+// Ranges stay in the top half of the reserve and an eighth of it clear of the heap, which always has room to grow.
+void* Arena::reserve_range(size_t bytes) {
+    size_t size = range_size(bytes);
+    int c = msb(size) - kRangeMinLog2;
+    if (c >= kRangeClasses) return nullptr;
+    lock();
+    uintptr_t p = free_ranges_[c];
+    if (p) {
+        free_ranges_[c] = *reinterpret_cast<uintptr_t*>(p);
+        *reinterpret_cast<uintptr_t*>(p) = 0;
+    } else {
+        uintptr_t floor = std::max(uintptr_t(sentinel_) + 16 + reserve_ / 8, base_ + reserve_ / 2);
+        if (range_low_ < floor + size) {
+            unlock();
+            return nullptr;
+        }
+        range_low_ -= size;
+        p = range_low_;
+    }
+    ranges_ += size;
+    unlock();
+    return reinterpret_cast<void*>(p);
+}
+
+void Arena::release_range(void* p, size_t bytes) {
+    size_t size = range_size(bytes);
+    int c = msb(size) - kRangeMinLog2;
+    lock();
+    release(uintptr_t(p), uintptr_t(p) + size);
+    *static_cast<uintptr_t*>(p) = free_ranges_[c];
+    free_ranges_[c] = uintptr_t(p);
+    ranges_ -= size;
+    unlock();
+}
 
 size_t Arena::heap_size() const { return uintptr_t(sentinel_) + 16 - heap_begin_; }
 

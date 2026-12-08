@@ -437,16 +437,35 @@ void Store::refresh_bases(uint32_t ti) {
     for (uint32_t i = 0; i < t.ntypes; ++i) col_base[size_t(ti) * stride + t.types[i]] = t.cols[i].elem ? t.cols[i].data : tag_dummy;
 }
 
+// A heap block while small; past kHeapArray it moves once into a large range and from then on only commits pages.
+void* Store::grow_array(void* p, uint64_t& reserved, size_t used, size_t need, size_t align) {
+    if (reserved && need <= reserved) return p;
+    if (!reserved && need <= kHeapArray) return arena->realloc(p, need, align);
+    size_t want = std::max({need, arena->reserved() / 256, size_t(reserved) * 4});
+    void* q = arena->reserve_range(want);
+    if (!q) q = arena->reserve_range(want = need);
+    bool range = q != nullptr;
+    if (!range) {
+        if (!reserved) return arena->realloc(p, need, align);
+        q = arena->alloc(need, align);
+    }
+    if (used) std::memcpy(q, p, used);
+    if (reserved) arena->release_range(p, reserved);
+    else arena->free(p);
+    reserved = range ? Arena::range_size(want) : 0;
+    return q;
+}
+
 void Store::table_reserve(Table& t, uint32_t rows) {
     if (rows <= t.cap) return;
     uint32_t nc = t.cap ? t.cap : 64;
     while (nc < rows) nc *= 2;
-    t.ids = static_cast<Id*>(arena->realloc(t.ids, size_t(nc) * sizeof(Id)));
-    t.slots = static_cast<uint32_t*>(arena->realloc(t.slots, size_t(nc) * sizeof(uint32_t)));
+    t.ids = static_cast<Id*>(grow_array(t.ids, t.ids_reserved, size_t(t.rows) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
+    t.slots = static_cast<uint32_t*>(grow_array(t.slots, t.slots_reserved, size_t(t.rows) * 4, size_t(nc) * 4, 16));
     size_t ow = t.cap / 64, nw = nc / 64, os = (ow + 63) / 64, ns = (nw + 63) / 64;
     for (uint32_t i = 0; i < t.ntypes; ++i) {
         Column& c = t.cols[i];
-        if (c.elem) c.data = static_cast<std::byte*>(arena->realloc(c.data, size_t(nc) * c.elem, 64));
+        if (c.elem) c.data = static_cast<std::byte*>(grow_array(c.data, c.reserved, size_t(t.rows) * c.elem, size_t(nc) * c.elem, 64));
         c.dirty = static_cast<uint64_t*>(arena->realloc(c.dirty, nw * sizeof(uint64_t)));
         std::memset(c.dirty + ow, 0, (nw - ow) * sizeof(uint64_t));
         c.summary = static_cast<uint64_t*>(arena->realloc(c.summary, ns * sizeof(uint64_t)));
@@ -733,9 +752,9 @@ void Store::pool_set_index(Pool& p, uint32_t s, uint32_t i) {
 std::byte* Store::pool_append(Pool& p, uint32_t s) {
     if (p.count == p.cap) {
         uint32_t nc = p.cap ? p.cap * 2 : 64;
-        if (p.elem) p.data = static_cast<std::byte*>(arena->realloc(p.data, size_t(nc) * p.elem, 64));
-        p.owner = static_cast<Id*>(arena->realloc(p.owner, size_t(nc) * sizeof(Id)));
-        p.owner_slot = static_cast<uint32_t*>(arena->realloc(p.owner_slot, size_t(nc) * sizeof(uint32_t)));
+        if (p.elem) p.data = static_cast<std::byte*>(grow_array(p.data, p.data_reserved, size_t(p.count) * p.elem, size_t(nc) * p.elem, 64));
+        p.owner = static_cast<Id*>(grow_array(p.owner, p.owner_reserved, size_t(p.count) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
+        p.owner_slot = static_cast<uint32_t*>(grow_array(p.owner_slot, p.owner_slot_reserved, size_t(p.count) * 4, size_t(nc) * 4, 16));
         p.dirty = static_cast<uint64_t*>(arena->realloc(p.dirty, size_t(nc / 64) * sizeof(uint64_t)));
         std::memset(p.dirty + p.cap / 64, 0, size_t(nc / 64 - p.cap / 64) * sizeof(uint64_t));
         size_t os = (p.cap / 64 + 63) / 64, ns = (nc / 64 + 63) / 64;

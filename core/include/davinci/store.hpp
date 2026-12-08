@@ -62,12 +62,14 @@ struct TypeDesc {
     std::vector<std::byte> defaults;
 };
 
+// A growing array is a heap block while small, then a reserved range (its size kept here, 0 in the heap).
 struct Column {
     std::byte* data = nullptr;
     uint64_t* dirty = nullptr;
     uint64_t* summary = nullptr;
     uint32_t elem = 0;
     uint32_t dirty_flag = 0;
+    uint64_t reserved = 0;
 };
 
 struct Table {
@@ -75,6 +77,7 @@ struct Table {
     Column* cols = nullptr;
     Id* ids = nullptr;
     uint32_t* slots = nullptr;
+    uint64_t ids_reserved = 0, slots_reserved = 0;
     uint32_t ntypes = 0, rows = 0, cap = 0, dirty_flag = 0;
     uint64_t key_hash = 0;
     HashIndex add_edges, remove_edges;
@@ -154,6 +157,7 @@ struct Pool {
     std::byte* data = nullptr;
     Id* owner = nullptr;
     uint32_t* owner_slot = nullptr;
+    uint64_t data_reserved = 0, owner_reserved = 0, owner_slot_reserved = 0;
     uint64_t* dirty = nullptr;
     uint64_t* summary = nullptr;
     Vec<uint32_t*> member;
@@ -386,6 +390,9 @@ struct Store {
 
     uint32_t take_slot(Id id);
     void free_slot(uint32_t s);
+    // Arrays past this size grow in a reserved range instead of being copied.
+    static constexpr size_t kHeapArray = size_t(256) << 10;
+    void* grow_array(void* p, uint64_t& reserved, size_t used, size_t need, size_t align);
     void ensure_stride(uint32_t ntypes);
     void ensure_table_cap(uint32_t n);
     void refresh_bases(uint32_t table);
