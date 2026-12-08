@@ -20,6 +20,7 @@ add_library(dv_agent STATIC
   agent_process.cpp
   agent_runtime.cpp
   cli_server.cpp
+  commands.cpp
   compile_service.cpp
   engine.cpp
   host.cpp
