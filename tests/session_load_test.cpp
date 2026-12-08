@@ -132,3 +132,19 @@ TEST_CASE("lanes: an iPad step whose writes exceed what a link may hold unsent g
     CHECK(node->alive(last));
     CHECK(client.online());
 }
+
+TEST_CASE("payloads: an iPad that stepped far ahead of the board, or far behind it, still finishes a long download") {
+    for (int pre : {0, 4000}) {
+        Pair p(Timing{}, pre);
+        p.join(64 << 10);
+        Hash128 h = big_payload(*p.node, 6 << 18, 2);
+        Id holder = p.node->create();
+        p.node->set(holder, ss::Pic{h});
+        for (int i = 0; i < 10; ++i) p.tick();
+        p.client->want(h);
+        int ticks = 0;
+        for (; ticks < 1500 && !p.pad->payloads().get(h); ++ticks) p.tick();
+        CHECK(p.pad->payloads().get(h));
+        CHECK(ticks < 200);
+    }
+}

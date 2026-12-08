@@ -175,6 +175,8 @@ private:
     uint64_t owned_sum(uint32_t b);
     void mark_dirty(Id id);
     bool connected() const { return session_.joined && online(); }
+    // The one clock for what this device times itself: downloads, wants, payload grace, send cadence.
+    uint64_t now() const { return w_.step_number(); }
     bool newer_here(Id id) const { return outbox_.touched.has(id) || state_q_.waiting(id) || written_now_.has(id); }
 
     World& w_;
@@ -189,7 +191,7 @@ private:
     FromNode from_node_;
     PayloadState payloads_;
     bool persist_dirty_ = false;
-    uint64_t steps_ = 0, repairs_ = 0;
+    uint64_t repairs_ = 0;
     BucketIndex index_;
     IdSet anchors_, written_now_, holding_;
     std::vector<Id> holders_;

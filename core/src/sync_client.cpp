@@ -152,7 +152,7 @@ void Client::bind_types() {
 }
 
 void Client::want(Hash128 h) {
-    if (!h || w_.payloads().get(h) || !payloads_.wanted.emplace(h, steps_).second) return;
+    if (!h || w_.payloads().get(h) || !payloads_.wanted.emplace(h, now()).second) return;
     if (connected()) ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), h);
 }
 
@@ -425,7 +425,7 @@ void Client::resume_payloads() {
     payloads_.owed.clear();
     for (Hash128 h : owed) push(h);
     for (auto& [h, asked] : payloads_.wanted) {
-        asked = steps_;
+        asked = now();
         ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), h);
     }
 }
@@ -554,7 +554,7 @@ bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step
 void Client::expect(Waiting& wt, const Missing& missing) {
     for (Hash128 h : missing) {
         wt.missing.insert(h);
-        payloads_.wanted.emplace(h, steps_);
+        payloads_.wanted.emplace(h, now());
     }
 }
 
@@ -866,12 +866,12 @@ void Client::on_want_buckets(Reader& r) {
 void Client::on_blob_want(Reader& r) {
     Hash128 h{r.u64(), r.u64()}, base{r.u64(), r.u64()};
     uint64_t offset = r.u64();
-    if (!r.failed() && serve_payload(wire_.lanes, w_.payloads(), h, base, offset, session_.applied)) payloads_.known.insert(h);
+    if (!r.failed() && serve_payload(wire_.lanes, w_.payloads(), h, base, offset, now())) payloads_.known.insert(h);
 }
 
 void Client::on_blob_chunk(Reader& r) {
     Hash128 done;
-    if (!payloads_.downloads.add(r, w_.payloads(), session_.applied, timing_, done)) return;
+    if (!payloads_.downloads.add(r, w_.payloads(), now(), timing_, done)) return;
     payloads_.wanted.erase(done);
     payloads_.known.insert(done);
     release_waiting([&](Hash128 h) { return h == done; });
@@ -886,8 +886,8 @@ void Client::retry_wants() {
             continue;
         }
         Hash128 base;
-        if (steps_ - it->second >= timing_.pull_wait && !payloads_.downloads.have(it->first, base)) {
-            it->second = steps_;
+        if (now() - it->second >= timing_.pull_wait && !payloads_.downloads.have(it->first, base)) {
+            it->second = now();
             ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), it->first);
         }
         ++it;
@@ -1045,7 +1045,7 @@ void Client::offer_payloads(const TypeInfo& t, const void* value, bool every_fie
 void Client::push(Hash128 h) {
     if (payloads_.known.count(h)) return;
     Hash128 base = w_.payloads().previous(h);
-    if (serve_payload(wire_.lanes, w_.payloads(), h, payloads_.known.count(base) ? base : Hash128{}, 0, session_.applied)) payloads_.known.insert(h);
+    if (serve_payload(wire_.lanes, w_.payloads(), h, payloads_.known.count(base) ? base : Hash128{}, 0, now())) payloads_.known.insert(h);
 }
 
 size_t Client::write_set(Id id, TypeId t) {
@@ -1103,7 +1103,7 @@ void Client::send_releases() {
     if (outbox_.releases.empty() || !connected()) return;
     auto ready = [&](Id id, uint32_t number) { return owns(id) && number_of(id) == number; };
     for (auto [id, number] : outbox_.releases)
-        if (ready(id, number)) write_values(id, state_q_.take(id, steps_));
+        if (ready(id, number)) write_values(id, state_q_.take(id, now()));
     seal_batch();
     std::erase_if(outbox_.releases, [&](const auto& ask) {
         auto [id, number] = ask;
@@ -1205,8 +1205,8 @@ void Client::queue_owned_changes(std::span<const Change> changes, const std::vec
             write_set(c.id, c.type);
             continue;
         }
-        state_q_.mark(c.id, c.type, steps_);
-        if (live_policy(c.id)) live_q_.mark(c.id, c.type, steps_);
+        state_q_.mark(c.id, c.type, now());
+        if (live_policy(c.id)) live_q_.mark(c.id, c.type, now());
     }
 }
 
@@ -1247,10 +1247,10 @@ void Client::transmit() {
 
 // Where this step leaves the device; a mark counts once its own world has that step on disk.
 void Client::mark_step() {
-    FromNode::Mark now{w_.step_number() + 1, from_node_.msgs, session_.through, session_.applied, session_.resume_base, session_.resume_next};
+    FromNode::Mark here{now() + 1, from_node_.msgs, session_.through, session_.applied, session_.resume_base, session_.resume_next};
     const FromNode::Mark* last = from_node_.marks.empty() ? &from_node_.saved : &from_node_.marks.back();
-    if (last->msgs != now.msgs || last->through != now.through || last->resume_next != now.resume_next || last->resume_base != now.resume_base)
-        from_node_.marks.push_back(now);
+    if (last->msgs != here.msgs || last->through != here.through || last->resume_next != here.resume_next || last->resume_base != here.resume_base)
+        from_node_.marks.push_back(here);
     uint64_t durable = w_.durable_step();
     while (!from_node_.marks.empty() && from_node_.marks.front().step <= durable) {
         from_node_.saved = from_node_.marks.front();
@@ -1272,7 +1272,6 @@ void Client::acknowledge_node() {
 }
 
 void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
-    ++steps_;
     for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Create) index_.add(lo.op.id);
         mark_dirty(lo.op.id);
@@ -1295,13 +1294,13 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     }
     send_requests();
     uint64_t gap = connected() ? std::max<uint32_t>(1, timing_.state_ticks) : 1;
-    state_q_.flush(steps_, timing_.frame_budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
+    state_q_.flush(now(), timing_.frame_budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
     send_releases();
     seal_batch();
     transmit();
     if (connected()) {
         float rate = steps_per_second(w_, timing_.steps_per_second);
-        live_q_.flush(steps_, timing_.live_budget,
+        live_q_.flush(now(), timing_.live_budget,
                       [&](Id id) {
                           const LiveSync* ls = live_policy(id);
                           return ls ? live_gap(*ls, rate) : 1;
@@ -1309,14 +1308,14 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
                       [&](Id id, const std::vector<TypeId>& types) { return send_live(id, types); });
     }
     uint64_t summary_every = uint64_t(std::max<uint32_t>(1, timing_.state_ticks)) * std::max<uint32_t>(1, timing_.summary_every);
-    if (connected() && steps_ % summary_every == 0) {
+    if (connected() && now() % summary_every == 0) {
         owned_sums_.refresh([&](uint32_t b) { return owned_sum(b); });
         write_summary(wire_.lanes.lane(Lane::Messages), owned_sums_);
         retry_wants();
         Payloads& pl = w_.payloads();
         pl.sweep(w_.step_number(), timing_.payload_grace);
         std::erase_if(payloads_.known, [&](Hash128 h) { return !pl.has(h) && !pl.refs(h); });
-        payloads_.downloads.expire(steps_, timing_.upload_expiry);
+        payloads_.downloads.expire(now(), timing_.upload_expiry);
     }
     mark_step();
     persist();
