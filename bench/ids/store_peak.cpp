@@ -52,12 +52,13 @@ Resident resident() {
 #endif
 }
 
-// The store's once-per-step give-back, where the store has one.
+// The end of a board step as World::step does it: the store's give-back, where it has one, then the step count.
 template <class S> void end_step(S* s) {
-    if constexpr (requires { s->give_back(); }) s->give_back();
     s->drain_log([](const StructOp&) {});
     s->drain_orphans([](const Orphan&) {});
     s->drain_changes([](Id, TypeId, const void*) {});
+    if constexpr (requires { s->give_back(); }) s->give_back();
+    ++s->step;
 }
 
 TypeId add_type(Store* s, const char* name, uint32_t size, Storage st) {

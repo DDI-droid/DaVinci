@@ -210,8 +210,43 @@ void IdSlots::erase(Arena* a, uint64_t key) {
     }
     if (uint64_t i = locate(old, old_cap, key); i < old_cap) old[i].slot = 0;
     --live;
-    if (!old && cap > kMinCap && live * kShrinkBelow < cap) resize(a, std::max(pow2_at_least(live * kSpread), cap / kMaxShrink));
+    if (oversized()) resize(a, std::max(pow2_at_least(live * kSpread), cap / kMaxShrink));
     advance(a);
+}
+
+size_t IdSlots::give_back(Arena* a, size_t budget) {
+    if (oversized()) resize(a, std::max(pow2_at_least(live * kSpread), cap / kMaxShrink));
+    for (uint64_t end = moved + kSettle; old && moved < end;) advance(a);
+    size_t given = 0;
+    while (dropped.n && given < budget) {
+        Dropped& d = dropped.back();
+        size_t take = std::min(d.bytes - d.done, budget - given);
+        a->decommit(reinterpret_cast<std::byte*>(d.t) + d.done, take);
+        d.done += take;
+        given += take;
+        if (d.done < d.bytes) break;
+        if (a->in_ranges(d.t)) a->release_range(d.t, d.bytes);
+        else a->free(d.t);
+        dropped.pop();
+    }
+    return given;
+}
+
+// Tables of a huge page or more get a range, reused by size, so a table that grows again takes the same address.
+IdSlots::Entry* IdSlots::make(Arena* a, uint64_t n) {
+    size_t bytes = n * sizeof(Entry);
+    void* p = bytes >= Arena::kHuge ? a->reserve_range(bytes) : nullptr;
+    if (!p) p = a->alloc(bytes, 64);
+    a->zero(p, bytes);
+    return static_cast<Entry*>(p);
+}
+
+// Small tables go back to the heap at once; large ones wait for give_back, so no step returns a whole table.
+void IdSlots::drop(Arena* a, Entry* t, uint64_t n) {
+    if (!t) return;
+    size_t bytes = n * sizeof(Entry);
+    if (bytes < Arena::kHuge) a->free(t);
+    else dropped.push(a, Dropped{t, bytes, 0});
 }
 
 void IdSlots::resize(Arena* a, uint64_t ncap) {
@@ -221,9 +256,8 @@ void IdSlots::resize(Arena* a, uint64_t ncap) {
     if (next && next_cap == ncap) {
         tab = next;
     } else {
-        a->free(next);
-        tab = static_cast<Entry*>(a->alloc(ncap * sizeof(Entry), 64));
-        a->zero(tab, ncap * sizeof(Entry));
+        drop(a, next, next_cap);
+        tab = make(a, ncap);
     }
     next = nullptr;
     next_cap = touched = 0;
@@ -240,7 +274,7 @@ void IdSlots::advance(Arena* a) {
             ++used;
         }
     if (moved < old_cap) return;
-    a->free(old);
+    drop(a, old, old_cap);
     old = nullptr;
     old_cap = 0;
 }
@@ -252,8 +286,7 @@ void IdSlots::prepare(Arena* a) {
         uint64_t bytes = cap * 2 * sizeof(Entry);
         if (!cap || used + bytes / kTouchPerChange < cap / 2) return;
         next_cap = cap * 2;
-        next = static_cast<Entry*>(a->alloc(bytes, 64));
-        a->zero(next, bytes);
+        next = make(a, next_cap);
         touched = 0;
     }
     uint64_t bytes = next_cap * sizeof(Entry);
@@ -468,6 +501,138 @@ void* Store::grow_array(void* p, uint64_t& reserved, size_t used, size_t need, s
     return q;
 }
 
+namespace {
+
+// The arrays of a table or pool: base, bytes per entry, and the size of its range (0 in the heap).
+template <class F> void each_array(Table& t, F&& f) {
+    f(static_cast<void*>(t.ids), sizeof(Id), t.ids_reserved);
+    f(static_cast<void*>(t.slots), sizeof(uint32_t), t.slots_reserved);
+    for (uint32_t i = 0; i < t.ntypes; ++i) f(static_cast<void*>(t.cols[i].data), size_t(t.cols[i].elem), t.cols[i].reserved);
+}
+template <class F> void each_array(Pool& p, F&& f) {
+    f(static_cast<void*>(p.data), size_t(p.elem), p.data_reserved);
+    f(static_cast<void*>(p.owner), sizeof(Id), p.owner_reserved);
+    f(static_cast<void*>(p.owner_slot), sizeof(uint32_t), p.owner_slot_reserved);
+}
+
+// The whole huge pages of each array in a range from entry `from` to entry `to`.
+template <class T, class F> void each_span(T& obj, uint32_t from, uint32_t to, F&& f) {
+    each_array(obj, [&](void* base, size_t elem, uint64_t reserved) {
+        if (!reserved || !elem) return;
+        size_t a = align_up(size_t(from) * elem, Arena::kHuge), b = std::min<size_t>(align_up(size_t(to) * elem, Arena::kHuge), reserved);
+        if (b > a) f(static_cast<std::byte*>(base) + a, b - a);
+    });
+}
+
+// Entries written past the high mark: pages given back there are counted in again, a little ahead of the writes.
+template <class T> DV_INLINE void written_to(Arena* a, T& obj, uint32_t n) {
+    Tail& t = obj.tail;
+    t.high = n;
+    if (DV_LIKELY(n <= t.back_from)) return;
+    uint32_t to = uint32_t(std::min<uint64_t>(t.back_to, uint64_t(n) + n / 8 + 1));
+    each_span(obj, t.back_from, to, [&](std::byte* p, size_t bytes) { a->recommit(p, bytes); });
+    t.back_from = to < t.back_to ? to : UINT32_MAX;
+    if (t.back_from == UINT32_MAX) t.back_to = 0;
+}
+
+// Gives back whole huge pages past `live` entries, from the top down within the budget; false while some remain.
+template <class T> bool give_back_tail(Arena* a, T& obj, uint32_t live, size_t& budget) {
+    Tail& t = obj.tail;
+    size_t row = 0;
+    each_array(obj, [&](void*, size_t elem, uint64_t reserved) { row += reserved ? elem : 0; });
+    if (t.high <= live || !row) {
+        t.queued = 0;
+        return true;
+    }
+    uint32_t drop = uint32_t(std::min<size_t>(t.high - live, budget / row));
+    if (!drop) return false;
+    uint32_t to = t.high - drop;
+    each_span(obj, to, t.high, [&](std::byte* p, size_t bytes) { a->decommit(p, bytes); });
+    budget -= size_t(drop) * row;
+    t.back_from = std::min(t.back_from, to);
+    t.back_to = std::max(t.back_to, t.high);
+    t.high = to;
+    if (to > live) return false;
+    t.queued = 0;
+    return true;
+}
+
+} // namespace
+
+void Store::went_idle(Idle::Kind kind, uint32_t owner, uint32_t group) { idle.push(arena, Idle{kind, owner, group, step}); }
+
+// A group of a huge page or more gets its own range; smaller ones come from the heap, aligned to whole pages.
+std::byte* Store::new_group(size_t bytes) {
+    if (void* r = bytes >= Arena::kHuge ? arena->reserve_range(bytes) : nullptr) {
+        arena->zero(r, bytes);
+        return static_cast<std::byte*>(r);
+    }
+    void* p = arena->alloc(bytes, std::min<size_t>(Arena::page_bytes(), 65536));
+    std::memset(p, 0, bytes);
+    return static_cast<std::byte*>(p);
+}
+
+// A page's group is made on first use, or counted in again if it went back; either way the page enters the directory.
+template <class P, uint32_t G> P* Store::page_in(SlotPages<P, G>& sp, uint32_t pg) {
+    if (pg >= sp.at.n) sp.at.resize(arena, size_t(pg) + 1, nullptr);
+    if (pg / G >= sp.groups.n) sp.groups.resize(arena, size_t(pg / G) + 1, PageGroup{});
+    PageGroup& g = sp.groups[pg / G];
+    if (!g.base) {
+        g.base = new_group(sp.kGroupBytes);
+    } else if (g.given_back) {
+        arena->recommit(g.base, sp.kGroupBytes);
+        g.given_back = 0;
+    }
+    return sp.at[pg] = reinterpret_cast<P*>(g.base + size_t(pg % G) * sizeof(P));
+}
+
+template <class P, uint32_t G> void Store::unuse(SlotPages<P, G>& sp, uint32_t pg, Idle::Kind kind, uint32_t owner) {
+    PageGroup& g = sp.groups[pg / G];
+    if (--g.used) return;
+    g.empty_since = step;
+    went_idle(kind, owner, pg / G);
+}
+
+// A group still empty since the entry was made goes back and leaves the directory; false when the budget is short.
+template <class P, uint32_t G> bool Store::give_back_group(SlotPages<P, G>& sp, const Idle& e, size_t& budget) {
+    PageGroup& g = sp.groups[e.group];
+    if (g.used || g.given_back || g.empty_since != e.step) return true;
+    if (budget < sp.kGroupBytes) return false;
+    budget -= sp.kGroupBytes;
+    arena->decommit(g.base, sp.kGroupBytes);
+    g.given_back = 1;
+    for (uint32_t pg = e.group * G, end = std::min<uint32_t>(pg + G, uint32_t(sp.at.n)); pg < end; ++pg) sp.at[pg] = nullptr;
+    return true;
+}
+
+bool Store::give_back(const Idle& e, size_t& budget) {
+    switch (e.kind) {
+    case Idle::Records: return give_back_group(pages, e, budget);
+    case Idle::Members: return give_back_group(pools[e.owner].member, e, budget);
+    case Idle::TableTail: return give_back_tail(arena, tables[e.owner], tables[e.owner].rows, budget);
+    case Idle::PoolTail: return give_back_tail(arena, pools[e.owner], pools[e.owner].count, budget);
+    }
+    return true;
+}
+
+void Store::give_back() {
+    size_t budget = kGiveBackBytes;
+    budget -= index.give_back(arena, budget);
+    for (size_t looked = 0; idle_head < idle.n && looked < kGiveBackLooks; ++looked) {
+        const Idle& e = idle.data[idle_head];
+        if (step < e.step + kIdleSteps || !give_back(e, budget)) break;
+        ++idle_head;
+    }
+    if (idle_head == idle.n) {
+        idle.clear();
+        idle_head = 0;
+    } else if (idle_head * 2 > idle.n) {
+        std::memmove(static_cast<void*>(idle.data), idle.data + idle_head, (idle.n - idle_head) * sizeof(Idle));
+        idle.n -= idle_head;
+        idle_head = 0;
+    }
+}
+
 void Store::table_reserve(Table& t, uint32_t rows) {
     if (rows <= t.cap) return;
     uint32_t nc = t.cap ? t.cap : 64;
@@ -493,6 +658,7 @@ uint32_t Store::table_push(uint32_t ti, uint32_t s) {
         refresh_bases(ti);
     }
     uint32_t row = t.rows++;
+    if (t.rows > t.tail.high) written_to(arena, t, t.rows);
     t.ids[row] = id_at(s);
     t.slots[row] = s;
     uint64_t clear = ~(uint64_t(1) << (row & 63));
@@ -517,6 +683,10 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
     uint64_t clear = ~(uint64_t(1) << (last & 63));
     for (uint32_t i = 0; i < t.ntypes; ++i) t.cols[i].dirty[last >> 6] &= clear;
     t.rows = last;
+    if (!t.tail.queued) {
+        t.tail.queued = 1;
+        went_idle(Idle::TableTail, ti, 0);
+    }
 }
 
 void Store::move_row(uint32_t s, uint32_t to) {
@@ -543,26 +713,24 @@ void Store::move_row(uint32_t s, uint32_t to) {
     l.row = drow;
 }
 
-// Freed slots are reused first, most recent first, so the records in use stay compact and warm.
+// The lowest free slot is reused first, so live elements pack low and the pages above them empty and go back.
 uint32_t Store::take_slot(Id id) {
     uint32_t s;
-    if (free_slots.n) {
-        s = free_slots.back();
-        free_slots.pop();
+    if (uint64_t low = free_slots.lowest(); low != LowBits::kNone) {
+        s = uint32_t(low);
+        free_slots.erase(low);
     } else {
         DV_CHECK(next_slot < UINT32_MAX, "store: out of slots");
         s = next_slot++;
-        if ((s >> kPageBits) >= pages.n) {
-            auto* p = static_cast<RecPage*>(arena->alloc(sizeof(RecPage), 64));
-            arena->zero(p, sizeof(RecPage));
-            pages.push(arena, p);
-        }
     }
-    RecPage& p = page(s);
+    uint32_t pg = s >> kPageBits;
+    RecPage* p = pages.get(pg);
+    if (!p) p = page_in(pages, pg);
+    use(pages, pg);
     uint32_t i = s & (kPageSlots - 1);
-    p.id[i] = id;
-    p.loc[i] = Loc{};
-    p.link[i] = Link{};
+    p->id[i] = id;
+    p->loc[i] = Loc{};
+    p->link[i] = Link{};
     index.insert(arena, id.v, s);
     return s;
 }
@@ -571,7 +739,8 @@ uint32_t Store::take_slot(Id id) {
 void Store::free_slot(uint32_t s) {
     index.erase(arena, id_at(s).v);
     page(s).id[s & (kPageSlots - 1)] = Id{};
-    free_slots.push(arena, s);
+    free_slots.insert(arena, s);
+    unuse(pages, s >> kPageBits, Idle::Records, 0);
     ++links_version;
 }
 
@@ -752,13 +921,15 @@ void Store::mark(Handle h, TypeId t) {
 // Index + 1 of the element's value in the pool, 0 when absent; a membership page is made on first use.
 void Store::pool_set_index(Pool& p, uint32_t s, uint32_t i) {
     uint32_t pg = s >> kPageBits;
-    if (pg >= p.member.n) p.member.resize(arena, size_t(pg) + 1, nullptr);
-    if (!p.member[pg]) {
+    MemberPage* m = p.member.get(pg);
+    if (!m) {
         if (!i) return;
-        p.member[pg] = static_cast<uint32_t*>(arena->alloc(kPageSlots * sizeof(uint32_t)));
-        std::memset(p.member[pg], 0, kPageSlots * sizeof(uint32_t));
+        m = page_in(p.member, pg);
     }
-    p.member[pg][s & (kPageSlots - 1)] = i;
+    uint32_t& at = m->at[s & (kPageSlots - 1)];
+    if (!at && i) use(p.member, pg);
+    else if (at && !i) unuse(p.member, pg, Idle::Members, uint32_t(meta[p.type].pool));
+    at = i;
 }
 
 std::byte* Store::pool_append(Pool& p, uint32_t s) {
@@ -775,6 +946,7 @@ std::byte* Store::pool_append(Pool& p, uint32_t s) {
         p.cap = nc;
     }
     uint32_t i = p.count++;
+    if (p.count > p.tail.high) written_to(arena, p, p.count);
     p.owner[i] = id_at(s);
     p.owner_slot[i] = s;
     p.dirty[i >> 6] &= ~(uint64_t(1) << (i & 63));
@@ -796,6 +968,10 @@ void Store::pool_remove(Pool& p, uint32_t i) {
     p.dirty[last >> 6] &= ~(uint64_t(1) << (last & 63));
     p.count = last;
     pool_set_index(p, gone, 0);
+    if (!p.tail.queued) {
+        p.tail.queued = 1;
+        went_idle(Idle::PoolTail, uint32_t(meta[p.type].pool), 0);
+    }
 }
 
 void Store::attach(uint32_t s, uint32_t parent) {

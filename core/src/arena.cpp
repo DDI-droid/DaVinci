@@ -38,6 +38,8 @@ static size_t page_size() {
     return p;
 }
 
+size_t Arena::page_bytes() { return page_size(); }
+
 static void cpu_pause() {
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();
@@ -228,7 +230,7 @@ void* Arena::alloc(size_t size, size_t align) {
 }
 
 void* Arena::alloc_locked(size_t size, size_t align) {
-    DV_CHECK(align && (align & (align - 1)) == 0 && align <= 4096, "arena: bad alignment %zu", align);
+    DV_CHECK(align && (align & (align - 1)) == 0 && align <= 65536, "arena: bad alignment %zu", align);
     size_t need = align_up(size ? size : 1, kAlign) + kHeader;
     if (need < kMinBlock) need = kMinBlock;
     if (align <= kAlign) {
@@ -311,6 +313,18 @@ void Arena::release(uintptr_t from, uintptr_t to) {
     madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE_REUSABLE);
 #else
     madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE);
+#endif
+}
+
+void Arena::decommit(void* p, size_t n) { release(uintptr_t(p), uintptr_t(p) + n); }
+
+void Arena::recommit(void* p, size_t n) {
+#if defined(__APPLE__)
+    uintptr_t from = align_up(uintptr_t(p), page_size()), to = (uintptr_t(p) + n) & ~(page_size() - 1);
+    if (to > from) madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE_REUSE);
+#else
+    (void)p;
+    (void)n;
 #endif
 }
 

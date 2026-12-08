@@ -535,6 +535,7 @@ void World::step() {
         PublishFn p = publish_[i].second;
         if (p) p(*this, published_changes_, published_ops_);
     }
+    s_->give_back();
     ++s_->step;
 }
 

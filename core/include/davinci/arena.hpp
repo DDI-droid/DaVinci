@@ -26,6 +26,13 @@ public:
     static size_t usable_size(const void* p);
     // Zeroes [p, p + n), dropping whole pages instead of writing them where the OS refills them with zeros.
     void zero(void* p, size_t n);
+    // Gives the whole pages of [p, p + n) back to the system; the address stays and reads as zeros or its old bytes.
+    void decommit(void* p, size_t n);
+    // Before decommitted pages are written again, so Apple counts them in the footprint once more.
+    void recommit(void* p, size_t n);
+    // Memory goes back in huge pages where it can, so none is split.
+    static constexpr size_t kHuge = size_t(1) << 21;
+    static size_t page_bytes();
 
     // Address for an array that grows in place, its pages committed when first written; null when none is left.
     void* reserve_range(size_t bytes);
@@ -33,6 +40,7 @@ public:
     // The size a range asked for with `bytes` really has: a power of two, at least one huge page.
     static size_t range_size(size_t bytes);
     size_t range_bytes() const { return ranges_; }
+    bool in_ranges(const void* p) const { return uintptr_t(p) >= range_low_ && owns(p); }
 
     template <class T> T* make() { return new (alloc(sizeof(T), alignof(T) < kAlign ? kAlign : alignof(T))) T(); }
 

@@ -72,6 +72,12 @@ struct Column {
     uint64_t reserved = 0;
 };
 
+// The arrays of a table or pool that sit in ranges: the most entries written since memory last went back, and the
+// entries whose pages went back.
+struct Tail {
+    uint32_t high = 0, back_from = UINT32_MAX, back_to = 0, queued = 0;
+};
+
 struct Table {
     TypeId* types = nullptr;
     Column* cols = nullptr;
@@ -81,6 +87,7 @@ struct Table {
     uint32_t ntypes = 0, rows = 0, cap = 0, dirty_flag = 0;
     uint64_t key_hash = 0;
     HashIndex add_edges, remove_edges;
+    Tail tail;
 };
 
 DV_INLINE uint64_t mix_id(uint64_t x) {
@@ -90,7 +97,8 @@ DV_INLINE uint64_t mix_id(uint64_t x) {
     return x;
 }
 
-// An element's records live in local slots, recycled and bounded by the live count; slot 0 is never used, so 0 means none.
+// An element's records live in local slots, recycled lowest first and bounded by the live count; slot 0 is never used,
+// so 0 means none.
 constexpr uint32_t kPageBits = 12;
 constexpr uint32_t kPageSlots = 1u << kPageBits;
 
@@ -121,6 +129,31 @@ struct RecPage {
     Link link[kPageSlots];
 };
 
+// Index + 1 of each slot's value in a pool, 0 when the slot's element is not a member.
+struct MemberPage {
+    uint32_t at[kPageSlots];
+};
+
+// Slot pages that go back to the system together: their address, their slots in use, and when they last went empty.
+struct PageGroup {
+    std::byte* base = nullptr;
+    uint32_t used = 0, given_back = 0;
+    uint64_t empty_since = 0;
+};
+
+// Fixed pages indexed by slot, made when first used. A group that has held nothing for a while goes back to the system;
+// its pages leave the directory, so nothing reads them, and return at the same address when used again.
+template <class P, uint32_t Group> struct SlotPages {
+    static constexpr uint32_t kGroup = Group;
+    static constexpr size_t kGroupBytes = size_t(Group) * sizeof(P);
+    Vec<P*> at;
+    Vec<PageGroup> groups;
+    DV_INLINE P* get(uint32_t pg) const { return pg < at.n ? at.data[pg] : nullptr; }
+};
+// Record pages go back a huge page at a time.
+using RecPages = SlotPages<RecPage, uint32_t(Arena::kHuge / sizeof(RecPage))>;
+using MemberPages = SlotPages<MemberPage, 1>;
+
 // Permanent id to slot: linear probing, at most half full; resized a few buckets per change, never in one pause.
 struct IdSlots {
     struct Entry {
@@ -140,6 +173,14 @@ struct IdSlots {
     // The table that `tab` grows into next, made ahead of time.
     Entry* next = nullptr;
     uint64_t cap = 0, used = 0, live = 0, old_cap = 0, moved = 0, next_cap = 0, touched = 0;
+    // Large tables a resize dropped: their pages go back a budget at a time before their address is reused.
+    struct Dropped {
+        Entry* t;
+        size_t bytes, done;
+    };
+    Vec<Dropped> dropped;
+    // Old buckets moved per give_back, so a resize finishes even when no changes come.
+    static constexpr uint64_t kSettle = uint64_t(1) << 16;
 
     DV_INLINE uint32_t find(uint64_t key) const {
         if (uint64_t i = locate(tab, cap, key); i < cap) return tab[i].slot;
@@ -148,6 +189,8 @@ struct IdSlots {
     }
     void insert(Arena* a, uint64_t key, uint32_t slot);
     void erase(Arena* a, uint64_t key);
+    // Moves a resize on and shrinks a table left too large, then gives back dropped tables; returns the bytes given back.
+    size_t give_back(Arena* a, size_t budget);
     size_t bytes() const { return size_t(cap + old_cap + next_cap) * sizeof(Entry); }
 
 private:
@@ -162,6 +205,9 @@ private:
     void resize(Arena* a, uint64_t ncap);
     void advance(Arena* a);
     void prepare(Arena* a);
+    bool oversized() const { return !old && cap > kMinCap && live * kShrinkBelow < cap; }
+    static Entry* make(Arena* a, uint64_t cap);
+    void drop(Arena* a, Entry* t, uint64_t cap);
 };
 
 // A sparse component's values; membership is found by the element's slot, in pages made when first used.
@@ -174,7 +220,17 @@ struct Pool {
     uint64_t data_reserved = 0, owner_reserved = 0, owner_slot_reserved = 0;
     uint64_t* dirty = nullptr;
     uint64_t* summary = nullptr;
-    Vec<uint32_t*> member;
+    MemberPages member;
+    Tail tail;
+};
+
+// Memory that went unused at `step`: a group of record or membership pages, or a table's or pool's arrays past their
+// live entries.
+struct Idle {
+    enum Kind : uint32_t { Records, Members, TableTail, PoolTail };
+    Kind kind;
+    uint32_t owner, group;
+    uint64_t step;
 };
 
 // A child left without its parent when the parent was deleted.
@@ -258,10 +314,13 @@ struct Store {
     StableVec<Table> tables;
     HashIndex table_by_key;
     StableVec<Pool> pools;
-    Vec<RecPage*> pages;
-    Vec<uint32_t> free_slots;
+    RecPages pages;
+    LowBits free_slots;
     uint32_t next_slot = 1;
     IdSlots index;
+    // Memory that went unused, oldest first, waiting for give_back.
+    Vec<Idle> idle;
+    size_t idle_head = 0;
     // The next counter of each device; restoring and receiving only ever raise it.
     Vec<uint64_t> next_counters;
     std::byte** col_base = nullptr;
@@ -313,14 +372,19 @@ struct Store {
     void set_next_counter(uint16_t device, uint64_t next);
     uint64_t next_counter(uint16_t device) const { return device < next_counters.n ? next_counters[device] : 1; }
 
-    DV_INLINE RecPage& page(uint32_t s) const { return *pages.data[s >> kPageBits]; }
+    DV_INLINE RecPage& page(uint32_t s) const { return *pages.at.data[s >> kPageBits]; }
     DV_INLINE Id id_at(uint32_t s) const { return page(s).id[s & (kPageSlots - 1)]; }
     DV_INLINE Loc& loc_at(uint32_t s) const { return page(s).loc[s & (kPageSlots - 1)]; }
     DV_INLINE Link& link_at(uint32_t s) const { return page(s).link[s & (kPageSlots - 1)]; }
 
     // The slot of a live element, or 0.
     DV_INLINE uint32_t slot_of(Id id) const { return index.find(id.v); }
-    DV_INLINE uint32_t slot_of(Handle h) const { return h.id && h.slot && h.slot < next_slot && id_at(h.slot) == h.id ? h.slot : slot_of(h.id); }
+    // A hint into a page that went back misses without reading it, so the shared arena never faults it in again.
+    DV_INLINE uint32_t slot_of(Handle h) const {
+        if (h.id && h.slot && h.slot < next_slot)
+            if (const RecPage* p = pages.at.data[h.slot >> kPageBits]; p && p->id[h.slot & (kPageSlots - 1)] == h.id) return h.slot;
+        return slot_of(h.id);
+    }
     Handle handle(Id id) const { return {id, slot_of(id)}; }
 
     // Record pointers stay valid while the element lives.
@@ -389,9 +453,8 @@ struct Store {
 
     // The element's place in a pool, or -1.
     DV_INLINE int32_t pool_index_at(const Pool& p, uint32_t s) const {
-        uint32_t pg = s >> kPageBits;
-        if (pg >= p.member.n || !p.member.data[pg]) return -1;
-        return int32_t(p.member.data[pg][s & (kPageSlots - 1)]) - 1;
+        const MemberPage* m = p.member.get(s >> kPageBits);
+        return m ? int32_t(m->at[s & (kPageSlots - 1)]) - 1 : -1;
     }
     DV_INLINE int32_t pool_index(const Pool& p, Handle h) const { return pool_index_at(p, slot_of(h)); }
     DV_INLINE void* pool_get_at(const Pool& p, uint32_t s) const {
@@ -406,8 +469,22 @@ struct Store {
     uint32_t table_without(uint32_t from, TypeId rem);
     bool table_has(uint32_t table, TypeId t) const { return t < stride && col_index[size_t(table) * stride + t] >= 0; }
 
+    // Memory unused for this many steps goes back to the system, at most kGiveBackBytes a step, looking at no more than
+    // kGiveBackLooks waiting entries.
+    static constexpr uint64_t kIdleSteps = 120;
+    static constexpr size_t kGiveBackBytes = size_t(16) << 20, kGiveBackLooks = size_t(1) << 16;
+    // Gives back what has held nothing for kIdleSteps; called once per board step.
+    void give_back();
+
     uint32_t take_slot(Id id);
     void free_slot(uint32_t s);
+    template <class P, uint32_t G> P* page_in(SlotPages<P, G>& sp, uint32_t pg);
+    template <class P, uint32_t G> DV_INLINE void use(SlotPages<P, G>& sp, uint32_t pg) { ++sp.groups.data[pg / G].used; }
+    template <class P, uint32_t G> void unuse(SlotPages<P, G>& sp, uint32_t pg, Idle::Kind kind, uint32_t owner);
+    template <class P, uint32_t G> bool give_back_group(SlotPages<P, G>& sp, const Idle& e, size_t& budget);
+    bool give_back(const Idle& e, size_t& budget);
+    std::byte* new_group(size_t bytes);
+    void went_idle(Idle::Kind kind, uint32_t owner, uint32_t group);
     // Arrays past this size grow in a reserved range instead of being copied.
     static constexpr size_t kHeapArray = size_t(256) << 10;
     void* grow_array(void* p, uint64_t& reserved, size_t used, size_t need, size_t align);

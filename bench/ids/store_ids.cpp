@@ -200,9 +200,11 @@ struct Bench {
     }
 
     size_t index_bytes() const {
-        size_t b = s->pages.n * sizeof(RecPage) + s->index.bytes() + s->free_slots.cap * 4;
+        size_t b = s->index.bytes();
+        for (RecPage* p : s->pages.at) b += p ? sizeof(RecPage) : 0;
+        for (const Vec<uint64_t>& l : s->free_slots.level) b += l.cap * sizeof(uint64_t);
         for (size_t i = 0; i < s->pools.n; ++i)
-            for (uint32_t* m : s->pools[i].member) b += m ? kPageSlots * 4 : 0;
+            for (MemberPage* m : s->pools[i].member.at) b += m ? sizeof(MemberPage) : 0;
         return b;
     }
 };

@@ -58,6 +58,43 @@ template <class T> struct Vec {
     }
 };
 
+// A set of numbers below 2^36 that finds its lowest member in six word reads: each level marks the non-empty words below it.
+struct LowBits {
+    static constexpr int kLevels = 6;
+    static constexpr uint64_t kNone = ~uint64_t(0);
+    Vec<uint64_t> level[kLevels];
+
+    void insert(Arena* a, uint64_t i) {
+        for (int l = 0; l < kLevels; ++l, i >>= 6) {
+            Vec<uint64_t>& v = level[l];
+            if ((i >> 6) >= v.n) v.resize(a, (i >> 6) + 1, 0);
+            uint64_t& w = v.data[i >> 6];
+            bool had = w != 0;
+            w |= uint64_t(1) << (i & 63);
+            if (had) return;
+        }
+    }
+    // i must be a member.
+    void erase(uint64_t i) {
+        for (int l = 0; l < kLevels; ++l, i >>= 6) {
+            uint64_t& w = level[l].data[i >> 6];
+            w &= ~(uint64_t(1) << (i & 63));
+            if (w) return;
+        }
+    }
+    bool contains(uint64_t i) const { return (i >> 6) < level[0].n && (level[0].data[i >> 6] >> (i & 63) & 1); }
+    uint64_t lowest() const {
+        const Vec<uint64_t>& top = level[kLevels - 1];
+        if (!top.n || !top.data[0]) return kNone;
+        uint64_t i = 0;
+        for (int l = kLevels - 1; l >= 0; --l) i = i << 6 | uint64_t(__builtin_ctzll(level[l].data[i]));
+        return i;
+    }
+    void free(Arena* a) {
+        for (Vec<uint64_t>& v : level) v.free(a);
+    }
+};
+
 // Like Vec, but each element lives in its own arena block, so references to elements stay valid as it grows.
 template <class T> struct StableVec {
     static_assert(std::is_trivially_copyable_v<T>);
