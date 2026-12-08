@@ -10,12 +10,14 @@ add_executable(dv_agent_tests
   commands_test.cpp
   engine_test.cpp
   host_test.cpp
+  node_test.cpp
   session_record_test.cpp
   shared_world_test.cpp
   turns_test.cpp
 )
 target_link_libraries(dv_agent_tests PRIVATE dv_agent dv_doctest dv_warnings)
 target_compile_definitions(dv_agent_tests PRIVATE DV_TEST_AGENT="$<TARGET_FILE:dv_test_agent>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>"
-                                                  DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>")
-add_dependencies(dv_agent_tests dv_test_agent dv_clang davinci-clang)
+                                                  DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"
+                                                  DV_AGENT_BIN="$<TARGET_FILE:davinci-agent>")
+add_dependencies(dv_agent_tests dv_test_agent dv_clang davinci-clang davinci-node davinci-agent)
 add_test(NAME dv_agent_tests COMMAND dv_agent_tests)

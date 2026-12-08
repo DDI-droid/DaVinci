@@ -1,4 +1,4 @@
-// davinci-node: hosts a board, saves it continuously, and serves iPads over the development TCP link.
+// davinci-node: hosts a board, saves it continuously, serves iPads over the development TCP link and runs its agent code.
 #include <csignal>
 #include <chrono>
 #include <cstdio>
@@ -13,6 +13,10 @@
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
 
+#if DV_AGENT
+#include "agent/board_agent.hpp"
+#endif
+
 namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
@@ -24,6 +28,9 @@ struct Args {
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
+#if DV_AGENT
+    std::string agent = DV_AGENT_PROGRAM;
+#endif
 };
 
 Args parse(int argc, char** argv) {
@@ -41,8 +48,11 @@ Args parse(int argc, char** argv) {
         else if (k == "--port") a.port = uint16_t(std::stoi(next()));
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
+#if DV_AGENT
+        else if (k == "--agent") a.agent = next();
+#endif
         else {
-            std::fprintf(stderr, "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces]\n");
+            std::fprintf(stderr, "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces] [--agent PROGRAM]\n");
             std::exit(2);
         }
     }
@@ -57,7 +67,19 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
-    save::Loaded loaded = save::load(args.board);
+#if DV_AGENT
+    // The board's world sits in memory its agent process maps too.
+    std::string why;
+    auto shared = agent::SharedWorld::create(0, agent::WorldPlace{}, &why);
+    if (!shared) {
+        std::fprintf(stderr, "cannot place the board's world: %s\n", why.c_str());
+        return 1;
+    }
+    auto make_world = [&] { return shared->make_world(); };
+#else
+    auto make_world = [] { return World::create(0); };
+#endif
+    save::Loaded loaded = save::load(args.board, make_world);
     if (!loaded.error.empty()) {
         std::fprintf(stderr, "cannot load the board in %s: %s\n", args.board.c_str(), loaded.error.c_str());
         return 1;
@@ -67,7 +89,7 @@ int main(int argc, char** argv) {
     uint64_t board_id = loaded.board_id;
     bool fresh = !world;
     if (!world) {
-        world = World::create(0);
+        world = make_world();
         std::random_device rd;
         board_id = (uint64_t(rd()) << 32) ^ rd();
         std::printf("new board %016llx in %s\n", (unsigned long long)board_id, args.board.c_str());
@@ -96,6 +118,15 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot listen on port %u\n", args.port);
         return 1;
     }
+#if DV_AGENT
+    agent::HostSettings agent_settings;
+    agent_settings.program = args.agent;
+    auto board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, agent_settings, &why);
+    if (!board_agent) {
+        std::fprintf(stderr, "%s\n", why.c_str());
+        return 1;
+    }
+#endif
     std::printf("listening on %s:%u, %.0f steps a second, run %016llx\n", args.all_interfaces ? "0.0.0.0" : "127.0.0.1", listener->port(), double(rate()),
                 (unsigned long long)server.run_id());
     std::fflush(stdout);
@@ -103,6 +134,9 @@ int main(int argc, char** argv) {
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
         while (auto link = listener->accept()) server.attach(std::move(link));
+#if DV_AGENT
+        board_agent->poll();
+#endif
         world->step();
         float hz = std::max(1.0f, rate());
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));

@@ -15,6 +15,10 @@ else()
   message(STATUS "Node renderer not built: Vulkan found=${Vulkan_FOUND}, Slang found=${slang_FOUND} (set DV_SLANG_DIR)")
 endif()
 
+# With agent code, the node runs each board's agent process and serves the Clang CLI.
 if(DV_BUILD_AGENT)
   add_subdirectory(agent)
+  target_link_libraries(davinci-node PRIVATE dv_agent)
+  target_compile_definitions(davinci-node PRIVATE DV_AGENT=1 DV_AGENT_PROGRAM="$<TARGET_FILE:davinci-agent>")
+  add_dependencies(davinci-node davinci-agent davinci-clang)
 endif()

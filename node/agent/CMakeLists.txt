@@ -17,6 +17,7 @@ set(DV_CLANG_RESOURCE_DIR "${DV_LLVM_LIBDIR}/clang/${DV_LLVM_MAJOR}")
 add_library(dv_agent STATIC
   agent_process.cpp
   agent_runtime.cpp
+  board_agent.cpp
   cli_server.cpp
   commands.cpp
   compile_service.cpp
