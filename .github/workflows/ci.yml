@@ -98,7 +98,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
-        run: cmake --build build --target dv_gpu_tests
+        run: cmake --build build --target dv_gpu_tests dv-shaderc
       - name: GPU tests on lavapipe
         env:
           DV_REQUIRE_GPU: "1"
@@ -108,3 +108,45 @@ jobs:
           export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
           dpkg-query -W mesa-vulkan-drivers vulkan-validationlayers
           ./build/tests/dv_gpu_tests
+      - name: Metal source for the test shaders, both ways
+        if: matrix.vector_width == '256'
+        run: |
+          for f in shaders/test/*.slang; do
+            ./build/node/dv-shaderc "$f" msl/spirv-cross -I shaders
+            name=$(basename "$f" .slang)
+            mkdir -p msl/slang-direct
+            "$RUNNER_TEMP/slang/bin/slangc" "$f" -I shaders -target metal -o "msl/slang-direct/$name.metal"
+          done
+          ls -R msl
+      - name: Keep the Metal source
+        if: matrix.vector_width == '256'
+        uses: actions/upload-artifact@v4
+        with:
+          name: metal-source
+          path: msl
+
+  # Apple's Metal compiler checks the Metal source the node makes for the iPad (SPIRV-Cross from the validated SPIR-V)
+  # for iOS and macOS. Slang's own Metal output is compiled alongside for comparison and does not fail the job.
+  metal-source:
+    needs: gpu
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: metal-source
+          path: msl
+      - name: SPIRV-Cross output, for iOS and macOS
+        run: |
+          for f in msl/spirv-cross/*.metal; do
+            echo "== $f"
+            xcrun -sdk iphoneos metal -std=metal3.0 -c "$f" -o /dev/null
+            xcrun -sdk macosx metal -std=metal3.0 -c "$f" -o /dev/null
+          done
+      - name: Slang's own Metal output, for comparison
+        continue-on-error: true
+        run: |
+          for f in msl/slang-direct/*.metal; do
+            echo "== $f"
+            xcrun -sdk iphoneos metal -std=metal3.0 -c "$f" -o /dev/null
+          done
