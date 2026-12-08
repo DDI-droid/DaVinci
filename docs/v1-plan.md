@@ -149,6 +149,25 @@ Decided 2026-12-08 and written into the doc:
 - Deferred to the next version (decided by the user 2026-12-08; doc rev 196, Deferred), with the DaVinci process
   and connection layer, not the library: settings and policies in the board (sync timing and save settings as
   board components); "an iPad joined" as an event (the "viewer joined" observer stands until then).
+  In v1 the snapshot frequency, save rate and move deadline are node settings; StepRate is already read from the
+  board element (root); SyncRules' drop-all is superseded by the Access-based stale handling (Writes and events).
+- Doc consistency audit of rev 196 (scratchpad/review/doc-consistency.md, 47 findings), wording-only fixes applied
+  in doc rev 197-288: rows 22 and 24 limited to agent-made or opened elements; reshaping converted per owner
+  (row 15, step 5); a node-rendered game has no live sync; one name, "the board's agent process", with the
+  harness outside sending C++ through the Clang CLI (Q13, tables); the authority number rises only when the owner
+  changes; Q7 settled in rows 22 and 25; "only visible correction while a touch lasts", apart from prediction's
+  smoothed resets; Open questions point to what is still open and Deferred; "hold" kept for interactions only
+  ("has loaded", "keeps", "carries", "controls" elsewhere); stream and sync terms per Fixed parameter 10; "user"
+  becomes "iPad"; one "board step"; "at rest" defined (no hold active); built store's CI numbers in the store
+  paragraph, prototype table labelled; "(being measured)" and scenario 12's "Measuring" removed; joins already go
+  out under the frame budget; Q11 and measurements: GPU on Kaggle and the node machine, never the laptop; owner
+  writes made offline can be refused on return; dropped writes reported as notice events; deferred settings are
+  node settings in v1; a recomputed component is changed by an event the owner's code applies or by moving
+  ownership; one meaning of "event"; "the DaVinci process and connection layer" defined; added: memory comes
+  back after a peak (method by survey) and the per-platform address reserve (1 TB node, 8 GB iOS, entitlement).
+  Held for the user (not applied): erasing, scenario 4 HUD remapping, undo, hold grants and disconnect, custom
+  interactions predicting before I6, take versus move and the "take ownership" right, events outside Access,
+  deleting elements one doesn't own, which iPad id Access lists.
 - State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
@@ -235,8 +254,9 @@ world columns that mark changes; one-line comments; step rate set by code; place
 board id; video component; ink per the design; node opens the library; saving off the step thread; payload files
 removed when nothing kept refers to them; layout mismatch converts by field name or reports, never aborts.
 
-Done (sync, 2026-12-08): one writer per element (explicit writes by a non-owner become requests); every request
-answered (results name id ranges for merged Sets); the node's held requests are saved elements; an offline iPad
+Done (sync, 2026-12-08; built against doc rev 164 and since superseded: the design is now one writer per
+component, and requests are replaced by routed writes plus events): one writer per element (explicit writes by a
+non-owner become requests); every request answered (results name id ranges for merged Sets); the node's held requests are saved elements; an offline iPad
 persists its unacknowledged batches and meta; audiences and overrides keyed by viewer id; arrival order through a
 receive thread; write-batch sequence numbers (skip replays, Release waits for the last batch); live sync policy;
 capabilities in Hello; takes and moves (competing takes become requests to the new owner); LogicOn moves
@@ -285,6 +305,7 @@ Done (review of c22bd79, 2026-12-08; doc rev 153):
 - Transient is gone: presence is LiveSync + NotSaved + the library's Presence, which the board's home takes back
   and deletes once its owner disconnects; a take or move of an absent owner's element completes from the node's copy.
 - StepRate and SyncRules are read from the root (framework `Root`); live intervals follow it on both ends.
+  (SyncRules' drop-all is superseded by the Access-based stale handling, decided 2026-12-08.)
 - Shared code: live frames, live gaps, payload prefix, resume and serve, the hash backstop, one tree walk for
   snapshot and catch-up. Every size is a Timing setting. Client state is in named structs.
 
@@ -390,7 +411,8 @@ Open:
   shrinks. About 320 MB stays resident after a 10M-element board is cleared: column ranges keep their committed
   pages, the id table shrinks only as changes come, record pages and free slots stay. The doc says nothing about
   it. Design question: whether and when the store returns memory (decommit range tails past the live rows, fold
-  record pages, shrink the id table eagerly), and what that may cost a step.
+  record pages, shrink the id table eagerly), and what that may cost a step. Decided by the user 2026-12-08:
+  memory comes back after a peak (in the doc, rev 288, store paragraph); the method is chosen by a survey.
 - Bounds of a growing element (found by the ink measurements): a stroke being drawn writes its Placement every
   step to widen its bounds, about 4.7 KB per stroke on the wire and in the journal, more than its outline. General,
   not ink-specific: any element whose bounds grow each step pays it. Candidates: the per-component save rate and
@@ -418,7 +440,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Text: fallback between fonts, Noto fonts for scripts Inter lacks, colour emoji. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
-- [ ] **M9 Agent code.** The world in shared memory; one harness child process per board; the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
+- [ ] **M9 Agent code.** The world in shared memory; one agent process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
 - [ ] **M10 DaVinciProcess.** Launch specs; cgroup and pidfd supervision; pause and resume through the freezer; environment, preload and channel primitives; a wlroots compositor per app (xdg-shell, keyboard, pointer, relative pointer and locking, tablet-v2 pen, text-input-v3, dmabuf and shm buffers, Xwayland); app frames into M8 surfaces; input from M7; gamepads through uhid; the Vulkan hook layer rewritten.
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
@@ -447,8 +469,8 @@ frame, so a noisy machine affects both equally. On the laptop (memory under pres
 | Sparse attach and detach of 10k | 6.8× |
 
 Those numbers were taken with a three-hop page table (device, then page, then record), 2.5× the prototype's flat
-array. Lookup now follows the design: two hops, a dense table per device indexed by counter, with memory of fully dead
-id ranges released. Still to measure on the node: the new lookup against the prototype, sparse membership bits so
+array. Lookup then followed the earlier design: two hops, a dense table per device indexed by counter, with memory of
+fully dead id ranges released (superseded by slots plus one id-to-slot table, see Decided and Measurements). Still to measure on the node: the new lookup against the prototype, sparse membership bits so
 attach skips the index miss, and dropping the per-element sparse count. The microbenchmark (`bench/ecs/store_micro.cpp`) showed the v1 store ahead of the prototype on reads when the
 machine was quiet, so the node numbers decide.
 

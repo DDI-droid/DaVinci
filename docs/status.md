@@ -4,9 +4,10 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-Nothing right now. (Memory comes back after a huge board is cleared: **you said yes**, 2026-12-08. It will be surveyed, then built.)
+Nine design questions from the doc audit are coming to you next: erasing (who deletes, partial erase), HUD remapping against input bypassing agent code, undo, where hold grants are recorded and holds on disconnect, custom interactions before iPad agent code, take versus move, events and Access, deleting elements you don't own, and which iPad id Access lists. (Memory comes back after a huge board is cleared: **you said yes**, 2026-12-08; now in the doc, the method will be surveyed, then built.)
 
 ## Things you need to know
+- **Doc audit:** an independent check of the whole doc found 47 issues. Every wording fix that follows your decisions is applied (doc rev 288): one name for the board's agent process, "iPad" instead of "user", one "board step", "hold" only for interactions, the built store's real numbers, and the address reserve per platform. The nine questions above wait for you.
 - **Access:** approved and in the doc (rev 163).
   - Access is a component any element can carry. An element without one uses its nearest ancestor element's Access, and enforced Access overrides everything below it.
   - Defaults: an element's owner can do anything to it, every iPad can add elements to the board, and the node can do everything.
