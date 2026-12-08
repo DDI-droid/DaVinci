@@ -1,4 +1,6 @@
-add_library(dv_harfbuzz STATIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/harfbuzz.cc)
+# HarfBuzz, with its GPU encoders for glyph outlines and colour glyphs (hb-gpu), which share harfbuzz.cc's static data.
+set(DV_HB_SRC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src)
+add_library(dv_harfbuzz STATIC ${DV_HB_SRC}/harfbuzz.cc ${DV_HB_SRC}/hb-gpu.cc ${DV_HB_SRC}/hb-gpu-draw.cc ${DV_HB_SRC}/hb-gpu-paint.cc)
 target_include_directories(dv_harfbuzz SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src)
 target_compile_options(dv_harfbuzz PRIVATE -w)
 
@@ -51,6 +53,8 @@ add_library(dv_core STATIC
   src/lib/vendor_impl.cpp
   src/render/description.cpp
   src/render/shader.cpp
+  src/render/colour.cpp
+  src/render/payload_view.cpp
   src/render/renderer.cpp
   src/render/world_data.cpp
 )

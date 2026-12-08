@@ -9,7 +9,6 @@ namespace dv::render {
 
 namespace {
 
-constexpr const char* kBytesView = "bytes";
 constexpr uint64_t kWorldDataAlign = 16;
 constexpr uint64_t kInitialUpload = 64 << 10;
 
@@ -110,8 +109,9 @@ bool drawn_before(int32_t layer_a, Id a, int32_t layer_b, Id b) { return layer_a
 Renderer::Renderer(World& w, Device& d) : w_(w), d_(d) {}
 
 Renderer::~Renderer() {
-    for (auto* m : {&pipelines_, &samplers_, &constants_, &payload_buffers_, &persistent_})
+    for (auto* m : {&pipelines_, &samplers_, &constants_, &persistent_})
         for (auto& [key, k] : *m) d_.destroy(k.handle);
+    for (auto& [key, g] : payload_data_) d_.destroy(g.kept.handle);
     for (const Pooled& p : pool_) d_.destroy(p.handle);
     if (upload_buffer_) d_.destroy(upload_buffer_);
 }
@@ -193,6 +193,17 @@ DeviceHandle Renderer::kept(std::map<std::string, Kept>& in, const std::string& 
     return it->second.handle;
 }
 
+void Renderer::sweep_payloads() {
+    for (auto it = payload_data_.begin(); it != payload_data_.end();) {
+        if (rendering_ - it->second.kept.used > kKeepRenderings) {
+            d_.destroy(it->second.kept.handle);
+            it = payload_data_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void Renderer::sweep(std::map<std::string, Kept>& in) {
     for (auto it = in.begin(); it != in.end();) {
         if (rendering_ - it->second.used > kKeepRenderings) {
@@ -233,7 +244,67 @@ DeviceHandle Renderer::zeroed_texture(const TextureInfo& info) {
     return h;
 }
 
-bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, std::string& error) {
+// The payload a component field names, through a view, made into GPU data once per payload, view and usage.
+bool Renderer::bind_payload(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error) {
+    const PayloadView* view = views_.find(r.world.view);
+    if (!view) {
+        error = "this device has no payload view " + r.world.view;
+        return false;
+    }
+    const Store& s = w_.store();
+    TypeId t = s.find_type(r.world.type);
+    const void* v = t == kNoType ? nullptr : s.get(p.id, t);
+    const FieldInfo* f = v ? hash_field(s.type(t), r.world.field) : nullptr;
+    if (!f) {
+        error = "the element has no payload " + r.world.type + "." + r.world.field;
+        return false;
+    }
+    Hash128 h;
+    std::memcpy(&h, static_cast<const std::byte*>(v) + f->offset, sizeof(h));
+    std::string key = hex(h) + "/" + r.world.view + "/" + std::to_string(usage);
+    auto it = payload_data_.find(key);
+    if (it == payload_data_.end()) {
+        const std::vector<std::byte>* data = h ? w_.payloads().fetch(h, w_.step_number()) : nullptr;
+        if (!data) {
+            error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
+            return false;
+        }
+        GpuData gpu;
+        if (!(*view)(*data, gpu, error)) return false;
+        if (gpu.kind != r.kind) {
+            error = "payload view " + r.world.view + " does not make a " + (r.kind == Kind::Texture ? "texture" : "buffer");
+            return false;
+        }
+        it = payload_data_.emplace(key, upload_payload(gpu, usage)).first;
+    }
+    it->second.kept.used = rendering_;
+    Bound& b = p.bound[index];
+    b.handle = it->second.kept.handle;
+    b.size = it->second.size;
+    b.width = it->second.width;
+    b.height = it->second.height;
+    b.format = it->second.format;
+    return true;
+}
+
+Renderer::PayloadGpu Renderer::upload_payload(const GpuData& gpu, uint32_t usage) {
+    PayloadGpu out;
+    out.format = gpu.format;
+    if (gpu.kind == Kind::Texture) {
+        out.kept.handle = d_.create_texture({gpu.width, gpu.height, gpu.format, usage | kUseSampled});
+        d_.write_texture(out.kept.handle, gpu.bytes);
+        out.width = gpu.width;
+        out.height = gpu.height;
+        return out;
+    }
+    std::vector<std::byte> bytes = padded(gpu.bytes.data(), gpu.bytes.size());
+    out.size = bytes.size();
+    out.kept.handle = d_.create_buffer({bytes.size(), usage | kUseStorage | kUseUpload});
+    d_.write_buffer(out.kept.handle, 0, bytes);
+    return out;
+}
+
+bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error) {
     Bound& b = p.bound[index];
     auto stage = [&](std::vector<std::byte> bytes) {
         b.offset = upload(bytes);
@@ -263,35 +334,8 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, std::s
         stage(padded(v, s.type(t).size));
         return true;
     }
-    case Source::Payload: {
-        if (r.world.view != kBytesView) {
-            error = "this device has no payload view " + r.world.view;
-            return false;
-        }
-        const Store& s = w_.store();
-        TypeId t = s.find_type(r.world.type);
-        const void* v = t == kNoType ? nullptr : s.get(p.id, t);
-        const FieldInfo* f = v ? hash_field(s.type(t), r.world.field) : nullptr;
-        if (!f) {
-            error = "the element has no payload " + r.world.type + "." + r.world.field;
-            return false;
-        }
-        Hash128 h;
-        std::memcpy(&h, static_cast<const std::byte*>(v) + f->offset, sizeof(h));
-        const std::vector<std::byte>* data = h ? w_.payloads().fetch(h, w_.step_number()) : nullptr;
-        if (!data) {
-            error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
-            return false;
-        }
-        std::vector<std::byte> bytes = padded(data->data(), data->size());
-        b.size = bytes.size();
-        b.handle = kept(payload_buffers_, hex(h), [&] {
-            DeviceHandle buf = d_.create_buffer({bytes.size(), kUseStorage | kUseUpload});
-            d_.write_buffer(buf, 0, bytes);
-            return buf;
-        });
-        return true;
-    }
+    case Source::Payload:
+        return bind_payload(p, index, r, usage, error);
     case Source::Instances:
         error = "instances descriptions are drawn by the GPU scene, which is not built yet";
         return false;
@@ -326,7 +370,7 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
             b.height = is_world(r, Source::Target) ? height : extent(r.extent.height, r.extent.relative, height);
         }
         if (r.origin == Origin::World) {
-            if (!bind_world(p, i, r, error)) return false;
+            if (!bind_world(p, i, r, usage[i], error)) return false;
             continue;
         }
         std::string key = hex(p.hash) + "/" + r.name;
@@ -511,7 +555,8 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     result.drawn = uint32_t(ready.size());
 
     for (Pooled& p : pool_) p.busy = false;
-    for (auto* m : {&pipelines_, &samplers_, &constants_, &payload_buffers_, &persistent_}) sweep(*m);
+    for (auto* m : {&pipelines_, &samplers_, &constants_, &persistent_}) sweep(*m);
+    sweep_payloads();
     return result;
 }
 
