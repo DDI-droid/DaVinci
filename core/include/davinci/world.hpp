@@ -79,21 +79,30 @@ private:
 class World;
 class Payloads;
 
-// Who may write an element, for queries that write: its creator unless it carries Authority.
-struct Ownership {
-    uint16_t device = 0;
-    const Pool* authority = nullptr;
-    DV_INLINE bool owns(const Store& s, Id id, uint32_t slot) const {
-        if (authority) {
-            int32_t at = s.pool_index_at(*authority, slot);
-            if (at >= 0) {
-                uint16_t d;
-                std::memcpy(&d, authority->data + size_t(at) * authority->elem, sizeof(d));
-                return d == device;
-            }
-        }
-        return id.device() == device;
-    }
+// What Access grants; the node holds every right.
+enum class Right : uint8_t { Change, AddChild, Remove, Move, ChangeAccess };
+constexpr size_t kRights = 5;
+// Who holds a right: the element's owner, the iPads Access lists, every iPad.
+enum : uint8_t { kToOwner = 1, kToListed = 2, kToEveryone = 4 };
+// What a write routed to an element's owner does, or what a dropped one did.
+enum class WriteOp : uint8_t { Set, Remove, Destroy, Parent, Create, Event, Move };
+enum class DropReason : uint8_t { Refused, Gone, Cycle, Busy, Invalid };
+
+// On this device: it may change the element, so writing queries visit it. Local, never synced or saved.
+struct MayChange {};
+// On this device: it owns the element and writes it in place. Local, never synced or saved.
+struct Owned {};
+
+// A write, event or move this device may make but not apply itself; the sync layer takes it to the element's owner.
+struct Outgoing {
+    WriteOp op = WriteOp::Set;
+    Id target, parent;
+    TypeId type = kNoType;
+    uint16_t to = 0;
+    uint32_t written = 1;
+    uint64_t step = 0;
+    std::vector<Id> group;
+    std::vector<std::byte> value;
 };
 
 // A C++ type this world cannot bind gets a placeholder number of its own; reads find nothing and writes are reported.
@@ -114,35 +123,6 @@ struct Change {
 struct LoggedOp {
     StructOp op;
     Author author;
-};
-
-enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move };
-enum class Status : uint8_t { Applied, Refused, Gone };
-
-struct RequestResult {
-    Status status = Status::Applied;
-    uint64_t step = 0;
-};
-
-// Raised on the element when a write this device made as its owner arrived after authority moved and went to the new owner.
-struct WriteResult {
-    uint64_t step = 0;
-    TypeId type = kNoType;
-    ReqOp op = ReqOp::Set;
-    Status status = Status::Applied;
-    uint8_t pad[2] = {};
-};
-
-// A write this device may not make itself; it goes to the element's owner, who decides.
-struct Request {
-    uint64_t id = 0;
-    ReqOp op = ReqOp::Set;
-    Id target, parent;
-    TypeId type = kNoType;
-    uint16_t device = 0;
-    uint32_t number = 0;
-    uint32_t written = 1;
-    std::vector<std::byte> value;
 };
 
 namespace detail {
@@ -243,15 +223,16 @@ public:
     // Converts this device's values of an older layout to a newer one by field name; false if any cannot convert.
     bool convert_owned(TypeId from, TypeId to);
 
-    // Writes to an element this device does not own become requests to its owner and return the request id; else 0.
+    // No id when this device may not add children to the parent.
     Id create(Id parent = {});
     // Per-element calls take a Handle; an Id converts to one without a hint, and queries hand out handles with one.
-    uint64_t destroy(Handle h);
+    bool destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }
     Handle handle(Id id) const { return s_->handle(id); }
-    template <class T> uint64_t set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }
-    template <class T> uint64_t add(Handle h) { return set_raw(h, type<T>(), nullptr); }
-    template <class T> uint64_t remove(Handle h) { return remove_raw(h, type<T>()); }
+    // Applies if owned here, goes to the owner if Access allows, else false with nothing sent; untracked worlds apply all.
+    template <class T> bool set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }
+    template <class T> bool add(Handle h) { return set_raw(h, type<T>(), nullptr); }
+    template <class T> bool remove(Handle h) { return remove_raw(h, type<T>()); }
     template <class T> bool has(Handle h) { return s_->has(h, type<T>()); }
     template <class T> const T* get(Handle h) { return static_cast<const T*>(s_->get(h, type<T>())); }
     template <class T> std::optional<T> read(Handle h) {
@@ -259,29 +240,40 @@ public:
         return p ? std::optional<T>(*p) : std::nullopt;
     }
     template <class T> Mut<T> write(Handle h);
-    uint64_t set_raw(Handle h, TypeId t, const void* value);
-    uint64_t remove_raw(Handle h, TypeId t);
+    bool set_raw(Handle h, TypeId t, const void* value);
+    bool remove_raw(Handle h, TypeId t);
     void touch(Handle h, TypeId t);
+    // Needs the right to change h and to add children to the new parent.
     bool set_parent(Handle h, Handle parent);
+    // An event for the element's owner, ordered and lossless; it needs the right to change the element.
+    template <class E> bool send(Handle target, const E& e) { return send_raw(target, type<E>(), &e, sizeof(E)); }
+    bool send_raw(Handle target, TypeId t, const void* data, size_t size);
+    // The board step of the event being handled now.
+    uint64_t event_step() const { return event_step_; }
 
     // The device allowed to write the element: its Authority, else the device that created it.
     uint16_t owner(Handle h) { return owner_at(s_->slot_of(h), h.id); }
     bool owns(Handle h) { return owner(h) == device(); }
-    // Asks for authority over the element.
-    uint64_t take(Handle h);
-    // Hands an element this device owns to another device.
-    uint64_t move_to(Handle h, uint16_t device);
-    std::optional<RequestResult> result(uint64_t request) const;
-    // The request made by the last write this device could not make itself.
-    uint64_t last_request() const { return last_request_; }
-    Ownership ownership();
+    // Whether this device holds the right over the element, by its effective Access.
+    bool may(Handle h, Right r);
+    bool may_device(Handle h, Right r, uint16_t device);
+    // The element whose Access rules h, or none for the default.
+    Id access_source(Handle h);
+    // The board element, the root every parentless element sits under; none until it exists.
+    Id root_id();
+    // Moves the elements' computation, and so their ownership, to a device, all or none; needs the move right on each.
+    bool move_to(Handle h, uint16_t device) { return move_to(std::span<const Id>(&h.id, 1), device); }
+    bool move_to(std::span<const Id> ids, uint16_t device);
 
-    // For the sync layer: requests to send and their answers.
-    std::vector<Request> take_requests();
-    // Settles `last` and the Sets merged into it from `first`; an answer naming another target or op is a lost run's.
-    void settle(uint64_t first, uint64_t last, Status st, uint64_t step, Id target, ReqOp op);
-    uint64_t next_request() const { return next_request_; }
-    void resume_requests(uint64_t next) { next_request_ = std::max(next_request_, next); }
+    // For the sync layer: keeps the MayChange and Owned tags current and gates writes; off for a world on its own.
+    void track_access(bool on);
+    bool tracks_access() const { return access_on_; }
+    // An element handed to another device: no longer written here while the move completes.
+    void hand_off(Id id, bool on);
+    // Recomputes the tags of elements whose Access, parent or owner changed; not while a query iterates.
+    void refresh_access();
+    // Writes, events and moves to send to owners, in the order code made them.
+    std::vector<Outgoing> take_outgoing();
     Id parent(Handle h) const { return s_->parent(h); }
     Kids kids(Handle h) const { return s_->kids(h); }
     template <class F> void children(Handle h, F&& f) const { s_->children(h, std::forward<F>(f)); }
@@ -382,13 +374,10 @@ private:
         TypeId type;
         uint32_t size;
         Id id;
+        uint64_t step;
     };
-
-    struct Outstanding {
-        Id target;
-        TypeId type;
-        ReqOp op;
-    };
+    // How this device may treat an element: write it in place, route the write to its owner, or neither.
+    enum class Gate : uint8_t { Here, Route, Refuse };
 
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
@@ -396,12 +385,18 @@ private:
     bool dead(TypeId t) const { return t < s_->types.n && (s_->types[t].flags & kTypeDead); }
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
-    TypeId authority_type();
-    bool may_write(Handle h, TypeId t) { return may_write_at(s_->slot_of(h), h.id, t); }
-    bool may_write_at(uint32_t slot, Id id, TypeId t);
+    void bind_access_types();
+    bool is_node() const { return s_->device == 0 && !follows_registry_; }
     uint16_t owner_at(uint32_t slot, Id id);
-    Request& queue_request(ReqOp op, Id target, TypeId type, Id parent = {}, uint16_t device = 0);
-    Request& pending_set(Id id, TypeId t);
+    bool owned_at(uint32_t slot, Id id);
+    Right right_for(TypeId t) const;
+    Gate gate(Handle h, Right r);
+    Gate type_gate(Handle h, TypeId t);
+    bool synced_type(TypeId t) const;
+    void mark_access(Id id, bool subtree);
+    void note_access(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    Outgoing& route(WriteOp op, Id target, TypeId type);
+    Outgoing& routed_set(Id id, TypeId t);
     void apply_commands();
     void dispatch_observers();
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
@@ -432,15 +427,18 @@ private:
     bool follows_registry_ = false;
     Author author_;
 
-    std::deque<Request> requests_;
-    std::map<std::pair<uint64_t, TypeId>, size_t> pending_sets_;
-    std::map<uint64_t, Outstanding> outstanding_;
-    std::unordered_map<uint64_t, RequestResult> results_;
-    uint64_t next_request_ = 1, last_request_ = 0;
-    TypeId t_auth_ = kNoType;
-    size_t auth_checked_ = 0;
+    std::deque<Outgoing> outgoing_;
+    std::map<std::pair<uint64_t, TypeId>, size_t> routed_sets_;
+    bool access_on_ = false;
+    // Elements whose tags may be stale, with whether their subtree is too.
+    std::unordered_map<uint64_t, uint8_t> access_marked_;
+    std::unordered_set<uint64_t> handed_off_;
+    TypeId t_auth_ = kNoType, t_access_ = kNoType, t_root_ = kNoType, t_may_ = kNoType, t_owned_ = kNoType;
+    size_t access_types_seen_ = 0;
+    uint64_t event_step_ = 0;
     uint64_t scratch_bits_[1] = {}, scratch_summary_[1] = {};
     uint32_t scratch_any_ = 0;
+    std::vector<std::byte> discard_;
 };
 
 template <class T> TypeDesc describe_default() {

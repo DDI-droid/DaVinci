@@ -97,10 +97,26 @@ struct LiveSync {
 // Marks the board's root, which holds the board's settings.
 struct Root {};
 
-// Board rules code sets on the root: writes made under an old authority number are dropped instead of requested.
-struct SyncRules {
-    uint8_t drop_stale_writes = 0;
-    uint8_t pad[7] = {};
+// Who may change an element: the nearest Access up the tree applies, unless an enforced one above it does; the highest enforced wins.
+struct Access {
+    // Per Right, who holds it: the element's owner, the listed iPads, every iPad, in any mix.
+    uint8_t grants[kRights] = {kToOwner, kToOwner, kToOwner, kToOwner, kToOwner};
+    uint8_t enforced = 0;
+    uint8_t pad[2] = {};
+    // Device numbers on the board, a sorted list payload.
+    Hash128 listed;
+};
+
+// Raised on the writer, by its element, when a write, event or move it made was dropped instead of applied.
+struct WriteDropped {
+    Id target;
+    // The writer's numbered message, or its write batch for a write it made as owner.
+    uint64_t write = 0;
+    TypeId type = kNoType;
+    WriteOp op = WriteOp::Set;
+    DropReason reason = DropReason::Refused;
+    uint8_t batch = 0;
+    uint8_t pad = 0;
 };
 
 // Raised on the viewer element once this device has joined the board and holds what it should.
@@ -134,6 +150,19 @@ inline Authority authority_of(World& w, Id id) {
     if (const Authority* a = w.get<Authority>(id)) return *a;
     return Authority{id.device(), 0, 0};
 }
+
+// The board element's default: an element's owner may do everything to it, and every iPad may add child elements.
+Access default_access();
+// Access giving these rights to every iPad on top of the default, such as where the agent's elements go.
+Access open_access(std::initializer_list<Right> rights);
+// A sorted list of device numbers, for Access::listed.
+Hash128 device_list(World& w, std::span<const uint16_t> devices);
+// The element whose Access governs id: the highest enforced one above it or on it, else the nearest; parentless
+// elements sit under the board's root. None means the default.
+Id access_source(World& w, Id id);
+Access effective_access(World& w, Id id);
+// Whether device holds right over id; the node always does.
+bool may(World& w, Id id, Right right, uint16_t device);
 
 // A sorted, deduplicated list of 64-bit values stored as a payload; none for an empty list.
 Hash128 sorted_list(World& w, std::vector<uint64_t> values);
@@ -172,8 +201,11 @@ DV_SPARSE(dv::OverrideOf)
 DV_FIELDS(dv::LiveSync, rate_hz, precision, types, viewers, viewers_mode, pad)
 DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types, viewers)
 DV_SPARSE(dv::LiveSync)
-DV_FIELDS(dv::SyncRules, drop_stale_writes, pad)
-DV_SPARSE(dv::SyncRules)
+DV_FIELDS(dv::Access, grants, enforced, pad, listed)
+DV_DELIVERY(dv::Access, ::dv::Delivery::Pushed, listed)
+DV_SPARSE(dv::Access)
+DV_FIELDS(dv::WriteDropped, target, write, type, op, reason, batch, pad)
+DV_SPARSE(dv::WriteDropped)
 DV_FIELDS(dv::BoardJoined, step)
 DV_LOCAL(dv::BoardJoined)
 DV_TAG(dv::Root)
