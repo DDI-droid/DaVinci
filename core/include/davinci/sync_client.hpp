@@ -88,6 +88,13 @@ private:
         std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted;
         Assembly downloads;
     };
+    // An element's changes held back, in order, until the pushed payloads they name are here.
+    struct Waiting {
+        std::vector<std::pair<Msg, std::vector<std::byte>>> ops;
+        std::vector<uint64_t> steps;
+        std::vector<std::byte> live;
+        std::unordered_set<Hash128, Hash128Hash> missing;
+    };
 
     void step_begin();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
@@ -117,8 +124,22 @@ private:
     bool accept(Id id) const;
     bool decided_before(uint16_t requester, uint64_t req, uint64_t digest, Status& st) const;
     bool adopt_authority(Id id, const Reader& element);
-    void apply_remote(Msg kind, Reader& r);
+    void apply_remote(Msg kind, Reader& r, uint64_t step);
     void apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live);
+    void apply_live(Reader& r);
+    using Missing = std::unordered_set<Hash128, Hash128Hash>;
+    using HeldElements = std::unordered_map<uint64_t, Missing>;
+    bool held_here(Hash128 h);
+    void note_missing(TypeId t, const std::vector<std::byte>& value, Missing& missing);
+    void note_missing_in(Reader r, uint32_t count, Missing& missing);
+    bool waits(Id id);
+    Id change_target(Msg kind, const std::vector<std::byte>& op, Missing* missing);
+    HeldElements held_in(const std::vector<std::pair<Msg, std::vector<std::byte>>>& ops);
+    bool hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step, const HeldElements& held);
+    void expect(Waiting& wt, const Missing& missing);
+    bool hold_back_live(Id id, Reader frame);
+    bool hold_back_element(Id id, Reader element);
+    void release_waiting(const std::function<bool(Hash128)>& here);
     void apply_hide(Reader& r);
     void drop(Id id);
     void strip_to_placement(Id id);
@@ -174,6 +195,7 @@ private:
     std::vector<Id> holders_;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     std::unordered_map<uint64_t, Authority> moved_;
+    std::unordered_map<uint64_t, Waiting> waiting_;
     ValueSteps value_steps_;
     SendQueue state_q_, live_q_;
     ListCache lists_;

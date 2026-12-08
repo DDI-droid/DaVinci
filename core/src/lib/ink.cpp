@@ -621,15 +621,12 @@ void end(World& w, Id stroke) {
 
 namespace {
 
-// The unsettled end after the held sealed blocks; points those blocks already have are skipped.
+// The unsettled end, only after exactly the sealed blocks it follows; with any other held, the sealed part is drawn alone.
 void attach_end(pack::Lanes& lanes, const Unsettled& u) {
+    if (lanes[kLeft].size() != u.left || lanes[kRight].size() != u.right) return;
     pack::Lanes end;
     if (u.size > kEndBytes || !pack::unpack({reinterpret_cast<const std::byte*>(u.bytes), u.size}, end)) return;
-    uint32_t base[2] = {u.left, u.right};
-    for (uint32_t side = 0; side < 2; ++side) {
-        size_t skip = std::min(end[side].size(), lanes[side].size() > base[side] ? lanes[side].size() - base[side] : size_t(0));
-        lanes[side].insert(lanes[side].end(), end[side].begin() + long(skip), end[side].end());
-    }
+    for (uint32_t side : {kLeft, kRight}) lanes[side].insert(lanes[side].end(), end[side].begin(), end[side].end());
     lanes[kBefore] = std::move(end[kBefore]);
     lanes[kAfter] = std::move(end[kAfter]);
 }

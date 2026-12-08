@@ -223,20 +223,32 @@ TEST_CASE("ink: the shaping system can be replaced on one board; unshaped sample
 
 namespace {
 
-// Passes a link's traffic through and counts what it carries.
+// Passes a link's traffic through and counts payload bytes; while `hold` is set, payload chunks wait, as on a backed-up link.
 class Counting : public sync::Link {
 public:
     explicit Counting(std::unique_ptr<sync::Link> l) : l_(std::move(l)) {}
     bool send(const std::byte* p, size_t n) override {
         bytes += n;
         pending_.insert(pending_.end(), p, p + n);
-        sync::each_frame(pending_, [&](sync::Msg kind, Reader& r) {
-            if (kind != sync::Msg::BlobChunk) return;
-            for (int i = 0; i < 6; ++i) r.u64();
-            blob_bytes += r.bytes().second;
+        std::vector<std::byte> now;
+        sync::each_raw_frame(pending_, [&](const std::byte* f, size_t m) {
+            bool chunk = sync::Msg(uint8_t(f[4])) == sync::Msg::BlobChunk;
+            if (chunk) {
+                Reader r(f + 5, m - 5);
+                for (int i = 0; i < 6; ++i) r.u64();
+                blob_bytes += r.bytes().second;
+            }
+            if (chunk && hold) held_.emplace_back(f, f + m);
+            else now.insert(now.end(), f, f + m);
         });
-        return l_->send(p, n);
+        return now.empty() || l_->send(now.data(), now.size());
     }
+    void release() {
+        hold = false;
+        for (auto& f : held_) l_->send(f.data(), f.size());
+        held_.clear();
+    }
+    bool hold = false;
     void recv(std::vector<std::byte>& into) override { l_->recv(into); }
     bool up() const override { return l_->up(); }
     void close() override { l_->close(); }
@@ -248,6 +260,7 @@ public:
 private:
     std::unique_ptr<sync::Link> l_;
     std::vector<std::byte> pending_;
+    std::vector<std::vector<std::byte>> held_;
 };
 
 struct ScratchDir {
@@ -347,6 +360,52 @@ TEST_CASE("ink: another iPad gets settled blocks as payload extensions and the e
     CHECK(same(done, ink::outline(*t.a.w, once)));
 }
 
+TEST_CASE("ink: a viewer whose payloads are late keeps drawing an earlier state of the stroke, never a mix, then takes the finished one whole") {
+    Trio t(5);
+    std::vector<ink::Sample> pts = pen(300);
+    Id s = ink::begin(*t.a.w, ink::Brush{}, ink::Pen{}, Placement{}, t.node.root);
+    std::vector<std::vector<Vec2>> drawn;
+    auto seen_before = [&](const std::vector<Vec2>& v) { return std::any_of(drawn.begin(), drawn.end(), [&](const auto& d) { return same(d, v); }); };
+    size_t i = 0;
+    for (; i < 60; i += 6) {
+        ink::add(*t.a.w, s, part(pts, i, 6));
+        t.run(1);
+        drawn.push_back(ink::outline(*t.a.w, s));
+    }
+    t.b.down->hold = true;
+    size_t steps = 0, held_steps = 0;
+    for (; i < 240; i += 6) {
+        ink::add(*t.a.w, s, part(pts, i, 6));
+        t.run(1);
+        drawn.push_back(ink::outline(*t.a.w, s));
+        std::vector<Vec2> there = ink::outline(*t.b.w, s);
+        ++steps;
+        held_steps += !same(there, drawn.back());
+        CHECK(seen_before(there));
+    }
+    CHECK(held_steps > steps / 2);
+    t.b.down->release();
+    t.run(2);
+    CHECK(same(ink::outline(*t.b.w, s), ink::outline(*t.a.w, s)));
+
+    ink::add(*t.a.w, s, part(pts, 240, 60));
+    t.run(3);
+    std::vector<Vec2> before = ink::outline(*t.b.w, s);
+    REQUIRE(same(before, ink::outline(*t.a.w, s)));
+    t.b.down->hold = true;
+    ink::end(*t.a.w, s);
+    for (int k = 0; k < 10; ++k) {
+        t.run(1);
+        CHECK(same(ink::outline(*t.b.w, s), before));
+        CHECK(t.b.w->get<ink::Stroke>(s)->complete == 0);
+    }
+    t.b.down->release();
+    t.run(2);
+    CHECK(t.b.w->get<ink::Stroke>(s)->complete == 1);
+    CHECK(!t.b.w->has<ink::Unsettled>(s));
+    CHECK(same(ink::outline(*t.b.w, s), ink::outline(*t.a.w, s)));
+}
+
 TEST_CASE("ink: pen samples reach the node and are saved there; another iPad gets them only when it asks") {
     ScratchDir dir;
     Trio t(4);
@@ -407,6 +466,29 @@ TEST_CASE("ink: a stroke still draws from its sealed blocks without its unsettle
     b.w->set(s, bad);
     CHECK(same(ink::outline(*b.w, s), sealed_only));
     b.w->remove<ink::Unsettled>(s);
+    CHECK(same(ink::outline(*b.w, s), sealed_only));
+}
+
+TEST_CASE("ink: an unsettled end is drawn only after the sealed blocks it follows; with older blocks held the sealed part is drawn alone") {
+    Board b;
+    std::vector<ink::Sample> pts = pen(300);
+    Id s = ink::begin(*b.w, ink::Brush{});
+    size_t i = 0;
+    for (; b.w->get<ink::Stroke>(s)->noutline < 2 * ink::pack::kBlock; i += 6) {
+        ink::add(*b.w, s, part(pts, i, 6));
+        b.w->step();
+    }
+    ink::Stroke older = *b.w->get<ink::Stroke>(s);
+    for (; b.w->get<ink::Stroke>(s)->noutline < older.noutline + 2 * ink::pack::kBlock; i += 6) {
+        ink::add(*b.w, s, part(pts, i, 6));
+        b.w->step();
+    }
+    ink::Unsettled newer_end = *b.w->get<ink::Unsettled>(s);
+    b.w->set(s, older);
+    b.w->remove<ink::Unsettled>(s);
+    std::vector<Vec2> sealed_only = ink::outline(*b.w, s);
+    REQUIRE(sealed_only.size() == older.noutline);
+    b.w->set(s, newer_end);
     CHECK(same(ink::outline(*b.w, s), sealed_only));
 }
 

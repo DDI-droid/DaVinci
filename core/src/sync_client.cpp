@@ -268,12 +268,19 @@ void Client::handle(Msg kind, Reader& r) {
     case Msg::Parent:
     case Msg::Set:
     case Msg::Remove:
-    case Msg::Hide:
+    case Msg::Hide: {
+        size_t n = r.left();
+        const std::byte* p = r.raw(n);
+        std::vector<std::pair<Msg, std::vector<std::byte>>> one{{kind, std::vector<std::byte>(p, p + n)}};
+        const std::vector<std::byte>& op = one[0].second;
+        if (hold_back(kind, op, session_.applied, held_in(one))) return;
+        Reader body(op);
         w_.set_author(kFromNode);
-        apply_remote(kind, r);
+        apply_remote(kind, body, session_.applied);
         w_.collect(kFromNode);
         w_.set_author(Author{});
         return;
+    }
     case Msg::Live: return on_live(r);
     case Msg::Reliable: return on_reliable(r);
     case Msg::Ack: return on_ack(r);
@@ -357,9 +364,11 @@ void Client::on_step_end(Reader& r) {
     wire_.in_step = false;
     set_applied(label);
     w_.set_author(kFromNode);
+    HeldElements held = held_in(wire_.step_ops);
     for (auto& [k, bytes] : wire_.step_ops) {
+        if (hold_back(k, bytes, label, held)) continue;
         Reader pr(bytes);
-        apply_remote(k, pr);
+        apply_remote(k, pr, label);
     }
     wire_.step_ops.clear();
     release_holders();
@@ -452,11 +461,170 @@ void Client::on_ack(Reader& r) {
 
 // Latest values between steps; per component, one older than what is held is dropped.
 void Client::on_live(Reader& r) {
+    Reader frame = r;
     LiveHeader h = read_live(r);
     if (r.failed() || !s_.alive(h.id) || owner_of(h.id) == s_.device || anchors_.has(h.id)) return;
-    mark_dirty(h.id);
+    if (hold_back_live(h.id, frame)) return;
     w_.set_author(kFromNode);
+    apply_live(frame);
+    w_.collect(kFromNode);
+    w_.set_author(Author{});
+}
+
+void Client::apply_live(Reader& r) {
+    LiveHeader h = read_live(r);
+    if (r.failed() || !s_.alive(h.id)) return;
+    mark_dirty(h.id);
     for (uint32_t i = 0; i < h.count && !r.failed(); ++i) apply_value(h.id, s_.from_wire(r.u32()), r, h.step, true);
+}
+
+// A payload in memory, or kept on this device's disk.
+bool Client::held_here(Hash128 h) {
+    if (w_.payloads().get(h)) return true;
+    std::vector<std::byte> data;
+    if (!local_backing_ || !local_backing_(h, data) || content_hash(data.data(), data.size()) != h) return false;
+    w_.payloads().put(data.data(), data.size(), w_.step_number());
+    return true;
+}
+
+// Pushed payloads a value names that are not here yet.
+void Client::note_missing(TypeId t, const std::vector<std::byte>& value, Missing& missing) {
+    if (t >= s_.meta.n || value.size() != s_.meta[t].size) return;
+    for_each_payload(s_.type(t), value.data(), [&](Hash128 h, Delivery d) {
+        if (d == Delivery::Pushed && !held_here(h)) missing.insert(h);
+    });
+}
+
+// The same for a run of encoded components: wire type, then packed value.
+void Client::note_missing_in(Reader r, uint32_t count, Missing& missing) {
+    for (uint32_t i = 0; i < count && !r.failed(); ++i) {
+        TypeId t = s_.from_wire(r.u32());
+        std::vector<std::byte> value;
+        if (t >= s_.meta.n || !unpack_value(r, s_.meta[t].size, value)) return;
+        note_missing(t, value, missing);
+    }
+}
+
+bool Client::waits(Id id) {
+    auto it = waiting_.find(id.v);
+    if (it == waiting_.end()) return false;
+    if (s_.alive(id)) return true;
+    waiting_.erase(it);
+    return false;
+}
+
+// The element a node change is about, adding the pushed payloads a value names that are not here.
+Id Client::change_target(Msg kind, const std::vector<std::byte>& op, Missing* missing) {
+    if (kind == Msg::Joined) return Id{};
+    Reader r(op);
+    if (kind == Msg::Hide) r.u8();
+    Id id = r.id();
+    if (kind != Msg::Set || !missing) return id;
+    TypeId t = s_.from_wire(r.u32());
+    r.u32();
+    std::vector<std::byte> value;
+    if (t < s_.meta.n && unpack_value(r, s_.meta[t].size, value)) note_missing(t, value, *missing);
+    return id;
+}
+
+// Elements whose changes in these ops name a pushed payload not here; all their changes in the ops wait together.
+Client::HeldElements Client::held_in(const std::vector<std::pair<Msg, std::vector<std::byte>>>& ops) {
+    HeldElements held;
+    for (const auto& [kind, op] : ops) {
+        Missing missing;
+        Id id = change_target(kind, op, &missing);
+        if (!missing.empty() && s_.alive(id) && owner_of(id) != s_.device) held[id.v].merge(missing);
+    }
+    return held;
+}
+
+// A node change waits with its element's held-back ones; a delete, re-create or hide replaces them.
+bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step, const HeldElements& held) {
+    Id id = change_target(kind, op, nullptr);
+    if (!id) return false;
+    bool queued = waits(id);
+    if (kind != Msg::Set && kind != Msg::Remove && kind != Msg::Parent) {
+        waiting_.erase(id.v);
+        return false;
+    }
+    auto it = held.find(id.v);
+    if (!queued && it == held.end()) return false;
+    Waiting& wt = waiting_[id.v];
+    if (it != held.end()) expect(wt, it->second);
+    wt.ops.push_back({kind, op});
+    wt.steps.push_back(step);
+    return true;
+}
+
+void Client::expect(Waiting& wt, const Missing& missing) {
+    for (Hash128 h : missing) {
+        wt.missing.insert(h);
+        payloads_.wanted.emplace(h, steps_);
+    }
+}
+
+// A whole element from the node, as the hash backstop resends it, waits like any change to an element held back.
+bool Client::hold_back_element(Id id, Reader element) {
+    if (!s_.alive(id) || owner_of(id) == s_.device) return false;
+    Reader end = element;
+    skip_element(end);
+    size_t n = element.left() - end.left();
+    const std::byte* p = element.raw(n);
+    Missing missing;
+    if (!waits(id)) {
+        Reader r(p, n);
+        r.id();
+        r.id();
+        uint32_t count = r.u32();
+        note_missing_in(r, count, missing);
+        if (missing.empty()) return false;
+    }
+    Waiting& wt = waiting_[id.v];
+    expect(wt, missing);
+    wt.ops.push_back({Msg::Create, std::vector<std::byte>(p, p + n)});
+    wt.steps.push_back(session_.applied);
+    wt.live.clear();
+    return true;
+}
+
+// A live frame waits as the newest for an element held back, or holds the element back when it names a pushed payload not here.
+bool Client::hold_back_live(Id id, Reader frame) {
+    size_t n = frame.left();
+    const std::byte* p = frame.raw(n);
+    Missing missing;
+    if (!waits(id)) {
+        Reader r(p, n);
+        LiveHeader h = read_live(r);
+        note_missing_in(r, h.count, missing);
+        if (missing.empty()) return false;
+    }
+    Waiting& wt = waiting_[id.v];
+    expect(wt, missing);
+    wt.live.assign(p, p + n);
+    return true;
+}
+
+// Elements whose held-back changes no longer name a missing payload take them, in order.
+void Client::release_waiting(const std::function<bool(Hash128)>& here) {
+    std::vector<uint64_t> ready;
+    for (auto& [v, wt] : waiting_) {
+        std::erase_if(wt.missing, here);
+        if (wt.missing.empty()) ready.push_back(v);
+    }
+    if (ready.empty()) return;
+    w_.set_author(kFromNode);
+    for (uint64_t v : ready) {
+        Waiting wt = std::move(waiting_[v]);
+        waiting_.erase(v);
+        for (size_t i = 0; i < wt.ops.size(); ++i) {
+            Reader r(wt.ops[i].second);
+            apply_remote(wt.ops[i].first, r, wt.steps[i]);
+        }
+        if (wt.live.empty()) continue;
+        Reader r(wt.live);
+        apply_live(r);
+    }
+    release_holders();
     w_.collect(kFromNode);
     w_.set_author(Author{});
 }
@@ -616,6 +784,10 @@ void Client::on_bucket_data(Reader& r) {
             skip_element(r);
             continue;
         }
+        if (!anchor && hold_back_element(id, r)) {
+            skip_element(r);
+            continue;
+        }
         bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
         apply_element(w_, r, true);
         if (fresh) index_.add(id);
@@ -707,10 +879,12 @@ void Client::on_blob_chunk(Reader& r) {
     if (!payloads_.downloads.add(r, w_.payloads(), session_.applied, timing_, done)) return;
     payloads_.wanted.erase(done);
     payloads_.known.insert(done);
+    release_waiting([&](Hash128 h) { return h == done; });
 }
 
 // Wants the node could not answer yet are asked again when nothing has arrived for a while.
 void Client::retry_wants() {
+    release_waiting([&](Hash128 h) { return held_here(h); });
     for (auto it = payloads_.wanted.begin(); it != payloads_.wanted.end();) {
         if (w_.payloads().get(it->first)) {
             it = payloads_.wanted.erase(it);
@@ -753,7 +927,7 @@ bool Client::adopt_authority(Id id, const Reader& element) {
 }
 
 // A node copy of an element this iPad owns is applied only when it names another owner.
-void Client::apply_remote(Msg kind, Reader& r) {
+void Client::apply_remote(Msg kind, Reader& r, uint64_t step) {
     if (kind == Msg::Hide) return apply_hide(r);
     if (kind == Msg::Joined) return on_joined(r);
     if (kind == Msg::Create) {
@@ -793,7 +967,7 @@ void Client::apply_remote(Msg kind, Reader& r) {
         if (t == t_auth_) moved_.erase(id.v);
         return;
     }
-    apply_value(id, t, r, session_.applied, false);
+    apply_value(id, t, r, step, false);
 }
 
 // A hide never deletes here: the element goes, or stays as a placement while this iPad's own elements sit under it.
@@ -819,6 +993,7 @@ void Client::apply_hide(Reader& r) {
 // An element the node no longer has goes; children here stay without a parent, as they do on the node.
 void Client::drop(Id id) {
     if (s_.alive(id)) s_.destroy(id);
+    waiting_.erase(id.v);
     moved_.erase(id.v);
     value_steps_.forget(id);
     anchors_.set(id, false);
