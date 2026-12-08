@@ -40,9 +40,12 @@ if(DV_BUILD_COMPOSITOR)
   target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
 endif()
 
-# Agent code: the board's agent process and the Clang CLI (needs LLVM 18).
+# With agent code, the node runs each board's agent process and serves the Clang CLI.
 if(DV_BUILD_AGENT)
   add_subdirectory(agent)
+  target_link_libraries(davinci-node PRIVATE dv_agent)
+  target_compile_definitions(davinci-node PRIVATE DV_AGENT=1 DV_AGENT_PROGRAM="$<TARGET_FILE:davinci-agent>")
+  add_dependencies(davinci-node davinci-agent davinci-clang)
 endif()
 
 # The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.
