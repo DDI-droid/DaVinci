@@ -78,12 +78,45 @@ Decided 2026-12-08 and written into the doc:
     edit path uses the same effective rule; the node re-checks every incoming write. (Unity Netcode's local write
     check and GhostOwnerIsLocal/Simulate tags.) This also answers the ownership filtering cost item: the tag
     gives a per-table filter.
-  - Takes: an allowed take starts at once on the device; the node arbitrates, first to arrive wins; a take holds
-    ownership for the whole gesture; two takes within one round trip leave the later one snapping back, the only
-    live case with a visible correction.
+  - Takes move an element's computation, at rest, when agent code decides (superseded for manipulation by holds,
+    see Interactions below; the snap-back rule now applies to hold claims).
   - Requests shrink to two uses: edits where Access lets an iPad ask the owner, who stays in charge; and timing
     leftovers (offline edits, writes in flight across an ownership or Access change). Offline changes are
     re-checked against the current Access on arrival. Stale writes go on this same request path.
+- Interactions (approved by the user 2026-12-08, "lock it in"; doc rev 182, new "Interactions" section after
+  Input, plus consistency fixes across the doc). Survey: scratchpad survey-interactions.md, sections 0-8.
+  - Four layers: affordances are ordinary components (Draggable, Resizable, Rotatable, Erasable...) with settings
+    (axes, limits, snapping, where the response runs, the components a hold may write), synced and saved under
+    Access, added by agent code through Clang; recognizers are the existing input routing and gesture arena on
+    each iPad; the interaction in progress is a hold plus phase events (began, changed, ended, cancelled,
+    refused); the result is ordinary component writes as one undoable change. Resize and rotate are a drag on a
+    handle element whose response writes its parent; erase is a one-touch hold per element hit; text editing is a
+    long hold.
+  - A hold is not ownership: Authority = who computes and writes; a hold = who is manipulating now. Holds are a
+    Holds component on the iPad's own viewer element, written only by that iPad, never saved. One writer per
+    component at any moment: a hold writes only the components its affordance lists (Placement for drag, resize,
+    rotate); the owner writes the rest, and its writes to held components wait until release unless agent code
+    cancels the hold. At release the owner's queued writes are rebased onto the holder's final values, never
+    replayed. Constraints (limits, snapping) are data the holder checks locally; the owner never corrects at
+    release. Undo of a held interaction reverts only what the hold wrote. While a hold lasts, anything the owner
+    derives from Placement (child layout, the rendered frame) lags by one round trip. Precedents: SpatialOS
+    per-component write access, Unity Netcode per-variable writer, Photon input vs state authority, RDP RemoteApp.
+  - Claims: at touch-down, usually answered within the touch slop; the node arbitrates, first to arrive wins; the
+    loser's local motion glides back (the only live visible correction). Ownership moves only by handoff at rest,
+    when the computation should move (agent code decides); iPad-to-iPad handoffs go through the node. Remote
+    motion is shown through a short buffer keyed by step.
+  - Node-rendered elements: the iPad moves the element's streamed surface locally every frame; for resize and
+    rotate it reprojects the last frame until one tagged at or after the latest Placement's step arrives.
+  - Defaults: agent-made elements sit under an element whose Access lets every iPad change them; an iPad's own
+    elements stay protected; agent code can change either. Built-in interactions run locally on the iPad; custom
+    ones run on the node with the iPad predicting, until agent code runs on the iPad (I6). Nothing is drawn by
+    default (no outlines, held marks or remote cursors); the refused event is there for later feedback.
+  - Locks are enforced Access; only an iPad with the change-Access right removes one.
+  - Doc consistency fixes (rev 182): one writer per component (Where things run, Speed, Writes); authority
+    sentence; Access "take ownership" clarified and agent-made default; touching node-simulated content and Q3 now
+    use a hold, not a handoff; node-home take sentences; scenario 22; several-iPads rows 24 and 26, mechanism 5,
+    the closing paragraph and Q16; presence not drawn by default.
+  - Still held for the user, not written: requests for agent code with reasons; settings in the board.
 - State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
