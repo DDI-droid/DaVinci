@@ -604,6 +604,23 @@ TEST_CASE("save: a record naming a payload collection dropped waits until it is 
     }
 }
 
+TEST_CASE("save: a saver's first snapshot is written only once the payloads it names are durable") {
+    // Room for the snapshot but not for the payload it names.
+    constexpr size_t kSnapshotRoom = 16384;
+    PackDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    w->component<packtest::Shape>(Storage::Table);
+    std::vector<std::byte> big = bytes_of(size_t(64) << 10, 80);
+    w->set(w->create(), packtest::Shape{w->payloads().put(big.data(), big.size(), w->step_number())});
+    {
+        FileSizeCap cap(kSnapshotRoom);
+        save::Saver saver(*w, dir.path, 51);
+        CHECK(!saver.saving());
+    }
+    save::Loaded l = save::load(dir.path, size_t(1) << 30);
+    CHECK(!l.world);
+}
+
 TEST_CASE("packs: a million strokes' payloads fit in a handful of files") {
     PackDir dir;
     constexpr size_t kStrokes = 1000000;

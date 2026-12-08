@@ -148,9 +148,8 @@ Author get_author(Reader& r) {
     return a;
 }
 
-// Writes a snapshot of every element `keep` accepts, ancestors before descendants, and collects the hashes it refers to.
-bool write_snapshot(const Store& s, const std::string& dir, uint64_t board, uint64_t step, const std::function<bool(Id)>& keep,
-                    std::vector<Hash128>& refs) {
+// A snapshot of every element `keep` accepts, ancestors before descendants, and the hashes it refers to.
+std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t step, const std::function<bool(Id)>& keep, std::vector<Hash128>& refs) {
     Writer out;
     out.u32(kSnapMagic);
     out.u32(kVersion);
@@ -178,7 +177,11 @@ bool write_snapshot(const Store& s, const std::string& dir, uint64_t board, uint
         for (TypeId t : saved_types_of(s, id)) for_each_hash(s, id, t, [&](Hash128 h) { refs.push_back(h); });
     }
     std::memcpy(out.buf().data() + count_at, &n, sizeof(n));
-    return write_file(snap_path(dir, step), out.buf().data(), out.size());
+    return std::move(out.buf());
+}
+
+bool write_snapshot(const std::string& dir, uint64_t step, const std::vector<std::byte>& bytes) {
+    return write_file(snap_path(dir, step), bytes.data(), bytes.size());
 }
 
 bool parse_record(Reader& r, Record& rec) {
@@ -794,7 +797,7 @@ struct Saver::Disk {
             }
             Loaded l = load_until(dir, step, [] { return World::create(0); });
             std::vector<Hash128> refs;
-            if (l.world && l.step == step && !write_snapshot(l.world->store(), dir, board, step, nullptr, refs)) {
+            if (l.world && l.step == step && !write_snapshot(dir, step, encode_snapshot(l.world->store(), board, step, nullptr, refs))) {
                 fail("cannot write a snapshot", errno);
             } else if (l.world && l.step == step) {
                 std::vector<uint64_t> snaps = snapshots_in(dir);
@@ -861,11 +864,15 @@ void Saver::continue_history(bool crashed) {
         types_written_ = s.type_count();
         revision_written_ = s.registry_revision;
         std::vector<Hash128> refs;
-        if (!write_snapshot(s, dir_, board_, s.step, [this](Id id) { return saved_element(id); }, refs)) disk_->fail("cannot write a snapshot", errno);
+        std::vector<std::byte> snapshot = encode_snapshot(s, board_, s.step, [this](Id id) { return saved_element(id); }, refs);
+        // The payloads it names are made durable first.
         for (Hash128 h : refs) store_payload(h);
         for (Disk::Job& j : disk_->jobs) disk_->run_job(j);
         disk_->jobs.clear();
         disk_->enqueued = disk_->done = 0;
+        if (!disk_->halted() && !disk_->packs->sync()) disk_->fail("cannot flush the payload packs", disk_->packs->error);
+        if (disk_->halted()) return;
+        if (!write_snapshot(dir_, s.step, snapshot)) return disk_->fail("cannot write a snapshot", errno);
     }
     for (uint64_t start : journals_in(dir_)) {
         std::string path = journal_path(dir_, start);
