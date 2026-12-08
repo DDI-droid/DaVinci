@@ -3,23 +3,26 @@
 #include <hb.h>
 
 #include "davinci/payloads.hpp"
+#include "text_layout.hpp"
 
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 
 namespace dv::text {
 
 namespace {
 
 // HarfBuzz objects per font payload, one shaping font per weight, kept for the life of the process.
-struct Font {
+struct Loaded {
     std::vector<std::byte> data;
     hb_blob_t* blob = nullptr;
     hb_face_t* face = nullptr;
     std::map<float, hb_font_t*> by_weight;
     unsigned upem = 1000;
-    ~Font() {
+    ~Loaded() {
         for (auto& [weight, font] : by_weight) hb_font_destroy(font);
         if (face) hb_face_destroy(face);
         if (blob) hb_blob_destroy(blob);
@@ -27,9 +30,9 @@ struct Font {
 };
 
 std::mutex g_fonts_mu;
-std::map<std::pair<uint64_t, uint64_t>, std::unique_ptr<Font>> g_fonts;
+std::map<std::pair<uint64_t, uint64_t>, std::unique_ptr<Loaded>> g_fonts;
 
-hb_font_t* at_weight(Font& f, float weight) {
+hb_font_t* at_weight(Loaded& f, float weight) {
     std::lock_guard<std::mutex> g(g_fonts_mu);
     auto it = f.by_weight.find(weight);
     if (it != f.by_weight.end()) return it->second;
@@ -43,21 +46,101 @@ hb_font_t* at_weight(Font& f, float weight) {
     return font;
 }
 
-Font* font_for(Payloads& p, Hash128 h) {
+Loaded* font_for(Payloads& p, Hash128 h) {
     std::lock_guard<std::mutex> g(g_fonts_mu);
     auto key = std::make_pair(h.lo, h.hi);
     auto it = g_fonts.find(key);
     if (it != g_fonts.end()) return it->second.get();
     const auto* data = p.fetch(h);
     if (!data || data->empty()) return nullptr;
-    auto f = std::make_unique<Font>();
+    auto f = std::make_unique<Loaded>();
     f->data = *data;
     f->blob = hb_blob_create(reinterpret_cast<const char*>(f->data.data()), unsigned(f->data.size()), HB_MEMORY_MODE_READONLY, nullptr, nullptr);
     f->face = hb_face_create(f->blob, 0);
     f->upem = hb_face_get_upem(f->face);
-    Font* out = f.get();
+    Loaded* out = f.get();
     g_fonts.emplace(key, std::move(f));
     return out;
+}
+
+// The layout payload: this header, then its fonts, lines, runs and glyphs.
+struct Header {
+    uint32_t format, nfonts, nlines, nruns, nglyphs;
+};
+constexpr uint32_t kFormat = 1;
+
+// Entries are stored field by field with no padding, so equal layouts are equal bytes.
+template <class T> constexpr size_t kBytes = sizeof(T);
+template <> constexpr size_t kBytes<Font> = sizeof(Hash128) + sizeof(float);
+static_assert(sizeof(Header) == 5 * sizeof(uint32_t) && sizeof(Line) == 3 * sizeof(float) + 4 * sizeof(uint32_t));
+static_assert(sizeof(Run) == sizeof(float) + 6 * sizeof(uint32_t) && sizeof(Glyph) == 2 * sizeof(float) + 3 * sizeof(uint32_t));
+
+template <class T> void put(std::vector<std::byte>& out, const T& v) {
+    const auto* b = reinterpret_cast<const std::byte*>(&v);
+    out.insert(out.end(), b, b + sizeof(T));
+}
+
+void put(std::vector<std::byte>& out, const Font& f) {
+    put(out, f.payload);
+    put(out, f.weight);
+}
+
+template <class T> T get(const std::byte*& p) {
+    T v;
+    std::memcpy(&v, p, sizeof(T));
+    p += sizeof(T);
+    return v;
+}
+
+template <> Font get<Font>(const std::byte*& p) {
+    Font f{};
+    f.payload = get<Hash128>(p);
+    f.weight = get<float>(p);
+    return f;
+}
+
+template <class T> void put_all(std::vector<std::byte>& out, const std::vector<T>& v) {
+    for (const T& e : v) put(out, e);
+}
+
+template <class T> void get_all(const std::byte*& p, std::vector<T>& v, uint32_t n) {
+    v.resize(n);
+    for (T& e : v) e = get<T>(p);
+}
+
+std::vector<std::byte> pack(const GlyphRuns& g) {
+    std::vector<std::byte> out;
+    put(out, Header{kFormat, uint32_t(g.fonts.size()), uint32_t(g.lines.size()), uint32_t(g.runs.size()), uint32_t(g.glyphs.size())});
+    put_all(out, g.fonts);
+    put_all(out, g.lines);
+    put_all(out, g.runs);
+    put_all(out, g.glyphs);
+    return out;
+}
+
+// Every line's runs, every run's glyphs and every glyph's font lie inside the payload; it may come from a peer.
+bool consistent(const GlyphRuns& g) {
+    for (const Line& l : g.lines)
+        if (uint64_t(l.first) + l.count > g.runs.size()) return false;
+    for (const Run& r : g.runs)
+        if (uint64_t(r.first) + r.count > g.glyphs.size()) return false;
+    for (const Glyph& gl : g.glyphs)
+        if (gl.font >= g.fonts.size()) return false;
+    return true;
+}
+
+bool unpack(std::span<const std::byte> in, GlyphRuns& g) {
+    if (in.size() < sizeof(Header)) return false;
+    const std::byte* p = in.data();
+    const Header h = get<Header>(p);
+    const uint64_t size = sizeof(Header) + uint64_t(h.nfonts) * kBytes<Font> + uint64_t(h.nlines) * kBytes<Line> +
+                          uint64_t(h.nruns) * kBytes<Run> + uint64_t(h.nglyphs) * kBytes<Glyph>;
+    if (h.format != kFormat || in.size() != size) return false;
+    get_all(p, g.fonts, h.nfonts);
+    get_all(p, g.lines, h.nlines);
+    get_all(p, g.runs, h.nruns);
+    get_all(p, g.glyphs, h.nglyphs);
+    return consistent(g);
 }
 
 } // namespace
@@ -104,87 +187,22 @@ std::string get_text(World& w, Id id) {
     return data ? std::string(reinterpret_cast<const char*>(data->data()), data->size()) : std::string{};
 }
 
-// Paragraphs split at newlines; lines wrap greedily after spaces once they pass max_width.
 bool layout(World& w, Id id) {
     std::optional<Text> t = w.read<Text>(id);
     if (!t) return false;
-    Font* f = font_for(w.payloads(), t->font);
+    Loaded* f = font_for(w.payloads(), t->font);
     std::string str = get_text(w, id);
     if (!f || (t->nbytes && str.empty())) return false;
-    const float scale = t->style.size / float(f->upem);
-    hb_font_t* font = at_weight(*f, t->style.weight);
-    hb_font_extents_t ext{};
-    hb_font_get_h_extents(font, &ext);
-    const float ascent = float(ext.ascender) * scale;
-    const float line_h = float(ext.ascender - ext.descender + ext.line_gap) * scale * t->style.line_spacing;
-    std::vector<Glyph> out;
-    float width = 0;
-    int line = 0;
-    hb_buffer_t* buf = hb_buffer_create();
-    auto finish_line = [&](size_t from, float line_w) {
-        float shift = 0;
-        float box = t->style.max_width > 0 ? t->style.max_width : 0;
-        if (t->style.align == Align::Center) shift = (box - line_w) / 2;
-        else if (t->style.align == Align::Right) shift = box - line_w;
-        if (box > 0 && shift != 0)
-            for (size_t i = from; i < out.size(); ++i) out[i].x += shift;
-        width = std::max(width, line_w);
-        ++line;
-    };
-    size_t start = 0;
-    while (start <= str.size()) {
-        size_t nl = str.find('\n', start);
-        size_t end = nl == std::string::npos ? str.size() : nl;
-        hb_buffer_reset(buf);
-        hb_buffer_add_utf8(buf, str.data(), int(str.size()), unsigned(start), int(end - start));
-        hb_buffer_guess_segment_properties(buf);
-        hb_shape(font, buf, nullptr, 0);
-        unsigned n = 0;
-        hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
-        hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &n);
-        size_t line_start = out.size();
-        float x = 0, break_x = 0;
-        size_t break_at = 0;
-        for (unsigned i = 0; i < n; ++i) {
-            float adv = float(pos[i].x_advance) * scale;
-            bool space = info[i].cluster < str.size() && (str[info[i].cluster] == ' ' || str[info[i].cluster] == '\t');
-            if (t->style.max_width > 0 && !space && x + adv > t->style.max_width && break_at > line_start) {
-                float moved = break_x;
-                std::vector<Glyph> rest(out.begin() + long(break_at), out.end());
-                out.resize(break_at);
-                finish_line(line_start, moved);
-                line_start = out.size();
-                float base = ascent + float(line) * line_h;
-                float first = rest.empty() ? 0 : rest.front().x;
-                for (Glyph g : rest) {
-                    g.x -= first;
-                    g.y = base;
-                    out.push_back(g);
-                }
-                x -= first;
-                break_at = line_start;
-                break_x = 0;
-            }
-            float base = ascent + float(line) * line_h;
-            out.push_back({info[i].codepoint, x + float(pos[i].x_offset) * scale, base - float(pos[i].y_offset) * scale, info[i].cluster});
-            x += adv;
-            if (space) {
-                break_at = out.size();
-                break_x = x - adv;
-            }
-        }
-        finish_line(line_start, x);
-        if (nl == std::string::npos) break;
-        start = nl + 1;
-    }
-    hb_buffer_destroy(buf);
-    t->layout = w.payloads().put(out.data(), out.size() * sizeof(Glyph), w.step_number());
-    t->nglyphs = uint32_t(out.size());
-    t->extent = {t->style.max_width > 0 ? t->style.max_width : width, float(line) * line_h};
+    const ShapingFont font{at_weight(*f, t->style.weight), t->font, f->upem};
+    const std::vector<std::byte> bytes = pack(lay_out(str, font, t->style, t->extent));
+    t->layout = w.payloads().put(bytes.data(), bytes.size(), w.step_number());
     t->laid_out = t->version;
+    t->layout_version = kLayoutVersion;
     w.set(id, *t);
     return true;
 }
+
+bool needs_layout(const Text& t) { return t.laid_out != t.version || t.layout_version < kOldestReadableLayout; }
 
 bool bounds(World& w, Id id, Bounds& out) {
     const Text* t = w.get<Text>(id);
@@ -193,14 +211,12 @@ bool bounds(World& w, Id id, Bounds& out) {
     return true;
 }
 
-std::vector<Glyph> glyphs(World& w, Id id) {
+GlyphRuns glyph_runs(World& w, Id id) {
     const Text* t = w.get<Text>(id);
-    std::vector<Glyph> out;
+    GlyphRuns out;
     if (!t) return out;
     const auto* data = w.payloads().fetch(t->layout);
-    if (!data) return out;
-    out.resize(data->size() / sizeof(Glyph));
-    std::memcpy(out.data(), data->data(), out.size() * sizeof(Glyph));
+    if (!data || !unpack(*data, out)) return {};
     return out;
 }
 

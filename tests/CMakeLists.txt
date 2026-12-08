@@ -18,6 +18,7 @@ add_executable(dv_tests
   simulation_test.cpp
   steady_test.cpp
   store_test.cpp
+  text_test.cpp
   world_test.cpp
 )
 target_link_libraries(dv_tests PRIVATE dv_core dv_doctest dv_warnings)

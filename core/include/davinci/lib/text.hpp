@@ -1,25 +1,35 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 
-// Text: its owner lays it out and stores the positioned glyphs; fonts, strings and layouts are payloads.
+// Text: its owner lays it out and stores the glyph runs; fonts, strings and layouts are payloads.
 namespace dv::text {
 
-enum class Align : uint32_t { Left = 0, Center = 1, Right = 2 };
+// The layout engine's version; each laid-out text records the one that produced it.
+inline constexpr uint32_t kLayoutVersion = 2;
+// Stored layouts from this version on are read and drawn as stored; older ones are laid out again by their owner.
+inline constexpr uint32_t kOldestReadableLayout = 2;
+
+// Start and End follow each paragraph's direction.
+enum class Align : uint32_t { Left = 0, Center = 1, Right = 2, Start = 3, End = 4 };
+// Auto takes each paragraph's direction from its first strong character (UAX #9 P2, P3).
+enum class Direction : uint32_t { Auto = 0, LeftToRight = 1, RightToLeft = 2 };
 
 struct Style {
     float size = 16;
     // Wrap width in board units; 0 means no wrapping.
     float max_width = 0;
     Vec4 color{0, 0, 0, 1};
-    Align align = Align::Left;
+    Align align = Align::Start;
     // Line spacing as a multiple of the font's own; 1 is the font's spacing.
     float line_spacing = 1;
     // Weight on a variable font's wght axis (400 regular, 700 bold); 0 keeps the font's default.
     float weight = 0;
+    Direction direction = Direction::Auto;
 };
 
 struct Text {
@@ -27,18 +37,53 @@ struct Text {
     Hash128 font;
     Hash128 layout;
     uint32_t nbytes = 0;
-    uint32_t nglyphs = 0;
     Style style;
     Vec2 extent;
     uint32_t version = 0;
     uint32_t laid_out = 0;
+    uint32_t layout_version = 0;
 };
 
-// One entry of a layout payload: glyph id in the font and its pen position (baseline, y down) in board units.
+// A font glyphs are drawn from: its payload, at a weight on its wght axis (0 keeps the font's default).
+struct Font {
+    Hash128 payload;
+    float weight;
+};
+
+// A glyph: its id in its font, its pen position on the baseline (y down) in board units, the byte its cluster starts at,
+// and its font's index in the layout's fonts.
 struct Glyph {
     uint32_t id;
     float x, y;
     uint32_t cluster;
+    uint32_t font;
+};
+
+// Glyphs of one size, script and direction, in visual order, for bytes [start, end) of the string.
+struct Run {
+    float size;
+    // ISO 15924 tag, as HarfBuzz names scripts.
+    uint32_t script;
+    // Bidi embedding level; odd is right to left.
+    uint32_t level;
+    uint32_t first, count;
+    uint32_t start, end;
+};
+
+// A line: its runs left to right, its baseline, and where what it shows starts and how wide it is; trailing spaces hang past it.
+struct Line {
+    float baseline;
+    float left, width;
+    uint32_t first, count;
+    uint32_t start, end;
+};
+
+// A laid-out text as the renderer draws it, element-local and y down.
+struct GlyphRuns {
+    std::vector<Font> fonts;
+    std::vector<Line> lines;
+    std::vector<Run> runs;
+    std::vector<Glyph> glyphs;
 };
 
 void register_types(World& w);
@@ -50,11 +95,15 @@ void set_style(World& w, Id id, const Style& style);
 std::string get_text(World& w, Id id);
 // Lays the text out and stores it; the library does this for changed elements this device owns.
 bool layout(World& w, Id id);
-std::vector<Glyph> glyphs(World& w, Id id);
+// Its text or style changed since it was laid out, or its stored layout is older than this build reads.
+bool needs_layout(const Text& t);
+// The stored layout; empty while it has not arrived or when it does not check out.
+GlyphRuns glyph_runs(World& w, Id id);
 // The box its layout covers.
 bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::text
 
-DV_FIELDS(dv::text::Style, size, max_width, color, align, line_spacing, weight)
-DV_FIELDS(dv::text::Text, utf8, font, layout, nbytes, nglyphs, style, extent, version, laid_out)
+DV_FIELDS(dv::text::Style, size, max_width, color, align, line_spacing, weight, direction)
+DV_FIELDS(dv::text::Text, utf8, font, layout, nbytes, style, extent, version, laid_out, layout_version)
+DV_DELIVERY(dv::text::Text, ::dv::Delivery::Pushed, layout)

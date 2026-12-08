@@ -166,7 +166,7 @@ Id Library::open() {
         std::vector<Id> stale;
         for (uint64_t v : text_dirty_) {
             const text::Text* t = w.get<text::Text>(Id(v));
-            if (t && t->laid_out != t->version && authority_of(w, Id(v)).device == w.device()) stale.push_back(Id(v));
+            if (t && text::needs_layout(*t) && authority_of(w, Id(v)).device == w.device()) stale.push_back(Id(v));
         }
         text_dirty_.clear();
         for (Id id : stale)

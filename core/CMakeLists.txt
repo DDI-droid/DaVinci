@@ -2,6 +2,26 @@ add_library(dv_harfbuzz STATIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/ha
 target_include_directories(dv_harfbuzz SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src)
 target_compile_options(dv_harfbuzz PRIVATE -w)
 
+# Bidi levels and script runs (UAX #9, UAX #24).
+add_library(dv_sheenbidi STATIC ${PROJECT_SOURCE_DIR}/third_party/sheenbidi/Source/SheenBidi.c)
+target_include_directories(dv_sheenbidi SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/sheenbidi/Headers)
+target_compile_definitions(dv_sheenbidi PRIVATE SB_CONFIG_UNITY)
+target_compile_options(dv_sheenbidi PRIVATE -w)
+
+# Line breaking (UAX #14).
+set(DV_UNIBREAK ${PROJECT_SOURCE_DIR}/third_party/libunibreak/src)
+add_library(dv_unibreak STATIC
+  ${DV_UNIBREAK}/unibreakbase.c
+  ${DV_UNIBREAK}/unibreakdef.c
+  ${DV_UNIBREAK}/linebreak.c
+  ${DV_UNIBREAK}/linebreakdata.c
+  ${DV_UNIBREAK}/linebreakdef.c
+  ${DV_UNIBREAK}/eastasianwidthdef.c
+  ${DV_UNIBREAK}/emojidef.c
+)
+target_include_directories(dv_unibreak SYSTEM PUBLIC ${DV_UNIBREAK})
+target_compile_options(dv_unibreak PRIVATE -w)
+
 add_library(dv_core STATIC
   src/arena.cpp
   src/bulk.cpp
@@ -26,11 +46,12 @@ add_library(dv_core STATIC
   src/lib/picking.cpp
   src/lib/routing.cpp
   src/lib/text.cpp
+  src/lib/text_layout.cpp
   src/lib/vendor_impl.cpp
   src/render/description.cpp
   src/render/shader.cpp
 )
 target_include_directories(dv_core PUBLIC include)
 target_include_directories(dv_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb ${PROJECT_SOURCE_DIR}/third_party/cgltf)
-target_link_libraries(dv_core PUBLIC dv_xxhash PRIVATE dv_harfbuzz dv_warnings)
+target_link_libraries(dv_core PUBLIC dv_xxhash PRIVATE dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
 set_source_files_properties(src/lib/vendor_impl.cpp PROPERTIES COMPILE_OPTIONS -w)

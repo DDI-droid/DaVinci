@@ -4,9 +4,8 @@
 
 #include <cmath>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 
+#include "assets.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
@@ -26,14 +25,6 @@ std::vector<Vec3> wavy(int n) {
     std::vector<Vec3> pts;
     for (int i = 0; i < n; ++i) pts.push_back({float(i) * 3.0f, std::sin(float(i) * 0.2f) * 20.0f, 0.4f + 0.3f * std::sin(float(i) * 0.05f)});
     return pts;
-}
-
-std::vector<std::byte> read_asset(const char* name) {
-    std::ifstream f(std::string(DV_ASSETS_DIR) + "/" + name, std::ios::binary);
-    std::vector<char> c((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(c.size());
-    std::memcpy(out.data(), c.data(), c.size());
-    return out;
 }
 
 struct Board {
@@ -741,7 +732,7 @@ TEST_CASE("text: laid out once by its owner when it changes, wrapped and aligned
     REQUIRE(!font.empty());
     Hash128 f = text::add_font(*b.w, font.data(), font.size());
     Id t = text::create(*b.w, "Hello DaVinci", f, text::Style{20}, Placement{}, b.root);
-    std::vector<text::Glyph> g = text::glyphs(*b.w, t);
+    std::vector<text::Glyph> g = text::glyph_runs(*b.w, t).glyphs;
     REQUIRE(g.size() == 13);
     CHECK(g[1].x > g[0].x);
     CHECK(b.w->get<text::Text>(t)->extent.x > 50);
@@ -750,20 +741,20 @@ TEST_CASE("text: laid out once by its owner when it changes, wrapped and aligned
     narrow.align = text::Align::Center;
     text::set_style(*b.w, t, narrow);
     b.w->step();
-    std::vector<text::Glyph> w2 = text::glyphs(*b.w, t);
+    std::vector<text::Glyph> w2 = text::glyph_runs(*b.w, t).glyphs;
     REQUIRE(w2.size() == 13);
     CHECK(w2.back().y > w2.front().y);
     CHECK(w2.front().x > 0);
     CHECK(text::get_text(*b.w, t) == "Hello DaVinci");
     text::set_text(*b.w, t, "Hi");
     b.w->step();
-    CHECK(text::glyphs(*b.w, t).size() == 2);
+    CHECK(text::glyph_runs(*b.w, t).glyphs.size() == 2);
     b.w->system("late edit", [&](World& w) {
         if (text::get_text(w, t) == "Hi") text::set_text(w, t, "Hey");
     });
     b.w->step();
     b.w->step();
-    CHECK(text::glyphs(*b.w, t).size() == 3);
+    CHECK(text::glyph_runs(*b.w, t).glyphs.size() == 3);
 }
 
 TEST_CASE("image and model: created from their files, sized from them") {
@@ -953,9 +944,9 @@ TEST_CASE("board: an iPad opens its library before joining; types bind on join, 
     run(2);
     CHECK(ink::outline(*pad, stroke).size() == node.w->get<ink::Stroke>(stroke)->noutline);
     Id t = text::create(*pad, "Hi", f, text::Style{20}, Placement{}, node.root);
-    CHECK(text::glyphs(*pad, t).empty());
+    CHECK(text::glyph_runs(*pad, t).glyphs.empty());
     run(6);
-    CHECK(text::glyphs(*pad, t).size() == 2);
+    CHECK(text::glyph_runs(*pad, t).glyphs.size() == 2);
     CHECK(errors.empty());
 }
 
