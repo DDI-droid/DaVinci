@@ -82,7 +82,6 @@ struct LowBits {
             if (w) return;
         }
     }
-    bool contains(uint64_t i) const { return (i >> 6) < level[0].n && (level[0].data[i >> 6] >> (i & 63) & 1); }
     uint64_t lowest() const {
         const Vec<uint64_t>& top = level[kLevels - 1];
         if (!top.n || !top.data[0]) return kNone;
@@ -90,8 +89,26 @@ struct LowBits {
         for (int l = kLevels - 1; l >= 0; --l) i = i << 6 | uint64_t(__builtin_ctzll(level[l].data[i]));
         return i;
     }
-    void free(Arena* a) {
-        for (Vec<uint64_t>& v : level) v.free(a);
+};
+
+// First in, first out over a Vec; the space before the head is reused once the head passes half of it.
+template <class T> struct Fifo {
+    Vec<T> items;
+    size_t head = 0;
+
+    bool empty() const { return head == items.n; }
+    size_t size() const { return items.n - head; }
+    T& front() { return items.data[head]; }
+    void push(Arena* a, const T& v) { items.push(a, v); }
+    void pop() {
+        if (++head == items.n) {
+            items.clear();
+            head = 0;
+        } else if (head * 2 > items.n) {
+            std::memmove(static_cast<void*>(items.data), items.data + head, size() * sizeof(T));
+            items.n -= head;
+            head = 0;
+        }
     }
 };
 

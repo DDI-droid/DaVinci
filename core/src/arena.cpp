@@ -230,7 +230,7 @@ void* Arena::alloc(size_t size, size_t align) {
 }
 
 void* Arena::alloc_locked(size_t size, size_t align) {
-    DV_CHECK(align && (align & (align - 1)) == 0 && align <= 65536, "arena: bad alignment %zu", align);
+    DV_CHECK(align && (align & (align - 1)) == 0 && align <= kMaxAlign, "arena: bad alignment %zu", align);
     size_t need = align_up(size ? size : 1, kAlign) + kHeader;
     if (need < kMinBlock) need = kMinBlock;
     if (align <= kAlign) {
@@ -302,33 +302,66 @@ void Arena::free_locked(void* p) {
     if (b->size() >= kReleaseMin) release(uintptr_t(b) + sizeof(Block), uintptr_t(nx));
 }
 
-void Arena::release(uintptr_t from, uintptr_t to) {
-    size_t ps = page_size();
-    from = align_up(from, ps);
-    to &= ~(ps - 1);
-    if (to <= from) return;
+// Whole pages replaced by fresh zero pages: madvise on Linux, a new private mapping elsewhere.
+bool Arena::fresh(uintptr_t from, uintptr_t to) {
 #if defined(__linux__)
-    madvise(reinterpret_cast<void*>(from), to - from, shared_ ? MADV_REMOVE : MADV_DONTNEED);
-#elif defined(__APPLE__)
-    madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE_REUSABLE);
+    return madvise(reinterpret_cast<void*>(from), to - from, shared_ ? MADV_REMOVE : MADV_DONTNEED) == 0;
 #else
-    madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE);
+    return mmap(reinterpret_cast<void*>(from), to - from, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | kNoReserve, -1, 0) !=
+           MAP_FAILED;
 #endif
 }
 
-void Arena::decommit(void* p, size_t n) { release(uintptr_t(p), uintptr_t(p) + n); }
+// Memory going back to the heap or the free ranges gets fresh pages, so whoever takes it next needs no recommit.
+void Arena::release(uintptr_t from, uintptr_t to) {
+    from = align_up(from, page_size());
+    to &= ~(page_size() - 1);
+    if (to > from) fresh(from, to);
+}
+
+// The whole pages inside [p, p + n), as [from, to); false when there are none.
+static bool inner_pages(const void* p, size_t n, uintptr_t& from, uintptr_t& to) {
+    from = align_up(uintptr_t(p), page_size());
+    to = (uintptr_t(p) + n) & ~(page_size() - 1);
+    return to > from;
+}
+
+void Arena::decommit(void* p, size_t n) {
+    uintptr_t from, to;
+    if (!inner_pages(p, n, from, to)) return;
+    given_back_ += to - from;
+#if defined(__APPLE__)
+    madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE_REUSABLE);
+#else
+    fresh(from, to);
+#endif
+}
 
 void Arena::recommit(void* p, size_t n) {
+    uintptr_t from, to;
+    if (!inner_pages(p, n, from, to)) return;
+    counted_in_ += to - from;
 #if defined(__APPLE__)
-    uintptr_t from = align_up(uintptr_t(p), page_size()), to = (uintptr_t(p) + n) & ~(page_size() - 1);
-    if (to > from) madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE_REUSE);
+    madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE_REUSE);
+#endif
+}
+
+void Arena::discard(void* p, size_t n) {
+    uintptr_t from, to;
+    if (!inner_pages(p, n, from, to)) return;
+    given_back_ += to - from;
+    fresh(from, to);
+}
+
+void Arena::no_huge_pages(void* p, size_t n) {
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+    madvise(p, n, MADV_NOHUGEPAGE);
 #else
     (void)p;
     (void)n;
 #endif
 }
 
-// Whole pages are replaced by fresh zero pages instead of written: madvise on Linux, a new private mapping elsewhere.
 void Arena::zero(void* p, size_t n) {
     uintptr_t a = uintptr_t(p), e = a + n, from = align_up(a, page_size()), to = e & ~(page_size() - 1);
     if (to <= from) {
@@ -336,12 +369,7 @@ void Arena::zero(void* p, size_t n) {
         return;
     }
     std::memset(p, 0, from - a);
-#if defined(__linux__)
-    madvise(reinterpret_cast<void*>(from), to - from, shared_ ? MADV_REMOVE : MADV_DONTNEED);
-#else
-    void* fresh = mmap(reinterpret_cast<void*>(from), to - from, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | kNoReserve, -1, 0);
-    if (fresh == MAP_FAILED) std::memset(reinterpret_cast<void*>(from), 0, to - from);
-#endif
+    if (!fresh(from, to)) std::memset(reinterpret_cast<void*>(from), 0, to - from);
     std::memset(reinterpret_cast<void*>(to), 0, e - to);
 }
 

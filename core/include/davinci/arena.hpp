@@ -11,7 +11,11 @@ namespace dv {
 class Arena {
 public:
     static constexpr size_t kAlign = 16;
+    static constexpr size_t kMaxAlign = size_t(64) << 10;
     static constexpr uint64_t kMagic = 0x4441564E41524E41ull;
+    // Memory goes back in huge pages where it can, so none is split.
+    static constexpr int kHugeLog2 = 21;
+    static constexpr size_t kHuge = size_t(1) << kHugeLog2;
 
     static Arena* create_private(size_t reserve);
 #if defined(__linux__)
@@ -30,9 +34,14 @@ public:
     void decommit(void* p, size_t n);
     // Before decommitted pages are written again, so Apple counts them in the footprint once more.
     void recommit(void* p, size_t n);
-    // Memory goes back in huge pages where it can, so none is split.
-    static constexpr size_t kHuge = size_t(1) << 21;
+    // Gives the whole pages of [p, p + n) back for good: they read as zeros and need no recommit.
+    void discard(void* p, size_t n);
+    // Pages written sparsely stay small, so a few writes never commit a whole huge page.
+    void no_huge_pages(void* p, size_t n);
     static size_t page_bytes();
+    // Bytes given back through decommit and discard, and counted in again through recommit, since the arena began.
+    size_t given_back() const { return given_back_; }
+    size_t counted_in() const { return counted_in_; }
 
     // Address for an array that grows in place, its pages committed when first written; null when none is left.
     void* reserve_range(size_t bytes);
@@ -62,8 +71,8 @@ private:
     static constexpr size_t kSmall = size_t(1) << kFLShift;
     static constexpr size_t kHeader = 16;
     static constexpr size_t kMinBlock = 32;
-    static constexpr size_t kReleaseMin = size_t(2) << 20;
-    static constexpr int kRangeMinLog2 = 21;
+    static constexpr size_t kReleaseMin = kHuge;
+    static constexpr int kRangeMinLog2 = kHugeLog2;
     static constexpr int kRangeClasses = 48 - kRangeMinLog2;
 
     void init(size_t reserve, bool shared);
@@ -77,6 +86,7 @@ private:
     void remove(Block* b);
     void split(Block* b, size_t need);
     void release(uintptr_t from, uintptr_t to);
+    bool fresh(uintptr_t from, uintptr_t to);
     static void map_insert(size_t size, int& fl, int& sl);
 
     uint64_t magic_ = 0;
@@ -90,6 +100,7 @@ private:
     uintptr_t range_low_ = 0;
     size_t ranges_ = 0;
     uintptr_t free_ranges_[kRangeClasses] = {};
+    size_t given_back_ = 0, counted_in_ = 0;
     std::atomic<uint32_t> lock_{0};
     uint32_t shared_ = 0;
     uint64_t fl_bitmap_ = 0;

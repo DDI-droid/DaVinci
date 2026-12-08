@@ -228,20 +228,37 @@ Decided 2026-12-08 and written into the doc:
   empty pages at the end go back to the system; survey before building"; survey in the session scratchpad,
   survey-memory-return.md; doc rev 316, store paragraph; measured on CI, see Measurements). New elements take the
   lowest free slot from a six-level bitmap (1 bit per slot), which replaces the LIFO list. Memory that has held
-  nothing for 120 board steps goes back at the end of World::step, at most 8 MB a step:
-  - record pages, 16 at a time (one 2 MB range, so no huge page is split);
-  - pool membership pages;
-  - whole 2 MB blocks of table columns and pool arrays past their live entries;
-  - id tables that a resize dropped. Tables of 2 MB or more now come from ranges, reused by size, so a board that
-    grows again takes the same address.
+  nothing for 120 board steps goes back at the end of World::step, at most 8 MB a step, counted in whole 2 MB
+  pages:
+  - record pages, 16 at a time, in one 2 MB range with huge pages;
+  - pool membership pages, 128 at a time, in one 2 MB range kept to small pages, so a sparse pool never commits a
+    whole huge page;
+  - whole 2 MB pages of table columns and pool arrays above the most entries they held after the step a give-back
+    was queued in. Large tails go back top down over several steps;
+  - id tables that a resize dropped, after the same 120 steps. Tables of 2 MB or more come from ranges, reused by
+    size, so a board that grows again takes the same address.
 
-  Given-back record and membership pages leave the page directory. A hint therefore never reads one (on the shared
-  arena a read would fault a page back in), and the page returns at the same address when used again. The calls
-  are MADV_DONTNEED on Linux private memory and MADV_REMOVE on the shared arena. Apple gets MADV_FREE_REUSABLE,
-  then MADV_FREE_REUSE before reuse. After a peak, the page directory, the free-slot bitmap and the tables' change
-  bits stay, about 1 bit per slot or row. A board that shrinks by scattered deletes keeps the pages its survivors
-  sit on, and lowest-first reuse packs them as new elements arrive. Built 2026-12-08 (11bdba4, 736f289, 0c28d4c;
-  budget ba3346c).
+  The waiting queue holds at most one entry per group, table or pool. Given-back record and membership pages
+  leave the page directory, so a hint never reads one (on the shared arena a read would fault a page back in), and
+  the page returns at the same address when used again. The calls:
+  - Linux private memory: MADV_DONTNEED.
+  - The shared arena: MADV_REMOVE.
+  - Apple: MADV_FREE_REUSABLE, then MADV_FREE_REUSE before the page is written again.
+  - Memory that goes back to the arena's own free lists (freed blocks, released ranges, dropped id tables) gets
+    fresh pages on every platform, so whoever takes it next needs nothing.
+
+  After a peak, the page directory, the free-slot bitmap and the tables' change bits stay, about 1 bit per slot or
+  row. A board that shrinks by scattered deletes keeps the pages its survivors sit on, and lowest-first reuse packs
+  them as new elements arrive.
+
+  The id table resizes only as changes come (doc, Ids). So after a partial shrink, an old table still being moved
+  stays until more changes come. Finishing it at the end of each step would need the doc to say so. Not done;
+  raised with the user.
+
+  Built 2026-12-08 (11bdba4, 736f289, 0c28d4c; budget ba3346c). Review fixes (scratchpad
+  review/review-memory-return.md): the real cap, the tail peak, the 120-step wait for dropped id tables, one queue
+  entry per group, fresh pages for the free lists on Apple, membership pages in their own ranges, and the id
+  table's per-step work removed.
 - Ink keeps its pen samples (confirmed by the user 2026-12-08; reverses the outline-only decision; doc rev 150,
   Rendering, Strokes). The outline
   stays the render data; the samples (x, y, pressure, time offset; tilt, azimuth, roll when reported) are a
