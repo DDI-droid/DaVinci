@@ -1,0 +1,51 @@
+#pragma once
+#include <memory>
+#include <string>
+
+#include "davinci/render/device.hpp"
+
+// The iPad's backend: Metal, with resources Metal tracks hazards for, rendering into textures.
+namespace dv::render {
+
+class MetalDevice final : public Device {
+public:
+    // Opens the system's GPU, or returns nothing and says why.
+    static std::unique_ptr<MetalDevice> open(std::string* error);
+    ~MetalDevice() override;
+
+    // The GPU's name, for logs and test output.
+    std::string description() const;
+    // Command buffers the GPU failed since the device opened, and the first failure.
+    uint32_t errors() const;
+    std::string first_error() const;
+
+    uint32_t features() const override;
+    Code code() const override { return Code::Msl; }
+    bool clip_y_down() const override { return false; }
+    uint64_t binding_alignment() const override;
+
+    DeviceHandle create_buffer(const BufferInfo& info) override;
+    DeviceHandle create_texture(const TextureInfo& info) override;
+    DeviceHandle create_sampler(const SamplerInfo& info) override;
+    DeviceHandle create_pipeline(const PipelineInfo& info, std::string* error) override;
+    void destroy(DeviceHandle h) override;
+
+    void write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) override;
+    void write_texture(DeviceHandle texture, std::span<const std::byte> pixels) override;
+
+    void begin_render_pass(const RenderPassInfo& info) override;
+    void end_render_pass() override;
+    void execute(const Call& call) override;
+
+    void submit() override;
+    bool read_texture(DeviceHandle texture, std::vector<std::byte>& out) override;
+    bool read_buffer(DeviceHandle buffer, uint64_t offset, uint64_t size, std::vector<std::byte>& out) override;
+
+    struct Impl;
+
+private:
+    explicit MetalDevice(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace dv::render
