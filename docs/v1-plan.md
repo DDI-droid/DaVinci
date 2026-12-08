@@ -167,7 +167,38 @@ Decided 2026-12-08 and written into the doc:
   back after a peak (method by survey) and the per-platform address reserve (1 TB node, 8 GB iOS, entitlement).
   Held for the user (not applied): erasing, scenario 4 HUD remapping, undo, hold grants and disconnect, custom
   interactions predicting before I6, take versus move and the "take ownership" right, events outside Access,
-  deleting elements one doesn't own, which iPad id Access lists.
+  deleting elements one doesn't own, which iPad id Access lists. (All nine answered, see the next entry.)
+- The nine audit questions (answered by the user 2026-12-08; doc rev 289-314):
+  1. Erasing: erasers are ready-made tool elements on the iPad, Freeform-style, each kind a component: an object
+     eraser removes whole elements, a partial eraser cuts strokes. On the iPad's own elements they apply locally.
+     On an element another device owns, where Access allows, a whole-element erase is a delete routed to the
+     owner, and a partial erase is a "cut" event to the owner, whose ink code reshapes the stroke from its pen
+     samples. The tool palette's UI is designed later, with the iOS work. (Doc: Interactions.)
+  2. Structural changes are writes: delete, add a child and reparent follow the routed-write rule under Access's
+     remove and add-child rights. (Doc: Writes bullet; Identity, delete bullet.)
+  3. Events follow Access: sending an event to an element needs the right to change it, checked locally and
+     re-checked by the node. (Doc: Events bullet.)
+  4. Holds: an iPad writes its claims in its own Holds component; the node records grants in a component on the
+     board element that only the node writes; when an iPad disconnects, the node ends its holds. A resize or
+     rotate hold is recorded on the handle and writes the handle's parent (audit finding 18). (Doc: Interactions.)
+  5. Ownership has one word, "move". The Access right is "move ownership", allowed by default to the owner and
+     the node; iPads no longer take, holds replace takes. Ownership moves only when computation should move, as
+     code decides: library defaults first, replaceable by agent code. The library's general moves: a new element
+     is owned by its creator; a ready-made element kind can declare where it computes (ink on the drawing iPad, a
+     heavy 3D view on the node); a disconnected iPad's elements move home to the node after the move deadline;
+     agent code moves anything once agents exist (M9). Audit finding 12 applied: two settings (logic, render),
+     authority follows logic; moving logic moves ownership (all three steps), moving only rendering uses steps 1
+     and 3. (Doc: Where things run, Access, The node is the board's home, Writes, Claims, rows 1 and 19,
+     scenario 19, Q14, the library bullet.)
+  6. Access lists iPads by their device number on the board, kept stable through the Keychain id. (Doc: Access.)
+  7. Custom interactions: until I6, built-in interactions (drag, resize, rotate, erase) run locally on the iPad;
+     custom ones run on the node by default and the iPad shows the node's result; agent code can change this.
+     (Doc: Interactions, Defaults.)
+  8. Undo is the agent's job (Q4). DaVinci groups each hold's changes in the change history so agent code can
+     revert exactly them; the "undoable change" overclaim is removed. (Doc: Interactions.)
+  9. Scenario 4: the button mapping is data the input path applies and agent code sets; input to apps never runs
+     through agent code. (Doc: scenario 4.)
+  Also: "Moving to another parent" renamed "Reparenting"; Q13 and row 18 say "the board's agent process".
 - State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and

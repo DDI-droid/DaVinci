@@ -4,10 +4,20 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-Nine design questions from the doc audit are coming to you next: erasing (who deletes, partial erase), HUD remapping against input bypassing agent code, undo, where hold grants are recorded and holds on disconnect, custom interactions before iPad agent code, take versus move, events and Access, deleting elements you don't own, and which iPad id Access lists. (Memory comes back after a huge board is cleared: **you said yes**, 2026-12-08; now in the doc, the method will be surveyed, then built.)
+Nothing.
 
 ## Things you need to know
-- **Doc audit:** an independent check of the whole doc found 47 issues. Every wording fix that follows your decisions is applied (doc rev 288): one name for the board's agent process, "iPad" instead of "user", one "board step", "hold" only for interactions, the built store's real numbers, and the address reserve per platform. The nine questions above wait for you.
+- **Doc audit:** an independent check of the whole doc found 47 issues. Every wording fix that follows your decisions is applied (doc rev 288): one name for the board's agent process, "iPad" instead of "user", one "board step", "hold" only for interactions, the built store's real numbers, and the address reserve per platform.
+- **Your nine answers are in the doc** (rev 314):
+  - Erasers are ready-made tools on the iPad: an object eraser deletes whole elements, a partial eraser cuts strokes. On someone else's element (where Access allows) the delete or the cut goes to its owner, whose ink code reshapes the stroke.
+  - Deleting, adding a child and reparenting are ordinary writes under Access. Sending an event needs the right to change the element.
+  - Holds: your iPad writes its claims, the node records grants on the board element, and a disconnect ends your holds.
+  - Ownership has one word, "move". iPads never take; holds replace takes. New elements belong to their creator, ink computes on the drawing iPad, heavy 3D on the node, and a disconnected iPad's elements move home to the node after the deadline.
+  - Access names iPads by their device number, stable through the Keychain id.
+  - Built-in drag, resize, rotate and erase run on the iPad; custom interactions run on the node until iPad agent code exists.
+  - Undo is the agent's job; DaVinci groups each hold's changes so it can revert exactly them.
+  - HUD button mapping is data the input path applies, so input to apps never runs through agent code.
+- **Memory after a peak:** you said yes; it's in the doc, and the method will be surveyed, then built.
 - **Access:** approved and in the doc (rev 163).
   - Access is a component any element can carry. An element without one uses its nearest ancestor element's Access, and enforced Access overrides everything below it.
   - Defaults: an element's owner can do anything to it, every iPad can add elements to the board, and the node can do everything.
