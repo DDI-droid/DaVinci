@@ -17,7 +17,11 @@ enum Call : uint32_t {
     kSleep = 4,
     // Answers with as many bytes as it is asked for (u64), byte i being i mod kPattern.
     kBig = 5,
+    // Answers with a command buffer of n (u64) commands of kind kNumbered, command i carrying i and `pad` (u32) bytes.
+    kCommands = 6,
 };
+
+constexpr uint16_t kNumbered = 1;
 
 constexpr uint32_t kPattern = 251;
 

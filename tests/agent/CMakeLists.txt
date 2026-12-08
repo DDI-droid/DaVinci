@@ -7,6 +7,7 @@ set_target_properties(dv_test_agent PROPERTIES ENABLE_EXPORTS ON)
 add_executable(dv_agent_tests
   main.cpp
   cli_test.cpp
+  commands_test.cpp
   engine_test.cpp
   host_test.cpp
   session_record_test.cpp
