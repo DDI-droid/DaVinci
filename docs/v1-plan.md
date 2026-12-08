@@ -67,21 +67,39 @@ world columns that mark changes; one-line comments; step rate set by code; place
 board id; video component; ink per the design; node opens the library; saving off the step thread; payload files
 removed when nothing kept refers to them; layout mismatch converts by field name or reports, never aborts.
 
-Still to do (sync, after the decisions above):
-- One writer per element: a write by a non-owner never touches the local copy; it becomes a request.
-- Requests always end as applied, refused or gone, reported to the sender; no silent drops, no invented caps.
-- The node's request queue is saved; an offline iPad saves its unsynced changes to disk.
-- Audience and per-viewer overrides keyed by viewer id, no slot limit.
-- Incoming changes applied in arrival order across iPads.
-- Owner sequence numbers order and deduplicate writes; Release carries the last one.
-- Live sync policy: which components, rate, precision, which viewers.
-- Device capabilities reported at join and kept on the viewer element.
-- Any device can take any element; a competing take becomes a request to the new owner.
-- Setting where an element's logic runs moves its authority; the iPad can move its own elements.
-- Sparse pool lookup in two hops, like records.
+Done (sync, 2026-12-08): one writer per element (explicit writes by a non-owner become requests); every request
+answered (results name id ranges for merged Sets); the node's held requests are saved elements; an offline iPad
+persists its unacknowledged batches and meta; audiences and overrides keyed by viewer id; arrival order through a
+receive thread; write-batch sequence numbers (skip replays, Release waits for the last batch); live sync policy;
+capabilities in Hello; takes and moves (competing takes become requests to the new owner); LogicOn moves
+authority; hides never delete (Msg::Hide, placement-only anchors); held requests keep their payloads; client sweeps
+payloads; wants are retried.
+
+Still to do (sync):
+- Stale writes turned into requests get ids and their results reach the writing device as an event.
+- Node code's requests take their place in arrival order (stamped at publish), not ahead of frames already received.
+- Held requests keep every payload their value names (derived from the value), not a fixed four.
+- Live sync's component list has no fixed size (a payload list, like viewers).
+- An iPad Saver built before the join binds NotSaved after the join.
+- Waiting on the user: writes through queries to elements this device does not own.
 - State sync rebuilt on cells, hashed once for the shared board plus each iPad's overrides (with M5).
-- [ ] **M5 Board streaming.** Cells in a pyramid of levels, stand-ins for coarse levels, load and keep radii, prediction, per-frame budgets, never blank, disk cache by hash. Simulated pan and zoom over 1M strokes.
-- [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Image tests on llvmpipe.
+
+Review of 3080f76, to fix after the sync work lands (hide-as-destroy, request payload refs, iPad sweep and
+want retry went to the sync work):
+- Board time on iPads: library logic (video position, lifetime) uses the board step, not the iPad's local step count.
+- Finishing a stroke reaches others in one piece: the complete outline goes out before the chunks are removed.
+- Unfinished iPad-owned strokes stay visible from their chunks without a Tail, and are finished after join too.
+- Store::children stays safe when the callback deletes children (hashed index moves entries).
+- Each unbound C++ type gets its own placeholder id; observers registered while unbound fire after rebind.
+- Type versions: the retired flag is saved; the chain survives reload and join; registering an earlier layout
+  converts; a failed reshape never applies queued writes of the dead type; integer conversion stays exact.
+- State sync hashes values in the newest layout, so a reshape with an offline owner does not loop resends.
+- Saving: payload files written during a collection are protected; I/O errors stop the journal and are
+  reported, never leave torn records followed by good ones; load checks for step gaps.
+- ink::outline validates counts that come from peers.
+- Waiting on the user: node id tables under heavy id churn (dense per device can exhaust arena address space).
+- [ ] **M5 Board streaming.** Cells in a pyramid of levels, stand-ins for coarse levels, load and keep radii, prediction, per-frame budgets, never blank, disk cache by hash. Simulated pan and zoom over 1M strokes. The join is streamed nearest first, so a large board never hits the dev link's 64 MB send limit.
+- [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Text: fallback between fonts, Noto fonts for scripts Inter lacks, colour emoji. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
 - [ ] **M9 Agent code.** The world in shared memory; one harness child process per board; the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
@@ -117,3 +135,6 @@ machine was quiet, so the node numbers decide.
 ## Deferred to later phases (from the design)
 
 Networking and resource limits (gaps 19–23, Q10), the harness itself, audio with speech and conversation, iPad testing through TestFlight.
+
+Placeholders that wait for those phases:
+- The dev TCP link closes a peer that leaves more than 64 MB unsent; the networking phase replaces it with real limits.

@@ -192,10 +192,13 @@ TEST_CASE("records: an iPad's hashed index holds scattered ids from many devices
     std::vector<Id> ids;
     for (uint16_t d = 1; d <= 40; ++d)
         for (uint64_t k = 1; k <= 50; ++k) ids.push_back(Id(d, k * 1000003ull * d));
+    TypeId pos = w->type<t::Pos>(), sel = w->type<t::Selected>();
     for (Id id : ids) {
         REQUIRE(s.create_with_id(id));
-        w->set(id, t::Pos{float(id.counter() % 97), 1});
-        w->set(id, t::Selected{uint32_t(id.device())});
+        t::Pos p{float(id.counter() % 97), 1};
+        t::Selected by{uint32_t(id.device())};
+        s.add(id, pos, &p);
+        s.add(id, sel, &by);
     }
     s.drain_log([](const StructOp&) {});
     s.drain_changes([](Id, TypeId, const void*) {});
@@ -205,12 +208,12 @@ TEST_CASE("records: an iPad's hashed index holds scattered ids from many devices
         CHECK(w->get<t::Pos>(id)->x == float(id.counter() % 97));
         CHECK(w->get<t::Selected>(id)->by == id.device());
     }
-    for (size_t i = 0; i < ids.size(); i += 2) w->destroy(ids[i]);
+    for (size_t i = 0; i < ids.size(); i += 2) s.destroy(ids[i]);
     for (size_t i = 0; i < ids.size(); ++i) {
         CHECK(w->alive(ids[i]) == (i % 2 == 1));
         CHECK(w->has<t::Selected>(ids[i]) == (i % 2 == 1));
     }
-    for (size_t i = 1; i < ids.size(); i += 2) w->destroy(ids[i]);
+    for (size_t i = 1; i < ids.size(); i += 2) s.destroy(ids[i]);
     CHECK(s.records.count == 0);
     CHECK(s.records.cap <= 64);
     CHECK(s.pools[size_t(s.meta[w->type<t::Selected>()].pool)].hashed.count == 0);

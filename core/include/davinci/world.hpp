@@ -3,6 +3,7 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <map>
 #include <tuple>
 #include <utility>
 #include <memory>
@@ -83,6 +84,26 @@ struct LoggedOp {
     Author author;
 };
 
+enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move };
+enum class Status : uint8_t { Applied, Refused, Gone };
+
+struct RequestResult {
+    Status status = Status::Applied;
+    uint64_t step = 0;
+};
+
+// A write this device may not make itself; it goes to the element's owner, who decides.
+struct Request {
+    uint64_t id = 0;
+    ReqOp op = ReqOp::Set;
+    Id target, parent;
+    TypeId type = kNoType;
+    uint16_t device = 0;
+    uint32_t number = 0;
+    uint32_t written = 1;
+    std::vector<std::byte> value;
+};
+
 namespace detail {
 uint32_t next_type_slot();
 template <class T> uint32_t type_slot() {
@@ -161,13 +182,14 @@ public:
     // Converts this device's values of an older layout to a newer one by field name; false if any cannot convert.
     bool convert_owned(TypeId from, TypeId to);
 
+    // Writes to an element this device does not own become requests to its owner and return the request id; else 0.
     Id create(Id parent = {});
     // Deletes the element; each child is orphaned and gets a ParentGone event.
-    void destroy(Id id);
+    uint64_t destroy(Id id);
     bool alive(Id id) const { return s_->alive(id); }
-    template <class T> void set(Id id, const T& v) { set_raw(id, type<T>(), &v); }
-    template <class T> void add(Id id) { set_raw(id, type<T>(), nullptr); }
-    template <class T> void remove(Id id) { remove_raw(id, type<T>()); }
+    template <class T> uint64_t set(Id id, const T& v) { return set_raw(id, type<T>(), &v); }
+    template <class T> uint64_t add(Id id) { return set_raw(id, type<T>(), nullptr); }
+    template <class T> uint64_t remove(Id id) { return remove_raw(id, type<T>()); }
     template <class T> bool has(Id id) { return s_->has(id, type<T>()); }
     template <class T> const T* get(Id id) { return static_cast<const T*>(s_->get(id, type<T>())); }
     template <class T> std::optional<T> read(Id id) {
@@ -175,10 +197,29 @@ public:
         return p ? std::optional<T>(*p) : std::nullopt;
     }
     template <class T> Mut<T> write(Id id);
-    void set_raw(Id id, TypeId t, const void* value);
-    void remove_raw(Id id, TypeId t);
+    uint64_t set_raw(Id id, TypeId t, const void* value);
+    uint64_t remove_raw(Id id, TypeId t);
     void touch(Id id, TypeId t) { s_->mark(id, t), s_->any_dirty = 1; }
     bool set_parent(Id id, Id parent);
+
+    // The device allowed to write id: its Authority, else the device that created it.
+    uint16_t owner(Id id);
+    bool owns(Id id) { return owner(id) == device(); }
+    // Asks for authority over id.
+    uint64_t take(Id id);
+    // Hands an element this device owns to another device.
+    uint64_t move_to(Id id, uint16_t device);
+    std::optional<RequestResult> result(uint64_t request) const;
+    // The request made by the last write this device could not make itself.
+    uint64_t last_request() const { return last_request_; }
+
+    // For the sync layer: requests to send, their answers, and writes code made to elements it does not own.
+    std::vector<Request> take_requests();
+    // Settles request `last` and, when first < last, this device's earlier Sets of the same component merged into it.
+    void settle(uint64_t first, uint64_t last, Status st, uint64_t step);
+    uint64_t next_request() const { return next_request_; }
+    void resume_requests(uint64_t next) { next_request_ = std::max(next_request_, next); }
+    std::vector<std::pair<Id, TypeId>> take_foreign_writes();
     Id parent(Id id) const { return s_->parent(id); }
     std::span<const Id> kids(Id id) const { return s_->kids(id); }
     template <class F> void children(Id id, F&& f) const { s_->children(id, std::forward<F>(f)); }
@@ -281,8 +322,19 @@ private:
         Id id;
     };
 
+    struct Outstanding {
+        Id target;
+        TypeId type;
+        ReqOp op;
+    };
+
     TypeId resolve(uint32_t slot, TypeDesc (*describe_fn)());
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
+    TypeId authority_type();
+    bool may_write(Id id, TypeId t);
+    Request& queue_request(ReqOp op, Id target, TypeId type, Id parent = {}, uint16_t device = 0);
+    Request& pending_set(Id id, TypeId t);
+    void note_foreign(Id id, TypeId t);
     void apply_commands();
     void dispatch_observers();
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
@@ -308,6 +360,18 @@ private:
     int iterating_ = 0;
     bool follows_registry_ = false;
     Author author_;
+
+    std::deque<Request> requests_;
+    std::map<std::pair<uint64_t, TypeId>, size_t> pending_sets_;
+    std::map<uint64_t, Outstanding> outstanding_;
+    std::unordered_map<uint64_t, RequestResult> results_;
+    std::vector<std::pair<Id, TypeId>> foreign_;
+    std::vector<TypeId> foreign_reported_;
+    uint64_t next_request_ = 1, last_request_ = 0;
+    TypeId t_auth_ = kNoType;
+    size_t auth_checked_ = 0;
+    uint64_t scratch_bits_[1] = {}, scratch_summary_[1] = {};
+    uint32_t scratch_any_ = 0;
 };
 
 template <class T> TypeDesc describe_default() {
@@ -338,6 +402,11 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
 
 template <class T> Mut<T> World::write(Id id) {
     TypeId t = type<T>();
+    if (DV_UNLIKELY(!may_write(id, t))) {
+        Request& q = pending_set(id, t);
+        last_request_ = q.id;
+        return Mut<T>(reinterpret_cast<T*>(q.value.data()), scratch_bits_, scratch_summary_, 0, &q.written, nullptr, &scratch_any_);
+    }
     Loc* r = s_->loc(id);
     DV_CHECK(r && r->table && s_->has(id, t), "write: element has no %s", t < s_->meta.n ? s_->type(t).name.p : "unbound type");
     const TypeMeta m = s_->meta[t];

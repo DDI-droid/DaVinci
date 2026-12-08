@@ -318,12 +318,12 @@ struct SnapshotReader {
 };
 
 // The board as of `until`: the newest snapshot at or before it, then every journal from there.
-Loaded load_until(const std::string& dir, uint64_t until, size_t reserve) {
+Loaded load_until(const std::string& dir, uint64_t until, size_t reserve, RecordIndex index = RecordIndex::Dense) {
     Loaded out;
     std::vector<uint64_t> snaps = snapshots_in(dir);
     while (!snaps.empty() && snaps.back() > until) snaps.pop_back();
     if (snaps.empty()) return out;
-    auto world = World::create(0, reserve);
+    auto world = World::create(0, reserve, index);
     Store& s = world->store();
     std::string error;
     auto add_type = [&](TypeId id, const TypeDesc& d) {
@@ -863,7 +863,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     }
 }
 
-Loaded load(const std::string& dir, size_t reserve) { return load_until(dir, UINT64_MAX, reserve); }
+Loaded load(const std::string& dir, size_t reserve, RecordIndex index) { return load_until(dir, UINT64_MAX, reserve, index); }
 
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f) {
     for (uint64_t start : journals_in(dir))

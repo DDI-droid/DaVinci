@@ -6,6 +6,7 @@ add_executable(dv_tests
   review_test.cpp
   save_test.cpp
   sync_test.cpp
+  sync_requests_test.cpp
   store_test.cpp
   world_test.cpp
 )

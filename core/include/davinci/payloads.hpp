@@ -14,12 +14,10 @@ struct Hash128Hash {
 
 Hash128 content_hash(const void* data, size_t n);
 
-// Calls f(hash) for each non-empty Hash128 field of id's component t.
-template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
-    if (t >= s.type_count()) return;
-    const std::byte* v = static_cast<const std::byte*>(s.get(id, t));
-    if (!v) return;
-    for (const FieldInfo& fi : s.type(t).fields) {
+// Calls f(hash) for each non-empty Hash128 field of a value of type t.
+template <class F> void for_each_hash_in(const TypeInfo& t, const void* value, F&& f) {
+    const std::byte* v = static_cast<const std::byte*>(value);
+    for (const FieldInfo& fi : t.fields) {
         if (fi.kind != Scalar::Hash128) continue;
         for (uint32_t k = 0; k < fi.count; ++k) {
             Hash128 h;
@@ -27,6 +25,12 @@ template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
             if (h) f(h);
         }
     }
+}
+
+// Calls f(hash) for each non-empty Hash128 field of id's component t.
+template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
+    if (t >= s.type_count()) return;
+    if (const void* v = s.get(id, t)) for_each_hash_in(s.type(t), v, std::forward<F>(f));
 }
 
 // Heavy data stored once by content hash, refcounted from components' Hash128 fields.

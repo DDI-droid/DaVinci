@@ -184,17 +184,18 @@ TEST_CASE("sync: authority moves from the node and between iPads, by handshake")
     uint64_t req = rig.cl(0).take(ball);
     rig.run(8);
     REQUIRE(rig.cl(0).result(req));
-    CHECK(*rig.cl(0).result(req) == Status::Refused);
+    CHECK(*rig.cl(0).result(req) == Status::Applied);
+    CHECK(rig.cl(0).owns(ball));
+    CHECK(!rig.cl(1).owns(ball));
+    CHECK(authority_of(*rig.node, ball).number == 3);
 }
 
 TEST_CASE("sync: audiences hide elements from chosen viewers; overrides give one viewer its own values") {
     Rig rig(2);
     Id secret = rig.node->create();
     rig.node->set(secret, st::Ball{{1, 1}});
-    Audience au;
-    uint16_t slot_b = rig.node->get<Viewer>(rig.server->viewer_of(rig.cl(1).device()))->slot;
-    au.mask[slot_b >> 6] |= uint64_t(1) << (slot_b & 63);
-    rig.node->set(secret, au);
+    Id vb = rig.server->viewer_of(rig.cl(1).device());
+    set_audience(*rig.node, secret, AudienceMode::Except, std::span<const Id>(&vb, 1));
     rig.run(4);
     CHECK(rig.ip(0).alive(secret));
     CHECK(!rig.ip(1).alive(secret));
@@ -202,9 +203,9 @@ TEST_CASE("sync: audiences hide elements from chosen viewers; overrides give one
     rig.run(4);
     CHECK(rig.ip(1).alive(secret));
 
-    uint16_t slot_a = rig.node->get<Viewer>(rig.server->viewer_of(rig.cl(0).device()))->slot;
+    Id va = rig.server->viewer_of(rig.cl(0).device());
     Id ov = rig.node->create();
-    rig.node->set(ov, OverrideOf{secret, slot_a});
+    rig.node->set(ov, OverrideOf{secret, va});
     rig.node->set(ov, st::Ball{{100, 100}});
     rig.node->set(secret, st::Ball{{2, 2}});
     rig.run(6);
@@ -221,14 +222,12 @@ TEST_CASE("sync: state sync repairs a copy that drifted, in both directions") {
     rig.ip(0).set(s, st::Stroke{5, 5});
     rig.run(6);
     World& b = rig.ip(1);
-    b.set_author(Author{kNodeDevice, 0});
-    b.set(ball, st::Ball{{66, 66}});
+    st::Ball drifted{{66, 66}};
+    b.store().add(ball, b.type<st::Ball>(), &drifted);
     b.collect(Author{kNodeDevice, 0});
-    b.set_author(Author{});
-    rig.node->set_author(Author{rig.cl(0).device(), 0});
-    rig.node->set(s, st::Stroke{77, 5});
+    st::Stroke wrong{77, 5};
+    rig.node->store().add(s, rig.node->type<st::Stroke>(), &wrong);
     rig.node->collect(Author{rig.cl(0).device(), 0});
-    rig.node->set_author(Author{});
     rig.run(24);
     CHECK(b.get<st::Ball>(ball)->pos.x == 1);
     CHECK(rig.node->get<st::Stroke>(s)->width == 5);

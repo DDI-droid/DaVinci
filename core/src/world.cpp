@@ -167,36 +167,158 @@ Id World::create(Id parent) {
     return id;
 }
 
-void World::destroy(Id id) {
-    if (!iterating_) return s_->destroy(id);
-    cmds_.push_back({CmdKind::Destroy, kNoType, id, {}, {}, 0, 0, false});
+uint64_t World::destroy(Id id) {
+    if (!may_write(id, kNoType)) return last_request_ = queue_request(ReqOp::Destroy, id, kNoType).id;
+    if (!iterating_) s_->destroy(id);
+    else cmds_.push_back({CmdKind::Destroy, kNoType, id, {}, {}, 0, 0, false});
+    return 0;
 }
 
 // While iterating, a write that needs no structural change runs at once unless earlier writes are queued.
-void World::set_raw(Id id, TypeId t, const void* value) {
+uint64_t World::set_raw(Id id, TypeId t, const void* value) {
     if (t >= s_->meta.n) {
         report("write of an unbound type to %llx ignored", (unsigned long long)id.v);
-        return;
+        return 0;
+    }
+    uint32_t size = s_->meta[t].size;
+    if (!may_write(id, t)) {
+        Request& q = pending_set(id, t);
+        if (value && size) std::memcpy(q.value.data(), value, size);
+        q.written = 1;
+        return last_request_ = q.id;
     }
     if (!iterating_ || (cmds_.empty() && s_->alive(id) && s_->has(id, t))) {
         s_->add(id, t, value);
-        return;
+        return 0;
     }
-    uint32_t size = s_->meta[t].size;
     Cmd c{CmdKind::Set, t, id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
     if (value && size) cmd_data_.insert(cmd_data_.end(), static_cast<const std::byte*>(value), static_cast<const std::byte*>(value) + size);
     cmds_.push_back(c);
+    return 0;
 }
 
-void World::remove_raw(Id id, TypeId t) {
-    if (!iterating_) return s_->remove(id, t);
-    cmds_.push_back({CmdKind::Remove, t, id, {}, {}, 0, 0, false});
+uint64_t World::remove_raw(Id id, TypeId t) {
+    if (t < s_->meta.n && !may_write(id, t)) return last_request_ = queue_request(ReqOp::Remove, id, t).id;
+    if (!iterating_) s_->remove(id, t);
+    else cmds_.push_back({CmdKind::Remove, t, id, {}, {}, 0, 0, false});
+    return 0;
 }
 
 bool World::set_parent(Id id, Id parent) {
+    if (!may_write(id, kNoType)) {
+        last_request_ = queue_request(ReqOp::Parent, id, kNoType, parent).id;
+        return true;
+    }
     if (!iterating_) return s_->set_parent(id, parent);
     cmds_.push_back({CmdKind::Parent, kNoType, id, parent, {}, 0, 0, false});
     return true;
+}
+
+TypeId World::authority_type() {
+    if (t_auth_ == kNoType && auth_checked_ != s_->type_count()) {
+        auth_checked_ = s_->type_count();
+        t_auth_ = s_->find_type(Reflect<Authority>::name);
+    }
+    return t_auth_;
+}
+
+uint16_t World::owner(Id id) {
+    TypeId ta = authority_type();
+    if (ta != kNoType)
+        if (auto* a = static_cast<const Authority*>(s_->get(id, ta))) return a->device;
+    return id.device();
+}
+
+// Only the owner writes an element's synced state; the node alone writes Authority; local-only types are free.
+bool World::may_write(Id id, TypeId t) {
+    if (!s_->alive(id)) return true;
+    if (t != kNoType && (t >= s_->meta.n || (s_->types[t].flags & kTypeNoSync))) return true;
+    if (t != kNoType && t == authority_type() && s_->device == kNodeDevice) return true;
+    return owner(id) == s_->device;
+}
+
+Request& World::queue_request(ReqOp op, Id target, TypeId type, Id parent, uint16_t device) {
+    if (op != ReqOp::Set) {
+        auto lo = pending_sets_.lower_bound({target.v, 0});
+        pending_sets_.erase(lo, pending_sets_.lower_bound({target.v + 1, 0}));
+    }
+    Request& q = requests_.emplace_back();
+    q.id = next_request_++;
+    q.op = op;
+    q.target = target;
+    q.type = type;
+    q.parent = parent;
+    q.device = device;
+    TypeId ta = authority_type();
+    if (auto* a = ta != kNoType ? static_cast<const Authority*>(s_->get(target, ta)) : nullptr) q.number = a->number;
+    outstanding_[q.id] = Outstanding{target, type, op};
+    return q;
+}
+
+// A Set queued this step takes later writes of the same component, so one request carries the last value.
+Request& World::pending_set(Id id, TypeId t) {
+    auto it = pending_sets_.find({id.v, t});
+    if (it != pending_sets_.end()) return requests_[it->second];
+    pending_sets_[{id.v, t}] = requests_.size();
+    Request& q = queue_request(ReqOp::Set, id, t);
+    uint32_t size = s_->meta[t].size;
+    q.value.assign(size, std::byte{0});
+    if (const void* cur = s_->get(id, t); cur && size) std::memcpy(q.value.data(), cur, size);
+    q.written = 0;
+    return q;
+}
+
+uint64_t World::take(Id id) { return last_request_ = queue_request(ReqOp::TakeAuthority, id, kNoType).id; }
+
+uint64_t World::move_to(Id id, uint16_t device) { return last_request_ = queue_request(ReqOp::Move, id, kNoType, {}, device).id; }
+
+std::optional<RequestResult> World::result(uint64_t request) const {
+    auto it = results_.find(request);
+    if (it == results_.end()) return std::nullopt;
+    return it->second;
+}
+
+std::vector<Request> World::take_requests() {
+    std::vector<Request> out;
+    out.reserve(requests_.size());
+    for (Request& q : requests_)
+        if (q.written) out.push_back(std::move(q));
+        else outstanding_.erase(q.id);
+    requests_.clear();
+    pending_sets_.clear();
+    return out;
+}
+
+void World::settle(uint64_t first, uint64_t last, Status st, uint64_t step) {
+    auto it = outstanding_.find(last);
+    if (first < last && it != outstanding_.end()) {
+        Outstanding o = it->second;
+        for (auto i = outstanding_.lower_bound(first); i != outstanding_.end() && i->first <= last;) {
+            bool merged = i->second.op == ReqOp::Set && i->second.target == o.target && i->second.type == o.type;
+            if (!merged) {
+                ++i;
+                continue;
+            }
+            results_[i->first] = RequestResult{st, step};
+            i = outstanding_.erase(i);
+        }
+    }
+    outstanding_.erase(last);
+    results_[last] = RequestResult{st, step};
+}
+
+std::vector<std::pair<Id, TypeId>> World::take_foreign_writes() {
+    std::vector<std::pair<Id, TypeId>> out;
+    out.swap(foreign_);
+    return out;
+}
+
+// Code wrote an element through a query that another device owns: the write is not published, only reported once.
+void World::note_foreign(Id id, TypeId t) {
+    foreign_.push_back({id, t});
+    if (std::find(foreign_reported_.begin(), foreign_reported_.end(), t) != foreign_reported_.end()) return;
+    foreign_reported_.push_back(t);
+    report("writes of %s to elements another device owns were not published; set() sends them to the owner as requests", s_->type(t).name.p);
 }
 
 Id World::copy(Id id) { return copy(id, parent(id)); }
@@ -329,7 +451,11 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size) {
 
 void World::collect(Author author) {
     if (author.device == kLocalDevice) author.device = s_->device;
-    s_->drain_changes([&](Id id, TypeId t, const void*) { changes_.push_back({id, t, author}); });
+    bool local = author.device == s_->device;
+    s_->drain_changes([&](Id id, TypeId t, const void*) {
+        if (local && !may_write(id, t)) return note_foreign(id, t);
+        changes_.push_back({id, t, author});
+    });
     s_->drain_log([&](const StructOp& op) { ops_.push_back({op, author}); });
     if (!s_->orphans.n) return;
     if (t_parent_gone_ == kNoType) t_parent_gone_ = s_->find_type(Reflect<ParentGone>::name);

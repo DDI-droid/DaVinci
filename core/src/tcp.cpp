@@ -9,8 +9,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
 
 namespace dv::sync {
 
@@ -31,26 +33,34 @@ void configure(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 }
 
+// One thread may receive while another sends; the descriptor stays open until the link is destroyed.
 class TcpLink : public Link {
 public:
     explicit TcpLink(int fd) : fd_(fd) { configure(fd_); }
-    ~TcpLink() override { close(); }
+    ~TcpLink() override {
+        close();
+        ::close(fd_);
+    }
 
     bool send(const std::byte* p, size_t n) override {
-        if (fd_ < 0) return false;
+        std::lock_guard<std::mutex> g(send_mu_);
+        if (!open_) return false;
         if (pending_.size() - head_ + n > kMaxUnsent) {
-            close();
+            shut_locked();
             return false;
         }
         pending_.insert(pending_.end(), p, p + n);
-        drain();
-        return fd_ >= 0;
+        drain_locked();
+        return open_;
     }
     void recv(std::vector<std::byte>& into) override {
-        if (fd_ < 0) return;
-        drain();
+        if (!open_) return;
+        {
+            std::lock_guard<std::mutex> g(send_mu_);
+            drain_locked();
+        }
         std::byte buf[65536];
-        while (fd_ >= 0) {
+        while (open_) {
             ssize_t got = ::recv(fd_, buf, sizeof(buf), 0);
             if (got > 0) {
                 into.insert(into.end(), buf, buf + got);
@@ -60,24 +70,28 @@ public:
             break;
         }
     }
-    bool up() const override { return fd_ >= 0; }
+    bool up() const override { return open_; }
     void close() override {
-        if (fd_ >= 0) ::close(fd_);
-        fd_ = -1;
+        std::lock_guard<std::mutex> g(send_mu_);
+        shut_locked();
+    }
+    int fd() const override { return fd_; }
+
+private:
+    void shut_locked() {
+        if (open_.exchange(false)) ::shutdown(fd_, SHUT_RDWR);
         pending_.clear();
         head_ = 0;
     }
-
-private:
-    void drain() {
-        while (fd_ >= 0 && head_ < pending_.size()) {
+    void drain_locked() {
+        while (open_ && head_ < pending_.size()) {
             ssize_t put = ::send(fd_, pending_.data() + head_, pending_.size() - head_, kSendFlags);
             if (put > 0) {
                 head_ += size_t(put);
                 continue;
             }
             if (put < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
-            close();
+            shut_locked();
             return;
         }
         if (head_ == pending_.size()) {
@@ -89,7 +103,9 @@ private:
         }
     }
 
-    int fd_;
+    const int fd_;
+    std::atomic<bool> open_{true};
+    std::mutex send_mu_;
     std::vector<std::byte> pending_;
     size_t head_ = 0;
 };

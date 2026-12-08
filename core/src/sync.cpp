@@ -3,6 +3,9 @@
 #include <xxhash.h>
 
 #include <algorithm>
+#include <cmath>
+
+#include "davinci/payloads.hpp"
 
 namespace dv {
 
@@ -19,26 +22,76 @@ void register_framework(World& w) {
     w.component<Transient>(Storage::Sparse, kTypeNoSave);
     w.component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<StepRate>(Storage::Sparse);
+    w.component<SyncRules>(Storage::Sparse);
+}
+
+Hash128 viewer_list(World& w, std::span<const Id> viewers) {
+    if (viewers.empty()) return {};
+    std::vector<uint64_t> ids;
+    for (Id v : viewers) ids.push_back(v.v);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return w.payloads().put(ids.data(), ids.size() * sizeof(uint64_t), w.step_number());
+}
+
+std::vector<Id> read_viewer_list(World& w, Hash128 list) {
+    std::vector<Id> out;
+    const auto* data = list ? w.payloads().fetch(list, w.step_number()) : nullptr;
+    if (!data) return out;
+    out.resize(data->size() / sizeof(uint64_t));
+    std::memcpy(static_cast<void*>(out.data()), data->data(), out.size() * sizeof(uint64_t));
+    return out;
+}
+
+bool listed_allows(AudienceMode mode, std::span<const Id> sorted, Id viewer) {
+    if (mode == AudienceMode::Everyone) return true;
+    bool in = std::binary_search(sorted.begin(), sorted.end(), viewer, [](Id a, Id b) { return a.v < b.v; });
+    return mode == AudienceMode::Only ? in : !in;
+}
+
+void set_audience(World& w, Id id, AudienceMode mode, std::span<const Id> viewers) {
+    Audience a;
+    a.mode = mode;
+    a.viewers = mode == AudienceMode::Everyone ? Hash128{} : viewer_list(w, viewers);
+    w.set(id, a);
+}
+
+void live_sync(World& w, Id id, float rate_hz, float precision, std::span<const TypeId> types, AudienceMode viewers_mode,
+               std::span<const Id> viewers) {
+    LiveSync ls;
+    ls.rate_hz = rate_hz;
+    ls.precision = precision;
+    for (size_t i = 0; i < types.size() && i < size_t(kLiveTypes); ++i) ls.types[i] = w.store().to_wire(types[i]);
+    ls.viewers_mode = viewers_mode;
+    ls.viewers = viewers_mode == AudienceMode::Everyone ? Hash128{} : viewer_list(w, viewers);
+    w.set(id, ls);
 }
 
 namespace sync {
 
 namespace {
 
-// One direction of an in-process link.
+// One direction of an in-process link; notify runs after data lands, outside the lock.
 struct Pipe {
     std::mutex m;
     std::vector<std::byte> data;
+    std::function<void()> notify;
     bool up = true;
 };
 
 class LoopLink : public Link {
 public:
     LoopLink(std::shared_ptr<Pipe> out, std::shared_ptr<Pipe> in) : out_(std::move(out)), in_(std::move(in)) {}
+    ~LoopLink() override { on_arrival(nullptr); }
     bool send(const std::byte* p, size_t n) override {
-        std::lock_guard<std::mutex> g(out_->m);
-        if (!out_->up) return false;
-        out_->data.insert(out_->data.end(), p, p + n);
+        std::function<void()> notify;
+        {
+            std::lock_guard<std::mutex> g(out_->m);
+            if (!out_->up) return false;
+            out_->data.insert(out_->data.end(), p, p + n);
+            notify = out_->notify;
+        }
+        if (notify) notify();
         return true;
     }
     void recv(std::vector<std::byte>& into) override {
@@ -56,6 +109,10 @@ public:
             p->up = false;
             p->data.clear();
         }
+    }
+    void on_arrival(std::function<void()> f) override {
+        std::lock_guard<std::mutex> g(in_->m);
+        in_->notify = std::move(f);
     }
 
 private:
@@ -81,6 +138,18 @@ void encode_element(World& w, Id id, Id override_el, Writer& out) {
         ++n;
     });
     out.patch_u32(count_at, n);
+}
+
+void encode_placement(World& w, Id id, Writer& out) {
+    out.id(id);
+    out.id(w.parent(id));
+    const Store& s = w.store();
+    TypeId t = s.find_type(Reflect<Placement>::name);
+    const void* v = t != kNoType ? s.get(id, t) : nullptr;
+    out.u32(v ? 1 : 0);
+    if (!v) return;
+    out.u32(s.to_wire(t));
+    out.bytes(v, s.meta[t].size);
 }
 
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
@@ -167,6 +236,34 @@ void write_typedef(const Store& s, TypeId t, Writer& w) {
         w.u8(uint8_t(f.kind));
     }
     w.bytes(ti.defaults.data, ti.defaults.n);
+}
+
+void round_floats(const TypeInfo& t, std::byte* value, float precision) {
+    if (precision <= 0) return;
+    for (const FieldInfo& f : t.fields)
+        for (uint32_t k = 0; k < f.count; ++k) {
+            if (f.kind == Scalar::F32) {
+                std::byte* p = value + f.offset + k * 4;
+                float v;
+                std::memcpy(&v, p, 4);
+                v = std::round(v / precision) * precision;
+                std::memcpy(p, &v, 4);
+            } else if (f.kind == Scalar::F64) {
+                std::byte* p = value + f.offset + k * 8;
+                double v;
+                std::memcpy(&v, p, 8);
+                v = std::round(v / precision) * double(precision);
+                std::memcpy(p, &v, 8);
+            }
+        }
+}
+
+bool live_type(const Store& s, const LiveSync& ls, TypeId t) {
+    if (ls.types[0] == kNoType) return true;
+    TypeId wire = s.to_wire(t);
+    for (TypeId lt : ls.types)
+        if (lt == wire) return true;
+    return false;
 }
 
 TypeDesc read_typedef(Reader& r, TypeId& id) {

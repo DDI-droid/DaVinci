@@ -18,26 +18,51 @@ struct Timing {
     uint32_t summary_every = 4;
 };
 
-// A request as the owner sees it.
+// A request as the owner sees it; device is who would get the element for a take or a move.
 struct RequestView {
     uint16_t requester = 0;
     ReqOp op = ReqOp::Set;
     Id target;
     TypeId type = kNoType;
     Id parent;
+    uint16_t device = 0;
+    uint32_t number = 0;
     const std::byte* data = nullptr;
     size_t size = 0;
 };
 
-// Pairs an iPad's lasting key with the device number and viewer element it was given.
+// Pairs an iPad's lasting key with its device number, its connection element and the last write batch applied from it.
 struct Paired {
     uint64_t key = 0;
     Id connection;
     uint16_t device = 0;
     uint16_t pad[3] = {};
+    uint64_t last_seq = 0;
 };
 
-// The node end: applies incoming writes and requests at step begin and sends each step's changes at publish.
+enum class RequestStage : uint8_t { Waiting, Sent, Moving, Answered };
+
+// Payloads a held Set's value refers to, kept referenced (and saved) until the request ends.
+constexpr int kHeldRefs = 4;
+
+// A request the node holds until its owner decides and its requester hears, saved with the board.
+struct PendingRequest {
+    Id target, parent;
+    uint64_t first = 0, req = 0;
+    uint64_t order = 0;
+    uint64_t step = 0;
+    Hash128 value;
+    Hash128 holds[kHeldRefs];
+    TypeId type = kNoType;
+    uint32_t number = 0;
+    uint16_t requester = 0, owner = 0, device = 0;
+    ReqOp op = ReqOp::Set;
+    RequestStage stage = RequestStage::Waiting;
+    Status status = Status::Applied;
+    uint8_t pad[7] = {};
+};
+
+// The node end: applies incoming frames in arrival order at step begin and sends each step's changes at publish.
 class Server {
 public:
     Server(World& w, uint64_t board_id, Timing timing = {});
@@ -45,7 +70,7 @@ public:
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;
     void attach(std::unique_ptr<Link> link);
-    // Moves authority of id to device: at once if the node owns it, else after the owner releases it.
+    // Moves authority of id to device: at once if the node owns it, else by handshake with the owner.
     void move(Id id, uint16_t device);
     // Takes authority without the owner's release, for an owner that is offline.
     void take(Id id, uint16_t device = kNodeDevice);
@@ -63,44 +88,103 @@ public:
 
 private:
     struct Peer;
-    struct Forward {
-        uint16_t requester;
-        uint64_t req;
-        Id target;
-    };
-
+    struct Rx;
     struct OwnedSums {
         std::vector<uint64_t> sums;
         std::vector<uint8_t> dirty;
     };
-    struct Queued {
-        uint64_t key;
-        std::vector<std::byte> frame;
+    struct Incoming {
+        uint16_t requester = 0;
+        uint64_t req = 0;
+        ReqOp op = ReqOp::Set;
+        Id target, parent;
+        TypeId type = kNoType;
+        uint32_t number = 0;
+        uint16_t device = 0;
+        const std::byte* data = nullptr;
+        size_t size = 0;
     };
+
+    void restore_pending();
+    void attach_receiver(Peer& p);
+    void wake_receiver();
+    std::vector<std::byte> take_inbox();
+    Peer* peer_by_serial(uint64_t serial);
+    void drop_closed_peers();
 
     void step_begin();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void track_structure(std::span<const LoggedOp> ops);
+    void track_changes(std::span<const Change> changes);
+    void send_types(Peer& p);
+
     void handle(Peer& p, Msg kind, Reader& r);
-    void hello(Peer& p, Reader& r);
-    void apply_op(Peer& p, Msg kind, Reader& r);
-    void route(uint16_t requester, uint64_t req, ReqOp op, Id target, TypeId type, Id parent, const std::byte* data, size_t size);
-    void request_to_owner(uint16_t owner, uint16_t requester, uint64_t req, ReqOp op, Id target, TypeId type, Id parent, const std::byte* data,
-                          size_t size);
-    void result_in(Peer& p, Reader& r);
-    void reply(uint16_t requester, uint64_t req, Status st);
+    void on_hello(Peer& p, Reader& r);
+    void on_write_begin(Peer& p, Reader& r);
+    void on_write_end(Peer& p);
+    void on_state_op(Peer& p, Msg kind, Reader& r);
+    void on_create(Peer& p, Reader& r);
+    void on_request(Peer& p, Reader& r);
+    void on_result(Peer& p, Reader& r);
+    void on_release(Peer& p, Reader& r);
+    void on_summary(Peer& p, Reader& r);
+    void on_group_hashes(Peer& p, Reader& r);
+    void on_bucket_data(Peer& p, Reader& r);
+    void on_want_group(Peer& p, Reader& r);
+    void on_want_buckets(Peer& p, Reader& r);
+    void on_blob_want(Peer& p, Reader& r);
+    void on_blob(Reader& r);
+    Id find_paired(uint64_t key);
+    Id pair(uint64_t key);
+    void welcome(Peer& p, Id viewer, bool fresh_pairing, uint64_t last_run);
+    bool upgrade_incoming(Incoming& q, std::vector<std::byte>& buf);
+
+    void route(const Incoming& q);
+    bool valid(const Incoming& q) const;
+    Status decide_on_node(const Incoming& q);
+    bool apply_request(const Incoming& q);
+    void forward(const Incoming& q, uint16_t owner);
+    bool merge(const Incoming& q, uint16_t owner);
+    void stash(PendingRequest& pr, const Incoming& q);
+    void on_take(const Incoming& q);
+    void on_move(const Incoming& q);
+    void begin_handshake(Id pending);
+    void finish_move(Id pending);
+    void dispatch(Id pending);
+    void retarget(Id pending, PendingRequest& pr);
+    void dispatch_for(uint16_t owner);
+    Id hold(const Incoming& q, uint16_t owner, RequestStage stage);
+    const PendingRequest* pending(Id e) const;
+    Incoming incoming_of(const PendingRequest& pr);
+    void answer(Id pending, Status st, uint64_t step);
+    void answer_now(const Incoming& q, Status st);
+    void send_result(Peer& p, uint64_t first, uint64_t last, Status st, uint64_t step);
+    void deliver_answers(uint16_t requester);
+    void put_pending(Id e, const PendingRequest& pr);
+    void run_node_requests();
+    void run_logic_moves();
+    bool drop_stale_writes();
+
     void complete_move(Id id, uint16_t to);
     void fix_authority(Id id);
     void cleanup(Peer& p);
     void stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool tick, bool summary);
+    void stream_op(Peer& p, const LoggedOp& lo);
+    void queue_change(Peer& p, const Change& c);
+    void flush_sets(Peer& p, std::vector<std::pair<Id, TypeId>>& list, uint64_t label, bool rate_limited);
+    void send_summary(Peer& p);
     void send_element(Peer& p, Id id);
     void send_subtree(Peer& p, Id id);
     void hide_subtree(Peer& p, Id id);
-    void send_set(Peer& p, Id id, TypeId t);
+    void send_hide(Peer& p, Id id, bool keep);
+    void send_set(Peer& p, Id id, TypeId t, float precision = 0);
     void push_payloads(Peer& p, Id id, TypeId t);
-    bool visible(const Peer& p, Id id) const;
+    bool live_for(const Peer& p, Id id, TypeId t, float& precision);
+    bool visible(const Peer& p, Id id);
+    bool allows(AudienceMode mode, Hash128 list, Id viewer);
     uint16_t owner_of(Id id) const;
-    Id override_for(Id id, uint16_t slot) const;
-    uint64_t bucket_sum(uint32_t b, const Peer& p);
+    Id override_for(Id id, Id viewer) const;
+    uint64_t bucket_sum(uint32_t b, Peer& p);
     uint64_t owned_sum(uint32_t b, uint16_t device);
     OwnedSums& owned(uint16_t device);
     void refresh_sums(Peer& p);
@@ -113,25 +197,36 @@ private:
     uint64_t board_, run_;
     Timing timing_;
     std::vector<std::unique_ptr<Peer>> peers_;
+    std::unique_ptr<Rx> rx_;
+    uint64_t next_serial_ = 0;
     BucketIndex index_;
-    std::map<std::pair<uint64_t, uint16_t>, Id> overrides_;
-    std::unordered_map<uint64_t, std::pair<uint64_t, uint16_t>> override_key_;
-    std::vector<std::pair<Id, uint16_t>> reverts_;
+    std::map<std::pair<uint64_t, uint64_t>, Id> overrides_;
+    std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> override_key_;
+    std::vector<std::pair<Id, Id>> reverts_;
+    std::unordered_map<Hash128, std::vector<Id>, Hash128Hash> lists_;
     std::unordered_map<uint64_t, Authority> moved_;
     std::unordered_map<uint64_t, uint16_t> auth_prev_;
-    std::unordered_map<uint64_t, Forward> forwards_;
-    std::unordered_map<uint64_t, uint16_t> moving_;
     std::unordered_map<uint16_t, OwnedSums> owned_;
-    std::unordered_map<uint16_t, std::vector<Queued>> queued_;
     IdSet created_;
-    uint64_t next_forward_ = 1;
+
+    std::unordered_map<uint16_t, std::map<uint64_t, Id>> waiting_;
+    std::unordered_map<uint16_t, Id> last_waiting_;
+    std::unordered_map<uint16_t, std::vector<Id>> answered_;
+    std::unordered_map<uint64_t, Id> moving_;
+    std::unordered_set<uint64_t> asked_;
+    std::vector<Id> logic_moves_;
+    uint64_t next_order_ = 1;
+
     uint32_t steps_ = 0, ticks_ = 0;
-    TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType, t_tr_ = kNoType;
+    TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType, t_tr_ = kNoType, t_logic_ = kNoType;
+    TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_viewer_ = kNoType, t_place_ = kNoType;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;
     Writer scratch_;
 };
 
 } // namespace dv::sync
 
-DV_FIELDS(dv::sync::Paired, key, connection, device, pad)
+DV_FIELDS(dv::sync::Paired, key, connection, device, pad, last_seq)
 DV_SPARSE(dv::sync::Paired)
+DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, value, holds, type, number, requester, owner, device, op, stage, status, pad)
+DV_SPARSE(dv::sync::PendingRequest)

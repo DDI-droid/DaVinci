@@ -41,10 +41,10 @@ struct RenderOn {
     uint8_t pad[3] = {};
 };
 
-// One connected iPad's view of the board. Owned by that iPad.
+// One connected iPad's view of the board. Owned by that iPad; caps are the capability flags it reported.
 struct Viewer {
     uint16_t device = 0;
-    uint16_t slot = 0;
+    uint16_t pad = 0;
     float zoom = 1;
     Vec3d camera;
     Vec2 screen;
@@ -62,24 +62,37 @@ struct Connection {
     uint64_t last_seen_step = 0;
 };
 
-// Which viewers see the element. Mode 0: everyone except the slots in mask. Mode 1: only the slots in mask.
+enum class AudienceMode : uint8_t { Everyone = 0, Only = 1, Except = 2 };
+
+// Which viewers see the element; viewers is a payload of sorted viewer ids.
 struct Audience {
-    uint64_t mask[4] = {};
-    uint32_t mode = 0;
-    uint32_t pad = 0;
+    Hash128 viewers;
+    AudienceMode mode = AudienceMode::Everyone;
+    uint8_t pad[7] = {};
 };
 
-// Marks an element that holds per-viewer values: its components replace target's components for that viewer.
+// Marks an element that holds one viewer's values: its components replace target's components for that viewer.
 struct OverrideOf {
     Id target;
-    uint16_t slot = 0;
-    uint16_t pad[3] = {};
+    Id viewer;
 };
 
-// High-frequency sync for this element: changed components go out every step at up to rate_hz, latest value only.
+constexpr int kLiveTypes = 6;
+
+// High-frequency sync: which components (board type numbers, none for all), how often, how precisely, to whom.
 struct LiveSync {
     float rate_hz = 60;
     float precision = 0;
+    TypeId types[kLiveTypes] = {kNoType, kNoType, kNoType, kNoType, kNoType, kNoType};
+    Hash128 viewers;
+    AudienceMode viewers_mode = AudienceMode::Everyone;
+    uint8_t pad[7] = {};
+};
+
+// Board rules code sets on the root: writes made under an old authority number are dropped instead of requested.
+struct SyncRules {
+    uint8_t drop_stale_writes = 0;
+    uint8_t pad[7] = {};
 };
 
 // Short-lived elements, such as other users' pens: synced live, never saved, deleted when their device disconnects.
@@ -91,7 +104,6 @@ struct StepRate {
 };
 
 constexpr uint16_t kNodeDevice = 0;
-constexpr uint16_t kMaxViewers = 256;
 
 // Registers the framework components in a fixed order, so every board numbers them the same way.
 void register_framework(World& w);
@@ -101,10 +113,17 @@ inline Authority authority_of(World& w, Id id) {
     return Authority{id.device(), 0, 0};
 }
 
-inline bool audience_allows(const Audience& a, uint16_t slot) {
-    bool in = (a.mask[slot >> 6] >> (slot & 63)) & 1;
-    return a.mode == 0 ? !in : in;
-}
+// Stores a list of viewers as a payload, sorted, for Audience and LiveSync.
+Hash128 viewer_list(World& w, std::span<const Id> viewers);
+std::vector<Id> read_viewer_list(World& w, Hash128 list);
+bool listed_allows(AudienceMode mode, std::span<const Id> sorted, Id viewer);
+
+// Shows the element to everyone, only to the listed viewers, or to everyone except them.
+void set_audience(World& w, Id id, AudienceMode mode, std::span<const Id> viewers = {});
+
+// Syncs the element live in one call; types are this world's type numbers, none for every component.
+void live_sync(World& w, Id id, float rate_hz = 60, float precision = 0, std::span<const TypeId> types = {},
+               AudienceMode viewers_mode = AudienceMode::Everyone, std::span<const Id> viewers = {});
 
 } // namespace dv
 
@@ -116,16 +135,18 @@ DV_FIELDS(dv::LogicOn, device, pad)
 DV_SPARSE(dv::LogicOn)
 DV_FIELDS(dv::RenderOn, method, pad)
 DV_SPARSE(dv::RenderOn)
-DV_FIELDS(dv::Viewer, device, slot, zoom, camera, screen, scale, caps, step_seen)
+DV_FIELDS(dv::Viewer, device, pad, zoom, camera, screen, scale, caps, step_seen)
 DV_SPARSE(dv::Viewer)
 DV_FIELDS(dv::Connection, device, connected, pad, pad2, last_seen_step)
 DV_SPARSE(dv::Connection)
-DV_FIELDS(dv::Audience, mask, mode, pad)
+DV_FIELDS(dv::Audience, viewers, mode, pad)
 DV_SPARSE(dv::Audience)
-DV_FIELDS(dv::OverrideOf, target, slot, pad)
+DV_FIELDS(dv::OverrideOf, target, viewer)
 DV_SPARSE(dv::OverrideOf)
-DV_FIELDS(dv::LiveSync, rate_hz, precision)
+DV_FIELDS(dv::LiveSync, rate_hz, precision, types, viewers, viewers_mode, pad)
 DV_SPARSE(dv::LiveSync)
+DV_FIELDS(dv::SyncRules, drop_stale_writes, pad)
+DV_SPARSE(dv::SyncRules)
 DV_TAG(dv::Transient)
 DV_SPARSE(dv::Transient)
 DV_FIELDS(dv::StepRate, hz)

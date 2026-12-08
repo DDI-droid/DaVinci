@@ -1,5 +1,6 @@
 #pragma once
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -10,11 +11,11 @@
 // What the node and the iPads exchange to keep one board consistent. The node is the hub: iPads talk only to it.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 1;
+constexpr uint16_t kProtocol = 2;
 
 enum class Msg : uint8_t {
-    Hello = 1,      // iPad: protocol, lasting device key, last run id, last step, features
-    Welcome,        // node: device number, run id, board id, step, viewer element, resume flag
+    Hello = 1,      // iPad: protocol, lasting device key, last run id, last step, capability flags
+    Welcome,        // node: device number, run id, board id, step, viewer element, resume flag, next counter, last applied seq
     TypeDef,        // node: one registry entry, in id order
     StepBegin,      // node: step number; what follows up to StepEnd is that step's changes
     Create,         // element: id, parent, components
@@ -22,13 +23,13 @@ enum class Msg : uint8_t {
     Parent,         // id, parent
     Set,            // id, type, authority number, bytes
     Remove,         // id, type, authority number
-    StepEnd,        // step number
+    StepEnd,        // step number, last write sequence applied from the receiver
     WriteBegin,     // iPad: write sequence, step on screen
     WriteEnd,       // iPad
-    Request,        // request id, requester device, op, target, payload
-    Result,         // request id, status, step
+    Request,        // request id, requester, op, target, type, parent, authority number seen, device, bytes
+    Result,         // first and last request id, status, step
     MoveAsk,        // node to owner: id, to device, number
-    Release,        // owner to node: id, number
+    Release,        // owner to node: id, number, the owner's write sequence that holds its last writes
     Live,           // id, type, bytes (latest value only)
     Summary,        // 256 group hashes of what the receiver should hold from the sender
     WantGroup,      // group number
@@ -39,10 +40,8 @@ enum class Msg : uint8_t {
     Joined,         // node: snapshot done, live from this step
     BlobWant,       // content hash
     Blob,           // content hash, bytes
+    Hide,           // node: keep flag, element with only its placement; the receiver drops it, or keeps it to place its own children
 };
-
-enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority };
-enum class Status : uint8_t { Applied, Refused, Gone };
 
 // A reliable, ordered byte pipe to one peer. send() returns false once the link is down.
 class Link {
@@ -52,6 +51,10 @@ public:
     virtual void recv(std::vector<std::byte>& into) = 0;
     virtual bool up() const = 0;
     virtual void close() = 0;
+    // A descriptor that polls readable when data arrives, or -1 for a link that calls on_arrival instead.
+    virtual int fd() const { return -1; }
+    // Called after data arrives, on the sending side's thread; only for links without a descriptor.
+    virtual void on_arrival(std::function<void()>) {}
 };
 
 // Two connected in-process links, for tests and for an iPad simulator on the node.
@@ -71,23 +74,25 @@ private:
     size_t at_ = 0;
 };
 
-// Calls f(kind, Reader&) for each complete frame in buf and drops them; keeps any partial frame.
-template <class F> void each_frame(std::vector<std::byte>& buf, F&& f) {
+// Calls f(frame, size) for each complete frame (length, kind, body) at the front of buf, drops them, keeps a partial one.
+template <class F> void each_raw_frame(std::vector<std::byte>& buf, F&& f) {
     size_t off = 0;
-    while (buf.size() - off >= 5) {
+    while (buf.size() - off >= 4) {
         uint32_t len;
         std::memcpy(&len, buf.data() + off, 4);
-        if (len == 0) {
-            off += 4;
-            continue;
-        }
         if (buf.size() - off - 4 < len) break;
-        Msg kind = Msg(uint8_t(buf[off + 4]));
-        Reader r(buf.data() + off + 5, len - 1);
+        if (len) f(buf.data() + off, size_t(4 + len));
         off += 4 + len;
-        f(kind, r);
     }
     buf.erase(buf.begin(), buf.begin() + long(off));
+}
+
+// Calls f(kind, Reader&) for each complete frame in buf and drops them; keeps any partial frame.
+template <class F> void each_frame(std::vector<std::byte>& buf, F&& f) {
+    each_raw_frame(buf, [&](const std::byte* p, size_t n) {
+        Reader r(p + 5, n - 5);
+        f(Msg(uint8_t(p[4])), r);
+    });
 }
 
 constexpr uint32_t kBuckets = 65536;
@@ -172,6 +177,8 @@ template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
 }
 
 void encode_element(World& w, Id id, Id override_el, Writer& out);
+// The element with only its placement, for a hidden ancestor a device needs to place its own elements.
+void encode_placement(World& w, Id id, Writer& out);
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch);
 // Reads one element as encode_element wrote it and makes the local copy match it exactly. Returns its id.
 Id apply_element(World& w, Reader& r);
@@ -180,5 +187,9 @@ void skip_element(Reader& r);
 TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byte>& buf);
 void write_typedef(const Store& s, TypeId t, Writer& w);
 TypeDesc read_typedef(Reader& r, TypeId& id);
+// Rounds the value's float fields to multiples of precision, for live messages.
+void round_floats(const TypeInfo& t, std::byte* value, float precision);
+// Whether a live change of type t (this world's number) goes out live under the element's policy.
+bool live_type(const Store& s, const LiveSync& ls, TypeId t);
 
 } // namespace dv::sync
