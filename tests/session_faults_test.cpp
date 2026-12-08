@@ -193,6 +193,35 @@ TEST_CASE("faults: an iPad with a damaged session file rejoins and its new work 
     CHECK(status_of(rig.ip(0), req) == Status::Applied);
 }
 
+TEST_CASE("faults: a session file that cannot be written is reported once, and writing resumes when it can") {
+    TempDir dir;
+    Rig rig(0);
+    Id n = rig.node->create();
+    rig.node->set(n, ss::Note{1, 1});
+    std::string storage = dir.path + "/c";
+    rig.add(storage);
+    std::vector<std::string> errors;
+    rig.ip(0).on_error = [&](const std::string& e) { errors.push_back(e); };
+    rig.run(6);
+    rig.cl(0).flush_storage();
+    std::filesystem::create_directory(storage + "/session.tmp");
+    for (int k = 2; k < 12; ++k) {
+        rig.node->set(n, ss::Note{float(k), 1});
+        rig.run(2);
+        rig.cl(0).flush_storage();
+    }
+    auto about_session = [&] { return std::count_if(errors.begin(), errors.end(), [](const std::string& e) { return e.find("session file") != std::string::npos; }); };
+    CHECK(about_session() == 1);
+    std::filesystem::remove(storage + "/session.tmp");
+    for (int k = 12; k < 16; ++k) {
+        rig.node->set(n, ss::Note{float(k), 1});
+        rig.run(2);
+        rig.cl(0).flush_storage();
+    }
+    CHECK(about_session() == 1);
+    CHECK(!std::filesystem::exists(storage + "/session.tmp"));
+}
+
 TEST_CASE("faults: an older session file never replays what the node applied, and new work still goes") {
     TempDir dir;
     Rig rig(0);

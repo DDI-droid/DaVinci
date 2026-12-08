@@ -4,9 +4,11 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <thread>
 
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
@@ -133,10 +135,11 @@ struct RawDevice {
     uint16_t device = 0;
     uint64_t epoch = 0;
 
-    RawDevice(Server& server, World& node, uint64_t key) {
-        auto [a, b] = loop_pair();
-        server.attach(std::move(a));
-        link = std::move(b);
+    RawDevice(Server& server, World& node, uint64_t key) : RawDevice(server, node, key, loop_pair()) {}
+    // node_end goes to the server; the device speaks through the other end.
+    RawDevice(Server& server, World& node, uint64_t key, std::pair<std::unique_ptr<sync::Link>, std::unique_ptr<sync::Link>> ends) {
+        server.attach(std::move(ends.first));
+        link = std::move(ends.second);
         FrameWriter f;
         f.begin(Msg::Hello);
         f.w.u16(kProtocol);
@@ -152,20 +155,23 @@ struct RawDevice {
         f.w.u64(0);
         f.end();
         link->send(f.w.buf().data(), f.w.size());
-        node.step();
         std::vector<std::byte> in;
-        link->recv(in);
-        each_frame(in, [&](Msg kind, Reader& r) {
-            if (kind != Msg::Welcome) return;
-            device = r.u16();
-            r.u64();
-            r.u64();
-            r.u64();
-            r.id();
-            r.u8();
-            r.u64();
-            epoch = r.u64();
-        });
+        for (int i = 0; i < 2000 && !device; ++i) {
+            node.step();
+            link->recv(in);
+            each_frame(in, [&](Msg kind, Reader& r) {
+                if (kind != Msg::Welcome) return;
+                device = r.u16();
+                r.u64();
+                r.u64();
+                r.u64();
+                r.id();
+                r.u8();
+                r.u64();
+                epoch = r.u64();
+            });
+            if (!device) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
     }
     void send(FrameWriter& f) { link->send(f.w.buf().data(), f.w.size()); }
 };

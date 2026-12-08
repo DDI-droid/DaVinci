@@ -376,5 +376,59 @@ TypeDesc read_typedef(Reader& r, TypeId& id) {
     return d;
 }
 
+void IdSet::set(Id id, bool on) {
+    uint64_t key = id.v >> kPageShift, bit = uint64_t(1) << (id.v & 63);
+    size_t i = find(key);
+    if (on) {
+        if (i == kNone) i = insert(key);
+        bits_[i][word_of(id)] |= bit;
+        return;
+    }
+    if (i == kNone) return;
+    bits_[i][word_of(id)] &= ~bit;
+    if (std::all_of(bits_[i].begin(), bits_[i].end(), [](uint64_t w) { return !w; })) erase_at(i);
+}
+
+void IdSet::clear() {
+    keys_.clear();
+    bits_.clear();
+    count_ = 0;
+}
+
+// Linear probing at most half full; a page that empties leaves no tombstone.
+size_t IdSet::insert(uint64_t key) {
+    if ((count_ + 1) * 2 > keys_.size()) resize(std::max(kFirstSlots, keys_.size() * 2));
+    size_t m = keys_.size() - 1, i = mix(key) & m;
+    while (keys_[i] != kEmpty) i = (i + 1) & m;
+    keys_[i] = key;
+    ++count_;
+    return i;
+}
+
+// Later pages of the same run move back into the hole, so every page stays reachable from its home slot.
+void IdSet::erase_at(size_t i) {
+    size_t m = keys_.size() - 1;
+    for (size_t j = (i + 1) & m; keys_[j] != kEmpty; j = (j + 1) & m) {
+        size_t home = mix(keys_[j]) & m;
+        if (((j - home) & m) < ((j - i) & m)) continue;
+        keys_[i] = keys_[j];
+        bits_[i] = bits_[j];
+        i = j;
+    }
+    keys_[i] = kEmpty;
+    bits_[i] = Bits{};
+    --count_;
+}
+
+void IdSet::resize(size_t slots) {
+    std::vector<uint64_t> keys(slots, kEmpty);
+    std::vector<Bits> bits(slots);
+    keys.swap(keys_);
+    bits.swap(bits_);
+    count_ = 0;
+    for (size_t k = 0; k < keys.size(); ++k)
+        if (keys[k] != kEmpty) bits_[insert(keys[k])] = bits[k];
+}
+
 } // namespace sync
 } // namespace dv

@@ -75,17 +75,19 @@ public:
         drain_locked();
         return open_;
     }
-    void recv(std::vector<std::byte>& into) override {
+    void recv(std::vector<std::byte>& into) override { recv_upto(into, SIZE_MAX); }
+    void recv_upto(std::vector<std::byte>& into, size_t most) override {
         if (!open_) return;
         {
             std::lock_guard<std::mutex> g(send_mu_);
             drain_locked();
         }
         std::byte buf[kRecvChunk];
-        while (open_) {
-            ssize_t got = ::recv(fd_, buf, sizeof(buf), 0);
+        for (size_t read = 0; open_ && read < most;) {
+            ssize_t got = ::recv(fd_, buf, std::min(sizeof(buf), most - read), 0);
             if (got > 0) {
                 into.insert(into.end(), buf, buf + got);
+                read += size_t(got);
                 continue;
             }
             if (got == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) close();

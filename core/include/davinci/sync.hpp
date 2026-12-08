@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <array>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -54,6 +56,8 @@ public:
     virtual ~Link() = default;
     virtual bool send(const std::byte* p, size_t n) = 0;
     virtual void recv(std::vector<std::byte>& into) = 0;
+    // At most `most` bytes where the transport can leave the rest waiting; in-process links take all.
+    virtual void recv_upto(std::vector<std::byte>& into, size_t) { recv(into); }
     virtual bool up() const = 0;
     virtual void close() = 0;
     // A descriptor that polls readable when data arrives, or -1 for a link that calls on_arrival instead.
@@ -117,17 +121,12 @@ class BucketIndex {
 public:
     BucketIndex() : lists_(kBuckets) {}
     void add(Id id) { lists_[bucket_of(id)].push_back(id); }
+    // Live ids of bucket b once each, in id order.
     template <class F> void each(uint32_t b, World& w, F&& f) {
         auto& v = lists_[b];
-        size_t k = 0;
-        for (size_t i = 0; i < v.size(); ++i) {
-            if (!w.alive(v[i])) continue;
-            bool dup = false;
-            for (size_t j = 0; j < k && !dup; ++j) dup = v[j] == v[i];
-            if (dup) continue;
-            v[k++] = v[i];
-        }
-        v.resize(k);
+        std::erase_if(v, [&](Id id) { return !w.alive(id); });
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
         for (Id id : v) f(id);
     }
 
@@ -135,33 +134,44 @@ private:
     std::vector<std::vector<Id>> lists_;
 };
 
-// A set of ids, one bit each, paged by device and counter.
+// A set of ids, one bit each, in pages of neighbouring ids found by hash: it costs memory per member, never per counter range.
 class IdSet {
 public:
     bool has(Id id) const {
-        uint16_t d = id.device();
-        uint64_t c = id.counter(), page = c >> 15;
-        if (d >= pages_.size() || page >= pages_[d].size() || pages_[d][page].empty()) return false;
-        return (pages_[d][page][(c & 0x7FFF) >> 6] >> (c & 63)) & 1;
+        size_t i = find(id.v >> kPageShift);
+        return i != kNone && (bits_[i][word_of(id)] >> (id.v & 63)) & 1;
     }
-    void set(Id id, bool on) {
-        uint16_t d = id.device();
-        uint64_t c = id.counter(), page = c >> 15;
-        if (d >= pages_.size()) pages_.resize(size_t(d) + 1);
-        if (page >= pages_[d].size()) pages_[d].resize(page + 1);
-        auto& p = pages_[d][page];
-        if (p.empty()) {
-            if (!on) return;
-            p.assign(512, 0);
-        }
-        uint64_t m = uint64_t(1) << (c & 63);
-        if (on) p[(c & 0x7FFF) >> 6] |= m;
-        else p[(c & 0x7FFF) >> 6] &= ~m;
-    }
-    void clear() { pages_.clear(); }
+    void set(Id id, bool on);
+    void clear();
+    size_t pages() const { return count_; }
 
 private:
-    std::vector<std::vector<std::vector<uint64_t>>> pages_;
+    static constexpr unsigned kPageShift = 9;
+    static constexpr uint64_t kEmpty = ~uint64_t(0);
+    static constexpr size_t kNone = ~size_t(0);
+    static constexpr size_t kFirstSlots = 16;
+    using Bits = std::array<uint64_t, (size_t(1) << kPageShift) / 64>;
+    static size_t word_of(Id id) { return (id.v & ((uint64_t(1) << kPageShift) - 1)) >> 6; }
+    static uint64_t mix(uint64_t k) {
+        k ^= k >> 33;
+        k *= 0xff51afd7ed558ccdull;
+        return k ^ (k >> 33);
+    }
+    size_t find(uint64_t key) const {
+        if (keys_.empty()) return kNone;
+        size_t m = keys_.size() - 1;
+        for (size_t i = mix(key) & m;; i = (i + 1) & m) {
+            if (keys_[i] == key) return i;
+            if (keys_[i] == kEmpty) return kNone;
+        }
+    }
+    size_t insert(uint64_t key);
+    void erase_at(size_t i);
+    void resize(size_t slots);
+
+    std::vector<uint64_t> keys_;
+    std::vector<Bits> bits_;
+    size_t count_ = 0;
 };
 
 inline bool synced(const Store& s, TypeId t) { return !(s.type(t).flags & kTypeNoSync); }
@@ -169,16 +179,25 @@ inline bool synced(const Store& s, TypeId t) { return !(s.type(t).flags & kTypeN
 // Elements whose structure changed this step, with their parents; their values (and their children's) travel with the structure.
 class StructureMarks {
 public:
-    void clear() { marks_.clear(); }
+    void clear() {
+        for (Id id : marked_) marks_.set(id, false);
+        marked_.clear();
+    }
     void add(const Store& s, const StructOp& op) {
-        marks_.set(op.id, true);
-        if (op.other) marks_.set(op.other, true);
-        if (Id p = s.parent(op.id)) marks_.set(p, true);
+        mark(op.id);
+        mark(op.other);
+        mark(s.parent(op.id));
     }
     bool covers(const Store& s, Id id) const { return marks_.has(id) || marks_.has(s.parent(id)); }
 
 private:
+    void mark(Id id) {
+        if (!id || marks_.has(id)) return;
+        marks_.set(id, true);
+        marked_.push_back(id);
+    }
     IdSet marks_;
+    std::vector<Id> marked_;
 };
 
 // Payload lists decoded once per hash; a list whose payload is not held yet is not cached.

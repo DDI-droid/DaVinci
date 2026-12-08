@@ -54,29 +54,50 @@ struct Server::Peer {
 
 // Frames from every link in arrival order, for the next step to apply; each entry is the link's serial, then the frame.
 struct Server::Rx {
+    // Past the cap of unapplied bytes a link is read only to finish the write batch open then, which applies whole; TCP slows the sender.
     struct Source {
         uint64_t serial = 0;
         std::shared_ptr<Link> link;
         std::vector<std::byte> partial;
         std::mutex mu;
+        size_t in_inbox = 0, waiting = 0;
+        bool paused = false, in_batch = false, finishing = false;
     };
     std::mutex mu;
     std::vector<std::shared_ptr<Source>> sources;
     std::vector<std::byte> inbox;
+    size_t cap = 0, chunk = 0;
     int wake[2] = {-1, -1};
     std::atomic<bool> stop{false};
     std::thread thread;
 
     void receive(Source& s) {
         std::lock_guard<std::mutex> g(s.mu);
-        s.link->recv(s.partial);
+        size_t room = 0;
+        {
+            std::lock_guard<std::mutex> g2(mu);
+            size_t held = s.in_inbox + s.waiting;
+            if (held >= cap && !s.finishing) {
+                s.paused = true;
+                return;
+            }
+            room = held < cap ? cap - held : chunk;
+        }
+        s.link->recv_upto(s.partial, room);
         std::lock_guard<std::mutex> g2(mu);
-        each_raw_frame(s.partial, [&](const std::byte* f, size_t n) {
-            size_t at = inbox.size();
-            inbox.resize(at + 8 + n);
-            std::memcpy(inbox.data() + at, &s.serial, 8);
-            std::memcpy(inbox.data() + at + 8, f, n);
-        });
+        each_raw_frame(s.partial, [&](const std::byte* f, size_t n) { take(s, f, n); });
+    }
+
+    void take(Source& s, const std::byte* f, size_t n) {
+        size_t at = inbox.size(), before = s.in_inbox + s.waiting;
+        inbox.resize(at + 8 + n);
+        std::memcpy(inbox.data() + at, &s.serial, 8);
+        std::memcpy(inbox.data() + at + 8, f, n);
+        s.in_inbox += n;
+        Msg kind = Msg(uint8_t(f[4]));
+        if (kind == Msg::WriteBegin) s.in_batch = true;
+        if (kind == Msg::WriteEnd) s.in_batch = s.finishing = false;
+        if (before < cap && before + n >= cap) s.finishing = s.in_batch;
     }
 
     // Reads links that have a descriptor as their data arrives; links without one deliver through on_arrival.
@@ -89,7 +110,7 @@ struct Server::Rx {
             {
                 std::lock_guard<std::mutex> g(mu);
                 for (auto& s : sources)
-                    if (s->link->fd() >= 0 && s->link->up()) {
+                    if (s->link->fd() >= 0 && s->link->up() && !s->paused) {
                         fds.push_back(pollfd{s->link->fd(), POLLIN, 0});
                         polled.push_back(s);
                     }
@@ -142,6 +163,8 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     std::random_device rd;
     run_ = (uint64_t(rd()) << 32) ^ rd() ^ uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
     if (!run_) run_ = 1;
+    rx_->cap = timing_.receive_backlog;
+    rx_->chunk = timing_.chunk_bytes;
     w_.query<const Authority>().each([&](Id id, const Authority& a) { moved_[id.v] = a; });
     w_.query<const OverrideOf>().each([&](Id id, const OverrideOf& o) {
         overrides_[{o.target.v, o.viewer.v}] = id;
@@ -158,6 +181,7 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     restore_pending();
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
     hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+    end_saved_connections();
     if (::pipe(rx_->wake) == 0)
         for (int fd : rx_->wake) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     rx_->thread = std::thread([rx = rx_.get()] { rx->run(); });
@@ -274,6 +298,10 @@ void Server::take_inbox() {
     {
         std::lock_guard<std::mutex> g(rx_->mu);
         inbox.swap(rx_->inbox);
+        for (auto& s : rx_->sources) {
+            s->waiting += s->in_inbox;
+            s->in_inbox = 0;
+        }
     }
     for (size_t off = 0; off + 12 <= inbox.size();) {
         Arrived a;
@@ -284,6 +312,34 @@ void Server::take_inbox() {
         off += 12 + len;
         if (len) arrived_.push_back(std::move(a));
     }
+}
+
+// What each link still has waiting once the step applied its share; a paused link back under the cap is read again.
+void Server::settle_received() {
+    std::unordered_map<uint64_t, size_t> waiting;
+    for (const Arrived& a : arrived_) waiting[a.serial] += a.frame.size();
+    std::vector<std::shared_ptr<Rx::Source>> resume;
+    bool wake = false;
+    {
+        std::lock_guard<std::mutex> g(rx_->mu);
+        for (auto& s : rx_->sources) {
+            auto it = waiting.find(s->serial);
+            s->waiting = it == waiting.end() ? 0 : it->second;
+            if (!s->paused || s->in_inbox + s->waiting >= rx_->cap) continue;
+            s->paused = false;
+            if (s->link->fd() >= 0) wake = true;
+            else resume.push_back(s);
+        }
+    }
+    if (wake) wake_receiver();
+    for (auto& s : resume) rx_->receive(*s);
+}
+
+size_t Server::unapplied() const {
+    std::lock_guard<std::mutex> g(rx_->mu);
+    size_t n = 0;
+    for (auto& s : rx_->sources) n += s->in_inbox + s->waiting;
+    return n;
 }
 
 Server::Peer* Server::peer_by_serial(uint64_t serial) {
@@ -396,6 +452,7 @@ void Server::step_begin() {
     queue_node_requests();
     take_inbox();
     apply_arrived();
+    settle_received();
     for (auto& pp : peers_)
         if (!pp->link->up() && !pp->closed) cleanup(*pp);
     w_.set_author(as(kNodeDevice));
@@ -1600,16 +1657,31 @@ void Server::fix_authority(Id id) {
     w_.collect(as(kNodeDevice));
 }
 
+// The device on this connection is away from now on.
+void Server::mark_away(Id conn) {
+    Connection c = *w_.get<Connection>(conn);
+    c.connected = 0;
+    c.last_seen_step = w_.step_number();
+    w_.set(conn, c);
+}
+
+// Devices connected when the node last stopped are away until they join again.
+void Server::end_saved_connections() {
+    std::vector<Id> was;
+    w_.query<const Connection>().each([&](Id id, const Connection& c) {
+        if (c.connected) was.push_back(id);
+    });
+    for (Id id : was) mark_away(id);
+    if (!was.empty()) w_.collect(as(kNodeDevice));
+}
+
 // Between steps: the connection says the device is gone, its moves complete from the node's copy, its requests wait.
 void Server::cleanup(Peer& p) {
     p.closed = true;
     p.link->close();
     if (!p.live || peer_of(p.device)) return;
     if (s_.alive(p.conn)) {
-        Connection c = *w_.get<Connection>(p.conn);
-        c.connected = 0;
-        c.last_seen_step = w_.step_number();
-        w_.set(p.conn, c);
+        mark_away(p.conn);
         w_.collect(as(kNodeDevice));
     }
     std::vector<std::pair<Id, PendingRequest>> owned;

@@ -1,5 +1,7 @@
 // The session under load: steps larger than the link holds, slow links, long transfers, crashes mid-way.
 #include <chrono>
+#include <random>
+#include <set>
 #include <thread>
 
 #include "davinci/tcp.hpp"
@@ -241,4 +243,97 @@ TEST_CASE("payloads: a viewer back from away gets the pushed payloads made meanw
         const ss::Outline* o = rig.ip(1).get<ss::Outline>(s);
         CHECK((o && o->points == h));
     }
+}
+
+TEST_CASE("id sets: an id far ahead inside the id window costs one page, and under churn a set agrees with a plain one and gives its pages back") {
+    IdSet s;
+    Id far(3, uint64_t(1) << 35);
+    s.set(far, true);
+    CHECK(s.pages() == 1);
+    CHECK(s.has(far));
+    CHECK(!s.has(Id(3, 1)));
+    std::set<uint64_t> plain;
+    std::mt19937_64 rng(7);
+    auto any_id = [&] { return Id(uint16_t(rng() % 4), rng() % 6000 + (rng() % 3 ? 0 : uint64_t(1) << 30)); };
+    for (int i = 0; i < 200000; ++i) {
+        Id id = any_id();
+        bool on = rng() % 3 != 0;
+        s.set(id, on);
+        if (on) plain.insert(id.v);
+        else plain.erase(id.v);
+        Id probe = any_id();
+        REQUIRE(s.has(probe) == (plain.count(probe.v) == 1));
+    }
+    for (uint64_t v : plain) CHECK(s.has(Id(v)));
+    for (uint64_t v : plain) s.set(Id(v), false);
+    s.set(far, false);
+    CHECK(s.pages() == 0);
+}
+
+TEST_CASE("receiving: over TCP, a device sending far faster than the node applies is read only to the receive backlog, and every write lands") {
+    // More than the kernel buffers of a loopback connection hold, so only the node not reading can hold the sender back.
+    constexpr size_t kKernelBuffers = size_t(8) << 20;
+    Timing t{60, 2, 100000};
+    t.apply_budget = size_t(64) << 10;
+    t.receive_backlog = size_t(256) << 10;
+    auto node = test_world(0, size_t(1) << 30);
+    Server server(*node, 7, t);
+    register_types(*node);
+    auto listener = TcpListener::listen(0);
+    REQUIRE(listener);
+    auto device_end = tcp_connect("127.0.0.1", listener->port());
+    std::unique_ptr<sync::Link> node_end;
+    for (int i = 0; i < 2000 && !node_end; ++i) {
+        node_end = listener->accept();
+        if (!node_end) std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    REQUIRE(node_end);
+    RawDevice raw(server, *node, 9292, {std::move(node_end), std::move(device_end)});
+    REQUIRE(raw.device);
+    TypeId path = node->type<ss::Path>();
+    size_t sent = 0, most = 0;
+    uint64_t b = 0;
+    while (sent < 4 * kKernelBuffers) {
+        FrameWriter f;
+        for (int j = 0; j < 100; ++j) {
+            begin_batch(f, raw.epoch, ++b);
+            Id id(raw.device, b);
+            create(f, id);
+            ss::Path p{1024, {}};
+            for (size_t i = 0; i < 1024; ++i) p.pts[i] = float(b) + float(i);
+            f.begin(Msg::Set);
+            f.w.id(id);
+            f.w.u32(path);
+            f.w.u32(0);
+            pack_value(f.w, &p, sizeof(p), t.zero_run);
+            f.end();
+            end_batch(f);
+        }
+        sent += f.w.size();
+        raw.send(f);
+        node->step();
+        most = std::max(most, server.unapplied());
+    }
+    Id last(raw.device, b);
+    for (int i = 0; i < 20000 && !node->alive(last); ++i) {
+        raw.link->send(nullptr, 0);
+        node->step();
+        most = std::max(most, server.unapplied());
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    REQUIRE(node->alive(last));
+    CHECK(node->get<ss::Path>(last)->pts[7] == float(b) + 7);
+    CHECK(most <= t.receive_backlog + 2 * t.chunk_bytes + (size_t(8) << 10));
+}
+
+TEST_CASE("bucket index: a bucket read lists each live id once, however often it was added") {
+    auto w = test_world(0, size_t(1) << 30);
+    BucketIndex index;
+    Id a = w->create(), b = w->create();
+    for (int i = 0; i < 1000; ++i) index.add(a);
+    index.add(b);
+    w->destroy(b);
+    std::vector<Id> seen;
+    for (uint32_t bucket : {bucket_of(a), bucket_of(b)}) index.each(bucket, *w, [&](Id id) { seen.push_back(id); });
+    CHECK(seen == std::vector<Id>{a});
 }

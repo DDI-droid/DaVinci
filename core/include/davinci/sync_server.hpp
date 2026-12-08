@@ -89,6 +89,8 @@ public:
     Id viewer_of(uint16_t device) const;
     // Elements the hash backstop had to repair, for tests that check nothing else missed them.
     uint64_t repairs() const { return repairs_; }
+    // Bytes received that no step has applied yet, for tests that check the bound.
+    size_t unapplied() const;
 
 private:
     struct Peer;
@@ -145,6 +147,7 @@ private:
     void wake_receiver();
     void take_inbox();
     void apply_arrived();
+    void settle_received();
     void apply_unit(Peer* p, const std::vector<std::byte>& frame);
     void queue_node_requests();
     Peer* peer_by_serial(uint64_t serial);
@@ -226,6 +229,8 @@ private:
     void complete_move(Id id, uint16_t to);
     void fix_authority(Id id);
     void cleanup(Peer& p);
+    void mark_away(Id conn);
+    void end_saved_connections();
     void stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void stream_op(Peer& p, const LoggedOp& lo);
     void queue_change(Peer& p, const Change& c, uint64_t label);

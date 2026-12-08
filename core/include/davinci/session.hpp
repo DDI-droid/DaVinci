@@ -33,10 +33,16 @@ struct Timing {
     size_t max_unsent = size_t(64) << 20;
     // Incoming bytes the node applies per step; a link over its share waits for the next step.
     size_t apply_budget = size_t(8) << 20;
+    // Received bytes one link may have waiting to apply; past this the node stops reading it, so TCP slows the sender.
+    size_t receive_backlog = size_t(32) << 20;
     // Steps the node remembers deletes for, so a returning iPad catches up instead of taking a snapshot.
     uint64_t catch_up_steps = 216000;
     // Steps before a payload asked for, or announced and not arrived, is asked for again.
     uint32_t pull_wait = 30;
+    // Times that wait doubles while a payload asked for stays away.
+    uint32_t ask_backoff = 5;
+    // Steps a held element waits with nothing it needs arriving before it takes its changes without them.
+    uint64_t hold_limit = 180;
     // A payload chunk, and the most of a lane that goes as one unit; a longer frame goes alone.
     size_t chunk_bytes = size_t(64) << 10;
     // Size a snapshot range frame grows to before the next range starts.
@@ -124,6 +130,8 @@ public:
     bool add(Reader& r, Payloads& store, uint64_t step, const Timing& t, Hash128& done);
     // Bytes received so far and the base they extend, to resume after a reconnect.
     uint64_t have(Hash128 h, Hash128& base) const;
+    // The step bytes of h last arrived, or 0.
+    uint64_t touched(Hash128 h) const;
     // Drops transfers that made no progress for `after` steps.
     void expire(uint64_t now, uint64_t after);
     size_t size() const { return parts_.size(); }

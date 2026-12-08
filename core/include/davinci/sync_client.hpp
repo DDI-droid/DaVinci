@@ -38,6 +38,8 @@ public:
     uint32_t capabilities = 0;
     // Elements the hash backstop had to repair, for tests that check nothing else missed them.
     uint64_t repairs() const { return repairs_; }
+    // Node changes held back for pushed payloads, for tests that check the hold stays bounded.
+    size_t held_changes() const;
     uint64_t bytes_sent() const { return wire_.lanes.bytes_sent(); }
     // Write batches and messages the node does not yet have on disk.
     size_t outbox() const { return outbox_.batches.size() + outbox_.msgs.size(); }
@@ -85,19 +87,31 @@ private:
         std::deque<Mark> marks;
         Mark saved;
     };
+    // When a payload was last asked for, and how often.
+    struct Asked {
+        uint64_t at = 0;
+        uint32_t tries = 0;
+    };
     // Payloads the node has, ones it must still be sent, ones asked for, and transfers coming in.
     struct PayloadState {
         std::unordered_set<Hash128, Hash128Hash> known, owed;
-        // Asked for, and pushed ones held changes name, each by the step it was asked or expected.
-        std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted, expected;
+        std::unordered_map<Hash128, Asked, Hash128Hash> wanted;
+        // Pushed payloads held changes name, by the step they were first expected.
+        std::unordered_map<Hash128, uint64_t, Hash128Hash> expected;
         Assembly downloads;
     };
-    // An element's changes held back, in order, until the pushed payloads they name are here.
+    using Missing = std::unordered_set<Hash128, Hash128Hash>;
+    struct HeldChange {
+        Msg kind;
+        uint64_t step = 0;
+        std::vector<std::byte> op;
+    };
+    // An element's changes held back until the payloads its newest values name are here: the node's whole copy, then the latest change per part.
     struct Waiting {
-        std::vector<std::pair<Msg, std::vector<std::byte>>> ops;
-        std::vector<uint64_t> steps;
+        std::vector<HeldChange> changes;
         std::vector<std::byte> live;
-        std::unordered_set<Hash128, Hash128Hash> missing;
+        Missing missing;
+        uint64_t since = 0;
     };
 
     void step_begin();
@@ -132,20 +146,27 @@ private:
     void apply_remote(Msg kind, Reader& r, uint64_t step);
     void apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live);
     void apply_live(Reader& r);
-    using Missing = std::unordered_set<Hash128, Hash128Hash>;
-    using HeldElements = std::unordered_map<uint64_t, Missing>;
+    using HeldElements = std::unordered_set<uint64_t>;
+    using Parts = std::unordered_set<uint32_t>;
     bool held_here(Hash128 h);
     void note_missing(TypeId t, const std::vector<std::byte>& value, Missing& missing);
-    void note_missing_in(Reader r, uint32_t count, Missing& missing);
+    void note_missing_in(Reader r, uint32_t count, Missing& missing, const Parts* replaced = nullptr);
+    void element_missing(const std::vector<std::byte>& element, Missing& missing, const Parts* replaced);
+    void live_missing(const std::vector<std::byte>& frame, Missing& missing);
     bool waits(Id id);
     Id change_target(Msg kind, const std::vector<std::byte>& op, Missing* missing);
     HeldElements held_in(const std::vector<std::pair<Msg, std::vector<std::byte>>>& ops);
     bool hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step, const HeldElements& held);
-    void expect(Waiting& wt, const Missing& missing);
+    void queue_change(Waiting& wt, HeldChange change);
+    void refresh_missing(Waiting& wt);
+    void expect(const Missing& missing);
     bool hold_back_live(Id id, Reader frame);
     bool hold_back_element(Id id, Reader element, uint64_t step);
     void take_element(Id id, Id parent, Reader& r);
+    bool stalled(const Waiting& wt) const;
     void release_waiting(const std::function<bool(Hash128)>& here);
+    void release_ready();
+    bool needed(Hash128 h, const Missing& waited) const;
     void apply_hide(Reader& r);
     void drop(Id id);
     void strip_to_placement(Id id);
@@ -173,6 +194,7 @@ private:
 
     void restore();
     void persist();
+    void report_disk_failure();
 
     uint16_t owner_of(Id id) const;
     uint32_t number_of(Id id) const;
@@ -196,7 +218,7 @@ private:
     Outbox outbox_;
     FromNode from_node_;
     PayloadState payloads_;
-    bool persist_dirty_ = false;
+    bool persist_dirty_ = false, disk_failing_ = false;
     uint64_t repairs_ = 0;
     BucketIndex index_;
     // Own elements the node changed after this device's saved world: their node copy stands.

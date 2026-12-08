@@ -243,6 +243,11 @@ uint64_t Assembly::have(Hash128 h, Hash128& base) const {
     return it->second.bytes.size();
 }
 
+uint64_t Assembly::touched(Hash128 h) const {
+    auto it = parts_.find(h);
+    return it == parts_.end() ? 0 : it->second.touched;
+}
+
 void Assembly::expire(uint64_t now, uint64_t after) {
     std::erase_if(parts_, [&](const auto& kv) { return now >= kv.second.touched + after; });
 }

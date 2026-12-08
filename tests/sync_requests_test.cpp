@@ -498,16 +498,37 @@ TEST_CASE("client payloads: unreferenced ones are freed") {
     CHECK(!rig.ip(0).payloads().get(j));
 }
 
-TEST_CASE("client payloads: a want the node could not answer is asked again") {
+TEST_CASE("client payloads: a want the node could not answer is asked again while an element here names it") {
     Rig rig(1);
     std::vector<float> later(64, 2.f);
     Hash128 h = content_hash(later.data(), later.size() * sizeof(float));
+    Id e = rig.node->create();
+    rig.node->set(e, rq::Pic{h});
+    rig.run(4);
+    REQUIRE(rig.ip(0).alive(e));
     rig.cl(0).want(h);
     rig.run(4);
     CHECK(!rig.ip(0).payloads().get(h));
     rig.node->payloads().put(later.data(), later.size() * sizeof(float));
     rig.run(90);
     CHECK(rig.ip(0).payloads().get(h));
+}
+
+TEST_CASE("client payloads: a want ends once nothing here names its payload") {
+    Rig rig(1);
+    std::vector<float> later(64, 2.f);
+    Hash128 h = content_hash(later.data(), later.size() * sizeof(float));
+    Id e = rig.node->create();
+    rig.node->set(e, rq::Pic{h});
+    rig.run(4);
+    rig.cl(0).want(h);
+    rig.run(4);
+    rig.node->destroy(e);
+    rig.run(60);
+    REQUIRE(!rig.ip(0).alive(e));
+    rig.node->payloads().put(later.data(), later.size() * sizeof(float));
+    rig.run(200);
+    CHECK(!rig.ip(0).payloads().get(h));
 }
 
 TEST_CASE("requests over TCP: two iPads, one writes the other's element through the node") {

@@ -7,7 +7,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -32,24 +34,27 @@ bool read_all(const std::string& path, std::vector<std::byte>& out) {
     return n == 0;
 }
 
-bool write_atomic(const std::string& path, const std::vector<std::byte>& data) {
+// 0, or the error that stopped the write.
+int write_atomic(const std::string& path, const std::vector<std::byte>& data) {
     std::string tmp = path + ".tmp";
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return false;
+    if (fd < 0) return errno;
     const std::byte* p = data.data();
     size_t n = data.size();
-    bool ok = true;
-    while (n && ok) {
+    int err = 0;
+    while (n && !err) {
         ssize_t put = ::write(fd, p, n);
-        ok = put > 0;
-        if (ok) {
+        if (put < 0 && errno == EINTR) continue;
+        if (put <= 0) err = put < 0 ? errno : EIO;
+        else {
             p += put;
             n -= size_t(put);
         }
     }
-    ok = ok && ::fsync(fd) == 0;
+    if (!err && ::fsync(fd) != 0) err = errno;
     ::close(fd);
-    return ok && ::rename(tmp.c_str(), path.c_str()) == 0;
+    if (!err && ::rename(tmp.c_str(), path.c_str()) != 0) err = errno;
+    return err;
 }
 
 TypeId bound(TypeId t) { return unbound(t) ? kNoType : t; }
@@ -64,6 +69,7 @@ struct Client::Disk {
     std::vector<std::byte> next;
     uint64_t next_mark = 0, written_mark = 0;
     bool has_next = false, busy = false, stop = false;
+    int error = 0;
     std::thread thread;
 
     // mark is what a written state lets this device acknowledge: the node messages it holds.
@@ -89,6 +95,11 @@ struct Client::Disk {
         std::lock_guard<std::mutex> g(m);
         return written_mark;
     }
+    // The latest write's error, or 0.
+    int failure() {
+        std::lock_guard<std::mutex> g(m);
+        return error;
+    }
     void flush() {
         std::unique_lock<std::mutex> g(m);
         idle.wait(g, [&] { return !has_next && !busy; });
@@ -103,10 +114,11 @@ struct Client::Disk {
             has_next = false;
             busy = true;
             g.unlock();
-            bool ok = write_atomic(path, bytes);
+            int err = write_atomic(path, bytes);
             g.lock();
             busy = false;
-            if (ok) written_mark = std::max(written_mark, mark);
+            error = err;
+            if (!err) written_mark = std::max(written_mark, mark);
             idle.notify_all();
         }
     }
@@ -153,7 +165,7 @@ void Client::bind_types() {
 
 // Asks now, even for a payload only expected so far.
 void Client::want(Hash128 h) {
-    if (!h || w_.payloads().get(h) || !payloads_.wanted.emplace(h, now()).second) return;
+    if (!h || w_.payloads().get(h) || !payloads_.wanted.emplace(h, Asked{now(), 0}).second) return;
     payloads_.expected.erase(h);
     if (connected()) ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), h);
 }
@@ -278,7 +290,7 @@ void Client::handle(Msg kind, Reader& r) {
         const std::byte* p = r.raw(n);
         std::vector<std::pair<Msg, std::vector<std::byte>>> one{{kind, std::vector<std::byte>(p, p + n)}};
         const std::vector<std::byte>& op = one[0].second;
-        if (hold_back(kind, op, session_.applied, held_in(one))) return;
+        if (hold_back(kind, op, session_.applied, held_in(one))) return release_ready();
         Reader body(op);
         w_.set_author(kFromNode);
         apply_remote(kind, body, session_.applied);
@@ -381,6 +393,7 @@ void Client::on_step_end(Reader& r) {
     release_holders();
     w_.collect(kFromNode);
     w_.set_author(Author{});
+    release_ready();
     if (r.failed()) return;
     session_.through = through;
     session_.resume_base = resume_base;
@@ -428,7 +441,7 @@ void Client::resume_payloads() {
     payloads_.owed.clear();
     for (Hash128 h : owed) push(h);
     for (auto& [h, asked] : payloads_.wanted) {
-        asked = now();
+        asked = Asked{now(), 0};
         ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), h);
     }
 }
@@ -493,14 +506,29 @@ void Client::note_missing(TypeId t, const std::vector<std::byte>& value, Missing
     });
 }
 
-// The same for a run of encoded components: wire type, then packed value.
-void Client::note_missing_in(Reader r, uint32_t count, Missing& missing) {
+// The same for a run of encoded components: wire type, then packed value; parts a later change replaces are left out.
+void Client::note_missing_in(Reader r, uint32_t count, Missing& missing, const Parts* replaced) {
     for (uint32_t i = 0; i < count && !r.failed(); ++i) {
-        TypeId t = s_.from_wire(r.u32());
+        uint32_t wire = r.u32();
+        TypeId t = s_.from_wire(wire);
         std::vector<std::byte> value;
         if (t >= s_.meta.n || !unpack_value(r, s_.meta[t].size, value)) return;
-        note_missing(t, value, missing);
+        if (!replaced || !replaced->count(wire)) note_missing(t, value, missing);
     }
+}
+
+void Client::element_missing(const std::vector<std::byte>& element, Missing& missing, const Parts* replaced) {
+    Reader r(element);
+    r.id();
+    r.id();
+    uint32_t count = r.u32();
+    note_missing_in(r, count, missing, replaced);
+}
+
+void Client::live_missing(const std::vector<std::byte>& frame, Missing& missing) {
+    Reader r(frame);
+    LiveHeader h = read_live(r);
+    note_missing_in(r, h.count, missing);
 }
 
 bool Client::waits(Id id) {
@@ -531,12 +559,23 @@ Client::HeldElements Client::held_in(const std::vector<std::pair<Msg, std::vecto
     for (const auto& [kind, op] : ops) {
         Missing missing;
         Id id = change_target(kind, op, &missing);
-        if (!missing.empty() && s_.alive(id) && owner_of(id) != s_.device) held[id.v].merge(missing);
+        if (!missing.empty() && s_.alive(id) && owner_of(id) != s_.device) held.insert(id.v);
     }
     return held;
 }
 
-// A node change waits with its element's held-back ones; a delete, re-create or hide replaces them.
+namespace {
+constexpr uint32_t kParentPart = UINT32_MAX;
+
+// The part of an element a change replaces: a component by its wire type, or the parent.
+uint32_t part_of(Msg kind, const std::vector<std::byte>& op) {
+    Reader r(op);
+    r.id();
+    return kind == Msg::Parent ? kParentPart : r.u32();
+}
+} // namespace
+
+// A node change waits with its element's held-back ones; a delete or hide replaces them, and a whole copy starts them again.
 bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step, const HeldElements& held) {
     Id id = change_target(kind, op, nullptr);
     if (!id) return false;
@@ -546,21 +585,40 @@ bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step
         waiting_.erase(id.v);
         return false;
     }
-    auto it = held.find(id.v);
-    if (!queued && it == held.end()) return false;
+    if (!queued && !held.count(id.v)) return false;
     Waiting& wt = waiting_[id.v];
-    if (it != held.end()) expect(wt, it->second);
-    wt.ops.push_back({kind, op});
-    wt.steps.push_back(step);
+    if (!queued) wt.since = now();
+    queue_change(wt, {kind, step, op});
+    refresh_missing(wt);
     return true;
 }
 
-// A pushed payload a held change names comes unasked; it is asked for only once it is late.
-void Client::expect(Waiting& wt, const Missing& missing) {
-    for (Hash128 h : missing) {
-        wt.missing.insert(h);
-        if (!payloads_.wanted.count(h)) payloads_.expected.emplace(h, now());
+// A held change replaces the one held before it for the same part, so an element holds at most one per part.
+void Client::queue_change(Waiting& wt, HeldChange change) {
+    uint32_t part = part_of(change.kind, change.op);
+    std::erase_if(wt.changes, [&](const HeldChange& c) { return c.kind != Msg::Create && part_of(c.kind, c.op) == part; });
+    wt.changes.push_back(std::move(change));
+}
+
+// The pushed payloads not here that the held element's newest values name.
+void Client::refresh_missing(Waiting& wt) {
+    Parts replaced;
+    for (const HeldChange& c : wt.changes)
+        if (c.kind != Msg::Create) replaced.insert(part_of(c.kind, c.op));
+    Missing missing;
+    for (const HeldChange& c : wt.changes) {
+        if (c.kind == Msg::Create) element_missing(c.op, missing, &replaced);
+        else if (c.kind == Msg::Set) change_target(c.kind, c.op, &missing);
     }
+    if (!wt.live.empty()) live_missing(wt.live, missing);
+    expect(missing);
+    wt.missing = std::move(missing);
+}
+
+// A pushed payload held changes name comes unasked; it is asked for only once it is late.
+void Client::expect(const Missing& missing) {
+    for (Hash128 h : missing)
+        if (!payloads_.wanted.count(h)) payloads_.expected.emplace(h, now());
 }
 
 // The node's whole element here; a parent not here yet becomes an empty placeholder that its own frame fills.
@@ -585,20 +643,17 @@ bool Client::hold_back_element(Id id, Reader element, uint64_t step) {
     skip_element(end);
     size_t n = element.left() - end.left();
     const std::byte* p = element.raw(n);
-    Reader r(p, n);
-    r.id();
-    r.id();
-    uint32_t count = r.u32();
-    Missing missing;
-    note_missing_in(r, count, missing);
-    if (missing.empty()) {
-        waiting_.erase(id.v);
+    Waiting wt;
+    wt.changes.push_back({Msg::Create, step, std::vector<std::byte>(p, p + n)});
+    refresh_missing(wt);
+    auto it = waiting_.find(id.v);
+    bool queued = it != waiting_.end();
+    if (wt.missing.empty()) {
+        if (queued) waiting_.erase(it);
         return false;
     }
-    Waiting& wt = waiting_[id.v] = Waiting{};
-    expect(wt, missing);
-    wt.ops.push_back({Msg::Create, std::vector<std::byte>(p, p + n)});
-    wt.steps.push_back(step);
+    wt.since = queued ? it->second.since : now();
+    waiting_[id.v] = std::move(wt);
     return true;
 }
 
@@ -606,34 +661,41 @@ bool Client::hold_back_element(Id id, Reader element, uint64_t step) {
 bool Client::hold_back_live(Id id, Reader frame) {
     size_t n = frame.left();
     const std::byte* p = frame.raw(n);
-    Missing missing;
+    std::vector<std::byte> live(p, p + n);
     if (!waits(id)) {
-        Reader r(p, n);
-        LiveHeader h = read_live(r);
-        note_missing_in(r, h.count, missing);
+        Missing missing;
+        live_missing(live, missing);
         if (missing.empty()) return false;
+        waiting_[id.v].since = now();
     }
     Waiting& wt = waiting_[id.v];
-    expect(wt, missing);
-    wt.live.assign(p, p + n);
+    wt.live = std::move(live);
+    refresh_missing(wt);
     return true;
 }
 
-// Elements whose held-back changes no longer name a missing payload take them, in order.
+// A hold ends without its payloads once none of them has arrived for hold_limit steps.
+bool Client::stalled(const Waiting& wt) const {
+    uint64_t last = wt.since;
+    for (Hash128 h : wt.missing) last = std::max(last, payloads_.downloads.touched(h));
+    return now() >= last + timing_.hold_limit;
+}
+
+// Held elements take their changes, in order, once the payloads their newest values name are here or the hold stalls.
 void Client::release_waiting(const std::function<bool(Hash128)>& here) {
     std::vector<uint64_t> ready;
     for (auto& [v, wt] : waiting_) {
         std::erase_if(wt.missing, here);
-        if (wt.missing.empty()) ready.push_back(v);
+        if (wt.missing.empty() || stalled(wt)) ready.push_back(v);
     }
     if (ready.empty()) return;
     w_.set_author(kFromNode);
     for (uint64_t v : ready) {
         Waiting wt = std::move(waiting_[v]);
         waiting_.erase(v);
-        for (size_t i = 0; i < wt.ops.size(); ++i) {
-            Reader r(wt.ops[i].second);
-            apply_remote(wt.ops[i].first, r, wt.steps[i]);
+        for (const HeldChange& c : wt.changes) {
+            Reader r(c.op);
+            apply_remote(c.kind, r, c.step);
         }
         if (wt.live.empty()) continue;
         Reader r(wt.live);
@@ -642,6 +704,16 @@ void Client::release_waiting(const std::function<bool(Hash128)>& here) {
     release_holders();
     w_.collect(kFromNode);
     w_.set_author(Author{});
+}
+
+void Client::release_ready() {
+    if (!waiting_.empty()) release_waiting([](Hash128) { return false; });
+}
+
+size_t Client::held_changes() const {
+    size_t n = 0;
+    for (const auto& [v, wt] : waiting_) n += wt.changes.size() + !wt.live.empty();
+    return n;
 }
 
 // One component value from the node, unless a newer one is held.
@@ -889,31 +961,31 @@ void Client::on_blob_chunk(Reader& r) {
     release_waiting([&](Hash128 h) { return h == done; });
 }
 
-// Expected payloads that are late are asked for; wants the node could not answer yet are asked again.
+// Late expected payloads are asked for, unanswered wants again ever more slowly, and payloads nothing here names are let go.
 void Client::retry_wants() {
     release_waiting([&](Hash128 h) { return held_here(h); });
-    for (auto it = payloads_.expected.begin(); it != payloads_.expected.end();) {
-        if (held_here(it->first) || now() - it->second < timing_.pull_wait) {
-            it = held_here(it->first) ? payloads_.expected.erase(it) : std::next(it);
-            continue;
-        }
-        Hash128 h = it->first;
-        it = payloads_.expected.erase(it);
-        want(h);
-    }
-    for (auto it = payloads_.wanted.begin(); it != payloads_.wanted.end();) {
-        if (w_.payloads().get(it->first)) {
-            it = payloads_.wanted.erase(it);
-            continue;
-        }
+    Missing waited;
+    for (const auto& [v, wt] : waiting_) waited.insert(wt.missing.begin(), wt.missing.end());
+    std::vector<Hash128> late;
+    std::erase_if(payloads_.expected, [&](const auto& e) {
+        if (held_here(e.first) || !needed(e.first, waited)) return true;
+        if (now() < e.second + timing_.pull_wait) return false;
+        late.push_back(e.first);
+        return true;
+    });
+    for (Hash128 h : late) want(h);
+    std::erase_if(payloads_.wanted, [&](const auto& e) { return w_.payloads().get(e.first) || !needed(e.first, waited); });
+    for (auto& [h, asked] : payloads_.wanted) {
         Hash128 base;
-        if (now() - it->second >= timing_.pull_wait && !payloads_.downloads.have(it->first, base)) {
-            it->second = now();
-            ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), it->first);
-        }
-        ++it;
+        uint64_t wait = uint64_t(timing_.pull_wait) << std::min(asked.tries, timing_.ask_backoff);
+        if (now() < asked.at + wait || payloads_.downloads.have(h, base)) continue;
+        asked = Asked{now(), asked.tries + 1};
+        ask_payload(wire_.lanes.lane(Lane::Messages), payloads_.downloads, w_.payloads(), h);
     }
 }
+
+// A payload is still wanted while an element here, or one held back, names it.
+bool Client::needed(Hash128 h, const Missing& waited) const { return w_.payloads().refs(h) || waited.count(h); }
 
 // The authority named inside an encoded element: its Authority component, else its creator at number 0.
 Authority Client::incoming_authority(Reader peek) const {
@@ -1364,7 +1436,9 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
 
 // The session file: who this device is, where its saved world stands with the node, and everything the node lacks.
 void Client::persist() {
-    if (storage_.empty() || !persist_dirty_) return;
+    if (storage_.empty()) return;
+    report_disk_failure();
+    if (!persist_dirty_) return;
     persist_dirty_ = false;
     const FromNode::Mark& saved = from_node_.saved;
     Writer w;
@@ -1388,6 +1462,15 @@ void Client::persist() {
     outbox_.batches.save(w);
     outbox_.msgs.save(w);
     disk_->post(std::move(w.buf()), saved.msgs);
+}
+
+// Reported once each time writing starts to fail; until a write succeeds, nothing new is acknowledged to the node.
+void Client::report_disk_failure() {
+    int err = disk_->failure();
+    if (err && !disk_failing_)
+        w_.report("sync: the session file %s/session could not be written (%s); the node keeps what this iPad has not acknowledged", storage_.c_str(),
+                  std::strerror(err));
+    disk_failing_ = err != 0;
 }
 
 // The session and unsent changes from the last run, so a relaunched iPad continues where its saved world stopped.
