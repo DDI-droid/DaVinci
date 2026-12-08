@@ -26,13 +26,15 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
       - name: Build
-        run: cmake --build build --target bench_ids bench_store_ids bench_ink -j 4
+        run: cmake --build build --target bench_ids bench_store_ids bench_store_growth bench_ink -j 4
       - name: Correctness of every id candidate
         run: ./build/bench/bench_ids --check --n 50000
       - name: Id lookup
         run: ./build/bench/bench_ids | tee ids-${{ matrix.os }}.txt
       - name: Id lookup in the store
         run: ./build/bench/bench_store_ids | tee store-ids-${{ matrix.os }}.txt
+      - name: Store growth and whole-column passes
+        run: ./build/bench/bench_store_growth | tee store-growth-${{ matrix.os }}.txt
       - name: Ink encodings and carriers
         run: ./build/bench/bench_ink --synthetic 20000 --speed | tee ink-${{ matrix.os }}.txt
       - uses: actions/upload-artifact@v4
