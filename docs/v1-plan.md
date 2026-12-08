@@ -56,6 +56,34 @@ Decided 2026-12-08 and written into the doc:
   refuses stale values of components listed in the element's LiveSync ("live" is declared by code, never
   measured) and forwards the rest to the owner as requests. Agent code replaces the policy per board through the
   owner-decides hook; SyncRules' drop-all becomes one such policy.
+- Access (approved by the user 2026-12-08, "add this in the design doc and I mean it"; doc rev 163, "Where things
+  run": "Who may change an element is its Access", the one-writer rule, "The node is the board's home",
+  Requests, the lasting device id, Several iPads row 24 and Q16). Survey: scratchpad survey-access.md.
+  - Access is a component any element can carry, the board element included. Rights, separate: change the
+    element's components, add child elements, remove the element, take ownership, change Access. Each granted
+    to the element's owner (the iPad or node holding its Authority), listed iPads, or every iPad.
+  - Nearest wins: an element without Access uses its nearest ancestor's (Godot process_mode INHERIT). Enforced
+    Access applies to every element below it and cannot be overridden there; of several enforced, the highest
+    wins (Group Policy "enforced"). Code can always ask where effective Access comes from; a recursive "stamp
+    this subtree" helper is a tool, not the default.
+  - Reparenting needs "add child elements" on the new parent; afterwards the element follows its new ancestors
+    unless it carries its own Access.
+  - Defaults on the board element: an element's owner may do everything to it; every iPad may add child
+    elements; the node, as the board's home, may do everything. No separate maker stamp: Authority names the owner.
+  - Ownership is per iPad, no person concept; agent code can reassign any element's owner. The iPad's id lives in
+    the iOS Keychain, so a reinstalled iPad is recognised (iOS I4). Agent code sets Access through Clang.
+  - Enforcement: each device keeps a local, never-synced tag component on every element it may change,
+    recomputed when an Access, a parent or an owner changes. Writing systems query only tagged elements, so an
+    action on an element the device may not change does nothing (no preview, no message, no network hop). Every
+    edit path uses the same effective rule; the node re-checks every incoming write. (Unity Netcode's local write
+    check and GhostOwnerIsLocal/Simulate tags.) This also answers the ownership filtering cost item: the tag
+    gives a per-table filter.
+  - Takes: an allowed take starts at once on the device; the node arbitrates, first to arrive wins; a take holds
+    ownership for the whole gesture; two takes within one round trip leave the later one snapping back, the only
+    live case with a visible correction.
+  - Requests shrink to two uses: edits where Access lets an iPad ask the owner, who stays in charge; and timing
+    leftovers (offline edits, writes in flight across an ownership or Access change). Offline changes are
+    re-checked against the current Access on arrival. Stale writes go on this same request path.
 - State sync sends what the sender knows changed at its low rate; hashes are compared less often and repair losses.
 - Text layout is HarfBuzz on both devices, fonts shipped as payloads.
 - State sync unit is the cell; each cell's hash covers its children, so the cell pyramid is the hash tree, and
@@ -104,7 +132,7 @@ Decided 2026-12-08 and written into the doc:
     around the view fetched ahead. Nothing is pushed blind. Replaces "hint-then-pull payloads".
   - Authority (Time and order): the node is the board's home (saved copy, arbitrates moves); move deadlines, a
     timed-out or orphaned move completes from the node's copy at the old owner's last acknowledged write; group
-    takes and moves, all or none; ownership modes (fixed, takeover, request, locked) as library policies;
+    takes and moves, all or none; who may take is set by Access (replaces the ownership-mode presets, see Access);
     requests carry their base version and an optional deadline (expiry ends refused); optional request preview;
     prediction resets and replays the iPad's inputs, smoothing only the drawing; hit tests against a code-set
     history of placements.
@@ -257,15 +285,14 @@ Open:
 - Ownership filtering cost: writing queries check the Authority pool per row whenever any element carries
   Authority (always, once viewers exist). Needs a per-table answer (see the store survey) so owned tables keep
   whole-column speed.
-- Access (raised by the user 2026-12-08, general, not ink-specific). By default a device cannot change anything
-  it doesn't own or isn't allowed to change. The check is local, with no network hop and no blink; tools such as
-  an eraser only touch what their device may change. Proposal: a synced Access component inherited through the
-  tree (change values, add children, delete, take), defaulting to owner only. Each device keeps a local "may
-  change" tag so writing queries filter per table (this also closes the filtering-cost item above). Allowed takes
-  start at once. Requests remain only for allowed-by-request edits and for timing leftovers (offline, in-flight).
-  The node re-checks everything. Survey: scratchpad survey-access.md, then the doc, then stage 2.
-  The user agreed with the direction ("you just can't change what you can't change"); Access is an ordinary
-  component that agent code sets through Clang. The survey settles the details (person vs device, structure rights).
+- Access is decided (see Decided above, doc rev 163). Two related items are held, awaiting the user's OK (not in
+  the doc; its current wording stays):
+  - Request outcomes as "applied, or refused with a reason" (gone, stale, expired, access, busy, invalid,
+    policy, or a reason the owner's code gives). The doc still says applied (at step S), refused or element gone.
+  - Policies in the world: the request decision as a named world observer with a library default (sees the base
+    version, the deadline and the stale flag; returns applied, refused(reason) or a rewritten value); "viewer
+    joined" as a world event; takes and moves, the node's forced takes included, as world requests the policy
+    decides. The doc still says "owner-decides hook" and a "viewer joined" observer.
 - Bounds of a growing element (found by the ink measurements): a stroke being drawn writes its Placement every
   step to widen its bounds, about 4.7 KB per stroke on the wire and in the journal, more than its outline. General,
   not ink-specific: any element whose bounds grow each step pays it. Candidates: the per-component save rate and
