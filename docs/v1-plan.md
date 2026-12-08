@@ -220,6 +220,18 @@ Open:
 - Ownership filtering cost: writing queries check the Authority pool per row whenever any element carries
   Authority (always, once viewers exist). Needs a per-table answer (see the store survey) so owned tables keep
   whole-column speed.
+- Access (raised by the user 2026-12-08, general, not ink-specific). By default a device cannot change anything
+  it doesn't own or isn't allowed to change. The check is local, with no network hop and no blink; tools such as
+  an eraser only touch what their device may change. Proposal: a synced Access component inherited through the
+  tree (change values, add children, delete, take), defaulting to owner only. Each device keeps a local "may
+  change" tag so writing queries filter per table (this also closes the filtering-cost item above). Allowed takes
+  start at once. Requests remain only for allowed-by-request edits and for timing leftovers (offline, in-flight).
+  The node re-checks everything. Survey: scratchpad survey-access.md, then the doc, then stage 2.
+  The user agreed with the direction ("you just can't change what you can't change"); Access is an ordinary
+  component that agent code sets through Clang. The survey settles the details (person vs device, structure rights).
+- Generality audit after c22bd79: scratchpad review/audit-generality.md (top five: policies and settings in the
+  world; applied or refused(reason); Audience synced plus held sets; split Transient; per-field delivery and
+  importance x age).
 
 Survey outcomes (all four in, 2026-12-08). Nothing in the design needs replacing except as marked.
 User's answers (2026-12-08): ids, measure the candidates and build the winner; ink, keep samples and find the best
@@ -272,6 +284,90 @@ array. Lookup now follows the design: two hops, a dense table per device indexed
 id ranges released. Still to measure on the node: the new lookup against the prototype, sparse membership bits so
 attach skips the index miss, and dropping the per-element sparse count. The microbenchmark (`bench/ecs/store_micro.cpp`) showed the v1 store ahead of the prototype on reads when the
 machine was quiet, so the node numbers decide.
+
+## Measurements (2026-12-08)
+
+Run by `.github/workflows/bench.yml` on GitHub runners: Linux x86 (Xeon Platinum 8573C, 4 vCPU) and Apple M1
+(3 vCPU, the iPad's CPU family). Never on the laptop. Sources: `bench/ids/id_index.cpp`, `bench/ink/ink_bench.cpp`.
+Runs 48028793721 (both) and 48023659443 (M1). Shared runners are noisy; ratios matter more than absolute values.
+
+**Ids.** General problem: map a permanent id to its record under heavy churn. Ids rise per device and are never
+reused; lookups come from the wire, disk and code. 1M live elements. Under ink churn, 9 ids are issued per survivor
+and chunks are deleted 60 steps later; with no churn, every id stays alive. Each frame runs every candidate in
+rotating order. Medians are ns per op, Linux / M1.
+
+| Candidate (ink churn) | read by id, cold | warm | by handle hint | viewport | 10-deep tree | sparse attach | create+delete | bytes/live | worst growth step |
+|---|---|---|---|---|---|---|---|---|---|
+| dense per device (node today) | 32 / 25 | 7 / 7 | – | 5 / 4 | 145 / 204 | 52 / 40 | 16 / 17 | 322, then 435 after 1 min of churn | 0.6 / 8 ms |
+| hash of whole records (iPad today) | 30 / 27 | 7 / 8 | – | 22 / 15 | 117 / 125 | 155 / 159 | 90 / 66 | 166 | 145 / 56 ms |
+| slots + linear probing, mixing hash | 54 / 41 | 13 / 12 | 25 / 32 | 23 / 19 | 124 / 150 | 58 / 33 | 71 / 69 | 126 | 71 / 41 ms |
+| slots + Robin Hood | 60 / 40 | 14 / 10 | 25 / 29 | 30 / 19 | 123 / 125 | 59 / 33 | 102 / 86 | 92 | 38 / 17 ms |
+| slots + Swiss groups | 82 / 56 | 21 / 13 | 25 / 30 | 41 / 26 | 122 / 136 | 81 / 54 | 115 / 71 | 95 | 22 / 20 ms |
+| the same, grown incrementally | +5–25% reads | | | | | | | same | 29 / 11, 21 / 13, 11 / 9 ms |
+
+- With no churn, the dense table stays fastest and smallest (38 B/live), and slots + hash take 70 B/live. Under one
+  minute of sustained churn (10k ids per step, 60 steps/s), the dense table's reserved address space grows from
+  0.6 GB to 2.2 GB, about 1.6 GB a minute, so it reaches a 64 GB arena in about 40 minutes. Every slot candidate
+  stays flat.
+- A locality hash (a device's counters kept adjacent in the table) goes quadratic once counters wrap the table:
+  single steps of 10–37 s. A mixing hash is required. Those candidates run only with `--all`.
+- Swiss groups lose on both CPUs for 16-byte entries. The control bytes and the entry are two cache misses, and NEON
+  has no movemask.
+- Paged records (4096 slots a page, one directory) against one reserved flat range: flat reads by id are about 10%
+  faster, but reserve 2.4 GB of address per store and make the hint path slower on x86 (two TLB misses). Keep pages.
+- Incremental growth (8 old buckets moved per change) halves or better the worst step. The 9–29 ms that remain are
+  probably first touches of the new table's pages and unmapping the old table; to verify on the node machine.
+  Incremental tables also measured 5–25% slower on cold reads, cause not found; to recheck on the node machine.
+- Chosen: slots in fixed pages plus one id-to-slot table (linear probing, at most half full, mixing hash, grown
+  incrementally), on node and iPad.
+  - Linear probing is fastest on x86 in every column, ties on M1, and is today's `IdTable` with 16-byte entries.
+  - Robin Hood saves 34 B per live element at 10–40% more time; it is the fallback if memory gets tight.
+  - Handles, query results and the spatial index carry the slot hint. By-id reads alone regress 1.6–1.8× against
+    the dense table, past the survey's 1.3× bar; with the hint they cost 25–32 ns, within 1.3× on M1 and faster on x86.
+  - Tables keep the id column beside the slot, because collecting changes through a slot gather cost 2× (63 against
+    34 ns on x86).
+
+**Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
+from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no
+per-sample time or tilt, and positions on a 0.73 pt grid.
+
+Quanta: x and y to 1/64 pt, pressure to 1/1024, time to 0.01 ms, angles to 1/2048 rad.
+
+| Encoding | B/sample x,y,p | x,y,p,t | + tilt, azimuth | GB per 1M strokes (x,y,p,t) | max x,y error | decode ns/sample (x86 / M1) |
+|---|---|---|---|---|---|---|
+| raw f32 | 12.0 | 16.0 | 24.0 | 1.32 | 0 | 1.6 / 1.6 |
+| f32 first + f16 deltas (tldraw) | 6.1 | 8.1 | 12.2 | 0.67 | 0.002 pt | 6.0 / 5.3 |
+| quantized deltas, varint | 3.6 | 5.6 | 7.7 | 0.46 | 0.0078 pt | 8.3 / 12.0 |
+| quantized 2nd order, varint | 3.1 | 4.2 | 6.3 | 0.35 | 0.0078 pt | 6.7 / 14.2 |
+| **quantized, order 1 or 2 per block of 16, bit-packed** | **2.3** | **3.1** | **4.7** | **0.26** | **0.0078 pt** | **11.8 / 11.3** |
+| deflate on raw / on 2nd-order varint | 12.2 / 3.2 | 16.2 / 4.2 | | | | |
+
+- Real strokes, x,y,p,t: packed is 3.7 B/sample and 0.24 GB per 1M strokes. Deflate gains nothing on noisy floats.
+- Each 4× finer position quantum costs about 0.5 B/sample: 2.7, 3.1, 3.6 and 4.1 B for 1/16, 1/64, 1/256 and 1/1024 pt.
+  1/128 pt of error is 1/64 px at the drawing zoom on a 2× screen. The quantum is therefore relative to the zoom the
+  stroke was drawn at.
+- Outlines with the same codec: 1.9 B/point synthetic and 2.3 real, against 8 B raw today. There are 1.4 outline
+  points per sample synthetic (3.2 on the real, coarse data). Packed samples plus a packed outline come to about half
+  of today's raw outline alone.
+
+**Live stroke carriers.** Driven through the real `freehand::Live`: steps at 120 Hz, live sync at 60 Hz, one viewer,
+synthetic strokes.
+
+| Carrier | wire KB/s while drawing | KB/stroke | elements/stroke | journal KB/stroke |
+|---|---|---|---|---|
+| Tail at full size + chunk elements (today) | 214 | 57.3 | 1.3 (4.1 on real strokes) | 1.44 |
+| Tail by used count + chunk elements | 33 | 8.3 | 1.3 | 1.44 |
+| Append op on the stroke + live end | 26.7 | 7.0 | 0 | 2.32 |
+| **Append op, points quantized + packed** | **12.4** | **3.1** | **0** | 1.99 |
+| Sealed outline blocks + live end | 37.7 | 8.5 | 0 | **1.14** |
+
+- No finished outline failed to start with the points already settled: 0 of 20,000 synthetic and 0 of 778 real.
+  Appending is therefore safe, because settled points never change.
+- Appends cost journal space only because each step writes its own record. Sealing the appended list into blocks on
+  disk (or the per-component save rate) brings it to the sealed figure.
+- Found on the way: a growing stroke's bounds cost 4.7 KB per stroke on the wire and in the journal, one Placement
+  per step. That is more than the outline itself, the same for every carrier, and to be fixed with the save rate and
+  live-lane work.
 
 ## Deferred to later phases (from the design)
 
