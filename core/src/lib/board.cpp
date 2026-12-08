@@ -44,7 +44,7 @@ namespace board {
 namespace {
 
 const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.presence"};
-const char* const kObservers[] = {"dv.parent_gone", "dv.ink.recover"};
+const char* const kObservers[] = {"dv.parent_gone"};
 
 // Deletes a still-orphaned child this device owns, with its owned descendants; others' children hear of it from their parent.
 void delete_owned(World& w, Id child) {
@@ -118,7 +118,6 @@ Id Library::open() {
 
     w_.system("dv.presence", [asked = std::make_shared<std::unordered_set<uint64_t>>()](World& w) { clear_presence(w, *asked); });
     w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_owned(w, child); });
-    w_.on<BoardJoined>("dv.ink.recover", [](World& w, Id, const BoardJoined&) { ink::recover(w); });
     w_.system("dv.lifetime", [](World& w) {
         uint64_t now = w.board_step();
         w.query<const life::Lifetime>().each([&](Id id, const life::Lifetime& l) {
@@ -144,7 +143,6 @@ Id Library::open() {
     });
     ink::install(w_);
     video::install(w_);
-    ink::recover(w_);
     hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
     update_all();
     return root_;

@@ -106,6 +106,9 @@ struct Unsettled {
     uint8_t bytes[kEndBytes] = {};
 };
 
+// Marks a stroke until it is finished, so an unfinished one is found again after a restart.
+struct Unfinished {};
+
 constexpr uint32_t kPending = 256;
 
 // Pen samples of a stroke being drawn here that are not sealed yet; local to the drawing device, not saved.
@@ -120,10 +123,8 @@ struct Input {
 };
 
 void register_types(World& w);
-// Installs the shaping system, "dv.ink.shape"; code can replace it on one board.
+// Installs "dv.ink.shape": shapes strokes drawn here and finishes unfinished ones this device owns. Replaceable per board.
 void install(World& w);
-// Finishes strokes this device was drawing when it stopped, from the samples that were saved.
-void recover(World& w);
 
 // A finished stroke from its samples.
 Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen = {}, const Placement& at = {}, Id parent = {});
@@ -147,5 +148,7 @@ DV_DELIVERY(dv::ink::Samples, ::dv::Delivery::OnRequest, packed)
 DV_SPARSE(dv::ink::Samples)
 DV_FIELDS(dv::ink::Unsettled, left, right, size, pad, bytes)
 DV_SPARSE(dv::ink::Unsettled)
+DV_TAG(dv::ink::Unfinished)
+DV_SPARSE(dv::ink::Unfinished)
 DV_FIELDS(dv::ink::Input, count, ending, shaped, reported, shaped_step, packer, pts)
 DV_SPARSE(dv::ink::Input)

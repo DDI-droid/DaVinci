@@ -410,7 +410,7 @@ TEST_CASE("ink: a stroke still draws from its sealed blocks without its unsettle
     CHECK(same(ink::outline(*b.w, s), sealed_only));
 }
 
-TEST_CASE("ink: a stroke this device was drawing when it stopped is finished once it joins a board") {
+TEST_CASE("ink: an unfinished stroke this device stopped drawing is finished from the samples it holds") {
     Board b;
     std::vector<ink::Sample> pts = pen(120);
     Id s = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
@@ -418,16 +418,72 @@ TEST_CASE("ink: a stroke this device was drawing when it stopped is finished onc
     b.w->step();
     REQUIRE(b.w->get<ink::Stroke>(s)->outline);
     b.w->remove<ink::Input>(s);
-    b.w->step();
     CHECK(b.w->get<ink::Stroke>(s)->complete == 0);
-    b.w->emit(b.root, BoardJoined{});
     b.w->step();
     CHECK(b.w->get<ink::Stroke>(s)->complete == 1);
     CHECK(!b.w->has<ink::Unsettled>(s));
+    CHECK(!b.w->has<ink::Unfinished>(s));
     size_t kept_samples = pts.size() / ink::pack::kBlock * ink::pack::kBlock;
     CHECK(b.w->get<ink::Samples>(s)->count == kept_samples);
     Id once = ink::create(*b.w, part(pts, 0, kept_samples), ink::Brush{});
     CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
+}
+
+TEST_CASE("ink: an iPad back with a fresh world hands its unfinished stroke to the node, which finishes it; nothing is deleted") {
+    sync::Timing timing{60, 2, 2};
+    timing.pull_wait = 4;
+    Board node;
+    sync::Server server(*node.w, 9, timing);
+    auto join = [&](sync::Client& c) {
+        auto [x, y] = sync::loop_pair();
+        server.attach(std::move(x));
+        c.connect(std::move(y));
+    };
+    auto run = [&](World* pad, int n) {
+        for (int k = 0; k < n; ++k) {
+            node.w->step();
+            if (pad) pad->step();
+        }
+    };
+    std::vector<ink::Sample> pts = pen(150);
+    Id s;
+    {
+        auto w = test_world(0, size_t(1) << 30);
+        sync::Client c(*w, 91, timing);
+        join(c);
+        run(w.get(), 6);
+        board::Library lib(*w);
+        lib.open();
+        s = ink::begin(*w, ink::Brush{}, ink::Pen{}, Placement{}, node.root);
+        for (size_t i = 0; i < pts.size(); i += 6) {
+            ink::add(*w, s, part(pts, i, 6));
+            run(w.get(), 1);
+        }
+        run(w.get(), 20);
+        REQUIRE(node.w->get<ink::Samples>(s));
+        REQUIRE(node.w->payloads().get(node.w->get<ink::Samples>(s)->packed));
+    }
+    run(nullptr, 10);
+    REQUIRE(node.w->alive(s));
+    auto fresh = test_world(0, size_t(1) << 30);
+    sync::Client again(*fresh, 91, timing);
+    board::Library lib(*fresh);
+    lib.open();
+    std::vector<std::string> notes;
+    fresh->on_error = [&](const std::string& m) { notes.push_back(m); };
+    join(again);
+    run(fresh.get(), 40);
+    REQUIRE(node.w->alive(s));
+    REQUIRE(fresh->alive(s));
+    CHECK(node.w->get<ink::Stroke>(s)->complete == 1);
+    CHECK(fresh->get<ink::Stroke>(s)->complete == 1);
+    CHECK(authority_of(*node.w, s).device == kNodeDevice);
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("handed to the node") != std::string::npos);
+    size_t saved = node.w->get<ink::Samples>(s)->count;
+    CHECK(saved == pts.size() / ink::pack::kBlock * ink::pack::kBlock);
+    Id once = ink::create(*node.w, part(pts, 0, saved), ink::Brush{});
+    CHECK(same(ink::outline(*node.w, s), ink::outline(*node.w, once)));
 }
 
 TEST_CASE("ink: a stroke of any length keeps every sample in one payload") {

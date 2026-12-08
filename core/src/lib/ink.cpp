@@ -5,6 +5,7 @@
 #include <cmath>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "davinci/bytes.hpp"
 #include "davinci/lib/freehand.hpp"
@@ -291,7 +292,11 @@ struct Shaping {
     Box settled;
 };
 
-using Cache = std::unordered_map<uint64_t, std::unique_ptr<Shaping>>;
+// Per device: shaping of strokes drawn here, and unfinished strokes already handed on or reported.
+struct Cache {
+    std::unordered_map<uint64_t, std::unique_ptr<Shaping>> shaping;
+    std::unordered_set<uint64_t> noted;
+};
 
 // The sealed blocks of an outline being drawn, when held here, so drawing goes on extending them.
 std::unique_ptr<Shaping> resume(World& w, const Stroke& s, float position) {
@@ -451,21 +456,22 @@ void finish(World& w, Id id, Shaping& sh, Stroke s) {
     w.remove<Unsettled>(id);
     w.remove<LiveSync>(id);
     w.remove<Input>(id);
+    w.remove<Unfinished>(id);
 }
 
 void step_stroke(World& w, Id id, Cache& cache) {
     const Stroke* s = w.get<Stroke>(id);
-    if (!s || s->complete || authority_of(w, id).device != w.device()) return;
+    if (!s || s->complete) return;
     Stroke stroke = *s;
     const Input* in = w.get<Input>(id);
     bool ending = in->ending != 0;
-    std::unique_ptr<Shaping>& sh = cache[id.v];
+    std::unique_ptr<Shaping>& sh = cache.shaping[id.v];
     if (!sh) sh = resume(w, stroke, in->packer.position);
     size_t before = sh->points.size();
     if (!read_points(w, id, before, sh->points) || !seal_samples(w, id, ending)) return;
     if (ending) {
         finish(w, id, *sh, stroke);
-        cache.erase(id.v);
+        cache.shaping.erase(id.v);
         return;
     }
     if (sh->points.size() != before) shape(w, id, *sh);
@@ -480,20 +486,47 @@ size_t recorded(World& w, Id id) {
     return (sm ? sm->count : 0) + (in ? in->count : 0);
 }
 
-// An unfinished stroke with no samples left keeps the outline it sealed, if any.
-void close_outline(World& w, Id id, Stroke s) {
-    bool exact = false;
-    const auto* d = s.outline ? newest_held(w, s.outline, exact) : nullptr;
+enum class Held { Yes, Missing, None };
+
+// The stroke's saved samples as points, when this device holds them.
+Held saved_points(World& w, Id id, std::vector<Vec3>& out, float& position) {
+    const Samples* sm = w.get<Samples>(id);
+    if (!sm || !sm->packed || !sm->count) return Held::None;
+    const auto* d = w.payloads().fetch(sm->packed, w.step_number());
     pack::Lanes lanes;
-    if (!d || !exact || !pack::unpack(*d, lanes) || lanes[kLeft].size() + lanes[kRight].size() == 0) {
-        w.destroy(id);
+    pack::State at;
+    if (!d || !pack::unpack(*d, lanes, &at)) return Held::Missing;
+    for (const Sample& p : lanes[0]) out.push_back(point(p));
+    position = at.position;
+    return Held::Yes;
+}
+
+void note(World& w, Cache& cache, Id id, const char* what) {
+    if (cache.noted.insert(id.v).second) w.report("ink: unfinished stroke %llx %s", (unsigned long long)id.v, what);
+}
+
+// An unfinished stroke this device owns and is not drawing: finished from its samples here, else by the node, which keeps them.
+void recover_stroke(World& w, Id id, Cache& cache) {
+    Stroke s = *w.get<Stroke>(id);
+    std::vector<Vec3> points;
+    float position = pack::position_step(1);
+    Held held = saved_points(w, id, points, position);
+    if (held == Held::Yes) {
+        std::unique_ptr<Shaping> sh = resume(w, s, position);
+        sh->points = std::move(points);
+        sh->live.frame(sh->points);
+        finish(w, id, *sh, s);
         return;
     }
-    s.noutline = uint32_t(polygon(lanes).size());
-    s.complete = 1;
-    w.set(id, s);
-    w.remove<Unsettled>(id);
-    w.remove<LiveSync>(id);
+    bool is_node = !w.follows_registry();
+    if (!is_node) {
+        if (cache.noted.count(id.v)) return;
+        w.move_to(id, kNodeDevice);
+        return note(w, cache, id, "has no samples on this device; handed to the node to finish");
+    }
+    if (held == Held::Missing) return note(w, cache, id, "waits for its saved samples");
+    w.report("ink: unfinished stroke %llx has no samples anywhere; removed", (unsigned long long)id.v);
+    w.destroy(id);
 }
 
 } // namespace
@@ -503,6 +536,7 @@ void register_types(World& w) {
     w.component<Samples>(Storage::Sparse);
     w.component<Unsettled>(Storage::Sparse, kTypeNoSave);
     w.component<Input>(Storage::Sparse, kTypeNoSync | kTypeNoSave | kTypeNoCopy);
+    w.component<Unfinished>(Storage::Sparse);
 }
 
 void install(World& w) {
@@ -510,32 +544,15 @@ void install(World& w) {
     auto cache = std::make_shared<Cache>();
     w.system("dv.ink.shape", [cache](World& w) {
         std::vector<Id> ids;
-        w.query<const Input>().each([&](Id id, const Input&) { ids.push_back(id); });
-        for (Id id : ids) step_stroke(w, id, *cache);
-        for (auto it = cache->begin(); it != cache->end();)
-            it = w.has<Input>(Id(it->first)) ? std::next(it) : cache->erase(it);
-    });
-}
-
-void recover(World& w) {
-    std::vector<Id> ids;
-    w.query<const Stroke>().each([&](Id id, const Stroke& s) {
-        if (!s.complete && !w.has<Input>(id) && authority_of(w, id).device == w.device()) ids.push_back(id);
-    });
-    for (Id id : ids) {
-        Stroke s = *w.get<Stroke>(id);
-        const Samples* sm = w.get<Samples>(id);
-        const auto* d = sm && sm->packed ? w.payloads().fetch(sm->packed, w.step_number()) : nullptr;
-        pack::Lanes lanes;
-        pack::State at;
-        if (!d || !pack::unpack(*d, lanes, &at) || lanes[0].empty()) {
-            close_outline(w, id, s);
-            continue;
+        w.query<const Unfinished>().each([&](Id id, const Unfinished&) { ids.push_back(id); });
+        for (Id id : ids) {
+            if (!w.has<Stroke>(id) || authority_of(w, id).device != w.device()) continue;
+            if (w.has<Input>(id)) step_stroke(w, id, *cache);
+            else recover_stroke(w, id, *cache);
         }
-        Shaping sh(s.brush, at.position);
-        for (const Sample& p : lanes[0]) sh.points.push_back(point(p));
-        finish(w, id, sh, s);
-    }
+        std::erase_if(cache->shaping, [&](const auto& e) { return !w.has<Input>(Id(e.first)); });
+        std::erase_if(cache->noted, [&](uint64_t v) { return !w.has<Unfinished>(Id(v)); });
+    });
 }
 
 Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
@@ -561,6 +578,7 @@ Id begin(World& w, const Brush& brush, const Pen& pen, const Placement& at, Id p
     Stroke s;
     s.brush = brush;
     w.set(id, s);
+    w.add<Unfinished>(id);
     w.set(id, Unsettled{});
     w.set(id, LiveSync{120, 0});
     Input in;

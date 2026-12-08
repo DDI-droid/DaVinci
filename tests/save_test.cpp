@@ -386,6 +386,8 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     CHECK(l.world->get<ink::Stroke>(s)->outline == drawn);
     board::Library again(*l.world);
     again.open();
+    CHECK(l.world->has<ink::Unfinished>(s));
+    l.world->step();
     const ink::Stroke* st = l.world->get<ink::Stroke>(s);
     REQUIRE(st);
     CHECK(st->complete == 1);
