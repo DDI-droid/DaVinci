@@ -164,6 +164,7 @@ TEST_CASE("render description: validation refuses malformed graphs") {
     refused(element_quad(), [](Description& d) { d.passes[0].color[0].resource = 1; }, "an attachment is not a texture");
     refused(element_quad(), [](Description& d) { d.passes[0].commands[0].count[1] = Count::instances(); },
             "a count per instance outside an instances description");
+    refused(element_quad(), [](Description& d) { d.passes[0].commands[0].count[0] = Count::target_width(0); }, "a count divides by zero");
     refused(element_quad(), [](Description& d) { d.passes[0].commands[0].pipeline = 7; }, "pass 'draw': a command names no pipeline");
     refused(element_quad(), [](Description& d) { d.pipelines[0].compute = "x"; }, "a pipeline is either compute or vertex and fragment");
     refused(element_quad(), [](Description& d) { d.pipelines[0].shader = {}; }, "a pipeline has no shader");

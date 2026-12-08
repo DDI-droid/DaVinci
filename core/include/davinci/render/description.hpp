@@ -102,12 +102,17 @@ struct Pipeline {
 
 enum class Action : uint8_t { Draw, DrawIndexed, Dispatch };
 
-// A constant, or the number of elements drawn divided by `per`, rounded up.
+// What a count is measured from: itself, the elements drawn, or the target's width or height in pixels.
+enum class Basis : uint8_t { Constant, Instances, TargetWidth, TargetHeight };
+
+// A constant `value`, or its basis divided by `value`, rounded up.
 struct Count {
-    uint32_t constant = 0;
-    uint32_t per = 0;
-    static Count of(uint32_t n) { return {n, 0}; }
-    static Count instances(uint32_t per = 1) { return {0, per}; }
+    Basis basis = Basis::Constant;
+    uint32_t value = 0;
+    static Count of(uint32_t n) { return {Basis::Constant, n}; }
+    static Count instances(uint32_t per = 1) { return {Basis::Instances, per}; }
+    static Count target_width(uint32_t per = 1) { return {Basis::TargetWidth, per}; }
+    static Count target_height(uint32_t per = 1) { return {Basis::TargetHeight, per}; }
 };
 
 // A shader parameter, by name, takes a resource.

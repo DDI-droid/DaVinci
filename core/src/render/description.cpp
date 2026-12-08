@@ -81,7 +81,8 @@ std::string check_attachment(const Description& d, const Attachment& a, bool dep
 }
 
 std::string check_count(const Description& d, const Count& c) {
-    if (c.per && d.scope != Scope::Instances) return "a count per instance outside an instances description";
+    if (c.basis == Basis::Instances && d.scope != Scope::Instances) return "a count per instance outside an instances description";
+    if (c.basis != Basis::Constant && c.value == 0) return "a count divides by zero";
     return {};
 }
 
@@ -198,8 +199,8 @@ void put_command(Writer& w, const Command& c) {
         w.u32(b.resource);
     }
     for (const Count& n : c.count) {
-        w.u32(n.constant);
-        w.u32(n.per);
+        w.u8(uint8_t(n.basis));
+        w.u32(n.value);
     }
     w.u32(c.indices);
     w.u32(c.indirect);
@@ -307,8 +308,8 @@ Command get_command(Decoder& d) {
         b.resource = d.raw().u32();
     }
     for (Count& n : c.count) {
-        n.constant = d.raw().u32();
-        n.per = d.raw().u32();
+        n.basis = d.enumeration(Basis::TargetHeight);
+        n.value = d.raw().u32();
     }
     c.indices = d.raw().u32();
     c.indirect = d.raw().u32();
