@@ -41,7 +41,7 @@ struct Hit {
     HitMode mode = HitMode::Shape;
 };
 
-// Draw order, front first: higher layer, then the later id; the renderer's order key goes between them when it lands.
+// Front first: the reverse of the renderer's drawing order, so the element drawn on top is the one hit.
 bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib);
 
 // A board point in an element's own space, from its world placement.

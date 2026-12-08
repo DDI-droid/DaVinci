@@ -1,5 +1,7 @@
 #include "davinci/lib/picking.hpp"
 
+#include "davinci/render/renderer.hpp"
+
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,10 +23,7 @@ struct Candidate {
 
 } // namespace
 
-bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib) {
-    if (a.layer != b.layer) return a.layer > b.layer;
-    return ia > ib;
-}
+bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib) { return render::drawn_before(b.layer, ib, a.layer, ia); }
 
 Vec2 to_local(const WorldPlacement& wp, Vec2d p) {
     Vec3 r = rotate(conjugate(wp.rot), {float(p.x - wp.pos.x), float(p.y - wp.pos.y), 0});

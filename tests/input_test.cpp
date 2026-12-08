@@ -8,6 +8,7 @@
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/render/renderer.hpp"
 #include "davinci/spatial.hpp"
 #include "input_rig.hpp"
 
@@ -26,6 +27,27 @@ DV_SPARSE(it::ProbeB)
 namespace {
 
 using namespace input_rig;
+
+// A device that draws nothing: the tests need only the renderer's drawing order.
+struct NoDevice : render::Device {
+    uint32_t features() const override { return 0; }
+    render::Code code() const override { return render::Code::Spirv; }
+    bool clip_y_down() const override { return true; }
+    uint64_t binding_alignment() const override { return 1; }
+    render::DeviceHandle create_buffer(const render::BufferInfo&) override { return render::kNoHandle; }
+    render::DeviceHandle create_texture(const render::TextureInfo&) override { return render::kNoHandle; }
+    render::DeviceHandle create_sampler(const render::SamplerInfo&) override { return render::kNoHandle; }
+    render::DeviceHandle create_pipeline(const render::PipelineInfo&, std::string*) override { return render::kNoHandle; }
+    void destroy(render::DeviceHandle) override {}
+    void write_buffer(render::DeviceHandle, uint64_t, std::span<const std::byte>) override {}
+    void write_texture(render::DeviceHandle, std::span<const std::byte>) override {}
+    void begin_render_pass(const render::RenderPassInfo&) override {}
+    void end_render_pass() override {}
+    void execute(const render::Call&) override {}
+    void submit() override {}
+    bool read_texture(render::DeviceHandle, std::vector<std::byte>&) override { return false; }
+    bool read_buffer(render::DeviceHandle, uint64_t, uint64_t, std::vector<std::byte>&) override { return false; }
+};
 
 // A recognizer whose choices the test makes; it logs wins and losses.
 struct Probe : Recognizer {
@@ -262,6 +284,33 @@ TEST_CASE("picking: front to back is the draw order: higher layer first, then th
     for (Id e : {low, high, child, later}) r.rules(e, Through::Pass);
     r.settle();
     CHECK(r.hit(15, 15) == std::vector<Id>{high, later, child, low});
+}
+
+TEST_CASE("picking: the element the renderer draws on top is the one hit") {
+    Rig r;
+    constexpr int kElements = 12, kLayers = 3;
+    for (int i = 0; i < kElements; ++i) {
+        Id e = r.box(i * 7, i % 2 * 5, 40, 40, {}, (i * 5) % kLayers);
+        r.w->set(e, RenderDescription{});
+    }
+    r.settle();
+    NoDevice device;
+    render::Renderer renderer(*r.w, device);
+    render::ViewParams view;
+    view.camera = {60, 20, 0};
+    view.screen = {800, 600};
+    std::vector<Id> drawn = renderer.visible(view, 800, 600);
+    REQUIRE(drawn.size() == kElements);
+    for (double x = 2; x < 120; x += 9) {
+        Vec2d p{x, 20};
+        Id top;
+        for (Id e : drawn) {
+            const WorldPlacement* at = r.w->get<WorldPlacement>(e);
+            if (p.x >= at->bmin.x && p.x <= at->bmax.x && p.y >= at->bmin.y && p.y <= at->bmax.y) top = e;
+        }
+        std::vector<Id> hits = r.hit(p.x, p.y);
+        CHECK(hits == (top ? std::vector<Id>{top} : std::vector<Id>{}));
+    }
 }
 
 TEST_CASE("picking: stop ends the hits, pass lets what is underneath be hit too, ignore is skipped but its children are hit") {
