@@ -1,15 +1,21 @@
 // Payload packs under a board that saves: strokes whose payloads grow in versions, as ink's do, through the real saver.
 //   bench_packs [--strokes 1000000] [--per-step 10]
 // Reports files and bytes in payloads/, bytes per stroke against the finished payloads, the worst steps, and the run's pace.
+// A step that runs past kSlowStep prints where the step thread is, to stderr.
+#include <execinfo.h>
+#include <pthread.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "davinci/payloads.hpp"
@@ -26,6 +32,35 @@ DV_FIELDS(bench::Shape, outline, samples)
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// When the step under way began, in steady-clock nanoseconds, and its number; 0 between steps.
+std::atomic<int64_t> g_step_began{0};
+std::atomic<uint64_t> g_step{0};
+constexpr auto kSlowStep = std::chrono::milliseconds(100);
+constexpr int kMostSamples = 12, kFrames = 48;
+
+int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
+
+void print_stack(int) {
+    void* frames[kFrames];
+    int n = backtrace(frames, kFrames);
+    backtrace_symbols_fd(frames, n, STDERR_FILENO);
+}
+
+// Signals the step thread once per slow step, so it prints its own stack while still slow.
+void watch(pthread_t stepper, const std::atomic<bool>& done) {
+    int64_t sampled = 0;
+    for (int samples = 0; !done.load() && samples < kMostSamples;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        int64_t began = g_step_began.load();
+        if (!began || began == sampled || now_ns() - began < std::chrono::nanoseconds(kSlowStep).count()) continue;
+        sampled = began;
+        ++samples;
+        std::fprintf(stderr, "-- step %llu has run %lld ms; the step thread is at:\n", (unsigned long long)g_step.load(),
+                     (long long)((now_ns() - began) / 1000000));
+        pthread_kill(stepper, SIGPROF);
+    }
+}
 
 // Sizes from the built ink (plan Measurements): outline blocks of about 36 B, sample blocks of about 50 B.
 constexpr size_t kOutlineVersions = 6, kOutlineBlock = 36, kSampleVersions = 4, kSampleBlock = 50;
@@ -67,6 +102,9 @@ int main(int argc, char** argv) {
     std::vector<double> steps_ms;
     size_t started = 0;
     uint64_t finished_bytes = 0;
+    std::signal(SIGPROF, print_stack);
+    std::atomic<bool> watching_done{false};
+    std::thread watcher(watch, pthread_self(), std::cref(watching_done));
     auto t0 = Clock::now();
     while (started < strokes || !live.empty()) {
         for (size_t k = 0; k < per_step && started < strokes; ++k, ++started) live.push_back({w->create(), {}, {}, 0});
@@ -82,10 +120,15 @@ int main(int argc, char** argv) {
             if (g.steps == kGrowSteps) finished_bytes += g.outline.size() + g.samples.size();
         std::erase_if(live, [](const Growing& g) { return g.steps == kGrowSteps; });
         auto s0 = Clock::now();
+        g_step.store(w->step_number() + 1);
+        g_step_began.store(now_ns());
         w->step();
+        g_step_began.store(0);
         steps_ms.push_back(ms(Clock::now() - s0));
         if (w->step_number() % kSweepEvery == 0) w->payloads().sweep(w->step_number(), kSweepGrace);
     }
+    watching_done.store(true);
+    watcher.join();
     auto f0 = Clock::now();
     saver->flush();
     double flush_ms = ms(Clock::now() - f0), total_s = ms(Clock::now() - t0) / 1000;
