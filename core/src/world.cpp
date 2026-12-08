@@ -33,6 +33,9 @@ std::unique_ptr<World> World::create(uint16_t device, size_t reserve) {
     a->root = s;
     auto w = std::make_unique<World>(s);
     w->owned_arena_ = a;
+    if (a->reserved() < reserve)
+        w->report("arena: asked for %zu MB of address, got %zu MB; columns grow in place up to %zu MB", reserve >> 20, a->reserved() >> 20,
+                  a->reserved() >> 28);
     return w;
 }
 

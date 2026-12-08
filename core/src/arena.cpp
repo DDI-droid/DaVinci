@@ -86,7 +86,8 @@ Arena* Arena::create_shared(size_t reserve, void* fixed_addr, int* out_fd) {
     DV_CHECK(fd >= 0, "arena: memfd_create failed (%s)", strerror(errno));
     DV_CHECK(ftruncate(fd, off_t(reserve)) == 0, "arena: ftruncate failed (%s)", strerror(errno));
     void* p = mmap(fixed_addr, reserve, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE | kNoReserve, fd, 0);
-    DV_CHECK(p != MAP_FAILED && p == fixed_addr, "arena: cannot map shared world at %p (%s)", fixed_addr, strerror(errno));
+    DV_CHECK(p != MAP_FAILED && p == fixed_addr, "arena: cannot map shared world at %p, %zu bytes (%s); the address width may be too small",
+             fixed_addr, reserve, strerror(errno));
     prefer_huge_pages(p, reserve);
     auto* a = new (p) Arena();
     a->base_ = uintptr_t(p);

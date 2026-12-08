@@ -16,6 +16,10 @@
 
 #include "davinci/store.hpp"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace dv {
 
 // Storage and flags a component type registers with unless code registers it explicitly first.
@@ -192,10 +196,15 @@ private:
 
 class World {
 public:
-    // Address only: pages are committed when written. A column grows in place up to 1/256 of it (4 GB here).
+    // Address only, committed as pages are written; a column grows in place up to 1/256 of it. iOS maps about 63 GB
+    // for an app without the extended-virtual-addressing entitlement, so the iPad asks for less.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    static constexpr size_t kDefaultReserve = size_t(8) << 30;
+#else
     static constexpr size_t kDefaultReserve = size_t(1) << 40;
+#endif
 
-    // A world with its own private arena.
+    // A world with its own private arena; reports at start when the system gave it less address than asked.
     static std::unique_ptr<World> create(uint16_t device, size_t reserve = kDefaultReserve);
     // A world over an existing store (the node's shared worlds).
     explicit World(Store* s);
