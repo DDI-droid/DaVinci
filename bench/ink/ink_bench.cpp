@@ -629,7 +629,7 @@ void outline_sizes(const std::vector<Stroke>& strokes, const char* label) {
 
 // ---- (c) The built ink ----
 
-namespace pk = dv::ink::pack;
+namespace pk = dv::packed;
 
 std::vector<dv::ink::Sample> pen_samples(const Stroke& st) {
     std::vector<dv::ink::Sample> out;
@@ -637,36 +637,33 @@ std::vector<dv::ink::Sample> pen_samples(const Stroke& st) {
     return out;
 }
 
-std::vector<dv::ink::Sample> point_records(std::span<const dv::Vec2> pts) {
-    std::vector<dv::ink::Sample> out;
-    for (const dv::Vec2& p : pts) out.push_back({p.x, p.y});
-    return out;
-}
-
-std::vector<std::byte> packed_stream(uint8_t fields, uint32_t lane, std::span<const dv::ink::Sample> records) {
+template <class T> std::vector<std::byte> packed_stream(const pk::Schema& schema, uint8_t fields, uint32_t lane, std::span<const T> records) {
     pk::State s;
     s.fields = fields;
+    s.step = dv::ink::position_step(1);
     std::vector<std::byte> out;
     pk::begin(out, s);
-    pk::append(out, s, lane, records);
+    pk::append(out, s, schema, lane, records);
     return out;
 }
 
-// Bytes per sample and per outline point through ink::pack, the codec the library stores and sends.
+std::vector<std::byte> pen_stream(uint8_t fields, std::span<const dv::ink::Sample> s) { return packed_stream(dv::ink::sample_schema(), fields, 0, s); }
+
+// Bytes per sample and per outline point through dv::packed with ink's schemas, as the library stores and sends them.
 void built_codec(const std::vector<Stroke>& strokes, bool speed, const char* label) {
     size_t samples = 0, pen = 0, tilted = 0, points = 0, outline = 0;
     double max_err = 0;
     std::vector<std::vector<dv::ink::Sample>> all;
     for (const Stroke& st : strokes) {
         std::vector<dv::ink::Sample> s = pen_samples(st);
-        std::vector<std::byte> bytes = packed_stream(pk::kPen, 0, s);
-        pk::Lanes back;
-        pk::unpack(bytes, back);
-        for (size_t i = 0; i < s.size(); ++i)
+        std::vector<std::byte> bytes = pen_stream(dv::ink::kPenFields, s);
+        std::vector<dv::ink::Sample> back[pk::kLanes];
+        pk::unpack(bytes, dv::ink::sample_schema(), back);
+        for (size_t i = 0; i < s.size() && i < back[0].size(); ++i)
             max_err = std::max({max_err, double(std::fabs(back[0][i].x - s[i].x)), double(std::fabs(back[0][i].y - s[i].y))});
         samples += s.size();
         pen += bytes.size();
-        tilted += packed_stream(pk::kPen | pk::kAltitude | pk::kAzimuth, 0, s).size();
+        tilted += pen_stream(dv::ink::kPenFields | dv::ink::kAltitude | dv::ink::kAzimuth, s).size();
         dv::freehand::Options o;
         o.size = st.size;
         o.last = true;
@@ -674,10 +671,10 @@ void built_codec(const std::vector<Stroke>& strokes, bool speed, const char* lab
         for (const Sample& p : st.s) xyz.push_back({p.v[0], p.v[1], p.v[2]});
         std::vector<dv::Vec2> poly = dv::freehand::outline(xyz, o);
         points += poly.size();
-        outline += packed_stream(pk::kPoint, 2, point_records(poly)).size();
+        outline += packed_stream(dv::ink::point_schema(), dv::ink::kPointFields, 2, std::span<const dv::Vec2>(poly)).size();
         if (speed) all.push_back(std::move(s));
     }
-    std::printf("\n== (c1) the built codec (ink::pack), %s: %zu strokes, %zu samples ==\n", label, strokes.size(), samples);
+    std::printf("\n== (c1) the built codec (dv::packed, ink's schemas), %s: %zu strokes, %zu samples ==\n", label, strokes.size(), samples);
     std::printf("B/sample x,y,p,t %.2f   + tilt, azimuth %.2f   B/outline point %.2f   GB per 1M strokes (x,y,p,t) %.3f   max x,y err %.4f pt\n",
                 double(pen) / double(samples), double(tilted) / double(samples), double(outline) / double(points),
                 double(pen) / double(strokes.size()) * 1e6 / 1e9, max_err);
@@ -686,12 +683,12 @@ void built_codec(const std::vector<Stroke>& strokes, bool speed, const char* lab
     for (int rep = 0; rep < 9; ++rep) {
         std::vector<std::vector<std::byte>> out;
         Timer t;
-        for (const auto& s : all) out.push_back(packed_stream(pk::kPen, 0, s));
+        for (const auto& s : all) out.push_back(pen_stream(dv::ink::kPenFields, s));
         enc.push_back(t.ns() / double(samples));
-        pk::Lanes back;
+        std::vector<dv::ink::Sample> back[pk::kLanes];
         Timer d;
         for (const auto& b : out) {
-            pk::unpack(b, back);
+            pk::unpack(b, dv::ink::sample_schema(), back);
             g_sink = g_sink + back[0].size();
         }
         dec.push_back(d.ns() / double(samples));
@@ -815,7 +812,7 @@ void built_live(const std::vector<Stroke>& strokes, size_t count, float live_hz,
     run(6);
     World& a = *pads[0].w;
     World& b = *pads[1].w;
-    TypeId t_stroke = node->type<ink::Stroke>(), t_samples = node->type<ink::Samples>(), t_end = node->type<ink::Unsettled>(), t_place = node->type<Placement>();
+    TypeId t_stroke = node->type<ink::Stroke>(), t_end = node->type<ink::Unsettled>(), t_place = node->type<Placement>();
     auto counts = [&](const Tap& t) {
         auto of = [&](TypeId ty) {
             auto it = t.by_type.find(ty);
@@ -823,7 +820,7 @@ void built_live(const std::vector<Stroke>& strokes, size_t count, float live_hz,
         };
         double typed = 0;
         for (auto& [ty, n] : t.by_type) typed += n;
-        double values = of(t_stroke) + of(t_samples);
+        double values = of(t_stroke);
         return Counts{t.total, t.outline_blobs, t.sample_blobs, of(t_end), of(t_place), values, t.live_headers, t.creates,
                       t.other + typed - values - of(t_end) - of(t_place)};
     };
@@ -850,14 +847,14 @@ void built_live(const std::vector<Stroke>& strokes, size_t count, float live_hz,
             if (fed == in.size()) ink::end(a, s);
             run(1);
             ++steps;
-            if (const ink::Samples* sm = a.get<ink::Samples>(s)) sample_hashes.insert(sm->packed);
+            if (const ink::Stroke* sm = a.get<ink::Stroke>(s); sm && sm->samples) sample_hashes.insert(sm->samples);
         }
         for (int i = 0; i < 120; ++i) {
             const ink::Stroke* there = b.get<ink::Stroke>(s);
             if (there && there->complete && b.payloads().get(there->outline) && !b.has<ink::Unsettled>(s)) break;
             run(1);
             ++steps;
-            if (const ink::Samples* sm = a.get<ink::Samples>(s)) sample_hashes.insert(sm->packed);
+            if (const ink::Stroke* sm = a.get<ink::Stroke>(s); sm && sm->samples) sample_hashes.insert(sm->samples);
         }
         const ink::Stroke* there = b.get<ink::Stroke>(s);
         const std::vector<std::byte>* whole = there ? b.payloads().get(there->outline) : nullptr;

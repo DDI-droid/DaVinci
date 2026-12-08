@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "davinci/framework.hpp"
+#include "davinci/packed.hpp"
 
 // Ink: shaped once by the device that draws it; settled outline points are final and sync as they settle.
 namespace dv::ink {
@@ -18,8 +19,7 @@ struct Brush {
     uint32_t pad = 0;
 };
 
-// One pen sample: points relative to the stroke's placement, pressure 0..1 (negative when the pen has none),
-// milliseconds since the stroke began, and the pen's altitude, azimuth and roll in radians when it reports them.
+// One pen sample, relative to the stroke's placement. Pressure 0..1 is negative without a pressure sensor; t is in ms.
 struct Sample {
     float x = 0, y = 0;
     float pressure = -1;
@@ -34,73 +34,34 @@ struct Pen {
     bool roll = false;
 };
 
-// The packed encoding samples and outline points share. Each field is quantized (positions to a step set per
-// stream, pressure 1/1024, time 0.01 ms, angles 1/2048 rad), predicted from the one or two values before it in
-// its lane, and the residuals are bit-packed in blocks of up to 16; added blocks leave the old bytes a prefix.
-namespace pack {
+// Sample fields as packed streams name them, one bit each.
+enum SampleField : uint8_t { kX = 1, kY = 2, kPressure = 4, kTime = 8, kAltitude = 16, kAzimuth = 32, kRoll = 64 };
+constexpr uint8_t kPenFields = kX | kY | kPressure | kTime;
+constexpr uint8_t kPointFields = kX | kY;
 
-constexpr uint32_t kFields = 7;
-constexpr uint32_t kBlock = 16;
-constexpr uint32_t kLanes = 4;
-
-enum Field : uint8_t { kX = 1, kY = 2, kPressure = 4, kTime = 8, kAltitude = 16, kAzimuth = 32, kRoll = 64 };
-constexpr uint8_t kPoint = kX | kY;
-constexpr uint8_t kPen = kX | kY | kPressure | kTime;
-
-// The step positions are kept to: 1/64 point at the zoom the stroke is drawn at.
+// Samples: positions to the stream's step, pressure 1/1024, time 0.01 ms, angles 1/2048 rad. Outline points: positions.
+const packed::Schema& sample_schema();
+const packed::Schema& point_schema();
+// The position step: 1/64 point at the zoom the stroke is drawn at, the zoom kept within what a stream can carry.
 float position_step(float zoom);
-// The step each field is kept to.
-float step_of(uint32_t field, float position);
-
-// One lane's last two values of each field, quantized.
-struct Lane {
-    int64_t last[kFields][2] = {};
-    uint64_t count = 0;
-};
-
-// A stream's fields and position step, its lanes, and the record written last in any lane.
-struct State {
-    uint8_t fields = kPoint;
-    uint8_t pad[3] = {};
-    float position = 1.f / 64;
-    int64_t prev[kFields] = {};
-    Lane lanes[kLanes];
-};
-
-using Lanes = std::vector<Sample>[kLanes];
-
-// Starts a stream: its header, then blocks.
-void begin(std::vector<std::byte>& out, State& s);
-// Appends records to one lane, in blocks of kBlock and a last shorter one.
-void append(std::vector<std::byte>& out, State& s, uint32_t lane, std::span<const Sample> records);
-// Reads a whole stream into its lanes, and where its encoder stood after it; false if the bytes are not one.
-bool unpack(std::span<const std::byte> in, Lanes& lanes, State* end = nullptr);
-// A record as a stream keeps it: each field it holds rounded to its step, the others at their defaults.
-Sample kept(const Sample& record, const State& s);
-
-} // namespace pack
 
 // The outline is relative to the element's placement: sealed blocks while drawn, the whole polygon once complete.
+// Samples are the pen samples, packed; saved on the node and fetched by viewers only when code asks.
 struct Stroke {
     Hash128 outline;
+    Hash128 samples;
     uint32_t noutline = 0;
+    uint32_t nsamples = 0;
     uint32_t complete = 0;
-    Brush brush;
-};
-
-// The stroke's pen samples, packed; saved on the node and fetched by viewers only when code asks.
-struct Samples {
-    Hash128 packed;
-    uint32_t count = 0;
     uint32_t pad = 0;
+    Brush brush;
 };
 
 constexpr uint32_t kEndBytes = 2048;
 
-// The outline points of a stroke being drawn that are not in sealed blocks, packed; unused bytes are zero.
+// The outline points of a stroke being drawn that are not in sealed blocks, packed, after the sealed points per lane it follows.
 struct Unsettled {
-    uint32_t left = 0;
-    uint32_t right = 0;
+    uint32_t follows[packed::kLanes] = {};
     uint32_t size = 0;
     uint32_t pad = 0;
     uint8_t bytes[kEndBytes] = {};
@@ -118,7 +79,7 @@ struct Input {
     uint32_t shaped = 0;
     uint32_t reported = 0;
     uint64_t shaped_step = 0;
-    pack::State packer;
+    packed::State packer;
     Sample pts[kPending];
 };
 
@@ -143,12 +104,9 @@ std::vector<Sample> samples(World& w, Id stroke);
 } // namespace dv::ink
 
 DV_FIELDS(dv::ink::Brush, size, thinning, smoothing, streamline, color, simulate_pressure, pad)
-DV_FIELDS(dv::ink::Stroke, outline, noutline, complete, brush)
-DV_DELIVERY(dv::ink::Stroke, ::dv::Delivery::Pushed, outline)
-DV_FIELDS(dv::ink::Samples, packed, count, pad)
-DV_DELIVERY(dv::ink::Samples, ::dv::Delivery::OnRequest, packed)
-DV_SPARSE(dv::ink::Samples)
-DV_FIELDS(dv::ink::Unsettled, left, right, size, pad, bytes)
+DV_FIELDS(dv::ink::Stroke, outline, samples, noutline, nsamples, complete, pad, brush)
+DV_DELIVERIES(dv::ink::Stroke, outline, Pushed, samples, OnRequest)
+DV_FIELDS(dv::ink::Unsettled, follows, size, pad, bytes)
 DV_SPARSE(dv::ink::Unsettled)
 DV_TAG(dv::ink::Unfinished)
 DV_SPARSE(dv::ink::Unfinished)

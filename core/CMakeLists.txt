@@ -6,6 +6,7 @@ add_library(dv_core STATIC
   src/arena.cpp
   src/bulk.cpp
   src/crc32c.cpp
+  src/packed.cpp
   src/packs.cpp
   src/payloads.cpp
   src/save.cpp

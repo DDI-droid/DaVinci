@@ -65,11 +65,13 @@ bool same(const std::vector<Vec2>& a, const std::vector<Vec2>& b) {
 
 // Points as an outline keeps them: positions to 1/64 point at zoom 1.
 std::vector<Vec2> kept(std::span<const Vec2> pts) {
-    ink::pack::State s;
+    packed::State s;
+    s.fields = ink::kPointFields;
+    s.step = ink::position_step(1);
     std::vector<Vec2> out;
     for (const Vec2& p : pts) {
-        ink::Sample k = ink::pack::kept({p.x, p.y}, s);
-        out.push_back({k.x, k.y});
+        bool ok;
+        out.push_back(packed::kept(ink::point_schema(), s, p, ok));
     }
     return out;
 }
@@ -86,10 +88,12 @@ freehand::Options shaping(const ink::Brush& b, bool last) {
 
 std::vector<Vec3> points_of(std::span<const ink::Sample> s) {
     std::vector<Vec3> out;
-    ink::pack::State st;
-    st.fields = ink::pack::kPen;
+    packed::State st;
+    st.fields = ink::kPenFields;
+    st.step = ink::position_step(1);
     for (const ink::Sample& p : s) {
-        ink::Sample k = ink::pack::kept(p, st);
+        bool ok;
+        ink::Sample k = packed::kept(ink::sample_schema(), st, p, ok);
         out.push_back({k.x, k.y, k.pressure});
     }
     return out;
@@ -137,7 +141,7 @@ TEST_CASE("ink: a finished stroke stores its outline and its samples once") {
     CHECK(st->complete == 1);
     CHECK(ink::outline(*b.w, s).size() == st->noutline);
     CHECK(same(ink::outline(*b.w, s), kept(freehand::outline(points_of(s60), shaping(ink::Brush{}, true)))));
-    CHECK(b.w->get<ink::Samples>(s)->count == 60);
+    CHECK(b.w->get<ink::Stroke>(s)->nsamples == 60);
     CHECK(ink::samples(*b.w, s).size() == 60);
     b.w->step();
     REQUIRE(b.w->get<Bounds>(s));
@@ -168,7 +172,7 @@ TEST_CASE("ink: drawn live, settled points extend the outline payload in sealed 
     }
     CHECK(versions >= 3);
     CHECK(children_of(*b.w, s) == 0);
-    CHECK(b.w->get<ink::Stroke>(s)->noutline % ink::pack::kBlock == 0);
+    CHECK(b.w->get<ink::Stroke>(s)->noutline % packed::kBlock == 0);
     CHECK(b.w->get<ink::Unsettled>(s)->size > 0);
     CHECK(same(ink::outline(*b.w, s), kept(expect)));
     CHECK(b.w->get<ink::Input>(s)->shaped == pts.size());
@@ -181,8 +185,8 @@ TEST_CASE("ink: drawn live, settled points extend the outline payload in sealed 
     CHECK(starts_with(*bytes_of(*b.w, b.w->get<ink::Stroke>(s)->outline), last));
     Id once = ink::create(*b.w, pts, brush);
     CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
-    CHECK(b.w->get<ink::Samples>(s)->count == pts.size());
-    CHECK(b.w->get<ink::Samples>(s)->packed == b.w->get<ink::Samples>(once)->packed);
+    CHECK(b.w->get<ink::Stroke>(s)->nsamples == pts.size());
+    CHECK(b.w->get<ink::Stroke>(s)->samples == b.w->get<ink::Stroke>(once)->samples);
 }
 
 TEST_CASE("ink: more samples than wait between steps go into the samples payload, are shaped, and are kept once finished") {
@@ -190,12 +194,11 @@ TEST_CASE("ink: more samples than wait between steps go into the samples payload
     std::vector<ink::Sample> pts = pen(int(ink::kPending) * 3 + 17);
     Id s = ink::begin(*b.w, ink::Brush{});
     ink::add(*b.w, s, pts);
-    CHECK(b.w->get<ink::Samples>(s)->count == ink::kPending * 3);
+    CHECK(b.w->get<ink::Stroke>(s)->nsamples == ink::kPending * 3);
     CHECK(b.w->get<ink::Input>(s)->count == 17);
     ink::end(*b.w, s);
     b.w->step();
-    REQUIRE(b.w->has<ink::Samples>(s));
-    CHECK(b.w->get<ink::Samples>(s)->count == pts.size());
+        CHECK(b.w->get<ink::Stroke>(s)->nsamples == pts.size());
     Id once = ink::create(*b.w, pts, ink::Brush{});
     CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
 }
@@ -215,7 +218,7 @@ TEST_CASE("ink: the shaping system can be replaced on one board; unshaped sample
     CHECK(errors.empty());
     for (int i = 0; i < 3; ++i) b.w->step();
     ink::add(*b.w, s, pen(int(ink::kPending) * 4));
-    CHECK(b.w->get<ink::Samples>(s)->count == ink::kPending * 4);
+    CHECK(b.w->get<ink::Stroke>(s)->nsamples == ink::kPending * 4);
     REQUIRE(errors.size() == 1);
     CHECK(errors[0].find("not being shaped") != std::string::npos);
     b.w->enable_system("dv.ink.shape", false);
@@ -465,20 +468,20 @@ TEST_CASE("ink: pen samples reach the node and are saved there; another iPad get
     for (size_t i = 0; i < pts.size(); i += 5) {
         ink::add(*t.a.w, s, part(pts, i, 5));
         t.run(1);
-        if (const ink::Samples* sm = t.b.w->get<ink::Samples>(s)) on_b.push_back(sm->packed);
+        if (const ink::Stroke* sm = t.b.w->get<ink::Stroke>(s); sm && sm->samples) on_b.push_back(sm->samples);
     }
     ink::end(*t.a.w, s);
     t.run(20);
-    const ink::Samples* on_node = t.node.w->get<ink::Samples>(s);
+    const ink::Stroke* on_node = t.node.w->get<ink::Stroke>(s);
     REQUIRE(on_node);
-    CHECK(on_node->count == pts.size());
-    CHECK(t.node.w->payloads().get(on_node->packed));
+    CHECK(on_node->nsamples == pts.size());
+    CHECK(t.node.w->payloads().get(on_node->samples));
     saver.flush();
     std::vector<std::byte> file;
-    CHECK(save::load_payload(dir.path, on_node->packed, file));
-    const ink::Samples* sm_b = t.b.w->get<ink::Samples>(s);
+    CHECK(save::load_payload(dir.path, on_node->samples, file));
+    const ink::Stroke* sm_b = t.b.w->get<ink::Stroke>(s);
     REQUIRE(sm_b);
-    on_b.push_back(sm_b->packed);
+    on_b.push_back(sm_b->samples);
     REQUIRE(on_b.size() >= 3);
     for (Hash128 h : on_b) CHECK(!t.b.w->payloads().get(h));
     CHECK(ink::samples(*t.b.w, s).empty());
@@ -500,7 +503,7 @@ TEST_CASE("ink: a stroke still draws from its sealed blocks without its unsettle
         ink::add(*b.w, s, part(pts, i, 8));
         b.w->step();
     }
-    REQUIRE(b.w->get<ink::Stroke>(s)->noutline >= 2 * ink::pack::kBlock);
+    REQUIRE(b.w->get<ink::Stroke>(s)->noutline >= 2 * packed::kBlock);
     std::vector<Vec2> with_end = ink::outline(*b.w, s);
     ink::Unsettled bad = *b.w->get<ink::Unsettled>(s);
     bad.bytes[0] = 0xFF;
@@ -520,12 +523,12 @@ TEST_CASE("ink: an unsettled end is drawn only after the sealed blocks it follow
     std::vector<ink::Sample> pts = pen(300);
     Id s = ink::begin(*b.w, ink::Brush{});
     size_t i = 0;
-    for (; b.w->get<ink::Stroke>(s)->noutline < 2 * ink::pack::kBlock; i += 6) {
+    for (; b.w->get<ink::Stroke>(s)->noutline < 2 * packed::kBlock; i += 6) {
         ink::add(*b.w, s, part(pts, i, 6));
         b.w->step();
     }
     ink::Stroke older = *b.w->get<ink::Stroke>(s);
-    for (; b.w->get<ink::Stroke>(s)->noutline < older.noutline + 2 * ink::pack::kBlock; i += 6) {
+    for (; b.w->get<ink::Stroke>(s)->noutline < older.noutline + 2 * packed::kBlock; i += 6) {
         ink::add(*b.w, s, part(pts, i, 6));
         b.w->step();
     }
@@ -536,6 +539,108 @@ TEST_CASE("ink: an unsettled end is drawn only after the sealed blocks it follow
     REQUIRE(sealed_only.size() == older.noutline);
     b.w->set(s, newer_end);
     CHECK(same(ink::outline(*b.w, s), sealed_only));
+}
+
+TEST_CASE("ink: an outline payload that does not decode draws nothing, never its decoded part") {
+    Board b;
+    packed::State s;
+    s.fields = ink::kPointFields;
+    std::vector<std::byte> bytes;
+    packed::begin(bytes, s);
+    std::vector<Vec2> pts(40);
+    for (int i = 0; i < 40; ++i) pts[size_t(i)] = {float(i), float(i % 3)};
+    REQUIRE(packed::append(bytes, s, ink::point_schema(), 0, std::span<const Vec2>(pts)));
+    bytes.push_back(std::byte(0x7F));
+    ink::Stroke st;
+    st.outline = b.w->payloads().put(bytes.data(), bytes.size(), b.w->step_number());
+    st.complete = 1;
+    Id id = b.w->create(b.root);
+    b.w->set(id, st);
+    CHECK(ink::outline(*b.w, id).empty());
+    Bounds box;
+    CHECK(!ink::bounds(*b.w, id, box));
+}
+
+TEST_CASE("ink: a copy made mid-draw is finished, not left live; deleting a stroke mid-draw leaves nothing behind") {
+    Board b;
+    std::vector<ink::Sample> pts = pen(160);
+    Id s = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    for (size_t i = 0; i < 100; i += 5) {
+        ink::add(*b.w, s, part(pts, i, 5));
+        b.w->step();
+    }
+    Id c = b.w->copy(s);
+    b.w->step();
+    REQUIRE(b.w->get<ink::Stroke>(c));
+    CHECK(b.w->get<ink::Stroke>(c)->complete == 1);
+    CHECK(!b.w->has<ink::Unsettled>(c));
+    CHECK(!b.w->has<LiveSync>(c));
+    CHECK(!b.w->has<ink::Unfinished>(c));
+    size_t saved = b.w->get<ink::Stroke>(c)->nsamples;
+    CHECK(same(ink::outline(*b.w, c), ink::outline(*b.w, ink::create(*b.w, part(pts, 0, saved), ink::Brush{}))));
+    Hash128 outline = b.w->get<ink::Stroke>(s)->outline;
+    b.w->destroy(s);
+    for (int k = 0; k < 3; ++k) b.w->step();
+    CHECK(!b.w->alive(s));
+    CHECK(b.w->payloads().refs(outline) == 0);
+}
+
+TEST_CASE("ink: when the finished polygon no longer starts with the sealed blocks, the outline is packed anew and still correct") {
+    Trio t(7);
+    std::vector<ink::Sample> pts = pen(200);
+    Id s = ink::begin(*t.a.w, ink::Brush{}, ink::Pen{}, Placement{}, t.node.root);
+    for (size_t i = 0; i < pts.size(); i += 6) {
+        ink::add(*t.a.w, s, part(pts, i, 6));
+        t.run(1);
+    }
+    t.run(3);
+    REQUIRE(t.a.w->get<ink::Stroke>(s)->noutline > 0);
+    std::vector<std::byte> drawn = *bytes_of(*t.a.w, t.a.w->get<ink::Stroke>(s)->outline);
+    ink::Brush wider;
+    wider.size = 9;
+    t.a.w->write<ink::Stroke>(s)->brush = wider;
+    ink::end(*t.a.w, s);
+    t.run(6);
+    const ink::Stroke* done = t.b.w->get<ink::Stroke>(s);
+    REQUIRE(done);
+    REQUIRE(done->complete == 1);
+    CHECK(!starts_with(*bytes_of(*t.b.w, done->outline), drawn));
+    CHECK(same(ink::outline(*t.b.w, s), ink::outline(*t.a.w, ink::create(*t.a.w, pts, wider))));
+}
+
+TEST_CASE("ink: an unfinished stroke whose iPad went away for good is taken home by the node and finished from its saved samples") {
+    sync::Timing timing{60, 2, 2};
+    timing.pull_wait = 4;
+    Board node;
+    sync::Server server(*node.w, 13, timing);
+    std::vector<ink::Sample> pts = pen(150);
+    Id s;
+    {
+        auto w = test_world(0, size_t(1) << 30);
+        sync::Client c(*w, 131, timing);
+        auto [x, y] = sync::loop_pair();
+        server.attach(std::move(x));
+        c.connect(std::move(y));
+        for (int k = 0; k < 6; ++k) node.w->step(), w->step();
+        board::Library lib(*w);
+        lib.open();
+        s = ink::begin(*w, ink::Brush{}, ink::Pen{}, Placement{}, node.root);
+        for (size_t i = 0; i < pts.size(); i += 6) {
+            ink::add(*w, s, part(pts, i, 6));
+            node.w->step(), w->step();
+        }
+        for (int k = 0; k < 20; ++k) node.w->step(), w->step();
+    }
+    REQUIRE(node.w->has<ink::Unfinished>(s));
+    std::vector<std::string> notes;
+    node.w->on_error = [&](const std::string& m) { notes.push_back(m); };
+    for (int k = 0; k < 40 * 60 && node.w->has<ink::Unfinished>(s); ++k) node.w->step();
+    REQUIRE(node.w->alive(s));
+    CHECK(node.w->get<ink::Stroke>(s)->complete == 1);
+    CHECK(authority_of(*node.w, s).device == kNodeDevice);
+    CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& m) { return m.find("went away") != std::string::npos; }));
+    size_t saved = node.w->get<ink::Stroke>(s)->nsamples;
+    CHECK(same(ink::outline(*node.w, s), ink::outline(*node.w, ink::create(*node.w, part(pts, 0, saved), ink::Brush{}))));
 }
 
 TEST_CASE("ink: an unfinished stroke this device stopped drawing is finished from the samples it holds") {
@@ -551,8 +656,8 @@ TEST_CASE("ink: an unfinished stroke this device stopped drawing is finished fro
     CHECK(b.w->get<ink::Stroke>(s)->complete == 1);
     CHECK(!b.w->has<ink::Unsettled>(s));
     CHECK(!b.w->has<ink::Unfinished>(s));
-    size_t kept_samples = pts.size() / ink::pack::kBlock * ink::pack::kBlock;
-    CHECK(b.w->get<ink::Samples>(s)->count == kept_samples);
+    size_t kept_samples = pts.size() / packed::kBlock * packed::kBlock;
+    CHECK(b.w->get<ink::Stroke>(s)->nsamples == kept_samples);
     Id once = ink::create(*b.w, part(pts, 0, kept_samples), ink::Brush{});
     CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
 }
@@ -588,8 +693,8 @@ TEST_CASE("ink: an iPad back with a fresh world hands its unfinished stroke to t
             run(w.get(), 1);
         }
         run(w.get(), 20);
-        REQUIRE(node.w->get<ink::Samples>(s));
-        REQUIRE(node.w->payloads().get(node.w->get<ink::Samples>(s)->packed));
+        REQUIRE(node.w->get<ink::Stroke>(s)->samples);
+        REQUIRE(node.w->payloads().get(node.w->get<ink::Stroke>(s)->samples));
     }
     run(nullptr, 10);
     REQUIRE(node.w->alive(s));
@@ -608,8 +713,8 @@ TEST_CASE("ink: an iPad back with a fresh world hands its unfinished stroke to t
     CHECK(authority_of(*node.w, s).device == kNodeDevice);
     REQUIRE(notes.size() == 1);
     CHECK(notes[0].find("handed to the node") != std::string::npos);
-    size_t saved = node.w->get<ink::Samples>(s)->count;
-    CHECK(saved == pts.size() / ink::pack::kBlock * ink::pack::kBlock);
+    size_t saved = node.w->get<ink::Stroke>(s)->nsamples;
+    CHECK(saved == pts.size() / packed::kBlock * packed::kBlock);
     Id once = ink::create(*node.w, part(pts, 0, saved), ink::Brush{});
     CHECK(same(ink::outline(*node.w, s), ink::outline(*node.w, once)));
 }

@@ -396,9 +396,8 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     const ink::Stroke* st = l.world->get<ink::Stroke>(s);
     REQUIRE(st);
     CHECK(st->complete == 1);
-    REQUIRE(l.world->has<ink::Samples>(s));
-    size_t saved = pts.size() / ink::pack::kBlock * ink::pack::kBlock;
-    CHECK(l.world->get<ink::Samples>(s)->count == saved);
+    size_t saved = pts.size() / packed::kBlock * packed::kBlock;
+    CHECK(l.world->get<ink::Stroke>(s)->nsamples == saved);
     Id expect = ink::create(*l.world, std::span<const ink::Sample>(pts.data(), saved), ink::Brush{});
     std::vector<Vec2> got = ink::outline(*l.world, s), want = ink::outline(*l.world, expect);
     REQUIRE(got.size() == want.size());

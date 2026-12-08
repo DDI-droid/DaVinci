@@ -143,6 +143,27 @@ template <class M> void emit(FieldSink& s, const std::string& prefix, const char
     };                                                                               \
     }
 
+#define DV_FE2_2(m, a, b) m(a, b)
+#define DV_FE2_4(m, a, b, ...) m(a, b) DV_FE2_2(m, __VA_ARGS__)
+#define DV_FE2_6(m, a, b, ...) m(a, b) DV_FE2_4(m, __VA_ARGS__)
+#define DV_FE2_8(m, a, b, ...) m(a, b) DV_FE2_6(m, __VA_ARGS__)
+#define DV_FE2_10(m, a, b, ...) m(a, b) DV_FE2_8(m, __VA_ARGS__)
+#define DV_FE2_12(m, a, b, ...) m(a, b) DV_FE2_10(m, __VA_ARGS__)
+#define DV_PP_FOR_EACH_PAIR(m, ...) DV_PP_CAT(DV_FE2_, DV_PP_NARGS(__VA_ARGS__))(m, __VA_ARGS__)
+
+// Use at global scope, a delivery per payload field: DV_DELIVERIES(ink::Stroke, outline, Pushed, samples, OnRequest)
+#define DV_DELIVERY_PAIR_(f, mode) \
+    if (n == #f) return int(::dv::Delivery::mode);
+#define DV_DELIVERIES(T, ...)                                   \
+    namespace dv {                                              \
+    template <> struct Deliveries<T> {                          \
+        static int of(const std::string& n) {                   \
+            DV_PP_FOR_EACH_PAIR(DV_DELIVERY_PAIR_, __VA_ARGS__) \
+            return -1;                                          \
+        }                                                       \
+    };                                                          \
+    }
+
 #define DV_TAG(T)                                                                     \
     namespace dv {                                                                    \
     template <> struct Reflect<T> {                                                  \

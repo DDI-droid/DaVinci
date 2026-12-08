@@ -1,208 +1,36 @@
 #include "davinci/lib/ink.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
 
-#include "davinci/bytes.hpp"
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
 
 namespace dv::ink {
 
-namespace pack {
-
 namespace {
 
-constexpr float Sample::* kMember[kFields] = {&Sample::x, &Sample::y, &Sample::pressure, &Sample::t, &Sample::altitude, &Sample::azimuth, &Sample::roll};
-constexpr double kLimit = double(int64_t(1) << 40);
-// Records one stream may decode to, so bytes from a peer cannot ask for unbounded memory.
-constexpr size_t kMaxRecords = size_t(1) << 22;
-constexpr uint32_t kMaxWidth = 56;
-
-uint64_t zig(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
-int64_t unzig(uint64_t v) { return int64_t(v >> 1) ^ -int64_t(v & 1); }
-int64_t plus(int64_t a, int64_t b) { return int64_t(uint64_t(a) + uint64_t(b)); }
-
-int64_t quantize(float v, float step) {
-    double q = std::round(double(v) / double(step));
-    return std::isfinite(q) ? int64_t(std::clamp(q, -kLimit, kLimit)) : 0;
-}
-
-float value(int64_t q, float step) { return float(double(q) * double(step)); }
-
-bool has(const State& s, uint32_t f) { return s.fields & (1u << f); }
-
-void put(std::vector<std::byte>& out, uint8_t b) { out.push_back(std::byte(b)); }
-
-void put_var(std::vector<std::byte>& out, uint64_t v) {
-    for (; v >= 0x80; v >>= 7) put(out, uint8_t(v) | 0x80);
-    put(out, uint8_t(v));
-}
-
-void put_bits(std::vector<std::byte>& out, const uint64_t* v, size_t n, uint32_t width) {
-    uint64_t acc = 0;
-    uint32_t have = 0;
-    for (size_t i = 0; i < n; ++i) {
-        acc |= v[i] << have;
-        for (have += width; have >= 8; have -= 8, acc >>= 8) put(out, uint8_t(acc));
-    }
-    if (have) put(out, uint8_t(acc));
-}
-
-bool get_bits(Reader& r, uint64_t* v, size_t n, uint32_t width) {
-    const std::byte* p = r.raw((n * width + 7) / 8);
-    if (!p) return false;
-    uint64_t acc = 0, mask = (uint64_t(1) << width) - 1;
-    uint32_t have = 0;
-    for (size_t i = 0; i < n; ++i) {
-        for (; have < width; have += 8) acc |= uint64_t(uint8_t(*p++)) << have;
-        v[i] = acc & mask;
-        acc >>= width;
-        have -= width;
-    }
-    return true;
-}
-
-int64_t predict(const int64_t* seq, uint32_t j, int order) {
-    if (order == 2 && j >= 2) return int64_t(2 * uint64_t(seq[j - 1]) - uint64_t(seq[j - 2]));
-    return seq[j - 1];
-}
-
-// One field's run of a lane: the values already in the lane (at most two), then this block's.
-struct Run {
-    int64_t seq[2 + kBlock];
-    uint32_t held, end;
-
-    Run(const int64_t (&last)[2], uint64_t count, uint32_t m) : held(uint32_t(std::min<uint64_t>(count, 2))), end(held + m) {
-        if (held == 2) seq[0] = last[1];
-        if (held) seq[held - 1] = last[0];
-    }
-    // Where packed residuals start: a lane's first value is written whole.
-    uint32_t packed_from() const { return held ? held : 1; }
-    void keep(int64_t (&last)[2], int64_t& prev) const {
-        last[0] = seq[end - 1];
-        last[1] = end >= 2 ? seq[end - 2] : 0;
-        prev = seq[end - 1];
-    }
-};
-
-// Residuals of the run under one order of prediction; returns their bit width.
-uint32_t residuals(const Run& run, int order, uint64_t* out) {
-    uint64_t all = 0;
-    for (uint32_t j = run.packed_from(); j < run.end; ++j) all |= out[j - run.packed_from()] = zig(run.seq[j] - predict(run.seq, j, order));
-    return uint32_t(std::bit_width(all));
-}
-
-void put_field(std::vector<std::byte>& out, Run& run, int64_t prev) {
-    if (!run.held) put_var(out, zig(run.seq[0] - prev));
-    uint32_t n = run.end - run.packed_from();
-    if (!n) return;
-    uint64_t r2[kBlock], r1[kBlock];
-    uint32_t w2 = residuals(run, 2, r2), w1 = residuals(run, 1, r1);
-    bool first = w1 < w2;
-    put(out, uint8_t((first ? w1 : w2) | (first ? 0x80 : 0)));
-    put_bits(out, first ? r1 : r2, n, first ? w1 : w2);
-}
-
-bool get_field(Reader& r, Run& run, int64_t prev) {
-    if (!run.held) run.seq[0] = plus(prev, unzig(r.var()));
-    uint32_t n = run.end - run.packed_from();
-    if (!n) return !r.failed();
-    uint8_t h = r.u8();
-    uint32_t width = h & 0x7F;
-    uint64_t res[kBlock];
-    if (r.failed() || width > kMaxWidth || !get_bits(r, res, n, width)) return false;
-    int order = h & 0x80 ? 1 : 2;
-    for (uint32_t j = run.packed_from(); j < run.end; ++j) run.seq[j] = plus(predict(run.seq, j, order), unzig(res[j - run.packed_from()]));
-    return true;
-}
-
-void put_block(std::vector<std::byte>& out, State& s, uint32_t lane, std::span<const Sample> records) {
-    uint32_t m = uint32_t(records.size());
-    put(out, uint8_t(lane << 4 | (m - 1)));
-    Lane& ln = s.lanes[lane];
-    for (uint32_t f = 0; f < kFields; ++f) {
-        if (!has(s, f)) continue;
-        Run run(ln.last[f], ln.count, m);
-        float step = step_of(f, s.position);
-        for (uint32_t i = 0; i < m; ++i) run.seq[run.held + i] = quantize(records[i].*kMember[f], step);
-        put_field(out, run, s.prev[f]);
-        run.keep(ln.last[f], s.prev[f]);
-    }
-    ln.count += m;
-}
-
-bool get_block(Reader& r, State& s, Lanes& lanes, size_t& total) {
-    uint8_t tag = r.u8();
-    uint32_t lane = tag >> 4, m = (tag & 15u) + 1;
-    if (r.failed() || lane >= kLanes || (total += m) > kMaxRecords) return false;
-    Sample records[kBlock];
-    Lane& ln = s.lanes[lane];
-    for (uint32_t f = 0; f < kFields; ++f) {
-        if (!has(s, f)) continue;
-        Run run(ln.last[f], ln.count, m);
-        if (!get_field(r, run, s.prev[f])) return false;
-        float step = step_of(f, s.position);
-        for (uint32_t i = 0; i < m; ++i) records[i].*kMember[f] = value(run.seq[run.held + i], step);
-        run.keep(ln.last[f], s.prev[f]);
-    }
-    ln.count += m;
-    lanes[lane].insert(lanes[lane].end(), records, records + m);
-    return true;
-}
-
-} // namespace
-
-float position_step(float zoom) { return 1.f / (64.f * (zoom > 0 && std::isfinite(zoom) ? zoom : 1.f)); }
-
-float step_of(uint32_t field, float position) {
-    constexpr float kSteps[kFields] = {0, 0, 1.f / 1024, 0.01f, 1.f / 2048, 1.f / 2048, 1.f / 2048};
-    return field < 2 ? position : kSteps[field];
-}
-
-void begin(std::vector<std::byte>& out, State& s) {
-    s = State{s.fields, {}, s.position};
-    put(out, s.fields);
-    std::byte p[4];
-    std::memcpy(p, &s.position, 4);
-    out.insert(out.end(), p, p + 4);
-}
-
-void append(std::vector<std::byte>& out, State& s, uint32_t lane, std::span<const Sample> records) {
-    for (size_t at = 0; at < records.size(); at += kBlock) put_block(out, s, lane, records.subspan(at, std::min<size_t>(kBlock, records.size() - at)));
-}
-
-bool unpack(std::span<const std::byte> in, Lanes& lanes, State* end) {
-    for (auto& l : lanes) l.clear();
-    Reader r(in.data(), in.size());
-    State s;
-    s.fields = r.u8();
-    s.position = r.get<float>();
-    if (r.failed() || (s.fields & 0x80) || !(s.position > 0) || !std::isfinite(s.position)) return false;
-    size_t total = 0;
-    while (!r.done())
-        if (!get_block(r, s, lanes, total)) return false;
-    if (end) *end = s;
-    return true;
-}
-
-Sample kept(const Sample& record, const State& s) {
-    Sample out;
-    for (uint32_t f = 0; f < kFields; ++f)
-        if (has(s, f)) out.*kMember[f] = value(quantize(record.*kMember[f], step_of(f, s.position)), step_of(f, s.position));
-    return out;
-}
-
-} // namespace pack
-
-namespace {
+constexpr float kStepsPerPoint = 64;
+constexpr float kMinZoom = 1.f / 1024, kMaxZoom = 65536;
+constexpr float kPressureStep = 1.f / 1024, kTimeStep = 0.01f, kAngleStep = 1.f / 2048;
+// The library's live rate for a stroke being drawn; code may set its own.
+constexpr float kLiveHz = 60;
+// How far from the end the finished polygon is searched for the sealed right side; the start cap is shorter.
+constexpr size_t kCapSearch = 64;
+// How long an unfinished stroke's iPad may be away before the node takes the stroke home and finishes it.
+constexpr float kOrphanSeconds = 30;
+// Records an unsettled end decodes to at most: two fields and a block tag per 16 records need 3 bytes.
+constexpr size_t kEndRecords = size_t(kEndBytes) * packed::kBlock / 3;
+// What a stroke being drawn has already reported, once each.
+constexpr uint32_t kSaidUnshaped = 1, kSaidEndTooBig = 2, kSaidBadSample = 4;
 
 // The outline's lanes. Polygon = left ++ before ++ reverse(right) ++ after.
 enum OutlineLane : uint32_t { kLeft, kRight, kBefore, kAfter };
+using Points = std::vector<Vec2>[packed::kLanes];
 
 freehand::Options options(const Brush& b, bool last) {
     freehand::Options o;
@@ -215,122 +43,146 @@ freehand::Options options(const Brush& b, bool last) {
     return o;
 }
 
-pack::State pen_stream(const Pen& pen) {
-    pack::State s;
-    s.fields = uint8_t(pack::kPen | (pen.tilt ? pack::kAltitude | pack::kAzimuth : 0) | (pen.roll ? pack::kRoll : 0));
-    s.position = pack::position_step(pen.zoom);
+packed::State pen_stream(const Pen& pen) {
+    packed::State s;
+    s.fields = uint8_t(kPenFields | (pen.tilt ? kAltitude | kAzimuth : 0) | (pen.roll ? kRoll : 0));
+    s.step = position_step(pen.zoom);
     return s;
 }
 
-pack::State point_stream(float position) {
-    pack::State s;
-    s.position = position;
+packed::State point_stream(float step) {
+    packed::State s;
+    s.fields = kPointFields;
+    s.step = step;
     return s;
 }
 
-std::vector<Sample> records(std::span<const Vec2> pts) {
-    std::vector<Sample> out(pts.size());
-    for (size_t i = 0; i < pts.size(); ++i) out[i].x = pts[i].x, out[i].y = pts[i].y;
-    return out;
+// Outline points from a stream that holds exactly positions; nothing when it is not one.
+bool unpack_points(std::span<const std::byte> bytes, Points& lanes, packed::State* end = nullptr, size_t limit = packed::kMaxRecords) {
+    packed::State at;
+    if (packed::unpack(bytes, point_schema(), lanes, &at, limit) && at.fields == kPointFields) {
+        if (end) *end = at;
+        return true;
+    }
+    for (auto& lane : lanes) lane.clear();
+    return false;
 }
 
-std::vector<Vec2> polygon(const pack::Lanes& l) {
+std::vector<Vec2> polygon(const Points& l) {
     std::vector<Vec2> out;
-    out.reserve(l[0].size() + l[1].size() + l[2].size() + l[3].size());
-    auto add = [&](auto from, auto to) {
-        for (; from != to; ++from) out.push_back({from->x, from->y});
-    };
-    add(l[kLeft].begin(), l[kLeft].end());
-    add(l[kBefore].begin(), l[kBefore].end());
-    add(l[kRight].rbegin(), l[kRight].rend());
-    add(l[kAfter].begin(), l[kAfter].end());
+    out.reserve(l[kLeft].size() + l[kRight].size() + l[kBefore].size() + l[kAfter].size());
+    out.insert(out.end(), l[kLeft].begin(), l[kLeft].end());
+    out.insert(out.end(), l[kBefore].begin(), l[kBefore].end());
+    out.insert(out.end(), l[kRight].rbegin(), l[kRight].rend());
+    out.insert(out.end(), l[kAfter].begin(), l[kAfter].end());
     return out;
 }
 
 Hash128 store(World& w, const std::vector<std::byte>& bytes) { return w.payloads().put(bytes.data(), bytes.size(), w.step_number()); }
 
+void say(World& w, Id id, uint32_t what, const char* text) {
+    if (!w.has<Input>(id) || (w.get<Input>(id)->reported & what)) return;
+    w.write<Input>(id)->reported |= what;
+    w.report("ink: stroke %llx %s", (unsigned long long)id.v, text);
+}
+
 // Derived from the stroke's components and rebuilt from them when missing: a cache, not state.
 struct Shaping {
-    Shaping(const Brush& b, float position) : live(options(b, false)), packer(point_stream(position)) {}
+    Shaping(const Brush& b, float step) : live(options(b, false)), packer(point_stream(step)) {}
     freehand::Live live;
     std::vector<Vec3> points;
-    pack::State packer;
+    packed::State packer;
     std::vector<std::byte> bytes;
     size_t sealed[2] = {0, 0};
 };
 
-// Per device: shaping of strokes drawn here, and unfinished strokes already handed on or reported.
+// Per device: shaping of strokes drawn here, and unfinished strokes already handed on, taken or reported.
 struct Cache {
     std::unordered_map<uint64_t, std::unique_ptr<Shaping>> shaping;
     std::unordered_set<uint64_t> noted;
 };
 
-// The sealed blocks of an outline being drawn, when held here, so drawing goes on extending them.
-std::unique_ptr<Shaping> resume(World& w, const Stroke& s, float position) {
-    auto sh = std::make_unique<Shaping>(s.brush, position);
+// The sealed blocks of an outline being drawn, when held here, so shaping goes on extending them.
+std::unique_ptr<Shaping> resume(World& w, const Stroke& s, float step) {
+    auto sh = std::make_unique<Shaping>(s.brush, step);
     const auto* d = s.outline ? w.payloads().fetch(s.outline, w.step_number()) : nullptr;
-    pack::Lanes lanes;
-    pack::State at;
-    if (!d || !pack::unpack(*d, lanes, &at) || !lanes[kBefore].empty() || !lanes[kAfter].empty()) return sh;
+    Points lanes;
+    packed::State at;
+    if (!d || !unpack_points(*d, lanes, &at) || !lanes[kBefore].empty() || !lanes[kAfter].empty()) return sh;
     sh->bytes = *d;
     sh->packer = at;
-    sh->sealed[0] = lanes[kLeft].size();
-    sh->sealed[1] = lanes[kRight].size();
+    sh->sealed[kLeft] = lanes[kLeft].size();
+    sh->sealed[kRight] = lanes[kRight].size();
     return sh;
 }
 
 Vec3 point(const Sample& s) { return {s.x, s.y, s.pressure}; }
 
+// The stroke's packed samples, decoded, when held here; none when it has none.
+enum class Held { Yes, Missing, None };
+Held saved_samples(World& w, const Stroke& s, bool ask, std::vector<Sample>& out, float& step) {
+    if (!s.samples || !s.nsamples) return Held::None;
+    const auto* d = ask ? w.payloads().fetch(s.samples, w.step_number()) : w.payloads().held(s.samples, w.step_number());
+    std::vector<Sample> lanes[packed::kLanes];
+    packed::State at;
+    if (!d || !packed::unpack(*d, sample_schema(), lanes, &at) || (at.fields & kPenFields) != kPenFields || lanes[0].size() != s.nsamples) return Held::Missing;
+    out = std::move(lanes[0]);
+    step = at.step;
+    return Held::Yes;
+}
+
+uint32_t pending(const Input& in) { return std::min(in.count, kPending); }
+
 // Appends the stroke's pen samples from index `from` on: packed ones, then pending ones.
 bool read_points(World& w, Id id, size_t from, std::vector<Vec3>& out) {
-    const Samples* sm = w.get<Samples>(id);
-    size_t sealed = sm ? sm->count : 0;
-    if (from < sealed) {
-        const auto* d = w.payloads().fetch(sm->packed, w.step_number());
-        pack::Lanes lanes;
-        if (!d || !pack::unpack(*d, lanes) || lanes[0].size() != sealed) {
+    Stroke s = *w.get<Stroke>(id);
+    if (from < s.nsamples) {
+        std::vector<Sample> saved;
+        float step;
+        if (saved_samples(w, s, true, saved, step) != Held::Yes) {
             w.report("ink: saved samples of stroke %llx are missing", (unsigned long long)id.v);
             return false;
         }
-        for (size_t k = from; k < sealed; ++k) out.push_back(point(lanes[0][k]));
+        for (size_t k = from; k < saved.size(); ++k) out.push_back(point(saved[k]));
     }
-    if (const Input* in = w.get<Input>(id))
-        for (size_t k = from > sealed ? from - sealed : 0; k < in->count; ++k) out.push_back(point(in->pts[k]));
+    const Input* in = w.get<Input>(id);
+    for (size_t k = from > s.nsamples ? from - s.nsamples : 0; k < pending(*in); ++k) out.push_back(point(in->pts[k]));
     return true;
 }
 
 // Moves whole blocks of pending samples, or all of them, into the stroke's samples payload; old bytes stay its prefix.
 bool seal_samples(World& w, Id id, bool all) {
-    Samples sm = w.read<Samples>(id).value_or(Samples{});
+    Stroke s = *w.get<Stroke>(id);
     std::vector<std::byte> bytes;
-    if (sm.packed) {
-        const auto* d = w.payloads().fetch(sm.packed, w.step_number());
+    if (s.samples) {
+        const auto* d = w.payloads().fetch(s.samples, w.step_number());
         if (!d) return false;
         bytes = *d;
     }
     {
         Mut<Input> in = w.write<Input>(id);
-        uint32_t n = all ? in->count : in->count / pack::kBlock * pack::kBlock;
+        uint32_t n = uint32_t(all ? pending(*in) : packed::whole_blocks(pending(*in)));
         if (!n) return true;
-        if (!sm.packed) pack::begin(bytes, in->packer);
-        pack::append(bytes, in->packer, 0, std::span<const Sample>(in->pts, n));
-        std::copy(in->pts + n, in->pts + in->count, in->pts);
-        in->count -= n;
-        sm.count += n;
+        if (!s.samples) packed::begin(bytes, in->packer);
+        if (!packed::append(bytes, in->packer, sample_schema(), 0, in->pts, n)) return false;
+        std::copy(in->pts + n, in->pts + pending(*in), in->pts);
+        in->count = pending(*in) - n;
+        s.nsamples += n;
     }
-    sm.packed = store(w, bytes);
-    w.set(id, sm);
+    s.samples = store(w, bytes);
+    w.set(id, s);
     return true;
 }
 
 // Settled points in whole blocks extend the outline payload, so a viewer receives only the new bytes.
 void seal_outline(World& w, Id id, Shaping& sh, const std::span<const Vec2> (&sides)[2]) {
     bool grew = false;
-    for (uint32_t side = 0; side < 2; ++side) {
-        size_t whole = sides[side].size() > sh.sealed[side] ? (sides[side].size() - sh.sealed[side]) / pack::kBlock * pack::kBlock : 0;
+    for (uint32_t side : {kLeft, kRight}) {
+        size_t fresh = sides[side].size() > sh.sealed[side] ? sides[side].size() - sh.sealed[side] : 0;
+        size_t whole = packed::whole_blocks(fresh);
         if (!whole) continue;
-        if (sh.bytes.empty()) pack::begin(sh.bytes, sh.packer);
-        pack::append(sh.bytes, sh.packer, side, records(sides[side].subspan(sh.sealed[side], whole)));
+        if (sh.bytes.empty()) packed::begin(sh.bytes, sh.packer);
+        if (!packed::append(sh.bytes, sh.packer, point_schema(), side, sides[side].subspan(sh.sealed[side], whole))) continue;
         sh.sealed[side] += whole;
         grew = true;
     }
@@ -338,27 +190,26 @@ void seal_outline(World& w, Id id, Shaping& sh, const std::span<const Vec2> (&si
     Hash128 h = store(w, sh.bytes);
     Mut<Stroke> s = w.write<Stroke>(id);
     s->outline = h;
-    s->noutline = uint32_t(sh.sealed[0] + sh.sealed[1]);
+    s->noutline = uint32_t(sh.sealed[kLeft] + sh.sealed[kRight]);
 }
 
 // The points not in sealed blocks go live as the unsettled end.
 void write_end(World& w, Id id, const Shaping& sh, const std::span<const Vec2> (&sides)[2], std::span<const Vec2> live, size_t split) {
-    pack::State st = point_stream(sh.packer.position);
+    packed::State st = point_stream(sh.packer.step);
     std::vector<std::byte> bytes;
-    pack::begin(bytes, st);
-    for (uint32_t side = 0; side < 2; ++side) pack::append(bytes, st, side, records(sides[side].subspan(std::min(sh.sealed[side], sides[side].size()))));
+    packed::begin(bytes, st);
     split = std::min(split, live.size());
-    pack::append(bytes, st, kBefore, records(live.first(split)));
-    pack::append(bytes, st, kAfter, records(live.subspan(split)));
-    if (bytes.size() > kEndBytes) {
-        w.report("ink: stroke %llx has an unsettled end of %zu bytes, more than it holds; frame skipped", (unsigned long long)id.v, bytes.size());
-        return;
-    }
+    std::span<const Vec2> lanes[packed::kLanes] = {sides[kLeft].subspan(std::min(sh.sealed[kLeft], sides[kLeft].size())),
+                                                  sides[kRight].subspan(std::min(sh.sealed[kRight], sides[kRight].size())), live.first(split), live.subspan(split)};
+    for (uint32_t lane = 0; lane < packed::kLanes; ++lane)
+        if (!packed::append(bytes, st, point_schema(), lane, lanes[lane])) return;
+    if (bytes.size() > kEndBytes) return say(w, id, kSaidEndTooBig, "has an unsettled end larger than it holds; frames are skipped");
     if (!w.has<Unsettled>(id)) w.set(id, Unsettled{});
     Mut<Unsettled> u = w.write<Unsettled>(id);
     size_t was = std::min<size_t>(u->size, kEndBytes);
-    u->left = uint32_t(sh.sealed[0]);
-    u->right = uint32_t(sh.sealed[1]);
+    std::fill(std::begin(u->follows), std::end(u->follows), 0u);
+    u->follows[kLeft] = uint32_t(sh.sealed[kLeft]);
+    u->follows[kRight] = uint32_t(sh.sealed[kRight]);
     u->size = uint32_t(bytes.size());
     std::memcpy(u->bytes, bytes.data(), bytes.size());
     if (was > bytes.size()) std::memset(u->bytes + bytes.size(), 0, was - bytes.size());
@@ -373,45 +224,61 @@ void shape(World& w, Id id, Shaping& sh) {
     write_end(w, id, sh, sides, live, sh.live.split());
 }
 
-bool same_points(std::span<const Vec2> a, std::span<const Vec2> b, const pack::State& s) {
+bool same_points(std::span<const Vec2> a, std::span<const Vec2> b, const packed::State& s) {
     for (size_t i = 0; i < a.size(); ++i) {
-        Sample p = pack::kept({a[i].x, a[i].y}, s), q = pack::kept({b[i].x, b[i].y}, s);
-        if (p.x != q.x || p.y != q.y) return false;
+        bool ok_a, ok_b;
+        Vec2 p = packed::kept(point_schema(), s, a[i], ok_a), q = packed::kept(point_schema(), s, b[i], ok_b);
+        if (!ok_a || !ok_b || p.x != q.x || p.y != q.y) return false;
     }
     return true;
 }
 
-// Where the sealed right side sits, reversed, in the finished polygon whose prefix is the sealed left; npos if it does not.
+constexpr size_t kNotFound = SIZE_MAX;
+
+// Where the sealed right side sits, reversed, in a finished polygon that starts with the sealed left; kNotFound if it does not.
 size_t sealed_right_at(std::span<const Vec2> poly, const Shaping& sh) {
-    size_t nl = sh.sealed[0], nr = sh.sealed[1];
+    size_t nl = sh.sealed[kLeft], nr = sh.sealed[kRight];
     std::span<const Vec2> left = sh.live.settled_left(), right = sh.live.settled_right();
-    if (nl + nr > poly.size() || left.size() < nl || right.size() < nr || !same_points(left.first(nl), poly.first(nl), sh.packer)) return std::string::npos;
+    bool fits = nl + nr <= poly.size() && left.size() >= nl && right.size() >= nr;
+    if (!fits || !same_points(left.first(nl), poly.first(nl), sh.packer)) return kNotFound;
     std::vector<Vec2> reversed(right.rend() - long(nr), right.rend());
-    size_t last = poly.size() - nr, first = std::max(nl, last > 64 ? last - 64 : 0);
+    size_t last = poly.size() - nr;
+    size_t first = std::max(nl, last > kCapSearch ? last - kCapSearch : 0);
     for (size_t k = last + 1; k-- > first;)
         if (same_points(reversed, poly.subspan(k, nr), sh.packer)) return k;
-    return std::string::npos;
+    return kNotFound;
 }
 
-// The whole outline from every sample. The sealed blocks stay its prefix when the polygon keeps them; else it is packed anew.
-void finish(World& w, Id id, Shaping& sh, Stroke s) {
+// The library's live sync goes with the drawing; a policy code set on the stroke stays.
+void end_live(World& w, Id id) {
+    const LiveSync* ls = w.get<LiveSync>(id);
+    if (ls && ls->rate_hz == kLiveHz && ls->precision == 0 && !ls->types && !ls->viewers) w.remove<LiveSync>(id);
+}
+
+// The whole outline from every sample. The sealed blocks stay its prefix when the polygon keeps them, else it is packed anew.
+void finish(World& w, Id id, Shaping& sh) {
+    if (sh.points.empty()) {
+        w.destroy(id);
+        return;
+    }
+    Stroke s = *w.get<Stroke>(id);
     std::vector<Vec2> poly = freehand::outline(sh.points, options(s.brush, true));
-    size_t at = sh.bytes.empty() ? std::string::npos : sealed_right_at(poly, sh);
-    if (at == std::string::npos) {
+    size_t at = sh.bytes.empty() ? kNotFound : sealed_right_at(poly, sh);
+    if (at == kNotFound) {
         sh.bytes.clear();
-        sh.sealed[0] = sh.sealed[1] = 0;
+        sh.sealed[kLeft] = sh.sealed[kRight] = 0;
         at = poly.size();
     }
-    if (sh.bytes.empty()) pack::begin(sh.bytes, sh.packer);
+    if (sh.bytes.empty()) packed::begin(sh.bytes, sh.packer);
     std::span<const Vec2> all(poly);
-    pack::append(sh.bytes, sh.packer, kBefore, records(all.subspan(sh.sealed[0], at - sh.sealed[0])));
-    pack::append(sh.bytes, sh.packer, kAfter, records(all.subspan(std::min(poly.size(), at + sh.sealed[1]))));
+    packed::append(sh.bytes, sh.packer, point_schema(), kBefore, all.subspan(sh.sealed[kLeft], at - sh.sealed[kLeft]));
+    packed::append(sh.bytes, sh.packer, point_schema(), kAfter, all.subspan(std::min(poly.size(), at + sh.sealed[kRight])));
     s.outline = store(w, sh.bytes);
     s.noutline = uint32_t(poly.size());
     s.complete = 1;
     w.set(id, s);
+    end_live(w, id);
     w.remove<Unsettled>(id);
-    w.remove<LiveSync>(id);
     w.remove<Input>(id);
     w.remove<Unfinished>(id);
 }
@@ -419,15 +286,14 @@ void finish(World& w, Id id, Shaping& sh, Stroke s) {
 void step_stroke(World& w, Id id, Cache& cache) {
     const Stroke* s = w.get<Stroke>(id);
     if (!s || s->complete) return;
-    Stroke stroke = *s;
     const Input* in = w.get<Input>(id);
     bool ending = in->ending != 0;
     std::unique_ptr<Shaping>& sh = cache.shaping[id.v];
-    if (!sh) sh = resume(w, stroke, in->packer.position);
+    if (!sh) sh = resume(w, *s, in->packer.step);
     size_t before = sh->points.size();
     if (!read_points(w, id, before, sh->points) || !seal_samples(w, id, ending)) return;
     if (ending) {
-        finish(w, id, *sh, stroke);
+        finish(w, id, *sh);
         cache.shaping.erase(id.v);
         return;
     }
@@ -437,46 +303,25 @@ void step_stroke(World& w, Id id, Cache& cache) {
     mi->shaped_step = w.step_number();
 }
 
-size_t recorded(World& w, Id id) {
-    const Samples* sm = w.get<Samples>(id);
-    const Input* in = w.get<Input>(id);
-    return (sm ? sm->count : 0) + (in ? in->count : 0);
-}
-
-enum class Held { Yes, Missing, None };
-
-// The stroke's saved samples as points, when this device holds them.
-Held saved_points(World& w, Id id, std::vector<Vec3>& out, float& position) {
-    const Samples* sm = w.get<Samples>(id);
-    if (!sm || !sm->packed || !sm->count) return Held::None;
-    const auto* d = w.payloads().fetch(sm->packed, w.step_number());
-    pack::Lanes lanes;
-    pack::State at;
-    if (!d || !pack::unpack(*d, lanes, &at)) return Held::Missing;
-    for (const Sample& p : lanes[0]) out.push_back(point(p));
-    position = at.position;
-    return Held::Yes;
-}
-
 void note(World& w, Cache& cache, Id id, const char* what) {
     if (cache.noted.insert(id.v).second) w.report("ink: unfinished stroke %llx %s", (unsigned long long)id.v, what);
 }
 
+bool is_node(World& w) { return !w.follows_registry(); }
+
 // An unfinished stroke this device owns and is not drawing: finished from its samples here, else by the node, which keeps them.
 void recover_stroke(World& w, Id id, Cache& cache) {
     Stroke s = *w.get<Stroke>(id);
-    std::vector<Vec3> points;
-    float position = pack::position_step(1);
-    Held held = saved_points(w, id, points, position);
+    std::vector<Sample> saved;
+    float step = position_step(1);
+    Held held = saved_samples(w, s, true, saved, step);
     if (held == Held::Yes) {
-        std::unique_ptr<Shaping> sh = resume(w, s, position);
-        sh->points = std::move(points);
+        std::unique_ptr<Shaping> sh = resume(w, s, step);
+        for (const Sample& p : saved) sh->points.push_back(point(p));
         sh->live.frame(sh->points);
-        finish(w, id, *sh, s);
-        return;
+        return finish(w, id, *sh);
     }
-    bool is_node = !w.follows_registry();
-    if (!is_node) {
+    if (!is_node(w)) {
         if (cache.noted.count(id.v)) return;
         w.move_to(id, kNodeDevice);
         return note(w, cache, id, "has no samples on this device; handed to the node to finish");
@@ -486,11 +331,48 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     w.destroy(id);
 }
 
+// On the node: an unfinished stroke whose iPad has been away too long is taken home, then finished like any other.
+void take_orphan(World& w, Id id, Cache& cache, const std::unordered_map<uint16_t, uint64_t>& away_since) {
+    auto it = away_since.find(authority_of(w, id).device);
+    if (it == away_since.end() || cache.noted.count(id.v)) return;
+    if (double(w.board_step() - it->second) < double(kOrphanSeconds) * double(steps_per_second(w))) return;
+    w.take(id);
+    note(w, cache, id, "was left by an iPad that went away; the node takes it home to finish");
+}
+
+std::unordered_map<uint16_t, uint64_t> away_devices(World& w) {
+    std::unordered_map<uint16_t, uint64_t> out;
+    w.query<const Connection>().each([&](Id, const Connection& c) {
+        if (!c.connected) out[c.device] = c.last_seen_step;
+    });
+    return out;
+}
+
 } // namespace
+
+const packed::Schema& sample_schema() {
+    static const packed::Schema s = packed::schema_of<Sample>({{offsetof(Sample, x), 0},
+                                                               {offsetof(Sample, y), 0},
+                                                               {offsetof(Sample, pressure), kPressureStep},
+                                                               {offsetof(Sample, t), kTimeStep},
+                                                               {offsetof(Sample, altitude), kAngleStep},
+                                                               {offsetof(Sample, azimuth), kAngleStep},
+                                                               {offsetof(Sample, roll), kAngleStep}});
+    return s;
+}
+
+const packed::Schema& point_schema() {
+    static const packed::Schema s = packed::schema_of<Vec2>({{0, 0}, {sizeof(float), 0}});
+    return s;
+}
+
+float position_step(float zoom) {
+    float z = std::isfinite(zoom) && zoom > 0 ? zoom : 1.f;
+    return 1.f / (kStepsPerPoint * std::clamp(z, kMinZoom, kMaxZoom));
+}
 
 void register_types(World& w) {
     w.component<Stroke>(Storage::Table);
-    w.component<Samples>(Storage::Sparse);
     w.component<Unsettled>(Storage::Sparse, kTypeNoSave);
     w.component<Input>(Storage::Sparse, kTypeNoSync | kTypeNoSave | kTypeNoCopy);
     w.component<Unfinished>(Storage::Sparse);
@@ -502,8 +384,14 @@ void install(World& w) {
     w.system("dv.ink.shape", [cache](World& w) {
         std::vector<Id> ids;
         w.query<const Unfinished>().each([&](Id id, const Unfinished&) { ids.push_back(id); });
+        std::unordered_map<uint16_t, uint64_t> away;
+        if (is_node(w) && !ids.empty()) away = away_devices(w);
         for (Id id : ids) {
-            if (!w.has<Stroke>(id) || authority_of(w, id).device != w.device()) continue;
+            if (!w.has<Stroke>(id)) continue;
+            if (authority_of(w, id).device != w.device()) {
+                if (is_node(w)) take_orphan(w, id, *cache, away);
+                continue;
+            }
             if (w.has<Input>(id)) step_stroke(w, id, *cache);
             else recover_stroke(w, id, *cache);
         }
@@ -515,18 +403,26 @@ void install(World& w) {
 Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
     Id id = w.create(parent);
     w.set(id, at);
-    pack::State st = pen_stream(pen);
-    Shaping sh(brush, st.position);
+    packed::State st = pen_stream(pen);
+    Shaping sh(brush, st.step);
     std::vector<Sample> kept;
-    for (const Sample& p : samples) kept.push_back(pack::kept(p, st)), sh.points.push_back(point(kept.back()));
+    for (const Sample& p : samples) {
+        bool ok;
+        Sample k = packed::kept(sample_schema(), st, p, ok);
+        if (!ok) continue;
+        kept.push_back(k);
+        sh.points.push_back(point(k));
+    }
     std::vector<std::byte> bytes;
-    pack::begin(bytes, st);
-    pack::append(bytes, st, 0, kept);
-    w.set(id, Samples{store(w, bytes), uint32_t(kept.size())});
+    packed::begin(bytes, st);
+    packed::append(bytes, st, sample_schema(), 0, std::span<const Sample>(kept));
     Stroke s;
     s.brush = brush;
-    finish(w, id, sh, s);
-    return id;
+    s.samples = kept.empty() ? Hash128{} : store(w, bytes);
+    s.nsamples = uint32_t(kept.size());
+    w.set(id, s);
+    finish(w, id, sh);
+    return w.alive(id) ? id : Id{};
 }
 
 Id begin(World& w, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
@@ -537,7 +433,7 @@ Id begin(World& w, const Brush& brush, const Pen& pen, const Placement& at, Id p
     w.set(id, s);
     w.add<Unfinished>(id);
     w.set(id, Unsettled{});
-    w.set(id, LiveSync{120, 0});
+    w.set(id, LiveSync{kLiveHz, 0});
     Input in;
     in.shaped_step = w.step_number();
     in.packer = pen_stream(pen);
@@ -550,26 +446,29 @@ void add(World& w, Id stroke, std::span<const Sample> pts) {
         if (!pts.empty()) w.report("ink: %zu samples for %llx, which is not being drawn here, were ignored", pts.size(), (unsigned long long)stroke.v);
         return;
     }
-    while (!pts.empty()) {
-        size_t n;
+    for (const Sample& p : pts) {
+        bool ok;
+        Sample k = packed::kept(sample_schema(), w.get<Input>(stroke)->packer, p, ok);
+        if (!ok) {
+            say(w, stroke, kSaidBadSample, "was given a sample that is not finite or is far off the board; such samples are dropped");
+            continue;
+        }
         {
             Mut<Input> in = w.write<Input>(stroke);
-            n = std::min<size_t>(kPending - in->count, pts.size());
-            for (size_t i = 0; i < n; ++i) in->pts[in->count + i] = pack::kept(pts[i], in->packer);
-            in->count += uint32_t(n);
+            in->pts[pending(*in)] = k;
+            in->count = pending(*in) + 1;
         }
-        pts = pts.subspan(n);
         if (w.get<Input>(stroke)->count == kPending && !seal_samples(w, stroke, false)) {
-            w.report("ink: stroke %llx could not keep %zu samples; its saved samples are missing", (unsigned long long)stroke.v, pts.size());
+            w.report("ink: stroke %llx could not keep its samples; its saved samples are missing", (unsigned long long)stroke.v);
             return;
         }
     }
     const Input* in = w.get<Input>(stroke);
-    if (!in->reported && recorded(w, stroke) > in->shaped && w.step_number() > in->shaped_step + 2) {
-        w.write<Input>(stroke)->reported = 1;
-        w.report("ink: stroke %llx is not being shaped (its system is disabled or replaced, or another device has authority); its samples are kept",
-                 (unsigned long long)stroke.v);
-    }
+    const Stroke* s = w.get<Stroke>(stroke);
+    // Shaping runs each step; samples left unshaped past a step or two mean the system is not running here.
+    constexpr uint64_t kShapingSlack = 2;
+    if (s->nsamples + pending(*in) > in->shaped && w.step_number() > in->shaped_step + kShapingSlack)
+        say(w, stroke, kSaidUnshaped, "is not being shaped (its system is disabled or replaced, or another device has authority); its samples are kept");
 }
 
 void end(World& w, Id stroke) {
@@ -578,45 +477,35 @@ void end(World& w, Id stroke) {
 
 namespace {
 
-// The unsettled end, only after exactly the sealed blocks it follows; with any other held, the sealed part is drawn alone.
-void attach_end(pack::Lanes& lanes, const Unsettled& u) {
-    if (lanes[kLeft].size() != u.left || lanes[kRight].size() != u.right) return;
-    pack::Lanes end;
-    if (u.size > kEndBytes || !pack::unpack({reinterpret_cast<const std::byte*>(u.bytes), u.size}, end)) return;
-    for (uint32_t side : {kLeft, kRight}) lanes[side].insert(lanes[side].end(), end[side].begin(), end[side].end());
-    lanes[kBefore] = std::move(end[kBefore]);
-    lanes[kAfter] = std::move(end[kAfter]);
-}
-
 // The stroke as drawn here: the newest outline payload held, then the end it follows; true when that payload is the stroke's own.
-bool drawn(World& w, Id stroke, bool ask, pack::Lanes& lanes) {
+bool drawn(World& w, Id stroke, bool ask, Points& lanes) {
     const Stroke* s = w.get<Stroke>(stroke);
     if (!s) return false;
     bool complete = s->complete != 0, exact = !s->outline;
     if (s->outline)
-        if (const auto* d = w.payloads().newest_held(s->outline, w.step_number(), ask, exact); d && !pack::unpack(*d, lanes)) {
-            for (auto& lane : lanes) lane.clear();
-            exact = false;
-        }
-    if (!(complete && exact))
-        if (const Unsettled* u = w.get<Unsettled>(stroke)) attach_end(lanes, *u);
+        if (const auto* d = w.payloads().newest_held(s->outline, w.step_number(), ask, exact); d && !unpack_points(*d, lanes)) exact = false;
+    if (complete && exact) return true;
+    const Unsettled* u = w.get<Unsettled>(stroke);
+    Points end;
+    if (u && u->size <= kEndBytes && unpack_points({reinterpret_cast<const std::byte*>(u->bytes), u->size}, end, nullptr, kEndRecords))
+        packed::join(lanes, end, u->follows);
     return exact;
 }
 
 } // namespace
 
 std::vector<Vec2> outline(World& w, Id stroke) {
-    pack::Lanes lanes;
+    Points lanes;
     drawn(w, stroke, true, lanes);
     return polygon(lanes);
 }
 
 bool bounds(World& w, Id stroke, Bounds& out) {
-    pack::Lanes lanes;
+    Points lanes;
     if (!drawn(w, stroke, false, lanes)) return false;
     out = Bounds{};
     for (const auto& lane : lanes)
-        for (const Sample& p : lane) {
+        for (const Vec2& p : lane) {
             out.min = {std::min(out.min.x, p.x), std::min(out.min.y, p.y), 0};
             out.max = {std::max(out.max.x, p.x), std::max(out.max.y, p.y), 0};
         }
@@ -625,13 +514,11 @@ bool bounds(World& w, Id stroke, Bounds& out) {
 
 std::vector<Sample> samples(World& w, Id stroke) {
     std::vector<Sample> out;
-    if (const Samples* sm = w.get<Samples>(stroke); sm && sm->packed) {
-        const auto* d = w.payloads().fetch(sm->packed, w.step_number());
-        pack::Lanes lanes;
-        if (!d || !pack::unpack(*d, lanes)) return out;
-        out = std::move(lanes[0]);
-    }
-    if (const Input* in = w.get<Input>(stroke)) out.insert(out.end(), in->pts, in->pts + in->count);
+    const Stroke* s = w.get<Stroke>(stroke);
+    if (!s) return out;
+    float step;
+    if (saved_samples(w, *s, true, out, step) == Held::Missing) return {};
+    if (const Input* in = w.get<Input>(stroke)) out.insert(out.end(), in->pts, in->pts + pending(*in));
     return out;
 }
 
