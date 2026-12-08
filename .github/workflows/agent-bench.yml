@@ -1,0 +1,39 @@
+name: agent-bench
+
+# The step handoff between the main process and a board's agent process, on runners only: Linux x86 and arm64.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['node/agent/**', 'bench/agent/**', '.github/workflows/agent-bench.yml']
+
+jobs:
+  handoff:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Machine
+        run: |
+          uname -a
+          lscpu | head -20
+      - name: Toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
+      - name: Build
+        run: cmake --build build --target bench_agent_handoff
+      - name: Step handoff
+        run: |
+          set -o pipefail
+          ./build/bench/bench_agent_handoff --engine build/node/agent/libdv_clang.so | tee handoff-${{ matrix.os }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: handoff-${{ matrix.os }}
+          path: 'handoff-*.txt'
