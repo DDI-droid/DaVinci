@@ -192,7 +192,8 @@ private:
 
 class World {
 public:
-    static constexpr size_t kDefaultReserve = size_t(64) << 30;
+    // Address only: pages are committed when written. A column grows in place up to 1/256 of it (4 GB here).
+    static constexpr size_t kDefaultReserve = size_t(1) << 40;
 
     // A world with its own private arena.
     static std::unique_ptr<World> create(uint16_t device, size_t reserve = kDefaultReserve);

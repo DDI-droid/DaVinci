@@ -10,6 +10,7 @@
 
 #include "davinci/arena.hpp"
 #include "davinci/store.hpp"
+#include "davinci/world.hpp"
 
 using namespace dv;
 
@@ -55,7 +56,7 @@ int main(int argc, char** argv) {
         if (a == "--rows") rows = v;
         else if (a == "--step") step = v;
     }
-    Arena* arena = Arena::create_private(size_t(64) << 30);
+    Arena* arena = Arena::create_private(World::kDefaultReserve);
     Store* s = Store::create(arena, 0);
     TypeId place = add_type(s, "bench.Placement", 96), pos = add_type(s, "bench.Pos", sizeof(V2)), vel = add_type(s, "bench.Vel", sizeof(V2)),
            flag = add_type(s, "bench.Flag", 4);

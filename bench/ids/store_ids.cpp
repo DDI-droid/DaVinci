@@ -12,6 +12,7 @@
 
 #include "davinci/arena.hpp"
 #include "davinci/store.hpp"
+#include "davinci/world.hpp"
 
 using namespace dv;
 
@@ -54,7 +55,7 @@ double pct(std::vector<double> v, double p) {
 }
 
 struct Bench {
-    Arena* arena = Arena::create_private(size_t(64) << 30);
+    Arena* arena = Arena::create_private(World::kDefaultReserve);
     Store* s = Store::create(arena, 0);
     TypeId pos, world, chunk, sel;
     uint32_t strokes, chunks;
