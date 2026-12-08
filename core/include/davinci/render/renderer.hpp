@@ -3,6 +3,7 @@
 #include <memory>
 #include <unordered_map>
 
+#include "davinci/lib/order.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/device.hpp"
 #include "davinci/render/payload_view.hpp"
@@ -30,8 +31,13 @@ struct RenderResult {
     std::vector<Refusal> refused;
 };
 
-// Board order: lower layers first, then elements in the order they were made.
-bool drawn_before(int32_t layer_a, Id a, int32_t layer_b, Id b);
+// Board order: lower layers first, then lower order keys, then elements in the order they were made.
+struct DrawKey {
+    int32_t layer = 0;
+    order::Key key = 0;
+    Id id;
+};
+bool drawn_before(const DrawKey& a, const DrawKey& b);
 
 class Renderer {
 public:

@@ -104,7 +104,11 @@ struct Renderer::Prepared {
     Bounds local;
 };
 
-bool drawn_before(int32_t layer_a, Id a, int32_t layer_b, Id b) { return layer_a != layer_b ? layer_a < layer_b : a < b; }
+bool drawn_before(const DrawKey& a, const DrawKey& b) {
+    if (a.layer != b.layer) return a.layer < b.layer;
+    if (a.key != b.key) return a.key < b.key;
+    return a.id < b.id;
+}
 
 Renderer::Renderer(World& w, Device& d) : w_(w), d_(d) {}
 
@@ -117,11 +121,7 @@ Renderer::~Renderer() {
 }
 
 std::vector<Id> Renderer::visible(const ViewParams& view, uint32_t, uint32_t, const RenderOptions& options) {
-    struct Entry {
-        int32_t layer;
-        Id id;
-    };
-    std::vector<Entry> found;
+    std::vector<DrawKey> found;
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
         const WorldPlacement* at = w_.get<WorldPlacement>(id);
         if (!at) return;
@@ -129,12 +129,13 @@ std::vector<Id> Renderer::visible(const ViewParams& view, uint32_t, uint32_t, co
         RenderMethod method = on ? on->method : RenderMethod::IPadNative;
         if (!(options.methods & (1u << uint32_t(method)))) return;
         if (!in_view(view, *at, w_.has<Bounds>(id))) return;
-        found.push_back({at->layer, id});
+        const Placement* local = w_.get<Placement>(id);
+        found.push_back({at->layer, local ? order::key_of(*local) : 0, id});
     });
-    std::sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) { return drawn_before(a.layer, a.id, b.layer, b.id); });
+    std::sort(found.begin(), found.end(), drawn_before);
     std::vector<Id> out;
     out.reserve(found.size());
-    for (const Entry& e : found) out.push_back(e.id);
+    for (const DrawKey& e : found) out.push_back(e.id);
     return out;
 }
 

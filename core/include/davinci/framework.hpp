@@ -7,11 +7,13 @@
 namespace dv {
 
 // Where an element sits, relative to its parent; mask is a shape-mask payload, none for its bounds.
+// order is its fractional index within its layer (dv::order): one number, most significant byte first.
 struct Placement {
     Vec3d pos;
     Quat rot;
     Vec3 scale{1, 1, 1};
     int32_t layer = 0;
+    uint8_t order[16] = {};
     Hash128 mask;
 };
 
@@ -151,7 +153,7 @@ void live_sync(World& w, Id id, float rate_hz = 60, float precision = 0, std::sp
 
 } // namespace dv
 
-DV_FIELDS(dv::Placement, pos, rot, scale, layer, mask)
+DV_FIELDS(dv::Placement, pos, rot, scale, layer, order, mask)
 DV_FIELDS(dv::Bounds, min, max)
 DV_FIELDS(dv::ElementRef, board, id)
 DV_FIELDS(dv::Authority, device, pad, number)

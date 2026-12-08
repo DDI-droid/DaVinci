@@ -52,7 +52,7 @@ namespace board {
 
 namespace {
 
-const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.presence"};
+const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.presence", "dv.order"};
 const char* const kObservers[] = {"dv.parent_gone"};
 
 // Deletes a still-orphaned child this device owns, with its owned descendants; others' children hear of it from their parent.
@@ -161,6 +161,7 @@ Id Library::open() {
         });
     });
     text_hook_ = text::install(w_);
+    w_.system("dv.order", [this](World& w) { assign_order_keys(w); });
     ink::install(w_);
     video::install(w_);
     derive_bounds([](World& w) { return w.type<ink::Stroke>(); }, ink::bounds);
@@ -220,6 +221,26 @@ void Library::update_all() {
         if (!s.parent(id)) update_subtree(id);
     bulk_ = false;
     picking_->rebuilt();
+    order_.rebuild(w_);
+}
+
+// A new element this device may change takes a key above its layer's last, in the order elements were made.
+void Library::assign_order_keys(World& w) {
+    bind_types();
+    for (const LoggedOp& o : w.step_ops())
+        if (o.op.op == Op::Create || (o.op.op == Op::Add && o.op.type == t_place_)) unordered_.insert(o.op.id.v);
+    std::vector<Id> fresh;
+    for (uint64_t v : unordered_) fresh.push_back(Id(v));
+    unordered_.clear();
+    std::sort(fresh.begin(), fresh.end());
+    for (Id id : fresh) {
+        const Placement* p = w.alive(id) ? w.get<Placement>(id) : nullptr;
+        if (!p || order::key_of(*p) != 0 || !may_change(w, id)) continue;
+        Placement keyed = *p;
+        order::set_key(keyed, order::after_last(order_, keyed.layer, id));
+        w.set(id, keyed);
+        order_.update(w, id);
+    }
 }
 
 // Recomputes bounds whose shape changed, then only subtrees whose placement, bounds or parent changed, each once from its topmost root.
@@ -228,11 +249,14 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
     Store& s = w_.store();
     std::unordered_set<uint64_t> dirty, shaped(bounds_waiting_.begin(), bounds_waiting_.end());
     for (const Change& c : changes) {
+        if (c.type == t_place_) order_.update(w_, c.id);
         if (c.type == t_place_ || c.type == t_bounds_) dirty.insert(c.id.v);
         if (is_shape(c.type)) shaped.insert(c.id.v);
     }
     for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Destroy) picking_->removed(lo.op.id);
+        if (lo.op.op == Op::Destroy || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_)) order_.update(w_, lo.op.id);
+        if (lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) unordered_.insert(lo.op.id.v);
         if (lo.op.op == Op::Parent || lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) dirty.insert(lo.op.id.v);
         if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);
     }
