@@ -59,7 +59,7 @@ constexpr uint32_t kStyleFont = 0;
 bool starts_code_point(char c) { return (uint8_t(c) & 0xC0) != 0x80; }
 bool is_rtl(SBLevel level) { return level & 1; }
 
-// Each byte's script (UAX #24); Common and Inherited take the script before them, or at the start the first after.
+// Each byte's script (UAX #24); SheenBidi folds Common and Inherited into the script around them.
 std::vector<SBScript> scripts_of(const SBCodepointSequence& seq, size_t n) {
     std::vector<SBScript> out(n, SBScriptZYYY);
     SBScriptLocatorRef locator = SBScriptLocatorCreate();
@@ -69,11 +69,6 @@ std::vector<SBScript> scripts_of(const SBCodepointSequence& seq, size_t n) {
         std::fill_n(out.begin() + long(a->offset), a->length, a->script);
     }
     SBScriptLocatorRelease(locator);
-    auto weak = [](SBScript s) { return s == SBScriptZYYY || s == SBScriptZINH; };
-    auto first = std::find_if_not(out.begin(), out.end(), weak);
-    if (first != out.end()) std::fill(out.begin(), first, *first);
-    for (size_t i = 1; i < n; ++i)
-        if (weak(out[i])) out[i] = out[i - 1];
     return out;
 }
 

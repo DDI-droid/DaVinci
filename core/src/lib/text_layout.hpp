@@ -9,11 +9,14 @@
 
 namespace dv::text {
 
+// OpenType's usual units per em, until a face reports its own.
+inline constexpr unsigned kDefaultUpem = 1000;
+
 // A HarfBuzz font at the style's weight, scaled to its units per em, and the payload it came from.
 struct ShapingFont {
     hb_font_t* font = nullptr;
     Hash128 id;
-    unsigned upem = 1000;
+    unsigned upem = kDefaultUpem;
 };
 
 // Lays utf8 out in one font; extent is the box it covers.

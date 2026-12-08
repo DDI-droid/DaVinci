@@ -25,7 +25,7 @@ struct Loaded {
     hb_blob_t* blob = nullptr;
     hb_face_t* face = nullptr;
     std::map<float, hb_font_t*> by_weight;
-    unsigned upem = 1000;
+    unsigned upem = kDefaultUpem;
     uint32_t glyphs = 0;
     ~Loaded() {
         for (auto& [weight, font] : by_weight) hb_font_destroy(font);

@@ -60,8 +60,7 @@ struct Font {
     float weight;
 };
 
-// A glyph: its id in its font, its pen position on the baseline (y down) in board units, the byte its cluster starts at,
-// and its font's index in the layout's fonts.
+// A glyph: its id in its font, its pen position (baseline, y down), the byte its cluster starts at, and its font's index.
 struct Glyph {
     uint32_t id;
     float x, y;
