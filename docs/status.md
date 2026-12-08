@@ -47,15 +47,19 @@ Nothing.
   - Tables now grow without copying. Worst pause on Linux dropped from 77 ms to 7 ms; the M1 runner still shows about 30 ms, to check on a real iPad.
   - The iPad reserves 8 GB of address space (1 TB elsewhere). Going past 8 GB needs Apple's extended-addressing entitlement in the iPad app.
   - A trade-off: the next id table is prepared early to avoid a pause, so some board sizes briefly hold about 2x id-table memory.
-- **Ink:** built and on main, as the doc says.
+- **Ink:** built and on main, but an independent review found three serious bugs, which are being fixed now:
+  a stroke could be deleted everywhere when its iPad came back empty; a finished stroke could lose its end
+  for a moment; a late viewer could draw a false line. Next: payloads packed into large files (no more
+  millions of small files), then local bounds.
   - Pen samples are kept, packed to 3.1 bytes each (4.7 with tilt). That's 0.26 GB of node disk per million strokes. Other iPads get them only when code asks.
   - A stroke being drawn reaches other iPads as sealed blocks of 16 points plus its live end. Each viewer gets only the new bytes, and the finished stroke arrives whole and identical.
   - While drawing, a viewer receives 22 KB/s at 60 live updates a second. The plan estimated 12 KB/s; its model left out real message headers and the points that wait for a block to fill. 4 KB/s of the 22 is the bounds question above.
   - No more child elements per stroke. Erasers come with stage 2.
-- **Sync stage 1** (reliable reconnects, lanes, catch-up) is built. A second round of fixes is in progress:
-  - delete markers, so a reinstalled iPad can't delete its own old work;
-  - full fixes for message numbering, live updates during big transfers, and big snapshots on slow links;
-  - a randomized simulation test, short on every commit and long nightly on GitHub.
+- **Sync stage 1** (reliable reconnects, lanes, catch-up, resumable snapshots, delete markers): **done**.
+  The final 30-minute simulation passed clean on GitHub (33,000+ random scenarios, Linux and Mac). A last
+  independent review of it is running; stage 2a (Access, writes, events) has started.
+- **Memory back after a big board is cleared:** built; review fixes in progress (a real 8 MB-per-step cap,
+  the 120-step wait everywhere, a queue that grew under churn).
 - **Measurements** run on GitHub's machines (Linux and an Apple M1), never on your laptop.
 - **Standing rules, saved in memory:**
   - survey deployed systems before every solution;
@@ -76,9 +80,9 @@ Nothing.
 - Deferred: settings in the board and "an iPad joined" as an event.
 
 ## Coming next
-1. Finish the sync fixes and their review.
-2. Stage 2: access and ownership.
-3. Ink: the bounds fix once you decide; erasers with stage 2.
+1. Stage 2a: Access, writes routed to the owner, events, ownership moves (in progress).
+2. Stage 2b: holds and interactions, erasers.
+3. Ink: review fixes, payload packing, local bounds (in progress).
 4. Stage 3: the audit items (settings in the board moved to the next version).
 5. M5: board streaming.
 
