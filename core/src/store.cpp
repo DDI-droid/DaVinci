@@ -279,8 +279,7 @@ void IdSlots::advance(Arena* a) {
     if (oversized()) resize(a, std::max(pow2_at_least(live * kSpread), cap / kMaxShrink));
 }
 
-// The next table is touched at a fixed rate before the switch, so neither the switch nor any step waits on the OS to
-// fault in and zero much of a table.
+// The next table is touched at a fixed rate ahead of the switch, so no step waits on the OS to fault in a whole table.
 void IdSlots::prepare(Arena* a) {
     if (!next) {
         uint64_t bytes = cap * 2 * sizeof(Entry);

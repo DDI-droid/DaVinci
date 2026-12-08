@@ -196,8 +196,7 @@ private:
 
 class World {
 public:
-    // Address only, committed as pages are written; a column grows in place up to 1/256 of it. iOS maps about 63 GB
-    // for an app without the extended-virtual-addressing entitlement, so the iPad asks for less.
+    // Address only, committed as written; iOS maps about 63 GB without the extended-addressing entitlement, so the iPad asks for less.
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     static constexpr size_t kDefaultReserve = size_t(8) << 30;
 #else
