@@ -22,6 +22,35 @@ Vec2d board_point(const Viewer& v, Vec2 screen) {
     return {v.camera.x + (screen.x - v.screen.x / 2) / zoom, v.camera.y + (screen.y - v.screen.y / 2) / zoom};
 }
 
+// The deepest element under the point that takes this source raw, inside the element the iPad named if it named one.
+Id NodeResolver::find(World& w, const Input& in) {
+    for (const Hit& h : picking_.at(in.at, in.step, in.source, radius_)) {
+        bool inside = !in.target;
+        for (Id e = h.element.id; e && !inside; e = w.parent(e)) inside = e == in.target;
+        if (!inside) continue;
+        for (Id e = h.element.id; e; e = w.parent(e)) {
+            const InputRules* r = w.get<InputRules>(e);
+            if (r && (r->raw & bit(in.source))) return e;
+            if (e == in.target) return e;
+        }
+    }
+    return in.target;
+}
+
+bool NodeResolver::resolve(World& w, Input& in) {
+    if (!(in.flags & kResolve)) return in.target && w.alive(in.target);
+    bool pointer = in.kind == Kind::Pointer && in.phase != Phase::Hover && in.phase != Phase::HoverEnd;
+    Id to;
+    if (pointer && in.phase != Phase::Down && captured_.count(in.pointer)) to = captured_[in.pointer];
+    else to = find(w, in);
+    if (pointer && in.phase == Phase::Down) captured_[in.pointer] = to;
+    if (pointer && (in.phase == Phase::Up || in.phase == Phase::Cancel)) captured_.erase(in.pointer);
+    if (!to || !w.alive(to)) return false;
+    in.target = to;
+    in.flags = uint8_t(in.flags & ~kResolve);
+    return true;
+}
+
 // Recognizer
 
 void Recognizer::accept(uint32_t pointer) { router->arena().accept(pointer, this); }

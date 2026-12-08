@@ -853,6 +853,58 @@ TEST_CASE("routing: predicted samples reach recognizers only, and a late settled
     CHECK(r.raw.back().first == e);
 }
 
+TEST_CASE("routing: the node resolves what an iPad could not, at the record's step, keeping the pointer's target") {
+    Rig r;
+    Id game = r.box(0, 0, 100, 100);
+    InputRules rules;
+    rules.raw = kAllSources;
+    r.w->set(game, rules);
+    Id view = r.box(200, 0, 100, 100);
+    rules.hit = HitMode::Node;
+    r.w->set(view, rules);
+    Id part = r.box(10, 10, 20, 20, view);
+    rules.hit = HitMode::Shape;
+    r.w->set(part, rules);
+    r.settle();
+    uint64_t before = r.shown();
+    Placement p = *r.w->get<Placement>(game);
+    p.pos = {500, 0, 0};
+    r.w->set(game, p);
+    r.settle();
+
+    NodeResolver node(r.lib.picking());
+    Input down = pointer(1, Phase::Down, 50, 50);
+    down.flags = kResolve;
+    down.step = before;
+    REQUIRE(node.resolve(*r.w, down));
+    CHECK(down.target == game);
+    CHECK_FALSE((down.flags & kResolve));
+    Input move = pointer(1, Phase::Move, 250, 50);
+    move.flags = kResolve;
+    move.step = r.shown();
+    REQUIRE(node.resolve(*r.w, move));
+    CHECK(move.target == game);
+    Input up = move;
+    up.phase = Phase::Up;
+    REQUIRE(node.resolve(*r.w, up));
+    Input nothing = pointer(2, Phase::Down, 1000, 1000);
+    nothing.flags = kResolve;
+    CHECK_FALSE(node.resolve(*r.w, nothing));
+
+    Input inner = pointer(3, Phase::Down, 215, 15);
+    inner.flags = kResolve;
+    inner.target = view;
+    inner.step = r.shown();
+    REQUIRE(node.resolve(*r.w, inner));
+    CHECK(inner.target == part);
+    Input outside = pointer(4, Phase::Down, 280, 80);
+    outside.flags = kResolve;
+    outside.target = view;
+    outside.step = r.shown();
+    REQUIRE(node.resolve(*r.w, outside));
+    CHECK(outside.target == view);
+}
+
 TEST_CASE("routing: the viewer's camera maps screen points to the board") {
     Viewer v;
     v.camera = {100, 50, 0};

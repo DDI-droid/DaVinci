@@ -84,6 +84,21 @@ struct Action {
 // The board point under a screen point, from the viewer's camera (the board point at the screen centre) and zoom.
 Vec2d board_point(const Viewer& v, Vec2 screen);
 
+// On the node, for one iPad's stream: targets the records that iPad could not resolve, from the placements at their
+// step. A pointer is resolved at touch-down and keeps that target until it lifts, as on the iPad.
+class NodeResolver {
+public:
+    explicit NodeResolver(Picking& picking, double radius = 0) : picking_(picking), radius_(radius) {}
+    // False when no element takes the record; a resolved record loses its kResolve flag.
+    bool resolve(World& w, Input& in);
+
+private:
+    Id find(World& w, const Input& in);
+    Picking& picking_;
+    double radius_;
+    std::map<uint32_t, Id> captured_;
+};
+
 class Router;
 
 // A gesture recognizer for one element, made when a pointer goes down on it or below it.
