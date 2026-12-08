@@ -39,7 +39,11 @@ jobs:
       - name: Build
         run: cmake --build build --target dv_process_tests
       - name: Test in a delegated cgroup
-        run: sudo systemd-run --scope --quiet -p Delegate=yes --uid="$(id -u)" --gid="$(id -g)" ./build/tests/process/dv_process_tests
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          timeout 30 bash -c 'until test -S "$XDG_RUNTIME_DIR/systemd/private"; do sleep 0.2; done'
+          systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/process/dv_process_tests
 
   # Address and undefined-behaviour sanitizers over the whole suite; any finding fails the job.
   sanitizers:
