@@ -329,7 +329,7 @@ Measurements run on CI runners (Linux x86, Apple-silicon macOS) and later the no
 Ink, stale writes, library types and the refinements are in Decided above (doc rev 151). Still open from the
 surveys:
 - Ids, ink encoding and the live-stroke carrier: measured and decided (Decided above, doc rev 156); the id index is
-  being built on branch `ids`.
+  built (see Decided).
 
 Surveys (2026-12-08): every decision is checked against deployed systems before it is built or kept.
 Results land in the session scratchpad as survey-ids-store.md, survey-sync.md, survey-authority.md and
