@@ -159,7 +159,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
     }
-    World& w = shared->world();
+    std::unique_ptr<World> board = shared->make_world();
+    World& w = *board;
     for (uint32_t i = 0; i < kMaxRows; ++i) w.set(w.create(), bench::Body{{float(i), 0, 0}, {1, 2, 3}});
     w.step();
 

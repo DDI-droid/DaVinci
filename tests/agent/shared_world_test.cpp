@@ -44,7 +44,8 @@ TEST_CASE("shared world: another process maps it at the same place and finds the
     std::string error;
     auto shared = SharedWorld::create(0, test_place(), &error);
     REQUIRE(shared);
-    World& w = shared->world();
+    std::unique_ptr<World> board = shared->make_world();
+    World& w = *board;
     Id e = w.create();
     w.set(e, agent_test::Counter{41});
     w.step();
@@ -55,8 +56,9 @@ TEST_CASE("shared world: another process maps it at the same place and finds the
         // As the board's agent process does: nothing at the place yet, then the world mapped there.
         munmap(reinterpret_cast<void*>(WorldPlace::kDefaultAddress), kTestReserve);
         auto again = SharedWorld::map(shared->fd(), test_place(), nullptr);
-        bool ok = again && again->world().alive(e) && again->world().get<agent_test::Counter>(e)->value == 41;
-        if (ok) again->world().write<agent_test::Counter>(e)->value = 42;
+        std::unique_ptr<World> mapped = again ? again->make_world() : nullptr;
+        bool ok = mapped && mapped->alive(e) && mapped->get<agent_test::Counter>(e)->value == 41;
+        if (ok) mapped->write<agent_test::Counter>(e)->value = 42;
         _exit(ok ? 0 : 3);
     }
     int status = 0;

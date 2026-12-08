@@ -28,8 +28,9 @@ void quit(const char* fmt, ...) {
 AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc, argv)) {
     if (!args_.error.empty()) quit("%s", args_.error.c_str());
     std::string error;
-    world_ = SharedWorld::map(kWorldFd, args_.place, &error);
-    if (!world_) quit("%s", error.c_str());
+    shared_ = SharedWorld::map(kWorldFd, args_.place, &error);
+    if (!shared_) quit("%s", error.c_str());
+    world_ = shared_->make_world();
     // The process goes when the main process does, even if it died before this line.
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (getppid() != args_.parent) quit("the main process is gone");

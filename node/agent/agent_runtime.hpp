@@ -26,7 +26,7 @@ public:
     // Maps the world first, then the turn block; ends the process with the reason if either cannot be mapped.
     AgentRuntime(int argc, char** argv);
 
-    World& world() { return world_->world(); }
+    World& world() { return *world_; }
     Turns& turns() { return *turns_; }
     int control() const { return kControlFd; }
     const AgentArgs& args() const { return args_; }
@@ -43,7 +43,8 @@ private:
     void reply(const Answer& a);
 
     AgentArgs args_;
-    std::unique_ptr<SharedWorld> world_;
+    std::unique_ptr<SharedWorld> shared_;
+    std::unique_ptr<World> world_;
     std::unique_ptr<Turns> turns_;
     std::unordered_map<uint32_t, Handler> handlers_;
     std::mutex send_mu_;
