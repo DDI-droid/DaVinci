@@ -1,0 +1,71 @@
+#pragma once
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+#include <sys/types.h>
+
+#include "agent/shared_world.hpp"
+
+namespace dv::agent {
+
+// Frames on the control socket between the main process and the board's agent process.
+enum class Msg : uint32_t {
+    // Agent: the world is mapped and the session loaded; turns may start. Carries a LoadResult.
+    Ready = 1,
+    // Agent: what one Compile did. Carries a CompileResult.
+    Compiled = 2,
+    // Main, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
+    Load = 16,
+    // Main: C++ to compile into the board's session. Carries a CompileRequest.
+    Compile = 17,
+};
+
+struct LoadRequest {
+    std::vector<std::string> sources;
+};
+
+struct LoadResult {
+    uint32_t loaded = 0, failed = 0;
+    std::string diagnostics;
+};
+
+struct CompileRequest {
+    uint64_t id = 0;
+    // Which agent sent it, for the history (Author::agent).
+    uint16_t agent = 0;
+    std::string source;
+};
+
+struct CompileResult {
+    uint64_t id = 0;
+    bool ok = false;
+    std::string diagnostics;
+};
+
+std::vector<std::byte> encode(const LoadRequest& m);
+std::vector<std::byte> encode(const LoadResult& m);
+std::vector<std::byte> encode(const CompileRequest& m);
+std::vector<std::byte> encode(const CompileResult& m);
+bool decode(std::span<const std::byte> b, LoadRequest& m);
+bool decode(std::span<const std::byte> b, LoadResult& m);
+bool decode(std::span<const std::byte> b, CompileRequest& m);
+bool decode(std::span<const std::byte> b, CompileResult& m);
+
+// The descriptors the agent process starts with, in this order from kFirstFd.
+enum : int { kFirstFd = 3, kWorldFd = kFirstFd, kTurnsFd, kControlFd, kHandedFds = 3 };
+
+// What the main process tells the agent process on its command line.
+struct AgentArgs {
+    WorldPlace place;
+    pid_t parent = 0;
+    // The Clang engine library; empty means the one beside the agent executable.
+    std::string engine;
+    // A failed parse names the argument.
+    std::string error;
+};
+
+AgentArgs parse_agent_args(int argc, char** argv);
+std::string world_arg(const WorldPlace& p);
+
+} // namespace dv::agent
