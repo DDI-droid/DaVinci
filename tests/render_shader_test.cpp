@@ -11,10 +11,11 @@ namespace {
 
 Shader quad_shader() {
     Shader s;
-    s.entries = {{"quad_vertex", Stage::Vertex, {1, 1, 1}}, {"quad_fragment", Stage::Fragment, {1, 1, 1}}, {"cull", Stage::Compute, {64, 1, 1}}};
+    s.entries = {{"quad_vertex", Stage::Vertex, {1, 1, 1}, {5, 1}}, {"quad_fragment", Stage::Fragment, {1, 1, 1}, {5, 2}},
+                 {"cull", Stage::Compute, {64, 1, 1}, {5, 3}}};
     s.params = {{"view", ParamKind::Uniform, 0, 0, 0}, {"element", ParamKind::Storage, 0, 1, 1}, {"image", ParamKind::Texture, 0, 2, 0}};
     s.spirv = {1, 2};
-    s.msl = {3, 4};
+    s.compilers = "slang 2026.23.1; spirv-cross vulkan-sdk-1.4.363.0";
     return s;
 }
 
@@ -58,6 +59,8 @@ TEST_CASE("render shader: a shader record survives encoding and is one payload")
     CHECK(encode(*back) == bytes);
     CHECK(find_entry(*back, "cull")->threads[0] == 64);
     CHECK(find_param(*back, "element")->metal_index == 1);
+    CHECK(find_entry(*back, "quad_fragment")->msl == Hash128{5, 2});
+    CHECK(back->compilers == s.compilers);
 
     auto w = test_world(0, size_t(1) << 30);
     Hash128 h = put(*w, s);
@@ -75,6 +78,20 @@ TEST_CASE("render shader: a description's use of a shader is checked against its
     CHECK(check_use(quad_use("quad_vertex", {{"image", 1}}), 0, s) == "parameter 'image' takes another kind of resource");
 }
 
+TEST_CASE("render shader: the compilers are part of the record, so a different compiler makes a different record") {
+    auto w = test_world(0, size_t(1) << 30);
+    Shader s = quad_shader();
+    Hash128 a = put(*w, s);
+    s.compilers = "slang 2026.24.0; spirv-cross vulkan-sdk-1.4.363.0";
+    CHECK(put(*w, s) != a);
+}
+
+TEST_CASE("render shader: Metal source alone, one per entry point, is compiled code") {
+    Shader s = quad_shader();
+    s.spirv = {};
+    CHECK(validate(s).empty());
+}
+
 TEST_CASE("render shader: malformed records are refused") {
     Shader s = quad_shader();
     s.entries[2].threads[1] = 0;
@@ -83,6 +100,7 @@ TEST_CASE("render shader: malformed records are refused") {
     s.params[1].name = "view";
     CHECK(validate(s) == "parameter names are unique and short");
     s = quad_shader();
-    s.spirv = s.msl = {};
+    s.spirv = {};
+    s.entries[1].msl = {};
     CHECK(validate(s) == "a shader needs compiled code");
 }

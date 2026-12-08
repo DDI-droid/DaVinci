@@ -50,6 +50,10 @@ VkPrimitiveTopology vk_topology(Topology t) {
     return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 }
 
+VkShaderStageFlagBits vk_stage(Stage s) {
+    return s == Stage::Vertex ? VK_SHADER_STAGE_VERTEX_BIT : s == Stage::Fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+}
+
 VkCullModeFlags vk_cull(Cull c) { return c == Cull::Back ? VK_CULL_MODE_BACK_BIT : c == Cull::Front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE; }
 
 VkDescriptorType vk_descriptor(ParamKind k) {
@@ -645,14 +649,29 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
         if (error) *error = std::move(why);
         return kNoHandle;
     };
-    if (info.code.empty() || info.code.size() % sizeof(uint32_t)) return fail("SPIR-V code is empty or not whole words");
-    std::vector<uint32_t> words(info.code.size() / sizeof(uint32_t));
-    std::memcpy(words.data(), info.code.data(), info.code.size());
-    VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smi.codeSize = info.code.size();
-    smi.pCode = words.data();
-    VkShaderModule module = VK_NULL_HANDLE;
-    if (VkResult r = vkCreateShaderModule(m.device, &smi, nullptr, &module); r != VK_SUCCESS) return fail(vk_error("vkCreateShaderModule", r));
+    std::vector<VkShaderModule> modules;
+    std::vector<VkPipelineShaderStageCreateInfo> st;
+    auto release_modules = [&] {
+        for (VkShaderModule mod : modules) vkDestroyShaderModule(m.device, mod, nullptr);
+    };
+    for (const StageCode& sc : info.stages) {
+        if (sc.code.empty() || sc.code.size() % sizeof(uint32_t)) {
+            release_modules();
+            return fail("SPIR-V code is empty or not whole words");
+        }
+        std::vector<uint32_t> words(sc.code.size() / sizeof(uint32_t));
+        std::memcpy(words.data(), sc.code.data(), sc.code.size());
+        VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        smi.codeSize = sc.code.size();
+        smi.pCode = words.data();
+        VkShaderModule mod = VK_NULL_HANDLE;
+        if (VkResult r = vkCreateShaderModule(m.device, &smi, nullptr, &mod); r != VK_SUCCESS) {
+            release_modules();
+            return fail(vk_error("vkCreateShaderModule", r));
+        }
+        modules.push_back(mod);
+        st.push_back({VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, vk_stage(sc.stage), mod, sc.entry.c_str(), nullptr});
+    }
 
     const Pipeline& state = *info.state;
     bool compute = state.is_compute();
@@ -681,14 +700,10 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
     VkResult r;
     if (compute) {
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, state.compute.c_str(), nullptr};
+        ci.stage = st.at(0);
         ci.layout = o.layout;
         r = vkCreateComputePipelines(m.device, VK_NULL_HANDLE, 1, &ci, nullptr, &o.pipeline);
     } else {
-        VkPipelineShaderStageCreateInfo st[2] = {
-            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, module, state.vertex.c_str(), nullptr},
-            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, module, state.fragment.c_str(), nullptr},
-        };
         VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         ia.topology = vk_topology(state.topology);
@@ -721,8 +736,8 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
         ri.depthAttachmentFormat = info.has_depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED;
         VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         gi.pNext = &ri;
-        gi.stageCount = 2;
-        gi.pStages = st;
+        gi.stageCount = uint32_t(st.size());
+        gi.pStages = st.data();
         gi.pVertexInputState = &vin;
         gi.pInputAssemblyState = &ia;
         gi.pViewportState = &vp;
@@ -734,7 +749,7 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
         gi.layout = o.layout;
         r = vkCreateGraphicsPipelines(m.device, VK_NULL_HANDLE, 1, &gi, nullptr, &o.pipeline);
     }
-    vkDestroyShaderModule(m.device, module, nullptr);
+    release_modules();
     if (r != VK_SUCCESS) {
         m.release(o);
         return fail(vk_error("creating the pipeline", r));

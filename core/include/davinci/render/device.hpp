@@ -43,9 +43,16 @@ struct SamplerInfo {
 
 enum class Code : uint8_t { Spirv, Msl };
 
+// One stage's code for this device: the SPIR-V module and the entry point to run, or the entry point's Metal source.
+struct StageCode {
+    Stage stage = Stage::Vertex;
+    std::string entry;
+    std::span<const std::byte> code;
+};
+
 struct PipelineInfo {
     const Shader* shader = nullptr;
-    std::span<const std::byte> code;
+    std::vector<StageCode> stages;
     const Pipeline* state = nullptr;
     std::vector<Format> colors;
     bool has_depth = false;

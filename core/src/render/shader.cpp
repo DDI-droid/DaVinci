@@ -1,5 +1,6 @@
 #include "davinci/render/shader.hpp"
 
+#include <algorithm>
 #include <set>
 
 #include "davinci/bytes.hpp"
@@ -10,6 +11,7 @@ namespace dv::render {
 namespace {
 
 constexpr uint32_t kMagic = 0x53525644; // "DVRS"
+constexpr uint32_t kMaxCompilersBytes = 256;
 
 bool fits(ParamKind p, Kind r) {
     switch (p) {
@@ -39,9 +41,9 @@ std::string check_binds(const Description& d, const Command& c, const Shader& s)
     return {};
 }
 
-std::string read_str(Reader& r, bool& ok) {
+std::string read_str(Reader& r, bool& ok, uint32_t limit = kMaxNameBytes) {
     auto [p, n] = r.bytes();
-    if (n > kMaxNameBytes) ok = false;
+    if (n > limit) ok = false;
     return ok && p ? std::string(reinterpret_cast<const char*>(p), n) : std::string{};
 }
 
@@ -73,7 +75,9 @@ const Param* find_param(const Shader& s, std::string_view name) {
 
 std::string validate(const Shader& s) {
     if (s.entries.empty() || s.entries.size() > kMaxEntries || s.params.size() > kMaxParams) return "a shader needs entry points, within the limits";
-    if (!s.spirv && !s.msl) return "a shader needs compiled code";
+    bool all_msl = std::all_of(s.entries.begin(), s.entries.end(), [](const EntryPoint& e) { return bool(e.msl); });
+    if (!s.spirv && !all_msl) return "a shader needs compiled code";
+    if (s.compilers.size() > kMaxCompilersBytes) return "the compilers' names are too long";
     std::set<std::string> names;
     for (const EntryPoint& e : s.entries) {
         if (e.name.empty() || e.name.size() > kMaxNameBytes || !names.insert(e.name).second) return "entry point names are unique and short";
@@ -109,6 +113,7 @@ std::vector<std::byte> encode(const Shader& s) {
         w.str(e.name);
         w.u8(uint8_t(e.stage));
         for (uint32_t t : e.threads) w.u32(t);
+        w.put(e.msl);
     }
     w.var(s.params.size());
     for (const Param& p : s.params) {
@@ -119,7 +124,7 @@ std::vector<std::byte> encode(const Shader& s) {
         w.u32(p.metal_index);
     }
     w.put(s.spirv);
-    w.put(s.msl);
+    w.str(s.compilers);
     return std::move(w.buf());
 }
 
@@ -138,6 +143,7 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
         e.name = read_str(r, ok);
         e.stage = read_enum(r, Stage::Compute, ok);
         for (uint32_t& t : e.threads) t = r.u32();
+        e.msl = r.get<Hash128>();
     }
     s.params.resize(read_count(r, kMaxParams, ok));
     for (Param& p : s.params) {
@@ -148,7 +154,7 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
         p.metal_index = r.u32();
     }
     s.spirv = r.get<Hash128>();
-    s.msl = r.get<Hash128>();
+    s.compilers = read_str(r, ok, kMaxCompilersBytes);
     if (!ok || r.failed()) return fail("truncated or malformed shader");
     if (!r.done()) return fail("trailing bytes after the shader");
     if (std::string e = validate(s); !e.empty()) return fail(e);
