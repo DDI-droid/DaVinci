@@ -41,8 +41,8 @@ struct Hit {
     HitMode mode = HitMode::Shape;
 };
 
-// The front-to-back order of elements: higher layer first, then descendants before their ancestors, then the later id.
-bool in_front(const WorldPlacement& a, uint32_t depth_a, Id ia, const WorldPlacement& b, uint32_t depth_b, Id ib);
+// Draw order, front first: higher layer, then the later id; the renderer's order key goes between them when it lands.
+bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib);
 
 // A board point in an element's own space, from its world placement.
 Vec2 to_local(const WorldPlacement& wp, Vec2d p);
@@ -86,7 +86,6 @@ private:
     void forget_old();
     template <class F> void candidates(const Box2& box, uint64_t step, F&& f);
     bool tested(Id id, const WorldPlacement& wp, const InputRules& rules, Vec2 local, float tolerance);
-    uint32_t depth(Id id) const;
 
     World& w_;
     SpatialIndex index_;

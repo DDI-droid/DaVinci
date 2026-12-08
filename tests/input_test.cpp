@@ -253,7 +253,7 @@ TEST_CASE("spatial index: a bulk rebuild of many boxes stays shallow and exact")
     CHECK(n == 1);
 }
 
-TEST_CASE("picking: front to back is higher layer first, then children before parents, then the later id") {
+TEST_CASE("picking: front to back is the draw order: higher layer first, then the later id") {
     Rig r;
     Id low = r.box(0, 0, 100, 100);
     Id high = r.box(0, 0, 100, 100, {}, 1);
@@ -261,7 +261,7 @@ TEST_CASE("picking: front to back is higher layer first, then children before pa
     Id later = r.box(0, 0, 100, 100);
     for (Id e : {low, high, child, later}) r.rules(e, Through::Pass);
     r.settle();
-    CHECK(r.hit(15, 15) == std::vector<Id>{high, child, later, low});
+    CHECK(r.hit(15, 15) == std::vector<Id>{high, later, child, low});
 }
 
 TEST_CASE("picking: stop ends the hits, pass lets what is underneath be hit too, ignore is skipped but its children are hit") {

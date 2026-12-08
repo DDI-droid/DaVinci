@@ -21,9 +21,8 @@ struct Candidate {
 
 } // namespace
 
-bool in_front(const WorldPlacement& a, uint32_t depth_a, Id ia, const WorldPlacement& b, uint32_t depth_b, Id ib) {
+bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib) {
     if (a.layer != b.layer) return a.layer > b.layer;
-    if (depth_a != depth_b) return depth_a > depth_b;
     return ia > ib;
 }
 
@@ -75,12 +74,6 @@ void Picking::placed(Handle h, const WorldPlacement& now, const WorldPlacement* 
 void Picking::removed(Id id) { index_.remove(id); }
 
 void Picking::rebuilt() { index_.rebuild(); }
-
-uint32_t Picking::depth(Id id) const {
-    uint32_t d = 0;
-    for (Id p = w_.parent(id); p; p = w_.parent(p)) ++d;
-    return d;
-}
 
 // f(Handle, placement at step) for each element whose box at that step overlaps box.
 template <class F> void Picking::candidates(const Box2& box, uint64_t step, F&& f) {
@@ -134,7 +127,6 @@ std::vector<Hit> Picking::at(Vec2d p, uint64_t step, Source source, double radiu
     struct Found {
         Hit hit;
         WorldPlacement wp;
-        uint32_t depth;
         Through through;
     };
     std::vector<Found> found;
@@ -145,10 +137,10 @@ std::vector<Hit> Picking::at(Vec2d p, uint64_t step, Source source, double radiu
         Vec2 local = to_local(wp, p);
         float tolerance = float(radius) / largest(wp.scale);
         if (!tested(h.id, wp, rules, local, tolerance)) return;
-        found.push_back({{h, local, rules.hit}, wp, depth(h.id), rules.through});
+        found.push_back({{h, local, rules.hit}, wp, rules.through});
     });
     std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) {
-        return in_front(a.wp, a.depth, a.hit.element.id, b.wp, b.depth, b.hit.element.id);
+        return in_front(a.wp, a.hit.element.id, b.wp, b.hit.element.id);
     });
     std::vector<Hit> out;
     for (const Found& f : found) {
