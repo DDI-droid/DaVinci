@@ -41,8 +41,8 @@ struct Timing {
     size_t max_payload = size_t(1) << 30;
     // Steps an unfinished incoming payload is kept without progress.
     uint64_t upload_expiry = 3600;
-    // How far past a device's highest known id a new one may be.
-    uint64_t id_window = uint64_t(1) << 26;
+    // How far past a device's highest known id a new one may be; room for many crashes, each skipping 2^24 ids.
+    uint64_t id_window = uint64_t(1) << 36;
     // Steps an unreferenced payload is kept before it is freed.
     uint64_t payload_grace = 600;
     // Steps an owner's answer waits for its request after the node restarted between them.
