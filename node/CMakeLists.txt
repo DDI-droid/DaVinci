@@ -40,3 +40,12 @@ if(Vulkan_FOUND)
 else()
   message(STATUS "Node renderer not built: Vulkan not found; the shader compiler is")
 endif()
+
+# DaVinciProcess: launch specs, cgroup and pidfd supervision, the freezer (needs glibc 2.39 and Linux 5.14).
+add_library(dv_process STATIC
+  src/process/cgroup.cpp
+  src/process/launch.cpp
+  src/process/supervisor.cpp
+)
+target_include_directories(dv_process PUBLIC include)
+target_link_libraries(dv_process PRIVATE dv_warnings)

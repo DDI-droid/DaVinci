@@ -631,7 +631,16 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
 - [ ] **M9 Agent code.** The world in shared memory; one agent process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
-- [ ] **M10 DaVinciProcess.** Launch specs; cgroup and pidfd supervision; pause and resume through the freezer; environment, preload and channel primitives; a wlroots compositor per app (xdg-shell, keyboard, pointer, relative pointer and locking, tablet-v2 pen, text-input-v3, dmabuf and shm buffers, Xwayland); app frames into M8 surfaces; input from M7; gamepads through uhid; the Vulkan hook layer rewritten.
+- [~] **M10 DaVinciProcess.** Launch specs; cgroup and pidfd supervision; pause and resume through the freezer; environment, preload and channel primitives; a wlroots compositor per app (xdg-shell, keyboard, pointer, relative pointer and locking, tablet-v2 pen, text-input-v3, dmabuf and shm buffers, Xwayland); app frames into M8 surfaces; input from M7; gamepads through uhid; the Vulkan hook layer rewritten.
+  - Supervisor built (`node/include/davinci/process`; survey in the session scratchpad, survey-process.md). The node
+    takes over a cgroup systemd delegates to it, keeps itself in a `node` leaf and starts each tree straight into its
+    own cgroup under `apps` with glibc 2.39's `pidfd_spawnp` (CLONE_INTO_CGROUP). A tree is tracked by its pidfd and
+    `cgroup.events`. Stop is SIGTERM to every process, then `cgroup.kill` after the spec's grace. Pause and resume
+    write `cgroup.freeze` and report once `cgroup.events` agrees. Limits: memory.max and high, cpu.max and weight,
+    pids.max; OOM kills are reported. A launch spec carries argv, environment sets and unsets, working directory, log,
+    preloads (a library through LD_PRELOAD; a Vulkan layer added to the loader's search path and enable list, never
+    replacing the user's) and channels (socket pairs; the app reads each fd number from a variable). Trees an earlier
+    run left are killed at start. Tests run real trees in a delegated cgroup (CI job `process`).
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
 ### iOS repo
