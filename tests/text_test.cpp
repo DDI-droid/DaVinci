@@ -70,10 +70,12 @@ struct Laid {
     }
 };
 
-Laid lay(Board& b, std::string s, const text::Style& style = sized()) {
-    Id t = text::create(*b.w, s, b.font, style, Placement{}, b.root);
+Laid lay_in(Board& b, Hash128 font, std::string s, const text::Style& style = sized()) {
+    Id t = text::create(*b.w, s, font, style, Placement{}, b.root);
     return {std::move(s), text::glyph_runs(*b.w, t)};
 }
+
+Laid lay(Board& b, std::string s, const text::Style& style = sized()) { return lay_in(b, b.font, std::move(s), style); }
 
 // An ISO 15924 script tag as HarfBuzz packs it.
 uint32_t tag(const char* s) { return uint32_t(uint8_t(s[0])) << 24 | uint32_t(uint8_t(s[1])) << 16 | uint32_t(uint8_t(s[2])) << 8 | uint8_t(s[3]); }
@@ -233,6 +235,21 @@ TEST_CASE("text: Thai breaks where UAX #14 allows without a dictionary, at space
         const bool mark = c == 0x0E31 || (c >= 0x0E34 && c <= 0x0E3A) || (c >= 0x0E47 && c <= 0x0E4E);
         CHECK_FALSE(mark);
     }
+}
+
+TEST_CASE("text: a paragraph whose every glyph HarfBuzz deletes is an empty line") {
+    Board b;
+    const std::vector<std::byte> junk(64, std::byte{0x41});
+    const Hash128 no_space = text::add_font(*b.w, junk.data(), junk.size());
+    for (const char* s : {"​", "​‍﻿­️"}) {
+        Laid l = lay_in(b, no_space, s);
+        REQUIRE(l.g.lines.size() == 1);
+        CHECK(l.g.lines[0].count == 0);
+    }
+    Laid later = lay_in(b, no_space, "abc\n​");
+    REQUIRE(later.g.lines.size() == 2);
+    CHECK(later.g.lines[0].count > 0);
+    CHECK(later.g.lines[1].count == 0);
 }
 
 TEST_CASE("text: a word wider than the line breaks between its clusters; trailing spaces hang") {

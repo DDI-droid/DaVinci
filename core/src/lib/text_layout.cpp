@@ -203,6 +203,8 @@ void Layouter::paragraph(SBParagraphRef p, uint32_t start, uint32_t end) {
         shape(runs_[i], start, end);
         add_clusters(i);
     }
+    // HarfBuzz deletes default ignorables when the font has no space glyph, which can leave nothing to place.
+    if (clusters_.empty()) return empty_line(start, rtl);
     for (ClusterRange r : break_lines()) place_line(p, rtl, r);
 }
 
