@@ -347,6 +347,19 @@ TEST_CASE("text: a very long word, as minified data, is cut into lines in one pa
     CHECK(l.line(20000) == "tail");
 }
 
+TEST_CASE("text: trailing isolate controls and zero-width characters hang with the spaces before them") {
+    Board b;
+    text::Style right = sized(300);
+    right.align = text::Align::Right;
+    const text::Line plain = lay(b, "abc", right).g.lines.at(0);
+    for (const char* s : {"abc ", "abc ⁩", "abc ​", "abc ⁦ ⁩", "abc‎ "}) {
+        INFO(s);
+        const text::Line l = lay(b, s, right).g.lines.at(0);
+        CHECK(l.width == doctest::Approx(plain.width));
+        CHECK(l.left == doctest::Approx(plain.left));
+    }
+}
+
 TEST_CASE("text: a word wider than the line breaks between its clusters; trailing spaces hang") {
     Board b;
     const std::string word = "Pneumonoultramicroscopicsilicovolcanoconiosis";

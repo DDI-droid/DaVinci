@@ -287,9 +287,10 @@ bool Layouter::is_control(uint32_t at) const {
     return c == SBGeneralCategoryCC || c == SBGeneralCategoryZL || c == SBGeneralCategoryZP;
 }
 
+// UAX #9 L1's trailing whitespace: spaces, tabs, isolate and embedding controls, and the boundary neutrals X9 sets aside.
 bool Layouter::hangs(uint32_t at) const {
     const SBBidiType t = SBCodepointGetBidiType(code_point(at));
-    return t == SBBidiTypeWS || t == SBBidiTypeS;
+    return t == SBBidiTypeWS || t == SBBidiTypeS || t == SBBidiTypeBN || (t >= SBBidiTypeLRI && t <= SBBidiTypePDF);
 }
 
 // Where lines may and must start among the paragraph's clusters (UAX #14); one inside a cluster is skipped.
