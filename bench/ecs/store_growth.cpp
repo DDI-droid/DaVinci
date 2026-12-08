@@ -64,18 +64,25 @@ int main(int argc, char** argv) {
     uint32_t table = s->table_for(key.data(), uint32_t(key.size()));
 
     std::vector<double> steps;
+    std::vector<uint32_t> rows_at;
     for (uint32_t made = 0; made < rows;) {
         Timer t;
         for (uint32_t j = 0; j < step && made < rows; ++j, ++made) s->create_in(table);
         steps.push_back(t.us());
+        rows_at.push_back(made);
         s->drain_log([](const StructOp&) {});
     }
     s->drain_changes([](Id, TypeId, const void*) {});
-    std::vector<double> worst(steps);
-    std::sort(worst.rbegin(), worst.rend());
+    std::vector<size_t> order(steps.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return steps[a] > steps[b]; });
+    std::vector<double> worst;
+    for (size_t i : order) worst.push_back(steps[i]);
     std::printf("== a table of %u rows, 4 columns (96, 16, 16, 4 bytes), %u rows created per step ==\n", rows, step);
     std::printf("growth (ms): worst step %.2f, next worst %.2f %.2f %.2f, p99 %.2f, median %.3f\n", worst[0] / 1000, worst[1] / 1000,
                 worst[2] / 1000, worst[3] / 1000, pct(steps, 0.99) / 1000, median(steps) / 1000);
+    std::printf("rows when the four worst steps ended: %u %u %u %u; id table %.1f MB\n", rows_at[order[0]], rows_at[order[1]], rows_at[order[2]],
+                rows_at[order[3]], double(s->index.bytes()) / 1e6);
 
     const Table& tb = s->tables[table];
     auto column = [&](TypeId t) { return tb.cols[s->col_index[size_t(table) * s->stride + t]].data; };
@@ -102,7 +109,7 @@ int main(int argc, char** argv) {
     std::printf("whole-column passes (ns per row, median of 11): read one column %.3f, read two and write one %.3f, "
                 "read a 96-byte column and another %.3f\n",
                 median(read), median(write), median(query));
-    std::printf("arena: %.1f MB in use\n", double(arena->used()) / 1e6);
+    std::printf("arena: %.1f MB in the heap, %.1f MB of ranges\n", double(arena->used()) / 1e6, double(arena->range_bytes()) / 1e6);
     Arena::destroy(arena);
     return 0;
 }

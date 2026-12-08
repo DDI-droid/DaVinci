@@ -313,17 +313,21 @@ void Arena::release(uintptr_t from, uintptr_t to) {
 #endif
 }
 
+// Whole pages are replaced by fresh zero pages instead of written: madvise on Linux, a new private mapping elsewhere.
 void Arena::zero(void* p, size_t n) {
-#if defined(__linux__)
     uintptr_t a = uintptr_t(p), e = a + n, from = align_up(a, page_size()), to = e & ~(page_size() - 1);
-    if (to > from) {
-        std::memset(p, 0, from - a);
-        madvise(reinterpret_cast<void*>(from), to - from, shared_ ? MADV_REMOVE : MADV_DONTNEED);
-        std::memset(reinterpret_cast<void*>(to), 0, e - to);
+    if (to <= from) {
+        std::memset(p, 0, n);
         return;
     }
+    std::memset(p, 0, from - a);
+#if defined(__linux__)
+    madvise(reinterpret_cast<void*>(from), to - from, shared_ ? MADV_REMOVE : MADV_DONTNEED);
+#else
+    void* fresh = mmap(reinterpret_cast<void*>(from), to - from, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | kNoReserve, -1, 0);
+    if (fresh == MAP_FAILED) std::memset(reinterpret_cast<void*>(from), 0, to - from);
 #endif
-    std::memset(p, 0, n);
+    std::memset(reinterpret_cast<void*>(to), 0, e - to);
 }
 
 void* Arena::realloc(void* p, size_t size, size_t align) {
