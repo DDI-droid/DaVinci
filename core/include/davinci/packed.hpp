@@ -7,9 +7,7 @@
 #include <type_traits>
 #include <vector>
 
-// Lists of numeric records packed for payloads, such as ink's pen samples and outlines. Each field is quantized to its
-// step, predicted from the one or two values before it in its lane, and the residuals are bit-packed in blocks of up to 16.
-// Added blocks leave the old bytes a prefix, so a growing list is sent and stored as extensions.
+// Growing lists of numeric records as payloads: fields quantized, predicted from the values before, bit-packed in blocks.
 namespace dv::packed {
 
 constexpr uint32_t kMaxFields = 8;
@@ -90,8 +88,7 @@ template <class T> T kept(const Schema& schema, const State& s, const T& in, boo
     return out;
 }
 
-// A growing list is sealed blocks plus a live end that names how many sealed records of each lane it follows.
-// The end joins only onto exactly those; with other records held, the sealed part stands alone.
+// A live end joins only onto exactly the sealed records per lane it names; with other records held, the sealed part stands alone.
 template <class T> bool join(std::vector<T> (&lanes)[kLanes], const std::vector<T> (&end)[kLanes], const uint32_t (&follows)[kLanes]) {
     for (uint32_t l = 0; l < kLanes; ++l)
         if (lanes[l].size() != follows[l]) return false;
