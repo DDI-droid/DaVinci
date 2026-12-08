@@ -1,0 +1,50 @@
+#include "agent/session_record.hpp"
+
+#include "davinci/bytes.hpp"
+#include "davinci/payloads.hpp"
+
+namespace dv::agent {
+
+namespace {
+
+Hash128 store(World& w, const Writer& bytes) {
+    if (!bytes.size()) return {};
+    return w.payloads().put(bytes.buf().data(), bytes.size(), w.board_step());
+}
+
+const std::vector<std::byte>* fetch(World& w, Hash128 h) { return h ? w.payloads().fetch(h, w.board_step()) : nullptr; }
+
+} // namespace
+
+Id SessionRecord::find() {
+    Id found;
+    w_.query<const AgentSession>().each([&](Handle h, const AgentSession&) { found = h.id; });
+    return found;
+}
+
+SessionState SessionRecord::read() {
+    SessionState s;
+    Id e = find();
+    if (!e) return s;
+    const AgentSession* a = w_.get<AgentSession>(e);
+    if (const std::vector<std::byte>* b = fetch(w_, a->snippets)) {
+        Reader r(*b);
+        while (!r.done() && !r.failed()) s.snippets.push_back(r.str());
+    }
+    if (const std::vector<std::byte>* b = fetch(w_, a->disabled)) {
+        Reader r(*b);
+        while (!r.done() && !r.failed()) s.disabled.push_back(r.u64());
+    }
+    return s;
+}
+
+void SessionRecord::write(const SessionState& s) {
+    Writer snippets, disabled;
+    for (const std::string& src : s.snippets) snippets.str(src);
+    for (uint64_t b : s.disabled) disabled.u64(b);
+    Id e = find();
+    if (!e) e = w_.create(board_);
+    w_.set(e, AgentSession{store(w_, snippets), store(w_, disabled)});
+}
+
+} // namespace dv::agent
