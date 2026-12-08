@@ -313,18 +313,24 @@ bool VulkanDevice::Impl::pick_device(const std::string& name, std::string* error
 
 bool VulkanDevice::Impl::create_device(std::string* error) {
     VkPhysicalDeviceVulkan13Features have13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceVulkan11Features have11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    have11.pNext = &have13;
     VkPhysicalDeviceFeatures2 have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    have.pNext = &have13;
+    have.pNext = &have11;
     vkGetPhysicalDeviceFeatures2(physical, &have);
-    if (!have13.dynamicRendering || !have13.synchronization2) {
-        if (error) *error = "the device lacks dynamic rendering or synchronization2";
+    // Slang reads the base vertex to give SV_VertexID its meaning on every backend, which needs draw parameters.
+    if (!have13.dynamicRendering || !have13.synchronization2 || !have11.shaderDrawParameters) {
+        if (error) *error = "the device lacks dynamic rendering, synchronization2 or shader draw parameters";
         return false;
     }
     VkPhysicalDeviceVulkan13Features want13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     want13.dynamicRendering = VK_TRUE;
     want13.synchronization2 = VK_TRUE;
+    VkPhysicalDeviceVulkan11Features want11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    want11.shaderDrawParameters = VK_TRUE;
+    want11.pNext = &want13;
     VkPhysicalDeviceFeatures2 want{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    want.pNext = &want13;
+    want.pNext = &want11;
     float priority = 1;
     VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     q.queueFamilyIndex = family;
