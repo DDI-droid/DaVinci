@@ -3,7 +3,6 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
-#include <xxhash.h>
 
 #include <algorithm>
 #include <atomic>
@@ -19,23 +18,32 @@ struct Server::Peer {
         uint32_t number;
         uint64_t seq;
     };
+    // Something waiting to go out under the frame budget, in order: an element whole, one value, a hide, or a frame.
+    struct Send {
+        enum class Kind : uint8_t { Element, Set, Hide, Frame, Joined } kind;
+        Id id;
+        TypeId type = kNoType;
+        bool keep = false;
+        uint64_t label = 0;
+        std::vector<std::byte> bytes;
+    };
     uint64_t serial = 0;
     std::shared_ptr<Link> link;
     Lanes lanes;
-    FrameWriter& out = lanes.out;
-    bool live = false, closed = false, dead = false, skipping = false, counts_changed = false;
-    uint64_t key = 0, epoch = 0, joined_step = 0;
+    FrameWriter& out = lanes.lane(Lane::Messages);
+    bool live = false, closed = false, dead = false, skipping = false, joining = false, counts_changed = false;
+    uint64_t key = 0, epoch = 0, joined_step = 0, batch_seq = 0;
     uint16_t device = 0;
     Id viewer, conn;
-    IdSet held, anchors;
+    IdSet held, anchors, queued;
+    std::deque<Send> sends;
     size_t types_sent = 0;
-    uint64_t applied_seq = 0, batch_seq = 0, msgs_in = 0;
+    uint64_t registry_seen = 0;
     Acked ack_sent;
     std::vector<HeldRelease> releases;
     SendQueue state_q, live_q;
-    std::unordered_map<uint64_t, uint64_t> live_tags;
-    std::vector<uint64_t> sums = std::vector<uint64_t>(kBuckets, 0);
-    std::vector<uint8_t> dirty = std::vector<uint8_t>(kBuckets, 0);
+    ValueSteps steps;
+    BucketSums held_sums;
     std::unordered_set<Hash128, Hash128Hash> pushed;
 };
 
@@ -111,12 +119,9 @@ bool batched(Msg kind) {
 
 Msg kind_of(const std::vector<std::byte>& frame) { return frame.size() > 4 ? Msg(uint8_t(frame[4])) : Msg(0); }
 
-// Presence syncs live at every step to everyone, whatever else the element says.
-const LiveSync kPresence{};
-
 } // namespace
 
-Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()), board_(board_id), timing_(timing), rx_(std::make_unique<Rx>()) {
+Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()), board_(board_id), timing_(timing), rx_(std::make_shared<Rx>()) {
     register_framework(w_);
     t_paired_ = w_.component<Paired>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
     t_pending_ = w_.component<PendingRequest>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
@@ -125,7 +130,6 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     t_over_ = w_.type<OverrideOf>();
     t_aud_ = w_.type<Audience>();
     t_live_ = w_.type<LiveSync>();
-    t_tr_ = w_.type<Transient>();
     t_logic_ = w_.type<LogicOn>();
     t_viewer_ = w_.type<Viewer>();
     t_place_ = w_.type<Placement>();
@@ -159,7 +163,7 @@ Server::~Server() {
     w_.remove_hook(hook_publish_);
 }
 
-// Requests the node held when it stopped: messages already numbered keep their numbers, so devices skip repeats.
+// Requests the node held when it stopped; their messages are made again once each device says what it has applied.
 void Server::restore_pending() {
     std::vector<std::pair<Id, PendingRequest>> all;
     w_.query<const PendingRequest>().each([&](Id e, const PendingRequest& pr) { all.push_back({e, pr}); });
@@ -167,7 +171,6 @@ void Server::restore_pending() {
         next_order_ = std::max(next_order_, pr.order + 1);
         if (pr.req & kStaleWrite) next_stale_ = std::max(next_stale_, pr.req & ~kStaleWrite);
         if (pr.requester == kNodeDevice) w_.resume_requests(pr.req + 1);
-        if (pr.msg) device(pr.msg_to).sent[pr.msg] = e;
         switch (pr.stage) {
         case RequestStage::Sent:
             pr.stage = RequestStage::Waiting;
@@ -208,12 +211,15 @@ void Server::put_paired(const Paired& pr) {
     }
 }
 
-// The node's view of a device across its connections; what it last confirmed on disk starts as what was saved.
+// The node's view of a device across its connections, starting from what was saved.
 Server::Device& Server::device(uint16_t d) {
     Device& entry = devices_[d];
     if (!entry.known) {
         Paired pr = paired(d);
+        entry.applied = pr.last_seq;
+        entry.msgs_in = pr.msgs_in;
         entry.durable = Acked{0, pr.last_seq, pr.msgs_in};
+        entry.out.resume(pr.msgs_out);
         entry.known = true;
     }
     return entry;
@@ -227,6 +233,7 @@ void Server::attach(std::unique_ptr<Link> link) {
     peers_.push_back(std::move(p));
 }
 
+// A link without a descriptor reports arrivals from the sender's thread, so its callback holds the receiver only weakly.
 void Server::attach_receiver(Peer& p) {
     auto src = std::make_shared<Rx::Source>();
     src->serial = p.serial;
@@ -236,12 +243,14 @@ void Server::attach_receiver(Peer& p) {
         rx_->sources.push_back(src);
     }
     if (p.link->fd() >= 0) return wake_receiver();
-    Rx* rx = rx_.get();
+    std::weak_ptr<Rx> rx = rx_;
     std::weak_ptr<Rx::Source> weak = src;
     p.link->on_arrival([rx, weak] {
-        if (auto s = weak.lock()) rx->receive(*s);
+        auto r = rx.lock();
+        auto s = weak.lock();
+        if (r && s) r->receive(*s);
     });
-    rx->receive(*src);
+    rx_->receive(*src);
 }
 
 void Server::wake_receiver() {
@@ -277,6 +286,8 @@ Server::Peer* Server::peer_of(uint16_t device) {
         if (p->live && !p->closed && p->device == device) return p.get();
     return nullptr;
 }
+
+bool Server::away(uint16_t device) { return device != kNodeDevice && !peer_of(device); }
 
 // A peer whose link failed during publish is cleaned up here, between steps, then dropped.
 void Server::drop_closed_peers() {
@@ -327,9 +338,8 @@ bool Server::visible(const Peer& p, Id id) {
 }
 
 void Server::mark_dirty(Id id) {
-    uint32_t b = bucket_of(id);
-    for (auto& p : peers_) p->dirty[b] = 1;
-    for (auto& [d, o] : owned_) o.dirty[b] = 1;
+    for (auto& p : peers_) p->held_sums.mark(id);
+    for (auto& [d, dev] : devices_) dev.owned.mark(id);
 }
 
 uint64_t Server::bucket_sum(uint32_t b, Peer& p) {
@@ -349,22 +359,7 @@ uint64_t Server::owned_sum(uint32_t b, uint16_t device) {
     return sum;
 }
 
-Server::OwnedSums& Server::owned(uint16_t device) {
-    auto it = owned_.find(device);
-    if (it != owned_.end()) return it->second;
-    OwnedSums& o = owned_[device];
-    o.sums.assign(kBuckets, 0);
-    o.dirty.assign(kBuckets, 1);
-    return o;
-}
-
-void Server::refresh_sums(Peer& p) {
-    for (uint32_t b = 0; b < kBuckets; ++b)
-        if (p.dirty[b]) {
-            p.sums[b] = bucket_sum(b, p);
-            p.dirty[b] = 0;
-        }
-}
+float Server::step_rate() { return steps_per_second(w_, timing_.steps_per_second); }
 
 void Server::step_begin() {
     drop_closed_peers();
@@ -415,9 +410,10 @@ void Server::apply_arrived() {
     for (auto& pp : peers_) {
         if (!pp->counts_changed) continue;
         pp->counts_changed = false;
+        Device& d = device(pp->device);
         Paired pr = paired(pp->device);
-        pr.last_seq = pp->applied_seq;
-        pr.msgs_in = pp->msgs_in;
+        pr.last_seq = d.applied;
+        pr.msgs_in = d.msgs_in;
         put_paired(pr);
     }
 }
@@ -448,11 +444,6 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     case Msg::BucketData: return on_bucket_data(p, r);
     case Msg::WantGroup: return on_want_group(p, r);
     case Msg::WantBuckets: return on_want_buckets(p, r);
-    case Msg::Resend: {
-        Id id = r.id();
-        if (s_.alive(id) && visible(p, id)) send_element(p, id);
-        return;
-    }
     case Msg::BlobWant: return on_blob_want(p, r);
     case Msg::BlobChunk: return on_blob_chunk(p, r);
     default: return;
@@ -486,7 +477,7 @@ Id Server::pair(uint64_t key) {
     return viewer;
 }
 
-// Each connection is a new session epoch, which fences off anything a replaced one still sends.
+// Each connection is a new session epoch; numbering continues past what either side has applied.
 void Server::on_hello(Peer& p, Reader& r) {
     uint16_t proto = r.u16();
     uint64_t key = r.u64(), last_run = r.u64(), since = r.u64();
@@ -506,15 +497,16 @@ void Server::on_hello(Peer& p, Reader& r) {
     bool fresh_pairing = !viewer;
     if (fresh_pairing) viewer = pair(key);
     Paired pr = *w_.get<Paired>(viewer);
+    Device& d = device(pr.device);
     pr.epoch += 1;
+    d.out.resume(std::max(pr.msgs_out, node_msgs));
+    pr.msgs_out = d.out.last();
     w_.set(viewer, pr);
     p.key = key;
     p.device = pr.device;
     p.viewer = viewer;
     p.conn = pr.connection;
     p.epoch = pr.epoch;
-    p.applied_seq = pr.last_seq;
-    p.msgs_in = pr.msgs_in;
     p.joined_step = w_.step_number();
     p.live = true;
     w_.set(p.conn, Connection{p.device, 1, 0, 0, w_.step_number()});
@@ -530,8 +522,8 @@ void Server::on_hello(Peer& p, Reader& r) {
     w_.collect(as(kNodeDevice));
     acknowledged(p.device, node_msgs);
     bool catch_up = !fresh_pairing && last_run == run_ && since && changes_.covers(since);
-    welcome(p, catch_up, since, last_run == run_ ? types_held : 0);
-    resend_messages(p);
+    welcome(p, catch_up, since, last_run == run_ ? types_held : 0, fresh_pairing || !since);
+    d.out.each([&](uint64_t seq, Msg kind, const std::vector<std::byte>& body) { write_reliable(p.out, p.epoch, seq, kind, body.data(), body.size()); });
     dispatch_for(p.device);
     deliver_answers(p.device);
     for (auto& [h, m] : missing_)
@@ -539,50 +531,56 @@ void Server::on_hello(Peer& p, Reader& r) {
 }
 
 // Welcome, the registry past what the device holds of it, then what it missed: everything, or what changed since its step.
-void Server::welcome(Peer& p, bool catch_up, uint64_t since, uint64_t types_held) {
-    uint64_t label = w_.step_number();
+void Server::welcome(Peer& p, bool catch_up, uint64_t since, uint64_t types_held, bool holds_nothing) {
     Device& d = device(p.device);
     p.ack_sent = d.durable;
     p.out.begin(Msg::Welcome);
     p.out.w.u16(p.device);
     p.out.w.u64(run_);
     p.out.w.u64(board_);
-    p.out.w.u64(label);
+    p.out.w.u64(w_.step_number());
     p.out.w.id(p.viewer);
     p.out.w.u8(catch_up ? 1 : 0);
-    p.out.w.u64(p.device < s_.devices.n ? s_.devices[p.device].next_counter : 1);
+    p.out.w.u64(s_.next_counter(p.device));
+    p.out.w.u64(p.epoch);
+    p.out.w.u64(d.applied);
+    p.out.w.u64(d.msgs_in);
     p.out.w.u64(d.durable.batches);
     p.out.w.u64(d.durable.msgs);
-    p.out.w.u64(p.epoch);
-    p.out.w.u64(p.applied_seq);
     p.out.end();
     p.types_sent = size_t(std::min<uint64_t>(types_held, s_.type_count()));
+    p.registry_seen = s_.registry_revision;
     send_types(p);
-    if (catch_up) send_catch_up(p, label, since);
-    else send_snapshot(p, label, true);
+    p.joining = true;
+    if (catch_up) send_catch_up(p, since);
+    else send_snapshot(p, holds_nothing);
 }
 
+// New registry entries, and entries changed since the peer last heard, such as a field's delivery.
 void Server::send_types(Peer& p) {
-    for (TypeId t = TypeId(p.types_sent); t < s_.type_count(); ++t) {
-        if (s_.type(t).flags & kTypeDead) continue;
+    for (TypeId t = 0; t < s_.type_count(); ++t) {
+        bool fresh = t >= p.types_sent, changed = s_.type(t).revision > p.registry_seen;
+        if ((!fresh && !changed) || (s_.type(t).flags & kTypeDead)) continue;
         p.out.begin(Msg::TypeDef);
         write_typedef(s_, t, p.out.w);
         p.out.end();
     }
     p.types_sent = s_.type_count();
+    p.registry_seen = s_.registry_revision;
 }
 
 void Server::on_write_begin(Peer& p, Reader& r) {
     uint64_t epoch = r.u64(), seq = r.u64();
     r.u64();
-    p.skipping = epoch != p.epoch || (seq && seq <= p.applied_seq);
+    p.skipping = epoch != p.epoch || (seq && seq <= device(p.device).applied);
     p.batch_seq = p.skipping ? 0 : seq;
 }
 
-// A whole batch is applied: count it with the pairing, then finish releases that waited for it.
+// A whole batch is applied: count it, then finish releases that waited for it.
 void Server::on_write_end(Peer& p) {
+    Device& d = device(p.device);
     if (!p.skipping && p.batch_seq) {
-        p.applied_seq = p.batch_seq;
+        d.applied = p.batch_seq;
         p.counts_changed = true;
     }
     p.skipping = false;
@@ -593,7 +591,7 @@ void Server::on_write_end(Peer& p) {
         auto it = moving_.find(h.id.v);
         Authority a = authority_of(w_, h.id);
         if (it == moving_.end() || a.device != p.device || a.number != h.number) continue;
-        if (h.seq <= p.applied_seq) finish_move(it->second);
+        if (h.seq <= d.applied) finish_move(it->second);
         else p.releases.push_back(h);
     }
 }
@@ -602,8 +600,9 @@ void Server::on_write_end(Peer& p) {
 void Server::on_reliable(Peer& p, Reader& r) {
     uint64_t epoch = r.u64(), seq = r.u64();
     Msg kind = Msg(r.u8());
-    if (r.failed() || epoch != p.epoch || seq <= p.msgs_in) return;
-    p.msgs_in = seq;
+    Device& d = device(p.device);
+    if (r.failed() || epoch != p.epoch || seq <= d.msgs_in) return;
+    d.msgs_in = seq;
     p.counts_changed = true;
     switch (kind) {
     case Msg::Request: return on_request(p, r);
@@ -619,27 +618,48 @@ void Server::on_ack(Peer& p, Reader& r) {
     if (!r.failed()) acknowledged(p.device, upto);
 }
 
-// The device applied the node's messages through a number: delivered answers are done, the rest wait for replies.
+// The device applied the node's messages through a number: delivered answers are done; delivered requests wait for replies.
 void Server::acknowledged(uint16_t device_number, uint64_t upto) {
+    Device& d = device(device_number);
     Paired pr = paired(device_number);
     if (upto <= pr.msgs_acked) return;
     pr.msgs_acked = upto;
     put_paired(pr);
-    Device& d = device(device_number);
+    d.out.ack(upto);
     std::vector<Id> done;
-    for (auto it = d.sent.begin(); it != d.sent.end() && it->first <= upto;) {
-        const PendingRequest* pending_req = pending(it->second);
-        if (pending_req && pending_req->stage == RequestStage::Answered && pending_req->msg == it->first) done.push_back(it->second);
-        it = d.sent.erase(it);
+    for (auto it = d.carries.begin(); it != d.carries.end();) {
+        if (it->first > upto) {
+            ++it;
+            continue;
+        }
+        const PendingRequest* cur = pending(it->second);
+        auto of = d.message_of.find(it->second.v);
+        bool current = of != d.message_of.end() && of->second == it->first;
+        if (cur && current && cur->stage == RequestStage::Answered) done.push_back(it->second);
+        it = d.carries.erase(it);
     }
     for (Id e : done) drop_pending(e);
+}
+
+// A peer may only bring into being its own new ids; one deleted here is answered with its delete.
+bool Server::accept_new(Peer& p, Id id) {
+    if (s_.alive(id)) return owner_of(id) == p.device;
+    if (id.device() != p.device) return false;
+    if (acceptable_new_id(s_, id, true, timing_.id_window)) return true;
+    if (id.counter() && id.counter() < s_.next_counter(id.device())) {
+        FrameWriter f;
+        f.begin(Msg::Destroy);
+        f.w.id(id);
+        f.end();
+        queue_frame(p, f);
+    }
+    return false;
 }
 
 void Server::on_create(Peer& p, Reader& r) {
     Reader peek = r;
     Id id = peek.id();
-    bool mine = s_.alive(id) ? owner_of(id) == p.device : id.device() == p.device;
-    if (!mine) {
+    if (!accept_new(p, id)) {
         skip_element(r);
         return;
     }
@@ -654,13 +674,8 @@ void Server::on_create(Peer& p, Reader& r) {
     each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { note_payloads(p.device, s_.type(t), v); });
 }
 
-// An owner's write is applied; a write made under an old authority number becomes a request, or is dropped if the board says so.
-void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
-    Incoming q;
-    q.requester = p.device;
+bool Server::read_state_op(Msg kind, Reader& r, Incoming& q, uint32_t& number, std::vector<std::byte>& value) {
     q.target = r.id();
-    uint32_t number = 0;
-    std::vector<std::byte> value;
     switch (kind) {
     case Msg::Destroy:
         q.op = ReqOp::Destroy;
@@ -676,18 +691,25 @@ void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
         q.type = r.u32();
         number = r.u32();
         break;
-    default: {
+    default:
         q.type = r.u32();
         number = r.u32();
-        if (q.type >= s_.meta.n || !unpack_value(r, s_.meta[q.type].size, value)) return;
+        if (q.type >= s_.meta.n || !unpack_value(r, s_.meta[q.type].size, value)) return false;
         q.data = value.data();
         q.size = value.size();
     }
-    }
-    if (r.failed() || !s_.alive(q.target)) return;
-    if (q.type != kNoType && (q.type >= s_.meta.n || !synced(s_, q.type) || q.type == t_auth_)) return;
+    if (r.failed() || !s_.alive(q.target)) return false;
+    return q.type == kNoType || (q.type < s_.meta.n && synced(s_, q.type) && q.type != t_auth_);
+}
+
+// An owner's write is applied unless a newer live value is held; one under an old authority number becomes a request.
+void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
+    Incoming q;
+    q.requester = p.device;
+    uint32_t number = 0;
+    std::vector<std::byte> value, buf;
+    if (!read_state_op(kind, r, q, number, value)) return;
     TypeId sent_type = q.type;
-    std::vector<std::byte> buf;
     if (!upgrade_incoming(q, buf)) {
         w_.report("sync: a value of %s from device %u is in an old layout that cannot be converted; skipped", s_.type(sent_type).name.p, p.device);
         return;
@@ -695,21 +717,25 @@ void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
     Authority a = authority_of(w_, q.target);
     if (a.device != p.device || a.number != number) {
         q.req = kStaleWrite | ++next_stale_;
-        if (!drop_stale_writes()) route(q);
+        const SyncRules* rules = root_setting<SyncRules>(w_);
+        if (!rules || !rules->drop_stale_writes) route(q);
         return;
     }
-    if (auto tag = p.live_tags.find(q.target.v); tag != p.live_tags.end()) {
-        if (tag->second > p.batch_seq) return;
-        tag->second = p.batch_seq;
-    }
+    if (q.type != kNoType && !p.steps.state(q.target, q.type, p.batch_seq << 20)) return;
+    apply_owner_write(p, q, sent_type);
+}
+
+void Server::apply_owner_write(Peer& p, Incoming& q, TypeId sent_type) {
     w_.set_author(as(p.device));
     if (q.op == ReqOp::Set && q.type != sent_type) s_.remove(q.target, sent_type);
     if (q.op == ReqOp::Parent && !s_.set_parent(q.target, s_.alive(q.parent) ? q.parent : Id{})) {
         w_.report("sync: device %u's parent link for %llx would close a cycle; refused", p.device, (unsigned long long)q.target.v);
-        p.out.begin(Msg::Parent);
-        p.out.w.id(q.target);
-        p.out.w.id(s_.parent(q.target));
-        p.out.end();
+        FrameWriter f;
+        f.begin(Msg::Parent);
+        f.w.id(q.target);
+        f.w.id(s_.parent(q.target));
+        f.end();
+        queue_frame(p, f);
     } else if (q.op != ReqOp::Parent) {
         apply_request(q);
     }
@@ -718,30 +744,26 @@ void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
     if (q.op == ReqOp::Set) note_payloads(p.device, s_.type(q.type), q.data);
 }
 
-// Latest values between batches; never older than what the element already holds from this device, never stale.
+// Latest values between batches, per component never older than what is held, never under an old authority number.
 void Server::on_live(Peer& p, Reader& r) {
-    uint64_t epoch = r.u64(), tag = r.u64();
-    Id id = r.id();
-    uint32_t number = r.u32(), n = r.u32();
-    if (r.failed() || epoch != p.epoch || !s_.alive(id)) return;
-    Authority a = authority_of(w_, id);
-    if (a.device != p.device || a.number != number) return;
-    uint64_t& last = p.live_tags[id.v];
-    if (tag < last) return;
-    last = tag;
+    LiveHeader h = read_live(r);
+    if (r.failed() || h.epoch != p.epoch || !s_.alive(h.id)) return;
+    Authority a = authority_of(w_, h.id);
+    if (a.device != p.device || a.number != h.number) return;
     std::vector<std::byte> value, buf;
     w_.set_author(as(p.device));
-    for (uint32_t i = 0; i < n && !r.failed(); ++i) {
+    for (uint32_t i = 0; i < h.count && !r.failed(); ++i) {
         TypeId t = r.u32();
-        if (t >= s_.meta.n || !synced(s_, t) || t == t_auth_ || !unpack_value(r, s_.meta[t].size, value)) {
-            if (!r.failed() && t >= s_.meta.n) r.bytes();
+        if (t >= s_.meta.n || !synced(s_, t) || t == t_auth_) {
+            r.bytes();
             continue;
         }
+        if (!unpack_value(r, s_.meta[t].size, value) || !p.steps.live(h.id, t, h.step)) continue;
         const void* v = value.data();
         TypeId to = upgrade(s_, t, v, buf);
         if (to == kNoType) continue;
-        if (to != t) s_.remove(id, t);
-        s_.add(id, to, s_.meta[to].size ? v : nullptr);
+        if (to != t) s_.remove(h.id, t);
+        s_.add(h.id, to, s_.meta[to].size ? v : nullptr);
         note_payloads(p.device, s_.type(to), v);
     }
     w_.collect(as(p.device));
@@ -758,12 +780,6 @@ bool Server::upgrade_incoming(Incoming& q, std::vector<std::byte>& buf) {
     q.data = static_cast<const std::byte*>(v);
     q.size = s_.meta[to].size;
     return true;
-}
-
-bool Server::drop_stale_writes() {
-    bool drop = false;
-    w_.query<const SyncRules>().each([&](Id, const SyncRules& r) { drop = drop || r.drop_stale_writes; });
-    return drop;
 }
 
 void Server::on_request(Peer& p, Reader& r) {
@@ -840,46 +856,20 @@ void Server::on_release(Peer& p, Reader& r) {
     auto it = moving_.find(id.v);
     Authority a = authority_of(w_, id);
     if (r.failed() || it == moving_.end() || a.device != p.device || a.number != number) return;
-    if (seq > p.applied_seq) return p.releases.push_back({id, number, seq});
+    if (seq > device(p.device).applied) return p.releases.push_back({id, number, seq});
     finish_move(it->second);
 }
 
 void Server::on_summary(Peer& p, Reader& r) {
-    OwnedSums& o = owned(p.device);
-    for (uint32_t b = 0; b < kBuckets; ++b)
-        if (o.dirty[b]) {
-            o.sums[b] = owned_sum(b, p.device);
-            o.dirty[b] = 0;
-        }
-    for (uint32_t g = 0; g < kGroups && !r.failed(); ++g) {
-        uint64_t theirs = r.u64(), mine = 0;
-        for (uint32_t k = 0; k < 256; ++k) mine += o.sums[g * 256 + k];
-        if (theirs == mine) continue;
-        p.out.begin(Msg::WantGroup);
-        p.out.w.u32(g);
-        p.out.end();
-    }
+    BucketSums& owned = device(p.device).owned;
+    owned.refresh([&](uint32_t b) { return owned_sum(b, p.device); });
+    answer_summary(r, owned, p.out);
 }
 
 void Server::on_group_hashes(Peer& p, Reader& r) {
-    uint32_t g = r.u32();
-    if (g >= kGroups) return;
-    OwnedSums& o = owned(p.device);
-    std::vector<uint32_t> want;
-    for (uint32_t k = 0; k < 256 && !r.failed(); ++k) {
-        uint32_t b = g * 256 + k;
-        if (o.dirty[b]) {
-            o.sums[b] = owned_sum(b, p.device);
-            o.dirty[b] = 0;
-        }
-        if (r.u64() != o.sums[b]) want.push_back(b);
-    }
-    if (want.empty()) return;
-    repairs_ += want.size();
-    p.out.begin(Msg::WantBuckets);
-    p.out.w.u32(uint32_t(want.size()));
-    for (uint32_t b : want) p.out.w.u32(b);
-    p.out.end();
+    BucketSums& owned = device(p.device).owned;
+    owned.refresh([&](uint32_t b) { return owned_sum(b, p.device); });
+    repairs_ += answer_group(r, owned, p.out);
 }
 
 // The owner's authoritative copy of one bucket: its missing elements were deleted there; moved ones are re-sent.
@@ -891,8 +881,7 @@ void Server::on_bucket_data(Peer& p, Reader& r) {
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
         Reader peek = r;
         Id id = peek.id();
-        bool mine = s_.alive(id) ? owner_of(id) == p.device : id.device() == p.device;
-        if (!mine) {
+        if (!accept_new(p, id)) {
             skip_element(r);
             continue;
         }
@@ -911,17 +900,14 @@ void Server::on_bucket_data(Peer& p, Reader& r) {
     w_.collect(as(p.device));
     w_.set_author(as(kNodeDevice));
     for (Id id : got) fix_authority(id);
-    for (Id id : resend) send_element(p, id);
+    for (Id id : resend) queue_element(p, id);
 }
 
 void Server::on_want_group(Peer& p, Reader& r) {
     uint32_t g = r.u32();
-    if (g >= kGroups) return;
-    refresh_sums(p);
-    p.out.begin(Msg::GroupHashes);
-    p.out.w.u32(g);
-    for (uint32_t k = 0; k < 256; ++k) p.out.w.u64(p.sums[g * 256 + k]);
-    p.out.end();
+    if (r.failed() || g >= kGroups) return;
+    p.held_sums.refresh([&](uint32_t b) { return bucket_sum(b, p); });
+    write_group(p.out, p.held_sums, g);
 }
 
 void Server::on_want_buckets(Peer& p, Reader& r) {
@@ -937,7 +923,7 @@ void Server::on_want_buckets(Peer& p, Reader& r) {
         p.out.w.u32(b);
         p.out.w.u32(uint32_t(ids.size()));
         for (Id id : ids) {
-            encode_element(w_, id, override_for(id, p.viewer), p.out.w);
+            encode_element(w_, id, override_for(id, p.viewer), p.out.w, timing_.zero_run);
             p.held.set(id, true);
         }
         p.out.end();
@@ -950,10 +936,10 @@ void Server::on_blob_want(Peer& p, Reader& r) {
     if (!r.failed()) serve(p, h, base, offset);
 }
 
-// A finished upload is answered to everyone who asked for it meanwhile.
+// A finished upload goes on to everyone who asked for it or must have it pushed.
 void Server::on_blob_chunk(Peer& p, Reader& r) {
     Hash128 done;
-    if (!uploads_[p.device].add(r, w_.payloads(), w_.step_number(), done)) return;
+    if (!device(p.device).uploads.add(r, w_.payloads(), w_.step_number(), timing_, done)) return;
     origin_[done] = p.device;
     missing_.erase(done);
     auto it = waiters_.find(done);
@@ -966,28 +952,20 @@ void Server::on_blob_chunk(Peer& p, Reader& r) {
         if (Peer* q = peer_by_serial(serial); q && q->live && !q->closed) serve(*q, done, q->pushed.count(prev) ? prev : Hash128{}, 0);
 }
 
-// Sends a payload in chunks, as the part after a base the peer holds when it is a prefix; waits for it if not here yet.
+// Sends a payload, as the part after a base the peer holds; one not here yet goes to it on arrival.
 void Server::serve(Peer& p, Hash128 h, Hash128 base, uint64_t offset) {
-    auto data = w_.payloads().fetch(h, w_.step_number()) ? w_.payloads().share(h) : nullptr;
-    if (!data) {
+    if (!serve_payload(p.lanes, w_.payloads(), h, base, offset, w_.step_number())) {
         auto& list = waiters_[h];
         if (std::find(list.begin(), list.end(), p.serial) == list.end()) list.push_back(p.serial);
         return;
     }
-    size_t skip = 0;
-    if (base) {
-        const auto* b = w_.payloads().fetch(base, w_.step_number());
-        if (b && b->size() <= data->size() && std::equal(b->begin(), b->end(), data->begin())) skip = b->size();
-        else base = {}, offset = 0;
-    }
-    p.lanes.transfer(h, std::move(data), base, skip, offset);
     p.pushed.insert(h);
 }
 
-// Payloads a peer cannot have, made after it joined by another device, go unasked, on arrival if still coming.
+// Pushed fields go unasked to a peer that cannot have them, made after it joined by another device; the rest it pulls.
 void Server::offer_payloads(Peer& p, const TypeInfo& t, const void* value) {
-    for_each_hash_in(t, value, [&](Hash128 h) {
-        if (p.pushed.count(h)) return;
+    for_each_payload(t, value, [&](Hash128 h, Delivery d) {
+        if (d != Delivery::Pushed || p.pushed.count(h)) return;
         if (!w_.payloads().has(h)) {
             auto m = missing_.find(h);
             if (m != missing_.end() && m->second.device != p.device) serve(p, h, {}, 0);
@@ -1018,10 +996,7 @@ void Server::pull_missing() {
         Peer* p = peer_of(m.device);
         bool due = now >= m.since + timing_.pull_wait && (!m.asked || now >= m.asked + timing_.pull_wait);
         if (p && due) {
-            Hash128 base;
-            uint64_t offset = uploads_[m.device].have(it->first, base);
-            if (!offset) base = w_.payloads().has(w_.payloads().previous(it->first)) ? w_.payloads().previous(it->first) : Hash128{};
-            write_want(p->out, it->first, base, offset);
+            ask_payload(p->out, device(m.device).uploads, w_.payloads(), it->first);
             m.asked = now;
         }
         ++it;
@@ -1085,8 +1060,9 @@ bool Server::merge(const Incoming& q, uint16_t owner) {
     auto it = last_waiting_.find(owner);
     if (q.op != ReqOp::Set || !q.req || it == last_waiting_.end()) return false;
     const auto* cur = static_cast<const PendingRequest*>(s_.get(it->second, t_pending_));
-    if (!cur || cur->stage != RequestStage::Waiting || cur->op != ReqOp::Set || !cur->req || cur->msg) return false;
+    if (!cur || cur->stage != RequestStage::Waiting || cur->op != ReqOp::Set || !cur->req) return false;
     if (cur->requester != q.requester || cur->target != q.target || cur->type != q.type) return false;
+    if (device(owner).message_of.count(it->second.v)) return false;
     PendingRequest pr = *cur;
     pr.req = q.req;
     stash(pr, q);
@@ -1110,10 +1086,7 @@ void Server::hold_payloads(Id pending, const Incoming& q) {
 }
 
 void Server::drop_pending(Id pending) {
-    if (const PendingRequest* cur = this->pending(pending)) {
-        PendingRequest pr = *cur;
-        unsend(pending, pr);
-    }
+    forget_messages(pending);
     std::vector<Id> held;
     s_.children(pending, [&](Id c) { held.push_back(c); });
     for (Id c : held) s_.destroy(c);
@@ -1164,19 +1137,8 @@ Server::Incoming Server::incoming_of(const PendingRequest& pr) {
     return q;
 }
 
-// A held request's message to a device gets the next number for that device and is kept until the device acknowledges it.
-void Server::message(uint16_t to, Id pending_id, PendingRequest& pr) {
-    Paired pd = paired(to);
-    pr.msg = ++pd.msgs_out;
-    pr.msg_to = to;
-    put_paired(pd);
-    put_pending(pending_id, pr);
-    device(to).sent[pr.msg] = pending_id;
-    if (Peer* p = peer_of(to)) write_message(*p, pr.msg, pending_id, pr);
-}
-
-// What the held request says to its device at its stage: a request to decide, a move to make, or an answer.
-void Server::write_message(Peer& p, uint64_t seq, Id pending_id, const PendingRequest& pr) {
+// What the held request says to a device at its stage, put in that device's message log until acknowledged.
+void Server::message(uint16_t to, Id pending_id, const PendingRequest& pr) {
     Writer body;
     Msg kind = Msg::Request;
     switch (pr.stage) {
@@ -1192,7 +1154,8 @@ void Server::write_message(Peer& p, uint64_t seq, Id pending_id, const PendingRe
         body.u32(pr.number);
         body.u16(pr.device);
         body.bytes(value ? value->data() : nullptr, value ? value->size() : 0);
-        if (value && pr.type < s_.meta.n && value->size() == s_.meta[pr.type].size) offer_payloads(p, s_.type(pr.type), value->data());
+        if (Peer* p = peer_of(to); p && value && pr.type < s_.meta.n && value->size() == s_.meta[pr.type].size)
+            offer_payloads(*p, s_.type(pr.type), value->data());
         break;
     }
     case RequestStage::Moving:
@@ -1212,45 +1175,26 @@ void Server::write_message(Peer& p, uint64_t seq, Id pending_id, const PendingRe
         body.u8(uint8_t(pr.op));
         break;
     }
-    write_reliable(p.out, p.epoch, seq, kind, body.buf().data(), body.size());
+    Device& d = device(to);
+    uint64_t seq = d.out.add(kind, body.buf().data(), body.size());
+    d.carries[seq] = pending_id;
+    d.message_of[pending_id.v] = seq;
+    Paired pd = paired(to);
+    pd.msgs_out = seq;
+    put_paired(pd);
+    if (Peer* p = peer_of(to)) write_reliable(p->out, p->epoch, seq, kind, body.buf().data(), body.size());
 }
 
-// After a reconnect, every message the device has not acknowledged goes again under its number, in order.
-void Server::resend_messages(Peer& p) {
-    Device& d = device(p.device);
-    std::vector<std::pair<uint64_t, Id>> list(d.sent.begin(), d.sent.end());
-    for (auto [seq, e] : list) {
-        const PendingRequest* cur = pending(e);
-        if (!cur || cur->msg != seq || cur->msg_to != p.device) {
-            d.sent.erase(seq);
-            continue;
-        }
-        PendingRequest pr = *cur;
-        if (pr.stage == RequestStage::Waiting) {
-            waiting_[pr.owner].erase(pr.order);
-            pr.stage = RequestStage::Sent;
-            put_pending(e, pr);
-        }
-        if (pr.stage == RequestStage::Moving) asked_.insert(e.v);
-        write_message(p, seq, e, pr);
-    }
-}
-
-// The held request no longer speaks to the device its message was for.
-void Server::unsend(Id pending_id, PendingRequest& pr) {
-    if (!pr.msg) return;
-    auto it = devices_.find(pr.msg_to);
-    if (it != devices_.end()) it->second.sent.erase(pr.msg);
-    pr.msg = 0;
-    pr.msg_to = 0;
-    put_pending(pending_id, pr);
+// The held request no longer speaks through messages already logged; a later stage gets a new message.
+void Server::forget_messages(Id pending_id) {
+    for (auto& [d, dev] : devices_) dev.message_of.erase(pending_id.v);
 }
 
 // What the device's numbered traffic has reached, kept per step until the saver has that step on disk; only then acknowledged.
 void Server::record_acks(Peer& p, uint64_t label) {
     Device& d = device(p.device);
     Acked last = d.acks.empty() ? d.durable : d.acks.back();
-    if (last.batches != p.applied_seq || last.msgs != p.msgs_in) d.acks.push_back(Acked{label, p.applied_seq, p.msgs_in});
+    if (last.batches != d.applied || last.msgs != d.msgs_in) d.acks.push_back(Acked{label, d.applied, d.msgs_in});
     uint64_t durable = w_.durable_step();
     while (!d.acks.empty() && d.acks.front().step <= durable) {
         d.durable = d.acks.front();
@@ -1264,7 +1208,7 @@ void Server::record_acks(Peer& p, uint64_t label) {
     p.out.end();
 }
 
-// The first take of an element moves it; a take while a move is under way, or against a stale owner, asks the next owner.
+// The first take of an element moves it, at once from the node's copy when its owner is away; others ask the next owner.
 void Server::on_take(const Incoming& q) {
     Authority a = authority_of(w_, q.target);
     if (a.device == q.requester) return answer_now(q, Status::Applied);
@@ -1272,7 +1216,7 @@ void Server::on_take(const Incoming& q) {
     Incoming t = q;
     t.device = q.requester;
     if (mv == moving_.end() && q.number == a.number) {
-        if (a.device == kNodeDevice) {
+        if (a.device == kNodeDevice || away(a.device)) {
             complete_move(q.target, q.requester);
             return answer_now(q, Status::Applied);
         }
@@ -1293,31 +1237,31 @@ void Server::on_move(const Incoming& q) {
     dispatch(hold(q, a.device, RequestStage::Moving));
 }
 
-void Server::move(Id id, uint16_t device) {
+void Server::move(Id id, uint16_t device_number) {
     if (!s_.alive(id)) return;
     Authority a = authority_of(w_, id);
-    if (a.device == device || moving_.count(id.v)) return;
-    if (a.device == kNodeDevice) return complete_move(id, device);
+    if (a.device == device_number || moving_.count(id.v)) return;
+    if (a.device == kNodeDevice || away(a.device)) return complete_move(id, device_number);
     Incoming q;
     q.requester = kNodeDevice;
     q.op = ReqOp::Move;
     q.target = id;
     q.number = a.number;
-    q.device = device;
+    q.device = device_number;
     dispatch(hold(q, a.device, RequestStage::Moving));
 }
 
-void Server::take(Id id, uint16_t device) {
+void Server::take(Id id, uint16_t device_number) {
     if (!s_.alive(id)) return;
     if (auto mv = moving_.find(id.v); mv != moving_.end()) answer(mv->second, Status::Refused, w_.step_number() + 1);
-    complete_move(id, device);
-    dispatch_for(device);
+    complete_move(id, device_number);
+    dispatch_for(device_number);
 }
 
 // An owner approved a take: the element moves from it to the requester by handshake.
 void Server::begin_handshake(Id e) {
+    forget_messages(e);
     PendingRequest pr = *pending(e);
-    unsend(e, pr);
     waiting_[pr.owner].erase(pr.order);
     pr.stage = RequestStage::Moving;
     pr.device = pr.requester;
@@ -1336,16 +1280,14 @@ void Server::finish_move(Id e) {
     dispatch_for(pr.device);
 }
 
-// Sends a held request or move to its owner once the owner is connected and no move of the element is under way.
+// Sends a held request or move to its owner once it is connected; a move whose owner is away completes from the node's copy.
 void Server::dispatch(Id e) {
     const PendingRequest* cur = pending(e);
     if (!cur) return;
     PendingRequest pr = *cur;
     if (pr.stage == RequestStage::Moving) {
-        Peer* owner = peer_of(pr.owner);
-        if (!owner || !asked_.insert(e.v).second) return;
-        if (pr.msg && pr.msg_to == pr.owner) return write_message(*owner, pr.msg, e, pr);
-        unsend(e, pr);
+        if (away(pr.owner)) return finish_move(e);
+        if (!asked_.insert(e.v).second || device(pr.owner).message_of.count(e.v)) return;
         return message(pr.owner, e, pr);
     }
     if (pr.stage != RequestStage::Waiting) return;
@@ -1353,16 +1295,11 @@ void Server::dispatch(Id e) {
     if (!s_.alive(pr.target)) return answer(e, Status::Gone, w_.step_number() + 1);
     retarget(e, pr);
     if (pr.owner == kNodeDevice) return answer(e, decide_on_node(incoming_of(pr)), w_.step_number() + 1);
-    Peer* owner = peer_of(pr.owner);
-    if (!owner) return;
+    if (!peer_of(pr.owner)) return;
     waiting_[pr.owner].erase(pr.order);
     pr.stage = RequestStage::Sent;
-    if (pr.msg && pr.msg_to == pr.owner) {
-        put_pending(e, pr);
-        return write_message(*owner, pr.msg, e, pr);
-    }
-    unsend(e, pr);
-    message(pr.owner, e, pr);
+    put_pending(e, pr);
+    if (!device(pr.owner).message_of.count(e.v)) message(pr.owner, e, pr);
 }
 
 // A held request follows its element to whoever owns it now.
@@ -1371,7 +1308,7 @@ void Server::retarget(Id e, PendingRequest& pr) {
     if (now == pr.owner) return;
     waiting_[pr.owner].erase(pr.order);
     if (auto it = last_waiting_.find(pr.owner); it != last_waiting_.end() && it->second == e) last_waiting_.erase(it);
-    unsend(e, pr);
+    forget_messages(e);
     pr.owner = now;
     put_pending(e, pr);
     waiting_[now][pr.order] = e;
@@ -1394,7 +1331,7 @@ void Server::answer(Id e, Status st, uint64_t step) {
     if (auto it = last_waiting_.find(pr.owner); it != last_waiting_.end() && it->second == e) last_waiting_.erase(it);
     if (auto it = moving_.find(pr.target.v); it != moving_.end() && it->second == e) moving_.erase(it);
     asked_.erase(e.v);
-    unsend(e, pr);
+    forget_messages(e);
     if (pr.req && pr.requester == kNodeDevice) w_.settle(pr.first, pr.req, st, step);
     if (!pr.req || pr.requester == kNodeDevice) return drop_pending(e);
     pr.stage = RequestStage::Answered;
@@ -1424,9 +1361,7 @@ void Server::deliver_answers(uint16_t requester) {
     ids.swap(answered_[requester]);
     for (Id e : ids) {
         const PendingRequest* cur = pending(e);
-        if (!cur || cur->stage != RequestStage::Answered || cur->msg) continue;
-        PendingRequest pr = *cur;
-        message(requester, e, pr);
+        if (cur && cur->stage == RequestStage::Answered && !device(requester).message_of.count(e.v)) message(requester, e, *cur);
     }
 }
 
@@ -1465,7 +1400,7 @@ void Server::fix_authority(Id id) {
     w_.collect(as(kNodeDevice));
 }
 
-// Between steps: a gone device loses its presence, requests it had not answered wait for it, its connection says so.
+// Between steps: the connection says the device is gone, its moves complete from the node's copy, its requests wait.
 void Server::cleanup(Peer& p) {
     p.closed = true;
     p.link->close();
@@ -1477,21 +1412,16 @@ void Server::cleanup(Peer& p) {
         w_.set(p.conn, c);
         w_.collect(as(kNodeDevice));
     }
-    std::vector<Id> transient;
-    w_.query<const Transient>().each([&](Id id, const Transient&) {
-        if (owner_of(id) == p.device) transient.push_back(id);
-    });
-    w_.set_author(as(p.device));
-    for (Id id : transient) s_.destroy(id);
-    w_.collect(as(p.device));
-    w_.set_author(as(kNodeDevice));
-    std::vector<std::pair<Id, PendingRequest>> sent;
+    std::vector<std::pair<Id, PendingRequest>> owned;
     w_.query<const PendingRequest>().each([&](Id e, const PendingRequest& pr) {
-        if (pr.owner == p.device && (pr.stage == RequestStage::Sent || pr.stage == RequestStage::Moving)) sent.push_back({e, pr});
+        if (pr.owner == p.device && (pr.stage == RequestStage::Sent || pr.stage == RequestStage::Moving)) owned.push_back({e, pr});
     });
-    for (auto& [e, pr] : sent) {
+    for (auto& [e, pr] : owned) {
         asked_.erase(e.v);
-        if (pr.stage != RequestStage::Sent) continue;
+        if (pr.stage == RequestStage::Moving) {
+            finish_move(e);
+            continue;
+        }
         pr.stage = RequestStage::Waiting;
         put_pending(e, pr);
         waiting_[pr.owner][pr.order] = e;
@@ -1508,9 +1438,10 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     bool summary = steps_ % std::max<uint32_t>(1, timing_.state_ticks * std::max<uint32_t>(1, timing_.summary_every)) == 0;
     if (summary) {
         Payloads& pl = w_.payloads();
-        pl.sweep(w_.step_number(), payload_grace);
+        pl.sweep(w_.step_number(), timing_.payload_grace);
         std::erase_if(origin_, [&](const auto& kv) { return !pl.has(kv.first) && !pl.refs(kv.first); });
         std::erase_if(waiters_, [&](const auto& kv) { return !pl.refs(kv.first); });
+        for (auto& [d, dev] : devices_) dev.uploads.expire(w_.step_number(), timing_.upload_expiry);
     }
     pull_missing();
     for (auto& pp : peers_) {
@@ -1519,8 +1450,11 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         send_types(p);
         stream_step(p, label, changes, ops);
         record_acks(p, label);
-        if (summary) send_summary(p);
-        if (!p.lanes.flush(*p.link, timing_.bulk_budget)) p.dead = true;
+        if (summary && !p.joining) {
+            p.held_sums.refresh([&](uint32_t b) { return bucket_sum(b, p); });
+            write_summary(p.out, p.held_sums);
+        }
+        if (!p.lanes.flush(*p.link, timing_)) p.dead = true;
     }
     auth_prev_.clear();
 }
@@ -1570,7 +1504,7 @@ void Server::track_structure(std::span<const LoggedOp> ops, uint64_t label) {
             for (auto& pp : peers_) {
                 pp->state_q.forget(op.id);
                 pp->live_q.forget(op.id);
-                pp->live_tags.erase(op.id.v);
+                pp->steps.forget(op.id);
             }
         } else if (s_.alive(op.id)) {
             bool reaches_kids = op.op == Op::Parent || ((op.op == Op::Add || op.op == Op::Remove) && op.type == t_aud_);
@@ -1599,22 +1533,32 @@ void Server::track_changes(std::span<const Change> changes, uint64_t label) {
     }
 }
 
-// Structure goes at once with the values it carries; other values wait in the element's queue, live ones also go live.
+// A step: structure and whole elements in order, then values longest-waiting first, all under the frame budget.
 void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops) {
     p.out.begin(Msg::StepBegin);
     p.out.w.u64(label);
     p.out.end();
     for (const LoggedOp& lo : ops) stream_op(p, lo);
     for (auto [target, viewer] : reverts_)
-        if (viewer == p.viewer && p.held.has(target) && s_.alive(target)) send_element(p, target);
+        if (viewer == p.viewer && p.held.has(target) && s_.alive(target)) queue_element(p, target);
     for (const Change& c : changes) queue_change(p, c, label);
+    size_t used = drain_sends(p, timing_.frame_budget);
     uint64_t gap = std::max<uint32_t>(1, timing_.state_ticks);
-    p.state_q.flush(label, timing_.frame_budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return send_values(p, id, types); });
+    if (used < timing_.frame_budget)
+        p.state_q.flush(label, timing_.frame_budget - used, [&](Id) { return gap; },
+                        [&](Id id, const std::vector<TypeId>& types) { return send_values(p, id, types); });
+    uint64_t through = p.state_q.through(label);
+    if (!p.sends.empty()) through = std::min(through, p.sends.front().label - 1);
     p.out.begin(Msg::StepEnd);
     p.out.w.u64(label);
-    p.out.w.u64(p.state_q.through(label));
+    p.out.w.u64(through);
     p.out.end();
-    p.live_q.flush(label, timing_.frame_budget, [&](Id id) { return live_gap(p, id); },
+    float rate = step_rate();
+    p.live_q.flush(label, timing_.live_budget,
+                   [&](Id id) {
+                       const LiveSync* ls = live_policy(p, id);
+                       return ls ? live_gap(*ls, rate) : 1;
+                   },
                    [&](Id id, const std::vector<TypeId>& types) { return send_live(p, id, types, label); });
 }
 
@@ -1622,15 +1566,17 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
     const StructOp& op = lo.op;
     Id id = op.id;
     if (lo.author.device == p.device || (op.op != Op::Destroy && owner_of(id) == p.device)) return;
+    FrameWriter f;
     switch (op.op) {
     case Op::Create:
-        if (!p.held.has(id) && s_.alive(id) && visible(p, id)) send_element(p, id);
+        if (!p.held.has(id) && s_.alive(id) && visible(p, id)) queue_element(p, id);
         break;
     case Op::Destroy:
         if (!p.held.has(id) && !p.anchors.has(id)) break;
-        p.out.begin(Msg::Destroy);
-        p.out.w.id(id);
-        p.out.end();
+        f.begin(Msg::Destroy);
+        f.w.id(id);
+        f.end();
+        queue_frame(p, f);
         p.held.set(id, false);
         p.anchors.set(id, false);
         break;
@@ -1641,10 +1587,11 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
         } else if (!visible(p, id)) {
             hide_subtree(p, id);
         } else {
-            p.out.begin(Msg::Parent);
-            p.out.w.id(id);
-            p.out.w.id(s_.parent(id));
-            p.out.end();
+            f.begin(Msg::Parent);
+            f.w.id(id);
+            f.w.id(s_.parent(id));
+            f.end();
+            queue_frame(p, f);
         }
         break;
     case Op::Add:
@@ -1656,28 +1603,29 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
             else if (!p.held.has(id) && vis) send_subtree(p, id);
             break;
         }
-        if (!p.held.has(id) || !synced(s_, op.type) || op.type == t_auth_ || created_.has(id)) break;
+        if (!p.held.has(id) || p.queued.has(id) || !synced(s_, op.type) || op.type == t_auth_ || created_.has(id)) break;
         if (op.op == Op::Add) {
-            send_set(p, id, op.type);
+            p.sends.push_back(Peer::Send{Peer::Send::Kind::Set, id, op.type, false, w_.step_number() + 1, {}});
             break;
         }
-        p.out.begin(Msg::Remove);
-        p.out.w.id(id);
-        p.out.w.u32(op.type);
-        p.out.w.u32(authority_of(w_, id).number);
-        p.out.end();
+        f.begin(Msg::Remove);
+        f.w.id(id);
+        f.w.u32(op.type);
+        f.w.u32(authority_of(w_, id).number);
+        f.end();
+        queue_frame(p, f);
         break;
     }
 }
 
-// Authority changes go to everyone holding the element and to its old and new owner; values join the element's queue.
+// Authority changes reach everyone holding the element and its old and new owner; values join the element's queue.
 void Server::queue_change(Peer& p, const Change& c, uint64_t label) {
     if (!s_.alive(c.id)) return;
     if (c.type == t_auth_) {
         auto prev = auth_prev_.find(c.id.v);
         bool involved = owner_of(c.id) == p.device || (prev != auth_prev_.end() && prev->second == p.device);
-        if (p.held.has(c.id)) send_set(p, c.id, c.type);
-        else if (involved) send_element(p, c.id);
+        if (p.held.has(c.id) && !p.queued.has(c.id)) p.sends.push_back(Peer::Send{Peer::Send::Kind::Set, c.id, c.type, false, label, {}});
+        else if (involved) queue_element(p, c.id);
         return;
     }
     if (c.author.device == p.device) return;
@@ -1697,155 +1645,121 @@ void Server::queue_change(Peer& p, const Change& c, uint64_t label) {
         if (ov->second.second != p.viewer.v) return;
         target = Id(ov->second.first);
     }
-    if (!p.held.has(target) || !s_.get(target, c.type) || owner_of(target) == p.device) return;
+    if (!p.held.has(target) || p.queued.has(target) || !s_.get(target, c.type) || owner_of(target) == p.device) return;
     if (structural_.covers(s_, target)) {
-        send_set(p, target, c.type);
+        p.sends.push_back(Peer::Send{Peer::Send::Kind::Set, target, c.type, false, label, {}});
         return;
     }
     p.state_q.mark(target, c.type, label);
     if (live_policy(p, target)) p.live_q.mark(target, c.type, label);
 }
 
+// Waiting structure and whole elements go in order until the budget is spent; at least one goes every step.
+size_t Server::drain_sends(Peer& p, size_t budget) {
+    size_t used = 0;
+    while (!p.sends.empty() && (used < budget || !used)) {
+        Peer::Send s = std::move(p.sends.front());
+        p.sends.pop_front();
+        switch (s.kind) {
+        case Peer::Send::Kind::Element:
+            p.queued.set(s.id, false);
+            if (s_.alive(s.id)) used += write_element(p, s.id);
+            break;
+        case Peer::Send::Kind::Set:
+            if (s_.alive(s.id) && p.held.has(s.id)) used += write_set(p, s.id, s.type);
+            break;
+        case Peer::Send::Kind::Hide:
+            if (s_.alive(s.id)) used += write_hide(p, s.id, s.keep);
+            break;
+        case Peer::Send::Kind::Frame:
+            p.out.w.raw(s.bytes.data(), s.bytes.size());
+            used += s.bytes.size() + 1;
+            break;
+        case Peer::Send::Kind::Joined:
+            p.out.begin(Msg::Joined);
+            p.out.w.u64(w_.step_number() + 1);
+            p.out.end();
+            p.joining = false;
+            p.held_sums.mark_all();
+            used += 1;
+            break;
+        }
+    }
+    return used;
+}
+
 // An element's queued changes, exact; whatever live was about to send of it is now covered.
 size_t Server::send_values(Peer& p, Id id, const std::vector<TypeId>& types) {
     if ((!p.held.has(id) && !p.anchors.has(id)) || !s_.alive(id) || owner_of(id) == p.device) return 0;
     size_t bytes = 0;
-    for (TypeId t : types) bytes += send_set(p, id, t);
+    for (TypeId t : types) bytes += write_set(p, id, t);
     p.live_q.forget(id);
     p.lanes.drop_live(id);
     return bytes;
 }
 
-// One live frame per element, carrying all its queued changes; listed components rounded to the policy's precision.
+// One live frame per element, carrying all its queued changes; it goes only when a listed component changed.
 size_t Server::send_live(Peer& p, Id id, const std::vector<TypeId>& types, uint64_t label) {
     const LiveSync* ls = live_policy(p, id);
-    if (!ls || !p.held.has(id) || !s_.alive(id) || owner_of(id) == p.device) return 0;
-    const std::vector<uint64_t>* listed = s_.has(id, t_tr_) ? nullptr : lists_.get(w_, ls->types);
+    if (!ls || !p.held.has(id) || p.queued.has(id) || !s_.alive(id) || owner_of(id) == p.device) return 0;
+    const std::vector<uint64_t>* listed = lists_.get(w_, ls->types);
     if (std::none_of(types.begin(), types.end(), [&](TypeId t) { return live_type(s_, listed, t); })) return 0;
     Id ov = override_for(id, p.viewer);
+    for (TypeId t : types)
+        if (const void* v = ov && s_.get(ov, t) ? s_.get(ov, t) : s_.get(id, t)) offer_payloads(p, s_.type(t), v);
     FrameWriter f;
-    f.begin(Msg::Live);
-    f.w.u64(p.epoch);
-    f.w.u64(label);
-    f.w.id(id);
-    f.w.u32(authority_of(w_, id).number);
-    size_t count_at = f.w.size();
-    f.w.u32(0);
-    uint32_t n = 0;
-    std::vector<std::byte> rounded;
-    for (TypeId t : types) {
-        const void* ovv = ov ? s_.get(ov, t) : nullptr;
-        const void* v = ovv ? ovv : s_.get(id, t);
-        if (!v) continue;
-        offer_payloads(p, s_.type(t), v);
-        size_t size = s_.meta[t].size;
-        if (ls->precision > 0 && size && live_type(s_, listed, t)) {
-            rounded.assign(static_cast<const std::byte*>(v), static_cast<const std::byte*>(v) + size);
-            round_floats(s_.type(t), rounded.data(), ls->precision);
-            v = rounded.data();
-        }
-        f.w.u32(t);
-        pack_value(f.w, v, size);
-        ++n;
-    }
-    f.w.patch_u32(count_at, n);
-    f.end();
+    size_t n = write_live(f, LiveHeader{p.epoch, label, id, authority_of(w_, id).number, 0}, w_, types, listed, ls->precision, timing_.zero_run, ov);
     p.lanes.live(id, f.w.buf().data(), f.w.size());
-    return f.w.size();
+    return n;
 }
 
-// Steps between live sends: the policy's rate, every step for presence.
-uint64_t Server::live_gap(const Peer& p, Id id) {
-    const LiveSync* ls = live_policy(p, id);
-    float hz = ls && ls->rate_hz > 0 ? ls->rate_hz : timing_.steps_per_second;
-    return std::max<uint64_t>(1, uint64_t(timing_.steps_per_second / hz));
-}
-
-// The element's live policy for this viewer: presence always, else its LiveSync when the viewer is listed.
+// The element's live policy when it lists this viewer.
 const LiveSync* Server::live_policy(const Peer& p, Id id) {
     const LiveSync* ls = w_.get<LiveSync>(id);
-    if (ls && allows(ls->viewers_mode, ls->viewers, p.viewer)) return ls;
-    return s_.has(id, t_tr_) ? &kPresence : nullptr;
+    return ls && allows(ls->viewers_mode, ls->viewers, p.viewer) ? ls : nullptr;
 }
 
-void Server::send_summary(Peer& p) {
-    refresh_sums(p);
-    p.out.begin(Msg::Summary);
-    for (uint32_t g = 0; g < kGroups; ++g) {
-        uint64_t sum = 0;
-        for (uint32_t k = 0; k < 256; ++k) sum += p.sums[g * 256 + k];
-        p.out.w.u64(sum);
-    }
-    p.out.end();
-}
-
-// What the peer holds: its own elements, what it may see, and as placements the hidden ancestors of its own.
-void Server::hold_visible(Peer& p, IdSet& needed) {
+// Walks the board ancestors first, saying for each element how this peer sees it.
+template <class F> void Server::each_in_view(Peer& p, F&& f) {
+    IdSet needed;
+    std::vector<Id> stack;
     for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
         for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) {
             Id id = s_.tables[ti].ids[r];
+            if (!s_.parent(id)) stack.push_back(id);
             if (owner_of(id) != p.device) continue;
             for (Id a = s_.parent(id); a && !needed.has(a); a = s_.parent(a)) needed.set(a, true);
         }
-}
-
-// Everything the peer should hold after step `label`, ancestors first, hashing it in the same pass; hidden elements come as hides.
-void Server::send_snapshot(Peer& p, uint64_t label, bool include_own) {
-    p.out.begin(Msg::StepBegin);
-    p.out.w.u64(label);
-    p.out.end();
-    std::fill(p.sums.begin(), p.sums.end(), 0);
-    std::fill(p.dirty.begin(), p.dirty.end(), 0);
-    IdSet needed;
-    hold_visible(p, needed);
-    std::vector<Id> stack;
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t r = 0; r < s_.tables[ti].rows; ++r)
-            if (!s_.parent(s_.tables[ti].ids[r])) stack.push_back(s_.tables[ti].ids[r]);
     while (!stack.empty()) {
         Id e = stack.back();
         stack.pop_back();
         if (s_.has(e, t_pending_) || s_.has(e, t_over_)) continue;
-        if (owner_of(e) == p.device) {
-            p.held.set(e, true);
-            if (include_own) send_element(p, e);
-        } else if (visible(p, e)) {
-            size_t at = p.out.w.size();
-            send_element(p, e);
-            p.sums[bucket_of(e)] += XXH3_64bits(p.out.w.buf().data() + at + 5, p.out.w.size() - at - 5);
-        } else {
-            send_hide(p, e, needed.has(e));
-        }
+        if (owner_of(e) == p.device) f(e, View::Own);
+        else if (visible(p, e)) f(e, View::Shown);
+        else f(e, needed.has(e) ? View::Anchor : View::Hidden);
         for (Id c : s_.kids(e)) stack.push_back(c);
     }
-    p.out.begin(Msg::StepEnd);
-    p.out.w.u64(label);
-    p.out.w.u64(label);
-    p.out.end();
-    p.out.begin(Msg::Joined);
-    p.out.w.u64(label);
-    p.out.end();
+}
+
+// Everything the peer should hold; its own elements only when it holds nothing or they came to it from another device.
+void Server::send_snapshot(Peer& p, bool include_own) {
+    each_in_view(p, [&](Id id, View view) {
+        switch (view) {
+        case View::Own:
+            if (include_own || id.device() != p.device) queue_element(p, id);
+            else p.held.set(id, true);
+            break;
+        case View::Shown: queue_element(p, id); break;
+        case View::Anchor: queue_hide(p, id, true); break;
+        case View::Hidden: break;
+        }
+    });
+    for (Peer::Send& s : p.sends) s.label = 1;
+    p.sends.push_back(Peer::Send{Peer::Send::Kind::Joined, Id{}, kNoType, false, 1, {}});
 }
 
 // A returning peer that has every change through `since` gets only what changed after it: elements, hides and deletes.
-void Server::send_catch_up(Peer& p, uint64_t label, uint64_t since) {
-    p.out.begin(Msg::StepBegin);
-    p.out.w.u64(label);
-    p.out.end();
-    IdSet needed;
-    hold_visible(p, needed);
-    std::vector<Id> stack;
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t r = 0; r < s_.tables[ti].rows; ++r)
-            if (!s_.parent(s_.tables[ti].ids[r])) stack.push_back(s_.tables[ti].ids[r]);
-    while (!stack.empty()) {
-        Id e = stack.back();
-        stack.pop_back();
-        if (s_.has(e, t_pending_) || s_.has(e, t_over_)) continue;
-        if (owner_of(e) == p.device || visible(p, e)) p.held.set(e, true);
-        else if (needed.has(e)) p.anchors.set(e, true);
-        for (Id c : s_.kids(e)) stack.push_back(c);
-    }
+void Server::send_catch_up(Peer& p, uint64_t since) {
     std::vector<std::pair<uint32_t, Id>> changed;
     changes_.changed_since(since, index_, w_, [&](Id id) {
         uint32_t depth = 0;
@@ -1853,53 +1767,73 @@ void Server::send_catch_up(Peer& p, uint64_t label, uint64_t since) {
         changed.push_back({depth, id});
     });
     std::sort(changed.begin(), changed.end(), [](auto& a, auto& b) { return a.first != b.first ? a.first < b.first : a.second.v < b.second.v; });
+    each_in_view(p, [&](Id id, View view) {
+        if (view == View::Own || view == View::Shown) p.held.set(id, true);
+        if (view == View::Anchor) p.anchors.set(id, true);
+    });
     for (auto [depth, id] : changed) {
         if (s_.has(id, t_pending_) || s_.has(id, t_over_)) continue;
-        if (owner_of(id) == p.device || visible(p, id)) send_element(p, id);
-        else send_hide(p, id, needed.has(id));
+        bool own = owner_of(id) == p.device;
+        if (own && id.device() == p.device) continue;
+        if (own || visible(p, id)) queue_element(p, id);
+        else queue_hide(p, id, p.anchors.has(id));
     }
     changes_.deleted_since(since, [&](Id id) {
-        p.out.begin(Msg::Destroy);
-        p.out.w.id(id);
-        p.out.end();
+        FrameWriter f;
+        f.begin(Msg::Destroy);
+        f.w.id(id);
+        f.end();
+        queue_frame(p, f);
     });
-    std::fill(p.dirty.begin(), p.dirty.end(), 1);
-    p.out.begin(Msg::StepEnd);
-    p.out.w.u64(label);
-    p.out.w.u64(label);
-    p.out.end();
-    p.out.begin(Msg::Joined);
-    p.out.w.u64(label);
-    p.out.end();
+    for (Peer::Send& s : p.sends) s.label = since + 1;
+    p.sends.push_back(Peer::Send{Peer::Send::Kind::Joined, Id{}, kNoType, false, since + 1, {}});
 }
 
-void Server::send_element(Peer& p, Id id) {
+void Server::queue_element(Peer& p, Id id) {
+    if (p.queued.has(id)) return;
+    p.queued.set(id, true);
+    p.sends.push_back(Peer::Send{Peer::Send::Kind::Element, id, kNoType, false, w_.step_number() + 1, {}});
+}
+
+void Server::queue_frame(Peer& p, const FrameWriter& f) {
+    p.sends.push_back(Peer::Send{Peer::Send::Kind::Frame, Id{}, kNoType, false, w_.step_number() + 1, f.w.buf()});
+}
+
+void Server::queue_hide(Peer& p, Id id, bool keep) {
+    p.sends.push_back(Peer::Send{Peer::Send::Kind::Hide, id, kNoType, keep, w_.step_number() + 1, {}});
+    p.held.set(id, false);
+    p.anchors.set(id, keep);
+}
+
+size_t Server::write_element(Peer& p, Id id) {
+    size_t at = p.out.w.size();
+    Id ov = override_for(id, p.viewer);
     p.out.begin(Msg::Create);
-    encode_element(w_, id, override_for(id, p.viewer), p.out.w);
+    encode_element(w_, id, ov, p.out.w, timing_.zero_run);
     p.out.end();
     p.held.set(id, true);
     p.anchors.set(id, false);
     p.state_q.forget(id);
     p.live_q.forget(id);
     p.lanes.drop_live(id);
-    Id ov = override_for(id, p.viewer);
     each_component(w_, id, ov, [&](TypeId t, const void* v, size_t) { offer_payloads(p, s_.type(t), v); });
+    return p.out.w.size() - at;
 }
 
 // Hidden from this viewer: dropped there, or kept as a placement when the viewer's own elements sit under it.
-void Server::send_hide(Peer& p, Id id, bool keep) {
+size_t Server::write_hide(Peer& p, Id id, bool keep) {
+    size_t at = p.out.w.size();
     p.out.begin(Msg::Hide);
     p.out.w.u8(keep ? 1 : 0);
     if (keep) {
-        encode_placement(w_, id, p.out.w);
+        encode_placement(w_, id, p.out.w, timing_.zero_run);
     } else {
         p.out.w.id(id);
         p.out.w.id(s_.parent(id));
         p.out.w.u32(0);
     }
     p.out.end();
-    p.held.set(id, false);
-    p.anchors.set(id, keep);
+    return p.out.w.size() - at;
 }
 
 void Server::send_subtree(Peer& p, Id id) {
@@ -1908,7 +1842,7 @@ void Server::send_subtree(Peer& p, Id id) {
         Id e = stack.back();
         stack.pop_back();
         if (!visible(p, e)) continue;
-        if (owner_of(e) != p.device) send_element(p, e);
+        if (owner_of(e) != p.device) queue_element(p, e);
         for (Id c : s_.kids(e)) stack.push_back(c);
     }
 }
@@ -1925,11 +1859,11 @@ void Server::hide_subtree(Peer& p, Id id) {
         if ((own || keep.has(e)) && s_.parent(e)) keep.set(s_.parent(e), true);
         if (own) continue;
         bool anchor = keep.has(e);
-        if (p.held.has(e) || anchor != p.anchors.has(e)) send_hide(p, e, anchor);
+        if (p.held.has(e) || anchor != p.anchors.has(e)) queue_hide(p, e, anchor);
     }
 }
 
-size_t Server::send_set(Peer& p, Id id, TypeId t) {
+size_t Server::write_set(Peer& p, Id id, TypeId t) {
     Id ov = override_for(id, p.viewer);
     const void* ovv = ov ? s_.get(ov, t) : nullptr;
     const void* v = ovv ? ovv : s_.get(id, t);
@@ -1940,7 +1874,7 @@ size_t Server::send_set(Peer& p, Id id, TypeId t) {
     p.out.w.id(id);
     p.out.w.u32(t);
     p.out.w.u32(authority_of(w_, id).number);
-    pack_value(p.out.w, v, s_.meta[t].size);
+    pack_value(p.out.w, v, s_.meta[t].size, timing_.zero_run);
     p.out.end();
     return p.out.w.size() - at;
 }

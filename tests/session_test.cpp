@@ -1,225 +1,7 @@
 // The reliable session between the node and each iPad: numbering, epochs, merged outboxes, catch-up, lanes, payloads.
-#include <doctest/doctest.h>
-#include <unistd.h>
-
-#include <atomic>
-#include <map>
-#include <filesystem>
 #include <random>
 
-#include "davinci/payloads.hpp"
-#include "davinci/save.hpp"
-#include "davinci/session.hpp"
-#include "davinci/sync_client.hpp"
-#include "davinci/sync_server.hpp"
-
-using namespace dv;
-using namespace dv::sync;
-
-namespace ss {
-struct Note {
-    float size;
-    uint32_t color;
-};
-struct Pic {
-    Hash128 image;
-};
-struct Path {
-    uint32_t count;
-    float pts[1024];
-};
-} // namespace ss
-
-DV_FIELDS(ss::Note, size, color)
-DV_FIELDS(ss::Pic, image)
-DV_FIELDS(ss::Path, count, pts)
-
-namespace {
-
-struct TempDir {
-    std::string path;
-    TempDir() {
-        char tmpl[] = "/tmp/dvsession-XXXXXX";
-        path = mkdtemp(tmpl);
-    }
-    ~TempDir() { std::filesystem::remove_all(path); }
-};
-
-// A link that counts what it receives and can lose what it sends, like a connection dying mid-step.
-struct Stats {
-    std::atomic<uint64_t> received{0};
-    std::atomic<bool> lose_sends{false};
-    std::map<int, uint64_t> kinds;
-};
-
-class TestLink : public sync::Link {
-public:
-    TestLink(std::unique_ptr<sync::Link> inner, std::shared_ptr<Stats> stats) : inner_(std::move(inner)), stats_(std::move(stats)) {}
-    bool send(const std::byte* p, size_t n) override { return stats_->lose_sends ? inner_->up() : inner_->send(p, n); }
-    void recv(std::vector<std::byte>& into) override {
-        size_t before = into.size();
-        inner_->recv(into);
-        stats_->received += into.size() - before;
-        if (getenv("DV_KINDS")) {
-            std::vector<std::byte> copy(into.begin() + long(before), into.end());
-            each_raw_frame(copy, [&](const std::byte* f, size_t n) { stats_->kinds[int(f[4])] += n; });
-        }
-    }
-    bool up() const override { return inner_->up(); }
-    void close() override { inner_->close(); }
-    void on_arrival(std::function<void()> f) override { inner_->on_arrival(std::move(f)); }
-
-private:
-    std::unique_ptr<sync::Link> inner_;
-    std::shared_ptr<Stats> stats_;
-};
-
-void register_types(World& w) {
-    w.component<ss::Note>(Storage::Table);
-    w.component<ss::Pic>(Storage::Table);
-    w.component<ss::Path>(Storage::Table);
-}
-
-struct Device {
-    std::unique_ptr<World> world;
-    std::unique_ptr<Client> client;
-    std::shared_ptr<Stats> stats;
-};
-
-struct Rig {
-    Timing timing;
-    std::unique_ptr<World> node = World::create(0, size_t(1) << 30);
-    std::unique_ptr<Server> server;
-    std::vector<Device> ipads;
-
-    explicit Rig(int n, Timing t = {60, 2, 2}) : timing(t) {
-        server = std::make_unique<Server>(*node, 42, timing);
-        register_types(*node);
-        for (int i = 0; i < n; ++i) add();
-        run(6);
-    }
-    void add(std::string storage = {}) {
-        Device d;
-        d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
-        d.client = std::make_unique<Client>(*d.world, 3000 + uint64_t(ipads.size()), timing, storage);
-        ipads.push_back(std::move(d));
-        connect(int(ipads.size()) - 1);
-    }
-    void connect(int i) {
-        auto [a, b] = loop_pair();
-        server->attach(std::move(a));
-        auto& d = ipads[size_t(i)];
-        d.stats = std::make_shared<Stats>();
-        d.client->connect(std::make_unique<TestLink>(std::move(b), d.stats));
-    }
-    void run(int rounds) {
-        for (int r = 0; r < rounds; ++r) {
-            node->step();
-            for (auto& d : ipads) d.world->step();
-        }
-    }
-    World& ip(int i) { return *ipads[size_t(i)].world; }
-    Client& cl(int i) { return *ipads[size_t(i)].client; }
-    Stats& stats(int i) { return *ipads[size_t(i)].stats; }
-    Id viewer(int i) { return server->viewer_of(cl(i).device()); }
-};
-
-// A device speaking raw frames, for what a real client never sends on purpose.
-struct RawDevice {
-    std::unique_ptr<sync::Link> link;
-    uint16_t device = 0;
-    uint64_t epoch = 0;
-
-    RawDevice(Server& server, World& node, uint64_t key) {
-        auto [a, b] = loop_pair();
-        server.attach(std::move(a));
-        link = std::move(b);
-        FrameWriter f;
-        f.begin(Msg::Hello);
-        f.w.u16(kProtocol);
-        f.w.u64(key);
-        f.w.u64(0);
-        f.w.u64(0);
-        f.w.u32(0);
-        f.w.u64(0);
-        f.w.u64(0);
-        f.end();
-        link->send(f.w.buf().data(), f.w.size());
-        node.step();
-        std::vector<std::byte> in;
-        link->recv(in);
-        each_frame(in, [&](Msg kind, Reader& r) {
-            if (kind != Msg::Welcome) return;
-            device = r.u16();
-            r.u64();
-            r.u64();
-            r.u64();
-            r.id();
-            r.u8();
-            r.u64();
-            r.u64();
-            r.u64();
-            epoch = r.u64();
-            r.u64();
-        });
-    }
-    void send(FrameWriter& f) { link->send(f.w.buf().data(), f.w.size()); }
-};
-
-void begin_batch(FrameWriter& f, uint64_t epoch, uint64_t seq) {
-    f.begin(Msg::WriteBegin);
-    f.w.u64(epoch);
-    f.w.u64(seq);
-    f.w.u64(0);
-    f.end();
-}
-
-void end_batch(FrameWriter& f) {
-    f.begin(Msg::WriteEnd);
-    f.end();
-}
-
-void create(FrameWriter& f, Id id) {
-    f.begin(Msg::Create);
-    f.w.id(id);
-    f.w.id(Id{});
-    f.w.u32(0);
-    f.end();
-}
-
-void set_note(FrameWriter& f, Id id, TypeId t, float size) {
-    ss::Note n{size, 1};
-    f.begin(Msg::Set);
-    f.w.id(id);
-    f.w.u32(t);
-    f.w.u32(0);
-    pack_value(f.w, &n, sizeof(n));
-    f.end();
-}
-
-void live_note(FrameWriter& f, uint64_t epoch, uint64_t tag, Id id, TypeId t, float size) {
-    ss::Note n{size, 1};
-    f.begin(Msg::Live);
-    f.w.u64(epoch);
-    f.w.u64(tag);
-    f.w.id(id);
-    f.w.u32(0);
-    f.w.u32(1);
-    f.w.u32(t);
-    pack_value(f.w, &n, sizeof(n));
-    f.end();
-}
-
-// Byte counts are taken without the hash backstop's summaries in between.
-const Timing kQuiet{60, 2, 100000};
-
-Status status_of(World& w, uint64_t req) {
-    auto r = w.result(req);
-    REQUIRE(r);
-    return r->status;
-}
-
-} // namespace
+#include "session_rig.hpp"
 
 TEST_CASE("values: runs of zeros are left out and come back exactly") {
     std::mt19937 rng(7);
@@ -227,7 +9,7 @@ TEST_CASE("values: runs of zeros are left out and come back exactly") {
         std::vector<std::byte> v(rng() % 300);
         for (size_t i = 0; i < v.size(); ++i) v[i] = (rng() % 4 == 0) ? std::byte(rng() % 256) : std::byte{0};
         Writer w;
-        pack_value(w, v.data(), v.size());
+        pack_value(w, v.data(), v.size(), 8);
         Reader r(w.buf());
         std::vector<std::byte> out;
         REQUIRE(unpack_value(r, v.size(), out));
@@ -236,7 +18,7 @@ TEST_CASE("values: runs of zeros are left out and come back exactly") {
     std::vector<std::byte> sparse(4096, std::byte{0});
     sparse[3] = std::byte{9};
     Writer w;
-    pack_value(w, sparse.data(), sparse.size());
+    pack_value(w, sparse.data(), sparse.size(), 8);
     CHECK(w.size() < 16);
     Reader r(w.buf());
     std::vector<std::byte> out;
@@ -326,7 +108,7 @@ TEST_CASE("session: values carry their step; one older than what the element hol
     });
     REQUIRE(node->get<ss::Note>(x));
     REQUIRE(node->get<ss::Note>(x)->size == 1);
-    send([&](FrameWriter& f) { live_note(f, a.epoch, 5, x, note, 2); });
+    send([&](FrameWriter& f) { live_note(f, a.epoch, (5 << 20) + 1, x, note, 2); });
     CHECK(node->get<ss::Note>(x)->size == 2);
     send([&](FrameWriter& f) {
         begin_batch(f, a.epoch, 3);
@@ -334,7 +116,7 @@ TEST_CASE("session: values carry their step; one older than what the element hol
         end_batch(f);
     });
     CHECK(node->get<ss::Note>(x)->size == 2);
-    send([&](FrameWriter& f) { live_note(f, a.epoch, 4, x, note, 4); });
+    send([&](FrameWriter& f) { live_note(f, a.epoch, (4 << 20) + 1, x, note, 4); });
     CHECK(node->get<ss::Note>(x)->size == 2);
     send([&](FrameWriter& f) {
         begin_batch(f, a.epoch, 6);
@@ -544,7 +326,7 @@ TEST_CASE("lanes: a large payload goes in chunks behind each step's changes and 
     CHECK(rig.node->get<ss::Note>(n)->size == 2);
     CHECK(!rig.node->payloads().get(h));
 
-    rig.run(6);
+    rig.run(20);
     rig.cl(0).disconnect();
     rig.run(1);
     uint64_t before = rig.cl(0).bytes_sent();
@@ -608,14 +390,14 @@ TEST_CASE("payloads: a grown payload goes as only its new bytes, up to the node 
     for (size_t i = 0; i < list.size(); ++i) list[i] = float(i);
     Hash128 h1 = rig.ip(0).payloads().put(list.data(), list.size() * sizeof(float));
     Id s = rig.ip(0).create();
-    rig.ip(0).set(s, ss::Pic{h1});
+    rig.ip(0).set(s, ss::Outline{h1});
     rig.run(8);
     REQUIRE(rig.node->payloads().get(h1));
     REQUIRE(rig.ip(1).payloads().get(h1));
     for (int i = 0; i < 1000; ++i) list.push_back(float(-i));
     Hash128 h2 = rig.ip(0).payloads().put(list.data(), list.size() * sizeof(float));
     uint64_t up = rig.cl(0).bytes_sent(), down = rig.stats(1).received;
-    rig.ip(0).set(s, ss::Pic{h2});
+    rig.ip(0).set(s, ss::Outline{h2});
     rig.run(8);
     REQUIRE(rig.node->payloads().get(h2));
     REQUIRE(rig.ip(1).payloads().get(h2));
@@ -658,7 +440,8 @@ TEST_CASE("pipeline: under a small budget every element still goes, the longest-
         late.push_back(rig.node->create());
         rig.node->set(late.back(), ss::Note{0, 0});
     }
-    rig.run(6);
+    rig.run(30);
+    REQUIRE(rig.ip(0).alive(late.back()));
     for (Id e : early) rig.node->set(e, ss::Note{1, 1});
     rig.run(1);
     for (Id e : late) rig.node->set(e, ss::Note{1, 1});

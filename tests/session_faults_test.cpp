@@ -1,0 +1,640 @@
+// The session under faults: offline deletes, rejoins, replaced links, crashes, bad input, slow readers, payload transfers.
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <thread>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/tcp.hpp"
+#include "session_rig.hpp"
+
+namespace {
+
+void copy_tree(const std::string& from, const std::string& to) { std::filesystem::copy(from, to, std::filesystem::copy_options::recursive); }
+
+struct WelcomeSeen {
+    uint16_t device = 0;
+    uint64_t epoch = 0, applied = 0, msgs = 0;
+};
+
+void send_hello(sync::Link& l, uint64_t key) {
+    FrameWriter f;
+    f.begin(Msg::Hello);
+    f.w.u16(kProtocol);
+    f.w.u64(key);
+    f.w.u64(0);
+    f.w.u64(0);
+    f.w.u32(0);
+    f.w.u64(0);
+    f.w.u64(0);
+    f.end();
+    l.send(f.w.buf().data(), f.w.size());
+}
+
+WelcomeSeen read_welcome(sync::Link& l) {
+    WelcomeSeen out;
+    std::vector<std::byte> in;
+    l.recv(in);
+    each_frame(in, [&](Msg kind, Reader& r) {
+        if (kind != Msg::Welcome) return;
+        out.device = r.u16();
+        r.u64();
+        r.u64();
+        r.u64();
+        r.id();
+        r.u8();
+        r.u64();
+        out.epoch = r.u64();
+        out.applied = r.u64();
+        out.msgs = r.u64();
+    });
+    return out;
+}
+
+void chunk(Writer& w, Hash128 h, Hash128 base, uint64_t size, uint64_t offset, const void* p, size_t n) {
+    w.u64(h.lo);
+    w.u64(h.hi);
+    w.u64(base.lo);
+    w.u64(base.hi);
+    w.u64(size);
+    w.u64(offset);
+    w.bytes(p, n);
+}
+
+// Counts what flush hands it, and claims to still hold `pending` unsent bytes.
+class HeldLink : public sync::Link {
+public:
+    size_t pending = 0;
+    std::vector<std::byte> sent;
+    bool send(const std::byte* p, size_t n) override {
+        sent.insert(sent.end(), p, p + n);
+        return true;
+    }
+    void recv(std::vector<std::byte>&) override {}
+    bool up() const override { return true; }
+    void close() override {}
+    size_t unsent() const override { return pending; }
+};
+
+std::vector<Msg> kinds(std::vector<std::byte> bytes) {
+    std::vector<Msg> out;
+    each_frame(bytes, [&](Msg k, Reader&) { out.push_back(k); });
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("faults: an element its iPad deleted offline stays deleted after a snapshot on return") {
+    Timing t{60, 2, 2};
+    t.catch_up_steps = 10;
+    Rig rig(1, t);
+    Id x = rig.ip(0).create();
+    rig.ip(0).set(x, ss::Note{1, 1});
+    rig.run(6);
+    REQUIRE(rig.node->alive(x));
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.ip(0).destroy(x);
+    rig.ip(0).step();
+    Id z = rig.node->create();
+    rig.node->step();
+    rig.node->destroy(z);
+    for (int i = 0; i < 30; ++i) rig.node->step();
+    rig.connect(0);
+    rig.run(70);
+    CHECK(!rig.ip(0).alive(x));
+    CHECK(!rig.node->alive(x));
+}
+
+TEST_CASE("faults: an element its iPad deleted offline stays deleted after a catch-up on return") {
+    Rig rig(1);
+    Id x = rig.ip(0).create();
+    rig.ip(0).set(x, ss::Note{1, 1});
+    rig.ip(0).step();
+    rig.node->step();
+    REQUIRE(rig.node->alive(x));
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.ip(0).destroy(x);
+    rig.ip(0).step();
+    rig.connect(0);
+    rig.run(70);
+    CHECK(!rig.ip(0).alive(x));
+    CHECK(!rig.node->alive(x));
+}
+
+TEST_CASE("faults: an iPad back without its session file numbers on from what the node applied") {
+    TempDir dir;
+    Rig rig(1);
+    Id n = rig.node->create();
+    rig.node->set(n, ss::Note{1, 1});
+    save::Config cfg;
+    cfg.sync_every = 100000;
+    auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42, cfg);
+    rig.run(4);
+    for (int i = 0; i < 3; ++i) {
+        Id a = rig.ip(0).create();
+        rig.ip(0).set(a, ss::Note{float(i), 1});
+        rig.ip(0).set(n, ss::Note{float(10 + i), 1});
+        rig.run(3);
+    }
+    rig.cl(0).disconnect();
+    rig.run(2);
+    saver->flush();
+    rig.run(4);
+    rig.ipads[0].client.reset();
+    rig.ipads[0].world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing);
+    rig.connect(0);
+    rig.run(6);
+    REQUIRE(rig.cl(0).joined());
+    Id b = rig.ip(0).create();
+    rig.ip(0).set(b, ss::Note{99, 9});
+    uint64_t req = rig.ip(0).set(n, ss::Note{77, 7});
+    rig.run(40);
+    CHECK(rig.node->alive(b));
+    CHECK(rig.node->get<ss::Note>(n)->size == 77);
+    CHECK(status_of(rig.ip(0), req) == Status::Applied);
+}
+
+TEST_CASE("faults: an iPad with a damaged session file rejoins and its new work is applied") {
+    TempDir dir;
+    Rig rig(0);
+    Id n = rig.node->create();
+    rig.node->set(n, ss::Note{1, 1});
+    std::string storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    Id a = rig.ip(0).create();
+    rig.ip(0).set(a, ss::Note{1, 1});
+    rig.ip(0).set(n, ss::Note{2, 2});
+    rig.run(8);
+    rig.cl(0).flush_storage();
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.ipads[0].client.reset();
+    {
+        std::ofstream f(storage + "/session", std::ios::binary | std::ios::trunc);
+        f << "not a session";
+    }
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, storage);
+    rig.connect(0);
+    rig.run(6);
+    Id b = rig.ip(0).create();
+    rig.ip(0).set(b, ss::Note{5, 5});
+    uint64_t req = rig.ip(0).set(n, ss::Note{6, 6});
+    rig.run(10);
+    CHECK(rig.node->alive(b));
+    CHECK(rig.node->get<ss::Note>(n)->size == 6);
+    CHECK(status_of(rig.ip(0), req) == Status::Applied);
+}
+
+TEST_CASE("faults: an older session file never replays what the node applied, and new work still goes") {
+    TempDir dir;
+    Rig rig(0);
+    Id n = rig.node->create();
+    rig.node->set(n, ss::Note{1, 1});
+    std::string storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    rig.ip(0).set(n, ss::Note{2, 2});
+    rig.run(1);
+    rig.cl(0).flush_storage();
+    copy_tree(storage, dir.path + "/old");
+    rig.run(8);
+    rig.ip(0).set(n, ss::Note{3, 3});
+    rig.run(8);
+    REQUIRE(rig.node->get<ss::Note>(n)->size == 3);
+    rig.cl(0).flush_storage();
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.ipads[0].client.reset();
+    std::filesystem::copy_file(dir.path + "/old/session", storage + "/session", std::filesystem::copy_options::overwrite_existing);
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, storage);
+    rig.connect(0);
+    rig.run(10);
+    CHECK(rig.node->get<ss::Note>(n)->size == 3);
+    Id b = rig.ip(0).create();
+    rig.ip(0).set(b, ss::Note{4, 4});
+    uint64_t req = rig.ip(0).set(n, ss::Note{4, 4});
+    rig.run(10);
+    CHECK(rig.node->alive(b));
+    CHECK(rig.node->get<ss::Note>(n)->size == 4);
+    CHECK(status_of(rig.ip(0), req) == Status::Applied);
+}
+
+TEST_CASE("faults: the old link's last batch, applied in the step the new Hello arrives, is counted in its Welcome") {
+    auto node = World::create(0, size_t(1) << 30);
+    Server server(*node, 1, Timing{60, 2, 2});
+    register_types(*node);
+    auto batch = [&](sync::Link& l, uint64_t epoch, uint64_t seq, Id id) {
+        FrameWriter f;
+        begin_batch(f, epoch, seq);
+        create(f, id);
+        end_batch(f);
+        l.send(f.w.buf().data(), f.w.size());
+    };
+    auto [a_node, a] = loop_pair();
+    server.attach(std::move(a_node));
+    send_hello(*a, 77);
+    node->step();
+    WelcomeSeen wa = read_welcome(*a);
+    REQUIRE(wa.device != 0);
+    Id x(wa.device, 1), y(wa.device, 2);
+    batch(*a, wa.epoch, 1, x);
+    auto [b_node, b] = loop_pair();
+    server.attach(std::move(b_node));
+    send_hello(*b, 77);
+    node->step();
+    REQUIRE(node->alive(x));
+    WelcomeSeen wb = read_welcome(*b);
+    CHECK(wb.applied == 1);
+    batch(*b, wb.epoch, 1, y);
+    node->step();
+    CHECK(!node->alive(y));
+}
+
+TEST_CASE("faults: frames a peer should never send are refused, and the node keeps running") {
+    auto node = World::create(0, size_t(1) << 30);
+    Timing t{60, 2, 2};
+    t.chunk_bytes = 1024;
+    t.max_payload = 1 << 20;
+    Server server(*node, 1, t);
+    register_types(*node);
+    RawDevice a(server, *node, 59);
+    REQUIRE(a.device != 0);
+    uint64_t seq = 0;
+    auto batch = [&](auto&& body) {
+        FrameWriter f;
+        begin_batch(f, a.epoch, ++seq);
+        body(f);
+        end_batch(f);
+        a.send(f);
+        node->step();
+    };
+    Id zero(a.device, 0), huge(a.device, uint64_t(1) << 40), ok(a.device, 5);
+    batch([&](FrameWriter& f) { create(f, zero); });
+    batch([&](FrameWriter& f) { create(f, huge); });
+    batch([&](FrameWriter& f) { create(f, ok); });
+    CHECK(!node->alive(zero));
+    CHECK(!node->alive(huge));
+    REQUIRE(node->alive(ok));
+    batch([&](FrameWriter& f) {
+        f.begin(Msg::Destroy);
+        f.w.id(ok);
+        f.w.u32(0);
+        f.end();
+    });
+    REQUIRE(!node->alive(ok));
+    std::vector<std::byte> drain;
+    a.link->recv(drain);
+    batch([&](FrameWriter& f) { create(f, ok); });
+    CHECK(!node->alive(ok));
+    node->step();
+    std::vector<std::byte> back;
+    a.link->recv(back);
+    bool told = false;
+    each_frame(back, [&](Msg k, Reader& r) { told |= k == Msg::Destroy && r.id() == ok; });
+    CHECK(told);
+
+    size_t before = node->payloads().count();
+    std::vector<std::byte> bytes(2048, std::byte{7});
+    Hash128 h = content_hash(bytes.data(), bytes.size());
+    auto send_chunk = [&](uint64_t size, uint64_t offset, size_t n, Hash128 hash) {
+        FrameWriter f;
+        f.begin(Msg::BlobChunk);
+        chunk(f.w, hash, {}, size, offset, bytes.data(), n);
+        f.end();
+        a.send(f);
+        node->step();
+    };
+    send_chunk(uint64_t(1) << 40, 0, 16, h);
+    send_chunk(2048, 0, 2048, h);
+    send_chunk(2048, 4096, 16, h);
+    send_chunk(16, 0, 16, h);
+    CHECK(node->payloads().count() == before);
+    FrameWriter want;
+    want.begin(Msg::BlobWant);
+    want.w.u64(123);
+    want.w.u64(456);
+    want.w.u64(0);
+    want.w.u64(0);
+    want.w.u64(0);
+    want.end();
+    a.send(want);
+    FrameWriter junk;
+    junk.begin(Msg::Reliable);
+    junk.w.u64(a.epoch);
+    junk.w.u64(1);
+    junk.w.u8(200);
+    junk.end();
+    a.send(junk);
+    FrameWriter cut;
+    cut.begin(Msg::Set);
+    cut.w.id(ok);
+    cut.w.u32(1);
+    cut.w.u32(0);
+    cut.w.var(1 << 30);
+    cut.end();
+    a.send(cut);
+    node->step();
+    node->step();
+    CHECK(node->payloads().count() == before);
+}
+
+TEST_CASE("faults: after a node restart that lost journal steps, its messages are numbered past what the iPad applied") {
+    TempDir dir, copy;
+    Rig rig(1);
+    Id n = rig.node->create();
+    rig.node->set(n, ss::Note{1, 1});
+    save::Config cfg;
+    cfg.sync_every = 100000;
+    auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42, cfg);
+    rig.run(4);
+    uint64_t first = rig.ip(0).set(n, ss::Note{2, 2});
+    rig.run(6);
+    REQUIRE(status_of(rig.ip(0), first) == Status::Applied);
+    saver->flush();
+    copy_tree(dir.path, copy.path + "/disk");
+    for (int i = 0; i < 3; ++i) {
+        rig.ip(0).set(n, ss::Note{float(3 + i), 1});
+        rig.run(4);
+    }
+    rig.cl(0).disconnect();
+    saver.reset();
+    rig.server.reset();
+    rig.node.reset();
+    save::Loaded l = save::load(copy.path + "/disk", size_t(1) << 30);
+    REQUIRE(l.world);
+    rig.node = std::move(l.world);
+    rig.server = std::make_unique<Server>(*rig.node, 42, rig.timing);
+    rig.connect(0);
+    rig.run(8);
+    uint64_t later = rig.ip(0).set(n, ss::Note{9, 9});
+    rig.run(8);
+    CHECK(status_of(rig.ip(0), later) == Status::Applied);
+    CHECK(rig.node->get<ss::Note>(n)->size == 9);
+}
+
+TEST_CASE("faults: an upload cut off after a node restart, then an offline delete, still deletes on the node") {
+    TempDir dir;
+    Rig rig(1);
+    auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42);
+    Id x = rig.ip(0).create();
+    rig.ip(0).set(x, ss::Note{1, 1});
+    rig.run(6);
+    REQUIRE(rig.node->alive(x));
+    saver.reset();
+    rig.server.reset();
+    rig.node.reset();
+    save::Loaded l = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(l.world);
+    rig.node = std::move(l.world);
+    rig.server = std::make_unique<Server>(*rig.node, 42, rig.timing);
+    REQUIRE(rig.node->alive(x));
+    rig.connect(0);
+    rig.node->step();
+    rig.stats(0).lose_sends = true;
+    rig.ip(0).step();
+    rig.run(2);
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.ip(0).destroy(x);
+    rig.ip(0).step();
+    rig.connect(0);
+    rig.run(10);
+    CHECK(!rig.node->alive(x));
+    CHECK(!rig.ip(0).alive(x));
+}
+
+TEST_CASE("faults: live values go rounded between exact sends, and the exact value repairs them when changes stop") {
+    Rig rig(2, Timing{60, 8, 100000});
+    Id pen = rig.ip(0).create();
+    rig.ip(0).set(pen, ss::Note{0, 1});
+    TypeId note = rig.ip(0).type<ss::Note>();
+    live_sync(rig.ip(0), pen, 60, 0.5f, std::span<const TypeId>(&note, 1));
+    rig.run(6);
+    REQUIRE(rig.ip(1).alive(pen));
+    bool rounded = false;
+    float last = 0;
+    for (int i = 1; i <= 6; ++i) {
+        last = float(i) * 0.3f;
+        rig.ip(0).set(pen, ss::Note{last, 1});
+        rig.run(1);
+        float seen = rig.ip(1).get<ss::Note>(pen)->size;
+        rounded |= seen != 0 && seen == std::round(seen / 0.5f) * 0.5f && seen != float(i) * 0.3f;
+    }
+    CHECK(rounded);
+    rig.run(20);
+    CHECK(rig.node->get<ss::Note>(pen)->size == last);
+    CHECK(rig.ip(1).get<ss::Note>(pen)->size == last);
+}
+
+TEST_CASE("faults: a slow reader never makes the node queue a payload without bound, and later changes still arrive") {
+    Timing t{60, 2, 100000};
+    auto node = World::create(0, size_t(1) << 30);
+    Server server(*node, 7, t);
+    register_types(*node);
+    auto listener = TcpListener::listen(0);
+    REQUIRE(listener);
+    auto pad = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+    Client client(*pad, 91, t);
+    client.connect(tcp_connect("127.0.0.1", listener->port()));
+    auto pump_until = [&](auto done, bool pad_reads) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            if (auto l = listener->accept()) server.attach(std::move(l));
+            node->step();
+            if (pad_reads) pad->step();
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    };
+    pump_until([&] { return client.joined(); }, true);
+    REQUIRE(client.joined());
+    std::vector<uint32_t> big(4 << 20);
+    for (size_t i = 0; i < big.size(); ++i) big[i] = uint32_t(i * 2654435761u);
+    Hash128 h = node->payloads().put(big.data(), big.size() * 4, node->step_number());
+    Id holder = node->create(), n = node->create();
+    node->set(holder, ss::Pic{h});
+    node->set(n, ss::Note{1, 1});
+    pump_until([&] { return pad->alive(holder) && pad->alive(n); }, true);
+    REQUIRE(pad->alive(n));
+    client.want(h);
+    pad->step();
+    int stalled = 0;
+    pump_until([&] { return ++stalled > 150; }, false);
+    CHECK(server.connected() == 1);
+    node->set(n, ss::Note{2, 1});
+    pump_until([&] { return pad->get<ss::Note>(n)->size == 2; }, true);
+    CHECK(pad->get<ss::Note>(n)->size == 2);
+    pump_until([&] { return pad->payloads().get(h) != nullptr; }, true);
+    REQUIRE(pad->payloads().get(h));
+    CHECK(std::memcmp(pad->payloads().get(h)->data(), big.data(), big.size() * 4) == 0);
+    CHECK(server.connected() == 1);
+}
+
+TEST_CASE("faults: payload transfers resume in order, extend a base, and refuse a wrong hash, a lost base or a stale upload") {
+    Timing t;
+    Payloads store;
+    std::vector<std::byte> data(1000);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = std::byte(i * 7);
+    Hash128 h = content_hash(data.data(), data.size());
+    Hash128 done;
+    auto add = [&](Assembly& a, Hash128 hash, Hash128 base, uint64_t size, uint64_t off, const std::byte* p, size_t n, uint64_t step = 1) {
+        Writer w;
+        chunk(w, hash, base, size, off, p, n);
+        Reader r(w.buf());
+        return a.add(r, store, step, t, done);
+    };
+    Assembly a;
+    CHECK(!add(a, h, {}, 1000, 0, data.data(), 400));
+    CHECK(!add(a, h, {}, 1000, 600, data.data() + 600, 400));
+    Hash128 base_seen;
+    CHECK(a.have(h, base_seen) == 400);
+    CHECK(add(a, h, {}, 1000, 400, data.data() + 400, 600));
+    CHECK(store.get(h));
+
+    std::vector<std::byte> wrong(data);
+    wrong[10] = std::byte{1};
+    Assembly b;
+    CHECK(!add(b, content_hash(wrong.data(), 999), {}, 1000, 0, wrong.data(), 1000));
+
+    Payloads& s2 = store;
+    std::vector<std::byte> grown(data);
+    grown.insert(grown.end(), 300, std::byte{9});
+    Hash128 g = content_hash(grown.data(), grown.size());
+    Assembly c;
+    CHECK(add(c, g, h, 300, 0, grown.data() + 1000, 300));
+    CHECK(s2.get(g));
+    Payloads fresh;
+    Assembly d;
+    Writer w;
+    chunk(w, g, h, 300, 0, grown.data() + 1000, 300);
+    Reader r(w.buf());
+    CHECK(!d.add(r, fresh, 1, t, done));
+
+    Assembly e;
+    add(e, h, {}, 1000, 0, data.data(), 100, 5);
+    e.expire(100, 50);
+    CHECK(e.size() == 0);
+    CHECK(prefix_of(store.get(h), grown) == 1000);
+    CHECK(prefix_of(store.get(h), wrong) == 0);
+}
+
+TEST_CASE("faults: an iPad that crashes after deciding a forwarded request decides it again from what it saved") {
+    TempDir dir;
+    Rig rig(0);
+    std::string storage = dir.path + "/c";
+    rig.add(storage);
+    rig.add();
+    rig.run(6);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, ss::Note{1, 1});
+    rig.run(6);
+    save::Config cfg;
+    cfg.sync_every = 100000;
+    auto saver = std::make_unique<save::Saver>(rig.ip(0), dir.path + "/w", 1, cfg);
+    rig.run(2);
+    saver->flush();
+    copy_tree(dir.path + "/w", dir.path + "/saved");
+    int decided = 0;
+    rig.cl(0).request_policy = [&](World&, const RequestView&) {
+        ++decided;
+        return true;
+    };
+    rig.ip(1).set(e, ss::Note{7, 7});
+    rig.run(6);
+    REQUIRE(decided == 1);
+    REQUIRE(rig.node->get<ss::Note>(e)->size == 7);
+    rig.cl(0).flush_storage();
+    saver.reset();
+    rig.ipads[0].client.reset();
+    rig.ipads[0].world.reset();
+    save::Loaded l = save::load(dir.path + "/saved", size_t(1) << 30, RecordIndex::Hashed);
+    REQUIRE(l.world);
+    rig.ipads[0].world = std::move(l.world);
+    REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 1);
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, storage);
+    rig.cl(0).request_policy = [&](World&, const RequestView&) {
+        ++decided;
+        return true;
+    };
+    rig.connect(0);
+    rig.run(10);
+    CHECK(decided == 2);
+    CHECK(rig.ip(0).get<ss::Note>(e)->size == 7);
+    CHECK(rig.node->get<ss::Note>(e)->size == 7);
+}
+
+TEST_CASE("lanes: messages go first; live is dropped while the link has not drained; payloads share drained room in turns") {
+    Timing t;
+    t.bulk_budget = 100 << 10;
+    t.chunk_bytes = 16 << 10;
+    Lanes lanes;
+    HeldLink link;
+    std::vector<std::byte> a(64 << 10, std::byte{1}), b(64 << 10, std::byte{2});
+    Hash128 ha = content_hash(a.data(), a.size()), hb = content_hash(b.data(), b.size());
+    lanes.transfer(ha, std::make_shared<std::vector<std::byte>>(a), {}, 0, 0);
+    lanes.transfer(hb, std::make_shared<std::vector<std::byte>>(b), {}, 0, 0);
+    auto queue_traffic = [&] {
+        FrameWriter& m = lanes.lane(Lane::Messages);
+        m.begin(Msg::Ack);
+        m.w.u64(1);
+        m.w.u64(2);
+        m.end();
+        FrameWriter live;
+        live.begin(Msg::Live);
+        live.w.u64(0);
+        live.end();
+        lanes.live(Id(1, 1), live.w.buf().data(), live.w.size());
+    };
+    queue_traffic();
+    link.pending = 200 << 10;
+    lanes.flush(link, t);
+    std::vector<Msg> held = kinds(link.sent);
+    CHECK(std::count(held.begin(), held.end(), Msg::Ack) == 1);
+    CHECK(std::count(held.begin(), held.end(), Msg::Live) == 0);
+    CHECK(std::count(held.begin(), held.end(), Msg::BlobChunk) == 0);
+    link.sent.clear();
+    link.pending = 0;
+    lanes.flush(link, t);
+    std::vector<Hash128> order;
+    std::vector<std::byte> sent = link.sent;
+    each_frame(sent, [&](Msg k, Reader& r) {
+        if (k == Msg::BlobChunk) order.push_back(Hash128{r.u64(), r.u64()});
+    });
+    REQUIRE(order.size() >= 4);
+    CHECK(order[0] != order[1]);
+    CHECK(order[1] != order[2]);
+}
+
+TEST_CASE("delivery: code changes a payload field's delivery on the node; iPads hear of it and the board saves it") {
+    TempDir dir;
+    Rig rig(1);
+    auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42);
+    TypeId pic = rig.node->type<ss::Pic>();
+    REQUIRE(rig.node->store().type(pic).fields[0].delivery == Delivery::Pulled);
+    rig.node->set_delivery(pic, "image", Delivery::Pushed);
+    rig.run(4);
+    TypeId there = rig.ip(0).type<ss::Pic>();
+    CHECK(rig.ip(0).store().type(there).fields[0].delivery == Delivery::Pushed);
+    saver->flush();
+    saver.reset();
+    save::Loaded l = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(l.world);
+    CHECK(l.world->store().type(pic).fields[0].delivery == Delivery::Pushed);
+}
+
+TEST_CASE("timing: live intervals follow the root's step rate on both ends") {
+    Rig rig(1);
+    board::Library on_node(*rig.node), on_pad(rig.ip(0));
+    on_node.open();
+    on_pad.open();
+    rig.node->set(on_node.root(), StepRate{30});
+    rig.run(6);
+    CHECK(steps_per_second(*rig.node) == 30);
+    CHECK(steps_per_second(rig.ip(0)) == 30);
+    LiveSync ls;
+    ls.rate_hz = 15;
+    CHECK(live_gap(ls, steps_per_second(rig.ip(0))) == 2);
+}

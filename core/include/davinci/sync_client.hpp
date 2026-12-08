@@ -20,12 +20,12 @@ public:
     void connect(std::unique_ptr<Link> link);
     // Drops the connection; the iPad keeps working and its changes wait in the outbox.
     void disconnect();
-    bool joined() const { return joined_; }
-    bool online() const { return link_ && link_->up() && !closed_; }
+    bool joined() const { return session_.joined; }
+    bool online() const { return wire_.link && wire_.link->up() && !wire_.closed; }
     uint16_t device() const { return s_.device; }
-    Id viewer() const { return viewer_; }
-    uint64_t node_step() const { return applied_; }
-    uint64_t run_id() const { return run_; }
+    Id viewer() const { return session_.viewer; }
+    uint64_t node_step() const { return session_.applied; }
+    uint64_t run_id() const { return session_.run; }
     bool owns(Id id) const;
     // Asks the node for authority over id; the answer arrives as a result and, if granted, an Authority change.
     uint64_t take(Id id) { return w_.take(id); }
@@ -36,26 +36,67 @@ public:
     void want(Hash128 h);
     // Capability flags this device reports when it joins, such as the render features the app supports.
     uint32_t capabilities = 0;
-    // Steps an unreferenced payload is kept before it is freed.
-    uint64_t payload_grace = 600;
     // Elements the hash backstop had to repair, for tests that check nothing else missed them.
     uint64_t repairs() const { return repairs_; }
-    uint64_t bytes_sent() const { return lanes_.bytes_sent(); }
+    uint64_t bytes_sent() const { return wire_.lanes.bytes_sent(); }
     // Write batches and messages the node does not yet have on disk.
-    size_t outbox() const { return batches_.size() + msgs_.size(); }
+    size_t outbox() const { return outbox_.batches.size() + outbox_.msgs.size(); }
     // Returns once the session state handed to the background writer is on disk.
     void flush_storage();
 
 private:
     struct Disk;
+    // Where this device stands with the board: its run, session epoch and the node steps it has applied.
+    struct Session {
+        uint64_t run = 0, board = 0, epoch = 0, applied = 0, through = 0, types_held = 0;
+        Id viewer;
+        bool joined = false, catch_up = false, fresh_run = false, refused = false, types_changed = false;
+    };
+    // The current link and what of the outbox it has carried.
+    struct Wire {
+        std::unique_ptr<Link> link;
+        std::vector<std::byte> in;
+        Lanes lanes;
+        bool closed = false, in_step = false;
+        uint64_t batches_sent = 0, msgs_sent = 0;
+        std::vector<std::pair<Msg, std::vector<std::byte>>> step_ops;
+    };
+    // Changes the node does not have on disk yet, numbered and kept until acknowledged.
+    struct Outbox {
+        FrameWriter batch;
+        Batches batches;
+        MessageLog msgs;
+        uint64_t node_applied = 0, live_count = 0, live_base = 0;
+        std::vector<std::pair<Id, uint32_t>> releases;
+    };
+    // What this device has applied of the node's messages, and per step, so acknowledgements wait for its own disk.
+    struct FromNode {
+        struct Mark {
+            uint64_t step = 0, msgs = 0, through = 0, applied = 0;
+        };
+        uint64_t msgs = 0, acked = 0;
+        std::deque<Mark> marks;
+        Mark saved;
+    };
+    // Payloads the node has, ones it must still be sent, ones asked for, and transfers coming in.
+    struct PayloadState {
+        std::unordered_set<Hash128, Hash128Hash> known, owed;
+        std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted;
+        Assembly downloads;
+    };
 
     void step_begin();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void bind_types();
     void handle(Msg kind, Reader& r);
     void on_welcome(Reader& r);
     void on_typedef(Reader& r);
     void on_step_end(Reader& r);
     void on_joined(Reader& r);
+    void drop_unconfirmed();
+    void reupload_owned();
+    void resume_outbox();
+    void resume_payloads();
     void on_reliable(Reader& r);
     void on_ack(Reader& r);
     void on_live(Reader& r);
@@ -68,13 +109,13 @@ private:
     void on_want_buckets(Reader& r);
     void on_blob_want(Reader& r);
     void on_blob_chunk(Reader& r);
-    void on_resend(Reader& r);
+    bool accept(Id id) const;
     void apply_remote(Msg kind, Reader& r);
+    void apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live);
     void apply_hide(Reader& r);
     void drop(Id id);
     void strip_to_placement(Id id);
     void forget_pending(Id id);
-    void ask(Hash128 h);
     void retry_wants();
 
     void write_owned_ops(std::span<const LoggedOp> ops, std::vector<std::pair<Id, TypeId>>& sent);
@@ -83,17 +124,15 @@ private:
     size_t write_values(Id id, const std::vector<TypeId>& types);
     size_t write_set(Id id, TypeId t);
     size_t send_live(Id id, const std::vector<TypeId>& types);
-    uint64_t live_gap(Id id);
     const LiveSync* live_policy(Id id);
     void send_releases();
-    void send_summary();
-    void offer_payloads(const TypeInfo& t, const void* value);
+    void offer_payloads(const TypeInfo& t, const void* value, bool every_field = false);
     void push(Hash128 h);
     void message(Msg kind, const Writer& body);
-
     void seal_batch();
     void transmit();
     void acknowledge_node();
+    void mark_step();
 
     void restore();
     void persist();
@@ -105,7 +144,7 @@ private:
     uint64_t held_sum(uint32_t b);
     uint64_t owned_sum(uint32_t b);
     void mark_dirty(Id id);
-    void refresh(std::vector<uint64_t>& sums, std::vector<uint8_t>& dirty, bool owned);
+    bool connected() const { return session_.joined && online(); }
 
     World& w_;
     Store& s_;
@@ -113,35 +152,23 @@ private:
     Timing timing_;
     std::string storage_;
     std::unique_ptr<Disk> disk_;
-    std::unique_ptr<Link> link_;
-    std::vector<std::byte> in_;
-    Lanes lanes_;
-    FrameWriter batch_;
-    Batches batches_;
-    MessageLog msgs_;
-    uint64_t sent_through_ = 0, msgs_sent_ = 0;
-    uint64_t node_msgs_ = 0, node_msgs_acked_ = 0, node_applied_ = 0;
+    Session session_;
+    Wire wire_;
+    Outbox outbox_;
+    FromNode from_node_;
+    PayloadState payloads_;
     bool persist_dirty_ = false;
-    std::vector<std::pair<Msg, std::vector<std::byte>>> pending_;
-    bool in_step_ = false, joined_ = false, closed_ = false, fresh_run_ = false, refused_ = false, types_changed_ = false, catch_up_ = false;
-    Id viewer_;
-    uint64_t run_ = 0, board_ = 0, applied_ = 0, through_ = 0, epoch_ = 0, persisted_through_ = 0;
-    uint64_t steps_ = 0, repairs_ = 0, wired_types_ = 0;
+    uint64_t steps_ = 0, repairs_ = 0;
     BucketIndex index_;
     IdSet confirmed_, anchors_;
     std::unordered_map<uint64_t, Authority> moved_;
-    std::unordered_map<uint64_t, uint64_t> live_tags_;
+    ValueSteps value_steps_;
     SendQueue state_q_, live_q_;
-    std::vector<std::pair<Id, uint32_t>> releases_;
-    std::unordered_set<Hash128, Hash128Hash> known_by_node_, to_push_;
-    std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted_;
-    Assembly downloads_;
     ListCache lists_;
     StructureMarks structural_;
+    BucketSums held_sums_, owned_sums_;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;
-    std::vector<uint64_t> held_sums_ = std::vector<uint64_t>(kBuckets, 0), owned_sums_ = std::vector<uint64_t>(kBuckets, 0);
-    std::vector<uint8_t> held_dirty_ = std::vector<uint8_t>(kBuckets, 1), owned_dirty_ = std::vector<uint8_t>(kBuckets, 1);
-    TypeId t_auth_ = kNoType, t_live_ = kNoType, t_tr_ = kNoType, t_place_ = kNoType;
+    TypeId t_auth_ = kNoType, t_live_ = kNoType, t_place_ = kNoType;
     Writer scratch_;
 };
 

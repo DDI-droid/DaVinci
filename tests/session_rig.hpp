@@ -1,0 +1,219 @@
+// Shared by the session tests: a node with simulated iPads over in-memory links, and a device speaking raw frames.
+#pragma once
+#include <doctest/doctest.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <filesystem>
+
+#include "davinci/payloads.hpp"
+#include "davinci/save.hpp"
+#include "davinci/session.hpp"
+#include "davinci/sync_client.hpp"
+#include "davinci/sync_server.hpp"
+
+using namespace dv;
+using namespace dv::sync;
+
+namespace ss {
+struct Note {
+    float size;
+    uint32_t color;
+};
+struct Pic {
+    Hash128 image;
+};
+struct Outline {
+    Hash128 points;
+};
+struct Path {
+    uint32_t count;
+    float pts[1024];
+};
+} // namespace ss
+
+DV_FIELDS(ss::Note, size, color)
+DV_FIELDS(ss::Pic, image)
+DV_FIELDS(ss::Outline, points)
+DV_DELIVERY(ss::Outline, ::dv::Delivery::Pushed, points)
+DV_FIELDS(ss::Path, count, pts)
+
+namespace {
+
+struct TempDir {
+    std::string path;
+    TempDir() {
+        char tmpl[] = "/tmp/dvsession-XXXXXX";
+        path = mkdtemp(tmpl);
+    }
+    ~TempDir() { std::filesystem::remove_all(path); }
+};
+
+// A link that counts what it receives and can lose what it sends, like a connection dying mid-step.
+struct Stats {
+    std::atomic<uint64_t> received{0};
+    std::atomic<bool> lose_sends{false};
+};
+
+class TestLink : public sync::Link {
+public:
+    TestLink(std::unique_ptr<sync::Link> inner, std::shared_ptr<Stats> stats) : inner_(std::move(inner)), stats_(std::move(stats)) {}
+    bool send(const std::byte* p, size_t n) override { return stats_->lose_sends ? inner_->up() : inner_->send(p, n); }
+    void recv(std::vector<std::byte>& into) override {
+        size_t before = into.size();
+        inner_->recv(into);
+        stats_->received += into.size() - before;
+    }
+    bool up() const override { return inner_->up(); }
+    void close() override { inner_->close(); }
+    void on_arrival(std::function<void()> f) override { inner_->on_arrival(std::move(f)); }
+
+private:
+    std::unique_ptr<sync::Link> inner_;
+    std::shared_ptr<Stats> stats_;
+};
+
+void register_types(World& w) {
+    w.component<ss::Note>(Storage::Table);
+    w.component<ss::Pic>(Storage::Table);
+    w.component<ss::Outline>(Storage::Table);
+    w.component<ss::Path>(Storage::Table);
+}
+
+struct Device {
+    std::unique_ptr<World> world;
+    std::unique_ptr<Client> client;
+    std::shared_ptr<Stats> stats;
+};
+
+struct Rig {
+    Timing timing;
+    std::unique_ptr<World> node = World::create(0, size_t(1) << 30);
+    std::unique_ptr<Server> server;
+    std::vector<Device> ipads;
+
+    explicit Rig(int n, Timing t = {60, 2, 2}) : timing(t) {
+        server = std::make_unique<Server>(*node, 42, timing);
+        register_types(*node);
+        for (int i = 0; i < n; ++i) add();
+        run(6);
+    }
+    void add(std::string storage = {}) {
+        Device d;
+        d.world = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        d.client = std::make_unique<Client>(*d.world, 3000 + uint64_t(ipads.size()), timing, storage);
+        ipads.push_back(std::move(d));
+        connect(int(ipads.size()) - 1);
+    }
+    void connect(int i) {
+        auto [a, b] = loop_pair();
+        server->attach(std::move(a));
+        auto& d = ipads[size_t(i)];
+        d.stats = std::make_shared<Stats>();
+        d.client->connect(std::make_unique<TestLink>(std::move(b), d.stats));
+    }
+    void run(int rounds) {
+        for (int r = 0; r < rounds; ++r) {
+            node->step();
+            for (auto& d : ipads) d.world->step();
+        }
+    }
+    World& ip(int i) { return *ipads[size_t(i)].world; }
+    Client& cl(int i) { return *ipads[size_t(i)].client; }
+    Stats& stats(int i) { return *ipads[size_t(i)].stats; }
+    Id viewer(int i) { return server->viewer_of(cl(i).device()); }
+};
+
+// A device speaking raw frames, for what a real client never sends on purpose.
+struct RawDevice {
+    std::unique_ptr<sync::Link> link;
+    uint16_t device = 0;
+    uint64_t epoch = 0;
+
+    RawDevice(Server& server, World& node, uint64_t key) {
+        auto [a, b] = loop_pair();
+        server.attach(std::move(a));
+        link = std::move(b);
+        FrameWriter f;
+        f.begin(Msg::Hello);
+        f.w.u16(kProtocol);
+        f.w.u64(key);
+        f.w.u64(0);
+        f.w.u64(0);
+        f.w.u32(0);
+        f.w.u64(0);
+        f.w.u64(0);
+        f.end();
+        link->send(f.w.buf().data(), f.w.size());
+        node.step();
+        std::vector<std::byte> in;
+        link->recv(in);
+        each_frame(in, [&](Msg kind, Reader& r) {
+            if (kind != Msg::Welcome) return;
+            device = r.u16();
+            r.u64();
+            r.u64();
+            r.u64();
+            r.id();
+            r.u8();
+            r.u64();
+            epoch = r.u64();
+        });
+    }
+    void send(FrameWriter& f) { link->send(f.w.buf().data(), f.w.size()); }
+};
+
+void begin_batch(FrameWriter& f, uint64_t epoch, uint64_t seq) {
+    f.begin(Msg::WriteBegin);
+    f.w.u64(epoch);
+    f.w.u64(seq);
+    f.w.u64(0);
+    f.end();
+}
+
+void end_batch(FrameWriter& f) {
+    f.begin(Msg::WriteEnd);
+    f.end();
+}
+
+void create(FrameWriter& f, Id id) {
+    f.begin(Msg::Create);
+    f.w.id(id);
+    f.w.id(Id{});
+    f.w.u32(0);
+    f.end();
+}
+
+void set_note(FrameWriter& f, Id id, TypeId t, float size) {
+    ss::Note n{size, 1};
+    f.begin(Msg::Set);
+    f.w.id(id);
+    f.w.u32(t);
+    f.w.u32(0);
+    pack_value(f.w, &n, sizeof(n), 8);
+    f.end();
+}
+
+void live_note(FrameWriter& f, uint64_t epoch, uint64_t tag, Id id, TypeId t, float size) {
+    ss::Note n{size, 1};
+    f.begin(Msg::Live);
+    f.w.u64(epoch);
+    f.w.u64(tag);
+    f.w.id(id);
+    f.w.u32(0);
+    f.w.u32(1);
+    f.w.u32(t);
+    pack_value(f.w, &n, sizeof(n), 8);
+    f.end();
+}
+
+// Byte counts are taken without the hash backstop's summaries in between.
+const Timing kQuiet{60, 2, 100000};
+
+Status status_of(World& w, uint64_t req) {
+    auto r = w.result(req);
+    REQUIRE(r);
+    return r->status;
+}
+
+} // namespace

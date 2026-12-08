@@ -149,12 +149,16 @@ void store_outline(World& w, Id id, Stroke s, std::span<const Vec2> poly) {
     w.remove<Tail>(id);
     w.remove<LiveSync>(id);
     w.remove<Input>(id);
-    w.remove<PenBlocks>(id);
 }
 
+// The finished stroke keeps every pen sample, folded into one payload.
 void finish(World& w, Id id, std::span<const Vec3> points, const Stroke& s) {
     std::vector<Vec2> poly = freehand::outline(points, options(s.brush, true));
     store_outline(w, id, s, poly);
+    PenBlocks kept;
+    kept.earlier = w.payloads().put(points.data(), points.size_bytes(), w.step_number());
+    kept.earlier_count = points.size();
+    w.set(id, kept);
 }
 
 // A full list of blocks folds into one payload of every sealed sample, so a stroke can be any length.
@@ -189,7 +193,7 @@ void register_types(World& w) {
     w.component<Chunk>(Storage::Table);
     w.component<Tail>(Storage::Sparse, kTypeNoSave);
     w.component<Input>(Storage::Sparse, kTypeNoSync | kTypeNoSave | kTypeNoCopy);
-    w.component<PenBlocks>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
+    w.component<PenBlocks>(Storage::Sparse, kTypeNoCopy);
 }
 
 void install(World& w) {

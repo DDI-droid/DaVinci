@@ -215,6 +215,8 @@ public:
     uint64_t durable_step() const { return durable_.load(std::memory_order_acquire); }
     // Called by whatever saves the world, from any thread.
     void set_durable_step(uint64_t step) { durable_.store(step, std::memory_order_release); }
+    // How payloads of a type's field reach iPads; only the registry's owner, the node, changes it.
+    void set_delivery(TypeId t, std::string_view field, Delivery d);
 
     template <class T> TypeId type();
     template <class T> TypeId component(Storage storage, uint32_t flags = 0);

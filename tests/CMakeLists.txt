@@ -8,6 +8,7 @@ add_executable(dv_tests
   sync_test.cpp
   sync_requests_test.cpp
   session_test.cpp
+  session_faults_test.cpp
   store_test.cpp
   world_test.cpp
 )

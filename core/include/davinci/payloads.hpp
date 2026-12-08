@@ -27,6 +27,19 @@ template <class F> void for_each_hash_in(const TypeInfo& t, const void* value, F
     }
 }
 
+// Calls f(hash, delivery) for each non-empty Hash128 field of a value of type t.
+template <class F> void for_each_payload(const TypeInfo& t, const void* value, F&& f) {
+    const std::byte* v = static_cast<const std::byte*>(value);
+    for (const FieldInfo& fi : t.fields) {
+        if (fi.kind != Scalar::Hash128) continue;
+        for (uint32_t k = 0; k < fi.count; ++k) {
+            Hash128 h;
+            std::memcpy(&h, v + fi.offset + k * sizeof(Hash128), sizeof(h));
+            if (h) f(h, fi.delivery);
+        }
+    }
+}
+
 // Calls f(hash) for each non-empty Hash128 field of id's component t.
 template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
     if (t >= s.type_count()) return;

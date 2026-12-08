@@ -158,6 +158,33 @@ Done (sync rebuild stage 1, the reliable session, 2026-12-08; doc rev 151, Time 
   extends one the receiver holds goes as its new bytes.
 - Registry entries a returning device already holds in this run are not resent.
 
+Done (review of c22bd79, 2026-12-08; doc rev 153):
+- An iPad's own deletes stand: the node never sends a device the elements it made unless it holds nothing; a
+  device's deleted ids are never re-created from a peer; the merged outbox keeps every delete.
+- Welcome resumes numbering from what the node applied (batches and messages) and acknowledges what is on disk;
+  per-device counts live in memory, so a replaced link's last batch is counted before the new Hello is answered.
+- Peer input is checked before it reaches the store: id counters (zero, deleted, past a window), chunk sizes,
+  payload sizes, hashes, truncated values.
+- The node's messages use the same MessageLog as the iPad's; numbering resumes past what the iPad applied after a
+  node crash. The iPad acknowledges node messages, and saves its step cursor, only once its world has them on disk.
+- Races fixed: the session writer's starting mark, and link callbacks that outlive the server.
+- Lanes are real: input and messages first within budgets; live newest-only and dropped while a link has not
+  drained; payload chunks only into drained capacity, payloads in turns. Structure, whole elements, snapshots and
+  catch-ups go through the frame budget (the join is streamed under it).
+- Value steps are compared per component.
+- Payload delivery is a per-field registry setting (pushed, on request, pulled when drawn), declared by the type,
+  changeable on the node, sent to iPads and saved. Ink outlines are pushed; pen samples are on request, synced and
+  saved on the node, and kept on finished strokes (folded into one payload).
+- Transient is gone: presence is LiveSync + NotSaved + the library's Presence, which the board's home takes back
+  and deletes once its owner disconnects; a take or move of an absent owner's element completes from the node's copy.
+- StepRate and SyncRules are read from the root (framework `Root`); live intervals follow it on both ends.
+- Shared code: live frames, live gaps, payload prefix, resume and serve, the hash backstop, one tree walk for
+  snapshot and catch-up. Every size is a Timing setting. Client state is in named structs.
+
+Still open from the doc (not built yet): the stroke's single `samples` hash, its encoding by measurement and
+append-to-stroke streaming (ink stage); additive per-viewer cell hashes (M5); move deadlines and request base
+versions (stage 2); Timing as replicated root settings (waits on the policies decision).
+
 Next sync stages:
 - Stage 2: the ownership state machine (item 2 below) with move deadlines, group moves, base versions and
   deadlines on requests, stale writes merged per component under the LiveSync policy, ownership modes as policies.

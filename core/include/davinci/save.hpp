@@ -10,7 +10,7 @@
 // The board on disk: periodic snapshots plus a per-step journal, which is also the history agents read.
 namespace dv::save {
 
-// Elements carrying this are not saved (scratch data); Transient elements are never saved either.
+// Elements carrying this are not saved, such as scratch data and presence.
 struct NotSaved {};
 
 struct Config {
@@ -73,9 +73,10 @@ private:
     Config cfg_;
     uint64_t journal_step_ = 0, last_sync_ = 0;
     size_t types_written_ = 0;
+    uint64_t revision_written_ = 0;
     std::vector<uint64_t> saved_next_;
     sync::IdSet unsaved_;
-    TypeId t_transient_ = kNoType, t_notsaved_ = kNoType;
+    TypeId t_notsaved_ = kNoType;
     std::unordered_set<Hash128, Hash128Hash> stored_;
     uint64_t hook_ = 0;
     std::unique_ptr<Disk> disk_;

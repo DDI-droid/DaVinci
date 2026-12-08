@@ -224,6 +224,25 @@ Store* Store::create(Arena* a, uint16_t device, RecordIndex index) {
 }
 
 // The same name with a layout already registered returns that type; a new layout becomes the next version.
+void Store::set_delivery(TypeId t, std::string_view field, Delivery d) {
+    if (t >= types.n) return;
+    for (FieldInfo& f : types[t].fields)
+        if (f.name.view() == field && f.kind == Scalar::Hash128 && f.delivery != d) {
+            f.delivery = d;
+            types[t].revision = ++registry_revision;
+        }
+}
+
+void Store::adopt_deliveries(TypeId t, const TypeDesc& d) {
+    if (t >= types.n) return;
+    for (FieldInfo& f : types[t].fields)
+        for (const FieldDesc& g : d.fields)
+            if (g.name == f.name.view() && f.delivery != g.delivery) {
+                f.delivery = g.delivery;
+                types[t].revision = ++registry_revision;
+            }
+}
+
 TypeId Store::register_type(const TypeDesc& desc) {
     uint64_t h = XXH3_64bits(desc.name.data(), desc.name.size());
     uint64_t lh = layout_hash(desc);
@@ -245,7 +264,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
     ti.flags = d.flags | (d.size == 0 ? uint32_t(kTypeTag) : 0u);
     ti.storage = d.storage;
     ti.layout_hash = lh;
-    for (const FieldDesc& f : d.fields) ti.fields.push(arena, FieldInfo{Str::make(arena, f.name), f.offset, f.size, f.count, f.kind});
+    for (const FieldDesc& f : d.fields) ti.fields.push(arena, FieldInfo{Str::make(arena, f.name), f.offset, f.size, f.count, f.kind, f.delivery});
     if (d.defaults.size() == d.size)
         for (std::byte b : d.defaults) ti.defaults.push(arena, b);
     if (d.storage == Storage::Sparse) {

@@ -20,12 +20,25 @@ void register_framework(World& w) {
     w.component<Audience>(Storage::Sparse, kTypeNoSync);
     w.component<OverrideOf>(Storage::Sparse, kTypeNoSync);
     w.component<LiveSync>(Storage::Sparse);
-    w.component<Transient>(Storage::Sparse, kTypeNoSave);
     w.component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<WriteResult>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<BoardJoined>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<StepRate>(Storage::Sparse);
     w.component<SyncRules>(Storage::Sparse);
+    w.component<Root>(Storage::Sparse);
+}
+
+Id root(World& w) {
+    Id found;
+    w.query<const Root>().each([&](Id id, const Root&) {
+        if (!found) found = id;
+    });
+    return found;
+}
+
+float steps_per_second(World& w, float fallback) {
+    const StepRate* r = root_setting<StepRate>(w);
+    return r && r->hz > 0 ? r->hz : fallback;
 }
 
 Hash128 sorted_list(World& w, std::vector<uint64_t> values) {
@@ -136,7 +149,7 @@ std::pair<std::unique_ptr<Link>, std::unique_ptr<Link>> loop_pair() {
 }
 
 // Values in an older layout go out in the newest one, so every copy encodes and hashes alike.
-void encode_element(World& w, Id id, Id override_el, Writer& out) {
+void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_run) {
     out.id(id);
     out.id(w.parent(id));
     const Store& s = w.store();
@@ -159,11 +172,11 @@ void encode_element(World& w, Id id, Id override_el, Writer& out) {
     out.u32(uint32_t(parts.size()));
     for (const Part& p : parts) {
         out.u32(p.wire);
-        pack_value(out, p.value, p.size);
+        pack_value(out, p.value, p.size, zero_run);
     }
 }
 
-void encode_placement(World& w, Id id, Writer& out) {
+void encode_placement(World& w, Id id, Writer& out, size_t zero_run) {
     out.id(id);
     out.id(w.parent(id));
     const Store& s = w.store();
@@ -172,12 +185,34 @@ void encode_placement(World& w, Id id, Writer& out) {
     out.u32(v ? 1 : 0);
     if (!v) return;
     out.u32(s.to_wire(t));
-    pack_value(out, v, s.meta[t].size);
+    pack_value(out, v, s.meta[t].size, zero_run);
 }
 
+// Over plain values in the newest layout, so how values are packed for the wire never changes a hash.
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
     scratch.clear();
-    encode_element(w, id, override_el, scratch);
+    scratch.id(id);
+    scratch.id(w.parent(id));
+    const Store& s = w.store();
+    std::vector<std::pair<TypeId, size_t>> parts;
+    std::deque<std::vector<std::byte>> converted;
+    std::vector<const void*> values;
+    each_component(w, id, override_el, [&](TypeId t, const void* v, size_t size) {
+        if (s.type(t).next_version != kNoType)
+            if (TypeId to = upgrade(s, t, v, converted.emplace_back()); to != kNoType) {
+                t = to;
+                size = s.meta[to].size;
+            }
+        parts.push_back({s.to_wire(t), size});
+        values.push_back(v);
+    });
+    std::vector<size_t> order(parts.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return parts[a].first < parts[b].first; });
+    for (size_t i : order) {
+        scratch.u32(parts[i].first);
+        scratch.raw(values[i], parts[i].second);
+    }
     return XXH3_64bits(scratch.buf().data(), scratch.size());
 }
 
@@ -185,7 +220,7 @@ Id apply_element(World& w, Reader& r) {
     Store& s = w.store();
     Id id = r.id(), parent = r.id();
     uint32_t n = r.u32();
-    if (r.failed() || !id) return Id{};
+    if (r.failed() || !id.counter()) return Id{};
     if (!s.alive(id)) s.create_with_id(id, Id{});
     if (s.parent(id) != parent) s.set_parent(id, s.alive(parent) ? parent : Id{});
     std::vector<TypeId> present;
@@ -261,6 +296,7 @@ void write_typedef(const Store& s, TypeId t, Writer& w) {
         w.u32(f.size);
         w.u32(f.count);
         w.u8(uint8_t(f.kind));
+        w.u8(uint8_t(f.delivery));
     }
     w.bytes(ti.defaults.data, ti.defaults.n);
 }
@@ -317,6 +353,7 @@ TypeDesc read_typedef(Reader& r, TypeId& id) {
         f.size = r.u32();
         f.count = r.u32();
         f.kind = Scalar(r.u8());
+        f.delivery = Delivery(r.u8());
         d.fields.push_back(std::move(f));
     }
     auto [p, size] = r.bytes();

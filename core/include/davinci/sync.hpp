@@ -12,14 +12,14 @@
 // What the node and the iPads exchange to keep one board consistent. The node is the hub: iPads talk only to it.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 3;
+constexpr uint16_t kProtocol = 4;
 
 // Ids the node gives writes that arrived under an old authority number; their answers come back as WriteResult events.
 constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {
     Hello = 1,      // iPad: protocol, lasting device key, last run id, step it has every change through, capabilities, last node message applied, registry entries held
-    Welcome,        // node: device number, run id, board id, step, viewer element, catch-up flag, next counter, batch and message acknowledged, session epoch, batch applied
+    Welcome,        // node: device number, run id, board id, step, viewer element, catch-up flag, next counter, session epoch, batches and messages applied, then on disk
     TypeDef,        // node: one registry entry, in id order
     StepBegin,      // node: step number; what follows up to StepEnd is that step's changes
     Create,         // element: id, parent, components
@@ -40,7 +40,6 @@ enum class Msg : uint8_t {
     GroupHashes,    // group, 256 bucket hashes
     WantBuckets,    // bucket numbers
     BucketData,     // bucket, elements (authoritative content of that bucket from the sender)
-    Resend,         // id: send me this element as you own it
     Joined,         // node: snapshot or catch-up done, live from this step
     BlobWant,       // content hash, a base the asker holds, offset to resume from
     BlobChunk,      // content hash, base, part size, offset, bytes
@@ -61,6 +60,8 @@ public:
     virtual int fd() const { return -1; }
     // Called after data arrives, on the sending side's thread; only for links without a descriptor.
     virtual void on_arrival(std::function<void()>) {}
+    // Bytes accepted by send that have not reached the network yet.
+    virtual size_t unsent() const { return 0; }
 };
 
 // Two connected in-process links, for tests and for an iPad simulator on the node.
@@ -206,9 +207,9 @@ template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
     }
 }
 
-void encode_element(World& w, Id id, Id override_el, Writer& out);
+void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_run);
 // The element with only its placement, for a hidden ancestor a device needs to place its own elements.
-void encode_placement(World& w, Id id, Writer& out);
+void encode_placement(World& w, Id id, Writer& out, size_t zero_run);
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch);
 // Reads one element as encode_element wrote it and makes the local copy match it exactly. Returns its id.
 Id apply_element(World& w, Reader& r);

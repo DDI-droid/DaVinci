@@ -21,10 +21,14 @@ enum TypeFlag : uint32_t {
     kTypeDead = 32,
 };
 
+// How a payload field's payload reaches iPads: pulled when drawn, pushed to holders that cannot have it, or on request.
+enum class Delivery : uint8_t { Pulled = 0, Pushed = 1, OnRequest = 2 };
+
 struct FieldInfo {
     Str name;
     uint32_t offset = 0, size = 0, count = 1;
     Scalar kind = Scalar::Bytes;
+    Delivery delivery = Delivery::Pulled;
 };
 
 struct TypeInfo {
@@ -37,12 +41,15 @@ struct TypeInfo {
     Vec<FieldInfo> fields;
     Vec<std::byte> defaults;
     TypeId next_version = kNoType;
+    // The registry revision of the last change to this entry that is not a new layout.
+    uint64_t revision = 0;
 };
 
 struct FieldDesc {
     std::string name;
     uint32_t offset = 0, size = 0, count = 1;
     Scalar kind = Scalar::Bytes;
+    Delivery delivery = Delivery::Pulled;
 };
 
 struct TypeDesc {
@@ -239,6 +246,11 @@ struct Store {
     TypeId find_type(std::string_view name) const;
     const TypeInfo& type(TypeId t) const { return types[t]; }
     size_t type_count() const { return types.n; }
+    // Sets how payloads of a type's field are delivered; the registry revision rises so peers and the saver hear of it.
+    void set_delivery(TypeId t, std::string_view field, Delivery d);
+    // Takes the field deliveries of an entry the registry owner sent.
+    void adopt_deliveries(TypeId t, const TypeDesc& d);
+    uint64_t registry_revision = 0;
     TypeId latest_version(TypeId t) const {
         while (t < types.n && types[t].next_version != kNoType) t = types[t].next_version;
         return t;
@@ -265,6 +277,7 @@ struct Store {
     }
     // The next counter of each device, for saving; restoring only ever raises them.
     void set_next_counter(uint16_t device, uint64_t next);
+    uint64_t next_counter(uint16_t device) const { return device < devices.n ? devices[device].next_counter : 1; }
 
     // Record pointers stay valid until the next element is created or deleted.
     DV_INLINE Loc* loc(Id id) const {
@@ -463,6 +476,8 @@ template <class T> TypeDesc describe(std::string name = {}, Storage storage = St
         } sink;
         sink.out = &d.fields;
         Reflect<T>::fields(sink, "", 0);
+        for (FieldDesc& f : d.fields)
+            if (int mode = Deliveries<T>::of(f.name); mode >= 0 && f.kind == Scalar::Hash128) f.delivery = Delivery(mode);
         if constexpr (!Reflect<T>::tag && std::is_default_constructible_v<T>) {
             T v{};
             d.defaults.resize(sizeof(T));

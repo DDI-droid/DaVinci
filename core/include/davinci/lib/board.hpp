@@ -23,8 +23,11 @@ WorldPlacement compose(const WorldPlacement& parent, const Placement& local);
 
 namespace board {
 
-// The board's root element.
-struct Root {};
+// Presence, such as another user's pen: the board's home deletes it once its owner disconnects.
+struct Presence {};
+
+// Makes id presence: synced live every step, never saved, gone when its owner disconnects.
+void presence(World& w, Id id);
 
 // The library on one device: its systems, its default observers and the world placements it keeps current.
 class Library {
@@ -55,5 +58,5 @@ private:
 } // namespace dv
 
 DV_FIELDS(dv::WorldPlacement, pos, rot, scale, layer, bmin, bmax)
-DV_TAG(dv::board::Root)
-DV_SPARSE(dv::board::Root)
+DV_TAG(dv::board::Presence)
+DV_SPARSE(dv::board::Presence)

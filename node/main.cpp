@@ -104,7 +104,6 @@ int main(int argc, char** argv) {
         while (auto link = listener->accept()) server.attach(std::move(link));
         world->step();
         float hz = std::max(1.0f, rate());
-        server.set_steps_per_second(hz);
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));
         auto now = std::chrono::steady_clock::now();
         if (next < now) next = now;

@@ -1,5 +1,7 @@
 #include "davinci/lib/board.hpp"
 
+#include "davinci/save.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
@@ -41,7 +43,7 @@ namespace board {
 
 namespace {
 
-const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"};
+const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.presence"};
 const char* const kObservers[] = {"dv.parent_gone", "dv.ink.recover"};
 
 // Deletes a still-orphaned child this device owns, with its owned descendants; others' children hear of it from their parent.
@@ -54,7 +56,35 @@ void delete_owned(World& w, Id child) {
     for (size_t i = order.size(); i-- > 0;) w.destroy(order[i]);
 }
 
+// On the board's home: presence whose owner has disconnected is taken back, then deleted.
+void clear_presence(World& w, std::unordered_set<uint64_t>& asked) {
+    if (w.device() != kNodeDevice) return;
+    std::unordered_map<uint16_t, bool> online;
+    w.query<const Connection>().each([&](Id, const Connection& c) { online[c.device] = c.connected; });
+    auto away = [&](uint16_t d) {
+        auto it = online.find(d);
+        return it != online.end() && !it->second;
+    };
+    std::vector<Id> gone, take;
+    w.query<const Presence>().each([&](Id id, const Presence&) {
+        uint16_t owner = authority_of(w, id).device;
+        if (owner == kNodeDevice && away(id.device())) gone.push_back(id);
+        else if (owner != kNodeDevice && away(owner) && asked.insert(id.v).second) take.push_back(id);
+    });
+    for (Id id : take) w.take(id);
+    for (Id id : gone) {
+        asked.erase(id.v);
+        w.destroy(id);
+    }
+}
+
 } // namespace
+
+void presence(World& w, Id id) {
+    w.add<Presence>(id);
+    w.add<save::NotSaved>(id);
+    live_sync(w, id, steps_per_second(w));
+}
 
 Library::Library(World& w) : w_(w) {}
 
@@ -67,7 +97,8 @@ void Library::bind_types() {
 Id Library::open() {
     register_framework(w_);
     w_.component<WorldPlacement>(Storage::Table, kTypeNoSync | kTypeNoSave);
-    w_.component<Root>(Storage::Sparse);
+    w_.component<Presence>(Storage::Sparse);
+    w_.component<save::NotSaved>(Storage::Sparse, kTypeNoSave);
     ink::register_types(w_);
     text::register_types(w_);
     image::register_types(w_);
@@ -76,7 +107,7 @@ Id Library::open() {
     life::register_types(w_);
     bind_types();
 
-    w_.query<const Root>().each([&](Id id, const Root&) { root_ = id; });
+    root_ = dv::root(w_);
     if (!root_ && !w_.follows_registry()) {
         root_ = w_.create();
         w_.add<Root>(root_);
@@ -85,6 +116,7 @@ Id Library::open() {
     }
     if (w_.has_system("dv.lifetime")) return root_;
 
+    w_.system("dv.presence", [asked = std::make_shared<std::unordered_set<uint64_t>>()](World& w) { clear_presence(w, *asked); });
     w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_owned(w, child); });
     w_.on<BoardJoined>("dv.ink.recover", [](World& w, Id, const BoardJoined&) { ink::recover(w); });
     w_.system("dv.lifetime", [](World& w) {

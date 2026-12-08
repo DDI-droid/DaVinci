@@ -193,7 +193,7 @@ TEST_CASE("save: presence and scratch elements are never saved") {
     {
         save::Saver saver(*w, dir.path, 1);
         pen = w->create();
-        w->add<Transient>(pen);
+        w->add<save::NotSaved>(pen);
         w->set(pen, t::Pos{5, 5});
         scratch = w->create();
         w->set(scratch, t::Pos{6, 6});
@@ -383,7 +383,8 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     const ink::Stroke* st = l.world->get<ink::Stroke>(s);
     REQUIRE(st);
     CHECK(st->complete == 1);
-    CHECK(!l.world->has<ink::PenBlocks>(s));
+    REQUIRE(l.world->has<ink::PenBlocks>(s));
+    CHECK(l.world->get<ink::PenBlocks>(s)->earlier_count == ink::kBlock);
     Id expect = ink::create(*l.world, std::span<const Vec3>(pts.data(), ink::kBlock), ink::Brush{});
     CHECK(st->outline == l.world->get<ink::Stroke>(expect)->outline);
 }

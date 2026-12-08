@@ -21,7 +21,7 @@ namespace {
 
 constexpr uint32_t kSnapMagic = 0x31535644;
 constexpr uint32_t kJournalMagic = 0x314A5644;
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 
 std::string snap_path(const std::string& dir, uint64_t step) {
     char name[64];
@@ -340,7 +340,10 @@ Loaded load_until(const std::string& dir, uint64_t until, size_t reserve, Record
     Store& s = world->store();
     std::string error;
     auto add_type = [&](TypeId id, const TypeDesc& d) {
-        if (s.register_type(d) == id) return true;
+        if (s.register_type(d) == id) {
+            s.adopt_deliveries(id, d);
+            return true;
+        }
         error = "type " + d.name + " does not land on its saved number";
         return false;
     };
@@ -711,7 +714,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r) {
             Id id = s.tables[ti].ids[r];
-            if (s.has(id, t_transient_) || s.has(id, t_notsaved_)) unsaved_.set(id, true);
+            if (s.has(id, t_notsaved_)) unsaved_.set(id, true);
         }
     journal_step_ = last_sync_ = s.step;
     disk_->dir = dir_;
@@ -723,6 +726,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     // A history that does not reach this world's step exactly (none yet, or a gap) starts again from a snapshot of it.
     if (snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
         types_written_ = s.type_count();
+        revision_written_ = s.registry_revision;
         std::vector<Hash128> refs;
         if (!write_snapshot(s, dir_, board_, s.step, [this](Id id) { return saved_element(id); }, refs)) disk_->fail("cannot write a snapshot", errno);
         for (Hash128 h : refs) store_payload(h);
@@ -774,7 +778,6 @@ bool Saver::saving() const { return !disk_->halted(); }
 
 // Presence and NotSaved are found again each step, since an iPad binds them only once it joins.
 void Saver::bind_types() {
-    t_transient_ = w_.type<Transient>();
     t_notsaved_ = w_.type<save::NotSaved>();
 }
 
@@ -824,9 +827,13 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     uint64_t label = s.step + 1;
     Writer rec;
     rec.u64(label);
-    rec.u32(uint32_t(s.type_count() - types_written_));
-    for (TypeId t = TypeId(types_written_); t < s.type_count(); ++t) sync::write_typedef(s, t, rec);
+    std::vector<TypeId> types;
+    for (TypeId t = 0; t < s.type_count(); ++t)
+        if (t >= types_written_ || s.type(t).revision > revision_written_) types.push_back(t);
+    rec.u32(uint32_t(types.size()));
+    for (TypeId t : types) sync::write_typedef(s, t, rec);
     types_written_ = s.type_count();
+    revision_written_ = s.registry_revision;
 
     size_t ncounters_at = rec.mark_u32();
     uint32_t ncounters = 0;
@@ -843,7 +850,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
 
     size_t nops_at = rec.mark_u32();
     uint32_t nops = 0;
-    auto unsaved_now = [&](Id id) { return s.has(id, t_transient_) || s.has(id, t_notsaved_); };
+    auto unsaved_now = [&](Id id) { return s.has(id, t_notsaved_); };
     auto write_create = [&](Id id, Id parent, Author a, const std::vector<TypeId>& types) {
         rec.u8(uint8_t(Op::Create));
         rec.id(id);
@@ -877,7 +884,7 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
             break;
         case Op::Add:
         case Op::Remove:
-            if (op.type == t_transient_ || op.type == t_notsaved_) {
+            if (op.type == t_notsaved_) {
                 bool now = s.alive(id) && unsaved_now(id);
                 if (now && !was_unsaved) {
                     unsaved_.set(id, true);

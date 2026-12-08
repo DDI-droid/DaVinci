@@ -61,7 +61,7 @@ struct Input {
 
 constexpr uint32_t kBlocks = 64;
 
-// Sealed pen samples, local to the drawing device and saved; a full block list folds into `earlier`, one payload.
+// Sealed pen samples, saved with the board; viewers get their payloads only on request. A full list folds into `earlier`.
 struct PenBlocks {
     Hash128 earlier;
     uint64_t earlier_count = 0;
@@ -90,10 +90,12 @@ std::vector<Vec2> outline(World& w, Id stroke);
 
 DV_FIELDS(dv::ink::Brush, size, thinning, smoothing, streamline, color, simulate_pressure, pad)
 DV_FIELDS(dv::ink::Stroke, outline, noutline, complete, brush)
+DV_DELIVERY(dv::ink::Stroke, ::dv::Delivery::Pushed, outline)
 DV_FIELDS(dv::ink::Chunk, side, index, count, pad, pts)
 DV_FIELDS(dv::ink::Tail, left, right, split, count, pts)
 DV_SPARSE(dv::ink::Tail)
 DV_FIELDS(dv::ink::Input, count, ending, shaped, reported, shaped_step, pts)
 DV_SPARSE(dv::ink::Input)
 DV_FIELDS(dv::ink::PenBlocks, earlier, earlier_count, count, pad, blocks)
+DV_DELIVERY(dv::ink::PenBlocks, ::dv::Delivery::OnRequest, earlier, blocks)
 DV_SPARSE(dv::ink::PenBlocks)

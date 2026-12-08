@@ -71,6 +71,10 @@ public:
         }
     }
     bool up() const override { return open_; }
+    size_t unsent() const override {
+        std::lock_guard<std::mutex> g(send_mu_);
+        return pending_.size() - head_;
+    }
     void close() override {
         std::lock_guard<std::mutex> g(send_mu_);
         shut_locked();
@@ -105,7 +109,7 @@ private:
 
     const int fd_;
     std::atomic<bool> open_{true};
-    std::mutex send_mu_;
+    mutable std::mutex send_mu_;
     std::vector<std::byte> pending_;
     size_t head_ = 0;
 };

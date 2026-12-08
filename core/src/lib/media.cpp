@@ -96,11 +96,7 @@ namespace dv::video {
 
 namespace {
 
-double steps_per_second(World& w) {
-    float hz = 0;
-    w.query<const StepRate>().each([&](Id, const StepRate& r) { hz = r.hz; });
-    return hz > 0 ? hz : 60;
-}
+double step_rate(World& w) { return dv::steps_per_second(w); }
 
 } // namespace
 
@@ -109,7 +105,7 @@ void register_types(World& w) { w.component<Video>(Storage::Table); }
 void install(World& w) {
     if (w.has_system("dv.video.clock")) return;
     w.system("dv.video.clock", [](World& w) {
-        double hz = steps_per_second(w);
+        double hz = step_rate(w);
         std::vector<Id> due;
         w.query<const Video>().each([&](Id id, const Video& v) {
             if (!v.playing || authority_of(w, id).device != w.device()) return;
@@ -136,7 +132,7 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
     Video v;
     v.source = w.payloads().put(data, n, w.step_number());
     v.anchor_step = w.board_step();
-    v.anchor_hz = float(steps_per_second(w));
+    v.anchor_hz = float(step_rate(w));
     w.set(id, v);
     return id;
 }
@@ -145,7 +141,7 @@ double position(World& w, Id id) {
     const Video* v = w.get<Video>(id);
     if (!v) return 0;
     if (!v->playing) return v->anchor_position;
-    double hz = v->anchor_hz > 0 ? v->anchor_hz : steps_per_second(w);
+    double hz = v->anchor_hz > 0 ? v->anchor_hz : step_rate(w);
     return v->anchor_position + double(int64_t(w.board_step() - v->anchor_step)) * v->rate / hz;
 }
 
@@ -155,7 +151,7 @@ void play(World& w, Id id, bool on) {
     Video v = *cur;
     v.anchor_position = position(w, id);
     v.anchor_step = w.board_step();
-    v.anchor_hz = float(steps_per_second(w));
+    v.anchor_hz = float(step_rate(w));
     v.playing = on;
     w.set(id, v);
 }
@@ -166,7 +162,7 @@ void seek(World& w, Id id, double seconds) {
     Video v = *cur;
     v.anchor_position = seconds;
     v.anchor_step = w.board_step();
-    v.anchor_hz = float(steps_per_second(w));
+    v.anchor_hz = float(step_rate(w));
     w.set(id, v);
 }
 

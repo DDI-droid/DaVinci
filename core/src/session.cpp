@@ -6,8 +6,6 @@ namespace dv::sync {
 
 namespace {
 
-constexpr size_t kMinZeros = 8;
-
 size_t var_len(uint64_t v) {
     size_t n = 1;
     while (v >= 0x80) {
@@ -17,8 +15,8 @@ size_t var_len(uint64_t v) {
     return n;
 }
 
-// Calls f(literal, length, zeros) for each literal run and the zero run after it; short zero runs stay literal.
-template <class F> void each_run(const std::byte* v, size_t n, F&& f) {
+// Calls f(literal, length, zeros) for each literal run and the zero run after it; shorter zero runs stay literal.
+template <class F> void each_run(const std::byte* v, size_t n, size_t min_zeros, F&& f) {
     size_t i = 0;
     while (i < n) {
         size_t j = i, zero_at = n, zeros = 0;
@@ -29,7 +27,7 @@ template <class F> void each_run(const std::byte* v, size_t n, F&& f) {
             }
             size_t k = j;
             while (k < n && v[k] == std::byte{0}) ++k;
-            if (k - j >= kMinZeros || k == n) {
+            if (k - j >= min_zeros || k == n) {
                 zero_at = j;
                 zeros = k - j;
                 break;
@@ -67,43 +65,63 @@ void Lanes::drop_live(Id id) {
 }
 
 void Lanes::transfer(Hash128 h, std::shared_ptr<const std::vector<std::byte>> data, Hash128 base, size_t skip, uint64_t offset) {
-    if (sending(h) || !data || skip > data->size()) return;
+    if (!data || skip > data->size()) return;
+    if (std::any_of(bulk_.begin(), bulk_.end(), [&](const Transfer& t) { return t.hash == h; })) return;
     bulk_.push_back(Transfer{h, base, std::move(data), skip, offset});
 }
 
-bool Lanes::sending(Hash128 h) const {
-    return std::any_of(bulk_.begin(), bulk_.end(), [&](const Transfer& t) { return t.hash == h; });
+void Lanes::drain(Queue& q, size_t budget) {
+    if (q.open.w.size()) {
+        q.units.push_back(std::move(q.open.w.buf()));
+        q.open.w.clear();
+    }
+    size_t used = 0;
+    while (!q.units.empty() && (used < budget || !used)) {
+        auto& u = q.units.front();
+        used += u.size();
+        buf_.insert(buf_.end(), u.begin(), u.end());
+        q.units.pop_front();
+    }
 }
 
-bool Lanes::flush(Link& link, size_t bulk_budget) {
+size_t Lanes::chunk(Transfer& t, size_t max) {
+    uint64_t part = t.data->size() - t.skip;
+    uint64_t n = std::min<uint64_t>(max, part - std::min(part, t.offset));
+    FrameWriter f;
+    f.begin(Msg::BlobChunk);
+    f.w.u64(t.hash.lo);
+    f.w.u64(t.hash.hi);
+    f.w.u64(t.base.lo);
+    f.w.u64(t.base.hi);
+    f.w.u64(part);
+    f.w.u64(t.offset);
+    f.w.bytes(t.data->data() + t.skip + t.offset, size_t(n));
+    f.end();
+    buf_.insert(buf_.end(), f.w.buf().begin(), f.w.buf().end());
+    t.offset += n;
+    return size_t(n) + 1;
+}
+
+bool Lanes::flush(Link& link, const Timing& t) {
     buf_.clear();
-    for (FrameWriter* f : {&input, &out}) {
-        buf_.insert(buf_.end(), f->w.buf().begin(), f->w.buf().end());
-        f->w.clear();
-    }
-    for (auto& frame : live_) buf_.insert(buf_.end(), frame.begin(), frame.end());
+    drain(input_, t.input_budget);
+    drain(messages_, t.message_budget);
+    size_t unsent = link.unsent();
+    size_t live_used = 0;
+    if (!unsent)
+        for (auto& frame : live_)
+            if (!frame.empty() && live_used + frame.size() <= t.live_budget) {
+                live_used += frame.size();
+                buf_.insert(buf_.end(), frame.begin(), frame.end());
+            }
     live_.clear();
     live_at_.clear();
-    size_t used = 0;
-    FrameWriter chunk;
-    while (!bulk_.empty() && (used < bulk_budget || !used)) {
-        Transfer& t = bulk_.front();
-        uint64_t part = t.data->size() - t.skip;
-        uint64_t n = std::min<uint64_t>(kChunk, part - std::min(part, t.offset));
-        chunk.w.clear();
-        chunk.begin(Msg::BlobChunk);
-        chunk.w.u64(t.hash.lo);
-        chunk.w.u64(t.hash.hi);
-        chunk.w.u64(t.base.lo);
-        chunk.w.u64(t.base.hi);
-        chunk.w.u64(part);
-        chunk.w.u64(t.offset);
-        chunk.w.bytes(t.data->data() + t.skip + t.offset, size_t(n));
-        chunk.end();
-        buf_.insert(buf_.end(), chunk.w.buf().begin(), chunk.w.buf().end());
-        used += size_t(n) + 1;
-        t.offset += n;
-        if (t.offset >= part) bulk_.pop_front();
+    size_t room = t.bulk_budget > unsent ? t.bulk_budget - unsent : 0;
+    while (!bulk_.empty() && room) {
+        Transfer next = std::move(bulk_.front());
+        bulk_.pop_front();
+        room -= std::min(room, chunk(next, std::min(room, std::max<size_t>(1, t.chunk_bytes))));
+        if (next.offset < next.data->size() - next.skip) bulk_.push_back(std::move(next));
     }
     if (buf_.empty()) return link.up();
     sent_ += buf_.size();
@@ -111,28 +129,54 @@ bool Lanes::flush(Link& link, size_t bulk_budget) {
 }
 
 void Lanes::clear() {
-    input.w.clear();
-    out.w.clear();
+    for (Queue* q : {&input_, &messages_}) {
+        q->open.w.clear();
+        q->units.clear();
+    }
     live_.clear();
     live_at_.clear();
     bulk_.clear();
 }
 
-bool Assembly::add(Reader& r, Payloads& store, uint64_t step, Hash128& done) {
+bool ValueSteps::live(Id id, TypeId t, uint64_t step) {
+    auto& held = steps_[id.v];
+    for (auto& [type, at] : held)
+        if (type == t) {
+            if (step < at) return false;
+            at = step;
+            return true;
+        }
+    held.push_back({t, step});
+    return true;
+}
+
+bool ValueSteps::state(Id id, TypeId t, uint64_t step) {
+    auto it = steps_.find(id.v);
+    if (it == steps_.end()) return true;
+    for (auto& [type, at] : it->second)
+        if (type == t) {
+            if (step < at) return false;
+            at = step;
+        }
+    return true;
+}
+
+bool Assembly::add(Reader& r, Payloads& store, uint64_t step, const Timing& t, Hash128& done) {
     Hash128 h{r.u64(), r.u64()}, base{r.u64(), r.u64()};
     uint64_t size = r.u64(), offset = r.u64();
     auto [p, n] = r.bytes();
-    if (r.failed() || !h) return false;
+    if (r.failed() || !h || size > t.max_payload || n > std::max<size_t>(1, t.chunk_bytes) || offset > size || n > size - offset) return false;
     Part& part = parts_[h];
-    if (offset == 0) part = Part{base, size, {}};
+    if (offset == 0) part = Part{base, size, step, {}};
     else if (part.base != base || part.size != size || offset != part.bytes.size()) return false;
     part.bytes.insert(part.bytes.end(), p, p + n);
+    part.touched = step;
     if (part.bytes.size() < size) return false;
     std::vector<std::byte> full;
-    bool ok = part.bytes.size() == size;
-    if (ok && base) {
+    bool ok = true;
+    if (base) {
         const auto* b = store.fetch(base, step);
-        ok = b != nullptr;
+        ok = b && b->size() <= t.max_payload - size;
         if (ok) full = *b;
     }
     full.insert(full.end(), part.bytes.begin(), part.bytes.end());
@@ -150,7 +194,33 @@ uint64_t Assembly::have(Hash128 h, Hash128& base) const {
     return it->second.bytes.size();
 }
 
-void write_want(FrameWriter& f, Hash128 h, Hash128 base, uint64_t offset) {
+void Assembly::expire(uint64_t now, uint64_t after) {
+    std::erase_if(parts_, [&](const auto& kv) { return now >= kv.second.touched + after; });
+}
+
+size_t prefix_of(const std::vector<std::byte>* base, const std::vector<std::byte>& data) {
+    return base && base->size() <= data.size() && std::equal(base->begin(), base->end(), data.begin()) ? base->size() : 0;
+}
+
+bool serve_payload(Lanes& lanes, Payloads& store, Hash128 h, Hash128 base, uint64_t offset, uint64_t step) {
+    auto data = store.fetch(h, step) ? store.share(h) : nullptr;
+    if (!data) return false;
+    size_t skip = 0;
+    if (base) {
+        skip = prefix_of(store.fetch(base, step), *data);
+        if (!skip) base = {}, offset = 0;
+    }
+    lanes.transfer(h, std::move(data), base, skip, offset);
+    return true;
+}
+
+void ask_payload(FrameWriter& f, const Assembly& a, const Payloads& store, Hash128 h) {
+    Hash128 base;
+    uint64_t offset = a.have(h, base);
+    if (!offset) {
+        Hash128 prev = store.previous(h);
+        base = store.has(prev) ? prev : Hash128{};
+    }
     f.begin(Msg::BlobWant);
     f.w.u64(h.lo);
     f.w.u64(h.hi);
@@ -160,12 +230,12 @@ void write_want(FrameWriter& f, Hash128 h, Hash128 base, uint64_t offset) {
     f.end();
 }
 
-void pack_value(Writer& w, const void* value, size_t size) {
+void pack_value(Writer& w, const void* value, size_t size, size_t zero_run) {
     const auto* v = static_cast<const std::byte*>(value);
-    size_t len = 0;
-    each_run(v, size, [&](const std::byte*, size_t lit, size_t zeros) { len += var_len(lit) + lit + var_len(zeros); });
+    size_t min_zeros = std::max<size_t>(1, zero_run), len = 0;
+    each_run(v, size, min_zeros, [&](const std::byte*, size_t lit, size_t zeros) { len += var_len(lit) + lit + var_len(zeros); });
     w.var(len);
-    each_run(v, size, [&](const std::byte* p, size_t lit, size_t zeros) {
+    each_run(v, size, min_zeros, [&](const std::byte* p, size_t lit, size_t zeros) {
         w.var(lit);
         w.raw(p, lit);
         w.var(zeros);
@@ -179,11 +249,12 @@ bool unpack_value(Reader& r, size_t size, std::vector<std::byte>& out) {
     Reader runs(p, n);
     while (!runs.done() && !runs.failed()) {
         uint64_t lit = runs.var();
+        if (runs.failed() || lit > size - out.size()) return false;
         const std::byte* at = runs.raw(size_t(lit));
-        if (runs.failed() || out.size() + lit > size) return false;
+        if (runs.failed()) return false;
         out.insert(out.end(), at, at + lit);
         uint64_t zeros = runs.var();
-        if (runs.failed() || out.size() + zeros > size) return false;
+        if (runs.failed() || zeros > size - out.size()) return false;
         out.resize(out.size() + size_t(zeros), std::byte{0});
     }
     return !runs.failed() && out.size() == size;
@@ -245,7 +316,7 @@ void Batches::ack(uint64_t upto) {
 
 void Batches::merge_after(uint64_t applied) {
     auto first = std::find_if(list_.begin(), list_.end(), [&](const Batch& b) { return !b.seq || b.seq > applied; });
-    if (std::distance(first, list_.end()) < 2) return;
+    if (first == list_.end() || (std::next(first) == list_.end() && !first->seq)) return;
     std::vector<const std::vector<std::byte>*> bodies;
     for (auto it = first; it != list_.end(); ++it) bodies.push_back(&it->body);
     std::vector<std::byte> merged = merge_batches(bodies);
@@ -279,6 +350,7 @@ bool Batches::load(Reader& r) {
     return true;
 }
 
+// The node may already hold an element created in these batches, so its delete always goes.
 std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies) {
     struct Frame {
         size_t body, off, len;
@@ -287,7 +359,7 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
         TypeId type;
     };
     struct Element {
-        bool created = false, destroyed = false;
+        bool destroyed = false;
         size_t last_parent = 0, last_destroy = 0;
     };
     std::vector<Frame> frames;
@@ -299,7 +371,6 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
             if (kind == Msg::Set || kind == Msg::Remove) f.type = r.u32();
             size_t at = frames.size();
             Element& e = elements[f.id.v];
-            if (kind == Msg::Create) e.created = true;
             if (kind == Msg::Destroy) {
                 e.destroyed = true;
                 e.last_destroy = at;
@@ -313,7 +384,7 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
         const Frame& f = frames[i];
         const Element& e = elements[f.id.v];
         bool keep = true;
-        if (e.destroyed) keep = !e.created && i == e.last_destroy;
+        if (e.destroyed) keep = i == e.last_destroy;
         else if (f.kind == Msg::Parent) keep = i == e.last_parent;
         else if (f.kind == Msg::Set || f.kind == Msg::Remove) keep = last_value[{f.id.v, f.type}] == i;
         if (!keep) continue;
@@ -339,11 +410,6 @@ void SendQueue::forget(Id id) {
     entries_.erase(it);
 }
 
-bool SendQueue::waiting(Id id) const {
-    auto it = entries_.find(id.v);
-    return it != entries_.end() && !it->second.types.empty();
-}
-
 std::vector<TypeId> SendQueue::take(Id id, uint64_t step) {
     std::vector<TypeId> types;
     auto it = entries_.find(id.v);
@@ -366,6 +432,98 @@ void SendQueue::clear() {
     since_.clear();
 }
 
+uint64_t BucketSums::group(uint32_t g) const {
+    uint64_t sum = 0;
+    for (uint32_t k = 0; k < 256; ++k) sum += sums[g * 256 + k];
+    return sum;
+}
+
+void write_summary(FrameWriter& f, const BucketSums& s) {
+    f.begin(Msg::Summary);
+    for (uint32_t g = 0; g < kGroups; ++g) f.w.u64(s.group(g));
+    f.end();
+}
+
+void answer_summary(Reader& r, const BucketSums& s, FrameWriter& f) {
+    for (uint32_t g = 0; g < kGroups && !r.failed(); ++g) {
+        uint64_t theirs = r.u64();
+        if (r.failed() || theirs == s.group(g)) continue;
+        f.begin(Msg::WantGroup);
+        f.w.u32(g);
+        f.end();
+    }
+}
+
+void write_group(FrameWriter& f, const BucketSums& s, uint32_t g) {
+    f.begin(Msg::GroupHashes);
+    f.w.u32(g);
+    for (uint32_t k = 0; k < 256; ++k) f.w.u64(s.sums[g * 256 + k]);
+    f.end();
+}
+
+size_t answer_group(Reader& r, const BucketSums& s, FrameWriter& f) {
+    uint32_t g = r.u32();
+    if (r.failed() || g >= kGroups) return 0;
+    std::vector<uint32_t> want;
+    for (uint32_t k = 0; k < 256; ++k) {
+        uint64_t theirs = r.u64();
+        if (!r.failed() && theirs != s.sums[g * 256 + k]) want.push_back(g * 256 + k);
+    }
+    if (want.empty()) return 0;
+    f.begin(Msg::WantBuckets);
+    f.w.u32(uint32_t(want.size()));
+    for (uint32_t b : want) f.w.u32(b);
+    f.end();
+    return want.size();
+}
+
+uint64_t live_gap(const LiveSync& ls, float steps_per_second) {
+    float hz = ls.rate_hz > 0 ? ls.rate_hz : steps_per_second;
+    return std::max<uint64_t>(1, uint64_t(steps_per_second / hz));
+}
+
+LiveHeader read_live(Reader& r) {
+    LiveHeader h;
+    h.epoch = r.u64();
+    h.step = r.u64();
+    h.id = r.id();
+    h.number = r.u32();
+    h.count = r.u32();
+    return h;
+}
+
+size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const TypeId> types, const std::vector<uint64_t>* listed,
+                  float precision, size_t zero_run, Id override_el) {
+    const Store& s = w.store();
+    size_t at = f.w.size();
+    f.begin(Msg::Live);
+    f.w.u64(h.epoch);
+    f.w.u64(h.step);
+    f.w.id(h.id);
+    f.w.u32(h.number);
+    size_t count_at = f.w.size();
+    f.w.u32(0);
+    uint32_t n = 0;
+    std::vector<std::byte> rounded;
+    for (TypeId t : types) {
+        const void* v = override_el ? s.get(override_el, t) : nullptr;
+        if (!v) v = s.get(h.id, t);
+        if (!v) continue;
+        size_t size = s.meta[t].size;
+        if (precision > 0 && size && live_type(s, listed, t)) {
+            rounded.assign(static_cast<const std::byte*>(v), static_cast<const std::byte*>(v) + size);
+            round_floats(s.type(t), rounded.data(), precision);
+            v = rounded.data();
+        }
+        f.w.u32(s.to_wire(t));
+        pack_value(f.w, v, size, zero_run);
+        ++n;
+    }
+    f.w.patch_u32(count_at, n);
+    f.end();
+    return f.w.size() - at;
+}
+
 void ChangeIndex::changed(Id id, uint64_t step) {
     steps_[id.v] = step;
     uint64_t& m = bucket_max_[bucket_of(id)];
@@ -382,6 +540,13 @@ void ChangeIndex::forget_before(uint64_t step) {
         forgotten_ = std::max(forgotten_, deletes_.front().first);
         deletes_.pop_front();
     }
+}
+
+bool acceptable_new_id(const Store& s, Id id, bool deletes_final, uint64_t window) {
+    if (s.alive(id)) return true;
+    uint64_t c = id.counter(), next = s.next_counter(id.device());
+    if (!c || (deletes_final && c < next)) return false;
+    return s.index != RecordIndex::Dense || c < next + window;
 }
 
 } // namespace dv::sync

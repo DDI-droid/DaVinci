@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "davinci/bulk.hpp"
+#include "davinci/lib/board.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
@@ -29,6 +30,7 @@ struct Shape {
 DV_FIELDS(st::Stroke, width, color)
 DV_FIELDS(st::Ball, pos)
 DV_FIELDS(st::Shape, outline)
+DV_DELIVERY(st::Shape, ::dv::Delivery::Pushed, outline)
 
 namespace {
 
@@ -42,9 +44,9 @@ struct Rig {
     std::unique_ptr<World> node = World::create(0, size_t(1) << 30);
     std::unique_ptr<Server> server;
     std::vector<Device> ipads;
-    Timing timing{60, 2, 2};
+    Timing timing;
 
-    explicit Rig(int n) {
+    explicit Rig(int n, Timing t = {60, 2, 2}) : timing(t) {
         server = std::make_unique<Server>(*node, 42, timing);
         node->component<st::Stroke>(Storage::Table);
         node->component<st::Ball>(Storage::Table);
@@ -262,8 +264,9 @@ TEST_CASE("sync: an iPad keeps working offline and catches up on reconnect") {
 }
 
 TEST_CASE("sync: a payload goes along to those who cannot have it, others pull it, and it is freed when unused") {
-    Rig rig(2);
-    rig.server->payload_grace = 4;
+    Timing t{60, 2, 2};
+    t.payload_grace = 4;
+    Rig rig(2, t);
     std::vector<float> outline(1000);
     for (size_t i = 0; i < outline.size(); ++i) outline[i] = float(i) * 0.5f;
     Hash128 h = rig.ip(0).payloads().put(outline.data(), outline.size() * sizeof(float));
@@ -340,10 +343,14 @@ TEST_CASE("sync: an iPad joins over TCP") {
 
 TEST_CASE("sync: presence lives only while its iPad is connected; live sync outruns the state tick") {
     Rig rig(2);
+    board::Library on_node(*rig.node), on_0(rig.ip(0)), on_1(rig.ip(1));
+    on_node.open();
+    on_0.open();
+    on_1.open();
+    rig.run(4);
     Id pen = rig.ip(0).create();
-    rig.ip(0).add<Transient>(pen);
-    rig.ip(0).set(pen, LiveSync{60, 0});
     rig.ip(0).set(pen, st::Ball{{0, 0}});
+    board::presence(rig.ip(0), pen);
     rig.run(4);
     REQUIRE(rig.ip(1).alive(pen));
     rig.ip(0).set(pen, st::Ball{{3, 3}});

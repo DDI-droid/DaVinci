@@ -448,7 +448,11 @@ TEST_CASE("stale writes: they become requests to the current owner, or are dropp
         Rig rig(1);
         Id s = rig.ip(0).create();
         rig.ip(0).set(s, rq::Note{1, 1});
-        if (drop) rig.node->set(rig.node->create(), SyncRules{1});
+        if (drop) {
+            Id root = rig.node->create();
+            rig.node->add<Root>(root);
+            rig.node->set(root, SyncRules{1});
+        }
         rig.run(6);
         rig.cl(0).disconnect();
         rig.run(2);
@@ -464,8 +468,9 @@ TEST_CASE("stale writes: they become requests to the current owner, or are dropp
 }
 
 TEST_CASE("payloads: what a held request refers to stays until the request is answered") {
-    Rig rig(2);
-    rig.server->payload_grace = 2;
+    Timing t{60, 2, 2};
+    t.payload_grace = 2;
+    Rig rig(2, t);
     Id s = rig.ip(0).create();
     rig.ip(0).set(s, rq::Pic{});
     rig.run(6);
@@ -482,15 +487,18 @@ TEST_CASE("payloads: what a held request refers to stays until the request is an
     CHECK(rig.node->payloads().get(h));
 }
 
-TEST_CASE("client payloads: unreferenced ones are freed; a want the node could not answer is asked again") {
-    Rig rig(1);
-    rig.cl(0).payload_grace = 2;
+TEST_CASE("client payloads: unreferenced ones are freed") {
+    Timing t{60, 2, 2};
+    t.payload_grace = 2;
+    Rig rig(1, t);
     std::vector<float> junk(64, 1.f);
     Hash128 j = rig.ip(0).payloads().put(junk.data(), junk.size() * sizeof(float));
     rig.run(30);
     CHECK(!rig.ip(0).payloads().get(j));
+}
 
-    rig.cl(0).payload_grace = 600;
+TEST_CASE("client payloads: a want the node could not answer is asked again") {
+    Rig rig(1);
     std::vector<float> later(64, 2.f);
     Hash128 h = content_hash(later.data(), later.size() * sizeof(float));
     rig.cl(0).want(h);
@@ -592,8 +600,9 @@ TEST_CASE("requests: takes are decided in the order they arrive, node code's amo
 }
 
 TEST_CASE("requests: a held request keeps every payload its value names until it ends") {
-    Rig rig(2);
-    rig.server->payload_grace = 1;
+    Timing t{60, 2, 2};
+    t.payload_grace = 1;
+    Rig rig(2, t);
     Id e = rig.ip(0).create();
     rig.ip(0).set(e, rq::Gallery{});
     rig.run(6);

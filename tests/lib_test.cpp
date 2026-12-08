@@ -116,7 +116,7 @@ TEST_CASE("ink: drawn live, settled outline points become chunks; ending stores 
     CHECK(b.w->get<ink::Stroke>(s)->outline == b.w->get<ink::Stroke>(once)->outline);
 }
 
-TEST_CASE("ink: samples beyond one block between steps go into sealed blocks and are shaped, not lost") {
+TEST_CASE("ink: samples beyond one block between steps go into sealed blocks, are shaped, and are kept once finished") {
     Board b;
     std::vector<Vec3> pts = wavy(int(ink::kBlock) * 3 + 17);
     Id s = ink::begin(*b.w, ink::Brush{});
@@ -125,7 +125,9 @@ TEST_CASE("ink: samples beyond one block between steps go into sealed blocks and
     CHECK(b.w->get<ink::Input>(s)->count == 17);
     ink::end(*b.w, s);
     b.w->step();
-    CHECK(!b.w->has<ink::PenBlocks>(s));
+    REQUIRE(b.w->has<ink::PenBlocks>(s));
+    CHECK(b.w->get<ink::PenBlocks>(s)->earlier_count == pts.size());
+    CHECK(b.w->get<ink::PenBlocks>(s)->count == 0);
     Id once = ink::create(*b.w, pts, ink::Brush{});
     CHECK(b.w->get<ink::Stroke>(s)->outline == b.w->get<ink::Stroke>(once)->outline);
 }
@@ -305,7 +307,7 @@ TEST_CASE("video: playback follows the board's step rate, and loops or stops at 
 TEST_CASE("board: opens ready with a root and step rate, keeps world placements current, retires timed elements") {
     Board b;
     REQUIRE(b.root);
-    CHECK(b.w->has<board::Root>(b.root));
+    CHECK(b.w->has<Root>(b.root));
     CHECK(b.w->get<StepRate>(b.root)->hz == 60);
     Id parent = b.w->create(b.root);
     Placement pp;
@@ -519,4 +521,48 @@ TEST_CASE("text: a variable font lays out at the weight the style asks for") {
     bold.weight = 800;
     Id r = text::create(*b.w, "Weight", f, regular), w = text::create(*b.w, "Weight", f, bold);
     CHECK(b.w->get<text::Text>(w)->extent.x > b.w->get<text::Text>(r)->extent.x);
+}
+
+TEST_CASE("ink: pen samples reach the node and are saved there; another iPad gets them only when it asks") {
+    sync::Timing timing{60, 2, 2};
+    timing.pull_wait = 4;
+    Board node;
+    sync::Server server(*node.w, 5, timing);
+    struct Pad {
+        std::unique_ptr<World> w = World::create(0, size_t(1) << 30, RecordIndex::Hashed);
+        std::unique_ptr<sync::Client> c;
+    } a, bp;
+    a.c = std::make_unique<sync::Client>(*a.w, 21, timing);
+    bp.c = std::make_unique<sync::Client>(*bp.w, 22, timing);
+    for (auto* pad : {&a, &bp}) {
+        auto [x, y] = sync::loop_pair();
+        server.attach(std::move(x));
+        pad->c->connect(std::move(y));
+    }
+    auto run = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            node.w->step();
+            a.w->step();
+            bp.w->step();
+        }
+    };
+    run(6);
+    board::Library la(*a.w), lb(*bp.w);
+    la.open();
+    lb.open();
+    std::vector<Vec3> pts = wavy(int(ink::kBlock) * 2 + 10);
+    Id s = ink::begin(*a.w, ink::Brush{}, Placement{}, node.root);
+    ink::add(*a.w, s, pts);
+    ink::end(*a.w, s);
+    run(20);
+    const ink::PenBlocks* on_node = node.w->get<ink::PenBlocks>(s);
+    REQUIRE(on_node);
+    CHECK(on_node->earlier_count == pts.size());
+    CHECK(node.w->payloads().get(on_node->earlier));
+    const ink::PenBlocks* on_b = bp.w->get<ink::PenBlocks>(s);
+    REQUIRE(on_b);
+    CHECK(!bp.w->payloads().get(on_b->earlier));
+    bp.c->want(on_b->earlier);
+    run(6);
+    CHECK(bp.w->payloads().get(on_b->earlier));
 }

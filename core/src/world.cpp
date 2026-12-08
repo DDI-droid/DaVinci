@@ -293,6 +293,11 @@ Request& World::pending_set(Id id, TypeId t) {
     return q;
 }
 
+void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
+    if (follows_registry_) return report("delivery of %s is set on the node, which owns the registry", t < s_->meta.n ? s_->type(t).name.p : "a type");
+    s_->set_delivery(t, field, d);
+}
+
 uint64_t World::take(Id id) { return last_request_ = queue_request(ReqOp::TakeAuthority, id, kNoType).id; }
 
 uint64_t World::move_to(Id id, uint16_t device) { return last_request_ = queue_request(ReqOp::Move, id, kNoType, {}, device).id; }

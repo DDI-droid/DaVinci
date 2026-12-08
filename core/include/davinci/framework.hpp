@@ -87,6 +87,9 @@ struct LiveSync {
     uint8_t pad[7] = {};
 };
 
+// Marks the board's root, which holds the board's settings.
+struct Root {};
+
 // Board rules code sets on the root: writes made under an old authority number are dropped instead of requested.
 struct SyncRules {
     uint8_t drop_stale_writes = 0;
@@ -98,9 +101,6 @@ struct BoardJoined {
     uint64_t step = 0;
 };
 
-// Short-lived elements, such as other users' pens: synced live, never saved, deleted when their device disconnects.
-struct Transient {};
-
 // The board's step rate, set by code on the root; the node advances the board at this rate.
 struct StepRate {
     float hz = 60;
@@ -110,6 +110,18 @@ constexpr uint16_t kNodeDevice = 0;
 
 // Registers the framework components in a fixed order, so every board numbers them the same way.
 void register_framework(World& w);
+
+// The board's root, or none before it is created or has arrived.
+Id root(World& w);
+
+// A setting held on the root, or nullptr.
+template <class T> const T* root_setting(World& w) {
+    Id r = root(w);
+    return r ? w.get<T>(r) : nullptr;
+}
+
+// The board's step rate from the root, or the given default.
+float steps_per_second(World& w, float fallback = 60);
 
 inline Authority authority_of(World& w, Id id) {
     if (const Authority* a = w.get<Authority>(id)) return *a;
@@ -145,16 +157,18 @@ DV_SPARSE(dv::Viewer)
 DV_FIELDS(dv::Connection, device, connected, pad, pad2, last_seen_step)
 DV_SPARSE(dv::Connection)
 DV_FIELDS(dv::Audience, viewers, mode, pad)
+DV_DELIVERY(dv::Audience, ::dv::Delivery::Pushed, viewers)
 DV_SPARSE(dv::Audience)
 DV_FIELDS(dv::OverrideOf, target, viewer)
 DV_SPARSE(dv::OverrideOf)
 DV_FIELDS(dv::LiveSync, rate_hz, precision, types, viewers, viewers_mode, pad)
+DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types, viewers)
 DV_SPARSE(dv::LiveSync)
 DV_FIELDS(dv::SyncRules, drop_stale_writes, pad)
 DV_SPARSE(dv::SyncRules)
 DV_FIELDS(dv::BoardJoined, step)
 DV_LOCAL(dv::BoardJoined)
-DV_TAG(dv::Transient)
-DV_SPARSE(dv::Transient)
+DV_TAG(dv::Root)
+DV_SPARSE(dv::Root)
 DV_FIELDS(dv::StepRate, hz)
 DV_SPARSE(dv::StepRate)

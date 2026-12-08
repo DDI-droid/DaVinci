@@ -17,6 +17,11 @@ struct FieldSink {
 // Specialized by DV_FIELDS / DV_TAG. Types without it register as one opaque byte field.
 template <class T> struct Reflect;
 
+// Specialized by DV_DELIVERY: how a type's payload fields reach iPads, by field name.
+template <class T> struct Deliveries {
+    static int of(const std::string&) { return -1; }
+};
+
 template <class T, class = void> struct HasReflect : std::false_type {};
 template <class T> struct HasReflect<T, std::void_t<decltype(Reflect<T>::name)>> : std::true_type {};
 
@@ -125,6 +130,17 @@ template <class M> void emit(FieldSink& s, const std::string& prefix, const char
             DV_PP_FOR_EACH(DV_FIELD_ONE_, __VA_ARGS__)                                                         \
         }                                                                                                      \
     };                                                                                                         \
+    }
+
+// Use at global scope: DV_DELIVERY(ink::Stroke, ::dv::Delivery::Pushed, outline)
+#define DV_DELIVERY_NAME_(f) || n == #f
+#define DV_DELIVERY(T, mode, ...)                                                    \
+    namespace dv {                                                                   \
+    template <> struct Deliveries<T> {                                               \
+        static int of(const std::string& n) {                                         \
+            return (false DV_PP_FOR_EACH(DV_DELIVERY_NAME_, __VA_ARGS__)) ? int(mode) : -1; \
+        }                                                                            \
+    };                                                                               \
     }
 
 #define DV_TAG(T)                                                                     \
