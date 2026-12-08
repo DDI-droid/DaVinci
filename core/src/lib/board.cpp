@@ -35,6 +35,7 @@ WorldPlacement compose(const WorldPlacement& parent, const Placement& local, con
     out.rot = multiply(parent.rot, local.rot);
     out.scale = {parent.scale.x * local.scale.x, parent.scale.y * local.scale.y, parent.scale.z * local.scale.z};
     out.layer = local.layer;
+    std::memcpy(out.order, local.order, sizeof(out.order));
     out.bmin = {INFINITY, INFINITY, INFINITY};
     out.bmax = {-INFINITY, -INFINITY, -INFINITY};
     Bounds b = bounds && bounds->min.x <= bounds->max.x ? *bounds : Bounds{Vec3{}, Vec3{}};
