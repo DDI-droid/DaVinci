@@ -724,6 +724,21 @@ step; worst steps in ms, column passes in ns per row). Before: runs 48041894750 
   - Bytes per live element under ink churn fell from 125.6 to 121.7: 1 bit per free slot instead of 4 bytes.
   - Scaling across the different CPUs of the paired runs had suggested up to 10-15% more per create plus delete,
     which reads as an upper bound.
+- **After the review fixes** (run 48095567567, AMD EPYC 9V74, the CPU model of the old store's run 48068871546;
+  the shared arena now maps at 0x200000000000, because 0x7e0000000000 collided with a library on one runner):
+
+  | 10M board | Linux private | shared arena | M1 |
+  |---|---|---|---|
+  | after the idle steps (MB, footprint on M1) | 34.8 | 14.6 | 91.4 |
+  | worst step (ms): grow / clear / idle / grow again | 3.8 / 16.0 / 0.6 / 3.9 | 28 / 36 / 2.1 / 45 | 11 / 40 / 1.9 / 27 |
+  | heap address grown again / at the first peak | 1.00 | 1.00 | 1.00 |
+
+  - Membership pages and large id tables now all come from ranges, so the heap no longer grows at all.
+  - The same store code measured a 7.8 ms worst clear step in run 48093362124 (p99 7.2). Here it was 16.0 (p99
+    9.5), with the median up as well: runner noise. The old store's clear on this CPU model was 10.2.
+  - Steps that only give memory back stay under 0.6 ms on Linux, 2.1 ms on the shared arena and 1.9 ms on the M1.
+  - Without the id table's shrink pace, the same bench kept 299 MB after the idle steps: a 256 MB id table the
+    clear never finished shrinking (run 48090463142).
 
 **Pen samples.** 20,000 synthetic 240 Hz strokes (median 60 samples, sensor noise, tilt drift), plus 778 real strokes
 from the old canvas app. The real strokes were byte-counted once locally and are never committed. They have no
