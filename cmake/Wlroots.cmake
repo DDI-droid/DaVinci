@@ -16,10 +16,16 @@ foreach(lib ${DV_WLROOTS_LIBS})
   list(APPEND DV_WLROOTS_BYPRODUCTS ${DV_WLROOTS_LIBDIR}/lib${lib}.so)
 endforeach()
 
+# Dependencies come from released tarballs pinned by checksum (cmake/wlroots-wraps), never the wraps' latest commits.
+set(DV_WLROOTS_WRAPS ${CMAKE_CURRENT_LIST_DIR}/wlroots-wraps)
+set(DV_WLROOTS_UNUSED_WRAPS libdisplay-info.wrap libliftoff.wrap seatd.wrap)
+
 ExternalProject_Add(wlroots_ext
   URL ${DV_WLROOTS_URL}
   URL_HASH SHA256=${DV_WLROOTS_SHA256}
   DOWNLOAD_EXTRACT_TIMESTAMP ON
+  PATCH_COMMAND ${CMAKE_COMMAND} -E copy_directory ${DV_WLROOTS_WRAPS} <SOURCE_DIR>/subprojects
+    COMMAND ${CMAKE_COMMAND} -E chdir <SOURCE_DIR>/subprojects ${CMAKE_COMMAND} -E rm -f ${DV_WLROOTS_UNUSED_WRAPS}
   CONFIGURE_COMMAND ${DV_MESON} setup <BINARY_DIR> <SOURCE_DIR>
     --prefix=${DV_WLROOTS_PREFIX} --libdir=lib --buildtype=release --wrap-mode=default -Dwerror=false
     -Dexamples=false -Dbackends=x11 -Drenderers=gles2,vulkan -Dallocators=gbm,udmabuf

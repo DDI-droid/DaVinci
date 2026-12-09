@@ -1,0 +1,5 @@
+[wrap-file]
+directory = wayland-protocols-1.47
+source_url = https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.47/downloads/wayland-protocols-1.47.tar.xz
+source_filename = wayland-protocols-1.47.tar.xz
+source_hash = 5fd4349bcbc9bab9a46f8cf77d1f434296a7a052c87440a094f63fcf62a58e20
