@@ -10,8 +10,18 @@ namespace {
 
 // Pointers whose settled values may still arrive after they lifted.
 constexpr size_t kSettleMemory = 64;
+constexpr double kNanosPerSecond = 1e9;
 
 bool ends(const Input& in) { return in.kind == Kind::Pointer && (in.phase == Phase::Up || in.phase == Phase::Cancel); }
+bool hovers(const Input& in) { return in.kind == Kind::Pointer && (in.phase == Phase::Hover || in.phase == Phase::HoverEnd); }
+bool contact(const Input& in) { return in.kind == Kind::Pointer && !hovers(in); }
+uint64_t key_of(const Input& in) { return (uint64_t(in.source) << 32) | in.code; }
+
+// A copy of a record with another phase.
+Input with_phase(Input in, Phase phase) {
+    in.phase = phase;
+    return in;
+}
 
 template <class T> void erase_value(std::vector<T>& v, const T& x) { v.erase(std::remove(v.begin(), v.end(), x), v.end()); }
 
@@ -38,14 +48,14 @@ Id NodeResolver::find(World& w, const Input& in) {
 }
 
 bool NodeResolver::resolve(World& w, Input& in) {
-    if (!(in.flags & kResolve)) return in.target && w.alive(in.target);
+    if (!(in.flags & kResolve)) return in.target && w.alive(in.target) && (!may_change || may_change(w, in.target));
     bool pointer = in.kind == Kind::Pointer && in.phase != Phase::Hover && in.phase != Phase::HoverEnd;
     Id to;
     if (pointer && in.phase != Phase::Down && captured_.count(in.pointer)) to = captured_[in.pointer];
     else to = find(w, in);
     if (pointer && in.phase == Phase::Down) captured_[in.pointer] = to;
     if (pointer && (in.phase == Phase::Up || in.phase == Phase::Cancel)) captured_.erase(in.pointer);
-    if (!to || !w.alive(to)) return false;
+    if (!to || !w.alive(to) || (may_change && !may_change(w, to))) return false;
     in.target = to;
     in.flags = uint8_t(in.flags & ~kResolve);
     return true;
@@ -92,7 +102,10 @@ void Arena::reject(PointerId pointer, Recognizer* r) {
     if (std::find(s.members.begin(), s.members.end(), r) == s.members.end()) return;
     erase_value(s.members, r);
     erase_value(s.accepted, r);
-    if (s.winner == r) s.winner = nullptr;
+    if (s.winner == r) {
+        s.winner = nullptr;
+        s.done = true;
+    }
     r->lost(pointer);
     try_resolve(pointer);
 }
@@ -136,7 +149,7 @@ std::vector<Recognizer*> Arena::members(PointerId pointer) const {
 
 bool Arena::resolved(PointerId pointer) const {
     auto it = arenas_.find(pointer);
-    return it == arenas_.end() || it->second.winner || it->second.members.empty();
+    return it == arenas_.end() || it->second.winner || it->second.done || it->second.members.empty();
 }
 
 bool Arena::references(const Recognizer* r) const {
@@ -158,7 +171,7 @@ void Arena::try_resolve(PointerId pointer) {
     auto it = arenas_.find(pointer);
     if (it == arenas_.end()) return;
     State& s = it->second;
-    if (s.open || s.winner || s.members.empty()) return;
+    if (s.open || s.winner || s.done || s.members.empty()) return;
     for (Recognizer* r : s.accepted)
         if (!blocked(s, r)) return resolve(pointer, r);
     if (s.members.size() == 1 && !blocked(s, s.members[0])) return resolve(pointer, s.members[0]);
@@ -213,27 +226,35 @@ void Router::forget(const std::string& name) {
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.name == name; }), entries_.end());
 }
 
+// Code can replace the escape gesture but never remove it.
 void Router::reserve_escape(Factory make) {
-    escape_ = std::move(make);
-    escape_live_ = escape_ ? escape_(*this, w_.handle(viewer_)) : nullptr;
-    if (escape_live_) {
-        escape_live_->element = w_.handle(viewer_);
-        escape_live_->router = this;
-    }
+    std::unique_ptr<Recognizer> r = make ? make(*this, w_.handle(viewer_)) : nullptr;
+    if (!r) return;
+    r->element = w_.handle(viewer_);
+    r->router = this;
+    escape_live_ = std::move(r);
 }
 
+void Router::feed_escape(const Input& in) {
+    if (!escape_live_ || !contact(in) || (in.flags & kPredicted)) return;
+    if (in.phase == Phase::Down) escape_live_->admit(in);
+    escape_live_->event(in);
+}
+
+// Every pointer, waiting, resolved on the node or lingering in a held arena, ends; so do a squeeze and held keys.
 void Router::escape() {
-    for (auto& [id, p] : pointers_) {
-        arena_.cancel(id);
-        for (Recognizer* r : p.alongside) r->lost(id);
-        p.alongside.clear();
-        if (p.raw_to && !p.raw_cancelled) {
-            Input c = p.down;
-            c.phase = Phase::Cancel;
-            deliver_to(p.raw_to, c);
-        }
-        p.raw_cancelled = p.escaped = true;
+    for (auto& [id, p] : pointers_) end_pointer_everywhere(id, p);
+    for (PointerId id : lingering_) arena_.cancel(id);
+    lingering_.clear();
+    if (squeeze_) {
+        Input cancel;
+        cancel.kind = Kind::PencilSqueeze;
+        cancel.source = Source::Pencil;
+        play(squeeze_->releases, with_phase(cancel, Phase::Cancel));
+        if (squeeze_->raw_to) deliver_to(squeeze_->raw_to, with_phase(cancel, Phase::Cancel));
+        squeeze_.reset();
     }
+    release_held_keys();
     Gesture g;
     g.kind = GestureKind::Escape;
     g.stage = Stage::Ended;
@@ -241,6 +262,22 @@ void Router::escape() {
     g.viewer = viewer_;
     raise(viewer_, g);
     retire_recognizers();
+}
+
+void Router::end_pointer_everywhere(PointerId id, Pointer& p) {
+    arena_.cancel(id);
+    for (Recognizer* r : p.alongside) r->lost(id);
+    p.alongside.clear();
+    Input cancel = with_phase(p.last, Phase::Cancel);
+    if (p.node_resolves && !p.escaped) {
+        cancel.flags |= kResolve;
+        out_.push(cancel);
+    }
+    if (!p.waiting) cancel_raw(p);
+    play(p.releases, cancel);
+    p.queued.clear();
+    p.waiting = false;
+    p.escaped = true;
 }
 
 void Router::capture(PointerId pointer, Id element) {
@@ -270,7 +307,12 @@ std::vector<Id> Router::targets(PointerId pointer) const {
     return out;
 }
 
-void Router::focus(Id element) { w_.set(viewer_, Focus{element}); }
+// Keys held down are released where they went before focus moves, as control changing hands releases them.
+void Router::focus(Id element) {
+    if (focused() == element) return;
+    release_held_keys();
+    w_.set(viewer_, Focus{element});
+}
 
 Id Router::focused() const {
     const Focus* f = w_.get<Focus>(viewer_);
@@ -285,11 +327,12 @@ void Router::raise_raw(Id element, TypeId t, const void* data, size_t size) {
     else send_event(element, t, data, size);
 }
 
-void Router::deliver_to(Id element, Input in) {
-    if (!w_.alive(element) || (may_change && !may_change(w_, element))) return;
+bool Router::deliver_to(Id element, Input in) {
+    if (!w_.alive(element) || (may_change && !may_change(w_, element))) return false;
     in.target = element;
     if (owned_here(element)) w_.emit(element, in);
     else out_.push(in);
+    return true;
 }
 
 std::vector<Id> Router::ancestry(Id from) {
@@ -313,104 +356,116 @@ Id Router::raw_consumer(const std::vector<Id>& path, Source source) {
     return {};
 }
 
+// Every element hit, front to back, then their ancestors deepest first, so no ancestor comes before a hit below it.
+std::vector<Id> Router::path_of(const std::vector<Hit>& hits) {
+    std::vector<Id> path;
+    std::vector<std::pair<size_t, Id>> above;
+    for (const Hit& h : hits) path.push_back(h.element.id);
+    for (const Hit& h : hits) {
+        std::vector<Id> chain = ancestry(h.element.id);
+        for (size_t i = 1; i < chain.size(); ++i) above.push_back({chain.size() - i, chain[i]});
+    }
+    std::stable_sort(above.begin(), above.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (auto& [depth, e] : above)
+        if (std::find(path.begin(), path.end(), e) == path.end()) path.push_back(e);
+    if (path.empty())
+        if (Id r = root(w_)) path.push_back(r);
+    return path;
+}
+
+std::vector<Id> Router::path_at(const Input& in) {
+    return path_of(picking_.at(in.at, in.step, in.source, board_units(settings_.hit_radius)));
+}
+
+bool Router::loaded_at(const Input& in) { return !loaded || loaded(Box2::around(in.at, board_units(settings_.hit_radius))); }
+
 void Router::feed(Input in) {
     if (!in.step) in.step = screen_step_;
-    if (in.kind == Kind::Pointer || in.kind == Kind::Settle) {
-        route_pointer(in);
-        return;
-    }
+    if (in.kind == Kind::Pointer || in.kind == Kind::Settle) return route_pointer(in);
     if (in.flags & kPredicted) return;
     if (run_hooks(Hook::Intercept, in)) return;
     switch (in.kind) {
     case Kind::Scroll: {
         Id to = raw_consumer(path_at(in), in.source);
-        if (to) deliver_to(to, in);
-        else run_hooks(Hook::Unhandled, in);
+        if (!to || !deliver_to(to, in)) run_hooks(Hook::Unhandled, in);
         break;
     }
     case Kind::PencilTap:
     case Kind::PencilSqueeze:
         route_pencil_gesture(in);
         break;
+    case Kind::Key:
+        route_key(in);
+        break;
     default:
-        route_focused(in, in.kind == Kind::Key);
+        route_focused(in);
         break;
     }
 }
 
-std::vector<Id> Router::path_at(const Input& in) {
-    std::vector<Id> path;
-    for (const Hit& h : picking_.at(in.at, in.step, in.source, board_units(settings_.hit_radius)))
-        for (Id e : ancestry(h.element.id))
-            if (std::find(path.begin(), path.end(), e) == path.end()) path.push_back(e);
-    if (path.empty())
-        if (Id r = root(w_)) path.push_back(r);
-    return path;
-}
-
 void Router::route_pointer(const Input& in) {
-    if (escape_live_ && in.kind == Kind::Pointer && in.phase != Phase::Hover && in.phase != Phase::HoverEnd) {
-        if (in.phase == Phase::Down) escape_live_->admit(in);
-        escape_live_->event(in);
-    }
-    if (in.kind == Kind::Pointer && (in.phase == Phase::Hover || in.phase == Phase::HoverEnd)) {
+    feed_escape(in);
+    if (hovers(in)) {
         if (!(in.flags & kPredicted) && !run_hooks(Hook::Intercept, in)) route_hover(in);
         return;
     }
     auto it = pointers_.find(in.pointer);
     if (in.flags & kPredicted) {
-        if (it != pointers_.end() && !it->second.escaped) {
-            for (Recognizer* r : it->second.alongside) r->event(in);
+        if (it != pointers_.end() && !it->second.escaped)
             for (Recognizer* r : arena_.members(in.pointer)) r->event(in);
-        }
         return;
     }
     if (run_hooks(Hook::Intercept, in)) return;
-    if (in.kind == Kind::Pointer && in.phase == Phase::Down) {
-        if (it != pointers_.end()) pointer_end(in.pointer, true);
-        Pointer& p = pointers_[in.pointer];
-        p.down = in;
-        if (loaded && !loaded(Box2::around(in.at, board_units(settings_.hit_radius)))) {
-            p.waiting = true;
-            p.waited_since = screen_step_;
-            p.queued.push_back(in);
-            return;
-        }
-        start(p, in);
-        return;
-    }
-    if (it == pointers_.end()) {
-        auto late = std::find_if(ended_.rbegin(), ended_.rend(), [&](const auto& e) { return e.first == in.pointer; });
-        if (in.kind == Kind::Settle && late != ended_.rend()) deliver_to(late->second, in);
-        else run_hooks(Hook::Unhandled, in);
-        return;
-    }
+    if (in.kind == Kind::Pointer && in.phase == Phase::Down) return pointer_down(in);
+    if (it == pointers_.end()) return late_record(in);
     Pointer& p = it->second;
-    if (p.waiting) {
-        p.queued.push_back(in);
-        return;
-    }
-    if (p.node_resolves) {
-        Input r = in;
-        r.flags |= kResolve;
-        out_.push(r);
-        if (ends(in)) pointers_.erase(it);
-        return;
-    }
-    if (!p.escaped && !p.consumed) pointer_record(p, in);
-    if (p.consumed && ends(in)) apply_actions(in, p.path);
+    if (p.escaped || p.waiting || p.node_resolves) return outside_arena(it, in);
+    if (in.kind == Kind::Pointer) p.last = in;
+    if (p.consumed && ends(in)) play(p.releases, in);
+    if (!p.consumed) pointer_record(p, in);
     if (ends(in)) pointer_end(in.pointer, in.phase == Phase::Cancel);
 }
 
-void Router::start(Pointer& p, const Input& down) {
-    p.hits = picking_.at(down.at, down.step, down.source, board_units(settings_.hit_radius));
-    p.path = path_at(down);
+void Router::pointer_down(const Input& in) {
+    if (pointers_.count(in.pointer)) pointer_end(in.pointer, true);
+    hover_.erase(in.pointer);
+    Pointer& p = pointers_[in.pointer];
+    p.down = p.last = in;
+    if (loaded_at(in)) return start(p, in, Absent::Skip);
+    p.waiting = true;
+    p.waited_since = screen_step_;
+    p.queued.push_back(in);
+}
+
+// A pointer that escaped, waits for content or is resolved on the node takes no part in the arena.
+void Router::outside_arena(std::map<PointerId, Pointer>::iterator it, const Input& in) {
+    Pointer& p = it->second;
+    if (p.waiting) return p.queued.push_back(in);
+    if (p.node_resolves && !p.escaped) {
+        Input r = in;
+        r.flags |= kResolve;
+        out_.push(r);
+    }
+    if (ends(in)) pointers_.erase(it);
+}
+
+// A settled value can come after its pointer lifted; it goes where the pointer's records went.
+void Router::late_record(const Input& in) {
+    auto late = std::find_if(ended_.rbegin(), ended_.rend(), [&](const auto& e) { return e.first == in.pointer; });
+    if (in.kind == Kind::Settle && late != ended_.rend() && deliver_to(late->second, in)) return;
+    run_hooks(Hook::Unhandled, in);
+}
+
+// One hit test: the path, a node-tested element, pointer bindings, the raw consumer and the arena all come from it.
+void Router::start(Pointer& p, const Input& down, Absent absent) {
+    p.hits = picking_.at(down.at, down.step, down.source, board_units(settings_.hit_radius), absent);
+    p.path = path_of(p.hits);
     if (!p.hits.empty() && p.hits.front().mode == HitMode::Node) {
         Id inner = id_image ? id_image(p.hits.front().element.id, p.hits.front().local) : Id{};
         if (inner && w_.alive(inner)) p.path.insert(p.path.begin(), inner);
         else p.node_hit = true;
     }
-    if (apply_actions(down, p.path)) {
+    if (apply_actions(down, p.path, p.releases)) {
         p.consumed = true;
         return;
     }
@@ -433,7 +488,7 @@ Recognizer* Router::recognizer_for(const Entry& e, Handle element) {
     return raw;
 }
 
-// Recognizers of the elements on the path join, deepest first; kinds an element handles itself keep its ancestors' out.
+// Recognizers of the elements on the path join, deepest first; kinds an element handles itself keep later ones out.
 void Router::join_arena(Pointer& p, const Input& down) {
     arena_.open(down.pointer);
     uint32_t kept_out = 0;
@@ -457,20 +512,14 @@ void Router::pointer_record(Pointer& p, const Input& in) {
     for (Recognizer* r : p.alongside) r->event(in);
     for (Recognizer* r : arena_.members(in.pointer)) r->event(in);
     if (!p.escaped) deliver_raw(p, in);
+    cancel_raw_for_winners();
 }
 
+// Once a winner took the pointer from its element, the element hears nothing more of it.
 void Router::deliver_raw(Pointer& p, const Input& in) {
+    if (p.raw_cancelled) return;
     Recognizer* won = arena_.winner(in.pointer);
-    if (won && won->cancels_raw()) {
-        if (p.raw_to && !p.raw_cancelled) {
-            Input c = in;
-            c.kind = Kind::Pointer;
-            c.phase = Phase::Cancel;
-            deliver_to(p.raw_to, c);
-        }
-        p.raw_cancelled = true;
-        return;
-    }
+    if (won && won->cancels_raw()) return cancel_raw(p);
     if (!p.raw_to) {
         if (arena_.members(in.pointer).empty()) run_hooks(Hook::Unhandled, in);
         return;
@@ -478,6 +527,20 @@ void Router::deliver_raw(Pointer& p, const Input& in) {
     Input r = in;
     if (p.node_hit) r.flags |= kResolve;
     deliver_to(p.raw_to, r);
+}
+
+void Router::cancel_raw(Pointer& p) {
+    if (p.raw_cancelled) return;
+    p.raw_cancelled = true;
+    if (p.raw_to) deliver_to(p.raw_to, with_phase(p.last, Phase::Cancel));
+}
+
+// A recognizer can win between records, e.g. a long press on time; its element hears the cancel then.
+void Router::cancel_raw_for_winners() {
+    for (auto& [id, p] : pointers_) {
+        Recognizer* won = arena_.winner(id);
+        if (won && won->cancels_raw() && !p.escaped) cancel_raw(p);
+    }
 }
 
 void Router::pointer_end(PointerId id, bool cancelled) {
@@ -516,90 +579,160 @@ void Router::retire_recognizers() {
     }
 }
 
+// Content that loaded while the touch waited is hit where it arrived.
 void Router::replay_waiting(PointerId id) {
     Pointer& p = pointers_[id];
     std::vector<Input> queued;
     queued.swap(p.queued);
     p.waiting = false;
-    start(p, queued.front());
+    start(p, queued.front(), Absent::AsArrived);
     for (size_t i = 1; i < queued.size(); ++i) {
         auto it = pointers_.find(id);
         if (it == pointers_.end()) break;
-        if (!it->second.escaped && !it->second.consumed) pointer_record(it->second, queued[i]);
+        Pointer& q = it->second;
+        if (contact(queued[i])) q.last = queued[i];
+        if (q.consumed && ends(queued[i])) play(q.releases, queued[i]);
+        if (!q.escaped && !q.consumed) pointer_record(q, queued[i]);
         if (ends(queued[i])) pointer_end(id, queued[i].phase == Phase::Cancel);
     }
 }
 
+// A touch waits no longer than the node can look back, in steps or, while steps stall, by the clock.
+bool Router::overdue(const Pointer& p, uint64_t now_ns) {
+    uint64_t limit = picking_.history_steps();
+    double step_ns = kNanosPerSecond / steps_per_second(w_);
+    return screen_step_ >= p.waited_since + limit || double(now_ns) >= double(p.down.time_ns) + double(limit) * step_ns;
+}
+
+void Router::hand_to_node(PointerId id) {
+    Pointer& p = pointers_[id];
+    p.waiting = false;
+    p.node_resolves = true;
+    bool ended = false;
+    for (Input in : p.queued) {
+        in.flags |= kResolve;
+        out_.push(in);
+        ended = ended || ends(in);
+    }
+    p.queued.clear();
+    if (ended) pointers_.erase(id);
+}
+
 void Router::tick(uint64_t now_ns) {
-    std::vector<PointerId> ready, overdue;
+    std::vector<PointerId> ready, late;
     for (auto& [id, p] : pointers_) {
         if (!p.waiting) continue;
-        if (!loaded || loaded(Box2::around(p.down.at, board_units(settings_.hit_radius)))) ready.push_back(id);
-        else if (screen_step_ >= p.waited_since + settings_.load_wait_steps) overdue.push_back(id);
+        if (loaded_at(p.down)) ready.push_back(id);
+        else if (overdue(p, now_ns)) late.push_back(id);
     }
     for (PointerId id : ready) replay_waiting(id);
-    for (PointerId id : overdue) {
-        Pointer& p = pointers_[id];
-        p.waiting = false;
-        p.node_resolves = true;
-        bool ended = false;
-        for (Input in : p.queued) {
-            in.flags |= kResolve;
-            out_.push(in);
-            ended = ended || ends(in);
-        }
-        p.queued.clear();
-        if (ended) pointers_.erase(id);
-    }
+    for (PointerId id : late) hand_to_node(id);
     std::vector<Recognizer*> running;
     for (auto& r : live_) running.push_back(r.get());
     for (Recognizer* r : running)
         if (std::any_of(live_.begin(), live_.end(), [&](const auto& u) { return u.get() == r; })) r->tick(now_ns);
     if (escape_live_) escape_live_->tick(now_ns);
+    cancel_raw_for_winners();
     retire_recognizers();
 }
 
+// Hover is hit-tested again only when the board changed or the pen moved past the hit radius.
 void Router::route_hover(const Input& in) {
-    std::vector<Id>& path = hover_[in.pointer];
-    if (in.phase != Phase::HoverEnd || path.empty()) path = path_at(in);
-    Id to = raw_consumer(path, in.source);
-    if (to) deliver_to(to, in);
-    else run_hooks(Hook::Unhandled, in);
+    Hover& h = hover_[in.pointer];
+    double moved = std::hypot(in.at.x - h.at.x, in.at.y - h.at.y);
+    if (in.phase != Phase::HoverEnd && (h.path.empty() || h.step != in.step || moved > board_units(settings_.hit_radius))) {
+        h.path = path_at(in);
+        h.at = in.at;
+        h.step = in.step;
+    }
+    Id to = raw_consumer(h.path, in.source);
+    if (!to || !deliver_to(to, in)) run_hooks(Hook::Unhandled, in);
     if (in.phase == Phase::HoverEnd) hover_.erase(in.pointer);
 }
 
-void Router::route_focused(const Input& in, bool actions) {
-    std::vector<Id> path = focus_path();
-    if (actions && apply_actions(in, path)) return;
-    Id to = raw_consumer(path, in.source);
-    if (to) deliver_to(to, in);
-    else run_hooks(Hook::Unhandled, in);
+void Router::route_focused(const Input& in) {
+    Id to = raw_consumer(focus_path(), in.source);
+    if (!to || !deliver_to(to, in)) run_hooks(Hook::Unhandled, in);
 }
 
-// Pencil gestures with a hover position are hit-tested like a touch, else go to the element holding the Pencil or focus.
-void Router::route_pencil_gesture(const Input& in) {
-    if (in.flags & kPositioned) {
-        std::vector<Id> path = path_at(in);
-        if (apply_actions(in, path)) return;
-        Id to = raw_consumer(path, Source::Pencil);
-        if (to) deliver_to(to, in);
-        else run_hooks(Hook::Unhandled, in);
+// A key's release goes where its press went, even if focus moved; a release with no press here is dropped.
+void Router::route_key(const Input& in) {
+    uint64_t k = key_of(in);
+    auto it = held_.find(k);
+    if (in.phase == Phase::Up || in.phase == Phase::Cancel) {
+        if (it == held_.end()) return;
+        play(it->second.releases, in);
+        if (it->second.raw_to) deliver_to(it->second.raw_to, in);
+        held_.erase(it);
         return;
     }
-    if (apply_actions(in, focus_path())) return;
-    for (auto& [id, p] : pointers_)
-        if (p.down.source == Source::Pencil && p.raw_to) return deliver_to(p.raw_to, in);
-    for (auto& [id, path] : hover_) {
-        Id to = raw_consumer(path, Source::Pencil);
-        if (to) return deliver_to(to, in);
+    if (it != held_.end()) {
+        if (it->second.raw_to) deliver_to(it->second.raw_to, in);
+        return;
     }
-    Id to = raw_consumer(focus_path(), Source::Pencil);
-    if (to) deliver_to(to, in);
-    else run_hooks(Hook::Unhandled, in);
+    Held h;
+    std::vector<Id> path = focus_path();
+    if (!apply_actions(in, path, h.releases)) {
+        h.raw_to = raw_consumer(path, in.source);
+        if (!h.raw_to || !deliver_to(h.raw_to, in)) run_hooks(Hook::Unhandled, in);
+    }
+    held_[k] = std::move(h);
 }
 
-// Contexts in priority order; Focused ones apply while `under` (the focus or the touch's path) includes their element.
-bool Router::apply_actions(const Input& in, const std::vector<Id>& under) {
+void Router::release_held_keys() {
+    for (auto& [k, h] : held_) {
+        Input up;
+        up.kind = Kind::Key;
+        up.source = Source(k >> 32);
+        up.code = uint32_t(k);
+        up.phase = Phase::Up;
+        up.step = screen_step_;
+        play(h.releases, up);
+        if (h.raw_to) deliver_to(h.raw_to, up);
+    }
+    held_.clear();
+}
+
+// Positioned: hit-tested like a touch; else to the element holding the Pencil, else focus. A squeeze keeps its target.
+void Router::route_pencil_gesture(const Input& in) {
+    bool squeeze = in.kind == Kind::PencilSqueeze;
+    if (squeeze && in.phase != Phase::Down && squeeze_) {
+        if (squeeze_->raw_to) deliver_to(squeeze_->raw_to, in);
+        if (in.phase == Phase::Up || in.phase == Phase::Cancel) {
+            play(squeeze_->releases, in);
+            squeeze_.reset();
+        }
+        return;
+    }
+    if (squeeze && in.phase != Phase::Down) return;
+    Held h;
+    std::vector<Id> path = (in.flags & kPositioned) ? path_at(in) : focus_path();
+    Id holding;
+    if (!(in.flags & kPositioned))
+        for (auto& [id, p] : pointers_)
+            if (p.down.source == in.source && p.raw_to) holding = p.raw_to;
+    if (!apply_actions(in, path, h.releases)) {
+        h.raw_to = holding ? holding : raw_consumer(path, in.source);
+        if (!h.raw_to || !deliver_to(h.raw_to, in)) run_hooks(Hook::Unhandled, in);
+    }
+    if (squeeze) squeeze_ = std::move(h);
+    else play(h.releases, with_phase(in, Phase::Up));
+}
+
+// Contexts this iPad may change and sees: Always ones everywhere, Focused ones and a touch's only on its path.
+bool Router::context_applies(Id element, const ActionContext& c, const std::vector<Id>& under, bool pointer) {
+    if (!c.enabled || (may_change && !may_change(w_, element))) return false;
+    if ((pointer || c.scope == Scope::Focused) && std::find(under.begin(), under.end(), element) == under.end()) return false;
+    const Audience* a = w_.get<Audience>(element);
+    if (!a || a->mode == AudienceMode::Everyone) return true;
+    const std::vector<std::byte>* list = a->viewers ? w_.payloads().held(a->viewers, w_.step_number()) : nullptr;
+    std::span<const uint64_t> viewers;
+    if (list) viewers = {reinterpret_cast<const uint64_t*>(list->data()), list->size() / sizeof(uint64_t)};
+    return listed_allows(a->mode, viewers, viewer_);
+}
+
+// Contexts in priority order; returns true when a sink consumed the press. What each press started is in releases.
+bool Router::apply_actions(const Input& in, const std::vector<Id>& under, std::vector<Release>& releases) {
     struct Ctx {
         Id element;
         ActionContext c;
@@ -607,58 +740,61 @@ bool Router::apply_actions(const Input& in, const std::vector<Id>& under) {
     std::vector<Ctx> contexts;
     bool pointer = in.kind == Kind::Pointer;
     w_.query<const ActionContext>().each([&](Id id, const ActionContext& c) {
-        if (!c.enabled) return;
-        bool on_path = std::find(under.begin(), under.end(), id) != under.end();
-        if ((pointer || c.scope == Scope::Focused) && !on_path) return;
-        contexts.push_back({id, c});
+        if (context_applies(id, c, under, pointer)) contexts.push_back({id, c});
     });
     std::stable_sort(contexts.begin(), contexts.end(), [](const Ctx& a, const Ctx& b) { return a.c.priority > b.c.priority; });
     for (const Ctx& ctx : contexts) {
         const std::vector<std::byte>* list = ctx.c.bindings ? w_.payloads().held(ctx.c.bindings, w_.step_number()) : nullptr;
         if (!list) continue;
-        size_t n = list->size() / sizeof(Binding);
         bool matched = false;
-        for (size_t i = 0; i < n; ++i) {
+        for (size_t i = 0; i + sizeof(Binding) <= list->size(); i += sizeof(Binding)) {
             Binding b;
-            std::memcpy(&b, list->data() + i * sizeof(Binding), sizeof(Binding));
-            matched = apply_binding(b, in, ctx.element) || matched;
+            std::memcpy(&b, list->data() + i, sizeof(Binding));
+            matched = apply_binding(b, in, ctx.element, releases) || matched;
         }
         if (matched && ctx.c.sink) return true;
     }
     return false;
 }
 
-bool Router::apply_binding(const Binding& b, const Input& in, Id context) {
+// A press raises the action or the remapped input now and leaves its release for when the press ends.
+bool Router::apply_binding(const Binding& b, const Input& in, Id context, std::vector<Release>& releases) {
     if (b.kind != in.kind || b.source != in.source || (b.mods & in.mods) != b.mods) return false;
     if (in.kind != Kind::Pointer && b.code != in.code) return false;
-    bool pressed = in.phase == Phase::Down;
-    bool released = in.phase == Phase::Up || in.phase == Phase::Cancel;
-    if (in.kind == Kind::PencilTap) pressed = true;
-    if (!pressed && !released) return true;
     if (b.remap_to) {
         Input out = in;
         out.kind = b.remap_kind;
         out.source = b.remap_source;
         out.code = b.remap_code;
-        out.phase = pressed ? Phase::Down : Phase::Up;
-        deliver_to(b.remap_to, out);
-        if (in.kind == Kind::PencilTap) {
-            out.phase = Phase::Up;
-            deliver_to(b.remap_to, out);
-        }
+        out.phase = Phase::Down;
+        if (!deliver_to(b.remap_to, out)) return false;
+        releases.push_back({b.remap_to, 0, false, out});
         return true;
     }
     Action a;
     a.action = b.action;
-    a.phase = pressed ? ActionPhase::Pressed : ActionPhase::Released;
+    a.phase = ActionPhase::Pressed;
     a.step = in.step;
     a.viewer = viewer_;
     raise(context, a);
-    if (in.kind == Kind::PencilTap) {
-        a.phase = ActionPhase::Released;
-        raise(context, a);
-    }
+    releases.push_back({context, b.action, true, in});
     return true;
+}
+
+void Router::play(std::vector<Release>& releases, const Input& in) {
+    for (Release& r : releases) {
+        if (!r.is_action) {
+            deliver_to(r.element, with_phase(r.input, Phase::Up));
+            continue;
+        }
+        Action a;
+        a.action = r.action;
+        a.phase = ActionPhase::Released;
+        a.step = in.step;
+        a.viewer = viewer_;
+        raise(r.element, a);
+    }
+    releases.clear();
 }
 
 } // namespace dv::input

@@ -11,8 +11,6 @@ struct Box2 {
     Vec2d min{INFINITY, INFINITY};
     Vec2d max{-INFINITY, -INFINITY};
     bool empty() const { return !(min.x <= max.x && min.y <= max.y); }
-    bool contains(Vec2d p) const { return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y; }
-    bool contains(const Box2& o) const { return o.min.x >= min.x && o.max.x <= max.x && o.min.y >= min.y && o.max.y <= max.y; }
     bool overlaps(const Box2& o) const { return min.x <= o.max.x && o.min.x <= max.x && min.y <= o.max.y && o.min.y <= max.y; }
     static Box2 around(Vec2d p, double r) { return {{p.x - r, p.y - r}, {p.x + r, p.y + r}}; }
 };
@@ -39,6 +37,8 @@ public:
     bool valid() const;
 
 private:
+    // A balanced tree of 2^32 boxes is under 48 deep; a query keeps at most one more entry than the depth.
+    static constexpr int kMaxStack = 96;
     static constexpr uint32_t kLeaf = 1u << 31;
     static constexpr uint32_t kHeightMask = kLeaf - 1;
     struct Fbox {
@@ -92,18 +92,20 @@ private:
 template <class F> void SpatialIndex::query(const Box2& box, F&& f) const {
     if (root_ < 0 || box.empty()) return;
     const Fbox q = outward(box);
-    std::vector<int32_t> stack{root_};
-    while (!stack.empty()) {
-        int32_t n = stack.back();
-        stack.pop_back();
+    int32_t stack[kMaxStack];
+    int depth = 0;
+    stack[depth++] = root_;
+    while (depth) {
+        int32_t n = stack[--depth];
         const Node& node = nodes_[size_t(n)];
         if (!touches(node.box, q)) continue;
         if (node.meta & kLeaf) {
             f(Handle{Id(node.link), node.meta & kHeightMask});
             continue;
         }
-        stack.push_back(kid(n, 0));
-        stack.push_back(kid(n, 1));
+        DV_CHECK(depth + 2 <= kMaxStack, "spatial index deeper than its query stack");
+        stack[depth++] = kid(n, 0);
+        stack[depth++] = kid(n, 1);
     }
 }
 

@@ -3,8 +3,6 @@
 #include "davinci/render/renderer.hpp"
 
 #include <algorithm>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace dv::input {
 
@@ -14,12 +12,14 @@ Quat conjugate(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
 
 Box2 box_of(const WorldPlacement& wp) { return {{wp.bmin.x, wp.bmin.y}, {wp.bmax.x, wp.bmax.y}}; }
 
-float largest(const Vec3& v) { return std::max({std::fabs(v.x), std::fabs(v.y), std::numeric_limits<float>::min()}); }
+Box2 join(const Box2& a, const Box2& b) {
+    return {{std::min(a.min.x, b.min.x), std::min(a.min.y, b.min.y)}, {std::max(a.max.x, b.max.x), std::max(a.max.y, b.max.y)}};
+}
 
-struct Candidate {
-    Handle h;
-    WorldPlacement wp;
-};
+// The smallest sampling step along an eraser's path, so a zero radius still ends.
+constexpr double kTinyRadius = 1e-6;
+
+float largest(const Vec3& v) { return std::max({std::fabs(v.x), std::fabs(v.y), std::numeric_limits<float>::min()}); }
 
 } // namespace
 
@@ -50,25 +50,51 @@ Shape outline_hit(std::span<const Vec2> outline, Vec2 p, float tolerance) {
 void Picking::hit_shape(TypeGetter shape, ShapeFn fn) { shapes_.push_back({std::move(shape), std::move(fn)}); }
 void Picking::alpha_of(TypeGetter shape, AlphaFn fn) { alphas_.push_back({std::move(shape), std::move(fn)}); }
 
-uint64_t Picking::kept_steps() {
-    const HitHistory* h = root_setting<HitHistory>(w_);
-    return h ? h->steps : kDefaultHitHistorySteps;
+// Read once per board step, so placing many elements does not read the root each time.
+uint64_t Picking::history_steps() {
+    uint64_t now = w_.board_step();
+    if (keep_read_at_ != now) {
+        const HitHistory* h = root_setting<HitHistory>(w_);
+        keep_ = h ? h->steps : kDefaultHitHistorySteps;
+        keep_read_at_ = now;
+    }
+    return keep_;
+}
+
+// An element is indexed by the box around its placement now and every one it had within the history.
+void Picking::index_with_history(Handle h, const WorldPlacement& now) {
+    Box2 box = box_of(now);
+    auto it = past_.find(h.id.v);
+    if (it != past_.end())
+        for (const Past& p : it->second)
+            if (p.existed) box = join(box, box_of(p.before));
+    index_.place(h, box);
 }
 
 void Picking::forget_old() {
-    uint64_t now = w_.board_step(), keep = kept_steps();
-    while (!history_.empty() && history_.front().changed + keep < now) history_.pop_front();
+    uint64_t now = w_.board_step(), keep = history_steps();
+    while (!order_.empty() && order_.front().first + keep < now) {
+        Id id = order_.front().second;
+        order_.pop_front();
+        auto it = past_.find(id.v);
+        if (it == past_.end()) continue;
+        it->second.erase(it->second.begin());
+        if (it->second.empty()) past_.erase(it);
+        Handle h = w_.handle(id);
+        if (const WorldPlacement* wp = w_.alive(h) ? w_.get<WorldPlacement>(h) : nullptr) index_with_history(h, *wp);
+    }
 }
 
 void Picking::placed(Handle h, const WorldPlacement& now, const WorldPlacement* before, bool bulk) {
-    index_.place(h, box_of(now));
-    if (bulk || !kept_steps()) return;
-    Earlier e;
-    e.changed = w_.board_step();
-    e.id = h.id;
-    e.existed = before != nullptr;
-    if (before) e.before = *before;
-    history_.push_back(e);
+    if (!bulk && history_steps()) {
+        Past p;
+        p.changed = w_.board_step();
+        p.existed = before != nullptr;
+        if (before) p.before = *before;
+        past_[h.id.v].push_back(p);
+        order_.push_back({p.changed, h.id});
+    }
+    index_with_history(h, now);
     forget_old();
 }
 
@@ -76,30 +102,32 @@ void Picking::removed(Id id) { index_.remove(id); }
 
 void Picking::rebuilt() { index_.rebuild(); }
 
-// f(Handle, placement at step) for each element whose box at that step overlaps box.
-template <class F> void Picking::candidates(const Box2& box, uint64_t step, F&& f) {
-    forget_old();
-    std::unordered_map<uint64_t, const Earlier*> then;
-    for (auto it = history_.rbegin(); it != history_.rend() && it->changed > step; ++it) then[it->id.v] = &*it;
-    std::unordered_set<uint64_t> seen;
-    index_.query(box, [&](Handle h) {
-        if (!w_.alive(h)) return;
-        seen.insert(h.id.v);
-        auto it = then.find(h.id.v);
-        if (it == then.end()) {
-            if (const WorldPlacement* wp = w_.get<WorldPlacement>(h)) f(h, *wp);
-            return;
-        }
-        if (it->second->existed && box_of(it->second->before).overlaps(box)) f(h, it->second->before);
-    });
-    for (auto& [v, e] : then) {
-        if (seen.count(v) || !e->existed || !box_of(e->before).overlaps(box)) continue;
-        Handle h = w_.handle(Id(v));
-        if (w_.alive(h)) f(h, e->before);
+// The placement an element had at step: the first change after it tells what came before; none if it was not here.
+const WorldPlacement* Picking::then(Handle h, uint64_t step, Absent absent) {
+    const WorldPlacement* now = w_.get<WorldPlacement>(h);
+    auto it = past_.find(h.id.v);
+    if (it == past_.end()) return now;
+    const std::vector<Past>& v = it->second;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].changed <= step) continue;
+        if (v[i].existed) return &v[i].before;
+        if (absent == Absent::Skip) return nullptr;
+        return i + 1 < v.size() ? &v[i + 1].before : now;
     }
+    return now;
 }
 
-bool Picking::tested(Id id, const WorldPlacement&, const InputRules& rules, Vec2 local, float tolerance) {
+// f(Handle, placement at step) for each element whose box at that step overlaps box.
+template <class F> void Picking::candidates(const Box2& box, uint64_t step, Absent absent, F&& f) {
+    forget_old();
+    index_.query(box, [&](Handle h) {
+        if (!w_.alive(h)) return;
+        const WorldPlacement* wp = then(h, step, absent);
+        if (wp && box_of(*wp).overlaps(box)) f(h, *wp);
+    });
+}
+
+bool Picking::tested(Id id, const InputRules& rules, Vec2 local, float tolerance) {
     const Bounds* b = w_.get<Bounds>(id);
     if (!b || !(b->min.x <= b->max.x && b->min.y <= b->max.y)) return false;
     bool in_box = local.x >= b->min.x - tolerance && local.x <= b->max.x + tolerance && local.y >= b->min.y - tolerance &&
@@ -118,55 +146,51 @@ bool Picking::tested(Id id, const WorldPlacement&, const InputRules& rules, Vec2
     for (auto& [type, fn] : shapes_) {
         TypeId t = type(w_);
         if (t >= s.meta.n || !s.has(id, t)) continue;
-        Shape r = fn(w_, id, local, tolerance);
-        return r != Shape::Miss;
+        return fn(w_, id, local, tolerance) != Shape::Miss;
     }
     return true;
 }
 
-std::vector<Hit> Picking::at(Vec2d p, uint64_t step, Source source, double radius) {
-    struct Found {
-        Hit hit;
-        WorldPlacement wp;
-        Through through;
-    };
-    std::vector<Found> found;
-    candidates(Box2::around(p, radius), step, [&](Handle h, const WorldPlacement& wp) {
+const std::vector<Hit>& Picking::at(Vec2d p, uint64_t step, Source source, double radius, Absent absent) {
+    found_.clear();
+    candidates(Box2::around(p, radius), step, absent, [&](Handle h, const WorldPlacement& wp) {
         const InputRules* r = w_.get<InputRules>(h);
         InputRules rules = r ? *r : InputRules{};
         if (!(rules.accepts & bit(source)) || rules.through == Through::Ignore) return;
         Vec2 local = to_local(wp, p);
-        float tolerance = float(radius) / largest(wp.scale);
-        if (!tested(h.id, wp, rules, local, tolerance)) return;
-        found.push_back({{h, local, rules.hit}, wp, rules.through});
+        if (tested(h.id, rules, local, float(radius) / largest(wp.scale))) found_.push_back({{h, local, rules.hit}, wp, rules.through});
     });
-    std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) {
+    std::sort(found_.begin(), found_.end(), [](const Found& a, const Found& b) {
         return in_front(a.wp, a.hit.element.id, b.wp, b.hit.element.id);
     });
-    std::vector<Hit> out;
-    for (const Found& f : found) {
-        out.push_back(f.hit);
+    hits_.clear();
+    for (const Found& f : found_) {
+        hits_.push_back(f.hit);
         if (f.through == Through::Stop) break;
     }
-    return out;
+    return hits_;
 }
 
-std::vector<Handle> Picking::touching(Vec2d p, uint64_t step, double radius) {
-    std::vector<Handle> out;
-    candidates(Box2::around(p, radius), step, [&](Handle h, const WorldPlacement& wp) {
+// Sampled along the segment at the radius's spacing, from one index query around the whole segment.
+const std::vector<Handle>& Picking::touching(Vec2d a, Vec2d b, uint64_t step, double radius) {
+    touched_.clear();
+    Box2 span{{std::min(a.x, b.x) - radius, std::min(a.y, b.y) - radius}, {std::max(a.x, b.x) + radius, std::max(a.y, b.y) + radius}};
+    double length = std::hypot(b.x - a.x, b.y - a.y);
+    int samples = 1 + int(length / std::max(radius, kTinyRadius));
+    candidates(span, step, Absent::Skip, [&](Handle h, const WorldPlacement& wp) {
         const InputRules* r = w_.get<InputRules>(h);
         InputRules rules = r ? *r : InputRules{};
-        if (tested(h.id, wp, rules, to_local(wp, p), float(radius) / largest(wp.scale))) out.push_back(h);
+        float tolerance = float(radius) / largest(wp.scale);
+        for (int i = 0; i <= samples; ++i) {
+            double t = double(i) / samples;
+            Vec2 local = to_local(wp, {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t});
+            if (tested(h.id, rules, local, tolerance)) {
+                touched_.push_back(h);
+                return;
+            }
+        }
     });
-    return out;
-}
-
-std::optional<WorldPlacement> Picking::placement_at(Handle h, uint64_t step) {
-    forget_old();
-    for (const Earlier& e : history_)
-        if (e.changed > step && e.id == h.id) return e.existed ? std::optional<WorldPlacement>(e.before) : std::nullopt;
-    const WorldPlacement* wp = w_.get<WorldPlacement>(h);
-    return wp ? std::optional<WorldPlacement>(*wp) : std::nullopt;
+    return touched_;
 }
 
 } // namespace dv::input

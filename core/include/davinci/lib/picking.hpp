@@ -1,6 +1,7 @@
 #pragma once
 #include <deque>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 #include "davinci/input.hpp"
@@ -50,6 +51,12 @@ Vec2 to_local(const WorldPlacement& wp, Vec2d p);
 // Whether a point is inside a closed outline or within tolerance of its edge; Unknown for an empty outline.
 Shape outline_hit(std::span<const Vec2> outline, Vec2 p, float tolerance);
 
+// Which placement a hit test uses for an element that was not here at the step it asks about.
+enum class Absent : uint8_t {
+    Skip,      // it is not hit, e.g. created after the input
+    AsArrived, // the placement it arrived with, e.g. content that loaded while a touch waited for it
+};
+
 class Picking {
 public:
     explicit Picking(World& w) : w_(w) {}
@@ -58,7 +65,8 @@ public:
     void placed(Handle h, const WorldPlacement& now, const WorldPlacement* before, bool bulk = false);
     void removed(Id id);
     void rebuilt();
-    const SpatialIndex& index() const { return index_; }
+    // Board steps of placement history kept, from the root's HitHistory.
+    uint64_t history_steps();
 
     // How elements carrying a shape type are hit: the function tests a local point within a tolerance.
     using TypeGetter = std::function<TypeId(World&)>;
@@ -69,29 +77,37 @@ public:
     void alpha_of(TypeGetter shape, AlphaFn fn);
 
     // Elements under p as they were at step, front to back, for one source, after stop, pass and ignore.
-    std::vector<Hit> at(Vec2d p, uint64_t step, Source source, double radius);
-    // Every element whose shape at step lies within radius of p, whatever its input rules.
-    std::vector<Handle> touching(Vec2d p, uint64_t step, double radius);
-    // The world placement an element had at a step, or none if it did not exist then.
-    std::optional<WorldPlacement> placement_at(Handle h, uint64_t step);
+    const std::vector<Hit>& at(Vec2d p, uint64_t step, Source source, double radius, Absent absent = Absent::Skip);
+    // Every element whose shape at step lies within radius of the segment from a to b, whatever its input rules.
+    const std::vector<Handle>& touching(Vec2d a, Vec2d b, uint64_t step, double radius);
 
 private:
-    struct Earlier {
+    struct Past {
         uint64_t changed = 0;
-        Id id;
         bool existed = false;
         WorldPlacement before;
     };
-    uint64_t kept_steps();
+    struct Found {
+        Hit hit;
+        WorldPlacement wp;
+        Through through;
+    };
     void forget_old();
-    template <class F> void candidates(const Box2& box, uint64_t step, F&& f);
-    bool tested(Id id, const WorldPlacement& wp, const InputRules& rules, Vec2 local, float tolerance);
+    void index_with_history(Handle h, const WorldPlacement& now);
+    const WorldPlacement* then(Handle h, uint64_t step, Absent absent);
+    template <class F> void candidates(const Box2& box, uint64_t step, Absent absent, F&& f);
+    bool tested(Id id, const InputRules& rules, Vec2 local, float tolerance);
 
     World& w_;
     SpatialIndex index_;
-    std::deque<Earlier> history_;
+    std::unordered_map<uint64_t, std::vector<Past>> past_;
+    std::deque<std::pair<uint64_t, Id>> order_;
+    uint64_t keep_ = kDefaultHitHistorySteps, keep_read_at_ = ~uint64_t(0);
     std::vector<std::pair<TypeGetter, ShapeFn>> shapes_;
     std::vector<std::pair<TypeGetter, AlphaFn>> alphas_;
+    std::vector<Found> found_;
+    std::vector<Hit> hits_;
+    std::vector<Handle> touched_;
 };
 
 } // namespace dv::input

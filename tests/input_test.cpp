@@ -488,7 +488,6 @@ TEST_CASE("picking: hit tests at an earlier step use the placements of that step
     CHECK(at(105, before).empty());
     CHECK(at(105, r.w->board_step()) == std::vector<Id>{e});
     CHECK(at(5, r.w->board_step()) == std::vector<Id>{born});
-    CHECK(r.lib.picking().placement_at(e, before)->pos.x == 0);
     HitHistory none;
     none.steps = 0;
     r.w->set(r.root, none);
@@ -782,11 +781,19 @@ TEST_CASE("actions: contexts by priority, a sink consumes, focused contexts appl
 
     r.actions.clear();
     r.router->focus(game);
+    r.w->dispatch();
     CHECK(r.w->get<Focus>(r.viewer)->element == game);
-    r.feed(key(29, Phase::Up));
     REQUIRE(r.actions.size() == 1);
-    CHECK(r.actions[0].second.action == 2);
+    CHECK(r.actions[0].first == board);
     CHECK(r.actions[0].second.phase == ActionPhase::Released);
+    r.actions.clear();
+    r.feed(key(29, Phase::Up));
+    CHECK(r.actions.empty());
+    r.feed(key(29, Phase::Down));
+    r.feed(key(29, Phase::Up));
+    REQUIRE(r.actions.size() == 2);
+    CHECK(r.actions[0].second.action == 2);
+    CHECK(r.actions[1].second.phase == ActionPhase::Released);
 
     r.actions.clear();
     play.sink = 0;
@@ -794,6 +801,7 @@ TEST_CASE("actions: contexts by priority, a sink consumes, focused contexts appl
     r.settle();
     r.feed(key(29, Phase::Down));
     CHECK(r.actions.size() == 2);
+    r.feed(key(29, Phase::Up));
 
     r.actions.clear();
     r.raw.clear();
@@ -907,7 +915,7 @@ TEST_CASE("routing: a touch on content not loaded waits for it, then routes in o
     ready = false;
     r.raw.clear();
     r.feed(pointer(2, Phase::Down, 5, 5));
-    for (uint32_t i = 0; i <= r.router->settings().load_wait_steps; ++i) r.settle();
+    for (uint64_t i = 0; i <= r.lib.picking().history_steps(); ++i) r.settle();
     r.router->tick(0);
     r.feed(pointer(2, Phase::Up, 5, 5));
     auto out = all_of(r.router->outgoing());

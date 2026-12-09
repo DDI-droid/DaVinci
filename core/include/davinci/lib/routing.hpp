@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -84,13 +85,16 @@ struct Action {
 // The board point under a screen point, from the viewer's camera (the board point at the screen centre) and zoom.
 Vec2d board_point(const Viewer& v, Vec2 screen);
 
-// On the node, for one iPad's stream: targets the records that iPad could not resolve, from the placements at their
-// step. A pointer is resolved at touch-down and keeps that target until it lifts, as on the iPad.
+// On the node, one per iPad stream: targets what the iPad could not resolve, at the record's step, captured per pointer.
 class NodeResolver {
 public:
     explicit NodeResolver(Picking& picking, double radius = 0) : picking_(picking), radius_(radius) {}
-    // False when no element takes the record; a resolved record loses its kResolve flag.
+    // False when no element takes the record or the sending iPad may not change it; resolved records lose kResolve.
     bool resolve(World& w, Input& in);
+    // The iPad left: its pointers end.
+    void disconnected() { captured_.clear(); }
+    // Access for the sending iPad (stage 2a), re-checked on the node. Default: allowed.
+    std::function<bool(World&, Id)> may_change;
 
 private:
     Id find(World& w, const Input& in);
@@ -159,7 +163,7 @@ private:
         std::vector<Recognizer*> members;
         std::vector<Recognizer*> accepted;
         Recognizer* winner = nullptr;
-        bool open = true, held = false, swept = false;
+        bool open = true, held = false, swept = false, done = false;
     };
     void try_resolve(PointerId pointer);
     bool blocked(const State& s, const Recognizer* r) const;
@@ -176,8 +180,6 @@ struct RouterSettings {
     float slop = 18;
     // Screen points around a touch that still hit an element.
     float hit_radius = 4;
-    // Board steps a touch on content not loaded yet waits before the node resolves it.
-    uint32_t load_wait_steps = 30;
     // The person's "Pencil only draws" setting: fingers then do not draw.
     bool pencil_only_draws = true;
 };
@@ -247,8 +249,15 @@ public:
     std::function<Id(Id element, Vec2 local)> id_image;
 
 private:
+    // What a press set going, undone when it ends: an action to release, or an input to end on an element.
+    struct Release {
+        Id element;
+        uint32_t action = 0;
+        bool is_action = true;
+        Input input;
+    };
     struct Pointer {
-        Input down;
+        Input down, last;
         std::vector<Hit> hits;
         std::vector<Id> path;
         Id capture;
@@ -262,6 +271,16 @@ private:
         uint64_t waited_since = 0;
         std::vector<Input> queued;
         std::vector<Recognizer*> alongside;
+        std::vector<Release> releases;
+    };
+    struct Held {
+        Id raw_to;
+        std::vector<Release> releases;
+    };
+    struct Hover {
+        std::vector<Id> path;
+        Vec2d at;
+        uint64_t step = 0;
     };
     struct Entry {
         std::string name;
@@ -270,25 +289,40 @@ private:
     };
 
     bool run_hooks(Hook at, const Input& in);
+    void feed_escape(const Input& in);
     void route_pointer(const Input& in);
-    void start(Pointer& p, const Input& down);
+    void pointer_down(const Input& in);
+    void outside_arena(std::map<PointerId, Pointer>::iterator it, const Input& in);
+    void late_record(const Input& in);
+    void start(Pointer& p, const Input& down, Absent absent);
     void pointer_record(Pointer& p, const Input& in);
     void pointer_end(PointerId id, bool cancelled);
+    void end_pointer_everywhere(PointerId id, Pointer& p);
     void replay_waiting(PointerId id);
+    bool overdue(const Pointer& p, uint64_t now_ns);
+    void hand_to_node(PointerId id);
     void join_arena(Pointer& p, const Input& down);
     Recognizer* recognizer_for(const Entry& e, Handle element);
     void deliver_raw(Pointer& p, const Input& in);
-    void deliver_to(Id element, Input in);
+    void cancel_raw(Pointer& p);
+    void cancel_raw_for_winners();
+    bool deliver_to(Id element, Input in);
     void route_hover(const Input& in);
-    void route_focused(const Input& in, bool actions);
+    void route_key(const Input& in);
+    void route_focused(const Input& in);
     void route_pencil_gesture(const Input& in);
-    bool apply_actions(const Input& in, const std::vector<Id>& under);
-    bool apply_binding(const Binding& b, const Input& in, Id context);
+    void release_held_keys();
+    bool apply_actions(const Input& in, const std::vector<Id>& under, std::vector<Release>& releases);
+    bool apply_binding(const Binding& b, const Input& in, Id context, std::vector<Release>& releases);
+    void play(std::vector<Release>& releases, const Input& in);
+    bool context_applies(Id element, const ActionContext& c, const std::vector<Id>& under, bool pointer);
     Id raw_consumer(const std::vector<Id>& path, Source source);
+    std::vector<Id> path_of(const std::vector<Hit>& hits);
     std::vector<Id> path_at(const Input& in);
     std::vector<Id> ancestry(Id from);
     std::vector<Id> focus_path();
     bool owned_here(Id element);
+    bool loaded_at(const Input& in);
     void retire_recognizers();
     double board_units(float points) const { return points / (zoom_ > 0 ? zoom_ : 1); }
 
@@ -301,12 +335,13 @@ private:
     Stream out_;
     Arena arena_;
     std::map<PointerId, Pointer> pointers_;
-    std::map<PointerId, std::vector<Id>> hover_;
+    std::map<PointerId, Hover> hover_;
+    std::map<uint64_t, Held> held_;
+    std::optional<Held> squeeze_;
     std::vector<std::pair<Hook, std::pair<std::string, HookFn>>> hooks_;
     std::vector<Entry> entries_;
-    Factory escape_;
-    std::vector<std::unique_ptr<Recognizer>> live_;
     std::unique_ptr<Recognizer> escape_live_;
+    std::vector<std::unique_ptr<Recognizer>> live_;
     std::map<std::pair<uint64_t, std::string>, Recognizer*> by_element_;
     std::vector<PointerId> lingering_;
     std::deque<std::pair<PointerId, Id>> ended_;

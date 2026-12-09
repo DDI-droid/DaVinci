@@ -1,7 +1,7 @@
 #include "davinci/lib/board.hpp"
 
 #include "davinci/lib/picking.hpp"
-#include "davinci/lib/interact.hpp"
+#include "davinci/lib/ink_interact.hpp"
 #include "davinci/save.hpp"
 
 #include <algorithm>
@@ -155,6 +155,7 @@ Id Library::open() {
     video::register_types(w_);
     life::register_types(w_);
     input::register_types(w_);
+    ink_input::register_types(w_);
     bind_types();
 
     root_ = dv::root(w_);
@@ -183,8 +184,7 @@ Id Library::open() {
     derive_bounds([](World& w) { return w.type<text::Text>(); }, text::bounds);
     derive_bounds([](World& w) { return w.type<image::Image>(); }, image::bounds);
     derive_bounds([](World& w) { return w.type<model::Model>(); }, model::bounds);
-    picking_->hit_shape([](World& w) { return w.type<ink::Stroke>(); },
-                        [](World& w, Id id, Vec2 local, float tolerance) { return input::outline_hit(ink::outline(w, id), local, tolerance); });
+    ink_input::register_hits(*picking_);
     hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
     update_all();
     return root_;
@@ -218,6 +218,9 @@ void Library::update_subtree(Id id) {
                 s.add(e, t_world_, &wp);
                 picking_->placed(e, wp, before ? &*before : nullptr, bulk_);
             }
+        } else if (s.get(e, t_world_)) {
+            s.remove(e, t_world_);
+            picking_->removed(e.id);
         }
         for (Handle c : s.kids(e)) stack.push_back(c);
     }
@@ -271,7 +274,8 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
         if (lo.op.op == Op::Destroy) picking_->removed(lo.op.id);
         if (lo.op.op == Op::Destroy || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_)) order_.update(w_, lo.op.id);
         if (lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) unordered_.insert(lo.op.id.v);
-        if (lo.op.op == Op::Parent || lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) dirty.insert(lo.op.id.v);
+        bool placement = (lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_;
+        if (lo.op.op == Op::Parent || lo.op.op == Op::Create || placement) dirty.insert(lo.op.id.v);
         if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);
         if (lo.op.op == Op::Remove && is_shape(lo.op.type)) unshaped.insert(lo.op.id.v);
     }

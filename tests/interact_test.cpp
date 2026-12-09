@@ -2,9 +2,12 @@
 
 #include <map>
 
+#include "davinci/lib/ink_interact.hpp"
 #include "input_rig.hpp"
 
 using namespace input_rig;
+using ink_input::Cut;
+using ink_input::PartialEraser;
 
 namespace {
 
@@ -58,6 +61,7 @@ struct Board : Rig {
     std::vector<std::pair<Id, TypeId>> sent;
     Board() {
         install(*router, holds);
+        ink_input::install(*router, holds);
         w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
         w->on<Cut>([this](World&, Id id, const Cut& c) { cuts.push_back({id, c}); });
         router->send_event = [this](Id e, TypeId t, const void*, size_t) { sent.push_back({e, t}); };

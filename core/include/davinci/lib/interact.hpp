@@ -1,11 +1,11 @@
 #pragma once
 #include <cmath>
+#include <optional>
 #include <span>
 
 #include "davinci/lib/routing.hpp"
 
-// The input side of interactions: affordances as components, holds claimed through a port, phase events, and the
-// library's built-in recognizers (drag, resize, rotate, erase, ink, board navigation, taps and gestures).
+// The input side of interactions: affordances, the hold port, phase events and the built-in recognizers.
 namespace dv::input {
 
 enum AxisBits : uint8_t { kAxisX = 1, kAxisY = 2, kAxesXY = kAxisX | kAxisY };
@@ -55,30 +55,16 @@ struct Erasable {
     uint8_t pad[6] = {};
 };
 
-// Eraser kinds, each a component of a ready-made tool element; radius is in screen points.
+// The object eraser, a component of a ready-made tool element: it deletes Erasable elements whole; radius in points.
 struct ObjectEraser {
     float radius = 8;
     uint32_t pad = 0;
     Hash128 writes;
 };
 
-struct PartialEraser {
-    float radius = 8;
-    uint32_t pad = 0;
-    Hash128 writes;
-};
-
-// The tool the iPad's Pencil uses now, on the iPad's own viewer element.
+// The tool the iPad's Pencil uses now, on the iPad's own viewer element; each tool kind is a component of the tool.
 struct ActiveTool {
     Id tool;
-};
-
-// A partial erase of a stroke, raised on it for its owner's ink code: the eraser's path in board space.
-struct Cut {
-    uint64_t step = 0;
-    Id viewer;
-    Vec2d from, to;
-    double radius = 0;
 };
 
 // An interaction's phase on the element it changes; for resize and rotate, handle is the element held.
@@ -143,8 +129,6 @@ struct InteractSettings {
     // The escape gesture: a finger down within this many points of the left screen edge, swiped this far inward.
     float escape_edge = 24;
     float escape_travel = 72;
-    // The brush of strokes drawn without a tool that names one.
-    ink::Brush brush;
 };
 
 // Registers the input and interaction types; the library calls it when a board opens.
@@ -152,6 +136,40 @@ void register_types(World& w);
 
 // Installs the built-in recognizers on a router: affordances, erasers and ink on the board, navigation, gestures.
 void install(Router& router, Holds& holds, InteractSettings settings = {});
+
+// The tool element the viewer's Pencil uses, if it carries component T.
+template <class T> const T* active_tool(World& w, Id viewer) {
+    const ActiveTool* t = w.get<ActiveTool>(viewer);
+    return t && w.alive(t->tool) ? w.get<T>(t->tool) : nullptr;
+}
+
+// Whether a source draws with the active tool, given the person's "Pencil only draws" setting.
+bool draws_with(const RouterSettings& s, Source source);
+
+// An interaction phase on an element; a refusal is raised only here, so it reaches elements this iPad may not change.
+void raise_interaction(Router& r, Id element, GestureKind kind, Stage s, uint64_t hold, Id handle = {});
+
+// A tool used along the Pencil's path on Erasable elements: one hold per element it reaches.
+class PathTool : public Recognizer {
+public:
+    explicit PathTool(Holds& holds) : holds_(holds) {}
+    GestureKind kind() const override { return GestureKind::Erase; }
+    bool admit(const Input& down) override;
+    void event(const Input& in) override;
+
+protected:
+    // The active tool's radius in screen points, or a negative value when the active tool is not this kind.
+    virtual float tool_radius() = 0;
+    // Applies the tool to one element the path reached between two samples; radius is in board units.
+    virtual void apply(Id e, const Erasable& er, const Input& from, const Input& to, double radius) = 0;
+    // A one-touch hold: its number, or 0 when Access or the hold refused it (a refusal is raised then).
+    uint64_t one_touch(Id e, Hash128 writes);
+    Holds& holds_;
+
+private:
+    std::optional<PointerId> pointer_;
+    Input last_;
+};
 
 // Snapping and limits the holder checks while it drags.
 Vec2d constrain(const Draggable& d, Vec2d start, Vec2d proposed);
@@ -174,11 +192,7 @@ DV_FIELDS(dv::input::Erasable, whole, cut, pad)
 DV_SPARSE(dv::input::Erasable)
 DV_FIELDS(dv::input::ObjectEraser, radius, pad, writes)
 DV_SPARSE(dv::input::ObjectEraser)
-DV_FIELDS(dv::input::PartialEraser, radius, pad, writes)
-DV_SPARSE(dv::input::PartialEraser)
 DV_FIELDS(dv::input::ActiveTool, tool)
 DV_SPARSE(dv::input::ActiveTool)
-DV_FIELDS(dv::input::Cut, step, viewer, from, to, radius)
-DV_LOCAL(dv::input::Cut)
 DV_FIELDS(dv::input::Interaction, kind, stage, pad, step, hold, viewer, handle)
 DV_LOCAL(dv::input::Interaction)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <set>
 #include <unordered_set>
 
 #include "davinci/payloads.hpp"
@@ -13,9 +14,19 @@ namespace {
 
 // Below this a length or a ratio's denominator counts as zero.
 constexpr double kTiny = 1e-9;
+// Pointers a one-finger gesture and a two-finger gesture (pan with zoom, pinch, rotate) follow.
+constexpr size_t kOneFinger = 1, kTwoFingers = 2;
 constexpr uint8_t kManipulateSources = bit(Source::Finger) | bit(Source::Mouse) | bit(Source::Trackpad);
 
 float distance(Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+// An angle difference brought into (-pi, pi].
+float wrapped(float a) {
+    constexpr float kTurn = float(2 * M_PI);
+    a = std::fmod(a + float(M_PI), kTurn);
+    if (a <= 0) a += kTurn;
+    return a - float(M_PI);
+}
 
 double snap_to(double v, double step) { return step > 0 ? std::round(v / step) * step : v; }
 
@@ -43,16 +54,6 @@ bool wants(World& w, Handle h, GestureKind k) {
     return g && (g->kinds & gesture_bit(k));
 }
 
-// The tool element the viewer's Pencil uses, if it carries component T.
-template <class T> const T* active_tool(World& w, Id viewer) {
-    const ActiveTool* t = w.get<ActiveTool>(viewer);
-    return t && w.alive(t->tool) ? w.get<T>(t->tool) : nullptr;
-}
-
-bool draws_with(const Router& r, Source s) {
-    return s == Source::Pencil || (!r.settings().pencil_only_draws && (s == Source::Finger || s == Source::Mouse));
-}
-
 // Drag, resize and rotate: a one-pointer hold on the element, written through the hold port with the holder's constraints.
 class Manipulate : public Recognizer {
 public:
@@ -60,11 +61,12 @@ public:
     GestureKind kind() const override { return kind_; }
 
     bool admit(const Input& down) override {
-        if (pointer_ || !is_pointer(down) || !(kManipulateSources & bit(down.source))) return false;
+        if (tracking_ || !is_pointer(down) || !(kManipulateSources & bit(down.source))) return false;
         World& w = router->world();
         target_ = kind_ == GestureKind::Drag ? element.id : w.parent(element);
         const Placement* p = target_ ? w.get<Placement>(target_) : nullptr;
         if (!p || !read_affordance()) return false;
+        tracking_ = true;
         pointer_ = down.pointer;
         down_ = down;
         start_ = *p;
@@ -90,11 +92,7 @@ public:
 
     void won(PointerId) override {
         if (lifted_ || done_) return give_up();
-        if (refused_ || (hold_ && holds_.state(hold_) == HoldState::Refused)) {
-            phase(Stage::Refused);
-            done_ = true;
-            return;
-        }
+        if (refused_ || (hold_ && holds_.state(hold_) == HoldState::Refused)) return stop(Stage::Refused);
         active_ = true;
         phase(Stage::Began);
     }
@@ -129,39 +127,58 @@ private:
         return r != nullptr;
     }
 
-    Placement propose(const Input& in) const {
+    Placement propose(const Input& in) {
+        if (kind_ == GestureKind::Drag) return propose_drag(in);
+        if (kind_ == GestureKind::Resize) return propose_resize(in);
+        return propose_rotate(in);
+    }
+
+    Placement propose_drag(const Input& in) const {
         Placement p = start_;
         Vec2 from = to_local(frame_, down_.at), to = to_local(frame_, in.at);
-        if (kind_ == GestureKind::Drag) {
-            Vec2d moved{start_.pos.x + (drag_.axes & kAxisX ? to.x - from.x : 0), start_.pos.y + (drag_.axes & kAxisY ? to.y - from.y : 0)};
-            Vec2d at = constrain(drag_, {start_.pos.x, start_.pos.y}, moved);
-            p.pos.x = at.x;
-            p.pos.y = at.y;
-            return p;
+        Vec2d moved{start_.pos.x + (drag_.axes & kAxisX ? to.x - from.x : 0), start_.pos.y + (drag_.axes & kAxisY ? to.y - from.y : 0)};
+        Vec2d at = constrain(drag_, {start_.pos.x, start_.pos.y}, moved);
+        p.pos.x = at.x;
+        p.pos.y = at.y;
+        return p;
+    }
+
+    // Scales about the anchor, in the target's own space at touch-down, and moves the target so the anchor stays put.
+    Placement propose_resize(const Input& in) const {
+        Placement p = start_;
+        Vec2 a = resize_.anchor, p0 = to_local(own_, down_.at), p1 = to_local(own_, in.at);
+        auto ratio = [&](float d1, float d0) { return std::fabs(d0) > kTiny ? d1 / d0 : 1.f; };
+        Vec2 r{ratio(p1.x - a.x, p0.x - a.x), ratio(p1.y - a.y, p0.y - a.y)};
+        if (resize_.keep_aspect) {
+            float d0 = distance(p0, a);
+            r.x = r.y = d0 > kTiny ? distance(p1, a) / d0 : 1.f;
         }
-        if (kind_ == GestureKind::Resize) {
-            Vec2 a = resize_.anchor, p0 = to_local(own_, down_.at), p1 = to_local(own_, in.at);
-            auto ratio = [&](float d1, float d0) { return std::fabs(d0) > kTiny ? d1 / d0 : 1.f; };
-            Vec2 r{ratio(p1.x - a.x, p0.x - a.x), ratio(p1.y - a.y, p0.y - a.y)};
-            if (resize_.keep_aspect) {
-                float d0 = distance(p0, a);
-                r.x = r.y = d0 > kTiny ? distance(p1, a) / d0 : 1.f;
-            }
-            Vec2 scale{resize_.axes & kAxisX ? start_.scale.x * r.x : start_.scale.x, resize_.axes & kAxisY ? start_.scale.y * r.y : start_.scale.y};
-            scale = constrain(resize_, {start_.scale.x, start_.scale.y}, scale);
-            p.scale.x = scale.x;
-            p.scale.y = scale.y;
-            Vec3 shift = rotated(start_.rot, {(start_.scale.x - scale.x) * a.x, (start_.scale.y - scale.y) * a.y});
-            p.pos.x += shift.x;
-            p.pos.y += shift.y;
-            return p;
-        }
+        Vec2 scale{resize_.axes & kAxisX ? start_.scale.x * r.x : start_.scale.x, resize_.axes & kAxisY ? start_.scale.y * r.y : start_.scale.y};
+        scale = constrain(resize_, {start_.scale.x, start_.scale.y}, scale);
+        p.scale.x = scale.x;
+        p.scale.y = scale.y;
+        Vec3 shift = rotated(start_.rot, {(start_.scale.x - scale.x) * a.x, (start_.scale.y - scale.y) * a.y});
+        p.pos.x += shift.x;
+        p.pos.y += shift.y;
+        return p;
+    }
+
+    // Turns by the angle the finger swept about the pivot, summed move by move so crossing 180 degrees never jumps.
+    Placement propose_rotate(const Input& in) {
+        Placement p = start_;
         Vec2 pv = rotate_.pivot;
         Vec3 off = rotated(start_.rot, {start_.scale.x * pv.x, start_.scale.y * pv.y});
         Vec2d pivot{start_.pos.x + off.x, start_.pos.y + off.y};
-        float a0 = float(std::atan2(from.y - pivot.y, from.x - pivot.x)), a1 = float(std::atan2(to.y - pivot.y, to.x - pivot.x));
-        float angle = constrain(rotate_, angle_of(start_.rot) + (a1 - a0));
-        p.rot = turn(angle);
+        Vec2 to = to_local(frame_, in.at);
+        float angle = float(std::atan2(to.y - pivot.y, to.x - pivot.x));
+        if (!swept_) {
+            Vec2 from = to_local(frame_, down_.at);
+            last_angle_ = float(std::atan2(from.y - pivot.y, from.x - pivot.x));
+            swept_ = true;
+        }
+        turned_ += wrapped(angle - last_angle_);
+        last_angle_ = angle;
+        p.rot = turn(constrain(rotate_, angle_of(start_.rot) + turned_));
         Vec3 now = rotated(p.rot, {start_.scale.x * pv.x, start_.scale.y * pv.y});
         p.pos.x = pivot.x - now.x;
         p.pos.y = pivot.y - now.y;
@@ -192,6 +209,7 @@ private:
 
     void stop(Stage s) {
         phase(s);
+        if (hold_) holds_.cancel(hold_);
         hold_ = 0;
         active_ = false;
         done_ = true;
@@ -205,14 +223,7 @@ private:
 
     void phase(Stage s) {
         if (runs_ == RunsOn::Node) return gesture(s, down_);
-        Interaction e;
-        e.kind = kind_;
-        e.stage = s;
-        e.step = router->screen_step();
-        e.hold = hold_;
-        e.viewer = router->viewer();
-        e.handle = target_ == element.id ? Id{} : element.id;
-        raise_phase(*router, target_, e, s);
+        raise_interaction(*router, target_, kind_, s, hold_, target_ == element.id ? Id{} : element.id);
     }
 
     // On the node, the element's owner gets the gesture and writes the result itself.
@@ -234,9 +245,12 @@ private:
     GestureKind kind_;
     Holds& holds_;
     PointerId pointer_ = 0;
+    bool tracking_ = false;
     Input down_, last_;
     Id target_;
     Placement start_;
+    float turned_ = 0, last_angle_ = 0;
+    bool swept_ = false;
     WorldPlacement frame_, own_;
     Draggable drag_;
     Resizable resize_;
@@ -247,147 +261,44 @@ private:
     bool active_ = false, refused_ = false, lifted_ = false, done_ = false, moved_ = false;
 };
 
-// Ink starts at touch-down and is deleted if another gesture wins the pointer.
-class InkStroke : public Recognizer {
+// The object eraser: each Erasable element it reaches is deleted whole, unless something below it may not be changed here.
+class WholeEraser : public PathTool {
 public:
-    explicit InkStroke(const ink::Brush& brush) : brush_(brush) {}
-    GestureKind kind() const override { return GestureKind::Ink; }
+    using PathTool::PathTool;
 
-    bool admit(const Input& down) override {
-        World& w = router->world();
-        if (stroke_ || !is_pointer(down) || !draws_with(*router, down.source)) return false;
-        if (active_tool<ObjectEraser>(w, router->viewer()) || active_tool<PartialEraser>(w, router->viewer())) return false;
-        pointer_ = down.pointer;
-        down_ = down;
-        Placement at;
-        at.pos = {down.at.x, down.at.y, 0};
-        ink::Pen pen{float(router->zoom()), down.altitude != 0, down.roll != 0};
-        stroke_ = ink::begin(w, brush_, pen, at, root(w));
-        add(down);
-        return true;
+protected:
+    float tool_radius() override {
+        const ObjectEraser* o = active_tool<ObjectEraser>(router->world(), router->viewer());
+        if (o) tool_ = *o;
+        return o ? o->radius : -1;
     }
 
-    void event(const Input& in) override {
-        if (!is_pointer(in) || in.pointer != pointer_ || !stroke_) return;
-        if (in.phase == Phase::Cancel) return erase();
-        if (in.phase != Phase::Down) add(in);
-        if (in.phase == Phase::Up) ink::end(router->world(), stroke_);
-    }
-
-    void lost(PointerId) override { erase(); }
-
-private:
-    void add(const Input& in) {
-        ink::Sample s{float(in.at.x - down_.at.x), float(in.at.y - down_.at.y), in.pressure, float(double(in.time_ns - down_.time_ns) / 1e6),
-                      in.altitude, in.azimuth, in.roll};
-        ink::add(router->world(), stroke_, std::span<const ink::Sample>(&s, 1));
-    }
-
-    void erase() {
-        if (stroke_ && router->world().alive(stroke_)) router->world().destroy(stroke_);
-        stroke_ = {};
-    }
-
-    ink::Brush brush_;
-    PointerId pointer_ = 0;
-    Input down_;
-    Id stroke_;
-};
-
-// Erasers: along the Pencil's path, an object eraser deletes each Erasable element whole, a partial one cuts it.
-class Eraser : public Recognizer {
-public:
-    explicit Eraser(Holds& holds) : holds_(holds) {}
-    GestureKind kind() const override { return GestureKind::Erase; }
-
-    bool admit(const Input& down) override {
-        World& w = router->world();
-        if (pointer_ || !is_pointer(down) || !draws_with(*router, down.source)) return false;
-        if (const ObjectEraser* o = active_tool<ObjectEraser>(w, router->viewer())) whole_ = *o;
-        if (const PartialEraser* c = active_tool<PartialEraser>(w, router->viewer())) cut_ = *c;
-        if (!whole_ && !cut_) return false;
-        pointer_ = down.pointer;
-        last_ = down;
-        return true;
-    }
-
-    void event(const Input& in) override {
-        if (!is_pointer(in) || in.pointer != pointer_) return;
-        if (in.phase == Phase::Down) accept(in.pointer);
-        if (in.phase == Phase::Cancel) return;
-        erase_along(last_, in);
-        last_ = in;
-    }
-
-private:
-    void erase_along(const Input& from, const Input& to) {
-        World& w = router->world();
-        float radius_points = whole_ ? whole_->radius : cut_->radius;
-        double radius = radius_points / (router->zoom() > 0 ? router->zoom() : 1);
-        double length = std::hypot(to.at.x - from.at.x, to.at.y - from.at.y);
-        int samples = 1 + int(length / std::max(radius, kTiny));
-        std::vector<Id> touched;
-        for (int i = 0; i <= samples; ++i) {
-            double t = double(i) / samples;
-            Vec2d p{from.at.x + (to.at.x - from.at.x) * t, from.at.y + (to.at.y - from.at.y) * t};
-            for (Handle h : router->picking().touching(p, to.step, radius))
-                if (std::find(touched.begin(), touched.end(), h.id) == touched.end()) touched.push_back(h.id);
-        }
-        for (Id e : touched) {
-            const Erasable* er = w.get<Erasable>(e);
-            if (!er) continue;
-            if (whole_ && er->whole && !erased_.count(e.v)) erase_whole(e);
-            else if (cut_ && er->cut) cut(e, from, to, radius);
-        }
-    }
-
-    // A one-touch hold per element hit; refused elements stay, with a Refused event for feedback.
-    uint64_t one_touch(Id e, Hash128 writes) {
-        World& w = router->world();
-        if (router->may_change && !router->may_change(w, e)) return 0;
-        uint64_t hold = holds_.claim(e, e, held_components(w, writes, kNoType));
-        if (holds_.state(hold) != HoldState::Refused) return hold;
-        holds_.cancel(hold);
-        return 0;
-    }
-
-    void erase_whole(Id e) {
+    void apply(Id e, const Erasable& er, const Input&, const Input&, double) override {
+        if (!er.whole || erased_.count(e.v)) return;
         erased_.insert(e.v);
-        uint64_t hold = one_touch(e, whole_->writes);
-        notify(e, hold ? Stage::Ended : Stage::Refused, hold);
+        if (!subtree_changeable(e)) return raise_interaction(*router, e, GestureKind::Erase, Stage::Refused, 0);
+        uint64_t hold = one_touch(e, tool_.writes);
         if (!hold) return;
+        raise_interaction(*router, e, GestureKind::Erase, Stage::Ended, hold);
         router->world().destroy(e);
         holds_.end(hold);
     }
 
-    void cut(Id e, const Input& from, const Input& to, double radius) {
-        uint64_t hold = one_touch(e, cut_->writes);
-        if (!hold) return notify(e, Stage::Refused, 0);
-        Cut c;
-        c.step = to.step;
-        c.viewer = router->viewer();
-        c.from = from.at;
-        c.to = to.at;
-        c.radius = radius;
-        router->raise(e, c);
-        holds_.end(hold);
+private:
+    bool subtree_changeable(Id e) {
+        if (!router->may_change) return true;
+        World& w = router->world();
+        std::vector<Id> stack{e};
+        while (!stack.empty()) {
+            Id at = stack.back();
+            stack.pop_back();
+            if (!router->may_change(w, at)) return false;
+            for (Id c : w.kids(at)) stack.push_back(c);
+        }
+        return true;
     }
 
-    void notify(Id e, Stage s, uint64_t hold) {
-        Interaction i;
-        i.kind = GestureKind::Erase;
-        i.stage = s;
-        i.step = router->screen_step();
-        i.hold = hold;
-        i.viewer = router->viewer();
-        raise_phase(*router, e, i, s);
-    }
-
-    Holds& holds_;
-    PointerId pointer_ = 0;
-    Input last_;
-    std::optional<ObjectEraser> whole_;
-    std::optional<PartialEraser> cut_;
+    ObjectEraser tool_;
     std::unordered_set<uint64_t> erased_;
 };
 
@@ -397,7 +308,7 @@ public:
     GestureKind kind() const override { return GestureKind::Navigate; }
 
     bool admit(const Input& down) override {
-        if (!is_pointer(down) || down.source != Source::Finger || points_.size() >= 2) return false;
+        if (!is_pointer(down) || down.source != Source::Finger || points_.size() >= kTwoFingers) return false;
         points_[down.pointer] = down.screen;
         rebase();
         return true;
@@ -407,23 +318,29 @@ public:
         if (!is_pointer(in) || !points_.count(in.pointer)) return;
         if (lifts(in)) {
             points_.erase(in.pointer);
+            won_.erase(in.pointer);
             engaged_ = engaged_ && !points_.empty();
             rebase();
             return;
         }
         points_[in.pointer] = in.screen;
-        bool pans = points_.size() == 1 && !draws_with(*router, Source::Finger) && distance(in.screen, start_centre_) >= router->settings().slop;
-        if (!engaged_ && (points_.size() == 2 || pans)) {
+        bool pans = points_.size() == 1 && !draws_with(router->settings(), Source::Finger) && distance(in.screen, start_centre_) >= router->settings().slop;
+        if (!engaged_ && (points_.size() == kTwoFingers || pans)) {
             engaged_ = true;
             accept_all();
         }
         if (active_ && engaged_) move();
     }
 
-    void won(PointerId) override { active_ = true; }
+    void won(PointerId pointer) override {
+        won_.insert(pointer);
+        active_ = true;
+    }
     void lost(PointerId pointer) override {
         points_.erase(pointer);
-        active_ = engaged_ = false;
+        won_.erase(pointer);
+        active_ = !won_.empty();
+        engaged_ = engaged_ && active_;
         rebase();
     }
 
@@ -458,7 +375,7 @@ private:
         World& w = router->world();
         if (!w.get<Viewer>(router->viewer()) || points_.empty()) return;
         Viewer v = start_view_;
-        if (points_.size() >= 2 && start_spread_ > kTiny) v.zoom = start_view_.zoom * spread() / start_spread_;
+        if (points_.size() >= kTwoFingers && start_spread_ > kTiny) v.zoom = start_view_.zoom * spread() / start_spread_;
         Vec2d anchor = board_point(start_view_, start_centre_);
         Vec2 c = centre();
         v.camera.x = anchor.x - (c.x - v.screen.x / 2) / v.zoom;
@@ -470,6 +387,7 @@ private:
     Viewer start_view_;
     Vec2 start_centre_;
     float start_spread_ = 0;
+    std::set<PointerId> won_;
     bool active_ = false, engaged_ = false;
 };
 
@@ -498,7 +416,7 @@ public:
     }
 
     void event(const Input& in) override {
-        if (!is_pointer(in) || (in.pointer != first_ && in.pointer != second_)) return;
+        if (fired_ || !is_pointer(in) || (in.pointer != first_ && in.pointer != second_)) return;
         if (in.phase == Phase::Cancel || (in.phase == Phase::Move && distance(in.screen, down_.screen) >= router->settings().slop))
             return fail();
         if (in.phase != Phase::Up) return;
@@ -558,7 +476,7 @@ public:
     GestureKind kind() const override { return kind_; }
 
     bool admit(const Input& down) override {
-        size_t need = kind_ == GestureKind::Drag ? 1 : 2;
+        size_t need = kind_ == GestureKind::Drag ? kOneFinger : kTwoFingers;
         if (!is_pointer(down) || !wants(router->world(), element, kind_) || points_.size() >= need) return false;
         points_[down.pointer] = {down, down};
         return true;
@@ -568,7 +486,7 @@ public:
         auto it = points_.find(in.pointer);
         if (!is_pointer(in) || it == points_.end()) return;
         it->second.second = in;
-        size_t need = kind_ == GestureKind::Drag ? 1 : 2;
+        size_t need = kind_ == GestureKind::Drag ? kOneFinger : kTwoFingers;
         if (!active_ && in.phase == Phase::Move && points_.size() == need && distance(in.screen, it->second.first.screen) >= router->settings().slop)
             for (auto& [id, p] : points_) accept(id);
         if (active_) raise(lifts(in) ? (in.phase == Phase::Up ? Stage::Ended : Stage::Cancelled) : Stage::Changed, in);
@@ -601,7 +519,7 @@ private:
         g.at = in.at;
         auto [d0, d1] = points_.begin()->second;
         g.translation = {d1.at.x - d0.at.x, d1.at.y - d0.at.y};
-        if (points_.size() == 2) {
+        if (points_.size() == kTwoFingers) {
             auto [e0, e1] = std::next(points_.begin())->second;
             Vec2d a0{e0.at.x - d0.at.x, e0.at.y - d0.at.y}, a1{e1.at.x - d1.at.x, e1.at.y - d1.at.y};
             double l0 = std::hypot(a0.x, a0.y);
@@ -616,8 +534,7 @@ private:
     bool active_ = false;
 };
 
-// The library's escape gesture: one finger swiped in from the left screen edge, which iPadOS leaves to an app that
-// defers that edge (Moonlight and OpenParsec reserve the same swipe). The Pencil still draws from the edge.
+// The library's escape: one finger swiped in from the left edge, which iPadOS leaves to apps (Moonlight, OpenParsec).
 class Escape : public Recognizer {
 public:
     Escape(float edge, float travel) : edge_(edge), travel_(travel) {}
@@ -651,12 +568,58 @@ template <class T> Router::TypeGetter type_getter() {
 
 } // namespace
 
+bool draws_with(const RouterSettings& s, Source source) {
+    return source == Source::Pencil || (!s.pencil_only_draws && (source == Source::Finger || source == Source::Mouse));
+}
+
+void raise_interaction(Router& r, Id element, GestureKind kind, Stage s, uint64_t hold, Id handle) {
+    Interaction e;
+    e.kind = kind;
+    e.stage = s;
+    e.step = r.screen_step();
+    e.hold = hold;
+    e.viewer = r.viewer();
+    e.handle = handle;
+    if (s == Stage::Refused) r.world().emit(element, e);
+    else r.raise(element, e);
+}
+
+bool PathTool::admit(const Input& down) {
+    if (pointer_ || !is_pointer(down) || !draws_with(router->settings(), down.source) || tool_radius() < 0) return false;
+    pointer_ = down.pointer;
+    last_ = down;
+    return true;
+}
+
+// One query along each segment of the path; the tool applies to each Erasable element it reaches.
+void PathTool::event(const Input& in) {
+    if (!is_pointer(in) || !pointer_ || in.pointer != *pointer_) return;
+    if (in.phase == Phase::Down) accept(in.pointer);
+    float points = in.phase == Phase::Cancel ? -1 : tool_radius();
+    if (points < 0) return;
+    World& w = router->world();
+    double radius = points / (router->zoom() > 0 ? router->zoom() : 1);
+    std::vector<Handle> reached = router->picking().touching(last_.at, in.at, in.step, radius);
+    for (Handle h : reached)
+        if (const Erasable* er = w.alive(h) ? w.get<Erasable>(h) : nullptr) apply(h.id, Erasable(*er), last_, in, radius);
+    last_ = in;
+}
+
+uint64_t PathTool::one_touch(Id e, Hash128 writes) {
+    World& w = router->world();
+    uint64_t hold = 0;
+    if (!router->may_change || router->may_change(w, e)) hold = holds_.claim(e, e, held_components(w, writes, kNoType));
+    if (hold && holds_.state(hold) != HoldState::Refused) return hold;
+    if (hold) holds_.cancel(hold);
+    raise_interaction(*router, e, GestureKind::Erase, Stage::Refused, 0);
+    return 0;
+}
+
 void register_types(World& w) {
     w.component<Input>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Gesture>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Action>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Interaction>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<Cut>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<InputRules>(Storage::Sparse);
     w.component<HitHistory>(Storage::Sparse);
     w.component<Gestures>(Storage::Sparse);
@@ -667,7 +630,6 @@ void register_types(World& w) {
     w.component<Rotatable>(Storage::Sparse);
     w.component<Erasable>(Storage::Sparse);
     w.component<ObjectEraser>(Storage::Sparse);
-    w.component<PartialEraser>(Storage::Sparse);
     w.component<ActiveTool>(Storage::Sparse);
 }
 
@@ -696,7 +658,7 @@ Vec2 constrain(const Resizable& r, Vec2 start, Vec2 proposed) {
 
 float constrain(const Rotatable& r, float proposed) { return std::clamp(float(snap_to(proposed, r.snap)), r.min_angle, r.max_angle); }
 
-float angle_of(const Quat& q) { return 2 * std::atan2(q.z, q.w); }
+float angle_of(const Quat& q) { return wrapped(2 * std::atan2(q.z, q.w)); }
 
 Quat turn(float angle) { return {0, 0, std::sin(angle / 2), std::cos(angle / 2)}; }
 
@@ -737,8 +699,7 @@ void install(Router& router, Holds& holds, InteractSettings settings) {
     router.recognize("dv.drag", type_getter<Draggable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Drag, holds); });
     router.recognize("dv.resize", type_getter<Resizable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Resize, holds); });
     router.recognize("dv.rotate", type_getter<Rotatable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Rotate, holds); });
-    router.recognize("dv.ink", type_getter<Root>(), [brush = settings.brush](Router&, Handle) { return std::make_unique<InkStroke>(brush); });
-    router.recognize("dv.erase", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<Eraser>(holds); });
+    router.recognize("dv.erase", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<WholeEraser>(holds); });
     router.recognize("dv.navigate", type_getter<Root>(), [](Router&, Handle) { return std::make_unique<Navigate>(); });
     router.reserve_escape([edge = settings.escape_edge, travel = settings.escape_travel](Router&, Handle) {
         return std::make_unique<Escape>(edge, travel);

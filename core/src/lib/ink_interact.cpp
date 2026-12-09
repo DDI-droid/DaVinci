@@ -1,0 +1,149 @@
+#include "davinci/lib/ink_interact.hpp"
+
+#include <deque>
+
+namespace dv::ink_input {
+
+using namespace input;
+
+namespace {
+
+constexpr double kNanosPerMilli = 1e6;
+// Estimated samples whose settled values may still come.
+constexpr size_t kSettleMemory = 1024;
+
+bool is_pointer(const Input& in) { return in.kind == Kind::Pointer && !(in.flags & kPredicted); }
+
+// Which stroke sample each pending estimate belongs to, kept after the stroke's touch lifted.
+struct Estimates {
+    struct Pending {
+        uint64_t key;
+        Id stroke;
+        uint32_t sample;
+    };
+    std::deque<Pending> pending;
+    void add(uint64_t key, Id stroke, uint32_t sample) {
+        pending.push_back({key, stroke, sample});
+        if (pending.size() > kSettleMemory) pending.pop_front();
+    }
+    const Pending* find(uint64_t key) const {
+        for (auto it = pending.rbegin(); it != pending.rend(); ++it)
+            if (it->key == key) return &*it;
+        return nullptr;
+    }
+};
+
+// Ink starts at touch-down and is deleted if another gesture wins the pointer; it draws while no other tool is active.
+class InkStroke : public Recognizer {
+public:
+    InkStroke(const ink::Brush& brush, std::shared_ptr<Estimates> estimates) : brush_(brush), estimates_(std::move(estimates)) {}
+    GestureKind kind() const override { return GestureKind::Ink; }
+
+    bool admit(const Input& down) override {
+        World& w = router->world();
+        if (stroke_ || !is_pointer(down) || !draws_with(router->settings(), down.source)) return false;
+        const ActiveTool* tool = w.get<ActiveTool>(router->viewer());
+        const InkTool* ink_tool = active_tool<InkTool>(w, router->viewer());
+        if (tool && w.alive(tool->tool) && !ink_tool) return false;
+        pointer_ = down.pointer;
+        down_ = down;
+        Placement at;
+        at.pos = {down.at.x, down.at.y, 0};
+        ink::Pen pen{float(router->zoom()), down.altitude != 0, down.roll != 0};
+        stroke_ = ink::begin(w, ink_tool ? ink_tool->brush : brush_, pen, at, root(w));
+        add(down);
+        return true;
+    }
+
+    void event(const Input& in) override {
+        if (!is_pointer(in) || in.pointer != pointer_ || !stroke_) return;
+        if (in.phase == Phase::Cancel) return erase();
+        if (in.phase != Phase::Down) add(in);
+        if (in.phase == Phase::Up) ink::end(router->world(), stroke_);
+    }
+
+    void lost(PointerId) override { erase(); }
+
+private:
+    void add(const Input& in) {
+        ink::Sample s{float(in.at.x - down_.at.x), float(in.at.y - down_.at.y), in.pressure, float(double(in.time_ns - down_.time_ns) / kNanosPerMilli),
+                      in.altitude, in.azimuth, in.roll};
+        ink::add(router->world(), stroke_, std::span<const ink::Sample>(&s, 1));
+        if (in.flags & kEstimated) estimates_->add(in.of, stroke_, samples_);
+        ++samples_;
+    }
+
+    void erase() {
+        if (stroke_ && router->world().alive(stroke_)) router->world().destroy(stroke_);
+        stroke_ = {};
+    }
+
+    ink::Brush brush_;
+    std::shared_ptr<Estimates> estimates_;
+    PointerId pointer_ = 0;
+    Input down_;
+    Id stroke_;
+    uint32_t samples_ = 0;
+};
+
+// The partial eraser: a cut event to each Erasable stroke it reaches, applied by the stroke's owner.
+class CutEraser : public PathTool {
+public:
+    using PathTool::PathTool;
+
+protected:
+    float tool_radius() override {
+        const PartialEraser* p = active_tool<PartialEraser>(router->world(), router->viewer());
+        if (p) tool_ = *p;
+        return p ? p->radius : -1;
+    }
+
+    void apply(Id e, const Erasable& er, const Input& from, const Input& to, double radius) override {
+        if (!er.cut) return;
+        uint64_t hold = one_touch(e, tool_.writes);
+        if (!hold) return;
+        Cut c;
+        c.step = to.step;
+        c.viewer = router->viewer();
+        c.from = from.at;
+        c.to = to.at;
+        c.radius = radius;
+        router->raise(e, c);
+        holds_.end(hold);
+    }
+
+private:
+    PartialEraser tool_;
+};
+
+template <class T> Router::TypeGetter type_getter() {
+    return [](World& w) { return w.type<T>(); };
+}
+
+} // namespace
+
+void register_types(World& w) {
+    w.component<InkTool>(Storage::Sparse);
+    w.component<PartialEraser>(Storage::Sparse);
+    w.component<Cut>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+}
+
+void register_hits(Picking& picking) {
+    picking.hit_shape(type_getter<ink::Stroke>(),
+                      [](World& w, Id id, Vec2 local, float tolerance) { return outline_hit(ink::outline(w, id), local, tolerance); });
+}
+
+void install(Router& router, Holds& holds, Settings settings) {
+    auto estimates = std::make_shared<Estimates>();
+    router.recognize("dv.ink", type_getter<Root>(),
+                     [brush = settings.brush, estimates](Router&, Handle) { return std::make_unique<InkStroke>(brush, estimates); });
+    router.recognize("dv.ink.cut", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<CutEraser>(holds); });
+    router.hook(Hook::Intercept, "dv.ink.settle", [estimates, settle = settings.settle](World& w, const Input& in) {
+        if (in.kind != Kind::Settle || !settle) return Flow::Pass;
+        if (const Estimates::Pending* p = estimates->find(in.of))
+            if (w.alive(p->stroke)) settle(w, p->stroke, p->sample, in);
+        return Flow::Pass;
+    });
+}
+
+} // namespace dv::ink_input

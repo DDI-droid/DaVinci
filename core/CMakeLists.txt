@@ -49,6 +49,7 @@ add_library(dv_core STATIC
   src/lib/board.cpp
   src/lib/freehand.cpp
   src/lib/ink.cpp
+  src/lib/ink_interact.cpp
   src/lib/interact.cpp
   src/lib/media.cpp
   src/lib/order.cpp
