@@ -664,6 +664,38 @@ TEST_CASE("ink: an unfinished stroke this device stopped drawing is finished fro
     CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, once)));
 }
 
+TEST_CASE("ink: the node finishes a stroke from the newest samples it keeps when the last version never arrived") {
+    Board b;
+    std::vector<ink::Sample> pts = pen(40);
+    Id s = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    ink::add(*b.w, s, pts);
+    b.w->step();
+    ink::Stroke kept = *b.w->get<ink::Stroke>(s);
+    REQUIRE(kept.nsamples == 2 * packed::kBlock);
+    std::vector<std::byte> on_disk = *b.w->payloads().get(kept.samples);
+    ink::Stroke named = kept;
+    named.samples = Hash128{7, 7};
+    named.nsamples += packed::kBlock;
+    b.w->set(s, named);
+    b.w->step();
+    b.w->remove<ink::Input>(s);
+    b.w->payloads().sweep(b.w->step_number(), 0);
+    REQUIRE(!b.w->payloads().get(kept.samples));
+    b.w->payloads().local = [&](Hash128 h, std::vector<std::byte>& out) {
+        if (h != kept.samples) return false;
+        out = on_disk;
+        return true;
+    };
+    b.w->step();
+    const ink::Stroke* done = b.w->get<ink::Stroke>(s);
+    REQUIRE(done);
+    CHECK(done->complete == 1);
+    CHECK(done->samples == kept.samples);
+    CHECK(done->nsamples == kept.nsamples);
+    CHECK(!b.w->has<ink::Unfinished>(s));
+    CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, ink::create(*b.w, part(pts, 0, kept.nsamples), ink::Brush{}))));
+}
+
 TEST_CASE("ink: an iPad back with a fresh world hands its unfinished stroke to the node, which finishes it; nothing is deleted") {
     sync::Timing timing{60, 2, 2};
     timing.pull_wait = 4;

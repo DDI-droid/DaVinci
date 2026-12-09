@@ -64,8 +64,8 @@ public:
     // Like fetch, but only from what this device keeps (`local`), never asking a peer.
     const std::vector<std::byte>* held(Hash128 h, uint64_t step = 0);
     std::function<bool(Hash128, std::vector<std::byte>&)> local;
-    // The newest version of h held here, following the versions it replaced; exact when it is h itself. With ask, h is fetched.
-    const std::vector<std::byte>* newest_held(Hash128 h, uint64_t step, bool ask, bool& exact);
+    // The newest version of h held here, following the versions it replaced; `version` names it. With ask, h is fetched.
+    const std::vector<std::byte>* newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version);
     bool has(Hash128 h) const { return get(h) != nullptr; }
     void pin(Hash128 h, bool on);
     uint32_t refs(Hash128 h) const;

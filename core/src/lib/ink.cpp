@@ -119,16 +119,39 @@ std::unique_ptr<Shaping> resume(World& w, const Stroke& s, float step) {
 
 Vec3 point(const Sample& s) { return {s.x, s.y, s.pressure}; }
 
-// The stroke's packed samples, decoded, when held here; none when it has none.
-enum class Held { Yes, Missing, None };
-Held saved_samples(World& w, const Stroke& s, bool ask, std::vector<Sample>& out, float& step) {
-    if (!s.samples || !s.nsamples) return Held::None;
-    const auto* d = ask ? w.payloads().fetch(s.samples, w.step_number()) : w.payloads().held(s.samples, w.step_number());
+// Pen samples from a samples payload; false when it is not a pen stream.
+bool unpack_samples(const std::vector<std::byte>& bytes, std::vector<Sample>& out, float& step) {
     std::vector<Sample> lanes[packed::kLanes];
     packed::State at;
-    if (!d || !packed::unpack(*d, sample_schema(), lanes, &at) || (at.fields & kPenFields) != kPenFields || lanes[0].size() != s.nsamples) return Held::Missing;
+    if (!packed::unpack(bytes, sample_schema(), lanes, &at) || (at.fields & kPenFields) != kPenFields) return false;
     out = std::move(lanes[0]);
     step = at.step;
+    return true;
+}
+
+enum class Held { Yes, Missing, None };
+
+// The stroke's own packed samples, decoded, when held here; none when it has none.
+Held saved_samples(World& w, const Stroke& s, std::vector<Sample>& out, float& step) {
+    if (!s.samples || !s.nsamples) return Held::None;
+    const auto* d = w.payloads().fetch(s.samples, w.step_number());
+    std::vector<Sample> got;
+    if (!d || !unpack_samples(*d, got, step) || got.size() != s.nsamples) return Held::Missing;
+    out = std::move(got);
+    return Held::Yes;
+}
+
+// The newest version of the stroke's samples held here; `s` then names that version.
+Held newest_samples(World& w, Stroke& s, std::vector<Sample>& out, float& step) {
+    if (!s.samples || !s.nsamples) return Held::None;
+    Hash128 version;
+    const auto* d = w.payloads().newest_held(s.samples, w.step_number(), true, version);
+    std::vector<Sample> got;
+    bool fits = d && unpack_samples(*d, got, step) && (version == s.samples ? got.size() == s.nsamples : got.size() < s.nsamples);
+    if (!fits) return Held::Missing;
+    s.samples = version;
+    s.nsamples = uint32_t(got.size());
+    out = std::move(got);
     return Held::Yes;
 }
 
@@ -140,7 +163,7 @@ bool read_points(World& w, Id id, size_t from, std::vector<Vec3>& out) {
     if (from < s.nsamples) {
         std::vector<Sample> saved;
         float step;
-        if (saved_samples(w, s, true, saved, step) != Held::Yes) {
+        if (saved_samples(w, s, saved, step) != Held::Yes) {
             w.report("ink: saved samples of stroke %llx are missing", (unsigned long long)id.v);
             return false;
         }
@@ -310,13 +333,14 @@ void note(World& w, Cache& cache, Id id, const char* what) {
 
 bool is_node(World& w) { return !w.follows_registry(); }
 
-// An unfinished stroke this device owns and is not drawing: finished from its samples here, else by the node, which keeps them.
+// An unfinished stroke this device owns and is not drawing: finished from its samples here, else by the node from the newest it keeps.
 void recover_stroke(World& w, Id id, Cache& cache) {
     Stroke s = *w.get<Stroke>(id);
     std::vector<Sample> saved;
     float step = position_step(1);
-    Held held = saved_samples(w, s, true, saved, step);
+    Held held = is_node(w) ? newest_samples(w, s, saved, step) : saved_samples(w, s, saved, step);
     if (held == Held::Yes) {
+        if (s.samples != w.get<Stroke>(id)->samples) w.set(id, s);
         std::unique_ptr<Shaping> sh = resume(w, s, step);
         for (const Sample& p : saved) sh->points.push_back(point(p));
         sh->live.frame(sh->points);
@@ -493,8 +517,11 @@ bool drawn(World& w, Id stroke, bool ask, Points& lanes) {
     const Stroke* s = w.get<Stroke>(stroke);
     if (!s) return false;
     bool complete = s->complete != 0, exact = !s->outline;
-    if (s->outline)
-        if (const auto* d = w.payloads().newest_held(s->outline, w.step_number(), ask, exact); d && !unpack_points(*d, lanes)) exact = false;
+    if (s->outline) {
+        Hash128 version;
+        const auto* d = w.payloads().newest_held(s->outline, w.step_number(), ask, version);
+        exact = d && unpack_points(*d, lanes) && version == s->outline;
+    }
     if (complete && exact) return true;
     const Unsettled* u = w.get<Unsettled>(stroke);
     Points end;
@@ -528,7 +555,7 @@ std::vector<Sample> samples(World& w, Id stroke) {
     const Stroke* s = w.get<Stroke>(stroke);
     if (!s) return out;
     float step;
-    if (saved_samples(w, *s, true, out, step) == Held::Missing) return {};
+    if (saved_samples(w, *s, out, step) == Held::Missing) return {};
     if (const Input* in = w.get<Input>(stroke)) out.insert(out.end(), in->pts, in->pts + pending(*in));
     return out;
 }

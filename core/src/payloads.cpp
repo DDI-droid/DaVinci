@@ -51,13 +51,13 @@ const std::vector<std::byte>* Payloads::held(Hash128 h, uint64_t step) {
     return get(h);
 }
 
-const std::vector<std::byte>* Payloads::newest_held(Hash128 h, uint64_t step, bool ask, bool& exact) {
+const std::vector<std::byte>* Payloads::newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version) {
     constexpr int kVersions = 64;
-    exact = true;
+    version = h;
     if (const auto* d = ask ? fetch(h, step) : held(h, step)) return d;
-    exact = false;
-    for (int k = 0; k < kVersions && (h = previous(h)); ++k)
-        if (const auto* d = get(h)) return d;
+    for (int k = 0; k < kVersions && (version = previous(version)); ++k)
+        if (const auto* d = held(version, step)) return d;
+    version = {};
     return nullptr;
 }
 
