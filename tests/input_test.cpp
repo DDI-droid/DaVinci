@@ -8,6 +8,7 @@
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/render/renderer.hpp"
 #include "davinci/spatial.hpp"
 #include "input_rig.hpp"
@@ -377,12 +378,15 @@ TEST_CASE("picking: front to back is the draw order: higher layer first, then th
     CHECK(r.hit(15, 15) == std::vector<Id>{high, later, child, low});
 }
 
-TEST_CASE("picking: the element the renderer draws on top is the one hit") {
+TEST_CASE("picking: the element the renderer draws on top is the one hit, by layer, order key and id") {
     Rig r;
     constexpr int kElements = 12, kLayers = 3;
     for (int i = 0; i < kElements; ++i) {
         Id e = r.box(i * 7, i % 2 * 5, 40, 40, {}, (i * 5) % kLayers);
         r.w->set(e, RenderDescription{});
+        Placement p = *r.w->get<Placement>(e);
+        order::set_key(p, order::Key(kElements - i) * order::kStep);
+        r.w->set(e, p);
     }
     r.settle();
     NoDevice device;
