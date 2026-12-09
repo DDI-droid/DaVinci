@@ -127,9 +127,10 @@ jobs:
       - name: Build the Metal backend for iOS
         run: cmake --build build-ios --config Release --target dv_render_metal -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 
-  # The iPad's Metal backend on the macOS runner's GPU, with Metal's API and shader validation on. The scenes draw with
-  # the shaders the lavapipe run compiled, as the iPad draws with the node's, and must match lavapipe's images within
-  # tolerance. Correctness only, never timings.
+  # The iPad's Metal backend on the macOS runner's GPU, with Metal's API validation on. The scenes draw with the shaders
+  # the lavapipe run compiled, as the iPad draws with the node's, and must match lavapipe's images within tolerance.
+  # Not shader validation: on the runner's paravirtual GPU it reports a texture usage mismatch for every texture a
+  # fragment stage reads, though the texture has ShaderRead, and reads zero. Correctness only, never timings.
   metal:
     needs: gpu
     runs-on: macos-latest
@@ -151,7 +152,6 @@ jobs:
           DV_REQUIRE_GPU: "1"
           DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
           MTL_DEBUG_LAYER: "1"
-          MTL_SHADER_VALIDATION: "1"
         run: ./build/tests/dv_metal_tests
 
   macos-tests:
