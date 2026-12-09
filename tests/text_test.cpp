@@ -75,6 +75,21 @@ struct Laid {
             if (gl.cluster == cluster) return gl.id;
         return UINT32_MAX;
     }
+    // Where the characters starting at these bytes show on the first line, left to right.
+    std::vector<uint32_t> order_of(const std::set<uint32_t>& bytes) const {
+        std::vector<uint32_t> out;
+        for (uint32_t c : clusters(0))
+            if (bytes.count(c) && (out.empty() || out.back() != c)) out.push_back(c);
+        return out;
+    }
+    // The bytes where each of the string's code points starts.
+    std::set<uint32_t> starts_of(const std::string& piece) const {
+        const size_t at = s.find(piece);
+        std::set<uint32_t> out;
+        for (size_t k = at; k < at + piece.size(); ++k)
+            if ((uint8_t(s[k]) & 0xC0) != 0x80) out.insert(uint32_t(k));
+        return out;
+    }
 };
 
 Laid lay_in(Board& b, Hash128 font, std::string s, const text::Style& style = sized()) {
@@ -198,6 +213,88 @@ TEST_CASE("text: Hebrew, Arabic and Latin shaped by a font that has them keep th
     CHECK(scripts == std::vector<uint32_t>{tag("Latn"), tag("Arab"), tag("Hebr"), tag("Arab"), tag("Latn")});
     for (const text::Glyph& g : l.g.glyphs) CHECK(g.id != 0);
     CHECK(l.left_to_right(0));
+}
+
+TEST_CASE("text: embedding, override and isolate controls reorder as UAX #9 says") {
+    Board b;
+    Laid rlo = lay(b, "‮abc‬");
+    CHECK(rlo.order_of(rlo.starts_of("abc")) == std::vector<uint32_t>{5, 4, 3});
+    Laid lro = lay(b, "‭אב‬", sized(0, text::Direction::RightToLeft));
+    CHECK(lro.order_of(lro.starts_of("אב")) == std::vector<uint32_t>{3, 5});
+    // Inside a right-to-left embedding or isolate, Latin stays left to right but a trailing neutral moves to its left.
+    for (const char* s : {"x ‫a b!‬ y", "x ⁧a b!⁩ y"}) {
+        INFO(std::string(s));
+        Laid l = lay(b, s);
+        CHECK(l.order_of({0, 5, 7, 8, 13}) == std::vector<uint32_t>{0, 8, 5, 7, 13});
+    }
+    Laid fsi = lay(b, "⁨שלום⁩ abc");
+    CHECK(fsi.order_of({3, 5, 7, 9, 15}) == std::vector<uint32_t>{9, 7, 5, 3, 15});
+}
+
+TEST_CASE("text: numbers in right-to-left text read left to right, with separators and Arabic-Indic digits; a minus sign moves") {
+    Board b;
+    Laid price = lay(b, "سعر 1,234.56 دولار");
+    const std::set<uint32_t> number = price.starts_of("1,234.56");
+    CHECK(price.order_of(number) == std::vector<uint32_t>(number.begin(), number.end()));
+    auto x_of = [](const Laid& l, uint32_t cluster) {
+        for (const text::Glyph& g : l.g.glyphs)
+            if (g.cluster == cluster) return g.x;
+        return NAN;
+    };
+    CHECK(x_of(price, 0) > x_of(price, 7));
+    CHECK(x_of(price, 7) > x_of(price, 16));
+    Laid indic = lay(b, "رقم ١٢٣");
+    CHECK(indic.order_of(indic.starts_of("١٢٣")) == std::vector<uint32_t>{7, 9, 11});
+    // UAX #9 W6 and N1: the hyphen-minus resolves right to left, so it shows after the digit.
+    Laid minus = lay(b, "قيمة -5");
+    CHECK(minus.order_of({9, 10}) == std::vector<uint32_t>{10, 9});
+}
+
+TEST_CASE("text: a space that ends a wrapped line inside a right-to-left stretch hangs at the paragraph's end, left to right") {
+    Board b;
+    const float first = lay(b, "abc אבג").g.lines[0].width;
+    Laid l = lay(b, "abc אבג דהו xyz", sized(first + 1, text::Direction::LeftToRight));
+    REQUIRE(l.g.lines.size() >= 2);
+    CHECK(l.line(0) == "abc אבג ");
+    CHECK(l.clusters(0).back() == 10);
+    CHECK(l.g.lines[0].width == doctest::Approx(first));
+    const std::vector<text::Run> runs = l.runs(0);
+    CHECK(runs.back().start == 10);
+    CHECK(runs.back().level == 0);
+    CHECK(l.left_to_right(0));
+}
+
+TEST_CASE("text: an emoji ZWJ sequence, a skin-toned emoji and a flag each stay one cluster, never split across lines") {
+    Board b;
+    const std::string family = "👨‍👩‍👧", thumbs = "👍🏽", flag = "🇯🇵";
+    for (const std::string& e : {family, thumbs, flag}) {
+        Laid l = lay(b, e);
+        for (const text::Glyph& g : l.g.glyphs) CHECK(g.cluster == 0);
+    }
+    Laid narrow = lay(b, family + thumbs + flag, sized(1));
+    REQUIRE(narrow.g.lines.size() == 3);
+    CHECK(narrow.g.lines[1].start == family.size());
+    CHECK(narrow.g.lines[2].start == family.size() + thumbs.size());
+}
+
+TEST_CASE("text: End and Center follow a right-to-left paragraph, and a forced right-to-left direction applies to Latin too") {
+    Board b;
+    auto aligned = [](text::Align a, text::Direction d = text::Direction::Auto) {
+        text::Style s = sized(300, d);
+        s.align = a;
+        return s;
+    };
+    const text::Line arabic_end = lay(b, "مرحبا", aligned(text::Align::End)).g.lines[0];
+    CHECK(arabic_end.left == 0);
+    const text::Line latin_end = lay(b, "Hello", aligned(text::Align::End)).g.lines[0];
+    CHECK(latin_end.left + latin_end.width == doctest::Approx(300));
+    const text::Line centred = lay(b, "مرحبا", aligned(text::Align::Center)).g.lines[0];
+    CHECK(centred.left == doctest::Approx((300 - centred.width) / 2));
+
+    Laid forced = lay(b, "Hello.", aligned(text::Align::Start, text::Direction::RightToLeft));
+    CHECK(forced.g.lines[0].left + forced.g.lines[0].width == doctest::Approx(300));
+    CHECK(forced.clusters(0).front() == 5);
+    CHECK(forced.order_of(forced.starts_of("Hello")) == std::vector<uint32_t>{0, 1, 2, 3, 4});
 }
 
 TEST_CASE("text: brackets in right-to-left text are mirrored") {
@@ -619,6 +716,10 @@ TEST_CASE("text: an iPad draws the owner's glyph runs and layout version as stor
     run(6);
     REQUIRE(client.joined());
     Id t = text::create(*node.w, "Hello עולם", node.font, sized(60), Placement{}, node.root);
+    // A stored layout the iPad would not make from the style it receives: wrapped, under a style that does not wrap.
+    text::Text unwrapped = *node.w->get<text::Text>(t);
+    unwrapped.style.max_width = 0;
+    node.w->set(t, unwrapped);
     run(6);
     REQUIRE(pad->get<text::Text>(t));
     text::glyph_runs(*pad, t);
@@ -627,7 +728,9 @@ TEST_CASE("text: an iPad draws the owner's glyph runs and layout version as stor
     const text::Text& theirs = *pad->get<text::Text>(t);
     CHECK(theirs.layout == mine.layout);
     CHECK(theirs.layout_version == text::kLayoutVersion);
+    CHECK(theirs.style.max_width == 0);
     text::GlyphRuns a = text::glyph_runs(*node.w, t), c = text::glyph_runs(*pad, t);
+    CHECK(c.lines.size() == 2);
     REQUIRE(a.glyphs.size() == c.glyphs.size());
     CHECK(std::memcmp(a.glyphs.data(), c.glyphs.data(), a.glyphs.size() * sizeof(text::Glyph)) == 0);
     CHECK(a.runs.size() == c.runs.size());
