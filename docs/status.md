@@ -11,11 +11,14 @@ This is the short version, kept up to date. The design doc holds the details: ht
 2. **The agent-code branch (M9)** needs your OK to go to main.
 3. **The node machine, when it is set up:**
    - run the node under systemd with Delegate=yes;
-   - allow unprivileged user namespaces: , or an AppArmor profile that allows them for the node;
+   - allow unprivileged user namespaces: `kernel.apparmor_restrict_unprivileged_userns=0`, or an AppArmor profile that allows them for the node;
    - give the node a user session, so XDG_RUNTIME_DIR is set (/run/user/UID).
 4. **On the laptop, to build the compositor** (run it yourself):
 
-   
+   ```
+   pipx install meson==1.7.0
+   sudo apt-get install -y ninja-build pkg-config bison libffi-dev libexpat1-dev libegl-dev libgles-dev libgbm-dev libvulkan-dev glslang-tools xwayland xkb-data libxcb1-dev libxcb-composite0-dev libxcb-ewmh-dev libxcb-icccm4-dev libxcb-render0-dev libxcb-res0-dev libxcb-xfixes0-dev libxcb-dri3-dev libxcb-present-dev libxcb-render-util0-dev libxcb-shm0-dev libxcb-xinput-dev
+   ```
 
 ## On main today, by milestone
 
