@@ -97,7 +97,6 @@ private:
     uintptr_t heap_begin_ = 0;
     Block* sentinel_ = nullptr;
     size_t used_ = 0;
-    size_t released_top_ = 0;
     // Ranges take address downward from here; the heap grows up to it.
     uintptr_t range_low_ = 0;
     size_t ranges_ = 0;
