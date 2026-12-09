@@ -680,6 +680,31 @@ TEST_CASE("text: a layout that does not make sense, or asks for more drawing tha
     CHECK_FALSE(reads(many));
 }
 
+TEST_CASE("text: the font cache lets the least recently used fonts go past its byte budget, and keeps a few weights per font") {
+    Board b;
+    const size_t inter = read_asset("fonts/InterVariable.ttf").size(), noto = read_test_file("fonts/NotoTestSubset.ttf").size();
+    text::set_font_cache_bytes(std::max(inter, noto));
+    Laid before = lay(b, "Hello");
+    lay_in(b, b.noto, "Hello");
+    text::FontCacheUse use = text::font_cache_use();
+    CHECK(use.fonts == 1);
+    CHECK(use.bytes == noto);
+
+    // Inter comes back, the same, and its glyph runs read again.
+    Laid after = lay(b, "Hello");
+    REQUIRE(after.g.glyphs.size() == before.g.glyphs.size());
+    CHECK(std::memcmp(after.g.glyphs.data(), before.g.glyphs.data(), before.g.glyphs.size() * sizeof(text::Glyph)) == 0);
+    CHECK(text::font_cache_use().bytes == inter);
+
+    text::Style s = sized();
+    for (int weight = 100; weight <= 900; weight += 50) {
+        s.weight = float(weight);
+        lay(b, "Hello", s);
+    }
+    CHECK(text::font_cache_use().weights == text::kFontWeightsKept);
+    text::set_font_cache_bytes(text::kFontCacheBytes);
+}
+
 TEST_CASE("text: a style no text can have lays out at a usable one, so its own layout always reads") {
     Board b;
     text::Style odd = sized();

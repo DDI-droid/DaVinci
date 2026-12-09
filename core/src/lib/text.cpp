@@ -1,73 +1,20 @@
 #include "davinci/lib/text.hpp"
 
-#include <hb.h>
-
 #include "davinci/payloads.hpp"
+#include "text_fonts.hpp"
 #include "text_layout.hpp"
 #include "text_payload.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <unordered_set>
 
 namespace dv::text {
 
 namespace {
-
-// HarfBuzz objects per font payload, one shaping font per weight, kept for the life of the process.
-struct Loaded {
-    std::vector<std::byte> data;
-    hb_blob_t* blob = nullptr;
-    hb_face_t* face = nullptr;
-    std::map<float, hb_font_t*> by_weight;
-    unsigned upem = kDefaultUpem;
-    uint32_t glyphs = 0;
-    ~Loaded() {
-        for (auto& [weight, font] : by_weight) hb_font_destroy(font);
-        if (face) hb_face_destroy(face);
-        if (blob) hb_blob_destroy(blob);
-    }
-};
-
-std::mutex g_fonts_mu;
-std::map<std::pair<uint64_t, uint64_t>, std::unique_ptr<Loaded>> g_fonts;
-
-hb_font_t* at_weight(Loaded& f, float weight) {
-    std::lock_guard<std::mutex> g(g_fonts_mu);
-    auto it = f.by_weight.find(weight);
-    if (it != f.by_weight.end()) return it->second;
-    hb_font_t* font = hb_font_create(f.face);
-    hb_font_set_scale(font, int(f.upem), int(f.upem));
-    if (weight > 0) {
-        hb_variation_t v{HB_TAG('w', 'g', 'h', 't'), weight};
-        hb_font_set_variations(font, &v, 1);
-    }
-    f.by_weight.emplace(weight, font);
-    return font;
-}
-
-Loaded* font_for(Payloads& p, Hash128 h) {
-    std::lock_guard<std::mutex> g(g_fonts_mu);
-    auto key = std::make_pair(h.lo, h.hi);
-    auto it = g_fonts.find(key);
-    if (it != g_fonts.end()) return it->second.get();
-    const auto* data = p.fetch(h);
-    if (!data || data->empty()) return nullptr;
-    auto f = std::make_unique<Loaded>();
-    f->data = *data;
-    f->blob = hb_blob_create(reinterpret_cast<const char*>(f->data.data()), unsigned(f->data.size()), HB_MEMORY_MODE_READONLY, nullptr, nullptr);
-    f->face = hb_face_create(f->blob, 0);
-    f->upem = hb_face_get_upem(f->face);
-    f->glyphs = hb_face_get_glyph_count(f->face);
-    Loaded* out = f.get();
-    g_fonts.emplace(key, std::move(f));
-    return out;
-}
 
 // The text's stored layout, when this build reads it and it makes sense; a payload or font not here reads as none.
 bool read(World& w, const Text& t, GlyphRuns& out) {
@@ -76,7 +23,7 @@ bool read(World& w, const Text& t, GlyphRuns& out) {
     e.layout_version = t.layout_version;
     e.nbytes = t.nbytes;
     e.glyphs_in = [&w](Hash128 font) -> std::optional<uint32_t> {
-        const Loaded* f = font_for(w.payloads(), font);
+        const std::optional<FaceInfo> f = face_info(w.payloads(), font);
         return f ? std::optional<uint32_t>(f->glyphs) : std::nullopt;
     };
     return data && decode(*data, e, out);
@@ -180,11 +127,11 @@ std::string get_text(World& w, Id id) {
 bool layout(World& w, Id id) {
     std::optional<Text> t = w.read<Text>(id);
     if (!t) return false;
-    Loaded* f = font_for(w.payloads(), t->font);
+    const Style style = usable(t->style);
+    const std::optional<Shaping> f = shaping_font(w.payloads(), t->font, style.weight);
     std::string str = get_text(w, id);
     if (!f || (t->nbytes && str.empty())) return false;
-    const Style style = usable(t->style);
-    const ShapingFont font{at_weight(*f, style.weight), t->font, f->upem};
+    const ShapingFont font{f->font.get(), t->font, f->info.upem};
     const std::vector<std::byte> bytes = encode(lay_out(str, font, style, t->extent));
     t->layout = w.payloads().put(bytes.data(), bytes.size(), w.step_number());
     t->nbytes = uint32_t(str.size());

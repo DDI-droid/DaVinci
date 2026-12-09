@@ -115,6 +115,17 @@ std::vector<std::byte> encode(const GlyphRuns& g);
 // The box its layout covers.
 bool bounds(World& w, Id id, Bounds& out);
 
+// The fonts kept for shaping, process-wide: past this many bytes of font data the least recently used go (a setting).
+inline constexpr size_t kFontCacheBytes = size_t(64) << 20;
+// Weights kept per font, so an animated weight cannot grow the cache.
+inline constexpr size_t kFontWeightsKept = 8;
+void set_font_cache_bytes(size_t bytes);
+// What the font cache keeps now: bytes of font data, fonts, and their weights.
+struct FontCacheUse {
+    size_t bytes, fonts, weights;
+};
+FontCacheUse font_cache_use();
+
 } // namespace dv::text
 
 DV_FIELDS(dv::text::Style, size, max_width, color, align, line_spacing, weight, direction, language)

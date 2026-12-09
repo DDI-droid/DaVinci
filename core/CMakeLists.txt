@@ -56,6 +56,7 @@ add_library(dv_core STATIC
   src/lib/picking.cpp
   src/lib/routing.cpp
   src/lib/text.cpp
+  src/lib/text_fonts.cpp
   src/lib/text_layout.cpp
   src/lib/text_payload.cpp
   src/lib/vendor_impl.cpp
