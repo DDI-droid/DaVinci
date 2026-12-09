@@ -33,8 +33,10 @@ target_include_directories(dv_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_p
 target_compile_definitions(dv_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME dv_tests COMMAND dv_tests)
 
+# Each test directory is added when the targets it uses were built.
+
 # GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.
-if(DV_HAS_RENDER_NODE)
+if(TARGET dv_render_node)
   add_executable(dv_gpu_tests gpu/main.cpp gpu/render_vulkan_test.cpp gpu/shader_compiler_test.cpp)
   target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_doctest dv_warnings)
   target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -43,10 +45,10 @@ if(DV_HAS_RENDER_NODE)
   add_test(NAME dv_gpu_tests COMMAND dv_gpu_tests)
 endif()
 
-if(DV_BUILD_NODE)
+if(TARGET dv_process AND TARGET davinci-launch)
   add_subdirectory(process)
 endif()
 
-if(DV_BUILD_COMPOSITOR)
+if(TARGET dv_process AND TARGET davinci-compositor)
   add_subdirectory(compositor)
 endif()

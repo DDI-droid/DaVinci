@@ -1,45 +1,7 @@
 add_executable(davinci-node main.cpp)
 target_link_libraries(davinci-node PRIVATE dv_core dv_warnings)
 
-# The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.
-set(DV_SLANG_DIR "" CACHE PATH "A Slang release unpacked here (it holds lib64/cmake/slang)")
-set(DV_SPIRV_CROSS_TAG "vulkan-sdk-1.4.363.0")
-find_package(slang CONFIG HINTS ${DV_SLANG_DIR}/lib64/cmake/slang)
-if(NOT slang_FOUND)
-  message(STATUS "Node renderer not built: Slang not found (set DV_SLANG_DIR)")
-  return()
-endif()
-include(FetchContent)
-FetchContent_Declare(spirv_cross
-  GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross.git
-  GIT_TAG ${DV_SPIRV_CROSS_TAG}
-  GIT_SHALLOW ON
-  SYSTEM)
-foreach(option SPIRV_CROSS_CLI SPIRV_CROSS_ENABLE_TESTS SPIRV_CROSS_ENABLE_HLSL SPIRV_CROSS_ENABLE_CPP SPIRV_CROSS_ENABLE_REFLECT
-               SPIRV_CROSS_ENABLE_C_API SPIRV_CROSS_ENABLE_UTIL SPIRV_CROSS_SHARED)
-  set(${option} OFF CACHE BOOL "" FORCE)
-endforeach()
-set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(spirv_cross)
-
-add_library(dv_shader_compiler STATIC render/slang_compiler.cpp)
-target_include_directories(dv_shader_compiler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dv_shader_compiler PUBLIC dv_core slang::slang PRIVATE spirv-cross-msl dv_warnings)
-target_compile_definitions(dv_shader_compiler PRIVATE DV_SPIRV_CROSS_VERSION="${DV_SPIRV_CROSS_TAG}")
-add_executable(dv-shaderc tools/shaderc.cpp)
-target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler dv_warnings)
-
-# The node's renderer: Vulkan, headless.
-find_package(Vulkan 1.3)
-if(Vulkan_FOUND)
-  add_library(dv_render_node STATIC render/vulkan_device.cpp)
-  target_include_directories(dv_render_node PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(dv_render_node PUBLIC dv_shader_compiler Vulkan::Vulkan PRIVATE dv_warnings)
-  set(DV_HAS_RENDER_NODE ON PARENT_SCOPE)
-  message(STATUS "Node renderer: Vulkan ${Vulkan_VERSION}, Slang ${slang_VERSION}, SPIRV-Cross ${DV_SPIRV_CROSS_TAG}")
-else()
-  message(STATUS "Node renderer not built: Vulkan not found; the shader compiler is")
-endif()
+# Each part is built when what it needs is there; nothing here stops the parts after it.
 
 # DaVinciProcess: launch specs, cgroup and pidfd supervision, the freezer (needs glibc 2.39 and Linux 5.14).
 add_library(dv_process STATIC
@@ -62,4 +24,43 @@ if(DV_BUILD_COMPOSITOR)
   add_executable(davinci-compositor compositor/main.cpp)
   target_include_directories(davinci-compositor PRIVATE include)
   target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
+endif()
+
+# The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.
+set(DV_SLANG_DIR "" CACHE PATH "A Slang release unpacked here (it holds lib64/cmake/slang)")
+set(DV_SPIRV_CROSS_TAG "vulkan-sdk-1.4.363.0")
+find_package(slang CONFIG HINTS ${DV_SLANG_DIR}/lib64/cmake/slang)
+if(slang_FOUND)
+  include(FetchContent)
+  FetchContent_Declare(spirv_cross
+    GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross.git
+    GIT_TAG ${DV_SPIRV_CROSS_TAG}
+    GIT_SHALLOW ON
+    SYSTEM)
+  foreach(option SPIRV_CROSS_CLI SPIRV_CROSS_ENABLE_TESTS SPIRV_CROSS_ENABLE_HLSL SPIRV_CROSS_ENABLE_CPP SPIRV_CROSS_ENABLE_REFLECT
+                 SPIRV_CROSS_ENABLE_C_API SPIRV_CROSS_ENABLE_UTIL SPIRV_CROSS_SHARED)
+    set(${option} OFF CACHE BOOL "" FORCE)
+  endforeach()
+  set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(spirv_cross)
+
+  add_library(dv_shader_compiler STATIC render/slang_compiler.cpp)
+  target_include_directories(dv_shader_compiler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(dv_shader_compiler PUBLIC dv_core slang::slang PRIVATE spirv-cross-msl dv_warnings)
+  target_compile_definitions(dv_shader_compiler PRIVATE DV_SPIRV_CROSS_VERSION="${DV_SPIRV_CROSS_TAG}")
+  add_executable(dv-shaderc tools/shaderc.cpp)
+  target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler dv_warnings)
+
+  # The node's renderer: Vulkan, headless.
+  find_package(Vulkan 1.3)
+  if(Vulkan_FOUND)
+    add_library(dv_render_node STATIC render/vulkan_device.cpp)
+    target_include_directories(dv_render_node PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(dv_render_node PUBLIC dv_shader_compiler Vulkan::Vulkan PRIVATE dv_warnings)
+    message(STATUS "Node renderer: Vulkan ${Vulkan_VERSION}, Slang ${slang_VERSION}, SPIRV-Cross ${DV_SPIRV_CROSS_TAG}")
+  else()
+    message(STATUS "Node renderer not built: Vulkan not found; the shader compiler is")
+  endif()
+else()
+  message(STATUS "Shader compiler and node renderer not built: Slang not found (set DV_SLANG_DIR)")
 endif()
