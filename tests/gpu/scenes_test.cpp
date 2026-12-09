@@ -1,23 +1,21 @@
 #include <doctest/doctest.h>
 
+#include <cfloat>
 #include <cmath>
-#include <cstdlib>
-#include <fstream>
-#include <map>
-#include <sstream>
+#include <limits>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
-#include "render/slang_compiler.hpp"
-#include "render/vulkan_device.hpp"
+#include "gpu/gpu_device.hpp"
 #include "test_world.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
+// Scenes every backend draws alike: Vulkan on lavapipe, and Metal on the macOS runner, which must match lavapipe.
 namespace gputest {
 // A premultiplied colour an element is filled with, read by the fill shader as a component.
 struct Tint {
@@ -41,48 +39,8 @@ namespace {
 constexpr uint32_t kSize = 64;
 constexpr float kHalfTolerance = 1e-3f;
 
-bool env_on(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && std::string(v) != "0";
-}
-
-// One device for the whole run. With DV_REQUIRE_GPU (CI) a missing device, or validation asked for but not on,
-// fails; elsewhere the GPU tests are skipped.
-VulkanDevice* device() {
-    static std::unique_ptr<VulkanDevice> d;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        std::string error;
-        bool validate = env_on("DV_VULKAN_VALIDATION"), required = env_on("DV_REQUIRE_GPU");
-        d = VulkanDevice::open({validate, ""}, &error);
-        if (d) MESSAGE("Vulkan device: " << d->description() << (d->validating() ? ", validating" : ""));
-        else if (required) FAIL("no Vulkan device: " << error);
-        else MESSAGE("GPU tests skipped: " << error);
-        if (d && validate && required && !d->validating()) FAIL("validation asked for, but the Khronos validation layer is not installed");
-    }
-    return d.get();
-}
-
-// A test shader from shaders/test, compiled once for the run.
-const Compiled& test_shader(const std::string& name) {
-    static SlangCompiler compiler({DV_SHADERS_DIR});
-    static std::map<std::string, Compiled> compiled;
-    auto it = compiled.find(name);
-    if (it != compiled.end()) return it->second;
-    std::ifstream f(std::string(DV_SHADERS_DIR) + "/test/" + name + ".slang");
-    std::stringstream src;
-    src << f.rdbuf();
-    std::string error;
-    std::optional<Compiled> c = compiler.compile(name, src.str(), &error);
-    REQUIRE_MESSAGE(c, error);
-    return compiled.emplace(name, std::move(*c)).first->second;
-}
-
-Hash128 store_shader(World& w, const std::string& name) {
-    Compiled c = test_shader(name);
-    return store(w, c);
-}
+// The device, when this run draws scenes; otherwise the scenes are skipped.
+Device* scene_device() { return gpu::draws_scenes() ? gpu::device() : nullptr; }
 
 Resource world_resource(std::string name, Kind kind, Source source, std::string type = {}) {
     Resource r;
@@ -95,7 +53,7 @@ Resource world_resource(std::string name, Kind kind, Source source, std::string 
 }
 
 // Fills the element's bounds with a colour from `color`, blended over what is drawn.
-Description fill(Hash128 shader, Resource color) {
+Description fill(Hash128 shader, Resource color, Cull cull = Cull::None) {
     Description d;
     d.resources = {world_resource("target", Kind::Texture, Source::Target), world_resource("view", Kind::Buffer, Source::View),
                    world_resource("element", Kind::Buffer, Source::Element), std::move(color)};
@@ -104,6 +62,7 @@ Description fill(Hash128 shader, Resource color) {
     p.vertex = "bounds_vertex";
     p.fragment = "solid_fragment";
     p.topology = Topology::TriangleStrip;
+    p.cull = cull;
     d.pipelines = {p};
     Command draw;
     draw.pipeline = 0;
@@ -124,7 +83,7 @@ struct Scene {
     Hash128 tinted;
     Scene() {
         lib.open();
-        shader = store_shader(*w, "fill");
+        shader = gpu::shader(*w, "fill");
         tinted = put(*w, fill(shader, world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint")));
     }
     Id square(Vec3d at, float half, Vec4 rgba, int32_t layer = 0, Hash128 description = {}) {
@@ -152,11 +111,15 @@ struct Image {
     }
 };
 
-Image draw(Scene& s, VulkanDevice& d, const ViewParams& view, RenderResult* result = nullptr) {
+// Draws the scene, and hands its image to the exchange under `name`, so Metal's is compared with lavapipe's.
+// Without `result`, every element must be drawn.
+Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name, RenderResult* result = nullptr) {
     DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, d);
     RenderResult res = r.render(view, target, kSize, kSize);
     if (result) *result = res;
+    else
+        for (const Refusal& refused : res.refused) FAIL_CHECK("refused: " << refused.reason);
     std::vector<std::byte> bytes;
     REQUIRE(d.read_texture(target, bytes));
     d.destroy(target);
@@ -168,6 +131,7 @@ Image draw(Scene& s, VulkanDevice& d, const ViewParams& view, RenderResult* resu
         std::memcpy(&h, bytes.data() + i * 2, 2);
         img.rgba[i] = from_half(h);
     }
+    gpu::exchange_image(name, img.rgba, img.width);
     return img;
 }
 
@@ -180,9 +144,28 @@ void check_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
     CHECK(std::abs(got.w - want.w) < kHalfTolerance);
 }
 
-void check_clean(VulkanDevice& d) {
-    INFO(d.first_validation_error());
-    CHECK(d.validation_errors() == 0);
+bool same_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
+    Vec4 got = img.at(x, y);
+    return std::abs(got.x - want.x) < kHalfTolerance && std::abs(got.y - want.y) < kHalfTolerance && std::abs(got.z - want.z) < kHalfTolerance &&
+           std::abs(got.w - want.w) < kHalfTolerance;
+}
+
+void check_clean() {
+    std::string p = gpu::problems();
+    INFO(p);
+    CHECK(p.empty());
+}
+
+// An element drawn by a compute description; the description's hash names its persistent resources.
+struct Computed {
+    Id id;
+    Hash128 description;
+};
+
+Computed compute_element(Scene& s, Description d) {
+    REQUIRE(validate(d).empty());
+    Hash128 h = put(*s.w, d);
+    return {s.square({16, 16, 0}, 8, Vec4{}, 0, h), h};
 }
 
 constexpr Vec4 kClear{0, 0, 0, 0};
@@ -192,48 +175,49 @@ constexpr Vec4 kRedOverBlue{0.5f, 0, 0.5f, 1};
 
 } // namespace
 
-TEST_CASE("vulkan: an element fills its bounds on a transparent board") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: an element fills its bounds on a transparent board") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     s.square({16, 16, 0}, 8, kBlue);
     s.w->step();
-    Image img = draw(s, *d, unit_view());
+    Image img = draw(s, *d, unit_view(), "fill-bounds");
     check_pixel(img, 8, 8, kBlue);
     check_pixel(img, 23, 23, kBlue);
     check_pixel(img, 7, 8, kClear);
     check_pixel(img, 24, 23, kClear);
     check_pixel(img, 40, 40, kClear);
-    check_clean(*d);
+    check_clean();
 }
 
-TEST_CASE("vulkan: premultiplied colours blend Over in layer order, whatever order elements were made in") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: premultiplied colours blend Over in layer order, whatever order elements were made in") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     s.square({24, 24, 0}, 8, kHalfRed, 1);
     s.square({16, 16, 0}, 8, kBlue, 0);
     s.w->step();
-    Image img = draw(s, *d, unit_view());
+    Image img = draw(s, *d, unit_view(), "blend-layers");
     check_pixel(img, 10, 10, kBlue);
     check_pixel(img, 20, 20, kRedOverBlue);
     check_pixel(img, 30, 30, kHalfRed);
-    check_clean(*d);
+    check_clean();
 }
 
-TEST_CASE("vulkan: within a layer, elements made later draw on top") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: within a layer, elements made later draw on top") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     s.square({16, 16, 0}, 8, kBlue);
     s.square({24, 24, 0}, 8, kHalfRed);
     s.w->step();
-    check_pixel(draw(s, *d, unit_view()), 20, 20, kRedOverBlue);
+    check_pixel(draw(s, *d, unit_view(), "made-later"), 20, 20, kRedOverBlue);
 }
 
-TEST_CASE("vulkan: a board point lands on the pixel the input convention gives, near and far from the origin") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: a board point lands on the pixel the input convention gives, near and far from the origin") {
+    Device* d = scene_device();
     if (!d) return;
+    int n = 0;
     for (Vec3d camera : {Vec3d{3.25, -7.5, 0}, Vec3d{1e7, -3e6, 0}}) {
         ViewParams view{camera, 2.f, {kSize / 2.f, kSize / 2.f}, 2.f};
         Scene s;
@@ -243,18 +227,18 @@ TEST_CASE("vulkan: a board point lands on the pixel the input convention gives, 
         CHECK(pixel.y == doctest::Approx(41.5));
         s.square(point, 0.125f, kBlue);
         s.w->step();
-        Image img = draw(s, *d, view);
+        Image img = draw(s, *d, view, "board-point-" + std::to_string(n++));
         check_pixel(img, 20, 41, kBlue);
         check_pixel(img, 19, 41, kClear);
         check_pixel(img, 21, 41, kClear);
         check_pixel(img, 20, 40, kClear);
         check_pixel(img, 20, 42, kClear);
     }
-    check_clean(*d);
+    check_clean();
 }
 
-TEST_CASE("vulkan: elements outside the view are not drawn") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: elements outside the view are not drawn") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     Id inside = s.square({16, 16, 0}, 8, kBlue);
@@ -264,8 +248,8 @@ TEST_CASE("vulkan: elements outside the view are not drawn") {
     CHECK(r.visible(unit_view(), kSize, kSize) == std::vector<Id>{inside});
 }
 
-TEST_CASE("vulkan: a payload is bound through the bytes view") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: a payload is bound through the bytes view") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     Resource color = world_resource("color", Kind::Buffer, Source::Payload, "gputest::Palette");
@@ -276,12 +260,12 @@ TEST_CASE("vulkan: a payload is bound through the bytes view") {
     Vec4 green{0, 1, 0, 1};
     s.w->set(id, gputest::Palette{s.w->payloads().put(&green, sizeof(green), s.w->step_number())});
     s.w->step();
-    check_pixel(draw(s, *d, unit_view()), 16, 16, green);
-    check_clean(*d);
+    check_pixel(draw(s, *d, unit_view(), "payload-bytes"), 16, 16, green);
+    check_clean();
 }
 
-TEST_CASE("vulkan: an element the device cannot draw is refused by name and the others are still drawn") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: an element the device cannot draw is refused by name and the others are still drawn") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     Resource color = world_resource("color", Kind::Buffer, Source::Payload, "gputest::Palette");
@@ -293,7 +277,7 @@ TEST_CASE("vulkan: an element the device cannot draw is refused by name and the 
     s.square({16, 16, 0}, 8, kBlue);
     s.w->step();
     RenderResult result;
-    Image img = draw(s, *d, unit_view(), &result);
+    Image img = draw(s, *d, unit_view(), "refused", &result);
     CHECK(result.drawn == 1);
     REQUIRE(result.refused.size() == 1);
     CHECK(result.refused[0].element == refused);
@@ -302,8 +286,8 @@ TEST_CASE("vulkan: an element the device cannot draw is refused by name and the 
     check_pixel(img, 40, 40, kClear);
 }
 
-TEST_CASE("vulkan: a persistent buffer keeps what a compute pass wrote, from one rendering to the next") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: a persistent buffer keeps what a compute pass wrote, from one rendering to the next") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     Description count;
@@ -326,15 +310,13 @@ TEST_CASE("vulkan: a persistent buffer keeps what a compute pass wrote, from one
     pass.kind = PassKind::Compute;
     pass.commands = {dispatch};
     count.passes = {pass};
-    REQUIRE(validate(count).empty());
-    Hash128 h = put(*s.w, count);
-    Id id = s.square({16, 16, 0}, 8, kClear, 0, h);
+    Computed c = compute_element(s, count);
     s.w->step();
 
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
     Renderer r(*s.w, *d);
     for (int i = 0; i < 2; ++i) CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
-    DeviceHandle buffer = r.persistent(id, h, "counter");
+    DeviceHandle buffer = r.persistent(c.id, c.description, "counter");
     REQUIRE(buffer != kNoHandle);
     std::vector<std::byte> out;
     REQUIRE(d->read_buffer(buffer, 0, 4, out));
@@ -342,11 +324,11 @@ TEST_CASE("vulkan: a persistent buffer keeps what a compute pass wrote, from one
     std::memcpy(&n, out.data(), 4);
     CHECK(n == 2 * kSize);
     d->destroy(target);
-    check_clean(*d);
+    check_clean();
 }
 
-TEST_CASE("vulkan: an image payload is drawn through the image view, in the working space") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: an image payload is drawn through the image view, in the working space") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     const uint8_t texels[16] = {255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 255, 0};
@@ -371,7 +353,7 @@ TEST_CASE("vulkan: an image payload is drawn through the image view, in the work
     shown.resources = {world_resource("target", Kind::Texture, Source::Target), world_resource("view", Kind::Buffer, Source::View),
                        world_resource("element", Kind::Buffer, Source::Element), image, pixels};
     Pipeline p;
-    p.shader = store_shader(*s.w, "image");
+    p.shader = gpu::shader(*s.w, "image");
     p.vertex = "image_vertex";
     p.fragment = "image_fragment";
     p.topology = Topology::TriangleStrip;
@@ -394,11 +376,71 @@ TEST_CASE("vulkan: an image payload is drawn through the image view, in the work
         std::memcpy(h, px.data(), sizeof(h));
         return Vec4{from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
     };
-    Image img = draw(s, *d, unit_view());
+    Image img = draw(s, *d, unit_view(), "image-payload");
     check_pixel(img, 10, 10, working(0));
     check_pixel(img, 20, 10, working(1));
     check_pixel(img, 10, 20, working(2));
     check_pixel(img, 20, 20, kClear);
     check_pixel(img, 30, 30, kClear);
-    check_clean(*d);
+    check_clean();
+}
+
+TEST_CASE("scene: back-face culling keeps one of an element's two faces, the same one on every backend") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    Resource tint = world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint");
+    s.square({16, 16, 0}, 8, kBlue, 0, put(*s.w, fill(s.shader, tint, Cull::Back)));
+    s.square({48, 48, 0}, 8, kBlue, 0, put(*s.w, fill(s.shader, tint, Cull::Front)));
+    s.w->step();
+    Image img = draw(s, *d, unit_view(), "cull");
+    CHECK(same_pixel(img, 16, 16, kBlue) != same_pixel(img, 48, 48, kBlue));
+    check_clean();
+}
+
+TEST_CASE("scene: shaders keep IEEE floats, NaN and infinity included, as with fast math off") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    const float inputs[4] = {std::numeric_limits<float>::quiet_NaN(), FLT_MAX, 0, 0};
+    Resource in;
+    in.name = "inputs";
+    in.origin = Origin::Constant;
+    in.data.resize(sizeof(inputs));
+    std::memcpy(in.data.data(), inputs, sizeof(inputs));
+    Resource out;
+    out.name = "results";
+    out.origin = Origin::Persistent;
+    out.bytes = sizeof(Vec4);
+    Description ieee;
+    ieee.resources = {in, out};
+    Pipeline p;
+    p.shader = gpu::shader(*s.w, "ieee");
+    p.compute = "ieee_compute";
+    ieee.pipelines = {p};
+    Command dispatch;
+    dispatch.action = Action::Dispatch;
+    dispatch.pipeline = 0;
+    dispatch.binds = {{"inputs", 0}, {"results", 1}};
+    dispatch.count[0] = Count::of(1);
+    Pass pass;
+    pass.name = "ieee";
+    pass.kind = PassKind::Compute;
+    pass.commands = {dispatch};
+    ieee.passes = {pass};
+    Computed c = compute_element(s, ieee);
+    s.w->step();
+
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
+    Renderer r(*s.w, *d);
+    CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
+    std::vector<std::byte> bytes;
+    REQUIRE(d->read_buffer(r.persistent(c.id, c.description, "results"), 0, sizeof(Vec4), bytes));
+    Vec4 got;
+    std::memcpy(&got, bytes.data(), sizeof(got));
+    INFO("isnan(NaN), isinf(overflow): " << got.x << " " << got.y);
+    CHECK(got.x == 1);
+    CHECK(got.y == 1);
+    d->destroy(target);
+    check_clean();
 }

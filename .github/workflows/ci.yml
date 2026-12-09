@@ -127,14 +127,21 @@ jobs:
       - name: Build the Metal backend for iOS
         run: cmake --build build-ios --config Release --target dv_render_metal -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 
-  # The iPad's Metal backend on the macOS runner's GPU, with Metal's API validation on. Correctness only, never timings.
+  # The iPad's Metal backend on the macOS runner's GPU, with Metal's API and shader validation on. The scenes draw with
+  # the shaders the lavapipe run compiled, as the iPad draws with the node's, and must match lavapipe's images within
+  # tolerance. Correctness only, never timings.
   metal:
+    needs: gpu
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: lavapipe-scenes
+          path: lavapipe
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
       - name: Build
@@ -142,7 +149,9 @@ jobs:
       - name: Metal tests
         env:
           DV_REQUIRE_GPU: "1"
+          DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
           MTL_DEBUG_LAYER: "1"
+          MTL_SHADER_VALIDATION: "1"
         run: ./build/tests/dv_metal_tests
 
   macos-tests:
@@ -195,7 +204,15 @@ jobs:
         run: |
           export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
           dpkg-query -W mesa-vulkan-drivers vulkan-validationlayers
+          if [ "${{ matrix.vector_width }}" = "256" ]; then export DV_GPU_EXPORT="$RUNNER_TEMP/lavapipe"; fi
           ./build/tests/dv_gpu_tests
+      - name: Keep the shaders and scene images for the Metal run
+        if: matrix.vector_width == '256'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavapipe-scenes
+          path: ${{ runner.temp }}/lavapipe
+          if-no-files-found: error
       - name: Metal source for the test shaders, both ways
         if: matrix.vector_width == '256'
         run: |
