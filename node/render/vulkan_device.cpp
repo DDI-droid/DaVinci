@@ -1,4 +1,5 @@
 #include "vulkan_device.hpp"
+#include "vulkan_sync.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -18,10 +19,6 @@ constexpr uint32_t kDescriptorsPerType = 1024;
 constexpr uint64_t kMinBindingAlignment = 16;
 constexpr uint32_t kIndirectDrawStride = sizeof(VkDrawIndirectCommand);
 constexpr uint32_t kIndirectIndexedStride = sizeof(VkDrawIndexedIndirectCommand);
-
-constexpr VkAccessFlags2 kWriteAccess = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
-                                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
-                                        VK_ACCESS_2_HOST_WRITE_BIT;
 
 VkFormat vk_format(Format f) {
     switch (f) {
@@ -89,13 +86,6 @@ VkPipelineColorBlendAttachmentState vk_blend(Blend b) {
     return s;
 }
 
-// What an access needs: the stages that make it, the kind of access, and for textures the layout.
-struct Want {
-    VkPipelineStageFlags2 stage;
-    VkAccessFlags2 access;
-    VkImageLayout layout;
-};
-
 Want want_of(Access a, bool compute) {
     VkPipelineStageFlags2 shader = compute ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
                                            : VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -124,13 +114,6 @@ constexpr Want kTransferWrite{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER
 
 enum class ObjectKind : uint8_t { Free, Buffer, Texture, Sampler, Pipeline };
 
-// The last accesses since the last barrier, so the next access knows what it must wait for.
-struct State {
-    VkPipelineStageFlags2 stage = VK_PIPELINE_STAGE_2_NONE;
-    VkAccessFlags2 access = VK_ACCESS_2_NONE;
-    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-};
-
 struct Object {
     ObjectKind kind = ObjectKind::Free;
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -146,7 +129,9 @@ struct Object {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::vector<VkDescriptorSetLayout> sets;
     VkPipelineBindPoint bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    State state;
+    SyncState state;
+    // The recording that last used it, so a CPU write never changes what recorded commands read.
+    uint64_t used_in = 0;
 };
 
 std::string vk_error(const char* what, VkResult r) { return std::string(what) + " failed (" + std::to_string(int(r)) + ")"; }
@@ -164,6 +149,7 @@ struct VulkanDevice::Impl {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     bool recording = false;
+    uint64_t epoch = 1;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     VkPhysicalDeviceDriverProperties driver{};
@@ -173,6 +159,7 @@ struct VulkanDevice::Impl {
     size_t pool_at = 0;
     std::vector<Object> staging, dying;
     bool validating = false;
+    bool synchronizing = false;
     std::atomic<uint32_t> errors{0};
     mutable std::mutex error_mu;
     std::string first_error;
@@ -189,7 +176,9 @@ struct VulkanDevice::Impl {
     bool allocate(VkMemoryRequirements req, bool host, Object& o);
     Object make_buffer(uint64_t bytes, VkBufferUsageFlags usage, bool host);
     void begin();
+    void barrier(Object& o, const Barrier& b);
     void transition(Object& o, const Want& w);
+    void transition_all(std::span<const Use> uses, bool compute);
     VkDescriptorSet allocate_set(VkDescriptorSetLayout layout);
     VkDescriptorPool make_pool();
     void bind(const Call& call, Object& pipe);
@@ -215,6 +204,14 @@ bool has_layer(const char* name) {
     return std::any_of(layers.begin(), layers.end(), [&](const VkLayerProperties& l) { return std::strcmp(l.layerName, name) == 0; });
 }
 
+bool layer_has_extension(const char* layer, const char* extension) {
+    uint32_t n = 0;
+    vkEnumerateInstanceExtensionProperties(layer, &n, nullptr);
+    std::vector<VkExtensionProperties> all(n);
+    vkEnumerateInstanceExtensionProperties(layer, &n, all.data());
+    return std::any_of(all.begin(), all.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, extension) == 0; });
+}
+
 int device_rank(VkPhysicalDeviceType t) {
     switch (t) {
     case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 0;
@@ -228,8 +225,8 @@ int device_rank(VkPhysicalDeviceType t) {
 } // namespace
 
 VulkanDevice::Impl::~Impl() {
+    // Every submit waits for its fence, so nothing is in flight here; waiting for idle hangs under synchronization validation.
     if (device) {
-        vkDeviceWaitIdle(device);
         for (Object& o : objects) release(o);
         for (Object& o : staging) release(o);
         for (Object& o : dying) release(o);
@@ -253,11 +250,21 @@ bool VulkanDevice::Impl::create_instance(bool validation, std::string* error) {
     std::vector<const char*> layers, extensions;
     bool validate = validation && has_layer(kValidationLayer);
     validating = validate;
+    // Validation checks synchronization too, so a missing barrier is an error.
+    VkValidationFeatureEnableEXT checks[] = {VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT};
+    VkValidationFeaturesEXT features{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    features.enabledValidationFeatureCount = uint32_t(std::size(checks));
+    features.pEnabledValidationFeatures = checks;
+    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     if (validate) {
         layers.push_back(kValidationLayer);
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        synchronizing = layer_has_extension(kValidationLayer, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+        if (synchronizing) {
+            extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            info.pNext = &features;
+        }
     }
-    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
     info.enabledLayerCount = uint32_t(layers.size());
     info.ppEnabledLayerNames = layers.data();
@@ -430,37 +437,27 @@ void VulkanDevice::Impl::begin() {
     recording = true;
 }
 
-// A barrier when the last accesses wrote, when this one writes, or when a texture changes layout; reads only merge.
-void VulkanDevice::Impl::transition(Object& o, const Want& w) {
-    bool texture = o.kind == ObjectKind::Texture;
-    bool relayout = texture && o.state.layout != w.layout;
-    bool hazard = (o.state.access & kWriteAccess) || ((w.access & kWriteAccess) && o.state.access);
-    if (!relayout && !hazard) {
-        o.state.stage |= w.stage;
-        o.state.access |= w.access;
-        return;
-    }
+void VulkanDevice::Impl::barrier(Object& o, const Barrier& b) {
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     VkBufferMemoryBarrier2 bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-    VkPipelineStageFlags2 src_stage = o.state.stage ? o.state.stage : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-    if (texture) {
-        ib.srcStageMask = src_stage;
-        ib.srcAccessMask = o.state.access;
-        ib.dstStageMask = w.stage;
-        ib.dstAccessMask = w.access;
-        ib.oldLayout = o.state.layout;
-        ib.newLayout = w.layout;
+    if (o.kind == ObjectKind::Texture) {
+        ib.srcStageMask = b.src_stage;
+        ib.srcAccessMask = b.src_access;
+        ib.dstStageMask = b.dst_stage;
+        ib.dstAccessMask = b.dst_access;
+        ib.oldLayout = b.old_layout;
+        ib.newLayout = b.new_layout;
         ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         ib.image = o.image;
         ib.subresourceRange = {o.aspect, 0, 1, 0, 1};
         dep.imageMemoryBarrierCount = 1;
         dep.pImageMemoryBarriers = &ib;
     } else {
-        bb.srcStageMask = src_stage;
-        bb.srcAccessMask = o.state.access;
-        bb.dstStageMask = w.stage;
-        bb.dstAccessMask = w.access;
+        bb.srcStageMask = b.src_stage;
+        bb.srcAccessMask = b.src_access;
+        bb.dstStageMask = b.dst_stage;
+        bb.dstAccessMask = b.dst_access;
         bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         bb.buffer = o.buffer;
         bb.size = VK_WHOLE_SIZE;
@@ -468,7 +465,26 @@ void VulkanDevice::Impl::transition(Object& o, const Want& w) {
         dep.pBufferMemoryBarriers = &bb;
     }
     vkCmdPipelineBarrier2(cmd, &dep);
-    o.state = {w.stage, w.access, texture ? w.layout : VK_IMAGE_LAYOUT_UNDEFINED};
+}
+
+void VulkanDevice::Impl::transition(Object& o, const Want& w) {
+    o.used_in = epoch;
+    if (std::optional<Barrier> b = access(o.state, w, o.kind == ObjectKind::Texture)) barrier(o, *b);
+}
+
+// One access per resource for a whole render pass or dispatch, which no barrier can split.
+void VulkanDevice::Impl::transition_all(std::span<const Use> uses, bool compute) {
+    std::vector<std::pair<DeviceHandle, Want>> merged;
+    for (const Use& u : uses) {
+        Want w = want_of(u.access, compute);
+        auto it = std::find_if(merged.begin(), merged.end(), [&](const auto& m) { return m.first == u.resource; });
+        if (it == merged.end()) {
+            merged.push_back({u.resource, w});
+            continue;
+        }
+        it->second = merge(it->second, w);
+    }
+    for (auto& [h, w] : merged) transition(at(h), w);
 }
 
 VkDescriptorPool VulkanDevice::Impl::make_pool() {
@@ -550,6 +566,7 @@ void VulkanDevice::Impl::finish() {
     staging.clear();
     dying.clear();
     recording = false;
+    ++epoch;
 }
 
 VulkanDevice::VulkanDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -566,7 +583,7 @@ std::string VulkanDevice::description() const {
     return std::string(impl_->props.deviceName) + ", " + impl_->driver.driverName + " " + impl_->driver.driverInfo;
 }
 
-bool VulkanDevice::validating() const { return impl_->validating; }
+bool VulkanDevice::validating() const { return impl_->validating && impl_->synchronizing; }
 
 uint32_t VulkanDevice::validation_errors() const { return impl_->errors.load(); }
 
@@ -769,7 +786,7 @@ void VulkanDevice::destroy(DeviceHandle h) {
 void VulkanDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) {
     Impl& m = *impl_;
     Object& o = m.at(buffer);
-    if (o.mapped) {
+    if (o.mapped && !(m.recording && o.used_in == m.epoch)) {
         std::memcpy(static_cast<std::byte*>(o.mapped) + offset, bytes.data(), bytes.size());
         return;
     }
@@ -799,7 +816,7 @@ void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte
 void VulkanDevice::begin_render_pass(const RenderPassInfo& info) {
     Impl& m = *impl_;
     m.begin();
-    for (const Use& u : info.uses) m.transition(m.at(u.resource), want_of(u.access, false));
+    m.transition_all(info.uses, false);
     std::vector<VkRenderingAttachmentInfo> colors;
     for (const Target& t : info.colors) {
         VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -837,8 +854,7 @@ void VulkanDevice::execute(const Call& call) {
     Impl& m = *impl_;
     m.begin();
     Object& pipe = m.at(call.pipeline);
-    if (call.action == Action::Dispatch)
-        for (const Use& u : call.uses) m.transition(m.at(u.resource), want_of(u.access, true));
+    if (call.action == Action::Dispatch) m.transition_all(call.uses, true);
     m.bind(call, pipe);
     VkBuffer indirect = call.indirect ? m.at(call.indirect).buffer : VK_NULL_HANDLE;
     switch (call.action) {

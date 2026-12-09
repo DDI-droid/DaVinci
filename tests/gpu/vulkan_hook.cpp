@@ -21,7 +21,7 @@ dv::render::VulkanDevice* vulkan() {
     std::string error;
     bool validate = env_on("DV_VULKAN_VALIDATION"), required = env_on(kRequireGpu);
     d = dv::render::VulkanDevice::open({validate, ""}, &error);
-    if (d) MESSAGE("Vulkan device: " << d->description() << (d->validating() ? ", validating" : ""));
+    if (d) MESSAGE("Vulkan device: " << d->description() << std::string(d->validating() ? ", validating" : ", not validating"));
     else if (required) FAIL("no Vulkan device: " << error);
     else MESSAGE("GPU tests skipped: " << error);
     if (d && validate && required && !d->validating()) FAIL("validation asked for, but the Khronos validation layer is not installed");

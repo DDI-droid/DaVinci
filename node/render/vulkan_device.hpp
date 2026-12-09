@@ -8,7 +8,7 @@
 namespace dv::render {
 
 struct VulkanOptions {
-    // Turns on the Khronos validation layer when it is installed; its errors are counted.
+    // Turns on the Khronos validation layer, synchronization checks included, when installed; its errors are counted.
     bool validation = false;
     // Picks the first device whose name contains this; empty takes the first suitable device.
     std::string device_name;
@@ -22,7 +22,7 @@ public:
 
     // The GPU's name and the driver's name and version, for logs and test output.
     std::string description() const;
-    // Whether the validation layer is on; validation errors reported since the device opened, and the first of them.
+    // Whether validation with synchronization checks is on; errors reported since the device opened, and the first.
     bool validating() const;
     uint32_t validation_errors() const;
     std::string first_validation_error() const;

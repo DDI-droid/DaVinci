@@ -44,7 +44,7 @@ set(DV_GPU_SHARED gpu/main.cpp gpu/device_test.cpp gpu/scenes_test.cpp gpu/excha
 
 # GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.
 if(TARGET dv_render_node)
-  add_executable(dv_gpu_tests ${DV_GPU_SHARED} gpu/shader_compiler_test.cpp gpu/vulkan_hook.cpp)
+  add_executable(dv_gpu_tests ${DV_GPU_SHARED} gpu/shader_compiler_test.cpp gpu/vulkan_hook.cpp gpu/vulkan_sync_test.cpp)
   target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_doctest dv_warnings)
   target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_gpu_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)

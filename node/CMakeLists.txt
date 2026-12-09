@@ -68,7 +68,7 @@ if(slang_FOUND)
   # The node's renderer: Vulkan, headless.
   find_package(Vulkan 1.3)
   if(Vulkan_FOUND)
-    add_library(dv_render_node STATIC render/vulkan_device.cpp)
+    add_library(dv_render_node STATIC render/vulkan_device.cpp render/vulkan_sync.cpp)
     target_include_directories(dv_render_node PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(dv_render_node PUBLIC dv_shader_compiler Vulkan::Vulkan PRIVATE dv_warnings)
     message(STATUS "Node renderer: Vulkan ${Vulkan_VERSION}, Slang ${slang_VERSION}, SPIRV-Cross ${DV_SPIRV_CROSS_TAG}")

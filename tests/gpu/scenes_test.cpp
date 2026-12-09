@@ -327,6 +327,54 @@ TEST_CASE("scene: a persistent buffer keeps what a compute pass wrote, from one 
     check_clean();
 }
 
+TEST_CASE("scene: a draw reads what a compute pass wrote, as its indirect counts and as data in the same pass") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    Description counted;
+    Resource args;
+    args.name = "args";
+    args.bytes = 16;
+    counted.resources = {world_resource("target", Kind::Texture, Source::Target), world_resource("view", Kind::Buffer, Source::View),
+                         world_resource("element", Kind::Buffer, Source::Element),
+                         world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint"), args};
+    Hash128 shader = gpu::shader(*s.w, "indirect");
+    Pipeline write;
+    write.shader = shader;
+    write.compute = "write_args";
+    Pipeline quad;
+    quad.shader = shader;
+    quad.vertex = "args_vertex";
+    quad.fragment = "args_fragment";
+    quad.topology = Topology::TriangleStrip;
+    counted.pipelines = {write, quad};
+    Command fill_args;
+    fill_args.action = Action::Dispatch;
+    fill_args.pipeline = 0;
+    fill_args.binds = {{"args_out", 4}};
+    fill_args.count[0] = Count::of(1);
+    Pass compute;
+    compute.name = "args";
+    compute.kind = PassKind::Compute;
+    compute.commands = {fill_args};
+    Command quads;
+    quads.pipeline = 1;
+    quads.binds = {{"view", 1}, {"element", 2}, {"color", 3}, {"args", 4}};
+    quads.indirect = 4;
+    Pass pass;
+    pass.name = "draw";
+    pass.color = {{0, Load::Keep, {}}};
+    pass.commands = {quads};
+    counted.passes = {compute, pass};
+    REQUIRE(validate(counted).empty());
+    s.square({16, 16, 0}, 8, kBlue, 0, put(*s.w, counted));
+    s.w->step();
+    Image img = draw(s, *d, unit_view(), "indirect-from-compute");
+    check_pixel(img, 16, 16, kBlue);
+    check_pixel(img, 40, 40, kClear);
+    check_clean();
+}
+
 TEST_CASE("scene: an image payload is drawn through the image view, in the working space") {
     Device* d = scene_device();
     if (!d) return;
