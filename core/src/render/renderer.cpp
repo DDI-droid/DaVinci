@@ -477,6 +477,10 @@ bool Renderer::prepare(Id id, Prepared& p, const ViewParams&, uint32_t width, ui
             return false;
         }
     }
+    if (std::string e = check_access(*p.d, p.shaders); !e.empty()) {
+        error = e;
+        return false;
+    }
     return bind_resources(p, width, height, error) && make_pipelines(p, error);
 }
 

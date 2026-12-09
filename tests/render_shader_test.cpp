@@ -104,3 +104,56 @@ TEST_CASE("render shader: malformed records are refused") {
     s.entries[1].msl = {};
     CHECK(validate(s) == "a shader needs compiled code");
 }
+
+namespace {
+
+// quad_shader plus a writable buffer, for what a description may write.
+Shader writing_shader() {
+    Shader s = quad_shader();
+    s.params.push_back({"out", ParamKind::StorageRW, 0, 3, 2});
+    return s;
+}
+
+uint32_t add_buffer(Description& d, std::string name, Origin origin) {
+    Resource r;
+    r.name = std::move(name);
+    r.origin = origin;
+    r.bytes = 16;
+    if (origin == Origin::Constant) r.data.resize(16);
+    d.resources.push_back(r);
+    return uint32_t(d.resources.size() - 1);
+}
+
+} // namespace
+
+TEST_CASE("render shader: a writable parameter binds only the description's own transient or persistent resources") {
+    Shader s = writing_shader();
+    const Shader* shaders[] = {&s};
+    for (Origin own : {Origin::Transient, Origin::Persistent}) {
+        Description d = quad_use("quad_vertex", {});
+        d.passes[0].commands[0].binds = {{"out", add_buffer(d, "mine", own)}};
+        CHECK(check_access(d, shaders).empty());
+    }
+    Description shared = quad_use("quad_vertex", {});
+    shared.passes[0].commands[0].binds = {{"out", add_buffer(shared, "table", Origin::Constant)}};
+    CHECK(check_access(shared, shaders) == "parameter 'out' writes 'table', which is shared; only transient and persistent resources are written");
+    Description world = quad_use("quad_vertex", {{"out", 1}});
+    CHECK(check_access(world, shaders) == "parameter 'out' writes 'view', which is shared; only transient and persistent resources are written");
+}
+
+TEST_CASE("render shader: in a render pass, a resource one command writes is used by no other command") {
+    Shader s = writing_shader();
+    const Shader* shaders[] = {&s};
+    Description d = quad_use("quad_vertex", {});
+    uint32_t buf = add_buffer(d, "mine", Origin::Transient);
+    d.passes[0].commands[0].binds = {{"out", buf}};
+    Command reader = d.passes[0].commands[0];
+    reader.binds = {{"element", buf}};
+    d.passes[0].commands.push_back(reader);
+    CHECK(check_access(d, shaders) == "pass 'draw' writes 'mine' and another of its commands uses it");
+    d.passes[0].commands[1].binds = {};
+    d.passes[0].commands[1].indirect = buf;
+    CHECK(check_access(d, shaders) == "pass 'draw' writes 'mine' and another of its commands uses it");
+    d.passes[0].commands.pop_back();
+    CHECK(check_access(d, shaders).empty());
+}

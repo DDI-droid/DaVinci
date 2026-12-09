@@ -52,6 +52,8 @@ const Param* find_param(const Shader& s, std::string_view name);
 std::string validate(const Shader& s);
 // The first way a description's use of this shader breaks it: a missing entry point, a parameter it binds that the shader lacks.
 std::string check_use(const Description& d, uint32_t pipeline, const Shader& s);
+// What a description writes, with the shader of each pipeline: only its own resources, and in a render pass by one command.
+std::string check_access(const Description& d, std::span<const Shader* const> shaders);
 
 std::vector<std::byte> encode(const Shader& s);
 std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::string* error = nullptr);

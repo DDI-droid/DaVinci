@@ -41,6 +41,31 @@ std::string check_binds(const Description& d, const Command& c, const Shader& s)
     return {};
 }
 
+bool writable(ParamKind k) { return k == ParamKind::StorageRW || k == ParamKind::StorageTexture; }
+
+// Only resources made for this element or this description may be written: never shared, constant or world data.
+bool own(const Resource& r) { return r.origin == Origin::Transient || r.origin == Origin::Persistent; }
+
+// No barrier can stand between the draws of one render pass, so a resource one of them writes is bound by it alone.
+std::string check_pass_writes(const Description& d, const Pass& p, std::span<const Shader* const> shaders) {
+    std::vector<uint32_t> writer(d.resources.size(), kNone), binders(d.resources.size(), 0);
+    for (uint32_t c = 0; c < p.commands.size(); ++c) {
+        const Command& cmd = p.commands[c];
+        std::set<uint32_t> bound;
+        for (const Bind& b : cmd.binds) {
+            const Param* param = find_param(*shaders[cmd.pipeline], b.param);
+            if (param && writable(param->kind)) writer[b.resource] = c;
+            bound.insert(b.resource);
+        }
+        if (cmd.indirect != kNone) bound.insert(cmd.indirect);
+        if (cmd.indices != kNone) bound.insert(cmd.indices);
+        for (uint32_t r : bound) ++binders[r];
+    }
+    for (uint32_t r = 0; r < d.resources.size(); ++r)
+        if (writer[r] != kNone && binders[r] > 1) return "pass '" + p.name + "' writes '" + d.resources[r].name + "' and another of its commands uses it";
+    return {};
+}
+
 std::string read_str(Reader& r, bool& ok, uint32_t limit = kMaxNameBytes) {
     auto [p, n] = r.bytes();
     if (n > limit) ok = false;
@@ -101,6 +126,20 @@ std::string check_use(const Description& d, uint32_t pipeline, const Shader& s) 
         for (const Command& c : p.commands)
             if (c.pipeline == pipeline)
                 if (std::string e = check_binds(d, c, s); !e.empty()) return e;
+    return {};
+}
+
+std::string check_access(const Description& d, std::span<const Shader* const> shaders) {
+    for (const Pass& p : d.passes) {
+        for (const Command& c : p.commands)
+            for (const Bind& b : c.binds) {
+                const Param* param = find_param(*shaders[c.pipeline], b.param);
+                if (param && writable(param->kind) && !own(d.resources[b.resource]))
+                    return "parameter '" + b.param + "' writes '" + d.resources[b.resource].name + "', which is shared; only transient and persistent resources are written";
+            }
+        if (p.kind == PassKind::Render)
+            if (std::string e = check_pass_writes(d, p, shaders); !e.empty()) return e;
+    }
     return {};
 }
 
