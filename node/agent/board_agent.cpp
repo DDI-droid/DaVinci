@@ -16,7 +16,7 @@ BoardAgent::BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings set
 std::unique_ptr<BoardAgent> BoardAgent::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                              std::string* error) {
     std::unique_ptr<BoardAgent> a(new BoardAgent(shared, w, board, std::move(settings)));
-    a->cli_ = CliServer::listen(dir + "/" + kCliSocketName, a->host_, error);
+    a->cli_ = CliServer::listen(dir, a->host_, error);
     if (!a->cli_) return nullptr;
     a->host_.start();
     return a;

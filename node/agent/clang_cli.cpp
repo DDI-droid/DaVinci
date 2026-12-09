@@ -45,7 +45,7 @@ Options parse(int argc, char** argv) {
             if (i + 1 >= argc) usage();
             return std::string(argv[++i]);
         };
-        if (k == "--board") o.socket = value() + "/" + kCliSocketName;
+        if (k == "--board") o.socket = cli_socket(value());
         else if (k == "--socket") o.socket = value();
         else if (k == "--agent") o.agent = uint16_t(std::stoi(value()));
         else if (k == "--retire") o.retire = true;

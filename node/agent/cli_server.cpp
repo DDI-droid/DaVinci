@@ -1,6 +1,7 @@
 #include "agent/cli_server.hpp"
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -15,7 +16,29 @@ namespace {
 constexpr int kBacklog = 16;
 }
 
-std::unique_ptr<CliServer> CliServer::listen(const std::string& path, Host& host, std::string* error) {
+namespace {
+
+constexpr mode_t kPrivateDir = 0700, kPrivateSocket = 0600;
+
+// A directory only `owner` may enter: made so, or an existing one of theirs made so; another's is refused.
+bool private_dir(const std::string& dir, uid_t owner, std::string* error) {
+    if (mkdir(dir.c_str(), kPrivateDir) != 0 && errno != EEXIST) {
+        if (error) *error = "cannot make " + dir + ": " + std::strerror(errno);
+        return false;
+    }
+    struct stat st;
+    if (lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != owner || chmod(dir.c_str(), kPrivateDir) != 0) {
+        if (error) *error = dir + " is not a directory of this user's that can be made private";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::unique_ptr<CliServer> CliServer::listen(const std::string& board, Host& host, std::string* error, uid_t allowed) {
+    if (!private_dir(cli_dir(board), geteuid(), error)) return nullptr;
+    std::string path = cli_socket(board);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     if (path.size() >= sizeof(addr.sun_path)) {
@@ -25,15 +48,16 @@ std::unique_ptr<CliServer> CliServer::listen(const std::string& path, Host& host
     std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     unlink(path.c_str());
-    if (fd < 0 || bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(fd, kBacklog) != 0) {
+    if (fd < 0 || bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || chmod(path.c_str(), kPrivateSocket) != 0 ||
+        ::listen(fd, kBacklog) != 0) {
         if (error) *error = "cannot listen for the Clang CLI on " + path + ": " + std::strerror(errno);
         if (fd >= 0) close(fd);
         return nullptr;
     }
-    return std::unique_ptr<CliServer>(new CliServer(fd, path, host));
+    return std::unique_ptr<CliServer>(new CliServer(fd, path, host, allowed));
 }
 
-CliServer::CliServer(int fd, std::string path, Host& host) : fd_(fd), path_(std::move(path)), host_(host) {
+CliServer::CliServer(int fd, std::string path, Host& host, uid_t allowed) : fd_(fd), path_(std::move(path)), host_(host), allowed_(allowed) {
     auto compiled = host_.on_compiled;
     host_.on_compiled = [this, compiled](const CompileResult& r) {
         if (compiled) compiled(r);
@@ -58,7 +82,10 @@ CliServer::~CliServer() {
 }
 
 void CliServer::poll() {
-    for (int fd; (fd = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC)) >= 0;) clients_[next_client_++] = Client{fd, {}, {}};
+    for (int fd; (fd = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC)) >= 0;) {
+        if (allowed(fd)) clients_[next_client_++] = Client{fd, {}, {}};
+        else close(fd);
+    }
     for (auto it = clients_.begin(); it != clients_.end();) {
         Client& c = it->second;
         bool open = c.writer.flush(c.fd) && c.reader.pump(c.fd);
@@ -70,6 +97,13 @@ void CliServer::poll() {
         close(c.fd);
         it = clients_.erase(it);
     }
+}
+
+// The kernel's word on who connected: only the allowed user may run C++ in the node.
+bool CliServer::allowed(int client) const {
+    ucred cred{};
+    socklen_t len = sizeof(cred);
+    return getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.uid == allowed_;
 }
 
 void CliServer::take(uint64_t who, Client& c) {

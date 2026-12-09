@@ -112,6 +112,10 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
     return finished(r);
 }
 
+std::string cli_dir(const std::string& board) { return board + "/" + kCliDirName; }
+
+std::string cli_socket(const std::string& board) { return cli_dir(board) + "/" + kCliSocketName; }
+
 std::string world_arg(const WorldPlace& p) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%#" PRIxPTR ":%zu", p.address, p.reserve);

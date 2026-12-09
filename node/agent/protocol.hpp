@@ -29,8 +29,11 @@ enum class Msg : uint32_t {
     Ask = 19,
 };
 
-// The Clang CLI's socket, in the board's directory.
-constexpr const char* kCliSocketName = "agent.sock";
+// The Clang CLI's socket, in a directory of the board's that only the node's user may enter.
+constexpr const char* kCliDirName = "agent-cli";
+constexpr const char* kCliSocketName = "clang.sock";
+std::string cli_dir(const std::string& board);
+std::string cli_socket(const std::string& board);
 
 // What a new agent process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
 constexpr uint64_t kLoadingSnippet = uint64_t(1) << 63;

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -43,7 +44,7 @@ struct Node {
     std::unique_ptr<Host> host;
     std::unique_ptr<CliServer> cli;
 
-    Node() {
+    explicit Node(uid_t allowed = geteuid()) {
         shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
         REQUIRE(shared);
         board = shared->make_world();
@@ -53,7 +54,7 @@ struct Node {
         s.turn_bytes = size_t(1) << 20;
         host = std::make_unique<Host>(*shared, s);
         std::string error;
-        cli = CliServer::listen(dir.path + "/" + kCliSocketName, *host, &error);
+        cli = CliServer::listen(dir.path, *host, &error, allowed);
         REQUIRE_MESSAGE(cli, error);
         host->start();
     }
@@ -135,4 +136,38 @@ TEST_CASE("Clang CLI: no board session at the socket is an error, not a hang") {
     int status = pclose(p);
     CHECK(WEXITSTATUS(status) == 2);
     CHECK(out.find("no board session") != std::string::npos);
+}
+
+TEST_CASE("Clang CLI: the socket sits in a directory only the node's user may enter, whatever the umask") {
+    mode_t was = umask(0);
+    Node n;
+    umask(was);
+    struct stat dir_st, sock_st;
+    REQUIRE(stat(cli_dir(n.dir.path).c_str(), &dir_st) == 0);
+    REQUIRE(stat(cli_socket(n.dir.path).c_str(), &sock_st) == 0);
+    CHECK((dir_st.st_mode & 0777) == 0700);
+    CHECK((sock_st.st_mode & 0777) == 0600);
+    CHECK(dir_st.st_uid == geteuid());
+}
+
+TEST_CASE("Clang CLI: an existing directory for the socket is made private again") {
+    TempDir board;
+    REQUIRE(mkdir(cli_dir(board.path).c_str(), 0755) == 0);
+    auto shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
+    REQUIRE(shared);
+    Host host(*shared, HostSettings{});
+    std::string error;
+    auto cli = CliServer::listen(board.path, host, &error);
+    REQUIRE_MESSAGE(cli, error);
+    struct stat st;
+    REQUIRE(stat(cli_dir(board.path).c_str(), &st) == 0);
+    CHECK((st.st_mode & 0777) == 0700);
+}
+
+TEST_CASE("Clang CLI: a process of another user is refused before it can send C++") {
+    Node n(geteuid() + 1);
+    Run r = n.clang("", "extern \"C\" int dv_from_stranger() { return 1; }\n");
+    CHECK(exit_code(r) == 2);
+    CHECK(r.output.find("closed the connection") != std::string::npos);
+    CHECK(n.host->session().snippets.empty());
 }

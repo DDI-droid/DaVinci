@@ -81,7 +81,7 @@ Run clang(const std::string& board, const std::string& args, const std::string& 
 bool attached(const std::string& board) {
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (std::chrono::steady_clock::now() < until) {
-        if (std::filesystem::exists(board + "/" + dv::agent::kCliSocketName) && clang(board, "--status").output.find("attached") != std::string::npos)
+        if (std::filesystem::exists(dv::agent::cli_socket(board)) && clang(board, "--status").output.find("attached") != std::string::npos)
             return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
