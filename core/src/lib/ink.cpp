@@ -279,6 +279,16 @@ void end_live(World& w, Id id) {
     if (ls && ls->rate_hz == kLiveHz && ls->precision == 0 && !ls->types && !ls->viewers) w.remove<LiveSync>(id);
 }
 
+// The stroke's shape is final; nothing of the drawing stays.
+void settle(World& w, Id id, Stroke s) {
+    s.complete = 1;
+    w.set(id, s);
+    end_live(w, id);
+    w.remove<Unsettled>(id);
+    w.remove<Input>(id);
+    w.remove<Unfinished>(id);
+}
+
 // The whole outline from every sample. The sealed blocks stay its prefix when the polygon keeps them, else it is packed anew.
 void finish(World& w, Id id, Shaping& sh) {
     if (sh.points.empty()) {
@@ -299,12 +309,50 @@ void finish(World& w, Id id, Shaping& sh) {
     packed::append(sh.bytes, sh.packer, point_schema(), kAfter, all.subspan(std::min(poly.size(), at + sh.sealed[kRight])));
     s.outline = store(w, sh.bytes);
     s.noutline = uint32_t(poly.size());
-    s.complete = 1;
-    w.set(id, s);
-    end_live(w, id);
-    w.remove<Unsettled>(id);
-    w.remove<Input>(id);
-    w.remove<Unfinished>(id);
+    settle(w, id, s);
+}
+
+// The stroke as drawn here: the newest outline payload held, then the end it follows; true when that payload is the stroke's own.
+bool drawn(World& w, Id stroke, bool ask, Points& lanes, float* step = nullptr) {
+    const Stroke* s = w.get<Stroke>(stroke);
+    if (!s) return false;
+    bool complete = s->complete != 0, exact = !s->outline;
+    packed::State at;
+    if (s->outline) {
+        Hash128 version;
+        const auto* d = w.payloads().newest_held(s->outline, w.step_number(), ask, version);
+        exact = d && unpack_points(*d, lanes, &at) && version == s->outline;
+    }
+    if (!complete || !exact) {
+        const Unsettled* u = w.get<Unsettled>(stroke);
+        Points end;
+        if (u && u->size <= kEndBytes && unpack_points({reinterpret_cast<const std::byte*>(u->bytes), u->size}, end, &at, kEndRecords))
+            packed::join(lanes, end, u->follows);
+    }
+    if (step) *step = at.step;
+    return exact;
+}
+
+// With no samples to shape from, what this device draws of the stroke becomes final; false when it draws nothing.
+bool finish_as_drawn(World& w, Id id) {
+    Points lanes;
+    float step = 0;
+    drawn(w, id, true, lanes, &step);
+    size_t points = 0;
+    for (const auto& lane : lanes) points += lane.size();
+    if (!points) return false;
+    packed::State st = point_stream(step);
+    std::vector<std::byte> bytes;
+    packed::begin(bytes, st);
+    for (uint32_t lane = 0; lane < packed::kLanes; ++lane)
+        if (!packed::append(bytes, st, point_schema(), lane, std::span<const Vec2>(lanes[lane]))) return false;
+    Stroke s = *w.get<Stroke>(id);
+    s.outline = store(w, bytes);
+    s.noutline = uint32_t(points);
+    s.samples = {};
+    s.nsamples = 0;
+    settle(w, id, s);
+    return true;
 }
 
 void step_stroke(World& w, Id id, Cache& cache) {
@@ -351,8 +399,9 @@ void recover_stroke(World& w, Id id, Cache& cache) {
         w.move_to(id, kNodeDevice);
         return note(w, cache, id, "has no samples on this device; handed to the node to finish");
     }
-    if (held == Held::Missing) return note(w, cache, id, "waits for its saved samples");
-    w.report("ink: unfinished stroke %llx has no samples anywhere; removed", (unsigned long long)id.v);
+    if (finish_as_drawn(w, id)) return w.report("ink: unfinished stroke %llx has no samples on the node; finished as drawn", (unsigned long long)id.v);
+    if (s.samples || s.outline) return note(w, cache, id, "names payloads the node does not hold and draws nothing; kept as it is");
+    w.report("ink: unfinished stroke %llx has nothing drawn anywhere; removed", (unsigned long long)id.v);
     w.destroy(id);
 }
 
@@ -509,28 +558,6 @@ void add(World& w, Id stroke, std::span<const Sample> pts) {
 void end(World& w, Id stroke) {
     if (w.has<Input>(stroke)) w.write<Input>(stroke)->ending = 1;
 }
-
-namespace {
-
-// The stroke as drawn here: the newest outline payload held, then the end it follows; true when that payload is the stroke's own.
-bool drawn(World& w, Id stroke, bool ask, Points& lanes) {
-    const Stroke* s = w.get<Stroke>(stroke);
-    if (!s) return false;
-    bool complete = s->complete != 0, exact = !s->outline;
-    if (s->outline) {
-        Hash128 version;
-        const auto* d = w.payloads().newest_held(s->outline, w.step_number(), ask, version);
-        exact = d && unpack_points(*d, lanes) && version == s->outline;
-    }
-    if (complete && exact) return true;
-    const Unsettled* u = w.get<Unsettled>(stroke);
-    Points end;
-    if (u && u->size <= kEndBytes && unpack_points({reinterpret_cast<const std::byte*>(u->bytes), u->size}, end, nullptr, kEndRecords))
-        packed::join(lanes, end, u->follows);
-    return exact;
-}
-
-} // namespace
 
 std::vector<Vec2> outline(World& w, Id stroke) {
     Points lanes;

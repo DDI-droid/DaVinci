@@ -696,6 +696,36 @@ TEST_CASE("ink: the node finishes a stroke from the newest samples it keeps when
     CHECK(same(ink::outline(*b.w, s), ink::outline(*b.w, ink::create(*b.w, part(pts, 0, kept.nsamples), ink::Brush{}))));
 }
 
+TEST_CASE("ink: a stroke stopped before a whole block of samples is kept on the node as it was drawn, not removed") {
+    Board b;
+    std::vector<ink::Sample> pts = pen(int(packed::kBlock) - 4);
+    Id s = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    ink::add(*b.w, s, pts);
+    b.w->step();
+    REQUIRE(b.w->get<ink::Stroke>(s)->nsamples == 0);
+    std::vector<Vec2> as_drawn = ink::outline(*b.w, s);
+    REQUIRE(!as_drawn.empty());
+    b.w->remove<ink::Input>(s);
+    b.w->step();
+    REQUIRE(b.w->alive(s));
+    const ink::Stroke* done = b.w->get<ink::Stroke>(s);
+    CHECK(done->complete == 1);
+    CHECK(!done->samples);
+    CHECK(!b.w->has<ink::Unsettled>(s));
+    CHECK(!b.w->has<ink::Unfinished>(s));
+    CHECK(same(ink::outline(*b.w, s), as_drawn));
+}
+
+TEST_CASE("ink: an unfinished stroke with nothing drawn anywhere is removed") {
+    Board b;
+    Id s = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    b.w->step();
+    b.w->remove<ink::Input>(s);
+    b.w->remove<ink::Unsettled>(s);
+    b.w->step();
+    CHECK(!b.w->alive(s));
+}
+
 TEST_CASE("ink: an iPad back with a fresh world hands its unfinished stroke to the node, which finishes it; nothing is deleted") {
     sync::Timing timing{60, 2, 2};
     timing.pull_wait = 4;
