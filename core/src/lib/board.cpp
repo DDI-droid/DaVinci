@@ -130,6 +130,19 @@ bool Library::update_bounds(Id id) {
     return false;
 }
 
+// Derived bounds go once the element carries no shape; true when they went.
+bool Library::drop_bounds(Id id) {
+    Store& s = w_.store();
+    for (auto& [shape, fn] : bounds_from_) {
+        TypeId t = shape(w_);
+        if (t < s.meta.n && s.has(id, t)) return false;
+    }
+    bounds_waiting_.erase(id.v);
+    if (!s.has(id, t_bounds_)) return false;
+    s.remove(id, t_bounds_);
+    return true;
+}
+
 Id Library::open() {
     register_framework(w_);
     w_.component<WorldPlacement>(Storage::Table, kTypeNoSync | kTypeNoSave);
@@ -248,7 +261,7 @@ void Library::assign_order_keys(World& w) {
 void Library::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     bind_types();
     Store& s = w_.store();
-    std::unordered_set<uint64_t> dirty, shaped(bounds_waiting_.begin(), bounds_waiting_.end());
+    std::unordered_set<uint64_t> dirty, shaped(bounds_waiting_.begin(), bounds_waiting_.end()), unshaped;
     for (const Change& c : changes) {
         if (c.type == t_place_) order_.update(w_, c.id);
         if (c.type == t_place_ || c.type == t_bounds_) dirty.insert(c.id.v);
@@ -260,11 +273,14 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
         if (lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) unordered_.insert(lo.op.id.v);
         if (lo.op.op == Op::Parent || lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) dirty.insert(lo.op.id.v);
         if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);
+        if (lo.op.op == Op::Remove && is_shape(lo.op.type)) unshaped.insert(lo.op.id.v);
     }
     for (uint64_t v : shaped) {
         if (!s.alive(Id(v))) bounds_waiting_.erase(v);
         else if (update_bounds(Id(v))) dirty.insert(v);
     }
+    for (uint64_t v : unshaped)
+        if (s.alive(Id(v)) && drop_bounds(Id(v))) dirty.insert(v);
     std::vector<Id> roots;
     for (uint64_t v : dirty) {
         Id id(v);

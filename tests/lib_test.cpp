@@ -140,6 +140,21 @@ TEST_CASE("ink: a finished stroke stores its outline and its samples once") {
     CHECK(b.w->get<Bounds>(s)->max.x > 100);
 }
 
+TEST_CASE("bounds: derived bounds go when the element stops carrying a shape; bounds code set on a shapeless element stay") {
+    Board b;
+    Id s = ink::create(*b.w, pen(60), ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    Id boxed = b.w->create(b.root);
+    b.w->set(boxed, Bounds{{0, 0, 0}, {10, 10, 0}});
+    b.w->step();
+    REQUIRE(b.w->has<Bounds>(s));
+    b.w->remove<ink::Stroke>(s);
+    b.w->step();
+    b.w->step();
+    CHECK(!b.w->has<Bounds>(s));
+    REQUIRE(b.w->has<Bounds>(boxed));
+    CHECK(b.w->get<Bounds>(boxed)->max.x == 10);
+}
+
 TEST_CASE("ink: drawn live, settled points extend the outline payload in sealed blocks; no child elements; ending gives the stroke made at once") {
     Board b;
     std::vector<ink::Sample> pts = pen(160);

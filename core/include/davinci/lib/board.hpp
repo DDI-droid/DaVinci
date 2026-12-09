@@ -68,6 +68,7 @@ private:
     void bind_types();
     bool is_shape(TypeId t);
     bool update_bounds(Id id);
+    bool drop_bounds(Id id);
     void assign_order_keys(World& w);
 
     World& w_;
