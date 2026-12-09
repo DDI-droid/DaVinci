@@ -63,6 +63,8 @@ public:
 
     size_t files();
     uint64_t bytes();
+    // Sealed indexes searched so far; each pack's filter keeps this near one per payload found and none per miss.
+    uint64_t searches();
     // What open found and repaired, such as a torn tail cut off.
     std::vector<std::string> notes;
     // Why the last write failed.
@@ -108,6 +110,7 @@ private:
     uint32_t next_id_ = 1;
     bool unsynced_ = false, new_file_ = false;
     Durable durable_;
+    uint64_t searches_ = 0;
     std::mutex begin_m_;
     std::atomic<bool> writing_{false};
     Leftovers left_;

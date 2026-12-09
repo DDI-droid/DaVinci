@@ -24,7 +24,9 @@ namespace {
 
 constexpr uint32_t kPackMagic = 0x4B505644;
 constexpr uint32_t kIndexMagic = 0x49505644;
-constexpr uint32_t kFormat = 1;
+constexpr uint32_t kPackFormat = 1;
+// Index formats: the first had no filter; it still reads, and is always searched.
+constexpr uint32_t kIndexUnfiltered = 1, kIndexFormat = 2;
 constexpr size_t kPackHeader = 16;
 // A record: CRC32C of the rest, length of the rest, hash, base (zero for a whole payload), then its bytes.
 constexpr size_t kRecordHeader = 40;
@@ -50,11 +52,27 @@ static_assert(sizeof(IndexEntry) == 48);
 struct IndexHeader {
     uint32_t magic, format, id, count;
     uint64_t data_len;
-    uint32_t nsources, pad;
+    uint32_t nsources, filter_blocks;
 };
 static_assert(sizeof(IndexHeader) == 32);
 
 bool before(const IndexEntry& e, Hash128 h) { return e.hi < h.hi || (e.hi == h.hi && e.lo < h.lo); }
+
+// A sealed pack's filter (RocksDB's full filter): each hash sets its probes in one cache line, so a miss reads no index.
+constexpr uint32_t kFilterBitsPerKey = 10, kFilterProbes = 6;
+constexpr uint32_t kFilterBlockBits = 512, kProbeBits = 9;
+constexpr size_t kFilterBlockWords = kFilterBlockBits / 64;
+static_assert(kFilterBlockBits == 1u << kProbeBits && kFilterProbes * kProbeBits <= 64);
+
+size_t filter_blocks(size_t keys) { return (keys * kFilterBitsPerKey + kFilterBlockBits - 1) / kFilterBlockBits + 1; }
+
+template <class F> void each_probe(Hash128 h, size_t blocks, F&& f) {
+    size_t block = size_t(h.lo % blocks);
+    for (uint32_t k = 0; k < kFilterProbes; ++k) {
+        uint32_t bit = uint32_t(h.hi >> (k * kProbeBits)) & (kFilterBlockBits - 1);
+        f(block * kFilterBlockWords + bit / 64, uint64_t(1) << (bit % 64));
+    }
+}
 
 int sync_data(int fd) {
 #if defined(__APPLE__)
@@ -139,7 +157,7 @@ bool parse_record(std::span<const std::byte> r, Hash128& h, Hash128& base, std::
 }
 
 std::vector<std::byte> pack_header(uint32_t id) {
-    uint32_t h[4] = {kPackMagic, kFormat, id, 0};
+    uint32_t h[4] = {kPackMagic, kPackFormat, id, 0};
     std::vector<std::byte> out(kPackHeader);
     std::memcpy(out.data(), h, kPackHeader);
     return out;
@@ -177,7 +195,7 @@ bool valid_header(std::span<const std::byte> bytes, uint32_t id) {
     uint32_t h[4] = {};
     if (bytes.size() < kPackHeader) return false;
     std::memcpy(h, bytes.data(), kPackHeader);
-    return h[0] == kPackMagic && h[1] == kFormat && h[2] == id;
+    return h[0] == kPackMagic && h[1] == kPackFormat && h[2] == id;
 }
 
 // The record at `at`, if whole and its checksum holds; `next` is where the following one starts, 0 if its length runs past the end.
@@ -261,6 +279,8 @@ struct Packs::Pack {
     size_t map_len = 0;
     const IndexEntry* entries = nullptr;
     size_t count = 0;
+    const uint64_t* filter = nullptr;
+    size_t filter_blocks = 0;
     std::vector<uint32_t> sources;
     // The index of a pack a stop left unsealed, read from its records, and where its first bad record starts.
     std::vector<IndexEntry> owned;
@@ -269,6 +289,12 @@ struct Packs::Pack {
     ~Pack() {
         if (map) munmap(map, map_len);
         if (fd >= 0) ::close(fd);
+    }
+    // False only when the pack surely does not hold h.
+    bool may_hold(Hash128 h) const {
+        bool all = true;
+        if (filter) each_probe(h, filter_blocks, [&](size_t word, uint64_t bit) { all = all && (filter[word] & bit); });
+        return all;
     }
     const IndexEntry* find(Hash128 h) const {
         const IndexEntry* e = std::lower_bound(entries, entries + count, h, before);
@@ -285,12 +311,16 @@ namespace {
 // The index of a pack's records, sorted by hash, naming the packs a rewrite replaces.
 std::vector<std::byte> index_file(uint32_t id, uint64_t data_len, std::vector<IndexEntry> entries, const std::vector<uint32_t>& sources) {
     sort_by_hash(entries);
-    IndexHeader h{kIndexMagic, kFormat, id, uint32_t(entries.size()), data_len, uint32_t(sources.size()), 0};
+    size_t blocks = filter_blocks(entries.size());
+    std::vector<uint64_t> filter(blocks * kFilterBlockWords, 0);
+    for (const IndexEntry& e : entries) each_probe(Hash128{e.lo, e.hi}, blocks, [&](size_t word, uint64_t bit) { filter[word] |= bit; });
+    IndexHeader h{kIndexMagic, kIndexFormat, id, uint32_t(entries.size()), data_len, uint32_t(sources.size()), uint32_t(blocks)};
     Writer w;
     w.put(h);
     for (uint32_t s : sources) w.u32(s);
     if (sources.size() % 2) w.u32(0);
     for (const IndexEntry& e : entries) w.put(e);
+    for (uint64_t word : filter) w.put(word);
     w.u32(crc32c(w.buf().data(), w.size()));
     return std::move(w.buf());
 }
@@ -315,14 +345,22 @@ std::shared_ptr<Packs::Pack> open_sealed(const std::string& data_path, const std
     IndexHeader h;
     std::memcpy(&h, bytes, sizeof(h));
     size_t sources_len = (size_t(h.nsources) + h.nsources % 2) * 4;
-    size_t want = sizeof(h) + sources_len + size_t(h.count) * sizeof(IndexEntry) + 4;
+    size_t entries_len = size_t(h.count) * sizeof(IndexEntry);
+    bool filtered = h.format == kIndexFormat && h.filter_blocks;
+    size_t filter_len = filtered ? size_t(h.filter_blocks) * kFilterBlockWords * sizeof(uint64_t) : 0;
+    size_t want = sizeof(h) + sources_len + entries_len + filter_len + 4;
     uint32_t crc;
     std::memcpy(&crc, bytes + p->map_len - 4, 4);
-    if (h.magic != kIndexMagic || h.format != kFormat || h.id != id || want != p->map_len || crc32c(bytes, p->map_len - 4) != crc) return nullptr;
+    bool known = h.format == kIndexFormat || (h.format == kIndexUnfiltered && !h.filter_blocks);
+    if (h.magic != kIndexMagic || !known || h.id != id || want != p->map_len || crc32c(bytes, p->map_len - 4) != crc) return nullptr;
     p->sources.resize(h.nsources);
     if (h.nsources) std::memcpy(p->sources.data(), bytes + sizeof(h), size_t(h.nsources) * 4);
     p->entries = reinterpret_cast<const IndexEntry*>(bytes + sizeof(h) + sources_len);
     p->count = h.count;
+    if (filtered) {
+        p->filter = reinterpret_cast<const uint64_t*>(bytes + sizeof(h) + sources_len + entries_len);
+        p->filter_blocks = h.filter_blocks;
+    }
     p->length = h.data_len;
     p->fd = ::open(data_path.c_str(), O_RDONLY | O_CLOEXEC);
     if (p->fd < 0 || fstat(p->fd, &st) != 0 || uint64_t(st.st_size) < h.data_len) return nullptr;
@@ -624,13 +662,21 @@ bool Packs::find(Hash128 h, std::shared_ptr<Pack>& pack, Loc& loc) {
         loc = it->second;
         return true;
     }
-    for (auto p = sealed_.rbegin(); p != sealed_.rend(); ++p)
+    for (auto p = sealed_.rbegin(); p != sealed_.rend(); ++p) {
+        if (!(*p)->may_hold(h)) continue;
+        ++searches_;
         if (const IndexEntry* e = (*p)->find(h)) {
             pack = *p;
             loc = Loc{e->offset, e->len, e->depth, Hash128{e->base_lo, e->base_hi}};
             return true;
         }
+    }
     return false;
+}
+
+uint64_t Packs::searches() {
+    std::lock_guard<std::mutex> g(m_);
+    return searches_;
 }
 
 bool Packs::has(Hash128 h) {

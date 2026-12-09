@@ -96,6 +96,27 @@ void append_bytes(const std::filesystem::path& f, size_t n) {
     std::fclose(out);
 }
 
+// Rewrites a sealed index as the first format wrote it: no filter, its checksum redone.
+void write_unfiltered_index(const std::filesystem::path& f) {
+    constexpr size_t kFormatAt = 4, kCountAt = 12, kSourcesAt = 24, kFilterAt = 28, kHeader = 32, kEntry = 48;
+    std::vector<std::byte> idx(std::filesystem::file_size(f));
+    std::FILE* io = std::fopen(f.c_str(), "rb");
+    REQUIRE(std::fread(idx.data(), 1, idx.size(), io) == idx.size());
+    std::fclose(io);
+    uint32_t count, sources, format = 1, none = 0;
+    std::memcpy(&count, idx.data() + kCountAt, 4);
+    std::memcpy(&sources, idx.data() + kSourcesAt, 4);
+    std::memcpy(idx.data() + kFormatAt, &format, 4);
+    std::memcpy(idx.data() + kFilterAt, &none, 4);
+    idx.resize(kHeader + (sources + sources % 2) * 4 + size_t(count) * kEntry);
+    uint32_t crc = crc32c(idx.data(), idx.size());
+    idx.resize(idx.size() + 4);
+    std::memcpy(idx.data() + idx.size() - 4, &crc, 4);
+    io = std::fopen(f.c_str(), "wb");
+    std::fwrite(idx.data(), 1, idx.size(), io);
+    std::fclose(io);
+}
+
 // A payload as an older board kept it: one file named by its hash.
 std::string write_loose(const std::string& dir, const std::vector<std::byte>& b) {
     std::filesystem::create_directories(dir + "/payloads");
@@ -313,6 +334,56 @@ TEST_CASE("packs: full packs are sealed behind a sorted index and read back thro
     CHECK(p->notes.empty());
     for (auto& b : all) CHECK(reads_back(*p, b));
     for (auto& v : grown) CHECK(reads_back(*p, v));
+}
+
+namespace {
+
+// Small sealed packs, each payload its own record.
+std::vector<std::vector<std::byte>> fill_sealed(const std::string& dir, const save::PackConfig& cfg, uint32_t n) {
+    std::vector<std::vector<std::byte>> all;
+    auto p = Packs::open(dir, cfg);
+    for (uint32_t k = 0; k < n; ++k) {
+        all.push_back(bytes_of(200, k));
+        REQUIRE(p->append(hash_of(all.back()), all.back()));
+        REQUIRE(p->sync());
+    }
+    return all;
+}
+
+} // namespace
+
+TEST_CASE("packs: a lookup searches about one sealed index for a payload found and almost none for one no pack holds") {
+    PackDir dir;
+    save::PackConfig cfg;
+    cfg.pack_bytes = 4096;
+    std::vector<std::vector<std::byte>> all = fill_sealed(dir.path, cfg, 400);
+    auto p = Packs::open(dir.path, cfg);
+    size_t sealed = packs_in(dir.path).size() - 1;
+    REQUIRE(sealed >= 10);
+    constexpr uint64_t kMisses = 2000;
+    std::mt19937_64 rng(5);
+    for (uint64_t k = 0; k < kMisses; ++k) CHECK(!p->has(Hash128{rng(), rng()}));
+    CHECK(p->searches() < kMisses * sealed / 20);
+    uint64_t before = p->searches();
+    for (auto& b : all) CHECK(reads_back(*p, b));
+    CHECK(p->searches() - before < all.size() * 13 / 10);
+}
+
+TEST_CASE("packs: an index written before filters still reads, and is searched on every lookup") {
+    PackDir dir;
+    save::PackConfig cfg;
+    cfg.pack_bytes = 4096;
+    std::vector<std::vector<std::byte>> all = fill_sealed(dir.path, cfg, 60);
+    uint64_t unfiltered = 0;
+    for (auto& f : std::filesystem::directory_iterator(dir.path + "/payloads"))
+        if (f.path().extension() == ".idx") write_unfiltered_index(f.path()), ++unfiltered;
+    REQUIRE(unfiltered >= 2);
+    auto p = Packs::open(dir.path, cfg);
+    CHECK(p->notes.empty());
+    for (auto& b : all) CHECK(reads_back(*p, b));
+    uint64_t before = p->searches();
+    CHECK(!p->has(Hash128{1, 2}));
+    CHECK(p->searches() - before == unfiltered);
 }
 
 TEST_CASE("packs: collection rewrites a sealed pack with enough garbage, keeps what is named, and writes a kept version whole once its base goes") {
