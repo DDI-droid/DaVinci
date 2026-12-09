@@ -100,3 +100,17 @@ TEST_CASE("process: each channel's variable names its fd number in the app, in s
     CHECK(has(env, "WAYLAND_SOCKET=" + std::to_string(kFirstChannelFd)));
     CHECK(has(env, "DV_HOOK_FD=" + std::to_string(kFirstChannelFd + 1)));
 }
+
+TEST_CASE("process: davinci-launch variables are reserved, from the spec and from the node alike") {
+    LaunchSpec s;
+    s.argv = {"true"};
+    s.env = {"DAVINCI_LAUNCH_LD_PRELOAD=/x.so"};
+    CHECK(invalid(s));
+    s.env = {};
+    s.channels = {{"a", "DAVINCI_LAUNCH_LD_PRELOAD"}};
+    CHECK(invalid(s));
+    s.channels = {};
+    auto env = build_environment(s, {"DAVINCI_LAUNCH_LD_PRELOAD=/x.so", "KEEP=1"});
+    CHECK_FALSE(names(env, "DAVINCI_LAUNCH_LD_PRELOAD"));
+    CHECK(has(env, "KEEP=1"));
+}

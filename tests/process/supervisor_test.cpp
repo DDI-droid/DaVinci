@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -11,10 +12,12 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <sstream>
+#include <thread>
 
 #include "davinci/process/supervisor.hpp"
 
@@ -37,10 +40,11 @@ constexpr uint64_t kMiB = uint64_t(1) << 20;
 // A poll(100) that returns this fast with nothing to report is a spin.
 constexpr auto kSpinReturn = 1ms;
 constexpr size_t kMaxIdleWakeups = 10;
-// Above this queue size the overflow test would need minutes of cgroup events.
-constexpr long kSmallInotifyQueue = 1024;
+// The kernel reports each cgroup file at most every 10 ms; floods assume half that rate to be sure to fill the queue.
+constexpr double kEventsPerFilePerSecond = 50;
 constexpr auto kFlood = 1500ms;
-constexpr int kFloodTrees = 8;
+constexpr long kMaxFloodTrees = 1024;
+constexpr auto kTracerHold = 800ms;
 
 struct Rig {
     std::unique_ptr<Supervisor> sup;
@@ -621,17 +625,16 @@ TEST_CASE("process: trees an earlier run left behind are killed at open, without
 
 TEST_CASE("process: a full inotify queue loses no ending") {
     long queue = sysctl_number("/proc/sys/fs/inotify/max_queued_events");
-    if (queue > kSmallInotifyQueue) {
-        MESSAGE("needs fs.inotify.max_queued_events <= " << kSmallInotifyQueue << " (CI sets it); this one has " << queue);
-        return;
-    }
+    auto seconds = std::chrono::duration<double>(kFlood).count();
+    long trees = long(std::ceil(1.5 * double(queue) / (kEventsPerFilePerSecond * seconds)));
+    REQUIRE_MESSAGE(trees <= kMaxFloodTrees, "fs.inotify.max_queued_events " << queue << " needs too many trees to fill");
     Rig r;
     auto t = r.probe({"tree-exit", "2"});
     t.outlives_main = true;
     Handle h = r.launch(t);
     r.wait(h, Event::Kind::MainExited);
     std::vector<Cgroup> flood;
-    for (int i = 0; i < kFloodTrees; ++i) flood.push_back(*Cgroup::open(*r.sup->cgroup_path(r.launch(r.probe({"sleep"})))));
+    for (long i = 0; i < trees; ++i) flood.push_back(*Cgroup::open(*r.sup->cgroup_path(r.launch(r.probe({"sleep"})))));
     for (auto end = Clock::now() + kFlood; Clock::now() < end;) {
         for (const auto& g : flood) toggle_freeze(g, true);
         for (const auto& g : flood) toggle_freeze(g, false);
@@ -657,4 +660,111 @@ TEST_CASE("process: dropping the supervisor kills and reaps its trees, all at on
     CHECK_FALSE(Cgroup::open(path));
     CHECK(::kill(main, 0) == -1);
     CHECK(errno == ESRCH);
+}
+
+namespace {
+
+std::string shell_output(const std::string& command) {
+    std::string out;
+    if (FILE* f = ::popen(command.c_str(), "r")) {
+        char buf[256];
+        while (std::fgets(buf, sizeof(buf), f)) out += buf;
+        ::pclose(f);
+    }
+    if (!out.empty() && out.back() == '\n') out.pop_back();
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("process: a user scope systemd did not delegate is refused, even inside the user's own manager") {
+    std::string unit = "dv-process-test-" + std::to_string(::getpid());
+    pid_t pid = 0;
+    std::string run = std::string("systemd-run --user --scope --quiet --unit=") + unit + " " + DV_PROCESS_PROBE + " sleep";
+    char* argv[] = {const_cast<char*>("/bin/sh"), const_cast<char*>("-c"), run.data(), nullptr};
+    REQUIRE(::posix_spawn(&pid, "/bin/sh", nullptr, nullptr, argv, environ) == 0);
+    std::string path;
+    for (auto deadline = Clock::now() + kWait; path.empty() && Clock::now() < deadline;) {
+        path = shell_output("systemctl --user show --property=ControlGroup --value " + unit + ".scope");
+    }
+    REQUIRE_FALSE(path.empty());
+    SupervisorSettings s = Rig::settings();
+    s.root = path;
+    std::string error;
+    CHECK_FALSE(Supervisor::open(s, &error));
+    CHECK(error.find("not delegated") != std::string::npos);
+    CHECK(Cgroup::open(path)->procs().size() == 1);
+    shell_output("systemctl --user stop " + unit + ".scope");
+    ::waitpid(pid, nullptr, 0);
+}
+
+TEST_CASE("process: a tree has its own empty runtime directory and cannot reach the user's systemd") {
+    Rig r;
+    auto s = r.probe({"runtime"});
+    s.log = r.log_path("runtime.log");
+    r.wait(r.launch(s), Event::Kind::Ended);
+    CHECK(slurp(s.log) == "entries 0\nbus unset\n");
+
+    auto u = r.probe({"user-manager"});
+    u.log = r.log_path("user-manager.log");
+    Handle h = r.launch(u);
+    CHECK(r.wait(h, Event::Kind::Ended).status.code == 0);
+    std::string out = slurp(u.log);
+    CHECK(out.find("systemd-run exited ") != std::string::npos);
+    CHECK(out.find("systemd-run exited 0") == std::string::npos);
+}
+
+TEST_CASE("process: the app's loader variables reach the app and never davinci-launch") {
+    Rig r;
+    fs::path libs = r.dir / "bad-libs";
+    fs::create_directories(libs);
+    std::ofstream(libs / "libstdc++.so.6") << "not a library";
+    LaunchSpec s;
+    s.argv = {"printenv", "LD_LIBRARY_PATH"};
+    s.env = {"LD_LIBRARY_PATH=" + libs.string()};
+    s.log = r.log_path("loader.log");
+    CHECK(r.wait(r.launch(s), Event::Kind::Ended).status == ExitStatus{0, 0});
+    CHECK(slurp(s.log) == libs.string() + "\n");
+}
+
+TEST_CASE("process: a main process a tracer holds ends the tree without poll() spinning") {
+    Rig r;
+    auto s = r.probe({"traceable-exit", "DV_GO_FD"});
+    s.channels = {{"go", "DV_GO_FD"}};
+    s.log = r.log_path("traced.log");
+    Handle h = r.launch(s);
+    REQUIRE(r.until([&] { return slurp(s.log) == "ready\n"; }));
+    pid_t main = *r.sup->main_pid(h);
+    int seized[2];
+    REQUIRE(::pipe(seized) == 0);
+    pid_t tracer = ::fork();
+    if (tracer == 0) {
+        char ok = ::ptrace(PTRACE_SEIZE, main, nullptr, nullptr) == 0 ? 1 : 0;
+        [[maybe_unused]] ssize_t w = ::write(seized[1], &ok, 1);
+        std::this_thread::sleep_for(kTracerHold);
+        ::waitpid(main, nullptr, __WALL);
+        ::_exit(0);
+    }
+    char ok = 0;
+    REQUIRE(::read(seized[0], &ok, 1) == 1);
+    REQUIRE(ok == 1);
+    REQUIRE(::send(r.sup->channel(h, "go"), "g", 1, MSG_NOSIGNAL) == 1);
+    CHECK(r.idle_wakeups_until(h, Event::Kind::Ended) < kMaxIdleWakeups);
+    ::waitpid(tracer, nullptr, 0);
+    ::close(seized[0]);
+    ::close(seized[1]);
+}
+
+TEST_CASE("process: a plain fork of the node does not keep the delegated cgroup locked") {
+    auto first = std::make_unique<Rig>();
+    pid_t child = ::fork();
+    if (child == 0) {
+        std::this_thread::sleep_for(kWait);
+        ::_exit(0);
+    }
+    first.reset();
+    std::string error;
+    CHECK_MESSAGE(Supervisor::open(Rig::settings(), &error), error);
+    ::kill(child, SIGKILL);
+    ::waitpid(child, nullptr, 0);
 }

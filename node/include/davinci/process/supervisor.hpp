@@ -115,6 +115,9 @@ private:
     std::unique_ptr<Proc> new_proc(std::string& error);
     std::optional<std::string> spawn(Proc& p, const LaunchSpec& spec);
     void abandon(Proc& p);
+    bool kill_all(Proc& p);
+    void retry_reap_later(Proc& p);
+    void on_reap_retry(Proc& p, std::vector<Event>& out);
     bool watch(Proc& p);
     void notify(Event ev);
     void on_pidfd(Proc& p, std::vector<Event>& out);

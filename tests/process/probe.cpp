@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -129,6 +130,31 @@ int alloc(size_t mib, const char* go_var) {
     return 0;
 }
 
+// What the tree's runtime directory holds, and whether the user's session bus is named.
+int runtime() {
+    const char* dir = std::getenv("XDG_RUNTIME_DIR");
+    int entries = 0;
+    if (DIR* d = dir ? ::opendir(dir) : nullptr) {
+        while (dirent* e = ::readdir(d)) entries += e->d_name[0] != '.';
+        ::closedir(d);
+    }
+    std::printf("entries %d\nbus %s\n", entries, std::getenv("DBUS_SESSION_BUS_ADDRESS") ? "set" : "unset");
+    return 0;
+}
+
+// Asks the user's systemd for a scope of its own, which would put a process outside the tree.
+int user_manager(const char* self) {
+    pid_t pid = ::fork();
+    if (pid == 0) {
+        ::execlp("systemd-run", "systemd-run", "--user", "--scope", "--quiet", self, "sleep", nullptr);
+        ::_exit(126);
+    }
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    std::printf("systemd-run exited %d\n", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+    return 0;
+}
+
 int forks(int n) {
     int made = 0;
     for (int i = 0; i < n; ++i) {
@@ -183,6 +209,15 @@ int main(int argc, char** argv) {
     if (mode == "close-channel") {
         ::close(channel_fd(arg));
         sleep_forever();
+    }
+    if (mode == "runtime") return runtime();
+    if (mode == "user-manager") return user_manager(argv[0]);
+    if (mode == "traceable-exit") {
+        ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);
+        std::printf("ready\n");
+        std::fflush(stdout);
+        wait_for_go(arg);
+        return 0;
     }
     std::fprintf(stderr, "unknown mode %s\n", mode.c_str());
     return 2;

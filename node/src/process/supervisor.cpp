@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/epoll.h>
@@ -14,10 +15,12 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <set>
 
 #include "davinci/process/launcher.hpp"
@@ -27,9 +30,19 @@ extern "C" {
 #include <sys/pidfd.h>
 }
 
+extern char** environ;
+
 namespace dv::process {
 
 namespace {
+
+// The delegated root's fd, closed in a forked child so the lock never outlives the supervisor's process.
+std::atomic<int> g_lock_fd{-1};
+
+void close_lock_in_child() {
+    int fd = g_lock_fd.load();
+    if (fd >= 0) ::close(fd);
+}
 
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
@@ -43,10 +56,14 @@ constexpr int kInotifyBuffer = 4096;
 constexpr int kSignalPasses = 16;
 constexpr int kDefaultWeight = 100;
 constexpr size_t kReportMax = 512;
+constexpr size_t kAnswerMax = 64;
+// A main process held by a tracer is tried again at this pace instead of on every wakeup.
+constexpr milliseconds kReapRetry{50};
+constexpr const char* kDelegateYes = "yes\n";
 
 // What an epoll entry is: the low bits name the source, the rest the process.
-constexpr int kTagBits = 2;
-constexpr uint64_t kTagInotify = 0, kTagPidfd = 1, kTagTimer = 2, kTagWake = 3;
+constexpr int kTagBits = 3;
+constexpr uint64_t kTagInotify = 0, kTagPidfd = 1, kTagTimer = 2, kTagWake = 3, kTagReap = 4;
 
 uint64_t tag(uint64_t process, uint64_t source) { return (process << kTagBits) | source; }
 
@@ -82,14 +99,49 @@ bool owned_by_caller(const Cgroup& g) {
     return ::fstat(g.dir_fd(), &st) == 0 && st.st_uid == ::geteuid();
 }
 
-// systemd before 256 marks only user@UID.service, not the scopes its user manager delegates inside it.
-bool inside_own_user_manager(const Cgroup& g) {
+bool ends_with(const std::string& s, const char* suffix) {
+    size_t n = std::strlen(suffix);
+    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
+// Runs a short command and returns what it printed, or nothing if it failed.
+std::optional<std::string> command_output(std::vector<std::string> args) {
+    int fds[2];
+    if (::pipe2(fds, O_CLOEXEC) != 0) return std::nullopt;
+    Fd read_end(fds[0]), write_end(fds[1]);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, write_end.get(), STDOUT_FILENO);
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    int rc = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    write_end.reset();
+    if (rc != 0) return std::nullopt;
+    std::string out;
+    char buf[kAnswerMax];
+    for (ssize_t n; (n = ::read(read_end.get(), buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR);) {
+        if (n > 0) out.append(buf, size_t(n));
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
+    return out;
+}
+
+// systemd before 256 marks only user@UID.service, so the user manager is asked whether it delegated this unit.
+bool delegated_by_own_user_manager(const Cgroup& g) {
     if (::geteuid() == 0 || !owned_by_caller(g)) return false;
+    std::string unit = basename_of(g.path());
+    if (!ends_with(unit, ".scope") && !ends_with(unit, ".service")) return false;
     std::string manager = "user@" + std::to_string(::geteuid()) + ".service";
     for (std::string p = parent_of(g.path()); p != "/"; p = parent_of(p)) {
         if (basename_of(p) != manager) continue;
         auto m = Cgroup::open(p);
-        return m && m->delegated();
+        if (!m || !m->delegated()) return false;
+        return command_output({"systemctl", "--user", "show", "--property=Delegate", "--value", unit}) == kDelegateYes;
     }
     return false;
 }
@@ -214,10 +266,11 @@ void plan_spawn(SpawnPlan& s, const LaunchSpec& spec, const std::vector<Fd>& app
                                                  POSIX_SPAWN_SETCGROUP));
 }
 
-void stash_preload(std::vector<std::string>& env) {
-    std::string prefix = std::string(kPreloadVar) + "=";
+// Loader variables travel under davinci-launch's prefix; it puts them back just before the app starts.
+void stash_loader_variables(std::vector<std::string>& env) {
+    size_t n = std::strlen(kLoaderPrefix);
     for (auto& e : env) {
-        if (e.compare(0, prefix.size(), prefix) == 0) e = std::string(kStashedPreloadVar) + "=" + e.substr(prefix.size());
+        if (e.compare(0, n, kLoaderPrefix) == 0) e = kLauncherPrefix + e;
     }
 }
 
@@ -251,6 +304,7 @@ struct Supervisor::Proc {
     Fd pidfd;
     pid_t pid = 0;
     Fd timer;
+    Fd reap_timer;
     Clock::time_point deadline{};
     std::map<std::string, Fd> channels;
     std::vector<int> watches;
@@ -281,13 +335,16 @@ std::unique_ptr<Supervisor> Supervisor::open(const SupervisorSettings& settings,
     if (!path) return fail("cannot read /proc/self/cgroup");
     auto root = Cgroup::open(*path);
     if (!root) return fail("cannot open cgroup " + *path);
-    if (!root->delegated() && !inside_own_user_manager(*root)) {
+    if (!root->delegated() && !delegated_by_own_user_manager(*root)) {
         return fail("cgroup " + *path + " is not delegated to this process; run it in a systemd unit with Delegate=yes");
     }
     if (!root->has("cgroup.kill") || !root->has("cgroup.freeze")) {
         return fail("the kernel lacks cgroup.kill or cgroup.freeze (Linux 5.14 or later is needed)");
     }
     if (!root->lock()) return fail("another supervisor already manages cgroup " + *path);
+    static std::once_flag at_fork;
+    std::call_once(at_fork, [] { ::pthread_atfork(nullptr, nullptr, close_lock_in_child); });
+    g_lock_fd = root->dir_fd();
     std::optional<Cgroup> apps;
     if (auto why = take_over(*root, apps)) return fail(*why);
     // A write to a channel whose app has gone must not kill the node.
@@ -308,29 +365,38 @@ bool Supervisor::init_fds() {
 }
 
 Supervisor::~Supervisor() {
-    for (auto& [v, p] : procs_) p->group->kill();
+    for (auto& [v, p] : procs_) kill_all(*p);
     drain_all();
     for (auto& [v, p] : procs_) {
         siginfo_t info{};
-        if (!p->populated && p->pidfd) ::waitid(P_PIDFD, p->pidfd.get(), &info, WEXITED);
+        if (p->pidfd) ::waitid(P_PIDFD, p->pidfd.get(), &info, WEXITED | WNOHANG);
         release(*p);
     }
+    g_lock_fd = -1;
 }
 
-// One wait for every tree together, bounded by drain_wait in all.
+// Every process of the tree by its cgroup, and the main process by its pidfd wherever it went.
+bool Supervisor::kill_all(Proc& p) {
+    if (p.pidfd) ::pidfd_send_signal(p.pidfd.get(), SIGKILL, nullptr, 0);
+    return p.group->kill();
+}
+
+// One wait for every tree and main process together, bounded by drain_wait in all.
 void Supervisor::drain_all() {
     auto deadline = Clock::now() + settings_.drain_wait;
     char buf[kInotifyBuffer];
     for (;;) {
-        bool any = false;
+        std::vector<pollfd> fds{{inotify_.get(), POLLIN, 0}};
         for (auto& [v, p] : procs_) {
             p->populated = p->group->events().populated;
-            any = any || p->populated;
+            if (p->populated) continue;
+            pollfd main{p->pidfd.get(), POLLIN, 0};
+            if (p->pidfd && ::poll(&main, 1, 0) == 0) fds.push_back(main);
         }
+        bool any = fds.size() > 1 || std::any_of(procs_.begin(), procs_.end(), [](auto& e) { return e.second->populated; });
         auto left = left_until(deadline);
         if (!any || left.count() == 0) return;
-        pollfd pfd{inotify_.get(), POLLIN, 0};
-        ::poll(&pfd, 1, int(left.count()));
+        ::poll(fds.data(), nfds_t(fds.size()), int(left.count()));
         while (::read(inotify_.get(), buf, sizeof(buf)) > 0) {}
     }
 }
@@ -457,7 +523,7 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
     if (plan.rc != 0) return std::string("cannot prepare the launch: ") + std::strerror(plan.rc);
 
     auto env = build_environment(spec, current_environment());
-    stash_preload(env);
+    stash_loader_variables(env);
     std::vector<std::string> args = {settings_.launcher, std::to_string(report_fd)};
     args.insert(args.end(), spec.argv.begin(), spec.argv.end());
     std::vector<char*> argv, envp;
@@ -485,7 +551,7 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
 
 // After a launch that cannot be watched: killed and reaped now, its cgroup removed by poll() once empty.
 void Supervisor::abandon(Proc& p) {
-    p.group->kill();
+    kill_all(p);
     siginfo_t info{};
     ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED);
     p.pidfd.reset();
@@ -532,14 +598,14 @@ bool Supervisor::stop(Handle h, milliseconds grace) {
     if (!p) return false;
     p->requested = true;
     if (p->state != State::Stopping) begin_stop(*p, grace);
-    else if (grace.count() <= 0) p->group->kill();
+    else if (grace.count() <= 0) kill_all(*p);
     else if (!p->timer || Clock::now() + grace < p->deadline) arm_grace(*p, grace);
     return true;
 }
 
 bool Supervisor::kill(Handle h) {
     Proc* p = find(h);
-    if (!p || !p->group->kill()) return false;
+    if (!p || !kill_all(*p)) return false;
     p->requested = true;
     p->state = State::Stopping;
     return true;
@@ -557,11 +623,11 @@ void Supervisor::begin_stop(Proc& p, milliseconds grace) {
     // A handler for SIGTERM cannot run while the tree is frozen.
     if (was_frozen) p.group->freeze(false);
     if (grace.count() <= 0) {
-        p.group->kill();
+        kill_all(p);
         return;
     }
     signal_tree(p, SIGTERM);
-    if (!arm_grace(p, grace)) p.group->kill();
+    if (!arm_grace(p, grace)) kill_all(p);
 }
 
 bool Supervisor::arm_grace(Proc& p, milliseconds grace) {
@@ -579,6 +645,11 @@ bool Supervisor::arm_grace(Proc& p, milliseconds grace) {
 
 // Signals by pidfd after checking the process is in the tree, then wakes it with SIGCONT, as systemd does.
 void Supervisor::signal_tree(Proc& p, int sig) {
+    // The main process is reached by its pidfd even if it left the tree.
+    if (p.pidfd && !in_cgroup(p.pid, p.group->path())) {
+        ::pidfd_send_signal(p.pidfd.get(), sig, nullptr, 0);
+        ::pidfd_send_signal(p.pidfd.get(), SIGCONT, nullptr, 0);
+    }
     std::set<pid_t> done;
     for (int pass = 0; pass < kSignalPasses; ++pass) {
         bool any = false;
@@ -597,7 +668,27 @@ void Supervisor::signal_tree(Proc& p, int sig) {
 void Supervisor::on_grace_over(Proc& p) {
     uint64_t expirations;
     [[maybe_unused]] ssize_t n = ::read(p.timer.get(), &expirations, sizeof(expirations));
-    if (p.populated) p.group->kill();
+    if (p.populated || p.pidfd) kill_all(p);
+}
+
+// A tracer holds the main's zombie: its pidfd stays readable, so it is muted and tried again later.
+void Supervisor::retry_reap_later(Proc& p) {
+    epoll_event ev{};
+    ev.data.u64 = tag(p.handle.v, kTagPidfd);
+    ::epoll_ctl(epoll_.get(), EPOLL_CTL_MOD, p.pidfd.get(), &ev);
+    if (!p.reap_timer) {
+        p.reap_timer.reset(::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC));
+        if (!p.reap_timer || !epoll_add(epoll_.get(), p.reap_timer.get(), tag(p.handle.v, kTagReap))) return;
+    }
+    itimerspec when{};
+    when.it_value.tv_nsec = std::chrono::duration_cast<std::chrono::nanoseconds>(kReapRetry).count();
+    ::timerfd_settime(p.reap_timer.get(), 0, &when, nullptr);
+}
+
+void Supervisor::on_reap_retry(Proc& p, std::vector<Event>& out) {
+    uint64_t expirations;
+    [[maybe_unused]] ssize_t n = ::read(p.reap_timer.get(), &expirations, sizeof(expirations));
+    if (p.pidfd) on_pidfd(p, out);
 }
 
 void Supervisor::notify(Event ev) {
@@ -625,6 +716,7 @@ void Supervisor::poll(int timeout_ms, std::vector<Event>& out) {
             [[maybe_unused]] ssize_t r = ::read(wake_.get(), &count, sizeof(count));
         } else if (p && source == kTagPidfd) on_pidfd(*p, out);
         else if (p && source == kTagTimer) on_grace_over(*p);
+        else if (p && source == kTagReap) on_reap_retry(*p, out);
     }
     for (uint64_t v : changed) {
         if (auto it = procs_.find(v); it != procs_.end()) on_cgroup_change(*it->second, out);
@@ -667,7 +759,10 @@ void Supervisor::on_pidfd(Proc& p, std::vector<Event>& out) {
     siginfo_t info{};
     int rc = ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED | WNOHANG);
     if (rc != 0 && errno != ECHILD) return;
-    if (rc == 0 && info.si_pid == 0) return;
+    if (rc == 0 && info.si_pid == 0) {
+        retry_reap_later(p);
+        return;
+    }
     // ECHILD: something else in the node reaped it, or SIGCHLD is ignored.
     p.status = rc == 0 ? status_of(info) : ExitStatus{0, 0, true};
     ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.pidfd.get(), nullptr);
@@ -720,7 +815,9 @@ void Supervisor::release(Proc& p) {
     p.watches.clear();
     if (p.pidfd) ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.pidfd.get(), nullptr);
     if (p.timer) ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.timer.get(), nullptr);
+    if (p.reap_timer) ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.reap_timer.get(), nullptr);
     p.timer.reset();
+    p.reap_timer.reset();
     p.channels.clear();
     if (p.group) {
         p.group.reset();
