@@ -288,6 +288,29 @@ TEST_CASE("agent process: the session's snippets are compiled before it attaches
     CHECK(b.loads[1].loaded == 2);
 }
 
+TEST_CASE("agent process: a snippet that fails to load again is named in the notices the harness reads") {
+    Board b;
+    b.host->set_session({{"int loads_no_more = no_such_name;\n"}, {}});
+    b.host->start();
+    REQUIRE(b.attach());
+    CHECK(b.loads[0].failed == 1);
+    CHECK(told(*b.host, "no_such_name"));
+}
+
+TEST_CASE("agent process: a failed snippet's #include lines join the session, so after a restart the same code compiles") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    CHECK_FALSE(b.compile("#include <regex>\nint broken = ;\n").ok);
+    std::string uses = "using Re = std::regex;\nextern \"C\" int dv_uses_regex() { return 1; }\n";
+    REQUIRE(b.compile(uses).ok);
+    CHECK(b.host->session().snippets == std::vector<std::string>{"#include <regex>\n", uses});
+    kill(b.host->pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
+    CHECK(b.loads[1].loaded == 2);
+    CHECK(b.loads[1].failed == 0);
+}
+
 TEST_CASE("agent process: what compiles joins the session; an error reports Clang's message and the session goes on") {
     Board b;
     b.host->start();

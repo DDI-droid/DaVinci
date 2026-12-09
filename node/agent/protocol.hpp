@@ -81,6 +81,8 @@ struct CompileResult {
     uint64_t id = 0;
     bool ok = false;
     std::string diagnostics;
+    // What of a failed snippet stays in the session anyway: its #include lines, which ran.
+    std::string kept;
 };
 
 std::vector<std::byte> encode(const LoadRequest& m);

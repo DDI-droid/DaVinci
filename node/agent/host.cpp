@@ -145,13 +145,16 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
     while (p.reader.next(f)) {
         if (f.kind == uint32_t(Msg::Ready)) {
             ready = decode(f.body, loaded);
+            if (ready && loaded.failed) notice("loading the session, " + std::to_string(loaded.failed) + " snippets failed:\n" + loaded.diagnostics);
             continue;
         }
         CompileResult r;
         if (f.kind != uint32_t(Msg::Compiled) || !decode(f.body, r) || sent_.empty() || sent_.front().id != r.id) continue;
+        bool keeps = !r.ok && !r.kept.empty() && std::find(session_.snippets.begin(), session_.snippets.end(), r.kept) == session_.snippets.end();
         if (r.ok) session_.snippets.push_back(std::move(sent_.front().source));
+        if (keeps) session_.snippets.push_back(r.kept);
         sent_.pop_front();
-        if (r.ok) session_changed();
+        if (r.ok || keeps) session_changed();
         if (on_compiled) on_compiled(r);
     }
 }

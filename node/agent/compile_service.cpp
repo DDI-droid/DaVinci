@@ -38,7 +38,7 @@ void serve_compiles(AgentRuntime& rt, Engine& engine) {
         rt.turns().set_compiling(kCompilingSnippet | req.id);
         Compiled c = engine.compile(req.source);
         rt.turns().set_compiling(0);
-        rt.send(uint32_t(Msg::Compiled), encode(CompileResult{req.id, c.ok, c.diagnostics}));
+        rt.send(uint32_t(Msg::Compiled), encode(CompileResult{req.id, c.ok, c.diagnostics, c.kept}));
     }
     std::_Exit(0);
 }

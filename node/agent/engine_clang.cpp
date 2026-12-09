@@ -26,28 +26,43 @@ constexpr std::string_view kSessionNs = "__dv";
 constexpr char kSnippetPrefix = 's';
 constexpr std::string_view kIncludeDirective = "#include";
 
-bool is_include(std::string_view line) {
-    size_t at = line.find_first_not_of(" \t");
-    return at != std::string_view::npos && line.substr(at).starts_with(kIncludeDirective);
+std::string_view trimmed(std::string_view line) {
+    size_t at = line.find_first_not_of(" \t\r");
+    return at == std::string_view::npos ? std::string_view{} : line.substr(at);
+}
+
+bool is_include(std::string_view line) { return trimmed(line).starts_with(kIncludeDirective); }
+
+bool is_blank_or_comment(std::string_view line) {
+    std::string_view t = trimmed(line);
+    return t.empty() || t.starts_with("//");
 }
 
 // #include lines go to global scope; the rest keeps its line numbers with blank lines in their place.
 struct Split {
-    std::string includes, body;
+    std::string includes, body, error;
 };
 
-Split split_includes(std::string_view src) {
+// Only the #include lines that lead the snippet move, so no #if or #define around one changes what it means.
+Split split_includes(std::string_view src, uint32_t number) {
     Split s;
-    while (!src.empty()) {
+    bool leading = true;
+    for (uint32_t line_no = 1; !src.empty(); ++line_no) {
         size_t nl = src.find('\n');
         std::string_view line = src.substr(0, nl);
+        src = nl == std::string_view::npos ? std::string_view{} : src.substr(nl + 1);
+        leading = leading && (is_include(line) || is_blank_or_comment(line));
+        if (is_include(line) && !leading) {
+            s.error = "snippet-" + std::to_string(number) + ":" + std::to_string(line_no) +
+                      ": #include lines go at the top of a snippet, before any code or other directive\n";
+            return s;
+        }
         if (is_include(line)) {
             s.includes.append(line).push_back('\n');
             s.body.push_back('\n');
         } else {
             s.body.append(line).push_back('\n');
         }
-        src = nl == std::string_view::npos ? std::string_view{} : src.substr(nl + 1);
     }
     return s;
 }
@@ -239,10 +254,17 @@ public:
     Compiled compile(std::string_view source) override {
         Compiled r;
         diag_.clear();
-        Split s = split_includes(source);
-        if (!s.includes.empty())
-            if (llvm::Error e = interp_->ParseAndExecute(s.includes)) return failed(std::move(e), r);
         uint32_t number = next_++;
+        Split s = split_includes(source, number);
+        if (!s.error.empty()) {
+            r.diagnostics = s.error;
+            return r;
+        }
+        // Clang keeps what a header declared even when its input is undone, so included lines stay, and say so.
+        if (!s.includes.empty()) {
+            if (llvm::Error e = run(s.includes)) return failed(std::move(e), r);
+            r.kept = s.includes;
+        }
         std::string ns = path_ + "::" + kSnippetPrefix + std::to_string(number);
         std::string wrapped = "namespace " + ns + " {\n#line 1 \"snippet-" + std::to_string(number) + "\"\n" + s.body + "\n}\n";
         auto ptu = interp_->Parse(wrapped);
@@ -260,6 +282,7 @@ public:
         path_ = ns;
         ++snippets_;
         r.ok = true;
+        r.kept.clear();
         r.diagnostics = readable(diag_);
         return r;
     }
@@ -288,6 +311,15 @@ private:
     llvm::Error linked(const std::string& anchor) {
         auto a = interp_->getSymbolAddress(anchor);
         return a ? llvm::Error::success() : a.takeError();
+    }
+
+    // Parses and runs one input; an input that parsed but failed to run is undone.
+    llvm::Error run(const std::string& code) {
+        auto ptu = interp_->Parse(code);
+        if (!ptu) return ptu.takeError();
+        llvm::Error e = interp_->Execute(*ptu);
+        if (e) llvm::consumeError(interp_->Undo(1));
+        return e;
     }
 
     bool fail(llvm::Error e, std::string* error) {

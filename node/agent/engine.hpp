@@ -25,6 +25,8 @@ struct Compiled {
     bool ok = false;
     // Clang's errors and warnings, as Clang prints them.
     std::string diagnostics;
+    // A failed snippet's #include lines, which stay in the session: Clang cannot take back what a header declared.
+    std::string kept;
     // Structs the snippet defined that can be components, named as the agent wrote them, laid out by the compiler.
     std::vector<TypeDesc> records;
 };

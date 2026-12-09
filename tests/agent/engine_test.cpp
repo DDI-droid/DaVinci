@@ -151,3 +151,28 @@ TEST_CASE("engine: a failed link is reported and leaves the session able to comp
     REQUIRE_MESSAGE(good.ok, good.diagnostics);
     CHECK(function<int()>("dv_after_link_error")() == 11);
 }
+
+TEST_CASE("engine: a failed snippet says which #include lines stay, since Clang keeps what a header declared") {
+    Compiled failed = engine().compile("#include <regex>\nint broken = ;\n");
+    CHECK_FALSE(failed.ok);
+    CHECK(failed.kept == "#include <regex>\n");
+    // What <regex> declared is still here, which is why those lines join the session and a reload matches.
+    Compiled leaning = engine().compile("extern \"C\" int dv_regex_kept() { std::regex r(\"a+\"); return std::regex_match(\"aaa\", r) ? 1 : 0; }\n");
+    REQUIRE_MESSAGE(leaning.ok, leaning.diagnostics);
+    CHECK(function<int()>("dv_regex_kept")() == 1);
+    CHECK(leaning.kept.empty());
+    // A snippet that fails before its includes run keeps nothing.
+    CHECK(engine().compile("#include <no_such_header_anywhere>\nint x = 1;\n").kept.empty());
+}
+
+TEST_CASE("engine: #include lines go at the top of a snippet, never moved out of code or an #if around them") {
+    Compiled late = engine().compile("int before_include = 1;\n#include <cmath>\n");
+    CHECK_FALSE(late.ok);
+    CHECK(late.diagnostics.find(":2: #include lines go at the top") != std::string::npos);
+    Compiled guarded = engine().compile("#if 1\n#include <cmath>\n#endif\n");
+    CHECK_FALSE(guarded.ok);
+    CHECK(guarded.diagnostics.find(":2: #include lines go at the top") != std::string::npos);
+    Compiled leading = engine().compile("// a comment first\n\n#include <cmath>\nextern \"C\" int dv_after_leading() { return int(std::sqrt(16.0)); }\n");
+    REQUIRE_MESSAGE(leading.ok, leading.diagnostics);
+    CHECK(function<int()>("dv_after_leading")() == 4);
+}
