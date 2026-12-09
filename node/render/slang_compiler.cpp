@@ -14,6 +14,8 @@ constexpr const char* kSpirvProfile = "spirv_1_5";
 // The Metal Shading Language version the iPad compiles: MSL 3.0 runs on iPadOS 16 and later.
 constexpr uint32_t kMslMajor = 3, kMslMinor = 0;
 constexpr int kMaxLayoutDepth = 16;
+// Metal's argument tables per stage on every iPad that runs MSL 3.0 (Metal feature set tables, Apple3 family).
+constexpr uint32_t kMetalBuffers = 31, kMetalTextures = 31, kMetalSamplers = 16;
 
 std::string text(slang::IBlob* blob) { return blob ? std::string(static_cast<const char*>(blob->getBufferPointer()), blob->getBufferSize()) : std::string(); }
 
@@ -47,16 +49,20 @@ std::optional<ParamKind> kind_of(slang::TypeLayoutReflection* t) {
 
 bool buffer_kind(ParamKind k) { return k == ParamKind::Uniform || k == ParamKind::Storage || k == ParamKind::StorageRW; }
 
-// Buffer contents must lay out the same in SPIR-V and Metal: no three-wide vectors or matrices, which Metal pads
-// differently, and no pointers. Returns the first offending member, or empty.
+// What Metal lays out like SPIR-V: no three-wide vectors or matrices, pointers, or resources inside buffer contents.
 std::string check_layout(slang::TypeLayoutReflection* t, const std::string& path, int depth = 0) {
-    if (!t || depth > kMaxLayoutDepth) return {};
+    if (!t) return {};
+    if (depth > kMaxLayoutDepth) return path + " is nested more than " + std::to_string(kMaxLayoutDepth) + " deep";
     switch (t->getKind()) {
     case slang::TypeReflection::Kind::Vector:
         return t->getElementCount() == 3 ? path + " is a three-wide vector; use four" : std::string();
     case slang::TypeReflection::Kind::Matrix:
         return t->getRowCount() == 3 || t->getColumnCount() == 3 ? path + " is a matrix three wide; use four" : std::string();
     case slang::TypeReflection::Kind::Pointer: return path + " is a pointer";
+    case slang::TypeReflection::Kind::Resource:
+    case slang::TypeReflection::Kind::SamplerState:
+    case slang::TypeReflection::Kind::ConstantBuffer:
+    case slang::TypeReflection::Kind::ParameterBlock: return path + " is a resource inside a buffer; make it a parameter of its own";
     case slang::TypeReflection::Kind::Array: return check_layout(t->getElementTypeLayout(), path + "[]", depth + 1);
     case slang::TypeReflection::Kind::Struct:
         for (unsigned i = 0; i < t->getFieldCount(); ++i) {
@@ -69,13 +75,32 @@ std::string check_layout(slang::TypeLayoutReflection* t, const std::string& path
 }
 
 // Metal binds buffers, textures and samplers in separate tables; each parameter takes the next index in its table.
-void assign_metal_indices(Shader& s) {
+std::string assign_metal_indices(Shader& s) {
     uint32_t buffers = 0, textures = 0, samplers = 0;
     for (Param& p : s.params) {
         if (buffer_kind(p.kind)) p.metal_index = buffers++;
         else if (p.kind == ParamKind::Sampler) p.metal_index = samplers++;
         else p.metal_index = textures++;
     }
+    auto over = [](uint32_t n, uint32_t limit, const char* what) {
+        return "the shader binds " + std::to_string(n) + " " + what + "; Metal has " + std::to_string(limit);
+    };
+    if (buffers > kMetalBuffers) return over(buffers, kMetalBuffers, "buffers");
+    if (textures > kMetalTextures) return over(textures, kMetalTextures, "textures");
+    if (samplers > kMetalSamplers) return over(samplers, kMetalSamplers, "samplers");
+    return {};
+}
+
+// Resources SPIRV-Cross adds behind the record's back, which the iPad would never bind.
+std::string implicit_resource(const spirv_cross::CompilerMSL& msl) {
+    if (msl.needs_buffer_size_buffer()) return "buffer sizes (GetDimensions); pass sizes as data";
+    if (msl.needs_swizzle_buffer()) return "texture swizzles";
+    if (msl.needs_view_mask_buffer()) return "a view mask";
+    if (msl.needs_depth_clip_state_buffer()) return "a depth clip state";
+    if (msl.needs_dispatch_base_buffer()) return "a dispatch base";
+    if (msl.needs_output_buffer() || msl.needs_patch_output_buffer()) return "an output buffer";
+    if (msl.needs_input_threadgroup_mem()) return "input threadgroup memory";
+    return {};
 }
 
 bool reflect(slang::ProgramLayout* layout, Shader& s, std::string* error) {
@@ -103,7 +128,7 @@ bool reflect(slang::ProgramLayout* layout, Shader& s, std::string* error) {
         }
         s.entries.push_back(ep);
     }
-    assign_metal_indices(s);
+    if (std::string e = assign_metal_indices(s); !e.empty()) return fail(e);
     return true;
 }
 
@@ -130,6 +155,10 @@ bool to_msl(const std::vector<uint32_t>& words, const Shader& s, const EntryPoin
         out = msl.compile();
         if (msl.get_cleansed_entry_point_name(e.name, model) != e.name) {
             if (error) *error = "entry point '" + e.name + "' is a reserved name in Metal; rename it";
+            return false;
+        }
+        if (std::string what = implicit_resource(msl); !what.empty()) {
+            if (error) *error = "entry point '" + e.name + "' needs " + what + ", which Metal passes in a resource the shader record does not name";
             return false;
         }
         return true;
