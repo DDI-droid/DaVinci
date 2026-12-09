@@ -132,6 +132,22 @@ namespace {
 
 Author as(uint16_t device) { return Author{device, 0}; }
 
+// The receiver's wake-up pipe: never blocks, and closes on exec like every descriptor the node opens.
+void open_wake_pipe(int fds[2]) {
+#if defined(__linux__)
+    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) fds[0] = fds[1] = -1;
+#else
+    if (::pipe(fds) != 0) {
+        fds[0] = fds[1] = -1;
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL, 0) | O_NONBLOCK);
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+#endif
+}
+
 // Frames a device sends inside a numbered write batch; a replayed batch is skipped whole.
 bool batched(Msg kind) {
     switch (kind) {
@@ -183,8 +199,7 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
     hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
     end_saved_connections();
-    if (::pipe(rx_->wake) == 0)
-        for (int fd : rx_->wake) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    open_wake_pipe(rx_->wake);
     rx_->thread = std::thread([rx = rx_.get()] { rx->run(); });
 }
 

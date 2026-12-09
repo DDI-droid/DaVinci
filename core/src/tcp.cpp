@@ -27,6 +27,27 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 constexpr int kSendFlags = 0;
 #endif
 
+// Sockets close on exec, so neither the agent process nor an app the node starts holds the node's links.
+int open_socket(int family, int type, int protocol) {
+#if defined(SOCK_CLOEXEC)
+    return ::socket(family, type | SOCK_CLOEXEC, protocol);
+#else
+    int fd = ::socket(family, type, protocol);
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+
+int accept_socket(int listener) {
+#if defined(__linux__)
+    return ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+#else
+    int fd = ::accept(listener, nullptr, nullptr);
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+
 // The kernel holds at most this much unsent before the socket stops polling writable.
 constexpr int kNotSentLowat = 64 << 10;
 constexpr size_t kRecvChunk = size_t(64) << 10;
@@ -161,7 +182,7 @@ std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port, int ti
     if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0) return nullptr;
     int fd = -1;
     for (addrinfo* a = res; a; a = a->ai_next) {
-        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        fd = open_socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) continue;
         if (connect_within(fd, a->ai_addr, a->ai_addrlen, timeout_ms)) break;
         ::close(fd);
@@ -173,7 +194,7 @@ std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port, int ti
 }
 
 std::unique_ptr<TcpListener> TcpListener::listen(uint16_t port, bool loopback_only) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = open_socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return nullptr;
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -199,7 +220,7 @@ TcpListener::~TcpListener() {
 }
 
 std::unique_ptr<Link> TcpListener::accept() {
-    int fd = ::accept(fd_, nullptr, nullptr);
+    int fd = accept_socket(fd_);
     if (fd < 0) return nullptr;
     return std::make_unique<TcpLink>(fd);
 }

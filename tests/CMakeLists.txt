@@ -24,6 +24,7 @@ add_executable(dv_tests
   session_faults_test.cpp
   session_load_test.cpp
   session_hold_test.cpp
+  cloexec_test.cpp
   simulation_test.cpp
   steady_test.cpp
   store_test.cpp
