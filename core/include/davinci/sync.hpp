@@ -78,28 +78,38 @@ public:
 std::pair<std::unique_ptr<Link>, std::unique_ptr<Link>> loop_pair();
 
 // Frames are u32 length, u8 kind, payload.
+constexpr size_t kLengthBytes = sizeof(uint32_t);
+constexpr size_t kKindBytes = sizeof(uint8_t);
+constexpr size_t kHeaderBytes = kLengthBytes + kKindBytes;
+
 class FrameWriter {
 public:
     void begin(Msg kind) {
         at_ = w.mark_u32();
         w.u8(uint8_t(kind));
     }
-    void end() { w.patch_u32(at_, uint32_t(w.size() - at_ - 4)); }
+    void end() { w.patch_u32(at_, uint32_t(w.size() - at_ - kLengthBytes)); }
     Writer w;
 
 private:
     size_t at_ = 0;
 };
 
-// Calls f(frame, size) for each complete frame (length, kind, body) at the front of buf, drops them, keeps a partial one.
+inline uint32_t frame_length(const std::byte* frame) {
+    uint32_t len;
+    std::memcpy(&len, frame, kLengthBytes);
+    return len;
+}
+inline Msg frame_kind(const std::byte* frame) { return Msg(uint8_t(frame[kLengthBytes])); }
+
+// Calls f(frame, size) for each complete frame at the front of buf, drops them, keeps a partial one.
 template <class F> void each_raw_frame(std::vector<std::byte>& buf, F&& f) {
     size_t off = 0;
-    while (buf.size() - off >= 4) {
-        uint32_t len;
-        std::memcpy(&len, buf.data() + off, 4);
-        if (buf.size() - off - 4 < len) break;
-        if (len) f(buf.data() + off, size_t(4 + len));
-        off += 4 + len;
+    while (buf.size() - off >= kLengthBytes) {
+        uint32_t len = frame_length(buf.data() + off);
+        if (buf.size() - off - kLengthBytes < len) break;
+        if (len) f(buf.data() + off, size_t(kLengthBytes + len));
+        off += kLengthBytes + len;
     }
     buf.erase(buf.begin(), buf.begin() + long(off));
 }
@@ -107,18 +117,22 @@ template <class F> void each_raw_frame(std::vector<std::byte>& buf, F&& f) {
 // Calls f(kind, Reader&) for each complete frame in buf and drops them; keeps any partial frame.
 template <class F> void each_frame(std::vector<std::byte>& buf, F&& f) {
     each_raw_frame(buf, [&](const std::byte* p, size_t n) {
-        Reader r(p + 5, n - 5);
-        f(Msg(uint8_t(p[4])), r);
+        Reader r(p + kHeaderBytes, n - kHeaderBytes);
+        f(frame_kind(p), r);
     });
 }
 
-constexpr uint32_t kBuckets = 65536;
+constexpr unsigned kBucketBits = 16;
+constexpr uint32_t kBuckets = uint32_t(1) << kBucketBits;
 constexpr uint32_t kGroups = 256;
-inline uint32_t bucket_of(Id id) {
-    uint64_t x = id.v * 0x9E3779B97F4A7C15ull;
-    return uint32_t(x >> 48);
-}
-inline uint32_t group_of(uint32_t bucket) { return bucket >> 8; }
+constexpr uint32_t kBucketsPerGroup = kBuckets / kGroups;
+// Fibonacci hashing: the id times 2^64 over the golden ratio, top bits.
+constexpr uint64_t kGoldenRatio64 = 0x9E3779B97F4A7C15ull;
+inline uint32_t bucket_of(Id id) { return uint32_t(id.v * kGoldenRatio64 >> (64 - kBucketBits)); }
+inline uint32_t group_of(uint32_t bucket) { return bucket / kBucketsPerGroup; }
+
+// What a BucketData entry carries: a whole element, only its placement, or the receiver's own id.
+enum class BucketEntry : uint8_t { Element, Placement, OwnId };
 
 // Elements by bucket. Deleted ids are dropped lazily when a bucket is read.
 class BucketIndex {
@@ -143,7 +157,7 @@ class IdSet {
 public:
     bool has(Id id) const {
         size_t i = find(id.v >> kPageShift);
-        return i != kNone && (bits_[i][word_of(id)] >> (id.v & 63)) & 1;
+        return i != kNone && (bits_[i][word_of(id)] >> (id.v % kWordBits)) & 1;
     }
     void set(Id id, bool on);
     void clear();
@@ -154,8 +168,9 @@ private:
     static constexpr uint64_t kEmpty = ~uint64_t(0);
     static constexpr size_t kNone = ~size_t(0);
     static constexpr size_t kFirstSlots = 16;
-    using Bits = std::array<uint64_t, (size_t(1) << kPageShift) / 64>;
-    static size_t word_of(Id id) { return (id.v & ((uint64_t(1) << kPageShift) - 1)) >> 6; }
+    static constexpr uint64_t kWordBits = 64;
+    using Bits = std::array<uint64_t, (size_t(1) << kPageShift) / kWordBits>;
+    static size_t word_of(Id id) { return (id.v & ((uint64_t(1) << kPageShift) - 1)) / kWordBits; }
     static uint64_t mix(uint64_t k) {
         k ^= k >> 33;
         k *= 0xff51afd7ed558ccdull;

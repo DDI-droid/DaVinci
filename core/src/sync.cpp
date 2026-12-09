@@ -321,17 +321,17 @@ void round_floats(const TypeInfo& t, std::byte* value, float precision) {
     for (const FieldInfo& f : t.fields)
         for (uint32_t k = 0; k < f.count; ++k) {
             if (f.kind == Scalar::F32) {
-                std::byte* p = value + f.offset + k * 4;
+                std::byte* p = value + f.offset + k * sizeof(float);
                 float v;
-                std::memcpy(&v, p, 4);
+                std::memcpy(&v, p, sizeof(v));
                 v = std::round(v / precision) * precision;
-                std::memcpy(p, &v, 4);
+                std::memcpy(p, &v, sizeof(v));
             } else if (f.kind == Scalar::F64) {
-                std::byte* p = value + f.offset + k * 8;
+                std::byte* p = value + f.offset + k * sizeof(double);
                 double v;
-                std::memcpy(&v, p, 8);
+                std::memcpy(&v, p, sizeof(v));
                 v = std::round(v / precision) * double(precision);
-                std::memcpy(p, &v, 8);
+                std::memcpy(p, &v, sizeof(v));
             }
         }
 }
@@ -377,7 +377,7 @@ TypeDesc read_typedef(Reader& r, TypeId& id) {
 }
 
 void IdSet::set(Id id, bool on) {
-    uint64_t key = id.v >> kPageShift, bit = uint64_t(1) << (id.v & 63);
+    uint64_t key = id.v >> kPageShift, bit = uint64_t(1) << (id.v % kWordBits);
     size_t i = find(key);
     if (on) {
         if (i == kNone) i = insert(key);

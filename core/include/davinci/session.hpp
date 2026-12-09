@@ -11,6 +11,11 @@
 // The reliable session between the node and one iPad, the same on both ends.
 namespace dv::sync {
 
+// Ids a device's counter skips at each crash restart; matches the saver's gap.
+constexpr uint64_t kCrashIdGap = uint64_t(1) << 24;
+// Crash restarts the new-id window leaves room for.
+constexpr uint64_t kWindowCrashes = uint64_t(1) << 12;
+
 // Settings of a session; sizes are bytes, times are steps.
 struct Timing {
     // The step rate until the root's StepRate is known; LiveSync rates are relative to the board's rate.
@@ -52,8 +57,8 @@ struct Timing {
     size_t max_payload = size_t(1) << 30;
     // Steps an unfinished incoming payload is kept without progress.
     uint64_t upload_expiry = 3600;
-    // How far past a device's highest known id a new one may be; room for many crashes, each skipping 2^24 ids.
-    uint64_t id_window = uint64_t(1) << 36;
+    // How far past a device's highest known id a new one may be.
+    uint64_t id_window = kWindowCrashes * kCrashIdGap;
     // Steps an unreferenced payload is kept before it is freed.
     uint64_t payload_grace = 600;
     // Steps an owner's answer waits for its request after the node restarted between them.
@@ -156,6 +161,13 @@ void pack_value(Writer& w, const void* value, size_t size, size_t zero_run);
 // Unpacks a value pack_value wrote; false unless it comes to exactly size bytes.
 bool unpack_value(Reader& r, size_t size, std::vector<std::byte>& out);
 
+// Bits of a write step that count live frames sent since the batch it follows.
+constexpr unsigned kLiveCountBits = 20;
+// The step an iPad's write carries: its batch, then the live frames since, so both order per component.
+inline uint64_t write_step(uint64_t batch, uint64_t live_count = 0) {
+    return batch << kLiveCountBits | std::min(live_count, (uint64_t(1) << kLiveCountBits) - 1);
+}
+
 // A numbered message: the receiver applies it once, however often it arrives.
 void write_reliable(FrameWriter& f, uint64_t epoch, uint64_t seq, Msg kind, const std::byte* body, size_t n);
 
@@ -218,14 +230,12 @@ public:
     }
     template <class F> static void each_structure_in(const std::vector<std::byte>& body, F&& f) {
         size_t off = 0;
-        while (body.size() - off >= 5) {
-            uint32_t len;
-            std::memcpy(&len, body.data() + off, 4);
-            if (!len || body.size() - off - 4 < len) break;
-            Msg kind = Msg(uint8_t(body[off + 4]));
-            Reader r(body.data() + off + 5, len - 1);
-            f(kind, r.id());
-            off += 4 + len;
+        while (body.size() - off >= kHeaderBytes) {
+            uint32_t len = frame_length(body.data() + off);
+            if (!len || body.size() - off - kLengthBytes < len) break;
+            Reader r(body.data() + off + kHeaderBytes, len - kKindBytes);
+            f(frame_kind(body.data() + off), r.id());
+            off += kLengthBytes + len;
         }
     }
 

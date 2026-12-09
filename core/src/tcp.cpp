@@ -51,6 +51,8 @@ int accept_socket(int listener) {
 // The kernel holds at most this much unsent before the socket stops polling writable.
 constexpr int kNotSentLowat = 64 << 10;
 constexpr size_t kRecvChunk = size_t(64) << 10;
+// Connections the kernel queues before the node accepts them.
+constexpr int kListenBacklog = 16;
 
 // Bytes the kernel holds that have not gone out yet: exact on Linux; elsewhere, writable means under the low mark.
 size_t kernel_unsent(int fd) {
@@ -202,7 +204,7 @@ std::unique_ptr<TcpListener> TcpListener::listen(uint16_t port, bool loopback_on
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     addr.sin_addr.s_addr = htonl(loopback_only ? INADDR_LOOPBACK : INADDR_ANY);
-    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(fd, 16) != 0) {
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(fd, kListenBacklog) != 0) {
         ::close(fd);
         return nullptr;
     }

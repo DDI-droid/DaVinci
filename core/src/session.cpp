@@ -6,10 +6,15 @@ namespace dv::sync {
 
 namespace {
 
+// A var holds seven bits per byte.
+constexpr unsigned kVarBits = 7;
+// Steps of what a link drains that it keeps queued ahead.
+constexpr size_t kAheadSteps = 8;
+
 size_t var_len(uint64_t v) {
     size_t n = 1;
-    while (v >= 0x80) {
-        v >>= 7;
+    while (v >> kVarBits) {
+        v >>= kVarBits;
         ++n;
     }
     return n;
@@ -42,13 +47,12 @@ template <class F> void each_run(const std::byte* v, size_t n, size_t min_zeros,
 // Calls f(offset, length, kind, Reader over the body) for each frame in a batch body.
 template <class F> void each_batch_frame(const std::vector<std::byte>& body, F&& f) {
     size_t off = 0;
-    while (body.size() - off >= 5) {
-        uint32_t len;
-        std::memcpy(&len, body.data() + off, 4);
-        if (!len || body.size() - off - 4 < len) break;
-        Reader r(body.data() + off + 5, len - 1);
-        f(off, size_t(4 + len), Msg(uint8_t(body[off + 4])), r);
-        off += 4 + len;
+    while (body.size() - off >= kHeaderBytes) {
+        uint32_t len = frame_length(body.data() + off);
+        if (!len || body.size() - off - kLengthBytes < len) break;
+        Reader r(body.data() + off + kHeaderBytes, len - kKindBytes);
+        f(off, size_t(kLengthBytes + len), frame_kind(body.data() + off), r);
+        off += kLengthBytes + len;
     }
 }
 
@@ -76,10 +80,8 @@ void Lanes::transfer(Hash128 h, std::shared_ptr<const std::vector<std::byte>> da
 void Lanes::seal(Queue& q, size_t max) {
     const std::vector<std::byte>& open = q.open.w.buf();
     size_t start = 0, off = 0;
-    while (open.size() - off >= 4) {
-        uint32_t len;
-        std::memcpy(&len, open.data() + off, 4);
-        size_t next = off + 4 + len;
+    while (open.size() - off >= kLengthBytes) {
+        size_t next = off + kLengthBytes + frame_length(open.data() + off);
         if (next > open.size()) break;
         if (next - start > max && off > start) {
             q.units.emplace_back(open.begin() + long(start), open.begin() + long(off));
@@ -170,7 +172,9 @@ bool Lanes::flush(Link& link, const Timing& t) {
 }
 
 // About eight steps of what the link drains, so what comes next waits little and nothing queued is long superseded.
-size_t Lanes::ahead(const Timing& t) const { return std::min({t.link_backlog, t.max_unsent, std::max(t.pace_min, 8 * drained_)}); }
+size_t Lanes::ahead(const Timing& t) const {
+    return std::min({t.link_backlog, t.max_unsent, std::max(t.pace_min, kAheadSteps * drained_)});
+}
 
 size_t link_room(const Link& link, const Lanes& lanes, const Timing& t) {
     size_t held = link.unsent() + lanes.queued(), a = lanes.ahead(t);
@@ -510,7 +514,7 @@ void SendQueue::clear() {
 
 uint64_t BucketSums::group(uint32_t g) const {
     uint64_t sum = 0;
-    for (uint32_t k = 0; k < 256; ++k) sum += sums[g * 256 + k];
+    for (uint32_t k = 0; k < kBucketsPerGroup; ++k) sum += sums[g * kBucketsPerGroup + k];
     return sum;
 }
 
@@ -533,7 +537,7 @@ void answer_summary(Reader& r, const BucketSums& s, FrameWriter& f) {
 void write_group(FrameWriter& f, const BucketSums& s, uint32_t g) {
     f.begin(Msg::GroupHashes);
     f.w.u32(g);
-    for (uint32_t k = 0; k < 256; ++k) f.w.u64(s.sums[g * 256 + k]);
+    for (uint32_t k = 0; k < kBucketsPerGroup; ++k) f.w.u64(s.sums[g * kBucketsPerGroup + k]);
     f.end();
 }
 
@@ -541,9 +545,10 @@ size_t answer_group(Reader& r, const BucketSums& s, FrameWriter& f) {
     uint32_t g = r.u32();
     if (r.failed() || g >= kGroups) return 0;
     std::vector<uint32_t> want;
-    for (uint32_t k = 0; k < 256; ++k) {
+    for (uint32_t k = 0; k < kBucketsPerGroup; ++k) {
+        uint32_t b = g * kBucketsPerGroup + k;
         uint64_t theirs = r.u64();
-        if (!r.failed() && theirs != s.sums[g * 256 + k]) want.push_back(g * 256 + k);
+        if (!r.failed() && theirs != s.sums[b]) want.push_back(b);
     }
     if (want.empty()) return 0;
     f.begin(Msg::WantBuckets);

@@ -14,6 +14,57 @@
 
 namespace dv::sync {
 
+namespace {
+
+// The receiver re-checks its links this often even when nothing wakes it.
+constexpr int kReceiverPollMs = 1000;
+constexpr size_t kWakeDrainBytes = 64;
+// Each inbox frame follows the serial of the link it came on, 0 for node code's requests.
+constexpr size_t kSerialBytes = sizeof(uint64_t);
+// Budget a queued frame or control message counts beyond its bytes.
+constexpr size_t kSendOverhead = 1;
+
+Author as(uint16_t device) { return Author{device, 0}; }
+
+// The receiver's wake-up pipe: never blocks, and closes on exec like every descriptor the node opens.
+void open_wake_pipe(int fds[2]) {
+#if defined(__linux__)
+    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) fds[0] = fds[1] = -1;
+#else
+    if (::pipe(fds) != 0) {
+        fds[0] = fds[1] = -1;
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL, 0) | O_NONBLOCK);
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+#endif
+}
+
+void append_inbox(std::vector<std::byte>& inbox, uint64_t serial, const std::byte* frame, size_t n) {
+    size_t at = inbox.size();
+    inbox.resize(at + kSerialBytes + n);
+    std::memcpy(inbox.data() + at, &serial, kSerialBytes);
+    std::memcpy(inbox.data() + at + kSerialBytes, frame, n);
+}
+
+// Frames a device sends inside a numbered write batch; a replayed batch is skipped whole.
+bool batched(Msg kind) {
+    switch (kind) {
+    case Msg::Create:
+    case Msg::Destroy:
+    case Msg::Parent:
+    case Msg::Set:
+    case Msg::Remove: return true;
+    default: return false;
+    }
+}
+
+Msg kind_of(const std::vector<std::byte>& frame) { return frame.size() > kLengthBytes ? frame_kind(frame.data()) : Msg(0); }
+
+} // namespace
+
 struct Server::Peer {
     struct HeldRelease {
         Id id;
@@ -90,12 +141,10 @@ struct Server::Rx {
     }
 
     void take(Source& s, const std::byte* f, size_t n) {
-        size_t at = inbox.size(), before = s.in_inbox + s.waiting;
-        inbox.resize(at + 8 + n);
-        std::memcpy(inbox.data() + at, &s.serial, 8);
-        std::memcpy(inbox.data() + at + 8, f, n);
+        size_t before = s.in_inbox + s.waiting;
+        append_inbox(inbox, s.serial, f, n);
         s.in_inbox += n;
-        Msg kind = Msg(uint8_t(f[4]));
+        Msg kind = frame_kind(f);
         if (kind == Msg::WriteBegin) s.in_batch = true;
         if (kind == Msg::WriteEnd) s.in_batch = s.finishing = false;
         if (before < cap && before + n >= cap) s.finishing = s.in_batch;
@@ -116,9 +165,9 @@ struct Server::Rx {
                         polled.push_back(s);
                     }
             }
-            if (::poll(fds.data(), nfds_t(fds.size()), 1000) <= 0) continue;
+            if (::poll(fds.data(), nfds_t(fds.size()), kReceiverPollMs) <= 0) continue;
             if (fds[0].revents) {
-                char buf[64];
+                char buf[kWakeDrainBytes];
                 while (::read(wake[0], buf, sizeof(buf)) > 0) {
                 }
             }
@@ -127,42 +176,6 @@ struct Server::Rx {
         }
     }
 };
-
-namespace {
-
-Author as(uint16_t device) { return Author{device, 0}; }
-
-// The receiver's wake-up pipe: never blocks, and closes on exec like every descriptor the node opens.
-void open_wake_pipe(int fds[2]) {
-#if defined(__linux__)
-    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) fds[0] = fds[1] = -1;
-#else
-    if (::pipe(fds) != 0) {
-        fds[0] = fds[1] = -1;
-        return;
-    }
-    for (int i = 0; i < 2; ++i) {
-        fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL, 0) | O_NONBLOCK);
-        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
-    }
-#endif
-}
-
-// Frames a device sends inside a numbered write batch; a replayed batch is skipped whole.
-bool batched(Msg kind) {
-    switch (kind) {
-    case Msg::Create:
-    case Msg::Destroy:
-    case Msg::Parent:
-    case Msg::Set:
-    case Msg::Remove: return true;
-    default: return false;
-    }
-}
-
-Msg kind_of(const std::vector<std::byte>& frame) { return frame.size() > 4 ? Msg(uint8_t(frame[4])) : Msg(0); }
-
-} // namespace
 
 Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()), board_(board_id), timing_(timing), rx_(std::make_shared<Rx>()) {
     register_framework(w_);
@@ -319,13 +332,13 @@ void Server::take_inbox() {
             s->in_inbox = 0;
         }
     }
-    for (size_t off = 0; off + 12 <= inbox.size();) {
+    for (size_t off = 0; off + kSerialBytes + kLengthBytes <= inbox.size();) {
         Arrived a;
-        uint32_t len;
-        std::memcpy(&a.serial, inbox.data() + off, 8);
-        std::memcpy(&len, inbox.data() + off + 8, 4);
-        a.frame.assign(inbox.data() + off + 8, inbox.data() + off + 12 + len);
-        off += 12 + len;
+        std::memcpy(&a.serial, inbox.data() + off, kSerialBytes);
+        const std::byte* frame = inbox.data() + off + kSerialBytes;
+        uint32_t len = frame_length(frame);
+        a.frame.assign(frame, frame + kLengthBytes + len);
+        off += kSerialBytes + kLengthBytes + len;
         if (len) arrived_.push_back(std::move(a));
     }
 }
@@ -548,7 +561,7 @@ void Server::apply_arrived() {
 }
 
 void Server::apply_unit(Peer* p, const std::vector<std::byte>& frame) {
-    Reader r(frame.data() + 5, frame.size() - 5);
+    Reader r(frame.data() + kHeaderBytes, frame.size() - kHeaderBytes);
     if (!p) return route(read_request(r, kNodeDevice));
     handle(*p, kind_of(frame), r);
 }
@@ -912,7 +925,7 @@ void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
         if (!rules || !rules->drop_stale_writes) route(q);
         return;
     }
-    if (q.type != kNoType && !p.steps.state(q.target, q.type, p.batch_seq << 20)) return;
+    if (q.type != kNoType && !p.steps.state(q.target, q.type, write_step(p.batch_seq))) return;
     apply_owner_write(p, q, sent_type);
 }
 
@@ -1019,11 +1032,7 @@ void Server::queue_node_requests() {
         f.w.u16(q.device);
         f.w.bytes(q.value.data(), q.value.size());
         f.end();
-        uint64_t serial = 0;
-        size_t at = entries.size();
-        entries.resize(at + 8 + f.w.size());
-        std::memcpy(entries.data() + at, &serial, 8);
-        std::memcpy(entries.data() + at + 8, f.w.buf().data(), f.w.size());
+        append_inbox(entries, 0, f.w.buf().data(), f.w.size());
     }
     std::lock_guard<std::mutex> g(rx_->mu);
     rx_->inbox.insert(rx_->inbox.end(), entries.begin(), entries.end());
@@ -1988,7 +1997,7 @@ size_t Server::drain_sends(Peer& p, size_t budget) {
             break;
         case Peer::Send::Kind::Frame:
             p.out.w.raw(s.bytes.data(), s.bytes.size());
-            used += s.bytes.size() + 1;
+            used += s.bytes.size() + kSendOverhead;
             break;
         case Peer::Send::Kind::Snapshot:
             used += write_range(p, p.snap_next, kBuckets, true, p.out);
@@ -2009,7 +2018,7 @@ size_t Server::drain_sends(Peer& p, size_t budget) {
             p.out.end();
             p.joining = false;
             p.held_sums.mark_all();
-            used += 1;
+            used += kSendOverhead;
             break;
         }
     }
@@ -2108,10 +2117,10 @@ size_t Server::write_range(Peer& p, uint32_t& next, uint32_t end, bool include_o
             if (internal(id)) return;
             bool own = owner_of(id) == p.device;
             if (own && !include_own) {
-                f.w.u8(2);
+                f.w.u8(uint8_t(BucketEntry::OwnId));
                 f.w.id(id);
             } else if (own || visible(p, id)) {
-                f.w.u8(0);
+                f.w.u8(uint8_t(BucketEntry::Element));
                 encode_element(w_, id, override_for(id, p.viewer), f.w, timing_.zero_run);
                 p.held.set(id, true);
                 p.anchors.set(id, false);
@@ -2119,7 +2128,7 @@ size_t Server::write_range(Peer& p, uint32_t& next, uint32_t end, bool include_o
                 each_component(w_, id, ov, [&](TypeId t, const void* v, size_t) { offer_payloads(p, s_.type(t), v); });
             } else {
                 if (!include_own || !p.needed.has(id)) return;
-                f.w.u8(1);
+                f.w.u8(uint8_t(BucketEntry::Placement));
                 encode_placement(w_, id, f.w, timing_.zero_run);
                 set_anchor(p, id, true);
             }

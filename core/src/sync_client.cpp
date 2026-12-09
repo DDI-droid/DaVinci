@@ -19,6 +19,7 @@ namespace {
 
 constexpr Author kFromNode{kNodeDevice, 0};
 constexpr uint32_t kSessionMagic = 0x44565336;
+constexpr size_t kReadChunk = size_t(64) << 10;
 
 bool is_state_op(Msg kind) {
     return kind == Msg::Create || kind == Msg::Destroy || kind == Msg::Parent || kind == Msg::Set || kind == Msg::Remove || kind == Msg::Hide;
@@ -27,7 +28,7 @@ bool is_state_op(Msg kind) {
 bool read_all(const std::string& path, std::vector<std::byte>& out) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    std::byte buf[65536];
+    std::byte buf[kReadChunk];
     ssize_t n;
     while ((n = ::read(fd, buf, sizeof(buf))) > 0) out.insert(out.end(), buf, buf + n);
     ::close(fd);
@@ -868,12 +869,12 @@ void Client::on_bucket_data(Reader& r) {
     std::vector<Id> got;
     w_.set_author(kFromNode);
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-        uint8_t kind = r.u8();
-        if (kind == 2) {
+        auto entry = BucketEntry(r.u8());
+        if (entry == BucketEntry::OwnId) {
             got.push_back(r.id());
             continue;
         }
-        bool anchor = kind == 1;
+        bool anchor = entry == BucketEntry::Placement;
         Reader peek = r;
         Id id = peek.id(), parent = peek.id();
         got.push_back(id);
@@ -955,10 +956,10 @@ void Client::on_want_buckets(Reader& r) {
         out.begin(Msg::BucketData);
         out.w.u32(b);
         out.w.u32(b + 1);
-        out.w.u8(1);
+        out.w.u8(uint8_t(true));
         out.w.u32(uint32_t(ids.size()));
         for (Id id : ids) {
-            out.w.u8(0);
+            out.w.u8(uint8_t(BucketEntry::Element));
             encode_element(w_, id, Id{}, out.w, timing_.zero_run);
         }
         out.end();
@@ -1202,7 +1203,7 @@ size_t Client::send_live(Id id, const std::vector<TypeId>& types) {
         outbox_.live_base = outbox_.batches.last();
         outbox_.live_count = 0;
     }
-    uint64_t step = (outbox_.live_base << 20) | std::min<uint64_t>(++outbox_.live_count, (uint64_t(1) << 20) - 1);
+    uint64_t step = write_step(outbox_.live_base, ++outbox_.live_count);
     FrameWriter f;
     size_t n = write_live(f, LiveHeader{session_.epoch, step, id, number_of(id), 0}, w_, types, listed, ls->precision, timing_.zero_run);
     wire_.lanes.live(id, f.w.buf().data(), f.w.size());

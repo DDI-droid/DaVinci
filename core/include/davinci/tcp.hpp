@@ -7,8 +7,10 @@
 // TCP links for development. The networking phase replaces the transport; the sync protocol stays the same.
 namespace dv::sync {
 
+constexpr int kConnectTimeoutMs = 3000;
+
 // Connects to host:port within timeout_ms; nullptr on failure.
-std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port, int timeout_ms = 3000);
+std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port, int timeout_ms = kConnectTimeoutMs);
 
 class TcpListener {
 public:
