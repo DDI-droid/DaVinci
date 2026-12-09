@@ -1,5 +1,6 @@
 // davinci-node: hosts a board, saves it continuously, serves iPads over the development TCP link and runs its agent code.
 #include <csignal>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -29,12 +30,34 @@ struct Args {
     float rate = 60;
     bool all_interfaces = false;
 #if DV_AGENT
-    std::string agent = DV_AGENT_PROGRAM;
+    dv::agent::HostSettings agent;
 #endif
 };
 
+constexpr const char* kUsage =
+    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces]\n"
+    "                    [--agent PROGRAM] [--agent-turn-ms N] [--agent-compile-ms N] [--agent-memory-mb N] [--agent-core-dumps]\n";
+#if DV_AGENT
+constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
+#endif
+
+[[noreturn]] void usage() {
+    std::fputs(kUsage, stderr);
+    std::exit(2);
+}
+
+[[maybe_unused]] uint64_t number(const std::string& v) {
+    uint64_t n = 0;
+    auto [end, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
+    if (ec != std::errc() || end != v.data() + v.size()) usage();
+    return n;
+}
+
 Args parse(int argc, char** argv) {
     Args a;
+#if DV_AGENT
+    a.agent.program = DV_AGENT_PROGRAM;
+#endif
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         auto next = [&]() -> std::string {
@@ -49,12 +72,13 @@ Args parse(int argc, char** argv) {
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
 #if DV_AGENT
-        else if (k == "--agent") a.agent = next();
+        else if (k == "--agent") a.agent.program = next();
+        else if (k == "--agent-turn-ms") a.agent.wait.deadline_ns = number(next()) * kNsPerMs;
+        else if (k == "--agent-compile-ms") a.agent.compile_deadline = std::chrono::milliseconds(number(next()));
+        else if (k == "--agent-memory-mb") a.agent.memory_limit = number(next()) * kBytesPerMb;
+        else if (k == "--agent-core-dumps") a.agent.core_dumps = true;
 #endif
-        else {
-            std::fprintf(stderr, "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces] [--agent PROGRAM]\n");
-            std::exit(2);
-        }
+        else usage();
     }
     return a;
 }
@@ -119,9 +143,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 #if DV_AGENT
-    agent::HostSettings agent_settings;
-    agent_settings.program = args.agent;
-    auto board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, agent_settings, &why);
+    auto board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, args.agent, &why);
     if (!board_agent) {
         std::fprintf(stderr, "%s\n", why.c_str());
         return 1;

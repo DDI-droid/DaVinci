@@ -86,6 +86,7 @@ void Host::start() {
 void Host::stop() {
     now_.reset();
     next_.reset();
+    dying_.clear();
     state_ = AgentState::Stopped;
 }
 
@@ -156,6 +157,7 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
 }
 
 void Host::poll() {
+    reap();
     if (state_ == AgentState::Waiting && Clock::now() >= restart_at_) {
         if (auto p = spawn()) {
             become_running(std::move(p));
@@ -194,6 +196,27 @@ void Host::poll() {
 }
 
 pid_t Host::pid() const { return now_ ? now_->pid : 0; }
+
+// Killed and reaped at once, or left to finish the core dump the node keeps and reaped later: the step never waits.
+std::string Host::finish(std::unique_ptr<Process>& p, Faulted faulted, int& status) {
+    status = 0;
+    if (settings_.core_dumps && faulted != Faulted::None) {
+        dying_.push_back(std::move(p));
+        return std::string("faulted on its ") + (faulted == Faulted::Compile ? "compile" : "turn") + " thread; its core dump is being written";
+    }
+    status = p->end();
+    p.reset();
+    return exit_text(status);
+}
+
+void Host::reap() {
+    std::erase_if(dying_, [](std::unique_ptr<Process>& p) {
+        if (p->alive()) return false;
+        waitpid(p->pid, nullptr, WNOHANG);
+        p->pid = 0;
+        return true;
+    });
+}
 
 std::span<std::byte> Host::message() { return now_->turns->message(); }
 
@@ -329,14 +352,14 @@ Waited Host::ended(bool in_turn, Ending why) {
     c.faulted = now_->turns->faulted();
     Clock::time_point started = now_->started;
     std::vector<std::string> loading = std::move(now_->loading);
-    c.status = now_->end();
+    if (c.faulted != Faulted::None) why = Ending::Died;
+    c.what = finish(now_, c.faulted, c.status);
     // A process that died of its own signal crashed, even if a deadline came while it was still dying.
     if (why != Ending::Died && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Ending::Died;
     c.overdue = why == Ending::TurnOverdue;
     c.broken = why == Ending::Broken || why == Ending::Oversize;
     c.compile_overdue = why == Ending::CompileOverdue;
-    c.what = describe(why, c.status);
-    now_.reset();
+    if (why != Ending::Died) c.what = describe(why, c.status);
     blame(c, loading);
     held_.insert(held_.begin(), sent_.begin(), sent_.end());
     sent_.clear();
@@ -360,10 +383,9 @@ void Host::successor_ended(bool overdue) {
     c.compiling = next_->turns->compiling();
     c.faulted = next_->turns->faulted();
     std::vector<std::string> loading = std::move(next_->loading);
-    c.compile_overdue = overdue;
-    c.status = next_->end();
-    c.what = c.compile_overdue ? describe(Ending::CompileOverdue, c.status) : exit_text(c.status);
-    next_.reset();
+    c.compile_overdue = overdue && c.faulted == Faulted::None;
+    c.what = finish(next_, c.faulted, c.status);
+    if (c.compile_overdue) c.what = describe(Ending::CompileOverdue, c.status);
     retiring_ = false;
     blame(c, loading);
     send_held();
@@ -392,8 +414,8 @@ enum class Culprit : uint8_t { None, Turn, Compile };
 Culprit culprit(const Crash& c) {
     if (c.overdue || c.broken) return Culprit::Turn;
     if (c.compile_overdue) return Culprit::Compile;
-    if (!own_fault(c.status)) return Culprit::None;
     if (c.faulted != Faulted::None) return c.faulted == Faulted::Compile ? Culprit::Compile : Culprit::Turn;
+    if (!own_fault(c.status)) return Culprit::None;
     if (c.running && !c.compiling) return Culprit::Turn;
     if (c.compiling && !c.running) return Culprit::Compile;
     return Culprit::None;

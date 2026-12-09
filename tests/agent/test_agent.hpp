@@ -23,6 +23,8 @@ enum Call : uint32_t {
     kDescriptors = 7,
     // Answers in parts that never end, each `bytes` (u32) long, `sleep` (u32) ms apart.
     kEndlessParts = 8,
+    // Records a fault on the turn thread, then hangs, like a process writing its core dump.
+    kFaultAndHang = 9,
 };
 
 constexpr uint16_t kNumbered = 1;

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <thread>
+#include <unistd.h>
 
 #include "agent/agent_process.hpp"
 #include "agent/commands.hpp"
@@ -73,6 +74,11 @@ Answer descriptors(std::span<const std::byte>) {
     }
 }
 
+[[noreturn]] Answer fault_and_hang(AgentRuntime& rt) {
+    rt.turns().set_faulted(Faulted::Turn);
+    for (;;) pause();
+}
+
 Answer big(std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     Answer a{agent_test::kBig, std::vector<std::byte>(size_t(r.u64()))};
@@ -92,5 +98,6 @@ int main(int argc, char** argv) {
         rt.on(agent_test::kCommands, commands);
         rt.on(agent_test::kDescriptors, descriptors);
         rt.on(agent_test::kEndlessParts, [&rt](auto call) { return endless_parts(rt, call); });
+        rt.on(agent_test::kFaultAndHang, [&rt](auto) { return fault_and_hang(rt); });
     });
 }

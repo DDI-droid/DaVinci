@@ -129,6 +129,8 @@ private:
     // A compile or a load that has run past the compile deadline.
     bool compile_overdue(Process& p);
     void successor_ended(bool overdue);
+    std::string finish(std::unique_ptr<Process>& p, Faulted faulted, int& status);
+    void reap();
     // Who is to blame, if anyone: the behavior the turn ran, or the snippet being compiled or loaded.
     void blame(const Crash& c, const std::vector<std::string>& loaded);
     void fail_compile(uint64_t id, const std::string& why);
@@ -142,6 +144,8 @@ private:
     HostSettings settings_;
     AgentState state_ = AgentState::Stopped;
     std::unique_ptr<Process> now_, next_;
+    // Processes still writing a core dump; reaped once they end.
+    std::vector<std::unique_ptr<Process>> dying_;
     bool retiring_ = false;
     SessionState session_;
     std::deque<std::string> notices_;

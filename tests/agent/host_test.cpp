@@ -4,6 +4,7 @@
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -541,4 +542,36 @@ TEST_CASE("agent process: an answer in slow parts is held to one deadline for th
     CHECK(b.host->answer().empty());
     REQUIRE(b.crashes.size() == 1);
     CHECK(b.crashes[0].overdue);
+}
+
+TEST_CASE("agent process: a fault ends the turn at once and the process is killed, never waited on") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    pid_t old = b.host->pid();
+    auto before = std::chrono::steady_clock::now();
+    CHECK(b.call(agent_test::kFaultAndHang, Writer{}) == Waited::Gone);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(1));
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].faulted == Faulted::Turn);
+    CHECK(kill(old, 0) != 0);
+}
+
+TEST_CASE("agent process: with core dumps kept, a faulted process finishes its dump on its own while the board goes on") {
+    HostSettings s = test_settings();
+    s.core_dumps = true;
+    Board b(s);
+    b.host->start();
+    REQUIRE(b.attach());
+    pid_t old = b.host->pid();
+    CHECK(b.call(agent_test::kFaultAndHang, Writer{}) == Waited::Gone);
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].what.find("core dump") != std::string::npos);
+    // Still writing its dump, as far as the node can tell; a new process takes over meanwhile.
+    CHECK(kill(old, 0) == 0);
+    REQUIRE(b.attach());
+    CHECK(b.host->pid() != old);
+    // Once it ends, the next poll reaps it.
+    kill(old, SIGKILL);
+    REQUIRE(b.step_until([&] { return waitpid(old, nullptr, WNOHANG) < 0; }));
 }

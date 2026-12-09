@@ -18,6 +18,9 @@ extern char** environ;
 namespace {
 
 constexpr auto kPatience = std::chrono::seconds(120);
+// Hard caps on the agent process of every node a test starts.
+constexpr const char* kCompileMs = "10000";
+constexpr const char* kMemoryMb = "2048";
 
 struct TempDir {
     std::string path;
@@ -31,12 +34,13 @@ struct TempDir {
 // davinci-node on a board directory, as the user runs it, with the real agent process.
 struct Node {
     pid_t pid = 0;
-    Node(const std::string& board, const std::string& log) {
+    Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs) {
         posix_spawn_file_actions_t fa;
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         posix_spawn_file_actions_adddup2(&fa, 1, 2);
-        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--agent", DV_AGENT_BIN};
+        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--agent", DV_AGENT_BIN, "--agent-compile-ms", compile_ms,
+                                          "--agent-memory-mb", kMemoryMb};
         std::vector<char*> argv;
         for (std::string& a : args) argv.push_back(a.data());
         argv.push_back(nullptr);
@@ -111,4 +115,19 @@ TEST_CASE("node: davinci-node runs the board's agent process; C++ sent through t
     CHECK_MESSAGE(s.output.find("session: 1 snippets") != std::string::npos, s.output);
     Run more = clang(board, "", "extern \"C\" int dv_node_more() { Spin s{}; return int(sizeof(s)); }\n");
     CHECK_MESSAGE(more.code == 0, more.output);
+}
+
+TEST_CASE("node: the compile deadline is a node setting, and a snippet Clang never finishes is stopped by it") {
+    TempDir dir;
+    std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, "2000");
+    REQUIRE_MESSAGE(attached(board), log);
+    auto before = std::chrono::steady_clock::now();
+    Run hung = clang(board, "", "int broken( {\n");
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30));
+    CHECK(hung.code == 1);
+    CHECK_MESSAGE(hung.output.find("compile deadline of 2000 ms") != std::string::npos, hung.output);
+    REQUIRE(attached(board));
+    Run fine = clang(board, "", "extern \"C\" int dv_after_hang() { return 1; }\n");
+    CHECK_MESSAGE(fine.code == 0, fine.output);
 }
