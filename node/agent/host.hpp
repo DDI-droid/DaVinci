@@ -41,13 +41,14 @@ struct HostSettings {
 
 enum class AgentState : uint8_t { Starting, Attached, Waiting, Stopped };
 
-// How an agent process ended, and the behavior it was running then (0 when none).
+// How an agent process ended, what each of its threads was running then (0 when nothing), and which faulted.
 struct Crash {
     int status = 0;
-    uint64_t running = 0;
+    uint64_t running = 0, compiling = 0;
+    Faulted faulted = Faulted::None;
     bool in_turn = false;
-    // A turn ran past its deadline, so the main process ended the agent process.
-    bool overdue = false;
+    // A turn ran past its deadline or broke the protocol, so the main process ended the agent process.
+    bool overdue = false, broken = false;
     // A successor that died while it loaded; the running agent process carried on.
     bool successor = false;
     std::string what;
@@ -117,7 +118,9 @@ private:
     Waited ended(bool in_turn, Waited why);
     std::string describe(Waited why, int status) const;
     void successor_ended();
-    void blame(const Crash& c);
+    // Who is to blame, if anyone: the behavior the turn ran, or the snippet being compiled or loaded.
+    void blame(const Crash& c, const std::vector<std::string>& loaded);
+    void fail_compile(uint64_t id, const std::string& why);
     void notice(std::string text);
     void session_changed();
     void send_compile(const Pending& c);

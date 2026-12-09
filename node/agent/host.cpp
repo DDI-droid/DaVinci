@@ -44,6 +44,8 @@ struct Host::Process {
     Clock::time_point started;
     bool ready = false;
     LoadResult loaded;
+    // The snippets it was told to load, so blame names one by its text, not by an index into a session that moved on.
+    std::vector<std::string> loading;
 
     ~Process() {
         if (pid) end();
@@ -127,6 +129,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
     p->pidfd = open_pidfd(p->pid);
     DV_CHECK(p->pidfd >= 0, "agent: pidfd_open failed (%s)", std::strerror(errno));
     p->started = Clock::now();
+    p->loading = session_.snippets;
     p->writer.add(uint32_t(Msg::Load), encode(LoadRequest{session_.snippets}));
     p->writer.flush(p->control);
     return p;
@@ -272,23 +275,26 @@ void Host::retire() {
     if (now_) retiring_ = true;
 }
 
-// Snippets in flight when a process dies may have killed it, so they fail rather than go again. True when overdue.
+// The ended process's compiles in flight go again to the next one, except one that is to blame. Returns why it ended.
 Waited Host::ended(bool in_turn, Waited why) {
     Crash c;
     c.in_turn = in_turn;
     c.running = now_->turns->running();
+    c.compiling = now_->turns->compiling();
+    c.faulted = now_->turns->faulted();
     Clock::time_point started = now_->started;
+    std::vector<std::string> loading = std::move(now_->loading);
     c.status = now_->end();
     // A process that died of its own signal crashed, even if the deadline came while it was still dying.
     if (why == Waited::Overdue && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Waited::Gone;
     c.overdue = why == Waited::Overdue;
+    c.broken = why == Waited::Broken;
     c.what = describe(why, c.status);
     now_.reset();
-    for (const Pending& p : sent_)
-        if (on_compiled) on_compiled(CompileResult{p.id, false, "the agent process ended before this compiled: " + c.what + "\n"});
+    blame(c, loading);
+    held_.insert(held_.begin(), sent_.begin(), sent_.end());
     sent_.clear();
     if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
-    blame(c);
     if (on_crash) on_crash(c);
     if (next_) {
         become_running(std::move(next_));
@@ -304,30 +310,76 @@ void Host::successor_ended() {
     Crash c;
     c.successor = true;
     c.running = next_->turns->running();
+    c.compiling = next_->turns->compiling();
+    c.faulted = next_->turns->faulted();
+    std::vector<std::string> loading = std::move(next_->loading);
     c.status = next_->end();
     c.what = exit_text(c.status);
     next_.reset();
     retiring_ = false;
+    blame(c, loading);
     send_held();
-    blame(c);
     if (on_crash) on_crash(c);
 }
 
-// Never restart into the same failure: the behavior that was running is disabled, a snippet that crashed loading is dropped.
-void Host::blame(const Crash& c) {
+namespace {
+
+// Faults code raises on itself; a kill or exit from outside (the OOM killer, an admin) blames nothing.
+bool own_fault(int status) {
+    if (!WIFSIGNALED(status)) return false;
+    switch (WTERMSIG(status)) {
+    case SIGSEGV:
+    case SIGBUS:
+    case SIGILL:
+    case SIGFPE:
+    case SIGABRT:
+    case SIGTRAP:
+    case SIGSYS: return true;
+    default: return false;
+    }
+}
+
+enum class Culprit : uint8_t { None, Turn, Compile };
+
+Culprit culprit(const Crash& c) {
+    if (c.overdue || c.broken) return Culprit::Turn;
+    if (!own_fault(c.status)) return Culprit::None;
+    if (c.faulted != Faulted::None) return c.faulted == Faulted::Compile ? Culprit::Compile : Culprit::Turn;
+    if (c.running && !c.compiling) return Culprit::Turn;
+    if (c.compiling && !c.running) return Culprit::Compile;
+    return Culprit::None;
+}
+
+} // namespace
+
+// Never restart into the same failure: the behavior that ran is disabled, a snippet that crashed compiling or loading goes.
+void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
     notice("the agent process " + c.what);
-    if (c.running & kLoadingSnippet) {
-        size_t i = size_t(c.running & ~kLoadingSnippet);
-        if (i >= session_.snippets.size()) return;
-        notice("snippet " + std::to_string(i + 1) + " left the session: the agent process ended while loading it:\n" + session_.snippets[i]);
-        session_.snippets.erase(session_.snippets.begin() + ptrdiff_t(i));
+    switch (culprit(c)) {
+    case Culprit::None: return;
+    case Culprit::Turn:
+        if (!c.running || disabled(c.running)) return;
+        session_.disabled.push_back(c.running);
+        notice("behavior " + std::to_string(c.running) + " is disabled: the agent process ended while it ran");
         session_changed();
         return;
+    case Culprit::Compile: break;
     }
-    if (!c.running || disabled(c.running)) return;
-    session_.disabled.push_back(c.running);
-    notice("behavior " + std::to_string(c.running) + " is disabled: the agent process ended while it ran");
+    uint64_t which = c.compiling & kMarkerValue;
+    if (c.compiling & kCompilingSnippet) return fail_compile(which, "the agent process ended while compiling it: " + c.what + "\n");
+    if (!(c.compiling & kLoadingSnippet) || which >= loaded.size()) return;
+    auto it = std::find(session_.snippets.begin(), session_.snippets.end(), loaded[size_t(which)]);
+    if (it == session_.snippets.end()) return;
+    notice("a snippet left the session: the agent process ended while loading it:\n" + *it);
+    session_.snippets.erase(it);
     session_changed();
+}
+
+void Host::fail_compile(uint64_t id, const std::string& why) {
+    auto it = std::find_if(sent_.begin(), sent_.end(), [&](const Pending& p) { return p.id == id; });
+    if (it == sent_.end()) return;
+    sent_.erase(it);
+    if (on_compiled) on_compiled(CompileResult{id, false, why});
 }
 
 std::chrono::milliseconds Host::restart_delay() const {

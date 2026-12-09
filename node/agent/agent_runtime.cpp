@@ -1,6 +1,7 @@
 #include "agent/agent_runtime.hpp"
 
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <unistd.h>
 
@@ -14,6 +15,43 @@
 #include "agent/wire.hpp"
 
 namespace dv::agent {
+
+namespace {
+
+// Which thread this is, for the fault handler; and the block it writes to.
+thread_local Faulted t_role = Faulted::None;
+std::atomic<Turns*> g_turns{nullptr};
+constexpr int kFaults[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS};
+// Room for the handler when the fault is a stack overflow.
+constexpr size_t kFaultStack = size_t(64) << 10;
+
+// Records which thread faulted; the fault then takes its default course when it repeats or abort raises again.
+void on_fault(int) {
+    if (Turns* t = g_turns.load(std::memory_order_relaxed)) t->set_faulted(t_role == Faulted::None ? Faulted::Turn : t_role);
+}
+
+void fault_stack() {
+    stack_t st{};
+    st.ss_sp = mmap(nullptr, kFaultStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    st.ss_size = kFaultStack;
+    if (st.ss_sp != MAP_FAILED) sigaltstack(&st, nullptr);
+}
+
+void catch_faults(Turns& t) {
+    g_turns.store(&t, std::memory_order_relaxed);
+    struct sigaction sa{};
+    sa.sa_handler = on_fault;
+    sa.sa_flags = SA_RESETHAND | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (int sig : kFaults) sigaction(sig, &sa, nullptr);
+}
+
+} // namespace
+
+void AgentRuntime::as_thread(Faulted role) {
+    t_role = role;
+    fault_stack();
+}
 
 void quit(const char* fmt, ...) {
     va_list ap;
@@ -38,6 +76,8 @@ AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc,
     if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);
     turns_ = Turns::map(kTurnsFd, &error);
     if (!turns_) quit("%s", error.c_str());
+    catch_faults(*turns_);
+    as_thread(Faulted::Turn);
 }
 
 bool AgentRuntime::send(uint32_t kind, std::span<const std::byte> body) {

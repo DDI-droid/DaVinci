@@ -214,7 +214,8 @@ TEST_CASE("agent process: a snippet that kills the process while loading leaves 
     b.host->start();
     REQUIRE(b.attach());
     REQUIRE(b.crashes.size() == 1);
-    CHECK(b.crashes[0].running == (kLoadingSnippet | 1));
+    CHECK(b.crashes[0].compiling == (kLoadingSnippet | 1));
+    CHECK(b.crashes[0].faulted == Faulted::Compile);
     CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_load_one", 1), extern_c("dv_load_two", 2)});
     REQUIRE(!b.sessions.empty());
     CHECK(b.sessions.back() == b.host->session());
@@ -291,7 +292,7 @@ TEST_CASE("agent process: a snippet that kills the process fails, stays out of t
     REQUIRE(b.compile(extern_c("dv_before_crash", 1)).ok);
     CompileResult fatal = b.compile("#include <cstdlib>\nint crash_now = (std::abort(), 0);\n");
     CHECK_FALSE(fatal.ok);
-    CHECK(fatal.diagnostics.find("ended before this compiled") != std::string::npos);
+    CHECK(fatal.diagnostics.find("while compiling it") != std::string::npos);
     REQUIRE(b.crashes.size() == 1);
     CHECK(b.host->session().snippets.size() == 1);
     REQUIRE(b.compile(extern_c("dv_after_crash", 2)).ok);
@@ -380,4 +381,58 @@ TEST_CASE("agent process: inherits only the world, the turn block and its contro
     close(listener);
     close(pipe_fds[0]);
     close(pipe_fds[1]);
+}
+
+TEST_CASE("agent process: a crash on the compile thread during a turn fails that snippet and disables no behavior") {
+    HostSettings s = test_settings();
+    s.wait.deadline_ns = 60'000'000'000;
+    Board b(s);
+    b.host->start();
+    REQUIRE(b.attach());
+    uint64_t id = b.host->compile("#include <cstdlib>\nint crash_while_compiling = (std::abort(), 0);\n", 0);
+    Writer busy;
+    busy.u64(kCrashingBehavior);
+    busy.u32(30'000);
+    CHECK(b.call(agent_test::kSleep, busy) == Waited::Gone);
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].faulted == Faulted::Compile);
+    CHECK_FALSE(b.host->disabled(kCrashingBehavior));
+    REQUIRE(b.step_until([&] { return !b.compiled.empty(); }));
+    CHECK(b.compiled[0].id == id);
+    CHECK_FALSE(b.compiled[0].ok);
+    CHECK(b.compiled[0].diagnostics.find("while compiling it") != std::string::npos);
+    CHECK(b.host->session().snippets.empty());
+}
+
+TEST_CASE("agent process: a kill from outside blames nothing: no behavior disabled, no snippet dropped") {
+    HostSettings s = test_settings();
+    s.wait.deadline_ns = 60'000'000'000;
+    Board b(s);
+    b.host->start();
+    REQUIRE(b.attach());
+    pid_t pid = b.host->pid();
+    std::thread killer([pid] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        kill(pid, SIGKILL);
+    });
+    Writer busy;
+    busy.u64(kCrashingBehavior);
+    busy.u32(30'000);
+    CHECK(b.call(agent_test::kSleep, busy) == Waited::Gone);
+    killer.join();
+    CHECK_FALSE(b.host->disabled(kCrashingBehavior));
+    CHECK(b.host->session().disabled.empty());
+
+}
+
+TEST_CASE("agent process: a kill from outside while a snippet loads leaves the snippet in the session") {
+    Board b;
+    std::string slow = "#include <unistd.h>\nint slow_to_load = (sleep(3), 0);\n";
+    b.host->set_session({{slow}, {}});
+    b.host->start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    kill(b.host->pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return !b.crashes.empty(); }));
+    CHECK(b.crashes[0].faulted == Faulted::None);
+    CHECK(b.host->session().snippets == std::vector<std::string>{slow});
 }

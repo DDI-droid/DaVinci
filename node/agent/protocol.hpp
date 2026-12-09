@@ -37,6 +37,9 @@ std::string cli_socket(const std::string& board);
 
 // What a new agent process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
 constexpr uint64_t kLoadingSnippet = uint64_t(1) << 63;
+// ... and while it compiles the snippet a Compile sent: kCompilingSnippet | its id.
+constexpr uint64_t kCompilingSnippet = uint64_t(1) << 62;
+constexpr uint64_t kMarkerValue = kCompilingSnippet - 1;
 
 // Turn kinds every agent process knows: the answer to a call nothing handles, and the call for an answer's next part.
 constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;

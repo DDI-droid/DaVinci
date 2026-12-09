@@ -34,6 +34,8 @@ public:
     using Handler = std::function<Answer(std::span<const std::byte> call)>;
     void on(uint32_t kind, Handler h) { handlers_[kind] = std::move(h); }
 
+    // Marks the calling thread as the turn or the compile thread, so a fault on it is blamed on what that thread runs.
+    static void as_thread(Faulted role);
     // A control frame to the main process; safe from any thread.
     bool send(uint32_t kind, std::span<const std::byte> body);
     // Answers turns until the main process kills this process or goes away.
