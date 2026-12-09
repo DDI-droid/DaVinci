@@ -857,44 +857,49 @@ void Client::on_bucket_data(Reader& r) {
     bool include_own = r.u8() != 0;
     uint32_t n = r.u32();
     if (r.failed() || from >= end || end > kBuckets) return;
-    std::vector<Id> got;
     w_.set_author(kFromNode);
-    for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-        auto entry = BucketEntry(r.u8());
-        if (entry == BucketEntry::OwnId) {
-            got.push_back(r.id());
-            continue;
-        }
-        bool anchor = entry == BucketEntry::Placement;
-        Reader peek = r;
-        Id id = peek.id(), parent = peek.id();
-        got.push_back(id);
-        if ((!anchor && keeps_own(id, r)) || !accept(id)) {
-            skip_element(r);
-            continue;
-        }
-        if (!anchor && hold_back_element(id, r, session_.applied)) {
-            skip_element(r);
-            continue;
-        }
-        take_element(id, parent, r);
-        if (anchor) strip_to_placement(id);
-        else anchors_.set(id, false);
-    }
-    std::sort(got.begin(), got.end(), [](Id a, Id b) { return a.v < b.v; });
+    std::vector<Id> got = take_range(r, n);
     std::vector<Id> gone, upload;
-    for (uint32_t b = from; b < end; ++b) {
-        held_sums_.dirty[b] = 1;
-        owned_sums_.dirty[b] = 1;
-        index_.each(b, w_, [&](Id id) {
-            if (!std::binary_search(got.begin(), got.end(), id, [](Id a, Id c) { return a.v < c.v; })) reconcile(id, include_own, gone, upload);
-        });
-    }
+    for (uint32_t b = from; b < end; ++b) reconcile_bucket(b, got, include_own, gone, upload);
     for (Id id : gone) drop(id);
     release_holders();
     w_.collect(kFromNode);
     w_.set_author(Author{});
     for (Id id : upload) write_create(id);
+}
+
+// The range's entries, taken unless kept or held back here; returns every id they name, sorted.
+std::vector<Id> Client::take_range(Reader& r, uint32_t n) {
+    std::vector<Id> got;
+    for (uint32_t i = 0; i < n && !r.failed(); ++i) {
+        auto entry = BucketEntry(r.u8());
+        got.push_back(entry == BucketEntry::OwnId ? r.id() : take_entry(r, entry == BucketEntry::Placement));
+    }
+    std::sort(got.begin(), got.end(), [](Id a, Id b) { return a.v < b.v; });
+    return got;
+}
+
+// A whole element or, for an anchor, its placement; this device's own may stay as it has them.
+Id Client::take_entry(Reader& r, bool anchor) {
+    Reader peek = r;
+    Id id = peek.id(), parent = peek.id();
+    if ((!anchor && keeps_own(id, r)) || !accept(id) || (!anchor && hold_back_element(id, r, session_.applied))) {
+        skip_element(r);
+        return id;
+    }
+    take_element(id, parent, r);
+    if (anchor) strip_to_placement(id);
+    else anchors_.set(id, false);
+    return id;
+}
+
+// Elements of the bucket the range left out are reconciled; its sums are recomputed.
+void Client::reconcile_bucket(uint32_t b, const std::vector<Id>& got, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload) {
+    held_sums_.dirty[b] = 1;
+    owned_sums_.dirty[b] = 1;
+    index_.each(b, w_, [&](Id id) {
+        if (!std::binary_search(got.begin(), got.end(), id, [](Id a, Id c) { return a.v < c.v; })) reconcile(id, include_own, gone, upload);
+    });
 }
 
 // An element the node's range left out: gone, kept for the outbox to make again unmoved, or re-sent if never saved.
@@ -1390,18 +1395,7 @@ void Client::acknowledge_node() {
 }
 
 void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
-    for (const LoggedOp& lo : ops) {
-        if (lo.op.op == Op::Create) index_.add(lo.op.id);
-        if (lo.author.device == s_.device) written_here_.set(lo.op.id, true);
-        mark_dirty(lo.op.id);
-    }
-    // Who owned an element is remembered past its delete, so a delete made here names the owner it was made under.
-    for (const Change& c : changes) {
-        if (c.author.device == s_.device) written_here_.set(c.id, true);
-        mark_dirty(c.id);
-        if (c.type == t_auth_ && t_auth_ != kNoType)
-            if (const auto* a = static_cast<const Authority*>(s_.get(c.id, t_auth_))) moved_[c.id.v] = *a;
-    }
+    note_step(changes, ops);
     std::vector<std::pair<Id, TypeId>> sent;
     write_owned_ops(ops, sent);
     queue_owned_changes(changes, sent);
@@ -1412,37 +1406,62 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         w_.set_author(Author{});
     }
     send_requests();
-    uint64_t gap = connected() ? state_gap(timing_) : 1;
-    size_t budget = connected() ? std::min(timing_.frame_budget, link_room(*wire_.link, wire_.lanes, timing_)) : timing_.frame_budget;
-    state_q_.flush(now(), budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
+    flush_state();
     send_releases();
     seal_batch();
     transmit();
-    if (connected()) {
-        float rate = steps_per_second(w_, timing_.steps_per_second);
-        live_q_.flush(now(), timing_.live_budget,
-                      [&](Id id) {
-                          const LiveSync* ls = live_policy(id);
-                          return ls ? live_gap(*ls, rate) : 1;
-                      },
-                      [&](Id id, const std::vector<TypeId>& types) { return send_live(id, types); });
-    }
-    if (connected() && summary_due(now(), timing_)) {
-        // Own changes still waiting would differ from the node's copy without anything being lost, so the backstop waits.
-        if (state_q_.idle()) {
-            owned_sums_.refresh([&](uint32_t b) { return owned_sum(b); });
-            write_summary(wire_.lanes.lane(Lane::Messages), owned_sums_);
-        }
-        retry_wants();
-        Payloads& pl = w_.payloads();
-        Assembly* downloads[] = {&payloads_.downloads};
-        sweep_payloads(pl, now(), timing_, downloads);
-        std::erase_if(payloads_.known, [&](Hash128 h) { return payload_gone(pl, h); });
-    }
+    if (connected()) flush_live();
+    if (connected() && summary_due(now(), timing_)) backstop();
     mark_step();
     persist();
     acknowledge_node();
     if (wire_.link && !wire_.closed && !wire_.lanes.flush(*wire_.link, timing_)) disconnect();
+}
+
+// What this step touched and wrote here; who owned an element is remembered past its delete.
+void Client::note_step(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+    for (const LoggedOp& lo : ops) {
+        if (lo.op.op == Op::Create) index_.add(lo.op.id);
+        if (lo.author.device == s_.device) written_here_.set(lo.op.id, true);
+        mark_dirty(lo.op.id);
+    }
+    for (const Change& c : changes) {
+        if (c.author.device == s_.device) written_here_.set(c.id, true);
+        mark_dirty(c.id);
+        if (c.type == t_auth_ && t_auth_ != kNoType)
+            if (const auto* a = static_cast<const Authority*>(s_.get(c.id, t_auth_))) moved_[c.id.v] = *a;
+    }
+}
+
+// Waiting exact values go into the batch, paced online; offline every one goes.
+void Client::flush_state() {
+    uint64_t gap = connected() ? state_gap(timing_) : 1;
+    size_t budget = connected() ? std::min(timing_.frame_budget, link_room(*wire_.link, wire_.lanes, timing_)) : timing_.frame_budget;
+    state_q_.flush(now(), budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
+}
+
+void Client::flush_live() {
+    float rate = steps_per_second(w_, timing_.steps_per_second);
+    live_q_.flush(now(), timing_.live_budget,
+                  [&](Id id) {
+                      const LiveSync* ls = live_policy(id);
+                      return ls ? live_gap(*ls, rate) : 1;
+                  },
+                  [&](Id id, const std::vector<TypeId>& types) { return send_live(id, types); });
+}
+
+// The hash summary of what this device owns, then late payloads asked for and unneeded ones freed.
+void Client::backstop() {
+    // Own changes still waiting would differ from the node's copy without anything being lost, so the backstop waits.
+    if (state_q_.idle()) {
+        owned_sums_.refresh([&](uint32_t b) { return owned_sum(b); });
+        write_summary(wire_.lanes.lane(Lane::Messages), owned_sums_);
+    }
+    retry_wants();
+    Payloads& pl = w_.payloads();
+    Assembly* downloads[] = {&payloads_.downloads};
+    sweep_payloads(pl, now(), timing_, downloads);
+    std::erase_if(payloads_.known, [&](Hash128 h) { return payload_gone(pl, h); });
 }
 
 // The session file: who this device is, where its saved world stands with the node, and everything the node lacks.

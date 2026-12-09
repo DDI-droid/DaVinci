@@ -120,6 +120,10 @@ private:
 
     void step_begin();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void note_step(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void flush_state();
+    void flush_live();
+    void backstop();
     void bind_types();
     void handle(Msg kind, Reader& r);
     void on_welcome(Reader& r);
@@ -141,6 +145,9 @@ private:
     void on_step_begin(Reader& r);
     void on_group_hashes(Reader& r);
     void on_bucket_data(Reader& r);
+    std::vector<Id> take_range(Reader& r, uint32_t n);
+    Id take_entry(Reader& r, bool anchor);
+    void reconcile_bucket(uint32_t b, const std::vector<Id>& got, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload);
     void on_want_group(Reader& r);
     void on_want_buckets(Reader& r);
     void on_blob_want(Reader& r);

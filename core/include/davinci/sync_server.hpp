@@ -95,6 +95,7 @@ public:
 private:
     struct Peer;
     struct Rx;
+    struct Hello;
     struct Acked {
         uint64_t step = 0, batches = 0, msgs = 0;
     };
@@ -115,6 +116,13 @@ private:
     struct Arrived {
         uint64_t serial = 0;
         std::vector<std::byte> frame;
+    };
+    // Arrived frames that apply together: one frame, or a write batch from WriteBegin through WriteEnd.
+    struct Unit {
+        uint64_t serial = 0;
+        std::vector<size_t> frames;
+        size_t bytes = 0;
+        bool whole = true;
     };
     struct Incoming {
         uint16_t requester = 0;
@@ -149,8 +157,12 @@ private:
     void wake_receiver();
     void take_inbox();
     void apply_arrived();
+    size_t apply_share() const;
+    Unit unit_at(size_t i) const;
+    void apply_unit(const Unit& unit, std::vector<uint8_t>& consumed);
+    void apply_frame(Peer* p, const std::vector<std::byte>& frame);
+    void save_counts();
     void settle_received();
-    void apply_unit(Peer* p, const std::vector<std::byte>& frame);
     void queue_node_requests();
     Peer* peer_by_serial(uint64_t serial);
     void drop_closed_peers();
@@ -165,7 +177,13 @@ private:
     float step_rate();
 
     void handle(Peer& p, Msg kind, Reader& r);
+    static Hello read_hello(Reader& r);
     void on_hello(Peer& p, Reader& r);
+    void close_others(const Peer& p, uint64_t key);
+    void wait_for_pairing(Peer& p, Reader frame);
+    void start_session(Peer& p, Id viewer, const Hello& h);
+    void open_connection(Peer& p, uint32_t caps);
+    void resume_traffic(Peer& p);
     void on_write_begin(Peer& p, Reader& r);
     void on_write_end(Peer& p);
     void on_reliable(Peer& p, Reader& r);
@@ -193,7 +211,8 @@ private:
     Id pair(uint64_t key);
     Paired paired(uint16_t device) const;
     void put_paired(const Paired& pr);
-    void welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t resume_next, uint64_t types_held, uint64_t world_seal);
+    void welcome(Peer& p, const Hello& h, bool same_run);
+    void write_welcome(Peer& p, uint64_t world_seal);
     bool upgrade_incoming(Incoming& q, std::vector<std::byte>& buf);
 
     Device& device(uint16_t d);
@@ -246,6 +265,9 @@ private:
     void stream_op(Peer& p, const LoggedOp& lo);
     void queue_change(Peer& p, const Change& c, uint64_t label);
     size_t drain_sends(Peer& p, size_t budget);
+    size_t send_next(Peer& p);
+    void catch_up_from(Peer& p, uint64_t since);
+    size_t send_joined(Peer& p);
     size_t send_values(Peer& p, Id id, const std::vector<TypeId>& types);
     size_t send_live(Peer& p, Id id, const std::vector<TypeId>& types, uint64_t label);
     const LiveSync* live_policy(const Peer& p, Id id);
