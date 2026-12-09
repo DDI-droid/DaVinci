@@ -35,9 +35,13 @@ add_test(NAME dv_tests COMMAND dv_tests)
 
 # Each test directory is added when the targets it uses were built.
 
+# The device and scene tests run on every backend, each through its hook; gpu/exchange.cpp hands lavapipe's shaders
+# and images to the Metal run.
+set(DV_GPU_SHARED gpu/main.cpp gpu/device_test.cpp gpu/scenes_test.cpp gpu/exchange.cpp)
+
 # GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.
 if(TARGET dv_render_node)
-  add_executable(dv_gpu_tests gpu/main.cpp gpu/render_vulkan_test.cpp gpu/shader_compiler_test.cpp gpu/device_test.cpp gpu/vulkan_hook.cpp)
+  add_executable(dv_gpu_tests ${DV_GPU_SHARED} gpu/shader_compiler_test.cpp gpu/vulkan_hook.cpp)
   target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_doctest dv_warnings)
   target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_gpu_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
@@ -55,8 +59,9 @@ endif()
 
 # The iPad's Metal backend on the Mac's GPU; on CI on the macOS runner.
 if(TARGET dv_render_metal)
-  add_executable(dv_metal_tests gpu/main.cpp gpu/device_test.cpp gpu/metal_device_test.cpp gpu/metal_hook.cpp)
+  add_executable(dv_metal_tests ${DV_GPU_SHARED} gpu/metal_device_test.cpp gpu/metal_hook.cpp)
   target_link_libraries(dv_metal_tests PRIVATE dv_render_metal dv_doctest dv_warnings)
   target_include_directories(dv_metal_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(dv_metal_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
   add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()

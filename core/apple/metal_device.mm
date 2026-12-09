@@ -22,6 +22,10 @@ constexpr uint64_t kOtherBindingAlignment = 256;
 constexpr uint64_t kMinBufferBytes = 16;
 // macOS blits copy between buffers in whole words; iOS copies any bytes.
 constexpr uint64_t kWord = 4;
+// The Metal Shading Language version SPIRV-Cross writes on the node.
+constexpr MTLLanguageVersion kMslVersion = MTLLanguageVersion3_0;
+// Both backends see the same window-space triangle, and the Vulkan backend's front faces are counter-clockwise.
+constexpr MTLWinding kFrontFacing = MTLWindingCounterClockwise;
 
 // Device-made resources are tracked: Metal orders the work that touches them, so the device places no barriers.
 constexpr MTLResourceOptions kPrivate = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeTracked;
@@ -29,6 +33,8 @@ constexpr MTLResourceOptions kShared = MTLResourceStorageModeShared | MTLResourc
 
 uint64_t word_floor(uint64_t v) { return v & ~(kWord - 1); }
 uint64_t word_ceil(uint64_t v) { return align_up(v, kWord); }
+
+std::string described(NSError* error, const char* otherwise) { return error ? std::string(error.localizedDescription.UTF8String) : otherwise; }
 
 MTLPixelFormat mtl_format(Format f) {
     switch (f) {
@@ -61,6 +67,45 @@ MTLSamplerAddressMode mtl_address(Address a) {
 
 MTLLoadAction mtl_load(Load l) { return l == Load::Clear ? MTLLoadActionClear : l == Load::Discard ? MTLLoadActionDontCare : MTLLoadActionLoad; }
 
+MTLPrimitiveType mtl_primitive(Topology t) {
+    switch (t) {
+    case Topology::Triangles: return MTLPrimitiveTypeTriangle;
+    case Topology::TriangleStrip: return MTLPrimitiveTypeTriangleStrip;
+    case Topology::Lines: return MTLPrimitiveTypeLine;
+    case Topology::LineStrip: return MTLPrimitiveTypeLineStrip;
+    case Topology::Points: return MTLPrimitiveTypePoint;
+    }
+    return MTLPrimitiveTypeTriangle;
+}
+
+MTLCullMode mtl_cull(Cull c) { return c == Cull::Back ? MTLCullModeBack : c == Cull::Front ? MTLCullModeFront : MTLCullModeNone; }
+
+// Premultiplied colour: Over is src + dst * (1 - src.a) for colour and alpha alike.
+void set_blend(MTLRenderPipelineColorAttachmentDescriptor* a, Blend b) {
+    a.writeMask = MTLColorWriteMaskAll;
+    if (b == Blend::Replace) return;
+    a.blendingEnabled = YES;
+    a.sourceRGBBlendFactor = a.sourceAlphaBlendFactor = MTLBlendFactorOne;
+    a.destinationRGBBlendFactor = a.destinationAlphaBlendFactor = b == Blend::Add ? MTLBlendFactorOne : MTLBlendFactorOneMinusSourceAlpha;
+    a.rgbBlendOperation = a.alphaBlendOperation = MTLBlendOperationAdd;
+}
+
+// Fast math off, so results match the node's: no reassociation, NaN and infinity kept, precise functions.
+MTLCompileOptions* safe_math() {
+    MTLCompileOptions* o = [MTLCompileOptions new];
+    o.languageVersion = kMslVersion;
+    if (@available(iOS 18.0, macOS 15.0, *)) {
+        o.mathMode = MTLMathModeSafe;
+        o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        o.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    }
+    return o;
+}
+
 #if TARGET_OS_OSX
 // macOS copies a range that starts or ends inside a word with this kernel, as MoltenVK does.
 constexpr const char* kCopyBytesSource = R"(
@@ -80,7 +125,7 @@ struct CopyRange {
 };
 #endif
 
-enum class ObjectKind : uint8_t { Free, Buffer, Texture, Sampler };
+enum class ObjectKind : uint8_t { Free, Buffer, Texture, Sampler, Pipeline };
 
 struct Object {
     ObjectKind kind = ObjectKind::Free;
@@ -89,6 +134,12 @@ struct Object {
     id<MTLSamplerState> sampler = nil;
     uint64_t bytes = 0;
     TextureInfo info;
+    id<MTLRenderPipelineState> draw = nil;
+    id<MTLDepthStencilState> depth = nil;
+    MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
+    MTLCullMode cull = MTLCullModeNone;
+    id<MTLComputePipelineState> dispatch = nil;
+    MTLSize threads = MTLSizeMake(1, 1, 1);
 };
 
 } // namespace
@@ -96,6 +147,7 @@ struct Object {
 struct MetalDevice::Impl {
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
+    MTLCompileOptions* compile = nil;
     id<MTLCommandBuffer> cmd = nil;
     id<MTLBlitCommandEncoder> blit = nil;
     id<MTLComputeCommandEncoder> compute = nil;
@@ -118,6 +170,12 @@ struct MetalDevice::Impl {
 #if TARGET_OS_OSX
     void copy_bytes(id<MTLBuffer> from, id<MTLBuffer> to, uint64_t at, uint64_t size);
 #endif
+    id<MTLFunction> function(const StageCode& stage, std::string& error);
+    bool make_pipeline(const PipelineInfo& info, Object& o, std::string& error);
+    bool make_draw(const PipelineInfo& info, const std::vector<id<MTLFunction>>& functions, Object& o, std::string& error);
+    bool make_dispatch(const PipelineInfo& info, id<MTLFunction> function, Object& o, std::string& error);
+    void draw(const Call& call, const Object& pipe);
+    void dispatch(const Call& call, const Object& pipe);
     void finish();
 };
 
@@ -188,7 +246,7 @@ void MetalDevice::Impl::copy_bytes(id<MTLBuffer> from, id<MTLBuffer> to, uint64_
         id<MTLLibrary> library = [device newLibraryWithSource:@(kCopyBytesSource) options:nil error:&error];
         id<MTLFunction> kernel = [library newFunctionWithName:@"copy_bytes"];
         if (kernel) copier = [device newComputePipelineStateWithFunction:kernel error:&error];
-        DV_CHECK(copier, "the byte copy kernel did not build: %s", error ? error.localizedDescription.UTF8String : "no kernel");
+        DV_CHECK(copier, "the byte copy kernel did not build: %s", described(error, "no kernel").c_str());
     }
     id<MTLComputeCommandEncoder> c = computer();
     CopyRange range{at, uint32_t(size)};
@@ -201,14 +259,166 @@ void MetalDevice::Impl::copy_bytes(id<MTLBuffer> from, id<MTLBuffer> to, uint64_
 }
 #endif
 
+// One stage's function: its entry point's Metal source, compiled with fast math off.
+id<MTLFunction> MetalDevice::Impl::function(const StageCode& stage, std::string& error) {
+    NSString* source = [[NSString alloc] initWithBytes:stage.code.data() length:stage.code.size() encoding:NSUTF8StringEncoding];
+    NSError* failure = nil;
+    id<MTLLibrary> library = source ? [device newLibraryWithSource:source options:compile error:&failure] : nil;
+    if (!library) {
+        error = "the Metal source of " + stage.entry + " did not compile: " + described(failure, "not UTF-8");
+        return nil;
+    }
+    id<MTLFunction> f = [library newFunctionWithName:@(stage.entry.c_str())];
+    if (!f) error = "the Metal source has no function " + stage.entry;
+    return f;
+}
+
+bool MetalDevice::Impl::make_pipeline(const PipelineInfo& info, Object& o, std::string& error) {
+    std::vector<id<MTLFunction>> functions;
+    for (const StageCode& stage : info.stages) {
+        id<MTLFunction> f = function(stage, error);
+        if (!f) return false;
+        functions.push_back(f);
+    }
+    if (!info.state->is_compute()) return make_draw(info, functions, o, error);
+    if (functions.size() != 1) {
+        error = "a compute pipeline has one stage";
+        return false;
+    }
+    return make_dispatch(info, functions[0], o, error);
+}
+
+bool MetalDevice::Impl::make_draw(const PipelineInfo& info, const std::vector<id<MTLFunction>>& functions, Object& o, std::string& error) {
+    const Pipeline& state = *info.state;
+    MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
+    for (size_t i = 0; i < functions.size(); ++i) {
+        if (info.stages[i].stage == Stage::Vertex) d.vertexFunction = functions[i];
+        if (info.stages[i].stage == Stage::Fragment) d.fragmentFunction = functions[i];
+    }
+    if (!d.vertexFunction || !d.fragmentFunction) {
+        error = "a render pipeline needs a vertex and a fragment stage";
+        return false;
+    }
+    for (size_t i = 0; i < info.colors.size(); ++i) {
+        d.colorAttachments[i].pixelFormat = mtl_format(info.colors[i]);
+        set_blend(d.colorAttachments[i], state.blend);
+    }
+    if (info.has_depth) d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    NSError* failure = nil;
+    o.draw = [device newRenderPipelineStateWithDescriptor:d error:&failure];
+    if (!o.draw) {
+        error = "the render pipeline did not build: " + described(failure, "no reason given");
+        return false;
+    }
+    MTLDepthStencilDescriptor* ds = [MTLDepthStencilDescriptor new];
+    bool test = info.has_depth && state.depth != Depth::Off;
+    ds.depthCompareFunction = test ? MTLCompareFunctionLessEqual : MTLCompareFunctionAlways;
+    ds.depthWriteEnabled = info.has_depth && state.depth == Depth::TestWrite;
+    o.depth = [device newDepthStencilStateWithDescriptor:ds];
+    o.primitive = mtl_primitive(state.topology);
+    o.cull = mtl_cull(state.cull);
+    return true;
+}
+
+bool MetalDevice::Impl::make_dispatch(const PipelineInfo& info, id<MTLFunction> function, Object& o, std::string& error) {
+    const EntryPoint* entry = find_entry(*info.shader, info.state->compute);
+    if (!entry) {
+        error = "the shader has no compute entry point " + info.state->compute;
+        return false;
+    }
+    NSError* failure = nil;
+    o.dispatch = [device newComputePipelineStateWithFunction:function error:&failure];
+    if (!o.dispatch) {
+        error = "the compute pipeline did not build: " + described(failure, "no reason given");
+        return false;
+    }
+    o.threads = MTLSizeMake(entry->threads[0], entry->threads[1], entry->threads[2]);
+    if (o.threads.width * o.threads.height * o.threads.depth > o.dispatch.maxTotalThreadsPerThreadgroup) {
+        error = "the compute entry point's thread group is larger than this GPU runs";
+        return false;
+    }
+    return true;
+}
+
+void MetalDevice::Impl::draw(const Call& call, const Object& pipe) {
+    DV_CHECK(render, "a draw outside a render pass");
+    [render setRenderPipelineState:pipe.draw];
+    [render setDepthStencilState:pipe.depth];
+    [render setCullMode:pipe.cull];
+    [render setFrontFacingWinding:kFrontFacing];
+    for (const Binding& b : call.bindings) {
+        const Object& r = at(b.resource);
+        NSUInteger i = b.param->metal_index;
+        switch (b.param->kind) {
+        case ParamKind::Uniform:
+        case ParamKind::Storage:
+        case ParamKind::StorageRW:
+            [render setVertexBuffer:r.buffer offset:b.offset atIndex:i];
+            [render setFragmentBuffer:r.buffer offset:b.offset atIndex:i];
+            break;
+        case ParamKind::Texture:
+        case ParamKind::StorageTexture:
+            [render setVertexTexture:r.texture atIndex:i];
+            [render setFragmentTexture:r.texture atIndex:i];
+            break;
+        case ParamKind::Sampler:
+            [render setVertexSamplerState:r.sampler atIndex:i];
+            [render setFragmentSamplerState:r.sampler atIndex:i];
+            break;
+        }
+    }
+    id<MTLBuffer> indirect = call.indirect ? at(call.indirect).buffer : nil;
+    bool counted = call.counts[0] && call.counts[1];
+    if (call.action == Action::DrawIndexed) {
+        id<MTLBuffer> indices = at(call.indices).buffer;
+        if (indirect)
+            [render drawIndexedPrimitives:pipe.primitive
+                                indexType:MTLIndexTypeUInt32
+                              indexBuffer:indices
+                        indexBufferOffset:0
+                           indirectBuffer:indirect
+                     indirectBufferOffset:call.indirect_offset];
+        else if (counted)
+            [render drawIndexedPrimitives:pipe.primitive
+                               indexCount:call.counts[0]
+                                indexType:MTLIndexTypeUInt32
+                              indexBuffer:indices
+                        indexBufferOffset:0
+                            instanceCount:call.counts[1]];
+        return;
+    }
+    if (indirect) [render drawPrimitives:pipe.primitive indirectBuffer:indirect indirectBufferOffset:call.indirect_offset];
+    else if (counted) [render drawPrimitives:pipe.primitive vertexStart:0 vertexCount:call.counts[0] instanceCount:call.counts[1]];
+}
+
+void MetalDevice::Impl::dispatch(const Call& call, const Object& pipe) {
+    id<MTLComputeCommandEncoder> c = computer();
+    [c setComputePipelineState:pipe.dispatch];
+    for (const Binding& b : call.bindings) {
+        const Object& r = at(b.resource);
+        NSUInteger i = b.param->metal_index;
+        switch (b.param->kind) {
+        case ParamKind::Uniform:
+        case ParamKind::Storage:
+        case ParamKind::StorageRW: [c setBuffer:r.buffer offset:b.offset atIndex:i]; break;
+        case ParamKind::Texture:
+        case ParamKind::StorageTexture: [c setTexture:r.texture atIndex:i]; break;
+        case ParamKind::Sampler: [c setSamplerState:r.sampler atIndex:i]; break;
+        }
+    }
+    if (call.indirect)
+        [c dispatchThreadgroupsWithIndirectBuffer:at(call.indirect).buffer indirectBufferOffset:call.indirect_offset threadsPerThreadgroup:pipe.threads];
+    else if (call.counts[0] && call.counts[1] && call.counts[2])
+        [c dispatchThreadgroups:MTLSizeMake(call.counts[0], call.counts[1], call.counts[2]) threadsPerThreadgroup:pipe.threads];
+}
+
 void MetalDevice::Impl::finish() {
     if (!cmd) return;
     DV_CHECK(!render, "submitted inside a render pass");
     end_copies();
     [cmd commit];
     [cmd waitUntilCompleted];
-    if (cmd.status == MTLCommandBufferStatusError && errors++ == 0)
-        first_error = cmd.error ? std::string(cmd.error.localizedDescription.UTF8String) : "a command buffer failed";
+    if (cmd.status == MTLCommandBufferStatusError && errors++ == 0) first_error = described(cmd.error, "a command buffer failed");
     cmd = nil;
 }
 
@@ -228,6 +438,7 @@ std::unique_ptr<MetalDevice> MetalDevice::open(std::string* error) {
             if (error) *error = impl->device ? "Metal made no command queue" : "no Metal device";
             return nullptr;
         }
+        impl->compile = safe_math();
         return std::unique_ptr<MetalDevice>(new MetalDevice(std::move(impl)));
     }
 }
@@ -290,8 +501,14 @@ DeviceHandle MetalDevice::create_sampler(const SamplerInfo& info) {
     return o.sampler ? impl_->add(std::move(o)) : kNoHandle;
 }
 
-DeviceHandle MetalDevice::create_pipeline(const PipelineInfo&, std::string* error) {
-    if (error) *error = "Metal pipelines wait for the shader record's Metal source (R7)";
+DeviceHandle MetalDevice::create_pipeline(const PipelineInfo& info, std::string* error) {
+    Object o;
+    o.kind = ObjectKind::Pipeline;
+    std::string why;
+    @autoreleasepool {
+        if (impl_->make_pipeline(info, o, why)) return impl_->add(std::move(o));
+    }
+    if (error) *error = why;
     return kNoHandle;
 }
 
@@ -369,7 +586,15 @@ void MetalDevice::end_render_pass() {
     m.render = nil;
 }
 
-void MetalDevice::execute(const Call&) { DV_CHECK(false, "a Metal call needs a Metal pipeline, which waits for R7"); }
+void MetalDevice::execute(const Call& call) {
+    Impl& m = *impl_;
+    const Object& pipe = m.at(call.pipeline);
+    DV_CHECK(pipe.kind == ObjectKind::Pipeline, "a call needs a pipeline");
+    @autoreleasepool {
+        if (call.action == Action::Dispatch) m.dispatch(call, pipe);
+        else m.draw(call, pipe);
+    }
+}
 
 void MetalDevice::submit() {
     @autoreleasepool {

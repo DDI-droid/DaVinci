@@ -1,6 +1,9 @@
 #pragma once
 #include <cstdlib>
+#include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "davinci/render/device.hpp"
 
@@ -9,6 +12,9 @@ namespace gpu {
 
 // With this set (CI), a missing device fails the run; elsewhere the GPU tests are skipped.
 constexpr const char* kRequireGpu = "DV_REQUIRE_GPU";
+// The lavapipe run writes the shaders it compiled and the images it drew here; the Metal run reads them from here.
+constexpr const char* kExportDir = "DV_GPU_EXPORT";
+constexpr const char* kImportDir = "DV_GPU_IMPORT";
 
 inline bool env_on(const char* name) {
     const char* v = std::getenv(name);
@@ -19,5 +25,17 @@ inline bool env_on(const char* name) {
 dv::render::Device* device();
 // What the backend reported wrong since the device opened, such as validation errors; empty when nothing.
 std::string problems();
+
+// Whether this run draws scenes: it has a device and the test shaders.
+bool draws_scenes();
+// Test shader `name` from shaders/test, its record and code put into w. Vulkan compiles it here; Metal takes what the
+// lavapipe run compiled, as the iPad takes its shaders from the node.
+dv::Hash128 shader(dv::World& w, const std::string& name);
+
+// Backend-independent, in exchange.cpp: a shader as the lavapipe run hands it on, its record then each payload it names.
+void export_shader(const std::string& name, std::span<const std::byte> record, const std::vector<std::span<const std::byte>>& payloads);
+std::optional<dv::Hash128> import_shader(dv::World& w, const std::string& name);
+// A scene's image, RGBA floats in rows of `width`: the lavapipe run keeps it, and the Metal run must match it.
+void exchange_image(const std::string& scene, const std::vector<float>& rgba, uint32_t width);
 
 } // namespace gpu

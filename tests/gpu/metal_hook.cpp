@@ -32,4 +32,19 @@ std::string problems() {
     return std::to_string(d->errors()) + " command buffers failed, the first: " + d->first_error();
 }
 
+// Scenes need the shaders the lavapipe run compiled, as the iPad needs the node's.
+bool draws_scenes() {
+    if (!metal()) return false;
+    const char* dir = std::getenv(kImportDir);
+    bool imported = dir && *dir;
+    if (!imported && env_on(kRequireGpu)) FAIL("the Metal scenes need the lavapipe run's shaders and images in " << kImportDir);
+    return imported;
+}
+
+dv::Hash128 shader(dv::World& w, const std::string& name) {
+    std::optional<dv::Hash128> h = import_shader(w, name);
+    REQUIRE_MESSAGE(h, "the lavapipe run handed on no shader " << name);
+    return *h;
+}
+
 } // namespace gpu
