@@ -215,6 +215,10 @@ struct Sim {
         p.w = std::move(w);
         p.w->payloads().backing = save::payload_reader(p.world_dir);
         p.c = std::make_unique<Client>(*p.w, p.key, t, p.storage);
+        save::Config cfg;
+        cfg.sync_every = 1u << 30;
+        cfg.snapshot_every = 1u << 30;
+        p.saver = std::make_unique<save::Saver>(*p.w, p.world_dir, 1, cfg);
         p.c->request_policy = [this, i](World&, const RequestView& v) { return decide(pads[i].decided, "pad" + std::to_string(i), v); };
         p.requests.clear();
         p.decided.clear();
@@ -556,12 +560,6 @@ struct Sim {
     void pad_checkpoint(size_t i) {
         Pad& p = pads[i];
         if (!p.c->joined()) return;
-        if (!p.saver) {
-            save::Config cfg;
-            cfg.sync_every = 1u << 30;
-            cfg.snapshot_every = 1u << 30;
-            p.saver = std::make_unique<save::Saver>(*p.w, p.world_dir, 1, cfg);
-        }
         p.saver->flush();
         p.c->flush_storage();
         std::filesystem::remove_all(p.checkpoint);
@@ -611,10 +609,6 @@ struct Sim {
         if (!l.world) return fail("pad checkpoint did not load: " + l.error);
         open_pad(i, std::move(l.world));
         p.published = held_writes(*p.w, p.w->device());
-        save::Config cfg;
-        cfg.sync_every = 1u << 30;
-        cfg.snapshot_every = 1u << 30;
-        p.saver = std::make_unique<save::Saver>(*p.w, p.world_dir, 1, cfg);
         replace_dir(p.world_dir, p.checkpoint + "/w");
         note("pad" + std::to_string(i) + " restarts with ids from " + std::to_string(p.w->store().next_counter(p.w->store().device)));
     }
@@ -644,6 +638,7 @@ struct Sim {
             if (!w.alive(Id(id))) return std::string("-");
             std::string s = "owner " + std::to_string(w.owner(Id(id)));
             if (const ss::Outline* o = w.get<ss::Outline>(Id(id))) s += w.payloads().get(o->points) ? " +payload" : " -payload";
+            if (const ss::Note* n = bound_on<ss::Note>(w) ? w.get<ss::Note>(Id(id)) : nullptr) s += " note " + std::to_string(uint32_t(n->size));
             return s;
         };
         std::string now = "node[" + where(*node) + "]";
