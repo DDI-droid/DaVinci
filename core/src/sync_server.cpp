@@ -84,7 +84,8 @@ struct Server::Peer {
     std::shared_ptr<Link> link;
     Lanes lanes;
     FrameWriter& out = lanes.lane(Lane::Messages);
-    bool live = false, closed = false, dead = false, skipping = false, joining = false, counts_changed = false;
+    Stage stage = Stage::Attached;
+    bool skipping = false, counts_changed = false;
     uint64_t key = 0, epoch = 0, joined_step = 0, batch_seq = 0, batch_seal = 0, join_since = 0, snap_base = 0;
     std::vector<Id> batch_ids;
     uint32_t snap_next = kBuckets;
@@ -102,6 +103,12 @@ struct Server::Peer {
     ValueSteps steps;
     BucketSums held_sums;
     std::unordered_set<Hash128, Hash128Hash> pushed;
+
+    // From its Welcome until its link closes; a failed link still counts until cleanup.
+    bool in_session() const { return stage == Stage::Joining || stage == Stage::Live || stage == Stage::Failed; }
+    bool streaming() const { return stage == Stage::Joining || stage == Stage::Live; }
+    bool joining() const { return stage == Stage::Joining; }
+    bool open() const { return stage != Stage::Closed; }
 };
 
 // Frames from every link in arrival order, for the next step to apply; each entry is the link's serial, then the frame.
@@ -248,7 +255,7 @@ void Server::restore_pending() {
 
 size_t Server::connected() const {
     size_t n = 0;
-    for (auto& p : peers_) n += p->live && !p->closed;
+    for (auto& p : peers_) n += p->in_session();
     return n;
 }
 
@@ -377,7 +384,7 @@ Server::Peer* Server::peer_by_serial(uint64_t serial) {
 
 Server::Peer* Server::peer_of(uint16_t device) {
     for (auto& p : peers_)
-        if (p->live && !p->closed && p->device == device) return p.get();
+        if (p->in_session() && p->device == device) return p.get();
     return nullptr;
 }
 
@@ -401,10 +408,10 @@ void Server::advance_durable() {
 // A peer whose link failed during publish is cleaned up here, between steps, then dropped.
 void Server::drop_closed_peers() {
     for (auto& pp : peers_)
-        if (pp->dead && !pp->closed) cleanup(*pp);
+        if (pp->stage == Stage::Failed) cleanup(*pp);
     std::vector<uint64_t> gone;
     for (auto& pp : peers_)
-        if (pp->closed) {
+        if (!pp->open()) {
             gone.push_back(pp->serial);
             pp->link->on_arrival(nullptr);
         }
@@ -417,7 +424,7 @@ void Server::drop_closed_peers() {
     }
     auto from_gone = [&](const Arrived& a) { return std::find(gone.begin(), gone.end(), a.serial) != gone.end(); };
     arrived_.erase(std::remove_if(arrived_.begin(), arrived_.end(), from_gone), arrived_.end());
-    peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [](auto& p) { return p->closed; }), peers_.end());
+    peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [](auto& p) { return !p->open(); }), peers_.end());
 }
 
 uint16_t Server::owner_of(Id id) const {
@@ -474,12 +481,12 @@ void Server::step_begin() {
     apply_arrived();
     settle_received();
     for (auto& pp : peers_)
-        if (!pp->link->up() && !pp->closed) cleanup(*pp);
+        if (!pp->link->up() && pp->open()) cleanup(*pp);
     w_.set_author(as(kNodeDevice));
     advance_durable();
     // Hellos that waited for their pairing to reach the disk.
     for (auto& pp : peers_)
-        if (!pp->hello.empty() && !pp->closed) {
+        if (pp->stage == Stage::Pairing) {
             std::vector<std::byte> hello = pp->hello;
             Reader r(hello.data(), hello.size());
             on_hello(*pp, r);
@@ -558,7 +565,7 @@ void Server::apply_unit(Peer* p, const std::vector<std::byte>& frame) {
 }
 
 void Server::handle(Peer& p, Msg kind, Reader& r) {
-    if (p.closed || (!p.live && kind != Msg::Hello)) return;
+    if (!p.open() || (!p.in_session() && kind != Msg::Hello)) return;
     if (p.skipping && batched(kind)) return;
     switch (kind) {
     case Msg::Hello: return on_hello(p, r);
@@ -617,17 +624,10 @@ void Server::on_hello(Peer& p, Reader& r) {
     uint64_t key = r.u64(), last_run = r.u64(), since = r.u64(), resume_base = r.u64();
     uint32_t resume_next = r.u32(), caps = r.u32();
     uint64_t node_applied = r.u64(), node_saved = r.u64(), types_held = r.u64(), world_seal = r.u64(), board = r.u64();
-    if (r.failed() || proto != kProtocol || !key) {
-        p.link->close();
-        p.closed = true;
-        return;
-    }
+    if (r.failed() || proto != kProtocol || !key) return close_link(p);
     if (board && board != board_) return refuse(p, Refusal::OtherBoard);
     for (auto& other : peers_)
-        if (other.get() != &p && other->key == key && !other->closed) {
-            other->link->close();
-            other->closed = true;
-        }
+        if (other.get() != &p && other->key == key && other->open()) close_link(*other);
     Id viewer = find_paired(key);
     bool fresh_pairing = !viewer;
     if (fresh_pairing) viewer = pair(key);
@@ -641,6 +641,7 @@ void Server::on_hello(Peer& p, Reader& r) {
         size_t n = frame.left();
         const std::byte* bytes = frame.raw(n);
         p.hello.assign(bytes, bytes + n);
+        p.stage = Stage::Pairing;
         return;
     }
     pr.epoch += 1;
@@ -657,7 +658,7 @@ void Server::on_hello(Peer& p, Reader& r) {
     p.conn = pr.connection;
     p.epoch = pr.epoch;
     p.joined_step = w_.step_number();
-    p.live = true;
+    p.stage = Stage::Joining;
     w_.set(p.conn, Connection{p.device, 1, 0, 0, w_.step_number()});
     w_.collect(as(kNodeDevice));
     Viewer v = *w_.get<Viewer>(viewer);
@@ -722,7 +723,6 @@ void Server::welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t res
     p.types_sent = size_t(std::min<uint64_t>(types_held, s_.type_count()));
     p.registry_seen = s_.registry_revision;
     send_types(p);
-    p.joining = true;
     bool resume = !catch_up && resume_base && resume_next < kBuckets && changes_.covers(resume_base);
     // Pushed payloads made after the point the device's copy stands at could not be there, so they go to it.
     p.joined_step = catch_up ? since : resume ? resume_base : w_.step_number();
@@ -1171,7 +1171,7 @@ void Server::on_blob_chunk(Peer& p, Reader& r) {
     waiters_.erase(it);
     Hash128 prev = w_.payloads().previous(done);
     for (uint64_t serial : serials)
-        if (Peer* q = peer_by_serial(serial); q && q->live && !q->closed) serve(*q, done, q->pushed.count(prev) ? prev : Hash128{}, 0);
+        if (Peer* q = peer_by_serial(serial); q && q->in_session()) serve(*q, done, q->pushed.count(prev) ? prev : Hash128{}, 0);
 }
 
 // Sends a payload, as the part after a base the peer holds; one not here yet goes to it on arrival.
@@ -1220,7 +1220,7 @@ void Server::pull_missing() {
         Peer* p = m.asked ? nullptr : peer_of(m.device);
         for (size_t k = 0; due && !p && k < peers_.size(); ++k) {
             Peer& q = *peers_[m.turn++ % peers_.size()];
-            if (q.live && !q.closed && !q.joining) p = &q;
+            if (q.stage == Stage::Live) p = &q;
         }
         if (p && due) {
             ask_payload(p->out, device(p->device).uploads, w_.payloads(), it->first);
@@ -1664,6 +1664,12 @@ void Server::fix_authority(Id id) {
     w_.collect(as(kNodeDevice));
 }
 
+// A link that broke the protocol, or that a newer one from its device replaced; no cleanup follows.
+void Server::close_link(Peer& p) {
+    p.link->close();
+    p.stage = Stage::Closed;
+}
+
 // Turned away before it pairs: told why; the link goes with the peer next step, after the reason is out.
 void Server::refuse(Peer& p, Refusal why) {
     p.out.begin(Msg::Refused);
@@ -1671,7 +1677,7 @@ void Server::refuse(Peer& p, Refusal why) {
     p.out.w.u64(board_);
     p.out.end();
     p.lanes.flush(*p.link, timing_);
-    p.closed = true;
+    p.stage = Stage::Closed;
 }
 
 // The device on this connection is away from now on.
@@ -1694,9 +1700,10 @@ void Server::end_saved_connections() {
 
 // Between steps: the connection says the device is gone, its moves complete from the node's copy, its requests wait.
 void Server::cleanup(Peer& p) {
-    p.closed = true;
+    bool had_session = p.in_session();
+    p.stage = Stage::Closed;
     p.link->close();
-    if (!p.live || peer_of(p.device)) return;
+    if (!had_session || peer_of(p.device)) return;
     if (s_.alive(p.conn)) {
         mark_away(p.conn);
         w_.collect(as(kNodeDevice));
@@ -1729,15 +1736,15 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     pull_missing();
     for (auto& pp : peers_) {
         Peer& p = *pp;
-        if (!p.live || p.closed || p.dead) continue;
+        if (!p.streaming()) continue;
         send_types(p);
         stream_step(p, label, changes, ops);
         record_acks(p, label);
-        if (summary && !p.joining && p.state_q.idle() && p.sends.empty()) {
+        if (summary && !p.joining() && p.state_q.idle() && p.sends.empty()) {
             p.held_sums.refresh([&](uint32_t b) { return bucket_sum(b, p); });
             write_summary(p.out, p.held_sums);
         }
-        if (!p.lanes.flush(*p.link, timing_)) p.dead = true;
+        if (!p.lanes.flush(*p.link, timing_)) p.stage = Stage::Failed;
     }
     auth_prev_.clear();
 }
@@ -1849,9 +1856,9 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
     uint64_t gap = state_gap(timing_);
     if (used < budget)
         p.state_q.flush(label, budget - used, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return send_values(p, id, types); });
-    uint64_t through = p.joining ? p.join_since : p.state_q.through(label);
-    if (!p.joining && !p.sends.empty()) through = std::min(through, p.sends.front().label - 1);
-    bool snapshotting = p.joining && !p.join_since;
+    uint64_t through = p.joining() ? p.join_since : p.state_q.through(label);
+    if (!p.joining() && !p.sends.empty()) through = std::min(through, p.sends.front().label - 1);
+    bool snapshotting = p.joining() && !p.join_since;
     p.out.begin(Msg::StepEnd);
     p.out.w.u64(label);
     p.out.w.u64(through);
@@ -1989,7 +1996,7 @@ size_t Server::drain_sends(Peer& p, size_t budget) {
             p.out.begin(Msg::Joined);
             p.out.w.u64(w_.step_number() + 1);
             p.out.end();
-            p.joining = false;
+            p.stage = Stage::Live;
             p.held_sums.mark_all();
             used += kSendOverhead;
             break;

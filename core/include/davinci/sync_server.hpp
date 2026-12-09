@@ -133,6 +133,8 @@ private:
         size_t turn = 0;
     };
     enum class View : uint8_t { Own, Shown, Hidden, Anchor };
+    // A peer's link: waiting for its Hello, then for its pairing on disk, joining, live, failed, closed.
+    enum class Stage : uint8_t { Attached, Pairing, Joining, Live, Failed, Closed };
 
     void restore_pending();
     bool internal(Id id) const;
@@ -230,6 +232,7 @@ private:
     void complete_move(Id id, uint16_t to);
     void fix_authority(Id id);
     void cleanup(Peer& p);
+    void close_link(Peer& p);
     void set_anchor(Peer& p, Id id, bool on);
     void recheck_anchors(Peer& p);
     void anchor_chain(Peer& p, Id from);
