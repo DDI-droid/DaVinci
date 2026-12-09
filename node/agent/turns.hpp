@@ -19,9 +19,13 @@ struct WaitSettings {
     uint64_t deadline_ns = 1000000000;
 };
 
-enum class Waited : uint8_t { Answered, Gone, Overdue };
+// Answered; Gone (the agent died or faulted); Overdue (past the deadline); Broken (its answer breaks the protocol).
+enum class Waited : uint8_t { Answered, Gone, Overdue, Broken };
 
-// A board step handed to the agent process and back through memory both map: a kind and a message each way.
+// Which of the agent process's threads took a fault, as its fault handler records it.
+enum class Faulted : uint32_t { None = 0, Turn = 1, Compile = 2 };
+
+// A board step handed to the agent process and back through shared memory, which the main process never trusts.
 class Turns {
 public:
     // The main process makes the block; its messages hold up to `capacity` bytes, committed as they are written.
@@ -33,16 +37,18 @@ public:
     Turns& operator=(const Turns&) = delete;
 
     int fd() const { return fd_; }
-    size_t capacity() const;
+    size_t capacity() const { return capacity_; }
     // Where the next call or answer is written.
     std::span<std::byte> message();
 
-    // Main: sends `bytes` of message() as `kind`; waits for the answer unless the agent dies or the deadline passes.
-    Waited call(uint32_t kind, size_t bytes, const std::function<bool()>& alive);
-    // After a call: the answer's kind and bytes, and whether more of the answer follows.
-    uint32_t answer_kind() const;
+    // Main: sends `bytes` of message() as `kind` and waits for the answer, at most until `until` (clock_ns()).
+    Waited call(uint32_t kind, size_t bytes, const std::function<bool()>& alive, uint64_t until);
+    // The same, with this block's own turn deadline.
+    Waited call(uint32_t kind, size_t bytes, const std::function<bool()>& alive) { return call(kind, bytes, alive, clock_ns() + wait_.deadline_ns); }
+    // After an Answered call: the answer as it was checked when it came.
+    uint32_t answer_kind() const { return answer_kind_; }
     std::span<const std::byte> answer() const;
-    bool answer_continues() const;
+    bool answer_continues() const { return answer_continues_; }
 
     // Agent: waits for the next call and returns its kind; its bytes are in request().
     uint32_t next();
@@ -50,18 +56,33 @@ public:
     // Agent: answers the call with `bytes` of message(); `continues` when the rest follows on the next call.
     void reply(uint32_t kind, size_t bytes, bool continues = false);
 
-    // What the agent runs now, so a crash names it; 0 between behaviors.
+    // What each of the agent's threads runs now, so a crash names it; 0 when nothing.
     void set_running(uint64_t behavior);
     uint64_t running() const;
+    void set_compiling(uint64_t what);
+    uint64_t compiling() const;
+    // The agent's fault handler records which thread faulted, so the main process need not wait for a core dump.
+    void set_faulted(Faulted f);
+    Faulted faulted() const;
+    // The agent process's resident memory as it last measured it; the main process cannot read a non-dumpable process.
+    void set_resident(uint64_t bytes);
+    uint64_t resident() const;
+
+    static uint64_t clock_ns();
 
     struct Block;
 
 private:
-    Turns(Block* b, size_t mapped, int fd);
+    Turns(Block* b, size_t mapped, int fd, size_t capacity, WaitSettings wait);
     Block* b_;
     size_t mapped_;
     int fd_;
+    size_t capacity_;
+    WaitSettings wait_;
     uint32_t seen_ = 0;
+    uint32_t answer_kind_ = 0;
+    size_t answer_bytes_ = 0;
+    bool answer_continues_ = false;
 };
 
 } // namespace dv::agent

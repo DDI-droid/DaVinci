@@ -1,41 +1,84 @@
 #include <doctest/doctest.h>
+#include <linux/futex.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #include "agent/turns.hpp"
+#include "agent/turns_block.hpp"
 
 using namespace dv::agent;
 
 namespace {
 
 constexpr size_t kCapacity = size_t(1) << 20;
-enum : uint32_t { kAdd = 1, kDie = 2, kSlow = 3, kBig = 4 };
+enum : uint32_t { kAdd = 1, kDie = 2, kSlow = 3, kBig = 4, kHugeAnswer = 5, kRewriteSettings = 6, kSilent = 7, kFaultAndHang = 8 };
 constexpr uint64_t kDyingBehavior = 0xB0B;
 constexpr useconds_t kSlowUs = 20000;
+constexpr uint32_t kRogueSpinNs = 4000000000u;
+constexpr auto kShortDeadline = std::chrono::milliseconds(300);
 
-// A process that answers turns: adds one to each byte, dies when told, answers slowly when told.
+// The whole block as a rogue agent sees it: every field writable.
+Turns::Block* raw_block(int fd) {
+    struct stat st;
+    fstat(fd, &st);
+    return static_cast<Turns::Block*>(mmap(nullptr, size_t(st.st_size), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+}
+
+// Answers the call it saw without going through Turns: whatever header a rogue agent writes.
+void answer_raw(Turns::Block* b, uint32_t seen, uint64_t bytes) {
+    b->bytes = bytes;
+    b->continues = 0;
+    b->to_main.seq.store(seen, std::memory_order_seq_cst);
+    syscall(SYS_futex, reinterpret_cast<uint32_t*>(&b->to_main.seq), FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+}
+
+// A process that answers turns: adds one to each byte, dies, stalls or misbehaves when told.
 pid_t start_answering(int fd) {
     pid_t pid = fork();
     if (pid != 0) return pid;
-    // The test runner's crash handler is the parent's; this process dies plainly.
+    // Dies plainly and at once: no test runner crash handler, no core dump.
     signal(SIGABRT, SIG_DFL);
+    prctl(PR_SET_DUMPABLE, 0);
     auto t = Turns::map(fd, nullptr);
-    if (!t) _exit(3);
-    for (;;) {
+    Turns::Block* raw = raw_block(fd);
+    if (!t || raw == MAP_FAILED) _exit(3);
+    for (uint32_t seen = 1;; ++seen) {
         uint32_t kind = t->next();
         std::span<const std::byte> req = t->request();
         std::vector<std::byte> call(req.begin(), req.end());
-        if (kind == kDie) {
+        switch (kind) {
+        case kDie:
             t->set_running(kDyingBehavior);
             std::abort();
+        case kHugeAnswer:
+            answer_raw(raw, seen, uint64_t(kCapacity) * 8);
+            continue;
+        case kRewriteSettings:
+            raw->capacity = uint64_t(1) << 40;
+            raw->wait.spin_ns = kRogueSpinNs;
+            raw->wait.deadline_ns = UINT64_MAX;
+            usleep(kSlowUs);
+            break;
+        case kSilent: pause(); break;
+        case kFaultAndHang:
+            t->set_faulted(Faulted::Turn);
+            pause();
+            break;
+        case kSlow: usleep(kSlowUs); break;
+        default: break;
         }
-        if (kind == kSlow) usleep(kSlowUs);
         size_t n = kind == kBig ? t->capacity() : call.size();
         for (size_t i = 0; i < n; ++i) t->message()[i] = kind == kBig ? std::byte(i) : std::byte(uint8_t(call[i]) + 1);
         t->reply(kind, n);
@@ -74,6 +117,12 @@ void hand_turns(WaitSettings wait) {
     }
 }
 
+WaitSettings short_deadline() {
+    WaitSettings w;
+    w.deadline_ns = uint64_t(std::chrono::nanoseconds(kShortDeadline).count());
+    return w;
+}
+
 } // namespace
 
 TEST_CASE("turns: a step goes to the agent process and back, spinning first") { hand_turns(WaitSettings{}); }
@@ -106,4 +155,40 @@ TEST_CASE("turns: an agent process that dies during a turn never leaves the call
     CHECK(t->call(kDie, 0, [&] { return c.alive(); }) == Waited::Gone);
     CHECK(t->running() == kDyingBehavior);
     CHECK_FALSE(c.alive());
+}
+
+TEST_CASE("turns: an answer bigger than the block is refused, never read") {
+    auto t = Turns::create(kCapacity, WaitSettings{}, nullptr);
+    REQUIRE(t);
+    Child c(start_answering(t->fd()));
+    REQUIRE(add_one(*t, c, 1) == Waited::Answered);
+    CHECK(t->call(kHugeAnswer, 0, [&] { return c.alive(); }) == Waited::Broken);
+}
+
+TEST_CASE("turns: settings the agent overwrites in shared memory change nothing in the main process") {
+    auto t = Turns::create(kCapacity, short_deadline(), nullptr);
+    REQUIRE(t);
+    Child c(start_answering(t->fd()));
+    t->message()[0] = std::byte(1);
+    auto before = std::chrono::steady_clock::now();
+    REQUIRE(t->call(kRewriteSettings, 1, [&] { return c.alive(); }) == Waited::Answered);
+    CHECK(t->capacity() == kCapacity);
+    CHECK(t->message().size() == kCapacity);
+    // Not the rogue 4 s spin, and the main process's own deadline still holds.
+    REQUIRE(add_one(*t, c, 2) == Waited::Answered);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(2));
+    before = std::chrono::steady_clock::now();
+    CHECK(t->call(kSilent, 0, [&] { return c.alive(); }) == Waited::Overdue);
+    CHECK(std::chrono::steady_clock::now() - before < kShortDeadline * 10);
+}
+
+TEST_CASE("turns: a fault the agent records ends the wait at once, even while its process is still alive") {
+    auto t = Turns::create(kCapacity, WaitSettings{}, nullptr);
+    REQUIRE(t);
+    Child c(start_answering(t->fd()));
+    auto before = std::chrono::steady_clock::now();
+    CHECK(t->call(kFaultAndHang, 0, [&] { return c.alive(); }) == Waited::Gone);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::milliseconds(500));
+    CHECK(c.alive());
+    CHECK(t->faulted() == Faulted::Turn);
 }

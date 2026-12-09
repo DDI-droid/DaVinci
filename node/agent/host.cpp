@@ -24,7 +24,7 @@ constexpr uint64_t kNsPerMs = 1000000;
 
 int open_pidfd(pid_t pid) { return int(syscall(SYS_pidfd_open, pid, 0)); }
 
-std::string describe(int status) {
+std::string exit_text(int status) {
     char buf[128];
     if (WIFSIGNALED(status)) std::snprintf(buf, sizeof(buf), "killed by signal %d (%s)", WTERMSIG(status), strsignal(WTERMSIG(status)));
     else if (WIFEXITED(status)) std::snprintf(buf, sizeof(buf), "exited with status %d", WEXITSTATUS(status));
@@ -164,7 +164,7 @@ void Host::poll() {
             state_ = AgentState::Attached;
             if (on_loaded) on_loaded(now_->loaded);
         }
-        if (!open || !now_->alive()) ended(false, false);
+        if (!open || !now_->alive()) ended(false, Waited::Gone);
     }
     if (next_) {
         bool open = next_->pump();
@@ -211,6 +211,12 @@ void Host::session_changed() {
     if (on_session) on_session(session_);
 }
 
+std::string Host::describe(Waited why, int status) const {
+    if (why == Waited::Overdue) return "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended";
+    if (why == Waited::Broken) return "broke the turn protocol and was ended";
+    return exit_text(status);
+}
+
 // A new running process: the one it replaces is killed, and compiles held for it go out.
 void Host::become_running(std::unique_ptr<Process> p) {
     now_ = std::move(p);
@@ -243,7 +249,7 @@ Waited Host::call(uint32_t kind, size_t bytes) {
             if (w == Waited::Answered) whole_answer_.insert(whole_answer_.end(), part.begin(), part.end());
         }
     }
-    if (w != Waited::Answered) w = ended(true, w == Waited::Overdue) ? Waited::Overdue : Waited::Gone;
+    if (w != Waited::Answered) w = ended(true, w);
     return w;
 }
 
@@ -265,16 +271,16 @@ void Host::retire() {
 }
 
 // Snippets in flight when a process dies may have killed it, so they fail rather than go again. True when overdue.
-bool Host::ended(bool in_turn, bool overdue) {
+Waited Host::ended(bool in_turn, Waited why) {
     Crash c;
     c.in_turn = in_turn;
     c.running = now_->turns->running();
     Clock::time_point started = now_->started;
     c.status = now_->end();
     // A process that died of its own signal crashed, even if the deadline came while it was still dying.
-    c.overdue = overdue && WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL;
-    c.what = c.overdue ? "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended"
-                       : describe(c.status);
+    if (why == Waited::Overdue && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Waited::Gone;
+    c.overdue = why == Waited::Overdue;
+    c.what = describe(why, c.status);
     now_.reset();
     for (const Pending& p : sent_)
         if (on_compiled) on_compiled(CompileResult{p.id, false, "the agent process ended before this compiled: " + c.what + "\n"});
@@ -284,12 +290,12 @@ bool Host::ended(bool in_turn, bool overdue) {
     if (on_crash) on_crash(c);
     if (next_) {
         become_running(std::move(next_));
-        return c.overdue;
+        return why;
     }
     restart_at_ = Clock::now() + restart_delay();
     ++crashes_in_a_row_;
     state_ = AgentState::Waiting;
-    return c.overdue;
+    return why;
 }
 
 void Host::successor_ended() {
@@ -297,7 +303,7 @@ void Host::successor_ended() {
     c.successor = true;
     c.running = next_->turns->running();
     c.status = next_->end();
-    c.what = describe(c.status);
+    c.what = exit_text(c.status);
     next_.reset();
     retiring_ = false;
     send_held();

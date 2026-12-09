@@ -114,7 +114,8 @@ private:
     void read(Process& p, bool& ready, LoadResult& loaded);
     void become_running(std::unique_ptr<Process> p);
     Waited turn(Process& p, uint32_t kind, size_t bytes);
-    bool ended(bool in_turn, bool overdue);
+    Waited ended(bool in_turn, Waited why);
+    std::string describe(Waited why, int status) const;
     void successor_ended();
     void blame(const Crash& c);
     void notice(std::string text);
