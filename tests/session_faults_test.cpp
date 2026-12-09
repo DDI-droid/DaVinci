@@ -31,6 +31,7 @@ void send_hello(sync::Link& l, uint64_t key) {
     f.w.u64(0);
     f.w.u64(0);
     f.w.u64(0);
+    f.w.u64(0);
     f.end();
     l.send(f.w.buf().data(), f.w.size());
 }
@@ -781,4 +782,123 @@ TEST_CASE("timing: live intervals follow the root's step rate on both ends") {
     LiveSync ls;
     ls.rate_hz = 15;
     CHECK(live_gap(ls, steps_per_second(rig.ip(0))) == 2);
+}
+
+TEST_CASE("faults: an iPad back from a crash keeps what it wrote since, though the node holds newer writes of its own from before the crash") {
+    TempDir dir;
+    Rig rig(0, Timing{60, 12, 4});
+    std::string world_dir = dir.path + "/w", storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    save::Config cfg;
+    cfg.sync_every = 1u << 30;
+    cfg.snapshot_every = 1u << 30;
+    auto saver = std::make_unique<save::Saver>(rig.ip(0), world_dir, 1, cfg);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, ss::Note{1, 1});
+    rig.run(40);
+    saver->flush();
+    rig.cl(0).flush_storage();
+    std::filesystem::copy(world_dir, dir.path + "/w0", std::filesystem::copy_options::recursive);
+    std::filesystem::copy(storage, dir.path + "/c0", std::filesystem::copy_options::recursive);
+    rig.ip(0).set(e, ss::Note{2, 1});
+    rig.run(20);
+    rig.ip(0).set(e, ss::Note{5, 1});
+    rig.run(20);
+    REQUIRE(rig.node->get<ss::Note>(e)->size == 5);
+    rig.cl(0).disconnect();
+    saver.reset();
+    rig.ipads[0].client.reset();
+    rig.ipads[0].world.reset();
+    save::Loaded l = save::load(dir.path + "/w0", size_t(1) << 30);
+    REQUIRE(l.world);
+    rig.ipads[0].world = std::move(l.world);
+    REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 1);
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, dir.path + "/c0");
+    auto saver2 = std::make_unique<save::Saver>(rig.ip(0), dir.path + "/w0", 1, cfg);
+    rig.ip(0).set(e, ss::Note{3, 1});
+    rig.ip(0).step();
+    rig.connect(0);
+    rig.run(80);
+    CHECK(rig.ip(0).get<ss::Note>(e)->size == 3);
+    CHECK(rig.node->get<ss::Note>(e)->size == 3);
+}
+
+TEST_CASE("visibility: a hidden element kept as the placement of an iPad's own element goes once that element moves out from under it") {
+    Rig rig(1);
+    Id a = rig.node->create();
+    rig.node->set(a, ss::Note{1, 1});
+    rig.run(6);
+    REQUIRE(rig.ip(0).alive(a));
+    Id c = rig.ip(0).create(a);
+    rig.ip(0).set(c, ss::Note{2, 2});
+    rig.run(6);
+    rig.node->set(a, Audience{sorted_list(*rig.node, {rig.viewer(0).v}), AudienceMode::Except});
+    rig.run(10);
+    REQUIRE(rig.ip(0).alive(a));
+    CHECK(!rig.ip(0).has<ss::Note>(a));
+    rig.ip(0).set_parent(c, Id{});
+    rig.run(10);
+    CHECK(!rig.ip(0).alive(a));
+    CHECK(rig.ip(0).alive(c));
+}
+
+TEST_CASE("faults: an iPad whose world belongs to another board is turned away with the reason, by its session file or its world alone") {
+    TempDir dir;
+    Rig rig(0);
+    std::string storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, ss::Note{1, 1});
+    rig.run(10);
+    REQUIRE(rig.cl(0).board() == 42);
+    rig.cl(0).flush_storage();
+    rig.cl(0).disconnect();
+    auto other = test_world(0, size_t(1) << 30);
+    Server elsewhere(*other, 99, rig.timing);
+    register_types(*other);
+    std::vector<std::string> errors;
+    rig.ip(0).on_error = [&](const std::string& m) { errors.push_back(m); };
+    for (bool session_file : {true, false}) {
+        if (!session_file) {
+            rig.ipads[0].client.reset();
+            std::filesystem::remove_all(storage);
+            rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, storage);
+            REQUIRE(rig.cl(0).board() == 42);
+        }
+        auto [a, b] = loop_pair();
+        elsewhere.attach(std::move(a));
+        rig.cl(0).connect(std::move(b));
+        for (int i = 0; i < 10; ++i) {
+            other->step();
+            rig.ip(0).step();
+        }
+        CHECK(rig.cl(0).refused());
+        CHECK(!rig.cl(0).joined());
+        CHECK(!other->alive(e));
+    }
+    auto about_board = std::count_if(errors.begin(), errors.end(), [](const std::string& m) { return m.find("serves board 63; start that board fresh") != std::string::npos; });
+    CHECK(about_board == 2);
+}
+
+TEST_CASE("visibility: an element holding an iPad's own element, moved under one hidden from it, brings that ancestor as a placement") {
+    Rig rig(1);
+    Id hidden = rig.node->create();
+    rig.node->set(hidden, ss::Note{1, 1});
+    rig.node->set(hidden, Audience{sorted_list(*rig.node, {rig.viewer(0).v}), AudienceMode::Except});
+    Id mid = rig.node->create();
+    rig.node->set(mid, ss::Note{2, 2});
+    rig.run(6);
+    REQUIRE(!rig.ip(0).alive(hidden));
+    REQUIRE(rig.ip(0).alive(mid));
+    Id mine = rig.ip(0).create(mid);
+    rig.ip(0).set(mine, ss::Note{3, 3});
+    rig.run(6);
+    rig.node->set_parent(mid, hidden);
+    rig.run(10);
+    REQUIRE(rig.ip(0).alive(hidden));
+    CHECK(!rig.ip(0).has<ss::Note>(hidden));
+    CHECK(rig.ip(0).parent(mid) == hidden);
+    CHECK(rig.ip(0).parent(mine) == mid);
 }

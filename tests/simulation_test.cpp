@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <random>
@@ -55,6 +56,10 @@ struct Sim {
         int online_since = -1, pen_from = -1, pen_last = -1, fast_since = 0;
         std::set<uint64_t> requests;
         std::map<uint32_t, int> decided;
+        // How many of each element's writes its world had published, and the last checkpoint holds.
+        std::map<uint64_t, size_t> published, saved;
+        // Elements of its last big step, deleted whole by the next.
+        std::vector<Id> bulk;
     };
 
     uint64_t seed;
@@ -78,6 +83,12 @@ struct Sim {
     // The session layer runs by default; requests, takes and moves (rebuilt in stage 2) only with DV_SIM_OWNERSHIP=1.
     bool ownership_on = env_or("DV_SIM_OWNERSHIP", 0) != 0;
     uint32_t next_value = 1;
+    // Each element's Note values in the order written (unique, so the final value names the write that won), and the oldest it may be.
+    std::map<uint64_t, std::vector<uint32_t>> written;
+    std::map<uint64_t, size_t> oldest, node_published, node_saved;
+    std::set<uint64_t> may_vanish, unchecked;
+    bool lockstep = true;
+    static constexpr int kQuietTicks = 160, kSettleBy = 120;
 
     explicit Sim(uint64_t s) : seed(s), rng(s) {
         t.state_ticks = 3;
@@ -88,8 +99,12 @@ struct Sim {
         t.chunk_bytes = 8 << 10;
         t.range_bytes = 4 << 10;
         t.pull_wait = 6;
+        t.hold_limit = 60;
         t.catch_up_steps = 120 + rng() % 400;
         start_node(nullptr);
+        Id root = node->create();
+        node->set(root, Root{});
+        node->set(root, StepRate{60});
         int n = 2 + int(rng() % 2);
         for (int i = 0; i < n; ++i) add_pad();
     }
@@ -132,6 +147,54 @@ struct Sim {
         if (failure.empty()) failure = why;
     }
 
+    // An owner's Note write the oracle follows; elements the node may drop on a crash and pens are left out.
+    void write_note(World& w, Id e) {
+        uint32_t v = next_value++;
+        w.set(e, ss::Note{float(v), 0});
+        if (ownership_on || pens.count(e.v) || unchecked.count(e.v) || (bound_on<save::NotSaved>(w) && w.has<save::NotSaved>(e))) return;
+        auto& list = written[e.v];
+        list.push_back(v);
+        oldest[e.v] = list.size() - 1;
+    }
+
+    void forget_writes(Id e) {
+        written.erase(e.v);
+        oldest.erase(e.v);
+    }
+
+    // An id no copy anywhere still holds may be given out again after crashes; its history starts over.
+    Id created(Id e) {
+        forget_writes(e);
+        may_vanish.erase(e.v);
+        unchecked.erase(e.v);
+        return e;
+    }
+
+    // After its owner lost what it had not saved, an element may hold any write since the last save, or vanish if made after it.
+    void lose_unsaved(uint16_t device, const std::map<uint64_t, size_t>* saved) {
+        for (auto& [v, list] : written) {
+            if (Id(v).device() != device) continue;
+            if (saved && saved->count(v)) {
+                oldest[v] = std::min(oldest[v], saved->at(v));
+                continue;
+            }
+            oldest[v] = 0;
+            may_vanish.insert(v);
+        }
+    }
+
+    // Which write of each of device's elements a world holds now.
+    std::map<uint64_t, size_t> held_writes(World& w, uint16_t device) {
+        std::map<uint64_t, size_t> out;
+        if (!bound_on<ss::Note>(w)) return out;
+        for (auto& [v, list] : written) {
+            const ss::Note* n = Id(v).device() == device && w.alive(Id(v)) ? w.get<ss::Note>(Id(v)) : nullptr;
+            auto it = n ? std::find(list.begin(), list.end(), uint32_t(n->size)) : list.end();
+            if (it != list.end()) out[v] = size_t(it - list.begin());
+        }
+        return out;
+    }
+
     void add_pad() {
         Pad p;
         p.key = 7000 + pads.size();
@@ -162,11 +225,13 @@ struct Sim {
     void fresh_world(size_t i) {
         Pad& p = pads[i];
         if (p.w) lose_payloads(*p.w, int(i), "");
+        if (p.c && p.c->device() != kNodeDevice) lose_unsaved(p.c->device(), nullptr);
         p.c.reset();
         p.saver.reset();
         std::filesystem::remove_all(p.storage);
         std::filesystem::remove_all(p.world_dir);
         p.has_checkpoint = false;
+        p.bulk.clear();
         open_pad(i, World::create(0, size_t(1) << 30));
     }
 
@@ -194,90 +259,260 @@ struct Sim {
         return t != kNoType && !unbound(t);
     }
 
-    std::vector<Id> elements(World& w, bool with_note) {
+    template <class T> std::vector<Id> with(World& w) {
         std::vector<Id> out;
-        w.query<const ss::Note>().each([&](Id id, const ss::Note&) { out.push_back(id); });
-        if (!with_note) w.query<const ss::Outline>().each([&](Id id, const ss::Outline&) { out.push_back(id); });
+        if (!bound_on<T>(w)) return out;
+        w.query<const T>().each([&](Id id, const T&) {
+            if (!is_override(w, id)) out.push_back(id);
+        });
         return out;
     }
 
-    void pad_op(size_t i) {
+    std::vector<Id> elements(World& w, bool with_note) {
+        std::vector<Id> out = with<ss::Note>(w);
+        if (!with_note) {
+            std::vector<Id> outlines = with<ss::Outline>(w);
+            out.insert(out.end(), outlines.begin(), outlines.end());
+        }
+        return out;
+    }
+
+    bool is_override(World& w, Id id) { return &w == node.get() && node->has<OverrideOf>(id); }
+
+    Id any_of(const std::vector<Id>& ids) { return ids.empty() ? Id{} : ids[size_t(pick(int(ids.size())))]; }
+
+    // An element this world owns that no pen streams, or none.
+    Id own_still(World& w, const std::vector<Id>& ids) {
+        Id e = any_of(ids);
+        return e && w.owns(e) && !pens.count(e.v) ? e : Id{};
+    }
+
+    // Fresh bytes, or grow_from's bytes with more after them, so the receiver may take only the new part.
+    Hash128 new_payload(World& w, Hash128 grow_from) {
+        constexpr size_t kGrowLimit = size_t(1) << 20;
+        std::vector<uint32_t> data;
+        const auto* old = grow_from ? w.payloads().get(grow_from) : nullptr;
+        if (old && old->size() < kGrowLimit && chance(50)) {
+            data.resize(old->size() / 4);
+            std::memcpy(data.data(), old->data(), data.size() * 4);
+        }
+        size_t more = size_t(4 << 10) + size_t(pick(32 << 10));
+        for (size_t k = 0; k < more; ++k) data.push_back(uint32_t(rng()));
+        return w.payloads().put(data.data(), data.size() * 4, w.step_number());
+    }
+
+    // A parent for e that is neither e nor under it, or the board itself.
+    Id new_parent(World& w, Id e, const std::vector<Id>& ids) {
+        Id p = chance(30) ? Id{} : any_of(ids);
+        for (Id a = p; a; a = w.parent(a))
+            if (a == e || pens.count(a.v)) return Id{};
+        return p;
+    }
+
+    void request(size_t i, Id e) {
+        uint32_t v = next_value++;
+        uint64_t req = pads[i].w->set(e, ss::Note{float(v), v});
+        if (req) pads[i].requests.insert(req);
+        request_from[v] = pads[i].c->device();
+        note("pad" + std::to_string(i) + " request " + std::to_string(req) + " on " + std::to_string(e.v) + " value " + std::to_string(v));
+    }
+
+    void move_or_take(World& w, const std::string& who, Id e) {
+        if (!e || pens.count(e.v)) return;
+        if (w.owns(e) && !pads.empty()) {
+            uint16_t to = pads[size_t(pick(int(pads.size())))].c->device();
+            if (to && to != w.device()) w.move_to(e, to);
+            note(who + " move " + std::to_string(e.v));
+        } else if (!w.owns(e)) {
+            w.take(e);
+            note(who + " take " + std::to_string(e.v));
+        }
+    }
+
+    void change_outline(World& w, const std::string& who) {
+        Id e = own_still(w, with<ss::Outline>(w));
+        if (!e) return;
+        w.set(e, ss::Outline{new_payload(w, w.get<ss::Outline>(e)->points)});
+        note(who + " outline " + std::to_string(e.v));
+    }
+
+    void reparent(World& w, const std::string& who, const std::vector<Id>& ids) {
+        Id e = own_still(w, ids);
+        if (!e) return;
+        Id p = new_parent(w, e, ids);
+        if (p == w.parent(e)) return;
+        w.set_parent(e, p);
+        note(who + " reparent " + std::to_string(e.v) + " under " + std::to_string(p.v));
+    }
+
+    void remove_outline(World& w, const std::string& who) {
+        Id e = own_still(w, with<ss::Outline>(w));
+        if (!e) return;
+        w.remove<ss::Outline>(e);
+        note(who + " remove outline " + std::to_string(e.v));
+    }
+
+    void remove_note(World& w, const std::string& who, const std::vector<Id>& ids) {
+        Id e = own_still(w, ids);
+        if (!e) return;
+        unchecked.insert(e.v);
+        forget_writes(e);
+        w.remove<ss::Note>(e);
+        note(who + " remove note " + std::to_string(e.v));
+    }
+
+    // More writes in one step than a link may hold unsent, then as many deletes.
+    void big_step(size_t i) {
         Pad& p = pads[i];
         World& w = *p.w;
+        std::string who = "pad" + std::to_string(i);
+        if (!bound_on<ss::Path>(w)) return;
+        if (!p.bulk.empty()) {
+            for (Id e : p.bulk)
+                if (w.alive(e) && w.owns(e) && w.kids(e).empty()) {
+                    w.destroy(e);
+                    may_vanish.insert(e.v);
+                }
+            p.bulk.clear();
+            note(who + " big delete");
+            return;
+        }
+        int n = 30 + pick(50);
+        for (int k = 0; k < n; ++k) {
+            ss::Path path{1024, {}};
+            for (float& f : path.pts) f = float(rng() % 100000);
+            Id e = created(w.create());
+            w.set(e, path);
+            p.bulk.push_back(e);
+        }
+        p.fast_since = tick;
+        note(who + " big step " + std::to_string(n));
+    }
+
+    Id viewer_of_any_pad() {
+        uint16_t d = pads[size_t(pick(int(pads.size())))].c->device();
+        return d == kNodeDevice ? Id{} : server->viewer_of(d);
+    }
+
+    void audience(Id e) {
+        if (!e) return;
+        if (node->has<Audience>(e) && chance(50)) {
+            node->remove<Audience>(e);
+            note("node audience off " + std::to_string(e.v));
+            return;
+        }
+        Id viewer = viewer_of_any_pad();
+        if (!viewer) return;
+        bool only = chance(50);
+        node->set(e, Audience{sorted_list(*node, {viewer.v}), only ? AudienceMode::Only : AudienceMode::Except});
+        note("node audience " + std::string(only ? "only " : "except ") + std::to_string(viewer.v) + " on " + std::to_string(e.v));
+    }
+
+    // One viewer's own value for a node element, made, changed or ended.
+    void override_value(Id e) {
+        if (!e) return;
+        Id viewer = viewer_of_any_pad();
+        if (!viewer) return;
+        Id existing;
+        node->query<const OverrideOf>().each([&](Id o, const OverrideOf& of) {
+            if (of.target == e && of.viewer == viewer) existing = o;
+        });
+        if (existing && chance(40)) {
+            node->destroy(existing);
+            note("node override ends " + std::to_string(existing.v));
+            return;
+        }
+        Id o = existing ? existing : created(node->create());
+        node->set(o, OverrideOf{e, viewer});
+        node->set(o, ss::Note{float(next_value++), 0});
+        note("node override " + std::to_string(o.v) + " of " + std::to_string(e.v) + " for " + std::to_string(viewer.v));
+    }
+
+    void step_rate() {
+        Id r = root(*node);
+        if (!r) return;
+        float hz = float(30 << pick(3));
+        node->set(r, StepRate{hz});
+        note("node step rate " + std::to_string(int(hz)));
+    }
+
+    void pad_op(size_t i) {
+        World& w = *pads[i].w;
         if (!bound_on<ss::Note>(w)) return;
         std::vector<Id> all = elements(w, true);
+        std::string who = "pad" + std::to_string(i);
         int op = pick(100);
-        if (op < 25) {
-            Id parent = !all.empty() && chance(30) ? all[size_t(pick(int(all.size())))] : Id{};
+        if (op < 22) {
+            Id parent = chance(30) ? any_of(all) : Id{};
             if (parent && pens.count(parent.v)) parent = Id{};
-            Id e = w.create(parent);
-            w.set(e, ss::Note{float(pick(1000)), 0});
+            Id e = created(w.create(parent));
             if (chance(15) && bound_on<save::NotSaved>(w)) w.add<save::NotSaved>(e);
-            note("pad" + std::to_string(i) + " create " + std::to_string(e.v));
-        } else if (op < 50 && !all.empty()) {
-            Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v)) return;
-            if (w.owns(e)) {
-                w.set(e, ss::Note{float(pick(1000)), 0});
-            } else if (ownership_on) {
-                uint32_t v = next_value++;
-                uint64_t req = w.set(e, ss::Note{float(v), v});
-                if (req) p.requests.insert(req);
-                request_from[v] = p.c->device();
-                note("pad" + std::to_string(i) + " request " + std::to_string(req) + " on " + std::to_string(e.v) + " value " + std::to_string(v));
-            }
-        } else if (op < 62 && !all.empty()) {
-            Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v) || !w.owns(e) || !w.kids(e).empty()) return;
+            write_note(w, e);
+            note(who + " create " + std::to_string(e.v));
+        } else if (op < 42) {
+            Id e = any_of(all);
+            if (!e || pens.count(e.v)) return;
+            if (w.owns(e)) write_note(w, e);
+            else if (ownership_on) request(i, e);
+        } else if (op < 52) {
+            Id e = own_still(w, all);
+            if (!e || !w.kids(e).empty()) return;
             w.destroy(e);
-            note("pad" + std::to_string(i) + " delete " + std::to_string(e.v));
-        } else if (op < 68 && !all.empty()) {
-            Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v) || !ownership_on) return;
-            if (w.owns(e) && pads.size() > 1) {
-                uint16_t to = pads[size_t(pick(int(pads.size())))].c->device();
-                if (to && to != w.device()) w.move_to(e, to);
-                note("pad" + std::to_string(i) + " move " + std::to_string(e.v));
-            } else if (!w.owns(e)) {
-                w.take(e);
-                note("pad" + std::to_string(i) + " take " + std::to_string(e.v));
-            }
-        } else if (op < 71 && bound_on<ss::Outline>(w)) {
-            std::vector<uint32_t> data(size_t(16 << 10) + size_t(pick(64 << 10)));
-            for (size_t k = 0; k < data.size(); ++k) data[k] = uint32_t(rng());
-            Hash128 h = w.payloads().put(data.data(), data.size() * 4, w.step_number());
-            Id e = w.create();
-            w.set(e, ss::Outline{h});
-            note("pad" + std::to_string(i) + " payload " + std::to_string(e.v));
+            may_vanish.insert(e.v);
+            note(who + " delete " + std::to_string(e.v));
+        } else if (op < 58) {
+            if (ownership_on) move_or_take(w, who, any_of(all));
+        } else if (op < 62) {
+            if (!bound_on<ss::Outline>(w)) return;
+            Id e = created(w.create());
+            w.set(e, ss::Outline{new_payload(w, {})});
+            note(who + " payload " + std::to_string(e.v));
+        } else if (op < 67) {
+            change_outline(w, who);
+        } else if (op < 71) {
+            reparent(w, who, all);
+        } else if (op < 74) {
+            remove_outline(w, who);
+        } else if (op < 75) {
+            remove_note(w, who, all);
+        } else if (op < 76 && chance(25)) {
+            big_step(i);
         }
     }
 
     void node_op() {
         std::vector<Id> all = elements(*node, true);
         int op = pick(100);
-        if (op < 30) {
-            Id e = node->create();
-            node->set(e, ss::Note{float(pick(1000)), 0});
+        if (op < 25) {
+            Id e = created(node->create());
+            write_note(*node, e);
             note("node create " + std::to_string(e.v));
-        } else if (op < 55 && !all.empty()) {
-            Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v)) return;
-            if (node->owns(e)) node->set(e, ss::Note{float(pick(1000)), 0});
-        } else if (op < 65 && !all.empty()) {
-            Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v) || !node->owns(e) || !node->kids(e).empty()) return;
+        } else if (op < 45) {
+            if (Id e = own_still(*node, all)) write_note(*node, e);
+        } else if (op < 55) {
+            Id e = own_still(*node, all);
+            if (!e || !node->kids(e).empty()) return;
             node->destroy(e);
+            may_vanish.insert(e.v);
             note("node delete " + std::to_string(e.v));
-        } else if (op < 70 && !all.empty()) {
-            Id e = all[size_t(pick(int(all.size())))];
-            if (pens.count(e.v) || !ownership_on) return;
-            if (!node->owns(e)) {
-                node->take(e);
-                note("node take " + std::to_string(e.v));
-            } else if (!pads.empty()) {
-                node->move_to(e, pads[size_t(pick(int(pads.size())))].c->device());
-                note("node move " + std::to_string(e.v));
-            }
+        } else if (op < 60) {
+            if (ownership_on) move_or_take(*node, "node", any_of(all));
+        } else if (op < 64) {
+            Id e = created(node->create());
+            node->set(e, ss::Outline{new_payload(*node, {})});
+            note("node payload " + std::to_string(e.v));
+        } else if (op < 67) {
+            change_outline(*node, "node");
+        } else if (op < 70) {
+            reparent(*node, "node", all);
+        } else if (op < 73) {
+            audience(own_still(*node, all));
+        } else if (op < 76) {
+            override_value(own_still(*node, all));
+        } else if (op < 77) {
+            step_rate();
+        } else if (op < 79) {
+            remove_outline(*node, "node");
         }
     }
 
@@ -292,6 +527,7 @@ struct Sim {
         replace_dir(dir.path + "/node", dir.path + "/node_ckpt");
         node_checkpoint = true;
         node_durable = node->durable_step();
+        node_saved = node_published;
         final_deletes.insert(recent_deletes.begin(), recent_deletes.end());
         recent_deletes.clear();
     }
@@ -300,6 +536,7 @@ struct Sim {
         if (!node_checkpoint) return;
         note("node crash");
         lose_payloads(*node, -1, dir.path + "/node_ckpt");
+        lose_unsaved(kNodeDevice, &node_saved);
         for (size_t i = 0; i < pads.size(); ++i)
             if (pads[i].wire) pads[i].wire->cut();
         saver.reset();
@@ -310,6 +547,7 @@ struct Sim {
         save::Loaded l = save::load(dir.path + "/node", size_t(1) << 30);
         if (!l.world) return fail("the node's checkpoint did not load: " + l.error);
         start_node(std::move(l.world));
+        node_published = held_writes(*node, kNodeDevice);
         keep_node_disk();
         node_decided.clear();
         for (size_t i = 0; i < pads.size(); ++i) pads[i].online_since = -1;
@@ -331,6 +569,7 @@ struct Sim {
         std::filesystem::copy(p.world_dir, p.checkpoint + "/w", std::filesystem::copy_options::recursive);
         if (std::filesystem::exists(p.storage)) std::filesystem::copy(p.storage, p.checkpoint + "/c", std::filesystem::copy_options::recursive);
         p.has_checkpoint = true;
+        p.saved = p.published;
         note("pad" + std::to_string(i) + " checkpoint");
     }
 
@@ -338,13 +577,21 @@ struct Sim {
     void lose_payloads(World& w, int pad, const std::string& kept) {
         std::vector<std::byte> bytes;
         auto on_disk = [&](const std::string& d, Hash128 h) { return !d.empty() && save::payload_reader(d)(h, bytes); };
-        w.query<const ss::Outline>().each([&](Id, const ss::Outline& o) {
-            Hash128 h = o.points;
+        std::set<std::pair<uint64_t, uint64_t>> named;
+        auto names = [&](World& x) {
+            if (bound_on<ss::Outline>(x)) x.query<const ss::Outline>().each([&](Id, const ss::Outline& o) { named.insert({o.points.lo, o.points.hi}); });
+        };
+        names(w);
+        if (node) names(*node);
+        for (auto& q : pads)
+            if (q.w) names(*q.w);
+        for (auto [lo, hi] : named) {
+            Hash128 h{lo, hi};
             bool safe = on_disk(kept, h) || (pad >= 0 && (node->payloads().get(h) || on_disk(dir.path + "/node", h)));
             for (size_t k = 0; k < pads.size() && !safe; ++k)
                 safe = int(k) != pad && (pads[k].w->payloads().get(h) || on_disk(pads[k].world_dir, h));
-            if (!safe) lost_payloads.insert({h.lo, h.hi});
-        });
+            if (!safe) lost_payloads.insert({lo, hi});
+        }
     }
 
     void pad_crash(size_t i) {
@@ -352,6 +599,7 @@ struct Sim {
         if (!p.has_checkpoint) return;
         note("pad" + std::to_string(i) + " crash");
         lose_payloads(*p.w, int(i), p.checkpoint + "/w");
+        if (p.c->device() != kNodeDevice) lose_unsaved(p.c->device(), &p.saved);
         disconnect(i);
         p.c.reset();
         p.saver.reset();
@@ -362,6 +610,7 @@ struct Sim {
         save::Loaded l = save::load(p.world_dir, size_t(1) << 30);
         if (!l.world) return fail("pad checkpoint did not load: " + l.error);
         open_pad(i, std::move(l.world));
+        p.published = held_writes(*p.w, p.w->device());
         save::Config cfg;
         cfg.sync_every = 1u << 30;
         cfg.snapshot_every = 1u << 30;
@@ -374,7 +623,7 @@ struct Sim {
         Pad& p = pads[i];
         if (!joined(i) || !bound_on<ss::Note>(*p.w) || !bound_on<LiveSync>(*p.w)) return;
         if (!p.pen || !p.w->alive(p.pen) || !p.w->owns(p.pen)) {
-            p.pen = p.w->create();
+            p.pen = created(p.w->create());
             p.w->set(p.pen, ss::Note{0, 0});
             TypeId note_type = p.w->type<ss::Note>();
             live_sync(*p.w, p.pen, 60, 0, std::span<const TypeId>(&note_type, 1));
@@ -403,22 +652,33 @@ struct Sim {
         watched = now;
     }
 
+    // Each pad draws what it holds, as its renderer would: a payload not here is asked for.
+    void draw() {
+        for (auto& p : pads)
+            if (bound_on<ss::Outline>(*p.w)) p.w->query<const ss::Outline>().each([&](Id, const ss::Outline& o) { p.w->payloads().fetch(o.points); });
+    }
+
+    // Out of lockstep, a pad now and then skips a tick or steps twice, as iPads do against the board.
     void step_all() {
+        draw();
         for (auto& p : pads)
             if (p.wire) p.wire->tick();
         node->step();
+        node_published = held_writes(*node, kNodeDevice);
         if (node->durable_step() != node_durable) keep_node_disk();
         for (auto& p : pads) {
             if (p.wire) p.wire->tick();
-            p.w->step();
+            int steps = lockstep ? 1 : chance(10) ? 0 : chance(10) ? 2 : 1;
+            for (int k = 0; k < steps; ++k) p.w->step();
             p.c->flush_storage();
+            if (steps && p.c->device() != kNodeDevice) p.published = held_writes(*p.w, p.c->device());
         }
         watch();
         ++tick;
         if (beat) beat->store(tick);
     }
 
-    // While a pad's link is up and fast enough, its live pen reaches the node within a few ticks, payloads or not.
+    // While a pad's link is up and fast enough, its live pen reaches the node within a few ticks, payloads or not; a big step's writes go first.
     void check_live() {
         for (size_t i = 0; i < pads.size(); ++i) {
             Pad& p = pads[i];
@@ -431,6 +691,7 @@ struct Sim {
     }
 
     void chaos(int ticks) {
+        lockstep = false;
         for (int k = 0; k < ticks && failure.empty(); ++k) {
             for (size_t i = 0; i < pads.size(); ++i) {
                 if (chance(40)) pad_op(i);
@@ -465,17 +726,20 @@ struct Sim {
         }
     }
 
+    // With every link up and fast, the board settles within kSettleBy ticks and stays settled.
     void quiet() {
         note("quiet");
+        lockstep = true;
         for (size_t i = 0; i < pads.size(); ++i) {
             if (pads[i].online_since < 0 || !pads[i].wire || !pads[i].wire->up) connect(i);
             pads[i].wire->rate = SIZE_MAX;
         }
-        for (int k = 0; k < 160 && failure.empty(); ++k) {
+        for (int k = 0; k < kQuietTicks && failure.empty(); ++k) {
+            if (k == kSettleBy) check_state("within " + std::to_string(kSettleBy) + " quiet ticks: ");
             if (k % 20 == 10) node_checkpoint_now();
             step_all();
         }
-        check_state();
+        check_state("");
     }
 
     std::string describe(World& w, Id id) {
@@ -494,19 +758,131 @@ struct Sim {
         return s;
     }
 
-    // The node's own records stay on the node.
+    // The node's own records and per-viewer values stay on the node.
     bool comparable(Id id) {
+        if (node->has<OverrideOf>(id)) return false;
         for (Id a = id; a; a = node->parent(a))
             if (node->has<PendingRequest>(a) || node->has<HeldDecision>(a)) return false;
         return true;
     }
 
-    void check_state() {
+    bool audience_allows(const Audience& au, Id viewer) {
+        if (au.mode == AudienceMode::Everyone) return true;
+        bool listed = false;
+        if (const auto* bytes = node->payloads().fetch(au.viewers))
+            for (size_t k = 0; k + 8 <= bytes->size(); k += 8) {
+                uint64_t v;
+                std::memcpy(&v, bytes->data() + k, 8);
+                listed = listed || v == viewer.v;
+            }
+        return au.mode == AudienceMode::Only ? listed : !listed;
+    }
+
+    bool visible_to(Id id, Id viewer) {
+        for (Id a = id; a; a = node->parent(a)) {
+            if (!comparable(a)) return false;
+            if (const Audience* au = node->get<Audience>(a); au && !audience_allows(*au, viewer)) return false;
+        }
+        return true;
+    }
+
+    enum class Seen { Own, Shown, Anchor, Hidden };
+
+    // How a pad should hold each node element: its own whole, a visible one with its override, an ancestor of its own as a placement.
+    std::map<uint64_t, Seen> expected_view(uint16_t device, Id viewer) {
+        std::map<uint64_t, Seen> out;
+        std::set<uint64_t> anchors;
+        each_node_element([&](Id id) {
+            if (node->owner(id) != device) return;
+            for (Id a = node->parent(id); a; a = node->parent(a)) anchors.insert(a.v);
+        });
+        each_node_element([&](Id id) {
+            if (!comparable(id)) return;
+            if (node->owner(id) == device) out[id.v] = Seen::Own;
+            else if (visible_to(id, viewer)) out[id.v] = Seen::Shown;
+            else out[id.v] = anchors.count(id.v) ? Seen::Anchor : Seen::Hidden;
+        });
+        return out;
+    }
+
+    template <class F> void each_node_element(F&& f) {
+        for (uint32_t ti = 1; ti < node->store().tables.n; ++ti)
+            for (uint32_t r = 0; r < node->store().tables[ti].rows; ++r) f(node->store().tables[ti].ids[r]);
+    }
+
+    std::map<std::pair<uint64_t, uint64_t>, Id> node_overrides() {
+        std::map<std::pair<uint64_t, uint64_t>, Id> out;
+        node->query<const OverrideOf>().each([&](Id o, const OverrideOf& of) { out[{of.target.v, of.viewer.v}] = o; });
+        return out;
+    }
+
+    // Each followed element ends with its last write, or after a crash at least with the last one its owner had saved.
+    void check_writes(const std::string& when) {
+        for (auto& [v, list] : written) {
+            Id e(v);
+            const ss::Note* n = node->alive(e) ? node->get<ss::Note>(e) : nullptr;
+            if (!n) {
+                if (!may_vanish.count(v)) fail(when + "element " + std::to_string(v) + " lost its value on the node");
+                continue;
+            }
+            auto it = std::find(list.begin(), list.end(), uint32_t(n->size));
+            if (it == list.end()) fail(when + "the node holds " + std::to_string(uint32_t(n->size)) + " on " + std::to_string(v) + ", never written; writes " + listed(list));
+            else if (size_t(it - list.begin()) < oldest[v])
+                fail(when + "the node went back to write " + std::to_string(it - list.begin()) + " of " + std::to_string(list.size()) + " on " + std::to_string(v) +
+                     ", older than " + std::to_string(oldest[v]));
+        }
+    }
+
+    static std::string listed(const std::vector<uint32_t>& values) {
+        std::string s;
+        for (uint32_t x : values) s += (s.empty() ? "" : ",") + std::to_string(x);
+        return s;
+    }
+
+    void check_pad(size_t i, const std::string& when) {
+        Pad& p = pads[i];
+        std::string who = when + "pad" + std::to_string(i);
+        Id viewer = server->viewer_of(p.c->device());
+        auto overrides = node_overrides();
         Writer scratch;
+        for (auto& [v, seen] : expected_view(p.c->device(), viewer)) {
+            Id id(v);
+            bool here = p.w->alive(id);
+            if (seen == Seen::Hidden) {
+                if (here) fail(who + " holds " + describe(*node, id) + ", hidden from it");
+                continue;
+            }
+            if (!here) {
+                fail(who + " lacks " + describe(*node, id));
+                continue;
+            }
+            if (seen == Seen::Anchor) continue;
+            auto ov = overrides.find({v, viewer.v});
+            Id over = seen == Seen::Shown && ov != overrides.end() ? ov->second : Id{};
+            if (hash_element(*node, id, over, scratch) != hash_element(*p.w, id, Id{}, scratch))
+                fail(who + " differs from the node on " + std::to_string(v) + ": node " + components(*node, id) + ", pad " + components(*p.w, id));
+        }
+        for (uint32_t ti = 1; ti < p.w->store().tables.n; ++ti)
+            for (uint32_t r = 0; r < p.w->store().tables[ti].rows; ++r) {
+                Id id = p.w->store().tables[ti].ids[r];
+                if (!node->alive(id)) fail(who + " holds " + describe(*p.w, id) + ", which the node does not");
+            }
+        if (bound_on<ss::Outline>(*p.w))
+            p.w->query<const ss::Outline>().each([&](Id id, const ss::Outline& o) {
+                if (!lost_payloads.count({o.points.lo, o.points.hi}) && !p.w->payloads().fetch(o.points))
+                    fail(who + " never got the payload of " + std::to_string(id.v));
+            });
+        if (p.c->held_changes()) fail(who + " still holds back " + std::to_string(p.c->held_changes()) + " node changes");
+        if (p.c->outbox()) fail(who + " still has " + std::to_string(p.c->outbox()) + " writes the node has not saved");
+        for (uint64_t req : p.requests)
+            if (!p.w->result(req)) fail(who + "'s request " + std::to_string(req) + " was never answered");
+    }
+
+    void check_state(const std::string& when) {
         for (uint64_t v : final_deletes) {
-            if (node->alive(Id(v))) fail("deleted element " + std::to_string(v) + " is back on the node");
+            if (node->alive(Id(v))) fail(when + "deleted element " + std::to_string(v) + " is back on the node");
             for (size_t i = 0; i < pads.size(); ++i)
-                if (pads[i].w->alive(Id(v))) fail("deleted element " + std::to_string(v) + " is back on pad" + std::to_string(i));
+                if (pads[i].w->alive(Id(v))) fail(when + "deleted element " + std::to_string(v) + " is back on pad" + std::to_string(i));
         }
         node->query<const ss::Outline>().each([&](Id id, const ss::Outline& o) {
             if (lost_payloads.count({o.points.lo, o.points.hi}) || node->payloads().fetch(o.points)) return;
@@ -515,32 +891,16 @@ struct Sim {
                 if (pads[i].w->payloads().fetch(o.points)) held += " pad" + std::to_string(i);
             char hash[24];
             std::snprintf(hash, sizeof(hash), "%llx", (unsigned long long)o.points.lo);
-            fail("the node lacks payload " + std::string(hash) + " of " + describe(*node, id) + "; held by" + (held.empty() ? " none" : held));
+            fail(when + "the node lacks payload " + std::string(hash) + " of " + describe(*node, id) + "; held by" + (held.empty() ? " none" : held));
         });
+        if (server->unapplied()) fail(when + "the node has " + std::to_string(server->unapplied()) + " received bytes it never applied");
+        check_writes(when);
         for (size_t i = 0; i < pads.size() && failure.empty(); ++i) {
-            Pad& p = pads[i];
-            if (!p.c->joined()) {
-                fail("pad" + std::to_string(i) + " did not rejoin");
+            if (!pads[i].c->joined()) {
+                fail(when + "pad" + std::to_string(i) + " did not rejoin");
                 break;
             }
-            for (uint32_t ti = 1; ti < node->store().tables.n; ++ti)
-                for (uint32_t r = 0; r < node->store().tables[ti].rows; ++r) {
-                    Id id = node->store().tables[ti].ids[r];
-                    if (!comparable(id)) continue;
-                    if (!p.w->alive(id)) {
-                        fail("pad" + std::to_string(i) + " lacks " + describe(*node, id));
-                        continue;
-                    }
-                    if (hash_element(*node, id, Id{}, scratch) != hash_element(*p.w, id, Id{}, scratch))
-                        fail("pad" + std::to_string(i) + " differs from the node on " + std::to_string(id.v) + ": node " + components(*node, id) + ", pad " + components(*p.w, id));
-                }
-            for (uint32_t ti = 1; ti < p.w->store().tables.n; ++ti)
-                for (uint32_t r = 0; r < p.w->store().tables[ti].rows; ++r) {
-                    Id id = p.w->store().tables[ti].ids[r];
-                    if (!node->alive(id)) fail("pad" + std::to_string(i) + " holds " + describe(*p.w, id) + ", which the node does not");
-                }
-            for (uint64_t req : p.requests)
-                if (!p.w->result(req)) fail("pad" + std::to_string(i) + "'s request " + std::to_string(req) + " was never answered");
+            check_pad(i, when);
         }
     }
 

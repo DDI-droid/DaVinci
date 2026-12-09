@@ -41,6 +41,7 @@ struct Server::Peer {
     uint16_t device = 0;
     Id viewer, conn;
     IdSet held, anchors, queued, needed;
+    std::vector<Id> anchor_list;
     std::deque<Send> sends;
     size_t types_sent = 0;
     uint64_t registry_seen = 0;
@@ -596,12 +597,13 @@ void Server::on_hello(Peer& p, Reader& r) {
     uint16_t proto = r.u16();
     uint64_t key = r.u64(), last_run = r.u64(), since = r.u64(), resume_base = r.u64();
     uint32_t resume_next = r.u32(), caps = r.u32();
-    uint64_t node_applied = r.u64(), node_saved = r.u64(), types_held = r.u64(), world_seal = r.u64();
+    uint64_t node_applied = r.u64(), node_saved = r.u64(), types_held = r.u64(), world_seal = r.u64(), board = r.u64();
     if (r.failed() || proto != kProtocol || !key) {
         p.link->close();
         p.closed = true;
         return;
     }
+    if (board && board != board_) return refuse(p, Refusal::OtherBoard);
     for (auto& other : peers_)
         if (other.get() != &p && other->key == key && !other->closed) {
             other->link->close();
@@ -1657,6 +1659,16 @@ void Server::fix_authority(Id id) {
     w_.collect(as(kNodeDevice));
 }
 
+// Turned away before it pairs: told why; the link goes with the peer next step, after the reason is out.
+void Server::refuse(Peer& p, Refusal why) {
+    p.out.begin(Msg::Refused);
+    p.out.w.u8(uint8_t(why));
+    p.out.w.u64(board_);
+    p.out.end();
+    p.lanes.flush(*p.link, timing_);
+    p.closed = true;
+}
+
 // The device on this connection is away from now on.
 void Server::mark_away(Id conn) {
     Connection c = *w_.get<Connection>(conn);
@@ -1814,7 +1826,12 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
     p.out.w.u64(label);
     p.out.w.u64(device(p.device).applied);
     p.out.end();
-    for (const LoggedOp& lo : ops) stream_op(p, lo);
+    bool moved = false;
+    for (const LoggedOp& lo : ops) {
+        stream_op(p, lo);
+        moved = moved || lo.op.op == Op::Parent || lo.op.op == Op::Destroy;
+    }
+    if (moved && !p.anchor_list.empty()) recheck_anchors(p);
     for (auto [target, viewer] : reverts_)
         if (viewer == p.viewer && p.held.has(target) && s_.alive(target)) queue_element(p, target);
     for (const Change& c : changes) queue_change(p, c, label);
@@ -1861,10 +1878,11 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
         break;
     case Op::Parent:
         if (!s_.alive(id) || created_.has(id)) break;
-        if (!p.held.has(id)) {
-            if (visible(p, id)) send_subtree(p, id);
-        } else if (!visible(p, id)) {
-            hide_subtree(p, id);
+        if (!visible(p, id)) {
+            if (owns_below(p.device, id)) anchor_chain(p, id);
+            if (p.held.has(id)) hide_subtree(p, id);
+        } else if (!p.held.has(id)) {
+            send_subtree(p, id);
         } else {
             f.begin(Msg::Parent);
             f.w.id(id);
@@ -2088,7 +2106,7 @@ size_t Server::write_range(Peer& p, uint32_t& next, uint32_t end, bool include_o
                 if (!include_own || !p.needed.has(id)) return;
                 f.w.u8(1);
                 encode_placement(w_, id, f.w, timing_.zero_run);
-                p.anchors.set(id, true);
+                set_anchor(p, id, true);
             }
             ++n;
         });
@@ -2133,7 +2151,7 @@ void Server::send_catch_up(Peer& p, uint64_t since) {
     p.snap_next = kBuckets;
     each_in_view(p, [&](Id id, View view) {
         if (view == View::Own || view == View::Shown) p.held.set(id, true);
-        if (view == View::Anchor) p.anchors.set(id, true);
+        if (view == View::Anchor) set_anchor(p, id, true);
     });
     p.sends.push_back(Peer::Send{Peer::Send::Kind::CatchUp, Id{}, kNoType, false, since + 1, {}});
     p.sends.push_back(Peer::Send{Peer::Send::Kind::Joined, Id{}, kNoType, false, since + 1, {}});
@@ -2152,7 +2170,37 @@ void Server::queue_frame(Peer& p, const FrameWriter& f) {
 void Server::queue_hide(Peer& p, Id id, bool keep) {
     p.sends.push_back(Peer::Send{Peer::Send::Kind::Hide, id, kNoType, keep, w_.step_number() + 1, {}});
     p.held.set(id, false);
-    p.anchors.set(id, keep);
+    set_anchor(p, id, keep);
+}
+
+void Server::set_anchor(Peer& p, Id id, bool on) {
+    if (on && !p.anchors.has(id)) p.anchor_list.push_back(id);
+    p.anchors.set(id, on);
+}
+
+// A hidden ancestor kept as a placement goes once none of the peer's own elements sits under it.
+void Server::recheck_anchors(Peer& p) {
+    std::vector<Id> unneeded;
+    std::erase_if(p.anchor_list, [&](Id a) {
+        if (!p.anchors.has(a) || !s_.alive(a)) return true;
+        if (visible(p, a) || owns_below(p.device, a)) return false;
+        unneeded.push_back(a);
+        return true;
+    });
+    for (Id a : unneeded) queue_hide(p, a, false);
+}
+
+// The hidden ancestors of the peer's own elements go to it as placements, outermost first.
+void Server::anchor_chain(Peer& p, Id from) {
+    std::vector<Id> chain;
+    for (Id a = from; a && owner_of(a) != p.device && !p.anchors.has(a) && !visible(p, a); a = s_.parent(a)) chain.push_back(a);
+    for (size_t i = chain.size(); i-- > 0;) queue_hide(p, chain[i], true);
+}
+
+bool Server::owns_below(uint16_t device, Id id) const {
+    for (Id k : s_.kids(id))
+        if (owner_of(k) == device || owns_below(device, k)) return true;
+    return false;
 }
 
 size_t Server::write_element(Peer& p, Id id) {

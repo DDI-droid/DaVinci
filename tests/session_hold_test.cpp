@@ -62,12 +62,8 @@ struct Viewed {
         Device d;
         d.world = test_world(0, size_t(1) << 30);
         d.client = std::make_unique<Client>(*d.world, 4001, t);
-        auto [a, b] = loop_pair();
-        auto hold = std::make_unique<ChunkHold>(std::move(a));
-        down = hold.get();
-        rig.server->attach(std::move(hold));
-        d.client->connect(std::move(b));
         rig.ipads.push_back(std::move(d));
+        connect_viewer(false);
         rig.run(6);
         h1 = outline(1);
         s = rig.ip(0).create();
@@ -76,6 +72,15 @@ struct Viewed {
         rig.run(10);
         REQUIRE(viewer().alive(s));
         REQUIRE(viewer().payloads().get(h1));
+    }
+    // The viewer on a new link, its payload chunks kept back if hold.
+    void connect_viewer(bool hold) {
+        auto [a, b] = loop_pair();
+        auto link = std::make_unique<ChunkHold>(std::move(a));
+        down = link.get();
+        down->hold = hold;
+        rig.server->attach(std::move(link));
+        client().connect(std::move(b));
     }
     World& viewer() { return rig.ip(1); }
     Client& client() { return rig.cl(1); }
@@ -232,7 +237,7 @@ TEST_CASE("restart: an unfinished stroke of an iPad that never returns after a n
     }
     save::Loaded l = save::load(dir.path);
     REQUIRE(l.world);
-    l.world->payloads().backing = [&](Hash128 h, std::vector<std::byte>& out) { return save::load_payload(dir.path, h, out); };
+    l.world->payloads().backing = save::payload_reader(dir.path);
     l.world->payloads().local = l.world->payloads().backing;
     board::Library lib(*l.world);
     lib.open();
@@ -264,4 +269,21 @@ TEST_CASE("payloads: a pushed payload the node makes reaches every iPad holding 
         CHECK(rig.ip(i).payloads().get(changed));
         CHECK(rig.ip(i).payloads().get(fresh));
     }
+}
+
+TEST_CASE("hold: once an element gave up waiting, a later copy naming the same missing payload shows at once") {
+    Viewed v;
+    v.down->hold = true;
+    Hash128 h2 = v.outline(2);
+    v.rig.ip(0).set(v.s, ss::Outline{h2});
+    v.rig.run(int(v.t.hold_limit) + 20);
+    REQUIRE(v.shown() == h2);
+    REQUIRE(!v.viewer().payloads().get(h2));
+    v.client().disconnect();
+    v.rig.ip(0).set(v.s, ss::Note{7, 0});
+    v.rig.run(4);
+    v.connect_viewer(true);
+    v.rig.run(12);
+    CHECK(v.note() == 7);
+    CHECK(v.client().held_changes() == 0);
 }

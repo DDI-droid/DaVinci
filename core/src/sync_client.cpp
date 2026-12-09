@@ -203,6 +203,7 @@ void Client::connect(std::unique_ptr<Link> link) {
     f.w.u64(from_node_.acked);
     f.w.u64(session_.types_held);
     f.w.u64(world_seal());
+    f.w.u64(board());
     f.end();
     if (!wire_.lanes.flush(*wire_.link, timing_)) wire_.closed = true;
 }
@@ -301,6 +302,7 @@ void Client::handle(Msg kind, Reader& r) {
     case Msg::Live: return on_live(r);
     case Msg::Reliable: return on_reliable(r);
     case Msg::Ack: return on_ack(r);
+    case Msg::Refused: return on_refused(r);
     case Msg::Summary: return on_summary(r);
     case Msg::GroupHashes: return on_group_hashes(r);
     case Msg::BucketData: return on_bucket_data(r);
@@ -341,7 +343,9 @@ void Client::on_welcome(Reader& r) {
     outbox_.msgs.ack(msgs_saved);
     wire_.msgs_sent = msgs_applied;
     node_newer_.clear();
-    for (uint32_t i = 0, n = r.u32(); i < n && !r.failed(); ++i) node_newer_.set(r.id(), true);
+    IdSet mine = written_this_run();
+    for (uint32_t i = 0, n = r.u32(); i < n && !r.failed(); ++i)
+        if (Id id = r.id(); !mine.has(id)) node_newer_.set(id, true);
     persist_dirty_ = true;
 }
 
@@ -413,6 +417,7 @@ void Client::on_joined(Reader& r) {
     session_.resume_next = 0;
     resume_outbox();
     resume_payloads();
+    if (s_.alive(session_.viewer)) w_.set(session_.viewer, WorldBatch{world_seal(), session_.board});
     w_.emit(session_.viewer, BoardJoined{session_.applied});
 }
 
@@ -559,6 +564,7 @@ Client::HeldElements Client::held_in(const std::vector<std::pair<Msg, std::vecto
     for (const auto& [kind, op] : ops) {
         Missing missing;
         Id id = change_target(kind, op, &missing);
+        drop_named(id, missing);
         if (!missing.empty() && s_.alive(id) && owner_of(id) != s_.device) held.insert(id.v);
     }
     return held;
@@ -589,7 +595,7 @@ bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step
     Waiting& wt = waiting_[id.v];
     if (!queued) wt.since = now();
     queue_change(wt, {kind, step, op});
-    refresh_missing(wt);
+    refresh_missing(id, wt);
     return true;
 }
 
@@ -600,8 +606,8 @@ void Client::queue_change(Waiting& wt, HeldChange change) {
     wt.changes.push_back(std::move(change));
 }
 
-// The pushed payloads not here that the held element's newest values name.
-void Client::refresh_missing(Waiting& wt) {
+// The pushed payloads not here that the held element's newest values name and its shown values do not.
+void Client::refresh_missing(Id id, Waiting& wt) {
     Parts replaced;
     for (const HeldChange& c : wt.changes)
         if (c.kind != Msg::Create) replaced.insert(part_of(c.kind, c.op));
@@ -611,8 +617,17 @@ void Client::refresh_missing(Waiting& wt) {
         else if (c.kind == Msg::Set) change_target(c.kind, c.op, &missing);
     }
     if (!wt.live.empty()) live_missing(wt.live, missing);
+    drop_named(id, missing);
     expect(missing);
     wt.missing = std::move(missing);
+}
+
+// A payload the element already names is not waited for again: keeping it as it is would not show it either.
+void Client::drop_named(Id id, Missing& missing) {
+    if (missing.empty() || !s_.alive(id)) return;
+    each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) {
+        for_each_payload(s_.type(t), v, [&](Hash128 h, Delivery) { missing.erase(h); });
+    });
 }
 
 // A pushed payload held changes name comes unasked; it is asked for only once it is late.
@@ -645,7 +660,7 @@ bool Client::hold_back_element(Id id, Reader element, uint64_t step) {
     const std::byte* p = element.raw(n);
     Waiting wt;
     wt.changes.push_back({Msg::Create, step, std::vector<std::byte>(p, p + n)});
-    refresh_missing(wt);
+    refresh_missing(id, wt);
     auto it = waiting_.find(id.v);
     bool queued = it != waiting_.end();
     if (wt.missing.empty()) {
@@ -665,12 +680,13 @@ bool Client::hold_back_live(Id id, Reader frame) {
     if (!waits(id)) {
         Missing missing;
         live_missing(live, missing);
+        drop_named(id, missing);
         if (missing.empty()) return false;
         waiting_[id.v].since = now();
     }
     Waiting& wt = waiting_[id.v];
     wt.live = std::move(live);
-    refresh_missing(wt);
+    refresh_missing(id, wt);
     return true;
 }
 
@@ -901,7 +917,7 @@ void Client::on_bucket_data(Reader& r) {
 // An element the node's range left out: gone, kept for the outbox to make again unmoved, or re-sent if never saved.
 void Client::reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload) {
     if (owner_of(id) != s_.device) {
-        if (!anchors_.has(id) || include_own) gone.push_back(id);
+        if (include_own || !anchors_.has(id) || !own_below(id)) gone.push_back(id);
         return;
     }
     if (!include_own || id == session_.viewer) return;
@@ -913,6 +929,24 @@ void Client::reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vect
     TypeId not_saved = bound(w_.type<save::NotSaved>());
     if (session_.fresh_run && not_saved != kNoType && s_.has(id, not_saved)) upload.push_back(id);
     else gone.push_back(id);
+}
+
+// What this process wrote since it started is newer than any node copy made before, its own earlier writes included.
+IdSet Client::written_this_run() {
+    IdSet out;
+    auto note = [&](Msg, Id id) { out.set(id, true); };
+    if (outbox_.first_new)
+        for (const Batches::Batch& b : outbox_.batches.list())
+            if (b.seal >= outbox_.first_new) Batches::each_structure_in(b.body, note);
+    Batches::each_structure_in(outbox_.batch.w.buf(), note);
+    return out;
+}
+
+// Whether an element of this device sits somewhere under id, so its placement is still needed here.
+bool Client::own_below(Id id) const {
+    for (Id k : s_.kids(id))
+        if (owner_of(k) == s_.device || own_below(k)) return true;
+    return false;
 }
 
 void Client::on_want_group(Reader& r) {
@@ -1311,13 +1345,31 @@ uint64_t Client::world_seal() {
     return wb ? wb->seal : 0;
 }
 
+// The session file says; without one, the world itself does.
+uint64_t Client::board() {
+    if (session_.board) return session_.board;
+    uint64_t found = 0;
+    if (bound(w_.type<WorldBatch>()) != kNoType) w_.query<const WorldBatch>().each([&](Id, const WorldBatch& wb) { found = found ? found : wb.board; });
+    return found;
+}
+
+void Client::on_refused(Reader& r) {
+    Refusal why = Refusal(r.u8());
+    uint64_t serves = r.u64();
+    if (why == Refusal::OtherBoard)
+        w_.report("sync: this iPad's world belongs to board %llx, but the node serves board %llx; start that board fresh", (unsigned long long)board(), (unsigned long long)serves);
+    session_.refused = true;
+    disconnect();
+}
+
 // This step's writes become one batch, kept until the node has it on disk; offline, everything unsent is one batch.
 void Client::seal_batch() {
     if (!outbox_.batch.w.size()) return;
     outbox_.seal = std::max(outbox_.seal, world_seal()) + 1;
+    if (!outbox_.first_new) outbox_.first_new = outbox_.seal;
     outbox_.batches.add(std::move(outbox_.batch.w.buf()), outbox_.seal);
     outbox_.sealed.push_back({outbox_.seal, now()});
-    if (session_.viewer && s_.alive(session_.viewer)) w_.set(session_.viewer, WorldBatch{outbox_.seal});
+    if (session_.viewer && s_.alive(session_.viewer)) w_.set(session_.viewer, WorldBatch{outbox_.seal, session_.board});
     outbox_.batch.w.clear();
     persist_dirty_ = true;
     if (connected()) transmit();

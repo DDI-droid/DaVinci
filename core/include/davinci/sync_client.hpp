@@ -21,6 +21,10 @@ public:
     // Drops the connection; the iPad keeps working and its changes wait in the outbox.
     void disconnect();
     bool joined() const { return session_.joined; }
+    // The board this device's world belongs to, or 0 before its first join.
+    uint64_t board();
+    // The node turned this device away; its world belongs elsewhere and the app starts this board fresh.
+    bool refused() const { return session_.refused; }
     bool online() const { return wire_.link && wire_.link->up() && !wire_.closed; }
     uint16_t device() const { return s_.device; }
     Id viewer() const { return session_.viewer; }
@@ -70,8 +74,8 @@ private:
         Batches batches;
         MessageLog msgs;
         uint64_t node_applied = 0, live_count = 0, live_base = 0;
-        // The last batch sealed, the last one the saved world holds, and when each since was sealed.
-        uint64_t seal = 0, saved_seal = 0;
+        // The last batch sealed, the last one the saved world holds, the first this process sealed, and when each since was sealed.
+        uint64_t seal = 0, saved_seal = 0, first_new = 0;
         std::deque<std::pair<uint64_t, uint64_t>> sealed;
         std::vector<std::pair<Id, uint32_t>> releases;
         // Ids the held batches create and delete: what the node lacks, and what it must never send back.
@@ -124,10 +128,13 @@ private:
     void on_joined(Reader& r);
     void track_outbox();
     void reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload);
+    IdSet written_this_run();
+    bool own_below(Id id) const;
     void resume_outbox();
     void resume_payloads();
     void on_reliable(Reader& r);
     void on_ack(Reader& r);
+    void on_refused(Reader& r);
     void on_live(Reader& r);
     void on_request(Reader& r);
     void on_result(Reader& r);
@@ -158,7 +165,8 @@ private:
     HeldElements held_in(const std::vector<std::pair<Msg, std::vector<std::byte>>>& ops);
     bool hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step, const HeldElements& held);
     void queue_change(Waiting& wt, HeldChange change);
-    void refresh_missing(Waiting& wt);
+    void refresh_missing(Id id, Waiting& wt);
+    void drop_named(Id id, Missing& missing);
     void expect(const Missing& missing);
     bool hold_back_live(Id id, Reader frame);
     bool hold_back_element(Id id, Reader element, uint64_t step);

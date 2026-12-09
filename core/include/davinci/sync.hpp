@@ -14,7 +14,10 @@
 // What the node and the iPads exchange to keep one board consistent. The node is the hub: iPads talk only to it.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 4;
+constexpr uint16_t kProtocol = 5;
+
+// Why the node turns a device away.
+enum class Refusal : uint8_t { OtherBoard = 1 };
 
 // Ids the node gives writes that arrived under an old authority number; their answers come back as WriteResult events.
 constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
@@ -48,6 +51,7 @@ enum class Msg : uint8_t {
     Hide,           // node: keep flag, element with only its placement; the receiver drops it, or keeps it to place its own children
     Reliable,       // session epoch, number, kind, body: a message applied once however often it arrives
     Ack,            // write batches and messages applied through (on the node: once on disk)
+    Refused,        // node: why this device may not join, and the board the node serves
 };
 
 // A reliable, ordered byte pipe to one peer. send() returns false once the link is down.

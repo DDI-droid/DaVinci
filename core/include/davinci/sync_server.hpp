@@ -229,7 +229,12 @@ private:
     void complete_move(Id id, uint16_t to);
     void fix_authority(Id id);
     void cleanup(Peer& p);
+    void set_anchor(Peer& p, Id id, bool on);
+    void recheck_anchors(Peer& p);
+    void anchor_chain(Peer& p, Id from);
+    bool owns_below(uint16_t device, Id id) const;
     void mark_away(Id conn);
+    void refuse(Peer& p, Refusal why);
     void end_saved_connections();
     void stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void stream_op(Peer& p, const LoggedOp& lo);

@@ -153,6 +153,7 @@ struct RawDevice {
         f.w.u64(0);
         f.w.u64(0);
         f.w.u64(0);
+        f.w.u64(0);
         f.end();
         link->send(f.w.buf().data(), f.w.size());
         std::vector<std::byte> in;
