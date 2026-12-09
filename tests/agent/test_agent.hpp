@@ -19,6 +19,8 @@ enum Call : uint32_t {
     kBig = 5,
     // Answers with a command buffer of n (u64) commands of kind kNumbered, command i carrying i and `pad` (u32) bytes.
     kCommands = 6,
+    // Answers with the process's open descriptors, one "fd target" line each.
+    kDescriptors = 7,
 };
 
 constexpr uint16_t kNumbered = 1;

@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <thread>
 
 #include "agent/agent_process.hpp"
@@ -50,6 +51,16 @@ Answer commands(std::span<const std::byte> call) {
     return {agent_test::kCommands, cb.take()};
 }
 
+Answer descriptors(std::span<const std::byte>) {
+    std::string lines;
+    for (const auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
+        std::error_code ec;
+        lines += e.path().filename().string() + " " + std::filesystem::read_symlink(e.path(), ec).string() + "\n";
+    }
+    auto* p = reinterpret_cast<const std::byte*>(lines.data());
+    return {agent_test::kDescriptors, {p, p + lines.size()}};
+}
+
 Answer big(std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     Answer a{agent_test::kBig, std::vector<std::byte>(size_t(r.u64()))};
@@ -67,5 +78,6 @@ int main(int argc, char** argv) {
         rt.on(agent_test::kSleep, [&rt](auto call) { return sleep_then_answer(rt, call); });
         rt.on(agent_test::kBig, big);
         rt.on(agent_test::kCommands, commands);
+        rt.on(agent_test::kDescriptors, descriptors);
     });
 }

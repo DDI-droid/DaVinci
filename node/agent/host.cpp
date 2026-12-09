@@ -101,6 +101,8 @@ std::unique_ptr<Host::Process> Host::spawn() {
         DV_CHECK(staged[i] >= 0, "agent: cannot copy a descriptor (%s)", std::strerror(errno));
         posix_spawn_file_actions_adddup2(&actions, staged[i], kFirstFd + i);
     }
+    // Nothing else the node has open, such as its iPad listener and links, reaches agent code.
+    posix_spawn_file_actions_addclosefrom_np(&actions, kFirstFd + kHandedFds);
     std::vector<std::string> args = {settings_.program, "--world", world_arg(world_.place()), "--parent", std::to_string(getpid())};
     if (!settings_.engine.empty()) args.insert(args.end(), {"--engine", settings_.engine});
     if (settings_.core_dumps) args.push_back("--core-dumps");

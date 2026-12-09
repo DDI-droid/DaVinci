@@ -1,7 +1,13 @@
 #include <doctest/doctest.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <chrono>
+#include <filesystem>
 #include <thread>
 
 #include "agent/host.hpp"
@@ -18,6 +24,7 @@ constexpr size_t kTestReserve = size_t(1) << 32;
 // Loading Clang takes a while on a busy runner; a test fails only past this.
 constexpr auto kPatience = std::chrono::seconds(120);
 constexpr uint64_t kCrashingBehavior = 77;
+constexpr int kHighFd = 100;
 
 HostSettings test_settings() {
     HostSettings s;
@@ -335,4 +342,42 @@ TEST_CASE("agent process: C++ sent while no agent process runs waits for the nex
     CompileResult r = b.compile(extern_c("dv_while_away", 4));
     CHECK(r.ok);
     CHECK(b.host->starts() == 3);
+}
+
+TEST_CASE("agent process: inherits only the world, the turn block and its control socket, nothing else the node has open") {
+    // Like the node's iPad listener and a pipe, opened without close-on-exec.
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    REQUIRE(listen(listener, 1) == 0);
+    int pipe_fds[2];
+    REQUIRE(pipe(pipe_fds) == 0);
+    // Above the descriptors an agent process is handed, which the spawn would overwrite anyway.
+    auto high = [](int fd) {
+        int moved = fcntl(fd, F_DUPFD, kHighFd);
+        close(fd);
+        return moved;
+    };
+    listener = high(listener);
+    pipe_fds[0] = high(pipe_fds[0]);
+    pipe_fds[1] = high(pipe_fds[1]);
+    auto target = [](int fd) { return std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd)).string(); };
+    std::string listener_target = target(listener), pipe_target = target(pipe_fds[0]);
+
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    REQUIRE(b.call(agent_test::kDescriptors, Writer{}) == Waited::Answered);
+    std::string fds(reinterpret_cast<const char*>(b.host->answer().data()), b.host->answer().size());
+    CAPTURE(fds);
+    CHECK(fds.find(listener_target) == std::string::npos);
+    CHECK(fds.find(pipe_target) == std::string::npos);
+    CHECK(fds.find("3 /memfd:davinci-world") != std::string::npos);
+    CHECK(fds.find("4 /memfd:davinci-turns") != std::string::npos);
+    close(listener);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
 }
