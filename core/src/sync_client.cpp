@@ -321,7 +321,6 @@ void Client::on_welcome(Reader& r) {
     session_.board = r.u64();
     set_applied(r.u64());
     session_.viewer = r.id();
-    r.u8();
     uint64_t next = r.u64();
     session_.epoch = r.u64();
     uint64_t applied = r.u64(), msgs_applied = r.u64(), batches_saved = r.u64(), msgs_saved = r.u64();

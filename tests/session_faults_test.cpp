@@ -47,7 +47,6 @@ WelcomeSeen read_welcome(sync::Link& l) {
         r.u64();
         r.u64();
         r.id();
-        r.u8();
         r.u64();
         out.epoch = r.u64();
         out.applied = r.u64();

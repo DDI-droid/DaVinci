@@ -61,7 +61,7 @@ struct Timing {
 };
 
 // Traffic classes in the order a link sends them, so a large payload never delays input or a step.
-enum class Lane : uint8_t { Input, Messages, Live, Bulk };
+enum class Lane : uint8_t { Input, Messages };
 
 // One link's outgoing traffic by lane; live and payload chunks use only drained room no message is waiting for.
 class Lanes {
@@ -117,7 +117,6 @@ public:
     // A state value applies unless a newer live value is held.
     bool state(Id id, TypeId t, uint64_t step);
     void forget(Id id) { steps_.erase(id.v); }
-    void clear() { steps_.clear(); }
 
 private:
     std::unordered_map<uint64_t, std::vector<std::pair<TypeId, uint64_t>>> steps_;
@@ -172,7 +171,6 @@ public:
     template <class F> void each(F&& f) const {
         for (const Entry& e : log_) f(e.seq, e.kind, e.body);
     }
-    bool empty() const { return log_.empty(); }
     size_t size() const { return log_.size(); }
     uint64_t last() const { return next_ - 1; }
     // Numbers continue after what the other side has already applied.
@@ -244,7 +242,6 @@ class SendQueue {
 public:
     void mark(Id id, TypeId t, uint64_t step);
     void forget(Id id);
-    bool waiting(Id id) const;
     // The element's waiting changes, now, ahead of its rate.
     std::vector<TypeId> take(Id id, uint64_t step);
     // send(id, types) returns bytes written; gap(id) is the steps an element waits between sends.

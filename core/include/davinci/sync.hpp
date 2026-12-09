@@ -14,7 +14,7 @@
 // What the node and the iPads exchange to keep one board consistent. The node is the hub: iPads talk only to it.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 5;
+constexpr uint16_t kProtocol = 6;
 
 // Why the node turns a device away.
 enum class Refusal : uint8_t { OtherBoard = 1 };
@@ -24,7 +24,7 @@ constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {
     Hello = 1,      // iPad: protocol, key, last run, step it has every change through, snapshot base and next bucket, capabilities, node messages applied and saved, registry entries held
-    Welcome,        // node: device number, run id, board id, step, viewer element, catch-up flag, next counter, session epoch, batches and messages applied, then on disk
+    Welcome,        // node: device number, run id, board id, step, viewer element, next counter, session epoch, batches and messages applied, then on disk
     TypeDef,        // node: one registry entry, in id order
     StepBegin,      // node: step number, this device's batches applied; what follows up to StepEnd is that step's changes
     Create,         // element: id, parent, components

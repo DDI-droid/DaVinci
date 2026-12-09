@@ -167,7 +167,6 @@ struct RawDevice {
                 r.u64();
                 r.u64();
                 r.id();
-                r.u8();
                 r.u64();
                 epoch = r.u64();
             });

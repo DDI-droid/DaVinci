@@ -486,11 +486,6 @@ void SendQueue::forget(Id id) {
     entries_.erase(it);
 }
 
-bool SendQueue::waiting(Id id) const {
-    auto it = entries_.find(id.v);
-    return it != entries_.end() && !it->second.types.empty();
-}
-
 std::vector<TypeId> SendQueue::take(Id id, uint64_t step) {
     std::vector<TypeId> types;
     auto it = entries_.find(id.v);

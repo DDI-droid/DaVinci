@@ -703,7 +703,6 @@ void Server::welcome(Peer& p, uint64_t since, uint64_t resume_base, uint32_t res
     p.out.w.u64(board_);
     p.out.w.u64(w_.step_number());
     p.out.w.id(p.viewer);
-    p.out.w.u8(catch_up ? 1 : 0);
     p.out.w.u64(s_.next_counter(p.device));
     p.out.w.u64(p.epoch);
     p.out.w.u64(d.applied);
