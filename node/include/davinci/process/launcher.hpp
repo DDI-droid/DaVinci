@@ -6,11 +6,13 @@ namespace dv::process {
 
 constexpr const char* kLauncherName = "davinci-launch";
 constexpr int kLaunchFailedExit = 127;
-// The app's LD_PRELOAD travels under this name, so preloaded libraries load in the app and not in davinci-launch.
+// The app's loader variables (LD_*) travel under this prefix, so they act in the app and never in davinci-launch.
+constexpr const char* kLauncherPrefix = "DAVINCI_LAUNCH_";
+constexpr const char* kLoaderPrefix = "LD_";
 constexpr const char* kPreloadVar = "LD_PRELOAD";
-constexpr const char* kStashedPreloadVar = "DAVINCI_LAUNCH_LD_PRELOAD";
-constexpr const char* kNamespaceError =
-    "cannot give the tree its own namespaces (unprivileged user namespaces must be allowed, "
-    "for example kernel.apparmor_restrict_unprivileged_userns=0 on Ubuntu)";
+constexpr const char* kRuntimeDirVar = "XDG_RUNTIME_DIR";
+constexpr const char* kSessionBusVar = "DBUS_SESSION_BUS_ADDRESS";
+constexpr const char* kNamespaceHint =
+    "unprivileged user namespaces must be allowed, for example kernel.apparmor_restrict_unprivileged_userns=0 on Ubuntu";
 
 } // namespace dv::process

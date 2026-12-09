@@ -1,6 +1,9 @@
 #include "davinci/process/launch.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <iterator>
 #include <set>
 
 #include "davinci/process/launcher.hpp"
@@ -84,12 +87,17 @@ bool preload_variable(const std::string& name) {
     return false;
 }
 
+// davinci-launch's own variables carry the app's loader settings, so nothing else may set them.
+bool reserved(const std::string& entry) {
+    return entry.compare(0, std::strlen(kLauncherPrefix), kLauncherPrefix) == 0;
+}
+
 std::optional<std::string> invalid_channels(const std::vector<Channel>& channels) {
     std::set<std::string> names, variables;
     for (const auto& c : channels) {
         if (c.name.empty()) return "a channel has no name";
         if (!valid_name(c.env)) return "channel " + c.name + " has no valid variable";
-        if (preload_variable(c.env)) return "channel " + c.name + " would overwrite " + c.env;
+        if (preload_variable(c.env) || reserved(c.env)) return "channel " + c.name + " would overwrite " + c.env;
         if (!names.insert(c.name).second) return "channel " + c.name + " appears twice";
         if (!variables.insert(c.env).second) return "two channels use the variable " + c.env;
     }
@@ -109,6 +117,9 @@ std::optional<std::string> invalid(const Limits& l) {
 
 std::optional<std::string> invalid(const LaunchSpec& spec) {
     if (spec.argv.empty() || spec.argv[0].empty()) return "argv is empty";
+    for (const auto& e : spec.env) {
+        if (reserved(e)) return "the variable " + e.substr(0, e.find('=')) + " is reserved for davinci-launch";
+    }
     if (auto why = invalid_channels(spec.channels)) return why;
     for (const auto& p : spec.preload) {
         if (p.path.empty()) return "a preload has no path";
@@ -118,7 +129,9 @@ std::optional<std::string> invalid(const LaunchSpec& spec) {
 }
 
 std::vector<std::string> build_environment(const LaunchSpec& spec, const std::vector<std::string>& base) {
-    Environment env(base);
+    std::vector<std::string> kept;
+    std::copy_if(base.begin(), base.end(), std::back_inserter(kept), [](const std::string& e) { return !reserved(e); });
+    Environment env(std::move(kept));
     for (const auto& e : spec.env) env.apply(e);
     for (const auto& p : spec.preload) add_preload(env, p);
     for (size_t i = 0; i < spec.channels.size(); ++i) {

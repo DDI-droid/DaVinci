@@ -9,7 +9,7 @@ namespace dv::process {
 
 // Caps on a process tree; zero leaves a resource unlimited.
 struct Limits {
-    uint64_t memory_max = 0;  // bytes of memory and swap together; past it the OOM killer acts inside the tree
+    uint64_t memory_max = 0;  // bytes; a capped tree gets no swap, and past the cap the OOM killer acts inside it
     uint64_t memory_high = 0; // bytes; past it the tree is throttled, never killed
     double cpus = 0;          // CPU time as a number of whole CPUs, such as 1.5
     uint32_t cpu_weight = 0;  // share against the other trees, 1 to 10000
