@@ -105,6 +105,8 @@ struct AgentArgs {
     std::string engine;
     // Leave crashes to the system's core dumps; otherwise the process dies at once and is restarted at once.
     bool core_dumps = false;
+    // The process's data memory limit in bytes (RLIMIT_DATA); 0 for none.
+    uint64_t memory_limit = 0;
     // A failed parse names the argument.
     std::string error;
 };

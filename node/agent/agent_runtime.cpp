@@ -3,6 +3,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -74,6 +75,11 @@ AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc,
     if (getppid() != args_.parent) quit("the main process is gone");
     // A crash in agent code is an expected event; a core dump of a process holding Clang delays its restart by seconds.
     if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);
+    // Set before Clang loads, so a compile that runs away with memory fails here, not in the node.
+    if (args_.memory_limit) {
+        rlimit lim{rlim_t(args_.memory_limit), rlim_t(args_.memory_limit)};
+        if (setrlimit(RLIMIT_DATA, &lim) != 0) quit("cannot limit memory to %llu bytes", (unsigned long long)args_.memory_limit);
+    }
     turns_ = Turns::map(kTurnsFd, &error);
     if (!turns_) quit("%s", error.c_str());
     catch_faults(*turns_);

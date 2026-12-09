@@ -26,12 +26,31 @@ constexpr auto kPatience = std::chrono::seconds(120);
 constexpr uint64_t kCrashingBehavior = 77;
 constexpr int kHighFd = 100;
 
+// Hard caps on every agent process a test starts: a compile never runs long, memory never runs away.
+constexpr auto kTestCompileDeadline = std::chrono::seconds(10);
+constexpr uint64_t kTestMemoryLimit = uint64_t(2) << 30;
+constexpr auto kHangDeadline = std::chrono::seconds(3);
+
 HostSettings test_settings() {
     HostSettings s;
     s.program = DV_TEST_AGENT;
     s.engine = DV_CLANG_ENGINE;
     s.turn_bytes = size_t(1) << 20;
+    s.compile_deadline = kTestCompileDeadline;
+    s.memory_limit = kTestMemoryLimit;
     return s;
+}
+
+HostSettings hang_settings() {
+    HostSettings s = test_settings();
+    s.compile_deadline = kHangDeadline;
+    return s;
+}
+
+bool told(Host& h, const std::string& what) {
+    for (const std::string& n : h.look().notices)
+        if (n.find(what) != std::string::npos) return true;
+    return false;
 }
 
 // A board with one element carrying a counter, and its agent process.
@@ -435,4 +454,57 @@ TEST_CASE("agent process: a kill from outside while a snippet loads leaves the s
     REQUIRE(b.step_until([&] { return !b.crashes.empty(); }));
     CHECK(b.crashes[0].faulted == Faulted::None);
     CHECK(b.host->session().snippets == std::vector<std::string>{slow});
+}
+
+TEST_CASE("agent process: a compile that never ends is stopped at its deadline, and the next one compiles") {
+    Board b(hang_settings());
+    b.host->start();
+    REQUIRE(b.attach());
+    auto before = std::chrono::steady_clock::now();
+    // An unbalanced brace: Clang 18 never returns from it.
+    CompileResult hung = b.compile("int broken( {\n");
+    CHECK(std::chrono::steady_clock::now() - before < kHangDeadline * 5);
+    CHECK_FALSE(hung.ok);
+    CHECK(hung.diagnostics.find("compile deadline") != std::string::npos);
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].compile_overdue);
+    CHECK(told(*b.host, "compile deadline"));
+    CompileResult fine = b.compile(extern_c("dv_after_hang", 1));
+    CHECK(fine.ok);
+    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_hang", 1)});
+}
+
+TEST_CASE("agent process: compiles queued behind a hung one go to the next process") {
+    Board b(hang_settings());
+    b.host->start();
+    REQUIRE(b.attach());
+    uint64_t hung = b.host->compile("#include <unistd.h>\nint never = (sleep(1000), 0);\n", 0);
+    uint64_t behind = b.host->compile(extern_c("dv_queued_behind", 2), 0);
+    REQUIRE(b.step_until([&] { return b.compiled.size() == 2; }));
+    CHECK(b.compiled[0].id == hung);
+    CHECK_FALSE(b.compiled[0].ok);
+    CHECK(b.compiled[1].id == behind);
+    CHECK(b.compiled[1].ok);
+}
+
+TEST_CASE("agent process: a snippet that never finishes loading is dropped, and the process attaches without it") {
+    Board b(hang_settings());
+    std::string hang = "#include <unistd.h>\nint never_loads = (sleep(1000), 0);\n";
+    b.host->set_session({{extern_c("dv_loads_fine", 1), hang}, {}});
+    b.host->start();
+    REQUIRE(b.attach());
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].compile_overdue);
+    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_loads_fine", 1)});
+    CHECK(told(*b.host, "never_loads"));
+}
+
+TEST_CASE("agent process: a retire never waits forever on a hung compile or a hung load") {
+    Board b(hang_settings());
+    b.host->start();
+    REQUIRE(b.attach());
+    b.host->compile("#include <unistd.h>\nint never = (sleep(1000), 0);\n", 0);
+    b.host->retire();
+    REQUIRE(b.step_until([&] { return !b.host->retiring() && b.host->attached(); }));
+    CHECK(b.host->session().snippets.empty());
 }

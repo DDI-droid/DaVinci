@@ -137,6 +137,9 @@ AgentArgs parse_agent_args(int argc, char** argv) {
         } else if (std::strcmp(k, "--engine") == 0 && v) {
             a.engine = v;
             ++i;
+        } else if (std::strcmp(k, "--memory") == 0 && v) {
+            a.memory_limit = std::strtoull(v, nullptr, 10);
+            ++i;
         } else if (std::strcmp(k, "--core-dumps") == 0) {
             a.core_dumps = true;
         }

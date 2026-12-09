@@ -44,6 +44,9 @@ struct Host::Process {
     Clock::time_point started;
     bool ready = false;
     LoadResult loaded;
+    // The load marker last seen while it loads, and since when.
+    uint64_t load_marker = 0;
+    Clock::time_point load_since = Clock::now();
     // The snippets it was told to load, so blame names one by its text, not by an index into a session that moved on.
     std::vector<std::string> loading;
 
@@ -108,6 +111,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
     std::vector<std::string> args = {settings_.program, "--world", world_arg(world_.place()), "--parent", std::to_string(getpid())};
     if (!settings_.engine.empty()) args.insert(args.end(), {"--engine", settings_.engine});
     if (settings_.core_dumps) args.push_back("--core-dumps");
+    if (settings_.memory_limit) args.insert(args.end(), {"--memory", std::to_string(settings_.memory_limit)});
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
@@ -169,14 +173,17 @@ void Host::poll() {
             state_ = AgentState::Attached;
             if (on_loaded) on_loaded(now_->loaded);
         }
-        if (!open || !now_->alive()) ended(false, Waited::Gone);
+        if (!open || !now_->alive()) ended(false, Ending::Died);
+        else if (compile_overdue(*now_)) ended(false, Ending::CompileOverdue);
     }
     if (next_) {
         bool open = next_->pump();
         bool ready = false;
         read(*next_, ready, next_->loaded);
         next_->ready |= ready;
-        if (!open || !next_->alive()) successor_ended();
+        bool alive = open && next_->alive();
+        bool overdue = alive && compile_overdue(*next_);
+        if (!alive || overdue) successor_ended(overdue);
         else if (next_->ready) become_running(std::move(next_));
     }
     // The successor loads the session once every snippet sent before the retire has its answer.
@@ -216,10 +223,27 @@ void Host::session_changed() {
     if (on_session) on_session(session_);
 }
 
-std::string Host::describe(Waited why, int status) const {
-    if (why == Waited::Overdue) return "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended";
-    if (why == Waited::Broken) return "broke the turn protocol and was ended";
+std::string Host::describe(Ending why, int status) const {
+    switch (why) {
+    case Ending::TurnOverdue: return "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended";
+    case Ending::Broken: return "broke the turn protocol and was ended";
+    case Ending::CompileOverdue: return "ran past the compile deadline of " + std::to_string(settings_.compile_deadline.count()) + " ms and was ended";
+    case Ending::Died: break;
+    }
     return exit_text(status);
+}
+
+// A compile in flight past the deadline, or a new process stuck on one snippet of its load as long.
+bool Host::compile_overdue(Process& p) {
+    Clock::time_point now = Clock::now();
+    if (&p == now_.get() && !sent_.empty() && now - sent_.front().sent_at > settings_.compile_deadline) return true;
+    if (p.ready) return false;
+    uint64_t marker = p.turns->compiling();
+    if (marker != p.load_marker) {
+        p.load_marker = marker;
+        p.load_since = now;
+    }
+    return now - p.load_since > settings_.compile_deadline;
 }
 
 // A new running process: the one it replaces is killed, and compiles held for it go out.
@@ -254,8 +278,9 @@ Waited Host::call(uint32_t kind, size_t bytes) {
             if (w == Waited::Answered) whole_answer_.insert(whole_answer_.end(), part.begin(), part.end());
         }
     }
-    if (w != Waited::Answered) w = ended(true, w);
-    return w;
+    if (w == Waited::Answered) return w;
+    Ending why = w == Waited::Overdue ? Ending::TurnOverdue : w == Waited::Broken ? Ending::Broken : Ending::Died;
+    return ended(true, why);
 }
 
 uint64_t Host::compile(std::string source, uint16_t agent) {
@@ -269,6 +294,7 @@ void Host::send_compile(const Pending& c) {
     now_->writer.add(uint32_t(Msg::Compile), encode(CompileRequest{c.id, c.agent, c.source}));
     now_->writer.flush(now_->control);
     sent_.push_back(c);
+    sent_.back().sent_at = Clock::now();
 }
 
 void Host::retire() {
@@ -276,7 +302,7 @@ void Host::retire() {
 }
 
 // The ended process's compiles in flight go again to the next one, except one that is to blame. Returns why it ended.
-Waited Host::ended(bool in_turn, Waited why) {
+Waited Host::ended(bool in_turn, Ending why) {
     Crash c;
     c.in_turn = in_turn;
     c.running = now_->turns->running();
@@ -285,10 +311,11 @@ Waited Host::ended(bool in_turn, Waited why) {
     Clock::time_point started = now_->started;
     std::vector<std::string> loading = std::move(now_->loading);
     c.status = now_->end();
-    // A process that died of its own signal crashed, even if the deadline came while it was still dying.
-    if (why == Waited::Overdue && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Waited::Gone;
-    c.overdue = why == Waited::Overdue;
-    c.broken = why == Waited::Broken;
+    // A process that died of its own signal crashed, even if a deadline came while it was still dying.
+    if (why != Ending::Died && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Ending::Died;
+    c.overdue = why == Ending::TurnOverdue;
+    c.broken = why == Ending::Broken;
+    c.compile_overdue = why == Ending::CompileOverdue;
     c.what = describe(why, c.status);
     now_.reset();
     blame(c, loading);
@@ -296,25 +323,27 @@ Waited Host::ended(bool in_turn, Waited why) {
     sent_.clear();
     if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
     if (on_crash) on_crash(c);
+    Waited as_turn = why == Ending::TurnOverdue ? Waited::Overdue : why == Ending::Broken ? Waited::Broken : Waited::Gone;
     if (next_) {
         become_running(std::move(next_));
-        return why;
+        return as_turn;
     }
     restart_at_ = Clock::now() + restart_delay();
     ++crashes_in_a_row_;
     state_ = AgentState::Waiting;
-    return why;
+    return as_turn;
 }
 
-void Host::successor_ended() {
+void Host::successor_ended(bool overdue) {
     Crash c;
     c.successor = true;
     c.running = next_->turns->running();
     c.compiling = next_->turns->compiling();
     c.faulted = next_->turns->faulted();
     std::vector<std::string> loading = std::move(next_->loading);
+    c.compile_overdue = overdue;
     c.status = next_->end();
-    c.what = exit_text(c.status);
+    c.what = c.compile_overdue ? describe(Ending::CompileOverdue, c.status) : exit_text(c.status);
     next_.reset();
     retiring_ = false;
     blame(c, loading);
@@ -343,6 +372,7 @@ enum class Culprit : uint8_t { None, Turn, Compile };
 
 Culprit culprit(const Crash& c) {
     if (c.overdue || c.broken) return Culprit::Turn;
+    if (c.compile_overdue) return Culprit::Compile;
     if (!own_fault(c.status)) return Culprit::None;
     if (c.faulted != Faulted::None) return c.faulted == Faulted::Compile ? Culprit::Compile : Culprit::Turn;
     if (c.running && !c.compiling) return Culprit::Turn;
@@ -365,9 +395,12 @@ void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
         return;
     case Culprit::Compile: break;
     }
-    uint64_t which = c.compiling & kMarkerValue;
-    if (c.compiling & kCompilingSnippet) return fail_compile(which, "the agent process ended while compiling it: " + c.what + "\n");
-    if (!(c.compiling & kLoadingSnippet) || which >= loaded.size()) return;
+    // A compile past its deadline is the oldest one sent, even if the agent never marked it.
+    uint64_t marker = c.compiling;
+    if (!marker && c.compile_overdue && !sent_.empty()) marker = kCompilingSnippet | sent_.front().id;
+    uint64_t which = marker & kMarkerValue;
+    if (marker & kCompilingSnippet) return fail_compile(which, "the agent process ended while compiling it: " + c.what + "\n");
+    if (!(marker & kLoadingSnippet) || which >= loaded.size()) return;
     auto it = std::find(session_.snippets.begin(), session_.snippets.end(), loaded[size_t(which)]);
     if (it == session_.snippets.end()) return;
     notice("a snippet left the session: the agent process ended while loading it:\n" + *it);

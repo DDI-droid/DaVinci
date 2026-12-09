@@ -37,6 +37,10 @@ struct HostSettings {
     size_t notices_kept = 64;
     // Agent processes leave a core dump when they crash, for debugging the node; their restart then waits for it.
     bool core_dumps = false;
+    // How long one snippet may take to compile, or to load in a new process, before the process is ended; a node setting.
+    std::chrono::milliseconds compile_deadline{30000};
+    // The agent process's data memory (RLIMIT_DATA, which the shared world does not count) in bytes; 0 for no limit.
+    uint64_t memory_limit = 0;
 };
 
 enum class AgentState : uint8_t { Starting, Attached, Waiting, Stopped };
@@ -47,8 +51,8 @@ struct Crash {
     uint64_t running = 0, compiling = 0;
     Faulted faulted = Faulted::None;
     bool in_turn = false;
-    // A turn ran past its deadline or broke the protocol, so the main process ended the agent process.
-    bool overdue = false, broken = false;
+    // A turn ran past its deadline or broke the protocol, or a snippet ran past its compile deadline, so it was ended.
+    bool overdue = false, broken = false, compile_overdue = false;
     // A successor that died while it loaded; the running agent process carried on.
     bool successor = false;
     std::string what;
@@ -109,15 +113,20 @@ private:
         uint64_t id;
         std::string source;
         uint16_t agent;
+        Clock::time_point sent_at;
     };
+    // Why the main process ended an agent process, if it did.
+    enum class Ending : uint8_t { Died, TurnOverdue, Broken, CompileOverdue };
 
     std::unique_ptr<Process> spawn();
     void read(Process& p, bool& ready, LoadResult& loaded);
     void become_running(std::unique_ptr<Process> p);
     Waited turn(Process& p, uint32_t kind, size_t bytes);
-    Waited ended(bool in_turn, Waited why);
-    std::string describe(Waited why, int status) const;
-    void successor_ended();
+    Waited ended(bool in_turn, Ending why);
+    std::string describe(Ending why, int status) const;
+    // A compile or a load that has run past the compile deadline.
+    bool compile_overdue(Process& p);
+    void successor_ended(bool overdue);
     // Who is to blame, if anyone: the behavior the turn ran, or the snippet being compiled or loaded.
     void blame(const Crash& c, const std::vector<std::string>& loaded);
     void fail_compile(uint64_t id, const std::string& why);
