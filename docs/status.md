@@ -4,10 +4,36 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-Nothing.
+1. **Confirm the provisional decisions.** The coordinator took them against your bar; the doc marks each one "(provisional, pending confirmation)" (rev 383):
+   - Agent code (six): structural changes go back as commands at the end of each turn, so a crash never leaves the store half changed (Bevy, Unity, flecs); each agent system is one turn at its place in the step; the agent session is kept in the world as a payload; a snippet's top-level code only declares, with one-off actions run once and never on reload; a behavior that crashed the agent process is disabled before the restart (Erlang's rule); a turn has a deadline.
+   - Storage (two): damage found in data already written quarantines that pack and saving continues, rewriting the payload from memory when the node still has it (ZFS, Ceph); one writer per board through a lock file (SQLite, LevelDB).
+   - The iPad app's minimum: iPadOS 18.
+2. **The agent-code branch (M9)** needs your OK to go to main.
+3. **The node machine, when it is set up:**
+   - run the node under systemd with Delegate=yes;
+   - allow unprivileged user namespaces: , or an AppArmor profile that allows them for the node;
+   - give the node a user session, so XDG_RUNTIME_DIR is set (/run/user/UID).
+4. **On the laptop, to build the compositor** (run it yourself):
+
+   
+
+## On main today, by milestone
+
+| Milestone | State |
+|---|---|
+| M1 World | Done |
+| M2 Authority and sync | Stage 1 closing; stage 2a in progress |
+| M3 Saving | Done |
+| M4 Ready-made elements | Text done; ink fixes in progress |
+| M6 Renderer | Render description, Vulkan backend, order keys and the Metal path done; the GPU scene in progress |
+| M7 Input | Done |
+| M9 Agent code | On a branch; fixes in progress |
+| M10 DaVinciProcess | The supervisor and the compositor's first piece done |
+| iPad app | I1 done; I3 and I4 partly done; I2 in progress |
 
 ## Things you need to know
-- **Every open decision is approved and in the doc** (rev 357): draw order by an order key; one ordered draw list; ink outlines drawn like text (checked by a measurement first, with a fallback); iPad shaders through SPIRV-Cross; the input defaults (hit order follows drawing, only the Pencil draws, a reserved escape gesture, 8 steps of touch history); the DaVinciProcess choices (delegated cgroup, systemd-style stop, wlroots 0.20, one compositor and output per app, a desired-state component); and the text choices (direction and alignment, layouts pushed as render data, Thai-style word breaks later). The escape gesture's exact default is still being checked against what iPadOS intercepts.
+- **Design doc caught up again** (rev 383): built behaviour from every agent is in, including the escape gesture (a one-finger swipe in from the left edge, which iPadOS leaves to apps, as Moonlight and Parsec do), draw order per sibling (a parent before its children, then siblings by order key, then id), other iPads drawing over an element they may not change without changing it, the text language tag and paragraph direction, each app's private runtime directory and user namespace (Steam's pressure-vessel already runs games this way, so anti-cheat still holds), and the payload packs' torn-tail and rewrite rules.
+- **Every open decision is approved and in the doc** (rev 357): draw order by an order key; one ordered draw list; ink outlines drawn like text (checked by a measurement first, with a fallback); iPad shaders through SPIRV-Cross; the input defaults (hit order follows drawing, only the Pencil draws, a reserved escape gesture, 8 steps of touch history); the DaVinciProcess choices (delegated cgroup, systemd-style stop, wlroots 0.20, one compositor and output per app, a desired-state component); and the text choices (direction and alignment, layouts pushed as render data, Thai-style word breaks later). The escape gesture's default is a one-finger swipe in from the left edge.
 - **Design doc caught up** (rev 333, after a day it could not be reached): HarfBuzz's GPU path draws glyphs (HarfBuzz 15.2), colour emoji will use COLRv1 with exact blend modes, fonts stay light (Inter only for now), the App Store guideline 2.5.2 risk is listed under Deferred to survey before TestFlight, and built behaviour is now described: bidi and line breaking (SheenBidi, libunibreak), the iPad's device id made on the iPad and kept on it only, the iPad saving cleanly before suspension, and how sync orders and paces what it sends.
 - **Bounds are worked out on each device** (you approved; in the doc, rev 319). Every device computes an element's bounds from its shape and never sends or saves them; the node does the same for every shape. This removes about 18% of live ink traffic and most of what the node saved per stroke. The same rule covers any data derived from other data.
 - **Doc audit:** an independent check of the whole doc found 47 issues. Every wording fix that follows your decisions is applied (doc rev 288): one name for the board's agent process, "iPad" instead of "user", one "board step", "hold" only for interactions, the built store's real numbers, and the address reserve per platform.
