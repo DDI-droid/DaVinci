@@ -8,22 +8,22 @@
 
 namespace dv::sync {
 
-// The iPad end: applies node steps at step begin; at publish sends one numbered write batch the node acknowledges.
+// The iPad end: applies node steps at step begin and sends one numbered write batch at publish.
 class Client {
 public:
-    // The world takes the board's registry from the node; with storage, unsent changes and the session survive a relaunch.
+    // Takes the board's registry from the node, and with storage survives a relaunch.
     Client(World& w, uint64_t device_key, Timing timing = {}, std::string storage = {});
     ~Client();
     Client(const Client&) = delete;
     Client& operator=(const Client&) = delete;
-    // First connection, or a new one after the link dropped. Changes made while offline go out after joining.
+    // A first link or a new one after a drop, with offline changes sent after joining.
     void connect(std::unique_ptr<Link> link);
-    // Drops the connection; the iPad keeps working and its changes wait in the outbox.
+    // Drops the link while the iPad keeps working, its changes waiting in the outbox.
     void disconnect();
     bool joined() const { return session_.joined; }
     // The board this device's world belongs to, or 0 before its first join.
     uint64_t board();
-    // The node turned this device away; its world belongs elsewhere and the app starts this board fresh.
+    // Turned away by the node: its world belongs elsewhere, so the app starts this board fresh.
     bool refused() const { return session_.refused; }
     bool online() const { return wire_.link && wire_.link->up() && !wire_.closed; }
     uint16_t device() const { return s_.device; }
@@ -31,14 +31,14 @@ public:
     uint64_t node_step() const { return session_.applied; }
     uint64_t run_id() const { return session_.run; }
     bool owns(Id id) const;
-    // Asks the node for authority over id; the answer arrives as a result and, if granted, an Authority change.
+    // Asks for authority over id, answered by a result and, if granted, an Authority change.
     uint64_t take(Id id) { return w_.take(id); }
     std::optional<Status> result(uint64_t request) const;
-    // Decides requests aimed at elements this iPad owns; the default applies them in arrival order.
+    // Decides requests aimed at elements this iPad owns, by default applying them in arrival order.
     std::function<bool(World&, const RequestView&)> request_policy;
-    // Asks the node for a payload, typically when an element that refers to it is about to be drawn.
+    // Asks the node for a payload, typically when an element naming it is about to be drawn.
     void want(Hash128 h);
-    // Capability flags this device reports when it joins, such as the render features the app supports.
+    // Capability flags reported on joining, such as the render features the app supports.
     uint32_t capabilities = 0;
     // Elements the hash backstop had to repair, for tests that check nothing else missed them.
     uint64_t repairs() const { return repairs_; }
@@ -52,7 +52,7 @@ public:
 
 private:
     struct Disk;
-    // Where this device stands with the board: its run, session epoch and the node steps it has applied.
+    // Where this device stands with the board: run, session epoch and node steps applied.
     struct Session {
         uint64_t run = 0, board = 0, epoch = 0, applied = 0, through = 0, types_held = 0, resume_base = 0;
         uint32_t resume_next = 0;
@@ -74,14 +74,14 @@ private:
         Batches batches;
         MessageLog msgs;
         uint64_t node_applied = 0, live_count = 0, live_base = 0;
-        // The last batch sealed, the last one the saved world holds, and when each since was sealed.
+        // The last batch sealed, the last one the saved world holds, and when later ones sealed.
         uint64_t seal = 0, saved_seal = 0;
         std::deque<std::pair<uint64_t, uint64_t>> sealed;
         std::vector<std::pair<Id, uint32_t>> releases;
-        // Ids the held batches create and delete: what the node lacks, and what it must never send back.
+        // Ids the held batches create and delete: what the node lacks and must never send back.
         IdSet created, deleted;
     };
-    // What this device has applied of the node's messages, and per step, so acknowledgements wait for its own disk.
+    // Node messages applied here, marked per step so acknowledgements wait for this device's disk.
     struct FromNode {
         struct Mark {
             uint64_t step = 0, msgs = 0, through = 0, applied = 0, resume_base = 0;
@@ -110,7 +110,7 @@ private:
         uint64_t step = 0;
         std::vector<std::byte> op;
     };
-    // An element's changes held back until the payloads its newest values name are here: the node's whole copy, then the latest change per part.
+    // Changes held until the payloads they name arrive: a whole copy, then the latest per part.
     struct Waiting {
         std::vector<HeldChange> changes;
         std::vector<std::byte> live;
@@ -219,7 +219,7 @@ private:
     uint64_t owned_sum(uint32_t b);
     void mark_dirty(Id id);
     bool connected() const { return session_.joined && online(); }
-    // The one clock for what this device times itself: downloads, wants, payload grace, send cadence.
+    // The clock this device times itself by: downloads, wants, payload grace, send cadence.
     uint64_t now() const { return w_.step_number(); }
 
     World& w_;
@@ -236,7 +236,7 @@ private:
     bool persist_dirty_ = false, disk_failing_ = false;
     uint64_t repairs_ = 0;
     BucketIndex index_;
-    // Own elements the node changed after this device's saved world: their node copy stands, unless written here since.
+    // Own elements the node changed past the saved world: its copy wins unless written here since.
     IdSet anchors_, holding_, node_newer_, placeholders_, written_here_;
     std::vector<Id> holders_;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;

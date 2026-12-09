@@ -27,7 +27,7 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 constexpr int kSendFlags = 0;
 #endif
 
-// Sockets close on exec, so neither the agent process nor an app the node starts holds the node's links.
+// Sockets close on exec, so no process the node starts holds its links.
 int open_socket(int family, int type, int protocol) {
 #if defined(SOCK_CLOEXEC)
     return ::socket(family, type | SOCK_CLOEXEC, protocol);
@@ -54,7 +54,7 @@ constexpr size_t kRecvChunk = size_t(64) << 10;
 // Connections the kernel queues before the node accepts them.
 constexpr int kListenBacklog = 16;
 
-// Bytes the kernel holds that have not gone out yet: exact on Linux; elsewhere, writable means under the low mark.
+// Unsent bytes the kernel holds, exact on Linux and elsewhere the low mark unless writable.
 size_t kernel_unsent(int fd) {
 #if defined(SIOCOUTQNSD)
     int n = 0;
@@ -78,7 +78,7 @@ void configure(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 }
 
-// One thread may receive while another sends; the descriptor stays open until the link is destroyed.
+// One thread may receive while another sends, the descriptor open until the link is destroyed.
 class TcpLink : public Link {
 public:
     explicit TcpLink(int fd) : fd_(fd) { configure(fd_); }

@@ -11,7 +11,7 @@
 
 namespace dv::sync {
 
-// A request as the owner sees it; device is who would get the element for a take or a move.
+// A request as the owner sees it, with the device a take or move would give the element.
 struct RequestView {
     uint16_t requester = 0;
     ReqOp op = ReqOp::Set;
@@ -24,7 +24,7 @@ struct RequestView {
     size_t size = 0;
 };
 
-// An iPad's pairing and how far each side has applied the other's numbered traffic, saved with what it counts.
+// An iPad's pairing, and how far each side applied the other's numbered traffic.
 struct Paired {
     uint64_t key = 0;
     Id connection;
@@ -55,12 +55,12 @@ struct PendingRequest {
     uint8_t pad[7] = {};
 };
 
-// A child of a held request for each payload its value names, keeping that payload referenced and saved until it ends.
+// A held request's child per payload its value names, keeping that payload saved until it ends.
 struct HeldPayload {
     Hash128 hash;
 };
 
-// An owner's answer that reached a restarted node before the request did; the request, when it comes, takes it.
+// An owner's answer that reached a restarted node before its request, kept for the request.
 struct HeldDecision {
     uint64_t req = 0, digest = 0, step = 0;
     uint16_t requester = 0, owner = 0;
@@ -68,7 +68,7 @@ struct HeldDecision {
     uint8_t pad[3] = {};
 };
 
-// The node end: applies incoming frames in arrival order at step begin and sends each step's changes at publish.
+// The node end: applies arrived frames at step begin and sends the step's changes at publish.
 class Server {
 public:
     Server(World& w, uint64_t board_id, Timing timing = {});
@@ -76,11 +76,11 @@ public:
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;
     void attach(std::unique_ptr<Link> link);
-    // Moves authority of id to device: at once if the node owns it or the owner is away, else by handshake.
+    // Moves id to device: at once when the node owns it or its owner is away, else by handshake.
     void move(Id id, uint16_t device);
     // Takes authority without the owner's release, for an owner that is offline.
     void take(Id id, uint16_t device = kNodeDevice);
-    // Decides requests aimed at node-owned elements; the default applies them in arrival order.
+    // Decides requests aimed at node-owned elements, by default applying them in arrival order.
     std::function<bool(World&, const RequestView&)> request_policy;
     // Runs when a viewer joins, before its snapshot is built, so code can set audiences first.
     std::function<void(World&, Id viewer)> on_join;
@@ -109,7 +109,7 @@ private:
         Acked durable;
         Assembly uploads;
         BucketSums owned;
-        // Elements each applied batch wrote, kept until the device says its saved world holds that batch.
+        // Elements each applied batch wrote, until the device's saved world holds that batch.
         std::deque<std::pair<uint64_t, std::vector<Id>>> after_save;
         bool known = false;
     };
@@ -117,7 +117,7 @@ private:
         uint64_t serial = 0;
         std::vector<std::byte> frame;
     };
-    // Arrived frames that apply together: one frame, or a write batch from WriteBegin through WriteEnd.
+    // Frames that apply together: one frame, or a write batch from WriteBegin through WriteEnd.
     struct Unit {
         uint64_t serial = 0;
         std::vector<size_t> frames;
@@ -141,7 +141,7 @@ private:
         size_t turn = 0;
     };
     enum class View : uint8_t { Own, Shown, Hidden, Anchor };
-    // A peer's link: waiting for its Hello, then for its pairing on disk, joining, live, failed, closed.
+    // A link waits for its Hello, then for its pairing on disk, joins, goes live, fails or closes.
     enum class Stage : uint8_t { Attached, Pairing, Joining, Live, Failed, Closed };
 
     void restore_pending();

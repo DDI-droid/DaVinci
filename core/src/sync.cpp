@@ -95,7 +95,7 @@ namespace sync {
 
 namespace {
 
-// One direction of an in-process link; notify runs after data lands, outside the lock.
+// One direction of an in-process link, notify running after data lands, outside the lock.
 struct Pipe {
     std::mutex m;
     std::vector<std::byte> data;
@@ -190,7 +190,7 @@ void encode_placement(World& w, Id id, Writer& out, size_t zero_run) {
     pack_value(out, v, s.meta[t].size, zero_run);
 }
 
-// Over plain values in the newest layout, so how values are packed for the wire never changes a hash.
+// Over plain values in the newest layout, so wire packing never changes a hash.
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
     scratch.clear();
     scratch.id(id);
@@ -395,7 +395,7 @@ void IdSet::clear() {
     count_ = 0;
 }
 
-// Linear probing at most half full; a page that empties leaves no tombstone.
+// Linear probing at most half full, an emptied page leaving no tombstone.
 size_t IdSet::insert(uint64_t key) {
     if ((count_ + 1) * 2 > keys_.size()) resize(std::max(kFirstSlots, keys_.size() * 2));
     size_t m = keys_.size() - 1, i = mix(key) & m;
@@ -405,7 +405,7 @@ size_t IdSet::insert(uint64_t key) {
     return i;
 }
 
-// Later pages of the same run move back into the hole, so every page stays reachable from its home slot.
+// Later pages of the run move back into the hole, keeping each reachable from its home slot.
 void IdSet::erase_at(size_t i) {
     size_t m = keys_.size() - 1;
     for (size_t j = (i + 1) & m; keys_[j] != kEmpty; j = (j + 1) & m) {

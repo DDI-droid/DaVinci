@@ -4,20 +4,20 @@
 
 #include "davinci/sync.hpp"
 
-// TCP links for development. The networking phase replaces the transport; the sync protocol stays the same.
+// TCP links for development, until the networking phase replaces the transport, not the protocol.
 namespace dv::sync {
 
 constexpr int kConnectTimeoutMs = 3000;
 
-// Connects to host:port within timeout_ms; nullptr on failure.
+// Connects to host:port within timeout_ms, or returns nullptr.
 std::unique_ptr<Link> tcp_connect(const std::string& host, uint16_t port, int timeout_ms = kConnectTimeoutMs);
 
 class TcpListener {
 public:
-    // Listens on port (0 picks a free one); returns nullptr if it cannot.
+    // Listens on port, 0 picking a free one, or returns nullptr.
     static std::unique_ptr<TcpListener> listen(uint16_t port, bool loopback_only = true);
     ~TcpListener();
-    // A connection that is waiting, or nullptr. Never blocks.
+    // A waiting connection or nullptr, without blocking.
     std::unique_ptr<Link> accept();
     uint16_t port() const { return port_; }
 

@@ -11,20 +11,20 @@
 // The reliable session between the node and one iPad, the same on both ends.
 namespace dv::sync {
 
-// Ids a device's counter skips at each crash restart; matches the saver's gap.
+// Ids a device's counter skips at each crash restart, matching the saver's gap.
 constexpr uint64_t kCrashIdGap = uint64_t(1) << 24;
 // Crash restarts the new-id window leaves room for.
 constexpr uint64_t kWindowCrashes = uint64_t(1) << 12;
 
-// Settings of a session; sizes are bytes, times are steps.
+// Settings of a session, sizes in bytes and times in steps.
 struct Timing {
-    // The step rate until the root's StepRate is known; LiveSync rates are relative to the board's rate.
+    // The board's step rate until the root's StepRate is known, for LiveSync rates.
     float steps_per_second = 60;
     // Steps an element waits between exact sends of its changes.
     uint32_t state_ticks = 12;
     // State intervals between hash summaries, the backstop that repairs anything the rest missed.
     uint32_t summary_every = 4;
-    // Element structure and values one peer is sent per step; elements left over wait and rise in order.
+    // Element structure and values one peer is sent per step, the rest waiting in order.
     size_t frame_budget = size_t(1) << 20;
     size_t input_budget = size_t(64) << 10;
     size_t message_budget = size_t(4) << 20;
@@ -32,23 +32,23 @@ struct Timing {
     size_t bulk_budget = size_t(256) << 10;
     // The least state and payload data a link keeps queued, however slowly it drains.
     size_t pace_min = size_t(16) << 10;
-    // Bytes a link may hold unsent across lanes, kernel buffers included; messages, live and payloads fill only this.
+    // Unsent bytes a link may hold, kernel included, that messages, live and payloads fill up to.
     size_t link_backlog = size_t(1) << 20;
-    // A link left with more unsent than this is closed; nothing the session sends ever reaches it.
+    // A link with more unsent than this closes, though nothing the session sends ever reaches it.
     size_t max_unsent = size_t(64) << 20;
-    // Incoming bytes the node applies per step; a link over its share waits for the next step.
+    // Incoming bytes the node applies per step, a link over its share waiting for the next.
     size_t apply_budget = size_t(8) << 20;
-    // Received bytes one link may have waiting to apply; past this the node stops reading it, so TCP slows the sender.
+    // Received bytes a link may have waiting to apply, past which the node stops reading it.
     size_t receive_backlog = size_t(32) << 20;
-    // Steps the node remembers deletes for, so a returning iPad catches up instead of taking a snapshot.
+    // Steps the node remembers deletes for, so a returning iPad catches up without a snapshot.
     uint64_t catch_up_steps = 216000;
     // Steps before a payload asked for, or announced and not arrived, is asked for again.
     uint32_t pull_wait = 30;
     // Times that wait doubles while a payload asked for stays away.
     uint32_t ask_backoff = 5;
-    // Steps a held element waits with nothing it needs arriving before it takes its changes without them.
+    // Steps a held element waits with no payload arriving before taking its changes without them.
     uint64_t hold_limit = 180;
-    // A payload chunk, and the most of a lane that goes as one unit; a longer frame goes alone.
+    // A payload chunk, and the most of a lane sent as one unit, a longer frame going alone.
     size_t chunk_bytes = size_t(64) << 10;
     // Size a snapshot range frame grows to before the next range starts.
     size_t range_bytes = size_t(64) << 10;
@@ -68,13 +68,13 @@ struct Timing {
 // Traffic classes in the order a link sends them, so a large payload never delays input or a step.
 enum class Lane : uint8_t { Input, Messages };
 
-// One link's outgoing traffic by lane; live and payload chunks use only drained room no message is waiting for.
+// One link's outgoing traffic by lane, live and payloads using only room no message waits for.
 class Lanes {
 public:
     FrameWriter& lane(Lane l) { return l == Lane::Input ? input_.open : messages_.open; }
     void live(Id id, const std::byte* frame, size_t n);
     void drop_live(Id id);
-    // Sends a payload in chunks from offset; with a base, only the bytes after the base's.
+    // Sends a payload in chunks from offset, with a base only the bytes after the base's.
     void transfer(Hash128 h, std::shared_ptr<const std::vector<std::byte>> data, Hash128 base, size_t skip, uint64_t offset);
     // False once the link is down.
     bool flush(Link& link, const Timing& t);
@@ -111,13 +111,13 @@ private:
     size_t after_ = 0, drained_ = 0;
 };
 
-// Bytes of state or payloads a link can take this step and stay paced, counting what its lanes still hold.
+// State or payload bytes a link can take this step and stay paced, counting what its lanes hold.
 size_t link_room(const Link& link, const Lanes& lanes, const Timing& t);
 
-// The step of the newest value held per element and component, kept for components that get live values.
+// The step of the newest value held per element and component that gets live values.
 class ValueSteps {
 public:
-    // A live value applies unless older than the one held; it is then the held step.
+    // A live value applies unless older than the one held, then becoming the held step.
     bool live(Id id, TypeId t, uint64_t step);
     // A state value applies unless a newer live value is held.
     bool state(Id id, TypeId t, uint64_t step);
@@ -127,10 +127,10 @@ private:
     std::unordered_map<uint64_t, std::vector<std::pair<TypeId, uint64_t>>> steps_;
 };
 
-// Payload chunks being put back together; a finished payload is checked against its hash before it is kept.
+// Payload chunks being put back together, a finished payload kept once its hash checks.
 class Assembly {
 public:
-    // Takes one BlobChunk body; true when it completes a payload, which is then in store.
+    // Takes one BlobChunk body, true when it completes a payload, which is then in store.
     bool add(Reader& r, Payloads& store, uint64_t step, const Timing& t, Hash128& done);
     // Bytes received so far and the base they extend, to resume after a reconnect.
     uint64_t have(Hash128 h, Hash128& base) const;
@@ -160,26 +160,26 @@ bool payload_gone(const Payloads& store, Hash128 h);
 
 // How many leading bytes of data are base's when base is a prefix of it, else 0.
 size_t prefix_of(const std::vector<std::byte>* base, const std::vector<std::byte>& data);
-// Queues payload h from offset, as the part after base when base is a prefix of it; false if h is not held.
+// Queues payload h from offset, as the part after base when base prefixes it, false if not held.
 bool serve_payload(Lanes& lanes, Payloads& store, Hash128 h, Hash128 base, uint64_t offset, uint64_t step);
 // Asks for payload h, resuming an unfinished transfer, or as the extension of one held.
 void ask_payload(FrameWriter& f, const Assembly& a, const Payloads& store, Hash128 h);
 
 // Component values travel with their runs of at least zero_run zero bytes left out.
 void pack_value(Writer& w, const void* value, size_t size, size_t zero_run);
-// Unpacks a value pack_value wrote; false unless it comes to exactly size bytes.
+// Unpacks a value pack_value wrote, false unless it comes to exactly size bytes.
 bool unpack_value(Reader& r, size_t size, std::vector<std::byte>& out);
 
-// A Set frame: id, wire type, authority number, packed value; returns its bytes.
+// Writes a Set frame of id, wire type, authority number and packed value, returning its bytes.
 size_t write_set_frame(FrameWriter& f, Id id, uint32_t wire, uint32_t number, const void* value, size_t size, size_t zero_run);
 void write_remove(FrameWriter& f, Id id, uint32_t wire, uint32_t number);
-// A Destroy frame; an owner's names the authority number it deleted under.
+// A Destroy frame, which from an owner names the authority number it deleted under.
 void write_destroy(FrameWriter& f, Id id);
 void write_destroy(FrameWriter& f, Id id, uint32_t number);
 
 // Bits of a write step that count live frames sent since the batch it follows.
 constexpr unsigned kLiveCountBits = 20;
-// The step an iPad's write carries: its batch, then the live frames since, so both order per component.
+// The step an iPad's write carries: its batch, then live frames since, ordering both per component.
 inline uint64_t write_step(uint64_t batch, uint64_t live_count = 0) {
     return batch << kLiveCountBits | std::min(live_count, (uint64_t(1) << kLiveCountBits) - 1);
 }
@@ -187,11 +187,11 @@ inline uint64_t write_step(uint64_t batch, uint64_t live_count = 0) {
 // A numbered message: the receiver applies it once, however often it arrives.
 void write_reliable(FrameWriter& f, uint64_t epoch, uint64_t seq, Msg kind, const std::byte* body, size_t n);
 
-// Messages kept until the other side acknowledges them; each is numbered when it first goes out, and a resend keeps it.
+// Messages kept until acknowledged, each numbered when it first goes out and resent under it.
 class MessageLog {
 public:
     void add(Msg kind, const std::byte* body, size_t n);
-    // Numbers every message not yet numbered, after what the other side has applied; returns the last number.
+    // Numbers the messages not yet numbered, after what the other side applied, returning the last.
     uint64_t number_new();
     void ack(uint64_t upto);
     // A message that no longer applies is not resent.
@@ -228,7 +228,7 @@ template <class F> void each_batch_frame(const std::vector<std::byte>& body, F&&
     }
 }
 
-// Write batches the node has not acknowledged; each is numbered when it first goes out.
+// Write batches the node has not acknowledged, each numbered when it first goes out.
 class Batches {
 public:
     struct Batch {
@@ -239,7 +239,7 @@ public:
     };
     void add(std::vector<std::byte> body, uint64_t seal);
     void ack(uint64_t upto);
-    // Batches the node has not applied, and any never sent, become one holding the latest of what they changed.
+    // Batches the node has not applied, or never sent, become one with the latest they changed.
     void merge_after(uint64_t applied);
     uint64_t number(Batch& b) {
         if (!b.seq) b.seq = ++last_;
@@ -265,17 +265,17 @@ private:
     uint64_t last_ = 0;
 };
 
-// Batch bodies as one: structure in order and the last value per component; a deleted element keeps only its delete.
+// Merged batch bodies: structure in order, the last value per component, only a delete if deleted.
 std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies);
 
-// Changes waiting per element: each goes whole when its rate allows, longest-waiting first, within a byte budget.
+// Changes waiting per element, each going whole when its rate allows, longest-waiting first.
 class SendQueue {
 public:
     void mark(Id id, TypeId t, uint64_t step);
     void forget(Id id);
     // The element's waiting changes, now, ahead of its rate.
     std::vector<TypeId> take(Id id, uint64_t step);
-    // send(id, types) returns bytes written; gap(id) is the steps an element waits between sends.
+    // Due elements go within budget, gap(id) steps apart, send(id, types) returning bytes written.
     template <class Gap, class Send> size_t flush(uint64_t step, size_t budget, Gap&& gap, Send&& send);
     // Every change marked up to this step has gone out.
     uint64_t through(uint64_t step) const;
@@ -319,7 +319,7 @@ template <class Gap, class Send> size_t SendQueue::flush(uint64_t step, size_t b
     return used;
 }
 
-// Per-bucket hash sums of a set of elements, recomputed only where they changed: the hash backstop's state.
+// The hash backstop's per-bucket sums of a set of elements, recomputed only where changed.
 struct BucketSums {
     std::vector<uint64_t> sums = std::vector<uint64_t>(kBuckets, 0);
     std::vector<uint8_t> dirty = std::vector<uint8_t>(kBuckets, 1);
@@ -352,7 +352,7 @@ void write_summary(FrameWriter& f, const BucketSums& s);
 // Compares a peer's summary with these sums and asks for each group that differs.
 void answer_summary(Reader& r, const BucketSums& s, FrameWriter& f);
 void write_group(FrameWriter& f, const BucketSums& s, uint32_t g);
-// Compares a peer's group hashes with these sums, asks for each bucket that differs and returns how many.
+// Asks for each bucket whose hash differs from the peer's group hashes, returning how many.
 size_t answer_group(Reader& r, const BucketSums& s, FrameWriter& f);
 
 // The steps between live sends of an element under its policy.
@@ -364,16 +364,16 @@ struct LiveHeader {
     uint32_t number = 0, count = 0;
 };
 LiveHeader read_live(Reader& r);
-// A live frame: the element's components at one step, those the policy lists rounded to its precision.
+// A live frame: the element's components at one step, listed ones rounded to the precision.
 size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const TypeId> types, const std::vector<uint64_t>* listed,
                   float precision, size_t zero_run, Id override_el = {});
 // Whether any of these changed components goes out live under the policy's list.
 bool any_live(const Store& s, const std::vector<uint64_t>* listed, std::span<const TypeId> types);
-// Puts the element's live frame on the lanes, replacing one not sent yet; returns its bytes.
+// Puts the element's live frame on the lanes in place of one not sent yet, returning its bytes.
 size_t queue_live(Lanes& lanes, const LiveHeader& h, World& w, std::span<const TypeId> types, const std::vector<uint64_t>* listed,
                   float precision, size_t zero_run, Id override_el = {});
 
-// What a returning viewer missed since a step: last change per element, highest per bucket, and recent deletes.
+// What a returning viewer missed: last change per element, highest per bucket, recent deletes.
 class ChangeIndex {
 public:
     ChangeIndex() : bucket_max_(kBuckets, 0) {}
@@ -400,7 +400,7 @@ private:
     uint64_t forgotten_ = 0;
 };
 
-// A real counter within window of the device's known ids (0: any); deletes are the caller's tombstones, not inferred here.
+// A real counter within window (0: any) of the device's ids, deletes left to the caller.
 bool acceptable_new_id(const Store& s, Id id, uint64_t window);
 
 } // namespace dv::sync

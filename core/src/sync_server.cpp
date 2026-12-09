@@ -26,7 +26,7 @@ constexpr size_t kSendOverhead = 1;
 
 Author as(uint16_t device) { return Author{device, 0}; }
 
-// The receiver's wake-up pipe: never blocks, and closes on exec like every descriptor the node opens.
+// The receiver's wake-up pipe: non-blocking and closed on exec, like every node descriptor.
 void open_wake_pipe(int fds[2]) {
 #if defined(__linux__)
     if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) fds[0] = fds[1] = -1;
@@ -49,7 +49,7 @@ void append_inbox(std::vector<std::byte>& inbox, uint64_t serial, const std::byt
     std::memcpy(inbox.data() + at + kSerialBytes, frame, n);
 }
 
-// Frames a device sends inside a numbered write batch; a replayed batch is skipped whole.
+// Frames a device sends inside a numbered write batch, skipped whole when replayed.
 bool batched(Msg kind) {
     switch (kind) {
     case Msg::Create:
@@ -71,7 +71,7 @@ struct Server::Peer {
         uint32_t number;
         uint64_t seq;
     };
-    // Something waiting to go out under the frame budget, in order: an element whole, one value, a hide, or a frame.
+    // Waiting in order for the frame budget: an element, a value, a hide, a frame or a join step.
     struct Send {
         enum class Kind : uint8_t { Element, Set, Hide, Frame, Snapshot, CatchUp, Joined } kind;
         Id id;
@@ -89,6 +89,7 @@ struct Server::Peer {
     uint64_t key = 0, epoch = 0, joined_step = 0, batch_seq = 0, batch_seal = 0, join_since = 0, snap_base = 0;
     std::vector<Id> batch_ids;
     uint32_t snap_next = kBuckets;
+    // The Hello that runs again once its pairing is on disk.
     std::vector<std::byte> hello;
     uint16_t device = 0;
     Id viewer, conn;
@@ -104,16 +105,16 @@ struct Server::Peer {
     BucketSums held_sums;
     std::unordered_set<Hash128, Hash128Hash> pushed;
 
-    // From its Welcome until its link closes; a failed link still counts until cleanup.
+    // From its Welcome until its link closes, failed links included until cleanup.
     bool in_session() const { return stage == Stage::Joining || stage == Stage::Live || stage == Stage::Failed; }
     bool streaming() const { return stage == Stage::Joining || stage == Stage::Live; }
     bool joining() const { return stage == Stage::Joining; }
     bool open() const { return stage != Stage::Closed; }
 };
 
-// Frames from every link in arrival order, for the next step to apply; each entry is the link's serial, then the frame.
+// Frames from every link in arrival order, each after its link's serial, for the next step.
 struct Server::Rx {
-    // Past the cap of unapplied bytes a link is read only to finish the write batch open then, which applies whole; TCP slows the sender.
+    // Over the unapplied cap a link is read only to finish its open batch, so TCP slows the sender.
     struct Source {
         uint64_t serial = 0;
         std::shared_ptr<Link> link;
@@ -157,7 +158,7 @@ struct Server::Rx {
         if (before < cap && before + n >= cap) s.finishing = s.in_batch;
     }
 
-    // Reads links that have a descriptor as their data arrives; links without one deliver through on_arrival.
+    // Reads each link that has a descriptor as its data arrives.
     void run() {
         std::vector<pollfd> fds;
         std::vector<std::shared_ptr<Source>> polled;
@@ -232,7 +233,7 @@ Server::~Server() {
     w_.remove_hook(hook_publish_);
 }
 
-// Requests the node held when it stopped; their messages are made again once each device says what it has applied.
+// Requests held when the node stopped, messaged again once each device says what it applied.
 void Server::restore_pending() {
     std::vector<std::pair<Id, PendingRequest>> all;
     w_.query<const PendingRequest>().each([&](Id e, const PendingRequest& pr) { all.push_back({e, pr}); });
@@ -302,7 +303,7 @@ void Server::attach(std::unique_ptr<Link> link) {
     peers_.push_back(std::move(p));
 }
 
-// A link without a descriptor reports arrivals from the sender's thread, so its callback holds the receiver only weakly.
+// Links without a descriptor report arrivals on the sender's thread, through a weak callback.
 void Server::attach_receiver(Peer& p) {
     auto src = std::make_shared<Rx::Source>();
     src->serial = p.serial;
@@ -348,7 +349,7 @@ void Server::take_inbox() {
     }
 }
 
-// What each link still has waiting once the step applied its share; a paused link back under the cap is read again.
+// Recounts what each link has waiting and reads again the paused ones back under the cap.
 void Server::settle_received() {
     std::unordered_map<uint64_t, size_t> waiting;
     for (const Arrived& a : arrived_) waiting[a.serial] += a.frame.size();
@@ -390,7 +391,7 @@ Server::Peer* Server::peer_of(uint16_t device) {
 
 bool Server::away(uint16_t device) { return device != kNodeDevice && !peer_of(device); }
 
-// Everything the device sent is on disk here, so a move from it completes at its last acknowledged write.
+// All the device sent is on disk here, so a move from it completes at its last acknowledged write.
 bool Server::settled(uint16_t device_number) {
     Device& d = device(device_number);
     return d.durable.batches >= d.applied;
@@ -443,10 +444,10 @@ bool Server::allows(AudienceMode mode, Hash128 list, Id viewer) {
     return listed_allows(mode, ids ? std::span<const uint64_t>(*ids) : std::span<const uint64_t>{}, viewer);
 }
 
-// The node's own records: overrides, held requests and held decisions; none of them is ever sent.
+// The node's own records, never sent: overrides, held requests and held decisions.
 bool Server::internal(Id id) const { return s_.has(id, t_pending_) || s_.has(id, t_over_) || s_.has(id, t_decided_); }
 
-// An element is hidden if it or an ancestor is internal or has an audience that excludes the viewer.
+// Hidden when it or an ancestor is internal or has an audience excluding the viewer.
 bool Server::visible(const Peer& p, Id id) {
     for (Id a = id; a; a = s_.parent(a)) {
         if (internal(a)) return false;
@@ -492,11 +493,12 @@ void Server::step_begin() {
             on_hello(*pp, r);
         }
     if (targets_gone_) answer_gone();
-    // Moves from an away owner finish once what it sent is on disk; requests follow elements that moved.
+    // Moves from an away owner finish once what it sent is on disk.
     std::vector<Id> moves;
     for (auto& [target, e] : moving_) moves.push_back(e);
     for (Id e : moves)
         if (const PendingRequest* pr = pending(e); pr && away(pr->owner)) dispatch(e);
+    // Requests follow elements that moved.
     std::vector<uint16_t> owners;
     owners.swap(rehomed_);
     for (uint16_t o : owners) dispatch_for(o);
@@ -512,7 +514,7 @@ void Server::answer_gone() {
     for (Id e : gone) answer(e, Status::Gone, w_.step_number() + 1);
 }
 
-// Frames in arrival order, a batch only once whole, and a link over its share of the step waits for the next.
+// Applies frames in arrival order, a batch once whole, and defers a link past its share.
 void Server::apply_arrived() {
     size_t share = apply_share();
     std::unordered_set<uint64_t> deferred;
@@ -662,7 +664,7 @@ Server::Hello Server::read_hello(Reader& r) {
     return h;
 }
 
-// A device number is on disk before the device hears it; the session then starts, and the device catches up.
+// A Hello starts a session once the device's number is on disk, then the device catches up.
 void Server::on_hello(Peer& p, Reader& r) {
     Reader frame = r;
     Hello h = read_hello(r);
@@ -744,7 +746,7 @@ void Server::resume_traffic(Peer& p) {
         if (m.device == p.device) m.asked = 0;
 }
 
-// The device lost node messages it had saved, wiped or restored from an older copy: what they asked of it is asked again.
+// What lost node messages asked a wiped or restored device is asked again.
 void Server::redeliver(uint16_t device_number) {
     std::vector<Id> asked;
     w_.query<const PendingRequest>().each([&](Id e, const PendingRequest& pr) {
@@ -761,7 +763,7 @@ void Server::redeliver(uint16_t device_number) {
     }
 }
 
-// Welcome, new registry entries, then what was missed: a catch-up, the rest of a snapshot, or a new snapshot.
+// Welcome, new registry entries, then a catch-up, the rest of a snapshot, or a new one.
 void Server::welcome(Peer& p, const Hello& h, bool same_run) {
     uint64_t since = same_run ? h.since : 0, resume_base = same_run ? h.resume_base : 0;
     p.ack_sent = device(p.device).durable;
@@ -771,7 +773,7 @@ void Server::welcome(Peer& p, const Hello& h, bool same_run) {
     send_types(p);
     bool catch_up = since && changes_.covers(since);
     bool resume = !catch_up && resume_base && h.resume_next < kBuckets && changes_.covers(resume_base);
-    // Pushed payloads made after the point the device's copy stands at could not be there, so they go to it.
+    // Pushed payloads newer than the device's copy cannot be there, so they go to it.
     p.joined_step = catch_up ? since : resume ? resume_base : w_.step_number();
     if (catch_up) send_catch_up(p, since);
     else if (resume) send_snapshot(p, resume_base, h.resume_next);
@@ -868,7 +870,7 @@ void Server::on_ack(Peer& p, Reader& r) {
     if (!r.failed()) acknowledged(p.device, upto);
 }
 
-// The device applied the node's messages through a number: delivered answers are done; delivered requests wait for replies.
+// Node messages the device applied: answers delivered are done, requests wait for replies.
 void Server::acknowledged(uint16_t device_number, uint64_t upto) {
     Device& d = device(device_number);
     Paired pr = paired(device_number);
@@ -891,7 +893,7 @@ void Server::acknowledged(uint16_t device_number, uint64_t upto) {
     for (Id e : done) drop_pending(e);
 }
 
-// A peer may make its own new ids, and never-saved elements it owns, exist; one deleted here is answered with its delete.
+// A peer's new ids and never-saved elements may exist, but one deleted here gets its delete back.
 bool Server::accept_new(Peer& p, Id id, const Reader& element) {
     if (s_.alive(id)) return owner_of(id) == p.device;
     if (!acceptable_new_id(s_, id, timing_.id_window)) return false;
@@ -903,7 +905,7 @@ bool Server::accept_new(Peer& p, Id id, const Reader& element) {
     return id.device() == p.device || adopted;
 }
 
-// A never-saved element comes back, after a restart here, from the device that owns it, with the authority it holds.
+// A never-saved element comes back after a restart from its owner, with the authority it holds.
 bool Server::adopt_unsaved(Peer& p, Id id, const Reader& element) {
     std::vector<std::byte> v;
     TypeId not_saved = s_.find_type(Reflect<save::NotSaved>::name);
@@ -963,7 +965,7 @@ bool Server::read_state_op(Msg kind, Reader& r, Incoming& q, uint32_t& number, s
     return q.type == kNoType || (q.type < s_.meta.n && synced(s_, q.type) && q.type != t_auth_);
 }
 
-// An owner's write applies unless a newer live value is held; one under an older authority number becomes a request.
+// An owner's write applies unless newer live values are held, and a stale one becomes a request.
 void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
     Incoming q;
     q.requester = p.device;
@@ -1001,7 +1003,7 @@ void Server::apply_owner_write(Peer& p, Incoming& q, TypeId sent_type) {
     if (q.op == ReqOp::Set) note_payloads(p.device, s_.type(q.type), q.data);
 }
 
-// Latest values between batches, per component never older than what is held, never under an old authority number.
+// Latest values between batches, never older than what is held nor under an old authority number.
 void Server::on_live(Peer& p, Reader& r) {
     LiveHeader h = read_live(r);
     if (r.failed() || h.epoch != p.epoch || !s_.alive(h.id)) return;
@@ -1027,7 +1029,7 @@ void Server::on_live(Peer& p, Reader& r) {
     w_.set_author(as(kNodeDevice));
 }
 
-// A Set in an older layout is converted by field name to the latest; false if it cannot be.
+// Converts a Set in an older layout by field name to the latest, or returns false.
 bool Server::upgrade_incoming(Incoming& q, std::vector<std::byte>& buf) {
     if (q.op != ReqOp::Set || q.type >= s_.meta.n || q.size != s_.meta[q.type].size) return true;
     const void* v = q.data;
@@ -1065,7 +1067,7 @@ Server::Incoming Server::read_request(Reader& r, uint16_t requester) {
     return q;
 }
 
-// Node code's requests, framed like a device's, take their place among the frames that have arrived so far.
+// Node code's requests, framed like a device's, queue behind the frames arrived so far.
 void Server::queue_node_requests() {
     std::vector<Request> reqs = w_.take_requests();
     if (reqs.empty()) return;
@@ -1090,7 +1092,7 @@ void Server::queue_node_requests() {
     rx_->inbox.insert(rx_->inbox.end(), entries.begin(), entries.end());
 }
 
-// An owner's answer settles its request, or waits for it if a restart here lost it; an approved take starts the move.
+// An owner's answer settles its request, waits for one a restart lost, or starts an approved take.
 void Server::on_result(Peer& p, Reader& r) {
     r.u64();
     Id e(r.u64());
@@ -1116,7 +1118,7 @@ void Server::keep_decision(uint16_t owner, uint16_t requester, uint64_t req, uin
     decisions_[{requester, req, digest}] = e;
 }
 
-// A request its owner answered before the node restarted takes that answer rather than being decided again.
+// A request its owner answered before a node restart takes that answer instead of a new decision.
 bool Server::use_decision(const Incoming& q) {
     if (q.op == ReqOp::TakeAuthority || q.op == ReqOp::Move || decisions_.empty()) return false;
     auto it = decisions_.find({q.requester, q.req, request_digest(q)});
@@ -1165,7 +1167,7 @@ void Server::on_group_hashes(Peer& p, Reader& r) {
     repairs_ += answer_group(r, owned, p.out);
 }
 
-// The owner's authoritative copy of a range of buckets: its missing elements were deleted there; moved ones are re-sent.
+// The owner's copy of a bucket range: its missing elements were deleted, moved ones are resent.
 void Server::on_bucket_data(Peer& p, Reader& r) {
     uint32_t from = r.u32(), end = r.u32();
     r.u8();
@@ -1244,7 +1246,7 @@ void Server::on_blob_chunk(Peer& p, Reader& r) {
         if (Peer* q = peer_by_serial(serial); q && q->in_session()) serve(*q, done, q->pushed.count(prev) ? prev : Hash128{}, 0);
 }
 
-// Sends a payload, as the part after a base the peer holds; one not here yet goes to it on arrival.
+// Sends a payload, after a base the peer holds, or once it arrives here.
 void Server::serve(Peer& p, Hash128 h, Hash128 base, uint64_t offset) {
     if (!serve_payload(p.lanes, w_.payloads(), h, base, offset, w_.step_number())) {
         auto& list = waiters_[h];
@@ -1254,7 +1256,7 @@ void Server::serve(Peer& p, Hash128 h, Hash128 base, uint64_t offset) {
     p.pushed.insert(h);
 }
 
-// Pushed fields go unasked to a peer that cannot have them: made after it joined, here or by another device; the rest it pulls.
+// Pushed payloads made after the peer joined, here or by another device, go to it unasked.
 void Server::offer_payloads(Peer& p, const TypeInfo& t, const void* value) {
     for_each_payload(t, value, [&](Hash128 h, Delivery d) {
         if (d != Delivery::Pushed || p.pushed.count(h)) return;
@@ -1270,14 +1272,14 @@ void Server::offer_payloads(Peer& p, const TypeInfo& t, const void* value) {
     });
 }
 
-// The node keeps every payload the board names: one a device announced is asked for if it has not arrived in time.
+// The node keeps every payload the board names, asking for one announced but late.
 void Server::note_payloads(uint16_t from, const TypeInfo& t, const void* value) {
     for_each_hash_in(t, value, [&](Hash128 h) {
         if (!w_.payloads().fetch(h, w_.step_number())) missing_.try_emplace(h, Missing{from, w_.step_number(), 0});
     });
 }
 
-// A missing payload is asked of the device that announced it, then of every connected device in turn.
+// A missing payload is asked of the device that announced it, then of each live device in turn.
 void Server::pull_missing() {
     uint64_t now = w_.step_number();
     for (auto it = missing_.begin(); it != missing_.end();) {
@@ -1300,7 +1302,7 @@ void Server::pull_missing() {
     }
 }
 
-// Every request ends as applied, refused or gone; the owner decides, the node decides for what it owns.
+// Every request ends applied, refused or gone, decided by the owner or by the node for its own.
 void Server::route(const Incoming& q) {
     if (use_decision(q)) return;
     if (!s_.alive(q.target)) return answer_now(q, Status::Gone);
@@ -1329,7 +1331,7 @@ Status Server::decide_on_node(const Incoming& q) {
     return apply_request(q) ? Status::Applied : Status::Refused;
 }
 
-// The node applies what it owns, so the change is the node's and reaches the requester like any other.
+// The node applies what it owns as its own change, reaching the requester like any other.
 bool Server::apply_request(const Incoming& q) {
     Author prev = w_.author();
     w_.collect(prev);
@@ -1347,7 +1349,7 @@ bool Server::apply_request(const Incoming& q) {
     return ok;
 }
 
-// Held for the owner until it is reachable; a Set replaces the requester's previous waiting Set of the same component.
+// Held for the owner until it is reachable.
 void Server::forward(const Incoming& q, uint16_t owner) {
     if (merge(q, owner)) return;
     Id e = hold(q, owner, RequestStage::Waiting);
@@ -1355,13 +1357,14 @@ void Server::forward(const Incoming& q, uint16_t owner) {
     dispatch(e);
 }
 
+// A Set replaces the requester's previous waiting Set of the same component.
 bool Server::merge(const Incoming& q, uint16_t owner) {
     auto it = last_waiting_.find(owner);
     if (q.op != ReqOp::Set || !q.req || it == last_waiting_.end()) return false;
     const auto* cur = static_cast<const PendingRequest*>(s_.get(it->second, t_pending_));
     if (!cur || cur->stage != RequestStage::Waiting || cur->op != ReqOp::Set || !cur->req) return false;
     if (cur->requester != q.requester || cur->target != q.target || cur->type != q.type) return false;
-    // Merged numbers must run upward; a device that started its numbering again gets requests of its own.
+    // Numbers run upward, so a device whose numbering restarted gets requests of its own.
     if (q.req <= cur->req || (q.req | cur->req) & kStaleWrite) return false;
     if (device(owner).message_of.count(it->second.v)) return false;
     PendingRequest pr = *cur;
@@ -1374,7 +1377,7 @@ bool Server::merge(const Incoming& q, uint16_t owner) {
 
 void Server::stash(PendingRequest& pr, const Incoming& q) { pr.value = q.size ? w_.payloads().put(q.data, q.size, w_.step_number()) : Hash128{}; }
 
-// Every payload the value names gets a HeldPayload child, so it stays referenced and saved while the request waits.
+// Each payload the value names gets a HeldPayload child, keeping it saved while the request waits.
 void Server::hold_payloads(Id pending, const Incoming& q) {
     std::vector<Id> old;
     s_.children(pending, [&](Id c) { old.push_back(c); });
@@ -1455,7 +1458,7 @@ uint64_t Server::request_digest(const Incoming& q) {
     return content_hash(scratch_.buf().data(), scratch_.size()).lo;
 }
 
-// What the held request says to a device at its stage, put in that device's message log until acknowledged.
+// What a held request says to a device at its stage, logged there until acknowledged.
 void Server::message(uint16_t to, Id pending_id, const PendingRequest& pr) {
     Writer body;
     Msg kind = Msg::Request;
@@ -1498,7 +1501,7 @@ void Server::message(uint16_t to, Id pending_id, const PendingRequest& pr) {
     if (Peer* p = peer_of(to)) write_reliable(p->out, p->epoch, seq, kind, body.buf().data(), body.size());
 }
 
-// Messages a held request sent that no longer apply leave their logs; a later stage gets a new message.
+// A held request's messages that no longer apply leave their logs.
 void Server::forget_messages(Id pending_id) {
     for (auto& [d, dev] : devices_)
         if (auto it = dev.message_of.find(pending_id.v); it != dev.message_of.end()) {
@@ -1508,7 +1511,7 @@ void Server::forget_messages(Id pending_id) {
         }
 }
 
-// What the device's numbered traffic has reached, kept per step until the saver has that step on disk; only then acknowledged.
+// How far the device's numbered traffic reached, acknowledged once the saver has that step on disk.
 void Server::record_acks(Peer& p, uint64_t label) {
     Device& d = device(p.device);
     Acked last = d.acks.empty() ? d.durable : d.acks.back();
@@ -1526,7 +1529,7 @@ void Server::record_acks(Peer& p, uint64_t label) {
     p.out.end();
 }
 
-// The first take of an element moves it, at once from the node's copy when its owner is away; others ask the next owner.
+// The first take moves the element, from the node's copy if its owner is away.
 void Server::on_take(const Incoming& q) {
     Authority a = authority_of(w_, q.target);
     if (a.device == q.requester) return answer_now(q, Status::Applied);
@@ -1599,13 +1602,13 @@ void Server::finish_move(Id e) {
     dispatch_for(pr.device);
 }
 
-// Sends a held request or move to its owner once it is connected; a move whose owner is away completes from the node's copy.
+// Sends a held request or move to its connected owner, or completes a move from an away owner.
 void Server::dispatch(Id e) {
     const PendingRequest* cur = pending(e);
     if (!cur) return;
     PendingRequest pr = *cur;
     if (pr.stage == RequestStage::Moving) {
-        // A move whose element already reached its device is done; one whose element went elsewhere follows it.
+        // A move is done once its element reached its device, and follows it anywhere else.
         uint16_t now = owner_of(pr.target);
         if (s_.alive(pr.target) && now == pr.device) return answer(e, Status::Applied, w_.step_number() + 1);
         if (now != pr.owner) {
@@ -1654,7 +1657,7 @@ void Server::dispatch_for(uint16_t owner) {
     for (Id e : ids) dispatch(e);
 }
 
-// The answer is kept, saved, until the requester acknowledges it; the node's own requests settle at once.
+// An answer is saved until its requester acknowledges it, and the node's own settle at once.
 void Server::answer(Id e, Status st, uint64_t step) {
     const PendingRequest* cur = pending(e);
     if (!cur) return;
@@ -1674,7 +1677,7 @@ void Server::answer(Id e, Status st, uint64_t step) {
     else answered_[pr.requester].push_back(e);
 }
 
-// An answer for a request the node decided at once, held like any other until the requester acknowledges it.
+// An answer to a request decided at once, held like any other until acknowledged.
 void Server::answer_now(const Incoming& q, Status st) {
     if (!q.req) return;
     uint64_t step = w_.step_number() + 1;
@@ -1721,7 +1724,7 @@ void Server::complete_move(Id id, uint16_t to) {
     moved_[id.v] = a;
 }
 
-// Only the node writes Authority: whatever a device sends, the element ends up with the node's view of it.
+// Only the node writes Authority, so the element keeps the node's view whatever a device sends.
 void Server::fix_authority(Id id) {
     if (!s_.alive(id)) return;
     auto it = moved_.find(id.v);
@@ -1734,13 +1737,13 @@ void Server::fix_authority(Id id) {
     w_.collect(as(kNodeDevice));
 }
 
-// A link that broke the protocol, or that a newer one from its device replaced; no cleanup follows.
+// Closes a link that broke the protocol or was replaced, without cleanup.
 void Server::close_link(Peer& p) {
     p.link->close();
     p.stage = Stage::Closed;
 }
 
-// Turned away before it pairs: told why; the link goes with the peer next step, after the reason is out.
+// A device turned away before pairing hears why before its link goes next step.
 void Server::refuse(Peer& p, Refusal why) {
     p.out.begin(Msg::Refused);
     p.out.w.u8(uint8_t(why));
@@ -1768,7 +1771,7 @@ void Server::end_saved_connections() {
     if (!was.empty()) w_.collect(as(kNodeDevice));
 }
 
-// Between steps: the connection says the device is gone, its moves complete from the node's copy, its requests wait.
+// Between steps the device is marked away, its moves complete here and its requests wait.
 void Server::cleanup(Peer& p) {
     bool had_session = p.in_session();
     p.stage = Stage::Closed;
@@ -1906,7 +1909,7 @@ void Server::track_changes(std::span<const Change> changes, uint64_t label) {
     }
 }
 
-// A step: structure and whole elements in order, then values longest-waiting first, all under the frame budget.
+// A step's structure and elements in order, then values longest-waiting first, within the budget.
 void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops) {
     p.out.begin(Msg::StepBegin);
     p.out.w.u64(label);
@@ -1989,7 +1992,7 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
     }
 }
 
-// Authority changes reach everyone holding the element and its old and new owner; values join the element's queue.
+// Authority changes reach holders and both owners, and values join the element's queue.
 void Server::queue_change(Peer& p, const Change& c, uint64_t label) {
     if (!s_.alive(c.id)) return;
     if (c.type == t_auth_) {
@@ -2028,14 +2031,14 @@ void Server::queue_change(Peer& p, const Change& c, uint64_t label) {
 // Bytes the peer's link can take this step without holding more than the backlog.
 size_t Server::room(Peer& p) { return link_room(*p.link, p.lanes, timing_); }
 
-// Waiting structure and whole elements go in order until the budget is spent; with any budget at all, one goes.
+// Waiting sends go in order until the budget is spent, at least one with any budget at all.
 size_t Server::drain_sends(Peer& p, size_t budget) {
     size_t used = 0;
     while (!p.sends.empty() && budget && (used < budget || !used)) used += send_next(p);
     return used;
 }
 
-// The first waiting send goes out; returns what it counts against the budget.
+// Sends the first waiting send and returns what it counts against the budget.
 size_t Server::send_next(Peer& p) {
     using Kind = Peer::Send::Kind;
     Peer::Send s = std::move(p.sends.front());
@@ -2068,7 +2071,7 @@ void Server::catch_up_from(Peer& p, uint64_t since) {
     send_snapshot(p, w_.step_number() + 1, 0);
 }
 
-// The peer is live from the next step; its hash backstop starts over.
+// The peer goes live from the next step, with its hash backstop started over.
 size_t Server::send_joined(Peer& p) {
     p.out.begin(Msg::Joined);
     p.out.w.u64(w_.step_number() + 1);
@@ -2078,7 +2081,7 @@ size_t Server::send_joined(Peer& p) {
     return kSendOverhead;
 }
 
-// An element's queued changes, exact; whatever live was about to send of it is now covered.
+// An element's queued changes, exact, covering what live was about to send of it.
 size_t Server::send_values(Peer& p, Id id, const std::vector<TypeId>& types) {
     if ((!p.held.has(id) && !p.anchors.has(id)) || !s_.alive(id) || owner_of(id) == p.device) return 0;
     size_t bytes = 0;
@@ -2088,7 +2091,7 @@ size_t Server::send_values(Peer& p, Id id, const std::vector<TypeId>& types) {
     return bytes;
 }
 
-// One live frame per element, carrying all its queued changes; it goes only when a listed component changed.
+// One live frame per element with its queued changes, sent only when a listed component changed.
 size_t Server::send_live(Peer& p, Id id, const std::vector<TypeId>& types, uint64_t label) {
     const LiveSync* ls = live_policy(p, id);
     if (!ls || !p.held.has(id) || p.queued.has(id) || !s_.alive(id) || owner_of(id) == p.device) return 0;
@@ -2134,7 +2137,7 @@ void Server::mark_owned_ancestors(uint16_t device, IdSet& needed) {
     });
 }
 
-// The peer's ranges from `next` on; earlier ones it holds already, and what changed since `base` follows as a catch-up.
+// The peer's ranges from `next` on, then what changed since `base` as a catch-up.
 void Server::send_snapshot(Peer& p, uint64_t base, uint32_t next) {
     p.snap_base = base;
     p.snap_next = next;
@@ -2151,7 +2154,7 @@ void Server::send_snapshot(Peer& p, uint64_t base, uint32_t next) {
     p.sends.push_back(Peer::Send{Peer::Send::Kind::Joined, Id{}, kNoType, false, base, {}});
 }
 
-// A range frame from bucket `next` up to range_bytes: the peer's view of it, anchors as placements, its own by id unless include_own.
+// Buckets from `next` as the peer sees them: anchors as placements, its own as ids unless whole.
 size_t Server::write_range(Peer& p, uint32_t& next, uint32_t end, bool include_own, FrameWriter& f) {
     size_t at = f.w.size();
     uint32_t from = next;
@@ -2329,7 +2332,7 @@ size_t Server::write_element(Peer& p, Id id) {
     return p.out.w.size() - at;
 }
 
-// Hidden from this viewer: dropped there, or kept as a placement when the viewer's own elements sit under it.
+// Hidden from this viewer: dropped there, or kept as a placement over the viewer's own elements.
 size_t Server::write_hide(Peer& p, Id id, bool keep) {
     size_t at = p.out.w.size();
     p.out.begin(Msg::Hide);
@@ -2356,7 +2359,7 @@ void Server::send_subtree(Peer& p, Id id) {
     }
 }
 
-// Hiding never deletes there: the peer's own elements stay, and their hidden ancestors stay as placements.
+// Hiding never deletes there: the peer's own elements stay, their hidden ancestors as placements.
 void Server::hide_subtree(Peer& p, Id id) {
     std::vector<Id> order{id};
     for (size_t i = 0; i < order.size(); ++i)

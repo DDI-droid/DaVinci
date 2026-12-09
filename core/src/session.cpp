@@ -20,7 +20,7 @@ size_t var_len(uint64_t v) {
     return n;
 }
 
-// Calls f(literal, length, zeros) for each literal run and the zero run after it; shorter zero runs stay literal.
+// Calls f(literal, length, zeros) per literal run and the long zero run after it.
 template <class F> void each_run(const std::byte* v, size_t n, size_t min_zeros, F&& f) {
     size_t i = 0;
     while (i < n) {
@@ -56,7 +56,7 @@ void Lanes::drop_live(Id id) {
     if (auto it = live_at_.find(id.v); it != live_at_.end()) live_[it->second].clear();
 }
 
-// A transfer asked for again restarts from where the asker stands, since it dropped what came before.
+// A transfer asked for again restarts where the asker stands, which dropped what came before.
 void Lanes::transfer(Hash128 h, std::shared_ptr<const std::vector<std::byte>> data, Hash128 base, size_t skip, uint64_t offset) {
     if (!data || skip > data->size()) return;
     auto it = std::find_if(bulk_.begin(), bulk_.end(), [&](const Transfer& t) { return t.hash == h; });
@@ -64,7 +64,7 @@ void Lanes::transfer(Hash128 h, std::shared_ptr<const std::vector<std::byte>> da
     else bulk_.push_back(Transfer{h, base, std::move(data), skip, offset});
 }
 
-// The open buffer becomes units of whole frames up to max bytes; a longer frame is a unit of its own.
+// The open buffer becomes units of whole frames up to max bytes, a longer frame alone.
 void Lanes::seal(Queue& q, size_t max) {
     const std::vector<std::byte>& open = q.open.w.buf();
     size_t start = 0, off = 0;
@@ -135,7 +135,7 @@ void Lanes::send_bulk(size_t room, size_t chunk_bytes) {
     }
 }
 
-// Input always goes; messages fill the drained room, whole on an empty link; live and payloads only once no message waits.
+// Input always goes, messages fill drained room, live and payloads only once no message waits.
 bool Lanes::flush(Link& link, const Timing& t) {
     buf_.clear();
     link.limit(t.max_unsent);
@@ -159,7 +159,7 @@ bool Lanes::flush(Link& link, const Timing& t) {
     return link.send(buf_.data(), buf_.size());
 }
 
-// About eight steps of what the link drains, so what comes next waits little and nothing queued is long superseded.
+// kAheadSteps of draining, so what comes next waits little and nothing queued goes stale.
 size_t Lanes::ahead(const Timing& t) const {
     return std::min({t.link_backlog, t.max_unsent, std::max(t.pace_min, kAheadSteps * drained_)});
 }
@@ -202,7 +202,7 @@ bool ValueSteps::state(Id id, TypeId t, uint64_t step) {
     return true;
 }
 
-// A chunk is a slice of fixed bytes, so a resend from an older offset still adds what reaches past what is here.
+// Chunks slice fixed bytes, so a resend from an older offset still adds what reaches past here.
 bool Assembly::add(Reader& r, Payloads& store, uint64_t step, const Timing& t, Hash128& done) {
     Hash128 h{r.u64(), r.u64()}, base{r.u64(), r.u64()};
     uint64_t size = r.u64(), offset = r.u64();

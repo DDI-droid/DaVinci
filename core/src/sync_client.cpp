@@ -62,7 +62,7 @@ TypeId bound(TypeId t) { return unbound(t) ? kNoType : t; }
 
 } // namespace
 
-// Writes the session file off the step thread; a newer state replaces one not written yet.
+// Writes the session file off the step thread, a newer state replacing one not yet written.
 struct Client::Disk {
     std::string path;
     std::mutex m;
@@ -133,7 +133,7 @@ Client::Client(World& w, uint64_t device_key, Timing timing, std::string storage
     bind_types();
     restore();
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
-    // A payload not in memory is looked for where this device keeps its own, then asked of the node.
+    // A payload not in memory comes from this device's own store, else from the node.
     local_backing_ = std::move(w_.payloads().backing);
     w_.payloads().local = local_backing_;
     w_.payloads().backing = [this](Hash128 h, std::vector<std::byte>& out) {
@@ -208,7 +208,7 @@ void Client::connect(std::unique_ptr<Link> link) {
     if (!wire_.lanes.flush(*wire_.link, timing_)) wire_.closed = true;
 }
 
-// The element's Authority component when it has one; the map only answers for elements already deleted.
+// The element's Authority when it has one, the map answering only for deleted elements.
 uint16_t Client::owner_of(Id id) const {
     if (s_.alive(id) && t_auth_ != kNoType)
         if (auto* a = static_cast<const Authority*>(s_.get(id, t_auth_))) return a->device;
@@ -306,7 +306,7 @@ void Client::handle(Msg kind, Reader& r) {
     }
 }
 
-// The node says what it has applied of this device's batches and messages, and what of them is on its disk.
+// The node says how much of this device's batches and messages it applied and has on disk.
 void Client::on_welcome(Reader& r) {
     uint16_t device = r.u16();
     uint64_t run = r.u64();
@@ -358,7 +358,7 @@ void Client::on_typedef(Reader& r) {
     session_.types_changed = true;
 }
 
-// A node step opens with how many of this device's batches the node has applied; only later ones still speak for it.
+// A node step opens with how many of this device's batches the node has applied.
 void Client::on_step_begin(Reader& r) {
     r.u64();
     uint64_t applied = r.u64();
@@ -369,7 +369,7 @@ void Client::on_step_begin(Reader& r) {
     track_outbox();
 }
 
-// A node step applies whole; it also says the step through which this device now has every change.
+// A node step applies whole and says the step through which this device has every change.
 void Client::on_step_end(Reader& r) {
     uint64_t label = r.u64(), through = r.u64(), resume_base = r.u64();
     uint32_t resume_next = r.u32();
@@ -410,7 +410,7 @@ void Client::on_joined(Reader& r) {
     w_.emit(session_.viewer, BoardJoined{session_.applied});
 }
 
-// What the batches the node has not applied yet create, delete and write; the node decided the rest.
+// What the batches the node has not applied yet create and delete.
 void Client::track_outbox() {
     outbox_.created.clear();
     outbox_.deleted.clear();
@@ -461,7 +461,7 @@ void Client::on_reliable(Reader& r) {
     }
 }
 
-// The node has these batches and messages on disk; they leave the outbox.
+// Batches and messages the node has on disk leave the outbox.
 void Client::on_ack(Reader& r) {
     uint64_t batches = r.u64(), msgs = r.u64();
     if (r.failed()) return;
@@ -471,7 +471,7 @@ void Client::on_ack(Reader& r) {
     persist_dirty_ = true;
 }
 
-// Latest values between steps; per component, one older than what is held is dropped.
+// Latest values between steps, each dropped when older than the one held.
 void Client::on_live(Reader& r) {
     Reader frame = r;
     LiveHeader h = read_live(r);
@@ -500,7 +500,7 @@ void Client::note_missing(TypeId t, const std::vector<std::byte>& value, Missing
     });
 }
 
-// The same for a run of encoded components: wire type, then packed value; parts a later change replaces are left out.
+// The same for a run of encoded components, leaving out parts a later change replaces.
 void Client::note_missing_in(Reader r, uint32_t count, Missing& missing, const Parts* replaced) {
     for (uint32_t i = 0; i < count && !r.failed(); ++i) {
         uint32_t wire = r.u32();
@@ -547,7 +547,7 @@ Id Client::change_target(Msg kind, const std::vector<std::byte>& op, Missing* mi
     return id;
 }
 
-// Elements whose changes in these ops name a pushed payload not here; all their changes in the ops wait together.
+// Elements whose changes in these ops name a pushed payload not here, so all of them wait.
 Client::HeldElements Client::held_in(const std::vector<std::pair<Msg, std::vector<std::byte>>>& ops) {
     HeldElements held;
     for (const auto& [kind, op] : ops) {
@@ -570,7 +570,7 @@ uint32_t part_of(Msg kind, const std::vector<std::byte>& op) {
 }
 } // namespace
 
-// A node change waits with its element's held-back ones; a delete or hide replaces them, and a whole copy starts them again.
+// A node change joins its element's held changes, which a delete or hide ends and a copy restarts.
 bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step, const HeldElements& held) {
     Id id = change_target(kind, op, nullptr);
     if (!id) return false;
@@ -588,14 +588,14 @@ bool Client::hold_back(Msg kind, const std::vector<std::byte>& op, uint64_t step
     return true;
 }
 
-// A held change replaces the one held before it for the same part, so an element holds at most one per part.
+// A held change replaces the one before it for the same part, keeping at most one per part.
 void Client::queue_change(Waiting& wt, HeldChange change) {
     uint32_t part = part_of(change.kind, change.op);
     std::erase_if(wt.changes, [&](const HeldChange& c) { return c.kind != Msg::Create && part_of(c.kind, c.op) == part; });
     wt.changes.push_back(std::move(change));
 }
 
-// The pushed payloads not here that the held element's newest values name and its shown values do not.
+// Pushed payloads not here that the held element's newest values name and its shown ones do not.
 void Client::refresh_missing(Id id, Waiting& wt) {
     Parts replaced;
     for (const HeldChange& c : wt.changes)
@@ -611,7 +611,7 @@ void Client::refresh_missing(Id id, Waiting& wt) {
     wt.missing = std::move(missing);
 }
 
-// A payload the element already names is not waited for again: keeping it as it is would not show it either.
+// A payload the element already names is not waited for, as keeping it would not show it either.
 void Client::drop_named(Id id, Missing& missing) {
     if (missing.empty() || !s_.alive(id)) return;
     each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) {
@@ -619,13 +619,13 @@ void Client::drop_named(Id id, Missing& missing) {
     });
 }
 
-// A pushed payload held changes name comes unasked; it is asked for only once it is late.
+// A pushed payload that held changes name comes unasked, and is asked for only once late.
 void Client::expect(const Missing& missing) {
     for (Hash128 h : missing)
         if (!payloads_.wanted.count(h)) payloads_.expected.emplace(h, now());
 }
 
-// The node's whole element here; a parent not here yet becomes an empty placeholder that its own frame fills.
+// The node's whole element, with an empty placeholder for a parent not here yet.
 void Client::take_element(Id id, Id parent, Reader& r) {
     bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
     apply_element(w_, r, true);
@@ -640,7 +640,7 @@ void Client::take_element(Id id, Id parent, Reader& r) {
     if (const Authority* a = t_auth_ != kNoType ? static_cast<const Authority*>(s_.get(id, t_auth_)) : nullptr) moved_[id.v] = *a;
 }
 
-// A whole element from the node waits while it names a pushed payload not here, replacing changes held before it.
+// A node's whole element waits while it names a pushed payload not here, replacing held changes.
 bool Client::hold_back_element(Id id, Reader element, uint64_t step) {
     if (!s_.alive(id) || placeholders_.has(id) || owner_of(id) == s_.device) return false;
     Reader end = element;
@@ -661,7 +661,7 @@ bool Client::hold_back_element(Id id, Reader element, uint64_t step) {
     return true;
 }
 
-// A live frame waits as the newest for an element held back, or holds the element back when it names a pushed payload not here.
+// A live frame waits as a held element's newest, or holds it back naming a payload not here.
 bool Client::hold_back_live(Id id, Reader frame) {
     size_t n = frame.left();
     const std::byte* p = frame.raw(n);
@@ -686,7 +686,7 @@ bool Client::stalled(const Waiting& wt) const {
     return now() >= last + timing_.hold_limit;
 }
 
-// Held elements take their changes, in order, once the payloads their newest values name are here or the hold stalls.
+// Held elements take their changes in order once their payloads are here or the hold stalls.
 void Client::release_waiting(const std::function<bool(Hash128)>& here) {
     std::vector<uint64_t> ready;
     for (auto& [v, wt] : waiting_) {
@@ -764,7 +764,7 @@ bool Client::decided_before(uint16_t requester, uint64_t req, uint64_t digest, S
     return found;
 }
 
-// A forwarded request: the owner's policy decides it once however often it comes; an approved take lets the node move it.
+// A forwarded request, decided once by this owner's policy, however often it comes.
 void Client::on_request(Reader& r) {
     uint64_t fid = r.u64();
     uint16_t requester = r.u16();
@@ -823,7 +823,7 @@ void Client::on_request(Reader& r) {
     message(Msg::Result, body);
 }
 
-// Answers to this device's requests settle them; answers to its stale writes, which it never asked about, become events.
+// Answers settle this device's requests, and answers to its stale writes become events.
 void Client::on_result(Reader& r) {
     uint64_t first = r.u64(), last = r.u64();
     Status st = Status(r.u8());
@@ -868,7 +868,7 @@ void Client::on_bucket_data(Reader& r) {
     for (Id id : upload) write_create(id);
 }
 
-// The range's entries, taken unless kept or held back here; returns every id they name, sorted.
+// Takes the range's entries unless kept or held back, returning every id they name, sorted.
 std::vector<Id> Client::take_range(Reader& r, uint32_t n) {
     std::vector<Id> got;
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
@@ -879,7 +879,7 @@ std::vector<Id> Client::take_range(Reader& r, uint32_t n) {
     return got;
 }
 
-// A whole element or, for an anchor, its placement; this device's own may stay as it has them.
+// A whole element or an anchor's placement, unless this device keeps its own as it has it.
 Id Client::take_entry(Reader& r, bool anchor) {
     Reader peek = r;
     Id id = peek.id(), parent = peek.id();
@@ -893,7 +893,7 @@ Id Client::take_entry(Reader& r, bool anchor) {
     return id;
 }
 
-// Elements of the bucket the range left out are reconciled; its sums are recomputed.
+// Reconciles the bucket's elements the range left out and marks its sums for recompute.
 void Client::reconcile_bucket(uint32_t b, const std::vector<Id>& got, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload) {
     held_sums_.dirty[b] = 1;
     owned_sums_.dirty[b] = 1;
@@ -902,7 +902,7 @@ void Client::reconcile_bucket(uint32_t b, const std::vector<Id>& got, bool inclu
     });
 }
 
-// An element the node's range left out: gone, kept for the outbox to make again unmoved, or re-sent if never saved.
+// An element the range left out goes, stays for the outbox to make again, or resends if unsaved.
 void Client::reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload) {
     if (owner_of(id) != s_.device) {
         if (include_own || !anchors_.has(id) || !own_below(id)) gone.push_back(id);
@@ -972,7 +972,7 @@ void Client::on_blob_chunk(Reader& r) {
     release_waiting([&](Hash128 h) { return h == done; });
 }
 
-// Late expected payloads are asked for, unanswered wants again ever more slowly, and payloads nothing here names are let go.
+// Asks for late payloads, again ever more slowly, and lets go of those nothing here names.
 void Client::retry_wants() {
     release_waiting([&](Hash128 h) { return held_here(h); });
     Missing waited;
@@ -999,7 +999,7 @@ void Client::retry_wants() {
 // A payload is still wanted while an element here, or one held back, names it.
 bool Client::needed(Hash128 h, const Missing& waited) const { return w_.payloads().refs(h) || waited.count(h); }
 
-// The authority named inside an encoded element: its Authority component, else its creator at number 0.
+// The authority inside an encoded element: its Authority, else its creator at number 0.
 Authority Client::incoming_authority(Reader peek) const {
     std::vector<std::byte> value;
     if (t_auth_ == kNoType || !encoded_component(s_, peek, t_auth_, value) || value.size() != sizeof(Authority)) return Authority{peek.id().device(), 0, 0};
@@ -1008,7 +1008,7 @@ Authority Client::incoming_authority(Reader peek) const {
     return a;
 }
 
-// An element this device owns stays as its world has it unless ownership moved since; the backstop gives the node its values.
+// An element this device owns stays as its world has it unless ownership moved since.
 bool Client::keeps_own(Id id, const Reader& element) {
     if (!s_.alive(id) || owner_of(id) != s_.device) return false;
     if (node_newer_.has(id)) {
@@ -1021,7 +1021,7 @@ bool Client::keeps_own(Id id, const Reader& element) {
     return true;
 }
 
-// An id this device deleted never comes back from a peer; an iPad sees too little of the board to bound counters.
+// An id this device deleted never comes back, and an iPad sees too little to bound counters.
 bool Client::accept(Id id) const { return acceptable_new_id(s_, id, 0) && !outbox_.deleted.has(id); }
 
 // An element kept as this device has it still takes the node's Authority.
@@ -1073,7 +1073,7 @@ void Client::apply_remote(Msg kind, Reader& r, uint64_t step) {
     apply_value(id, t, r, step, false);
 }
 
-// A hide never deletes here: the element goes, or stays as a placement while this iPad's own elements sit under it.
+// A hide never deletes here: the element goes, or stays as a placement over this iPad's own.
 void Client::apply_hide(Reader& r) {
     bool keep = r.u8();
     Reader peek = r;
@@ -1093,7 +1093,7 @@ void Client::apply_hide(Reader& r) {
     anchors_.set(id, true);
 }
 
-// An element the node no longer has goes; children here stay without a parent, as they do on the node.
+// An element the node no longer has goes, its children here left without a parent as there.
 void Client::drop(Id id) {
     if (s_.alive(id)) s_.destroy(id);
     placeholders_.set(id, false);
@@ -1105,7 +1105,7 @@ void Client::drop(Id id) {
     std::erase_if(outbox_.releases, [&](const auto& ask) { return ask.first == id; });
 }
 
-// An element the node no longer gives this device stays as a placement while something here sits under it.
+// An element no longer given to this device stays a placement while something here sits under it.
 void Client::hold(Id id) {
     strip_to_placement(id);
     if (!holding_.has(id)) holders_.push_back(id);
@@ -1133,7 +1133,7 @@ void Client::strip_to_placement(Id id) {
     anchors_.set(id, true);
 }
 
-// Writes queued for an element this iPad no longer owns are dropped; the new owner decides from here.
+// Drops writes queued for an element this iPad no longer owns.
 void Client::forget_pending(Id id) {
     state_q_.forget(id);
     live_q_.forget(id);
@@ -1142,7 +1142,7 @@ void Client::forget_pending(Id id) {
 
 const LiveSync* Client::live_policy(Id id) { return t_live_ != kNoType ? static_cast<const LiveSync*>(s_.get(id, t_live_)) : nullptr; }
 
-// Pushed fields go unasked to the node when it cannot have them; the node pulls the rest from what this device keeps.
+// Pushed payloads go to the node unasked, and the node pulls the rest from this device.
 void Client::offer_payloads(const TypeInfo& t, const void* value, bool every_field) {
     for_each_payload(t, value, [&](Hash128 h, Delivery d) {
         if ((d != Delivery::Pushed && !every_field) || payloads_.known.count(h)) return;
@@ -1182,7 +1182,7 @@ size_t Client::write_values(Id id, const std::vector<TypeId>& types) {
     return bytes;
 }
 
-// A live frame per element, tagged after the newest batch so the node orders it per component against batches.
+// A live frame per element, stepped after the newest batch so the node orders it against batches.
 size_t Client::send_live(Id id, const std::vector<TypeId>& types) {
     const LiveSync* ls = live_policy(id);
     if (!ls || !owns(id)) return 0;
@@ -1204,7 +1204,7 @@ void Client::message(Msg kind, const Writer& body) {
     persist_dirty_ = true;
 }
 
-// A handover: waiting writes join the batch the Release names; an ask this view cannot answer yet waits for it.
+// A handover sends waiting writes in the batch the Release names, or waits until it can.
 void Client::send_releases() {
     if (outbox_.releases.empty() || !connected()) return;
     auto ready = [&](Id id, uint32_t number) { return owns(id) && number_of(id) == number; };
@@ -1223,7 +1223,7 @@ void Client::send_releases() {
     });
 }
 
-// Requests code made for elements this iPad does not own, with every payload they name, which this device does not keep.
+// Requests code made for elements this iPad does not own, pushing every payload they name.
 void Client::send_requests() {
     for (Request& q : w_.take_requests()) {
         if (q.op == ReqOp::Set && q.type < s_.meta.n && q.value.size() == s_.meta[q.type].size) offer_payloads(s_.type(q.type), q.value.data(), true);
@@ -1287,7 +1287,7 @@ void Client::write_owned_ops(std::span<const LoggedOp> ops, std::vector<std::pai
     }
 }
 
-// Values that ride with this step's structure go at once; the rest wait in the element's queue, live ones also go live.
+// Values riding with this step's structure go now, the rest wait in the element's queues.
 void Client::queue_owned_changes(std::span<const Change> changes, const std::vector<std::pair<Id, TypeId>>& sent) {
     uint16_t me = s_.device;
     for (const Change& c : changes) {
@@ -1308,7 +1308,7 @@ uint64_t Client::world_seal() {
     return wb ? wb->seal : 0;
 }
 
-// The session file says; without one, the world itself does.
+// The session file's board, else the one the world names.
 uint64_t Client::board() {
     if (session_.board) return session_.board;
     uint64_t found = 0;
@@ -1325,7 +1325,7 @@ void Client::on_refused(Reader& r) {
     disconnect();
 }
 
-// This step's writes become one batch, kept until the node has it on disk; offline, everything unsent is one batch.
+// This step's writes become one batch, kept until on the node's disk, all unsent as one offline.
 void Client::seal_batch() {
     if (!outbox_.batch.w.size()) return;
     outbox_.seal = std::max(outbox_.seal, world_seal()) + 1;
@@ -1364,7 +1364,7 @@ void Client::transmit() {
     });
 }
 
-// Where this step leaves the device; a mark counts once its own world has that step on disk.
+// Where this step leaves the device, a mark counting once its world has the step on disk.
 void Client::mark_step() {
     FromNode::Mark here{now() + 1, from_node_.msgs, session_.through, session_.applied, session_.resume_base, session_.resume_next};
     const FromNode::Mark* last = from_node_.marks.empty() ? &from_node_.saved : &from_node_.marks.back();
@@ -1382,7 +1382,7 @@ void Client::mark_step() {
     }
 }
 
-// Node messages are acknowledged once their effects are in this device's saved world and its session file.
+// Node messages are acknowledged once in this device's saved world and its session file.
 void Client::acknowledge_node() {
     uint64_t upto = disk_ ? std::min(from_node_.saved.msgs, disk_->written()) : from_node_.saved.msgs;
     if (upto <= from_node_.acked || !connected()) return;
@@ -1418,7 +1418,7 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     if (wire_.link && !wire_.closed && !wire_.lanes.flush(*wire_.link, timing_)) disconnect();
 }
 
-// What this step touched and wrote here; who owned an element is remembered past its delete.
+// What this step touched and wrote here, remembering owners past a delete.
 void Client::note_step(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Create) index_.add(lo.op.id);
@@ -1433,7 +1433,7 @@ void Client::note_step(std::span<const Change> changes, std::span<const LoggedOp
     }
 }
 
-// Waiting exact values go into the batch, paced online; offline every one goes.
+// Waiting exact values go into the batch, paced only while online.
 void Client::flush_state() {
     uint64_t gap = connected() ? state_gap(timing_) : 1;
     size_t budget = connected() ? std::min(timing_.frame_budget, link_room(*wire_.link, wire_.lanes, timing_)) : timing_.frame_budget;
@@ -1452,7 +1452,7 @@ void Client::flush_live() {
 
 // The hash summary of what this device owns, then late payloads asked for and unneeded ones freed.
 void Client::backstop() {
-    // Own changes still waiting would differ from the node's copy without anything being lost, so the backstop waits.
+    // Own changes still waiting would differ from the node's copy harmlessly, so the summary waits.
     if (state_q_.idle()) {
         owned_sums_.refresh([&](uint32_t b) { return owned_sum(b); });
         write_summary(wire_.lanes.lane(Lane::Messages), owned_sums_);
@@ -1464,7 +1464,7 @@ void Client::backstop() {
     std::erase_if(payloads_.known, [&](Hash128 h) { return payload_gone(pl, h); });
 }
 
-// The session file: who this device is, where its saved world stands with the node, and everything the node lacks.
+// The session file: who this device is, where its saved world stands, and what the node lacks.
 void Client::persist() {
     if (storage_.empty()) return;
     report_disk_failure();
@@ -1494,7 +1494,7 @@ void Client::persist() {
     disk_->post(std::move(w.buf()), saved.msgs);
 }
 
-// Reported once each time writing starts to fail; until a write succeeds, nothing new is acknowledged to the node.
+// Reported once when writing starts to fail, acknowledging nothing new until a write succeeds.
 void Client::report_disk_failure() {
     int err = disk_->failure();
     if (err && !disk_failing_)
@@ -1503,7 +1503,7 @@ void Client::report_disk_failure() {
     disk_failing_ = err != 0;
 }
 
-// The session and unsent changes from the last run, so a relaunched iPad continues where its saved world stopped.
+// Restores the last run's session and unsent changes, continuing where the saved world stopped.
 void Client::restore() {
     if (storage_.empty()) return;
     ::mkdir(storage_.c_str(), 0755);

@@ -11,7 +11,7 @@
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 
-// What the node and the iPads exchange to keep one board consistent. The node is the hub: iPads talk only to it.
+// What the node and iPads exchange to keep one board consistent, with the node as the only hub.
 namespace dv::sync {
 
 constexpr uint16_t kProtocol = 6;
@@ -19,58 +19,58 @@ constexpr uint16_t kProtocol = 6;
 // Why the node turns a device away.
 enum class Refusal : uint8_t { OtherBoard = 1 };
 
-// Ids the node gives writes that arrived under an old authority number; their answers come back as WriteResult events.
+// Ids the node gives stale writes, whose answers come back as WriteResult events.
 constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {
-    Hello = 1,      // iPad: protocol, key, last run, step it has every change through, snapshot base and next bucket, capabilities, node messages applied and saved, registry entries held
-    Welcome,        // node: device number, run id, board id, step, viewer element, next counter, session epoch, batches and messages applied, then on disk
+    Hello = 1,      // iPad: protocol, key, run, through, resume, caps, counts, types, seal, board
+    Welcome,        // node: device, run, board, step, viewer, counter, epoch, counts, newer ids
     TypeDef,        // node: one registry entry, in id order
-    StepBegin,      // node: step number, this device's batches applied; what follows up to StepEnd is that step's changes
+    StepBegin,      // node: step and batches applied, then that step's changes up to StepEnd
     Create,         // element: id, parent, components
-    Destroy,        // id
+    Destroy,        // id, and from an iPad its authority number
     Parent,         // id, parent
     Set,            // id, type, authority number, packed value
     Remove,         // id, type, authority number
-    StepEnd,        // step number, step through which every change has gone out, snapshot base and next bucket while joining
-    WriteBegin,     // iPad: session epoch, write sequence, step on screen
+    StepEnd,        // step, step every change went out through, resume point while joining
+    WriteBegin,     // iPad: session epoch, batch number, its seal, the saved world's seal
     WriteEnd,       // iPad
-    Request,        // request id, requester, requester's number, op, target, type, parent, authority number seen, device, bytes
-    Result,         // first and last request id, status, step; from the node also target, type, op; from an owner also requester, number, content digest
+    Request,        // id, requester, its number, op, target, type, parent, number, device, value
+    Result,         // ids, status, step, target, type, op, or an owner's requester, number, digest
     MoveAsk,        // node to owner: id, to device, number
-    Release,        // owner to node: id, number, the owner's write sequence that holds its last writes
-    Live,           // session epoch, step or write sequence it reflects, id, authority number, components (latest values only)
-    Summary,        // 256 group hashes of what the receiver should hold from the sender
+    Release,        // owner to node: id, number, the batch that holds its last writes
+    Live,           // session epoch, step, id, authority number, latest component values
+    Summary,        // group hashes of what the receiver should hold from the sender
     WantGroup,      // group number
-    GroupHashes,    // group, 256 bucket hashes
+    GroupHashes,    // group, its bucket hashes
     WantBuckets,    // bucket numbers
-    BucketData,     // first and end bucket, whether the receiver's own elements come whole, count, then each: 0 element, 1 placement, 2 receiver's own id
+    BucketData,     // first and end bucket, own elements whole, count, then BucketEntry each
     Joined,         // node: snapshot or catch-up done, live from this step
     BlobWant,       // content hash, a base the asker holds, offset to resume from
     BlobChunk,      // content hash, base, part size, offset, bytes
-    Hide,           // node: keep flag, element with only its placement; the receiver drops it, or keeps it to place its own children
-    Reliable,       // session epoch, number, kind, body: a message applied once however often it arrives
-    Ack,            // write batches and messages applied through (on the node: once on disk)
+    Hide,           // node: keep flag, element with only its placement, dropped or kept there
+    Reliable,       // session epoch, number, kind, body: applied once however often it arrives
+    Ack,            // write batches and messages applied through, on the node once on disk
     Refused,        // node: why this device may not join, and the board the node serves
 };
 
-// A reliable, ordered byte pipe to one peer. send() returns false once the link is down.
+// A reliable, ordered byte pipe to one peer, whose send() fails once the link is down.
 class Link {
 public:
     virtual ~Link() = default;
     virtual bool send(const std::byte* p, size_t n) = 0;
     virtual void recv(std::vector<std::byte>& into) = 0;
-    // At most `most` bytes where the transport can leave the rest waiting; in-process links take all.
+    // At most `most` bytes, where the transport can leave the rest waiting.
     virtual void recv_upto(std::vector<std::byte>& into, size_t) { recv(into); }
     virtual bool up() const = 0;
     virtual void close() = 0;
-    // A descriptor that polls readable when data arrives, or -1 for a link that calls on_arrival instead.
+    // A descriptor that polls readable on arrival, or -1 for a link that calls on_arrival.
     virtual int fd() const { return -1; }
-    // Called after data arrives, on the sending side's thread; only for links without a descriptor.
+    // Called on the sending side's thread after data arrives, for links without a descriptor.
     virtual void on_arrival(std::function<void()>) {}
     // Bytes accepted by send that have not reached the network yet.
     virtual size_t unsent() const { return 0; }
-    // A link left with more than this unsent closes; the session sets it.
+    // The session's cap on unsent bytes, past which the link closes.
     virtual void limit(size_t) {}
 };
 
@@ -102,7 +102,7 @@ inline uint32_t frame_length(const std::byte* frame) {
 }
 inline Msg frame_kind(const std::byte* frame) { return Msg(uint8_t(frame[kLengthBytes])); }
 
-// Calls f(frame, size) for each complete frame at the front of buf, drops them, keeps a partial one.
+// Calls f(frame, size) for each whole frame at the front of buf, drops them, keeps a partial one.
 template <class F> void each_raw_frame(std::vector<std::byte>& buf, F&& f) {
     size_t off = 0;
     while (buf.size() - off >= kLengthBytes) {
@@ -114,7 +114,7 @@ template <class F> void each_raw_frame(std::vector<std::byte>& buf, F&& f) {
     buf.erase(buf.begin(), buf.begin() + long(off));
 }
 
-// Calls f(kind, Reader&) for each complete frame in buf and drops them; keeps any partial frame.
+// Calls f(kind, Reader&) for each whole frame in buf, drops them and keeps a partial one.
 template <class F> void each_frame(std::vector<std::byte>& buf, F&& f) {
     each_raw_frame(buf, [&](const std::byte* p, size_t n) {
         Reader r(p + kHeaderBytes, n - kHeaderBytes);
@@ -134,7 +134,7 @@ inline uint32_t group_of(uint32_t bucket) { return bucket / kBucketsPerGroup; }
 // What a BucketData entry carries: a whole element, only its placement, or the receiver's own id.
 enum class BucketEntry : uint8_t { Element, Placement, OwnId };
 
-// Elements by bucket. Deleted ids are dropped lazily when a bucket is read.
+// Elements by bucket, deleted ids dropped when a bucket is read.
 class BucketIndex {
 public:
     BucketIndex() : lists_(kBuckets) {}
@@ -152,7 +152,7 @@ private:
     std::vector<std::vector<Id>> lists_;
 };
 
-// A set of ids, one bit each, in pages of neighbouring ids found by hash: it costs memory per member, never per counter range.
+// Ids as bits in hashed pages of neighbouring ids, costing memory per member, not per range.
 class IdSet {
 public:
     bool has(Id id) const {
@@ -207,7 +207,7 @@ inline const void* value_of(const Store& s, Id id, Id override_el, TypeId t) {
     return v ? v : s.get(id, t);
 }
 
-// Elements whose structure changed this step, with their parents; their values (and their children's) travel with the structure.
+// Structure changed this step: values of these elements and their children go with it.
 class StructureMarks {
 public:
     void clear() {
@@ -231,7 +231,7 @@ private:
     std::vector<Id> marked_;
 };
 
-// Payload lists decoded once per hash; a list whose payload is not held yet is not cached.
+// Payload lists decoded once per hash, cached only once their payload is held.
 class ListCache {
 public:
     const std::vector<uint64_t>* get(World& w, Hash128 h);
@@ -240,7 +240,7 @@ private:
     std::unordered_map<Hash128, std::vector<uint64_t>, Hash128Hash> lists_;
 };
 
-// Calls f(type, data, size) for each synced component of id in board type order, taking override_el's value where it has one.
+// Calls f(type, data, size) per synced component of id, in board type order, as value_of gives it.
 template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
     Store& s = w.store();
     Loc* l = s.loc(id);
@@ -256,22 +256,21 @@ template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
 }
 
 void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_run);
-// The element with only its placement, for a hidden ancestor a device needs to place its own elements.
+// The element with only its placement, for a hidden ancestor of a device's own elements.
 void encode_placement(World& w, Id id, Writer& out, size_t zero_run);
 uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch);
-// Reads one element as encode_element wrote it and makes the local copy match it exactly. Returns its id.
-// With make_parent, a parent not here yet is made as an empty placeholder that its own frame fills later.
+// Makes the local copy match an encoded element exactly, with make_parent a placeholder parent.
 Id apply_element(World& w, Reader& r, bool make_parent = false);
 void skip_element(Reader& r);
-// The value of component t in an encoded element, read without applying it; false when the element lacks it.
+// The value of component t in an encoded element, read without applying it, false if absent.
 bool encoded_component(const Store& s, Reader r, TypeId t, std::vector<std::byte>& out);
-// A value in an older layout of its type, converted by field name to the latest; kNoType if it cannot convert.
+// Converts a value in an older layout by field name to the latest, or returns kNoType.
 TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byte>& buf);
 void write_typedef(const Store& s, TypeId t, Writer& w);
 TypeDesc read_typedef(Reader& r, TypeId& id);
 // Rounds the value's float fields to multiples of precision, for live messages.
 void round_floats(const TypeInfo& t, std::byte* value, float precision);
-// Whether a live change of type t (this world's number) goes out live; types is the policy's list, none for all.
+// Whether this world's type t goes out live under the policy's list, where none means all.
 bool live_type(const Store& s, const std::vector<uint64_t>* types, TypeId t);
 
 } // namespace dv::sync
