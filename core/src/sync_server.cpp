@@ -1876,6 +1876,7 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
 void Server::stream_op(Peer& p, const LoggedOp& lo) {
     const StructOp& op = lo.op;
     Id id = op.id;
+    if (op.op == Op::Parent && owner_of(id) == p.device && s_.alive(id)) return follow_own_move(p, id);
     if (lo.author.device == p.device || (op.op != Op::Destroy && owner_of(id) == p.device)) return;
     FrameWriter f;
     switch (op.op) {
@@ -2205,6 +2206,13 @@ void Server::recheck_anchors(Peer& p) {
     for (Id a : unneeded) queue_hide(p, a, false);
 }
 
+// The peer's own element moved: what sits under it shows or hides as its new ancestors say, hidden ones above it as placements.
+void Server::follow_own_move(Peer& p, Id id) {
+    if (visible(p, id)) return send_subtree(p, id);
+    anchor_chain(p, s_.parent(id));
+    hide_subtree(p, id);
+}
+
 // The hidden ancestors of the peer's own elements go to it as placements, outermost first.
 void Server::anchor_chain(Peer& p, Id from) {
     std::vector<Id> chain;
@@ -2255,7 +2263,7 @@ void Server::send_subtree(Peer& p, Id id) {
         Id e = stack.back();
         stack.pop_back();
         if (!visible(p, e)) continue;
-        if (owner_of(e) != p.device) queue_element(p, e);
+        if (owner_of(e) != p.device && !p.held.has(e)) queue_element(p, e);
         for (Id c : s_.kids(e)) stack.push_back(c);
     }
 }

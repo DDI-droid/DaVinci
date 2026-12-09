@@ -902,3 +902,25 @@ TEST_CASE("visibility: an element holding an iPad's own element, moved under one
     CHECK(rig.ip(0).parent(mid) == hidden);
     CHECK(rig.ip(0).parent(mine) == mid);
 }
+
+TEST_CASE("visibility: an iPad moving its own element out from under one hidden from it gets what others put under its element") {
+    Rig rig(2);
+    Id x = rig.node->create();
+    rig.node->set(x, ss::Note{1, 1});
+    rig.run(6);
+    Id mine = rig.ip(1).create(x);
+    rig.ip(1).set(mine, ss::Note{2, 2});
+    rig.run(6);
+    rig.node->set(x, Audience{sorted_list(*rig.node, {rig.viewer(1).v}), AudienceMode::Except});
+    rig.run(6);
+    REQUIRE(rig.ip(0).alive(mine));
+    Id theirs = rig.ip(0).create(mine);
+    rig.ip(0).set(theirs, ss::Note{3, 3});
+    rig.run(10);
+    REQUIRE(rig.node->alive(theirs));
+    CHECK(!rig.ip(1).alive(theirs));
+    rig.ip(1).set_parent(mine, Id{});
+    rig.run(10);
+    CHECK(rig.ip(1).alive(theirs));
+    CHECK(rig.ip(1).parent(theirs) == mine);
+}
