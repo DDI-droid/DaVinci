@@ -536,18 +536,25 @@ struct Shared : Library {
     }
 };
 
+// What a listener heard, kept by the test because the router retires the listener itself once its pointer ends.
+struct Heard {
+    bool lost = false;
+    size_t after_lost = 0;
+};
+
 // Records what it hears, and whether anything came after it lost.
 struct Listener : Recognizer {
     bool accept_on_down = false;
-    bool lost_ = false;
-    size_t after_lost = 0;
+    Heard* heard = nullptr;
     GestureKind kind() const override { return GestureKind::Custom; }
     bool admit(const Input&) override { return true; }
     void event(const Input& in) override {
-        if (lost_) ++after_lost;
+        if (heard && heard->lost) ++heard->after_lost;
         if (accept_on_down && in.phase == Phase::Down) accept(in.pointer);
     }
-    void lost(PointerId) override { lost_ = true; }
+    void lost(PointerId) override {
+        if (heard) heard->lost = true;
+    }
 };
 
 } // namespace
@@ -630,10 +637,10 @@ TEST_CASE("arena: a recognizer that lost hears nothing more of that pointer") {
     Id e = r.box(300, 300, 100, 100);
     r.w->add<rv::TagA>(e);
     r.settle();
-    Listener* loser = nullptr;
+    Heard loser;
     r.router->recognize("loser", [](World& w) { return w.type<rv::TagA>(); }, [&](Router&, Handle) {
         auto l = std::make_unique<Listener>();
-        loser = l.get();
+        l->heard = &loser;
         return std::unique_ptr<Recognizer>(std::move(l));
     });
     r.router->recognize("winner", [](World& w) { return w.type<Root>(); }, [](Router&, Handle) {
@@ -642,11 +649,10 @@ TEST_CASE("arena: a recognizer that lost hears nothing more of that pointer") {
         return std::unique_ptr<Recognizer>(std::move(l));
     });
     r.feed(pointer(1, Phase::Down, 350, 350));
-    REQUIRE(loser);
-    CHECK(loser->lost_);
+    CHECK(loser.lost);
     r.feed(pointer(1, Phase::Move, 360, 350));
     r.feed(pointer(1, Phase::Up, 360, 350));
-    CHECK(loser->after_lost == 0);
+    CHECK(loser.after_lost == 0);
 }
 
 TEST_CASE("navigation: losing a second finger to an element keeps panning with the first") {
