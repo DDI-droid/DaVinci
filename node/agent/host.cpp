@@ -197,9 +197,11 @@ pid_t Host::pid() const { return now_ ? now_->pid : 0; }
 
 std::span<std::byte> Host::message() { return now_->turns->message(); }
 
-uint32_t Host::answer_kind() const { return now_->turns->answer_kind(); }
+uint32_t Host::answer_kind() const { return answered_ ? now_->turns->answer_kind() : kUnknownCall; }
 
+// Nothing after a turn that did not end with an answer: its process may be gone, or another may run.
 std::span<const std::byte> Host::answer() const {
+    if (!answered_) return {};
     if (in_parts_) return whole_answer_;
     return now_->turns->answer();
 }
@@ -227,6 +229,7 @@ std::string Host::describe(Ending why, int status) const {
     switch (why) {
     case Ending::TurnOverdue: return "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended";
     case Ending::Broken: return "broke the turn protocol and was ended";
+    case Ending::Oversize: return "answered a turn with more than " + std::to_string(settings_.answer_limit) + " bytes and was ended";
     case Ending::CompileOverdue: return "ran past the compile deadline of " + std::to_string(settings_.compile_deadline.count()) + " ms and was ended";
     case Ending::Died: break;
     }
@@ -262,24 +265,40 @@ void Host::send_held() {
     }
 }
 
-Waited Host::turn(Process& p, uint32_t kind, size_t bytes) { return p.turns->call(kind, bytes, [&p] { return p.alive(); }); }
+Waited Host::turn(Process& p, uint32_t kind, size_t bytes, uint64_t until) {
+    return p.turns->call(kind, bytes, [&p] { return p.alive(); }, until);
+}
 
+// One deadline for the whole turn, however many parts its answer takes, and a limit on how big it grows.
 Waited Host::call(uint32_t kind, size_t bytes) {
     DV_CHECK(attached(), "agent: a turn needs an attached agent process");
     Process& p = *now_;
-    Waited w = turn(p, kind, bytes);
-    in_parts_ = w == Waited::Answered && p.turns->answer_continues();
-    if (in_parts_) {
+    answered_ = in_parts_ = false;
+    whole_answer_.clear();
+    uint64_t until = Turns::clock_ns() + settings_.wait.deadline_ns;
+    Waited w = turn(p, kind, bytes, until);
+    Ending why = Ending::Died;
+    if (w == Waited::Answered && p.turns->answer_continues()) {
+        in_parts_ = true;
         std::span<const std::byte> first = p.turns->answer();
         whole_answer_.assign(first.begin(), first.end());
         while (w == Waited::Answered && p.turns->answer_continues()) {
-            w = turn(p, kContinueCall, 0);
+            if (whole_answer_.size() > settings_.answer_limit) {
+                why = Ending::Oversize;
+                break;
+            }
+            w = turn(p, kContinueCall, 0, until);
             std::span<const std::byte> part = p.turns->answer();
             if (w == Waited::Answered) whole_answer_.insert(whole_answer_.end(), part.begin(), part.end());
         }
     }
-    if (w == Waited::Answered) return w;
-    Ending why = w == Waited::Overdue ? Ending::TurnOverdue : w == Waited::Broken ? Ending::Broken : Ending::Died;
+    if (why == Ending::Died && w == Waited::Answered) {
+        answered_ = true;
+        return w;
+    }
+    in_parts_ = false;
+    whole_answer_.clear();
+    if (why == Ending::Died) why = w == Waited::Overdue ? Ending::TurnOverdue : w == Waited::Broken ? Ending::Broken : Ending::Died;
     return ended(true, why);
 }
 
@@ -314,7 +333,7 @@ Waited Host::ended(bool in_turn, Ending why) {
     // A process that died of its own signal crashed, even if a deadline came while it was still dying.
     if (why != Ending::Died && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Ending::Died;
     c.overdue = why == Ending::TurnOverdue;
-    c.broken = why == Ending::Broken;
+    c.broken = why == Ending::Broken || why == Ending::Oversize;
     c.compile_overdue = why == Ending::CompileOverdue;
     c.what = describe(why, c.status);
     now_.reset();
@@ -323,7 +342,7 @@ Waited Host::ended(bool in_turn, Ending why) {
     sent_.clear();
     if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
     if (on_crash) on_crash(c);
-    Waited as_turn = why == Ending::TurnOverdue ? Waited::Overdue : why == Ending::Broken ? Waited::Broken : Waited::Gone;
+    Waited as_turn = why == Ending::TurnOverdue ? Waited::Overdue : c.broken ? Waited::Broken : Waited::Gone;
     if (next_) {
         become_running(std::move(next_));
         return as_turn;

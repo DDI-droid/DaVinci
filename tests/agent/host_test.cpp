@@ -508,3 +508,37 @@ TEST_CASE("agent process: a retire never waits forever on a hung compile or a hu
     REQUIRE(b.step_until([&] { return !b.host->retiring() && b.host->attached(); }));
     CHECK(b.host->session().snippets.empty());
 }
+
+TEST_CASE("agent process: an answer in parts that never ends is cut off at the answer limit") {
+    HostSettings s = test_settings();
+    s.answer_limit = s.turn_bytes * 4;
+    Board b(s);
+    b.host->start();
+    REQUIRE(b.attach());
+    Writer endless;
+    endless.u32(uint32_t(s.turn_bytes));
+    endless.u32(0);
+    CHECK(b.call(agent_test::kEndlessParts, endless) == Waited::Broken);
+    CHECK(b.host->answer().empty());
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].broken);
+    CHECK(b.crashes[0].what.find("more than") != std::string::npos);
+    REQUIRE(b.attach());
+}
+
+TEST_CASE("agent process: an answer in slow parts is held to one deadline for the whole turn") {
+    HostSettings s = test_settings();
+    s.wait.deadline_ns = 500'000'000;
+    Board b(s);
+    b.host->start();
+    REQUIRE(b.attach());
+    Writer slow;
+    slow.u32(1024);
+    slow.u32(100);
+    auto before = std::chrono::steady_clock::now();
+    CHECK(b.call(agent_test::kEndlessParts, slow) == Waited::Overdue);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(5));
+    CHECK(b.host->answer().empty());
+    REQUIRE(b.crashes.size() == 1);
+    CHECK(b.crashes[0].overdue);
+}

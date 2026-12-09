@@ -1,6 +1,7 @@
 // The agent process the tests start: a real one, plus calls that write the world, crash, sleep or answer big on demand.
 #include "test_agent.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -61,6 +62,17 @@ Answer descriptors(std::span<const std::byte>) {
     return {agent_test::kDescriptors, {p, p + lines.size()}};
 }
 
+[[noreturn]] Answer endless_parts(AgentRuntime& rt, std::span<const std::byte> call) {
+    Reader r(call.data(), call.size());
+    size_t bytes = std::min<size_t>(r.u32(), rt.turns().capacity());
+    uint32_t sleep_ms = r.u32();
+    for (;;) {
+        rt.turns().reply(agent_test::kEndlessParts, bytes, true);
+        rt.turns().next();
+        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+    }
+}
+
 Answer big(std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     Answer a{agent_test::kBig, std::vector<std::byte>(size_t(r.u64()))};
@@ -79,5 +91,6 @@ int main(int argc, char** argv) {
         rt.on(agent_test::kBig, big);
         rt.on(agent_test::kCommands, commands);
         rt.on(agent_test::kDescriptors, descriptors);
+        rt.on(agent_test::kEndlessParts, [&rt](auto call) { return endless_parts(rt, call); });
     });
 }

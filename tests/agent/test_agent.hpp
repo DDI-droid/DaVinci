@@ -21,6 +21,8 @@ enum Call : uint32_t {
     kCommands = 6,
     // Answers with the process's open descriptors, one "fd target" line each.
     kDescriptors = 7,
+    // Answers in parts that never end, each `bytes` (u32) long, `sleep` (u32) ms apart.
+    kEndlessParts = 8,
 };
 
 constexpr uint16_t kNumbered = 1;

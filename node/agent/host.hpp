@@ -39,6 +39,8 @@ struct HostSettings {
     bool core_dumps = false;
     // How long one snippet may take to compile, or to load in a new process, before the process is ended; a node setting.
     std::chrono::milliseconds compile_deadline{30000};
+    // The largest whole answer one turn may give, in parts; past it the agent process is ended.
+    size_t answer_limit = size_t(1) << 30;
     // The agent process's data memory (RLIMIT_DATA, which the shared world does not count) in bytes; 0 for no limit.
     uint64_t memory_limit = 0;
 };
@@ -116,12 +118,12 @@ private:
         Clock::time_point sent_at;
     };
     // Why the main process ended an agent process, if it did.
-    enum class Ending : uint8_t { Died, TurnOverdue, Broken, CompileOverdue };
+    enum class Ending : uint8_t { Died, TurnOverdue, Broken, Oversize, CompileOverdue };
 
     std::unique_ptr<Process> spawn();
     void read(Process& p, bool& ready, LoadResult& loaded);
     void become_running(std::unique_ptr<Process> p);
-    Waited turn(Process& p, uint32_t kind, size_t bytes);
+    Waited turn(Process& p, uint32_t kind, size_t bytes, uint64_t until);
     Waited ended(bool in_turn, Ending why);
     std::string describe(Ending why, int status) const;
     // A compile or a load that has run past the compile deadline.
@@ -145,7 +147,7 @@ private:
     std::deque<std::string> notices_;
     // An answer that came in parts, put together.
     std::vector<std::byte> whole_answer_;
-    bool in_parts_ = false;
+    bool in_parts_ = false, answered_ = false;
     // Sent to the running process and not answered yet, then held while retiring, in order.
     std::deque<Pending> sent_, held_;
     uint64_t next_compile_ = 1;
