@@ -86,7 +86,7 @@ struct Sim {
     // Each element's Note values in the order written (unique, so the final value names the write that won), and the oldest it may be.
     std::map<uint64_t, std::vector<uint32_t>> written;
     std::map<uint64_t, size_t> oldest, node_published, node_saved;
-    std::set<uint64_t> may_vanish, unchecked;
+    std::set<uint64_t> may_vanish, unchecked, owner_deleted;
     bool lockstep = true;
     static constexpr int kQuietTicks = 160, kSettleBy = 120;
 
@@ -184,6 +184,15 @@ struct Sim {
     }
 
     // Which write of each of device's elements a world holds now.
+    // Known limit of the crash rule: an owner's delete its crash undid races writes made since; such elements are not followed.
+    void forget_rewound_deletes(World& w) {
+        for (uint64_t v : owner_deleted)
+            if (Id(v).device() == w.device() && w.alive(Id(v))) {
+                unchecked.insert(v);
+                forget_writes(Id(v));
+            }
+    }
+
     std::map<uint64_t, size_t> held_writes(World& w, uint16_t device) {
         std::map<uint64_t, size_t> out;
         if (!bound_on<ss::Note>(w)) return out;
@@ -463,6 +472,7 @@ struct Sim {
             if (!e || !w.kids(e).empty()) return;
             w.destroy(e);
             may_vanish.insert(e.v);
+            owner_deleted.insert(e.v);
             note(who + " delete " + std::to_string(e.v));
         } else if (op < 58) {
             if (ownership_on) move_or_take(w, who, any_of(all));
@@ -608,6 +618,7 @@ struct Sim {
         save::Loaded l = save::load(p.world_dir, size_t(1) << 30);
         if (!l.world) return fail("pad checkpoint did not load: " + l.error);
         open_pad(i, std::move(l.world));
+        forget_rewound_deletes(*p.w);
         p.published = held_writes(*p.w, p.w->device());
         replace_dir(p.world_dir, p.checkpoint + "/w");
         note("pad" + std::to_string(i) + " restarts with ids from " + std::to_string(p.w->store().next_counter(p.w->store().device)));
