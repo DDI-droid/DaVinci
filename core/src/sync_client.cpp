@@ -343,9 +343,7 @@ void Client::on_welcome(Reader& r) {
     outbox_.msgs.ack(msgs_saved);
     wire_.msgs_sent = msgs_applied;
     node_newer_.clear();
-    IdSet mine = written_this_run();
-    for (uint32_t i = 0, n = r.u32(); i < n && !r.failed(); ++i)
-        if (Id id = r.id(); !mine.has(id)) node_newer_.set(id, true);
+    for (uint32_t i = 0, n = r.u32(); i < n && !r.failed(); ++i) node_newer_.set(r.id(), true);
     persist_dirty_ = true;
 }
 
@@ -931,17 +929,6 @@ void Client::reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vect
     else gone.push_back(id);
 }
 
-// What this process wrote since it started is newer than any node copy made before, its own earlier writes included.
-IdSet Client::written_this_run() {
-    IdSet out;
-    auto note = [&](Msg, Id id) { out.set(id, true); };
-    if (outbox_.first_new)
-        for (const Batches::Batch& b : outbox_.batches.list())
-            if (b.seal >= outbox_.first_new) Batches::each_structure_in(b.body, note);
-    Batches::each_structure_in(outbox_.batch.w.buf(), note);
-    return out;
-}
-
 // Whether an element of this device sits somewhere under id, so its placement is still needed here.
 bool Client::own_below(Id id) const {
     for (Id k : s_.kids(id))
@@ -1036,7 +1023,7 @@ bool Client::keeps_own(Id id, const Reader& element) {
     if (!s_.alive(id) || owner_of(id) != s_.device) return false;
     if (node_newer_.has(id)) {
         node_newer_.set(id, false);
-        return false;
+        if (!written_here_.has(id)) return false;
     }
     Authority theirs = incoming_authority(element);
     if (theirs.device != s_.device || theirs.number > number_of(id)) return false;
@@ -1366,7 +1353,6 @@ void Client::on_refused(Reader& r) {
 void Client::seal_batch() {
     if (!outbox_.batch.w.size()) return;
     outbox_.seal = std::max(outbox_.seal, world_seal()) + 1;
-    if (!outbox_.first_new) outbox_.first_new = outbox_.seal;
     outbox_.batches.add(std::move(outbox_.batch.w.buf()), outbox_.seal);
     outbox_.sealed.push_back({outbox_.seal, now()});
     if (session_.viewer && s_.alive(session_.viewer)) w_.set(session_.viewer, WorldBatch{outbox_.seal, session_.board});
@@ -1435,10 +1421,12 @@ void Client::acknowledge_node() {
 void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Create) index_.add(lo.op.id);
+        if (lo.author.device == s_.device) written_here_.set(lo.op.id, true);
         mark_dirty(lo.op.id);
     }
     // Who owned an element is remembered past its delete, so a delete made here names the owner it was made under.
     for (const Change& c : changes) {
+        if (c.author.device == s_.device) written_here_.set(c.id, true);
         mark_dirty(c.id);
         if (c.type == t_auth_ && t_auth_ != kNoType)
             if (const auto* a = static_cast<const Authority*>(s_.get(c.id, t_auth_))) moved_[c.id.v] = *a;

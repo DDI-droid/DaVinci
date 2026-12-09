@@ -74,8 +74,8 @@ private:
         Batches batches;
         MessageLog msgs;
         uint64_t node_applied = 0, live_count = 0, live_base = 0;
-        // The last batch sealed, the last one the saved world holds, the first this process sealed, and when each since was sealed.
-        uint64_t seal = 0, saved_seal = 0, first_new = 0;
+        // The last batch sealed, the last one the saved world holds, and when each since was sealed.
+        uint64_t seal = 0, saved_seal = 0;
         std::deque<std::pair<uint64_t, uint64_t>> sealed;
         std::vector<std::pair<Id, uint32_t>> releases;
         // Ids the held batches create and delete: what the node lacks, and what it must never send back.
@@ -128,7 +128,6 @@ private:
     void on_joined(Reader& r);
     void track_outbox();
     void reconcile(Id id, bool include_own, std::vector<Id>& gone, std::vector<Id>& upload);
-    IdSet written_this_run();
     bool own_below(Id id) const;
     void resume_outbox();
     void resume_payloads();
@@ -229,8 +228,8 @@ private:
     bool persist_dirty_ = false, disk_failing_ = false;
     uint64_t repairs_ = 0;
     BucketIndex index_;
-    // Own elements the node changed after this device's saved world: their node copy stands.
-    IdSet anchors_, holding_, node_newer_, placeholders_;
+    // Own elements the node changed after this device's saved world: their node copy stands, unless written here since.
+    IdSet anchors_, holding_, node_newer_, placeholders_, written_here_;
     std::vector<Id> holders_;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     std::unordered_map<uint64_t, Authority> moved_;
