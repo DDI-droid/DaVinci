@@ -255,7 +255,8 @@ Listing list_payloads(const std::string& pdir) {
 struct Packs::Pack {
     uint32_t id = 0;
     int fd = -1;
-    uint64_t length = 0;
+    // Read by any thread while the writer appends.
+    std::atomic<uint64_t> length{0};
     void* map = nullptr;
     size_t map_len = 0;
     const IndexEntry* entries = nullptr;
@@ -495,7 +496,7 @@ bool Packs::resume_unsealed(Durable named) {
             error = EIO;
             return false;
         }
-        if (!resume(p, std::min(p->bad, p->length)) || (p != found.back() && !seal())) return false;
+        if (!resume(p, std::min(p->bad, p->length.load())) || (p != found.back() && !seal())) return false;
     }
     return true;
 }

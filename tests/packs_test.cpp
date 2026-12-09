@@ -3,10 +3,12 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <csignal>
 #include <filesystem>
 #include <map>
 #include <random>
+#include <thread>
 
 #include "davinci/bytes.hpp"
 #include "davinci/packs.hpp"
@@ -189,6 +191,26 @@ TEST_CASE("packs: payloads come back after a reopen; an extension is kept as onl
     std::vector<std::byte> got;
     CHECK(!p->get(Hash128{1, 2}, got));
     CHECK(save::payload_reader(dir.path)(hash_of(other), got));
+}
+
+TEST_CASE("packs: another thread reads the pack being written while its writer appends") {
+    PackDir dir;
+    auto p = Packs::open(dir.path);
+    std::vector<std::byte> first = bytes_of(4096, 1);
+    REQUIRE(p->append(hash_of(first), first));
+    std::atomic<bool> done{false};
+    std::atomic<int> failed{0};
+    std::thread reader([&] {
+        while (!done)
+            if (!reads_back(*p, first)) ++failed;
+    });
+    for (uint32_t k = 2; k < 400; ++k) {
+        std::vector<std::byte> more = bytes_of(512, k);
+        CHECK(p->append(hash_of(more), more));
+    }
+    done = true;
+    reader.join();
+    CHECK(failed == 0);
 }
 
 TEST_CASE("packs: a stop mid-append leaves a torn record that open cuts off; what was synced before it reads back") {
