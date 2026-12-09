@@ -129,8 +129,7 @@ Client::Client(World& w, uint64_t device_key, Timing timing, std::string storage
     : w_(w), s_(w.store()), key_(device_key), timing_(timing), storage_(std::move(storage)) {
     w_.follow_registry(true);
     s_.wire_mapped = true;
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) index_.add(s_.tables[ti].ids[r]);
+    each_element(s_, [&](Id id) { index_.add(id); });
     bind_types();
     restore();
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
@@ -240,19 +239,11 @@ void Client::mark_dirty(Id id) {
 }
 
 uint64_t Client::held_sum(uint32_t b) {
-    uint64_t sum = 0;
-    index_.each(b, w_, [&](Id id) {
-        if (owner_of(id) != s_.device && !anchors_.has(id)) sum += hash_element(w_, id, Id{}, scratch_);
-    });
-    return sum;
+    return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return owner_of(id) != s_.device && !anchors_.has(id); });
 }
 
 uint64_t Client::owned_sum(uint32_t b) {
-    uint64_t sum = 0;
-    index_.each(b, w_, [&](Id id) {
-        if (owner_of(id) == s_.device) sum += hash_element(w_, id, Id{}, scratch_);
-    });
-    return sum;
+    return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return owner_of(id) == s_.device; });
 }
 
 void Client::step_begin() {
@@ -903,13 +894,7 @@ void Client::on_bucket_data(Reader& r) {
     release_holders();
     w_.collect(kFromNode);
     w_.set_author(Author{});
-    for (Id id : upload) {
-        outbox_.batch.begin(Msg::Create);
-        encode_element(w_, id, Id{}, outbox_.batch.w, timing_.zero_run);
-        outbox_.batch.end();
-        outbox_.created.set(id, true);
-        each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { offer_payloads(s_.type(t), v); });
-    }
+    for (Id id : upload) write_create(id);
 }
 
 // An element the node's range left out: gone, kept for the outbox to make again unmoved, or re-sent if never saved.
@@ -1171,15 +1156,16 @@ size_t Client::write_set(Id id, TypeId t) {
     const void* v = s_.get(id, t);
     if (!v) return 0;
     offer_payloads(s_.type(t), v);
-    FrameWriter& f = outbox_.batch;
-    size_t at = f.w.size();
-    f.begin(Msg::Set);
-    f.w.id(id);
-    f.w.u32(s_.to_wire(t));
-    f.w.u32(number_of(id));
-    pack_value(f.w, v, s_.meta[t].size, timing_.zero_run);
-    f.end();
-    return f.w.size() - at;
+    return write_set_frame(outbox_.batch, id, s_.to_wire(t), number_of(id), v, s_.meta[t].size, timing_.zero_run);
+}
+
+// The whole element into the open batch, with the payloads it pushes.
+void Client::write_create(Id id) {
+    each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { offer_payloads(s_.type(t), v); });
+    outbox_.batch.begin(Msg::Create);
+    encode_element(w_, id, Id{}, outbox_.batch.w, timing_.zero_run);
+    outbox_.batch.end();
+    outbox_.created.set(id, true);
 }
 
 size_t Client::write_values(Id id, const std::vector<TypeId>& types) {
@@ -1196,18 +1182,15 @@ size_t Client::send_live(Id id, const std::vector<TypeId>& types) {
     const LiveSync* ls = live_policy(id);
     if (!ls || !owns(id)) return 0;
     const std::vector<uint64_t>* listed = lists_.get(w_, ls->types);
-    if (std::none_of(types.begin(), types.end(), [&](TypeId t) { return live_type(s_, listed, t); })) return 0;
+    if (!any_live(s_, listed, types)) return 0;
     for (TypeId t : types)
         if (const void* v = s_.get(id, t)) offer_payloads(s_.type(t), v);
     if (outbox_.live_base != outbox_.batches.last()) {
         outbox_.live_base = outbox_.batches.last();
         outbox_.live_count = 0;
     }
-    uint64_t step = write_step(outbox_.live_base, ++outbox_.live_count);
-    FrameWriter f;
-    size_t n = write_live(f, LiveHeader{session_.epoch, step, id, number_of(id), 0}, w_, types, listed, ls->precision, timing_.zero_run);
-    wire_.lanes.live(id, f.w.buf().data(), f.w.size());
-    return n;
+    LiveHeader h{session_.epoch, write_step(outbox_.live_base, ++outbox_.live_count), id, number_of(id), 0};
+    return queue_live(wire_.lanes, h, w_, types, listed, ls->precision, timing_.zero_run);
 }
 
 // A numbered message, kept until the node has it on disk.
@@ -1266,19 +1249,11 @@ void Client::write_owned_ops(std::span<const LoggedOp> ops, std::vector<std::pai
         if (op.op != Op::Destroy && op.op != Op::Create && owner_of(id) != me) continue;
         switch (op.op) {
         case Op::Create:
-            if (!alive) break;
-            each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { offer_payloads(s_.type(t), v); });
-            f.begin(Msg::Create);
-            encode_element(w_, id, Id{}, f.w, timing_.zero_run);
-            f.end();
-            outbox_.created.set(id, true);
+            if (alive) write_create(id);
             break;
         case Op::Destroy:
             if (owner_of(id) == me) {
-                f.begin(Msg::Destroy);
-                f.w.id(id);
-                f.w.u32(number_of(id));
-                f.end();
+                write_destroy(f, id, number_of(id));
                 outbox_.deleted.set(id, true);
             }
             moved_.erase(id.v);
@@ -1301,11 +1276,7 @@ void Client::write_owned_ops(std::span<const LoggedOp> ops, std::vector<std::pai
                 write_set(id, op.type);
                 break;
             }
-            f.begin(Msg::Remove);
-            f.w.id(id);
-            f.w.u32(s_.to_wire(op.type));
-            f.w.u32(number_of(id));
-            f.end();
+            write_remove(f, id, s_.to_wire(op.type), number_of(id));
             break;
         }
     }
@@ -1441,7 +1412,7 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         w_.set_author(Author{});
     }
     send_requests();
-    uint64_t gap = connected() ? std::max<uint32_t>(1, timing_.state_ticks) : 1;
+    uint64_t gap = connected() ? state_gap(timing_) : 1;
     size_t budget = connected() ? std::min(timing_.frame_budget, link_room(*wire_.link, wire_.lanes, timing_)) : timing_.frame_budget;
     state_q_.flush(now(), budget, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return write_values(id, types); });
     send_releases();
@@ -1456,8 +1427,7 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
                       },
                       [&](Id id, const std::vector<TypeId>& types) { return send_live(id, types); });
     }
-    uint64_t summary_every = uint64_t(std::max<uint32_t>(1, timing_.state_ticks)) * std::max<uint32_t>(1, timing_.summary_every);
-    if (connected() && now() % summary_every == 0) {
+    if (connected() && summary_due(now(), timing_)) {
         // Own changes still waiting would differ from the node's copy without anything being lost, so the backstop waits.
         if (state_q_.idle()) {
             owned_sums_.refresh([&](uint32_t b) { return owned_sum(b); });
@@ -1465,9 +1435,9 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         }
         retry_wants();
         Payloads& pl = w_.payloads();
-        pl.sweep(w_.step_number(), timing_.payload_grace);
-        std::erase_if(payloads_.known, [&](Hash128 h) { return !pl.has(h) && !pl.refs(h); });
-        payloads_.downloads.expire(now(), timing_.upload_expiry);
+        Assembly* downloads[] = {&payloads_.downloads};
+        sweep_payloads(pl, now(), timing_, downloads);
+        std::erase_if(payloads_.known, [&](Hash128 h) { return payload_gone(pl, h); });
     }
     mark_step();
     persist();

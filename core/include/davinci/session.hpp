@@ -149,6 +149,15 @@ private:
     std::unordered_map<Hash128, Part, Hash128Hash> parts_;
 };
 
+// Steps an element waits between exact sends of its changes.
+uint64_t state_gap(const Timing& t);
+// Whether a count of steps is due the hash summary and payload upkeep.
+bool summary_due(uint64_t steps, const Timing& t);
+// Frees payloads unreferenced past their grace and drops incoming transfers that stalled.
+void sweep_payloads(Payloads& store, uint64_t step, const Timing& t, std::span<Assembly* const> transfers);
+// Neither held nor named any more, so what is known of the payload can go.
+bool payload_gone(const Payloads& store, Hash128 h);
+
 // How many leading bytes of data are base's when base is a prefix of it, else 0.
 size_t prefix_of(const std::vector<std::byte>* base, const std::vector<std::byte>& data);
 // Queues payload h from offset, as the part after base when base is a prefix of it; false if h is not held.
@@ -160,6 +169,13 @@ void ask_payload(FrameWriter& f, const Assembly& a, const Payloads& store, Hash1
 void pack_value(Writer& w, const void* value, size_t size, size_t zero_run);
 // Unpacks a value pack_value wrote; false unless it comes to exactly size bytes.
 bool unpack_value(Reader& r, size_t size, std::vector<std::byte>& out);
+
+// A Set frame: id, wire type, authority number, packed value; returns its bytes.
+size_t write_set_frame(FrameWriter& f, Id id, uint32_t wire, uint32_t number, const void* value, size_t size, size_t zero_run);
+void write_remove(FrameWriter& f, Id id, uint32_t wire, uint32_t number);
+// A Destroy frame; an owner's names the authority number it deleted under.
+void write_destroy(FrameWriter& f, Id id);
+void write_destroy(FrameWriter& f, Id id, uint32_t number);
 
 // Bits of a write step that count live frames sent since the batch it follows.
 constexpr unsigned kLiveCountBits = 20;
@@ -200,6 +216,18 @@ private:
     uint64_t next_ = 1;
 };
 
+// Calls f(offset, length, kind, Reader over the body) for each frame in a batch body.
+template <class F> void each_batch_frame(const std::vector<std::byte>& body, F&& f) {
+    size_t off = 0;
+    while (body.size() - off >= kHeaderBytes) {
+        uint32_t len = frame_length(body.data() + off);
+        if (!len || body.size() - off - kLengthBytes < len) break;
+        Reader r(body.data() + off + kHeaderBytes, len - kKindBytes);
+        f(off, size_t(kLengthBytes + len), frame_kind(body.data() + off), r);
+        off += kLengthBytes + len;
+    }
+}
+
 // Write batches the node has not acknowledged; each is numbered when it first goes out.
 class Batches {
 public:
@@ -229,14 +257,7 @@ public:
             if (!b.seq || b.seq > after) each_structure_in(b.body, f);
     }
     template <class F> static void each_structure_in(const std::vector<std::byte>& body, F&& f) {
-        size_t off = 0;
-        while (body.size() - off >= kHeaderBytes) {
-            uint32_t len = frame_length(body.data() + off);
-            if (!len || body.size() - off - kLengthBytes < len) break;
-            Reader r(body.data() + off + kHeaderBytes, len - kKindBytes);
-            f(frame_kind(body.data() + off), r.id());
-            off += kLengthBytes + len;
-        }
+        each_batch_frame(body, [&](size_t, size_t, Msg kind, Reader& r) { f(kind, r.id()); });
     }
 
 private:
@@ -314,6 +335,19 @@ struct BucketSums {
     uint64_t group(uint32_t g) const;
 };
 
+// Hash sum of bucket b over the elements keep(id) selects, each as override_of(id) shows it.
+template <class Keep, class Override>
+uint64_t bucket_hash(BucketIndex& index, World& w, uint32_t b, Writer& scratch, Keep&& keep, Override&& override_of) {
+    uint64_t sum = 0;
+    index.each(b, w, [&](Id id) {
+        if (keep(id)) sum += hash_element(w, id, override_of(id), scratch);
+    });
+    return sum;
+}
+template <class Keep> uint64_t bucket_hash(BucketIndex& index, World& w, uint32_t b, Writer& scratch, Keep&& keep) {
+    return bucket_hash(index, w, b, scratch, keep, [](Id) { return Id{}; });
+}
+
 void write_summary(FrameWriter& f, const BucketSums& s);
 // Compares a peer's summary with these sums and asks for each group that differs.
 void answer_summary(Reader& r, const BucketSums& s, FrameWriter& f);
@@ -332,6 +366,11 @@ struct LiveHeader {
 LiveHeader read_live(Reader& r);
 // A live frame: the element's components at one step, those the policy lists rounded to its precision.
 size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const TypeId> types, const std::vector<uint64_t>* listed,
+                  float precision, size_t zero_run, Id override_el = {});
+// Whether any of these changed components goes out live under the policy's list.
+bool any_live(const Store& s, const std::vector<uint64_t>* listed, std::span<const TypeId> types);
+// Puts the element's live frame on the lanes, replacing one not sent yet; returns its bytes.
+size_t queue_live(Lanes& lanes, const LiveHeader& h, World& w, std::span<const TypeId> types, const std::vector<uint64_t>* listed,
                   float precision, size_t zero_run, Id override_el = {});
 
 // What a returning viewer missed since a step: last change per element, highest per bucket, and recent deletes.

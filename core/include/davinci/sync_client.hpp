@@ -187,6 +187,7 @@ private:
     void send_requests();
     size_t write_values(Id id, const std::vector<TypeId>& types);
     size_t write_set(Id id, TypeId t);
+    void write_create(Id id);
     size_t send_live(Id id, const std::vector<TypeId>& types);
     const LiveSync* live_policy(Id id);
     void send_releases();

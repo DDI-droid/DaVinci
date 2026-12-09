@@ -155,6 +155,7 @@ private:
 
     void step_begin();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void sweep_unneeded();
     void track_structure(std::span<const LoggedOp> ops, uint64_t label);
     void track_changes(std::span<const Change> changes, uint64_t label);
     void mark_subtree(Id id, uint64_t label);
@@ -246,6 +247,7 @@ private:
     size_t send_live(Peer& p, Id id, const std::vector<TypeId>& types, uint64_t label);
     const LiveSync* live_policy(const Peer& p, Id id);
     template <class F> void each_in_view(Peer& p, F&& f);
+    void mark_owned_ancestors(uint16_t device, IdSet& needed);
     void send_snapshot(Peer& p, uint64_t base, uint32_t next);
     size_t write_range(Peer& p, uint32_t& next, uint32_t end, bool include_own, FrameWriter& f);
     void expand_catch_up(Peer& p, uint64_t since);
@@ -253,6 +255,9 @@ private:
     void send_catch_up(Peer& p, uint64_t since);
     void queue_element(Peer& p, Id id);
     void queue_frame(Peer& p, const FrameWriter& f);
+    void queue_destroy(Peer& p, Id id);
+    void queue_parent(Peer& p, Id id);
+    void queue_remove(Peer& p, Id id, TypeId t);
     void queue_hide(Peer& p, Id id, bool keep);
     size_t write_element(Peer& p, Id id);
     size_t write_hide(Peer& p, Id id, bool keep);

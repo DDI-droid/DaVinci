@@ -195,6 +195,18 @@ private:
 
 inline bool synced(const Store& s, TypeId t) { return !(s.type(t).flags & kTypeNoSync); }
 
+// Calls f(id) for every element, table by table.
+template <class F> void each_element(const Store& s, F&& f) {
+    for (uint32_t ti = 1; ti < s.tables.n; ++ti)
+        for (uint32_t r = 0; r < s.tables[ti].rows; ++r) f(s.tables[ti].ids[r]);
+}
+
+// Component t of id as a viewer sees it: override_el's value where it has one.
+inline const void* value_of(const Store& s, Id id, Id override_el, TypeId t) {
+    const void* v = override_el ? s.get(override_el, t) : nullptr;
+    return v ? v : s.get(id, t);
+}
+
 // Elements whose structure changed this step, with their parents; their values (and their children's) travel with the structure.
 class StructureMarks {
 public:
@@ -239,12 +251,8 @@ template <class F> void each_component(World& w, Id id, Id override_el, F&& f) {
             if (s.pool_get(s.pools[pi], id)) types.push_back(s.pools[pi].type);
     if (s.wire_mapped) std::sort(types.begin(), types.end(), [&](TypeId a, TypeId b) { return s.to_wire(a) < s.to_wire(b); });
     else std::sort(types.begin(), types.end());
-    for (TypeId t : types) {
-        if (!synced(s, t) || s.to_wire(t) == kNoType) continue;
-        const void* v = override_el ? s.get(override_el, t) : nullptr;
-        if (!v) v = s.get(id, t);
-        f(t, v, size_t(s.meta[t].size));
-    }
+    for (TypeId t : types)
+        if (synced(s, t) && s.to_wire(t) != kNoType) f(t, value_of(s, id, override_el, t), size_t(s.meta[t].size));
 }
 
 void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_run);

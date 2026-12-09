@@ -202,12 +202,10 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     });
     w_.query<const HeldDecision>().each([&](Id id, const HeldDecision& d) { decisions_[{d.requester, d.req, d.digest}] = id; });
     w_.payloads();
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) {
-            Id id = s_.tables[ti].ids[r];
-            index_.add(id);
-            each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { note_payloads(owner_of(id), s_.type(t), v); });
-        }
+    each_element(s_, [&](Id id) {
+        index_.add(id);
+        each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { note_payloads(owner_of(id), s_.type(t), v); });
+    });
     restore_pending();
     hook_begin_ = w_.on_step_begin([this](World&) { step_begin(); });
     hook_publish_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
@@ -457,20 +455,13 @@ void Server::mark_dirty(Id id) {
 }
 
 uint64_t Server::bucket_sum(uint32_t b, Peer& p) {
-    uint64_t sum = 0;
-    index_.each(b, w_, [&](Id id) {
-        if (owner_of(id) == p.device || !visible(p, id)) return;
-        sum += hash_element(w_, id, override_for(id, p.viewer), scratch_);
-    });
-    return sum;
+    return bucket_hash(
+        index_, w_, b, scratch_, [&](Id id) { return owner_of(id) != p.device && visible(p, id); },
+        [&](Id id) { return override_for(id, p.viewer); });
 }
 
 uint64_t Server::owned_sum(uint32_t b, uint16_t device) {
-    uint64_t sum = 0;
-    index_.each(b, w_, [&](Id id) {
-        if (owner_of(id) == device) sum += hash_element(w_, id, Id{}, scratch_);
-    });
-    return sum;
+    return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return owner_of(id) == device; });
 }
 
 float Server::step_rate() { return steps_per_second(w_, timing_.steps_per_second); }
@@ -835,11 +826,7 @@ bool Server::accept_new(Peer& p, Id id, const Reader& element) {
     if (s_.alive(id)) return owner_of(id) == p.device;
     if (!acceptable_new_id(s_, id, timing_.id_window)) return false;
     if (deleted_.has(id)) {
-        FrameWriter f;
-        f.begin(Msg::Destroy);
-        f.w.id(id);
-        f.end();
-        queue_frame(p, f);
+        queue_destroy(p, id);
         return false;
     }
     bool adopted = adopt_unsaved(p, id, element);
@@ -935,12 +922,7 @@ void Server::apply_owner_write(Peer& p, Incoming& q, TypeId sent_type) {
     if (q.op == ReqOp::Set && q.type != sent_type) s_.remove(q.target, sent_type);
     if (q.op == ReqOp::Parent && !s_.set_parent(q.target, s_.alive(q.parent) ? q.parent : Id{})) {
         w_.report("sync: device %u's parent link for %llx would close a cycle; refused", p.device, (unsigned long long)q.target.v);
-        FrameWriter f;
-        f.begin(Msg::Parent);
-        f.w.id(q.target);
-        f.w.id(s_.parent(q.target));
-        f.end();
-        queue_frame(p, f);
+        queue_parent(p, q.target);
     } else if (q.op != ReqOp::Parent) {
         apply_request(q);
     }
@@ -1742,15 +1724,8 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     track_changes(changes, label);
     if (label > timing_.catch_up_steps) changes_.forget_before(label - timing_.catch_up_steps);
     ++steps_;
-    bool summary = steps_ % std::max<uint32_t>(1, timing_.state_ticks * std::max<uint32_t>(1, timing_.summary_every)) == 0;
-    if (summary) {
-        Payloads& pl = w_.payloads();
-        pl.sweep(w_.step_number(), timing_.payload_grace);
-        std::erase_if(origin_, [&](const auto& kv) { return !pl.has(kv.first) && !pl.refs(kv.first); });
-        std::erase_if(waiters_, [&](const auto& kv) { return !pl.refs(kv.first); });
-        for (auto& [d, dev] : devices_) dev.uploads.expire(w_.step_number(), timing_.upload_expiry);
-        expire_decisions();
-    }
+    bool summary = summary_due(steps_, timing_);
+    if (summary) sweep_unneeded();
     pull_missing();
     for (auto& pp : peers_) {
         Peer& p = *pp;
@@ -1765,6 +1740,17 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
         if (!p.lanes.flush(*p.link, timing_)) p.dead = true;
     }
     auth_prev_.clear();
+}
+
+// Payloads, transfers and held decisions nothing needs any more go at each summary.
+void Server::sweep_unneeded() {
+    std::vector<Assembly*> uploads;
+    for (auto& [d, dev] : devices_) uploads.push_back(&dev.uploads);
+    Payloads& pl = w_.payloads();
+    sweep_payloads(pl, w_.step_number(), timing_, uploads);
+    std::erase_if(origin_, [&](const auto& kv) { return payload_gone(pl, kv.first); });
+    std::erase_if(waiters_, [&](const auto& kv) { return !pl.refs(kv.first); });
+    expire_decisions();
 }
 
 void Server::mark_subtree(Id id, uint64_t label) {
@@ -1860,7 +1846,7 @@ void Server::stream_step(Peer& p, uint64_t label, std::span<const Change> change
     for (const Change& c : changes) queue_change(p, c, label);
     size_t budget = std::min(timing_.frame_budget, room(p));
     size_t used = drain_sends(p, budget);
-    uint64_t gap = std::max<uint32_t>(1, timing_.state_ticks);
+    uint64_t gap = state_gap(timing_);
     if (used < budget)
         p.state_q.flush(label, budget - used, [&](Id) { return gap; }, [&](Id id, const std::vector<TypeId>& types) { return send_values(p, id, types); });
     uint64_t through = p.joining ? p.join_since : p.state_q.through(label);
@@ -1886,17 +1872,13 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
     Id id = op.id;
     if (op.op == Op::Parent && owner_of(id) == p.device && s_.alive(id)) return follow_own_move(p, id);
     if (lo.author.device == p.device || (op.op != Op::Destroy && owner_of(id) == p.device)) return;
-    FrameWriter f;
     switch (op.op) {
     case Op::Create:
         if (!p.held.has(id) && s_.alive(id) && visible(p, id)) queue_element(p, id);
         break;
     case Op::Destroy:
         if (!p.held.has(id) && !p.anchors.has(id)) break;
-        f.begin(Msg::Destroy);
-        f.w.id(id);
-        f.end();
-        queue_frame(p, f);
+        queue_destroy(p, id);
         p.held.set(id, false);
         p.anchors.set(id, false);
         break;
@@ -1908,11 +1890,7 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
         } else if (!p.held.has(id)) {
             send_subtree(p, id);
         } else {
-            f.begin(Msg::Parent);
-            f.w.id(id);
-            f.w.id(s_.parent(id));
-            f.end();
-            queue_frame(p, f);
+            queue_parent(p, id);
         }
         break;
     case Op::Add:
@@ -1929,12 +1907,7 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
             p.sends.push_back(Peer::Send{Peer::Send::Kind::Set, id, op.type, false, w_.step_number() + 1, {}});
             break;
         }
-        f.begin(Msg::Remove);
-        f.w.id(id);
-        f.w.u32(op.type);
-        f.w.u32(authority_of(w_, id).number);
-        f.end();
-        queue_frame(p, f);
+        queue_remove(p, id, op.type);
         break;
     }
 }
@@ -2040,14 +2013,12 @@ size_t Server::send_live(Peer& p, Id id, const std::vector<TypeId>& types, uint6
     const LiveSync* ls = live_policy(p, id);
     if (!ls || !p.held.has(id) || p.queued.has(id) || !s_.alive(id) || owner_of(id) == p.device) return 0;
     const std::vector<uint64_t>* listed = lists_.get(w_, ls->types);
-    if (std::none_of(types.begin(), types.end(), [&](TypeId t) { return live_type(s_, listed, t); })) return 0;
+    if (!any_live(s_, listed, types)) return 0;
     Id ov = override_for(id, p.viewer);
     for (TypeId t : types)
-        if (const void* v = ov && s_.get(ov, t) ? s_.get(ov, t) : s_.get(id, t)) offer_payloads(p, s_.type(t), v);
-    FrameWriter f;
-    size_t n = write_live(f, LiveHeader{p.epoch, label, id, authority_of(w_, id).number, 0}, w_, types, listed, ls->precision, timing_.zero_run, ov);
-    p.lanes.live(id, f.w.buf().data(), f.w.size());
-    return n;
+        if (const void* v = value_of(s_, id, ov, t)) offer_payloads(p, s_.type(t), v);
+    LiveHeader h{p.epoch, label, id, authority_of(w_, id).number, 0};
+    return queue_live(p.lanes, h, w_, types, listed, ls->precision, timing_.zero_run, ov);
 }
 
 // The element's live policy when it lists this viewer.
@@ -2059,14 +2030,11 @@ const LiveSync* Server::live_policy(const Peer& p, Id id) {
 // Walks the board ancestors first, saying for each element how this peer sees it.
 template <class F> void Server::each_in_view(Peer& p, F&& f) {
     IdSet needed;
+    mark_owned_ancestors(p.device, needed);
     std::vector<Id> stack;
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) {
-            Id id = s_.tables[ti].ids[r];
-            if (!s_.parent(id)) stack.push_back(id);
-            if (owner_of(id) != p.device) continue;
-            for (Id a = s_.parent(id); a && !needed.has(a); a = s_.parent(a)) needed.set(a, true);
-        }
+    each_element(s_, [&](Id id) {
+        if (!s_.parent(id)) stack.push_back(id);
+    });
     while (!stack.empty()) {
         Id e = stack.back();
         stack.pop_back();
@@ -2078,18 +2046,21 @@ template <class F> void Server::each_in_view(Peer& p, F&& f) {
     }
 }
 
+// The ancestors of every element the device owns, which it needs even when hidden from it.
+void Server::mark_owned_ancestors(uint16_t device, IdSet& needed) {
+    each_element(s_, [&](Id id) {
+        if (owner_of(id) != device) return;
+        for (Id a = s_.parent(id); a && !needed.has(a); a = s_.parent(a)) needed.set(a, true);
+    });
+}
+
 // The peer's ranges from `next` on; earlier ones it holds already, and what changed since `base` follows as a catch-up.
 void Server::send_snapshot(Peer& p, uint64_t base, uint32_t next) {
     p.snap_base = base;
     p.snap_next = next;
     p.join_since = 0;
     p.needed.clear();
-    for (uint32_t ti = 1; ti < s_.tables.n; ++ti)
-        for (uint32_t r = 0; r < s_.tables[ti].rows; ++r) {
-            Id id = s_.tables[ti].ids[r];
-            if (owner_of(id) != p.device) continue;
-            for (Id a = s_.parent(id); a && !p.needed.has(a); a = s_.parent(a)) p.needed.set(a, true);
-        }
+    mark_owned_ancestors(p.device, p.needed);
     for (uint32_t b = 0; b < next; ++b)
         index_.each(b, w_, [&](Id id) {
             if (internal(id)) return;
@@ -2161,13 +2132,7 @@ void Server::expand_catch_up(Peer& p, uint64_t since) {
         if (own || visible(p, id)) queue_element(p, id);
         else queue_hide(p, id, p.anchors.has(id));
     }
-    changes_.deleted_since(since, [&](Id id) {
-        FrameWriter f;
-        f.begin(Msg::Destroy);
-        f.w.id(id);
-        f.end();
-        queue_frame(p, f);
-    });
+    changes_.deleted_since(since, [&](Id id) { queue_destroy(p, id); });
     for (Peer::Send& s : p.sends) s.label = since + 1;
     for (Peer::Send& s : front) p.sends.push_back(std::move(s));
 }
@@ -2192,6 +2157,28 @@ void Server::queue_element(Peer& p, Id id) {
 
 void Server::queue_frame(Peer& p, const FrameWriter& f) {
     p.sends.push_back(Peer::Send{Peer::Send::Kind::Frame, Id{}, kNoType, false, w_.step_number() + 1, f.w.buf()});
+}
+
+void Server::queue_destroy(Peer& p, Id id) {
+    FrameWriter f;
+    write_destroy(f, id);
+    queue_frame(p, f);
+}
+
+// The element's parent as the node has it.
+void Server::queue_parent(Peer& p, Id id) {
+    FrameWriter f;
+    f.begin(Msg::Parent);
+    f.w.id(id);
+    f.w.id(s_.parent(id));
+    f.end();
+    queue_frame(p, f);
+}
+
+void Server::queue_remove(Peer& p, Id id, TypeId t) {
+    FrameWriter f;
+    write_remove(f, id, t, authority_of(w_, id).number);
+    queue_frame(p, f);
 }
 
 void Server::queue_hide(Peer& p, Id id, bool keep) {
@@ -2306,19 +2293,10 @@ void Server::hide_subtree(Peer& p, Id id) {
 }
 
 size_t Server::write_set(Peer& p, Id id, TypeId t) {
-    Id ov = override_for(id, p.viewer);
-    const void* ovv = ov ? s_.get(ov, t) : nullptr;
-    const void* v = ovv ? ovv : s_.get(id, t);
+    const void* v = value_of(s_, id, override_for(id, p.viewer), t);
     if (!v) return 0;
     offer_payloads(p, s_.type(t), v);
-    size_t at = p.out.w.size();
-    p.out.begin(Msg::Set);
-    p.out.w.id(id);
-    p.out.w.u32(t);
-    p.out.w.u32(authority_of(w_, id).number);
-    pack_value(p.out.w, v, s_.meta[t].size, timing_.zero_run);
-    p.out.end();
-    return p.out.w.size() - at;
+    return write_set_frame(p.out, id, t, authority_of(w_, id).number, v, s_.meta[t].size, timing_.zero_run);
 }
 
 } // namespace dv::sync

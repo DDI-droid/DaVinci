@@ -44,18 +44,6 @@ template <class F> void each_run(const std::byte* v, size_t n, size_t min_zeros,
     }
 }
 
-// Calls f(offset, length, kind, Reader over the body) for each frame in a batch body.
-template <class F> void each_batch_frame(const std::vector<std::byte>& body, F&& f) {
-    size_t off = 0;
-    while (body.size() - off >= kHeaderBytes) {
-        uint32_t len = frame_length(body.data() + off);
-        if (!len || body.size() - off - kLengthBytes < len) break;
-        Reader r(body.data() + off + kHeaderBytes, len - kKindBytes);
-        f(off, size_t(kLengthBytes + len), frame_kind(body.data() + off), r);
-        off += kLengthBytes + len;
-    }
-}
-
 } // namespace
 
 void Lanes::live(Id id, const std::byte* frame, size_t n) {
@@ -262,6 +250,17 @@ void Assembly::expire(uint64_t now, uint64_t after) {
     std::erase_if(parts_, [&](const auto& kv) { return now >= kv.second.touched + after; });
 }
 
+uint64_t state_gap(const Timing& t) { return std::max<uint32_t>(1, t.state_ticks); }
+
+bool summary_due(uint64_t steps, const Timing& t) { return steps % (state_gap(t) * std::max<uint32_t>(1, t.summary_every)) == 0; }
+
+void sweep_payloads(Payloads& store, uint64_t step, const Timing& t, std::span<Assembly* const> transfers) {
+    store.sweep(step, t.payload_grace);
+    for (Assembly* a : transfers) a->expire(step, t.upload_expiry);
+}
+
+bool payload_gone(const Payloads& store, Hash128 h) { return !store.has(h) && !store.refs(h); }
+
 size_t prefix_of(const std::vector<std::byte>* base, const std::vector<std::byte>& data) {
     return base && base->size() <= data.size() && std::equal(base->begin(), base->end(), data.begin()) ? base->size() : 0;
 }
@@ -322,6 +321,38 @@ bool unpack_value(Reader& r, size_t size, std::vector<std::byte>& out) {
         out.resize(out.size() + size_t(zeros), std::byte{0});
     }
     return !runs.failed() && out.size() == size;
+}
+
+size_t write_set_frame(FrameWriter& f, Id id, uint32_t wire, uint32_t number, const void* value, size_t size, size_t zero_run) {
+    size_t at = f.w.size();
+    f.begin(Msg::Set);
+    f.w.id(id);
+    f.w.u32(wire);
+    f.w.u32(number);
+    pack_value(f.w, value, size, zero_run);
+    f.end();
+    return f.w.size() - at;
+}
+
+void write_remove(FrameWriter& f, Id id, uint32_t wire, uint32_t number) {
+    f.begin(Msg::Remove);
+    f.w.id(id);
+    f.w.u32(wire);
+    f.w.u32(number);
+    f.end();
+}
+
+void write_destroy(FrameWriter& f, Id id) {
+    f.begin(Msg::Destroy);
+    f.w.id(id);
+    f.end();
+}
+
+void write_destroy(FrameWriter& f, Id id, uint32_t number) {
+    f.begin(Msg::Destroy);
+    f.w.id(id);
+    f.w.u32(number);
+    f.end();
 }
 
 void write_reliable(FrameWriter& f, uint64_t epoch, uint64_t seq, Msg kind, const std::byte* body, size_t n) {
@@ -587,8 +618,7 @@ size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const
     uint32_t n = 0;
     std::vector<std::byte> rounded;
     for (TypeId t : types) {
-        const void* v = override_el ? s.get(override_el, t) : nullptr;
-        if (!v) v = s.get(h.id, t);
+        const void* v = value_of(s, h.id, override_el, t);
         if (!v) continue;
         size_t size = s.meta[t].size;
         if (precision > 0 && size && live_type(s, listed, t)) {
@@ -603,6 +633,18 @@ size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const
     f.w.patch_u32(count_at, n);
     f.end();
     return f.w.size() - at;
+}
+
+bool any_live(const Store& s, const std::vector<uint64_t>* listed, std::span<const TypeId> types) {
+    return std::any_of(types.begin(), types.end(), [&](TypeId t) { return live_type(s, listed, t); });
+}
+
+size_t queue_live(Lanes& lanes, const LiveHeader& h, World& w, std::span<const TypeId> types, const std::vector<uint64_t>* listed,
+                  float precision, size_t zero_run, Id override_el) {
+    FrameWriter f;
+    size_t n = write_live(f, h, w, types, listed, precision, zero_run, override_el);
+    lanes.live(h.id, f.w.buf().data(), f.w.size());
+    return n;
 }
 
 void ChangeIndex::changed(Id id, uint64_t step) {
