@@ -661,6 +661,10 @@ adopted into the doc (rev 151); the sync rebuild builds them.
   documents the entitlement but no numbers. With it the app may pass a larger reserve to World::create.
 - [ ] **I1 App skeleton.** Fresh app on `main`, the core as a submodule compiled into the app, Swift and C++ talking directly, CI building the app.
 - [ ] **I2 Metal backend.** Executes render descriptions; Metal shaders from Slang; draws the ready-made elements.
+  - Metal's tracked resources on a command queue (Metal 3); Metal 4's explicit barriers wait for the device floor.
+  - Recheck with Metal's shader validation on a real Apple GPU. CI runs only API validation: GitHub's macOS runners
+    have a paravirtual GPU, on which shader validation reports a usage mismatch for every texture a fragment stage
+    reads, though it has ShaderRead, and reads zero.
 - [ ] **I3 Input.** Touches and Pencil samples (coalesced, predicted, hover, double-tap, squeeze) into the core's routing; local ink; pan and zoom.
 - [ ] **I4 Sync and board streaming client.** The dev link over Network.framework, state and live sync, cells and budgets, disk cache.
 - [ ] **I5 Stream surfaces.** VideoToolbox HEVC with alpha into Metal textures, lossless tiles, lining frames up with steps.
