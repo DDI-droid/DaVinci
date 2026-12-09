@@ -6,6 +6,7 @@ target_link_libraries(davinci-node PRIVATE dv_core dv_warnings)
 # DaVinciProcess: launch specs, cgroup and pidfd supervision, the freezer (needs glibc 2.39 and Linux 5.14).
 add_library(dv_process STATIC
   src/process/cgroup.cpp
+  src/process/display.cpp
   src/process/launch.cpp
   src/process/supervisor.cpp
 )

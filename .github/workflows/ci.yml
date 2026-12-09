@@ -45,8 +45,6 @@ jobs:
         run: |
           # Each tree gets its own user namespace; Ubuntu's AppArmor default refuses them to unconfined programs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          # A small queue lets the overflow test fill it in a second.
-          sudo sysctl -w fs.inotify.max_queued_events=64
           sudo loginctl enable-linger "$USER"
           timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
       - name: Test in a delegated cgroup
@@ -76,6 +74,14 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_COMPOSITOR=ON
       - name: Build
         run: cmake --build build --target dv_compositor_tests
+      - name: The pinned dependencies were the ones built
+        run: |
+          export PKG_CONFIG_PATH=build/wlroots-prefix/lib/pkgconfig:build/wlroots-prefix/share/pkgconfig
+          test "$(pkg-config --modversion wayland-server)" = 1.24.0
+          test "$(pkg-config --modversion wayland-protocols)" = 1.47
+          test "$(pkg-config --modversion xkbcommon)" = 1.13.3
+          test "$(pkg-config --modversion pixman-1)" = 0.46.4
+          test "$(pkg-config --modversion libdrm)" = 2.4.129
       - name: Prepare the runner
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

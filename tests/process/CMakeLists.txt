@@ -6,6 +6,7 @@ add_library(dv_preload_probe SHARED preload_probe.cpp)
 
 add_executable(dv_process_tests
   ../main.cpp
+  display_test.cpp
   launch_test.cpp
   supervisor_test.cpp
 )

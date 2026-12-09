@@ -1,5 +1,11 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "davinci/process/fd.hpp"
 
 // Messages between the node and an app's compositor on the "display" channel: packets, buffers as fds by SCM_RIGHTS.
 namespace dv::process::display {
@@ -9,6 +15,20 @@ constexpr const char* kChannelEnv = "DAVINCI_DISPLAY_FD";
 constexpr uint32_t kMaxPlanes = 4;
 // Frames the compositor keeps locked for the node at once; past it, it waits for FrameDone.
 constexpr uint32_t kMaxFramesInFlight = 3;
+// A frame the node has not returned by then is released anyway, so the app's own buffers are never held for good.
+constexpr std::chrono::milliseconds kFrameDoneTimeout{1000};
+// The largest output side either end accepts, in pixels.
+constexpr uint32_t kMaxDimension = 16384;
+// The compositor's exit code when the node closed the channel.
+constexpr int kDisplayClosedExit = 3;
+
+constexpr uint32_t fourcc(char a, char b, char c, char d) {
+    return uint32_t(uint8_t(a)) | uint32_t(uint8_t(b)) << 8 | uint32_t(uint8_t(c)) << 16 | uint32_t(uint8_t(d)) << 24;
+}
+// The formats the node takes, all one plane of 4 bytes per pixel.
+constexpr uint32_t kFormats[] = {fourcc('X', 'R', '2', '4'), fourcc('A', 'R', '2', '4'), fourcc('X', 'B', '2', '4'),
+                                 fourcc('A', 'B', '2', '4')};
+constexpr uint32_t kBytesPerPixel = 4;
 
 enum class Kind : uint32_t {
     Frame = 1,       // compositor to node: the output's new contents (M8 surfaces read these)
@@ -68,5 +88,14 @@ struct PointerButton {
     uint32_t button = 0; // Linux evdev code, such as BTN_LEFT
     uint32_t pressed = 0;
 };
+
+// A frame the node read, with its fds; the compositor runs the app's code, so nothing in it is trusted unchecked.
+struct ReceivedFrame {
+    Frame frame;
+    std::vector<Fd> fds;
+};
+
+// Reads one waiting frame and checks its sizes, format and buffers. Nothing waiting: nullopt and no error.
+std::optional<ReceivedFrame> receive_frame(int channel, std::string* error = nullptr);
 
 } // namespace dv::process::display
