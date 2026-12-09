@@ -232,6 +232,7 @@ private:
     void set_anchor(Peer& p, Id id, bool on);
     void recheck_anchors(Peer& p);
     void anchor_chain(Peer& p, Id from);
+    void place_ancestors(Peer& p, Id id, IdSet& placed);
     void follow_own_move(Peer& p, Id id);
     bool owns_below(uint16_t device, Id id) const;
     void mark_away(Id conn);

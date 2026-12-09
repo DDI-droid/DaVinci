@@ -2145,9 +2145,12 @@ void Server::expand_catch_up(Peer& p, uint64_t since) {
     std::sort(changed.begin(), changed.end(), [](auto& a, auto& b) { return a.first != b.first ? a.first < b.first : a.second.v < b.second.v; });
     std::deque<Peer::Send> front;
     std::swap(front, p.sends);
+    IdSet placed;
     for (auto [depth, id] : changed) {
         if (internal(id)) continue;
-        if (owner_of(id) == p.device || visible(p, id)) queue_element(p, id);
+        bool own = owner_of(id) == p.device;
+        if (own || p.anchors.has(id)) place_ancestors(p, id, placed);
+        if (own || visible(p, id)) queue_element(p, id);
         else queue_hide(p, id, p.anchors.has(id));
     }
     changes_.deleted_since(since, [&](Id id) {
@@ -2211,6 +2214,16 @@ void Server::follow_own_move(Peer& p, Id id) {
     if (visible(p, id)) return send_subtree(p, id);
     anchor_chain(p, s_.parent(id));
     hide_subtree(p, id);
+}
+
+// Catching up, the anchors a changed element sits under go again, outermost first; the peer may have dropped them.
+void Server::place_ancestors(Peer& p, Id id, IdSet& placed) {
+    std::vector<Id> chain;
+    for (Id a = s_.parent(id); a && p.anchors.has(a) && !placed.has(a); a = s_.parent(a)) chain.push_back(a);
+    for (size_t i = chain.size(); i-- > 0;) {
+        placed.set(chain[i], true);
+        queue_hide(p, chain[i], true);
+    }
 }
 
 // The hidden ancestors of the peer's own elements go to it as placements, outermost first.

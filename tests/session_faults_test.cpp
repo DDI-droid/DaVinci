@@ -924,3 +924,26 @@ TEST_CASE("visibility: an iPad moving its own element out from under one hidden 
     CHECK(rig.ip(1).alive(theirs));
     CHECK(rig.ip(1).parent(theirs) == mine);
 }
+
+TEST_CASE("visibility: catching up, an iPad gets the hidden ancestors its own element came to sit under while it was away") {
+    Rig rig(2);
+    Id hidden = rig.node->create();
+    rig.node->set(hidden, ss::Note{1, 1});
+    rig.node->set(hidden, Audience{sorted_list(*rig.node, {rig.viewer(1).v}), AudienceMode::Except});
+    rig.run(6);
+    REQUIRE(!rig.ip(1).alive(hidden));
+    Id theirs = rig.ip(0).create();
+    rig.ip(0).set(theirs, ss::Note{2, 2});
+    rig.run(6);
+    Id mine = rig.ip(1).create(theirs);
+    rig.ip(1).set(mine, ss::Note{3, 3});
+    rig.run(6);
+    rig.cl(1).disconnect();
+    rig.ip(0).set_parent(theirs, hidden);
+    rig.run(6);
+    rig.connect(1);
+    rig.run(20);
+    REQUIRE(rig.ip(1).alive(hidden));
+    CHECK(rig.ip(1).parent(theirs) == hidden);
+    CHECK(rig.ip(1).parent(mine) == theirs);
+}
