@@ -151,11 +151,13 @@ bool Picking::tested(Id id, const InputRules& rules, Vec2 local, float tolerance
     return true;
 }
 
-const std::vector<Hit>& Picking::at(Vec2d p, uint64_t step, Source source, double radius, Absent absent) {
+// Other iPads can draw over an element but not change it: without rules code set, one this iPad may not change passes.
+const std::vector<Hit>& Picking::at(Vec2d p, uint64_t step, Source source, double radius, Absent absent, const MayChange& may_change) {
     found_.clear();
     candidates(Box2::around(p, radius), step, absent, [&](Handle h, const WorldPlacement& wp) {
         const InputRules* r = w_.get<InputRules>(h);
         InputRules rules = r ? *r : InputRules{};
+        if (!r && may_change && !may_change(w_, h.id)) rules.through = Through::Pass;
         if (!(rules.accepts & bit(source)) || rules.through == Through::Ignore) return;
         Vec2 local = to_local(wp, p);
         if (tested(h.id, rules, local, float(radius) / largest(wp.scale))) found_.push_back({{h, local, rules.hit}, wp, rules.through});

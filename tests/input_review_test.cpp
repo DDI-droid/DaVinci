@@ -8,6 +8,12 @@
 
 using namespace input_rig;
 
+namespace rv {
+struct TagA {};
+} // namespace rv
+DV_TAG(rv::TagA)
+DV_SPARSE(rv::TagA)
+
 namespace {
 
 size_t kids(Rig& r) {
@@ -508,4 +514,159 @@ TEST_CASE("review generality: a tool kind other than ink keeps the Pencil from d
     r.settle();
     r.feed(pointer(2, Phase::Down, 300, 300, Source::Pencil));
     CHECK(kids(r) == before + 1);
+}
+
+namespace {
+
+// A board where this iPad may change only what it owns, with another iPad's element on it.
+struct Shared : Library {
+    std::vector<std::pair<Id, Interaction>> phases;
+    Shared() {
+        router->may_change = [](World& w, Id e) { return w.owns(e); };
+        w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
+    }
+    Id theirs(double x, double y, int32_t layer = 0, bool stops = false) {
+        Id e = box(x, y, 100, 100, {}, layer);
+        w->set(e, Draggable{});
+        if (stops) rules(e, Through::Stop);
+        Authority a;
+        a.device = kOther;
+        w->set(e, a);
+        return e;
+    }
+};
+
+// Records what it hears, and whether anything came after it lost.
+struct Listener : Recognizer {
+    bool accept_on_down = false;
+    bool lost_ = false;
+    size_t after_lost = 0;
+    GestureKind kind() const override { return GestureKind::Custom; }
+    bool admit(const Input&) override { return true; }
+    void event(const Input& in) override {
+        if (lost_) ++after_lost;
+        if (accept_on_down && in.phase == Phase::Down) accept(in.pointer);
+    }
+    void lost(PointerId) override { lost_ = true; }
+};
+
+} // namespace
+
+TEST_CASE("access: the Pencil draws new ink over another iPad's element, which stays as it was") {
+    Shared r;
+    Id other = r.theirs(300, 300);
+    r.settle();
+    Placement before = *r.w->get<Placement>(other);
+    size_t strokes = r.w->query<const ink::Stroke>().count();
+    r.feed(pointer(1, Phase::Down, 350, 350, Source::Pencil));
+    r.feed(pointer(1, Phase::Move, 380, 360, Source::Pencil));
+    r.feed(pointer(1, Phase::Up, 390, 370, Source::Pencil));
+    CHECK(r.w->query<const ink::Stroke>().count() == strokes + 1);
+    CHECK(std::memcmp(r.w->get<Placement>(other), &before, sizeof(before)) == 0);
+}
+
+TEST_CASE("access: dragging another iPad's element raises refused, moves nothing, and the board pans instead") {
+    Shared r;
+    Id other = r.theirs(300, 300);
+    r.settle();
+    Vec3d camera = r.w->get<Viewer>(r.viewer)->camera;
+    r.feed(pointer(1, Phase::Down, 350, 350));
+    r.feed(pointer(1, Phase::Move, 420, 350));
+    r.feed(pointer(1, Phase::Move, 440, 350));
+    r.feed(pointer(1, Phase::Up, 440, 350));
+    CHECK(r.w->get<Placement>(other)->pos.x == 300);
+    REQUIRE(r.phases.size() == 1);
+    CHECK(r.phases[0].first == other);
+    CHECK(r.phases[0].second.stage == Stage::Refused);
+    CHECK(r.w->get<Viewer>(r.viewer)->camera.x != camera.x);
+}
+
+TEST_CASE("access: an element under another iPad's element gets the touch; explicit stop rules still stop it") {
+    Shared r;
+    Id mine = r.box(300, 300, 100, 100);
+    r.w->set(mine, Draggable{});
+    Id other = r.theirs(300, 300, 1);
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 350, 350));
+    r.feed(pointer(1, Phase::Move, 400, 350));
+    r.feed(pointer(1, Phase::Up, 400, 350));
+    CHECK(r.w->get<Placement>(mine)->pos.x == doctest::Approx(350));
+    CHECK(r.w->get<Placement>(other)->pos.x == 300);
+
+    Shared s;
+    Id below = s.box(300, 300, 100, 100);
+    s.w->set(below, Draggable{});
+    s.theirs(300, 300, 1, true);
+    s.settle();
+    s.feed(pointer(1, Phase::Down, 350, 350));
+    s.feed(pointer(1, Phase::Move, 400, 350));
+    s.feed(pointer(1, Phase::Up, 400, 350));
+    CHECK(s.w->get<Placement>(below)->pos.x == 300);
+}
+
+TEST_CASE("holds: a second hold on a component another hold of this iPad writes is refused") {
+    Shared r;
+    Id target = r.box(300, 300, 100, 100);
+    r.w->set(target, Draggable{});
+    Id handle = r.box(100, 100, 10, 10, target);
+    r.w->set(handle, Resizable{});
+    r.settle();
+    r.feed(pointer(1, Phase::Down, 350, 350));
+    r.feed(pointer(1, Phase::Move, 400, 350));
+    REQUIRE(r.w->get<Placement>(target)->pos.x == doctest::Approx(350));
+    r.settle();
+    r.feed(pointer(2, Phase::Down, 455, 405));
+    r.feed(pointer(2, Phase::Move, 520, 470));
+    r.feed(pointer(1, Phase::Move, 420, 350));
+    CHECK(r.w->get<Placement>(target)->scale.x == 1);
+    CHECK(r.w->get<Placement>(target)->pos.x == doctest::Approx(370));
+    bool refused = false;
+    for (auto& [id, e] : r.phases) refused = refused || (id == target && e.kind == GestureKind::Resize && e.stage == Stage::Refused);
+    CHECK(refused);
+}
+
+TEST_CASE("arena: a recognizer that lost hears nothing more of that pointer") {
+    Rig r;
+    Id e = r.box(300, 300, 100, 100);
+    r.w->add<rv::TagA>(e);
+    r.settle();
+    Listener* loser = nullptr;
+    r.router->recognize("loser", [](World& w) { return w.type<rv::TagA>(); }, [&](Router&, Handle) {
+        auto l = std::make_unique<Listener>();
+        loser = l.get();
+        return std::unique_ptr<Recognizer>(std::move(l));
+    });
+    r.router->recognize("winner", [](World& w) { return w.type<Root>(); }, [](Router&, Handle) {
+        auto l = std::make_unique<Listener>();
+        l->accept_on_down = true;
+        return std::unique_ptr<Recognizer>(std::move(l));
+    });
+    r.feed(pointer(1, Phase::Down, 350, 350));
+    REQUIRE(loser);
+    CHECK(loser->lost_);
+    r.feed(pointer(1, Phase::Move, 360, 350));
+    r.feed(pointer(1, Phase::Up, 360, 350));
+    CHECK(loser->after_lost == 0);
+}
+
+TEST_CASE("navigation: losing a second finger to an element keeps panning with the first") {
+    Library r;
+    Id button = r.box(500, 300, 100, 100);
+    r.w->add<rv::TagA>(button);
+    r.settle();
+    r.router->recognize("button", [](World& w) { return w.type<rv::TagA>(); }, [](Router&, Handle) {
+        auto l = std::make_unique<Listener>();
+        l->accept_on_down = true;
+        return std::unique_ptr<Recognizer>(std::move(l));
+    });
+    Input one = pointer(1, Phase::Down, 300, 300);
+    r.feed(one);
+    one.phase = Phase::Move;
+    one.screen.x = 360;
+    r.feed(one);
+    double panned = r.w->get<Viewer>(r.viewer)->camera.x;
+    r.feed(pointer(2, Phase::Down, 550, 350));
+    one.screen.x = 420;
+    r.feed(one);
+    CHECK(r.w->get<Viewer>(r.viewer)->camera.x < panned);
 }

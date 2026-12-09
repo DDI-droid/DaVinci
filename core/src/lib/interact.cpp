@@ -83,7 +83,7 @@ public:
 
     void event(const Input& in) override {
         if (!is_pointer(in) || in.pointer != pointer_ || done_) return;
-        if (in.phase == Phase::Move && !active_ && distance(in.screen, down_.screen) >= router->settings().slop) accept(in.pointer);
+        if (in.phase == Phase::Move && !active_ && distance(in.screen, down_.screen) >= router->settings().slop) return begin(in);
         if (in.phase == Phase::Cancel && active_) return finish(Stage::Cancelled);
         if (active_ && (in.phase == Phase::Move || in.phase == Phase::Up)) apply(in);
         if (in.phase == Phase::Up && active_) finish(Stage::Ended);
@@ -92,7 +92,7 @@ public:
 
     void won(PointerId) override {
         if (lifted_ || done_) return give_up();
-        if (refused_ || (hold_ && holds_.state(hold_) == HoldState::Refused)) return stop(Stage::Refused);
+        if (refused()) return stop(Stage::Refused);
         active_ = true;
         phase(Stage::Began);
     }
@@ -110,6 +110,19 @@ public:
     }
 
 private:
+    bool refused() { return refused_ || (hold_ && holds_.state(hold_) == HoldState::Refused); }
+
+    // Past the slop: a refused hold says so and steps out of the arena, so the touch goes on to what is underneath.
+    void begin(const Input& in) {
+        if (!refused()) {
+            accept(in.pointer);
+            if (active_) apply(in);
+            return;
+        }
+        stop(Stage::Refused);
+        reject(in.pointer);
+    }
+
     bool read_affordance() {
         World& w = router->world();
         if (kind_ == GestureKind::Drag) {
@@ -662,12 +675,18 @@ float angle_of(const Quat& q) { return wrapped(2 * std::atan2(q.z, q.w)); }
 
 Quat turn(float angle) { return {0, 0, std::sin(angle / 2), std::cos(angle / 2)}; }
 
+// One writer per component: a component of the target another hold here still writes refuses the claim.
 uint64_t LocalHolds::claim(Id, Id target, std::span<const TypeId> writes) {
     Held h;
     h.target = target;
     h.writes.assign(writes.begin(), writes.end());
     bool may = !may_change_ || may_change_(w_, target);
-    h.state = may && w_.alive(target) && w_.owns(target) ? HoldState::Granted : HoldState::Refused;
+    bool taken = std::any_of(holds_.begin(), holds_.end(), [&](const auto& other) {
+        const Held& o = other.second;
+        if (o.target != target || o.state == HoldState::Refused || o.state == HoldState::Ended) return false;
+        return std::any_of(writes.begin(), writes.end(), [&](TypeId t) { return std::find(o.writes.begin(), o.writes.end(), t) != o.writes.end(); });
+    });
+    h.state = may && !taken && w_.alive(target) && w_.owns(target) ? HoldState::Granted : HoldState::Refused;
     holds_[next_] = h;
     return next_++;
 }

@@ -34,7 +34,7 @@ Vec2d board_point(const Viewer& v, Vec2 screen) {
 
 // The deepest element under the point that takes this source raw, inside the element the iPad named if it named one.
 Id NodeResolver::find(World& w, const Input& in) {
-    for (const Hit& h : picking_.at(in.at, in.step, in.source, radius_)) {
+    for (const Hit& h : picking_.at(in.at, in.step, in.source, radius_, Absent::Skip, may_change)) {
         bool inside = !in.target;
         for (Id e = h.element.id; e && !inside; e = w.parent(e)) inside = e == in.target;
         if (!inside) continue;
@@ -348,10 +348,11 @@ std::vector<Id> Router::focus_path() {
     return r ? std::vector<Id>{r} : std::vector<Id>{};
 }
 
+// The first element on the path that takes this source raw and that this iPad may change.
 Id Router::raw_consumer(const std::vector<Id>& path, Source source) {
     for (Id e : path) {
         const InputRules* r = w_.get<InputRules>(e);
-        if (r && (r->raw & bit(source))) return e;
+        if (r && (r->raw & bit(source)) && (!may_change || may_change(w_, e))) return e;
     }
     return {};
 }
@@ -374,7 +375,7 @@ std::vector<Id> Router::path_of(const std::vector<Hit>& hits) {
 }
 
 std::vector<Id> Router::path_at(const Input& in) {
-    return path_of(picking_.at(in.at, in.step, in.source, board_units(settings_.hit_radius)));
+    return path_of(picking_.at(in.at, in.step, in.source, board_units(settings_.hit_radius), Absent::Skip, may_change));
 }
 
 bool Router::loaded_at(const Input& in) { return !loaded || loaded(Box2::around(in.at, board_units(settings_.hit_radius))); }
@@ -458,7 +459,7 @@ void Router::late_record(const Input& in) {
 
 // One hit test: the path, a node-tested element, pointer bindings, the raw consumer and the arena all come from it.
 void Router::start(Pointer& p, const Input& down, Absent absent) {
-    p.hits = picking_.at(down.at, down.step, down.source, board_units(settings_.hit_radius), absent);
+    p.hits = picking_.at(down.at, down.step, down.source, board_units(settings_.hit_radius), absent, may_change);
     p.path = path_of(p.hits);
     if (!p.hits.empty() && p.hits.front().mode == HitMode::Node) {
         Id inner = id_image ? id_image(p.hits.front().element.id, p.hits.front().local) : Id{};

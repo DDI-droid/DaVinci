@@ -76,8 +76,11 @@ public:
     void hit_shape(TypeGetter shape, ShapeFn fn);
     void alpha_of(TypeGetter shape, AlphaFn fn);
 
+    // Access on this device: an element it may not change passes a touch on, unless code set its input rules.
+    using MayChange = std::function<bool(World&, Id)>;
     // Elements under p as they were at step, front to back, for one source, after stop, pass and ignore.
-    const std::vector<Hit>& at(Vec2d p, uint64_t step, Source source, double radius, Absent absent = Absent::Skip);
+    const std::vector<Hit>& at(Vec2d p, uint64_t step, Source source, double radius, Absent absent = Absent::Skip,
+                               const MayChange& may_change = {});
     // Every element whose shape at step lies within radius of the segment from a to b, whatever its input rules.
     const std::vector<Handle>& touching(Vec2d a, Vec2d b, uint64_t step, double radius);
 
