@@ -49,6 +49,7 @@ extern "C" {
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 #include <wlr/xwayland.h>
+#include <wlr/xwayland/shell.h>
 #undef class
 #undef static
 }
