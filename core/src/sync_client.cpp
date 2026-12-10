@@ -408,8 +408,26 @@ void Client::on_joined(Reader& r) {
     session_.resume_next = 0;
     resume_outbox();
     resume_payloads();
+    recheck_anchors();
     if (s_.alive(session_.viewer)) w_.set(session_.viewer, WorldBatch{world_seal(), session_.board});
     w_.emit(session_.viewer, BoardJoined{session_.applied});
+}
+
+// Caught up, a placement none of this device's own elements sits under any more goes, as it would have live.
+void Client::recheck_anchors() {
+    std::vector<Id> unneeded;
+    std::erase_if(anchor_list_, [&](Id a) {
+        if (!anchors_.has(a) || !s_.alive(a)) return true;
+        if (own_below(a)) return false;
+        unneeded.push_back(a);
+        return true;
+    });
+    for (Id a : unneeded) hold(a);
+}
+
+void Client::set_anchor(Id id) {
+    if (!anchors_.has(id)) anchor_list_.push_back(id);
+    anchors_.set(id, true);
 }
 
 // What the batches the node has not applied yet create, delete and write.
@@ -1157,7 +1175,7 @@ void Client::apply_hide(Reader& r) {
     }
     if (!keep && !parent_of_held) return drop(id);
     if (!keep) return hold(id);
-    anchors_.set(id, true);
+    set_anchor(id);
 }
 
 // An element the node no longer has goes, its children here left without a parent as there.
@@ -1197,7 +1215,7 @@ void Client::strip_to_placement(Id id) {
         if (t != t_place_) extra.push_back(t);
     });
     for (TypeId t : extra) s_.remove(id, t);
-    anchors_.set(id, true);
+    set_anchor(id);
 }
 
 // Drops writes queued for an element this iPad no longer owns.

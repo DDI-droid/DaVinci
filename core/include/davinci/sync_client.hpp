@@ -188,6 +188,8 @@ private:
     void release_ready();
     bool needed(Hash128 h, const Missing& waited) const;
     void apply_hide(Reader& r);
+    void recheck_anchors();
+    void set_anchor(Id id);
     void drop(Id id);
     void strip_to_placement(Id id);
     void hold(Id id);
@@ -246,7 +248,8 @@ private:
     BucketIndex index_;
     // Own elements the node changed past the saved world: its copy wins unless written here since.
     IdSet anchors_, holding_, node_newer_, placeholders_, written_here_;
-    std::vector<Id> holders_;
+    // Placements held, and those kept over this device's own elements, rechecked after a catch-up.
+    std::vector<Id> holders_, anchor_list_;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     std::unordered_map<uint64_t, Authority> moved_;
     std::unordered_map<uint64_t, Waiting> waiting_;

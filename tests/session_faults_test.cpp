@@ -1030,3 +1030,28 @@ TEST_CASE("visibility: catching up, an iPad gets the hidden ancestors its own el
     CHECK(rig.ip(1).parent(theirs) == hidden);
     CHECK(rig.ip(1).parent(mine) == theirs);
 }
+
+TEST_CASE("visibility: catching up, an iPad lets go of a hidden ancestor its own element stopped sitting under while it was away") {
+    Rig rig(1);
+    Id hidden = rig.node->create();
+    rig.node->set(hidden, ss::Note{1, 1});
+    rig.node->set(hidden, Audience{sorted_list(*rig.node, {rig.viewer(0).v}), AudienceMode::Except});
+    Id middle = rig.node->create();
+    rig.node->set(middle, ss::Note{2, 2});
+    rig.run(6);
+    REQUIRE(rig.ip(0).alive(middle));
+    Id mine = rig.ip(0).create(middle);
+    rig.ip(0).set(mine, ss::Note{3, 3});
+    rig.run(6);
+    rig.node->set_parent(middle, hidden);
+    rig.run(10);
+    REQUIRE(rig.ip(0).alive(hidden));
+    rig.cl(0).disconnect();
+    rig.node->set_parent(middle, Id{});
+    rig.run(6);
+    rig.connect(0);
+    rig.run(20);
+    CHECK(rig.ip(0).parent(middle) == Id{});
+    CHECK(rig.ip(0).alive(mine));
+    CHECK(!rig.ip(0).alive(hidden));
+}
