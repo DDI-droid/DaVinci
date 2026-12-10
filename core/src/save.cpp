@@ -80,14 +80,32 @@ bool write_all(int fd, const void* p, size_t n) {
     return true;
 }
 
+// The folder holding path, made durable so a name given in it survives a crash.
+bool sync_parent(const std::string& path) {
+    size_t slash = path.rfind('/');
+    std::string dir = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
+    int fd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = fsync(fd) == 0;
+    int err = errno;
+    ::close(fd);
+    errno = err;
+    return ok;
+}
+
+// Written whole under a temporary name and made durable, then named, the name made durable too; every result checked.
 bool write_file(const std::string& path, const void* p, size_t n) {
     std::string tmp = path + ".tmp";
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, kFileMode);
     if (fd < 0) return false;
-    bool ok = write_all(fd, p, n);
-    if (ok) fsync(fd);
+    bool ok = write_all(fd, p, n) && sync_data(fd) == 0;
+    int err = errno;
     ::close(fd);
-    return ok && ::rename(tmp.c_str(), path.c_str()) == 0;
+    if (ok && ::rename(tmp.c_str(), path.c_str()) == 0) return sync_parent(path);
+    if (ok) err = errno;
+    ::unlink(tmp.c_str());
+    errno = err;
+    return false;
 }
 
 bool read_file(const std::string& path, std::vector<std::byte>& out) {
@@ -711,7 +729,8 @@ struct Saver::Disk {
             h.u32(kVersion);
             h.u64(board);
             h.u64(step);
-            if (!write_all(journal, h.buf().data(), h.size())) {
+            // The new journal's name is made durable before any record in it is.
+            if (!write_all(journal, h.buf().data(), h.size()) || !sync_parent(path)) {
                 fail("cannot start " + path, errno);
                 return false;
             }

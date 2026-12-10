@@ -557,6 +557,33 @@ TEST_CASE("save: a gap in the saved history loads the board up to it, says so, a
     CHECK(again.warning.empty());
 }
 
+TEST_CASE("save: a snapshot that cannot be written whole stops saving, says so, and leaves no temporary file behind") {
+    // Room for the lock file, not for a snapshot.
+    constexpr rlim_t kRoom = 16;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    register_framework(*w);
+    w->component<t::Pos>(Storage::Table);
+    w->set(w->create(), t::Pos{1, 2});
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    std::signal(SIGXFSZ, SIG_IGN);
+    rlimit old{};
+    getrlimit(RLIMIT_FSIZE, &old);
+    rlimit cap = old;
+    cap.rlim_cur = kRoom;
+    setrlimit(RLIMIT_FSIZE, &cap);
+    {
+        save::Saver saver(*w, dir.path, 1);
+        CHECK(!saver.saving());
+    }
+    setrlimit(RLIMIT_FSIZE, &old);
+    size_t temps = 0;
+    for (auto& f : std::filesystem::recursive_directory_iterator(dir.path)) temps += f.path().extension() == ".tmp";
+    CHECK(temps == 0);
+    CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("cannot write a snapshot") != std::string::npos; }));
+}
+
 TEST_CASE("save: a disk error stops saving and is reported; no record is ever written after a failed one") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);
