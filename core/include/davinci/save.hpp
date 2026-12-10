@@ -85,7 +85,8 @@ private:
     std::vector<uint64_t> saved_next_;
     sync::IdSet unsaved_;
     TypeId t_notsaved_ = kNoType;
-    std::unordered_set<Hash128, Hash128Hash> stored_, awaited_;
+    // Payloads in a pack or queued for one, and those named before they arrived.
+    SteadySet<Hash128, Hash128Hash> stored_, awaited_;
     uint64_t hook_ = 0;
     std::unique_ptr<Disk> disk_;
 };

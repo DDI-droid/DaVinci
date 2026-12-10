@@ -681,7 +681,7 @@ bool Packs::seal() {
     // Only this thread changes the pack being written, so its index is read without holding readers off.
     std::vector<IndexEntry> entries;
     entries.reserve(active_index_.size());
-    for (auto& [h, l] : active_index_) entries.push_back({h.hi, h.lo, l.base.hi, l.base.lo, l.offset, l.len, l.depth});
+    active_index_.for_each([&](const Hash128& h, const Loc& l) { entries.push_back({h.hi, h.lo, l.base.hi, l.base.lo, l.offset, l.len, l.depth}); });
     uint32_t id = active_->id;
     if (sync_data(active_->fd) != 0 || !write_file_durably(path(id, "idx"), index_file(id, active_->length, std::move(entries), {})) ||
         !sync_dir(dir_ + "/payloads")) {
@@ -702,9 +702,9 @@ bool Packs::seal() {
 
 bool Packs::find(Hash128 h, std::shared_ptr<Pack>& pack, Loc& loc) {
     std::lock_guard<std::mutex> g(m_);
-    if (auto it = active_index_.find(h); it != active_index_.end()) {
+    if (const Loc* at = active_index_.find(h)) {
         pack = active_;
-        loc = it->second;
+        loc = *at;
         return true;
     }
     for (auto p = sealed_.rbegin(); p != sealed_.rend(); ++p) {
@@ -755,8 +755,8 @@ bool Packs::get(Hash128 h, std::vector<std::byte>& out) {
 // Its depth as an extension of base in the pack being written; base is dropped when it cannot be one there.
 uint32_t Packs::extension_depth(Hash128& base, size_t& base_len, size_t size) {
     std::lock_guard<std::mutex> g(m_);
-    auto b = base ? active_index_.find(base) : active_index_.end();
-    if (b != active_index_.end() && b->second.depth < cfg_.max_chain && base_len <= size) return b->second.depth + 1;
+    const Loc* b = base ? active_index_.find(base) : nullptr;
+    if (b && b->depth < cfg_.max_chain && base_len <= size) return b->depth + 1;
     base = {}, base_len = 0;
     return 0;
 }

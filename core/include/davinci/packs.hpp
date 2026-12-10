@@ -115,7 +115,8 @@ private:
     std::mutex m_;
     std::vector<std::shared_ptr<Pack>> sealed_;
     std::shared_ptr<Pack> active_;
-    std::unordered_map<Hash128, Loc, Hash128Hash> active_index_;
+    // Grown under m_ a few buckets per append, so a lookup never waits for a whole rehash.
+    SteadyMap<Hash128, Loc, Hash128Hash> active_index_;
     uint32_t next_id_ = 1;
     bool unsynced_ = false, new_file_ = false;
     Durable durable_;

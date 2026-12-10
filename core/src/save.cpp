@@ -49,6 +49,13 @@ std::string lock_path(const std::string& dir) { return dir + "/LOCK"; }
 // Numbers a world may have handed out after its last save are skipped by this much after a crash.
 constexpr uint64_t kCrashGap = uint64_t(1) << 24;
 
+// Buckets each saver table's resize moves on per step or batch, besides those its changes move.
+constexpr uint64_t kSettleBuckets = 64;
+
+void insert_all(SteadySet<Hash128, Hash128Hash>& set, const std::vector<Hash128>& hashes) {
+    for (Hash128 h : hashes) set.insert(h);
+}
+
 int sync_data(int fd) {
 #if defined(__APPLE__)
     return fsync(fd);
@@ -530,12 +537,13 @@ struct Saver::Disk {
     uint64_t journal_start = 0;
     size_t journal_len = 0;
     bool collecting = false, stopped = false;
-    std::unordered_set<Hash128, Hash128Hash> recent, unrecorded;
+    // Under m, which a change holds only for a few buckets' work, never a whole rehash.
+    SteadySet<Hash128, Hash128Hash> recent, unrecorded;
     std::vector<Hash128> inflight;
     // Records waiting for payloads to be back in a pack, with the records and rotations after them.
     std::deque<Job> held;
     // Payloads asked of the step thread again, and ones it no longer holds; writer thread only.
-    std::unordered_set<Hash128, Hash128Hash> asked, lost;
+    SteadySet<Hash128, Hash128Hash> asked, lost;
     std::vector<std::string> reports;
     std::thread writer, compactor;
     // Told the step of each record once it is on disk.
@@ -657,11 +665,11 @@ struct Saver::Disk {
     void wait_for(const std::vector<Hash128>& missing) {
         std::vector<Hash128> ask;
         for (Hash128 h : missing)
-            if (asked.insert(h).second) ask.push_back(h);
+            if (asked.insert(h)) ask.push_back(h);
         std::lock_guard<std::mutex> g(m);
         inflight.clear();
         resend.insert(resend.end(), ask.begin(), ask.end());
-        for (const Job& w : held) unrecorded.insert(w.refs.begin(), w.refs.end());
+        for (const Job& w : held) insert_all(unrecorded, w.refs);
     }
 
     // The step thread wrote back what it still held; the rest is lost, and records name it anyway.
@@ -678,7 +686,7 @@ struct Saver::Disk {
         {
             std::lock_guard<std::mutex> g(m);
             inflight = j.refs;
-            if (collecting) recent.insert(j.refs.begin(), j.refs.end());
+            if (collecting) insert_all(recent, j.refs);
         }
         std::vector<Hash128> missing = missing_payloads(j);
         if (!missing.empty()) {
@@ -756,7 +764,7 @@ struct Saver::Disk {
             std::lock_guard<std::mutex> g(m);
             collecting = true;
             recent.clear();
-            recent.insert(inflight.begin(), inflight.end());
+            insert_all(recent, inflight);
             cut_start = journal_start;
             cut_len = journal_len;
         }
@@ -804,7 +812,11 @@ struct Saver::Disk {
             if (appended && !halted() && !packs->sync()) fail("cannot flush the payload packs", packs->error);
             for (Job& j : batch)
                 if (j.kind != Kind::Payload) run_job(j);
+            asked.settle(kSettleBuckets);
+            lost.settle(kSettleBuckets);
             std::lock_guard<std::mutex> g(m);
+            recent.settle(kSettleBuckets);
+            unrecorded.settle(kSettleBuckets);
             done += batch.size();
             idle.notify_all();
         }
@@ -901,8 +913,7 @@ void Saver::continue_history(bool crashed, bool damaged) {
         std::vector<std::byte> snapshot = encode_snapshot(s, board_, s.step, [this](Id id) { return saved_element(id); }, refs);
         // The payloads it names are made durable first; a damaged one is written again from memory.
         for (Hash128 h : refs) store_payload(h);
-        if (damaged)
-            for (Hash128 h : awaited_) report_lost(h, "is named but reads from no pack and is not held; lost");
+        if (damaged) awaited_.for_each([&](Hash128 h) { report_lost(h, "is named but reads from no pack and is not held; lost"); });
         for (Disk::Job& j : disk_->jobs) disk_->run_job(j);
         disk_->jobs.clear();
         disk_->enqueued = disk_->done = 0;
@@ -1032,13 +1043,16 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     bind_types();
     if (!awaited_.empty()) {
         std::vector<Hash128> arrived;
-        for (Hash128 h : awaited_)
+        awaited_.for_each([&](Hash128 h) {
             if (w_.payloads().has(h) || !w_.payloads().refs(h)) arrived.push_back(h);
+        });
         for (Hash128 h : arrived) {
             awaited_.erase(h);
             if (w_.payloads().refs(h)) store_payload(h);
         }
     }
+    stored_.settle(kSettleBuckets);
+    awaited_.settle(kSettleBuckets);
     Store& s = w_.store();
     uint64_t label = s.step + 1;
     Writer rec;

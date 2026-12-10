@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "davinci/steady.hpp"
 #include "davinci/world.hpp"
 
 namespace dv {
@@ -80,6 +81,8 @@ public:
     void track(World& w);
     // Frees unpinned payloads nothing has referred to for `grace` steps; visits only those without references.
     size_t sweep(uint64_t step, uint64_t grace);
+    // Buckets each table's resize moves on per step besides those its changes move.
+    static constexpr uint64_t kSettleBuckets = 64;
 
 private:
     struct Entry {
@@ -91,11 +94,13 @@ private:
     void ref(Hash128 h, int delta, uint64_t step);
     void refresh(Store& s, Id id, TypeId t, uint64_t step);
     void observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void settle();
 
-    std::unordered_map<Hash128, Entry, Hash128Hash> map_;
-    std::unordered_map<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
-    std::unordered_set<Hash128, Hash128Hash> unreferenced_;
-    std::unordered_map<Hash128, Hash128, Hash128Hash> previous_;
+    // Resized a few buckets per change, so no step pays for a whole rehash.
+    SteadyMap<Hash128, Entry, Hash128Hash> map_;
+    SteadyMap<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
+    SteadySet<Hash128, Hash128Hash> unreferenced_;
+    SteadyMap<Hash128, Hash128, Hash128Hash> previous_;
     std::vector<uint8_t> has_hash_fields_;
     size_t bytes_ = 0;
     World* tracked_ = nullptr;

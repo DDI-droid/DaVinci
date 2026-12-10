@@ -26,13 +26,13 @@ Hash128 Payloads::put(const void* data, size_t n, uint64_t step) {
 }
 
 const std::vector<std::byte>* Payloads::get(Hash128 h) const {
-    auto it = map_.find(h);
-    return it == map_.end() || !it->second.stored ? nullptr : it->second.data.get();
+    const Entry* e = map_.find(h);
+    return e && e->stored ? e->data.get() : nullptr;
 }
 
 std::shared_ptr<const std::vector<std::byte>> Payloads::share(Hash128 h) const {
-    auto it = map_.find(h);
-    return it == map_.end() || !it->second.stored ? nullptr : it->second.data;
+    const Entry* e = map_.find(h);
+    return e && e->stored ? e->data : nullptr;
 }
 
 const std::vector<std::byte>* Payloads::fetch(Hash128 h, uint64_t step) {
@@ -62,23 +62,22 @@ const std::vector<std::byte>* Payloads::newest_held(Hash128 h, uint64_t step, bo
 }
 
 void Payloads::pin(Hash128 h, bool on) {
-    auto it = map_.find(h);
-    if (it != map_.end()) it->second.pinned = on;
+    if (Entry* e = map_.find(h)) e->pinned = on;
 }
 
 uint32_t Payloads::refs(Hash128 h) const {
-    auto it = map_.find(h);
-    return it == map_.end() ? 0 : it->second.refs;
+    const Entry* e = map_.find(h);
+    return e ? e->refs : 0;
 }
 
 uint64_t Payloads::born(Hash128 h) const {
-    auto it = map_.find(h);
-    return it == map_.end() ? 0 : it->second.born;
+    const Entry* e = map_.find(h);
+    return e ? e->born : 0;
 }
 
 Hash128 Payloads::previous(Hash128 h) const {
-    auto it = previous_.find(h);
-    return it == previous_.end() ? Hash128{} : it->second;
+    const Hash128* p = previous_.find(h);
+    return p ? *p : Hash128{};
 }
 
 // References to a payload not held yet are counted too, so it is kept once it arrives.
@@ -92,22 +91,22 @@ void Payloads::ref(Hash128 h, int delta, uint64_t step) {
 }
 
 size_t Payloads::sweep(uint64_t step, uint64_t grace) {
-    size_t freed = 0;
-    for (auto it = unreferenced_.begin(); it != unreferenced_.end();) {
-        auto e = map_.find(*it);
-        if (e == map_.end() || e->second.refs) {
-            it = unreferenced_.erase(it);
-        } else if (!e->second.pinned && step >= e->second.touched + grace) {
-            bytes_ -= e->second.data ? e->second.data->size() : 0;
-            previous_.erase(e->first);
-            map_.erase(e);
-            it = unreferenced_.erase(it);
-            ++freed;
-        } else {
-            ++it;
-        }
+    std::vector<Hash128> freed;
+    // Leaves the set those referred to again, or freed.
+    unreferenced_.erase_if([&](Hash128 h) {
+        const Entry* e = map_.find(h);
+        if (!e || e->refs) return true;
+        if (e->pinned || step < e->touched + grace) return false;
+        freed.push_back(h);
+        return true;
+    });
+    for (Hash128 h : freed) {
+        const Entry* e = map_.find(h);
+        bytes_ -= e->data ? e->data->size() : 0;
+        previous_.erase(h);
+        map_.erase(h);
     }
-    return freed;
+    return freed.size();
 }
 
 Payloads::~Payloads() {
@@ -119,14 +118,15 @@ void Payloads::track(World& w) {
     tracked_ = &w;
     Store& s = w.store();
     held_.clear();
-    for (auto& [h, e] : map_) e.refs = 0;
+    map_.for_each([](const Hash128&, Entry& e) { e.refs = 0; });
     for (uint32_t ti = 1; ti < s.tables.n; ++ti)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
             for (uint32_t c = 0; c < s.tables[ti].ntypes; ++c) refresh(s, s.tables[ti].ids[r], s.tables[ti].types[c], w.step_number());
     for (size_t pi = 0; pi < s.pools.n; ++pi)
         for (uint32_t i = 0; i < s.pools[pi].count; ++i) refresh(s, s.pools[pi].owner[i], s.pools[pi].type, w.step_number());
-    for (auto& [h, e] : map_)
+    map_.for_each([&](const Hash128& h, const Entry& e) {
         if (!e.refs) unreferenced_.insert(h);
+    });
     hook_ = w.on_publish([this](World& wd, std::span<const Change> c, std::span<const LoggedOp> o) { observe(wd, c, o); });
 }
 
@@ -152,18 +152,19 @@ void Payloads::refresh(Store& s, Id id, TypeId t, uint64_t step) {
         ++n;
     });
     const Hash128* now = many.empty() ? inline_now : many.data();
-    auto it = held_.find(id.v);
-    if (it == held_.end()) {
+    auto* found = held_.find(id.v);
+    if (!found) {
         if (!n) return;
-        it = held_.emplace(id.v, std::vector<std::pair<TypeId, Hash128>>{}).first;
+        found = held_.try_emplace(id.v).first;
     } else {
         size_t k = 0;
         bool same = true;
-        for (const auto& [ht, h] : it->second)
+        for (const auto& [ht, h] : *found)
             if (ht == t) same = same && k < n && now[k++] == h;
         if (same && k == n) return;
     }
-    auto& held = it->second;
+    // Only other tables change below, so this stays in place.
+    auto& held = *found;
     size_t k = 0;
     for (const auto& [ht, h] : held)
         if (ht == t && k < n) {
@@ -182,7 +183,7 @@ void Payloads::refresh(Store& s, Id id, TypeId t, uint64_t step) {
         ref(now[k], +1, step);
         held.emplace_back(t, now[k]);
     }
-    if (held.empty()) held_.erase(it);
+    if (held.empty()) held_.erase(id.v);
 }
 
 void Payloads::observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops) {
@@ -191,10 +192,10 @@ void Payloads::observe(World& w, std::span<const Change> changes, std::span<cons
     for (const LoggedOp& lo : ops) {
         const StructOp& op = lo.op;
         if (op.op == Op::Destroy) {
-            auto it = held_.find(op.id.v);
-            if (it == held_.end()) continue;
-            for (auto& [t, h] : it->second) ref(h, -1, step);
-            held_.erase(it);
+            auto* held = held_.find(op.id.v);
+            if (!held) continue;
+            for (auto& [t, h] : *held) ref(h, -1, step);
+            held_.erase(op.id.v);
         } else if (op.op == Op::Create && op.type < s.tables.n) {
             for (uint32_t i = 0; i < s.tables[op.type].ntypes; ++i) refresh(s, op.id, s.tables[op.type].types[i], step);
         } else if (op.op == Op::Add || op.op == Op::Remove) {
@@ -202,6 +203,15 @@ void Payloads::observe(World& w, std::span<const Change> changes, std::span<cons
         }
     }
     for (const Change& c : changes) refresh(s, c.id, c.type, step);
+    settle();
+}
+
+// Each table's resize moves on a little every step, so none waits for its next change to finish.
+void Payloads::settle() {
+    map_.settle(kSettleBuckets);
+    held_.settle(kSettleBuckets);
+    unreferenced_.settle(kSettleBuckets);
+    previous_.settle(kSettleBuckets);
 }
 
 } // namespace dv
