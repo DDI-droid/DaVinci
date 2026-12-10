@@ -42,6 +42,7 @@ struct LaunchSpec {
     std::string log;                // stdout and stderr appended here; empty: the node's
     std::vector<Preload> preload;
     std::vector<Channel> channels;
+    std::vector<std::string> pads;  // one pad slot per entry, by kind name, made before the app starts
     Limits limits;
     bool outlives_main = false;     // the tree keeps running after its main process exits
     uint32_t stop_grace_ms = 10000; // from SIGTERM to SIGKILL when the tree is stopped

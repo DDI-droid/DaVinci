@@ -307,6 +307,8 @@ struct Supervisor::Proc {
     Fd reap_timer;
     Clock::time_point deadline{};
     std::map<std::string, Fd> channels;
+    std::vector<std::unique_ptr<Pad>> pads;
+    std::vector<std::string> devices; // the pads' device nodes the tree is shown
     std::vector<int> watches;
     bool leftover = false;
     bool outlives_main = false;
@@ -465,6 +467,7 @@ Launched Supervisor::launch(const LaunchSpec& spec) {
     };
     if (auto why = apply_limits(*p->group, spec.limits)) return fail(*why);
     if (!watch(*p)) return fail("cannot watch " + p->group->path());
+    if (auto why = make_pads(*p, spec)) return fail(*why);
     if (auto why = spawn(*p, spec)) return fail(*why);
     Handle h = p->handle;
     bool watched = epoll_add(epoll_.get(), p->pidfd.get(), tag(h.v, kTagPidfd));
@@ -476,6 +479,23 @@ Launched Supervisor::launch(const LaunchSpec& spec) {
         return {{}, why};
     }
     return {h, {}};
+}
+
+// The pads exist, with usable device nodes, before the app starts, so it finds them as it would plugged-in pads.
+std::optional<std::string> Supervisor::make_pads(Proc& p, const LaunchSpec& spec) {
+    for (size_t slot = 0; slot < spec.pads.size(); ++slot) {
+        std::string unique = std::string(kLauncherName) + "-" + std::to_string(::getpid()) + "-" + p.name + "-" + std::to_string(slot);
+        std::string error;
+        auto pad = Pad::create(*find_pad_kind(spec.pads[slot]), unique, &error);
+        if (!pad) return error;
+        p.pads.push_back(std::move(pad));
+    }
+    for (const auto& pad : p.pads) {
+        auto nodes = pad->wait_for_nodes(kPadReadyTimeout);
+        if (nodes.empty()) return "pad " + pad->unique() + " got no device node its tree may open (the node's user needs a udev rule for its pads)";
+        p.devices.insert(p.devices.end(), nodes.begin(), nodes.end());
+    }
+    return std::nullopt;
 }
 
 bool Supervisor::watch(Proc& p) {
@@ -524,6 +544,9 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
 
     auto env = build_environment(spec, current_environment());
     stash_loader_variables(env);
+    std::string devices;
+    for (const auto& d : p.devices) devices += d + "\n";
+    env.push_back(std::string(kDevicesVar) + "=" + devices);
     std::vector<std::string> args = {settings_.launcher, std::to_string(report_fd)};
     args.insert(args.end(), spec.argv.begin(), spec.argv.end());
     std::vector<char*> argv, envp;
@@ -819,6 +842,8 @@ void Supervisor::release(Proc& p) {
     p.timer.reset();
     p.reap_timer.reset();
     p.channels.clear();
+    p.pads.clear();
+    p.devices.clear();
     if (p.group) {
         p.group.reset();
         remove_tree(apps_, p.name);
@@ -828,6 +853,11 @@ void Supervisor::release(Proc& p) {
 State Supervisor::state(Handle h) const {
     const Proc* p = find(h);
     return p ? p->state : State::Ended;
+}
+
+Pad* Supervisor::pad(Handle h, size_t slot) const {
+    const Proc* p = find(h);
+    return p && slot < p->pads.size() ? p->pads[slot].get() : nullptr;
 }
 
 std::optional<Usage> Supervisor::usage(Handle h) const {

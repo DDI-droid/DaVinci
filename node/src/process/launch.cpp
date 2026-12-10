@@ -7,6 +7,7 @@
 #include <set>
 
 #include "davinci/process/launcher.hpp"
+#include "davinci/process/pad.hpp"
 
 extern char** environ;
 
@@ -124,6 +125,9 @@ std::optional<std::string> invalid(const LaunchSpec& spec) {
     for (const auto& p : spec.preload) {
         if (p.path.empty()) return "a preload has no path";
         if (p.kind == PreloadKind::VulkanLayer && p.layer.empty()) return "Vulkan layer " + p.path + " has no name";
+    }
+    for (const auto& kind : spec.pads) {
+        if (!find_pad_kind(kind)) return "unknown pad kind " + kind;
     }
     return invalid(spec.limits);
 }

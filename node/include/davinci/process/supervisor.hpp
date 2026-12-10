@@ -12,6 +12,7 @@
 #include "davinci/process/cgroup.hpp"
 #include "davinci/process/fd.hpp"
 #include "davinci/process/launch.hpp"
+#include "davinci/process/pad.hpp"
 
 // Process trees in their own cgroups and namespaces, tracked by pidfd and paused through the freezer; one owner thread.
 namespace dv::process {
@@ -92,6 +93,8 @@ public:
     std::optional<Usage> usage(Handle h) const;
     // The node's non-blocking end of a channel, owned by the supervisor until the tree ends; -1 if there is none.
     int channel(Handle h, const std::string& name) const;
+    // The pad in that slot of the launch spec, to send its state; nullptr once the tree has ended.
+    Pad* pad(Handle h, size_t slot) const;
     std::optional<pid_t> main_pid(Handle h) const;
     std::optional<std::string> cgroup_path(Handle h) const;
     size_t live() const;
@@ -113,6 +116,7 @@ private:
     void drain_all();
     void remove_tree(const Cgroup& parent, const std::string& name) const;
     std::unique_ptr<Proc> new_proc(std::string& error);
+    std::optional<std::string> make_pads(Proc& p, const LaunchSpec& spec);
     std::optional<std::string> spawn(Proc& p, const LaunchSpec& spec);
     void abandon(Proc& p);
     bool kill_all(Proc& p);

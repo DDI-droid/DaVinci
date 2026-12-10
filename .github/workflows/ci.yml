@@ -111,7 +111,8 @@ jobs:
         with:
           submodules: recursive
       - name: Toolchain
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+        # SDL and libudev let the pad tests look at pads as games do.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build pkg-config libsdl2-dev libudev-dev
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
@@ -126,11 +127,18 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
           timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
+          # Pads: uhid and joydev (in the runner kernel's extra modules), and what a node's udev rule grants its user.
+          sudo modprobe uhid || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe uhid; }
+          sudo modprobe joydev || true
+          printf '%s\n' 'KERNEL=="uhid", MODE="0666"' 'SUBSYSTEM=="input", KERNELS=="uhid", MODE="0666"' |
+            sudo tee /etc/udev/rules.d/70-davinci-pads.rules
+          sudo udevadm control --reload-rules
+          sudo chmod 0666 /dev/uhid
       - name: Test in a delegated cgroup
-        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/process/dv_process_tests
+        run: DV_REQUIRE_UHID=1 XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/process/dv_process_tests
       - name: Test under the sanitizers
         run: |
-          export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1
+          export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1 DV_REQUIRE_UHID=1
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build-san/tests/process/dv_process_tests
 
   # davinci-compositor on wlroots 0.20 built from source; the package list is what a node needs to build it.
