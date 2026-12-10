@@ -138,6 +138,11 @@ void apply_cut(World& w, Id stroke, const Cut& c) {
         w.report("ink: stroke %llx was not cut: it is still being drawn or its samples are not here", (unsigned long long)stroke.v);
 }
 
+// Ink's own use of a settled value: the sample takes it while it waits unsealed.
+void settle_ink(World& w, Id stroke, uint32_t sample, const Input& settled) {
+    ink::settle_sample(w, stroke, sample, settled.pressure, settled.altitude, settled.azimuth, settled.roll);
+}
+
 } // namespace
 
 void register_types(World& w) {
@@ -158,8 +163,9 @@ void install(Router& router, Holds& holds, Settings settings) {
     router.recognize("dv.ink.cut", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<CutEraser>(holds); });
     World& w = router.world();
     if (!w.has_observer("dv.ink.cut.apply")) w.on<Cut>("dv.ink.cut.apply", apply_cut);
-    router.hook(Hook::Intercept, "dv.ink.settle", [estimates, settle = settings.settle](World& w, const Input& in) {
-        if (in.kind != Kind::Settle || !settle) return Flow::Pass;
+    SettleFn settle = settings.settle ? settings.settle : SettleFn(settle_ink);
+    router.hook(Hook::Intercept, "dv.ink.settle", [estimates, settle](World& w, const Input& in) {
+        if (in.kind != Kind::Settle) return Flow::Pass;
         if (const Estimates::Pending* p = estimates->find(in.of))
             if (w.alive(p->stroke)) settle(w, p->stroke, p->sample, in);
         return Flow::Pass;

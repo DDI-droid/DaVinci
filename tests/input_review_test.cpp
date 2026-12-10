@@ -374,6 +374,38 @@ TEST_CASE("review M12: a settled pen value reaches ink code with the stroke and 
     CHECK(r.w->has<ink::Stroke>(settled[0].first));
 }
 
+TEST_CASE("ink: a settled pen value updates its sample while the sample waits unsealed, and the finished stroke keeps it; sealed ink stays final") {
+    Library r;
+    r.feed(pointer(1, Phase::Down, 300, 300, Source::Pencil));
+    Input est = pointer(1, Phase::Move, 310, 300, Source::Pencil);
+    est.flags = kEstimated;
+    est.of = 78;
+    est.pressure = 0.2f;
+    r.feed(est);
+    Id stroke;
+    r.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) { stroke = id; });
+    REQUIRE(stroke);
+    Input settle;
+    settle.kind = Kind::Settle;
+    settle.source = Source::Pencil;
+    settle.pointer = 1;
+    settle.of = 78;
+    settle.pressure = 0.9f;
+    r.feed(settle);
+    std::vector<ink::Sample> got = ink::samples(*r.w, stroke);
+    REQUIRE(got.size() == 2);
+    CHECK(got[1].pressure == doctest::Approx(0.9f).epsilon(0.01));
+    r.settle();
+    r.feed(pointer(1, Phase::Up, 320, 300, Source::Pencil));
+    r.settle();
+    r.settle();
+    REQUIRE(r.w->get<ink::Stroke>(stroke)->complete == 1);
+    got = ink::samples(*r.w, stroke);
+    REQUIRE(got.size() >= 2);
+    CHECK(got[1].pressure == doctest::Approx(0.9f).epsilon(0.01));
+    CHECK(!ink::settle_sample(*r.w, stroke, 1, 0.1f, 0, 0, 0));
+}
+
 TEST_CASE("review L20: the escape gesture can be replaced but never removed") {
     Library r;
     r.router->reserve_escape({});

@@ -99,6 +99,10 @@ void end(World& w, Id stroke);
 // around from..to, the first keeping its element, or destroyed when nothing is left; false while not finished or its samples are not here.
 bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius);
 
+// A late settled pen value for sample `index` of a stroke being drawn here, its position and time unchanged:
+// the unsettled end is reshaped from it; false once the sample is sealed, since sealed ink is final.
+bool settle_sample(World& w, Id stroke, uint32_t index, float pressure, float altitude, float azimuth, float roll);
+
 // The outline to draw: the newest outline payload held, then the unsettled end while drawn. Never reshapes.
 std::vector<Vec2> outline(World& w, Id stroke);
 // The box around the outline held here, never asking a peer; false while the stroke's own outline is not here.

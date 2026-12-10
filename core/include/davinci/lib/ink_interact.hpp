@@ -33,7 +33,7 @@ using SettleFn = std::function<void(World&, Id stroke, uint32_t sample, const in
 struct Settings {
     // The brush of strokes drawn with no ink tool active.
     ink::Brush brush;
-    // Called for each settled value of a sample this iPad drew; none until ink code provides it.
+    // Called for each settled value of a sample this iPad drew; empty means ink::settle_sample.
     SettleFn settle;
 };
 

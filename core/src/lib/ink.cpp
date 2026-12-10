@@ -374,6 +374,12 @@ void step_stroke(World& w, Id id, Cache& cache) {
     bool ending = in->ending != 0;
     std::unique_ptr<Shaping>& sh = cache.shaping[id.v];
     if (!sh) sh = resume(w, *s, in->packer.step);
+    // A settled pen value changed a shaped sample; freehand takes only new points after an unchanged prefix, so it starts over.
+    bool resettled = in->shaped < sh->points.size();
+    if (resettled) {
+        sh->points.resize(in->shaped);
+        sh->live.reset();
+    }
     size_t before = sh->points.size();
     if (!read_points(w, id, before, sh->points) || !seal_samples(w, id, ending)) return;
     if (ending) {
@@ -381,7 +387,7 @@ void step_stroke(World& w, Id id, Cache& cache) {
         cache.shaping.erase(id.v);
         return;
     }
-    if (sh->points.size() != before) shape(w, id, *sh);
+    if (sh->points.size() != before || resettled) shape(w, id, *sh);
     Mut<Input> mi = w.write<Input>(id);
     mi->shaped = uint32_t(sh->points.size());
     mi->shaped_step = w.step_number();
@@ -619,6 +625,25 @@ bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius) {
     }
     shape_from(w, stroke, brush, stream, runs.front());
     for (size_t k = 1; k < runs.size(); ++k) shape_from(w, new_stroke(w, at, parent), brush, stream, runs[k]);
+    return true;
+}
+
+bool settle_sample(World& w, Id stroke, uint32_t index, float pressure, float altitude, float azimuth, float roll) {
+    const Stroke* s = w.get<Stroke>(stroke);
+    const Input* in = w.get<Input>(stroke);
+    if (!s || !in || index < s->nsamples || index - s->nsamples >= pending(*in)) return false;
+    uint32_t at = index - s->nsamples;
+    Sample settled = in->pts[at];
+    settled.pressure = pressure;
+    settled.altitude = altitude;
+    settled.azimuth = azimuth;
+    settled.roll = roll;
+    bool ok;
+    settled = packed::kept(sample_schema(), in->packer, settled, ok);
+    if (!ok) return false;
+    Mut<Input> mi = w.write<Input>(stroke);
+    mi->pts[at] = settled;
+    mi->shaped = std::min(mi->shaped, index);
     return true;
 }
 
