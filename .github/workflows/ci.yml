@@ -111,14 +111,17 @@ jobs:
         with:
           submodules: recursive
       - name: Toolchain
-        # SDL and libudev let the pad tests look at pads as games do.
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build pkg-config libsdl2-dev libudev-dev
+        # SDL and libudev let the pad tests look at pads as games do; lavapipe runs a real Vulkan app under the hook layer.
+        run: >
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build pkg-config libsdl2-dev libudev-dev
+          libvulkan-dev mesa-vulkan-drivers
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF
           cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON \
             "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
-            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined" \
+            "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
       - name: Build
         run: cmake --build build --target dv_process_tests && cmake --build build-san --target dv_process_tests
       - name: Prepare the runner
@@ -134,11 +137,18 @@ jobs:
             sudo tee /etc/udev/rules.d/70-davinci-pads.rules
           sudo udevadm control --reload-rules
           sudo chmod 0666 /dev/uhid
+          # The hook tests: lavapipe exports dmabufs through udmabuf.
+          sudo modprobe udmabuf || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe udmabuf; }
+          sudo chmod 0666 /dev/udmabuf
+          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" >> "$GITHUB_ENV"
+          dpkg-query -W mesa-vulkan-drivers
       - name: Test in a delegated cgroup
-        run: DV_REQUIRE_UHID=1 XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/process/dv_process_tests
+        run: >
+          DV_REQUIRE_UHID=1 DV_REQUIRE_VKHOOK=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemd-run --user --scope --quiet -p Delegate=yes ./build/tests/process/dv_process_tests
       - name: Test under the sanitizers
         run: |
-          export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1 DV_REQUIRE_UHID=1
+          export ASAN_OPTIONS=abort_on_error=1:verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1 DV_REQUIRE_UHID=1 DV_REQUIRE_VKHOOK=1
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemd-run --user --scope --quiet -p Delegate=yes ./build-san/tests/process/dv_process_tests
 
   # davinci-compositor on wlroots 0.20 built from source; the package list is what a node needs to build it.
