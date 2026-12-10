@@ -10,6 +10,7 @@ add_executable(dv_tests
   lib_test.cpp
   memory_test.cpp
   order_test.cpp
+  render_atlas_test.cpp
   render_description_test.cpp
   render_shader_test.cpp
   render_view_test.cpp
