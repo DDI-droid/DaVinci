@@ -23,8 +23,7 @@ struct GpuData {
 
 using PayloadView = std::function<bool(std::span<const std::byte> payload, GpuData& out, std::string& error)>;
 
-// The views a device knows. "bytes" binds a payload as a buffer as it is; "dv.image.rgba" decodes an image into a
-// texture in the working space, reading untagged images as sRGB.
+// "bytes" binds a payload as it is; "dv.image.rgba" decodes an image into a working-space texture, P3 tags honoured.
 class PayloadViews {
 public:
     PayloadViews();

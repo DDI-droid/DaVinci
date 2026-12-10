@@ -2,8 +2,16 @@
 
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "davinci/render/colour.hpp"
+#include "davinci/render/payload_view.hpp"
+
+// Its own copy of the writer, private to this file.
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 using namespace dv;
 using namespace dv::render;
@@ -53,4 +61,116 @@ TEST_CASE("render colour: 8-bit sRGB pixels become premultiplied linear Display 
     CHECK(from_half(h[4]) == doctest::Approx(red.x).epsilon(1e-3));
     CHECK(from_half(h[5]) == doctest::Approx(red.y).epsilon(1e-2));
     CHECK(from_half(h[7]) == 1.f);
+}
+
+namespace {
+
+constexpr size_t kPngIhdrEnd = 8 + 4 + 4 + 13 + 4;
+
+void put_be32(std::vector<std::byte>& out, uint32_t v) {
+    for (int s = 24; s >= 0; s -= 8) out.push_back(std::byte(v >> s));
+}
+
+// A PNG chunk; stb_image does not check chunk checksums, so the checksum is left zero.
+std::vector<std::byte> chunk(const char* type, const std::vector<std::byte>& data) {
+    std::vector<std::byte> out;
+    put_be32(out, uint32_t(data.size()));
+    for (int i = 0; i < 4; ++i) out.push_back(std::byte(type[i]));
+    out.insert(out.end(), data.begin(), data.end());
+    put_be32(out, 0);
+    return out;
+}
+
+std::vector<std::byte> red_png(const std::vector<std::byte>& extra_chunk = {}) {
+    const uint8_t red[4] = {255, 0, 0, 255};
+    int len = 0;
+    unsigned char* png = stbi_write_png_to_mem(red, 4, 1, 1, 4, &len);
+    std::vector<std::byte> out(reinterpret_cast<std::byte*>(png), reinterpret_cast<std::byte*>(png) + len);
+    STBIW_FREE(png);
+    out.insert(out.begin() + kPngIhdrEnd, extra_chunk.begin(), extra_chunk.end());
+    return out;
+}
+
+Vec4 first_pixel(const std::vector<std::byte>& encoded) {
+    GpuData gpu;
+    std::string error;
+    REQUIRE_MESSAGE((*PayloadViews().find(kImageView))(encoded, gpu, error), error);
+    uint16_t h[4];
+    std::memcpy(h, gpu.bytes.data(), sizeof(h));
+    return {from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
+}
+
+// An ICC profile holding only the three colorant tags, D50, as s15Fixed16 numbers.
+std::vector<std::byte> icc_with(const double (&colorants)[3][3]) {
+    constexpr uint32_t kHeader = 128, kTags = 3, kEntry = 12, kXyz = 20;
+    std::vector<std::byte> out(kHeader);
+    put_be32(out, kTags);
+    const char* names[3] = {"rXYZ", "gXYZ", "bXYZ"};
+    for (uint32_t t = 0; t < kTags; ++t) {
+        for (int i = 0; i < 4; ++i) out.push_back(std::byte(names[t][i]));
+        put_be32(out, kHeader + 4 + kTags * kEntry + t * kXyz);
+        put_be32(out, kXyz);
+    }
+    for (const auto& c : colorants) {
+        for (char ch : std::string("XYZ ")) out.push_back(std::byte(ch));
+        put_be32(out, 0);
+        for (double v : c) put_be32(out, uint32_t(int32_t(std::lround(v * 65536.0))));
+    }
+    return out;
+}
+
+std::vector<std::byte> iccp(const std::vector<std::byte>& icc) {
+    int len = 0;
+    unsigned char* z = stbi_zlib_compress(reinterpret_cast<unsigned char*>(const_cast<std::byte*>(icc.data())), int(icc.size()), &len, 8);
+    std::vector<std::byte> data{std::byte('p'), std::byte('3'), std::byte(0), std::byte(0)};
+    data.insert(data.end(), reinterpret_cast<std::byte*>(z), reinterpret_cast<std::byte*>(z) + len);
+    STBIW_FREE(z);
+    return chunk("iCCP", data);
+}
+
+constexpr double kP3Colorants[3][3] = {{0.515121, 0.241196, -0.001053}, {0.291977, 0.692245, 0.041885}, {0.157104, 0.066574, 0.784073}};
+constexpr double kSrgbColorants[3][3] = {{0.436066, 0.222488, 0.013916}, {0.385147, 0.716873, 0.097076}, {0.143066, 0.060608, 0.714096}};
+
+void check_colour(Vec4 got, Vec3 want) {
+    INFO(got.x << " " << got.y << " " << got.z);
+    CHECK(got.x == doctest::Approx(want.x).epsilon(2e-3));
+    CHECK(std::abs(got.y - want.y) < 2e-3);
+    CHECK(std::abs(got.z - want.z) < 2e-3);
+}
+
+} // namespace
+
+TEST_CASE("render colour: the sRGB curve matches the exact power to float precision, from arithmetic alone") {
+    const std::pair<float, double> exact[] = {{0.5f, 0.214041140482232551}, {0.75f, 0.522521553968392099}, {0.2f, 0.033104766570885055},
+                                              {1.f, 1.0}, {0.04045f, 0.0031308049535603713}};
+    for (auto [encoded, linear] : exact) {
+        INFO(encoded);
+        CHECK(std::abs(double(srgb_to_linear(encoded)) - linear) <= 2e-7 * linear);
+    }
+}
+
+TEST_CASE("render colour: an image is read as Display P3 when a cICP chunk or an ICC profile says so, else as sRGB") {
+    Vec3 srgb_red = conversion(kSrgb, kDisplayP3).apply({1, 0, 0});
+    check_colour(first_pixel(red_png()), srgb_red);
+    std::vector<std::byte> cicp_p3{std::byte(12), std::byte(13), std::byte(0), std::byte(1)};
+    check_colour(first_pixel(red_png(chunk("cICP", cicp_p3))), {1, 0, 0});
+    check_colour(first_pixel(red_png(iccp(icc_with(kP3Colorants)))), {1, 0, 0});
+    check_colour(first_pixel(red_png(iccp(icc_with(kSrgbColorants)))), srgb_red);
+}
+
+TEST_CASE("render colour: an image larger than a texture is refused from its header, before it is decoded") {
+    constexpr uint32_t kHuge = 20000;
+    std::vector<std::byte> png;
+    for (char c : std::string("\x89PNG\r\n\x1a\n", 8)) png.push_back(std::byte(c));
+    std::vector<std::byte> ihdr;
+    put_be32(ihdr, kHuge);
+    put_be32(ihdr, kHuge);
+    for (uint8_t v : {8, 6, 0, 0, 0}) ihdr.push_back(std::byte(v));
+    std::vector<std::byte> head = chunk("IHDR", ihdr), end = chunk("IEND", {});
+    png.insert(png.end(), head.begin(), head.end());
+    png.insert(png.end(), end.begin(), end.end());
+    GpuData gpu;
+    std::string error;
+    CHECK_FALSE((*PayloadViews().find(kImageView))(png, gpu, error));
+    CHECK(error == "the image is larger than a texture can be");
 }

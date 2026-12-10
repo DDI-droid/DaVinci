@@ -29,7 +29,7 @@ struct Mat3 {
 // Converts linear RGB in one set of primaries to linear RGB in another with the same white point.
 Mat3 conversion(const Primaries& from, const Primaries& to);
 
-// The sRGB transfer function, which Display P3 shares: encoded 0..1 to linear light.
+// The sRGB transfer function, which Display P3 shares: encoded 0..1 to linear light, the same bits on every device.
 float srgb_to_linear(float encoded);
 
 uint16_t to_half(float f);
@@ -37,5 +37,7 @@ float from_half(uint16_t h);
 
 // Straight-alpha 8-bit RGBA, sRGB-encoded in `primaries`, to premultiplied linear Display P3 in half floats.
 std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, const Primaries& primaries = kSrgb);
+// The same from 16 bits a channel.
+std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, const Primaries& primaries = kSrgb);
 
 } // namespace dv::render

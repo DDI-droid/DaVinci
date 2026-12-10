@@ -61,6 +61,7 @@ add_library(dv_core STATIC
   src/lib/text_payload.cpp
   src/lib/vendor_impl.cpp
   src/render/description.cpp
+  src/render/image_tags.cpp
   src/render/shader.cpp
   src/render/colour.cpp
   src/render/payload_view.cpp

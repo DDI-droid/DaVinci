@@ -1,7 +1,9 @@
 #include "davinci/render/payload_view.hpp"
 
-#include "davinci/lib/media.hpp"
+#include <stb_image.h>
+
 #include "davinci/render/colour.hpp"
+#include "image_tags.hpp"
 
 namespace dv::render {
 
@@ -13,22 +15,38 @@ bool bytes_view(std::span<const std::byte> payload, GpuData& out, std::string&) 
     return true;
 }
 
+constexpr int kRgba = 4;
+
+// Decoded straight from the payload, once its header says it fits a texture; 16-bit images keep their precision.
 bool image_view(std::span<const std::byte> payload, GpuData& out, std::string& error) {
-    std::vector<uint8_t> rgba;
-    uint32_t width = 0, height = 0;
-    if (!image::decode_rgba(std::vector<std::byte>(payload.begin(), payload.end()), rgba, width, height)) {
+    const auto* data = reinterpret_cast<const stbi_uc*>(payload.data());
+    int len = int(payload.size()), width = 0, height = 0, channels = 0;
+    if (!stbi_info_from_memory(data, len, &width, &height, &channels)) {
         error = "the payload is not an image";
         return false;
     }
-    if (width > kMaxTexturePixels || height > kMaxTexturePixels) {
+    if (width < 1 || height < 1 || uint32_t(width) > kMaxTexturePixels || uint32_t(height) > kMaxTexturePixels) {
         error = "the image is larger than a texture can be";
         return false;
     }
+    Primaries primaries = image_primaries(payload);
+    size_t values = size_t(width) * size_t(height) * kRgba;
+    if (stbi_is_16_bit_from_memory(data, len)) {
+        stbi_us* px = stbi_load_16_from_memory(data, len, &width, &height, &channels, kRgba);
+        if (px) out.bytes = srgb16_to_working(std::span<const uint16_t>(px, values), primaries);
+        stbi_image_free(px);
+        if (!px) error = "the image does not decode";
+    } else {
+        stbi_uc* px = stbi_load_from_memory(data, len, &width, &height, &channels, kRgba);
+        if (px) out.bytes = srgb8_to_working(std::span<const uint8_t>(px, values), primaries);
+        stbi_image_free(px);
+        if (!px) error = "the image does not decode";
+    }
+    if (out.bytes.empty()) return false;
     out.kind = Kind::Texture;
-    out.width = width;
-    out.height = height;
+    out.width = uint32_t(width);
+    out.height = uint32_t(height);
     out.format = kWorkingFormat;
-    out.bytes = srgb8_to_working(rgba);
     return true;
 }
 
