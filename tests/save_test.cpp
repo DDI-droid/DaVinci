@@ -15,6 +15,7 @@
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
 #include "davinci/sync_client.hpp"
+#include "step_until.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"
 
@@ -314,11 +315,7 @@ TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
         auto [a, b] = sync::loop_pair();
         server.attach(std::move(a));
         client.connect(std::move(b));
-        for (int i = 0; i < 8; ++i) {
-            node->step();
-            ipad->step();
-        }
-        REQUIRE(client.joined());
+        REQUIRE(step_until([&] { node->step(), ipad->step(); }, [&] { return client.joined(); }));
         mine = ipad->create();
         ipad->set(mine, t::Pos{4, 4});
         for (int i = 0; i < 8; ++i) {
@@ -338,11 +335,11 @@ TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
     auto [a, b] = sync::loop_pair();
     server.attach(std::move(a));
     client.connect(std::move(b));
+    REQUIRE(step_until([&] { l.world->step(), ipad->step(); }, [&] { return client.joined(); }));
     for (int i = 0; i < 12; ++i) {
         l.world->step();
         ipad->step();
     }
-    REQUIRE(client.joined());
     CHECK(l.world->alive(ball));
     CHECK(ipad->alive(ball));
     CHECK(l.world->get<t::Pos>(mine)->x == 9);

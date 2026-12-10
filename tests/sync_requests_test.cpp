@@ -11,6 +11,7 @@
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
+#include "step_until.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
@@ -243,7 +244,8 @@ TEST_CASE("requests: requests the node holds survive a node restart") {
         pads[size_t(i)].client = std::make_unique<Client>(*pads[size_t(i)].world, 500 + uint64_t(i), timing);
         connect(i);
     }
-    run(6);
+    auto both_joined = [&] { return pads[0].client->joined() && pads[1].client->joined(); };
+    REQUIRE(step_until([&] { run(1); }, both_joined));
     Id s = pads[0].world->create();
     pads[0].world->set(s, rq::Note{1, 1});
     run(6);
@@ -266,6 +268,7 @@ TEST_CASE("requests: requests the node holds survive a node restart") {
     CHECK(held_requests(*node) == 1);
     connect(0);
     connect(1);
+    REQUIRE(step_until([&] { run(1); }, both_joined));
     run(12);
     CHECK(pads[0].world->get<rq::Note>(s)->size == 6);
     CHECK(node->get<rq::Note>(s)->size == 6);
@@ -668,8 +671,7 @@ TEST_CASE("save: an iPad's saver built before it joins binds NotSaved once it ha
             pad->step();
         }
     };
-    run(6);
-    REQUIRE(client.joined());
+    REQUIRE(step_until([&] { run(1); }, [&] { return client.joined(); }));
     Id kept = pad->create(), scratch = pad->create();
     pad->set(kept, rq::Note{1, 1});
     pad->set(scratch, rq::Note{2, 1});

@@ -221,7 +221,7 @@ TEST_CASE("restart: an unfinished stroke of an iPad that never returns after a n
         auto [a, b] = loop_pair();
         server.attach(std::move(a));
         c.connect(std::move(b));
-        for (int k = 0; k < 6; ++k) node->step(), pad->step();
+        REQUIRE(step_until([&] { node->step(), pad->step(); }, [&] { return c.joined(); }));
         board::Library on_pad(*pad);
         on_pad.open();
         s = ink::begin(*pad, ink::Brush{}, ink::Pen{}, Placement{}, root);

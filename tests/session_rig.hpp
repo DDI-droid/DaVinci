@@ -15,6 +15,7 @@
 #include "davinci/session.hpp"
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
+#include "step_until.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
