@@ -20,6 +20,7 @@ add_dependencies(dv_process_tests dv_process_probe dv_preload_probe davinci-laun
 
 # The Vulkan hook layer with a real Vulkan app, where the node built the layer.
 if(TARGET VkLayer_davinci_hook)
+  find_package(Vulkan REQUIRED) # imported targets are seen only in the directory that found them
   add_executable(dv_vk_present_probe vk_present_probe.cpp)
   target_link_libraries(dv_vk_present_probe PRIVATE Vulkan::Vulkan dv_warnings)
   target_compile_definitions(dv_process_tests PRIVATE

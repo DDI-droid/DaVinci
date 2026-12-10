@@ -21,9 +21,10 @@ struct Device {
     std::unique_ptr<DeviceCapture> capture; // none: the device cannot export dmabufs, so calls only pass through
 };
 
+// Never destroyed: an app may exit with its devices alive, and then nothing may call into its driver.
 std::mutex g_tables;
-std::unordered_map<DispatchKey, InstanceTable> g_instances;
-std::unordered_map<DispatchKey, std::unique_ptr<Device>> g_devices;
+auto& g_instances = *new std::unordered_map<DispatchKey, InstanceTable>;
+auto& g_devices = *new std::unordered_map<DispatchKey, std::unique_ptr<Device>>;
 
 std::optional<InstanceTable> instance_of(const void* handle) {
     std::lock_guard lock(g_tables);
