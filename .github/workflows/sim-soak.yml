@@ -15,6 +15,15 @@ on:
       ownership:
         description: Also run requests, takes and moves (1), which stage 2 rebuilds
         default: "0"
+      replay:
+        description: Seeds to replay before the soak, space separated
+        default: ""
+      trace:
+        description: An element id the replays log every holder of (DV_TRACE)
+        default: ""
+      log:
+        description: Log lines a failing seed reports
+        default: "60"
 
 jobs:
   soak:
@@ -38,10 +47,21 @@ jobs:
           DV_SIM_FIRST: ${{ github.event.inputs.first }}
           DV_SIM_OWNERSHIP: ${{ github.event.inputs.ownership || '0' }}
           DV_SIM_OUT: ${{ github.workspace }}/sim-failures.txt
+          DV_SIM_LOG: ${{ github.event.inputs.log || '60' }}
+          REPLAY: ${{ github.event.inputs.replay }}
+          TRACE: ${{ github.event.inputs.trace }}
         run: |
+          status=0
+          for s in $REPLAY; do
+            echo "replaying seed $s"
+            DV_SIM_SEED=$s DV_TRACE=$TRACE ./build/tests/dv_tests -tc='simulation: seeded*' || status=1
+          done
           if [ -z "$DV_SIM_FIRST" ]; then export DV_SIM_FIRST=$(( GITHUB_RUN_NUMBER * 1000000 + 1000 )); fi
-          echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s, ownership $DV_SIM_OWNERSHIP"
-          ./build/tests/dv_tests -tc='simulation: seeded*'
+          if [ "$DV_SIM_SECONDS" != 0 ]; then
+            echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s, ownership $DV_SIM_OWNERSHIP"
+            ./build/tests/dv_tests -tc='simulation: seeded*' || status=1
+          fi
+          exit $status
       - name: Failing seeds
         if: failure()
         run: cat sim-failures.txt sim-failures.txt.running 2>/dev/null || true
