@@ -21,8 +21,10 @@
 #include <thread>
 
 #include "davinci/process/supervisor.hpp"
+#include "rig.hpp"
 
 using namespace dv::process;
+using namespace dv::process::test;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
@@ -31,111 +33,17 @@ extern char** environ;
 
 namespace {
 
-constexpr auto kWait = 10s;
 constexpr auto kQuiet = 300ms;
 constexpr auto kShortGrace = 300ms;
 constexpr auto kLongGrace = 20s;
 constexpr auto kQuick = 3s;
-constexpr int kPollMs = 100;
 constexpr uint64_t kMiB = uint64_t(1) << 20;
-// A poll(100) that returns this fast with nothing to report is a spin.
-constexpr auto kSpinReturn = 1ms;
 constexpr size_t kMaxIdleWakeups = 10;
 // The kernel reports each cgroup file at most every 10 ms; floods assume half that rate to be sure to fill the queue.
 constexpr double kEventsPerFilePerSecond = 50;
 constexpr auto kFlood = 1500ms;
 constexpr long kMaxFloodTrees = 1024;
 constexpr auto kTracerHold = 800ms;
-
-struct Rig {
-    std::unique_ptr<Supervisor> sup;
-    std::vector<Event> events;
-    fs::path dir;
-
-    Rig() {
-        std::string error;
-        sup = Supervisor::open(settings(), &error);
-        REQUIRE_MESSAGE(sup, error);
-        dir = fs::temp_directory_path() / ("dv_process_test_" + std::to_string(::getpid()));
-        fs::create_directories(dir);
-    }
-    ~Rig() {
-        sup.reset();
-        fs::remove_all(dir);
-    }
-
-    static SupervisorSettings settings() {
-        SupervisorSettings s;
-        s.launcher = DV_PROCESS_LAUNCHER;
-        return s;
-    }
-
-    LaunchSpec probe(std::vector<std::string> args) {
-        LaunchSpec s;
-        s.argv = {DV_PROCESS_PROBE};
-        s.argv.insert(s.argv.end(), args.begin(), args.end());
-        return s;
-    }
-
-    Handle launch(const LaunchSpec& s) {
-        auto r = sup->launch(s);
-        REQUIRE_MESSAGE(r.handle, r.error);
-        return r.handle;
-    }
-
-    bool until(const std::function<bool()>& done, std::chrono::milliseconds limit = kWait) {
-        auto deadline = Clock::now() + limit;
-        while (!done()) {
-            if (Clock::now() > deadline) return false;
-            sup->poll(10, events);
-        }
-        return true;
-    }
-
-    const Event* find(Handle h, Event::Kind k) const {
-        for (const auto& e : events) {
-            if (e.process == h && e.kind == k) return &e;
-        }
-        return nullptr;
-    }
-
-    size_t count(Handle h, Event::Kind k) const {
-        return size_t(std::count_if(events.begin(), events.end(), [&](const Event& e) { return e.process == h && e.kind == k; }));
-    }
-
-    const Event& wait(Handle h, Event::Kind k) {
-        bool got = until([&] { return find(h, k) != nullptr; });
-        REQUIRE(got);
-        return *find(h, k);
-    }
-
-    // Polls until `k` arrives for `h`, counting wakeups that came back at once with nothing to report.
-    size_t idle_wakeups_until(Handle h, Event::Kind k) {
-        size_t idle = 0;
-        auto deadline = Clock::now() + kWait;
-        while (!find(h, k) && Clock::now() < deadline) {
-            size_t before = events.size();
-            auto t = Clock::now();
-            sup->poll(kPollMs, events);
-            if (events.size() == before && Clock::now() - t < kSpinReturn) ++idle;
-        }
-        REQUIRE(find(h, k));
-        return idle;
-    }
-
-    bool wait_pids(Handle h, uint64_t n) {
-        return until([&] { return sup->usage(h)->pids == n; });
-    }
-
-    std::string log_path(const char* name) const { return (dir / name).string(); }
-};
-
-std::string slurp(const std::string& path) {
-    std::ifstream in(path);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
 
 std::string read_cgroup(const std::string& path, const char* file) {
     auto g = Cgroup::open(path);
@@ -144,11 +52,6 @@ std::string read_cgroup(const std::string& path, const char* file) {
     REQUIRE(v);
     if (!v->empty() && v->back() == '\n') v->pop_back();
     return *v;
-}
-
-bool readable_within(int fd, std::chrono::milliseconds t) {
-    pollfd p{fd, POLLIN, 0};
-    return ::poll(&p, 1, int(t.count())) > 0;
 }
 
 void drain_socket(int fd) {

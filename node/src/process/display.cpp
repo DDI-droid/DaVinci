@@ -155,20 +155,6 @@ std::optional<Message> parse(const char* packet, size_t size, std::vector<Fd> fd
     return std::nullopt;
 }
 
-std::vector<Fd> take_fds(msghdr& msg) {
-    std::vector<Fd> fds;
-    for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
-        size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-        for (size_t i = 0; i < count; ++i) {
-            int fd;
-            std::memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
-            fds.emplace_back(fd);
-        }
-    }
-    return fds;
-}
-
 // UTF-8's shape (RFC 3629): lead bytes by sequence length, continuation bytes, and the smallest value per length.
 constexpr unsigned char kTwoByteLead = 0xC2, kThreeByteLead = 0xE0, kFourByteLead = 0xF0, kLastLead = 0xF4;
 constexpr unsigned char kAsciiEnd = 0x80, kContinuationMask = 0xC0, kContinuationTag = 0x80, kPayloadMask = 0x3F;
@@ -215,7 +201,7 @@ std::optional<Message> receive(int channel, std::string* error) {
     std::string why;
     std::optional<Message> m;
     if (n < 0) why = std::string("cannot read the display channel: ") + std::strerror(failure);
-    else if (n == 0) why = "the compositor closed the channel";
+    else if (n == 0) why = kClosed;
     else if (msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) why = "message cut short";
     else if (size_t(n) < sizeof(Header)) why = "message shorter than its header";
     else if (read_as<Header>(packet).size != size_t(n)) why = "message size does not match its header";

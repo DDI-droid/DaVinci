@@ -1,0 +1,11 @@
+{
+    "file_format_version": "1.2.0",
+    "layer": {
+        "name": "VK_LAYER_DAVINCI_hook",
+        "type": "GLOBAL",
+        "library_path": "./$<TARGET_FILE_NAME:VkLayer_davinci_hook>",
+        "api_version": "1.4.309",
+        "implementation_version": "1",
+        "description": "DaVinci: sends each presented image to the node"
+    }
+}
