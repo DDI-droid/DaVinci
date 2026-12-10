@@ -30,6 +30,7 @@ target_include_directories(dv_unibreak SYSTEM PUBLIC ${DV_UNIBREAK})
 target_compile_options(dv_unibreak PRIVATE -w)
 
 add_library(dv_core STATIC
+  src/access.cpp
   src/arena.cpp
   src/bulk.cpp
   src/crc32c.cpp

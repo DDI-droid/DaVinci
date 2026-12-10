@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "davinci/access.hpp"
 #include "davinci/sync_server.hpp"
 
 namespace dv::sync {
@@ -130,6 +131,7 @@ private:
     };
 
     void step_begin();
+    void receive();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void note_step(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void note_unpublished();
@@ -270,6 +272,7 @@ private:
     std::unordered_map<uint64_t, Waiting> waiting_;
     ValueSteps value_steps_;
     SendQueue state_q_, live_q_;
+    AccessTags tags_{w_};
     ListCache lists_;
     StructureMarks structural_;
     BucketSums held_sums_, owned_sums_;

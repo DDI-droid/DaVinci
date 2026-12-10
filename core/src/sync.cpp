@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "davinci/access.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/session.hpp"
 
@@ -28,6 +29,7 @@ void register_framework(World& w) {
     w.component<SyncRules>(Storage::Sparse);
     w.component<Root>(Storage::Sparse);
     w.component<Bounds>(Storage::Table, kTypeNoSync | kTypeNoSave);
+    w.component<Access>(Storage::Sparse);
 }
 
 Id root(World& w) {
