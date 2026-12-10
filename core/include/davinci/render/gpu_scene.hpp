@@ -131,7 +131,7 @@ private:
     std::map<std::string, Maker> makers_;
     std::unordered_set<TypeId> watched_;
     std::unordered_map<uint64_t, Member> members_;
-    std::unordered_set<uint64_t> to_make_, to_refresh_, waiting_;
+    std::unordered_set<uint64_t> to_make_, to_refresh_, moved_, waiting_;
     std::vector<Item> items_;
     std::vector<ElementData> elements_;
     std::vector<uint32_t> order_;

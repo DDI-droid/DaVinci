@@ -173,7 +173,7 @@ TEST_CASE("render scene: segments break around elements drawn by their own descr
     CHECK(s.segments({}).size() == 3);
 }
 
-TEST_CASE("render scene: moving an element rewrites only its record; deleting it frees its items") {
+TEST_CASE("render scene: moving an element rewrites only its record, in the step it moves; deleting it frees its items") {
     Fixture b;
     Id moved = b.stroke(0);
     Id word = text::create(*b.w, "Hi", b.font);

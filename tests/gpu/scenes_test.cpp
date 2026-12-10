@@ -762,7 +762,7 @@ namespace {
 
 constexpr float kGlyphSize = 40;
 // How far the scene's glyph coverage may be from hb-raster's at one pixel, and on average over the pixels either covers.
-constexpr float kCoverageTolerance = 0.35f, kMeanCoverageTolerance = 0.06f;
+constexpr float kCoverageTolerance = 0.25f, kMeanCoverageTolerance = 0.03f;
 constexpr int kMinGlyphPixels = 100;
 // Board units between pen samples, and milliseconds.
 constexpr float kInkStep = 1, kSampleMs = 8;

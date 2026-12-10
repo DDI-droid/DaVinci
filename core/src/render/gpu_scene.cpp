@@ -42,7 +42,8 @@ std::vector<std::string> GpuScene::kinds() const {
     return out;
 }
 
-// A change to what a maker reads makes the element again; one to its placement or bounds only rewrites its record.
+// A change to what a maker reads makes the element again; one to its placement or bounds only rewrites its record. The
+// library places a moved subtree while this step publishes, so a move rewrites the subtree's records at once.
 void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     const Store& s = w_.store();
     watched_ = {w_.type<RenderDescription>(), w_.type<RenderOn>()};
@@ -51,16 +52,20 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
         for (const std::string& also : maker.also) watched_.insert(s.find_type(also));
     }
     watched_.erase(kNoType);
-    TypeId placed = w_.type<WorldPlacement>(), bounds = w_.type<Bounds>();
+    TypeId place = w_.type<Placement>(), placed = w_.type<WorldPlacement>(), bounds = w_.type<Bounds>();
     for (const Change& c : changes) {
         if (watched_.count(c.type)) to_make_.insert(c.id.v);
+        else if (c.type == place) moved_.insert(c.id.v);
         else if (c.type == placed || c.type == bounds) to_refresh_.insert(c.id.v);
     }
     for (const LoggedOp& o : ops) {
         Op op = o.op.op;
+        uint64_t v = o.op.id.v;
         bool structure = op == Op::Create || op == Op::Destroy;
         bool component = (op == Op::Add || op == Op::Remove) && (watched_.count(o.op.type) || o.op.type == placed);
-        if (structure || component) to_make_.insert(o.op.id.v);
+        if (op == Op::Parent) moved_.insert(v);
+        else if (op == Op::Add && o.op.type == placed && members_.count(v)) to_refresh_.insert(v);
+        else if (structure || component) to_make_.insert(v);
     }
 }
 
@@ -88,6 +93,17 @@ void GpuScene::update(uint32_t methods) {
     to_make_.insert(waiting_.begin(), waiting_.end());
     waiting_.clear();
     for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v));
+    const Store& s = w_.store();
+    for (uint64_t v : std::exchange(moved_, {})) {
+        if (!w_.alive(Id(v))) continue;
+        std::vector<Handle> subtree{s.handle(Id(v))};
+        while (!subtree.empty()) {
+            Handle h = subtree.back();
+            subtree.pop_back();
+            to_refresh_.insert(h.id.v);
+            for (Handle kid : s.kids(h)) subtree.push_back(kid);
+        }
+    }
     for (uint64_t v : std::exchange(to_refresh_, {}))
         if (members_.count(v)) refresh(Id(v));
     if (order_dirty_ || order_index_.version() != indexed_) rebuild_order();
