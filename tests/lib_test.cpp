@@ -20,6 +20,16 @@
 
 using namespace dv;
 
+namespace libtest {
+// A shape whose bounds code waits, as one waits for its payload.
+struct Waiting {
+    float size = 1;
+};
+} // namespace libtest
+
+DV_FIELDS(libtest::Waiting, size)
+DV_SPARSE(libtest::Waiting)
+
 namespace {
 
 std::vector<Vec3> wavy(int n) {
@@ -189,6 +199,32 @@ TEST_CASE("ink: a partial erase reshapes a stroke from its samples into the piec
         Id drawing = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
         CHECK(!ink::cut(*b.w, drawing, {0, -20}, {0, 20}, 5));
     }
+}
+
+TEST_CASE("bounds: a shape waiting for its payload is tried again only once a payload arrives, never every step") {
+    Board b;
+    b.w->component<libtest::Waiting>(Storage::Sparse);
+    int tries = 0;
+    bool ready = false;
+    b.lib.derive_bounds([](World& w) { return w.type<libtest::Waiting>(); }, [&](World&, Id, Bounds& out) {
+        ++tries;
+        if (ready) out = Bounds{{0, 0, 0}, {1, 1, 0}};
+        return ready;
+    });
+    Id e = b.w->create(b.root);
+    b.w->set(e, Placement{});
+    b.w->set(e, libtest::Waiting{});
+    b.w->step();
+    CHECK(tries == 1);
+    for (int k = 0; k < 5; ++k) b.w->step();
+    CHECK(tries == 1);
+    CHECK(!b.w->has<Bounds>(e));
+    ready = true;
+    const char arrived[] = "a payload";
+    b.w->payloads().put(arrived, sizeof(arrived), b.w->step_number());
+    b.w->step();
+    CHECK(tries == 2);
+    CHECK(b.w->has<Bounds>(e));
 }
 
 TEST_CASE("bounds: derived bounds go when the element stops carrying a shape; bounds code set on a shapeless element stay") {

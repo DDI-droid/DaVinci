@@ -19,6 +19,7 @@ Hash128 Payloads::put(const void* data, size_t n, uint64_t step) {
         e.stored = true;
         e.born = step;
         bytes_ += n;
+        ++arrivals_;
     }
     e.touched = step;
     if (!e.refs) unreferenced_.insert(h);

@@ -76,6 +76,8 @@ private:
     TypeId t_place_ = kNoType, t_world_ = kNoType, t_bounds_ = kNoType;
     uint64_t hook_ = 0, text_hook_ = 0;
     std::unordered_set<uint64_t> bounds_waiting_;
+    // Payload arrivals when waiting bounds were last tried.
+    uint64_t arrivals_seen_ = 0;
     std::vector<std::pair<TypeGetter, BoundsFn>> bounds_from_;
     std::unique_ptr<input::Picking> picking_;
     order::Index order_;

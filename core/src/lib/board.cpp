@@ -264,7 +264,12 @@ void Library::assign_order_keys(World& w) {
 void Library::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     bind_types();
     Store& s = w_.store();
-    std::unordered_set<uint64_t> dirty, shaped(bounds_waiting_.begin(), bounds_waiting_.end()), unshaped;
+    std::unordered_set<uint64_t> dirty, shaped, unshaped;
+    // Bounds waiting for a shape's payload are tried again only once a payload has arrived.
+    if (uint64_t now = w_.payloads().arrivals(); now != arrivals_seen_) {
+        arrivals_seen_ = now;
+        shaped.insert(bounds_waiting_.begin(), bounds_waiting_.end());
+    }
     for (const Change& c : changes) {
         if (c.type == t_place_) order_.update(w_, c.id);
         if (c.type == t_place_ || c.type == t_bounds_) dirty.insert(c.id.v);

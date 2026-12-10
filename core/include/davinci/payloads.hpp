@@ -76,6 +76,8 @@ public:
     Hash128 previous(Hash128 h) const;
     size_t count() const { return map_.size(); }
     size_t bytes() const { return bytes_; }
+    // Payloads stored here so far; code waiting for one looks again only when this moves.
+    uint64_t arrivals() const { return arrivals_; }
 
     // Counts every reference the world holds now, then keeps the counts in step with its changes.
     void track(World& w);
@@ -103,6 +105,7 @@ private:
     SteadyMap<Hash128, Hash128, Hash128Hash> previous_;
     std::vector<uint8_t> has_hash_fields_;
     size_t bytes_ = 0;
+    uint64_t arrivals_ = 0;
     World* tracked_ = nullptr;
     uint64_t hook_ = 0;
 };
