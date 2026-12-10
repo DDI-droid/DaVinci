@@ -2287,14 +2287,14 @@ void Server::recheck_anchors(Peer& p) {
     for (Id a : unneeded) queue_hide(p, a, false);
 }
 
-// The peer's own element moved: what sits under it shows or hides as its new ancestors say, hidden ones above it as placements.
+// The peer's own element moved: its subtree shows or hides anew, hidden ancestors as placements.
 void Server::follow_own_move(Peer& p, Id id) {
     if (visible(p, id)) return send_subtree(p, id);
     anchor_chain(p, s_.parent(id));
     hide_subtree(p, id);
 }
 
-// Catching up, the anchors a changed element sits under go again, outermost first; the peer may have dropped them.
+// Anchors over a changed element go again on catch-up, outermost first, as the peer may lack them.
 void Server::place_ancestors(Peer& p, Id id, IdSet& placed) {
     std::vector<Id> chain;
     for (Id a = s_.parent(id); a && p.anchors.has(a) && !placed.has(a); a = s_.parent(a)) chain.push_back(a);
