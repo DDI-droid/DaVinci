@@ -100,7 +100,7 @@ TEST_CASE("metal: a fragment stage shows a texture the CPU wrote, through the te
         d->begin_render_pass(pass);
         d->execute(cover);
         d->end_render_pass();
-        d->submit();
+        CHECK(d->submit(nullptr));
         std::vector<std::byte> got;
         REQUIRE(d->read_texture(target, got));
         for (size_t at = 0; at < got.size(); at += sizeof(texel)) {

@@ -20,6 +20,7 @@ public:
     std::string first_error() const;
 
     uint32_t features() const override;
+    Limits limits() const override;
     Code code() const override { return Code::Msl; }
     bool clip_y_down() const override { return false; }
     uint64_t binding_alignment() const override;
@@ -31,13 +32,14 @@ public:
     void destroy(DeviceHandle h) override;
 
     void write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) override;
+    void zero_buffer(DeviceHandle buffer) override;
     void write_texture(DeviceHandle texture, std::span<const std::byte> pixels) override;
 
     void begin_render_pass(const RenderPassInfo& info) override;
     void end_render_pass() override;
     void execute(const Call& call) override;
 
-    void submit() override;
+    bool submit(std::string* error) override;
     bool read_texture(DeviceHandle texture, std::vector<std::byte>& out) override;
     bool read_buffer(DeviceHandle buffer, uint64_t offset, uint64_t size, std::vector<std::byte>& out) override;
 

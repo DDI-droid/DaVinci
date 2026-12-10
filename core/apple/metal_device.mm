@@ -16,6 +16,9 @@ namespace dv::render {
 
 namespace {
 
+// The largest 2D texture on every Apple GPU family the app runs on (Metal feature set tables).
+constexpr uint32_t kMaxTextureSize = 16384;
+
 // Offsets of buffers bound to shaders, as MoltenVK sets them: 16 on Apple GPUs, 256 on others and in the simulator.
 constexpr uint64_t kAppleBindingAlignment = 16;
 constexpr uint64_t kOtherBindingAlignment = 256;
@@ -176,7 +179,7 @@ struct MetalDevice::Impl {
     bool make_dispatch(const PipelineInfo& info, id<MTLFunction> function, Object& o, std::string& error);
     void draw(const Call& call, const Object& pipe);
     void dispatch(const Call& call, const Object& pipe);
-    void finish();
+    bool finish(std::string* error);
 };
 
 Object& MetalDevice::Impl::at(DeviceHandle h) {
@@ -412,14 +415,21 @@ void MetalDevice::Impl::dispatch(const Call& call, const Object& pipe) {
         [c dispatchThreadgroups:MTLSizeMake(call.counts[0], call.counts[1], call.counts[2]) threadsPerThreadgroup:pipe.threads];
 }
 
-void MetalDevice::Impl::finish() {
-    if (!cmd) return;
+// False, saying why, when the GPU failed the command buffer; the next one starts clean.
+bool MetalDevice::Impl::finish(std::string* error) {
+    if (!cmd) return true;
     DV_CHECK(!render, "submitted inside a render pass");
     end_copies();
     [cmd commit];
     [cmd waitUntilCompleted];
-    if (cmd.status == MTLCommandBufferStatusError && errors++ == 0) first_error = described(cmd.error, "a command buffer failed");
+    bool ok = cmd.status != MTLCommandBufferStatusError;
+    if (!ok) {
+        std::string why = described(cmd.error, "a command buffer failed");
+        if (errors++ == 0) first_error = why;
+        if (error) *error = why;
+    }
     cmd = nil;
+    return ok;
 }
 
 MetalDevice::MetalDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -454,6 +464,11 @@ uint32_t MetalDevice::features() const {
     // Descriptions blend by default, and RGBA32Float blends where 32-bit floats filter (MoltenVK's format table).
     if (impl_->device.supports32BitFloatFiltering) f |= kFeatureFloat32Targets;
     return f;
+}
+
+Limits MetalDevice::limits() const {
+    uint64_t largest = impl_->device.maxBufferLength;
+    return {kMaxTextureSize, largest, largest, largest, {UINT32_MAX, UINT32_MAX, UINT32_MAX}};
 }
 
 uint64_t MetalDevice::binding_alignment() const {
@@ -535,6 +550,13 @@ void MetalDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<c
     }
 }
 
+void MetalDevice::zero_buffer(DeviceHandle buffer) {
+    Impl& m = *impl_;
+    Object& o = m.at(buffer);
+    DV_CHECK(o.kind == ObjectKind::Buffer, "zeroing a buffer that does not exist");
+    [m.blitter() fillBuffer:o.buffer range:NSMakeRange(0, o.buffer.length) value:0];
+}
+
 void MetalDevice::write_texture(DeviceHandle texture, std::span<const std::byte> pixels) {
     Impl& m = *impl_;
     Object& o = m.at(texture);
@@ -596,9 +618,9 @@ void MetalDevice::execute(const Call& call) {
     }
 }
 
-void MetalDevice::submit() {
+bool MetalDevice::submit(std::string* error) {
     @autoreleasepool {
-        impl_->finish();
+        return impl_->finish(error);
     }
 }
 
@@ -618,7 +640,7 @@ bool MetalDevice::read_texture(DeviceHandle texture, std::vector<std::byte>& out
                    destinationOffset:0
               destinationBytesPerRow:row
             destinationBytesPerImage:0];
-        m.finish();
+        if (!m.finish(nullptr)) return false;
         const auto* data = static_cast<const std::byte*>(stage.contents);
         out.assign(data, data + bytes);
     }
@@ -642,7 +664,7 @@ bool MetalDevice::read_buffer(DeviceHandle buffer, uint64_t offset, uint64_t siz
             from = stage;
             skip = offset - start;
         }
-        m.finish();
+        if (!m.finish(nullptr)) return false;
         const auto* data = static_cast<const std::byte*>(from.contents) + skip;
         out.assign(data, data + size);
     }

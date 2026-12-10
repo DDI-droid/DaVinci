@@ -174,7 +174,7 @@ TEST_CASE("device: a render pass clears its colour and depth targets") {
     pass.uses = {{working, Access::Color}, {unorm, Access::Color}, {depth, Access::Depth}};
     d->begin_render_pass(pass);
     d->end_render_pass();
-    d->submit();
+    CHECK(d->submit(nullptr));
 
     const uint16_t halves[4] = {to_half(0.25f), to_half(0.5f), to_half(0.75f), to_half(1)};
     const uint8_t bytes[4] = {51, 102, 153, 204};
@@ -199,7 +199,7 @@ TEST_CASE("device: a render pass that keeps its target leaves the pixels as they
     pass.uses = {{t, Access::Color}};
     d->begin_render_pass(pass);
     d->end_render_pass();
-    d->submit();
+    CHECK(d->submit(nullptr));
     CHECK(read_texture(*d, t) == want);
     d->destroy(t);
     check_clean();
@@ -216,7 +216,7 @@ TEST_CASE("device: a resource destroyed while recorded work still uses it is saf
     d->destroy(t);
     d->destroy(t);
     d->destroy(kNoHandle);
-    d->submit();
+    CHECK(d->submit(nullptr));
     DeviceHandle again = d->create_texture(info);
     REQUIRE(again);
     d->write_texture(again, want);

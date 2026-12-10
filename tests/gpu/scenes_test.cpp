@@ -523,7 +523,7 @@ TEST_CASE("scene: a resource the device cannot make refuses its element by name,
     s.square({16, 16, 0}, 8, kBlue);
     s.w->step();
     RenderResult result;
-    Image img = draw(s, faulty, unit_view(), "a-resource-the-device-cannot-make-refuse-1", &result);
+    Image img = draw(s, faulty, unit_view(), "unmade-resource", &result);
     CHECK(result.drawn == 1);
     REQUIRE(result.refused.size() == 1);
     CHECK(result.refused[0].element == refused);
@@ -547,7 +547,7 @@ TEST_CASE("scene: a texture larger than the device makes, or more memory than a 
     Id greedy = s.square({40, 40, 0}, 8, kBlue, 0, put(*s.w, with_scratch(s, scratch_buffer(kMaxDescriptionBytes + 1))));
     s.w->step();
     RenderResult result;
-    draw(s, faulty, unit_view(), "a-texture-larger-than-the-device-makes-o-1", &result);
+    draw(s, faulty, unit_view(), "over-device-limits", &result);
     CHECK(result.drawn == 0);
     REQUIRE(result.refused.size() == 2);
     for (const Refusal& r : result.refused) {
@@ -588,14 +588,14 @@ TEST_CASE("scene: a persistent texture no pass uses is made without a view, whic
     s.square({16, 16, 0}, 8, kBlue, 0, put(*s.w, with_scratch(s, kept)));
     s.w->step();
     RenderResult result;
-    Image img = draw(s, *d, unit_view(), "a-persistent-texture-no-pass-uses-is-mad-1", &result);
+    Image img = draw(s, *d, unit_view(), "unviewed-texture", &result);
     CHECK(result.drawn == 1);
     check_pixel(img, 16, 16, kBlue);
     check_clean();
 }
 
-TEST_CASE("vulkan: counts, indirect ranges and attachment sizes past what the device runs are refused before recording") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: counts, indirect ranges and attachment sizes past what the device runs are refused before recording") {
+    Device* d = scene_device();
     if (!d) return;
     gputest::FaultyDevice faulty(*d);
     faulty.limits_.dispatch[0] = 1;
@@ -643,7 +643,7 @@ TEST_CASE("vulkan: counts, indirect ranges and attachment sizes past what the de
     s.w->step();
 
     RenderResult result;
-    Image img = draw(s, faulty, unit_view(), &result);
+    Image img = draw(s, faulty, unit_view(), "past-device-counts", &result);
     CHECK(result.drawn == 1);
     REQUIRE(result.refused.size() == 3);
     for (const Refusal& r : result.refused) {
@@ -653,7 +653,7 @@ TEST_CASE("vulkan: counts, indirect ranges and attachment sizes past what the de
         else CHECK((r.element == mismatched && r.reason == "pass 'fill' has attachments of different sizes"));
     }
     check_pixel(img, 16, 32, kBlue);
-    check_clean(*d);
+    check_clean();
 }
 
 namespace {
@@ -683,7 +683,7 @@ Hash128 counting(Scene& s) {
     return put(*s.w, count);
 }
 
-uint32_t counted(VulkanDevice& d, Renderer& r, Id id, Hash128 h) {
+uint32_t counted(Device& d, Renderer& r, Id id, Hash128 h) {
     std::vector<std::byte> out;
     if (!d.read_buffer(r.persistent(id, h, "counter"), 0, sizeof(uint32_t), out)) return 0;
     uint32_t n;
@@ -693,8 +693,8 @@ uint32_t counted(VulkanDevice& d, Renderer& r, Id id, Hash128 h) {
 
 } // namespace
 
-TEST_CASE("vulkan: transients and cached descriptions unused for a while are freed, so a changing target size does not grow the pool") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: transients and cached descriptions unused for a while are freed, so a changing target size does not grow the pool") {
+    Device* d = scene_device();
     if (!d) return;
     constexpr uint32_t kHalf = kSize / 2;
     Scene s;
@@ -719,11 +719,11 @@ TEST_CASE("vulkan: transients and cached descriptions unused for a while are fre
     CHECK(after.shaders == 0);
     d->destroy(full);
     d->destroy(half);
-    check_clean(*d);
+    check_clean();
 }
 
-TEST_CASE("vulkan: persistent state lives as long as its element carries the description, however long it is off screen") {
-    VulkanDevice* d = device();
+TEST_CASE("scene: persistent state lives as long as its element carries the description, however long it is off screen") {
+    Device* d = scene_device();
     if (!d) return;
     Scene s;
     Hash128 h = counting(s);
@@ -742,5 +742,5 @@ TEST_CASE("vulkan: persistent state lives as long as its element carries the des
     r.render(unit_view(), target, kSize, kSize);
     CHECK(r.stats().persistent == 0);
     d->destroy(target);
-    check_clean(*d);
+    check_clean();
 }
