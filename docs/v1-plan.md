@@ -951,6 +951,25 @@ snapshots every 5,000 steps keeping one.
 - The worst step was collection's bookkeeping: the rewrite marked every dropped payload under the saver's lock, and
   the step forgot them all at once. f72d692 marks them in slices and forgets at most 8192 a step.
 
+**R3 gate: see-through strokes through the GPU scene** (`scene bench` in `tests/gpu/scenes_test.cpp`, Kaggle kernel
+at 44183d2: Tesla T4, NVIDIA 580.178.04, Vulkan 1.4). Wandering strokes of 60 samples, brush 3, alpha 0.8, all on a
+2732x2048 screen at 1:1. Wall time is a whole rendering, CPU and GPU, waited on; GPU time comes from a timestamp after
+each step, as medians of 10 frames. The second of two runs; the first ran while the GPU clocked up from idle.
+
+| Strokes | wall p50 / p90 / max | GPU | cull | scan, compaction, draw counts | draw | atlas | first frame |
+|---|---|---|---|---|---|---|---|
+| 1,000 | 1.60 / 1.65 / 1.74 ms | 1.45 ms | 0.04 ms | 0.012 ms | 1.40 ms | 5.8 MB | 60 ms |
+| 5,000 | 8.91 / 9.00 / 9.02 ms | 7.36 ms | 0.11 ms | 0.012 ms | 7.24 ms | 29 MB | 254 ms |
+| 10,000 | 15.07 / 15.15 / 15.62 ms | 14.67 ms | 0.21 ms | 0.012 ms | 14.44 ms | 58 MB | 514 ms |
+| 20,000 | 29.93 / 30.03 / 31.36 ms | 29.19 ms | 0.45 ms | 0.019 ms | 28.72 ms | 117 MB | 1,038 ms |
+
+- The draw (vertex and fragment) is 98% of the GPU time, about 1.44 µs per stroke. The cull adds about 22 ns per
+  stroke; scan, compaction and the draw counts stay near 4 µs each.
+- The first frame is CPU work, about 51 µs per stroke making items and atlas blobs; its GPU time is a steady frame's.
+- The macOS runner's paravirtual GPU gave 3.4–6.3, 7.5–18.7 and 15.2–34.9 ms at 1k, 5k and 10k strokes, noisy by 2x.
+- All 52 GPU tests pass on the T4, with and without the validation layer.
+- The fallback, a cached triangulation per stroke, is not built; the decision is the user's.
+
 ## Deferred to later phases (from the design)
 
 Networking and resource limits (gaps 19–23, Q10), the harness itself, audio with speech and conversation, iPad testing through TestFlight.
