@@ -44,6 +44,9 @@ constexpr uint64_t kMarkerValue = kCompilingSnippet - 1;
 // Turn kinds every agent process knows: the answer to a call nothing handles, and the call for an answer's next part.
 constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
 constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
+// The turn that runs the once-actions compiles queued; and what the turn thread names as running during one.
+constexpr uint32_t kRunOnce = 0xFFFFFFFDu;
+constexpr uint64_t kOnceAction = uint64_t(1) << 63;
 
 // What the board's agent session is: the snippets that compiled, in order, and the behaviors disabled after a crash.
 struct SessionState {
@@ -81,8 +84,11 @@ struct CompileResult {
     uint64_t id = 0;
     bool ok = false;
     std::string diagnostics;
-    // What of a failed snippet stays in the session anyway: its #include lines, which ran.
-    std::string kept;
+    // What the snippet and its once-actions printed, and how many once-actions it queued.
+    std::string output;
+    uint32_t once = 0;
+    // The failure damaged the session, which must be renewed; or the snippet was not compiled, in a damaged session.
+    bool damaged = false, not_compiled = false;
 };
 
 std::vector<std::byte> encode(const LoadRequest& m);

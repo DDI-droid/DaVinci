@@ -6,12 +6,14 @@
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Interpreter/Interpreter.h>
+#include <clang/Lex/Lexer.h>
 #include <llvm/Demangle/Demangle.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <algorithm>
 #include <mutex>
 #include <optional>
 
@@ -217,6 +219,55 @@ void collect_records(const clang::ASTContext& c, const clang::DeclContext* dc, s
     }
 }
 
+// A top-level statement's place in the snippet's body: where it starts, and where it ends, its ';' included.
+struct StatementSpan {
+    size_t begin, end;
+};
+
+void collect_statements(const clang::DeclContext* dc, std::vector<const clang::TopLevelStmtDecl*>& out) {
+    for (const clang::Decl* d : dc->decls()) {
+        if (auto* ns = llvm::dyn_cast<clang::NamespaceDecl>(d)) collect_statements(ns, out);
+        else if (auto* st = llvm::dyn_cast<clang::TopLevelStmtDecl>(d)) out.push_back(st);
+    }
+}
+
+// Clang 18 runs a top-level statement only at global scope; inside the snippet's namespace it would never run.
+std::vector<StatementSpan> top_level_statements(const clang::CompilerInstance& ci, const clang::DeclContext* tu, size_t body_at,
+                                                std::string_view body) {
+    std::vector<const clang::TopLevelStmtDecl*> found;
+    collect_statements(tu, found);
+    const clang::SourceManager& sm = ci.getSourceManager();
+    std::vector<StatementSpan> spans;
+    for (const clang::TopLevelStmtDecl* st : found) {
+        clang::SourceLocation b = sm.getExpansionLoc(st->getBeginLoc());
+        clang::SourceLocation e = clang::Lexer::getLocForEndOfToken(sm.getExpansionLoc(st->getEndLoc()), 0, sm, ci.getLangOpts());
+        size_t begin = sm.getFileOffset(b), end = sm.getFileOffset(e);
+        if (begin < body_at || end < begin || end - body_at > body.size()) continue;
+        begin -= body_at;
+        end -= body_at;
+        size_t semi = body.find_first_not_of(" \t\r\n", end);
+        if (semi != std::string_view::npos && body[semi] == ';') end = semi + 1;
+        spans.push_back({begin, end});
+    }
+    std::sort(spans.begin(), spans.end(), [](const StatementSpan& a, const StatementSpan& b) { return a.begin < b.begin; });
+    return spans;
+}
+
+// The statements alone, each an initializer on its own lines, blank lines kept so diagnostics keep their line numbers.
+std::string statements_as_initializers(std::string_view body, const std::vector<StatementSpan>& spans) {
+    std::string out;
+    size_t at = 0, n = 0;
+    for (const StatementSpan& sp : spans) {
+        for (char c : body.substr(at, sp.begin - at))
+            if (c == '\n') out.push_back('\n');
+        out += "[[maybe_unused]] static const int dv_statement_" + std::to_string(n++) + " = ([] { ";
+        out.append(body.substr(sp.begin, sp.end - sp.begin));
+        out += " }(), 0);";
+        at = sp.end;
+    }
+    return out;
+}
+
 void init_llvm() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -260,29 +311,29 @@ public:
             r.diagnostics = s.error;
             return r;
         }
-        // Clang keeps what a header declared even when its input is undone, so included lines stay, and say so.
-        if (!s.includes.empty()) {
+        // From here a failure leaves the session as no reload would (Clang 18 keeps headers, loses reopened namespaces).
+        r.damaged = true;
+        if (!s.includes.empty())
             if (llvm::Error e = run(s.includes)) return failed(std::move(e), r);
-            r.kept = s.includes;
-        }
         std::string ns = path_ + "::" + kSnippetPrefix + std::to_string(number);
-        std::string wrapped = "namespace " + ns + " {\n#line 1 \"snippet-" + std::to_string(number) + "\"\n" + s.body + "\n}\n";
-        auto ptu = interp_->Parse(wrapped);
+        std::string head = "namespace " + ns + " {\n#line 1 \"snippet-" + std::to_string(number) + "\"\n";
+        auto ptu = interp_->Parse(head + s.body + "\n}\n");
         if (!ptu) return failed(ptu.takeError(), r);
+        std::vector<StatementSpan> stmts = top_level_statements(*interp_->getCompilerInstance(), ptu->TUPart, head.size(), s.body);
         collect_records(interp_->getCompilerInstance()->getASTContext(), ptu->TUPart, r.records);
         std::string anchor = first_definition(ptu->TheModule.get());
         llvm::Error e = interp_->Execute(*ptu);
         if (!e && !anchor.empty()) e = linked(anchor);
+        // The statements run after the snippet's declarations and initializers, in order, as a second input.
+        if (!e && !stmts.empty()) e = run(head + statements_as_initializers(s.body, stmts) + "\n}\n");
         if (e) {
             r.records.clear();
-            // A failed link would otherwise fail every later snippet too; undoing this one leaves the session clean.
-            llvm::consumeError(interp_->Undo(1));
             return failed(std::move(e), r);
         }
         path_ = ns;
         ++snippets_;
         r.ok = true;
-        r.kept.clear();
+        r.damaged = false;
         r.diagnostics = readable(diag_);
         return r;
     }
@@ -313,13 +364,11 @@ private:
         return a ? llvm::Error::success() : a.takeError();
     }
 
-    // Parses and runs one input; an input that parsed but failed to run is undone.
+    // Parses and runs one input.
     llvm::Error run(const std::string& code) {
         auto ptu = interp_->Parse(code);
         if (!ptu) return ptu.takeError();
-        llvm::Error e = interp_->Execute(*ptu);
-        if (e) llvm::consumeError(interp_->Undo(1));
-        return e;
+        return interp_->Execute(*ptu);
     }
 
     bool fail(llvm::Error e, std::string* error) {

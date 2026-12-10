@@ -14,7 +14,7 @@ constexpr const char* kEngineFile = "libdv_clang.so";
 EngineOptions default_engine_options() {
     EngineOptions o;
     o.resource_dir = DV_CLANG_RESOURCE_DIR;
-    o.include_dirs = {DV_CORE_INCLUDE_DIR};
+    o.include_dirs = {DV_CORE_INCLUDE_DIR, DV_NODE_INCLUDE_DIR};
     return o;
 }
 

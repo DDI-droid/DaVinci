@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 
+#include "agent/once.hpp"
 #include "agent/wire.hpp"
 
 namespace dv::agent {
@@ -9,6 +10,7 @@ namespace dv::agent {
 namespace {
 
 LoadResult load(AgentRuntime& rt, Engine& engine, const LoadRequest& req) {
+    OnceQueue::Scope replay(OnceQueue::kReplay, nullptr);
     LoadResult r;
     for (size_t i = 0; i < req.sources.size(); ++i) {
         rt.turns().set_compiling(kLoadingSnippet | i);
@@ -32,13 +34,31 @@ void serve_compiles(AgentRuntime& rt, Engine& engine) {
     LoadRequest first;
     if (!recv_frame(rt.control(), f) || f.kind != uint32_t(Msg::Load) || !decode(f.body, first)) quit("the main process sent no Load first");
     rt.send(uint32_t(Msg::Ready), encode(load(rt, engine, first)));
+    bool damaged = false;
     while (recv_frame(rt.control(), f)) {
         CompileRequest req;
         if (f.kind != uint32_t(Msg::Compile) || !decode(f.body, req)) quit("unexpected control frame %u", f.kind);
+        CompileResult result{req.id};
+        // A damaged session compiles nothing more; the main process sends these on to the fresh one.
+        if (damaged) {
+            result.not_compiled = true;
+            rt.send(uint32_t(Msg::Compiled), encode(result));
+            continue;
+        }
         rt.turns().set_compiling(kCompilingSnippet | req.id);
-        Compiled c = engine.compile(req.source);
+        Compiled c;
+        {
+            OnceQueue::Scope scope(req.id, &result.output);
+            c = engine.compile(req.source);
+        }
         rt.turns().set_compiling(0);
-        rt.send(uint32_t(Msg::Compiled), encode(CompileResult{req.id, c.ok, c.diagnostics, c.kept}));
+        if (!c.ok) OnceQueue::get().drop(req.id);
+        result.ok = c.ok;
+        result.diagnostics = c.diagnostics;
+        result.once = uint32_t(OnceQueue::get().queued(req.id));
+        result.damaged = c.damaged;
+        damaged = c.damaged;
+        rt.send(uint32_t(Msg::Compiled), encode(result));
     }
     std::_Exit(0);
 }

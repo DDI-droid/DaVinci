@@ -86,6 +86,7 @@ template <class Answer> bool ask(int fd, Msg kind, std::span<const std::byte> bo
 int compile(int fd, const Options& o) {
     CompileResult r;
     if (!ask(fd, Msg::Compile, encode(CompileRequest{0, o.agent, read_source(o.file)}), Msg::Compiled, r)) return kNoNode;
+    std::fputs(r.output.c_str(), stdout);
     std::fputs(r.diagnostics.c_str(), stderr);
     return r.ok ? 0 : 1;
 }

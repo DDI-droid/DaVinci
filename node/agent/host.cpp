@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "agent/once.hpp"
+
 extern char** environ;
 
 namespace dv::agent {
@@ -49,6 +51,8 @@ struct Host::Process {
     Clock::time_point load_since = Clock::now();
     // The snippets it was told to load, so blame names one by its text, not by an index into a session that moved on.
     std::vector<std::string> loading;
+    // A failed snippet left its session unlike any reload; it compiles nothing more and must be replaced.
+    bool damaged = false;
 
     ~Process() {
         if (pid) end();
@@ -150,11 +154,27 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
         }
         CompileResult r;
         if (f.kind != uint32_t(Msg::Compiled) || !decode(f.body, r) || sent_.empty() || sent_.front().id != r.id) continue;
-        bool keeps = !r.ok && !r.kept.empty() && std::find(session_.snippets.begin(), session_.snippets.end(), r.kept) == session_.snippets.end();
+        if (r.not_compiled) {
+            requeue(std::move(sent_.front()));
+            sent_.pop_front();
+            continue;
+        }
+        // A fresh process replays what compiled; everything sent after this waits for it.
+        if (r.damaged && !p.damaged) {
+            notice("a failed snippet damaged the session; a fresh agent process is loading it again");
+            p.damaged = true;
+            retiring_ = true;
+        }
+        if (r.ok && r.once) {
+            session_.snippets.push_back(std::move(sent_.front().source));
+            sent_.pop_front();
+            session_changed();
+            awaiting_once_.push_back(std::move(r));
+            continue;
+        }
         if (r.ok) session_.snippets.push_back(std::move(sent_.front().source));
-        if (keeps) session_.snippets.push_back(r.kept);
         sent_.pop_front();
-        if (r.ok || keeps) session_changed();
+        if (r.ok) session_changed();
         if (on_compiled) on_compiled(r);
     }
 }
@@ -194,7 +214,33 @@ void Host::poll() {
     // The successor loads the session once every snippet sent before the retire has its answer.
     if (retiring_ && !next_ && sent_.empty() && now_) {
         next_ = spawn();
-        if (!next_) retiring_ = false;
+        if (!next_) no_successor();
+    }
+    if (!awaiting_once_.empty() && attached()) run_once();
+}
+
+void Host::run_once() {
+    if (call(kRunOnce, 0) != Waited::Answered) return;
+    bool ok = false;
+    std::vector<OnceOutput> outputs = decode_once_outputs(answer(), &ok);
+    std::vector<CompileResult> done = std::move(awaiting_once_);
+    awaiting_once_.clear();
+    for (CompileResult& r : done) {
+        for (const OnceOutput& o : outputs)
+            if (o.request == r.id) r.output += o.output;
+        if (!ok) r.diagnostics += "the agent process answered its once-actions turn with something unreadable\n";
+        if (on_compiled) on_compiled(r);
+    }
+}
+
+// The process that held them ended, so the once-actions never ran; the snippets themselves compiled and stay.
+void Host::fail_awaiting(const std::string& why) {
+    std::vector<CompileResult> failed = std::move(awaiting_once_);
+    awaiting_once_.clear();
+    for (CompileResult& r : failed) {
+        r.ok = false;
+        r.diagnostics += "compiled, but its once-actions did not run: the agent process " + why + "\n";
+        if (on_compiled) on_compiled(r);
     }
 }
 
@@ -257,6 +303,7 @@ std::string Host::describe(Ending why, int status) const {
     case Ending::Broken: return "broke the turn protocol and was ended";
     case Ending::Oversize: return "answered a turn with more than " + std::to_string(settings_.answer_limit) + " bytes and was ended";
     case Ending::CompileOverdue: return "ran past the compile deadline of " + std::to_string(settings_.compile_deadline.count()) + " ms and was ended";
+    case Ending::Damaged: return "was ended: a failed snippet damaged its session and no fresh process took over";
     case Ending::Died: break;
     }
     return exit_text(status);
@@ -284,10 +331,14 @@ void Host::become_running(std::unique_ptr<Process> p) {
     send_held();
 }
 
+// Sent before anything held now, so they go ahead of it, in the order they were sent.
+void Host::requeue(Pending p) { held_.insert(held_.begin() + ptrdiff_t(requeued_++), std::move(p)); }
+
 void Host::send_held() {
     while (!held_.empty() && now_ && !retiring_) {
         send_compile(held_.front());
         held_.pop_front();
+        if (requeued_) --requeued_;
     }
 }
 
@@ -364,7 +415,8 @@ Waited Host::ended(bool in_turn, Ending why) {
     c.compile_overdue = why == Ending::CompileOverdue;
     if (why != Ending::Died) c.what = describe(why, c.status);
     blame(c, loading);
-    held_.insert(held_.begin(), sent_.begin(), sent_.end());
+    fail_awaiting(c.what);
+    for (Pending& p : sent_) requeue(std::move(p));
     sent_.clear();
     if (Clock::now() - started >= settings_.restart.healthy) crashes_in_a_row_ = 0;
     if (on_crash) on_crash(c);
@@ -389,10 +441,19 @@ void Host::successor_ended(bool overdue) {
     c.compile_overdue = overdue && c.faulted == Faulted::None;
     c.what = finish(next_, c.faulted, c.status);
     if (c.compile_overdue) c.what = describe(Ending::CompileOverdue, c.status);
-    retiring_ = false;
     blame(c, loading);
-    send_held();
     if (on_crash) on_crash(c);
+    no_successor();
+}
+
+// Without a successor the running process goes on, unless it is damaged: then it is replaced the way a crashed one is.
+void Host::no_successor() {
+    retiring_ = false;
+    if (now_ && now_->damaged) {
+        ended(false, Ending::Damaged);
+        return;
+    }
+    send_held();
 }
 
 namespace {
@@ -432,7 +493,8 @@ void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
     switch (culprit(c)) {
     case Culprit::None: return;
     case Culprit::Turn:
-        if (!c.running || disabled(c.running)) return;
+        // A once-action never runs again, so there is nothing to disable.
+        if (!c.running || (c.running & kOnceAction) || disabled(c.running)) return;
         session_.disabled.push_back(c.running);
         notice("behavior " + std::to_string(c.running) + " is disabled: the agent process ended while it ran");
         session_changed();

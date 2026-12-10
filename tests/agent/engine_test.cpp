@@ -19,7 +19,15 @@ Engine& engine() {
     return *e;
 }
 
-template <class F> F* function(const char* name) { return reinterpret_cast<F*>(engine().symbol(name)); }
+// A session of its own, for a test whose failing snippet damages the session it compiles in.
+Engine& fresh_engine() {
+    std::string error;
+    auto made = load_engine(DV_CLANG_ENGINE, default_engine_options(), &error);
+    if (!made) FAIL(error);
+    return *made.release();
+}
+
+template <class F> F* function(const char* name, Engine& e = engine()) { return reinterpret_cast<F*>(e.symbol(name)); }
 
 const TypeDesc* record(const Compiled& c, const std::string& name) {
     for (const TypeDesc& d : c.records)
@@ -67,6 +75,21 @@ TEST_CASE("engine: a snippet compiles at -O2 and its functions run natively") {
     auto* sum = function<int(int)>("dv_sum");
     REQUIRE(sum);
     CHECK(sum(100) == 5050);
+}
+
+TEST_CASE("engine: a snippet's top-level statements run, after its initializers, in order") {
+    REQUIRE(engine().compile("extern \"C\" int dv_order_seen = 0;\n").ok);
+    Compiled c = engine().compile(
+        "dv_order_seen = dv_order_seen * 10 + 1;\n"
+        "int dv_order_mid = (dv_order_seen = dv_order_seen * 10 + 2, 0);\n"
+        "for (int i = 0; i < 3; ++i) { dv_order_seen += 0; }\n"
+        "if (dv_order_seen > 0) dv_order_seen = dv_order_seen * 10 + 3;\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    CHECK(*static_cast<int*>(engine().symbol("dv_order_seen")) == 213);
+    // A statement's error keeps its own line.
+    Compiled bad = fresh_engine().compile("int fine = 1;\n\nno_such_function();\n");
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.diagnostics.find(":3:") != std::string::npos);
 }
 
 TEST_CASE("engine: #include lines are compiled at global scope") {
@@ -130,47 +153,52 @@ TEST_CASE("engine: only plain data can be a component; an empty struct is a tag;
     CHECK(record(c, "phys::Spin"));
 }
 
-TEST_CASE("engine: Clang's errors carry the snippet's own lines and names, and nothing of the snippet stays") {
-    Compiled bad = engine().compile("struct Shape { float r; };\n\nint area = Shape{}.radius;\n");
+TEST_CASE("engine: Clang's errors carry the snippet's own lines and names, and say the session is damaged") {
+    Engine& e = fresh_engine();
+    Compiled bad = e.compile("struct Shape { float r; };\n\nint area = Shape{}.radius;\n");
     CHECK_FALSE(bad.ok);
+    CHECK(bad.damaged);
     CHECK(bad.diagnostics.find(":3:") != std::string::npos);
     CHECK(bad.diagnostics.find("radius") != std::string::npos);
     CHECK(bad.diagnostics.find("__dv") == std::string::npos);
-    Compiled good = engine().compile("struct Shape { double r; };\nextern \"C\" int dv_shape_size() { return sizeof(Shape); }\n");
-    REQUIRE_MESSAGE(good.ok, good.diagnostics);
-    CHECK(function<int()>("dv_shape_size")() == 8);
 }
 
-TEST_CASE("engine: a failed link is reported and leaves the session able to compile") {
-    uint32_t before = engine().snippets();
-    Compiled bad = engine().compile("int never_defined();\nextern \"C\" int dv_uses_missing() { return never_defined(); }\n");
+TEST_CASE("engine: Clang 18 loses earlier snippets' names after any failure, which is why a failure damages the session") {
+    Engine& e = fresh_engine();
+    REQUIRE(e.compile("int seen_before = 5;\n").ok);
+    CHECK(e.compile("int broken = no_such_name;\n").damaged);
+    // The failed input reopened the namespaces seen_before lives in; Clang 18 no longer finds it there.
+    CHECK_FALSE(e.compile("int uses_it = seen_before;\n").ok);
+}
+
+TEST_CASE("engine: a failed link is reported and damages the session") {
+    Engine& e = fresh_engine();
+    uint32_t before = e.snippets();
+    Compiled bad = e.compile("int never_defined();\nextern \"C\" int dv_uses_missing() { return never_defined(); }\n");
     CHECK_FALSE(bad.ok);
+    CHECK(bad.damaged);
     CHECK(bad.diagnostics.find("never_defined") != std::string::npos);
-    CHECK(engine().snippets() == before);
-    Compiled good = engine().compile("extern \"C\" int dv_after_link_error() { return 11; }\n");
-    REQUIRE_MESSAGE(good.ok, good.diagnostics);
-    CHECK(function<int()>("dv_after_link_error")() == 11);
+    CHECK(e.snippets() == before);
 }
 
-TEST_CASE("engine: a failed snippet says which #include lines stay, since Clang keeps what a header declared") {
-    Compiled failed = engine().compile("#include <regex>\nint broken = ;\n");
+TEST_CASE("engine: Clang 18 keeps a failed snippet's headers, which is why a failure damages the session") {
+    Engine& e = fresh_engine();
+    Compiled failed = e.compile("#include <regex>\nint broken = ;\n");
     CHECK_FALSE(failed.ok);
-    CHECK(failed.kept == "#include <regex>\n");
-    // What <regex> declared is still here, which is why those lines join the session and a reload matches.
-    Compiled leaning = engine().compile("extern \"C\" int dv_regex_kept() { std::regex r(\"a+\"); return std::regex_match(\"aaa\", r) ? 1 : 0; }\n");
+    CHECK(failed.damaged);
+    // What <regex> declared is still here; no reload of the session would have it.
+    Compiled leaning = e.compile("extern \"C\" int dv_regex_kept() { std::regex r(\"a+\"); return std::regex_match(\"aaa\", r) ? 1 : 0; }\n");
     REQUIRE_MESSAGE(leaning.ok, leaning.diagnostics);
-    CHECK(function<int()>("dv_regex_kept")() == 1);
-    CHECK(leaning.kept.empty());
-    // A snippet that fails before its includes run keeps nothing.
-    CHECK(engine().compile("#include <no_such_header_anywhere>\nint x = 1;\n").kept.empty());
 }
 
 TEST_CASE("engine: #include lines go at the top of a snippet, never moved out of code or an #if around them") {
     Compiled late = engine().compile("int before_include = 1;\n#include <cmath>\n");
     CHECK_FALSE(late.ok);
+    CHECK_FALSE(late.damaged);
     CHECK(late.diagnostics.find(":2: #include lines go at the top") != std::string::npos);
     Compiled guarded = engine().compile("#if 1\n#include <cmath>\n#endif\n");
     CHECK_FALSE(guarded.ok);
+    CHECK_FALSE(guarded.damaged);
     CHECK(guarded.diagnostics.find(":2: #include lines go at the top") != std::string::npos);
     Compiled leading = engine().compile("// a comment first\n\n#include <cmath>\nextern \"C\" int dv_after_leading() { return int(std::sqrt(16.0)); }\n");
     REQUIRE_MESSAGE(leading.ok, leading.diagnostics);

@@ -118,7 +118,7 @@ private:
         Clock::time_point sent_at;
     };
     // Why the main process ended an agent process, if it did.
-    enum class Ending : uint8_t { Died, TurnOverdue, Broken, Oversize, CompileOverdue };
+    enum class Ending : uint8_t { Died, TurnOverdue, Broken, Oversize, CompileOverdue, Damaged };
 
     std::unique_ptr<Process> spawn();
     void read(Process& p, bool& ready, LoadResult& loaded);
@@ -138,6 +138,11 @@ private:
     void session_changed();
     void send_compile(const Pending& c);
     void send_held();
+    void requeue(Pending p);
+    void no_successor();
+    // The turn that runs queued once-actions, at the start of a step, as incoming changes are.
+    void run_once();
+    void fail_awaiting(const std::string& why);
     std::chrono::milliseconds restart_delay() const;
 
     SharedWorld& world_;
@@ -154,6 +159,10 @@ private:
     bool in_parts_ = false, answered_ = false;
     // Sent to the running process and not answered yet, then held while retiring, in order.
     std::deque<Pending> sent_, held_;
+    // How many at the front of held_ were sent once already, to a process that did not compile them.
+    size_t requeued_ = 0;
+    // Results of compiles whose once-actions have not run yet; they go back with what those actions printed.
+    std::vector<CompileResult> awaiting_once_;
     uint64_t next_compile_ = 1;
     size_t starts_ = 0;
     uint32_t crashes_in_a_row_ = 0;

@@ -23,6 +23,7 @@ add_library(dv_agent STATIC
   compile_service.cpp
   engine.cpp
   host.cpp
+  once.cpp
   protocol.cpp
   session_record.cpp
   shared_world.cpp
@@ -33,7 +34,8 @@ target_include_directories(dv_agent PUBLIC ${PROJECT_SOURCE_DIR}/node)
 target_link_libraries(dv_agent PUBLIC dv_core ${CMAKE_DL_LIBS} PRIVATE dv_warnings)
 target_compile_definitions(dv_agent PRIVATE
   DV_CLANG_RESOURCE_DIR="${DV_CLANG_RESOURCE_DIR}"
-  DV_CORE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/core/include")
+  DV_CORE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/core/include"
+  DV_NODE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/node")
 
 # Clang-REPL, loaded by the agent process only after it has mapped the world.
 add_library(dv_clang MODULE engine_clang.cpp)

@@ -25,8 +25,8 @@ struct Compiled {
     bool ok = false;
     // Clang's errors and warnings, as Clang prints them.
     std::string diagnostics;
-    // A failed snippet's #include lines, which stay in the session: Clang cannot take back what a header declared.
-    std::string kept;
+    // The failure reached Clang, so the session is no longer what a reload would make: it must be renewed.
+    bool damaged = false;
     // Structs the snippet defined that can be components, named as the agent wrote them, laid out by the compiler.
     std::vector<TypeDesc> records;
 };
@@ -35,7 +35,7 @@ struct Compiled {
 class Engine {
 public:
     virtual ~Engine() = default;
-    // Compiles and links one snippet and runs its top-level code. A snippet that fails leaves nothing of itself behind.
+    // Compiles and links one snippet and runs its top-level code; a failure may damage the session (Compiled::damaged).
     virtual Compiled compile(std::string_view source) = 0;
     // The address of a symbol the session defined, such as an extern "C" function; null when there is none.
     virtual void* symbol(std::string_view name) = 0;

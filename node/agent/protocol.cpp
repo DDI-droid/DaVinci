@@ -79,7 +79,10 @@ std::vector<std::byte> encode(const CompileResult& m) {
     w.u64(m.id);
     w.u8(m.ok);
     w.str(m.diagnostics);
-    w.str(m.kept);
+    w.str(m.output);
+    w.u32(m.once);
+    w.u8(m.damaged);
+    w.u8(m.not_compiled);
     return std::move(w.buf());
 }
 
@@ -110,7 +113,10 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
     m.id = r.u64();
     m.ok = r.u8() != 0;
     m.diagnostics = r.str();
-    m.kept = r.str();
+    m.output = r.str();
+    m.once = r.u32();
+    m.damaged = r.u8() != 0;
+    m.not_compiled = r.u8() != 0;
     return finished(r);
 }
 

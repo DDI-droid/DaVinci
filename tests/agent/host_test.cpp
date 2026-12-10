@@ -8,12 +8,14 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <thread>
 
 #include "agent/host.hpp"
 #include "agent/protocol.hpp"
 #include "davinci/bytes.hpp"
+#include "davinci/framework.hpp"
 #include "test_agent.hpp"
 
 using namespace dv;
@@ -297,18 +299,17 @@ TEST_CASE("agent process: a snippet that fails to load again is named in the not
     CHECK(told(*b.host, "no_such_name"));
 }
 
-TEST_CASE("agent process: a failed snippet's #include lines join the session, so after a restart the same code compiles") {
+TEST_CASE("agent process: a failed snippet is undone entirely, its #include lines included") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
     CHECK_FALSE(b.compile("#include <regex>\nint broken = ;\n").ok);
-    std::string uses = "using Re = std::regex;\nextern \"C\" int dv_uses_regex() { return 1; }\n";
-    REQUIRE(b.compile(uses).ok);
-    CHECK(b.host->session().snippets == std::vector<std::string>{"#include <regex>\n", uses});
-    kill(b.host->pid(), SIGKILL);
-    REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
-    CHECK(b.loads[1].loaded == 2);
-    CHECK(b.loads[1].failed == 0);
+    // The fresh session never saw <regex>: code leaning on it fails, as it would after any reload.
+    CompileResult leaning = b.compile("using Re = std::regex;\n");
+    CHECK_FALSE(leaning.ok);
+    CHECK(leaning.diagnostics.find("regex") != std::string::npos);
+    CHECK(b.host->session().snippets.empty());
+    CHECK(b.host->starts() >= 2);
 }
 
 TEST_CASE("agent process: what compiles joins the session; an error reports Clang's message and the session goes on") {
@@ -323,10 +324,53 @@ TEST_CASE("agent process: what compiles joins the session; an error reports Clan
     CHECK(b.host->session().snippets[0] == extern_c("dv_after_error", 3));
 
     // A new process after a crash loads exactly what compiled.
+    size_t loads = b.loads.size();
     kill(b.host->pid(), SIGKILL);
-    REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
-    CHECK(b.loads[1].loaded == 1);
-    CHECK(b.loads[1].failed == 0);
+    REQUIRE(b.step_until([&] { return b.loads.size() == loads + 1; }));
+    CHECK(b.loads.back().loaded == 1);
+    CHECK(b.loads.back().failed == 0);
+}
+
+TEST_CASE("agent process: a failed snippet renews the session, so what was sent after it still sees earlier definitions") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.compile("int seen_before = 5;\n").ok);
+    uint64_t bad = b.host->compile("int broken = no_such_name;\n", 0);
+    uint64_t later = b.host->compile("extern \"C\" int dv_uses_seen() { return seen_before; }\n", 0);
+    REQUIRE(b.step_until([&] { return b.compiled.size() == 3; }));
+    CHECK(b.compiled[1].id == bad);
+    CHECK_FALSE(b.compiled[1].ok);
+    CHECK(b.compiled[2].id == later);
+    CHECK_MESSAGE(b.compiled[2].ok, b.compiled[2].diagnostics);
+    CHECK(b.host->starts() == 2);
+    CHECK(told(*b.host, "damaged the session"));
+    CHECK(b.host->session().snippets.size() == 2);
+}
+
+TEST_CASE("agent process: a damaged session whose fresh process cannot load it is replaced the way a crashed one is") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    std::string flag = "/tmp/dv-agent-reload-trap-" + std::to_string(getpid());
+    std::remove(flag.c_str());
+    // Runs once fine; a fresh process loading it after the flag exists traps.
+    std::string trap = "#include <cstdio>\nint reload_trap = [] { if (std::FILE* f = std::fopen(\"" + flag +
+                       "\", \"r\")) { std::fclose(f); __builtin_trap(); } return 0; }();\n";
+    REQUIRE(b.compile(trap).ok);
+    std::FILE* f = std::fopen(flag.c_str(), "w");
+    REQUIRE(f);
+    std::fclose(f);
+    b.host->compile("int broken = no_such_name;\n", 0);
+    uint64_t later = b.host->compile(extern_c("dv_after_replaced", 4), 0);
+    bool done = b.step_until([&] { return b.compiled.size() == 3; });
+    std::remove(flag.c_str());
+    REQUIRE(done);
+    CHECK(b.compiled[2].id == later);
+    CHECK_MESSAGE(b.compiled[2].ok, b.compiled[2].diagnostics);
+    REQUIRE(b.crashes.size() == 2);
+    CHECK(b.crashes[0].successor);
+    CHECK(b.crashes[1].what.find("damaged its session") != std::string::npos);
+    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_replaced", 4)});
 }
 
 TEST_CASE("agent process: a snippet that kills the process fails, stays out of the session, and the next one compiles") {
@@ -597,4 +641,52 @@ TEST_CASE("agent process: with core dumps kept, a faulted process finishes its d
     // Once it ends, the next poll reaps it.
     kill(old, SIGKILL);
     REQUIRE(b.step_until([&] { return waitpid(old, nullptr, WNOHANG) < 0; }));
+}
+
+namespace {
+
+// A snippet that prints at its top level and queues a once-action that writes the element's StepRate and prints.
+std::string once_snippet(Id element, float hz) {
+    return "#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n"
+           "dv::agent::print(\"compiled\\n\");\n"
+           "dv::agent::once([](dv::World& w) { w.write<dv::StepRate>(dv::Id(" +
+           std::to_string(element.v) + "ull))->hz = " + std::to_string(hz) + "f; dv::agent::print(\"set\\n\"); });\n";
+}
+
+} // namespace
+
+TEST_CASE("agent process: once() runs at the next step and reports what it printed, and never again on a reload") {
+    Board b;
+    b.world().set(b.element, StepRate{7});
+    b.world().step();
+    b.host->start();
+    REQUIRE(b.attach());
+    CompileResult r = b.compile(once_snippet(b.element, 42));
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    CHECK(r.output == "compiled\nset\n");
+    CHECK(b.world().get<StepRate>(b.element)->hz == 42);
+
+    // The session reloads after a crash: the snippet compiles again, its once-action does not run again.
+    b.world().write<StepRate>(b.element)->hz = 7;
+    kill(b.host->pid(), SIGKILL);
+    REQUIRE(b.step_until([&] { return b.loads.size() == 2; }));
+    CHECK(b.loads[1].loaded == 1);
+    for (int i = 0; i < 10; ++i) {
+        b.host->poll();
+        b.world().step();
+    }
+    CHECK(b.world().get<StepRate>(b.element)->hz == 7);
+}
+
+TEST_CASE("agent process: a once-action that crashes the process fails its snippet's result and disables nothing") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    CompileResult r = b.compile("#include <cstdlib>\n#include \"agent/api.hpp\"\ndv::agent::once([](dv::World&) { std::abort(); });\n");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostics.find("once-actions did not run") != std::string::npos);
+    REQUIRE(b.crashes.size() == 1);
+    CHECK((b.crashes[0].running & kOnceAction));
+    CHECK(b.host->session().disabled.empty());
+    REQUIRE(b.attach());
 }
