@@ -16,7 +16,7 @@ constexpr size_t kMapsLineChars = 512, kReasonChars = 256;
 
 // The main thread's stack, from the kernel's own map of this process.
 uintptr_t stack_end() {
-    FILE* f = std::fopen("/proc/self/maps", "r");
+    FILE* f = std::fopen("/proc/self/maps", "re");
     if (!f) return 0;
     char line[kMapsLineChars];
     uintptr_t end = 0;

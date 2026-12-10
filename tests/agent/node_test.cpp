@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -151,7 +152,10 @@ TEST_CASE("node: the compile deadline is a node setting, and a snippet Clang nev
 TEST_CASE("node: where the board's world cannot be placed for an agent process, the board runs without agent code") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
-    Node node(board, log, kCompileMs, {"--agent-world-address", "0x7fffffe00000"});
+    // The last 2 MB of the user range: whatever the address bits, the board's reserve cannot fit there.
+    char past[32];
+    std::snprintf(past, sizeof(past), "%#" PRIxPTR, dv::agent::user_address_end() - dv::agent::WorldPlace::kAlign);
+    Node node(board, log, kCompileMs, {"--agent-world-address", past});
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (read_file(log).find("listening on") == std::string::npos && std::chrono::steady_clock::now() < until)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));

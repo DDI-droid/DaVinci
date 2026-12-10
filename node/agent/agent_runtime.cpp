@@ -94,7 +94,7 @@ bool AgentRuntime::send(uint32_t kind, std::span<const std::byte> body) {
 }
 
 uint64_t resident_bytes() {
-    std::FILE* f = std::fopen("/proc/self/statm", "r");
+    std::FILE* f = std::fopen("/proc/self/statm", "re");
     if (!f) return 0;
     unsigned long long size = 0, resident = 0;
     int got = std::fscanf(f, "%llu %llu", &size, &resident);

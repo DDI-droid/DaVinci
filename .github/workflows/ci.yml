@@ -70,7 +70,8 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
           UBSAN_OPTIONS: print_stacktrace=1
-        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true
+        # No stdbuf here: its preloaded library would come before the ASan runtime.
+        run: timeout 3600 ./build/tests/agent/dv_agent_tests --duration=true
 
   # The turns, the compile thread and the main process's side under the thread sanitizer. Its shadow memory sits where
   # the node puts the world, so the tests put it in the sanitizer's high application range instead.

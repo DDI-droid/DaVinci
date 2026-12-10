@@ -16,6 +16,9 @@
 #include <algorithm>
 #include <mutex>
 #include <optional>
+#if defined(__aarch64__)
+#include <sys/auxv.h>
+#endif
 
 #include "agent/engine.hpp"
 
@@ -268,6 +271,17 @@ std::string statements_as_initializers(std::string_view body, const std::vector<
     return out;
 }
 
+// On arm64, atomics inline (LSE where the CPU has it): outline atomics call helpers in libgcc the process does not export.
+std::vector<std::string> target_args() {
+#if defined(__aarch64__)
+    std::vector<std::string> a = {"-mno-outline-atomics"};
+    if (getauxval(AT_HWCAP) & HWCAP_ATOMICS) a.push_back("-march=armv8-a+lse");
+    return a;
+#else
+    return {};
+#endif
+}
+
 void init_llvm() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -282,6 +296,7 @@ public:
     bool start(const EngineOptions& o, std::string* error) {
         init_llvm();
         std::vector<std::string> args = {"-std=c++20", o.optimize, "-resource-dir", o.resource_dir};
+        for (std::string& a : target_args()) args.push_back(std::move(a));
         for (const std::string& dir : o.include_dirs) {
             args.push_back("-I");
             args.push_back(dir);
