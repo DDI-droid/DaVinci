@@ -1,0 +1,24 @@
+--- a/include/wlr/xwayland/server.h
++++ b/include/wlr/xwayland/server.h
+@@ -20,6 +20,7 @@
+ 	bool no_touch_pointer_emulation;
+ 	bool force_xrandr_emulation;
+ 	int terminate_delay; // in seconds, 0 to terminate immediately
++	const char *auth_file; // an Xauthority file whose cookie clients must present, or NULL
+ };
+ 
+ struct wlr_xwayland_server {
+--- a/xwayland/server.c
++++ b/xwayland/server.c
+@@ -74,6 +74,11 @@
+ 	argv[i++] = "-displayfd";
+ 	argv[i++] = displayfd;
+ 
++	if (server->options.auth_file) {
++		argv[i++] = "-auth";
++		argv[i++] = (char *)server->options.auth_file;
++	}
++
+ 	char wmfd[16];
+ 	if (server->options.enable_wm) {
+ 		snprintf(wmfd, sizeof(wmfd), "%d", server->wm_fd[1]);

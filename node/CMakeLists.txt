@@ -33,6 +33,7 @@ if(DV_BUILD_COMPOSITOR)
     compositor/server.cpp
     compositor/text_input.cpp
     compositor/touch.cpp
+    compositor/xwayland.cpp
     src/process/display.cpp
   )
   target_include_directories(davinci-compositor PRIVATE include)

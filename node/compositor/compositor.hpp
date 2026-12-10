@@ -15,6 +15,7 @@
 #include "server.hpp"
 #include "text_input.hpp"
 #include "touch.hpp"
+#include "xwayland.hpp"
 
 namespace dv::compositor {
 
@@ -71,6 +72,7 @@ private:
     void forget(View* view);
     void forget(Popup* popup);
     void on_children_exited();
+    void end_if_only_xwayland_left();
     void on_display_readable();
     void dispatch(const char* packet, size_t size);
     void export_frame(wlr_buffer* buffer, const pixman_region32_t* damage);
@@ -95,6 +97,7 @@ private:
     Touch touch_;
     Pen pen_;
     Cursor cursor_;
+    Xwayland xwayland_;
     wl_event_source* release_timer_ = nullptr;
     pid_t app_ = 0;
     bool outlives_app_ = false;

@@ -14,6 +14,9 @@
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
+#include <xcb/xcb.h>
+#include <xcb/xcb_ewmh.h>
+#include <xcb/xcb_icccm.h>
 #include <xkbcommon/xkbcommon.h>
 
 // wlroots is C: its headers use [static N] array parameters and a field named class, so they are read as gamescope does.
@@ -45,6 +48,7 @@ extern "C" {
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
+#include <wlr/xwayland.h>
 #undef class
 #undef static
 }

@@ -127,7 +127,7 @@ struct Rig {
     std::vector<display::PointerState> pointers;
     std::vector<display::TextInputState> texts;
 
-    explicit Rig(std::vector<std::string> app, std::vector<std::string> options = {}) {
+    explicit Rig(std::vector<std::string> app, std::vector<std::string> options = {}, const char* client = DV_TEST_CLIENT) {
         SupervisorSettings settings;
         settings.launcher = DV_PROCESS_LAUNCHER;
         std::string error;
@@ -139,7 +139,7 @@ struct Rig {
         s.argv = {DV_COMPOSITOR, "--size", std::to_string(kWidth) + "x" + std::to_string(kHeight)};
         s.argv.insert(s.argv.end(), options.begin(), options.end());
         s.argv.push_back("--");
-        s.argv.push_back(DV_TEST_CLIENT);
+        s.argv.push_back(client);
         s.argv.insert(s.argv.end(), app.begin(), app.end());
         s.channels = {{display::kChannelName, display::kChannelEnv}};
         s.log = log.string();
@@ -478,6 +478,45 @@ TEST_CASE("compositor: the cursor the app sets reaches the node to draw on the i
         send_message(r.display, b);
         CHECK(r.until([&] { return r.cursors.back().cursor.kind == display::CursorKind::Hidden; }));
     }
+}
+
+TEST_CASE("compositor: an X11 app runs through Xwayland, fills the output, and gets keys and buttons") {
+    Rig r({"show", kColour}, {}, DV_TEST_X11_CLIENT);
+    REQUIRE(r.until_printed("configured 320x200"));
+    bool coloured = false;
+    for (auto deadline = Clock::now() + kWait; !coloured && Clock::now() < deadline;) {
+        auto f = r.next_frame();
+        REQUIRE(f);
+        coloured = (centre_pixel(*f) & kColourMask) == kColourValue;
+    }
+    CHECK_MESSAGE(coloured, r.output());
+
+    tap(r.display, KEY_A);
+    CHECK(r.until_printed("key " + std::to_string(KEY_A) + " 1"));
+    display::PointerMotion m;
+    m.x = kWidth / 2;
+    m.y = kHeight / 2;
+    send_message(r.display, m);
+    display::PointerButton b;
+    b.button = BTN_LEFT;
+    b.pressed = 1;
+    send_message(r.display, b);
+    CHECK(r.until_printed("x-button 1 1"));
+}
+
+TEST_CASE("compositor: only clients holding the tree's cookie reach its X display") {
+    Rig r({"authority", kColour}, {}, DV_TEST_X11_CLIENT);
+    REQUIRE(r.until_printed("stranger refused"));
+    std::string out = r.output();
+    CHECK(out.find("connected\n") == 0);
+    CHECK(out.find("stranger connected") == std::string::npos);
+}
+
+TEST_CASE("compositor: with --outlives-app an X11 launcher's display ends when what it started ends") {
+    Rig r({"launcher", kColour}, {"--outlives-app"}, DV_TEST_X11_CLIENT);
+    REQUIRE(r.until_printed("launched"));
+    REQUIRE(r.until_printed("configured 320x200"));
+    CHECK(r.wait_end().status == ExitStatus{0, 0});
 }
 
 TEST_CASE("compositor: the app inherits no fd beyond stdin, stdout and stderr") {
