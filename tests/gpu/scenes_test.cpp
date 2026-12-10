@@ -3,9 +3,12 @@
 #include <hb-raster.h>
 #include <hb.h>
 
+#include <algorithm>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <fstream>
+#include <sstream>
 #include <iterator>
 #include <limits>
 
@@ -985,5 +988,84 @@ TEST_CASE("scene: items off screen are culled across many workgroups, and those 
     check_pixel(img, 34, 30, working_colour({0, 1, 0, 1}));
     check_pixel(img, 34, 12, working_colour({0, 1, 0, 1}));
     check_pixel(img, 50, 50, kClear);
+    check_clean();
+}
+
+namespace {
+
+// The R3 gate runs only where DV_SCENE_BENCH lists stroke counts, on a real GPU: the Metal runner, Kaggle or the node.
+constexpr const char* kSceneBench = "DV_SCENE_BENCH";
+// An iPad Pro 12.9-inch screen of handwriting-sized strokes, all on screen.
+constexpr uint32_t kGateWidth = 2732, kGateHeight = 2048;
+constexpr int kGateSamples = 60, kGateFrames = 30;
+constexpr float kGateStep = 1.5f, kGateBrush = 3, kGateTurn = 0.5f, kGateAlpha = 0.8f;
+constexpr double kMsPerSecond = 1000;
+
+std::vector<int> gate_counts() {
+    std::vector<int> out;
+    std::stringstream list(std::getenv(kSceneBench) ? std::getenv(kSceneBench) : "");
+    for (std::string n; std::getline(list, n, ',');)
+        if (!n.empty()) out.push_back(std::stoi(n));
+    return out;
+}
+
+// Strokes wandering from random starts, the same for every run.
+void gate_strokes(Scene& s, int n) {
+    uint64_t seed = 1;
+    auto unit = [&] {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        return float(seed >> 40) / float(1u << 24);
+    };
+    for (int i = 0; i < n; ++i) {
+        float x = unit() * kGateWidth, y = unit() * kGateHeight, heading = unit() * 6.2831853f;
+        std::vector<ink::Sample> samples;
+        for (int k = 0; k < kGateSamples; ++k) {
+            ink::Sample p;
+            p.x = x;
+            p.y = y;
+            p.t = float(k) * kSampleMs;
+            samples.push_back(p);
+            heading += (unit() - 0.5f) * kGateTurn;
+            x += std::cos(heading) * kGateStep;
+            y += std::sin(heading) * kGateStep;
+        }
+        ink::create(*s.w, samples, even_brush(kGateBrush, {0, 0, 0, kGateAlpha}), {}, Placement{}, s.lib.root());
+    }
+}
+
+double ms_since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() * kMsPerSecond;
+}
+
+} // namespace
+
+TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 gate" * doctest::skip(!gpu::env_on(kSceneBench))) {
+    Device* d = scene_device();
+    REQUIRE(d);
+    for (int n : gate_counts()) {
+        Scene s;
+        s.scene_shader = gpu::library_shader(*s.w, "scene");
+        gate_strokes(s, n);
+        s.w->step();
+        DeviceHandle target = d->create_texture({kGateWidth, kGateHeight, kWorkingFormat, kUseAttachment | kUseSampled});
+        Renderer r(*s.w, *d, s.lib.order());
+        r.set_scene(put(*s.w, scene_description(s.scene_shader, r.scene().kinds())));
+        ViewParams view{{kGateWidth / 2.0, kGateHeight / 2.0, 0}, 1, {float(kGateWidth), float(kGateHeight)}, 1};
+        auto start = std::chrono::steady_clock::now();
+        RenderResult first = r.render(view, target, kGateWidth, kGateHeight);
+        double first_ms = ms_since(start);
+        check_drew(first, 0, uint32_t(n));
+        std::vector<double> ms;
+        for (int f = 0; f < kGateFrames; ++f) {
+            start = std::chrono::steady_clock::now();
+            r.render(view, target, kGateWidth, kGateHeight);
+            ms.push_back(ms_since(start));
+        }
+        std::sort(ms.begin(), ms.end());
+        double atlas_mb = double(r.scene().atlas().texels().size_bytes()) / double(1 << 20);
+        MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms, then p50 "
+                            << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10] << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
+        d->destroy(target);
+    }
     check_clean();
 }

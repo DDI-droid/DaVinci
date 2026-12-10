@@ -153,6 +153,12 @@ jobs:
           DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
           MTL_DEBUG_LAYER: "1"
         run: ./build/tests/dv_metal_tests
+      - name: The R3 gate, frame time of thousands of strokes on the Mac's GPU
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_GPU_IMPORT: ${{ github.workspace }}/lavapipe
+          DV_SCENE_BENCH: "1000,5000,10000"
+        run: ./build/tests/dv_metal_tests --test-case="scene bench*"
 
   macos-tests:
     runs-on: macos-latest
