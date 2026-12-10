@@ -119,26 +119,38 @@ std::unique_ptr<Shaping> resume(World& w, const Stroke& s, float step) {
 
 Vec3 point(const Sample& s) { return {s.x, s.y, s.pressure}; }
 
-// Pen samples from a samples payload; false when it is not a pen stream.
-bool unpack_samples(const std::vector<std::byte>& bytes, std::vector<Sample>& out, float& step) {
+// Pen samples from a samples payload, and the stream they were packed in; false when it is not a pen stream.
+bool unpack_samples(const std::vector<std::byte>& bytes, std::vector<Sample>& out, packed::State& at) {
     std::vector<Sample> lanes[packed::kLanes];
-    packed::State at;
     if (!packed::unpack(bytes, sample_schema(), lanes, &at) || (at.fields & kPenFields) != kPenFields) return false;
     out = std::move(lanes[0]);
+    return true;
+}
+
+bool unpack_samples(const std::vector<std::byte>& bytes, std::vector<Sample>& out, float& step) {
+    packed::State at;
+    if (!unpack_samples(bytes, out, at)) return false;
     step = at.step;
     return true;
 }
 
 enum class Held { Yes, Missing, None };
 
-// The stroke's own packed samples, decoded, when held here; none when it has none.
-Held saved_samples(World& w, const Stroke& s, std::vector<Sample>& out, float& step) {
+// The stroke's own packed samples, decoded with their stream, when held here; none when it has none.
+Held saved_samples(World& w, const Stroke& s, std::vector<Sample>& out, packed::State& stream) {
     if (!s.samples || !s.nsamples) return Held::None;
     const auto* d = w.payloads().fetch(s.samples, w.step_number());
     std::vector<Sample> got;
-    if (!d || !unpack_samples(*d, got, step) || got.size() != s.nsamples) return Held::Missing;
+    if (!d || !unpack_samples(*d, got, stream) || got.size() != s.nsamples) return Held::Missing;
     out = std::move(got);
     return Held::Yes;
+}
+
+Held saved_samples(World& w, const Stroke& s, std::vector<Sample>& out, float& step) {
+    packed::State stream;
+    Held held = saved_samples(w, s, out, stream);
+    if (held == Held::Yes) step = stream.step;
+    return held;
 }
 
 // The newest version of the stroke's samples held here; `s` then names that version.
@@ -484,11 +496,8 @@ Id new_stroke(World& w, const Placement& at, Id parent) {
     return id;
 }
 
-} // namespace
-
-Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
-    Id id = new_stroke(w, at, parent);
-    packed::State st = pen_stream(pen);
+// The stroke becomes these samples, kept to the stream's steps, and its whole outline; with none it is destroyed.
+void shape_from(World& w, Id id, const Brush& brush, packed::State st, std::span<const Sample> samples) {
     Shaping sh(brush, st.step);
     std::vector<Sample> kept;
     for (const Sample& p : samples) {
@@ -507,7 +516,110 @@ Id create(World& w, std::span<const Sample> samples, const Brush& brush, const P
     s.nsamples = uint32_t(kept.size());
     w.set(id, s);
     finish(w, id, sh);
+}
+
+// Steps of the searches for where a pen segment is nearest the cut and where it crosses the cut's edge.
+constexpr int kNearestSteps = 48, kEdgeSteps = 32;
+
+double distance_to_segment(Vec2 p, Vec2 a, Vec2 b) {
+    double dx = double(b.x) - a.x, dy = double(b.y) - a.y, len2 = dx * dx + dy * dy;
+    double t = len2 > 0 ? std::clamp(((double(p.x) - a.x) * dx + (double(p.y) - a.y) * dy) / len2, 0.0, 1.0) : 0.0;
+    double ex = double(p.x) - (a.x + t * dx), ey = double(p.y) - (a.y + t * dy);
+    return std::sqrt(ex * ex + ey * ey);
+}
+
+Sample between(const Sample& p, const Sample& q, float t) {
+    auto mix = [t](float a, float b) { return a + (b - a) * t; };
+    return {mix(p.x, q.x), mix(p.y, q.y), mix(p.pressure, q.pressure), mix(p.t, q.t), mix(p.altitude, q.altitude), mix(p.azimuth, q.azimuth), mix(p.roll, q.roll)};
+}
+
+// A capsule around the eraser's path, in the stroke's own space.
+struct Capsule {
+    Vec2 a, b;
+    float radius;
+    double gap(const Sample& s) const { return distance_to_segment({s.x, s.y}, a, b) - radius; }
+    bool holds(const Sample& s) const { return gap(s) < 0; }
+};
+
+// Where along p..q the distance to the capsule is least; it is convex there, so a ternary search finds it.
+float nearest(const Capsule& c, const Sample& p, const Sample& q) {
+    float lo = 0, hi = 1;
+    for (int i = 0; i < kNearestSteps; ++i) {
+        float m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+        if (c.gap(between(p, q, m1)) < c.gap(between(p, q, m2))) hi = m2;
+        else lo = m1;
+    }
+    return (lo + hi) / 2;
+}
+
+// Where between t_out (outside) and t_in (inside) the path crosses the capsule's edge.
+float edge(const Capsule& c, const Sample& p, const Sample& q, float t_out, float t_in) {
+    for (int i = 0; i < kEdgeSteps; ++i) {
+        float m = (t_out + t_in) / 2;
+        (c.holds(between(p, q, m)) ? t_in : t_out) = m;
+    }
+    return t_out;
+}
+
+// The runs of the pen path outside the capsule, each ending where the path crosses its edge; `touched` when any part was inside.
+std::vector<std::vector<Sample>> outside(std::span<const Sample> pts, const Capsule& c, bool& touched) {
+    std::vector<std::vector<Sample>> runs(1);
+    touched = false;
+    auto leave = [&](const Sample& p, const Sample& q, float t_out, float t_in) {
+        runs.back().push_back(between(p, q, edge(c, p, q, t_out, t_in)));
+        runs.emplace_back();
+        touched = true;
+    };
+    auto enter = [&](const Sample& p, const Sample& q, float t_in, float t_out) { runs.back().push_back(between(p, q, edge(c, p, q, t_out, t_in))); };
+    for (size_t i = 0; i < pts.size(); ++i) {
+        bool in = c.holds(pts[i]);
+        if (i > 0) {
+            const Sample &p = pts[i - 1], &q = pts[i];
+            bool was_in = c.holds(p);
+            if (!was_in && in) leave(p, q, 0, 1);
+            else if (was_in && !in) enter(p, q, 0, 1);
+            else if (!was_in && !in) {
+                float t = nearest(c, p, q);
+                if (c.holds(between(p, q, t))) {
+                    leave(p, q, 0, t);
+                    enter(p, q, t, 1);
+                }
+            }
+        }
+        if (!in) runs.back().push_back(pts[i]);
+        else touched = true;
+    }
+    std::erase_if(runs, [](const auto& r) { return r.empty(); });
+    return runs;
+}
+
+} // namespace
+
+Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
+    Id id = new_stroke(w, at, parent);
+    shape_from(w, id, brush, pen_stream(pen), samples);
     return w.alive(id) ? id : Id{};
+}
+
+bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius) {
+    const Stroke* s = w.get<Stroke>(stroke);
+    std::vector<Sample> pts;
+    packed::State stream;
+    if (!s || !s->complete || saved_samples(w, *s, pts, stream) != Held::Yes) return false;
+    bool touched;
+    std::vector<std::vector<Sample>> runs = outside(pts, Capsule{from, to, radius}, touched);
+    if (!touched) return true;
+    Brush brush = s->brush;
+    const Placement* p = w.get<Placement>(stroke);
+    Placement at = p ? *p : Placement{};
+    Id parent = w.parent(stroke);
+    if (runs.empty()) {
+        w.destroy(stroke);
+        return true;
+    }
+    shape_from(w, stroke, brush, stream, runs.front());
+    for (size_t k = 1; k < runs.size(); ++k) shape_from(w, new_stroke(w, at, parent), brush, stream, runs[k]);
+    return true;
 }
 
 Id begin(World& w, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {

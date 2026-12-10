@@ -340,6 +340,25 @@ TEST_CASE("erasers: a partial eraser sends a cut to each stroke's owner, applied
     CHECK(std::any_of(b.sent.begin(), b.sent.end(), [&](auto& s) { return s.first == theirs && s.second == b.w->type<Cut>(); }));
 }
 
+TEST_CASE("erasers: a partial eraser drawn across this iPad's own stroke splits it into the pieces outside its path") {
+    Board b;
+    std::vector<ink::Sample> line;
+    for (int i = 0; i <= 30; ++i) line.push_back({float(i) * 3, 5, 0.5f, float(i) * 1000.f / 240.f});
+    Id made = ink::create(*b.w, line, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    b.tool(false);
+    b.settle();
+    b.drag(1, {45, -10}, {45, 20}, Source::Pencil);
+    b.settle();
+    REQUIRE(count_strokes(*b.w) == 2);
+    CHECK(b.w->alive(made));
+    b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke& s) {
+        std::vector<ink::Sample> got = ink::samples(*b.w, id);
+        CHECK(got.size() == s.nsamples);
+        bool left = got.front().x < 45;
+        for (const ink::Sample& p : got) CHECK((left ? p.x < 45 : p.x > 45));
+    });
+}
+
 TEST_CASE("ink: the Pencil starts a stroke at touch-down; fingers draw only without Pencil-only; a winning gesture deletes it") {
     Board b;
     b.feed(pointer(1, Phase::Down, 10, 10, Source::Pencil));

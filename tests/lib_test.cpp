@@ -140,6 +140,57 @@ TEST_CASE("ink: a finished stroke stores its outline and its samples once") {
     CHECK(b.w->get<Bounds>(s)->max.x > 100);
 }
 
+TEST_CASE("ink: a partial erase reshapes a stroke from its samples into the pieces outside the cut; erased whole it goes, missed it stays") {
+    Board b;
+    std::vector<ink::Sample> straight;
+    for (int i = 0; i <= 100; ++i) straight.push_back({float(i), 0, 0.5f, float(i) * 4});
+    Id s = ink::create(*b.w, straight, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+    REQUIRE(s);
+    auto strokes = [&] {
+        std::vector<Id> out;
+        b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) { out.push_back(id); });
+        return out;
+    };
+    // Each piece is whole and ends at the cut's edge, at `left` and `right` along the line.
+    auto check_pieces = [&](float left, float right) {
+        std::vector<Id> pieces = strokes();
+        REQUIRE(pieces.size() == 2);
+        CHECK(b.w->alive(s));
+        for (Id id : pieces) {
+            const ink::Stroke* st = b.w->get<ink::Stroke>(id);
+            std::vector<ink::Sample> got = ink::samples(*b.w, id);
+            CHECK(st->complete == 1);
+            CHECK(got.size() == st->nsamples);
+            CHECK(ink::outline(*b.w, id).size() == st->noutline);
+            bool before = got.front().x < left;
+            for (const ink::Sample& p : got) CHECK((before ? p.x <= left + 0.01f : p.x >= right - 0.01f));
+            CHECK(std::abs((before ? got.back().x : got.front().x) - (before ? left : right)) < 0.05f);
+        }
+    };
+    SUBCASE("across samples") {
+        REQUIRE(ink::cut(*b.w, s, {50, -20}, {50, 20}, 5));
+        check_pieces(45, 55);
+    }
+    SUBCASE("between two samples") {
+        REQUIRE(ink::cut(*b.w, s, {50.5f, -20}, {50.5f, 20}, 0.2f));
+        check_pieces(50.3f, 50.7f);
+    }
+    SUBCASE("over all of it") {
+        REQUIRE(ink::cut(*b.w, s, {-10, 0}, {110, 0}, 30));
+        CHECK(!b.w->alive(s));
+    }
+    SUBCASE("missing it") {
+        Hash128 outline = b.w->get<ink::Stroke>(s)->outline;
+        REQUIRE(ink::cut(*b.w, s, {50, 50}, {60, 50}, 5));
+        CHECK(strokes().size() == 1);
+        CHECK(b.w->get<ink::Stroke>(s)->outline == outline);
+    }
+    SUBCASE("still being drawn") {
+        Id drawing = ink::begin(*b.w, ink::Brush{}, ink::Pen{}, Placement{}, b.root);
+        CHECK(!ink::cut(*b.w, drawing, {0, -20}, {0, 20}, 5));
+    }
+}
+
 TEST_CASE("bounds: derived bounds go when the element stops carrying a shape; bounds code set on a shapeless element stay") {
     Board b;
     Id s = ink::create(*b.w, pen(60), ink::Brush{}, ink::Pen{}, Placement{}, b.root);

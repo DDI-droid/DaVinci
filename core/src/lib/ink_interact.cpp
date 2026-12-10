@@ -1,6 +1,9 @@
 #include "davinci/lib/ink_interact.hpp"
 
+#include <algorithm>
 #include <deque>
+
+#include "davinci/lib/picking.hpp"
 
 namespace dv::ink_input {
 
@@ -120,6 +123,21 @@ template <class T> Router::TypeGetter type_getter() {
     return [](World& w) { return w.type<T>(); };
 }
 
+// The eraser's radius in the stroke's own space, never dividing by a vanishing scale.
+constexpr float kLeastScale = 1e-6f;
+
+float local_radius(const WorldPlacement& wp, double radius) {
+    return float(radius / std::max({std::abs(wp.scale.x), std::abs(wp.scale.y), kLeastScale}));
+}
+
+// The stroke's owner reshapes it from its pen samples; a cut it cannot apply yet is reported.
+void apply_cut(World& w, Id stroke, const Cut& c) {
+    const WorldPlacement* wp = w.get<WorldPlacement>(stroke);
+    if (!w.has<ink::Stroke>(stroke) || !wp) return;
+    if (!ink::cut(w, stroke, to_local(*wp, c.from), to_local(*wp, c.to), local_radius(*wp, c.radius)))
+        w.report("ink: stroke %llx was not cut: it is still being drawn or its samples are not here", (unsigned long long)stroke.v);
+}
+
 } // namespace
 
 void register_types(World& w) {
@@ -138,6 +156,8 @@ void install(Router& router, Holds& holds, Settings settings) {
     router.recognize("dv.ink", type_getter<Root>(),
                      [brush = settings.brush, estimates](Router&, Handle) { return std::make_unique<InkStroke>(brush, estimates); });
     router.recognize("dv.ink.cut", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<CutEraser>(holds); });
+    World& w = router.world();
+    if (!w.has_observer("dv.ink.cut.apply")) w.on<Cut>("dv.ink.cut.apply", apply_cut);
     router.hook(Hook::Intercept, "dv.ink.settle", [estimates, settle = settings.settle](World& w, const Input& in) {
         if (in.kind != Kind::Settle || !settle) return Flow::Pass;
         if (const Estimates::Pending* p = estimates->find(in.of))

@@ -95,6 +95,10 @@ Id begin(World& w, const Brush& brush, const Pen& pen = {}, const Placement& at 
 void add(World& w, Id stroke, std::span<const Sample> samples);
 void end(World& w, Id stroke);
 
+// A partial erase in the stroke's own space: reshaped from its pen samples into the pieces outside the capsule
+// around from..to, the first keeping its element, or destroyed when nothing is left; false while not finished or its samples are not here.
+bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius);
+
 // The outline to draw: the newest outline payload held, then the unsettled end while drawn. Never reshapes.
 std::vector<Vec2> outline(World& w, Id stroke);
 // The box around the outline held here, never asking a peer; false while the stroke's own outline is not here.
