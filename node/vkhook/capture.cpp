@@ -188,11 +188,11 @@ bool DeviceCapture::capture(VkQueue queue, const VkPresentInfoKHR& info, VkSemap
         g_current.ring = sc.ring.get();
     }
     Ring& ring = *sc.ring;
-    size_t free = 0;
-    while (free < ring.slots.size() && ring.slots[free].state != Slot::State::Free) ++free;
-    if (free == ring.slots.size() || !prepare_commands(ring.slots[free], family->second) || !start_waiter()) return false;
+    size_t next = 0;
+    while (next < ring.slots.size() && ring.slots[next].state != Slot::State::Free) ++next;
+    if (next == ring.slots.size() || !prepare_commands(ring.slots[next], family->second) || !start_waiter()) return false;
 
-    Slot& slot = ring.slots[free];
+    Slot& slot = ring.slots[next];
     if (!record(slot, sc, index, family->second)) return false;
     std::vector<VkPipelineStageFlags> stages(info.waitSemaphoreCount, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -206,7 +206,7 @@ bool DeviceCapture::capture(VkQueue queue, const VkPresentInfoKHR& info, VkSemap
     if (table_.ResetFences(table_.device, 1, &slot.copied) != VK_SUCCESS) return false;
     if (table_.QueueSubmit(queue, 1, &submit, slot.copied) != VK_SUCCESS) return false;
     slot.state = Slot::State::Copying;
-    pending_.push_back({sc.ring, free});
+    pending_.push_back({sc.ring, next});
     wake_.notify_one();
     copied = sc.copied[index];
     return true;

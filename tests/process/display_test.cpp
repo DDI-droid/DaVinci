@@ -114,6 +114,18 @@ TEST_CASE("display: a frame whose buffer holds it is accepted with its fd") {
     CHECK(error.empty());
 }
 
+TEST_CASE("display: a sender that closed reads as closed, even with the node's messages left unread") {
+    for (bool unread : {false, true}) {
+        Pair p;
+        FrameDone done;
+        if (unread) REQUIRE(::send(p.node.get(), &done, sizeof(done), MSG_NOSIGNAL) == ssize_t(sizeof(done)));
+        p.compositor.reset();
+        std::string error;
+        CHECK_FALSE(receive(p.node.get(), &error));
+        CHECK(error == kClosed);
+    }
+}
+
 TEST_CASE("display: forged frames are refused before anything maps them") {
     Fd small = memory(kWidth);
     Fd right = memory(size_t(kWidth) * kBytesPerPixel * kHeight);

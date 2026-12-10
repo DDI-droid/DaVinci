@@ -664,9 +664,17 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     encoder); the first is a plain HID gamepad. Every tree gets its own /dev/input and /run/udev holding only its
     pads, marked as joysticks as Wolf marks them, so libudev and SDL list exactly the tree's pads. Tested on CI with
     real uhid. The node machine needs a udev rule for /dev/uhid and the pads' input nodes (docs/status.md).
+  - The Vulkan hook layer, rewritten (survey section 10; readiness and connections provisional): `node/vkhook`,
+    added to a launch spec by `hook::add`. Dispatch kept; vkCreateDevice is looked up with the owning instance.
+    Each present of the process's current swapchain is copied (or blitted to BGRA8) behind the app's semaphores
+    into a ring of dmabuf images, and a thread per device sends each as `display::Frame` once its fence has
+    signalled, so the node reads hook frames with `display::receive` as it reads the compositor's. Each process
+    opens its own connection by passing a socket pair over the shared channel (`hook::accept`). A full ring skips
+    the capture and a closed connection ends it; the game never waits and never gets SIGPIPE. Tested on CI with a
+    real Vulkan app on lavapipe. Apps that ask for Vulkan 1.0 are not captured.
   - Known limits: an X11 app can read a character's first use on a spare key before Xwayland has its keymap update,
     so that first character may arrive as the key's old symbol.
-  - Next: the Vulkan hook layer, DualSense and Switch kinds, the desired-state component.
+  - Next: DualSense and Switch kinds, the desired-state component.
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
 ### iOS repo

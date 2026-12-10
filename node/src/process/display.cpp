@@ -200,8 +200,10 @@ std::optional<Message> receive(int channel, std::string* error) {
     std::vector<Fd> fds = take_fds(msg);
     std::string why;
     std::optional<Message> m;
-    if (n < 0) why = std::string("cannot read the display channel: ") + std::strerror(failure);
-    else if (n == 0) why = kClosed;
+    // A sender that closes with messages from the node still unread resets the connection instead of ending it.
+    bool closed = n == 0 || (n < 0 && failure == ECONNRESET);
+    if (closed) why = kClosed;
+    else if (n < 0) why = std::string("cannot read the display channel: ") + std::strerror(failure);
     else if (msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) why = "message cut short";
     else if (size_t(n) < sizeof(Header)) why = "message shorter than its header";
     else if (read_as<Header>(packet).size != size_t(n)) why = "message size does not match its header";
