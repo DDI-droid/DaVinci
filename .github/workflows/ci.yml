@@ -22,10 +22,11 @@ jobs:
         run: ./build/tests/dv_tests
       - name: Test on recycled slots
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
+      # Each test prints its name and time as it ends; past the limit doctest names the one still running.
       - name: Agent code
-        run: ./build/tests/agent/dv_agent_tests
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true
       - name: Agent code on recycled slots
-        run: DV_TEST_SLOTS=recycled ./build/tests/agent/dv_agent_tests
+        run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true
 
   # Agent code on arm64, where the world's place and the turn block's ordering meet a weaker memory model.
   agent-arm64:
@@ -42,7 +43,7 @@ jobs:
       - name: Build
         run: cmake --build build --target dv_agent_tests
       - name: Agent code
-        run: ./build/tests/agent/dv_agent_tests
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true
 
   # Agent code, the node and the agent process under the address and undefined-behaviour sanitizers; any finding fails
   # the job. The sanitizers' own crash handlers are off, so a crash a test makes on purpose ends the process as it would.
@@ -69,7 +70,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
           UBSAN_OPTIONS: print_stacktrace=1
-        run: ./build/tests/agent/dv_agent_tests
+        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true
 
   # The turns, the compile thread and the main process's side under the thread sanitizer. Its shadow memory sits where
   # the node puts the world, so the tests put it in the sanitizer's high application range instead.
@@ -98,7 +99,7 @@ jobs:
         env:
           DV_TEST_WORLD_ADDRESS: "7e8000000000"
           TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
-        run: ./build/tests/agent/dv_agent_tests "-tc=turns:*,agent process:*,commands:*"
+        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true "-tc=turns:*,agent process:*,commands:*"
 
   # Real process trees in a cgroup systemd delegates to the runner's user, as built and under the sanitizers.
   process:
