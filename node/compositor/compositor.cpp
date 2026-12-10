@@ -1,5 +1,6 @@
 #include "compositor.hpp"
 
+#include <dirent.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/prctl.h>
@@ -7,7 +8,11 @@
 
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 extern char** environ;
 
@@ -50,6 +55,20 @@ void with(const char* packet, size_t size, Use&& use) {
     if (sane(m)) use(m);
 }
 
+// A process's parent from /proc/PID/stat, after its name in parentheses; 0 when it has gone.
+pid_t parent_of(pid_t pid) {
+    std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    std::getline(stat, line);
+    size_t name_end = line.rfind(')');
+    if (name_end == std::string::npos) return 0;
+    std::istringstream rest(line.substr(name_end + 1));
+    char state = 0;
+    pid_t parent = 0;
+    rest >> state >> parent;
+    return parent;
+}
+
 } // namespace
 
 bool Compositor::start(int width, int height) {
@@ -58,6 +77,7 @@ bool Compositor::start(int width, int height) {
     server_.display = wl_display_create();
     server_.loop = wl_display_get_event_loop(server_.display);
     if (!make_backend() || !make_globals() || !make_seat() || !start_input()) return false;
+    if (!xwayland_.start(server_, compositor_, keyboard_)) return false;
     bind<&Compositor::on_new_output>(new_output_, &backend_->events.new_output, this);
     if (!wlr_backend_start(backend_)) return false;
     wlr_headless_add_output(backend_, unsigned(width), unsigned(height));
@@ -146,7 +166,8 @@ bool Compositor::spawn(char** app, bool outlives_app) {
     const char* socket = wl_display_add_socket_auto(server_.display);
     if (!socket) return false;
     setenv("WAYLAND_DISPLAY", socket, 1);
-    unsetenv("DISPLAY");
+    setenv("DISPLAY", xwayland_.display_name(), 1);
+    setenv("XAUTHORITY", xwayland_.authority().c_str(), 1);
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
     posix_spawn_file_actions_init(&actions);
@@ -174,11 +195,29 @@ void Compositor::on_children_exited() {
             if (errno == ECHILD) wl_display_terminate(server_.display);
             return;
         }
-        if (info.si_pid == 0) return;
+        if (info.si_pid == 0) break;
         if (info.si_pid != app_) continue;
         status_ = info.si_code == CLD_EXITED ? AppStatus{info.si_status, 0} : AppStatus{0, info.si_status};
         if (!outlives_app_) wl_display_terminate(server_.display);
     }
+    if (outlives_app_) end_if_only_xwayland_left();
+}
+
+// As a subreaper the compositor also adopts Xwayland, which ends with the display, so it never keeps the display alive.
+void Compositor::end_if_only_xwayland_left() {
+    pid_t self = getpid(), xwayland = xwayland_.pid();
+    DIR* proc = opendir("/proc");
+    if (!proc) return;
+    bool others = false;
+    while (dirent* entry = readdir(proc)) {
+        pid_t pid = std::atoi(entry->d_name);
+        if (pid > 0 && pid != xwayland && parent_of(pid) == self) {
+            others = true;
+            break;
+        }
+    }
+    closedir(proc);
+    if (!others) wl_display_terminate(server_.display);
 }
 
 void Compositor::on_new_output(wlr_output* output) {
@@ -342,6 +381,7 @@ void Compositor::resize(uint32_t width, uint32_t height) {
     server_.width = int(width);
     server_.height = int(height);
     for (auto& v : views_) wlr_xdg_toplevel_set_size(v->toplevel, server_.width, server_.height);
+    xwayland_.resize();
 }
 
 void Compositor::on_new_toplevel(wlr_xdg_toplevel* toplevel) {
@@ -395,6 +435,7 @@ void Compositor::forget(Popup* popup) {
 Compositor::~Compositor() {
     for (auto& [seq, frame] : in_flight_) wlr_buffer_unlock(frame.buffer);
     if (!server_.display) return;
+    xwayland_.stop();
     wl_display_destroy_clients(server_.display);
     views_.clear();
     popups_.clear();

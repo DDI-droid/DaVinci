@@ -16,10 +16,15 @@ add_executable(dv_test_wayland_client client.cpp ${client_protocol_code})
 target_include_directories(dv_test_wayland_client PRIVATE ${protocol_dir})
 target_link_libraries(dv_test_wayland_client PRIVATE dv_wayland_client)
 
+# An X11 app, which runs through the compositor's Xwayland.
+add_executable(dv_test_x11_client x11_client.cpp)
+target_link_libraries(dv_test_x11_client PRIVATE xcb dv_warnings)
+
 add_executable(dv_compositor_tests ../main.cpp compositor_test.cpp)
 target_link_libraries(dv_compositor_tests PRIVATE dv_process dv_doctest dv_warnings)
 target_compile_definitions(dv_compositor_tests PRIVATE
   DV_PROCESS_LAUNCHER="$<TARGET_FILE:davinci-launch>"
   DV_COMPOSITOR="$<TARGET_FILE:davinci-compositor>"
-  DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>")
-add_dependencies(dv_compositor_tests davinci-compositor dv_test_wayland_client davinci-launch)
+  DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>"
+  DV_TEST_X11_CLIENT="$<TARGET_FILE:dv_test_x11_client>")
+add_dependencies(dv_compositor_tests davinci-compositor dv_test_wayland_client dv_test_x11_client davinci-launch)

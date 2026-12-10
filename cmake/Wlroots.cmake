@@ -2,6 +2,7 @@
 include(ExternalProject)
 find_program(DV_MESON meson REQUIRED)
 find_program(DV_NINJA ninja REQUIRED)
+find_program(DV_PATCH patch REQUIRED)
 
 set(DV_WLROOTS_VERSION 0.20.2)
 set(DV_WLROOTS_URL
@@ -19,6 +20,8 @@ endforeach()
 # Dependencies come from released tarballs pinned by checksum (cmake/wlroots-wraps), never the wraps' latest commits.
 set(DV_WLROOTS_WRAPS ${CMAKE_CURRENT_LIST_DIR}/wlroots-wraps)
 set(DV_WLROOTS_UNUSED_WRAPS libdisplay-info.wrap libliftoff.wrap seatd.wrap)
+# Xwayland asks clients for an Xauthority cookie, as mutter and KWin start it; wlroots has no option for it.
+set(DV_WLROOTS_PATCHES ${CMAKE_CURRENT_LIST_DIR}/wlroots-patches/xwayland-auth.patch)
 
 ExternalProject_Add(wlroots_ext
   URL ${DV_WLROOTS_URL}
@@ -26,6 +29,7 @@ ExternalProject_Add(wlroots_ext
   DOWNLOAD_EXTRACT_TIMESTAMP ON
   PATCH_COMMAND ${CMAKE_COMMAND} -E copy_directory ${DV_WLROOTS_WRAPS} <SOURCE_DIR>/subprojects
     COMMAND ${CMAKE_COMMAND} -E chdir <SOURCE_DIR>/subprojects ${CMAKE_COMMAND} -E rm -f ${DV_WLROOTS_UNUSED_WRAPS}
+    COMMAND ${DV_PATCH} -p1 -d <SOURCE_DIR> -i ${DV_WLROOTS_PATCHES}
   CONFIGURE_COMMAND ${DV_MESON} setup <BINARY_DIR> <SOURCE_DIR>
     --prefix=${DV_WLROOTS_PREFIX} --libdir=lib --buildtype=release --wrap-mode=default -Dwerror=false
     -Dexamples=false -Dbackends=x11 -Drenderers=gles2,vulkan -Dallocators=gbm,udmabuf
