@@ -246,8 +246,14 @@ uint64_t Client::owned_sum(uint32_t b) {
     return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return owner_of(id) == s_.device; });
 }
 
+// The node's changes, then the tags of what this iPad may change, before any system runs.
 void Client::step_begin() {
-    if (!wire_.link) return;
+    if (wire_.link) receive();
+    tags_.note(w_.step_changes(), w_.step_ops());
+    tags_.refresh();
+}
+
+void Client::receive() {
     if (!wire_.link->up() && !wire_.closed) disconnect();
     wire_.link->recv(wire_.in);
     note_unpublished();
@@ -323,6 +329,7 @@ void Client::on_welcome(Reader& r) {
         disconnect();
         return;
     }
+    if (s_.device != device) tags_.mark_all();
     s_.device = device;
     s_.set_next_counter(device, next);
     session_.fresh_run = run != session_.run;
@@ -1544,6 +1551,7 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
 // What this step touched, remembering owners past a delete.
 void Client::note_step(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     unpublished_.clear();
+    tags_.note(changes, ops);
     for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Create) index_.add(lo.op.id);
         mark_dirty(lo.op.id);

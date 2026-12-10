@@ -20,6 +20,7 @@ add_executable(dv_tests
   packs_test.cpp
   review_test.cpp
   save_test.cpp
+  access_test.cpp
   sync_test.cpp
   sync_requests_test.cpp
   session_test.cpp
