@@ -272,8 +272,13 @@ TEST_CASE("Clang CLI: a client that never reads its answers is dropped once they
     Node n(geteuid(), limits);
     n.host->set_session(SessionState{{std::string(size_t(64) << 10, 'x')}, {}});
     int fd = n.connect();
-    std::vector<std::byte> ask = encode(AskRequest{});
-    for (int i = 0; i < 200; ++i) send_raw(fd, uint32_t(Msg::Ask), ask.size(), ask);
+    // Written as the node reads, never blocking: the test is the node too, so a full socket would wait forever.
+    FrameWriter asks;
+    for (int i = 0; i < 200; ++i) asks.add(uint32_t(Msg::Ask), encode(AskRequest{}));
+    REQUIRE(n.step_until([&] {
+        bool open = asks.flush(fd);
+        return !open || asks.empty() || n.cli->clients() == 0;
+    }));
     REQUIRE(n.step_until([&] { return n.cli->clients() == 0; }));
     close(fd);
 }
