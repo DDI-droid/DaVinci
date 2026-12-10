@@ -771,6 +771,7 @@ constexpr int kMinGlyphPixels = 100;
 // Board units between pen samples, and milliseconds.
 constexpr float kInkStep = 1, kSampleMs = 8;
 constexpr int kFarStrokes = 200;
+constexpr uint32_t kImageSide = 16;
 constexpr double kFarX = 1000;
 
 std::vector<char> inter_font() {
@@ -942,20 +943,26 @@ TEST_CASE("scene: an image draws in a segment of its own, over the strokes befor
     if (!d) return;
     Scene s;
     s.use_gpu_scene();
-    const uint8_t texels[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+    // Quadrants of red, green, blue and white, one texel per pixel, so filtering never mixes texels on either backend.
+    const uint8_t quadrants[4][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}};
+    std::vector<uint8_t> texels;
+    for (uint32_t y = 0; y < kImageSide; ++y)
+        for (uint32_t x = 0; x < kImageSide; ++x) {
+            const uint8_t* q = quadrants[(y >= kImageSide / 2 ? 2 : 0) + (x >= kImageSide / 2 ? 1 : 0)];
+            texels.insert(texels.end(), q, q + 4);
+        }
     int length = 0;
-    unsigned char* png = stbi_write_png_to_mem(texels, 2 * 4, 2, 2, 4, &length);
+    unsigned char* png = stbi_write_png_to_mem(texels.data(), int(kImageSide) * 4, int(kImageSide), int(kImageSide), 4, &length);
     REQUIRE(png);
     Placement at;
     at.pos = {16, 16, 0};
-    at.scale = {8, 8, 1};
     stroke(s, {{8, 18}, {56, 18}}, 4, {0, 0, 0, 1});
     image::create(*s.w, png, size_t(length), at, s.lib.root());
     STBIW_FREE(png);
     stroke(s, {{8, 24}, {56, 24}}, 4, {1, 1, 0, 1});
     s.w->step();
     auto working = [&](int texel) {
-        std::vector<std::byte> px = srgb8_to_working(std::span(texels + texel * 4, 4));
+        std::vector<std::byte> px = srgb8_to_working(std::span(quadrants[texel], 4));
         uint16_t h[4];
         std::memcpy(h, px.data(), sizeof(h));
         return Vec4{from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
