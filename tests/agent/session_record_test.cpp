@@ -5,8 +5,11 @@
 
 #include "agent/session_record.hpp"
 #include "davinci/lib/board.hpp"
+#include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
+#include "davinci/sync_client.hpp"
+#include "davinci/sync_server.hpp"
 
 using namespace dv;
 using namespace dv::agent;
@@ -61,6 +64,41 @@ TEST_CASE("session: kept on a node-owned element under the board element, saved 
     w->query<const AgentSession>().each([&](Handle, const AgentSession&) { ++holders; });
     CHECK(holders == 1);
     CHECK(record.read() == SessionState{{"int a = 1;\n"}, {}});
+}
+
+TEST_CASE("session: an iPad is never sent its element, not even that it exists, though the board around it syncs") {
+    sync::Timing timing{60, 2, 2};
+    auto node = World::create(0);
+    board::Library lib(*node);
+    Id root = lib.open();
+    SessionRecord record(*node, root);
+    record.write(SessionState{{"int a = 1;
+"}, {}});
+    Id holder;
+    node->query<const AgentSession>().each([&](Handle h, const AgentSession&) { holder = h.id; });
+    REQUIRE(holder);
+    Id plain = node->create(root);
+    node->set(plain, Placement{});
+
+    sync::Server server(*node, 21, timing);
+    auto pad = World::create(0);
+    sync::Client client(*pad, 211, timing);
+    auto [x, y] = sync::loop_pair();
+    server.attach(std::move(x));
+    client.connect(std::move(y));
+    for (int k = 0; k < 30; ++k) node->step(), pad->step();
+    REQUIRE(pad->alive(plain));
+    CHECK_FALSE(pad->alive(holder));
+
+    // Nor after it changes.
+    record.write(SessionState{{"int a = 1;
+", "int b = 2;
+"}, {7}});
+    for (int k = 0; k < 30; ++k) node->step(), pad->step();
+    CHECK_FALSE(pad->alive(holder));
+    CHECK(record.read() == SessionState{{"int a = 1;
+", "int b = 2;
+"}, {7}});
 }
 
 TEST_CASE("session: a new snippet only appends to the snippets payload, so the old bytes stay its prefix") {

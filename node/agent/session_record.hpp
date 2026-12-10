@@ -15,7 +15,7 @@ struct AgentSession {
 // Reads and writes the board's agent session where the board keeps it.
 class SessionRecord {
 public:
-    SessionRecord(World& w, Id board) : w_(w), board_(board) {}
+    SessionRecord(World& w, Id board);
     // Empty when the board has none yet.
     SessionState read();
     // Makes the session element the first time.
