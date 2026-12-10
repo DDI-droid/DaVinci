@@ -59,12 +59,18 @@ std::string hex(Hash128 h) {
 
 uint32_t divide_up(uint64_t n, uint32_t by) { return uint32_t((n + by - 1) / by); }
 
-uint32_t resolve(const Count& c, uint32_t width, uint32_t height) {
+// What counts are measured from in one rendering of one description.
+struct Measures {
+    uint32_t width = 0, height = 0, instances = 0, segments = 0;
+};
+
+uint32_t resolve(const Count& c, const Measures& m) {
     switch (c.basis) {
     case Basis::Constant: return c.value;
-    case Basis::Instances: return divide_up(1, c.value);
-    case Basis::TargetWidth: return divide_up(width, c.value);
-    case Basis::TargetHeight: return divide_up(height, c.value);
+    case Basis::Instances: return divide_up(m.instances, c.value);
+    case Basis::TargetWidth: return divide_up(m.width, c.value);
+    case Basis::TargetHeight: return divide_up(m.height, c.value);
+    case Basis::Segments: return divide_up(m.segments, c.value);
     }
     return 0;
 }
@@ -102,6 +108,7 @@ struct Renderer::Prepared {
     std::vector<DeviceHandle> pipelines;
     WorldPlacement at;
     Bounds local;
+    uint32_t instances = 0, segments = 0;
 };
 
 DrawKey draw_key(const WorldPlacement& at, Id id, const order::Index& order) { return {at.layer, order.rank(id), id}; }
@@ -442,6 +449,11 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
     case Source::Payload:
         return bind_payload(p, index, r, usage, error);
     case Source::Instances:
+    case Source::Elements:
+    case Source::Order:
+    case Source::Segments:
+    case Source::Counts:
+    case Source::Atlas:
         error = "instances descriptions are drawn by the GPU scene, which is not built yet";
         return false;
     case Source::TextureSource:
@@ -531,7 +543,7 @@ bool Renderer::check_commands(const Prepared& p, uint32_t width, uint32_t height
         }
         for (const Command& c : pass.commands) {
             uint32_t n[3];
-            for (int i = 0; i < 3; ++i) n[i] = resolve(c.count[i], width, height);
+            for (int i = 0; i < 3; ++i) n[i] = resolve(c.count[i], {width, height, p.instances, p.segments});
             if (c.action == Action::Dispatch) {
                 for (int i = 0; i < 3; ++i)
                     if (n[i] > limits.dispatch[i]) return refuse(pass, "dispatches more groups than this device runs");
@@ -654,7 +666,7 @@ void Renderer::record(const Prepared& p, uint32_t width, uint32_t height) {
             call.bindings.push_back(binding_of(s, b));
             call.uses.push_back({call.bindings.back().resource, access_of(call.bindings.back().param->kind)});
         }
-        for (int i = 0; i < 3; ++i) call.counts[i] = resolve(c.count[i], width, height);
+        for (int i = 0; i < 3; ++i) call.counts[i] = resolve(c.count[i], {width, height, p.instances, p.segments});
         if (c.indices != kNone) {
             call.indices = p.bound[c.indices].handle;
             call.uses.push_back({call.indices, Access::Index});

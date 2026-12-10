@@ -10,7 +10,7 @@
 namespace dv::render {
 
 constexpr uint32_t kNone = 0xFFFFFFFFu;
-constexpr uint32_t kDescriptionVersion = 1;
+constexpr uint32_t kDescriptionVersion = 2;
 
 // Limits a decoded description must stay within, so data from a peer cannot exhaust memory.
 constexpr uint32_t kMaxResources = 256;
@@ -40,16 +40,21 @@ enum class Origin : uint8_t {
     World,      // bound from the world each rendering
 };
 
-// What a world resource is bound to.
+// What a world resource is bound to; the scene's sources are for instances descriptions only.
 enum class Source : uint8_t {
-    Target,      // the colour target the element draws into
-    View,        // ViewData of the viewer drawn for
-    Time,        // TimeData of the board
-    Element,     // ElementData of the element (element scope)
-    Component,   // the bytes of the element's component `type` (element scope)
-    Payload,     // the payload in field `field` of the element's component `type`, through payload view `view`
-    Instances,   // one record per element drawn: ElementData, payload ranges, then `instance_data` (instances scope)
+    Target,        // the colour target the element draws into
+    View,          // ViewData of the viewer drawn for
+    Time,          // TimeData of the board
+    Element,       // ElementData of the element (element scope)
+    Component,     // the bytes of the element's component `type` (element scope)
+    Payload,       // field `field` of component `type` through view `view`: the element's, or a segment's own element's
+    Instances,     // the scene's item records, one per quad drawn
     TextureSource, // the element's texture source
+    Elements,      // the scene's element records, ElementData each
+    Order,         // the scene's item indices in draw order
+    Segments,      // the first and end draw-order positions of each segment
+    Counts,        // SceneData: items, segments and elements in the scene
+    Atlas,         // the outline atlas's texels
 };
 
 struct WorldBinding {
@@ -74,9 +79,10 @@ struct Resource {
     Origin origin = Origin::Transient;
     Format format = kWorkingFormat;
     Extent extent;
-    // A buffer holds `bytes` plus `per_instance` bytes for each element drawn.
+    // A buffer holds `bytes`, plus `per_instance` bytes per item and `per_segment` bytes per segment drawn.
     uint64_t bytes = 0;
     uint32_t per_instance = 0;
+    uint32_t per_segment = 0;
     Filter filter = Filter::Linear;
     Address address = Address::Clamp;
     std::vector<std::byte> data;
@@ -102,8 +108,8 @@ struct Pipeline {
 
 enum class Action : uint8_t { Draw, DrawIndexed, Dispatch };
 
-// What a count is measured from: itself, the elements drawn, or the target's width or height in pixels.
-enum class Basis : uint8_t { Constant, Instances, TargetWidth, TargetHeight };
+// What a count is measured from: itself, the items drawn, the target's width or height in pixels, or the segments.
+enum class Basis : uint8_t { Constant, Instances, TargetWidth, TargetHeight, Segments };
 
 // A constant `value`, or its basis divided by `value`, rounded up.
 struct Count {
@@ -113,6 +119,7 @@ struct Count {
     static Count instances(uint32_t per = 1) { return {Basis::Instances, per}; }
     static Count target_width(uint32_t per = 1) { return {Basis::TargetWidth, per}; }
     static Count target_height(uint32_t per = 1) { return {Basis::TargetHeight, per}; }
+    static Count segments(uint32_t per = 1) { return {Basis::Segments, per}; }
 };
 
 // A shader parameter, by name, takes a resource.
@@ -121,8 +128,8 @@ struct Bind {
     uint32_t resource = kNone;
 };
 
-// Draw: count is vertices (or indices), instances. Dispatch: count is groups in x, y, z.
-// With `indirect`, the GPU reads the counts from that buffer at `indirect_offset` instead.
+// Draw counts are vertices (or indices), instances; dispatch counts are groups. `indirect` reads them from a buffer.
+// A per-segment draw runs once per segment, reading its counts that many indirect commands further on.
 struct Command {
     Action action = Action::Draw;
     uint32_t pipeline = kNone;
@@ -131,6 +138,7 @@ struct Command {
     uint32_t indices = kNone;
     uint32_t indirect = kNone;
     uint32_t indirect_offset = 0;
+    bool per_segment = false;
 };
 
 enum class Load : uint8_t { Keep, Clear, Discard };

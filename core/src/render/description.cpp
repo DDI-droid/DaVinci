@@ -19,7 +19,10 @@ bool is_float32(Format f) { return f == Format::RGBA32Float || f == Format::R32F
 
 bool texture_source(Source s) { return s == Source::Target || s == Source::Payload || s == Source::TextureSource; }
 bool buffer_source(Source s) { return s != Source::Target && s != Source::TextureSource; }
-bool element_only(Source s) { return s == Source::Element || s == Source::Component || s == Source::Payload || s == Source::TextureSource; }
+bool element_only(Source s) { return s == Source::Element || s == Source::Component || s == Source::TextureSource; }
+bool scene_only(Source s) {
+    return s == Source::Instances || s == Source::Elements || s == Source::Order || s == Source::Segments || s == Source::Counts || s == Source::Atlas;
+}
 
 std::string named(const char* what, const std::string& name, const char* problem) { return std::string(what) + " '" + name + "': " + problem; }
 
@@ -30,7 +33,7 @@ std::string check_world(const Description& d, const Resource& r) {
     if (r.kind == Kind::Sampler) return named("resource", r.name, "a sampler is not bound from the world");
     if (b.source == Source::Target && r.format != kWorkingFormat) return named("resource", r.name, "the target is in the working format");
     if (d.scope == Scope::Instances && element_only(b.source)) return named("resource", r.name, "an element source in an instances description");
-    if (d.scope == Scope::Element && b.source == Source::Instances) return named("resource", r.name, "instances in an element description");
+    if (d.scope == Scope::Element && scene_only(b.source)) return named("resource", r.name, "instances in an element description");
     if ((b.source == Source::Component || b.source == Source::Payload) && b.type.empty()) return named("resource", r.name, "needs a component type");
     if (b.source == Source::Payload && (b.field.empty() || b.view.empty())) return named("resource", r.name, "a payload needs a field and a view");
     return {};
@@ -57,9 +60,10 @@ std::string check_resource(const Description& d, const Resource& r) {
             if (r.data.empty() || r.data.size() > kMaxConstantBytes) return named("buffer", r.name, "constant data empty or too large");
             return {};
         }
-        if (r.bytes == 0 && r.per_instance == 0) return named("buffer", r.name, "has no size");
-        if (r.bytes > kMaxBufferBytes || r.per_instance > kMaxConstantBytes) return named("buffer", r.name, "too large");
-        if (r.per_instance && d.scope != Scope::Instances) return named("buffer", r.name, "sized per instance outside an instances description");
+        if (r.bytes == 0 && r.per_instance == 0 && r.per_segment == 0) return named("buffer", r.name, "has no size");
+        if (r.bytes > kMaxBufferBytes || r.per_instance > kMaxConstantBytes || r.per_segment > kMaxConstantBytes) return named("buffer", r.name, "too large");
+        if ((r.per_instance || r.per_segment) && d.scope != Scope::Instances)
+            return named("buffer", r.name, "sized per instance outside an instances description");
         return {};
     }
     return named("resource", r.name, "unknown kind");
@@ -85,7 +89,7 @@ std::string check_attachment(const Description& d, const Attachment& a, bool dep
 }
 
 std::string check_count(const Description& d, const Count& c) {
-    if (c.basis == Basis::Instances && d.scope != Scope::Instances) return "a count per instance outside an instances description";
+    if ((c.basis == Basis::Instances || c.basis == Basis::Segments) && d.scope != Scope::Instances) return "a count per instance outside an instances description";
     if (c.basis != Basis::Constant && c.value == 0) return "a count divides by zero";
     return {};
 }
@@ -118,6 +122,7 @@ std::string check_command(const Description& d, const Pass& p, const Command& c,
     if (c.indirect != kNone)
         if (std::string e = check_buffer_ref(d, c.indirect, "the indirect buffer"); !e.empty()) return e;
     if (c.indirect_offset % kIndirectAlign) return named("pass", p.name, "an indirect offset is a multiple of 4");
+    if (c.per_segment && (d.scope != Scope::Instances || dispatch)) return named("pass", p.name, "only an instances description's draws run per segment");
     return {};
 }
 
@@ -169,6 +174,7 @@ void put_resource(Writer& w, const Resource& r) {
     w.put(r.extent.height);
     w.u64(r.bytes);
     w.u32(r.per_instance);
+    w.u32(r.per_segment);
     w.u8(uint8_t(r.filter));
     w.u8(uint8_t(r.address));
     w.bytes(r.data.data(), r.data.size());
@@ -210,6 +216,7 @@ void put_command(Writer& w, const Command& c) {
     w.u32(c.indices);
     w.u32(c.indirect);
     w.u32(c.indirect_offset);
+    w.u8(c.per_segment);
 }
 
 void put_pass(Writer& w, const Pass& p) {
@@ -272,10 +279,11 @@ Resource get_resource(Decoder& d) {
     r.extent.height = d.raw().get<float>();
     r.bytes = d.raw().u64();
     r.per_instance = d.raw().u32();
+    r.per_segment = d.raw().u32();
     r.filter = d.enumeration(Filter::Nearest);
     r.address = d.enumeration(Address::Mirror);
     r.data = d.data();
-    r.world.source = d.enumeration(Source::TextureSource);
+    r.world.source = d.enumeration(Source::Atlas);
     r.world.type = d.str();
     r.world.field = d.str();
     r.world.view = d.str();
@@ -313,12 +321,13 @@ Command get_command(Decoder& d) {
         b.resource = d.raw().u32();
     }
     for (Count& n : c.count) {
-        n.basis = d.enumeration(Basis::TargetHeight);
+        n.basis = d.enumeration(Basis::Segments);
         n.value = d.raw().u32();
     }
     c.indices = d.raw().u32();
     c.indirect = d.raw().u32();
     c.indirect_offset = d.raw().u32();
+    c.per_segment = d.raw().u8() != 0;
     return c;
 }
 

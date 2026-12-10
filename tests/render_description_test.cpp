@@ -247,3 +247,37 @@ TEST_CASE("render description: an indirect offset is a multiple of 4") {
             if (c.indirect == args) c.indirect_offset = 2;
     CHECK(validate(d).find("an indirect offset is a multiple of 4") != std::string::npos);
 }
+
+TEST_CASE("render description: per-segment draws, sizes and counts belong to instances descriptions and survive encoding") {
+    Description d = culled_instances();
+    d.resources[4].bytes = 0;
+    d.resources[4].per_segment = 16;
+    d.resources.push_back(world_resource("atlas", Kind::Buffer, Source::Atlas));
+    d.resources.push_back(world_resource("order", Kind::Buffer, Source::Order));
+    d.passes[1].commands[0].per_segment = true;
+    Command draws;
+    draws.action = Action::Dispatch;
+    draws.pipeline = 0;
+    draws.count[0] = Count::segments(64);
+    d.passes[0].commands.push_back(draws);
+    REQUIRE(validate(d).empty());
+    std::optional<Description> back = decode(encode(d));
+    REQUIRE(back);
+    CHECK(back->resources[4].per_segment == 16);
+    CHECK(back->resources[5].world.source == Source::Atlas);
+    CHECK(back->passes[1].commands[0].per_segment);
+    CHECK(back->passes[0].commands[1].count[0].basis == Basis::Segments);
+
+    Description element = element_quad();
+    element.passes[0].commands[0].per_segment = true;
+    CHECK(validate(element) == "pass 'draw': only an instances description's draws run per segment");
+    Description dispatching = d;
+    dispatching.passes[0].commands[0].per_segment = true;
+    CHECK(validate(dispatching) == "pass 'cull': only an instances description's draws run per segment");
+    element = element_quad();
+    element.passes[0].commands[0].count[1] = Count::segments();
+    CHECK(validate(element) == "a count per instance outside an instances description");
+    element = element_quad();
+    element.resources.push_back(world_resource("atlas", Kind::Buffer, Source::Atlas));
+    CHECK(validate(element) == "resource 'atlas': instances in an element description");
+}
