@@ -30,6 +30,11 @@ struct Refusal {
     std::string reason;
 };
 
+// What the renderer keeps between renderings, on the device and in memory.
+struct RenderStats {
+    size_t pooled = 0, kept = 0, payloads = 0, persistent = 0, descriptions = 0, shaders = 0;
+};
+
 struct RenderResult {
     uint32_t drawn = 0;
     std::vector<Refusal> refused;
@@ -66,6 +71,8 @@ public:
     // The device's handle for an element's persistent resource, once a rendering has made it.
     DeviceHandle persistent(Id element, Hash128 description, std::string_view name) const;
 
+    RenderStats stats() const;
+
 private:
     struct Prepared;
     struct Kept {
@@ -85,12 +92,25 @@ private:
         bool is_texture = false;
         DeviceHandle handle = kNoHandle;
         bool busy = false;
+        uint64_t used = 0;
+    };
+    // Persistent resources live while their element carries the description that declared them.
+    struct PersistentKey {
+        uint64_t element = 0;
+        Hash128 description;
+        std::string name;
+        bool operator<(const PersistentKey& o) const;
+    };
+    struct CachedDescription {
+        std::shared_ptr<const Description> d;
+        uint64_t used = 0;
     };
 
     std::shared_ptr<const Description> description(Hash128 h, std::string& error);
     struct ShaderEntry {
         Shader shader;
         std::vector<std::shared_ptr<const std::vector<std::byte>>> code;
+        uint64_t used = 0;
     };
     const ShaderEntry* shader(Hash128 h, std::string& error);
     std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
@@ -107,8 +127,12 @@ private:
     DeviceHandle zeroed_buffer(const BufferInfo& info);
     DeviceHandle zeroed_texture(const TextureInfo& info);
     DeviceHandle kept(std::map<std::string, Kept>& in, const std::string& key, const std::function<DeviceHandle()>& make);
+    DeviceHandle persistent_resource(const Prepared& p, const std::string& name, const std::function<DeviceHandle()>& make);
     void sweep(std::map<std::string, Kept>& in);
     void sweep_payloads();
+    void sweep_pool();
+    void sweep_sources();
+    void sweep_persistent();
     void clear_target(DeviceHandle target, uint32_t width, uint32_t height);
     uint64_t upload(std::span<const std::byte> bytes);
     bool flush_uploads();
@@ -116,9 +140,10 @@ private:
     World& w_;
     Device& d_;
     uint64_t rendering_ = 0;
-    std::unordered_map<Hash128, std::shared_ptr<const Description>, Hash128Hash> descriptions_;
+    std::unordered_map<Hash128, CachedDescription, Hash128Hash> descriptions_;
     std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;
-    std::map<std::string, Kept> pipelines_, samplers_, constants_, persistent_;
+    std::map<std::string, Kept> pipelines_, samplers_, constants_;
+    std::map<PersistentKey, DeviceHandle> persistent_;
     std::map<std::string, PayloadGpu> payload_data_;
     PayloadViews views_;
     std::vector<Pooled> pool_;

@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 
 namespace dv::render {
 
@@ -54,10 +55,6 @@ std::string hex(Hash128 h) {
     char buf[40];
     std::snprintf(buf, sizeof(buf), "%016llx%016llx", (unsigned long long)h.hi, (unsigned long long)h.lo);
     return buf;
-}
-
-std::string persistent_key(Id element, Hash128 description, std::string_view name) {
-    return std::to_string(element.v) + "/" + hex(description) + "/" + std::string(name);
 }
 
 uint32_t divide_up(uint64_t n, uint32_t by) { return uint32_t((n + by - 1) / by); }
@@ -121,9 +118,14 @@ bool drawn_before(const DrawKey& a, const DrawKey& b) {
 
 Renderer::Renderer(World& w, Device& d) : w_(w), d_(d) {}
 
+bool Renderer::PersistentKey::operator<(const PersistentKey& o) const {
+    return std::tie(element, description.hi, description.lo, name) < std::tie(o.element, o.description.hi, o.description.lo, o.name);
+}
+
 Renderer::~Renderer() {
-    for (auto* m : {&pipelines_, &samplers_, &constants_, &persistent_})
+    for (auto* m : {&pipelines_, &samplers_, &constants_})
         for (auto& [key, k] : *m) d_.destroy(k.handle);
+    for (auto& [key, h] : persistent_) d_.destroy(h);
     for (auto& [key, g] : payload_data_) d_.destroy(g.kept.handle);
     for (const Pooled& p : pool_) d_.destroy(p.handle);
     if (upload_buffer_) d_.destroy(upload_buffer_);
@@ -148,24 +150,33 @@ std::vector<Id> Renderer::visible(const ViewParams& view, uint32_t, uint32_t, co
 }
 
 DeviceHandle Renderer::persistent(Id element, Hash128 description, std::string_view name) const {
-    auto it = persistent_.find(persistent_key(element, description, name));
-    return it == persistent_.end() ? kNoHandle : it->second.handle;
+    auto it = persistent_.find({element.v, description, std::string(name)});
+    return it == persistent_.end() ? kNoHandle : it->second;
+}
+
+RenderStats Renderer::stats() const {
+    return {pool_.size(), pipelines_.size() + samplers_.size() + constants_.size(), payload_data_.size(), persistent_.size(), descriptions_.size(),
+            shaders_.size()};
 }
 
 std::shared_ptr<const Description> Renderer::description(Hash128 h, std::string& error) {
     auto it = descriptions_.find(h);
-    if (it != descriptions_.end()) return it->second;
-    std::optional<Description> d = get(w_, h, &error);
-    if (!d) return nullptr;
-    auto shared = std::make_shared<const Description>(std::move(*d));
-    descriptions_.emplace(h, shared);
-    return shared;
+    if (it == descriptions_.end()) {
+        std::optional<Description> d = get(w_, h, &error);
+        if (!d) return nullptr;
+        it = descriptions_.emplace(h, CachedDescription{std::make_shared<const Description>(std::move(*d)), 0}).first;
+    }
+    it->second.used = rendering_;
+    return it->second.d;
 }
 
 // The shader record and the code this device runs: the SPIR-V module, or each entry point's Metal source.
 const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
     auto it = shaders_.find(h);
-    if (it != shaders_.end()) return &it->second;
+    if (it != shaders_.end()) {
+        it->second.used = rendering_;
+        return &it->second;
+    }
     std::optional<Shader> s = get_shader(w_, h, &error);
     if (!s) return nullptr;
     ShaderEntry entry;
@@ -181,6 +192,7 @@ const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
         entry.code.push_back(w_.payloads().share(code));
     }
     entry.shader = std::move(*s);
+    entry.used = rendering_;
     return &shaders_.emplace(h, std::move(entry)).first->second;
 }
 
@@ -241,6 +253,43 @@ void Renderer::sweep_payloads() {
     }
 }
 
+DeviceHandle Renderer::persistent_resource(const Prepared& p, const std::string& name, const std::function<DeviceHandle()>& make) {
+    PersistentKey key{p.id.v, p.hash, name};
+    auto it = persistent_.find(key);
+    if (it != persistent_.end()) return it->second;
+    DeviceHandle h = make();
+    if (h) persistent_.emplace(std::move(key), h);
+    return h;
+}
+
+void Renderer::sweep_pool() {
+    std::erase_if(pool_, [&](const Pooled& p) {
+        bool idle = !p.busy && rendering_ - p.used > kKeepRenderings;
+        if (idle) d_.destroy(p.handle);
+        return idle;
+    });
+    for (Pooled& p : pool_) p.busy = false;
+}
+
+void Renderer::sweep_sources() {
+    std::erase_if(descriptions_, [&](const auto& e) { return rendering_ - e.second.used > kKeepRenderings; });
+    std::erase_if(shaders_, [&](const auto& e) { return rendering_ - e.second.used > kKeepRenderings; });
+}
+
+// Gone with the element, or with the description it no longer carries; never because it was off screen.
+void Renderer::sweep_persistent() {
+    for (auto it = persistent_.begin(); it != persistent_.end();) {
+        Id id(it->first.element);
+        const RenderDescription* rd = w_.alive(id) ? w_.get<RenderDescription>(id) : nullptr;
+        if (rd && rd->description == it->first.description) {
+            ++it;
+            continue;
+        }
+        d_.destroy(it->second);
+        it = persistent_.erase(it);
+    }
+}
+
 void Renderer::sweep(std::map<std::string, Kept>& in) {
     for (auto it = in.begin(); it != in.end();) {
         if (rendering_ - it->second.used > kKeepRenderings) {
@@ -260,12 +309,14 @@ DeviceHandle Renderer::pooled(const Pooled& want) {
                                     : (p.buffer.bytes == want.buffer.bytes && p.buffer.usage == want.buffer.usage);
         if (!same) continue;
         p.busy = true;
+        p.used = rendering_;
         return p.handle;
     }
     Pooled made = want;
     made.handle = want.is_texture ? d_.create_texture(want.texture) : d_.create_buffer(want.buffer);
     if (!made.handle) return kNoHandle;
     made.busy = true;
+    made.used = rendering_;
     pool_.push_back(made);
     return made.handle;
 }
@@ -433,13 +484,11 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
             });
         } else if (r.kind == Kind::Texture) {
             TextureInfo t{b.width, b.height, r.format, usage[i]};
-            b.handle = r.origin == Origin::Persistent ? kept(persistent_, persistent_key(p.id, p.hash, r.name), [&] { return zeroed_texture(t); })
-                                                      : pooled({{}, t, true});
+            b.handle = r.origin == Origin::Persistent ? persistent_resource(p, r.name, [&] { return zeroed_texture(t); }) : pooled({{}, t, true});
         } else {
             BufferInfo info{std::max<uint64_t>(r.bytes + r.per_instance, kWorldDataAlign), usage[i]};
             b.size = info.bytes;
-            b.handle = r.origin == Origin::Persistent ? kept(persistent_, persistent_key(p.id, p.hash, r.name), [&] { return zeroed_buffer(info); })
-                                                      : pooled({info, {}, false});
+            b.handle = r.origin == Origin::Persistent ? persistent_resource(p, r.name, [&] { return zeroed_buffer(info); }) : pooled({info, {}, false});
         }
         if (!b.handle) {
             error = "the device could not make '" + r.name + "'";
@@ -679,9 +728,11 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     if (!d_.submit(&result.failed)) ready.clear();
     result.drawn = uint32_t(ready.size());
 
-    for (Pooled& p : pool_) p.busy = false;
-    for (auto* m : {&pipelines_, &samplers_, &constants_, &persistent_}) sweep(*m);
+    sweep_pool();
+    for (auto* m : {&pipelines_, &samplers_, &constants_}) sweep(*m);
     sweep_payloads();
+    sweep_sources();
+    sweep_persistent();
     return result;
 }
 

@@ -655,3 +655,92 @@ TEST_CASE("vulkan: counts, indirect ranges and attachment sizes past what the de
     check_pixel(img, 16, 32, kBlue);
     check_clean(*d);
 }
+
+namespace {
+
+// Counts 64 more each rendering that draws its element, in a persistent buffer.
+Hash128 counting(Scene& s) {
+    Description count;
+    Resource counter;
+    counter.name = "counter";
+    counter.origin = Origin::Persistent;
+    counter.bytes = 16;
+    count.resources = {counter};
+    Pipeline p;
+    p.shader = s.shader;
+    p.compute = "count_compute";
+    count.pipelines = {p};
+    Command dispatch;
+    dispatch.action = Action::Dispatch;
+    dispatch.pipeline = 0;
+    dispatch.binds = {{"counter", 0}};
+    dispatch.count[0] = Count::target_width(kSize);
+    Pass pass;
+    pass.name = "count";
+    pass.kind = PassKind::Compute;
+    pass.commands = {dispatch};
+    count.passes = {pass};
+    return put(*s.w, count);
+}
+
+uint32_t counted(VulkanDevice& d, Renderer& r, Id id, Hash128 h) {
+    std::vector<std::byte> out;
+    if (!d.read_buffer(r.persistent(id, h, "counter"), 0, sizeof(uint32_t), out)) return 0;
+    uint32_t n;
+    std::memcpy(&n, out.data(), sizeof(n));
+    return n;
+}
+
+} // namespace
+
+TEST_CASE("vulkan: transients and cached descriptions unused for a while are freed, so a changing target size does not grow the pool") {
+    VulkanDevice* d = device();
+    if (!d) return;
+    constexpr uint32_t kHalf = kSize / 2;
+    Scene s;
+    Resource scratch;
+    scratch.name = "scratch";
+    scratch.kind = Kind::Texture;
+    Id id = s.square({8, 8, 0}, 4, kBlue, 0, put(*s.w, with_scratch(s, scratch)));
+    s.w->step();
+    DeviceHandle full = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
+    DeviceHandle half = d->create_texture({kHalf, kHalf, kWorkingFormat, kUseAttachment});
+    Renderer r(*s.w, *d);
+    for (int i = 0; i < 3; ++i) r.render(unit_view(), full, kSize, kSize);
+    CHECK(r.stats().pooled == 1);
+    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) r.render(unit_view(), half, kHalf, kHalf);
+    CHECK(r.stats().pooled == 1);
+    s.w->destroy(id);
+    s.w->step();
+    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) r.render(unit_view(), half, kHalf, kHalf);
+    RenderStats after = r.stats();
+    CHECK(after.pooled == 0);
+    CHECK(after.descriptions == 0);
+    CHECK(after.shaders == 0);
+    d->destroy(full);
+    d->destroy(half);
+    check_clean(*d);
+}
+
+TEST_CASE("vulkan: persistent state lives as long as its element carries the description, however long it is off screen") {
+    VulkanDevice* d = device();
+    if (!d) return;
+    Scene s;
+    Hash128 h = counting(s);
+    Id id = s.square({16, 16, 0}, 8, kClear, 0, h);
+    s.w->step();
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
+    Renderer r(*s.w, *d);
+    ViewParams away = unit_view();
+    away.camera = {1e6, 1e6, 0};
+    for (int i = 0; i < 2; ++i) r.render(unit_view(), target, kSize, kSize);
+    for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) r.render(away, target, kSize, kSize);
+    r.render(unit_view(), target, kSize, kSize);
+    CHECK(counted(*d, r, id, h) == 3 * kSize);
+    s.w->destroy(id);
+    s.w->step();
+    r.render(unit_view(), target, kSize, kSize);
+    CHECK(r.stats().persistent == 0);
+    d->destroy(target);
+    check_clean(*d);
+}
