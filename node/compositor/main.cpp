@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "compositor.hpp"
 #include "davinci/process/display.hpp"
@@ -51,11 +52,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: davinci-compositor [--size WxH] [--outlives-app] -- APP [ARGS...]\n");
         return kUsageExit;
     }
+    std::vector<int> channels = dv::compositor::take_app_channels();
     wlr_log_init(WLR_ERROR, nullptr);
     AppStatus status;
     {
         dv::compositor::Compositor c;
-        if (!c.start(width, height) || !c.spawn(argv + app + 1, outlives_app)) {
+        if (!c.start(width, height) || !c.spawn(argv + app + 1, outlives_app, channels)) {
             std::fprintf(stderr, "davinci-compositor: cannot start\n");
             return kStartFailedExit;
         }

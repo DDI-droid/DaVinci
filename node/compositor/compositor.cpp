@@ -1,11 +1,13 @@
 #include "compositor.hpp"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -158,8 +160,48 @@ bool Compositor::watch_signals() {
            wl_event_loop_add_signal(server_.loop, SIGCHLD, children, this);
 }
 
-// The app starts with default signals and nothing but stdin, stdout and stderr.
-bool Compositor::spawn(char** app, bool outlives_app) {
+namespace {
+
+// The fds this process holds past stdio.
+std::vector<int> open_fds() {
+    std::vector<int> fds;
+    DIR* d = opendir("/proc/self/fd");
+    if (!d) return fds;
+    int own = dirfd(d);
+    while (dirent* e = readdir(d)) {
+        int fd = std::atoi(e->d_name);
+        if (fd >= kFirstUnusedFd && fd != own) fds.push_back(fd);
+    }
+    closedir(d);
+    std::sort(fds.begin(), fds.end());
+    return fds;
+}
+
+// File actions that leave the app its channels, at their numbers with close-on-exec cleared, and close the rest.
+int pass_only(posix_spawn_file_actions_t& actions, const std::vector<int>& channels) {
+    int first_closed = channels.empty() ? kFirstUnusedFd : channels.back() + 1;
+    int rc = 0;
+    for (int fd = kFirstUnusedFd; rc == 0 && fd < first_closed; ++fd) {
+        if (std::binary_search(channels.begin(), channels.end(), fd)) rc = posix_spawn_file_actions_adddup2(&actions, fd, fd);
+        else if (fcntl(fd, F_GETFD) >= 0) rc = posix_spawn_file_actions_addclose(&actions, fd);
+    }
+    return rc == 0 ? posix_spawn_file_actions_addclosefrom_np(&actions, first_closed) : rc;
+}
+
+} // namespace
+
+std::vector<int> take_app_channels() {
+    const char* display_fd = std::getenv(display::kChannelEnv);
+    int own = display_fd ? std::atoi(display_fd) : -1;
+    std::vector<int> channels;
+    for (int fd : open_fds()) {
+        if (fd != own && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) channels.push_back(fd);
+    }
+    return channels;
+}
+
+// The app starts with default signals and nothing but stdin, stdout, stderr and its channels.
+bool Compositor::spawn(char** app, bool outlives_app, const std::vector<int>& channels) {
     outlives_app_ = outlives_app;
     // As a subreaper the compositor adopts what a launcher leaves behind, and keeps the display while any of it runs.
     if (outlives_app && prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) return false;
@@ -177,7 +219,7 @@ bool Compositor::spawn(char** app, bool outlives_app) {
     sigfillset(&all);
     sigdelset(&all, SIGKILL);
     sigdelset(&all, SIGSTOP);
-    int rc = posix_spawn_file_actions_addclosefrom_np(&actions, kFirstUnusedFd);
+    int rc = pass_only(actions, channels);
     if (rc == 0) rc = posix_spawnattr_setsigmask(&attr, &none);
     if (rc == 0) rc = posix_spawnattr_setsigdefault(&attr, &all);
     if (rc == 0) rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
