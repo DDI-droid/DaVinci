@@ -16,6 +16,8 @@
 #include <optional>
 #include <thread>
 
+#include "davinci/bytes.hpp"
+
 namespace dv::save {
 
 namespace {
@@ -193,8 +195,65 @@ std::vector<std::byte> encode_snapshot(const Store& s, uint64_t board, uint64_t 
     return std::move(out.buf());
 }
 
-bool write_snapshot(const std::string& dir, uint64_t step, const std::vector<std::byte>& bytes) {
-    return write_file(snap_path(dir, step), bytes.data(), bytes.size());
+constexpr uint32_t kRefsMagic = 0x52535644;
+constexpr size_t kRefsHeader = sizeof(uint32_t) + sizeof(uint64_t), kRefBytes = sizeof(Hash128), kCrcBytes = sizeof(uint32_t);
+
+// For each snapshot and closed journal, the payloads it names, so collection need not read the history.
+constexpr const char* kRefsDir = "/refs";
+
+std::string refs_path(const std::string& source) {
+    size_t slash = source.rfind('/');
+    return source.substr(0, slash) + kRefsDir + source.substr(slash);
+}
+
+// Written whole and checksummed; a list that is missing or fails its check is never trusted.
+bool write_refs(const std::string& source, std::vector<Hash128> hashes) {
+    std::sort(hashes.begin(), hashes.end(), [](Hash128 a, Hash128 b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); });
+    hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
+    Writer w;
+    w.u32(kRefsMagic);
+    w.u64(hashes.size());
+    for (Hash128 h : hashes) {
+        w.u64(h.lo);
+        w.u64(h.hi);
+    }
+    w.u32(crc32c(w.buf().data(), w.size()));
+    return write_file(refs_path(source), w.buf().data(), w.size());
+}
+
+template <class F> bool read_refs(const std::string& source, F&& add) {
+    std::vector<std::byte> b;
+    if (!read_file(refs_path(source), b) || b.size() < kRefsHeader + kCrcBytes) return false;
+    uint32_t magic, crc;
+    uint64_t n;
+    std::memcpy(&magic, b.data(), sizeof(magic));
+    std::memcpy(&n, b.data() + sizeof(magic), sizeof(n));
+    std::memcpy(&crc, b.data() + b.size() - kCrcBytes, kCrcBytes);
+    if (magic != kRefsMagic || n > (b.size() - kRefsHeader - kCrcBytes) / kRefBytes || kRefsHeader + n * kRefBytes + kCrcBytes != b.size() ||
+        crc32c(b.data(), b.size() - kCrcBytes) != crc)
+        return false;
+    for (uint64_t i = 0; i < n; ++i) {
+        Hash128 h;
+        std::memcpy(&h.lo, b.data() + kRefsHeader + i * kRefBytes, sizeof(h.lo));
+        std::memcpy(&h.hi, b.data() + kRefsHeader + i * kRefBytes + sizeof(h.lo), sizeof(h.hi));
+        add(h);
+    }
+    return true;
+}
+
+// A snapshot or journal goes with its list.
+void remove_with_refs(const std::string& source) {
+    ::unlink(refs_path(source).c_str());
+    ::unlink(source.c_str());
+}
+
+// The list follows the snapshot, and an older list at the same step goes first, so a list never outlives what it describes.
+bool write_snapshot(const std::string& dir, uint64_t step, const std::vector<std::byte>& bytes, const std::vector<Hash128>& refs) {
+    std::string path = snap_path(dir, step);
+    ::unlink(refs_path(path).c_str());
+    if (!write_file(path, bytes.data(), bytes.size())) return false;
+    write_refs(path, refs);
+    return true;
 }
 
 bool parse_record(Reader& r, Record& rec) {
@@ -459,10 +518,25 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
 }
 
 // Hashes the kept snapshots and journals name; nothing if any is unreadable.
-std::optional<std::unordered_set<Hash128, Hash128Hash>> referenced_payloads(const std::string& dir, uint64_t cut_start, size_t cut_len) {
-    std::unordered_set<Hash128, Hash128Hash> marked;
+using Marked = std::unordered_set<Hash128, Hash128Hash>;
+
+// From the lists alone, when every snapshot and closed journal kept has one that reads.
+bool listed_payloads(const std::string& dir, const std::vector<uint64_t>& snaps, uint64_t cut_start, Marked& marked) {
+    auto add = [&](Hash128 h) { marked.insert(h); };
+    for (uint64_t step : snaps)
+        if (!read_refs(snap_path(dir, step), add)) return false;
+    for (uint64_t start : journals_in(dir))
+        if (start >= snaps.front() && start < cut_start && !read_refs(journal_path(dir, start), add)) return false;
+    return true;
+}
+
+// What the kept history names; the open journal's names come from the writer when it holds them all (open_listed).
+std::optional<Marked> referenced_payloads(const std::string& dir, uint64_t cut_start, size_t cut_len, bool open_listed) {
+    Marked marked;
     std::vector<uint64_t> snaps = snapshots_in(dir);
     if (snaps.empty()) return std::nullopt;
+    if (open_listed && listed_payloads(dir, snaps, cut_start, marked)) return marked;
+    marked.clear();
     std::vector<std::vector<FieldDesc>> hash_fields;
     auto add_type = [&](TypeId id, const TypeDesc& d) {
         if (id >= hash_fields.size()) hash_fields.resize(size_t(id) + 1);
@@ -544,6 +618,12 @@ struct Saver::Disk {
     std::deque<Job> held;
     // Payloads asked of the step thread again, and ones it no longer holds; writer thread only.
     SteadySet<Hash128, Hash128Hash> asked, lost;
+    using RefSet = SteadySet<Hash128, Hash128Hash>;
+    // Under m, changed by the writer only: what the open journal's records name, and whether that is all of it.
+    std::unique_ptr<RefSet> journal_refs = std::make_unique<RefSet>();
+    bool journal_listed = false;
+    // Names of journals closed while a collection runs, kept until it ends; under m.
+    std::vector<std::unique_ptr<RefSet>> rotated_refs;
     std::vector<std::string> reports;
     std::thread writer, compactor;
     // Told the step of each record once it is on disk.
@@ -589,15 +669,37 @@ struct Saver::Disk {
         work.notify_all();
     }
 
+    // Made durable and closed; its list is written once it names every record.
+    void close_journal() {
+        if (journal < 0) return;
+        if (fsync(journal) != 0) fail("cannot flush the journal", errno);
+        ::close(journal);
+        journal = -1;
+        if (journal_listed && !halted()) write_refs(journal_path(dir, journal_start), names(*journal_refs));
+    }
+
+    static std::vector<Hash128> names(const RefSet& set) {
+        std::vector<Hash128> out;
+        out.reserve(set.size());
+        set.for_each([&](Hash128 h) { out.push_back(h); });
+        return out;
+    }
+
+    // The names a journal carried on from before had, from its list, which then goes since the journal grows.
+    std::unique_ptr<RefSet> carried_names(const std::string& path, bool carried, bool& listed) {
+        auto set = std::make_unique<RefSet>();
+        listed = !carried || read_refs(path, [&](Hash128 h) { set->insert(h); });
+        ::unlink(refs_path(path).c_str());
+        return set;
+    }
+
     // An existing journal is cut back to its last whole record before anything is appended.
     bool open_journal(uint64_t step) {
-        if (journal >= 0) {
-            fsync(journal);
-            ::close(journal);
-            journal = -1;
-        }
+        close_journal();
         std::string path = journal_path(dir, step);
         size_t keep = access(path.c_str(), F_OK) == 0 ? journal_valid_length(path) : 0;
+        bool listed;
+        std::unique_ptr<RefSet> refs = carried_names(path, keep > 0, listed);
         journal = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, kFileMode);
         if (journal < 0 || ftruncate(journal, off_t(keep)) != 0 || lseek(journal, off_t(keep), SEEK_SET) < 0) {
             fail("cannot open " + path, errno);
@@ -619,6 +721,10 @@ struct Saver::Disk {
         std::lock_guard<std::mutex> g(m);
         journal_start = step;
         journal_len = keep;
+        journal_listed = listed;
+        // A collection under way still keeps what the closed journal named; otherwise its names are freed off the lock.
+        if (collecting) rotated_refs.push_back(std::move(journal_refs));
+        std::swap(journal_refs, refs);
         return true;
     }
 
@@ -714,6 +820,7 @@ struct Saver::Disk {
             std::lock_guard<std::mutex> g(m);
             journal_len += sizeof(len) + j.bytes.size();
             inflight.clear();
+            insert_all(*journal_refs, j.refs);
             for (Hash128 h : j.refs) unrecorded.erase(h);
         }
         if (marked) mark = now;
@@ -750,16 +857,18 @@ struct Saver::Disk {
         return !held.empty() && !stopped;
     }
 
-    // Payloads written but not yet named, or named by records written while collecting, are kept.
+    // Payloads written but not yet named, named by the open journal, or by records written while collecting, are kept.
     bool protected_payload(Hash128 h) {
         std::lock_guard<std::mutex> g(m);
-        return recent.count(h) || unrecorded.count(h);
+        return recent.count(h) || unrecorded.count(h) || journal_refs->count(h) ||
+               std::any_of(rotated_refs.begin(), rotated_refs.end(), [&](const auto& r) { return r->count(h) != 0; });
     }
 
     // Rewrites packs of payloads nothing on disk names; records written meanwhile protect theirs.
     void collect() {
         uint64_t cut_start;
         size_t cut_len;
+        bool open_listed;
         {
             std::lock_guard<std::mutex> g(m);
             collecting = true;
@@ -767,8 +876,9 @@ struct Saver::Disk {
             insert_all(recent, inflight);
             cut_start = journal_start;
             cut_len = journal_len;
+            open_listed = journal_listed;
         }
-        if (auto marked = referenced_payloads(dir, cut_start, cut_len)) {
+        if (auto marked = referenced_payloads(dir, cut_start, cut_len, open_listed)) {
             auto keep = [&](Hash128 h) { return marked->count(h) || protected_payload(h); };
             Packs::Collected c = packs->collect(keep, [&](const std::vector<Hash128>& dropped, const std::function<void()>& swap) {
                 {
@@ -782,9 +892,11 @@ struct Saver::Disk {
             if (c.error) fail("cannot collect payloads", c.error);
             if (!c.damaged.empty()) set_aside(c);
         }
+        std::vector<std::unique_ptr<RefSet>> rotated;
         std::lock_guard<std::mutex> g(m);
         collecting = false;
         recent.clear();
+        rotated.swap(rotated_refs);
     }
 
     // Tells the step thread what was dropped a slice at a time, so it never waits on one long hold.
@@ -817,6 +929,7 @@ struct Saver::Disk {
             std::lock_guard<std::mutex> g(m);
             recent.settle(kSettleBuckets);
             unrecorded.settle(kSettleBuckets);
+            journal_refs->settle(kSettleBuckets);
             done += batch.size();
             idle.notify_all();
         }
@@ -836,16 +949,16 @@ struct Saver::Disk {
             }
             Loaded l = load_until(dir, step, [] { return World::create(0); });
             std::vector<Hash128> refs;
-            if (l.world && l.step == step && !write_snapshot(dir, step, encode_snapshot(l.world->store(), board, step, nullptr, refs))) {
+            if (l.world && l.step == step && !write_snapshot(dir, step, encode_snapshot(l.world->store(), board, step, nullptr, refs), refs)) {
                 fail("cannot write a snapshot", errno);
             } else if (l.world && l.step == step) {
                 std::vector<uint64_t> snaps = snapshots_in(dir);
                 while (snaps.size() > size_t(cfg.keep_snapshots) + 1) {
-                    ::unlink(snap_path(dir, snaps.front()).c_str());
+                    remove_with_refs(snap_path(dir, snaps.front()));
                     snaps.erase(snaps.begin());
                 }
                 for (uint64_t start : journals_in(dir))
-                    if (start < snaps.front()) ::unlink(journal_path(dir, start).c_str());
+                    if (start < snaps.front()) remove_with_refs(journal_path(dir, start));
                 l.world.reset();
                 collect();
             }
@@ -860,6 +973,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     : w_(w), dir_(std::move(dir)), board_(board_id), cfg_(config), disk_(std::make_unique<Disk>()) {
     make_dir(dir_);
     make_dir(dir_ + "/payloads");
+    make_dir(dir_ + kRefsDir);
     if (!w_.follows_registry()) w_.component<NotSaved>(Storage::Sparse, kTypeNoSave);
     bind_types();
     Store& s = w_.store();
@@ -904,7 +1018,7 @@ void Saver::continue_history(bool crashed, bool damaged) {
     Store& s = w_.store();
     // Journals that start after this world's step belong to a history it never reached, such as one past a gap.
     for (uint64_t start : journals_in(dir_))
-        if (start > s.step) ::unlink(journal_path(dir_, start).c_str());
+        if (start > s.step) remove_with_refs(journal_path(dir_, start));
     // A history not reaching this step exactly, or with damaged payloads, starts again from a snapshot.
     if (crashed || damaged || snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
         types_written_ = s.type_count();
@@ -919,7 +1033,7 @@ void Saver::continue_history(bool crashed, bool damaged) {
         disk_->enqueued = disk_->done = 0;
         if (!disk_->halted() && !disk_->packs->sync()) disk_->fail("cannot flush the payload packs", disk_->packs->error);
         if (disk_->halted()) return;
-        if (!write_snapshot(dir_, s.step, snapshot)) return disk_->fail("cannot write a snapshot", errno);
+        if (!write_snapshot(dir_, s.step, snapshot, refs)) return disk_->fail("cannot write a snapshot", errno);
     }
     for (uint64_t start : journals_in(dir_)) {
         std::string path = journal_path(dir_, start);
@@ -941,10 +1055,7 @@ Saver::~Saver() {
     }
     disk_->writer.join();
     disk_->compactor.join();
-    if (disk_->journal >= 0) {
-        fsync(disk_->journal);
-        ::close(disk_->journal);
-    }
+    disk_->close_journal();
     if (!disk_->halted()) write_file(clean_path(dir_), nullptr, 0);
     if (disk_->lock >= 0) ::close(disk_->lock);
     w_.set_durable_step(~uint64_t(0));

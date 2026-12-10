@@ -387,40 +387,46 @@ TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on
     CHECK(records == 12);
 }
 
-TEST_CASE("save: payload collection deletes nothing while a kept journal cannot be read in full") {
+TEST_CASE("save: collection reads what each snapshot and closed journal names from its list; without one, a kept journal that cannot be read in full stops it") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);
     const char text[] = "nobody refers to this";
     Hash128 orphan = content_hash(text, sizeof(text));
     save::Config cfg{5, 3, 1};
     cfg.packs.pack_bytes = 1;
-    {
-        save::Saver saver(*w, dir.path, 8, cfg);
-        Id e = w->create();
-        for (int i = 0; i < 12; ++i) {
-            w->set(e, t::Pos{float(i), 1});
-            w->step();
-        }
-        saver.flush();
-        std::string oldest = dir.path + "/journal-00000000000000000000.dvj";
-        REQUIRE(std::filesystem::exists(oldest));
-        {
-            std::FILE* f = std::fopen(oldest.c_str(), "r+b");
-            uint32_t junk = 0;
-            std::fwrite(&junk, 4, 1, f);
-            std::fclose(f);
-        }
-        auto packs = save::Packs::open(dir.path);
-        REQUIRE(packs->append(orphan, std::as_bytes(std::span(text))));
-        REQUIRE(packs->sync());
-        for (int i = 0; i < 6; ++i) {
-            w->set(e, t::Pos{float(20 + i), 1});
-            w->step();
-        }
-        saver.flush();
-        CHECK(count_files(dir.path, "snap-") == 4);
-        CHECK(packs->has(orphan));
+    save::Saver saver(*w, dir.path, 8, cfg);
+    Id e = w->create();
+    for (int i = 0; i < 12; ++i) {
+        w->set(e, t::Pos{float(i), 1});
+        w->step();
     }
+    saver.flush();
+    std::string oldest = "journal-00000000000000000000.dvj";
+    REQUIRE(std::filesystem::exists(dir.path + "/" + oldest));
+    CHECK(std::filesystem::exists(dir.path + "/refs/" + oldest));
+    CHECK(std::filesystem::exists(dir.path + "/refs/snap-00000000000000000005.dvs"));
+    {
+        std::FILE* f = std::fopen((dir.path + "/" + oldest).c_str(), "r+b");
+        uint32_t junk = 0;
+        std::fwrite(&junk, 4, 1, f);
+        std::fclose(f);
+    }
+    bool listed = true;
+    SUBCASE("with its list") {}
+    SUBCASE("without its list") {
+        std::filesystem::remove(dir.path + "/refs/" + oldest);
+        listed = false;
+    }
+    auto packs = save::Packs::open(dir.path);
+    REQUIRE(packs->append(orphan, std::as_bytes(std::span(text))));
+    REQUIRE(packs->sync());
+    for (int i = 0; i < 6; ++i) {
+        w->set(e, t::Pos{float(20 + i), 1});
+        w->step();
+    }
+    saver.flush();
+    CHECK(count_files(dir.path, "snap-") == 4);
+    CHECK(packs->has(orphan) != listed);
 }
 
 TEST_CASE("ink: a stroke being drawn when its device stopped is finished from its saved samples on load") {
