@@ -113,6 +113,7 @@ Description scene_description(Hash128 shader, std::vector<std::string> kinds) {
     Resource sampler;
     sampler.name = "image_sampler";
     sampler.kind = Kind::Sampler;
+    sampler.origin = Origin::Constant;
     d.resources = {from_world("target", Kind::Texture, Source::Target),
                    from_world("view", Kind::Buffer, Source::View),
                    from_world("counts", Kind::Buffer, Source::Counts),

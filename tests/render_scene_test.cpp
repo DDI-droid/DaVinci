@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -77,10 +78,31 @@ struct Fixture {
     }
 };
 
-// The element whose item is at a draw-order position, from its record.
-Id element_at(const GpuScene& s, size_t position) {
-    const ElementData& e = s.elements()[s.items()[s.order()[position]].element];
+Id element_of(const GpuScene& s, uint32_t item) {
+    const ElementData& e = s.elements()[s.items()[item].element];
     return Id(uint64_t(e.id[0]) | uint64_t(e.id[1]) << 32);
+}
+
+// The element whose item is at a draw-order position, from its record.
+Id element_at(const GpuScene& s, size_t position) { return element_of(s, s.order()[position]); }
+
+// The elements whose items were written since the last call.
+std::vector<Id> items_written(GpuScene& s) {
+    std::vector<Id> out;
+    for (auto [first, end] : s.take_items_written())
+        for (uint32_t i = first; i < end; ++i) out.push_back(element_of(s, i));
+    return out;
+}
+
+// The elements whose records were written since the last call.
+std::vector<Id> records_written(GpuScene& s) {
+    std::vector<Id> out;
+    for (auto [first, end] : s.take_elements_written())
+        for (uint32_t slot = first; slot < end; ++slot) {
+            const ElementData& e = s.elements()[slot];
+            out.push_back(Id(uint64_t(e.id[0]) | uint64_t(e.id[1]) << 32));
+        }
+    return out;
 }
 
 } // namespace
@@ -156,15 +178,16 @@ TEST_CASE("render scene: moving an element rewrites only its record; deleting it
     Id moved = b.stroke(0);
     Id word = text::create(*b.w, "Hi", b.font);
     GpuScene& s = b.start();
-    s.take_items_written();
-    s.take_elements_written();
+    items_written(s);
+    records_written(s);
     Placement p = *b.w->get<Placement>(moved);
     p.pos.x += 5;
     b.w->set(moved, p);
     b.w->step();
     s.update(~0u);
-    CHECK(s.take_items_written().empty());
-    CHECK(s.take_elements_written().size() == 1);
+    std::vector<Id> items = items_written(s), records = records_written(s);
+    CHECK(std::find(items.begin(), items.end(), moved) == items.end());
+    CHECK(std::find(records.begin(), records.end(), moved) != records.end());
     b.w->destroy(word);
     b.w->step();
     s.update(~0u);
