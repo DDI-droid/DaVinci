@@ -222,7 +222,7 @@ jobs:
       - name: Metal source for the test shaders, both ways
         if: matrix.vector_width == '256'
         run: |
-          for f in shaders/test/*.slang shaders/scene.slang; do
+          for f in shaders/test/*.slang shaders/scene.slang shaders/scene_cull.slang; do
             ./build/node/dv-shaderc "$f" msl/spirv-cross -I shaders -I third_party/harfbuzz/src
             name=$(basename "$f" .slang)
             mkdir -p msl/slang-direct

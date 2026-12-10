@@ -1,5 +1,7 @@
 #include "slang_compiler.hpp"
 
+#include <algorithm>
+
 #include <slang-com-ptr.h>
 #include <slang.h>
 #include <spirv_msl.hpp>
@@ -87,6 +89,20 @@ std::string assign_metal_indices(Shader& s) {
     if (textures > kMetalTextures) return over(textures, kMetalTextures, "textures");
     if (samplers > kMetalSamplers) return over(samplers, kMetalSamplers, "samplers");
     return {};
+}
+
+// Whether the module holds workgroup (groupshared) memory, which SPIRV-Cross declares in every entry point it emits.
+bool has_workgroup_memory(const std::vector<uint32_t>& words) {
+    constexpr size_t kHeaderWords = 5, kWordCountShift = 16, kOpcodeMask = 0xFFFF, kVariableStorage = 3;
+    for (size_t i = kHeaderWords; i < words.size();) {
+        uint32_t count = words[i] >> kWordCountShift, op = words[i] & kOpcodeMask;
+        if (count == 0) break;
+        if (op == uint32_t(spv::OpVariable) && count > kVariableStorage && i + kVariableStorage < words.size() &&
+            words[i + kVariableStorage] == uint32_t(spv::StorageClassWorkgroup))
+            return true;
+        i += count;
+    }
+    return false;
 }
 
 // Resources SPIRV-Cross adds behind the record's back, which the iPad would never bind.
@@ -288,6 +304,9 @@ std::optional<Compiled> SlangCompiler::compile(const std::string& name, const st
     out.spirv.assign(bytes, bytes + code->getBufferSize());
     std::vector<uint32_t> words(out.spirv.size() / sizeof(uint32_t));
     std::memcpy(words.data(), out.spirv.data(), words.size() * sizeof(uint32_t));
+    bool draws = std::any_of(out.shader.entries.begin(), out.shader.entries.end(), [](const EntryPoint& e) { return e.stage != Stage::Compute; });
+    if (draws && has_workgroup_memory(words))
+        return fail(name + " has groupshared memory and draw entry points; Metal refuses it in a draw, so the compute entry points go in a shader of their own");
     for (const EntryPoint& e : out.shader.entries) {
         out.msl.emplace_back();
         if (!to_msl(words, out.shader, e, out.msl.back(), error)) return std::nullopt;

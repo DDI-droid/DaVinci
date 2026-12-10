@@ -182,3 +182,18 @@ TEST_CASE("shader compiler: a buffer element's fields are recorded where its lay
     CHECK(plain->fields.empty());
     CHECK(plain->element == 16);
 }
+
+TEST_CASE("shader compiler: groupshared memory next to draw entry points is refused, as Metal would refuse the draws") {
+    CHECK(refusal(R"(
+        groupshared uint sums[64];
+        RWStructuredBuffer<uint> total;
+        [shader("compute")] [numthreads(64, 1, 1)]
+        void add(uint3 id : SV_GroupThreadID) {
+            sums[id.x] = id.x;
+            GroupMemoryBarrierWithGroupSync();
+            if (id.x == 0) total[0] = sums[63];
+        }
+        [shader("vertex")]
+        float4 corner(uint v : SV_VertexID) : SV_Position { return float4(float(v), 0.0, 0.0, 1.0); }
+    )").find("has groupshared memory and draw entry points") != std::string::npos);
+}

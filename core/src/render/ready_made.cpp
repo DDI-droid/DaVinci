@@ -1,4 +1,4 @@
-// The library's kinds in the GPU scene, and the description that draws it through shaders/scene.slang.
+// The library's kinds in the GPU scene, and the description that culls and draws it.
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
@@ -11,7 +11,7 @@ namespace dv::render {
 
 namespace {
 
-// Items one workgroup culls and compacts, segments one workgroup writes draws for, and a quad's strip; scene.slang matches.
+// Items one workgroup culls and compacts, segments one workgroup writes draws for, and a quad's strip; the shaders match.
 constexpr uint32_t kSceneGroup = 256, kSegmentGroup = 64, kQuadVertices = 4;
 // Bytes per item of each culling buffer, and per segment of the draws.
 constexpr uint32_t kWordBytes = 4, kDrawBytes = 16;
@@ -101,7 +101,7 @@ void add_ready_made_makers(GpuScene& scene) {
 
 // Cull each item against the view, count the visible per workgroup, scan the counts, compact the visible items in draw
 // order, write each segment's indirect draw; then each segment's one draw, its quads branching on kind.
-Description scene_description(Hash128 shader, std::vector<std::string> kinds) {
+Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::string> kinds) {
     enum : uint32_t { kTarget, kView, kCounts, kItems, kElements, kOrder, kSegments, kAtlas, kImage, kSampler, kVisible, kBlockCounts, kBlockOffsets, kPrefix, kCompacted, kDraws };
     Description d;
     d.scope = Scope::Instances;
@@ -132,12 +132,12 @@ Description scene_description(Hash128 shader, std::vector<std::string> kinds) {
                    scratch("draws", 0, kDrawBytes)};
     for (const char* entry : {"scene_cull", "scene_scan", "scene_compact", "scene_draws"}) {
         Pipeline p;
-        p.shader = shader;
+        p.shader = cull;
         p.compute = entry;
         d.pipelines.push_back(p);
     }
     Pipeline quads;
-    quads.shader = shader;
+    quads.shader = draw;
     quads.vertex = "scene_vertex";
     quads.fragment = "scene_fragment";
     quads.topology = Topology::TriangleStrip;
@@ -154,17 +154,17 @@ Description scene_description(Hash128 shader, std::vector<std::string> kinds) {
                 compute_pass("draws", 3,
                              {{"counts", kCounts}, {"segments", kSegments}, {"prefix", kPrefix}, {"block_offsets", kBlockOffsets}, {"draws_out", kDraws}},
                              Count::segments(kSegmentGroup))};
-    Command draw;
-    draw.pipeline = 4;
-    draw.binds = {{"view", kView}, {"items", kItems}, {"elements", kElements}, {"compacted", kCompacted},
-                  {"atlas", kAtlas}, {"image", kImage}, {"image_sampler", kSampler}};
-    draw.count[0] = Count::of(kQuadVertices);
-    draw.indirect = kDraws;
-    draw.per_segment = true;
+    Command shown;
+    shown.pipeline = 4;
+    shown.binds = {{"view", kView}, {"items", kItems}, {"elements", kElements}, {"compacted", kCompacted},
+                   {"atlas", kAtlas}, {"image", kImage}, {"image_sampler", kSampler}};
+    shown.count[0] = Count::of(kQuadVertices);
+    shown.indirect = kDraws;
+    shown.per_segment = true;
     Pass drawing;
     drawing.name = "draw";
     drawing.color = {{kTarget, Load::Keep, {}}};
-    drawing.commands = {draw};
+    drawing.commands = {shown};
     d.passes.push_back(drawing);
     return d;
 }

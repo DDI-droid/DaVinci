@@ -213,7 +213,7 @@ TEST_CASE("render scene: its description validates and queries the kinds with ma
     GpuScene& s = b.start();
     std::vector<std::string> kinds = s.kinds();
     CHECK(kinds == std::vector<std::string>{"dv::image::Image", "dv::ink::Stroke", "dv::text::Text"});
-    Description d = scene_description(Hash128{1, 2}, kinds);
+    Description d = scene_description(Hash128{1, 2}, Hash128{3, 4}, kinds);
     CHECK(validate(d).empty());
     CHECK(features(d) == (kFeatureCompute | kFeatureIndirect));
 }

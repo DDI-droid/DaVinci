@@ -92,8 +92,12 @@ struct Scene {
     board::Library lib{*w};
     Hash128 shader;
     Hash128 tinted;
-    // The GPU scene's shader, once a test draws strokes, text or images through it.
-    Hash128 scene_shader;
+    // The GPU scene's shaders, once a test draws strokes, text or images through it.
+    Hash128 scene_cull, scene_draw;
+    void use_gpu_scene() {
+        scene_cull = gpu::library_shader(*w, "scene_cull");
+        scene_draw = gpu::library_shader(*w, "scene");
+    }
     Scene() {
         lib.open();
         shader = gpu::shader(*w, "fill");
@@ -129,7 +133,7 @@ struct Image {
 Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name, RenderResult* result = nullptr) {
     DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, d, s.lib.order());
-    if (s.scene_shader) r.set_scene(put(*s.w, scene_description(s.scene_shader, r.scene().kinds())));
+    if (s.scene_draw) r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
     RenderResult res = r.render(view, target, kSize, kSize);
     if (result) *result = res;
     else
@@ -865,7 +869,7 @@ TEST_CASE("scene: text glyphs cover what HarfBuzz's CPU rasteriser covers") {
     Device* d = scene_device();
     if (!d) return;
     Scene s;
-    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    s.use_gpu_scene();
     std::vector<char> font = inter_font();
     REQUIRE(!font.empty());
     text::Style style;
@@ -900,7 +904,7 @@ TEST_CASE("scene: a see-through stroke that crosses itself shows the overlap onc
     Device* d = scene_device();
     if (!d) return;
     Scene s;
-    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    s.use_gpu_scene();
     stroke(s, {{8, 8}, {56, 56}, {56, 8}, {8, 56}}, 6, {0, 0, 1, 0.5f});
     s.w->step();
     RenderResult res;
@@ -918,7 +922,7 @@ TEST_CASE("scene: strokes draw in tree order around an element with a descriptio
     Device* d = scene_device();
     if (!d) return;
     Scene s;
-    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    s.use_gpu_scene();
     stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
     s.square({32, 32, 0}, 8, kBlue);
     stroke(s, {{34, 8}, {34, 56}}, 6, {0, 1, 0, 1});
@@ -937,7 +941,7 @@ TEST_CASE("scene: an image draws in a segment of its own, over the strokes befor
     Device* d = scene_device();
     if (!d) return;
     Scene s;
-    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    s.use_gpu_scene();
     const uint8_t texels[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
     int length = 0;
     unsigned char* png = stbi_write_png_to_mem(texels, 2 * 4, 2, 2, 4, &length);
@@ -971,7 +975,7 @@ TEST_CASE("scene: items off screen are culled across many workgroups, and those 
     Device* d = scene_device();
     if (!d) return;
     Scene s;
-    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    s.use_gpu_scene();
     auto far_strokes = [&] {
         for (int i = 0; i < kFarStrokes; ++i) stroke(s, {{0, 0}, {10, 0}}, 2, {0, 0, 0, 1}, {kFarX, double(i), 0});
     };
@@ -1044,12 +1048,12 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
     REQUIRE(d);
     for (int n : gate_counts()) {
         Scene s;
-        s.scene_shader = gpu::library_shader(*s.w, "scene");
+        s.use_gpu_scene();
         gate_strokes(s, n);
         s.w->step();
         DeviceHandle target = d->create_texture({kGateWidth, kGateHeight, kWorkingFormat, kUseAttachment | kUseSampled});
         Renderer r(*s.w, *d, s.lib.order());
-        r.set_scene(put(*s.w, scene_description(s.scene_shader, r.scene().kinds())));
+        r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
         ViewParams view{{kGateWidth / 2.0, kGateHeight / 2.0, 0}, 1, {float(kGateWidth), float(kGateHeight)}, 1};
         auto start = std::chrono::steady_clock::now();
         RenderResult first = r.render(view, target, kGateWidth, kGateHeight);
