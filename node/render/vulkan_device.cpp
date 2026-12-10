@@ -17,6 +17,8 @@ constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
 constexpr uint32_t kSetsPerPool = 256;
 constexpr uint32_t kDescriptorsPerType = 1024;
 constexpr uint64_t kMinBindingAlignment = 16;
+// Buffers hold whole words, so a GPU fill or copy covers every byte.
+constexpr uint64_t kWordBytes = 4;
 constexpr uint32_t kIndirectDrawStride = sizeof(VkDrawIndirectCommand);
 constexpr uint32_t kIndirectIndexedStride = sizeof(VkDrawIndexedIndirectCommand);
 constexpr VkImageUsageFlags kViewUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -652,7 +654,7 @@ DeviceHandle VulkanDevice::create_buffer(const BufferInfo& info) {
     if (info.usage & kUseIndex) usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     if (info.usage & kUseIndirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     bool host = info.usage & (kUseUpload | kUseReadback);
-    Object o = impl_->make_buffer(std::max<uint64_t>(info.bytes, kMinBindingAlignment), usage, host);
+    Object o = impl_->make_buffer(align_up(std::max<uint64_t>(info.bytes, kMinBindingAlignment), kWordBytes), usage, host);
     return o.buffer ? impl_->add(std::move(o)) : kNoHandle;
 }
 
