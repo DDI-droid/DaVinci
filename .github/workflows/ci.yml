@@ -24,6 +24,81 @@ jobs:
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
       - name: Agent code
         run: ./build/tests/agent/dv_agent_tests
+      - name: Agent code on recycled slots
+        run: DV_TEST_SLOTS=recycled ./build/tests/agent/dv_agent_tests
+
+  # Agent code on arm64, where the world's place and the turn block's ordering meet a weaker memory model.
+  agent-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_AGENT=ON
+      - name: Build
+        run: cmake --build build --target dv_agent_tests
+      - name: Agent code
+        run: ./build/tests/agent/dv_agent_tests
+
+  # Agent code, the node and the agent process under the address and undefined-behaviour sanitizers; any finding fails
+  # the job. The sanitizers' own crash handlers are off, so a crash a test makes on purpose ends the process as it would.
+  agent-sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_AGENT=ON
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
+      - name: Build
+        run: cmake --build build --target dv_agent_tests
+      - name: Agent code
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ./build/tests/agent/dv_agent_tests
+
+  # The turns, the compile thread and the main process's side under the thread sanitizer. Its shadow memory sits where
+  # the node puts the world, so the tests put it in the sanitizer's high application range instead.
+  agent-threads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Address randomness the thread sanitizer supports
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_AGENT=ON
+          "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
+          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread"
+          "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread"
+      - name: Build
+        run: cmake --build build --target dv_agent_tests
+      - name: Turns and agent processes
+        env:
+          DV_TEST_WORLD_ADDRESS: "7e8000000000"
+          TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+        run: ./build/tests/agent/dv_agent_tests "-tc=turns:*,agent process:*,commands:*"
 
   # Real process trees in a cgroup systemd delegates to the runner's user, as built and under the sanitizers.
   process:
