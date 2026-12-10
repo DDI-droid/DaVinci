@@ -64,6 +64,8 @@ struct StatusReport {
     uint64_t starts = 0;
     SessionState session;
     std::vector<std::string> notices;
+    // The agent process's resident memory in bytes, as it last measured it.
+    uint64_t resident = 0;
 };
 
 struct LoadRequest {

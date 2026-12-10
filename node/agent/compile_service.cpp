@@ -33,7 +33,9 @@ void serve_compiles(AgentRuntime& rt, Engine& engine) {
     Frame f;
     LoadRequest first;
     if (!recv_frame(rt.control(), f) || f.kind != uint32_t(Msg::Load) || !decode(f.body, first)) quit("the main process sent no Load first");
-    rt.send(uint32_t(Msg::Ready), encode(load(rt, engine, first)));
+    LoadResult loaded = load(rt, engine, first);
+    rt.turns().set_resident(resident_bytes());
+    rt.send(uint32_t(Msg::Ready), encode(loaded));
     bool damaged = false;
     while (recv_frame(rt.control(), f)) {
         CompileRequest req;
@@ -58,6 +60,7 @@ void serve_compiles(AgentRuntime& rt, Engine& engine) {
         result.once = uint32_t(OnceQueue::get().queued(req.id));
         result.damaged = c.damaged;
         damaged = c.damaged;
+        rt.turns().set_resident(resident_bytes());
         rt.send(uint32_t(Msg::Compiled), encode(result));
     }
     std::_Exit(0);

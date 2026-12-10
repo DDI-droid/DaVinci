@@ -20,6 +20,9 @@ struct Answer {
     std::vector<std::byte> bytes;
 };
 
+// This process's resident memory, from /proc/self/statm; 0 when it cannot be read.
+uint64_t resident_bytes();
+
 // Inside the board's agent process: the shared world, mapped before anything else, and the turns it answers.
 class AgentRuntime {
 public:

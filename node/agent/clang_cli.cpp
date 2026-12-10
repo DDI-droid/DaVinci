@@ -126,6 +126,7 @@ int status(int fd, const Options& o) {
     if (!ask(fd, Msg::Ask, encode(AskRequest{o.agent}), Msg::Report, s)) return kNoNode;
     const char* state = s.state < std::size(kStates) ? kStates[s.state] : "unknown";
     std::printf("agent process: %s, pid %d, started %llu times\n", state, s.pid, (unsigned long long)s.starts);
+    std::printf("memory: %llu MB resident\n", (unsigned long long)(s.resident >> 20));
     std::printf("session: %zu snippets\n", s.session.snippets.size());
     for (uint64_t b : s.session.disabled) std::printf("disabled behavior: %llu\n", (unsigned long long)b);
     for (const std::string& n : s.notices) std::printf("notice: %s\n", n.c_str());

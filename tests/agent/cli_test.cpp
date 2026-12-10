@@ -173,6 +173,7 @@ TEST_CASE("Clang CLI: --status tells the harness what happened to the agent proc
     Run r = n.clang("--status");
     CHECK_MESSAGE(exit_code(r) == 0, r.output);
     CHECK(r.output.find("session: 1 snippets") != std::string::npos);
+    CHECK(r.output.find(" MB resident") != std::string::npos);
     CHECK(r.output.find("notice: the agent process killed by signal 9") != std::string::npos);
     Run again = n.clang("--status");
     CHECK(again.output.find("notice:") == std::string::npos);

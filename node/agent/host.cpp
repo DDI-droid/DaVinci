@@ -283,7 +283,7 @@ bool Host::disabled(uint64_t behavior) const {
 }
 
 StatusReport Host::look(uint16_t agent) {
-    StatusReport s{uint8_t(state_), pid(), starts_, session_, {}};
+    StatusReport s{uint8_t(state_), pid(), starts_, session_, {}, now_ ? now_->turns->resident() : 0};
     uint64_t& from = seen_notices_[agent];
     for (const Notice& n : notices_)
         if (n.seq >= from) s.notices.push_back(n.text);

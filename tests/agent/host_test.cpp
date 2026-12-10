@@ -167,6 +167,15 @@ TEST_CASE("agent process: memory past the cap fails the snippet that asked for i
     CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_huge", 5)});
 }
 
+TEST_CASE("agent process: it says how much memory it holds, which the main process cannot read from /proc") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    CHECK(b.host->look().resident > 0);
+    REQUIRE(b.compile(extern_c("dv_measured", 1)).ok);
+    CHECK(b.host->look().resident > uint64_t(1) << 20);
+}
+
 TEST_CASE("agent process: the board runs while it loads, and turns start once it attaches") {
     Board b;
     b.host->start();

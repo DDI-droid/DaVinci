@@ -25,6 +25,8 @@ std::atomic<Turns*> g_turns{nullptr};
 constexpr int kFaults[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS};
 // Room for the handler when the fault is a stack overflow.
 constexpr size_t kFaultStack = size_t(64) << 10;
+// How often the turn thread measures the process's memory, always after answering.
+constexpr uint64_t kMeasureEveryNs = 250000000;
 
 // Records which thread faulted; the fault then takes its default course when it repeats or abort raises again.
 void on_fault(int) {
@@ -91,8 +93,18 @@ bool AgentRuntime::send(uint32_t kind, std::span<const std::byte> body) {
     return send_frame(kControlFd, kind, body);
 }
 
+uint64_t resident_bytes() {
+    std::FILE* f = std::fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    unsigned long long size = 0, resident = 0;
+    int got = std::fscanf(f, "%llu %llu", &size, &resident);
+    std::fclose(f);
+    return got == 2 ? uint64_t(resident) * uint64_t(sysconf(_SC_PAGESIZE)) : 0;
+}
+
 void AgentRuntime::serve() {
     std::vector<std::byte> call;
+    uint64_t measured = 0;
     for (;;) {
         uint32_t kind = turns_->next();
         std::span<const std::byte> req = turns_->request();
@@ -101,6 +113,11 @@ void AgentRuntime::serve() {
         Answer a = it == handlers_.end() ? Answer{} : it->second(call);
         turns_->set_running(0);
         reply(a);
+        // Non-dumpable, this process is closed to the main process's reads of /proc; it says how much memory it holds.
+        if (uint64_t now = Turns::clock_ns(); now - measured >= kMeasureEveryNs) {
+            turns_->set_resident(resident_bytes());
+            measured = now;
+        }
     }
 }
 

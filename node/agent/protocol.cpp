@@ -37,6 +37,7 @@ std::vector<std::byte> encode(const StatusReport& m) {
     w.var(m.session.disabled.size());
     for (uint64_t b : m.session.disabled) w.u64(b);
     put_strings(w, m.notices);
+    w.u64(m.resident);
     return std::move(w.buf());
 }
 
@@ -49,6 +50,7 @@ bool decode(std::span<const std::byte> b, StatusReport& m) {
     m.session.disabled.resize(size_t(std::min<uint64_t>(r.var(), r.left())));
     for (uint64_t& d : m.session.disabled) d = r.u64();
     m.notices = get_strings(r);
+    m.resident = r.u64();
     return finished(r);
 }
 
