@@ -1071,6 +1071,13 @@ FrameSteps frame_steps() {
     return out;
 }
 
+std::string on_gpu(const FrameSteps& f) {
+    if (f.order.empty()) return {};
+    std::ostringstream out;
+    out << " (" << f.total << " ms on the GPU)";
+    return out.str();
+}
+
 // The median GPU time of the whole frame and of each step over timed frames, where the backend times steps.
 std::string gate_steps(Renderer& r, const ViewParams& view, DeviceHandle target) {
     gpu::time_steps(true);
@@ -1112,7 +1119,7 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
         auto start = std::chrono::steady_clock::now();
         RenderResult first = r.render(view, target, kGateWidth, kGateHeight);
         double first_ms = ms_since(start);
-        double first_gpu_ms = frame_steps().total;
+        FrameSteps first_steps = frame_steps();
         gpu::time_steps(false);
         check_drew(first, 0, uint32_t(n));
         std::vector<double> ms;
@@ -1123,8 +1130,8 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
         }
         std::sort(ms.begin(), ms.end());
         double atlas_mb = double(r.scene().atlas().texels().size_bytes()) / double(1 << 20);
-        MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms ("
-                            << first_gpu_ms << " ms on the GPU), then p50 " << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10]
+        MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms"
+                            << on_gpu(first_steps) << ", then p50 " << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10]
                             << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
         MESSAGE("R3 gate steps: " << n << " strokes: " << gate_steps(r, view, target));
         d->destroy(target);
