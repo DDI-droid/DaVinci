@@ -25,11 +25,16 @@ struct AppStatus {
     int signal = 0;
 };
 
+// The channels the node handed the compositor for its app (such as the Vulkan hook's): every inherited fd past
+// stdio but the display channel. Taken before anything else opens fds; kept from the compositor's other children.
+std::vector<int> take_app_channels();
+
 // One app's headless compositor: one output the app fills, its frames out to the node, the node's input in.
 class Compositor {
 public:
     bool start(int width, int height);
-    bool spawn(char** app, bool outlives_app);
+    // The app gets stdio and its channels, at their numbers, and nothing else.
+    bool spawn(char** app, bool outlives_app, const std::vector<int>& channels);
     void run() { wl_display_run(server_.display); }
     AppStatus status() const { return status_; }
     ~Compositor();

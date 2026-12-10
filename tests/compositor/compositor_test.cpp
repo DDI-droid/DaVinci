@@ -127,7 +127,8 @@ struct Rig {
     std::vector<display::PointerState> pointers;
     std::vector<display::TextInputState> texts;
 
-    explicit Rig(std::vector<std::string> app, std::vector<std::string> options = {}, const char* client = DV_TEST_CLIENT) {
+    explicit Rig(std::vector<std::string> app, std::vector<std::string> options = {}, const char* client = DV_TEST_CLIENT,
+                 std::vector<Channel> app_channels = {}) {
         SupervisorSettings settings;
         settings.launcher = DV_PROCESS_LAUNCHER;
         std::string error;
@@ -142,6 +143,7 @@ struct Rig {
         s.argv.push_back(client);
         s.argv.insert(s.argv.end(), app.begin(), app.end());
         s.channels = {{display::kChannelName, display::kChannelEnv}};
+        s.channels.insert(s.channels.end(), app_channels.begin(), app_channels.end());
         s.log = log.string();
         auto launched = sup->launch(s);
         REQUIRE_MESSAGE(launched.handle, launched.error);
@@ -523,6 +525,14 @@ TEST_CASE("compositor: the app inherits no fd beyond stdin, stdout and stderr") 
     REQUIRE(r.until_printed("mapped 320x200"));
     std::string out = r.output();
     CHECK(out.find("fd 0\nfd 1\nfd 2\n") == 0);
+    CHECK(out.find("fd 3") == std::string::npos);
+}
+
+TEST_CASE("compositor: the app gets its own channels from the launch spec, such as the Vulkan hook's, never the display") {
+    Rig r({"fds", kColour}, {}, DV_TEST_CLIENT, {{"hook", "DV_TEST_HOOK_FD"}, {"more", "DV_TEST_MORE_FD"}});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    std::string out = r.output();
+    CHECK(out.find("fd 0\nfd 1\nfd 2\nfd 4\nfd 5\n") == 0);
     CHECK(out.find("fd 3") == std::string::npos);
 }
 
