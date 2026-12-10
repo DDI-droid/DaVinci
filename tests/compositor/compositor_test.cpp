@@ -172,6 +172,7 @@ struct Rig {
 
     // Reads every message waiting on the display channel; each must pass the node's checks.
     void pump() {
+        closed = closed || ended() != nullptr; // the supervisor closes its channel ends when the tree ends
         while (!closed) {
             pollfd p{display, POLLIN, 0};
             if (::poll(&p, 1, 0) <= 0) return;
@@ -392,8 +393,10 @@ TEST_CASE("compositor: over an app without tablet-v2 the pen drives the pointer"
     Rig r({"show", kColour});
     REQUIRE(r.until_printed("mapped 320x200"));
     send_message(r.display, pen(display::kPenNear, 50, 50));
-    CHECK(r.until_printed("motion 50.0 50.0"));
-    send_message(r.display, pen(display::kPenNear | display::kPenDown, 50, 50));
+    CHECK(r.until_printed("pointer-enter 50.0 50.0"));
+    send_message(r.display, pen(display::kPenNear, 60, 55));
+    CHECK(r.until_printed("motion 60.0 55.0"));
+    send_message(r.display, pen(display::kPenNear | display::kPenDown, 60, 55));
     CHECK(r.until_printed("button " + std::to_string(BTN_LEFT) + " 1"));
     send_message(r.display, pen(display::kPenNear, 50, 50));
     CHECK(r.until_printed("button " + std::to_string(BTN_LEFT) + " 0"));
@@ -425,7 +428,7 @@ TEST_CASE("compositor: scrolling reaches the app by wheel steps and by finger") 
     m.x = 10;
     m.y = 10;
     send_message(r.display, m);
-    REQUIRE(r.until_printed("pointer-enter"));
+    REQUIRE(r.until_printed("pointer-enter 10.0 10.0"));
 
     display::PointerAxis wheel;
     wheel.dy = 15;

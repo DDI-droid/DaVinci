@@ -242,9 +242,9 @@ void on_first_enter(App& a, uint32_t serial) {
     }
 }
 
-void on_pointer_enter(void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t, wl_fixed_t) {
+void on_pointer_enter(void* data, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t x, wl_fixed_t y) {
     App* a = static_cast<App*>(data);
-    say("pointer-enter\n");
+    say("pointer-enter %.1f %.1f\n", wl_fixed_to_double(x), wl_fixed_to_double(y));
     a->enter_serial = serial;
     if (!a->entered) on_first_enter(*a, serial);
     a->entered = true;
