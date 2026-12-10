@@ -42,8 +42,12 @@ endif()
 
 # The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.
 set(DV_SLANG_DIR "" CACHE PATH "A Slang release unpacked here (it holds lib64/cmake/slang)")
+set(DV_SLANG_VERSION "2026.23.1")
 set(DV_SPIRV_CROSS_TAG "vulkan-sdk-1.4.363.0")
 find_package(slang CONFIG HINTS ${DV_SLANG_DIR}/lib64/cmake/slang)
+if(slang_FOUND AND NOT slang_VERSION VERSION_EQUAL DV_SLANG_VERSION)
+  message(FATAL_ERROR "Slang ${slang_VERSION} found; shader records are pinned to Slang ${DV_SLANG_VERSION}")
+endif()
 if(slang_FOUND)
   include(FetchContent)
   FetchContent_Declare(spirv_cross
@@ -57,11 +61,17 @@ if(slang_FOUND)
   endforeach()
   set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(spirv_cross)
+  # The commit the SPIRV-Cross source really is, so a record never names a tag its compiler was not built from.
+  execute_process(COMMAND git -C ${spirv_cross_SOURCE_DIR} rev-parse --short=12 HEAD OUTPUT_VARIABLE DV_SPIRV_CROSS_COMMIT
+                  OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE spirv_cross_git)
+  if(NOT spirv_cross_git EQUAL 0)
+    message(FATAL_ERROR "SPIRV-Cross at ${spirv_cross_SOURCE_DIR} is not a git checkout, so shader records could not name its commit")
+  endif()
 
   add_library(dv_shader_compiler STATIC render/slang_compiler.cpp)
   target_include_directories(dv_shader_compiler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(dv_shader_compiler PUBLIC dv_core slang::slang PRIVATE spirv-cross-msl dv_warnings)
-  target_compile_definitions(dv_shader_compiler PRIVATE DV_SPIRV_CROSS_VERSION="${DV_SPIRV_CROSS_TAG}")
+  target_compile_definitions(dv_shader_compiler PRIVATE DV_SPIRV_CROSS_VERSION="${DV_SPIRV_CROSS_TAG} ${DV_SPIRV_CROSS_COMMIT}")
   add_executable(dv-shaderc tools/shaderc.cpp)
   target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler dv_warnings)
 

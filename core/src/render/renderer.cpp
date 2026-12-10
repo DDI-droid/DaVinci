@@ -52,7 +52,7 @@ Access access_of(ParamKind k) {
 bool is_world(const Resource& r, Source s) { return r.origin == Origin::World && r.world.source == s; }
 
 std::string hex(Hash128 h) {
-    char buf[40];
+    char buf[2 * sizeof(Hash128) + 1];
     std::snprintf(buf, sizeof(buf), "%016llx%016llx", (unsigned long long)h.hi, (unsigned long long)h.lo);
     return buf;
 }
@@ -127,7 +127,7 @@ Renderer::~Renderer() {
     if (upload_buffer_) d_.destroy(upload_buffer_);
 }
 
-std::vector<Id> Renderer::visible(const ViewParams& view, uint32_t, uint32_t, const RenderOptions& options) {
+std::vector<Id> Renderer::visible(const ViewParams& view, const RenderOptions& options) {
     std::vector<DrawKey> found;
     w_.query<const RenderDescription>().each([&](Id id, const RenderDescription&) {
         const WorldPlacement* at = w_.get<WorldPlacement>(id);
@@ -605,7 +605,7 @@ bool Renderer::make_pipelines(Prepared& p, std::string& error) {
     return true;
 }
 
-bool Renderer::prepare(Id id, Prepared& p, const ViewParams&, uint32_t width, uint32_t height, std::string& error) {
+bool Renderer::prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std::string& error) {
     const RenderDescription* rd = w_.get<RenderDescription>(id);
     p.id = id;
     p.hash = rd->description;
@@ -715,10 +715,10 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     uint64_t time_at = upload(std::as_bytes(std::span(&td, 1)));
 
     std::vector<Prepared> ready;
-    for (Id id : visible(view, width, height, options)) {
+    for (Id id : visible(view, options)) {
         Prepared p;
         std::string error;
-        if (!prepare(id, p, view, width, height, error)) {
+        if (!prepare(id, p, width, height, error)) {
             result.refused.push_back({id, error});
             continue;
         }

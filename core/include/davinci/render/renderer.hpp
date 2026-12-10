@@ -59,12 +59,11 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    // Draws every element in view that carries a render description into `target`, a texture of the working format
-    // that covers the viewer's screen at width x height pixels. Returns once the device has finished it.
+    // Draws the elements in view into `target`, a working-format texture of the viewer's screen; returns when done.
     RenderResult render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options = {});
 
     // The elements a rendering would draw, in board order.
-    std::vector<Id> visible(const ViewParams& view, uint32_t width, uint32_t height, const RenderOptions& options = {});
+    std::vector<Id> visible(const ViewParams& view, const RenderOptions& options = {});
 
     // The payload views this renderer knows; code adds its own.
     PayloadViews& views() { return views_; }
@@ -115,7 +114,7 @@ private:
     };
     const ShaderEntry* shader(Hash128 h, std::string& error);
     std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
-    bool prepare(Id id, Prepared& p, const ViewParams& view, uint32_t width, uint32_t height, std::string& error);
+    bool prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;

@@ -6,8 +6,7 @@
 
 #include "davinci/framework.hpp"
 
-// The order of elements: siblings under one parent by a fractional index, equal keys by element id. Draw order is the
-// layer, then tree order: a parent before its children, siblings in key order.
+// Element order: siblings by fractional index, then id; draw order is the layer, then tree order.
 namespace dv::order {
 
 // A key's 16 bytes are one unsigned number, most significant byte first, so comparing bytes compares numbers.
@@ -67,15 +66,12 @@ Key after_last(const Index& index, Id parent, Id id);
 // A key strictly between lo and hi, jittered by id; nothing when they are adjacent.
 std::optional<Key> between(Key lo, Key hi, Id id);
 
-// Moves id directly above its sibling `below` (none: to the bottom of its siblings). Without room there, siblings
-// this device may change get spread keys; one it may not change is never written, and id goes to the nearest place
-// that can be made, above first. False when id itself may not be changed.
+// Moves id above its sibling `below` (none: bottom), spreading only keys this device may change; false for id itself.
 bool place_above(World& w, Index& index, Id id, Id below, const MayChange& may_change = owner_may_change);
 bool to_front(World& w, Index& index, Id id, const MayChange& may_change = owner_may_change);
 bool to_back(World& w, Index& index, Id id, const MayChange& may_change = owner_may_change);
 
-// Keys, once, for elements this device may change that have none (boards from before order keys): in id order,
-// under their keyed siblings.
+// Keys, once, for unkeyed elements this device may change (older boards): in id order, under keyed siblings.
 void key_unkeyed(World& w, Index& index, const MayChange& may_change = owner_may_change);
 
 } // namespace dv::order

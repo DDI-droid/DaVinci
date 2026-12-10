@@ -480,7 +480,7 @@ uint64_t MetalDevice::binding_alignment() const {
 }
 
 DeviceHandle MetalDevice::create_buffer(const BufferInfo& info) {
-    bool host = info.usage & (kUseUpload | kUseReadback);
+    bool host = info.usage & kUseUpload;
     Object o;
     o.kind = ObjectKind::Buffer;
     o.bytes = std::max(info.bytes, kMinBufferBytes);

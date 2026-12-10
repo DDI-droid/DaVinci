@@ -242,8 +242,7 @@ void Library::update_all() {
     order::key_unkeyed(w_, order_, may_change);
 }
 
-// A new element this device may change takes a key above its last sibling, in the step it was made, whichever
-// system or observer made it, so it is never published or drawn without one.
+// A new element takes a key above its last sibling in the step it was made, whatever made it, so none goes out keyless.
 void Library::assign_order_key(World& w, Id id) {
     const Placement* p = w.alive(id) ? w.get<Placement>(id) : nullptr;
     if (!p || order::key_of(*p) != 0 || w.has<Root>(id) || !may_change(w, id)) return;

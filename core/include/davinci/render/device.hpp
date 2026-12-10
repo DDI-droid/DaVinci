@@ -5,8 +5,7 @@
 
 #include "davinci/render/shader.hpp"
 
-// What a GPU backend implements: the Vulkan backend on the node, the Metal backend on the iPad.
-// Core compiles render descriptions into these calls, so both backends execute descriptions the same way.
+// What a GPU backend implements (Vulkan on the node, Metal on the iPad); core turns descriptions into these calls.
 namespace dv::render {
 
 using DeviceHandle = uint32_t;
@@ -22,7 +21,6 @@ enum Usage : uint32_t {
     kUseAttachment = 1u << 5,
     kUseStorageTexture = 1u << 6,
     kUseUpload = 1u << 7,
-    kUseReadback = 1u << 8,
 };
 
 struct BufferInfo {

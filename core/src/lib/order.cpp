@@ -63,8 +63,7 @@ struct Window {
     long blocked_above = -1, blocked_below = -1;
 };
 
-// Widens a window around position q over siblings this device may change, alternately below and above, until its
-// bounds leave room for each element inside plus the moved one; otherwise says which siblings block it.
+// Widens a window around q over siblings this device may change until it holds them all, or says what blocks it.
 Window grow(World& w, const std::vector<Entry>& s, long q, const MayChange& may_change) {
     long n = long(s.size());
     Window win{false, q - 1, q, {}, -1, -1};

@@ -6,8 +6,7 @@
 
 #include "davinci/render/shader.hpp"
 
-// Compiles Slang on the node, for library shaders at build time and agent shaders at runtime: Slang makes SPIR-V,
-// which the SPIR-V validator checks, and SPIRV-Cross makes each entry point's Metal source from that SPIR-V.
+// Slang on the node: SPIR-V the validator checks, then each entry point's Metal source from it by SPIRV-Cross.
 namespace dv::render {
 
 struct Compiled {
@@ -25,8 +24,7 @@ public:
     SlangCompiler(const SlangCompiler&) = delete;
     SlangCompiler& operator=(const SlangCompiler&) = delete;
 
-    // Compiles every entry point the source defines into one SPIR-V module and Metal source per entry point, and
-    // reflects the parameters. On failure returns nothing and the compiler's diagnostics.
+    // Every entry point the source defines, with the record that says how to bind it; nothing and why on failure.
     std::optional<Compiled> compile(const std::string& name, const std::string& source, std::string* error);
 
     // The pinned compiler versions, which every shader record carries.

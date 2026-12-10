@@ -246,7 +246,7 @@ TEST_CASE("scene: elements outside the view are not drawn") {
     s.square({500, 500, 0}, 8, kBlue);
     s.w->step();
     Renderer r(*s.w, *d, s.lib.order());
-    CHECK(r.visible(unit_view(), kSize, kSize) == std::vector<Id>{inside});
+    CHECK(r.visible(unit_view()) == std::vector<Id>{inside});
 }
 
 TEST_CASE("scene: a payload is bound through the bytes view") {

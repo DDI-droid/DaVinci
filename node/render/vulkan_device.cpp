@@ -142,6 +142,8 @@ std::string vk_error(const char* what, VkResult r) { return std::string(what) + 
 
 } // namespace
 
+struct Modules;
+
 struct VulkanDevice::Impl {
     VkInstance instance = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
@@ -188,6 +190,10 @@ struct VulkanDevice::Impl {
     void transition(Object& o, const Want& w);
     void transition_all(std::span<const Use> uses, bool compute);
     VkDescriptorSet allocate_set(VkDescriptorSetLayout layout);
+    bool make_modules(const PipelineInfo& info, Modules& out, std::string& error);
+    bool make_layout(const Shader& shader, VkShaderStageFlags stages, Object& o);
+    VkResult make_compute(const Modules& modules, Object& o);
+    VkResult make_graphics(const PipelineInfo& info, const Modules& modules, Object& o);
     VkDescriptorPool make_pool();
     void fail(std::string why);
     bool usable(DeviceHandle h, ObjectKind kind) const;
@@ -653,7 +659,7 @@ DeviceHandle VulkanDevice::create_buffer(const BufferInfo& info) {
     if (info.usage & kUseStorage) usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (info.usage & kUseIndex) usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     if (info.usage & kUseIndirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    bool host = info.usage & (kUseUpload | kUseReadback);
+    bool host = info.usage & kUseUpload;
     Object o = impl_->make_buffer(align_up(std::max<uint64_t>(info.bytes, kMinBindingAlignment), kWordBytes), usage, host);
     return o.buffer ? impl_->add(std::move(o)) : kNoHandle;
 }
@@ -713,21 +719,22 @@ DeviceHandle VulkanDevice::create_sampler(const SamplerInfo& info) {
     return impl_->add(std::move(o));
 }
 
-DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string* error) {
-    Impl& m = *impl_;
-    auto fail = [&](std::string why) {
-        if (error) *error = std::move(why);
-        return kNoHandle;
-    };
+// Shader modules and their stages, released when they go out of scope.
+struct Modules {
+    VkDevice device = VK_NULL_HANDLE;
     std::vector<VkShaderModule> modules;
-    std::vector<VkPipelineShaderStageCreateInfo> st;
-    auto release_modules = [&] {
-        for (VkShaderModule mod : modules) vkDestroyShaderModule(m.device, mod, nullptr);
-    };
+    std::vector<VkPipelineShaderStageCreateInfo> stages;
+    ~Modules() {
+        for (VkShaderModule mod : modules) vkDestroyShaderModule(device, mod, nullptr);
+    }
+};
+
+bool VulkanDevice::Impl::make_modules(const PipelineInfo& info, Modules& out, std::string& error) {
+    out.device = device;
     for (const StageCode& sc : info.stages) {
         if (sc.code.empty() || sc.code.size() % sizeof(uint32_t)) {
-            release_modules();
-            return fail("SPIR-V code is empty or not whole words");
+            error = "SPIR-V code is empty or not whole words";
+            return false;
         }
         std::vector<uint32_t> words(sc.code.size() / sizeof(uint32_t));
         std::memcpy(words.data(), sc.code.data(), sc.code.size());
@@ -735,94 +742,112 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
         smi.codeSize = sc.code.size();
         smi.pCode = words.data();
         VkShaderModule mod = VK_NULL_HANDLE;
-        if (VkResult r = vkCreateShaderModule(m.device, &smi, nullptr, &mod); r != VK_SUCCESS) {
-            release_modules();
-            return fail(vk_error("vkCreateShaderModule", r));
+        if (VkResult r = vkCreateShaderModule(device, &smi, nullptr, &mod); r != VK_SUCCESS) {
+            error = vk_error("vkCreateShaderModule", r);
+            return false;
         }
-        modules.push_back(mod);
-        st.push_back({VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, vk_stage(sc.stage), mod, sc.entry.c_str(), nullptr});
+        out.modules.push_back(mod);
+        out.stages.push_back({VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, vk_stage(sc.stage), mod, sc.entry.c_str(), nullptr});
     }
+    return true;
+}
 
-    const Pipeline& state = *info.state;
-    bool compute = state.is_compute();
-    VkShaderStageFlags stages = compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    Object o;
-    o.kind = ObjectKind::Pipeline;
-    o.bind_point = compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
+// One descriptor set layout per set the shader binds, every binding seen by every stage the pipeline runs.
+bool VulkanDevice::Impl::make_layout(const Shader& shader, VkShaderStageFlags stages, Object& o) {
     uint32_t nsets = 0;
-    for (const Param& p : info.shader->params) nsets = std::max(nsets, p.vulkan_set + 1);
+    for (const Param& p : shader.params) nsets = std::max(nsets, p.vulkan_set + 1);
     for (uint32_t s = 0; s < nsets; ++s) {
         std::vector<VkDescriptorSetLayoutBinding> bindings;
-        for (const Param& p : info.shader->params)
+        for (const Param& p : shader.params)
             if (p.vulkan_set == s) bindings.push_back({p.vulkan_binding, vk_descriptor(p.kind), 1, stages, nullptr});
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         li.bindingCount = uint32_t(bindings.size());
         li.pBindings = bindings.data();
         VkDescriptorSetLayout l = VK_NULL_HANDLE;
-        vkCreateDescriptorSetLayout(m.device, &li, nullptr, &l);
+        if (vkCreateDescriptorSetLayout(device, &li, nullptr, &l) != VK_SUCCESS) return false;
         o.sets.push_back(l);
     }
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = uint32_t(o.sets.size());
     pli.pSetLayouts = o.sets.data();
-    vkCreatePipelineLayout(m.device, &pli, nullptr, &o.layout);
+    return vkCreatePipelineLayout(device, &pli, nullptr, &o.layout) == VK_SUCCESS;
+}
 
-    VkResult r;
-    if (compute) {
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = st.at(0);
-        ci.layout = o.layout;
-        r = vkCreateComputePipelines(m.device, VK_NULL_HANDLE, 1, &ci, nullptr, &o.pipeline);
-    } else {
-        VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology = vk_topology(state.topology);
-        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        vp.viewportCount = vp.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        rs.polygonMode = VK_POLYGON_MODE_FILL;
-        rs.cullMode = vk_cull(state.cull);
-        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        rs.lineWidth = 1;
-        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = state.depth != Depth::Off;
-        ds.depthWriteEnable = state.depth == Depth::TestWrite;
-        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-        std::vector<VkPipelineColorBlendAttachmentState> blends(info.colors.size(), vk_blend(state.blend));
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = uint32_t(blends.size());
-        cb.pAttachments = blends.data();
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dy.dynamicStateCount = uint32_t(std::size(dyn));
-        dy.pDynamicStates = dyn;
-        std::vector<VkFormat> formats;
-        for (Format f : info.colors) formats.push_back(vk_format(f));
-        VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        ri.colorAttachmentCount = uint32_t(formats.size());
-        ri.pColorAttachmentFormats = formats.data();
-        ri.depthAttachmentFormat = info.has_depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED;
-        VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        gi.pNext = &ri;
-        gi.stageCount = uint32_t(st.size());
-        gi.pStages = st.data();
-        gi.pVertexInputState = &vin;
-        gi.pInputAssemblyState = &ia;
-        gi.pViewportState = &vp;
-        gi.pRasterizationState = &rs;
-        gi.pMultisampleState = &ms;
-        gi.pDepthStencilState = &ds;
-        gi.pColorBlendState = &cb;
-        gi.pDynamicState = &dy;
-        gi.layout = o.layout;
-        r = vkCreateGraphicsPipelines(m.device, VK_NULL_HANDLE, 1, &gi, nullptr, &o.pipeline);
+VkResult VulkanDevice::Impl::make_compute(const Modules& modules, Object& o) {
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = modules.stages.at(0);
+    ci.layout = o.layout;
+    return vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &o.pipeline);
+}
+
+// Fixed state from the description; viewport and scissor are dynamic, set by each render pass.
+VkResult VulkanDevice::Impl::make_graphics(const PipelineInfo& info, const Modules& modules, Object& o) {
+    const Pipeline& state = *info.state;
+    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = vk_topology(state.topology);
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = vk_cull(state.cull);
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = state.depth != Depth::Off;
+    ds.depthWriteEnable = state.depth == Depth::TestWrite;
+    ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    std::vector<VkPipelineColorBlendAttachmentState> blends(info.colors.size(), vk_blend(state.blend));
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = uint32_t(blends.size());
+    cb.pAttachments = blends.data();
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dy.dynamicStateCount = uint32_t(std::size(dyn));
+    dy.pDynamicStates = dyn;
+    std::vector<VkFormat> formats;
+    for (Format f : info.colors) formats.push_back(vk_format(f));
+    VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    ri.colorAttachmentCount = uint32_t(formats.size());
+    ri.pColorAttachmentFormats = formats.data();
+    ri.depthAttachmentFormat = info.has_depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED;
+    VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gi.pNext = &ri;
+    gi.stageCount = uint32_t(modules.stages.size());
+    gi.pStages = modules.stages.data();
+    gi.pVertexInputState = &vin;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &cb;
+    gi.pDynamicState = &dy;
+    gi.layout = o.layout;
+    return vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &o.pipeline);
+}
+
+DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string* error) {
+    Impl& m = *impl_;
+    std::string why;
+    Modules modules;
+    if (!m.make_modules(info, modules, why)) {
+        if (error) *error = why;
+        return kNoHandle;
     }
-    release_modules();
+    bool compute = info.state->is_compute();
+    Object o;
+    o.kind = ObjectKind::Pipeline;
+    o.bind_point = compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
+    VkShaderStageFlags stages = compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkResult r = VK_ERROR_INITIALIZATION_FAILED;
+    if (m.make_layout(*info.shader, stages, o)) r = compute ? m.make_compute(modules, o) : m.make_graphics(info, modules, o);
     if (r != VK_SUCCESS) {
         m.release(o);
-        return fail(vk_error("creating the pipeline", r));
+        if (error) *error = vk_error("creating the pipeline", r);
+        return kNoHandle;
     }
     return m.add(std::move(o));
 }

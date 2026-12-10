@@ -396,7 +396,7 @@ TEST_CASE("picking: the element the renderer draws on top is the one hit, by lay
     render::ViewParams view;
     view.camera = {60, 20, 0};
     view.screen = {800, 600};
-    std::vector<Id> drawn = renderer.visible(view, 800, 600);
+    std::vector<Id> drawn = renderer.visible(view);
     REQUIRE(drawn.size() == kElements);
     for (double x = 2; x < 120; x += 9) {
         Vec2d p{x, 20};

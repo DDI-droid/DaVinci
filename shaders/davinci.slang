@@ -35,8 +35,7 @@ public float3 rotate(float4 q, float3 v) {
     return v + q.w * t + cross(q.xyz, t);
 }
 
-// A point in the element's own space, relative to the camera in board units. `precise` stops the compiler from
-// regrouping the split sums, which would lose the remainders far from the origin.
+// A local point relative to the camera in board units; `precise` keeps the split sums' remainders far out.
 public float3 from_camera(View v, Element e, float3 local) {
     precise float3 hi = e.pos_hi.xyz - v.camera_hi.xyz;
     precise float3 lo = e.pos_lo.xyz - v.camera_lo.xyz;
