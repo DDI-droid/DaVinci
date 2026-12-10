@@ -2,6 +2,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "davinci/packs.hpp"
@@ -23,6 +24,9 @@ struct Config {
     uint64_t sync_every = 60;
     // A journal this large is closed with a snapshot sooner than snapshot_every; 0 never.
     uint64_t snapshot_bytes = uint64_t(256) << 20;
+    // Steps between saves of a component's values while the node keeps changing them, by component name; a value is
+    // saved in the step after it settles, and a clean stop saves the rest. Components not named are saved every step.
+    std::unordered_map<std::string, uint64_t> save_every;
     // How payloads are packed on disk.
     PackConfig packs;
 };
@@ -68,7 +72,25 @@ private:
     struct Disk;
     void open_history();
     void continue_history(bool crashed, bool damaged);
+    // A component value the save rate holds back, by element and type.
+    struct HeldKey {
+        Id id;
+        TypeId type;
+        bool operator==(const HeldKey& o) const { return id.v == o.id.v && type == o.type; }
+    };
+    struct HeldKeyHash {
+        size_t operator()(const HeldKey& k) const { return std::hash<uint64_t>()(k.id.v ^ (uint64_t(k.type) << 48)); }
+    };
+    struct Held {
+        Author author;
+        uint64_t since, changed;
+    };
+
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void record(uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool last);
+    uint64_t interval_of(TypeId t);
+    bool hold(const Change& c, uint64_t label, bool first);
+    void release_held(uint64_t label, bool all, const std::function<void(Id, TypeId, Author)>& write_set);
     void store_payload(Hash128 h);
     void write_again(const std::vector<Hash128>& hashes, const char* why);
     void report_lost(Hash128 h, const char* why);
@@ -91,6 +113,9 @@ private:
     TypeId t_notsaved_ = kNoType;
     // Payloads in a pack or queued for one, and those named before they arrived.
     SteadySet<Hash128, Hash128Hash> stored_, awaited_;
+    // Each type's save_every, found by name as types appear; and the values waiting for it.
+    std::vector<uint64_t> every_;
+    std::unordered_map<HeldKey, Held, HeldKeyHash> held_;
     uint64_t hook_ = 0;
     std::unique_ptr<Disk> disk_;
 };

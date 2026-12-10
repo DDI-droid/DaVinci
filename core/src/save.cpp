@@ -594,8 +594,9 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
     for (uint64_t start : journals_in(dir)) {
         if (start < snaps.back() || (until != UINT64_MAX && start >= until)) continue;
         each_record(journal_path(dir, start), [&](const Record& rec) {
-            if (rec.step <= out.step || rec.step > until || !error.empty() || !out.warning.empty()) return;
-            if (rec.step != out.step + 1) {
+            // A second record of the step reached is a clean stop's held values.
+            if (rec.step < out.step || rec.step > until || !error.empty() || !out.warning.empty()) return;
+            if (rec.step > out.step + 1) {
                 out.warning = "the saved history has a gap after step " + std::to_string(out.step) + "; the board was loaded as of that step";
                 return;
             }
@@ -1186,6 +1187,8 @@ void Saver::continue_history(bool crashed, bool damaged) {
 
 Saver::~Saver() {
     w_.remove_hook(hook_);
+    // A clean stop writes what the save rate still held, as one more record of the last step.
+    if (!held_.empty() && saving()) record(w_.store().step, {}, {}, true);
     flush();
     {
         std::lock_guard<std::mutex> g(disk_->m);
@@ -1303,8 +1306,52 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     }
     stored_.settle(kSettleBuckets);
     awaited_.settle(kSettleBuckets);
+    record(w_.store().step + 1, changes, ops, false);
+}
+
+// Steps between saves of t's values while they change; 0 or 1 saves every change.
+uint64_t Saver::interval_of(TypeId t) {
+    if (cfg_.save_every.empty()) return 0;
+    const Store& s = w_.store();
+    while (every_.size() < s.type_count()) {
+        auto it = cfg_.save_every.find(std::string(s.type(TypeId(every_.size())).name.view()));
+        every_.push_back(it == cfg_.save_every.end() ? 0 : it->second);
+    }
+    return t < every_.size() ? every_[t] : 0;
+}
+
+// The node's own changes to a rated component wait; first values, and an iPad's changes it waits to see on disk, never do.
+bool Saver::hold(const Change& c, uint64_t label, bool first) {
+    HeldKey k{c.id, c.type};
+    if (first || c.author.device != w_.store().device || interval_of(c.type) <= 1) {
+        if (!held_.empty()) held_.erase(k);
+        return false;
+    }
+    auto [it, added] = held_.try_emplace(k, Held{c.author, label, label});
+    if (!added) {
+        it->second.author = c.author;
+        it->second.changed = label;
+    }
+    return true;
+}
+
+// Held values go out once their interval passes, in the step after they settle, or all at once at a clean stop.
+void Saver::release_held(uint64_t label, bool all, const std::function<void(Id, TypeId, Author)>& write_set) {
+    const Store& s = w_.store();
+    for (auto it = held_.begin(); it != held_.end();) {
+        const auto& [k, h] = *it;
+        if (!all && h.changed == label && label - h.since < interval_of(k.type)) {
+            ++it;
+            continue;
+        }
+        if (s.alive(k.id) && !unsaved_.has(k.id)) write_set(k.id, k.type, h.author);
+        it = held_.erase(it);
+    }
+}
+
+// One step's record; the last, at a clean stop, carries what the save rate still held, labelled with the last step.
+void Saver::record(uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops, bool last) {
     Store& s = w_.store();
-    uint64_t label = s.step + 1;
     Writer rec;
     rec.u64(label);
     std::vector<TypeId> types;
@@ -1341,10 +1388,16 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         ++nops;
     };
     std::vector<std::pair<Id, Author>> recreated;
+    // Components that get their first value this step, which the save rate never holds.
+    bool rated = !cfg_.save_every.empty();
+    std::unordered_set<uint64_t> born;
+    std::unordered_set<HeldKey, HeldKeyHash> added;
     for (const LoggedOp& lo : ops) {
         const StructOp& op = lo.op;
         Id id = op.id;
         bool was_unsaved = unsaved_.has(id);
+        if (rated && op.op == Op::Create) born.insert(id.v);
+        if (rated && op.op == Op::Add) added.insert({id, op.type});
         switch (op.op) {
         case Op::Create: {
             if (s.alive(id) && unsaved_now(id)) {
@@ -1413,10 +1466,12 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     };
     for (const Change& c : changes) {
         if (!s.alive(c.id) || unsaved_.has(c.id) || !saved_type(s, c.type)) continue;
+        if (rated && hold(c, label, born.count(c.id.v) || added.count({c.id, c.type}))) continue;
         write_set(c.id, c.type, c.author);
     }
     for (auto [id, a] : recreated)
         for (TypeId t : saved_types_of(s, id)) write_set(id, t, a);
+    if (!held_.empty()) release_held(label, last, write_set);
     rec.patch_u32(nsets_at, nsets);
 
     Disk::Job j{Disk::Kind::Record};
@@ -1424,10 +1479,11 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     j.bytes = std::move(rec.buf());
     j.refs = std::move(refs);
     j.unheld = std::move(unheld);
-    j.sync = cfg_.sync_every && label - last_sync_ >= cfg_.sync_every;
+    j.sync = last || (cfg_.sync_every && label - last_sync_ >= cfg_.sync_every);
     if (j.sync) last_sync_ = label;
     journal_bytes_ += j.bytes.size();
     disk_->push(std::move(j));
+    if (last) return;
     // A snapshot every so many steps, or sooner once the journal reaches its set size.
     bool due = cfg_.snapshot_every && label - journal_step_ >= cfg_.snapshot_every;
     bool full = cfg_.snapshot_bytes && journal_bytes_ >= cfg_.snapshot_bytes;

@@ -463,6 +463,94 @@ TEST_CASE("save: the first record after a snapshot writes no id counter the snap
     CHECK(l.world->store().next_counter(kDevices - 1) == kNext);
 }
 
+namespace {
+
+// What loading a copy of the folder taken now gives, as after a crash: nothing more is written to the copy.
+float x_after_crash(const std::string& dir, Id e) {
+    TempDir copy;
+    std::filesystem::copy(dir, copy.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing);
+    save::Loaded l = save::load(copy.path);
+    REQUIRE(l.world);
+    return l.world->get<t::Pos>(e)->x;
+}
+
+save::Config pos_saved_every(uint64_t steps) {
+    save::Config cfg;
+    cfg.save_every["t::Pos"] = steps;
+    return cfg;
+}
+
+} // namespace
+
+TEST_CASE("save: a rated value the node keeps changing is saved once an interval; a clean stop saves its last, a crash loses under an interval") {
+    constexpr uint64_t kEvery = 10;
+    constexpr int kSteps = 25;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    w->set(e, t::Pos{-1, 0});
+    w->step();
+    float crashed;
+    {
+        save::Saver saver(*w, dir.path, 1, pos_saved_every(kEvery));
+        for (int i = 0; i < kSteps; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+        crashed = x_after_crash(dir.path, e);
+    }
+    CHECK(crashed < kSteps - 1);
+    CHECK(crashed > float(kSteps - 1 - int(kEvery)));
+    size_t writes = 0;
+    save::history(dir.path, 0, UINT64_MAX, [&](const save::Record& r) {
+        writes += size_t(std::count_if(r.sets.begin(), r.sets.end(), [&](const save::Record::SetEntry& s) { return s.id.v == e.v; }));
+    });
+    CHECK(writes <= kSteps / kEvery + 1);
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    CHECK(l.world->get<t::Pos>(e)->x == kSteps - 1);
+}
+
+TEST_CASE("save: a rated value is held while it changes and saved in the step after it settles") {
+    constexpr uint64_t kNeverByInterval = 1000000;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    w->set(e, t::Pos{-1, 0});
+    w->step();
+    save::Saver saver(*w, dir.path, 1, pos_saved_every(kNeverByInterval));
+    for (int i = 0; i < 3; ++i) {
+        w->set(e, t::Pos{float(i), 0});
+        w->step();
+    }
+    saver.flush();
+    CHECK(x_after_crash(dir.path, e) == -1);
+    w->step();
+    saver.flush();
+    CHECK(x_after_crash(dir.path, e) == 2);
+}
+
+TEST_CASE("save: the save rate never holds a value an element gets first, nor an iPad's change, which it waits to see on disk") {
+    constexpr uint64_t kNeverByInterval = 1000000;
+    constexpr uint16_t kPad = 7;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    save::Saver saver(*w, dir.path, 1, pos_saved_every(kNeverByInterval));
+    Id e = w->create();
+    w->set(e, t::Pos{1, 0});
+    w->step();
+    saver.flush();
+    CHECK(x_after_crash(dir.path, e) == 1);
+    Author node = w->author();
+    w->set_author(Author{kPad, 0});
+    w->set(e, t::Pos{2, 0});
+    w->step();
+    w->set_author(node);
+    saver.flush();
+    CHECK(x_after_crash(dir.path, e) == 2);
+}
+
 TEST_CASE("save: a history query reads the journals that hold its steps and returns exactly those steps") {
     constexpr uint64_t kSnapshotEvery = 5, kFrom = 12, kTo = 17;
     constexpr int kSteps = 30;
