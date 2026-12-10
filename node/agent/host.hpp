@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -99,8 +100,8 @@ public:
     void retire();
     bool retiring() const { return retiring_; }
 
-    // The agent process's state, and the notices since the last look, which this takes.
-    StatusReport look();
+    // The agent process's state, and the notices `agent` has not seen yet; every agent reads them all, each from its place.
+    StatusReport look(uint16_t agent = 0);
     // Something the harness reads at its next look.
     void notice(std::string text);
 
@@ -154,7 +155,14 @@ private:
     std::vector<std::unique_ptr<Process>> dying_;
     bool retiring_ = false;
     SessionState session_;
-    std::deque<std::string> notices_;
+    struct Notice {
+        uint64_t seq;
+        std::string text;
+    };
+    std::deque<Notice> notices_;
+    uint64_t next_notice_ = 1;
+    // Each agent's first notice not yet seen.
+    std::map<uint16_t, uint64_t> seen_notices_;
     // An answer that came in parts, put together.
     std::vector<std::byte> whole_answer_;
     bool in_parts_ = false, answered_ = false;

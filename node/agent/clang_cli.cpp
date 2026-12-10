@@ -3,8 +3,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -37,6 +40,13 @@ struct Options {
     std::exit(kNoNode);
 }
 
+uint16_t agent_number(const std::string& v) {
+    uint16_t n = 0;
+    auto [end, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
+    if (ec != std::errc() || end != v.data() + v.size()) usage();
+    return n;
+}
+
 Options parse(int argc, char** argv) {
     Options o;
     for (int i = 1; i < argc; ++i) {
@@ -47,7 +57,7 @@ Options parse(int argc, char** argv) {
         };
         if (k == "--board") o.socket = cli_socket(value());
         else if (k == "--socket") o.socket = value();
-        else if (k == "--agent") o.agent = uint16_t(std::stoi(value()));
+        else if (k == "--agent") o.agent = agent_number(value());
         else if (k == "--retire") o.retire = true;
         else if (k == "--status") o.status = true;
         else if (k == "--help" || k == "-h") usage();
@@ -57,10 +67,17 @@ Options parse(int argc, char** argv) {
     return o;
 }
 
-std::string read_source(const std::string& file) {
+// The whole file, or standard input; nothing when it cannot be read.
+std::optional<std::string> read_source(const std::string& file) {
     std::ostringstream s;
-    if (file == "-") s << std::cin.rdbuf();
-    else s << std::ifstream(file).rdbuf();
+    if (file == "-") {
+        s << std::cin.rdbuf();
+        return s.str();
+    }
+    std::ifstream in(file);
+    if (!in) return std::nullopt;
+    s << in.rdbuf();
+    if (in.bad()) return std::nullopt;
     return s.str();
 }
 
@@ -83,9 +100,9 @@ template <class Answer> bool ask(int fd, Msg kind, std::span<const std::byte> bo
     return ok;
 }
 
-int compile(int fd, const Options& o) {
+int compile(int fd, const Options& o, const std::string& source) {
     CompileResult r;
-    if (!ask(fd, Msg::Compile, encode(CompileRequest{0, o.agent, read_source(o.file)}), Msg::Compiled, r)) return kNoNode;
+    if (!ask(fd, Msg::Compile, encode(CompileRequest{0, o.agent, source}), Msg::Compiled, r)) return kNoNode;
     std::fputs(r.output.c_str(), stdout);
     std::fputs(r.diagnostics.c_str(), stderr);
     return r.ok ? 0 : 1;
@@ -99,9 +116,9 @@ int retire(int fd) {
     return r.failed ? 1 : 0;
 }
 
-int status(int fd) {
+int status(int fd, const Options& o) {
     StatusReport s;
-    if (!ask(fd, Msg::Ask, {}, Msg::Report, s)) return kNoNode;
+    if (!ask(fd, Msg::Ask, encode(AskRequest{o.agent}), Msg::Report, s)) return kNoNode;
     const char* state = s.state < std::size(kStates) ? kStates[s.state] : "unknown";
     std::printf("agent process: %s, pid %d, started %llu times\n", state, s.pid, (unsigned long long)s.starts);
     std::printf("session: %zu snippets\n", s.session.snippets.size());
@@ -114,12 +131,20 @@ int status(int fd) {
 
 int main(int argc, char** argv) {
     Options o = parse(argc, argv);
+    std::optional<std::string> source;
+    if (!o.status && !o.retire) {
+        source = read_source(o.file);
+        if (!source) {
+            std::fprintf(stderr, "davinci-clang: cannot read %s: %s\n", o.file.c_str(), std::strerror(errno));
+            return kNoNode;
+        }
+    }
     int fd = connect_to(o.socket);
     if (fd < 0) {
         std::fprintf(stderr, "davinci-clang: no board session at %s: %s\n", o.socket.c_str(), std::strerror(errno));
         return kNoNode;
     }
-    if (o.status) return status(fd);
+    if (o.status) return status(fd, o);
     if (o.retire) return retire(fd);
-    return compile(fd, o);
+    return compile(fd, o, *source);
 }

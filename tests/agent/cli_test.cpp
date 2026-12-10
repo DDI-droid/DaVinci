@@ -1,17 +1,21 @@
 #include <doctest/doctest.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <thread>
 
 #include "agent/cli_server.hpp"
+#include "agent/protocol.hpp"
 #include "test_support.hpp"
 
 using namespace dv;
@@ -32,7 +36,7 @@ struct Node {
     std::unique_ptr<Host> host;
     std::unique_ptr<CliServer> cli;
 
-    explicit Node(uid_t allowed = geteuid()) {
+    explicit Node(uid_t allowed = geteuid(), CliLimits limits = {}) {
         shared = SharedWorld::create(0, test_place(), nullptr);
         REQUIRE(shared);
         board = board_world(*shared);
@@ -42,7 +46,7 @@ struct Node {
         s.turn_bytes = size_t(1) << 20;
         host = std::make_unique<Host>(*shared, s);
         std::string error;
-        cli = CliServer::listen(dir.path, *host, &error, allowed);
+        cli = CliServer::listen(dir.path, *host, &error, allowed, limits);
         REQUIRE_MESSAGE(cli, error);
         host->start();
     }
@@ -70,7 +74,68 @@ struct Node {
         t.join();
         return r;
     }
+
+    void step(int n = 5) {
+        for (int i = 0; i < n; ++i) {
+            host->poll();
+            cli->poll();
+            board->step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    // Steps until `done`; false past the patience.
+    template <class F> bool step_until(F&& done) {
+        auto until = std::chrono::steady_clock::now() + kPatience;
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > until) return false;
+            step(1);
+        }
+        return true;
+    }
+
+    // A client of the node's socket that speaks frames directly, as a misbehaving one would.
+    int connect() const {
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::string path = cli_socket(dir.path);
+        std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        return fd;
+    }
+
+    // The next frame on `fd`, while the board steps.
+    bool frame(int fd, Frame& f) {
+        FrameReader reader;
+        bool got = false;
+        step_until([&] {
+            reader.pump(fd);
+            got = reader.next(f);
+            return got;
+        });
+        return got;
+    }
 };
+
+// The node closed this client: reading finds the end, after anything it was sent.
+bool closed_by_node(int fd) {
+    char buf[4096];
+    for (;;) {
+        ssize_t r = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+        if (r == 0) return true;
+        if (r < 0) return false;
+    }
+}
+
+void send_raw(int fd, uint32_t kind, uint64_t bytes, std::span<const std::byte> body = {}) {
+    struct {
+        uint32_t kind, pad;
+        uint64_t bytes;
+    } h{kind, 0, bytes};
+    REQUIRE(::send(fd, &h, sizeof(h), MSG_NOSIGNAL) == ssize_t(sizeof(h)));
+    if (!body.empty()) REQUIRE(::send(fd, body.data(), body.size(), MSG_NOSIGNAL) == ssize_t(body.size()));
+}
 
 int exit_code(const Run& r) { return WIFEXITED(r.status) ? WEXITSTATUS(r.status) : -1; }
 
@@ -157,5 +222,97 @@ TEST_CASE("Clang CLI: a process of another user is refused before it can send C+
     Run r = n.clang("", "extern \"C\" int dv_from_stranger() { return 1; }\n");
     CHECK(exit_code(r) == 2);
     CHECK(r.output.find("closed the connection") != std::string::npos);
+    CHECK(n.host->session().snippets.empty());
+}
+
+TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that left counts until its compile is done") {
+    CliLimits limits;
+    limits.clients = 1;
+    Node n(geteuid(), limits);
+    int first = n.connect();
+    n.step();
+    int second = n.connect();
+    n.step();
+    CHECK(closed_by_node(second));
+    CHECK_FALSE(closed_by_node(first));
+    close(second);
+
+    // A compile sent and left behind still holds the place until it is answered.
+    std::vector<std::byte> req = encode(CompileRequest{0, 0, "extern \"C\" int dv_left_behind() { return 1; }\n"});
+    send_raw(first, uint32_t(Msg::Compile), req.size(), req);
+    close(first);
+    n.step();
+    int third = n.connect();
+    n.step();
+    CHECK(closed_by_node(third));
+    close(third);
+    REQUIRE(n.step_until([&] { return n.host->session().snippets.size() == 1 && n.cli->clients() == 0; }));
+    Run r = n.clang("--status");
+    CHECK_MESSAGE(exit_code(r) == 0, r.output);
+}
+
+TEST_CASE("Clang CLI: a request bigger than the limit closes its client before the node reads it") {
+    CliLimits limits;
+    limits.frame = 4096;
+    Node n(geteuid(), limits);
+    int fd = n.connect();
+    send_raw(fd, uint32_t(Msg::Compile), uint64_t(1) << 30);
+    REQUIRE(n.step_until([&] { return closed_by_node(fd); }));
+    close(fd);
+    CHECK(n.cli->clients() == 0);
+}
+
+TEST_CASE("Clang CLI: a client that never reads its answers is dropped once they pile up past the limit") {
+    CliLimits limits;
+    limits.pending = size_t(1) << 20;
+    Node n(geteuid(), limits);
+    n.host->set_session(SessionState{{std::string(size_t(64) << 10, 'x')}, {}});
+    int fd = n.connect();
+    std::vector<std::byte> ask = encode(AskRequest{});
+    for (int i = 0; i < 200; ++i) send_raw(fd, uint32_t(Msg::Ask), ask.size(), ask);
+    REQUIRE(n.step_until([&] { return n.cli->clients() == 0; }));
+    close(fd);
+}
+
+TEST_CASE("Clang CLI: each agent reads every notice once, from its own place") {
+    Node n;
+    n.host->notice("something happened");
+    Run one = n.clang("--status --agent 1");
+    Run two = n.clang("--status --agent 2");
+    Run one_again = n.clang("--status --agent 1");
+    CHECK(one.output.find("notice: something happened") != std::string::npos);
+    CHECK(two.output.find("notice: something happened") != std::string::npos);
+    CHECK(one_again.output.find("notice:") == std::string::npos);
+}
+
+TEST_CASE("Clang CLI: a malformed request is answered, and a second request before the first's answer drops the client") {
+    Node n;
+    int fd = n.connect();
+    std::vector<std::byte> junk(3, std::byte(0xFF));
+    send_raw(fd, uint32_t(Msg::Compile), junk.size(), junk);
+    Frame f;
+    REQUIRE(n.frame(fd, f));
+    CompileResult r;
+    REQUIRE(f.kind == uint32_t(Msg::Compiled));
+    REQUIRE(decode(f.body, r));
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostics.find("could not read") != std::string::npos);
+
+    std::vector<std::byte> req = encode(CompileRequest{0, 0, "int dv_twice = 1;\n"});
+    send_raw(fd, uint32_t(Msg::Compile), req.size(), req);
+    send_raw(fd, uint32_t(Msg::Compile), req.size(), req);
+    REQUIRE(n.step_until([&] { return closed_by_node(fd); }));
+    close(fd);
+}
+
+TEST_CASE("Clang CLI: a bad agent number or a missing file is an error, and nothing joins the session") {
+    Node n;
+    Run bad_number = n.clang("--agent abc");
+    CHECK(exit_code(bad_number) == 2);
+    CHECK(bad_number.output.find("usage") != std::string::npos);
+    Run missing = n.clang(n.dir.path + "/no_such_file.cpp");
+    CHECK(exit_code(missing) == 2);
+    CHECK(missing.output.find("cannot read") != std::string::npos);
+    n.step(20);
     CHECK(n.host->session().snippets.empty());
 }

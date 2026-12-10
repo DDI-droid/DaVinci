@@ -282,14 +282,17 @@ bool Host::disabled(uint64_t behavior) const {
     return std::find(session_.disabled.begin(), session_.disabled.end(), behavior) != session_.disabled.end();
 }
 
-StatusReport Host::look() {
-    StatusReport s{uint8_t(state_), pid(), starts_, session_, {notices_.begin(), notices_.end()}};
-    notices_.clear();
+StatusReport Host::look(uint16_t agent) {
+    StatusReport s{uint8_t(state_), pid(), starts_, session_, {}};
+    uint64_t& from = seen_notices_[agent];
+    for (const Notice& n : notices_)
+        if (n.seq >= from) s.notices.push_back(n.text);
+    from = next_notice_;
     return s;
 }
 
 void Host::notice(std::string text) {
-    notices_.push_back(std::move(text));
+    notices_.push_back(Notice{next_notice_++, std::move(text)});
     while (notices_.size() > settings_.notices_kept) notices_.pop_front();
 }
 

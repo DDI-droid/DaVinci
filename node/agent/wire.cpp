@@ -81,6 +81,9 @@ bool FrameReader::pump(int fd) {
     buf_.erase(buf_.begin(), buf_.begin() + ptrdiff_t(at_));
     at_ = 0;
     for (;;) {
+        if (broken_) return false;
+        // The rest waits in the socket until what is here has been taken.
+        if (buf_.size() >= max_ + sizeof(Header)) return true;
         size_t have = buf_.size();
         buf_.resize(have + kReadChunk);
         ssize_t r = recv(fd, buf_.data() + have, kReadChunk, MSG_DONTWAIT);
@@ -96,7 +99,7 @@ bool FrameReader::next(Frame& out) {
     if (buf_.size() - at_ < sizeof(Header)) return false;
     Header h;
     std::memcpy(&h, buf_.data() + at_, sizeof(h));
-    if (h.bytes > kMaxFrame) {
+    if (h.bytes > max_) {
         broken_ = true;
         return false;
     }

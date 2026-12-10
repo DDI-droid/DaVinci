@@ -27,6 +27,8 @@ public:
     // Writes what the socket takes now; false once the peer is gone.
     bool flush(int fd);
     bool empty() const { return at_ == buf_.size(); }
+    // Bytes queued and not yet taken by the socket.
+    size_t pending() const { return buf_.size() - at_; }
 
 private:
     std::vector<std::byte> buf_;
@@ -36,14 +38,18 @@ private:
 // Gathers frames from a socket as their bytes arrive, without ever blocking.
 class FrameReader {
 public:
-    // Takes what the socket holds now; false once the peer has closed or sent a broken frame.
+    explicit FrameReader(size_t max_frame = kMaxFrame) : max_(max_frame) {}
+    // Takes what the socket holds now, up to one biggest frame unread; false once the peer has closed or broke the stream.
     bool pump(int fd);
     // Pops the next whole frame.
     bool next(Frame& out);
+    // A frame said it was bigger than the limit.
+    bool broken() const { return broken_; }
 
 private:
     std::vector<std::byte> buf_;
     size_t at_ = 0;
+    size_t max_;
     bool broken_ = false;
 };
 

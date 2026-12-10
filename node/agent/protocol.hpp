@@ -91,11 +91,18 @@ struct CompileResult {
     bool damaged = false, not_compiled = false;
 };
 
+// The harness's question for the status; each agent has its own place in the notices.
+struct AskRequest {
+    uint16_t agent = 0;
+};
+
+std::vector<std::byte> encode(const AskRequest& m);
 std::vector<std::byte> encode(const LoadRequest& m);
 std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
 std::vector<std::byte> encode(const CompileResult& m);
 std::vector<std::byte> encode(const StatusReport& m);
+bool decode(std::span<const std::byte> b, AskRequest& m);
 bool decode(std::span<const std::byte> b, LoadRequest& m);
 bool decode(std::span<const std::byte> b, LoadResult& m);
 bool decode(std::span<const std::byte> b, CompileRequest& m);

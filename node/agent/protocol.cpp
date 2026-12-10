@@ -52,6 +52,18 @@ bool decode(std::span<const std::byte> b, StatusReport& m) {
     return finished(r);
 }
 
+std::vector<std::byte> encode(const AskRequest& m) {
+    Writer w;
+    w.u16(m.agent);
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, AskRequest& m) {
+    Reader r = reader_of(b);
+    m.agent = r.u16();
+    return finished(r);
+}
+
 std::vector<std::byte> encode(const LoadRequest& m) {
     Writer w;
     put_strings(w, m.sources);
