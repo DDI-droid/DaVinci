@@ -36,6 +36,15 @@ constexpr const char* kColour = "336699";
 constexpr uint32_t kColourValue = 0x336699;
 constexpr uint32_t kColourMask = 0x00FFFFFF;
 constexpr int kAppCode = 7;
+constexpr size_t kKeptFrames = 4;
+// What the test app asks for in its modes (tests/compositor/client.cpp).
+constexpr double kHintX = 11, kHintY = 22;
+constexpr double kRegionLow = 10, kRegionHigh = 50;
+constexpr int32_t kCaretX = 5, kCaretY = 6, kCaretWidth = 7, kCaretHeight = 8;
+constexpr uint32_t kPurposeTerminal = 13;
+constexpr uint32_t kCursorShapeText = 9;
+constexpr uint32_t kCursorSide = 16;
+constexpr int32_t kHotspotX = 3, kHotspotY = 4;
 
 std::string slurp(const std::string& path) {
     std::ifstream in(path);
@@ -44,16 +53,20 @@ std::string slurp(const std::string& path) {
     return ss.str();
 }
 
-uint32_t centre_pixel(const display::ReceivedFrame& r) {
-    const auto& f = r.frame;
-    size_t size = size_t(f.offsets[0]) + size_t(f.strides[0]) * f.height;
-    void* map = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, r.fds[0].get(), 0);
+uint32_t pixel(int fd, size_t offset, uint32_t stride, uint32_t width, uint32_t height) {
+    size_t size = offset + size_t(stride) * height;
+    void* map = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
     REQUIRE(map != MAP_FAILED);
-    const auto* row = static_cast<const uint8_t*>(map) + f.offsets[0] + size_t(f.strides[0]) * (f.height / 2);
+    const auto* row = static_cast<const uint8_t*>(map) + offset + size_t(stride) * (height / 2);
     uint32_t px;
-    std::memcpy(&px, row + (f.width / 2) * sizeof(uint32_t), sizeof(px));
+    std::memcpy(&px, row + (width / 2) * sizeof(uint32_t), sizeof(px));
     ::munmap(map, size);
     return px;
+}
+
+uint32_t centre_pixel(const display::ReceivedFrame& r) {
+    const auto& f = r.frame;
+    return pixel(r.fds[0].get(), f.offsets[0], f.strides[0], f.width, f.height);
 }
 
 template <class M>
@@ -61,13 +74,58 @@ void send_message(int fd, const M& m) {
     REQUIRE(::send(fd, &m, sizeof(m), MSG_NOSIGNAL) == ssize_t(sizeof(m)));
 }
 
-// One app under its own compositor, launched by the supervisor.
+void tap(int fd, uint32_t code) {
+    display::Key k;
+    k.code = code;
+    k.pressed = 1;
+    send_message(fd, k);
+    k.pressed = 0;
+    send_message(fd, k);
+}
+
+void send_text(int fd, const display::TextEdit& edit) {
+    auto packet = display::text_message(edit);
+    REQUIRE(packet);
+    REQUIRE(::send(fd, packet->data(), packet->size(), MSG_NOSIGNAL) == ssize_t(packet->size()));
+}
+
+display::Keymap layout(const char* name) {
+    display::Keymap m;
+    std::strncpy(m.layout, name, sizeof(m.layout) - 1);
+    return m;
+}
+
+display::Pen pen(uint32_t flags, double x, double y) {
+    display::Pen p;
+    p.flags = flags;
+    p.x = x;
+    p.y = y;
+    return p;
+}
+
+display::Touch touch(display::TouchPhase phase, int32_t id, double x, double y, bool more = false) {
+    display::Touch t;
+    t.phase = phase;
+    t.id = id;
+    t.x = x;
+    t.y = y;
+    t.more = more ? 1 : 0;
+    return t;
+}
+
+// One app under its own compositor, launched by the supervisor; everything the compositor sends is collected.
 struct Rig {
     std::unique_ptr<Supervisor> sup;
     std::vector<Event> events;
     fs::path log;
     Handle h;
     int display = -1;
+    bool acknowledge = true;
+    bool closed = false;
+    std::vector<display::ReceivedFrame> frames;
+    std::vector<display::ReceivedCursor> cursors;
+    std::vector<display::PointerState> pointers;
+    std::vector<display::TextInputState> texts;
 
     explicit Rig(std::vector<std::string> app, std::vector<std::string> options = {}) {
         SupervisorSettings settings;
@@ -96,27 +154,60 @@ struct Rig {
     }
 
     std::string output() const { return slurp(log.string()); }
+    bool printed(const std::string& line) const { return output().find(line + "\n") != std::string::npos; }
+
+    void keep(display::Message&& m) {
+        if (auto* f = std::get_if<display::ReceivedFrame>(&m)) {
+            if (acknowledge) send_message(display, display::FrameDone{{display::Kind::FrameDone, sizeof(display::FrameDone)}, f->frame.sequence});
+            frames.push_back(std::move(*f));
+            if (frames.size() > kKeptFrames) frames.erase(frames.begin());
+        } else if (auto* c = std::get_if<display::ReceivedCursor>(&m)) {
+            cursors.push_back(std::move(*c));
+        } else if (auto* p = std::get_if<display::PointerState>(&m)) {
+            pointers.push_back(*p);
+        } else if (auto* t = std::get_if<display::TextInputState>(&m)) {
+            texts.push_back(*t);
+        }
+    }
+
+    // Reads every message waiting on the display channel; each must pass the node's checks.
+    void pump() {
+        while (!closed) {
+            pollfd p{display, POLLIN, 0};
+            if (::poll(&p, 1, 0) <= 0) return;
+            std::string error;
+            auto m = display::receive(display, &error);
+            if (m) {
+                keep(std::move(*m));
+                continue;
+            }
+            closed = (p.revents & POLLHUP) != 0;
+            REQUIRE_MESSAGE((closed || error.empty()), error);
+            if (error.empty()) return;
+        }
+    }
 
     bool until(const std::function<bool()>& done, std::chrono::milliseconds limit = kWait) {
-        for (auto deadline = Clock::now() + limit; !done();) {
+        for (auto deadline = Clock::now() + limit;;) {
+            pump();
+            if (done()) return true;
             if (Clock::now() > deadline) return false;
             sup->poll(10, events);
         }
-        return true;
     }
 
-    std::optional<display::ReceivedFrame> next_frame(bool acknowledge = true) {
-        std::optional<display::ReceivedFrame> got;
-        until([&] {
-            pollfd p{display, POLLIN, 0};
-            if (::poll(&p, 1, 0) <= 0) return false;
-            std::string error;
-            got = display::receive_frame(display, &error);
-            REQUIRE_MESSAGE((got || error.empty()), error);
-            return got.has_value();
-        });
-        if (got && acknowledge) send_message(display, display::FrameDone{{display::Kind::FrameDone, sizeof(display::FrameDone)}, got->frame.sequence});
-        return got;
+    bool until_printed(const std::string& line) {
+        bool seen = until([&] { return printed(line); });
+        if (!seen) MESSAGE(output());
+        return seen;
+    }
+
+    std::optional<display::ReceivedFrame> next_frame() {
+        frames.clear();
+        if (!until([&] { return !frames.empty(); })) return std::nullopt;
+        auto f = std::move(frames.front());
+        frames.erase(frames.begin());
+        return f;
     }
 
     const Event* ended() const {
@@ -145,13 +236,13 @@ TEST_CASE("compositor: an app's frames reach the node as its own buffer, and key
         CHECK(f->frame.height == uint32_t(kHeight));
     }
     CHECK_MESSAGE(coloured, r.output());
-    CHECK(r.output().find("mapped 320x200") != std::string::npos);
+    CHECK(r.printed("mapped 320x200"));
 
     display::Key k;
     k.code = KEY_A;
     k.pressed = 1;
     send_message(r.display, k);
-    CHECK(r.until([&] { return r.output().find("key " + std::to_string(KEY_A) + " 1") != std::string::npos; }));
+    CHECK(r.until_printed("key " + std::to_string(KEY_A) + " 1"));
 
     display::PointerMotion m;
     m.x = kWidth / 2;
@@ -161,12 +252,234 @@ TEST_CASE("compositor: an app's frames reach the node as its own buffer, and key
     b.button = BTN_LEFT;
     b.pressed = 1;
     send_message(r.display, b);
-    CHECK(r.until([&] { return r.output().find("button " + std::to_string(BTN_LEFT) + " 1") != std::string::npos; }));
+    CHECK(r.until_printed("button " + std::to_string(BTN_LEFT) + " 1"));
+}
+
+TEST_CASE("compositor: keys follow the iPad's layout, and text reaches an app without text-input on spare keys") {
+    Rig r({"show", kColour});
+    REQUIRE(r.until_printed("keyboard-enter"));
+    tap(r.display, KEY_Y);
+    CHECK(r.until_printed("keysym y"));
+
+    send_message(r.display, layout("de"));
+    tap(r.display, KEY_Y);
+    CHECK(r.until_printed("keysym z"));
+
+    display::TextEdit typed;
+    typed.commit = "é€ж";
+    send_text(r.display, typed);
+    CHECK(r.until_printed("keysym é"));
+    CHECK(r.until_printed("keysym €"));
+    CHECK(r.until_printed("keysym ж"));
+}
+
+TEST_CASE("compositor: text-input-v3 tells the node where the field is and takes commits and compositions") {
+    Rig r({"text", kColour});
+    REQUIRE(r.until([&] { return !r.texts.empty(); }));
+    const auto& on = r.texts.front();
+    CHECK(on.enabled == 1);
+    CHECK(on.purpose == kPurposeTerminal);
+    CHECK(on.caret_x == kCaretX);
+    CHECK(on.caret_y == kCaretY);
+    CHECK(on.caret_width == kCaretWidth);
+    CHECK(on.caret_height == kCaretHeight);
+
+    display::TextEdit edit;
+    edit.delete_before = 1;
+    edit.commit = "héllo";
+    edit.preedit = "に";
+    edit.preedit_cursor_begin = 0;
+    edit.preedit_cursor_end = 3;
+    send_text(r.display, edit);
+    CHECK(r.until_printed("delete 1 0"));
+    CHECK(r.until_printed("commit héllo"));
+    CHECK(r.until_printed("preedit に 0 3"));
+    CHECK(r.until_printed("text-done"));
+    CHECK(r.until([&] { return r.texts.back().enabled == 0; }));
+    CHECK(r.output().find("keysym") == std::string::npos);
+}
+
+TEST_CASE("compositor: a locked pointer gets raw motion only, and the lock ends where the app hints") {
+    Rig r({"lock", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    display::PointerMotion enter;
+    enter.x = 100;
+    enter.y = 80;
+    send_message(r.display, enter);
+    REQUIRE(r.until_printed("locked"));
+    REQUIRE(r.until([&] { return !r.pointers.empty() && r.pointers.back().constraint == display::Constraint::Locked; }));
+
+    display::PointerMotion ignored;
+    ignored.x = 150;
+    ignored.y = 90;
+    send_message(r.display, ignored);
+    display::PointerRelative raw;
+    raw.dx = 5;
+    raw.dy = -3;
+    raw.dx_raw = 6;
+    raw.dy_raw = -4;
+    send_message(r.display, raw);
+    send_message(r.display, raw);
+    CHECK(r.until_printed("unlock-requested"));
+    CHECK(r.printed("relative 5.0 -3.0 6.0 -4.0"));
+    REQUIRE(r.until([&] { return r.pointers.back().constraint == display::Constraint::None; }));
+    CHECK(r.pointers.back().x == doctest::Approx(kHintX));
+    CHECK(r.pointers.back().y == doctest::Approx(kHintY));
+    CHECK_FALSE(r.printed("motion 150.0 90.0"));
+}
+
+TEST_CASE("compositor: a confined pointer stays inside the app's region") {
+    Rig r({"confine", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    display::PointerMotion m;
+    m.x = 100;
+    m.y = 100;
+    send_message(r.display, m);
+    REQUIRE(r.until_printed("confined"));
+    REQUIRE(r.until([&] { return !r.pointers.empty() && r.pointers.back().constraint == display::Constraint::Confined; }));
+    size_t before = r.pointers.size();
+    m.x = 200;
+    m.y = 150;
+    send_message(r.display, m);
+    REQUIRE(r.until([&] { return r.pointers.size() > before; }));
+    for (const auto& p : r.pointers) {
+        CHECK(p.constraint == display::Constraint::Confined);
+        CHECK(p.x >= kRegionLow);
+        CHECK(p.x <= kRegionHigh);
+        CHECK(p.y >= kRegionLow);
+        CHECK(p.y <= kRegionHigh);
+    }
+}
+
+TEST_CASE("compositor: the pen reaches a tablet-v2 app with pressure, tilt, rotation and buttons") {
+    Rig r({"pen", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    REQUIRE(r.until_printed("tool pen"));
+    REQUIRE(r.until_printed("tool eraser"));
+
+    display::Pen hover = pen(display::kPenNear, 100, 80);
+    hover.distance = 0.5;
+    send_message(r.display, hover);
+    CHECK(r.until_printed("pen-in pen"));
+    CHECK(r.until_printed("pen-motion 100.0 80.0"));
+    CHECK(r.until_printed("pen-distance 32767"));
+
+    display::Pen stroke = pen(display::kPenNear | display::kPenDown, 101, 81);
+    stroke.pressure = 1.0;
+    stroke.tilt_x = 10;
+    stroke.tilt_y = -20;
+    stroke.rotation = 45;
+    send_message(r.display, stroke);
+    CHECK(r.until_printed("pen-down"));
+    CHECK(r.until_printed("pen-pressure 65535"));
+    CHECK(r.until_printed("pen-tilt 10.0 -20.0"));
+    CHECK(r.until_printed("pen-rotation 45.0"));
+
+    stroke.buttons = display::kPenBarrel;
+    send_message(r.display, stroke);
+    CHECK(r.until_printed("pen-button " + std::to_string(BTN_STYLUS) + " 1"));
+
+    send_message(r.display, pen(0, 101, 81));
+    CHECK(r.until_printed("pen-button " + std::to_string(BTN_STYLUS) + " 0"));
+    CHECK(r.until_printed("pen-up"));
+    CHECK(r.until_printed("pen-out"));
+
+    send_message(r.display, pen(display::kPenNear | display::kPenEraser, 60, 60));
+    CHECK(r.until_printed("pen-in eraser"));
+}
+
+TEST_CASE("compositor: over an app without tablet-v2 the pen drives the pointer") {
+    Rig r({"show", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    send_message(r.display, pen(display::kPenNear, 50, 50));
+    CHECK(r.until_printed("motion 50.0 50.0"));
+    send_message(r.display, pen(display::kPenNear | display::kPenDown, 50, 50));
+    CHECK(r.until_printed("button " + std::to_string(BTN_LEFT) + " 1"));
+    send_message(r.display, pen(display::kPenNear, 50, 50));
+    CHECK(r.until_printed("button " + std::to_string(BTN_LEFT) + " 0"));
+}
+
+TEST_CASE("compositor: native multitouch reaches the app, contacts of one instant in one frame") {
+    Rig r({"show", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    send_message(r.display, touch(display::TouchPhase::Down, 1, 10, 20, true));
+    send_message(r.display, touch(display::TouchPhase::Down, 2, 30, 40));
+    CHECK(r.until_printed("touch-down 1 10.0 20.0"));
+    CHECK(r.until_printed("touch-down 2 30.0 40.0"));
+    REQUIRE(r.until_printed("touch-frame"));
+    std::string out = r.output();
+    CHECK(out.find("touch-frame") > out.find("touch-down 2"));
+
+    send_message(r.display, touch(display::TouchPhase::Move, 1, 15, 25));
+    CHECK(r.until_printed("touch-motion 1 15.0 25.0"));
+    send_message(r.display, touch(display::TouchPhase::Up, 1, 15, 25));
+    CHECK(r.until_printed("touch-up 1"));
+    send_message(r.display, touch(display::TouchPhase::Cancel, 2, 30, 40));
+    CHECK(r.until_printed("touch-cancel"));
+}
+
+TEST_CASE("compositor: scrolling reaches the app by wheel steps and by finger") {
+    Rig r({"show", kColour});
+    REQUIRE(r.until_printed("mapped 320x200"));
+    display::PointerMotion m;
+    m.x = 10;
+    m.y = 10;
+    send_message(r.display, m);
+    REQUIRE(r.until_printed("pointer-enter"));
+
+    display::PointerAxis wheel;
+    wheel.dy = 15;
+    wheel.steps120_y = 120;
+    send_message(r.display, wheel);
+    CHECK(r.until_printed("axis120 0 120"));
+    CHECK(r.until_printed("axis 0 15.0"));
+
+    display::PointerAxis finger;
+    finger.source = display::AxisSource::Finger;
+    finger.dx = -4;
+    send_message(r.display, finger);
+    CHECK(r.until_printed("axis 1 -4.0"));
+    send_message(r.display, display::PointerAxis{{display::Kind::PointerAxis, sizeof(display::PointerAxis)}, 0, display::AxisSource::Finger});
+    CHECK(r.until_printed("axis-stop 0"));
+    CHECK(r.until_printed("axis-stop 1"));
+}
+
+TEST_CASE("compositor: the cursor the app sets reaches the node to draw on the iPad") {
+    display::PointerMotion m;
+    m.x = 20;
+    m.y = 20;
+    SUBCASE("a named shape") {
+        Rig r({"cursor-shape", kColour});
+        REQUIRE(r.until_printed("mapped 320x200"));
+        send_message(r.display, m);
+        REQUIRE(r.until([&] { return !r.cursors.empty(); }));
+        CHECK(r.cursors.back().cursor.kind == display::CursorKind::Named);
+        CHECK(r.cursors.back().cursor.shape == kCursorShapeText);
+    }
+    SUBCASE("an image, then none") {
+        Rig r({"cursor-image", kColour});
+        REQUIRE(r.until_printed("mapped 320x200"));
+        send_message(r.display, m);
+        REQUIRE(r.until([&] { return !r.cursors.empty(); }));
+        const auto& c = r.cursors.back();
+        REQUIRE(c.cursor.kind == display::CursorKind::Image);
+        CHECK(c.cursor.width == kCursorSide);
+        CHECK(c.cursor.height == kCursorSide);
+        CHECK(c.cursor.hotspot_x == kHotspotX);
+        CHECK(c.cursor.hotspot_y == kHotspotY);
+        CHECK((pixel(c.image.get(), 0, c.cursor.stride, c.cursor.width, c.cursor.height) & kColourMask) == kColourValue);
+
+        display::PointerButton b;
+        b.button = BTN_LEFT;
+        b.pressed = 1;
+        send_message(r.display, b);
+        CHECK(r.until([&] { return r.cursors.back().cursor.kind == display::CursorKind::Hidden; }));
+    }
 }
 
 TEST_CASE("compositor: the app inherits no fd beyond stdin, stdout and stderr") {
     Rig r({"fds", kColour});
-    REQUIRE(r.until([&] { return r.output().find("mapped") != std::string::npos; }));
+    REQUIRE(r.until_printed("mapped 320x200"));
     std::string out = r.output();
     CHECK(out.find("fd 0\nfd 1\nfd 2\n") == 0);
     CHECK(out.find("fd 3") == std::string::npos);
@@ -174,13 +487,13 @@ TEST_CASE("compositor: the app inherits no fd beyond stdin, stdout and stderr") 
 
 TEST_CASE("compositor: the app starts with no blocked signals, so stop reaches its SIGTERM handler") {
     Rig r({"term", kColour});
-    REQUIRE(r.until([&] { return r.output().find("mapped") != std::string::npos; }));
+    REQUIRE(r.until_printed("mapped 320x200"));
     CHECK(r.output().find("SigBlk:\t0000000000000000") != std::string::npos);
     auto start = Clock::now();
     REQUIRE(r.sup->stop(r.h, kLongGrace));
     r.wait_end();
     CHECK(Clock::now() - start < kQuick);
-    CHECK(r.output().find("term\n") != std::string::npos);
+    CHECK(r.printed("term"));
 }
 
 TEST_CASE("compositor: the tree ends the way the app ended") {
@@ -194,16 +507,17 @@ TEST_CASE("compositor: the tree ends the way the app ended") {
     }
     SUBCASE("the node closing the display") {
         Rig r({"show", kColour});
-        REQUIRE(r.until([&] { return r.output().find("mapped") != std::string::npos; }));
+        REQUIRE(r.until_printed("mapped 320x200"));
         ::shutdown(r.display, SHUT_RDWR);
+        r.closed = true;
         CHECK(r.wait_end().status == ExitStatus{display::kDisplayClosedExit, 0});
     }
 }
 
 TEST_CASE("compositor: with --outlives-app the display stays while what a launcher started runs") {
     Rig r({"launcher", kColour}, {"--outlives-app"});
-    REQUIRE(r.until([&] { return r.output().find("launched") != std::string::npos; }));
-    REQUIRE(r.until([&] { return r.output().find("mapped") != std::string::npos; }));
+    REQUIRE(r.until_printed("launched"));
+    REQUIRE(r.until_printed("mapped 320x200"));
     auto f = r.next_frame();
     REQUIRE(f);
     CHECK((centre_pixel(*f) & kColourMask) == kColourValue);
@@ -214,9 +528,10 @@ TEST_CASE("compositor: with --outlives-app the display stays while what a launch
 
 TEST_CASE("compositor: frames the node never returns are released after the timeout") {
     Rig r({"animate", kColour});
+    r.acknowledge = false;
     size_t frames = 0;
     for (auto deadline = Clock::now() + kWait; frames <= display::kMaxFramesInFlight && Clock::now() < deadline;) {
-        if (r.next_frame(false)) ++frames;
+        if (r.next_frame()) ++frames;
     }
     CHECK(frames > display::kMaxFramesInFlight);
 }

@@ -22,7 +22,19 @@ target_link_libraries(davinci-launch PRIVATE dv_warnings)
 option(DV_BUILD_COMPOSITOR "Build davinci-compositor (needs meson; builds wlroots 0.20)" OFF)
 if(DV_BUILD_COMPOSITOR)
   include(${PROJECT_SOURCE_DIR}/cmake/Wlroots.cmake)
-  add_executable(davinci-compositor compositor/main.cpp)
+  add_executable(davinci-compositor
+    compositor/main.cpp
+    compositor/channel.cpp
+    compositor/compositor.cpp
+    compositor/cursor.cpp
+    compositor/keyboard.cpp
+    compositor/pen.cpp
+    compositor/pointer.cpp
+    compositor/server.cpp
+    compositor/text_input.cpp
+    compositor/touch.cpp
+    src/process/display.cpp
+  )
   target_include_directories(davinci-compositor PRIVATE include)
   target_link_libraries(davinci-compositor PRIVATE dv_wlroots dv_warnings)
 endif()
