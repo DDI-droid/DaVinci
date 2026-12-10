@@ -7,6 +7,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "davinci/lib/board.hpp"
@@ -31,12 +32,15 @@ struct Args {
     bool all_interfaces = false;
 #if DV_AGENT
     dv::agent::HostSettings agent;
+    // Where the board's world is mapped, the same in the agent process.
+    uintptr_t world_address = dv::agent::WorldPlace::kDefaultAddress;
 #endif
 };
 
 constexpr const char* kUsage =
     "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces]\n"
-    "                    [--agent PROGRAM] [--agent-turn-ms N] [--agent-compile-ms N] [--agent-memory-mb N] [--agent-core-dumps]\n";
+    "                    [--agent PROGRAM] [--agent-turn-ms N] [--agent-compile-ms N] [--agent-memory-mb N] [--agent-core-dumps]\n"
+    "                    [--agent-world-address HEX]\n";
 #if DV_AGENT
 constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
 #endif
@@ -46,10 +50,12 @@ constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
     std::exit(2);
 }
 
-[[maybe_unused]] uint64_t number(const std::string& v) {
+[[maybe_unused]] uint64_t number(const std::string& v, int base = 10) {
+    std::string_view digits = v;
+    if (base == 16 && digits.starts_with("0x")) digits.remove_prefix(2);
     uint64_t n = 0;
-    auto [end, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
-    if (ec != std::errc() || end != v.data() + v.size()) usage();
+    auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), n, base);
+    if (digits.empty() || ec != std::errc() || end != digits.data() + digits.size()) usage();
     return n;
 }
 
@@ -77,6 +83,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--agent-compile-ms") a.agent.compile_deadline = std::chrono::milliseconds(number(next()));
         else if (k == "--agent-memory-mb") a.agent.memory_limit = number(next()) * kBytesPerMb;
         else if (k == "--agent-core-dumps") a.agent.core_dumps = true;
+        else if (k == "--agent-world-address") a.world_address = uintptr_t(number(next(), 16));
 #endif
         else usage();
     }
@@ -92,14 +99,13 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, on_signal);
 
 #if DV_AGENT
-    // The board's world sits in memory its agent process maps too.
+    // The board's world sits in memory its agent process maps too; where it cannot, the board runs without agent code.
     std::string why;
-    auto shared = agent::SharedWorld::create(0, agent::WorldPlace{}, &why);
-    if (!shared) {
-        std::fprintf(stderr, "cannot place the board's world: %s\n", why.c_str());
-        return 1;
-    }
-    auto make_world = [&] { return shared->make_world(); };
+    agent::WorldPlace place;
+    place.address = args.world_address;
+    auto shared = agent::SharedWorld::create(0, place, &why);
+    if (!shared) std::fprintf(stderr, "agent code is off: the board's world cannot be placed for an agent process: %s\n", why.c_str());
+    auto make_world = [&] { return shared ? shared->make_world() : World::create(0); };
 #else
     auto make_world = [] { return World::create(0); };
 #endif
@@ -143,10 +149,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 #if DV_AGENT
-    auto board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, args.agent, &why);
-    if (!board_agent) {
-        std::fprintf(stderr, "%s\n", why.c_str());
-        return 1;
+    std::unique_ptr<agent::BoardAgent> board_agent;
+    if (shared) {
+        board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, args.agent, &why);
+        if (!board_agent) {
+            std::fprintf(stderr, "%s\n", why.c_str());
+            return 1;
+        }
     }
 #endif
     std::printf("listening on %s:%u, %.0f steps a second, run %016llx\n", args.all_interfaces ? "0.0.0.0" : "127.0.0.1", listener->port(), double(rate()),
@@ -157,7 +166,7 @@ int main(int argc, char** argv) {
     while (!g_stop) {
         while (auto link = listener->accept()) server.attach(std::move(link));
 #if DV_AGENT
-        board_agent->poll();
+        if (board_agent) board_agent->poll();
 #endif
         world->step();
         float hz = std::max(1.0f, rate());

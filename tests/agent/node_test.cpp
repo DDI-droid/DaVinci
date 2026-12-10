@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <thread>
+#include <vector>
 
 #include "agent/protocol.hpp"
 #include "test_support.hpp"
@@ -25,13 +27,14 @@ constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
 // davinci-node on a board directory, as the user runs it, with the real agent process.
 struct Node {
     pid_t pid = 0;
-    Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs) {
+    Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {}) {
         posix_spawn_file_actions_t fa;
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         posix_spawn_file_actions_adddup2(&fa, 1, 2);
         std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--agent", DV_AGENT_BIN, "--agent-compile-ms", compile_ms,
                                           "--agent-memory-mb", kMemoryMb};
+        args.insert(args.end(), extra.begin(), extra.end());
         std::vector<char*> argv;
         for (std::string& a : args) argv.push_back(a.data());
         argv.push_back(nullptr);
@@ -83,6 +86,11 @@ bool attached(const std::string& board) {
     return false;
 }
 
+std::string read_file(const std::string& path) {
+    std::ifstream in(path);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
 } // namespace
 
 TEST_CASE("node: davinci-node runs the board's agent process; C++ sent through the CLI is saved with the board and loaded again") {
@@ -121,4 +129,20 @@ TEST_CASE("node: the compile deadline is a node setting, and a snippet Clang nev
     REQUIRE(attached(board));
     Run fine = clang(board, "", "extern \"C\" int dv_after_hang() { return 1; }\n");
     CHECK_MESSAGE(fine.code == 0, fine.output);
+}
+
+TEST_CASE("node: where the board's world cannot be placed for an agent process, the board runs without agent code") {
+    ScratchDir dir;
+    std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, {"--agent-world-address", "0x7fffffe00000"});
+    auto until = std::chrono::steady_clock::now() + kPatience;
+    while (read_file(log).find("listening on") == std::string::npos && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::string said = read_file(log);
+    REQUIRE_MESSAGE(said.find("listening on") != std::string::npos, said);
+    CHECK(said.find("agent code is off") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(dv::agent::cli_socket(board)));
+    int status = node.stop();
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
 }
