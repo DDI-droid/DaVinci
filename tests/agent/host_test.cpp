@@ -100,7 +100,7 @@ struct Board {
     }
 
     Waited call(uint32_t kind, const Writer& body) {
-        std::memcpy(host->message().data(), body.buf().data(), body.size());
+        if (body.size()) std::memcpy(host->message().data(), body.buf().data(), body.size());
         return host->call(kind, body.size());
     }
     Waited write(uint64_t value) {

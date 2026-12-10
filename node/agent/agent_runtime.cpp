@@ -126,7 +126,8 @@ void AgentRuntime::reply(const Answer& a) {
     size_t at = 0;
     for (;;) {
         size_t n = std::min(a.bytes.size() - at, turns_->capacity());
-        std::memcpy(turns_->message().data(), a.bytes.data() + at, n);
+        // An empty answer has no bytes to copy, and memcpy may not be handed its null data.
+        if (n) std::memcpy(turns_->message().data(), a.bytes.data() + at, n);
         at += n;
         bool continues = at < a.bytes.size();
         turns_->reply(a.kind, n, continues);
