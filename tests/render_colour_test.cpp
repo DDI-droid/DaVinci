@@ -160,17 +160,25 @@ TEST_CASE("render colour: an image is read as Display P3 when a cICP chunk or an
 
 TEST_CASE("render colour: an image larger than a texture is refused from its header, before it is decoded") {
     constexpr uint32_t kHuge = 20000;
-    std::vector<std::byte> png;
-    for (char c : std::string("\x89PNG\r\n\x1a\n", 8)) png.push_back(std::byte(c));
-    std::vector<std::byte> ihdr;
-    put_be32(ihdr, kHuge);
-    put_be32(ihdr, kHuge);
-    for (uint8_t v : {8, 6, 0, 0, 0}) ihdr.push_back(std::byte(v));
-    std::vector<std::byte> head = chunk("IHDR", ihdr), end = chunk("IEND", {});
-    png.insert(png.end(), head.begin(), head.end());
-    png.insert(png.end(), end.begin(), end.end());
-    GpuData gpu;
-    std::string error;
-    CHECK_FALSE((*PayloadViews().find(kImageView))(png, gpu, error));
-    CHECK(error == "the image is larger than a texture can be");
+    auto header_only = [](uint32_t width, uint32_t height) {
+        std::vector<std::byte> png;
+        for (char c : std::string("\x89PNG\r\n\x1a\n", 8)) png.push_back(std::byte(c));
+        std::vector<std::byte> ihdr;
+        put_be32(ihdr, width);
+        put_be32(ihdr, height);
+        for (uint8_t v : {8, 6, 0, 0, 0}) ihdr.push_back(std::byte(v));
+        std::vector<std::byte> head = chunk("IHDR", ihdr), end = chunk("IEND", {});
+        png.insert(png.end(), head.begin(), head.end());
+        png.insert(png.end(), end.begin(), end.end());
+        return png;
+    };
+    // The square one is past what stb_image decodes; the strip passes its header and is refused by the texture limit.
+    for (std::pair<uint32_t, uint32_t> size : {std::pair{kHuge, kHuge}, std::pair{kHuge, 1u}}) {
+        CAPTURE(size.first);
+        CAPTURE(size.second);
+        GpuData gpu;
+        std::string error;
+        CHECK_FALSE((*PayloadViews().find(kImageView))(header_only(size.first, size.second), gpu, error));
+        CHECK(error == "the image is larger than a texture can be");
+    }
 }

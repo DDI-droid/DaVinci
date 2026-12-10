@@ -2,6 +2,8 @@
 
 #include <stb_image.h>
 
+#include <string_view>
+
 #include "davinci/render/colour.hpp"
 #include "image_tags.hpp"
 
@@ -16,16 +18,24 @@ bool bytes_view(std::span<const std::byte> payload, GpuData& out, std::string&) 
 }
 
 constexpr int kRgba = 4;
+// stb_image's refusal at the header of an image too large to decode; only a side past kMaxTexturePixels brings it.
+constexpr std::string_view kStbTooLarge = "too large";
+
+bool too_large_to_decode() {
+    const char* why = stbi_failure_reason();
+    return why && why == kStbTooLarge;
+}
 
 // Decoded straight from the payload, once its header says it fits a texture; 16-bit images keep their precision.
 bool image_view(std::span<const std::byte> payload, GpuData& out, std::string& error) {
     const auto* data = reinterpret_cast<const stbi_uc*>(payload.data());
     int len = int(payload.size()), width = 0, height = 0, channels = 0;
-    if (!stbi_info_from_memory(data, len, &width, &height, &channels)) {
+    bool known = stbi_info_from_memory(data, len, &width, &height, &channels);
+    if (!known && !too_large_to_decode()) {
         error = "the payload is not an image";
         return false;
     }
-    if (width < 1 || height < 1 || uint32_t(width) > kMaxTexturePixels || uint32_t(height) > kMaxTexturePixels) {
+    if (!known || width < 1 || height < 1 || uint32_t(width) > kMaxTexturePixels || uint32_t(height) > kMaxTexturePixels) {
         error = "the image is larger than a texture can be";
         return false;
     }
