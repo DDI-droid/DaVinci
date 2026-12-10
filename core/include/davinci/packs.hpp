@@ -35,7 +35,7 @@ class Packs {
 public:
     // The store for dir as it is on disk, one per directory in a process; reading it never changes a file.
     static std::shared_ptr<Packs> view(const std::string& dir);
-    // The store readied for its one writer: cuts a torn tail past `named`; damage before it stops writing.
+    // The store readied for its one writer: cuts a torn tail past `named`; a pack damaged before it is set aside read-only.
     static std::shared_ptr<Packs> open(const std::string& dir, const PackConfig& cfg = {}, Durable named = {});
     ~Packs();
     Packs(const Packs&) = delete;
@@ -55,10 +55,13 @@ public:
     using Commit = std::function<bool(const std::vector<Hash128>& dropped, const std::function<void()>& swap)>;
     struct Collected {
         size_t rewritten = 0, deleted = 0, dropped = 0;
-        // Why collection stopped: a record that does not read, or a failed write.
+        // Why collection stopped: a failed write.
         int error = 0;
+        // Kept payloads that read from no pack, and the packs set aside read-only for them.
+        std::vector<Hash128> damaged;
+        std::vector<uint32_t> set_aside;
     };
-    // Rewrites the oldest packs past the garbage share into one, keeping what keep() names.
+    // Rewrites the oldest packs past the garbage share into one, keeping what keep() names; a damaged pack is left out.
     Collected collect(const std::function<bool(Hash128)>& keep, const Commit& commit);
 
     size_t files();
@@ -67,6 +70,8 @@ public:
     uint64_t searches();
     // What open found and repaired, such as a torn tail cut off.
     std::vector<std::string> notes;
+    // Packs open set aside read-only for damage inside what the journal names.
+    std::vector<uint32_t> set_aside;
     // Why the last write failed.
     int error = 0;
 
@@ -91,6 +96,8 @@ private:
     void remove_leftovers();
     bool resume_unsealed(Durable named);
     bool resume(const std::shared_ptr<Pack>& found, uint64_t keep);
+    bool set_aside_damaged(const std::shared_ptr<Pack>& found);
+    bool hide_damaged(Pack& p, Hash128 h);
     bool cut_tail(Pack& p);
     void pack_loose();
     bool read_loose(Hash128 h, std::vector<std::byte>& out);

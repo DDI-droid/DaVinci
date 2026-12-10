@@ -524,7 +524,8 @@ struct Saver::Disk {
     std::deque<uint64_t> snapshots;
     uint64_t enqueued = 0, done = 0;
     bool compacting = false, stop = false;
-    std::vector<Hash128> removed, resend;
+    // For the step thread: payloads collection dropped, ones to write again, and ones damaged on disk.
+    std::vector<Hash128> removed, resend, damaged;
     int journal = -1;
     uint64_t journal_start = 0;
     size_t journal_len = 0;
@@ -535,7 +536,7 @@ struct Saver::Disk {
     std::deque<Job> held;
     // Payloads asked of the step thread again, and ones it no longer holds; writer thread only.
     std::unordered_set<Hash128, Hash128Hash> asked, lost;
-    std::vector<std::string> errors;
+    std::vector<std::string> reports;
     std::thread writer, compactor;
     // Told the step of each record once it is on disk.
     std::function<void(uint64_t)> on_durable;
@@ -547,8 +548,16 @@ struct Saver::Disk {
     // A disk error stops saving for good, so nothing follows a torn record.
     void fail(const std::string& what, int err) {
         std::lock_guard<std::mutex> g(m);
-        if (!stopped) errors.push_back("save: " + what + " in " + dir + " (" + strerror(err) + "); saving stopped");
+        if (!stopped) reports.push_back("save: " + what + " in " + dir + " (" + strerror(err) + "); saving stopped");
         stopped = true;
+    }
+
+    // Damage collection met: the packs are set aside read-only, and the step thread writes again what it holds.
+    void set_aside(const Packs::Collected& c) {
+        std::lock_guard<std::mutex> g(m);
+        for (uint32_t id : c.set_aside)
+            reports.push_back("save: payload pack " + std::to_string(id) + " in " + dir + " has records failing their check; set aside read-only, saving goes on");
+        damaged.insert(damaged.end(), c.damaged.begin(), c.damaged.end());
     }
 
     // One writer per board folder; a second is refused before it reads or changes anything.
@@ -763,6 +772,7 @@ struct Saver::Disk {
                 return true;
             });
             if (c.error) fail("cannot collect payloads", c.error);
+            if (!c.damaged.empty()) set_aside(c);
         }
         std::lock_guard<std::mutex> g(m);
         collecting = false;
@@ -874,23 +884,25 @@ void Saver::open_history() {
     disk_->packs = Packs::open(dir_, cfg_.packs, journal_mark(dir_));
     for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());
     if (disk_->packs->error) disk_->fail("cannot open the payload packs", disk_->packs->error);
-    if (!disk_->halted()) continue_history(crashed);
+    if (!disk_->halted()) continue_history(crashed, !disk_->packs->set_aside.empty());
 }
 
 // Continues the saved history from this world's step, cutting what is past it or torn.
-void Saver::continue_history(bool crashed) {
+void Saver::continue_history(bool crashed, bool damaged) {
     Store& s = w_.store();
     // Journals that start after this world's step belong to a history it never reached, such as one past a gap.
     for (uint64_t start : journals_in(dir_))
         if (start > s.step) ::unlink(journal_path(dir_, start).c_str());
-    // A history not reaching this step exactly starts again from a snapshot.
-    if (crashed || snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
+    // A history not reaching this step exactly, or with damaged payloads, starts again from a snapshot.
+    if (crashed || damaged || snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
         types_written_ = s.type_count();
         revision_written_ = s.registry_revision;
         std::vector<Hash128> refs;
         std::vector<std::byte> snapshot = encode_snapshot(s, board_, s.step, [this](Id id) { return saved_element(id); }, refs);
-        // The payloads it names are made durable first.
+        // The payloads it names are made durable first; a damaged one is written again from memory.
         for (Hash128 h : refs) store_payload(h);
+        if (damaged)
+            for (Hash128 h : awaited_) report_lost(h, "is named but reads from no pack and is not held; lost");
         for (Disk::Job& j : disk_->jobs) disk_->run_job(j);
         disk_->jobs.clear();
         disk_->enqueued = disk_->done = 0;
@@ -982,28 +994,38 @@ void Saver::store_payload(Hash128 h) {
 // Collection's news; dropped payloads are forgotten a bounded number a step.
 void Saver::take_disk_news() {
     constexpr size_t kForgetPerStep = 8192;
-    std::vector<Hash128> removed, resend;
-    std::vector<std::string> errors;
+    std::vector<Hash128> removed, resend, damaged;
+    std::vector<std::string> reports;
     {
         std::lock_guard<std::mutex> g(disk_->m);
         size_t n = std::min(disk_->removed.size(), kForgetPerStep);
         removed.assign(disk_->removed.end() - long(n), disk_->removed.end());
         disk_->removed.resize(disk_->removed.size() - n);
         resend.swap(disk_->resend);
-        errors.swap(disk_->errors);
+        damaged.swap(disk_->damaged);
+        reports.swap(disk_->reports);
     }
-    for (const std::string& e : errors) w_.report("%s", e.c_str());
+    for (const std::string& r : reports) w_.report("%s", r.c_str());
     for (Hash128 h : removed) stored_.erase(h);
-    if (resend.empty()) return;
-    for (Hash128 h : resend) {
-        stored_.erase(h);
-        store_payload(h);
-        if (!stored_.count(h)) w_.report("save: payload %016llx%016llx was collected while still in use and is no longer held", (unsigned long long)h.hi, (unsigned long long)h.lo);
-    }
+    if (resend.empty() && damaged.empty()) return;
+    write_again(resend, "was collected while still in use and is no longer held");
+    write_again(damaged, "fails its check on disk and is not held; lost");
     Disk::Job check{Disk::Kind::Recheck};
     check.refs = std::move(resend);
+    check.refs.insert(check.refs.end(), damaged.begin(), damaged.end());
     disk_->push(std::move(check));
 }
+
+// Payloads no pack holds any more are written again from memory; the writer's recheck marks the rest lost.
+void Saver::write_again(const std::vector<Hash128>& hashes, const char* why) {
+    for (Hash128 h : hashes) {
+        stored_.erase(h);
+        store_payload(h);
+        if (!stored_.count(h)) report_lost(h, why);
+    }
+}
+
+void Saver::report_lost(Hash128 h, const char* why) { w_.report("save: payload %016llx%016llx %s", (unsigned long long)h.hi, (unsigned long long)h.lo, why); }
 
 void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     take_disk_news();

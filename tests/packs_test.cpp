@@ -257,30 +257,46 @@ TEST_CASE("packs: a stop mid-append leaves a torn record that open cuts off; wha
     CHECK(reads_back(*p, again));
 }
 
-TEST_CASE("packs: a record that fails its check inside what the journal names is damage: nothing is cut, writing stops, and the records after it still read") {
+TEST_CASE("packs: a record that fails its check inside what the journal names is damage: nothing is cut, the pack is set aside read-only, and writing goes on in a new pack") {
     PackDir dir;
-    std::vector<std::byte> a = bytes_of(200, 6), b = bytes_of(200, 7), c = bytes_of(64, 8);
+    std::vector<std::vector<std::byte>> grown = versions(2, 100, 6);
+    std::vector<std::byte> b = bytes_of(200, 7), c = bytes_of(64, 8);
     save::Durable named;
     {
         auto p = Packs::open(dir.path);
-        REQUIRE(p->append(hash_of(a), a));
+        REQUIRE(p->append(hash_of(grown[0]), grown[0]));
         REQUIRE(p->append(hash_of(b), b));
+        REQUIRE(p->append(hash_of(grown[1]), grown[1], hash_of(grown[0]), grown[0].size()));
         REQUIRE(p->sync());
         named = p->durable();
     }
     auto file = packs_in(dir.path).front();
     auto size = std::filesystem::file_size(file);
     flip_byte(file, kInFirstPayload);
+    {
+        auto p = Packs::open(dir.path, {}, named);
+        CHECK(p->error == 0);
+        CHECK(p->set_aside.size() == 1);
+        REQUIRE(p->notes.size() == 1);
+        CHECK(p->notes[0].find("fails its check") != std::string::npos);
+        CHECK(p->notes[0].find("set aside read-only") != std::string::npos);
+        CHECK(std::filesystem::file_size(file) == size);
+        for (auto& v : grown) CHECK(!p->has(hash_of(v)));
+        CHECK(reads_back(*p, b));
+        REQUIRE(p->append(hash_of(c), c));
+        REQUIRE(p->append(hash_of(grown[0]), grown[0]));
+        REQUIRE(p->sync());
+        CHECK(packs_in(dir.path).size() == 2);
+        CHECK(std::filesystem::file_size(file) == size);
+        CHECK(reads_back(*p, c));
+        CHECK(reads_back(*p, grown[0]));
+    }
     auto p = Packs::open(dir.path, {}, named);
-    CHECK(p->error != 0);
-    REQUIRE(p->notes.size() == 1);
-    CHECK(p->notes[0].find("fails its check") != std::string::npos);
-    CHECK(std::filesystem::file_size(file) == size);
-    std::vector<std::byte> got;
-    CHECK(!p->get(hash_of(a), got));
-    CHECK(reads_back(*p, b));
-    CHECK(!p->append(hash_of(c), c));
-    CHECK(std::filesystem::file_size(file) == size);
+    CHECK(p->notes.empty());
+    CHECK(p->set_aside.empty());
+    CHECK(std::filesystem::exists(dir.path + "/payloads/pack-00000001.idx"));
+    for (auto* v : {&b, &c, &grown[0]}) CHECK(reads_back(*p, *v));
+    CHECK(!p->has(hash_of(grown[1])));
 }
 
 TEST_CASE("packs: a record that fails its check past what the journal names is a torn tail, cut off with the whole records after it") {
@@ -553,7 +569,7 @@ TEST_CASE("packs: a rewrite whose write fails deletes nothing, leaves no files b
     CHECK(unreadable(*p, c.all) == 0);
 }
 
-TEST_CASE("packs: a collection that meets a kept record failing its check, or a base that does not read, changes nothing and says why") {
+TEST_CASE("packs: a collection that meets a kept record failing its check sets its pack aside and names the payload, unless another copy reads") {
     PackDir dir;
     save::PackConfig cfg;
     cfg.pack_bytes = 1500;
@@ -569,24 +585,46 @@ TEST_CASE("packs: a collection that meets a kept record failing its check, or a 
             REQUIRE(p->sync());
         }
     }
-    flip_byte(packs_in(dir.path).front(), kInFirstPayload);
+    auto damaged = packs_in(dir.path).front();
+    flip_byte(damaged, kInFirstPayload);
     auto p = Packs::open(dir.path, cfg);
-    auto files = packs_in(dir.path);
     auto swap_all = [](const std::vector<Hash128>&, const std::function<void()>& swap) {
         swap();
         return true;
     };
+    auto keeping = [&](const std::vector<std::byte>& kept) {
+        return [want = hash_of(kept), last = hash_of(junk.back())](Hash128 h) { return h == want || h == last; };
+    };
     SUBCASE("a kept record") {
-        Packs::Collected c = p->collect([&](Hash128 h) { return h == hash_of(grown[0]) || h == hash_of(junk.back()); }, swap_all);
-        CHECK(c.error == EIO);
+        Packs::Collected c = p->collect(keeping(grown[0]), swap_all);
+        CHECK(c.error == 0);
+        CHECK(c.damaged == std::vector<Hash128>{hash_of(grown[0])});
+        CHECK(c.set_aside == std::vector<uint32_t>{1});
         CHECK(c.deleted == 0);
+        CHECK(std::filesystem::exists(damaged));
+        CHECK(!p->has(hash_of(grown[0])));
+        Packs::Collected again = p->collect(keeping(grown[0]), swap_all);
+        CHECK(again.damaged.empty());
+        CHECK(std::filesystem::exists(damaged));
     }
     SUBCASE("the base of a kept version whose base goes") {
-        Packs::Collected c = p->collect([&](Hash128 h) { return h == hash_of(grown.back()) || h == hash_of(junk.back()); }, swap_all);
-        CHECK(c.error == EIO);
-        CHECK(c.deleted == 0);
+        Packs::Collected c = p->collect(keeping(grown.back()), swap_all);
+        CHECK(c.error == 0);
+        CHECK(c.damaged == std::vector<Hash128>{hash_of(grown.back())});
+        CHECK(std::filesystem::exists(damaged));
+        CHECK(!p->has(hash_of(grown.back())));
     }
-    CHECK(packs_in(dir.path) == files);
+    SUBCASE("a kept record written again elsewhere") {
+        p->collect(keeping(grown[0]), swap_all);
+        REQUIRE(p->append(hash_of(grown[0]), grown[0]));
+        REQUIRE(p->sync());
+        p.reset();
+        p = Packs::open(dir.path, cfg);
+        Packs::Collected c = p->collect(keeping(grown[0]), swap_all);
+        CHECK(c.damaged.empty());
+        CHECK(!std::filesystem::exists(damaged));
+        CHECK(reads_back(*p, grown[0]));
+    }
     CHECK(temp_files(dir.path) == 0);
     CHECK(reads_back(*p, junk.back()));
 }
@@ -718,23 +756,23 @@ TEST_CASE("packs: collection while saving keeps every payload the board names an
     CHECK(named > 10);
 }
 
-TEST_CASE("save: damage inside the payloads the journal names stops saving and is reported; a torn tail past them is cut and saving goes on") {
+TEST_CASE("save: damage inside the payloads the journal names sets that pack aside, a payload the node holds is written again, and saving goes on; a torn tail past them is cut") {
     PackDir dir;
     auto w = test_world(0, size_t(1) << 30);
     w->component<packtest::Shape>(Storage::Table);
     std::vector<std::string> errors;
     w->on_error = [&](const std::string& m) { errors.push_back(m); };
-    Id e = w->create();
     std::vector<std::vector<std::byte>> named;
     {
         save::Saver saver(*w, dir.path, 31);
         for (uint32_t k = 0; k < 3; ++k) {
             named.push_back(bytes_of(200, 50 + k));
-            w->set(e, packtest::Shape{w->payloads().put(named.back().data(), named.back().size(), w->step_number())});
+            w->set(w->create(), packtest::Shape{w->payloads().put(named.back().data(), named.back().size(), w->step_number())});
             w->step();
         }
         saver.flush();
     }
+    auto reported = [&](const char* text) { return std::any_of(errors.begin(), errors.end(), [&](const std::string& m) { return m.find(text) != std::string::npos; }); };
     auto pack = packs_in(dir.path).front();
     auto on_disk = [&](const std::vector<std::byte>& b) {
         std::vector<std::byte> got;
@@ -755,15 +793,31 @@ TEST_CASE("save: damage inside the payloads the journal names stops saving and i
         CHECK(std::filesystem::file_size(pack) < torn);
         for (auto& b : named) CHECK(on_disk(b));
     }
-    SUBCASE("damage inside them") {
+    SUBCASE("damage inside them, held by the node") {
         auto size = std::filesystem::file_size(pack);
         flip_byte(pack, kInFirstPayload);
+        CHECK(!on_disk(named[0]));
         save::Saver saver(*w, dir.path, 31);
         w->step();
-        CHECK(!saver.saving());
+        saver.flush();
+        CHECK(saver.saving());
         CHECK(std::filesystem::file_size(pack) == size);
-        CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("fails its check") != std::string::npos; }));
-        CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("saving stopped") != std::string::npos; }));
+        CHECK(reported("set aside read-only"));
+        CHECK(!reported("saving stopped"));
+        for (auto& b : named) CHECK(on_disk(b));
+    }
+    SUBCASE("damage inside them, no longer held") {
+        flip_byte(pack, kInFirstPayload);
+        save::Loaded l = save::load(dir.path, size_t(1) << 30);
+        REQUIRE(l.world);
+        l.world->on_error = [&](const std::string& m) { errors.push_back(m); };
+        save::Saver saver(*l.world, dir.path, 31);
+        l.world->step();
+        saver.flush();
+        CHECK(saver.saving());
+        CHECK(reported("set aside read-only"));
+        CHECK(reported("lost"));
+        CHECK(!on_disk(named[0]));
         for (size_t k = 1; k < named.size(); ++k) CHECK(on_disk(named[k]));
     }
 }
@@ -814,7 +868,7 @@ TEST_CASE("save: a record naming a payload collection dropped waits until it is 
     }
 }
 
-TEST_CASE("save: a collection that meets a payload record failing its check stops saving and says so") {
+TEST_CASE("save: a collection that meets a payload record failing its check sets that pack aside, writes the payload again from memory, and saving goes on") {
     PackDir dir;
     auto w = test_world(0, size_t(1) << 30);
     w->component<packtest::Shape>(Storage::Table);
@@ -829,16 +883,22 @@ TEST_CASE("save: a collection that meets a payload record failing its check stop
         std::vector<std::byte> b = bytes_of(200, seed);
         w->set(e, packtest::Shape{w->payloads().put(b.data(), b.size(), w->step_number())});
         w->step();
+        return b;
     };
-    put(kept, 100);
+    std::vector<std::byte> first = put(kept, 100);
     for (uint32_t k = 0; k < 3; ++k) put(churned, 101 + k);
     saver.flush();
-    flip_byte(packs_in(dir.path).front(), kInFirstPayload);
+    auto damaged = packs_in(dir.path).front();
+    flip_byte(damaged, kInFirstPayload);
     for (uint32_t k = 0; k < 6; ++k) put(churned, 110 + k);
     saver.flush();
     w->step();
-    CHECK(!saver.saving());
-    CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("cannot collect payloads") != std::string::npos; }));
+    saver.flush();
+    CHECK(saver.saving());
+    CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) { return m.find("set aside read-only") != std::string::npos; }));
+    CHECK(std::filesystem::exists(damaged));
+    std::vector<std::byte> got;
+    CHECK((save::payload_reader(dir.path)(hash_of(first), got) && got == first));
 }
 
 TEST_CASE("save: a saver's first snapshot is written only once the payloads it names are durable") {

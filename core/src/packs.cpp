@@ -224,7 +224,7 @@ struct Scan {
     uint64_t end = kPackHeader, bad = kNone;
 };
 
-// A pack's records in file order, stepping over a bad one when the next holds.
+// A pack's records in file order, stepping over a bad one when the next holds, and over those extending it.
 Scan index_records(std::span<const std::byte> bytes, std::vector<IndexEntry>& out) {
     Scan s;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
@@ -239,6 +239,11 @@ Scan index_records(std::span<const std::byte> bytes, std::vector<IndexEntry>& ou
             continue;
         }
         auto b = base ? depth.find(base) : depth.end();
+        // A base always precedes in the same pack, so one missing failed its check.
+        if (base && b == depth.end()) {
+            s.end = at = next;
+            continue;
+        }
         uint32_t d = b == depth.end() ? 0 : b->second + 1;
         depth[h] = d;
         out.push_back({h.hi, h.lo, base.hi, base.lo, at, uint32_t(next - at), d});
@@ -292,6 +297,9 @@ struct Packs::Pack {
     // The index of a pack a stop left unsealed, read from its records, and where its first bad record starts.
     std::vector<IndexEntry> owned;
     uint64_t bad = kNone;
+    // Under the store's lock: records collection found failing their check, and whether collection skips the pack.
+    std::unordered_set<Hash128, Hash128Hash> damaged;
+    bool set_aside = false;
 
     ~Pack() {
         if (map) munmap(map, map_len);
@@ -305,7 +313,8 @@ struct Packs::Pack {
     }
     const IndexEntry* find(Hash128 h) const {
         const IndexEntry* e = std::lower_bound(entries, entries + count, h, before);
-        return e != entries + count && e->hi == h.hi && e->lo == h.lo ? e : nullptr;
+        bool held = e != entries + count && e->hi == h.hi && e->lo == h.lo;
+        return held && (damaged.empty() || !damaged.count(h)) ? e : nullptr;
     }
     bool read(uint64_t offset, uint32_t len, std::vector<std::byte>& out) const {
         out.resize(len);
@@ -537,13 +546,34 @@ bool Packs::resume_unsealed(Durable named) {
         if (!p->map) found.push_back(p);
     for (auto& p : found) {
         if (p->bad < named_bytes(*p, named)) {
-            notes.push_back("payload pack " + std::to_string(p->id) + " fails its check at byte " + std::to_string(p->bad) +
-                            ", inside what the journal names; left as it is and not written to");
-            error = EIO;
-            return false;
+            if (!set_aside_damaged(p)) return false;
+            continue;
         }
         if (!resume(p, std::min(p->bad, p->length.load())) || (p != found.back() && !seal())) return false;
     }
+    return true;
+}
+
+// Damage inside what the journal names is never cut: the pack is sealed as it is, indexing the records that read.
+bool Packs::set_aside_damaged(const std::shared_ptr<Pack>& found) {
+    uint32_t id = found->id;
+    if (sync_data(found->fd) != 0 || !write_file_durably(path(id, "idx"), index_file(id, found->length, found->owned, {})) ||
+        !sync_dir(dir_ + "/payloads")) {
+        error = errno;
+        return false;
+    }
+    auto p = open_sealed(path(id, "dvp"), path(id, "idx"), id);
+    if (!p) {
+        error = EIO;
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> g(m_);
+        std::replace(sealed_.begin(), sealed_.end(), found, p);
+    }
+    set_aside.push_back(id);
+    notes.push_back("payload pack " + std::to_string(id) + " fails its check at byte " + std::to_string(found->bad) +
+                    ", inside what the journal names; set aside read-only, and writing goes on in a new pack");
     return true;
 }
 
@@ -817,43 +847,86 @@ struct Rewrite {
     std::vector<uint32_t> sources;
 };
 
-// Copies the kept records, each checked; one whose base goes is written whole.
-int copy_kept(const std::vector<Pick>& picks, Rewrite& rw, const std::function<bool(Hash128, std::vector<std::byte>&)>& whole) {
-    std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
-    for (const Pick& k : picks) {
-        const Packs::Pack& p = *k.pack;
-        rw.sources.push_back(p.id);
-        std::vector<size_t> order(p.count);
-        for (size_t i = 0; i < p.count; ++i) order[i] = i;
-        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p.entries[a].offset < p.entries[b].offset; });
-        for (size_t i : order) {
-            const IndexEntry& e = p.entries[i];
-            Hash128 h{e.lo, e.hi}, base{e.base_lo, e.base_hi}, got, got_base;
-            if (!k.live[i]) {
-                rw.dropped.push_back(h);
-                continue;
-            }
-            std::vector<std::byte> rec;
-            std::span<const std::byte> data;
-            auto b = base ? depth.find(base) : depth.end();
-            if (base && b == depth.end()) {
-                std::vector<std::byte> bytes;
-                if (!whole(h, bytes)) return EIO;
-                rec = record(h, Hash128{}, bytes);
-                base = {};
-            } else if (!p.read(e.offset, e.len, rec) || !parse_record(rec, got, got_base, data) || got != h) {
-                return EIO;
-            }
-            uint32_t d = base ? b->second + 1 : 0;
-            depth[h] = d;
-            rw.index.push_back({h.hi, h.lo, base.hi, base.lo, uint64_t(rw.body.size()), uint32_t(rec.size()), d});
-            rw.body.insert(rw.body.end(), rec.begin(), rec.end());
-        }
+using Whole = std::function<bool(Hash128, std::vector<std::byte>&)>;
+// Hides a record that does not read; true when its payload still reads from another copy.
+using ReadsElsewhere = std::function<bool(Packs::Pack&, Hash128)>;
+using Depths = std::unordered_map<Hash128, uint32_t, Hash128Hash>;
+
+std::vector<size_t> by_offset(const Packs::Pack& p) {
+    std::vector<size_t> order(p.count);
+    for (size_t i = 0; i < p.count; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p.entries[a].offset < p.entries[b].offset; });
+    return order;
+}
+
+// Appends a kept record, checked, as stored or whole when its base is not in the rewrite; false when it does not read.
+bool copy_record(const Packs::Pack& p, const IndexEntry& e, Rewrite& rw, Depths& depth, const Whole& whole) {
+    Hash128 h{e.lo, e.hi}, base{e.base_lo, e.base_hi}, got, got_base;
+    std::vector<std::byte> rec;
+    std::span<const std::byte> data;
+    auto b = base ? depth.find(base) : depth.end();
+    if (base && b == depth.end()) {
+        std::vector<std::byte> bytes;
+        if (!whole(h, bytes)) return false;
+        rec = record(h, Hash128{}, bytes);
+        base = {};
+    } else if (!p.read(e.offset, e.len, rec) || !parse_record(rec, got, got_base, data) || got != h) {
+        return false;
     }
-    return 0;
+    uint32_t d = base ? b->second + 1 : 0;
+    depth[h] = d;
+    rw.index.push_back({h.hi, h.lo, base.hi, base.lo, uint64_t(rw.body.size()), uint32_t(rec.size()), d});
+    rw.body.insert(rw.body.end(), rec.begin(), rec.end());
+    return true;
+}
+
+// One pack's kept records copied; if any reads from no copy, the pack's share is undone and those payloads returned.
+std::vector<Hash128> copy_pack(const Pick& k, Rewrite& rw, Depths& depth, const Whole& whole, const ReadsElsewhere& elsewhere) {
+    Packs::Pack& p = *k.pack;
+    size_t body = rw.body.size(), index = rw.index.size(), dropped = rw.dropped.size();
+    std::vector<Hash128> lost;
+    for (size_t i : by_offset(p)) {
+        const IndexEntry& e = p.entries[i];
+        Hash128 h{e.lo, e.hi};
+        if (!k.live[i]) rw.dropped.push_back(h);
+        else if (!copy_record(p, e, rw, depth, whole) && !elsewhere(p, h)) lost.push_back(h);
+    }
+    if (lost.empty()) {
+        rw.sources.push_back(p.id);
+        return lost;
+    }
+    for (size_t j = index; j < rw.index.size(); ++j) depth.erase(Hash128{rw.index[j].lo, rw.index[j].hi});
+    rw.body.resize(body);
+    rw.index.resize(index);
+    rw.dropped.resize(dropped);
+    return lost;
+}
+
+// Copies the picks' kept records; a pack holding one that reads from no copy is left out and named.
+void copy_kept(const std::vector<Pick>& picks, Rewrite& rw, const Whole& whole, const ReadsElsewhere& elsewhere, Packs::Collected& out) {
+    Depths depth;
+    for (const Pick& k : picks) {
+        std::vector<Hash128> lost = copy_pack(k, rw, depth, whole, elsewhere);
+        if (lost.empty()) continue;
+        out.damaged.insert(out.damaged.end(), lost.begin(), lost.end());
+        out.set_aside.push_back(k.pack->id);
+    }
 }
 
 } // namespace
+
+// A record that does not read is hidden from lookups; its pack is set aside unless the payload reads from another copy.
+bool Packs::hide_damaged(Pack& p, Hash128 h) {
+    {
+        std::lock_guard<std::mutex> g(m_);
+        p.damaged.insert(h);
+    }
+    std::vector<std::byte> copy;
+    if (get(h, copy)) return true;
+    std::lock_guard<std::mutex> g(m_);
+    p.set_aside = true;
+    return false;
+}
 
 Packs::Collected Packs::collect(const std::function<bool(Hash128)>& keep, const Commit& commit) {
     Collected out;
@@ -864,7 +937,8 @@ Packs::Collected Packs::collect(const std::function<bool(Hash128)>& keep, const 
     std::vector<std::shared_ptr<Pack>> sealed;
     {
         std::lock_guard<std::mutex> g(m_);
-        sealed = sealed_;
+        for (auto& p : sealed_)
+            if (!p->set_aside) sealed.push_back(p);
     }
     std::vector<Pick> picks = pick_packs(sealed, keep, cfg_);
     if (picks.empty()) return out;
@@ -875,7 +949,8 @@ Packs::Collected Packs::collect(const std::function<bool(Hash128)>& keep, const 
     }
     Rewrite rw;
     rw.body = pack_header(id);
-    if ((out.error = copy_kept(picks, rw, [this](Hash128 h, std::vector<std::byte>& b) { return get(h, b); }))) return out;
+    copy_kept(picks, rw, [this](Hash128 h, std::vector<std::byte>& b) { return get(h, b); }, [this](Pack& p, Hash128 h) { return hide_damaged(p, h); }, out);
+    if (rw.sources.empty()) return out;
     std::string data_path = path(id, "dvp"), index_path = path(id, "idx");
     std::shared_ptr<Pack> made;
     if (!rw.index.empty() && !(made = write_unnamed(data_path, index_path, id, rw.body, std::move(rw.index), rw.sources, out.error))) return out;
@@ -897,8 +972,8 @@ Packs::Collected Packs::collect(const std::function<bool(Hash128)>& keep, const 
         ::unlink(path(s, "dvp").c_str());
     }
     if (!sync_dir(dir_ + "/payloads")) out.error = errno;
-    out.rewritten = made ? picks.size() : 0;
-    out.deleted = picks.size();
+    out.rewritten = made ? rw.sources.size() : 0;
+    out.deleted = rw.sources.size();
     out.dropped = rw.dropped.size();
     return out;
 }
