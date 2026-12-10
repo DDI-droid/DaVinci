@@ -23,8 +23,8 @@ float largest(const Vec3& v) { return std::max({std::fabs(v.x), std::fabs(v.y), 
 
 } // namespace
 
-bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib) {
-    return render::drawn_before(render::draw_key(b, ib), render::draw_key(a, ia));
+bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib, const order::Index& order) {
+    return render::drawn_before(render::draw_key(b, ib, order), render::draw_key(a, ia, order));
 }
 
 Vec2 to_local(const WorldPlacement& wp, Vec2d p) {
@@ -162,8 +162,8 @@ const std::vector<Hit>& Picking::at(Vec2d p, uint64_t step, Source source, doubl
         Vec2 local = to_local(wp, p);
         if (tested(h.id, rules, local, float(radius) / largest(wp.scale))) found_.push_back({{h, local, rules.hit}, wp, rules.through});
     });
-    std::sort(found_.begin(), found_.end(), [](const Found& a, const Found& b) {
-        return in_front(a.wp, a.hit.element.id, b.wp, b.hit.element.id);
+    std::sort(found_.begin(), found_.end(), [&](const Found& a, const Found& b) {
+        return in_front(a.wp, a.hit.element.id, b.wp, b.hit.element.id, draw_order_);
     });
     hits_.clear();
     for (const Found& f : found_) {

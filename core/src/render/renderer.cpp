@@ -104,19 +104,15 @@ struct Renderer::Prepared {
     Bounds local;
 };
 
-DrawKey draw_key(const WorldPlacement& at, Id id) {
-    Placement keyed;
-    std::memcpy(keyed.order, at.order, sizeof(keyed.order));
-    return {at.layer, order::key_of(keyed), id};
-}
+DrawKey draw_key(const WorldPlacement& at, Id id, const order::Index& order) { return {at.layer, order.rank(id), id}; }
 
 bool drawn_before(const DrawKey& a, const DrawKey& b) {
     if (a.layer != b.layer) return a.layer < b.layer;
-    if (a.key != b.key) return a.key < b.key;
+    if (a.rank != b.rank) return a.rank < b.rank;
     return a.id < b.id;
 }
 
-Renderer::Renderer(World& w, Device& d) : w_(w), d_(d) {}
+Renderer::Renderer(World& w, Device& d, const order::Index& order) : w_(w), d_(d), order_(order) {}
 
 bool Renderer::PersistentKey::operator<(const PersistentKey& o) const {
     return std::tie(element, description.hi, description.lo, name) < std::tie(o.element, o.description.hi, o.description.lo, o.name);
@@ -140,7 +136,7 @@ std::vector<Id> Renderer::visible(const ViewParams& view, uint32_t, uint32_t, co
         RenderMethod method = on ? on->method : RenderMethod::IPadNative;
         if (!(options.methods & (1u << uint32_t(method)))) return;
         if (!in_view(view, *at, w_.has<Bounds>(id))) return;
-        found.push_back(draw_key(*at, id));
+        found.push_back(draw_key(*at, id, order_));
     });
     std::sort(found.begin(), found.end(), drawn_before);
     std::vector<Id> out;

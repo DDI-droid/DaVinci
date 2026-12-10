@@ -116,7 +116,7 @@ struct Image {
 // Without `result`, every element must be drawn.
 Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name, RenderResult* result = nullptr) {
     DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
-    Renderer r(*s.w, d);
+    Renderer r(*s.w, d, s.lib.order());
     RenderResult res = r.render(view, target, kSize, kSize);
     if (result) *result = res;
     else
@@ -245,7 +245,7 @@ TEST_CASE("scene: elements outside the view are not drawn") {
     Id inside = s.square({16, 16, 0}, 8, kBlue);
     s.square({500, 500, 0}, 8, kBlue);
     s.w->step();
-    Renderer r(*s.w, *d);
+    Renderer r(*s.w, *d, s.lib.order());
     CHECK(r.visible(unit_view(), kSize, kSize) == std::vector<Id>{inside});
 }
 
@@ -315,7 +315,7 @@ TEST_CASE("scene: a persistent buffer keeps what a compute pass wrote, from one 
     s.w->step();
 
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
-    Renderer r(*s.w, *d);
+    Renderer r(*s.w, *d, s.lib.order());
     for (int i = 0; i < 2; ++i) CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
     DeviceHandle buffer = r.persistent(c.id, c.description, "counter");
     REQUIRE(buffer != kNoHandle);
@@ -481,7 +481,7 @@ TEST_CASE("scene: shaders keep IEEE floats, NaN and infinity included, as with f
     s.w->step();
 
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
-    Renderer r(*s.w, *d);
+    Renderer r(*s.w, *d, s.lib.order());
     CHECK(r.render(unit_view(), target, kSize, kSize).drawn == 1);
     std::vector<std::byte> bytes;
     REQUIRE(d->read_buffer(r.persistent(c.id, c.description, "results"), 0, sizeof(Vec4), bytes));
@@ -565,7 +565,7 @@ TEST_CASE("scene: a rendering the device fails is reported, not fatal, and the n
     s.square({16, 16, 0}, 8, kBlue);
     s.w->step();
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
-    Renderer r(*s.w, faulty);
+    Renderer r(*s.w, faulty, s.lib.order());
     faulty.fail_next_submit = true;
     RenderResult failed = r.render(unit_view(), target, kSize, kSize);
     CHECK(failed.failed == "the device was lost (simulated)");
@@ -705,7 +705,7 @@ TEST_CASE("scene: transients and cached descriptions unused for a while are free
     s.w->step();
     DeviceHandle full = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
     DeviceHandle half = d->create_texture({kHalf, kHalf, kWorkingFormat, kUseAttachment});
-    Renderer r(*s.w, *d);
+    Renderer r(*s.w, *d, s.lib.order());
     for (int i = 0; i < 3; ++i) r.render(unit_view(), full, kSize, kSize);
     CHECK(r.stats().pooled == 1);
     for (uint64_t i = 0; i <= kKeepRenderings + 1; ++i) r.render(unit_view(), half, kHalf, kHalf);
@@ -730,7 +730,7 @@ TEST_CASE("scene: persistent state lives as long as its element carries the desc
     Id id = s.square({16, 16, 0}, 8, kClear, 0, h);
     s.w->step();
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment});
-    Renderer r(*s.w, *d);
+    Renderer r(*s.w, *d, s.lib.order());
     ViewParams away = unit_view();
     away.camera = {1e6, 1e6, 0};
     for (int i = 0; i < 2; ++i) r.render(unit_view(), target, kSize, kSize);

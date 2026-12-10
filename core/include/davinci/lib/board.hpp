@@ -53,7 +53,7 @@ public:
     void update_all();
     // Hit testing over the world placements this library keeps.
     input::Picking& picking() { return *picking_; }
-    // The order of elements within each layer, kept from Placement changes.
+    // Each parent's children in order, and tree-order ranks, kept from Placement and parent changes.
     order::Index& order() { return order_; }
     // Who may write an element's order key when new elements take theirs; the owner until Access exists.
     order::MayChange may_change = order::owner_may_change;
@@ -69,7 +69,7 @@ private:
     bool is_shape(TypeId t);
     bool update_bounds(Id id);
     bool drop_bounds(Id id);
-    void assign_order_keys(World& w);
+    void assign_order_key(World& w, Id id);
 
     World& w_;
     Id root_;
@@ -79,9 +79,8 @@ private:
     // Payload arrivals when waiting bounds were last tried.
     uint64_t arrivals_seen_ = 0;
     std::vector<std::pair<TypeGetter, BoundsFn>> bounds_from_;
-    std::unique_ptr<input::Picking> picking_;
     order::Index order_;
-    std::unordered_set<uint64_t> unordered_;
+    std::unique_ptr<input::Picking> picking_;
     bool bulk_ = false;
 };
 

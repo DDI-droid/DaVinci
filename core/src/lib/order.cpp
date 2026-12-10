@@ -1,5 +1,6 @@
 #include "davinci/lib/order.hpp"
 
+#include <algorithm>
 #include <vector>
 
 namespace dv::order {
@@ -8,6 +9,9 @@ namespace {
 
 constexpr int kKeyBytes = 16;
 static_assert(sizeof(Placement::order) == kKeyBytes);
+// Salts and room: a second jitter word from the id, and the least room between keys that holds one more.
+constexpr uint64_t kJitterSalt = 0x5bd1e995ull;
+constexpr Key kLeastRoom = 2;
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -16,7 +20,8 @@ uint64_t mix(uint64_t x) {
     return x ^ (x >> 31);
 }
 
-Key jitter_of(Id id) { return (Key(mix(id.v)) << 64) | Key(mix(id.v ^ 0x5bd1e995ull)); }
+Key jitter_of(Id id) { return (Key(mix(id.v)) << 64) | Key(mix(id.v ^ kJitterSalt)); }
+Key small_jitter(Id id) { return jitter_of(id) & ((Key(1) << kJitterBits) - 1); }
 
 Key key_at(const std::vector<Entry>& s, long i) { return i < 0 ? 0 : i >= long(s.size()) ? kMaxKey : s[size_t(i)].key; }
 
@@ -27,15 +32,21 @@ void write_key(World& w, Index& index, Id id, Key k) {
     index.update(w, id);
 }
 
-// A key just above lo: a step up when there is room, so keys stay short, else halfway to the top.
+// A key a step above lo when there is room, so keys stay short, else halfway to the top.
 std::optional<Key> above(Key lo, Id id) {
-    Key jitter = jitter_of(id) & ((Key(1) << kJitterBits) - 1);
-    if (kMaxKey - lo > kStep + jitter) return lo + kStep + jitter;
+    if (kMaxKey - lo > kStep + small_jitter(id)) return lo + kStep + small_jitter(id);
     return between(lo, kMaxKey, id);
+}
+
+// A key a step below hi when there is room, else halfway to the bottom.
+std::optional<Key> below(Key hi, Id id) {
+    if (hi > kStep + small_jitter(id)) return hi - kStep - small_jitter(id);
+    return between(0, hi, id);
 }
 
 // Spreads keys evenly over the open interval (lo, hi) for `count` elements; false when it is too narrow.
 bool spread(Key lo, Key hi, size_t count, std::vector<Key>& out) {
+    if (hi <= lo) return false;
     Key room = hi - lo;
     if (room <= Key(count)) return false;
     Key step = room / Key(count + 1);
@@ -44,15 +55,86 @@ bool spread(Key lo, Key hi, size_t count, std::vector<Key>& out) {
     return true;
 }
 
-// The nearest position at or above p whose gap holds a key, so the element stays above the one it was put on;
-// failing that, the nearest below. Returns the position, or -1.
-long nearest_gap(const std::vector<Entry>& s, long p) {
+// Siblings s[a+1 .. b-1] plus the moved element take `keys`; a and b bound the window and are never written.
+struct Window {
+    bool ok = false;
+    long a = 0, b = 0;
+    std::vector<Key> keys;
+    long blocked_above = -1, blocked_below = -1;
+};
+
+// Widens a window around position q over siblings this device may change, alternately below and above, until its
+// bounds leave room for each element inside plus the moved one; otherwise says which siblings block it.
+Window grow(World& w, const std::vector<Entry>& s, long q, const MayChange& may_change) {
     long n = long(s.size());
-    for (long q = p; q <= n; ++q)
-        if (key_at(s, q) - key_at(s, q - 1) >= 2) return q;
-    for (long q = p - 1; q >= 0; --q)
-        if (key_at(s, q) - key_at(s, q - 1) >= 2) return q;
-    return -1;
+    Window win{false, q - 1, q, {}, -1, -1};
+    for (bool down = true;; down = !down) {
+        if (spread(key_at(s, win.a), key_at(s, win.b), size_t(win.b - win.a), win.keys)) {
+            win.ok = true;
+            return win;
+        }
+        bool can_down = win.a >= 0 && may_change(w, s[size_t(win.a)].id);
+        bool can_up = win.b < n && may_change(w, s[size_t(win.b)].id);
+        if (!can_down && !can_up) {
+            win.blocked_above = win.b < n ? win.b : -1;
+            win.blocked_below = win.a >= 0 ? win.a : -1;
+            return win;
+        }
+        if ((down && can_down) || !can_up) --win.a;
+        else ++win.b;
+    }
+}
+
+void apply(World& w, Index& index, const std::vector<Entry>& s, const Window& win, long q, Id id) {
+    size_t i = 0;
+    for (long j = win.a + 1; j < q; ++j) write_key(w, index, s[size_t(j)].id, win.keys[i++]);
+    write_key(w, index, id, win.keys[i++]);
+    for (long j = q; j < win.b; ++j) write_key(w, index, s[size_t(j)].id, win.keys[i++]);
+}
+
+// A key for id at position p among its other siblings s: directly when there is room, so a move writes one key.
+std::optional<Key> direct(const std::vector<Entry>& s, long p, Id id) {
+    if (s.empty()) return kMiddle + small_jitter(id);
+    if (p == long(s.size())) return above(key_at(s, p - 1), id);
+    if (p == 0) return below(key_at(s, 0), id);
+    return between(key_at(s, p - 1), key_at(s, p), id);
+}
+
+// Puts id at position p, else at the nearest position the blocking siblings leave, above first, then below.
+bool settle(World& w, Index& index, const std::vector<Entry>& s, long p, Id id, const MayChange& may_change) {
+    if (std::optional<Key> k = direct(s, p, id)) {
+        write_key(w, index, id, *k);
+        return true;
+    }
+    long n = long(s.size());
+    for (long q = p; q <= n;) {
+        Window win = grow(w, s, q, may_change);
+        if (win.ok) {
+            apply(w, index, s, win, q, id);
+            return true;
+        }
+        if (win.blocked_above < 0) break;
+        q = win.blocked_above + 1;
+    }
+    for (long q = p - 1; q >= 0;) {
+        Window win = grow(w, s, q, may_change);
+        if (win.ok) {
+            apply(w, index, s, win, q, id);
+            return true;
+        }
+        if (win.blocked_below < 0) break;
+        q = win.blocked_below;
+    }
+    return false;
+}
+
+// The element's siblings without it.
+std::vector<Entry> others(const Index& index, Id parent, Id id) {
+    std::vector<Entry> s;
+    if (const std::set<Entry>* kids = index.children(parent))
+        for (const Entry& e : *kids)
+            if (e.id != id) s.push_back(e);
+    return s;
 }
 
 } // namespace
@@ -72,20 +154,20 @@ void set_key(Placement& p, Key k) {
 
 bool owner_may_change(World& w, Id id) { return w.owns(id); }
 
-// The board's root is the board itself, not an element drawn over others, so it has no place in a layer.
+// The board's root is the board itself, not an element drawn over others, so it has no place among siblings.
 void Index::update(World& w, Id id) {
     const Placement* p = w.alive(id) && !w.has<Root>(id) ? w.get<Placement>(id) : nullptr;
     if (!p) {
         erase(id);
         return;
     }
-    std::pair<int32_t, Key> now{p->layer, key_of(*p)};
+    std::pair<uint64_t, Key> now{w.parent(id).v, key_of(*p)};
     auto it = at_.find(id.v);
     if (it != at_.end()) {
         if (it->second == now) return;
-        layers_[it->second.first].erase({it->second.second, id});
+        children_[it->second.first].erase({it->second.second, id});
     }
-    layers_[now.first].insert({now.second, id});
+    children_[now.first].insert({now.second, id});
     at_[id.v] = now;
     ++version_;
 }
@@ -93,113 +175,124 @@ void Index::update(World& w, Id id) {
 void Index::erase(Id id) {
     auto it = at_.find(id.v);
     if (it == at_.end()) return;
-    auto layer = layers_.find(it->second.first);
-    layer->second.erase({it->second.second, id});
-    if (layer->second.empty()) layers_.erase(layer);
+    auto kids = children_.find(it->second.first);
+    kids->second.erase({it->second.second, id});
+    if (kids->second.empty()) children_.erase(kids);
     at_.erase(it);
     ++version_;
 }
 
 void Index::rebuild(World& w) {
-    layers_.clear();
+    children_.clear();
     at_.clear();
     ++version_;
     w.query<const Placement>().each([&](Id id, const Placement&) { update(w, id); });
 }
 
-const std::set<Entry>* Index::layer(int32_t layer) const {
-    auto it = layers_.find(layer);
-    return it == layers_.end() ? nullptr : &it->second;
+const std::set<Entry>* Index::children(Id parent) const {
+    auto it = children_.find(parent.v);
+    return it == children_.end() ? nullptr : &it->second;
 }
 
-std::optional<std::pair<int32_t, Entry>> Index::find(Id id) const {
+std::optional<std::pair<Id, Entry>> Index::find(Id id) const {
     auto it = at_.find(id.v);
     if (it == at_.end()) return std::nullopt;
-    return std::make_pair(it->second.first, Entry{it->second.second, id});
+    return std::make_pair(Id(it->second.first), Entry{it->second.second, id});
 }
 
-std::unordered_map<uint64_t, uint32_t> Index::ranks() const {
-    std::unordered_map<uint64_t, uint32_t> out;
-    out.reserve(at_.size());
-    for (const auto& [layer, entries] : layers_) {
-        uint32_t rank = 0;
-        for (const Entry& e : entries) out[e.id.v] = rank++;
+uint32_t Index::rank(Id id) const {
+    if (ranked_ != version_) rank_all();
+    auto it = ranks_.find(id.v);
+    return it == ranks_.end() ? UINT32_MAX : it->second;
+}
+
+// Depth first from each parent the index does not hold, in id order: a parent, then its children in key order.
+void Index::rank_all() const {
+    ranks_.clear();
+    ranks_.reserve(at_.size());
+    std::vector<uint64_t> tops;
+    for (const auto& [parent, kids] : children_)
+        if (!at_.count(parent)) tops.push_back(parent);
+    std::sort(tops.begin(), tops.end());
+    uint32_t next = 0;
+    std::vector<uint64_t> stack;
+    auto push_children = [&](uint64_t parent) {
+        auto it = children_.find(parent);
+        if (it == children_.end()) return;
+        for (auto e = it->second.rbegin(); e != it->second.rend(); ++e) stack.push_back(e->id.v);
+    };
+    for (uint64_t top : tops) {
+        push_children(top);
+        while (!stack.empty()) {
+            uint64_t id = stack.back();
+            stack.pop_back();
+            ranks_[id] = next++;
+            push_children(id);
+        }
     }
-    return out;
+    ranked_ = version_;
 }
 
-Key after_last(const Index& index, int32_t layer, Id id) {
-    const std::set<Entry>* s = index.layer(layer);
-    Key last = s && !s->empty() ? s->rbegin()->key : 0;
+Key after_last(const Index& index, Id parent, Id id) {
+    const std::set<Entry>* kids = index.children(parent);
+    Key last = kids && !kids->empty() ? kids->rbegin()->key : 0;
+    if (last == 0) return kMiddle + small_jitter(id);
     std::optional<Key> k = above(last, id);
     return k ? *k : kMaxKey;
 }
 
 std::optional<Key> between(Key lo, Key hi, Id id) {
-    if (hi <= lo || hi - lo < 2) return std::nullopt;
+    if (hi <= lo || hi - lo < kLeastRoom) return std::nullopt;
     Key quarter = (hi - lo) / 4;
     if (quarter == 0) return lo + 1;
     return lo + quarter + jitter_of(id) % (2 * quarter);
 }
 
-bool place_above(World& w, Index& index, Id id, Id below, const MayChange& may_change) {
-    const Placement* own = w.get<Placement>(id);
-    if (!own || !may_change(w, id)) return false;
-    int32_t layer = own->layer;
-    std::vector<Entry> s;
-    if (const std::set<Entry>* entries = index.layer(layer))
-        for (const Entry& e : *entries)
-            if (e.id != id) s.push_back(e);
+bool place_above(World& w, Index& index, Id id, Id below_id, const MayChange& may_change) {
+    if (!w.get<Placement>(id) || !may_change(w, id)) return false;
+    Id parent = w.parent(id);
+    std::vector<Entry> s = others(index, parent, id);
     long p = 0;
-    if (below) {
-        auto at = std::find_if(s.begin(), s.end(), [&](const Entry& e) { return e.id == below; });
+    if (below_id) {
+        auto at = std::find_if(s.begin(), s.end(), [&](const Entry& e) { return e.id == below_id; });
         if (at == s.end()) return false;
         p = long(at - s.begin()) + 1;
     }
-    std::optional<Key> direct = p == long(s.size()) ? above(key_at(s, p - 1), id) : between(key_at(s, p - 1), key_at(s, p), id);
-    if (direct) {
-        write_key(w, index, id, *direct);
-        return true;
-    }
-    // Widen a window (a, b) over neighbours this device may change, alternately below and above, until its bounds
-    // leave room for every element inside it plus id.
-    long a = p - 1, b = p;
-    std::vector<Key> keys;
-    for (bool grow_down = true;; grow_down = !grow_down) {
-        if (spread(key_at(s, a), key_at(s, b), size_t(b - a), keys)) break;
-        bool down = a >= 0 && may_change(w, s[size_t(a)].id);
-        bool up = b < long(s.size()) && may_change(w, s[size_t(b)].id);
-        if (!down && !up) {
-            long q = nearest_gap(s, p);
-            if (q < 0) return false;
-            std::optional<Key> k = between(key_at(s, q - 1), key_at(s, q), id);
-            write_key(w, index, id, *k);
-            return true;
-        }
-        if ((grow_down && down) || !up) --a;
-        else ++b;
-    }
-    size_t i = 0;
-    for (long j = a + 1; j < p; ++j) write_key(w, index, s[size_t(j)].id, keys[i++]);
-    write_key(w, index, id, keys[i++]);
-    for (long j = p; j < b; ++j) write_key(w, index, s[size_t(j)].id, keys[i++]);
-    return true;
+    return settle(w, index, s, p, id, may_change);
 }
 
 bool to_front(World& w, Index& index, Id id, const MayChange& may_change) {
-    const Placement* own = w.get<Placement>(id);
-    if (!own) return false;
-    const std::set<Entry>* s = index.layer(own->layer);
-    Id top;
-    if (s)
-        for (auto it = s->rbegin(); it != s->rend(); ++it)
-            if (it->id != id) {
-                top = it->id;
-                break;
-            }
-    return place_above(w, index, id, top, may_change);
+    if (!w.get<Placement>(id)) return false;
+    std::vector<Entry> s = others(index, w.parent(id), id);
+    return place_above(w, index, id, s.empty() ? Id{} : s.back().id, may_change);
 }
 
 bool to_back(World& w, Index& index, Id id, const MayChange& may_change) { return place_above(w, index, id, Id{}, may_change); }
+
+// Under each parent holding unkeyed children, they spread in id order below the first keyed sibling.
+void key_unkeyed(World& w, Index& index, const MayChange& may_change) {
+    std::set<uint64_t> parents;
+    w.query<const Placement>().each([&](Id id, const Placement& p) {
+        if (key_of(p) != 0) return;
+        if (std::optional<std::pair<Id, Entry>> at = index.find(id)) parents.insert(at->first.v);
+    });
+    for (uint64_t v : parents) {
+        Id parent(v);
+        const std::set<Entry>* kids = index.children(parent);
+        if (!kids) continue;
+        std::vector<Id> unkeyed;
+        Key ceiling = 0;
+        for (const Entry& e : *kids) {
+            if (e.key == 0) {
+                if (may_change(w, e.id)) unkeyed.push_back(e.id);
+            } else if (!ceiling) {
+                ceiling = e.key;
+            }
+        }
+        std::vector<Key> keys;
+        if (unkeyed.empty() || !spread(0, ceiling ? ceiling : kMaxKey, unkeyed.size(), keys)) continue;
+        for (size_t i = 0; i < unkeyed.size(); ++i) write_key(w, index, unkeyed[i], keys[i]);
+    }
+}
 
 } // namespace dv::order

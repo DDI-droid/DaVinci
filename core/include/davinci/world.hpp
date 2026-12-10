@@ -319,6 +319,9 @@ public:
     template <class T, class F> void on_add(F&& fn, Author author = {}) {
         on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
     }
+    template <class T, class F> void on_add(const std::string& name, F&& fn, Author author = {}) {
+        on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, name});
+    }
     template <class T, class F> void on_remove(F&& fn, Author author = {}) {
         on_remove_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
     }

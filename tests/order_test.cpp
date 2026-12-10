@@ -19,8 +19,8 @@ struct Board {
     std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
     board::Library lib{*w};
     Board() { lib.open(); }
-    Id place(int32_t layer = 0) {
-        Id id = w->create(lib.root());
+    Id place(int32_t layer = 0, Id parent = {}) {
+        Id id = w->create(parent ? parent : lib.root());
         Placement p;
         p.layer = layer;
         w->set(id, p);
@@ -33,13 +33,30 @@ struct Board {
         w->set(id, p);
         lib.order().update(*w, id);
     }
-    // The layer's elements, bottom first.
-    std::vector<Id> stack(int32_t layer = 0) {
+    // A parent's children, bottom first; the board's top level by default.
+    std::vector<Id> stack(Id parent = {}) {
         std::vector<Id> out;
-        if (const auto* s = lib.order().layer(layer))
+        if (const auto* s = lib.order().children(parent ? parent : lib.root()))
             for (const order::Entry& e : *s) out.push_back(e.id);
         return out;
     }
+    WorldPlacement at(Id id) { return *w->get<WorldPlacement>(id); }
+    bool drawn_before(Id a, Id b) { return render::drawn_before(render::draw_key(at(a), a, lib.order()), render::draw_key(at(b), b, lib.order())); }
+    bool in_front(Id a, Id b) { return input::in_front(at(a), a, at(b), b, lib.order()); }
+};
+
+// Counts Placement writes, to see how many keys a move rewrites.
+struct Writes {
+    World& w;
+    uint64_t hook;
+    size_t placements = 0;
+    explicit Writes(World& world) : w(world) {
+        hook = w.on_publish([this](World& world, std::span<const Change> changes, std::span<const LoggedOp>) {
+            for (const Change& c : changes)
+                if (c.type == world.type<Placement>()) ++placements;
+        });
+    }
+    ~Writes() { w.remove_hook(hook); }
 };
 
 } // namespace
@@ -55,22 +72,42 @@ TEST_CASE("order: a key's bytes compare as its number, most significant first") 
     CHECK(order::key_of(a) == order::kMaxKey);
 }
 
-TEST_CASE("order: new elements take keys above their layer's last, in the order they were made") {
+TEST_CASE("order: new elements take keys above their last sibling, starting mid-way, in the order they were made") {
     Board b;
     Id first = b.place(), second = b.place(), other = b.place(5), third = b.place();
     b.w->step();
-    CHECK(b.key(first) > 0);
+    CHECK(b.key(first) >= order::kMiddle);
     CHECK(b.key(first) < b.key(second));
-    CHECK(b.key(second) < b.key(third));
-    CHECK(b.key(other) > 0);
-    CHECK(b.stack() == std::vector<Id>{first, second, third});
-    CHECK(b.stack(5) == std::vector<Id>{other});
+    CHECK(b.key(second) < b.key(other));
+    CHECK(b.key(other) < b.key(third));
+    CHECK(b.stack() == std::vector<Id>{first, second, other, third});
+    Id child = b.place(0, first);
+    b.w->step();
+    CHECK(b.key(child) >= order::kMiddle);
+    CHECK(b.stack(first) == std::vector<Id>{child});
     Id later = b.place();
     b.w->step();
     CHECK(b.key(later) > b.key(third));
 }
 
-TEST_CASE("order: moving an element writes only its own key") {
+TEST_CASE("order: an element made by a system after the library's takes its key in the same step, before it is published") {
+    Board b;
+    Id made;
+    b.w->system("test.make", [&](World& w) {
+        if (made) return;
+        made = w.create(b.lib.root());
+        w.set(made, Placement{});
+    });
+    Key published = 0;
+    uint64_t hook = b.w->on_publish([&](World& w, std::span<const Change>, std::span<const LoggedOp>) {
+        if (made && !published) published = order::key_of(*w.get<Placement>(made));
+    });
+    b.w->step();
+    CHECK(published != 0);
+    b.w->remove_hook(hook);
+}
+
+TEST_CASE("order: moving an element writes only its own key, to the back as to the front, however often") {
     Board b;
     Id x = b.place(), y = b.place(), z = b.place();
     b.w->step();
@@ -84,12 +121,20 @@ TEST_CASE("order: moving an element writes only its own key") {
     REQUIRE(order::place_above(*b.w, b.lib.order(), x, z));
     CHECK(b.stack() == std::vector<Id>{z, x, y});
     CHECK(b.key(y) == ky);
+    b.w->step();
+    Writes writes(*b.w);
+    constexpr int kMoves = 200;
+    for (int i = 0; i < kMoves; ++i) {
+        REQUIRE(order::to_back(*b.w, b.lib.order(), i % 2 ? x : y));
+        b.w->step();
+    }
+    CHECK(writes.placements == size_t(kMoves));
 }
 
 TEST_CASE("order: two devices making elements at once take different keys") {
     order::Index index;
     std::set<Key> keys;
-    for (uint16_t device = 1; device <= 8; ++device) keys.insert(order::after_last(index, 0, Id(device, 1)));
+    for (uint16_t device = 1; device <= 8; ++device) keys.insert(order::after_last(index, Id{}, Id(device, 1)));
     CHECK(keys.size() == 8);
 }
 
@@ -117,7 +162,7 @@ TEST_CASE("order: a rebalance never writes a key this device may not change") {
     std::set<uint64_t> locked{low.v, high.v, above.v};
     auto may_change = [&](World&, Id id) { return !locked.count(id.v); };
 
-    SUBCASE("both neighbours locked: the element goes to the nearest gap that can be made") {
+    SUBCASE("both neighbours locked: the element goes to the nearest place that can be made, above first") {
         REQUIRE(order::place_above(*b.w, b.lib.order(), moved, low, may_change));
         CHECK(b.key(low) == 100);
         CHECK(b.key(high) == 101);
@@ -138,27 +183,72 @@ TEST_CASE("order: a rebalance never writes a key this device may not change") {
     }
 }
 
-TEST_CASE("order: elements from before order keys keep their made order, and can be moved under them") {
+TEST_CASE("order: to the back past a locked sibling with no room under it goes just above that sibling, not to the top") {
     Board b;
-    Id old1 = b.place(), old2 = b.place(), moved = b.place();
+    Id locked_first = b.place(), a = b.place(), c = b.place(), moved = b.place();
     b.w->step();
-    b.set_key(old1, 0);
-    b.set_key(old2, 0);
-    CHECK(b.stack() == std::vector<Id>{old1, old2, moved});
+    b.set_key(locked_first, 0);
+    b.set_key(a, 0);
+    b.set_key(c, 0);
+    auto may_change = [&](World&, Id id) { return id != locked_first; };
+    REQUIRE(order::to_back(*b.w, b.lib.order(), moved, may_change));
+    CHECK(b.stack() == std::vector<Id>{locked_first, moved, a, c});
+    CHECK(b.key(locked_first) == 0);
+}
+
+TEST_CASE("order: elements from before order keys get keys once, in their made order, and then a move writes one key") {
+    Board b;
+    constexpr int kOld = 300;
+    std::vector<Id> old;
+    for (int i = 0; i < kOld; ++i) old.push_back(b.place());
+    Id moved = b.place();
+    b.w->step();
+    for (Id id : old) b.set_key(id, 0);
+    b.w->step();
+    b.lib.update_all();
+    b.w->step();
+    std::vector<Id> want = old;
+    want.push_back(moved);
+    CHECK(b.stack() == want);
+    for (Id id : old) CHECK(b.key(id) != 0);
+    Writes writes(*b.w);
     REQUIRE(order::to_back(*b.w, b.lib.order(), moved));
-    CHECK(b.stack() == std::vector<Id>{moved, old1, old2});
+    b.w->step();
+    CHECK(writes.placements == 1);
+    CHECK(b.stack().front() == moved);
+}
+
+TEST_CASE("order: draw order is the layer, then tree order: a parent before its children, siblings by key") {
+    Board b;
+    Id a = b.place(), c = b.place();
+    Id group = b.place();
+    b.w->step();
+    REQUIRE(b.w->set_parent(a, group));
+    REQUIRE(b.w->set_parent(c, group));
+    b.w->step();
+    CHECK(b.stack(group) == std::vector<Id>{a, c});
+    CHECK(b.drawn_before(group, a));
+    CHECK(b.drawn_before(group, c));
+    CHECK(b.drawn_before(a, c));
+    CHECK(b.in_front(a, group));
+    CHECK(b.in_front(c, a));
+    Id later = b.place();
+    Id raised = b.place(1);
+    b.w->step();
+    CHECK(b.drawn_before(c, later));
+    CHECK(b.drawn_before(later, raised));
+    CHECK(b.drawn_before(a, raised));
 }
 
 TEST_CASE("order: draw order and hit order follow the key: an element moved to the back is drawn first and hit last") {
     Board b;
     Id under = b.place(), over = b.place();
     b.w->step();
-    auto at = [&](Id id) { return *b.w->get<WorldPlacement>(id); };
-    CHECK(render::drawn_before(render::draw_key(at(under), under), render::draw_key(at(over), over)));
-    CHECK(input::in_front(at(over), over, at(under), under));
+    CHECK(b.drawn_before(under, over));
+    CHECK(b.in_front(over, under));
     REQUIRE(order::to_back(*b.w, b.lib.order(), over));
     b.w->step();
     CHECK(order::key_of(*b.w->get<Placement>(over)) < order::key_of(*b.w->get<Placement>(under)));
-    CHECK(render::drawn_before(render::draw_key(at(over), over), render::draw_key(at(under), under)));
-    CHECK(input::in_front(at(under), under, at(over), over));
+    CHECK(b.drawn_before(over, under));
+    CHECK(b.in_front(under, over));
 }

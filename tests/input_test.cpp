@@ -392,7 +392,7 @@ TEST_CASE("picking: the element the renderer draws on top is the one hit, by lay
     }
     r.settle();
     NoDevice device;
-    render::Renderer renderer(*r.w, device);
+    render::Renderer renderer(*r.w, device, r.lib.order());
     render::ViewParams view;
     view.camera = {60, 20, 0};
     view.screen = {800, 600};

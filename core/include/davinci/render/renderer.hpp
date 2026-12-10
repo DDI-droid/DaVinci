@@ -42,18 +42,19 @@ struct RenderResult {
     std::string failed;
 };
 
-// Board order: lower layers first, then lower order keys, then elements in the order they were made.
+// Draw order: lower layers first, then tree order (a parent before its children, siblings by key), then id.
 struct DrawKey {
     int32_t layer = 0;
-    order::Key key = 0;
+    uint32_t rank = 0;
     Id id;
 };
 bool drawn_before(const DrawKey& a, const DrawKey& b);
-DrawKey draw_key(const WorldPlacement& at, Id id);
+DrawKey draw_key(const WorldPlacement& at, Id id, const order::Index& order);
 
 class Renderer {
 public:
-    Renderer(World& w, Device& d);
+    // Draws in the order `order` keeps, the library's.
+    Renderer(World& w, Device& d, const order::Index& order);
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
@@ -139,6 +140,7 @@ private:
 
     World& w_;
     Device& d_;
+    const order::Index& order_;
     uint64_t rendering_ = 0;
     std::unordered_map<Hash128, CachedDescription, Hash128Hash> descriptions_;
     std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;

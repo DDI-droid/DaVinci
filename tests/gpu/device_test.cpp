@@ -263,7 +263,7 @@ TEST_CASE("device: an element's persistent buffer and texture start zeroed") {
     w->step();
 
     DeviceHandle target = d->create_texture({kSide, kSide, kWorkingFormat, kUseAttachment});
-    Renderer r(*w, *d);
+    Renderer r(*w, *d, lib.order());
     ViewParams view{{kSide / 2.0, kSide / 2.0, 0}, 1, {float(kSide), float(kSide)}, 1};
     CHECK(r.render(view, target, kSide, kSide).drawn == 1);
     DeviceHandle buffer = r.persistent(id, h, "counter"), texture = r.persistent(id, h, "field");

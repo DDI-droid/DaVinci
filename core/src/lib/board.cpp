@@ -53,8 +53,8 @@ namespace board {
 
 namespace {
 
-const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.presence", "dv.order"};
-const char* const kObservers[] = {"dv.parent_gone"};
+const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.presence"};
+const char* const kObservers[] = {"dv.parent_gone", "dv.order"};
 
 // Deletes a still-orphaned child this device owns, with its owned descendants; others' children hear of it from their parent.
 void delete_owned(World& w, Id child) {
@@ -96,7 +96,7 @@ void presence(World& w, Id id) {
     live_sync(w, id, steps_per_second(w));
 }
 
-Library::Library(World& w) : w_(w), picking_(std::make_unique<input::Picking>(w)) {}
+Library::Library(World& w) : w_(w), picking_(std::make_unique<input::Picking>(w, order_)) {}
 
 void Library::bind_types() {
     t_place_ = w_.type<Placement>();
@@ -176,7 +176,7 @@ Id Library::open() {
         });
     });
     text_hook_ = text::install(w_);
-    w_.system("dv.order", [this](World& w) { assign_order_keys(w); });
+    w_.on_add<Placement>("dv.order", [this](World& w, Id id) { assign_order_key(w, id); });
     ink::install(w_);
     video::install(w_);
     derive_bounds([](World& w) { return w.type<ink::Stroke>(); }, ink::bounds);
@@ -239,25 +239,18 @@ void Library::update_all() {
     bulk_ = false;
     picking_->rebuilt();
     order_.rebuild(w_);
+    order::key_unkeyed(w_, order_, may_change);
 }
 
-// A new element this device may change takes a key above its layer's last, in the order elements were made.
-void Library::assign_order_keys(World& w) {
-    bind_types();
-    for (const LoggedOp& o : w.step_ops())
-        if (o.op.op == Op::Create || (o.op.op == Op::Add && o.op.type == t_place_)) unordered_.insert(o.op.id.v);
-    std::vector<Id> fresh;
-    for (uint64_t v : unordered_) fresh.push_back(Id(v));
-    unordered_.clear();
-    std::sort(fresh.begin(), fresh.end());
-    for (Id id : fresh) {
-        const Placement* p = w.alive(id) ? w.get<Placement>(id) : nullptr;
-        if (!p || order::key_of(*p) != 0 || !may_change(w, id)) continue;
-        Placement keyed = *p;
-        order::set_key(keyed, order::after_last(order_, keyed.layer, id));
-        w.set(id, keyed);
-        order_.update(w, id);
-    }
+// A new element this device may change takes a key above its last sibling, in the step it was made, whichever
+// system or observer made it, so it is never published or drawn without one.
+void Library::assign_order_key(World& w, Id id) {
+    const Placement* p = w.alive(id) ? w.get<Placement>(id) : nullptr;
+    if (!p || order::key_of(*p) != 0 || w.has<Root>(id) || !may_change(w, id)) return;
+    Placement keyed = *p;
+    order::set_key(keyed, order::after_last(order_, w.parent(id), id));
+    w.set(id, keyed);
+    order_.update(w, id);
 }
 
 // Recomputes changed bounds, then each changed subtree once from its topmost root.
@@ -277,8 +270,8 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
     }
     for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Destroy) picking_->removed(lo.op.id);
-        if (lo.op.op == Op::Destroy || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_)) order_.update(w_, lo.op.id);
-        if (lo.op.op == Op::Create || (lo.op.op == Op::Add && lo.op.type == t_place_)) unordered_.insert(lo.op.id.v);
+        bool ordered = lo.op.op == Op::Destroy || lo.op.op == Op::Parent || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_);
+        if (ordered) order_.update(w_, lo.op.id);
         bool placement = (lo.op.op == Op::Add || lo.op.op == Op::Remove) && lo.op.type == t_place_;
         if (lo.op.op == Op::Parent || lo.op.op == Op::Create || placement) dirty.insert(lo.op.id.v);
         if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);

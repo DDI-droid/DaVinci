@@ -43,7 +43,7 @@ struct Hit {
 };
 
 // Front first: the reverse of the renderer's drawing order, so the element drawn on top is the one hit.
-bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib);
+bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib, const order::Index& order);
 
 // A board point in an element's own space, from its world placement.
 Vec2 to_local(const WorldPlacement& wp, Vec2d p);
@@ -59,7 +59,7 @@ enum class Absent : uint8_t {
 
 class Picking {
 public:
-    explicit Picking(World& w) : w_(w) {}
+    Picking(World& w, const order::Index& order) : w_(w), draw_order_(order) {}
 
     // Kept current by the library as world placements change; a bulk placement keeps no history.
     void placed(Handle h, const WorldPlacement& now, const WorldPlacement* before, bool bulk = false);
@@ -102,6 +102,7 @@ private:
     bool tested(Id id, const InputRules& rules, Vec2 local, float tolerance);
 
     World& w_;
+    const order::Index& draw_order_;
     SpatialIndex index_;
     std::unordered_map<uint64_t, std::vector<Past>> past_;
     std::deque<std::pair<uint64_t, Id>> order_;
