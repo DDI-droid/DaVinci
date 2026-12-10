@@ -49,11 +49,11 @@ target_link_libraries(dv_wlroots INTERFACE ${DV_WLROOTS_BYPRODUCTS})
 # An old-style rpath also reaches the libraries wlroots itself loads from the prefix.
 target_link_options(dv_wlroots INTERFACE "-Wl,--disable-new-dtags,-rpath,${DV_WLROOTS_LIBDIR}" "-Wl,-rpath-link,${DV_WLROOTS_LIBDIR}")
 
-# Wayland clients, such as the test apps, take libwayland-client from the same prefix.
+# Wayland clients, such as the test apps, take libwayland-client and libxkbcommon from the same prefix.
 add_library(dv_wayland_client INTERFACE)
 add_dependencies(dv_wayland_client wlroots_ext)
 target_include_directories(dv_wayland_client SYSTEM INTERFACE ${DV_WLROOTS_PREFIX}/include)
-target_link_libraries(dv_wayland_client INTERFACE ${DV_WLROOTS_LIBDIR}/libwayland-client.so)
+target_link_libraries(dv_wayland_client INTERFACE ${DV_WLROOTS_LIBDIR}/libwayland-client.so ${DV_WLROOTS_LIBDIR}/libxkbcommon.so)
 target_link_options(dv_wayland_client INTERFACE "-Wl,--disable-new-dtags,-rpath,${DV_WLROOTS_LIBDIR}")
 
 # Cached so the tests' directory sees them too.

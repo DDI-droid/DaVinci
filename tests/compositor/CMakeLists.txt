@@ -1,8 +1,19 @@
 # The compositor launched by the supervisor, with a small Wayland app; run like the process tests.
-dv_wayland_protocol(xdg_shell_client client ${DV_WAYLAND_PROTOCOLS}/stable/xdg-shell/xdg-shell.xml
-  ${CMAKE_CURRENT_BINARY_DIR}/protocols)
-add_executable(dv_test_wayland_client client.cpp ${xdg_shell_client})
-target_include_directories(dv_test_wayland_client PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/protocols)
+set(protocol_dir ${CMAKE_CURRENT_BINARY_DIR}/protocols)
+set(client_protocols
+  stable/xdg-shell/xdg-shell.xml
+  stable/tablet/tablet-v2.xml
+  staging/cursor-shape/cursor-shape-v1.xml
+  unstable/pointer-constraints/pointer-constraints-unstable-v1.xml
+  unstable/relative-pointer/relative-pointer-unstable-v1.xml
+  unstable/text-input/text-input-unstable-v3.xml)
+set(client_protocol_code)
+foreach(xml ${client_protocols})
+  dv_wayland_protocol(generated client ${DV_WAYLAND_PROTOCOLS}/${xml} ${protocol_dir})
+  list(APPEND client_protocol_code ${generated})
+endforeach()
+add_executable(dv_test_wayland_client client.cpp ${client_protocol_code})
+target_include_directories(dv_test_wayland_client PRIVATE ${protocol_dir})
 target_link_libraries(dv_test_wayland_client PRIVATE dv_wayland_client)
 
 add_executable(dv_compositor_tests ../main.cpp compositor_test.cpp)
