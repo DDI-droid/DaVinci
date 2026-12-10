@@ -44,7 +44,7 @@ public:
     bool has(Hash128 h);
     // The payload, its bases joined on and its hash checked.
     bool get(Hash128 h, std::vector<std::byte>& out);
-    // Appends h, as its bytes past base_len when base (a prefix of it) is in the pack being written. Durable after sync().
+    // Appends h, as its bytes past base_len when base (a prefix of it) is in the same pack; durable after sync().
     bool append(Hash128 h, std::span<const std::byte> data, Hash128 base = {}, size_t base_len = 0);
     // Makes every appended record durable, then seals the pack being written once it is full.
     bool sync();
@@ -98,6 +98,8 @@ private:
     bool writable();
     bool start_pack();
     bool seal();
+    uint32_t extension_depth(Hash128& base, size_t& base_len, size_t size);
+    bool full_for(size_t record_bytes) const;
     bool find(Hash128 h, std::shared_ptr<Pack>& pack, Loc& loc);
     std::string path(uint32_t id, const char* ext) const;
 

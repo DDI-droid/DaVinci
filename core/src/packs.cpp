@@ -34,6 +34,8 @@ constexpr size_t kRecordHeader = 40;
 constexpr size_t kRecordPrefix = 8;
 constexpr size_t kLengthAt = 4;
 constexpr size_t kRecordFields = kRecordHeader - kRecordPrefix;
+// The most bytes a record's length field can count.
+constexpr size_t kMaxRecordData = UINT32_MAX - kRecordFields;
 // Bases followed when reading, whatever chain length the writer used.
 constexpr uint32_t kMaxChainRead = 4096;
 constexpr size_t kHexName = 32;
@@ -707,16 +709,30 @@ bool Packs::get(Hash128 h, std::vector<std::byte>& out) {
     return content_hash(out.data(), out.size()) == h;
 }
 
+// Its depth as an extension of base in the pack being written; base is dropped when it cannot be one there.
+uint32_t Packs::extension_depth(Hash128& base, size_t& base_len, size_t size) {
+    std::lock_guard<std::mutex> g(m_);
+    auto b = base ? active_index_.find(base) : active_index_.end();
+    if (b != active_index_.end() && b->second.depth < cfg_.max_chain && base_len <= size) return b->second.depth + 1;
+    base = {}, base_len = 0;
+    return 0;
+}
+
+// The pack being written holds records and would pass its size with one more of this many bytes.
+bool Packs::full_for(size_t record_bytes) const { return active_->length > kPackHeader && active_->length + record_bytes > cfg_.pack_bytes; }
+
 bool Packs::append(Hash128 h, std::span<const std::byte> data, Hash128 base, size_t base_len) {
     if (!writable()) return false;
+    if (data.size() > kMaxRecordData) {
+        error = EFBIG;
+        return false;
+    }
     if (has(h)) return true;
     if (!active_ && !start_pack()) return false;
-    uint32_t depth = 0;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        auto b = base ? active_index_.find(base) : active_index_.end();
-        if (b != active_index_.end() && b->second.depth < cfg_.max_chain && base_len <= data.size()) depth = b->second.depth + 1;
-        else base = {}, base_len = 0;
+    uint32_t depth = extension_depth(base, base_len, data.size());
+    if (full_for(kRecordHeader + data.size() - base_len)) {
+        if (!seal() || !start_pack()) return false;
+        depth = extension_depth(base, base_len, data.size());
     }
     std::vector<std::byte> rec = record(h, base, data.subspan(base_len));
     uint64_t at = active_->length;

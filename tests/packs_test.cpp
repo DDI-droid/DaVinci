@@ -1,5 +1,6 @@
 // Payloads on disk in pack files: records, extensions, sealing, torn tails, collection and reopening.
 #include <doctest/doctest.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -367,6 +368,47 @@ TEST_CASE("packs: a lookup searches about one sealed index for a payload found a
     uint64_t before = p->searches();
     for (auto& b : all) CHECK(reads_back(*p, b));
     CHECK(p->searches() - before < all.size() * 13 / 10);
+}
+
+TEST_CASE("packs: one batch never takes a pack past its size; an extension crossing into the next pack is written whole") {
+    PackDir dir;
+    save::PackConfig cfg;
+    cfg.pack_bytes = 4096;
+    std::vector<std::vector<std::byte>> all;
+    std::vector<std::vector<std::byte>> grown = versions(30, 100, 9);
+    {
+        auto p = Packs::open(dir.path, cfg);
+        for (uint32_t k = 0; k < 60; ++k) {
+            all.push_back(bytes_of(200, k));
+            REQUIRE(p->append(hash_of(all.back()), all.back()));
+        }
+        for (size_t k = 0; k < grown.size(); ++k)
+            REQUIRE(p->append(hash_of(grown[k]), grown[k], k ? hash_of(grown[k - 1]) : Hash128{}, k ? grown[k - 1].size() : 0));
+        REQUIRE(p->sync());
+    }
+    REQUIRE(packs_in(dir.path).size() > 3);
+    for (auto& f : packs_in(dir.path)) CHECK(std::filesystem::file_size(f) <= cfg.pack_bytes);
+    auto p = Packs::open(dir.path, cfg);
+    CHECK(p->notes.empty());
+    for (auto& b : all) CHECK(reads_back(*p, b));
+    for (auto& v : grown) CHECK(reads_back(*p, v));
+}
+
+TEST_CASE("packs: a payload too large for a record's length field is refused, writing nothing") {
+    PackDir dir;
+    auto p = Packs::open(dir.path);
+    std::vector<std::byte> small = bytes_of(100, 1);
+    REQUIRE(p->append(hash_of(small), small));
+    REQUIRE(p->sync());
+    size_t huge = size_t(UINT32_MAX);
+    void* untouched = mmap(nullptr, huge, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    REQUIRE(untouched != MAP_FAILED);
+    uint64_t before = std::filesystem::file_size(packs_in(dir.path).front());
+    CHECK(!p->append(Hash128{3, 4}, std::span<const std::byte>(static_cast<const std::byte*>(untouched), huge)));
+    CHECK(p->error == EFBIG);
+    munmap(untouched, huge);
+    CHECK(std::filesystem::file_size(packs_in(dir.path).front()) == before);
+    CHECK(reads_back(*p, small));
 }
 
 TEST_CASE("packs: an index written before filters still reads, and is searched on every lookup") {
