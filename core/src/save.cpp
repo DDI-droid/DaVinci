@@ -1294,7 +1294,8 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
         disk_->push(std::move(r));
         journal_step_ = label;
     }
-    if (w_.take_durable_need()) flush();
+    // Made durable behind this record, never waited for here; the durable step follows.
+    if (w_.take_durable_need()) disk_->push(Disk::Job{Disk::Kind::Sync});
 }
 
 Loaded load(const std::string& dir, size_t reserve) {

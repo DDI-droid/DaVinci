@@ -1,14 +1,19 @@
 #include <doctest/doctest.h>
+#include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <csignal>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include <thread>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/freehand.hpp"
@@ -104,6 +109,44 @@ TEST_CASE("save: one writer per board folder; a second is refused, says so, and 
     save::Loaded l = save::load(dir.path);
     REQUIRE(l.world);
     CHECK(contents(*l.world) == contents(*a));
+}
+
+TEST_CASE("save: a step that needs its changes durable queues a sync and never waits for the snapshot thread") {
+    using namespace std::chrono_literals;
+    constexpr auto kPatience = 20s;
+    constexpr uint64_t kSnapshotEvery = 5, kNoForcedSync = 1000;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    register_framework(*w);
+    save::Saver saver(*w, dir.path, 7, save::Config{kSnapshotEvery, 2, kNoForcedSync});
+    std::string first;
+    for (auto& f : std::filesystem::directory_iterator(dir.path))
+        if (f.path().filename().string().rfind("snap-", 0) == 0) first = f.path();
+    REQUIRE(!first.empty());
+    // The next snapshot reads this file first, so the snapshot thread waits on it until it is opened for writing.
+    std::filesystem::remove(first);
+    REQUIRE(mkfifo(first.c_str(), 0644) == 0);
+    for (uint64_t k = 0; k < kSnapshotEvery; ++k) {
+        w->set(w->create(), t::Pos{float(k), 0});
+        w->step();
+    }
+    w->set(w->create(), t::Pos{1, 1});
+    w->need_durable();
+    uint64_t want = w->store().step + 1;
+    std::atomic<bool> stepped{false};
+    std::thread stepping([&] {
+        w->step();
+        stepped = true;
+    });
+    auto deadline = std::chrono::steady_clock::now() + kPatience;
+    while (!stepped && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
+    CHECK(stepped);
+    while (stepped && w->durable_step() < want && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
+    CHECK(w->durable_step() >= want);
+    int fifo = ::open(first.c_str(), O_WRONLY);
+    REQUIRE(fifo >= 0);
+    ::close(fifo);
+    stepping.join();
 }
 
 TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
