@@ -236,6 +236,9 @@ TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that
     CHECK(closed_by_node(second));
     CHECK_FALSE(closed_by_node(first));
     close(second);
+    Run busy = n.clang("--status");
+    CHECK(exit_code(busy) == 2);
+    CHECK(busy.output.find("serving 1 Clang CLI clients already") != std::string::npos);
 
     // A compile sent and left behind still holds the place until it is answered.
     std::vector<std::byte> req = encode(CompileRequest{0, 0, "extern \"C\" int dv_left_behind() { return 1; }\n"});

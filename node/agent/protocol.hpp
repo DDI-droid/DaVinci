@@ -19,13 +19,15 @@ enum class Msg : uint32_t {
     Retired = 3,
     // Node to the CLI: the agent process's state and what happened since the last look. Carries a StatusReport.
     Report = 4,
+    // Node to the CLI, then it closes: too many clients at once. Carries the reason as text.
+    Busy = 5,
     // Main, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
     Load = 16,
     // Main, and the CLI to the node: C++ to compile into the board's session. Carries a CompileRequest.
     Compile = 17,
     // CLI: retire the session for a fresh one. Empty.
     Retire = 18,
-    // CLI: how is the board's agent process. Empty.
+    // CLI: how is the board's agent process. Carries an AskRequest.
     Ask = 19,
 };
 

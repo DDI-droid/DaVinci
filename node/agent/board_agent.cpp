@@ -9,8 +9,7 @@ BoardAgent::BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings set
     // A saved session this node cannot read stays as it is, for whoever can; this run's session is not saved over it.
     if (saved) host_.set_session(std::move(*saved));
     else {
-        std::fputs("agent session: the saved one cannot be read; it is kept, and this run's is not saved
-", stderr);
+        std::fputs("agent session: the saved one cannot be read; it is kept, and this run's is not saved\n", stderr);
         host_.notice("the saved agent session cannot be read; it is kept as it is, and this run's session is not saved");
     }
     host_.on_session = [this, saving = saved.has_value()](const SessionState& s) {

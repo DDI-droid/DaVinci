@@ -65,8 +65,7 @@ TEST_CASE("session: an iPad is never sent its element, not even that it exists, 
     board::Library lib(*node);
     Id root = lib.open();
     SessionRecord record(*node, root);
-    record.write(SessionState{{"int a = 1;
-"}, {}});
+    record.write(SessionState{{"int a = 1;\n"}, {}});
     Id holder;
     node->query<const AgentSession>().each([&](Handle h, const AgentSession&) { holder = h.id; });
     REQUIRE(holder);
@@ -84,14 +83,10 @@ TEST_CASE("session: an iPad is never sent its element, not even that it exists, 
     CHECK_FALSE(pad->alive(holder));
 
     // Nor after it changes.
-    record.write(SessionState{{"int a = 1;
-", "int b = 2;
-"}, {7}});
+    record.write(SessionState{{"int a = 1;\n", "int b = 2;\n"}, {7}});
     for (int k = 0; k < 30; ++k) node->step(), pad->step();
     CHECK_FALSE(pad->alive(holder));
-    CHECK(record.read() == SessionState{{"int a = 1;
-", "int b = 2;
-"}, {7}});
+    CHECK(record.read() == SessionState{{"int a = 1;\n", "int b = 2;\n"}, {7}});
 }
 
 TEST_CASE("session: one saved but unreadable is told apart from none, whatever part of it is unreadable") {

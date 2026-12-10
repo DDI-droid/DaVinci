@@ -85,8 +85,20 @@ CliServer::~CliServer() {
 
 void CliServer::poll() {
     for (int fd; (fd = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC)) >= 0;) {
-        if (allowed(fd) && clients_.size() < limits_.clients) clients_.emplace(next_client_++, Client{fd, FrameReader(limits_.frame), {}});
-        else close(fd);
+        if (!allowed(fd)) {
+            close(fd);
+            continue;
+        }
+        if (clients_.size() < limits_.clients) {
+            clients_.emplace(next_client_++, Client{fd, FrameReader(limits_.frame), {}});
+            continue;
+        }
+        // As a server past its client limit does: say why in the few bytes a new socket always takes, then close.
+        std::string why = "the node is serving " + std::to_string(limits_.clients) + " Clang CLI clients already; try again";
+        FrameWriter busy;
+        busy.add(uint32_t(Msg::Busy), std::as_bytes(std::span(why)));
+        busy.flush(fd);
+        close(fd);
     }
     for (auto it = clients_.begin(); it != clients_.end();) {
         Client& c = it->second;
