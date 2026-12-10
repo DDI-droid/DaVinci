@@ -25,6 +25,8 @@ namespace {
 constexpr uint32_t kSnapMagic = 0x31535644;
 constexpr uint32_t kJournalMagic = 0x314A5644;
 constexpr uint32_t kVersion = 4;
+// Journals from this version on carry a CRC32C after each record's length; older ones still read.
+constexpr uint32_t kJournalChecked = 5;
 
 std::string snap_path(const std::string& dir, uint64_t step) {
     char name[64];
@@ -320,26 +322,46 @@ bool parse_record(Reader& r, Record& rec) {
     return !r.failed();
 }
 
+// A journal's records in order: each its length, its CRC32C from kJournalChecked on, then its bytes.
+struct Frames {
+    Reader r;
+    bool checked = false;
+    explicit Frames(const std::vector<std::byte>& data) : r(data) {}
+    // Reads the header; false when it is not a journal's.
+    bool open() {
+        if (r.u32() != kJournalMagic) return false;
+        uint32_t version = r.u32();
+        checked = version == kJournalChecked;
+        r.u64();
+        r.u64();
+        return !r.failed() && (checked || version == kVersion);
+    }
+    bool more() const { return r.left() >= sizeof(uint32_t); }
+    // The next record, whole and parsed, with what follows its fields in `rest`; false at the first that is not.
+    bool next(Record& rec, Reader& rest) {
+        uint32_t len = r.u32();
+        uint32_t crc = checked ? r.u32() : 0;
+        const std::byte* p = r.failed() ? nullptr : r.raw(len);
+        if (!p || (checked && crc32c(p, len) != crc)) return false;
+        rest = Reader(p, len);
+        return parse_record(rest, rec);
+    }
+};
+
 // Calls f for each whole record in the first `limit` bytes; false if any bytes are not whole records.
 bool each_frame(const std::string& path, const std::function<void(const Record&, Reader& rest)>& f, size_t limit = SIZE_MAX) {
     std::vector<std::byte> data;
     if (!read_file(path, data)) return false;
     if (data.size() > limit) data.resize(limit);
-    Reader r(data);
-    if (r.u32() != kJournalMagic || r.u32() != kVersion) return false;
-    r.u64();
-    r.u64();
-    if (r.failed()) return false;
-    while (r.left() >= 4) {
-        uint32_t len = r.u32();
-        const std::byte* p = r.raw(len);
-        if (!p) return false;
-        Reader rr(p, len);
+    Frames frames(data);
+    if (!frames.open()) return false;
+    while (frames.more()) {
         Record rec;
-        if (!parse_record(rr, rec)) return false;
-        f(rec, rr);
+        Reader rest(nullptr, 0);
+        if (!frames.next(rec, rest)) return false;
+        f(rec, rest);
     }
-    return r.left() == 0;
+    return frames.r.left() == 0;
 }
 
 bool each_record(const std::string& path, const std::function<void(const Record&)>& f, size_t limit = SIZE_MAX) {
@@ -377,22 +399,26 @@ Durable journal_mark(const std::string& dir) {
 size_t journal_valid_length(const std::string& path) {
     std::vector<std::byte> data;
     if (!read_file(path, data)) return 0;
-    Reader r(data);
-    if (r.u32() != kJournalMagic || r.u32() != kVersion) return 0;
-    r.u64();
-    r.u64();
-    if (r.failed()) return 0;
-    size_t end = data.size() - r.left();
-    while (r.left() >= 4) {
-        uint32_t len = r.u32();
-        const std::byte* p = r.raw(len);
-        if (!p) break;
-        Reader rr(p, len);
+    Frames frames(data);
+    if (!frames.open()) return 0;
+    size_t end = data.size() - frames.r.left();
+    while (frames.more()) {
         Record rec;
-        if (!parse_record(rr, rec)) break;
-        end = data.size() - r.left();
+        Reader rest(nullptr, 0);
+        if (!frames.next(rec, rest)) break;
+        end = data.size() - frames.r.left();
     }
     return end;
+}
+
+// Whether a journal carries a CRC32C with each record; a carried-on older journal keeps its own format.
+bool journal_checked(const std::string& path) {
+    uint32_t head[2] = {};
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool read_whole = ::read(fd, head, sizeof(head)) == ssize_t(sizeof(head));
+    ::close(fd);
+    return read_whole && head[0] == kJournalMagic && head[1] == kJournalChecked;
 }
 
 // Reads a snapshot: types, counters, then each element as (id, parent, [(type, bytes)]).
@@ -649,6 +675,8 @@ struct Saver::Disk {
     uint64_t written = 0;
     // The durable point of the pack being written last put in this journal.
     std::optional<Durable> mark;
+    // The open journal checks each record with a CRC32C; an older one carried on keeps its format.
+    bool journal_crc = true;
     int lock = -1;
 
     // A disk error stops saving for good, so nothing follows a torn record.
@@ -718,6 +746,7 @@ struct Saver::Disk {
         size_t keep = access(path.c_str(), F_OK) == 0 ? journal_valid_length(path) : 0;
         bool listed;
         std::unique_ptr<RefSet> refs = carried_names(path, keep > 0, listed);
+        journal_crc = !keep || journal_checked(path);
         journal = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, kFileMode);
         if (journal < 0 || ftruncate(journal, off_t(keep)) != 0 || lseek(journal, off_t(keep), SEEK_SET) < 0) {
             fail("cannot open " + path, errno);
@@ -726,7 +755,7 @@ struct Saver::Disk {
         if (!keep) {
             Writer h;
             h.u32(kJournalMagic);
-            h.u32(kVersion);
+            h.u32(kJournalChecked);
             h.u64(board);
             h.u64(step);
             // The new journal's name is made durable before any record in it is.
@@ -821,8 +850,11 @@ struct Saver::Disk {
         Durable now = packs->durable();
         bool marked = mark != now;
         if (marked) put_mark(j.bytes, now);
-        uint32_t len = uint32_t(j.bytes.size());
-        bool ok = write_all(journal, &len, sizeof(len)) && write_all(journal, j.bytes.data(), j.bytes.size()) && (!j.sync || sync_data(journal) == 0);
+        Writer head;
+        head.u32(uint32_t(j.bytes.size()));
+        if (journal_crc) head.u32(crc32c(j.bytes.data(), j.bytes.size()));
+        bool ok = write_all(journal, head.buf().data(), head.size()) && write_all(journal, j.bytes.data(), j.bytes.size()) &&
+                  (!j.sync || sync_data(journal) == 0);
         if (!ok) {
             int err = errno;
             size_t good;
@@ -837,7 +869,7 @@ struct Saver::Disk {
         }
         {
             std::lock_guard<std::mutex> g(m);
-            journal_len += sizeof(len) + j.bytes.size();
+            journal_len += head.size() + j.bytes.size();
             inflight.clear();
             insert_all(*journal_refs, j.refs);
             for (Hash128 h : j.refs) unrecorded.erase(h);

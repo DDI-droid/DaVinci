@@ -295,6 +295,35 @@ TEST_CASE("save: a torn last record from a crash is ignored") {
     CHECK(l.world->get<t::Pos>(e)->x == 1);
 }
 
+TEST_CASE("save: each journal record carries its checksum, so one with a flipped byte in its values is never loaded") {
+    // The last record ends with Pos{3, 0}; this byte is in its x.
+    constexpr uintmax_t kIntoLastX = 8 - 3;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    {
+        save::Saver saver(*w, dir.path, 1);
+        for (int i = 0; i < 4; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+    }
+    std::string journal = newest_journal(dir.path);
+    {
+        std::FILE* f = std::fopen(journal.c_str(), "r+b");
+        std::fseek(f, long(std::filesystem::file_size(journal) - kIntoLastX), SEEK_SET);
+        int was = std::fgetc(f);
+        std::fseek(f, long(std::filesystem::file_size(journal) - kIntoLastX), SEEK_SET);
+        std::fputc(was ^ 0x40, f);
+        std::fclose(f);
+    }
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    CHECK(l.step == 3);
+    CHECK(l.world->get<t::Pos>(e)->x == 2);
+}
+
 TEST_CASE("save: presence and scratch elements are never saved") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);
