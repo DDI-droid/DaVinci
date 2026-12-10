@@ -463,6 +463,40 @@ TEST_CASE("save: a history query reads the journals that hold its steps and retu
     for (size_t k = 0; k < steps.size(); ++k) CHECK(steps[k] == kFrom + k);
 }
 
+TEST_CASE("save: a history query seeks inside a closed journal through its step index, never reading the records before") {
+    // One journal of many records; the first record is damaged, which only a query reading from the start meets.
+    constexpr uint64_t kNeverBySteps = 1000000, kFrom = 150, kTo = 160;
+    constexpr int kSteps = 200;
+    constexpr uintmax_t kIntoFirstRecord = 24 + 8 + 2;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    {
+        save::Saver saver(*w, dir.path, 1, save::Config{kNeverBySteps, 3, 1});
+        for (int i = 0; i < kSteps; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+    }
+    std::string journal = newest_journal(dir.path);
+    REQUIRE(count_files(dir.path, "journal-") == 1);
+    {
+        std::FILE* f = std::fopen(journal.c_str(), "r+b");
+        std::fseek(f, long(kIntoFirstRecord), SEEK_SET);
+        int was = std::fgetc(f);
+        std::fseek(f, long(kIntoFirstRecord), SEEK_SET);
+        std::fputc(was ^ 0x01, f);
+        std::fclose(f);
+    }
+    std::vector<uint64_t> steps;
+    save::history(dir.path, kFrom, kTo, [&](const save::Record& r) { steps.push_back(r.step); });
+    REQUIRE(steps.size() == kTo - kFrom + 1);
+    CHECK(steps.front() == kFrom);
+    size_t early = 0;
+    save::history(dir.path, 1, 10, [&](const save::Record&) { ++early; });
+    CHECK(early == 0);
+}
+
 TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on restart; later history and snapshots continue") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);

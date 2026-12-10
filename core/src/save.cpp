@@ -262,7 +262,63 @@ template <class F> bool read_refs(const std::string& source, F&& add) {
 }
 
 // A snapshot or journal goes with its list.
+// Beside a journal's list, every kIndexEvery-th record's step and where it starts, so history seeks to a step.
+constexpr uint32_t kStepsMagic = 0x58495644;
+constexpr uint64_t kIndexEvery = 64;
+constexpr size_t kStepEntry = 2 * sizeof(uint64_t);
+using StepIndex = std::vector<std::pair<uint64_t, uint64_t>>;
+
+std::string steps_path(const std::string& journal) { return refs_path(journal) + ".steps"; }
+
+bool write_steps(const std::string& journal, const StepIndex& index) {
+    Writer w;
+    w.u32(kStepsMagic);
+    w.u64(index.size());
+    for (auto [step, at] : index) {
+        w.u64(step);
+        w.u64(at);
+    }
+    w.u32(crc32c(w.buf().data(), w.size()));
+    return write_file(steps_path(journal), w.buf().data(), w.size());
+}
+
+// Where to start reading a journal for steps from `from` on: the last indexed record not past it, or 0 for its start.
+uint64_t seek_offset(const std::string& journal, uint64_t from) {
+    std::vector<std::byte> b;
+    if (!read_file(steps_path(journal), b) || b.size() < kRefsHeader + kCrcBytes) return 0;
+    uint32_t crc;
+    std::memcpy(&crc, b.data() + b.size() - kCrcBytes, kCrcBytes);
+    Reader r(b.data(), b.size() - kCrcBytes);
+    if (r.u32() != kStepsMagic || crc32c(b.data(), b.size() - kCrcBytes) != crc) return 0;
+    uint64_t n = r.u64(), at = 0;
+    if (n != r.left() / kStepEntry || r.left() % kStepEntry) return 0;
+    for (uint64_t i = 0; i < n; ++i) {
+        uint64_t step = r.u64(), offset = r.u64();
+        if (step > from) break;
+        at = offset;
+    }
+    return at;
+}
+
+bool read_from(const std::string& path, uint64_t at, std::vector<std::byte>& out) {
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st {};
+    bool ok = fstat(fd, &st) == 0 && uint64_t(st.st_size) >= at;
+    out.resize(ok ? size_t(uint64_t(st.st_size) - at) : 0);
+    size_t got = 0;
+    while (ok && got < out.size()) {
+        ssize_t n = ::pread(fd, out.data() + got, out.size() - got, off_t(at + got));
+        if (n <= 0) ok = false;
+        else got += size_t(n);
+    }
+    ::close(fd);
+    return ok;
+}
+
+// A snapshot or journal goes with its list and step index.
 void remove_with_refs(const std::string& source) {
+    ::unlink(steps_path(source).c_str());
     ::unlink(refs_path(source).c_str());
     ::unlink(source.c_str());
 }
@@ -366,6 +422,24 @@ bool each_frame(const std::string& path, const std::function<void(const Record&,
 
 bool each_record(const std::string& path, const std::function<void(const Record&)>& f, size_t limit = SIZE_MAX) {
     return each_frame(path, [&](const Record& rec, Reader&) { f(rec); }, limit);
+}
+
+bool journal_checked(const std::string& path);
+
+// The journal's records from byte `at` on, which a step index named as where a record starts.
+bool each_record_from(const std::string& path, uint64_t at, const std::function<void(const Record&)>& f) {
+    if (!at) return each_record(path, f);
+    std::vector<std::byte> data;
+    if (!read_from(path, at, data)) return false;
+    Frames frames(data);
+    frames.checked = journal_checked(path);
+    while (frames.more()) {
+        Record rec;
+        Reader rest(nullptr, 0);
+        if (!frames.next(rec, rest)) return false;
+        f(rec);
+    }
+    return frames.r.left() == 0;
 }
 
 // A record ends with the pack's durable point whenever it changed since the journal's last record.
@@ -677,6 +751,9 @@ struct Saver::Disk {
     std::optional<Durable> mark;
     // The open journal checks each record with a CRC32C; an older one carried on keeps its format.
     bool journal_crc = true;
+    // The open journal's step index and its records so far; writer thread only.
+    StepIndex step_index;
+    uint64_t journal_records = 0;
     int lock = -1;
 
     // A disk error stops saving for good, so nothing follows a torn record.
@@ -721,7 +798,10 @@ struct Saver::Disk {
         if (fsync(journal) != 0) fail("cannot flush the journal", errno);
         ::close(journal);
         journal = -1;
-        if (journal_listed && !halted()) write_refs(journal_path(dir, journal_start), names(*journal_refs));
+        if (halted()) return;
+        std::string path = journal_path(dir, journal_start);
+        if (journal_listed) write_refs(path, names(*journal_refs));
+        write_steps(path, step_index);
     }
 
     static std::vector<Hash128> names(const RefSet& set) {
@@ -736,6 +816,7 @@ struct Saver::Disk {
         auto set = std::make_unique<RefSet>();
         listed = !carried || read_refs(path, [&](Hash128 h) { set->insert(h); });
         ::unlink(refs_path(path).c_str());
+        ::unlink(steps_path(path).c_str());
         return set;
     }
 
@@ -766,6 +847,8 @@ struct Saver::Disk {
             keep = h.size();
         }
         mark.reset();
+        step_index.clear();
+        journal_records = 0;
         std::lock_guard<std::mutex> g(m);
         journal_start = step;
         journal_len = keep;
@@ -867,6 +950,7 @@ struct Saver::Disk {
             fail("cannot write the journal", err);
             return false;
         }
+        if (journal_records++ % kIndexEvery == 0) step_index.push_back({j.step, journal_len});
         {
             std::lock_guard<std::mutex> g(m);
             journal_len += head.size() + j.bytes.size();
@@ -1362,13 +1446,18 @@ Loaded load(const std::string& dir, size_t reserve) {
 
 Loaded load(const std::string& dir, const std::function<std::unique_ptr<World>()>& make_world) { return load_until(dir, UINT64_MAX, make_world); }
 
-// A journal holds the steps after its start up to the next journal's start, so only those reaching from..to are read.
+// Only journals reaching from..to are read, each from its last indexed record not past from.
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f) {
     std::vector<uint64_t> starts = journals_in(dir);
     for (size_t k = 0; k < starts.size(); ++k) {
         bool ends_before = k + 1 < starts.size() && starts[k + 1] < from;
         if (ends_before || starts[k] > to) continue;
-        each_record(journal_path(dir, starts[k]), [&](const Record& rec) {
+        std::string path = journal_path(dir, starts[k]);
+        struct stat st {};
+        uint64_t at = seek_offset(path, from);
+        // An index past a journal cut back since is not used.
+        if (stat(path.c_str(), &st) != 0 || at >= uint64_t(st.st_size)) at = 0;
+        each_record_from(path, at, [&](const Record& rec) {
             if (rec.step >= from && rec.step <= to) f(rec);
         });
     }
