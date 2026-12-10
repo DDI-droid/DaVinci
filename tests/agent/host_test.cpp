@@ -12,26 +12,27 @@
 #include <filesystem>
 #include <thread>
 
+#include "agent/board_agent.hpp"
 #include "agent/host.hpp"
 #include "agent/protocol.hpp"
+#include "agent/session_record.hpp"
 #include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
+#include "davinci/lib/board.hpp"
 #include "test_agent.hpp"
+#include "test_support.hpp"
 
 using namespace dv;
 using namespace dv::agent;
 
 namespace {
 
-constexpr size_t kTestReserve = size_t(1) << 32;
-// Loading Clang takes a while on a busy runner; a test fails only past this.
-constexpr auto kPatience = std::chrono::seconds(120);
 constexpr uint64_t kCrashingBehavior = 77;
 constexpr int kHighFd = 100;
 
 // Hard caps on every agent process a test starts: a compile never runs long, memory never runs away.
 constexpr auto kTestCompileDeadline = std::chrono::seconds(10);
-constexpr uint64_t kTestMemoryLimit = uint64_t(2) << 30;
+constexpr uint64_t kTestMemoryLimit = kSanitized ? 0 : uint64_t(2) << 30;
 constexpr auto kHangDeadline = std::chrono::seconds(3);
 
 HostSettings test_settings() {
@@ -68,9 +69,9 @@ struct Board {
     std::vector<SessionState> sessions;
 
     explicit Board(HostSettings s = test_settings()) {
-        shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
+        shared = SharedWorld::create(0, test_place(), nullptr);
         REQUIRE(shared);
-        board = shared->make_world();
+        board = board_world(*shared);
         World& w = *board;
         element = w.create();
         w.set(element, agent_test::Counter{1});
@@ -125,6 +126,46 @@ struct Board {
 std::string extern_c(const char* name, int value) { return "extern \"C\" int " + std::string(name) + "() { return " + std::to_string(value) + "; }\n"; }
 
 } // namespace
+
+TEST_CASE("board agent: a saved session it cannot read is never saved over, and the harness is told") {
+    Board b;
+    World& w = b.world();
+    board::Library lib(w);
+    Id root = lib.open();
+    Id holder = w.create(root);
+    AgentSession unreadable{Hash128{0x1234, 0x5678}, {}};
+    w.set(holder, unreadable);
+    w.step();
+    ScratchDir dir;
+    std::string error;
+    auto agent = BoardAgent::open(*b.shared, w, root, dir.path, test_settings(), &error);
+    REQUIRE_MESSAGE(agent, error);
+    CHECK(told(agent->host(), "cannot be read"));
+    agent->host().compile(extern_c("dv_not_saved", 1), 0);
+    auto until = std::chrono::steady_clock::now() + kPatience;
+    while (agent->host().session().snippets.empty() && std::chrono::steady_clock::now() < until) {
+        agent->poll();
+        w.step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(agent->host().session().snippets.size() == 1);
+    CHECK(w.get<AgentSession>(holder)->snippets == unreadable.snippets);
+    size_t holders = 0;
+    w.query<const AgentSession>().each([&](Handle, const AgentSession&) { ++holders; });
+    CHECK(holders == 1);
+}
+
+TEST_CASE("agent process: memory past the cap fails the snippet that asked for it, and the session goes on" * doctest::skip(kSanitized)) {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    CompileResult huge = b.compile("extern \"C\" char* dv_huge = new char[4ull << 30];\n");
+    CHECK_FALSE(huge.ok);
+    REQUIRE(b.attach());
+    CompileResult after = b.compile(extern_c("dv_after_huge", 5));
+    CHECK_MESSAGE(after.ok, after.diagnostics);
+    CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_huge", 5)});
+}
 
 TEST_CASE("agent process: the board runs while it loads, and turns start once it attaches") {
     Board b;

@@ -101,6 +101,8 @@ public:
 
     // The agent process's state, and the notices since the last look, which this takes.
     StatusReport look();
+    // Something the harness reads at its next look.
+    void notice(std::string text);
 
     std::function<void(const CompileResult&)> on_compiled;
     // Every agent process that becomes the running one, with what its load did.
@@ -134,7 +136,6 @@ private:
     // Who is to blame, if anyone: the behavior the turn ran, or the snippet being compiled or loaded.
     void blame(const Crash& c, const std::vector<std::string>& loaded);
     void fail_compile(uint64_t id, const std::string& why);
-    void notice(std::string text);
     void session_changed();
     void send_compile(const Pending& c);
     void send_held();

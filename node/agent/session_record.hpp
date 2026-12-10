@@ -1,4 +1,6 @@
 #pragma once
+#include <optional>
+
 #include "agent/protocol.hpp"
 #include "davinci/world.hpp"
 
@@ -16,8 +18,8 @@ struct AgentSession {
 class SessionRecord {
 public:
     SessionRecord(World& w, Id board);
-    // Empty when the board has none yet.
-    SessionState read();
+    // Empty when the board has none yet; nothing when one is saved but cannot be read.
+    std::optional<SessionState> read();
     // Makes the session element the first time.
     void write(const SessionState& s);
 

@@ -12,24 +12,12 @@
 #include <thread>
 
 #include "agent/cli_server.hpp"
+#include "test_support.hpp"
 
 using namespace dv;
 using namespace dv::agent;
 
 namespace {
-
-constexpr size_t kTestReserve = size_t(1) << 32;
-constexpr auto kPatience = std::chrono::seconds(120);
-
-// A temporary directory for the board's socket and the snippets the CLI reads.
-struct TempDir {
-    std::string path;
-    TempDir() {
-        char tmpl[] = "/tmp/dv-cli-XXXXXX";
-        path = mkdtemp(tmpl);
-    }
-    ~TempDir() { std::filesystem::remove_all(path); }
-};
 
 struct Run {
     int status = -1;
@@ -38,16 +26,16 @@ struct Run {
 
 // Runs the Clang CLI as the harness does, while the board steps, as the node does.
 struct Node {
-    TempDir dir;
+    ScratchDir dir;
     std::unique_ptr<SharedWorld> shared;
     std::unique_ptr<World> board;
     std::unique_ptr<Host> host;
     std::unique_ptr<CliServer> cli;
 
     explicit Node(uid_t allowed = geteuid()) {
-        shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
+        shared = SharedWorld::create(0, test_place(), nullptr);
         REQUIRE(shared);
-        board = shared->make_world();
+        board = board_world(*shared);
         HostSettings s;
         s.program = DV_TEST_AGENT;
         s.engine = DV_CLANG_ENGINE;
@@ -126,7 +114,7 @@ TEST_CASE("Clang CLI: --status tells the harness what happened to the agent proc
 }
 
 TEST_CASE("Clang CLI: no board session at the socket is an error, not a hang") {
-    TempDir d;
+    ScratchDir d;
     std::string cmd = std::string(DV_CLANG_CLI) + " --board " + d.path + " < /dev/null 2>&1";
     FILE* p = popen(cmd.c_str(), "r");
     REQUIRE(p);
@@ -151,9 +139,9 @@ TEST_CASE("Clang CLI: the socket sits in a directory only the node's user may en
 }
 
 TEST_CASE("Clang CLI: an existing directory for the socket is made private again") {
-    TempDir board;
+    ScratchDir board;
     REQUIRE(mkdir(cli_dir(board.path).c_str(), 0755) == 0);
-    auto shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
+    auto shared = SharedWorld::create(0, test_place(), nullptr);
     REQUIRE(shared);
     Host host(*shared, HostSettings{});
     std::string error;

@@ -16,6 +16,7 @@ add_executable(dv_agent_tests
   turns_test.cpp
 )
 target_link_libraries(dv_agent_tests PRIVATE dv_agent dv_doctest dv_warnings)
+target_include_directories(dv_agent_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_compile_definitions(dv_agent_tests PRIVATE DV_TEST_AGENT="$<TARGET_FILE:dv_test_agent>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>"
                                                   DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"
                                                   DV_AGENT_BIN="$<TARGET_FILE:davinci-agent>")

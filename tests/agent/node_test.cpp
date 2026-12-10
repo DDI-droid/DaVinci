@@ -12,24 +12,15 @@
 #include <thread>
 
 #include "agent/protocol.hpp"
+#include "test_support.hpp"
 
 extern char** environ;
 
 namespace {
 
-constexpr auto kPatience = std::chrono::seconds(120);
 // Hard caps on the agent process of every node a test starts.
 constexpr const char* kCompileMs = "10000";
-constexpr const char* kMemoryMb = "2048";
-
-struct TempDir {
-    std::string path;
-    TempDir() {
-        char tmpl[] = "/tmp/dv-node-XXXXXX";
-        path = mkdtemp(tmpl);
-    }
-    ~TempDir() { std::filesystem::remove_all(path); }
-};
+constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
 
 // davinci-node on a board directory, as the user runs it, with the real agent process.
 struct Node {
@@ -95,7 +86,7 @@ bool attached(const std::string& board) {
 } // namespace
 
 TEST_CASE("node: davinci-node runs the board's agent process; C++ sent through the CLI is saved with the board and loaded again") {
-    TempDir dir;
+    ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     {
         Node node(board, log);
@@ -118,7 +109,7 @@ TEST_CASE("node: davinci-node runs the board's agent process; C++ sent through t
 }
 
 TEST_CASE("node: the compile deadline is a node setting, and a snippet Clang never finishes is stopped by it") {
-    TempDir dir;
+    ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log, "2000");
     REQUIRE_MESSAGE(attached(board), log);

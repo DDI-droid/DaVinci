@@ -6,6 +6,7 @@
 #include "agent/commands.hpp"
 #include "agent/host.hpp"
 #include "test_agent.hpp"
+#include "test_support.hpp"
 
 using namespace dv;
 using namespace dv::agent;
@@ -13,8 +14,6 @@ using namespace dv::agent;
 namespace {
 
 constexpr uint16_t kCreate = 1, kName = 2;
-constexpr size_t kTestReserve = size_t(1) << 32;
-constexpr auto kPatience = std::chrono::seconds(120);
 
 struct Applied {
     std::vector<uint64_t> created;
@@ -85,7 +84,7 @@ TEST_CASE("commands: one the main process cannot read stops the rest and says wh
 }
 
 TEST_CASE("commands: a turn's commands larger than its message reach the main process whole and in order") {
-    auto shared = SharedWorld::create(0, WorldPlace{WorldPlace::kDefaultAddress, kTestReserve}, nullptr);
+    auto shared = SharedWorld::create(0, test_place(), nullptr);
     REQUIRE(shared);
     HostSettings s;
     s.program = DV_TEST_AGENT;

@@ -26,19 +26,26 @@ Id SessionRecord::find() {
     return found;
 }
 
-SessionState SessionRecord::read() {
+std::optional<SessionState> SessionRecord::read() {
     SessionState s;
     Id e = find();
     if (!e) return s;
     const AgentSession* a = w_.get<AgentSession>(e);
-    if (const std::vector<std::byte>* b = fetch(w_, a->snippets)) {
-        Reader r(*b);
-        while (!r.done() && !r.failed()) s.snippets.push_back(r.str());
-    }
-    if (const std::vector<std::byte>* b = fetch(w_, a->disabled)) {
-        Reader r(*b);
-        while (!r.done() && !r.failed()) s.disabled.push_back(r.u64());
-    }
+    const std::vector<std::byte>* snippets = fetch(w_, a->snippets);
+    const std::vector<std::byte>* disabled = fetch(w_, a->disabled);
+    if ((a->snippets && !snippets) || (a->disabled && !disabled)) return std::nullopt;
+    if (snippets)
+        for (Reader r(*snippets); !r.done();) {
+            std::string src = r.str();
+            if (r.failed()) return std::nullopt;
+            s.snippets.push_back(std::move(src));
+        }
+    if (disabled)
+        for (Reader r(*disabled); !r.done();) {
+            uint64_t behavior = r.u64();
+            if (r.failed()) return std::nullopt;
+            s.disabled.push_back(behavior);
+        }
     return s;
 }
 
