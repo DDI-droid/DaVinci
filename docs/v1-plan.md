@@ -658,8 +658,15 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     layout leaves empty), the iPad keyboard layout by XKB names, native multitouch, scrolling, xdg popups, and the
     cursor (named shape or image) sent to the node to draw on the iPad. X11 apps run through a lazily started
     Xwayland that requires the tree's own cookie (a seven-line patch to the pinned wlroots adds -auth). The node reads
-    every compositor message with `display::receive`. Next: gamepads (which apps see a pad is open: survey section 9),
-    the Vulkan hook layer, the desired-state component.
+    every compositor message with `display::receive`.
+  - Gamepads (survey sections 6 and 9, option 3, provisional): a launch spec lists pad slots by kind, and the
+    supervisor makes each slot a uhid device before the app starts. Kinds are data (report descriptor, ids,
+    encoder); the first is a plain HID gamepad. Every tree gets its own /dev/input and /run/udev holding only its
+    pads, marked as joysticks as Wolf marks them, so libudev and SDL list exactly the tree's pads. Tested on CI with
+    real uhid. The node machine needs a udev rule for /dev/uhid and the pads' input nodes (docs/status.md).
+  - Known limits: an X11 app can read a character's first use on a spare key before Xwayland has its keymap update,
+    so that first character may arrive as the key's old symbol.
+  - Next: the Vulkan hook layer, DualSense and Switch kinds, the desired-state component.
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
 ### iOS repo
