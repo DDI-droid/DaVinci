@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <unordered_map>
 #include <utility>
@@ -20,6 +21,8 @@ namespace {
 
 // hb-gpu stores 16-bit coordinates at 4 steps per unit, so about +/-8191 units; outlines fill most of that.
 constexpr float kShapeHalf = 8000;
+// An outline's em for hb-gpu's pixels-per-em, which picks its extra samples: the whole box.
+constexpr int kShapeEm = int(2 * kShapeHalf);
 constexpr hb_tag_t kWeightAxis = HB_TAG('w', 'g', 'h', 't');
 
 uint64_t glyph_detail(float weight, uint32_t glyph) { return (uint64_t(std::bit_cast<uint32_t>(weight)) << 32) | glyph; }
@@ -67,7 +70,6 @@ struct Atlas::Impl {
     std::vector<Texel> texels;
     Ranges ranges;
     Dirty written;
-    bool grown = false;
     uint64_t rendering = 0;
     hb_gpu_draw_t* draw = hb_gpu_draw_create_or_fail();
 
@@ -97,14 +99,13 @@ struct Atlas::Impl {
         blob.box = box_of(extents);
         if (blob.texels) {
             blob.at = ranges.take(blob.texels);
-            if (ranges.end() > texels.size()) {
-                texels.resize(ranges.end());
-                grown = true;
-            }
+            if (ranges.end() > texels.size()) texels.resize(ranges.end());
             std::memcpy(texels.data() + blob.at, data, size_t(blob.texels) * sizeof(Texel));
             written.mark(blob.at, blob.texels);
+            hb_gpu_draw_recycle_blob(draw, encoded);
+        } else {
+            hb_blob_destroy(encoded);
         }
-        hb_gpu_draw_recycle_blob(draw, encoded);
         Entry& e = entries[k];
         e.blob = blob;
         e.idle_since = rendering;
@@ -122,9 +123,12 @@ Lookup Atlas::glyph(World& w, Hash128 font, float weight, uint32_t glyph) {
     if (auto it = impl_->entries.find(k); it != impl_->entries.end()) return impl_->found(k, it->second);
     Font* f = impl_->font(w, font);
     if (!f) return {Found::Waiting, nullptr, k, "the font is not here yet"};
-    if (!impl_->draw || !hb_gpu_draw_glyph_or_fail(impl_->draw, f->at(weight), glyph))
-        return {Found::Refused, nullptr, k, "glyph " + std::to_string(glyph) + " has no outline"};
-    return impl_->store(k, Blob{});
+    if (!impl_->draw) return {Found::Refused, nullptr, k, "HarfBuzz's GPU encoder did not start"};
+    Blob blob;
+    blob.scale = float(hb_face_get_upem(f->face));
+    // A glyph without an outline draws nothing, as one with an empty outline does.
+    if (!hb_gpu_draw_glyph_or_fail(impl_->draw, f->at(weight), glyph)) hb_gpu_draw_clear(impl_->draw);
+    return impl_->store(k, blob);
 }
 
 Lookup Atlas::outline(Hash128 version, std::span<const Vec2> points) {
@@ -139,7 +143,9 @@ Lookup Atlas::outline(Hash128 version, std::span<const Vec2> points) {
     Blob blob;
     blob.origin = {(lo.x + hi.x) / 2, (lo.y + hi.y) / 2};
     blob.scale = half > 0 && std::isfinite(half) ? kShapeHalf / half : 0;
-    if (points.size() >= 3 && blob.scale > 0 && impl_->draw) {
+    if (!impl_->draw) return {Found::Refused, nullptr, k, "HarfBuzz's GPU encoder did not start"};
+    hb_gpu_draw_set_scale(impl_->draw, kShapeEm, kShapeEm);
+    if (points.size() >= 3 && blob.scale > 0) {
         hb_draw_funcs_t* funcs = hb_gpu_draw_get_funcs(impl_->draw);
         hb_draw_state_t st = HB_DRAW_STATE_DEFAULT;
         auto at = [&](Vec2 p) { return Vec2{(p.x - blob.origin.x) * blob.scale, (p.y - blob.origin.y) * blob.scale}; };
@@ -180,7 +186,5 @@ void Atlas::sweep(uint64_t rendering) {
 std::span<const Texel> Atlas::texels() const { return impl_->texels; }
 
 std::vector<std::pair<uint32_t, uint32_t>> Atlas::take_written() { return impl_->written.take(); }
-
-bool Atlas::take_grown() { return std::exchange(impl_->grown, false); }
 
 } // namespace dv::render

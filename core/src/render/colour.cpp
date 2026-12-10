@@ -163,4 +163,10 @@ std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, const P
     return to_working(rgba, primaries, kWordMax, [](uint16_t v) { return srgb_to_linear(float(v) / kWordMax); });
 }
 
+Vec4 working_colour(Vec4 srgb) {
+    static const Mat3 to_p3 = conversion(kSrgb, kDisplayP3);
+    Vec3 c = to_p3.apply({srgb_to_linear(srgb.x), srgb_to_linear(srgb.y), srgb_to_linear(srgb.z)});
+    return {c.x * srgb.w, c.y * srgb.w, c.z * srgb.w, srgb.w};
+}
+
 } // namespace dv::render

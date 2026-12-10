@@ -129,7 +129,8 @@ struct Bind {
 };
 
 // Draw counts are vertices (or indices), instances; dispatch counts are groups. `indirect` reads them from a buffer.
-// A per-segment draw runs once per segment, reading its counts that many indirect commands further on.
+// A per-segment draw runs once per segment, reading its counts that many indirect commands further on; an instances
+// description's draws are all per segment.
 struct Command {
     Action action = Action::Draw;
     uint32_t pipeline = kNone;

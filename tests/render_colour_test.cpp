@@ -182,3 +182,18 @@ TEST_CASE("render colour: an image larger than a texture is refused from its hea
         CHECK(error == "the image is larger than a texture can be");
     }
 }
+
+TEST_CASE("render colour: a component's sRGB colour becomes premultiplied linear Display P3") {
+    Vec4 black = working_colour({0, 0, 0, 1});
+    CHECK(black.x == 0);
+    CHECK(black.w == 1);
+    Vec4 half_white = working_colour({1, 1, 1, 0.5f});
+    CHECK(half_white.x == doctest::Approx(0.5f).epsilon(1e-4));
+    CHECK(half_white.y == doctest::Approx(0.5f).epsilon(1e-4));
+    CHECK(half_white.z == doctest::Approx(0.5f).epsilon(1e-4));
+    Vec3 red = conversion(kSrgb, kDisplayP3).apply({1, 0, 0});
+    Vec4 got = working_colour({1, 0, 0, 1});
+    CHECK(got.x == doctest::Approx(red.x));
+    CHECK(got.y == doctest::Approx(red.y));
+    CHECK(got.z == doctest::Approx(red.z));
+}

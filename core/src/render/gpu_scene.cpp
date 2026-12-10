@@ -1,0 +1,214 @@
+#include "davinci/render/gpu_scene.hpp"
+
+#include <algorithm>
+#include <utility>
+
+#include "davinci/render/world_data.hpp"
+#include "ranges.hpp"
+
+namespace dv::render {
+
+struct GpuScene::Pools {
+    Ranges items, slots;
+    Dirty items_written, elements_written;
+};
+
+void ItemBuilder::outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color) {
+    if (blob.found != Found::Ready || !(rect.z > rect.x) || !(rect.w > rect.y)) return;
+    items.push_back({rect, shape, color, uint32_t(ItemKind::Outline), blob.blob->at, 0, 0});
+    held.push_back(blob.key);
+}
+
+void ItemBuilder::image(Vec4 rect, Vec4 color) {
+    if (!(rect.z > rect.x) || !(rect.w > rect.y)) return;
+    items.push_back({rect, {0, 0, 1, 1}, color, uint32_t(ItemKind::Image), 0, 0, 0});
+    has_image = true;
+}
+
+GpuScene::GpuScene(World& w, const order::Index& order) : w_(w), order_index_(order), pools_(std::make_unique<Pools>()) {
+    hook_ = w_.on_publish([this](World&, std::span<const Change> changes, std::span<const LoggedOp> ops) { observe(changes, ops); });
+}
+
+GpuScene::~GpuScene() { w_.remove_hook(hook_); }
+
+void GpuScene::add_maker(std::string type, ItemMaker maker, std::vector<std::string> also) {
+    makers_[std::move(type)] = {std::move(maker), std::move(also)};
+    started_ = false;
+}
+
+std::vector<std::string> GpuScene::kinds() const {
+    std::vector<std::string> out;
+    for (const auto& [type, maker] : makers_) out.push_back(type);
+    return out;
+}
+
+// A change to what a maker reads makes the element again; one to its placement or bounds only rewrites its record.
+void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+    const Store& s = w_.store();
+    watched_ = {w_.type<RenderDescription>(), w_.type<RenderOn>()};
+    for (const auto& [type, maker] : makers_) {
+        watched_.insert(s.find_type(type));
+        for (const std::string& also : maker.also) watched_.insert(s.find_type(also));
+    }
+    watched_.erase(kNoType);
+    TypeId placed = w_.type<WorldPlacement>(), bounds = w_.type<Bounds>();
+    for (const Change& c : changes) {
+        if (watched_.count(c.type)) to_make_.insert(c.id.v);
+        else if (c.type == placed || c.type == bounds) to_refresh_.insert(c.id.v);
+    }
+    for (const LoggedOp& o : ops) {
+        Op op = o.op.op;
+        bool structure = op == Op::Create || op == Op::Destroy;
+        bool component = (op == Op::Add || op == Op::Remove) && (watched_.count(o.op.type) || o.op.type == placed);
+        if (structure || component) to_make_.insert(o.op.id.v);
+    }
+}
+
+const ItemMaker* GpuScene::maker_for(Id id) const {
+    const Store& s = w_.store();
+    for (const auto& [type, maker] : makers_)
+        if (TypeId t = s.find_type(type); t != kNoType && s.has(s.handle(id), t)) return &maker.make;
+    return nullptr;
+}
+
+// Elements with a description of their own are drawn by it, never by the scene.
+bool GpuScene::drawn_here(Id id) {
+    if (!w_.alive(id) || !w_.get<WorldPlacement>(id) || w_.has<RenderDescription>(id) || w_.has<Root>(id)) return false;
+    const RenderOn* on = w_.get<RenderOn>(id);
+    return (methods_ & (1u << uint32_t(on ? on->method : RenderMethod::IPadNative))) != 0;
+}
+
+void GpuScene::update(uint32_t methods) {
+    if (!started_ || methods != methods_) {
+        methods_ = methods;
+        started_ = true;
+        w_.query<const WorldPlacement>().each([&](Id id, const WorldPlacement&) { to_make_.insert(id.v); });
+        for (const auto& [v, m] : members_) to_make_.insert(v);
+    }
+    to_make_.insert(waiting_.begin(), waiting_.end());
+    waiting_.clear();
+    for (uint64_t v : std::exchange(to_make_, {})) remake(Id(v));
+    for (uint64_t v : std::exchange(to_refresh_, {}))
+        if (members_.count(v)) refresh(Id(v));
+    if (order_dirty_ || order_index_.version() != indexed_) rebuild_order();
+}
+
+void GpuScene::remake(Id id) {
+    const ItemMaker* maker = drawn_here(id) ? maker_for(id) : nullptr;
+    if (!maker) {
+        remove(id);
+        return;
+    }
+    ItemBuilder out(atlas_);
+    (*maker)(w_, id, out);
+    for (const AtlasKey& k : out.held) atlas_.hold(k);
+    auto [it, fresh] = members_.try_emplace(id.v);
+    Member& m = it->second;
+    if (fresh) {
+        m.slot = pools_->slots.take(1);
+        if (pools_->slots.end() > elements_.size()) elements_.resize(pools_->slots.end());
+        order_dirty_ = true;
+    }
+    for (const AtlasKey& k : m.held) atlas_.release(k);
+    m.held = std::move(out.held);
+    uint32_t n = uint32_t(out.items.size());
+    if (n != m.count) {
+        pools_->items.give(m.first, m.count);
+        m.first = n ? pools_->items.take(n) : 0;
+        m.count = n;
+        if (pools_->items.end() > items_.size()) items_.resize(pools_->items.end());
+        order_dirty_ = true;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        items_[m.first + i] = out.items[i];
+        items_[m.first + i].element = m.slot;
+    }
+    pools_->items_written.mark(m.first, n);
+    if (m.image != out.has_image) order_dirty_ = true;
+    m.image = out.has_image;
+    if (out.waiting()) waiting_.insert(id.v);
+    refresh(id);
+}
+
+// The element's record from its world placement and bounds, and its place in draw order.
+void GpuScene::refresh(Id id) {
+    Member& m = members_.at(id.v);
+    const WorldPlacement* at = w_.get<WorldPlacement>(id);
+    if (!at) return;
+    const Bounds* b = w_.get<Bounds>(id);
+    elements_[m.slot] = element_data(id, *at, b ? *b : Bounds{});
+    pools_->elements_written.mark(m.slot, 1);
+    DrawKey k = draw_key(*at, id, order_index_);
+    if (k.layer != m.key.layer || k.rank != m.key.rank || k.id.v != m.key.id.v) order_dirty_ = true;
+    m.key = k;
+}
+
+void GpuScene::remove(Id id) {
+    auto it = members_.find(id.v);
+    if (it == members_.end()) return;
+    Member& m = it->second;
+    for (const AtlasKey& k : m.held) atlas_.release(k);
+    pools_->items.give(m.first, m.count);
+    pools_->slots.give(m.slot, 1);
+    members_.erase(it);
+    waiting_.erase(id.v);
+    order_dirty_ = true;
+}
+
+// Members sorted by draw key, each element's items together, so a stable compaction keeps draw order.
+void GpuScene::rebuild_order() {
+    placed_.clear();
+    placed_.reserve(members_.size());
+    for (auto& [v, m] : members_) {
+        if (const WorldPlacement* at = w_.get<WorldPlacement>(Id(v))) m.key = draw_key(*at, Id(v), order_index_);
+        placed_.push_back({m.key, v, 0, m.count, m.image});
+    }
+    std::sort(placed_.begin(), placed_.end(), [](const Placed& a, const Placed& b) { return drawn_before(a.key, b.key); });
+    order_.clear();
+    for (Placed& p : placed_) {
+        p.begin = uint32_t(order_.size());
+        const Member& m = members_.at(p.id);
+        for (uint32_t k = 0; k < m.count; ++k) order_.push_back(m.first + k);
+    }
+    indexed_ = order_index_.version();
+    order_dirty_ = false;
+    order_changed_ = true;
+}
+
+std::vector<Segment> GpuScene::segments(std::span<const DrawKey> others) const {
+    std::vector<Segment> out;
+    size_t next = 0;
+    bool open = false;
+    Segment run;
+    auto close = [&](uint32_t end) {
+        if (open && end > run.begin) out.push_back({run.begin, end, run.first, {}});
+        open = false;
+    };
+    for (const Placed& p : placed_) {
+        if (p.count == 0) continue;
+        bool cut = false;
+        while (next < others.size() && drawn_before(others[next], p.key)) {
+            cut = true;
+            ++next;
+        }
+        if (cut || p.image) close(p.begin);
+        if (p.image) {
+            out.push_back({p.begin, p.begin + p.count, p.key, Id(p.id)});
+            continue;
+        }
+        if (!open) {
+            run = {p.begin, 0, p.key, {}};
+            open = true;
+        }
+    }
+    close(uint32_t(order_.size()));
+    return out;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>> GpuScene::take_items_written() { return pools_->items_written.take(); }
+
+std::vector<std::pair<uint32_t, uint32_t>> GpuScene::take_elements_written() { return pools_->elements_written.take(); }
+
+bool GpuScene::take_order_changed() { return std::exchange(order_changed_, false); }
+
+} // namespace dv::render

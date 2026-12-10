@@ -16,15 +16,6 @@ constexpr uint64_t kIndexBytes = 4;
 // Bytes one indirect command reads: draw, indexed draw and dispatch arguments.
 constexpr uint64_t kDrawArgs = 16, kIndexedArgs = 20, kDispatchArgs = 12;
 
-// A resource as one element's rendering uses it: a handle and, for data in the upload buffer, its range.
-struct Bound {
-    DeviceHandle handle = kNoHandle;
-    uint64_t offset = 0, size = 0;
-    bool staged = false;
-    uint32_t width = 0, height = 0;
-    Format format = kWorkingFormat;
-};
-
 uint32_t usage_of(ParamKind k) {
     switch (k) {
     case ParamKind::Uniform: return kUseUniform;
@@ -77,6 +68,12 @@ uint32_t resolve(const Count& c, const Measures& m) {
 
 uint32_t extent(float e, bool relative, uint32_t full) { return relative ? std::max(1u, uint32_t(std::ceil(e * float(full)))) : uint32_t(e); }
 
+// A buffer's bytes for this many items and segments; sizes that follow the scene round up, so the pool can reuse them.
+uint64_t buffer_bytes(const Resource& r, uint32_t instances, uint32_t segments) {
+    uint64_t bytes = r.bytes + uint64_t(r.per_instance) * instances + uint64_t(r.per_segment) * segments;
+    return r.per_instance || r.per_segment ? std::bit_ceil(bytes) : bytes;
+}
+
 // Whether world bounds [lo, hi] overlap what the view shows; an element without bounds is always drawn.
 bool in_view(const ViewParams& v, const WorldPlacement& at, bool has_bounds) {
     if (!has_bounds) return true;
@@ -97,18 +94,39 @@ const FieldInfo* hash_field(const TypeInfo& t, std::string_view name) {
     return nullptr;
 }
 
+uint64_t indirect_bytes(Action a) { return a == Action::Draw ? kDrawArgs : a == Action::DrawIndexed ? kIndexedArgs : kDispatchArgs; }
+
+bool range_fits(ParamKind k, uint64_t size, const Limits& limits) {
+    if (k == ParamKind::Uniform) return size <= limits.uniform_range;
+    if (k == ParamKind::Storage || k == ParamKind::StorageRW) return size <= limits.storage_range;
+    return true;
+}
+
 } // namespace
 
+// A resource as one rendering uses it: a handle and, for data in the upload buffer, its range.
+struct Renderer::Bound {
+    DeviceHandle handle = kNoHandle;
+    uint64_t offset = 0, size = 0;
+    bool staged = false;
+    uint32_t width = 0, height = 0;
+    Format format = kWorkingFormat;
+};
+
+// One description ready to record: an element's, or the scene's with its items and segments counted.
 struct Renderer::Prepared {
     Id id;
     Hash128 hash;
     std::shared_ptr<const Description> d;
     std::vector<Bound> bound;
+    std::vector<uint32_t> usage;
     std::vector<const Shader*> shaders;
     std::vector<DeviceHandle> pipelines;
     WorldPlacement at;
     Bounds local;
     uint32_t instances = 0, segments = 0;
+    // For each segment, its own binding of each resource bound per segment (segments x resources).
+    std::vector<Bound> segment_bound;
 };
 
 DrawKey draw_key(const WorldPlacement& at, Id id, const order::Index& order) { return {at.layer, order.rank(id), id}; }
@@ -119,7 +137,9 @@ bool drawn_before(const DrawKey& a, const DrawKey& b) {
     return a.id < b.id;
 }
 
-Renderer::Renderer(World& w, Device& d, const order::Index& order) : w_(w), d_(d), order_(order) {}
+Renderer::Renderer(World& w, Device& d, const order::Index& order) : w_(w), d_(d), order_(order), scene_(std::make_unique<GpuScene>(w, order)) {
+    add_ready_made_makers(*scene_);
+}
 
 bool Renderer::PersistentKey::operator<(const PersistentKey& o) const {
     return std::tie(element, description.hi, description.lo, name) < std::tie(o.element, o.description.hi, o.description.lo, o.name);
@@ -131,6 +151,8 @@ Renderer::~Renderer() {
     for (auto& [key, h] : persistent_) d_.destroy(h);
     for (auto& [key, g] : payload_data_) d_.destroy(g.kept.handle);
     for (const Pooled& p : pool_) d_.destroy(p.handle);
+    for (SceneBuffer* b : {&scene_items_, &scene_elements_, &scene_order_, &scene_atlas_})
+        if (b->handle) d_.destroy(b->handle);
     if (upload_buffer_) d_.destroy(upload_buffer_);
 }
 
@@ -336,8 +358,13 @@ DeviceHandle Renderer::zeroed_texture(const TextureInfo& info) {
     return h;
 }
 
-// The payload a component field names, through a view, made into GPU data once per payload, view and usage.
-bool Renderer::bind_payload(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error) {
+// What a segment without an image of its own binds where an image's goes: one transparent pixel.
+DeviceHandle Renderer::placeholder_texture() {
+    return kept(constants_, "placeholder texture", [&] { return zeroed_texture({1, 1, kWorkingFormat, kUseSampled}); });
+}
+
+// The payload a component field of `element` names, through a view, made into GPU data once per payload, view and usage.
+bool Renderer::bind_payload(Id element, const Resource& r, uint32_t usage, Bound& b, std::string& error) {
     const PayloadView* view = views_.find(r.world.view);
     if (!view) {
         error = "this device has no payload view " + r.world.view;
@@ -345,7 +372,7 @@ bool Renderer::bind_payload(Prepared& p, uint32_t index, const Resource& r, uint
     }
     const Store& s = w_.store();
     TypeId t = s.find_type(r.world.type);
-    const void* v = t == kNoType ? nullptr : s.get(p.id, t);
+    const void* v = t == kNoType ? nullptr : s.get(element, t);
     const FieldInfo* f = v ? hash_field(s.type(t), r.world.field) : nullptr;
     if (!f) {
         error = "the element has no payload " + r.world.type + "." + r.world.field;
@@ -375,7 +402,6 @@ bool Renderer::bind_payload(Prepared& p, uint32_t index, const Resource& r, uint
         it = payload_data_.emplace(key, made).first;
     }
     it->second.kept.used = rendering_;
-    Bound& b = p.bound[index];
     b.handle = it->second.kept.handle;
     b.size = it->second.size;
     b.width = it->second.width;
@@ -412,12 +438,49 @@ std::string Renderer::check_component_binds(const Prepared& p, uint32_t index, c
     return {};
 }
 
+// The scene's array on the device: grown to a power of two when it no longer fits, else only the written ranges copied.
+bool Renderer::sync_buffer(SceneBuffer& b, std::span<const std::byte> data, const std::vector<std::pair<uint32_t, uint32_t>>& written, uint32_t stride) {
+    b.bytes = std::max<uint64_t>(align_up(data.size(), kWorldDataAlign), kWorldDataAlign);
+    if (b.bytes > b.capacity) {
+        if (b.handle) d_.destroy(b.handle);
+        b.capacity = std::bit_ceil(b.bytes);
+        b.handle = d_.create_buffer({b.capacity, kUseStorage | kUseUpload});
+        if (!b.handle) {
+            b.capacity = 0;
+            return false;
+        }
+        if (!data.empty()) d_.write_buffer(b.handle, 0, data);
+        return true;
+    }
+    for (auto [first, end] : written) {
+        size_t from = size_t(first) * stride, to = std::min(size_t(end) * stride, data.size());
+        if (to > from) d_.write_buffer(b.handle, from, data.subspan(from, to - from));
+    }
+    return true;
+}
+
+bool Renderer::sync_scene(std::string& error) {
+    std::vector<std::pair<uint32_t, uint32_t>> order_written;
+    if (scene_->take_order_changed()) order_written.push_back({0, uint32_t(scene_->order().size())});
+    bool ok = sync_buffer(scene_items_, std::as_bytes(std::span(scene_->items())), scene_->take_items_written(), sizeof(Item)) &&
+              sync_buffer(scene_elements_, std::as_bytes(std::span(scene_->elements())), scene_->take_elements_written(), sizeof(ElementData)) &&
+              sync_buffer(scene_order_, std::as_bytes(std::span(scene_->order())), order_written, sizeof(uint32_t)) &&
+              sync_buffer(scene_atlas_, std::as_bytes(scene_->atlas().texels()), scene_->atlas().take_written(), sizeof(Texel));
+    if (!ok) error = "the device could not hold the scene's items, records, order or atlas";
+    return ok;
+}
+
 bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error) {
     Bound& b = p.bound[index];
     auto stage = [&](std::vector<std::byte> bytes) {
         b.offset = upload(bytes);
         b.size = bytes.size();
         b.staged = true;
+    };
+    auto scene_buffer = [&](const SceneBuffer& s) {
+        b.handle = s.handle;
+        b.size = s.bytes;
+        return true;
     };
     switch (r.world.source) {
     case Source::Target:
@@ -447,15 +510,30 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
         return true;
     }
     case Source::Payload:
-        return bind_payload(p, index, r, usage, error);
-    case Source::Instances:
-    case Source::Elements:
-    case Source::Order:
-    case Source::Segments:
-    case Source::Counts:
-    case Source::Atlas:
-        error = "instances descriptions are drawn by the GPU scene, which is not built yet";
-        return false;
+        if (p.d->scope == Scope::Element) return bind_payload(p.id, r, usage, b, error);
+        if (r.kind != Kind::Texture) {
+            error = "payload '" + r.name + "' is bound per segment, which only textures are";
+            return false;
+        }
+        b.handle = placeholder_texture();
+        b.width = b.height = 1;
+        if (!b.handle) error = "the device could not make a placeholder for '" + r.name + "'";
+        return b.handle != kNoHandle;
+    case Source::Instances: return scene_buffer(scene_items_);
+    case Source::Elements: return scene_buffer(scene_elements_);
+    case Source::Order: return scene_buffer(scene_order_);
+    case Source::Atlas: return scene_buffer(scene_atlas_);
+    case Source::Segments: {
+        std::vector<uint32_t> ranges;
+        for (const Segment& s : segments_) ranges.insert(ranges.end(), {s.begin, s.end});
+        stage(padded(ranges.data(), ranges.size() * sizeof(uint32_t)));
+        return true;
+    }
+    case Source::Counts: {
+        SceneData counts{p.instances, p.segments, uint32_t(scene_->elements().size()), 0};
+        stage(padded(&counts, sizeof(counts)));
+        return true;
+    }
     case Source::TextureSource:
         error = "texture sources are not built yet";
         return false;
@@ -466,15 +544,15 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
 
 bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
     const Description& d = *p.d;
-    std::vector<uint32_t> usage(d.resources.size(), 0);
+    p.usage.assign(d.resources.size(), 0);
     for (const Pass& pass : d.passes) {
-        for (const Attachment& a : pass.color) usage[a.resource] |= kUseAttachment;
-        if (pass.depth.resource != kNone) usage[pass.depth.resource] |= kUseAttachment;
+        for (const Attachment& a : pass.color) p.usage[a.resource] |= kUseAttachment;
+        if (pass.depth.resource != kNone) p.usage[pass.depth.resource] |= kUseAttachment;
         for (const Command& c : pass.commands) {
             const Shader* s = p.shaders[c.pipeline];
-            for (const Bind& b : c.binds) usage[b.resource] |= usage_of(find_param(*s, b.param)->kind);
-            if (c.indices != kNone) usage[c.indices] |= kUseIndex;
-            if (c.indirect != kNone) usage[c.indirect] |= kUseIndirect;
+            for (const Bind& b : c.binds) p.usage[b.resource] |= usage_of(find_param(*s, b.param)->kind);
+            if (c.indices != kNone) p.usage[c.indices] |= kUseIndex;
+            if (c.indirect != kNone) p.usage[c.indirect] |= kUseIndirect;
         }
     }
     p.bound.assign(d.resources.size(), Bound{});
@@ -488,7 +566,7 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
             b.height = is_world(r, Source::Target) ? height : extent(r.extent.height, r.extent.relative, height);
         }
         if (r.origin == Origin::World) {
-            if (!bind_world(p, i, r, usage[i], error)) return false;
+            if (!bind_world(p, i, r, p.usage[i], error)) return false;
             continue;
         }
         if (!fits(p, i, total, error)) return false;
@@ -500,15 +578,15 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
             std::vector<std::byte> bytes = padded(r.data.data(), r.data.size());
             b.size = bytes.size();
             b.handle = kept(constants_, key, [&] {
-                DeviceHandle buf = d_.create_buffer({bytes.size(), usage[i] | kUseUpload});
+                DeviceHandle buf = d_.create_buffer({bytes.size(), p.usage[i] | kUseUpload});
                 d_.write_buffer(buf, 0, bytes);
                 return buf;
             });
         } else if (r.kind == Kind::Texture) {
-            TextureInfo t{b.width, b.height, r.format, usage[i]};
+            TextureInfo t{b.width, b.height, r.format, p.usage[i]};
             b.handle = r.origin == Origin::Persistent ? persistent_resource(p, r.name, [&] { return zeroed_texture(t); }) : pooled({{}, t, true});
         } else {
-            BufferInfo info{std::max<uint64_t>(r.bytes + r.per_instance, kWorldDataAlign), usage[i]};
+            BufferInfo info{std::max<uint64_t>(buffer_bytes(r, p.instances, p.segments), kWorldDataAlign), p.usage[i]};
             b.size = info.bytes;
             b.handle = r.origin == Origin::Persistent ? persistent_resource(p, r.name, [&] { return zeroed_buffer(info); }) : pooled({info, {}, false});
         }
@@ -520,12 +598,22 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
     return true;
 }
 
-uint64_t indirect_bytes(Action a) { return a == Action::Draw ? kDrawArgs : a == Action::DrawIndexed ? kIndexedArgs : kDispatchArgs; }
-
-bool range_fits(ParamKind k, uint64_t size, const Limits& limits) {
-    if (k == ParamKind::Uniform) return size <= limits.uniform_range;
-    if (k == ParamKind::Storage || k == ParamKind::StorageRW) return size <= limits.storage_range;
-    return true;
+// Each image segment binds its own element's payload; one whose payload cannot be had is refused and shows nothing.
+void Renderer::bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused) {
+    const Description& d = *p.d;
+    size_t n = d.resources.size();
+    p.segment_bound.assign(size_t(p.segments) * n, Bound{});
+    for (uint32_t s = 0; s < p.segments; ++s)
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!is_world(d.resources[i], Source::Payload)) continue;
+            Bound& b = p.segment_bound[s * n + i];
+            b = p.bound[i];
+            std::string error;
+            if (segments_[s].image && !bind_payload(segments_[s].image, d.resources[i], p.usage[i], b, error)) {
+                b = p.bound[i];
+                refused.push_back({segments_[s].image, error});
+            }
+        }
 }
 
 // Counts, bound ranges and attachments within what the device runs, checked before anything is recorded.
@@ -552,7 +640,8 @@ bool Renderer::check_commands(const Prepared& p, uint32_t width, uint32_t height
             }
             if (c.action == Action::DrawIndexed && c.indirect == kNone && uint64_t(n[0]) * kIndexBytes > p.bound[c.indices].size)
                 return refuse(pass, "draws more indices than its index buffer holds");
-            if (c.indirect != kNone && c.indirect_offset + indirect_bytes(c.action) > p.bound[c.indirect].size)
+            uint64_t commands = c.per_segment ? std::max(p.segments, 1u) : 1;
+            if (c.indirect != kNone && c.indirect_offset + indirect_bytes(c.action) * commands > p.bound[c.indirect].size)
                 return refuse(pass, "reads indirect counts past the end of their buffer");
             for (const Bind& b : c.binds)
                 if (!range_fits(find_param(*p.shaders[c.pipeline], b.param)->kind, p.bound[b.resource].size, limits))
@@ -575,7 +664,7 @@ bool Renderer::fits(const Prepared& p, uint32_t index, uint64_t& total, std::str
         }
         bytes = uint64_t(b.width) * b.height * bytes_per_pixel(r.format);
     } else if (r.kind == Kind::Buffer) {
-        bytes = r.origin == Origin::Constant ? r.data.size() : r.bytes + r.per_instance;
+        bytes = r.origin == Origin::Constant ? r.data.size() : buffer_bytes(r, p.instances, p.segments);
         if (bytes > limits.buffer_bytes) {
             error = "buffer '" + r.name + "' is larger than this device's buffers";
             return false;
@@ -617,18 +706,8 @@ bool Renderer::make_pipelines(Prepared& p, std::string& error) {
     return true;
 }
 
-bool Renderer::prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std::string& error) {
-    const RenderDescription* rd = w_.get<RenderDescription>(id);
-    p.id = id;
-    p.hash = rd->description;
-    p.at = *w_.get<WorldPlacement>(id);
-    if (const Bounds* b = w_.get<Bounds>(id)) p.local = *b;
-    p.d = description(p.hash, error);
-    if (!p.d) return false;
-    if (p.d->scope != Scope::Element) {
-        error = "instances descriptions are drawn by the GPU scene, which is not built yet";
-        return false;
-    }
+// What every description goes through once its own data is known: features, shaders, resources, counts, pipelines.
+bool Renderer::prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error) {
     if (std::string missing = missing_features(features(*p.d), d_.features()); !missing.empty()) {
         error = "this device lacks " + missing;
         return false;
@@ -650,60 +729,94 @@ bool Renderer::prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std:
     return bind_resources(p, width, height, error) && check_commands(p, width, height, error) && make_pipelines(p, error);
 }
 
-void Renderer::record(const Prepared& p, uint32_t width, uint32_t height) {
-    const Description& d = *p.d;
-    auto binding_of = [&](const Shader& s, const Bind& b) {
-        const Bound& r = p.bound[b.resource];
-        DeviceHandle h = r.staged ? upload_buffer_ : r.handle;
-        return Binding{find_param(s, b.param), h, r.offset, r.size};
-    };
-    auto call_of = [&](const Command& c) {
-        const Shader& s = *p.shaders[c.pipeline];
-        Call call;
-        call.action = c.action;
-        call.pipeline = p.pipelines[c.pipeline];
-        for (const Bind& b : c.binds) {
-            call.bindings.push_back(binding_of(s, b));
-            call.uses.push_back({call.bindings.back().resource, access_of(call.bindings.back().param->kind)});
-        }
-        for (int i = 0; i < 3; ++i) call.counts[i] = resolve(c.count[i], {width, height, p.instances, p.segments});
-        if (c.indices != kNone) {
-            call.indices = p.bound[c.indices].handle;
-            call.uses.push_back({call.indices, Access::Index});
-        }
-        if (c.indirect != kNone) {
-            call.indirect = p.bound[c.indirect].handle;
-            call.indirect_offset = c.indirect_offset;
-            call.uses.push_back({call.indirect, Access::Indirect});
-        }
-        return call;
-    };
-    for (const Pass& pass : d.passes) {
-        if (pass.kind == PassKind::Compute) {
-            for (const Command& c : pass.commands) d_.execute(call_of(c));
-            continue;
-        }
-        RenderPassInfo info;
-        for (const Attachment& a : pass.color) {
-            info.colors.push_back({p.bound[a.resource].handle, a.load, a.clear});
-            info.uses.push_back({info.colors.back().texture, Access::Color});
-        }
-        if (pass.depth.resource != kNone) {
-            info.depth = {p.bound[pass.depth.resource].handle, pass.depth.load, pass.depth.clear};
-            info.uses.push_back({info.depth.texture, Access::Depth});
-        }
-        const Bound& first = p.bound[pass.color.empty() ? pass.depth.resource : pass.color[0].resource];
-        info.width = first.width;
-        info.height = first.height;
-        std::vector<Call> calls;
+bool Renderer::prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std::string& error) {
+    const RenderDescription* rd = w_.get<RenderDescription>(id);
+    p.id = id;
+    p.hash = rd->description;
+    p.at = *w_.get<WorldPlacement>(id);
+    if (const Bounds* b = w_.get<Bounds>(id)) p.local = *b;
+    p.d = description(p.hash, error);
+    if (!p.d) return false;
+    if (p.d->scope != Scope::Element) {
+        error = "an instances description draws the GPU scene, not one element";
+        return false;
+    }
+    return prepare_described(p, width, height, error);
+}
+
+bool Renderer::prepare_scene(Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error) {
+    p.hash = scene_description_;
+    p.d = description(p.hash, error);
+    if (!p.d) return false;
+    if (p.d->scope != Scope::Instances) {
+        error = "the scene's description is not an instances description";
+        return false;
+    }
+    if (!sync_scene(error)) return false;
+    p.instances = uint32_t(scene_->order().size());
+    p.segments = uint32_t(segments_.size());
+    if (!prepare_described(p, width, height, error)) return false;
+    bind_segment_payloads(p, refused);
+    return true;
+}
+
+// One command as the device runs it; a per-segment draw reads segment `segment`'s counts and binds its own payloads.
+Call Renderer::call_of(const Prepared& p, const Command& c, uint32_t width, uint32_t height, uint32_t segment) const {
+    const Shader& s = *p.shaders[c.pipeline];
+    size_t n = p.d->resources.size();
+    Call call;
+    call.action = c.action;
+    call.pipeline = p.pipelines[c.pipeline];
+    for (const Bind& b : c.binds) {
+        bool own = c.per_segment && !p.segment_bound.empty() && is_world(p.d->resources[b.resource], Source::Payload);
+        const Bound& r = own ? p.segment_bound[segment * n + b.resource] : p.bound[b.resource];
+        call.bindings.push_back({find_param(s, b.param), r.staged ? upload_buffer_ : r.handle, r.offset, r.size});
+        call.uses.push_back({call.bindings.back().resource, access_of(call.bindings.back().param->kind)});
+    }
+    for (int i = 0; i < 3; ++i) call.counts[i] = resolve(c.count[i], {width, height, p.instances, p.segments});
+    if (c.indices != kNone) {
+        call.indices = p.bound[c.indices].handle;
+        call.uses.push_back({call.indices, Access::Index});
+    }
+    if (c.indirect != kNone) {
+        call.indirect = p.bound[c.indirect].handle;
+        call.indirect_offset = c.indirect_offset + (c.per_segment ? segment * indirect_bytes(c.action) : 0);
+        call.uses.push_back({call.indirect, Access::Indirect});
+    }
+    return call;
+}
+
+// A compute pass runs once; a render pass runs its commands for each segment in [first, end), one segment for an element.
+void Renderer::record_pass(const Prepared& p, const Pass& pass, uint32_t width, uint32_t height, uint32_t first, uint32_t end) {
+    if (pass.kind == PassKind::Compute) {
+        for (const Command& c : pass.commands) d_.execute(call_of(p, c, width, height, first));
+        return;
+    }
+    RenderPassInfo info;
+    for (const Attachment& a : pass.color) {
+        info.colors.push_back({p.bound[a.resource].handle, a.load, a.clear});
+        info.uses.push_back({info.colors.back().texture, Access::Color});
+    }
+    if (pass.depth.resource != kNone) {
+        info.depth = {p.bound[pass.depth.resource].handle, pass.depth.load, pass.depth.clear};
+        info.uses.push_back({info.depth.texture, Access::Depth});
+    }
+    const Bound& size = p.bound[pass.color.empty() ? pass.depth.resource : pass.color[0].resource];
+    info.width = size.width;
+    info.height = size.height;
+    std::vector<Call> calls;
+    for (uint32_t s = first; s < end; ++s)
         for (const Command& c : pass.commands) {
-            calls.push_back(call_of(c));
+            calls.push_back(call_of(p, c, width, height, s));
             info.uses.insert(info.uses.end(), calls.back().uses.begin(), calls.back().uses.end());
         }
-        d_.begin_render_pass(info);
-        for (const Call& c : calls) d_.execute(c);
-        d_.end_render_pass();
-    }
+    d_.begin_render_pass(info);
+    for (const Call& c : calls) d_.execute(c);
+    d_.end_render_pass();
+}
+
+void Renderer::record(const Prepared& p, uint32_t width, uint32_t height) {
+    for (const Pass& pass : p.d->passes) record_pass(p, pass, width, height, 0, 1);
 }
 
 void Renderer::clear_target(DeviceHandle target, uint32_t width, uint32_t height) {
@@ -716,6 +829,8 @@ void Renderer::clear_target(DeviceHandle target, uint32_t width, uint32_t height
     d_.end_render_pass();
 }
 
+// The scene culls and compacts before anything draws; then its segments draw between the elements with descriptions of
+// their own, each run of segments in one render pass, all in draw order.
 RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options) {
     ++rendering_;
     RenderResult result;
@@ -725,8 +840,16 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     TimeData td = time_data(w_);
     uint64_t view_at = upload(std::as_bytes(std::span(&vd, 1)));
     uint64_t time_at = upload(std::as_bytes(std::span(&td, 1)));
+    auto bind_frame = [&](Prepared& p) {
+        for (uint32_t i = 0; i < p.d->resources.size(); ++i) {
+            const Resource& r = p.d->resources[i];
+            if (is_world(r, Source::View)) p.bound[i] = {kNoHandle, view_at, sizeof(vd), true};
+            if (is_world(r, Source::Time)) p.bound[i] = {kNoHandle, time_at, sizeof(td), true};
+        }
+    };
 
     std::vector<Prepared> ready;
+    std::vector<DrawKey> keys;
     for (Id id : visible(view, options)) {
         Prepared p;
         std::string error;
@@ -734,21 +857,46 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
             result.refused.push_back({id, error});
             continue;
         }
-        for (uint32_t i = 0; i < p.d->resources.size(); ++i) {
-            const Resource& r = p.d->resources[i];
-            if (is_world(r, Source::View)) p.bound[i] = {kNoHandle, view_at, sizeof(vd), true};
-            if (is_world(r, Source::Time)) p.bound[i] = {kNoHandle, time_at, sizeof(td), true};
-        }
+        bind_frame(p);
+        keys.push_back(draw_key(p.at, p.id, order_));
         ready.push_back(std::move(p));
+    }
+    Prepared scene;
+    bool scene_ready = false;
+    segments_.clear();
+    if (scene_description_) {
+        scene_->update(options.methods);
+        scene_->atlas().sweep(rendering_);
+        segments_ = scene_->segments(keys);
+        std::string error;
+        if (!segments_.empty()) {
+            scene_ready = prepare_scene(scene, width, height, result.refused, error);
+            if (scene_ready) bind_frame(scene);
+            else result.refused.push_back({Id{}, "the GPU scene: " + error});
+        }
     }
     if (!flush_uploads()) {
         result.failed = "the device could not make the upload buffer";
         ready.clear();
+        scene_ready = false;
     }
     if (options.clear) clear_target(target, width, height);
-    for (const Prepared& p : ready) record(p, width, height);
-    if (!d_.submit(&result.failed)) ready.clear();
-    result.drawn = uint32_t(ready.size());
+    if (scene_ready)
+        for (const Pass& pass : scene.d->passes)
+            if (pass.kind == PassKind::Compute) record_pass(scene, pass, width, height, 0, 1);
+    size_t next = 0;
+    for (size_t i = 0; i <= ready.size(); ++i) {
+        size_t end = next;
+        while (scene_ready && end < segments_.size() && (i == ready.size() || drawn_before(segments_[end].first, keys[i]))) ++end;
+        if (end > next)
+            for (const Pass& pass : scene.d->passes)
+                if (pass.kind == PassKind::Render) record_pass(scene, pass, width, height, uint32_t(next), uint32_t(end));
+        next = end;
+        if (i < ready.size()) record(ready[i], width, height);
+    }
+    bool submitted = d_.submit(&result.failed);
+    result.drawn = submitted ? uint32_t(ready.size()) : 0;
+    result.scene_items = submitted && scene_ready ? scene.instances : 0;
 
     sweep_pool();
     for (auto* m : {&pipelines_, &samplers_, &constants_}) sweep(*m);

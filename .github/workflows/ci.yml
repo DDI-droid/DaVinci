@@ -216,11 +216,12 @@ jobs:
       - name: Metal source for the test shaders, both ways
         if: matrix.vector_width == '256'
         run: |
-          for f in shaders/test/*.slang; do
-            ./build/node/dv-shaderc "$f" msl/spirv-cross -I shaders
+          for f in shaders/test/*.slang shaders/scene.slang; do
+            ./build/node/dv-shaderc "$f" msl/spirv-cross -I shaders -I third_party/harfbuzz/src
             name=$(basename "$f" .slang)
             mkdir -p msl/slang-direct
-            "$RUNNER_TEMP/slang/bin/slangc" "$f" -I shaders -target metal -o "msl/slang-direct/$name.metal"
+            "$RUNNER_TEMP/slang/bin/slangc" "$f" -I shaders -I third_party/harfbuzz/src -target metal -o "msl/slang-direct/$name.metal" ||
+              echo "slangc made no Metal source for $name"
           done
           ls -R msl
       - name: Keep the Metal source

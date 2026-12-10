@@ -28,19 +28,30 @@ dv::render::VulkanDevice* vulkan() {
     return d.get();
 }
 
-// Compiled once for the run, as the node compiles it.
-const dv::render::Compiled& compiled(const std::string& name) {
-    static dv::render::SlangCompiler compiler({DV_SHADERS_DIR});
+// Compiled once for the run, as the node compiles it, which finds hb-gpu's shaders in the vendored HarfBuzz.
+const dv::render::Compiled& compiled(const std::string& dir, const std::string& name) {
+    static dv::render::SlangCompiler compiler({DV_SHADERS_DIR, DV_HARFBUZZ_DIR});
     static std::map<std::string, dv::render::Compiled> done;
     auto it = done.find(name);
     if (it != done.end()) return it->second;
-    std::ifstream f(std::string(DV_SHADERS_DIR) + "/test/" + name + ".slang");
+    std::ifstream f(dir + "/" + name + ".slang");
     std::stringstream src;
     src << f.rdbuf();
     std::string error;
     std::optional<dv::render::Compiled> c = compiler.compile(name, src.str(), &error);
     REQUIRE_MESSAGE(c, error);
     return done.emplace(name, std::move(*c)).first->second;
+}
+
+// Stored into w, and handed to the Metal run when this run exports.
+dv::Hash128 stored(dv::World& w, const std::string& dir, const std::string& name) {
+    dv::render::Compiled c = compiled(dir, name);
+    dv::Hash128 h = dv::render::store(w, c);
+    std::vector<std::byte> record = dv::render::encode(c.shader);
+    std::vector<std::span<const std::byte>> payloads{c.spirv};
+    for (const std::string& msl : c.msl) payloads.push_back(std::as_bytes(std::span(msl)));
+    export_shader(name, record, payloads);
+    return h;
 }
 
 } // namespace
@@ -55,15 +66,8 @@ std::string problems() {
 
 bool draws_scenes() { return vulkan() != nullptr; }
 
-// Stored into w, and handed to the Metal run when this run exports.
-dv::Hash128 shader(dv::World& w, const std::string& name) {
-    dv::render::Compiled c = compiled(name);
-    dv::Hash128 h = dv::render::store(w, c);
-    std::vector<std::byte> record = dv::render::encode(c.shader);
-    std::vector<std::span<const std::byte>> payloads{c.spirv};
-    for (const std::string& msl : c.msl) payloads.push_back(std::as_bytes(std::span(msl)));
-    export_shader(name, record, payloads);
-    return h;
-}
+dv::Hash128 shader(dv::World& w, const std::string& name) { return stored(w, std::string(DV_SHADERS_DIR) + "/test", name); }
+
+dv::Hash128 library_shader(dv::World& w, const std::string& name) { return stored(w, DV_SHADERS_DIR, name); }
 
 } // namespace gpu

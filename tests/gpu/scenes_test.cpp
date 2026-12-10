@@ -1,11 +1,18 @@
 #include <doctest/doctest.h>
 
+#include <hb-raster.h>
+#include <hb.h>
+
 #include <cfloat>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <limits>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
+#include "davinci/lib/text.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
@@ -82,6 +89,8 @@ struct Scene {
     board::Library lib{*w};
     Hash128 shader;
     Hash128 tinted;
+    // The GPU scene's shader, once a test draws strokes, text or images through it.
+    Hash128 scene_shader;
     Scene() {
         lib.open();
         shader = gpu::shader(*w, "fill");
@@ -117,6 +126,7 @@ struct Image {
 Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name, RenderResult* result = nullptr) {
     DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, d, s.lib.order());
+    if (s.scene_shader) r.set_scene(put(*s.w, scene_description(s.scene_shader, r.scene().kinds())));
     RenderResult res = r.render(view, target, kSize, kSize);
     if (result) *result = res;
     else
@@ -742,5 +752,238 @@ TEST_CASE("scene: persistent state lives as long as its element carries the desc
     r.render(unit_view(), target, kSize, kSize);
     CHECK(r.stats().persistent == 0);
     d->destroy(target);
+    check_clean();
+}
+
+namespace {
+
+constexpr float kGlyphSize = 40;
+// How far the scene's glyph coverage may be from hb-raster's at one pixel, and on average over the pixels either covers.
+constexpr float kCoverageTolerance = 0.35f, kMeanCoverageTolerance = 0.06f;
+constexpr int kMinGlyphPixels = 100;
+// Board units between pen samples, and milliseconds.
+constexpr float kInkStep = 1, kSampleMs = 8;
+constexpr int kFarStrokes = 200;
+constexpr double kFarX = 1000;
+
+std::vector<char> inter_font() {
+    std::ifstream f(std::string(DV_ASSETS_DIR) + "/fonts/InterVariable.ttf", std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+// Pen samples every kInkStep along the lines between the corners.
+std::vector<ink::Sample> pen_path(std::initializer_list<Vec2> corners) {
+    std::vector<ink::Sample> out;
+    auto add = [&](float x, float y) {
+        ink::Sample p;
+        p.x = x;
+        p.y = y;
+        p.t = float(out.size()) * kSampleMs;
+        out.push_back(p);
+    };
+    const Vec2* last = nullptr;
+    for (const Vec2& c : corners) {
+        if (!last) add(c.x, c.y);
+        else {
+            float dx = c.x - last->x, dy = c.y - last->y;
+            int steps = std::max(1, int(std::ceil(std::sqrt(dx * dx + dy * dy) / kInkStep)));
+            for (int i = 1; i <= steps; ++i) add(last->x + dx * float(i) / float(steps), last->y + dy * float(i) / float(steps));
+        }
+        last = &c;
+    }
+    return out;
+}
+
+// An even-width brush that follows the pen exactly.
+ink::Brush even_brush(float size, Vec4 srgb) {
+    ink::Brush b;
+    b.size = size;
+    b.thinning = 0;
+    b.streamline = 0;
+    b.color = srgb;
+    return b;
+}
+
+Id stroke(Scene& s, std::initializer_list<Vec2> corners, float size, Vec4 srgb, Vec3d at = {}) {
+    Placement p;
+    p.pos = at;
+    return ink::create(*s.w, pen_path(corners), even_brush(size, srgb), {}, p, s.lib.root());
+}
+
+// hb-raster's coverage of the text's glyphs on the unit view, one value per pixel, rows from the top.
+std::vector<float> rasterised(World& w, Id id, const std::vector<char>& font) {
+    std::vector<float> out(size_t(kSize) * kSize, 0);
+    text::GlyphRuns g = text::glyph_runs(w, id);
+    const WorldPlacement* at = w.get<WorldPlacement>(id);
+    REQUIRE(at);
+    hb_blob_t* blob = hb_blob_create(font.data(), unsigned(font.size()), HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+    hb_face_t* face = hb_face_create(blob, 0);
+    hb_font_t* hb = hb_font_create(face);
+    float upem = float(hb_face_get_upem(face));
+    hb_raster_draw_t* draw = hb_raster_draw_create_or_fail();
+    REQUIRE(draw);
+    // Raster space is the board with y up, so row r of the image is pixel row kSize - 1 - r.
+    hb_raster_extents_t extents{0, -int(kSize), kSize, kSize, 0};
+    for (const text::Run& run : g.runs)
+        for (uint32_t i = run.first; i < run.first + run.count; ++i) {
+            const text::Glyph& glyph = g.glyphs[i];
+            float scale = run.size / upem;
+            hb_raster_draw_set_transform(draw, scale, 0, 0, scale, float(at->pos.x) + glyph.x, -(float(at->pos.y) + glyph.y));
+            hb_raster_draw_set_extents(draw, &extents);
+            hb_raster_draw_glyph(draw, hb, glyph.id);
+            hb_raster_image_t* image = hb_raster_draw_render(draw);
+            REQUIRE(image);
+            hb_raster_extents_t got{};
+            hb_raster_image_get_extents(image, &got);
+            const uint8_t* alpha = hb_raster_image_get_buffer(image);
+            for (uint32_t r = 0; r < kSize; ++r)
+                for (uint32_t x = 0; x < kSize; ++x) {
+                    float& px = out[size_t(kSize - 1 - r) * kSize + x];
+                    px = std::min(1.0f, px + float(alpha[size_t(r) * got.stride + x]) / 255.0f);
+                }
+            hb_raster_draw_recycle_image(draw, image);
+        }
+    hb_raster_draw_destroy(draw);
+    hb_font_destroy(hb);
+    hb_face_destroy(face);
+    hb_blob_destroy(blob);
+    return out;
+}
+
+void check_drew(const RenderResult& res, uint32_t elements, uint32_t items) {
+    for (const Refusal& r : res.refused) FAIL_CHECK("refused: " << r.reason);
+    CHECK(res.drawn == elements);
+    CHECK(res.scene_items == items);
+}
+
+} // namespace
+
+TEST_CASE("scene: text glyphs cover what HarfBuzz's CPU rasteriser covers") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    std::vector<char> font = inter_font();
+    REQUIRE(!font.empty());
+    text::Style style;
+    style.size = kGlyphSize;
+    Placement at;
+    at.pos = {8, 4, 0};
+    Id id = text::create(*s.w, "S", text::add_font(*s.w, font.data(), font.size()), style, at, s.lib.root());
+    s.w->step();
+    RenderResult res;
+    Image img = draw(s, *d, unit_view(), "scene-glyph", &res);
+    check_drew(res, 0, 1);
+    std::vector<float> want = rasterised(*s.w, id, font);
+    float worst = 0, sum = 0;
+    int covered = 0;
+    for (uint32_t y = 0; y < kSize; ++y)
+        for (uint32_t x = 0; x < kSize; ++x) {
+            float got = img.at(x, y).w, ref = want[size_t(y) * kSize + x];
+            if (got == 0 && ref == 0) continue;
+            worst = std::max(worst, std::abs(got - ref));
+            sum += std::abs(got - ref);
+            ++covered;
+        }
+    float mean = sum / float(std::max(covered, 1));
+    MESSAGE("glyph coverage against hb-raster over " << covered << " pixels: worst " << worst << ", mean " << mean);
+    CHECK(covered > kMinGlyphPixels);
+    CHECK(worst <= kCoverageTolerance);
+    CHECK(mean <= kMeanCoverageTolerance);
+    check_clean();
+}
+
+TEST_CASE("scene: a see-through stroke that crosses itself shows the overlap once, and its loop stays empty") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    stroke(s, {{8, 8}, {56, 56}, {56, 8}, {8, 56}}, 6, {0, 0, 1, 0.5f});
+    s.w->step();
+    RenderResult res;
+    Image img = draw(s, *d, unit_view(), "scene-ink-overlap", &res);
+    check_drew(res, 0, 1);
+    Vec4 once = img.at(20, 20);
+    CHECK(std::abs(once.w - 0.5f) < kHalfTolerance);
+    check_pixel(img, 32, 32, once);
+    check_pixel(img, 48, 32, kClear);
+    check_pixel(img, 32, 52, kClear);
+    check_clean();
+}
+
+TEST_CASE("scene: strokes draw in tree order around an element with a description of its own") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+    s.square({32, 32, 0}, 8, kBlue);
+    stroke(s, {{34, 8}, {34, 56}}, 6, {0, 1, 0, 1});
+    s.w->step();
+    RenderResult res;
+    Image img = draw(s, *d, unit_view(), "scene-order", &res);
+    check_drew(res, 1, 2);
+    check_pixel(img, 12, 30, working_colour({1, 0, 0, 1}));
+    check_pixel(img, 28, 30, kBlue);
+    check_pixel(img, 34, 34, working_colour({0, 1, 0, 1}));
+    check_pixel(img, 34, 12, working_colour({0, 1, 0, 1}));
+    check_clean();
+}
+
+TEST_CASE("scene: an image draws in a segment of its own, over the strokes before it and under those after") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    const uint8_t texels[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+    int length = 0;
+    unsigned char* png = stbi_write_png_to_mem(texels, 2 * 4, 2, 2, 4, &length);
+    REQUIRE(png);
+    Placement at;
+    at.pos = {16, 16, 0};
+    at.scale = {8, 8, 1};
+    stroke(s, {{8, 18}, {56, 18}}, 4, {0, 0, 0, 1});
+    image::create(*s.w, png, size_t(length), at, s.lib.root());
+    STBIW_FREE(png);
+    stroke(s, {{8, 24}, {56, 24}}, 4, {1, 1, 0, 1});
+    s.w->step();
+    auto working = [&](int texel) {
+        std::vector<std::byte> px = srgb8_to_working(std::span(texels + texel * 4, 4));
+        uint16_t h[4];
+        std::memcpy(h, px.data(), sizeof(h));
+        return Vec4{from_half(h[0]), from_half(h[1]), from_half(h[2]), from_half(h[3])};
+    };
+    RenderResult res;
+    Image img = draw(s, *d, unit_view(), "scene-image-segment", &res);
+    check_drew(res, 0, 3);
+    check_pixel(img, 17, 17, working(0));
+    check_pixel(img, 29, 17, working(1));
+    check_pixel(img, 29, 29, working(3));
+    check_pixel(img, 40, 18, working_colour({0, 0, 0, 1}));
+    check_pixel(img, 24, 24, working_colour({1, 1, 0, 1}));
+    check_clean();
+}
+
+TEST_CASE("scene: items off screen are culled across many workgroups, and those on screen keep draw order") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.scene_shader = gpu::library_shader(*s.w, "scene");
+    auto far_strokes = [&] {
+        for (int i = 0; i < kFarStrokes; ++i) stroke(s, {{0, 0}, {10, 0}}, 2, {0, 0, 0, 1}, {kFarX, double(i), 0});
+    };
+    far_strokes();
+    stroke(s, {{8, 30}, {56, 30}}, 6, {1, 0, 0, 1});
+    far_strokes();
+    stroke(s, {{34, 8}, {34, 56}}, 6, {0, 1, 0, 1});
+    far_strokes();
+    s.w->step();
+    RenderResult res;
+    Image img = draw(s, *d, unit_view(), "scene-culled", &res);
+    check_drew(res, 0, 3 * kFarStrokes + 2);
+    check_pixel(img, 12, 30, working_colour({1, 0, 0, 1}));
+    check_pixel(img, 34, 30, working_colour({0, 1, 0, 1}));
+    check_pixel(img, 34, 12, working_colour({0, 1, 0, 1}));
+    check_pixel(img, 50, 50, kClear);
     check_clean();
 }

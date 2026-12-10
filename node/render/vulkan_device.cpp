@@ -351,9 +351,10 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     VkPhysicalDeviceFeatures2 have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     have.pNext = &have11;
     vkGetPhysicalDeviceFeatures2(physical, &have);
-    // Slang reads the base vertex to give SV_VertexID its meaning on every backend, which needs draw parameters.
-    if (!have13.dynamicRendering || !have13.synchronization2 || !have11.shaderDrawParameters) {
-        if (error) *error = "the device lacks dynamic rendering, synchronization2 or shader draw parameters";
+    // Slang reads the base vertex to give SV_VertexID its meaning on every backend, which needs draw parameters; the GPU
+    // scene starts each segment's indirect draw at its first shown item, which needs a first instance.
+    if (!have13.dynamicRendering || !have13.synchronization2 || !have11.shaderDrawParameters || !have.features.drawIndirectFirstInstance) {
+        if (error) *error = "the device lacks dynamic rendering, synchronization2, shader draw parameters or indirect first instances";
         return false;
     }
     VkPhysicalDeviceVulkan13Features want13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -366,6 +367,7 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     want.pNext = &want11;
     // Out-of-range shader reads and writes stay in their buffer instead of being undefined.
     want.features.robustBufferAccess = have.features.robustBufferAccess;
+    want.features.drawIndirectFirstInstance = VK_TRUE;
     float priority = 1;
     VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     q.queueFamilyIndex = family;

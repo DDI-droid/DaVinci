@@ -49,7 +49,7 @@ TEST_CASE("render atlas: a glyph is encoded once per font, weight and glyph, and
     CHECK(first.blob->texels > 0);
     CHECK(first.blob->box.z > first.blob->box.x);
     CHECK(first.blob->box.w > first.blob->box.y);
-    CHECK(atlas.take_grown());
+    CHECK(first.blob->scale >= 1000);
     std::vector<std::pair<uint32_t, uint32_t>> written = atlas.take_written();
     REQUIRE(written.size() == 1);
     CHECK(written[0].first == first.blob->at);

@@ -60,7 +60,7 @@ Description culled_instances() {
     d.resources.push_back(visible);
     Resource args;
     args.name = "args";
-    args.bytes = 16;
+    args.per_segment = 16;
     d.resources.push_back(args);
     Pipeline cull;
     cull.shader = kShader;
@@ -83,6 +83,7 @@ Description culled_instances() {
     draw.pipeline = 1;
     draw.binds = {{"view", 1}, {"instances", 2}, {"visible", 3}};
     draw.indirect = 4;
+    draw.per_segment = true;
     Pass drawing;
     drawing.name = "draw";
     drawing.color = {{0, Load::Keep, {}}};
@@ -174,7 +175,11 @@ TEST_CASE("render description: validation refuses malformed graphs") {
     refused(culled_instances(), [](Description& d) { d.query.clear(); }, "an instances description needs a query");
     refused(culled_instances(), [](Description& d) { d.resources[1].world.source = Source::Element; }, "resource 'view': an element source in an instances description");
     refused(culled_instances(), [](Description& d) { d.passes[0].commands[0].pipeline = 1; }, "pass 'cull': the command and its pipeline differ in kind");
-    refused(culled_instances(), [](Description& d) { d.resources[4].bytes = 0; }, "buffer 'args': has no size");
+    refused(culled_instances(), [](Description& d) { d.resources[4].per_segment = 0; }, "buffer 'args': has no size");
+    refused(culled_instances(), [](Description& d) { d.passes[1].commands[0].per_segment = false; },
+            "pass 'draw': an instances description draws once per segment, from indirect counts");
+    refused(culled_instances(), [](Description& d) { d.passes[1].commands[0].indirect = kNone; },
+            "pass 'draw': an instances description draws once per segment, from indirect counts");
     refused(culled_instances(), [](Description& d) { d.passes[1].color[0].resource = 3; }, "an attachment is not a texture");
 }
 
@@ -250,11 +255,8 @@ TEST_CASE("render description: an indirect offset is a multiple of 4") {
 
 TEST_CASE("render description: per-segment draws, sizes and counts belong to instances descriptions and survive encoding") {
     Description d = culled_instances();
-    d.resources[4].bytes = 0;
-    d.resources[4].per_segment = 16;
     d.resources.push_back(world_resource("atlas", Kind::Buffer, Source::Atlas));
     d.resources.push_back(world_resource("order", Kind::Buffer, Source::Order));
-    d.passes[1].commands[0].per_segment = true;
     Command draws;
     draws.action = Action::Dispatch;
     draws.pipeline = 0;

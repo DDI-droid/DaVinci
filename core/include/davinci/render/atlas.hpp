@@ -26,7 +26,8 @@ struct AtlasKeyHash {
 };
 
 // An encoded shape: where its texels start, and the box it covers in its own coordinates (min x, min y, max x, max y).
-// An outline's coordinates are its points' less `origin`, times `scale`.
+// A glyph's coordinates are its font's units, y up, and `scale` is the units per em; an outline's are its points' less
+// `origin`, times `scale`.
 struct Blob {
     uint32_t at = 0;
     uint32_t texels = 0;
@@ -63,8 +64,6 @@ public:
     std::span<const Texel> texels() const;
     // Texel ranges written since the last call, for the device copy.
     std::vector<std::pair<uint32_t, uint32_t>> take_written();
-    // Whether the texel array grew past what the device copy holds since the last call.
-    bool take_grown();
 
 private:
     struct Impl;

@@ -6,6 +6,8 @@
 #include "davinci/lib/order.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/device.hpp"
+#include "davinci/render/draw_order.hpp"
+#include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/payload_view.hpp"
 #include "davinci/render/world_data.hpp"
 
@@ -36,20 +38,13 @@ struct RenderStats {
 };
 
 struct RenderResult {
+    // Elements drawn by descriptions of their own, and items the GPU scene gave the GPU to cull and draw.
     uint32_t drawn = 0;
+    uint32_t scene_items = 0;
     std::vector<Refusal> refused;
     // Why the device failed the whole rendering; empty when it did not.
     std::string failed;
 };
-
-// Draw order: lower layers first, then tree order (a parent before its children, siblings by key), then id.
-struct DrawKey {
-    int32_t layer = 0;
-    uint32_t rank = 0;
-    Id id;
-};
-bool drawn_before(const DrawKey& a, const DrawKey& b);
-DrawKey draw_key(const WorldPlacement& at, Id id, const order::Index& order);
 
 class Renderer {
 public:
@@ -62,8 +57,13 @@ public:
     // Draws the elements in view into `target`, a working-format texture of the viewer's screen; returns when done.
     RenderResult render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options = {});
 
-    // The elements a rendering would draw, in board order.
+    // The elements with descriptions of their own that a rendering would draw, in board order.
     std::vector<Id> visible(const ViewParams& view, const RenderOptions& options = {});
+
+    // Elements of kinds with an item maker draw through this instances description, made by scene_description(); until
+    // one is set they are not drawn.
+    void set_scene(Hash128 description) { scene_description_ = description; }
+    GpuScene& scene() { return *scene_; }
 
     // The payload views this renderer knows; code adds its own.
     PayloadViews& views() { return views_; }
@@ -75,6 +75,7 @@ public:
 
 private:
     struct Prepared;
+    struct Bound;
     struct Kept {
         DeviceHandle handle = kNoHandle;
         uint64_t used = 0;
@@ -105,6 +106,11 @@ private:
         std::shared_ptr<const Description> d;
         uint64_t used = 0;
     };
+    // One of the scene's arrays on the device: the bytes bound, in a buffer of `capacity` bytes.
+    struct SceneBuffer {
+        DeviceHandle handle = kNoHandle;
+        uint64_t bytes = 0, capacity = 0;
+    };
 
     std::shared_ptr<const Description> description(Hash128 h, std::string& error);
     struct ShaderEntry {
@@ -115,14 +121,22 @@ private:
     const ShaderEntry* shader(Hash128 h, std::string& error);
     std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
     bool prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std::string& error);
+    bool prepare_scene(Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error);
+    bool prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error);
+    bool sync_scene(std::string& error);
+    bool sync_buffer(SceneBuffer& b, std::span<const std::byte> data, const std::vector<std::pair<uint32_t, uint32_t>>& written, uint32_t stride);
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
-    bool bind_payload(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
+    bool bind_payload(Id element, const Resource& r, uint32_t usage, Bound& b, std::string& error);
+    void bind_segment_payloads(Prepared& p, std::vector<Refusal>& refused);
+    DeviceHandle placeholder_texture();
     PayloadGpu upload_payload(const GpuData& gpu, uint32_t usage);
     bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
     bool check_commands(const Prepared& p, uint32_t width, uint32_t height, std::string& error) const;
     bool make_pipelines(Prepared& p, std::string& error);
+    Call call_of(const Prepared& p, const Command& c, uint32_t width, uint32_t height, uint32_t segment) const;
+    void record_pass(const Prepared& p, const Pass& pass, uint32_t width, uint32_t height, uint32_t first, uint32_t end);
     void record(const Prepared& p, uint32_t width, uint32_t height);
     DeviceHandle pooled(const Pooled& want);
     DeviceHandle zeroed_buffer(const BufferInfo& info);
@@ -153,6 +167,10 @@ private:
     DeviceHandle upload_buffer_ = kNoHandle;
     uint64_t upload_capacity_ = 0;
     Target target_;
+    std::unique_ptr<GpuScene> scene_;
+    Hash128 scene_description_;
+    SceneBuffer scene_items_, scene_elements_, scene_order_, scene_atlas_;
+    std::vector<Segment> segments_;
 };
 
 } // namespace dv::render

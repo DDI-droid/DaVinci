@@ -12,6 +12,7 @@ add_executable(dv_tests
   order_test.cpp
   render_atlas_test.cpp
   render_description_test.cpp
+  render_scene_test.cpp
   render_shader_test.cpp
   render_view_test.cpp
   render_colour_test.cpp
@@ -43,13 +44,19 @@ add_test(NAME dv_tests COMMAND dv_tests)
 # and images to the Metal run.
 set(DV_GPU_SHARED gpu/main.cpp gpu/device_test.cpp gpu/scenes_test.cpp gpu/exchange.cpp)
 
+# HarfBuzz's CPU rasteriser (hb-raster), the reference the GPU scene's glyph coverage is checked against.
+add_library(dv_hb_raster STATIC ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-raster-draw.cc ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-raster-image.cc)
+target_compile_options(dv_hb_raster PRIVATE -w)
+target_link_libraries(dv_hb_raster PUBLIC dv_harfbuzz PRIVATE dv_exact_float)
+
 # GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.
 if(TARGET dv_render_node)
   add_executable(dv_gpu_tests ${DV_GPU_SHARED} gpu/shader_compiler_test.cpp gpu/vulkan_hook.cpp gpu/vulkan_sync_test.cpp)
-  target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_doctest dv_warnings)
+  target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_hb_raster dv_doctest dv_warnings)
   target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_gpu_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
-  target_compile_definitions(dv_gpu_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders")
+  target_compile_definitions(dv_gpu_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders"
+    DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src" DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
   add_test(NAME dv_gpu_tests COMMAND dv_gpu_tests)
 endif()
 
@@ -64,8 +71,9 @@ endif()
 # The iPad's Metal backend on the Mac's GPU; on CI on the macOS runner.
 if(TARGET dv_render_metal)
   add_executable(dv_metal_tests ${DV_GPU_SHARED} gpu/metal_device_test.cpp gpu/metal_hook.cpp)
-  target_link_libraries(dv_metal_tests PRIVATE dv_render_metal dv_doctest dv_warnings)
+  target_link_libraries(dv_metal_tests PRIVATE dv_render_metal dv_hb_raster dv_doctest dv_warnings)
   target_include_directories(dv_metal_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_metal_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
+  target_compile_definitions(dv_metal_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
   add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()

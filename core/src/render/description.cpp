@@ -123,6 +123,8 @@ std::string check_command(const Description& d, const Pass& p, const Command& c,
         if (std::string e = check_buffer_ref(d, c.indirect, "the indirect buffer"); !e.empty()) return e;
     if (c.indirect_offset % kIndirectAlign) return named("pass", p.name, "an indirect offset is a multiple of 4");
     if (c.per_segment && (d.scope != Scope::Instances || dispatch)) return named("pass", p.name, "only an instances description's draws run per segment");
+    if (d.scope == Scope::Instances && !dispatch && (!c.per_segment || c.indirect == kNone))
+        return named("pass", p.name, "an instances description draws once per segment, from indirect counts");
     return {};
 }
 

@@ -1,0 +1,152 @@
+#pragma once
+#include <functional>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "davinci/render/atlas.hpp"
+#include "davinci/render/description.hpp"
+#include "davinci/render/draw_order.hpp"
+
+// The GPU scene: elements of the kinds that have an item maker, as quads in one list in draw order, drawn through one
+// instances description whose pipeline branches on kind.
+namespace dv::render {
+
+enum class ItemKind : uint32_t { Outline = 0, Image = 1 };
+
+// One quad: its element-local rect (x0, y0, x1, y1; y down), the shape coordinates at (x0, y0) and at (x1, y1), its
+// premultiplied working-space colour, then its kind, atlas texel offset and element record.
+struct Item {
+    Vec4 rect;
+    Vec4 shape;
+    Vec4 color;
+    uint32_t kind = 0, atlas = 0, element = 0, pad = 0;
+};
+
+// The scene's counts, as shaders read them.
+struct SceneData {
+    uint32_t items = 0, segments = 0, elements = 0, pad = 0;
+};
+
+static_assert(sizeof(Item) == 64 && sizeof(SceneData) == 16);
+
+// Draw-order positions [begin, end) that one indirect draw covers, the key of its first element, and for an image's own
+// segment, the image's element.
+struct Segment {
+    uint32_t begin = 0, end = 0;
+    DrawKey first;
+    Id image;
+};
+
+// Where an item maker puts one element's items.
+class ItemBuilder {
+public:
+    explicit ItemBuilder(Atlas& atlas) : atlas_(atlas) {}
+    Atlas& atlas() { return atlas_; }
+    // An item covering an atlas blob, which it holds while it lives; nothing when the blob is not Ready or the rect is empty.
+    void outline(Vec4 rect, Vec4 shape, const Lookup& blob, Vec4 color);
+    // An item showing the element's image across `rect`, drawn in a segment of its own.
+    void image(Vec4 rect, Vec4 color);
+    // Something the items need has not arrived: the element is made again at the next update.
+    void wait() { waiting_ = true; }
+
+    std::vector<Item> items;
+    std::vector<AtlasKey> held;
+    bool has_image = false;
+    bool waiting() const { return waiting_; }
+
+private:
+    Atlas& atlas_;
+    bool waiting_ = false;
+};
+
+// Turns one element into items; the renderer registers the library's kinds, and agent code may add its own.
+using ItemMaker = std::function<void(World& w, Id id, ItemBuilder& out)>;
+
+class GpuScene {
+public:
+    GpuScene(World& w, const order::Index& order);
+    ~GpuScene();
+    GpuScene(const GpuScene&) = delete;
+    GpuScene& operator=(const GpuScene&) = delete;
+
+    // The maker for elements carrying component `type`, run again when that or a component in `also` changes; a later
+    // maker for the same type replaces it.
+    void add_maker(std::string type, ItemMaker maker, std::vector<std::string> also = {});
+    // The component types that have makers, sorted.
+    std::vector<std::string> kinds() const;
+
+    // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
+    void update(uint32_t methods);
+    // The draw order cut into runs, around every key in `others` (sorted in draw order) and around each image.
+    std::vector<Segment> segments(std::span<const DrawKey> others) const;
+
+    const std::vector<Item>& items() const { return items_; }
+    const std::vector<ElementData>& elements() const { return elements_; }
+    // Item indices in draw order: each element's items together, elements in draw order.
+    const std::vector<uint32_t>& order() const { return order_; }
+    size_t size() const { return members_.size(); }
+    Atlas& atlas() { return atlas_; }
+
+    // What changed since the last call, for the device copies: written slot ranges, and whether the order changed.
+    std::vector<std::pair<uint32_t, uint32_t>> take_items_written();
+    std::vector<std::pair<uint32_t, uint32_t>> take_elements_written();
+    bool take_order_changed();
+
+private:
+    // An element the scene draws: its record slot, its items, the blobs they hold, and its place in draw order.
+    struct Member {
+        uint32_t slot = 0, first = 0, count = 0;
+        std::vector<AtlasKey> held;
+        DrawKey key;
+        bool image = false;
+    };
+    struct Placed {
+        DrawKey key;
+        uint64_t id = 0;
+        uint32_t begin = 0, count = 0;
+        bool image = false;
+    };
+    struct Maker {
+        ItemMaker make;
+        std::vector<std::string> also;
+    };
+    struct Pools;
+
+    void observe(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    const ItemMaker* maker_for(Id id) const;
+    bool drawn_here(Id id);
+    void remake(Id id);
+    void refresh(Id id);
+    void remove(Id id);
+    void rebuild_order();
+
+    World& w_;
+    const order::Index& order_index_;
+    uint64_t hook_ = 0;
+    std::map<std::string, Maker> makers_;
+    std::unordered_set<TypeId> watched_;
+    std::unordered_map<uint64_t, Member> members_;
+    std::unordered_set<uint64_t> to_make_, to_refresh_, waiting_;
+    std::vector<Item> items_;
+    std::vector<ElementData> elements_;
+    std::vector<uint32_t> order_;
+    std::vector<Placed> placed_;
+    std::unique_ptr<Pools> pools_;
+    Atlas atlas_;
+    uint32_t methods_ = 0;
+    uint64_t indexed_ = 0;
+    bool started_ = false, order_dirty_ = true, order_changed_ = false;
+};
+
+// The library's kinds: text glyphs and ink outlines from the atlas, images in segments of their own.
+void add_ready_made_makers(GpuScene& scene);
+
+// The instances description that draws the scene through `shader`, compiled from shaders/scene.slang.
+Description scene_description(Hash128 shader, std::vector<std::string> kinds);
+
+} // namespace dv::render

@@ -39,5 +39,7 @@ float from_half(uint16_t h);
 std::vector<std::byte> srgb8_to_working(std::span<const uint8_t> rgba, const Primaries& primaries = kSrgb);
 // The same from 16 bits a channel.
 std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, const Primaries& primaries = kSrgb);
+// A component's colour, straight-alpha sRGB from 0 to 1 as CSS gives it, in the working space.
+Vec4 working_colour(Vec4 srgb);
 
 } // namespace dv::render

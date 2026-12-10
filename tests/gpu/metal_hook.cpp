@@ -47,4 +47,6 @@ dv::Hash128 shader(dv::World& w, const std::string& name) {
     return *h;
 }
 
+dv::Hash128 library_shader(dv::World& w, const std::string& name) { return shader(w, name); }
+
 } // namespace gpu

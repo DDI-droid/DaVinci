@@ -31,6 +31,8 @@ bool draws_scenes();
 // Test shader `name` from shaders/test, its record and code put into w. Vulkan compiles it here; Metal takes what the
 // lavapipe run compiled, as the iPad takes its shaders from the node.
 dv::Hash128 shader(dv::World& w, const std::string& name);
+// The library's shader `name` from shaders, the same way: the node compiles it, the Metal run takes lavapipe's.
+dv::Hash128 library_shader(dv::World& w, const std::string& name);
 
 // Backend-independent, in exchange.cpp: a shader as the lavapipe run hands it on, its record then each payload it names.
 void export_shader(const std::string& name, std::span<const std::byte> record, const std::vector<std::span<const std::byte>>& payloads);
