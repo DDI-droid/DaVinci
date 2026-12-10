@@ -166,10 +166,16 @@ struct Sim {
     void write_note(World& w, Id e) {
         uint32_t v = next_value++;
         w.set(e, ss::Note{float(v), 0});
+        if (e.v == traced()) note("write " + std::to_string(v) + " on device " + std::to_string(w.device()));
         if (ownership_on || pens.count(e.v) || unchecked.count(e.v) || (bound_on<save::NotSaved>(w) && w.has<save::NotSaved>(e))) return;
         auto& list = written[e.v];
         list.push_back(v);
         oldest[e.v] = list.size() - 1;
+    }
+
+    static uint64_t traced() {
+        static const uint64_t id = env_or("DV_TRACE", 0);
+        return id;
     }
 
     void forget_writes(Id e) {
@@ -191,6 +197,7 @@ struct Sim {
             if (Id(v).device() != device) continue;
             if (saved && saved->count(v)) {
                 oldest[v] = std::min(oldest[v], saved->at(v));
+                if (v == traced()) note("saved write " + std::to_string(saved->at(v)) + ", oldest now " + std::to_string(oldest[v]));
                 continue;
             }
             oldest[v] = 0;
@@ -655,10 +662,10 @@ struct Sim {
         p.w->set(p.pen, ss::Note{float(tick), 0});
     }
 
-    // DV_TRACE=id logs, on every change, where the element and its payloads are held.
+    // DV_TRACE=id logs, on every change, where the element and its payloads are held, and every write the oracle follows.
     std::string watched;
     void watch() {
-        static const uint64_t id = env_or("DV_TRACE", 0);
+        const uint64_t id = traced();
         if (!id) return;
         auto where = [&](World& w) {
             if (!w.alive(Id(id))) return std::string("-");
