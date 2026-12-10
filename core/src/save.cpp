@@ -1039,6 +1039,8 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     disk_->cfg = cfg_;
     if (disk_->lock_board()) open_history();
     else disk_->packs = Packs::view(dir_);
+    // A journal carried on from before counts toward its size from where it ends.
+    journal_bytes_ = disk_->journal_len;
     w_.set_durable_step(s.step);
     disk_->on_durable = [w = &w_](uint64_t step) { w->set_durable_step(step); };
     disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
@@ -1338,12 +1340,17 @@ void Saver::publish(std::span<const Change> changes, std::span<const LoggedOp> o
     j.unheld = std::move(unheld);
     j.sync = cfg_.sync_every && label - last_sync_ >= cfg_.sync_every;
     if (j.sync) last_sync_ = label;
+    journal_bytes_ += j.bytes.size();
     disk_->push(std::move(j));
-    if (cfg_.snapshot_every && label - journal_step_ >= cfg_.snapshot_every) {
+    // A snapshot every so many steps, or sooner once the journal reaches its set size.
+    bool due = cfg_.snapshot_every && label - journal_step_ >= cfg_.snapshot_every;
+    bool full = cfg_.snapshot_bytes && journal_bytes_ >= cfg_.snapshot_bytes;
+    if (due || full) {
         Disk::Job r{Disk::Kind::Rotate};
         r.step = label;
         disk_->push(std::move(r));
         journal_step_ = label;
+        journal_bytes_ = 0;
     }
     // Made durable behind this record, never waited for here; the durable step follows.
     if (w_.take_durable_need()) disk_->push(Disk::Job{Disk::Kind::Sync});

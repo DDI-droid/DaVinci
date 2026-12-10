@@ -417,6 +417,31 @@ TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
     CHECK(l.world->get<t::Pos>(mine)->x == 9);
 }
 
+TEST_CASE("save: a snapshot is taken once the journal reaches its set size, however few steps it holds") {
+    // Never this many steps, so only a journal's size starts a snapshot.
+    constexpr uint64_t kNeverBySteps = 1000000, kJournalBytes = 4096;
+    constexpr int kSteps = 200;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    save::Config cfg{kNeverBySteps, 3, 1};
+    cfg.snapshot_bytes = kJournalBytes;
+    {
+        save::Saver saver(*w, dir.path, 1, cfg);
+        for (int i = 0; i < kSteps; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+    }
+    CHECK(count_files(dir.path, "snap-") > 1);
+    for (auto& f : std::filesystem::directory_iterator(dir.path))
+        if (f.path().filename().string().rfind("journal-", 0) == 0) CHECK(f.file_size() < 2 * kJournalBytes);
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    CHECK(l.world->get<t::Pos>(e)->x == kSteps - 1);
+}
+
 TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on restart; later history and snapshots continue") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);

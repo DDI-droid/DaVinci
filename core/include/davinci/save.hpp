@@ -21,6 +21,8 @@ struct Config {
     uint32_t keep_snapshots = 4;
     // Steps between forced writes to the disk (fsync); 0 leaves it to the OS.
     uint64_t sync_every = 60;
+    // A journal this large is closed with a snapshot sooner than snapshot_every; 0 never.
+    uint64_t snapshot_bytes = uint64_t(256) << 20;
     // How payloads are packed on disk.
     PackConfig packs;
 };
@@ -80,6 +82,8 @@ private:
     uint64_t board_;
     Config cfg_;
     uint64_t journal_step_ = 0, last_sync_ = 0;
+    // Bytes of records handed to the open journal, for snapshot_bytes.
+    uint64_t journal_bytes_ = 0;
     size_t types_written_ = 0;
     uint64_t revision_written_ = 0;
     std::vector<uint64_t> saved_next_;
