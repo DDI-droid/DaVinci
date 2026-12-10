@@ -241,8 +241,17 @@ TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that
     CHECK(exit_code(busy) == 2);
     CHECK(busy.output.find("serving 1 Clang CLI clients already") != std::string::npos);
 
-    // A compile sent and left behind still holds the place until it is answered; this one takes a second to run.
-    std::vector<std::byte> req = encode(CompileRequest{0, 0, "#include <unistd.h>\nint dv_left_behind = (usleep(1000000), 1);\n"});
+    // A compile sent and left behind still holds the place until it is answered. This one runs until the test lets it
+    // finish (or 20 s pass, under the compile deadline), so the third client provably arrives while it runs.
+    std::string release = n.dir.path + "/release";
+    std::string gated = "#include <cstdio>\n#include <unistd.h>\nint dv_left_behind = [] {\n"
+                        "    for (int i = 0; i < 2000; ++i) {\n"
+                        "        if (std::FILE* f = std::fopen(\"" + release + "\", \"r\")) { std::fclose(f); return 1; }\n"
+                        "        usleep(10000);\n"
+                        "    }\n"
+                        "    return 0;\n"
+                        "}();\n";
+    std::vector<std::byte> req = encode(CompileRequest{0, 0, gated});
     send_raw(first, uint32_t(Msg::Compile), req.size(), req);
     close(first);
     n.step();
@@ -250,6 +259,8 @@ TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that
     n.step();
     CHECK(closed_by_node(third));
     close(third);
+    CHECK(n.host->session().snippets.empty());
+    std::ofstream(release) << "go";
     REQUIRE(n.step_until([&] { return n.host->session().snippets.size() == 1 && n.cli->clients() == 0; }));
     Run r = n.clang("--status");
     CHECK_MESSAGE(exit_code(r) == 0, r.output);
