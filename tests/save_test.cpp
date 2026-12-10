@@ -442,6 +442,27 @@ TEST_CASE("save: a snapshot is taken once the journal reaches its set size, howe
     CHECK(l.world->get<t::Pos>(e)->x == kSteps - 1);
 }
 
+TEST_CASE("save: a history query reads the journals that hold its steps and returns exactly those steps") {
+    constexpr uint64_t kSnapshotEvery = 5, kFrom = 12, kTo = 17;
+    constexpr int kSteps = 30;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    {
+        save::Saver saver(*w, dir.path, 1, save::Config{kSnapshotEvery, 10, 1});
+        for (int i = 0; i < kSteps; ++i) {
+            w->set(e, t::Pos{float(i), 0});
+            w->step();
+        }
+        saver.flush();
+    }
+    REQUIRE(count_files(dir.path, "journal-") > 3);
+    std::vector<uint64_t> steps;
+    save::history(dir.path, kFrom, kTo, [&](const save::Record& r) { steps.push_back(r.step); });
+    REQUIRE(steps.size() == kTo - kFrom + 1);
+    for (size_t k = 0; k < steps.size(); ++k) CHECK(steps[k] == kFrom + k);
+}
+
 TEST_CASE("save: a journal torn by a crash right after a rotation is cut back on restart; later history and snapshots continue") {
     TempDir dir;
     auto w = test_world(0, size_t(1) << 30);

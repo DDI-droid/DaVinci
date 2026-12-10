@@ -1362,11 +1362,16 @@ Loaded load(const std::string& dir, size_t reserve) {
 
 Loaded load(const std::string& dir, const std::function<std::unique_ptr<World>()>& make_world) { return load_until(dir, UINT64_MAX, make_world); }
 
+// A journal holds the steps after its start up to the next journal's start, so only those reaching from..to are read.
 void history(const std::string& dir, uint64_t from, uint64_t to, const std::function<void(const Record&)>& f) {
-    for (uint64_t start : journals_in(dir))
-        each_record(journal_path(dir, start), [&](const Record& rec) {
+    std::vector<uint64_t> starts = journals_in(dir);
+    for (size_t k = 0; k < starts.size(); ++k) {
+        bool ends_before = k + 1 < starts.size() && starts[k + 1] < from;
+        if (ends_before || starts[k] > to) continue;
+        each_record(journal_path(dir, starts[k]), [&](const Record& rec) {
             if (rec.step >= from && rec.step <= to) f(rec);
         });
+    }
 }
 
 std::function<bool(Hash128, std::vector<std::byte>&)> payload_reader(const std::string& dir) {
