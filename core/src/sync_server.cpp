@@ -2230,7 +2230,7 @@ void Server::send_catch_up(Peer& p, uint64_t since) {
         if (view == View::Own || view == View::Shown) p.held.set(id, true);
         if (view == View::Anchor) set_anchor(p, id, true);
     });
-    p.sends.push_back(Peer::Send{Peer::Send::Kind::CatchUp, Id{}, kNoType, false, since + 1, {}});
+    p.sends.push_back(Peer::Send{Peer::Send::Kind::CatchUp, Id{}, kNoType, false, since, {}});
     p.sends.push_back(Peer::Send{Peer::Send::Kind::Joined, Id{}, kNoType, false, since + 1, {}});
 }
 

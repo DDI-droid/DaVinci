@@ -275,6 +275,8 @@ public:
     void forget(Id id);
     // The element's waiting changes, now, ahead of its rate.
     std::vector<TypeId> take(Id id, uint64_t step);
+    // The element's waiting changes, left waiting.
+    const std::vector<TypeId>* waiting(Id id) const;
     // Due elements go within budget, gap(id) steps apart, send(id, types) returning bytes written.
     template <class Gap, class Send> size_t flush(uint64_t step, size_t budget, Gap&& gap, Send&& send);
     // Every change marked up to this step has gone out.

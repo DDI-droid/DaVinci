@@ -105,6 +105,17 @@ private:
         Assembly downloads;
     };
     using Missing = std::unordered_set<Hash128, Hash128Hash>;
+    // This device's writes to one of its elements since the last publish.
+    struct Unpublished {
+        std::vector<TypeId> types;
+        bool parent = false, deleted = false;
+    };
+    // An own element's values only this world holds, as they were before a node copy was taken.
+    struct Unsent {
+        uint32_t number = 0;
+        std::optional<Id> parent;
+        std::vector<std::pair<TypeId, std::optional<std::vector<std::byte>>>> values;
+    };
     struct HeldChange {
         Msg kind;
         uint64_t step = 0;
@@ -121,6 +132,7 @@ private:
     void step_begin();
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void note_step(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void note_unpublished();
     void flush_state();
     void flush_live();
     void backstop();
@@ -179,6 +191,8 @@ private:
     bool hold_back_live(Id id, Reader frame);
     bool hold_back_element(Id id, Reader element, uint64_t step);
     void take_element(Id id, Id parent, Reader& r);
+    Unsent unsent_writes(Id id) const;
+    void restore_unsent(Id id, const Unsent& kept);
     void place_element(Id id, Id parent, Reader& r);
     void overlay_queued(Id id);
     void apply_queued(Msg kind, Reader& r, uint32_t number);
@@ -246,8 +260,9 @@ private:
     bool persist_dirty_ = false, disk_failing_ = false;
     uint64_t repairs_ = 0;
     BucketIndex index_;
-    // Own elements the node changed past the saved world: its copy wins unless written here since.
-    IdSet anchors_, holding_, node_newer_, placeholders_, written_here_;
+    // Own elements the node changed past the saved world, whose copy this device takes once.
+    IdSet anchors_, holding_, node_newer_, placeholders_;
+    std::unordered_map<uint64_t, Unpublished> unpublished_;
     // Placements held, and those kept over this device's own elements, rechecked after a catch-up.
     std::vector<Id> holders_, anchor_list_;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;

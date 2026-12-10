@@ -531,6 +531,11 @@ std::vector<TypeId> SendQueue::take(Id id, uint64_t step) {
     return types;
 }
 
+const std::vector<TypeId>* SendQueue::waiting(Id id) const {
+    auto it = entries_.find(id.v);
+    return it == entries_.end() || it->second.types.empty() ? nullptr : &it->second.types;
+}
+
 void SendQueue::settle(Entry& e) {
     auto it = since_.find(e.since);
     if (it != since_.end() && --it->second == 0) since_.erase(it);

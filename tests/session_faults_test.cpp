@@ -907,6 +907,59 @@ TEST_CASE("faults: an iPad back from a crash lays the writes it still has queued
     CHECK(rig.ip(0).get<ss::Note>(e)->size == 2);
 }
 
+TEST_CASE("faults: an iPad back from a crash keeps a write made in the step the node's newer copy arrives, as it does one still queued") {
+    TempDir dir;
+    Rig rig(0, Timing{60, 2, kNoSummaries});
+    std::string world_dir = dir.path + "/w", storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    auto saver = std::make_unique<save::Saver>(rig.ip(0), world_dir, 1, saved_by_hand());
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, ss::Note{1, 1});
+    rig.run(20);
+    saver->flush();
+    rig.cl(0).flush_storage();
+    copy_tree(world_dir, dir.path + "/w0");
+    copy_tree(storage, dir.path + "/c0");
+    rig.ip(0).set(e, ss::Note{5, 1});
+    rig.run(20);
+    REQUIRE(rig.node->get<ss::Note>(e)->size == 5);
+    saver.reset();
+    saver = relaunch(rig, dir.path + "/w0", dir.path + "/c0");
+    REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 1);
+    rig.connect(0);
+    float written = 10;
+    bool kept = true;
+    auto write_and_step = [&] {
+        rig.ip(0).set(e, ss::Note{++written, 1});
+        rig.run(1);
+        kept = kept && rig.ip(0).get<ss::Note>(e)->size == written;
+    };
+    REQUIRE(step_until(write_and_step, [&] { return rig.cl(0).joined(); }));
+    CHECK(kept);
+    rig.run(20);
+    CHECK(rig.node->get<ss::Note>(e)->size == written);
+    CHECK(rig.ip(0).get<ss::Note>(e)->size == written);
+}
+
+TEST_CASE("faults: a returning iPad's catch-up carries what changed in the first node step after the last it had") {
+    Rig rig(1, Timing{60, 2, kNoSummaries});
+    Id e = rig.node->create();
+    rig.node->set(e, ss::Note{1, 1});
+    Id gone = rig.node->create();
+    rig.run(10);
+    REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 1);
+    REQUIRE(rig.ip(0).alive(gone));
+    rig.cl(0).disconnect();
+    rig.node->set(e, ss::Note{2, 1});
+    rig.node->destroy(gone);
+    rig.run(3);
+    rig.connect(0);
+    REQUIRE(step_until([&] { rig.run(1); }, [&] { return rig.cl(0).joined(); }));
+    CHECK(rig.ip(0).get<ss::Note>(e)->size == 2);
+    CHECK(!rig.ip(0).alive(gone));
+}
+
 TEST_CASE("visibility: a hidden element kept as the placement of an iPad's own element goes once that element moves out from under it") {
     Rig rig(1);
     Id a = rig.node->create();

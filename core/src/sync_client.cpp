@@ -250,6 +250,7 @@ void Client::step_begin() {
     if (!wire_.link) return;
     if (!wire_.link->up() && !wire_.closed) disconnect();
     wire_.link->recv(wire_.in);
+    note_unpublished();
     each_frame(wire_.in, [&](Msg kind, Reader& r) { handle(kind, r); });
     if (session_.types_changed) {
         w_.rebind_types();
@@ -647,10 +648,46 @@ void Client::expect(const Missing& missing) {
         if (!payloads_.wanted.count(h)) payloads_.expected.emplace(h, now());
 }
 
-// The node's whole element, then, on one this device owns, its writes the node has yet to apply.
+// The node's whole element, then, on one this device owns, its writes the node has yet to apply, oldest first.
 void Client::take_element(Id id, Id parent, Reader& r) {
+    Unsent kept = unsent_writes(id);
     place_element(id, parent, r);
-    if (owner_of(id) == s_.device && outbox_.queued.has(id)) overlay_queued(id);
+    node_newer_.set(id, false);
+    if (owner_of(id) != s_.device) return;
+    if (outbox_.queued.has(id)) overlay_queued(id);
+    restore_unsent(id, kept);
+}
+
+// What this device wrote to its element that is not in a batch yet: since the last publish, or waiting to send.
+Client::Unsent Client::unsent_writes(Id id) const {
+    Unsent kept;
+    if (!owns(id)) return kept;
+    kept.number = number_of(id);
+    auto keep = [&](TypeId t) {
+        if (t == t_auth_ || t >= s_.meta.n) return;
+        for (const auto& v : kept.values)
+            if (v.first == t) return;
+        const auto* at = static_cast<const std::byte*>(s_.get(id, t));
+        kept.values.push_back({t, at ? std::optional(std::vector<std::byte>(at, at + s_.meta[t].size)) : std::nullopt});
+    };
+    if (auto it = unpublished_.find(id.v); it != unpublished_.end()) {
+        for (TypeId t : it->second.types) keep(t);
+        if (it->second.parent) kept.parent = s_.parent(id);
+    }
+    if (const std::vector<TypeId>* waiting = state_q_.waiting(id))
+        for (TypeId t : *waiting) keep(t);
+    return kept;
+}
+
+// Values only this world held go back over the node's copy, unless ownership moved meanwhile.
+void Client::restore_unsent(Id id, const Unsent& kept) {
+    if (kept.values.empty() && !kept.parent) return;
+    if (number_of(id) != kept.number) return;
+    for (const auto& [t, value] : kept.values) {
+        if (value) s_.add(id, t, s_.meta[t].size ? value->data() : nullptr);
+        else s_.remove(id, t);
+    }
+    if (kept.parent) s_.set_parent(id, s_.alive(*kept.parent) ? *kept.parent : Id{});
 }
 
 // This device's queued writes go over the node's copy in order, as the node applies them after it.
@@ -1093,13 +1130,9 @@ Authority Client::incoming_authority(Reader peek) const {
     return a;
 }
 
-// An element this device owns stays as its world has it unless ownership moved since.
+// An element this device owns stays as its world has it unless ownership moved since or the node's copy is newer.
 bool Client::keeps_own(Id id, const Reader& element) {
-    if (!s_.alive(id) || owner_of(id) != s_.device) return false;
-    if (node_newer_.has(id)) {
-        node_newer_.set(id, false);
-        if (!written_here_.has(id)) return false;
-    }
+    if (!s_.alive(id) || owner_of(id) != s_.device || node_newer_.has(id)) return false;
     Authority theirs = incoming_authority(element);
     if (theirs.device != s_.device || theirs.number > number_of(id)) return false;
     adopt_authority(id, element);
@@ -1107,7 +1140,11 @@ bool Client::keeps_own(Id id, const Reader& element) {
 }
 
 // An id this device deleted never comes back, and an iPad sees too little to bound counters.
-bool Client::accept(Id id) const { return acceptable_new_id(s_, id, 0) && !outbox_.deleted.has(id); }
+bool Client::accept(Id id) const {
+    auto it = unpublished_.find(id.v);
+    bool deleted_now = it != unpublished_.end() && it->second.deleted;
+    return acceptable_new_id(s_, id, 0) && !outbox_.deleted.has(id) && !deleted_now;
+}
 
 // An element kept as this device has it still takes the node's Authority.
 void Client::adopt_authority(Id id, const Reader& element) {
@@ -1504,18 +1541,33 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     if (wire_.link && !wire_.closed && !wire_.lanes.flush(*wire_.link, timing_)) disconnect();
 }
 
-// What this step touched and wrote here, remembering owners past a delete.
+// What this step touched, remembering owners past a delete.
 void Client::note_step(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+    unpublished_.clear();
     for (const LoggedOp& lo : ops) {
         if (lo.op.op == Op::Create) index_.add(lo.op.id);
-        if (lo.author.device == s_.device) written_here_.set(lo.op.id, true);
         mark_dirty(lo.op.id);
     }
     for (const Change& c : changes) {
-        if (c.author.device == s_.device) written_here_.set(c.id, true);
         mark_dirty(c.id);
         if (c.type == t_auth_ && t_auth_ != kNoType)
             if (const auto* a = static_cast<const Authority*>(s_.get(c.id, t_auth_))) moved_[c.id.v] = *a;
+    }
+}
+
+// This device's writes to its own elements since the last step, which a node copy taken before publish must not undo.
+void Client::note_unpublished() {
+    unpublished_.clear();
+    uint16_t me = s_.device;
+    for (const Change& c : w_.step_changes())
+        if (c.author.device == me && owner_of(c.id) == me) unpublished_[c.id.v].types.push_back(c.type);
+    for (const LoggedOp& lo : w_.step_ops()) {
+        const StructOp& op = lo.op;
+        if (lo.author.device != me || owner_of(op.id) != me) continue;
+        Unpublished& u = unpublished_[op.id.v];
+        if (op.op == Op::Parent) u.parent = true;
+        if (op.op == Op::Add || op.op == Op::Remove) u.types.push_back(op.type);
+        if (op.op == Op::Destroy) u.deleted = true;
     }
 }
 
