@@ -18,7 +18,7 @@ namespace dv::sync {
 namespace {
 
 constexpr Author kFromNode{kNodeDevice, 0};
-constexpr uint32_t kSessionMagic = 0x44565336;
+constexpr uint32_t kSessionMagic = 0x44565337;
 constexpr size_t kReadChunk = size_t(64) << 10;
 
 bool is_state_op(Msg kind) {
@@ -306,7 +306,7 @@ void Client::handle(Msg kind, Reader& r) {
     }
 }
 
-// The node says how much of this device's batches and messages it applied and has on disk.
+// The node says how much of this device's batches and messages it applied and has on disk, and its last seal.
 void Client::on_welcome(Reader& r) {
     uint16_t device = r.u16();
     uint64_t run = r.u64();
@@ -315,7 +315,7 @@ void Client::on_welcome(Reader& r) {
     session_.viewer = r.id();
     uint64_t next = r.u64();
     session_.epoch = r.u64();
-    uint64_t applied = r.u64(), msgs_applied = r.u64(), batches_saved = r.u64(), msgs_saved = r.u64();
+    uint64_t applied = r.u64(), msgs_applied = r.u64(), batches_saved = r.u64(), msgs_saved = r.u64(), node_seal = r.u64();
     if (s_.device != device && s_.index.live) {
         w_.report("sync: this world holds elements of device %u but the node paired it as %u; it cannot join", s_.device, device);
         session_.refused = true;
@@ -327,6 +327,7 @@ void Client::on_welcome(Reader& r) {
     session_.fresh_run = run != session_.run;
     session_.run = run;
     outbox_.node_applied = applied;
+    outbox_.seal = std::max(outbox_.seal, node_seal);
     outbox_.batches.resume(applied);
     outbox_.batches.ack(batches_saved);
     track_outbox();
@@ -352,6 +353,7 @@ void Client::on_typedef(Reader& r) {
     }
     s_.adopt_deliveries(got, d);
     s_.map_wire(got, wire);
+    persist_dirty_ = true;
     session_.types_held = std::max<uint64_t>(session_.types_held, uint64_t(wire) + 1);
     if (prev != kNoType && prev != got && s_.type(prev).next_version == got && !w_.convert_owned(prev, got))
         w_.report("sync: this device's values of %s could not be converted to the board's new layout", d.name.c_str());
@@ -410,13 +412,15 @@ void Client::on_joined(Reader& r) {
     w_.emit(session_.viewer, BoardJoined{session_.applied});
 }
 
-// What the batches the node has not applied yet create and delete.
+// What the batches the node has not applied yet create, delete and write.
 void Client::track_outbox() {
     outbox_.created.clear();
     outbox_.deleted.clear();
+    outbox_.queued.clear();
     auto note = [&](Msg kind, Id id) {
         if (kind == Msg::Create) outbox_.created.set(id, true);
         if (kind == Msg::Destroy) outbox_.deleted.set(id, true);
+        outbox_.queued.set(id, true);
     };
     outbox_.batches.each_structure(outbox_.node_applied, note);
     Batches::each_structure_in(outbox_.batch.w.buf(), note);
@@ -625,8 +629,62 @@ void Client::expect(const Missing& missing) {
         if (!payloads_.wanted.count(h)) payloads_.expected.emplace(h, now());
 }
 
-// The node's whole element, with an empty placeholder for a parent not here yet.
+// The node's whole element, then, on one this device owns, its writes the node has yet to apply.
 void Client::take_element(Id id, Id parent, Reader& r) {
+    place_element(id, parent, r);
+    if (owner_of(id) == s_.device && outbox_.queued.has(id)) overlay_queued(id);
+}
+
+// This device's queued writes go over the node's copy in order, as the node applies them after it.
+void Client::overlay_queued(Id id) {
+    uint32_t number = number_of(id);
+    auto over = [&](const std::vector<std::byte>& body) {
+        each_batch_frame(body, [&](size_t, size_t, Msg kind, Reader& r) {
+            Reader peek = r;
+            if (peek.id() == id) apply_queued(kind, r, number);
+        });
+    };
+    for (const Batches::Batch& b : outbox_.batches.list())
+        if (!b.seq || b.seq > outbox_.node_applied) over(b.body);
+    over(outbox_.batch.w.buf());
+}
+
+// One queued frame, applied as the node will: not under an authority number older than the element's.
+void Client::apply_queued(Msg kind, Reader& r, uint32_t number) {
+    if (kind == Msg::Create) return overlay_element(r);
+    Id id = r.id();
+    if (kind == Msg::Set) {
+        TypeId t = s_.from_wire(r.u32());
+        std::vector<std::byte> value;
+        if (r.u32() >= number && read_value(t, r, value)) put_value(id, t, value);
+    } else if (kind == Msg::Remove) {
+        TypeId t = s_.from_wire(r.u32());
+        if (r.u32() >= number && t < s_.meta.n) s_.remove(id, t);
+    } else if (kind == Msg::Parent && r.u32() >= number) {
+        Id parent = r.id();
+        s_.set_parent(id, s_.alive(parent) ? parent : Id{});
+    }
+}
+
+// A queued whole element replaces the node's copy, which keeps its Authority as the node does.
+void Client::overlay_element(Reader& r) {
+    Reader peek = r;
+    Id id = peek.id(), parent = peek.id();
+    const auto* a = t_auth_ != kNoType ? static_cast<const Authority*>(s_.get(id, t_auth_)) : nullptr;
+    std::optional<Authority> node_view = a ? std::optional<Authority>(*a) : std::nullopt;
+    place_element(id, parent, r);
+    if (t_auth_ == kNoType) return;
+    if (node_view) {
+        s_.add(id, t_auth_, &*node_view);
+        moved_[id.v] = *node_view;
+    } else if (s_.has(id, t_auth_)) {
+        s_.remove(id, t_auth_);
+        moved_.erase(id.v);
+    }
+}
+
+// A whole element as encoded, with an empty placeholder for a parent not here yet.
+void Client::place_element(Id id, Id parent, Reader& r) {
     bool fresh = !s_.alive(id), orphan = parent && !s_.alive(parent);
     apply_element(w_, r, true);
     if (fresh) index_.add(id);
@@ -723,13 +781,22 @@ size_t Client::held_changes() const {
 
 // One component value from the node, unless a newer one is held.
 void Client::apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live) {
-    if (t >= s_.meta.n) {
-        r.bytes();
-        return;
-    }
-    std::vector<std::byte> value, buf;
-    if (!unpack_value(r, s_.meta[t].size, value)) return;
+    std::vector<std::byte> value;
+    if (!read_value(t, r, value)) return;
     if (live ? !value_steps_.live(id, t, step) : !value_steps_.state(id, t, step)) return;
+    put_value(id, t, value);
+}
+
+// A packed value of type t, false for a type not here or a value that does not fit it.
+bool Client::read_value(TypeId t, Reader& r, std::vector<std::byte>& value) const {
+    if (t < s_.meta.n) return unpack_value(r, s_.meta[t].size, value);
+    r.bytes();
+    return false;
+}
+
+// A value in its latest layout; an Authority also says where the element's writes go.
+void Client::put_value(Id id, TypeId t, const std::vector<std::byte>& value) {
+    std::vector<std::byte> buf;
     const void* data = value.data();
     TypeId to = upgrade(s_, t, data, buf);
     if (to == kNoType) {
@@ -1328,6 +1395,7 @@ void Client::on_refused(Reader& r) {
 // This step's writes become one batch, kept until on the node's disk, all unsent as one offline.
 void Client::seal_batch() {
     if (!outbox_.batch.w.size()) return;
+    Batches::each_structure_in(outbox_.batch.w.buf(), [&](Msg, Id id) { outbox_.queued.set(id, true); });
     outbox_.seal = std::max(outbox_.seal, world_seal()) + 1;
     outbox_.batches.add(std::move(outbox_.batch.w.buf()), outbox_.seal);
     outbox_.sealed.push_back({outbox_.seal, now()});
@@ -1491,7 +1559,28 @@ void Client::persist() {
     }
     outbox_.batches.save(w);
     outbox_.msgs.save(w);
+    save_wire_names(w);
     disk_->post(std::move(w.buf()), saved.msgs);
+}
+
+// The board's number for each type here, so writes made before the next Welcome still name their types.
+void Client::save_wire_names(Writer& w) const {
+    std::vector<std::pair<TypeId, TypeId>> names;
+    for (TypeId t = 0; t < s_.wire_of.n; ++t)
+        if (s_.wire_of[t] != kNoType) names.push_back({t, s_.wire_of[t]});
+    w.u32(uint32_t(names.size()));
+    for (auto [local, wire] : names) {
+        w.u32(local);
+        w.u32(wire);
+    }
+}
+
+bool Client::load_wire_names(Reader& r, std::vector<std::pair<TypeId, TypeId>>& names) {
+    for (uint32_t i = 0, n = r.u32(); i < n && !r.failed(); ++i) {
+        TypeId local = r.u32();
+        names.push_back({local, r.u32()});
+    }
+    return !r.failed();
 }
 
 // Reported once when writing starts to fail, acknowledging nothing new until a write succeeds.
@@ -1528,8 +1617,11 @@ void Client::restore() {
         }
         Batches batches;
         MessageLog msgs;
-        ok = ok && !r.failed() && batches.load(r) && msgs.load(r);
+        std::vector<std::pair<TypeId, TypeId>> wire_names;
+        ok = ok && !r.failed() && batches.load(r) && msgs.load(r) && load_wire_names(r, wire_names);
         if (ok) {
+            for (auto [local, wire] : wire_names)
+                if (local < s_.type_count()) s_.map_wire(local, wire);
             s_.device = device;
             session_.run = run;
             session_.board = board;
