@@ -88,7 +88,7 @@ struct Sim {
     std::map<uint64_t, size_t> oldest, node_published, node_saved;
     std::set<uint64_t> may_vanish, unchecked, owner_deleted;
     bool lockstep = true;
-    static constexpr int kQuietTicks = 160, kSettleBy = 120;
+    static constexpr int kQuietTicks = 160, kSettleBy = 120, kJoinTicks = 60;
 
     explicit Sim(uint64_t s) : seed(s), rng(s) {
         t.state_ticks = 3;
@@ -107,6 +107,21 @@ struct Sim {
         node->set(root, StepRate{60});
         int n = 2 + int(rng() % 2);
         for (int i = 0; i < n; ++i) add_pad();
+        join_all();
+    }
+
+    // Pads join before the run, the saver flushed each tick so first pairings land on the same tick every replay.
+    void join_all() {
+        auto all = [&] {
+            for (size_t i = 0; i < pads.size(); ++i)
+                if (!joined(i)) return false;
+            return true;
+        };
+        for (int k = 0; k < kJoinTicks && !all(); ++k) {
+            step_all();
+            saver->flush();
+        }
+        if (!all()) fail("the pads did not join within " + std::to_string(kJoinTicks) + " ticks of the start");
     }
 
     int pick(int n) { return n ? int(rng() % uint64_t(n)) : 0; }
