@@ -4,11 +4,14 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## Waiting on you
 
-1. **Confirm the provisional decisions.** The coordinator took them against your bar; the doc marks each one "(provisional, pending confirmation)" (rev 383):
+1. **Confirm the provisional decisions.** The coordinator or the agent took them against your bar; the doc marks each one "(provisional, pending confirmation)" (rev 403):
    - Agent code (six): structural changes go back as commands at the end of each turn, so a crash never leaves the store half changed (Bevy, Unity, flecs); each agent system is one turn at its place in the step; the agent session is kept in the world as a payload; a snippet's top-level code only declares, with one-off actions run once and never on reload; a behavior that crashed the agent process is disabled before the restart (Erlang's rule); a turn has a deadline.
-   - Storage (two): damage found in data already written quarantines that pack and saving continues, rewriting the payload from memory when the node still has it (ZFS, Ceph); one writer per board through a lock file (SQLite, LevelDB).
+   - Agent code (two more, new): the Clang CLI limits its clients (16 at once, 64 MB a request, 256 MB of unread answers, as Redis and nginx limit theirs); the address where the board's world is shared with the agent process is a node setting, and where it cannot be placed the board runs without agent code.
+   - Storage (two, now built on main): damage found in data already written sets that pack aside and saving goes on, rewriting the payload from memory when the node still has it (ZFS, Ceph); one writer per board through a lock file (SQLite, LevelDB).
+   - DaVinciProcess (new): each app's Xwayland asks every X11 client for the tree's own cookie, as mutter and KWin do, so another app cannot reach its display. This takes a seven-line patch to the pinned wlroots.
+   - Renderer (new): colours on components (text, brush) are straight-alpha sRGB, as CSS gives them.
    - The iPad app's minimum: iPadOS 18.
-2. **The agent-code branch (M9)** needs your OK to go to main.
+2. **The agent-code branch (M9)** needs your OK to go to main. All its review fixes are in; CI is still running on the last of them.
 3. **The node machine, when it is set up:**
    - run the node under systemd with Delegate=yes;
    - allow unprivileged user namespaces: `kernel.apparmor_restrict_unprivileged_userns=0`, or an AppArmor profile that allows them for the node;
@@ -22,19 +25,21 @@ This is the short version, kept up to date. The design doc holds the details: ht
 
 ## On main today, by milestone
 
-| Milestone | State |
-|---|---|
-| M1 World | Done |
-| M2 Authority and sync | Stage 1 closing; stage 2a in progress |
-| M3 Saving | Done |
-| M4 Ready-made elements | Text done; ink fixes in progress |
-| M6 Renderer | Render description, Vulkan backend, order keys and the Metal path done; the GPU scene in progress |
-| M7 Input | Done |
-| M9 Agent code | On a branch; fixes in progress |
-| M10 DaVinciProcess | The supervisor and the compositor's first piece done |
-| iPad app | I1 done; I3 and I4 partly done; I2 in progress |
+| Milestone | State | Landed since the last update (552b164) |
+|---|---|---|
+| M1 World | Done | |
+| M2 Authority and sync | Stage 1 closing: its last fix is on main and a final soak is running; stage 2a next | Writes an iPad makes after relaunching go over the node's copy it takes; pacing, lanes and backlog limits; the held-element fixes; board identity; the session code cleaned up (one peer lifecycle, shared iPad and node code, named constants); a soak that replays named seeds |
+| M3 Saving | Done; refinements in progress | One writer per board folder; damaged packs set aside while saving goes on; payload reference lists; steady hash tables in the saver and payloads; a filter in each sealed pack; a step that needs its changes durable never waits on the snapshot thread |
+| M4 Ready-made elements | Text done; ink fixes in progress | A partial eraser's cut is applied by the stroke's owner; a shape waiting for its payload is retried only when one arrives |
+| M6 Renderer | Render description, Vulkan backend, order keys and the Metal path done; review fixes, then the GPU scene, on branches | The Metal device and pipelines, with the GPU scenes run on both backends and Metal matching lavapipe |
+| M7 Input | Done | |
+| M9 Agent code | On a branch, waiting for your OK | |
+| M10 DaVinciProcess | The supervisor and the compositor's first piece done; input protocols and X11 apps on a branch | |
+| iPad app | I1 done; I3 and I4 partly done; I2 in progress | |
 
 ## Things you need to know
+- **Design doc caught up** (rev 403): the saver's and payloads' hash tables never pause a step; payload reference lists and a filter in each sealed pack; damaged packs set aside while saving goes on; draw order as the layer, then tree order, and the GPU scene's item makers, segments and shared outline atlas; what iPad shaders may use; how a failed agent snippet is undone (a fresh agent process takes over); the agent session hidden from every iPad; the Pencil, pointer lock and spare keys in apps; each app's own X socket directory. New provisional items are marked in the doc and listed above.
+- **Saving at a million strokes:** steady hash tables and the reference lists cut the worst step from 419 ms to 39 ms on Linux and from 228 ms to 94 ms on the M1. One bench showed the M1's final flush slower (3.6 s to 66 s); it is being rechecked.
 - **Design doc caught up again** (rev 383): built behaviour from every agent is in, including the escape gesture (a one-finger swipe in from the left edge, which iPadOS leaves to apps, as Moonlight and Parsec do), draw order per sibling (a parent before its children, then siblings by order key, then id), other iPads drawing over an element they may not change without changing it, the text language tag and paragraph direction, each app's private runtime directory and user namespace (Steam's pressure-vessel already runs games this way, so anti-cheat still holds), and the payload packs' torn-tail and rewrite rules.
 - **Every open decision is approved and in the doc** (rev 357): draw order by an order key; one ordered draw list; ink outlines drawn like text (checked by a measurement first, with a fallback); iPad shaders through SPIRV-Cross; the input defaults (hit order follows drawing, only the Pencil draws, a reserved escape gesture, 8 steps of touch history); the DaVinciProcess choices (delegated cgroup, systemd-style stop, wlroots 0.20, one compositor and output per app, a desired-state component); and the text choices (direction and alignment, layouts pushed as render data, Thai-style word breaks later). The escape gesture's default is a one-finger swipe in from the left edge.
 - **Design doc caught up** (rev 333, after a day it could not be reached): HarfBuzz's GPU path draws glyphs (HarfBuzz 15.2), colour emoji will use COLRv1 with exact blend modes, fonts stay light (Inter only for now), the App Store guideline 2.5.2 risk is listed under Deferred to survey before TestFlight, and built behaviour is now described: bidi and line breaking (SheenBidi, libunibreak), the iPad's device id made on the iPad and kept on it only, the iPad saving cleanly before suspension, and how sync orders and paces what it sends.
@@ -111,11 +116,16 @@ This is the short version, kept up to date. The design doc holds the details: ht
 - No requests: writes routed to the owner plus events; a routed write shows once applied.
 - Deferred: settings in the board and "an iPad joined" as an event.
 
+## In progress
+1. **Sync:** close stage 1 once the final soak on main passes clean, then stage 2a: Access, writes routed to the owner, events, ownership moves and the input lane (started on a branch).
+2. **Storage list:** recheck the M1's slow final flush; checksums on every journal record, a step index for history, a save rate per component and snapshots by journal size, which the doc describes but are not built yet; land two commits from the storage branch (a late Pencil force value updating its sample, every file the saver writes made durable).
+3. **Renderer:** the review fixes land first (branch render-fixes, CI green), then the GPU scene (branch scene): text, ink and images in one draw list, culled on the GPU, and the timing gate for see-through strokes.
+4. **DaVinciProcess:** the compositor's input protocols (tablet pen, pointer lock, text input, touch, the cursor) and X11 apps through Xwayland, on branch process; the X11 tests still fail in CI.
+5. **Agent code:** the review branch waits for your OK to land.
+
 ## Coming next
-1. Stage 2a: Access, writes routed to the owner, events, ownership moves (in progress).
-2. Stage 2b: holds and interactions, erasers.
-3. Ink: review fixes, payload packing, local bounds (in progress).
-4. Stage 3: the audit items (settings in the board moved to the next version).
-5. M5: board streaming.
+1. Stage 2b: holds and interactions, erasers.
+2. Stage 3: the audit items (settings in the board moved to the next version).
+3. M5: board streaming.
 
 Later, a benchmark rerun on the real node machine. You'll be told when.
