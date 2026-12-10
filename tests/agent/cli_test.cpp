@@ -241,8 +241,8 @@ TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that
     CHECK(exit_code(busy) == 2);
     CHECK(busy.output.find("serving 1 Clang CLI clients already") != std::string::npos);
 
-    // A compile sent and left behind still holds the place until it is answered.
-    std::vector<std::byte> req = encode(CompileRequest{0, 0, "extern \"C\" int dv_left_behind() { return 1; }\n"});
+    // A compile sent and left behind still holds the place until it is answered; this one takes a second to run.
+    std::vector<std::byte> req = encode(CompileRequest{0, 0, "#include <unistd.h>\nint dv_left_behind = (usleep(1000000), 1);\n"});
     send_raw(first, uint32_t(Msg::Compile), req.size(), req);
     close(first);
     n.step();
