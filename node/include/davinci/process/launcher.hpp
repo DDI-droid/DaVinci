@@ -12,6 +12,8 @@ constexpr const char* kLoaderPrefix = "LD_";
 constexpr const char* kPreloadVar = "LD_PRELOAD";
 constexpr const char* kRuntimeDirVar = "XDG_RUNTIME_DIR";
 constexpr const char* kSessionBusVar = "DBUS_SESSION_BUS_ADDRESS";
+// Where X servers put their path sockets; each tree gets its own.
+constexpr const char* kX11SocketDir = "/tmp/.X11-unix";
 constexpr const char* kNamespaceHint =
     "unprivileged user namespaces must be allowed, for example kernel.apparmor_restrict_unprivileged_userns=0 on Ubuntu";
 

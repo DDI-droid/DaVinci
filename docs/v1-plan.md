@@ -650,7 +650,16 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     one output the app fills; each committed output buffer goes to the node on the display channel as dmabuf or
     shared-memory fds until the node returns FrameDone, and Resize, Key, PointerMotion and PointerButton come back
     (`display.hpp`, the seam for M8 surfaces and M7 input). Tested on CI: an app's frame reaches the node with its
-    pixels, and a key reaches the app. Next: Xwayland, the cursor, relative pointer and locking, tablet-v2, text-input-v3.
+    pixels, and a key reaches the app.
+  - Compositor input and Xwayland (survey sections 7 and 8): relative pointer and pointer constraints (the iPad keeps
+    the pointer position; the compositor reports locks, confinement and its own moves), tablet-v2 pen and eraser
+    (`display::pen_tilt` as Moonlight's iPad client and Sunshine; pointer emulation over apps without tablet support,
+    as sway), text-input-v3 (the compositor is the input method; apps without it get characters on keys the iPad's
+    layout leaves empty), the iPad keyboard layout by XKB names, native multitouch, scrolling, xdg popups, and the
+    cursor (named shape or image) sent to the node to draw on the iPad. X11 apps run through a lazily started
+    Xwayland that requires the tree's own cookie (a seven-line patch to the pinned wlroots adds -auth). The node reads
+    every compositor message with `display::receive`. Next: gamepads (which apps see a pad is open: survey section 9),
+    the Vulkan hook layer, the desired-state component.
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
 ### iOS repo

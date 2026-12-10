@@ -22,6 +22,7 @@ constexpr auto kBeat = std::chrono::milliseconds(5);
 constexpr size_t kPage = 4096;
 constexpr size_t kMiB = size_t(1) << 20;
 constexpr const char* kOwnView = "/sys/fs/cgroup";
+constexpr const char* kX11SocketDir = "/tmp/.X11-unix";
 
 [[noreturn]] void sleep_forever() {
     for (;;) ::pause();
@@ -130,15 +131,22 @@ int alloc(size_t mib, const char* go_var) {
     return 0;
 }
 
-// What the tree's runtime directory holds, and whether the user's session bus is named.
-int runtime() {
-    const char* dir = std::getenv("XDG_RUNTIME_DIR");
+int visible_entries(const char* dir) {
     int entries = 0;
     if (DIR* d = dir ? ::opendir(dir) : nullptr) {
         while (dirent* e = ::readdir(d)) entries += e->d_name[0] != '.';
         ::closedir(d);
     }
-    std::printf("entries %d\nbus %s\n", entries, std::getenv("DBUS_SESSION_BUS_ADDRESS") ? "set" : "unset");
+    return entries;
+}
+
+// What the tree's runtime and X socket directories hold, whose the latter is, and whether the session bus is named.
+int runtime() {
+    std::printf("entries %d\nbus %s\n", visible_entries(std::getenv("XDG_RUNTIME_DIR")),
+                std::getenv("DBUS_SESSION_BUS_ADDRESS") ? "set" : "unset");
+    struct stat x11 {};
+    bool own = ::stat(kX11SocketDir, &x11) == 0 && x11.st_uid == ::getuid();
+    std::printf("x11 %s %d\n", own ? "own" : "foreign", visible_entries(kX11SocketDir));
     return 0;
 }
 

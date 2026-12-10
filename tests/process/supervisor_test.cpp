@@ -698,12 +698,12 @@ TEST_CASE("process: a user scope systemd did not delegate is refused, even insid
     ::waitpid(pid, nullptr, 0);
 }
 
-TEST_CASE("process: a tree has its own empty runtime directory and cannot reach the user's systemd") {
+TEST_CASE("process: a tree has its own empty runtime and X socket directories and cannot reach the user's systemd") {
     Rig r;
     auto s = r.probe({"runtime"});
     s.log = r.log_path("runtime.log");
     r.wait(r.launch(s), Event::Kind::Ended);
-    CHECK(slurp(s.log) == "entries 0\nbus unset\n");
+    CHECK(slurp(s.log) == "entries 0\nbus unset\nx11 own 0\n");
 
     auto u = r.probe({"user-manager"});
     u.log = r.log_path("user-manager.log");

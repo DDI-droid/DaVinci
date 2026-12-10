@@ -25,6 +25,8 @@ constexpr unsigned long kViewMountFlags = MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_
 constexpr unsigned long kRuntimeMountFlags = MS_NOSUID | MS_NODEV | MS_RELATIME;
 constexpr const char* kUnderlayOptions = "mode=0755,size=4k";
 constexpr const char* kRuntimeOptions = "mode=0700";
+// As systemd's tmpfiles create /tmp/.X11-unix where it is missing.
+constexpr mode_t kX11SocketDirMode = 01777;
 
 [[noreturn]] void fail(int report, const std::string& what) {
     std::string msg = std::to_string(errno) + " " + what;
@@ -77,6 +79,14 @@ void mount_private_runtime_dir(int report) {
     ::unsetenv(kSessionBusVar);
 }
 
+// Its own X socket directory: the host's is root's, who is nobody in the user namespace, and X servers refuse that.
+void mount_private_x11_dir(int report) {
+    if (::mkdir(kX11SocketDir, kX11SocketDirMode) != 0 && errno != EEXIST) fail(report, "cannot make the X socket directory");
+    if (::mount("tmpfs", kX11SocketDir, "tmpfs", kRuntimeMountFlags, kRuntimeOptions) != 0) {
+        fail_namespace(report, "cannot give the tree its own X socket directory");
+    }
+}
+
 void isolate(int report) {
     uid_t uid = ::geteuid();
     gid_t gid = ::getegid();
@@ -86,6 +96,7 @@ void isolate(int report) {
     if (::mount(nullptr, "/", nullptr, MS_REC | MS_SLAVE, nullptr) != 0) fail_namespace(report, "cannot make the tree's mounts private");
     mount_cgroup_view(report);
     mount_private_runtime_dir(report);
+    mount_private_x11_dir(report);
 }
 
 // Puts the app's loader variables back under their own names.
