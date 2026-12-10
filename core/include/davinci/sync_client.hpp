@@ -78,8 +78,8 @@ private:
         uint64_t seal = 0, saved_seal = 0;
         std::deque<std::pair<uint64_t, uint64_t>> sealed;
         std::vector<std::pair<Id, uint32_t>> releases;
-        // Ids the held batches create and delete: what the node lacks and must never send back.
-        IdSet created, deleted;
+        // Ids the held batches create and delete, which the node must never send back, and every id they write.
+        IdSet created, deleted, queued;
     };
     // Node messages applied here, marked per step so acknowledgements wait for this device's disk.
     struct FromNode {
@@ -158,6 +158,8 @@ private:
     bool keeps_own(Id id, const Reader& element);
     void apply_remote(Msg kind, Reader& r, uint64_t step);
     void apply_value(Id id, TypeId t, Reader& r, uint64_t step, bool live);
+    bool read_value(TypeId t, Reader& r, std::vector<std::byte>& value) const;
+    void put_value(Id id, TypeId t, const std::vector<std::byte>& value);
     void apply_live(Reader& r);
     using HeldElements = std::unordered_set<uint64_t>;
     using Parts = std::unordered_set<uint32_t>;
@@ -177,6 +179,10 @@ private:
     bool hold_back_live(Id id, Reader frame);
     bool hold_back_element(Id id, Reader element, uint64_t step);
     void take_element(Id id, Id parent, Reader& r);
+    void place_element(Id id, Id parent, Reader& r);
+    void overlay_queued(Id id);
+    void apply_queued(Msg kind, Reader& r, uint32_t number);
+    void overlay_element(Reader& r);
     bool stalled(const Waiting& wt) const;
     void release_waiting(const std::function<bool(Hash128)>& here);
     void release_ready();
@@ -209,6 +215,8 @@ private:
 
     void restore();
     void persist();
+    void save_wire_names(Writer& w) const;
+    static bool load_wire_names(Reader& r, std::vector<std::pair<TypeId, TypeId>>& names);
     void report_disk_failure();
 
     uint16_t owner_of(Id id) const;

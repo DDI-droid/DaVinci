@@ -780,7 +780,7 @@ void Server::welcome(Peer& p, const Hello& h, bool same_run) {
     else send_snapshot(p, w_.step_number() + 1, 0);
 }
 
-// Who the device is, its session, and how far the node has its writes, applied and on disk.
+// Who the device is, its session, how far the node has its writes, and its copies newer than the device's world.
 void Server::write_welcome(Peer& p, uint64_t world_seal) {
     Device& d = device(p.device);
     p.out.begin(Msg::Welcome);
@@ -795,6 +795,7 @@ void Server::write_welcome(Peer& p, uint64_t world_seal) {
     p.out.w.u64(d.msgs_in);
     p.out.w.u64(d.durable.batches);
     p.out.w.u64(d.durable.msgs);
+    p.out.w.u64(d.last_seal);
     std::vector<Id> newer;
     for (auto& [seal, ids] : d.after_save)
         if (seal > world_seal) newer.insert(newer.end(), ids.begin(), ids.end());
@@ -820,7 +821,7 @@ void Server::send_types(Peer& p) {
 void Server::on_write_begin(Peer& p, Reader& r) {
     uint64_t epoch = r.u64(), seq = r.u64(), seal = r.u64(), saved = r.u64();
     Device& d = device(p.device);
-    while (!d.after_save.empty() && d.after_save.front().first <= saved) d.after_save.pop_front();
+    std::erase_if(d.after_save, [&](const auto& batch) { return batch.first <= saved; });
     p.skipping = epoch != p.epoch || (seq && seq <= d.applied);
     p.batch_seq = p.skipping ? 0 : seq;
     p.batch_seal = seal;
@@ -833,6 +834,7 @@ void Server::on_write_end(Peer& p) {
     if (!p.skipping && p.batch_seq) {
         d.applied = p.batch_seq;
         p.counts_changed = true;
+        d.last_seal = std::max(d.last_seal, p.batch_seal);
         d.after_save.push_back({p.batch_seal, std::move(p.batch_ids)});
     }
     p.skipping = false;

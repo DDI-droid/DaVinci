@@ -14,7 +14,7 @@
 // What the node and iPads exchange to keep one board consistent, with the node as the only hub.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 6;
+constexpr uint16_t kProtocol = 7;
 
 // Why the node turns a device away.
 enum class Refusal : uint8_t { OtherBoard = 1 };

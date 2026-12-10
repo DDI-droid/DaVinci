@@ -823,6 +823,90 @@ TEST_CASE("faults: an iPad back from a crash keeps what it wrote since, though t
     CHECK(rig.node->get<ss::Note>(e)->size == 3);
 }
 
+namespace {
+
+// Summaries so rare that only the write path itself can bring the node a value.
+constexpr uint32_t kNoSummaries = 1u << 20;
+
+save::Config saved_by_hand() {
+    save::Config cfg;
+    cfg.sync_every = 1u << 30;
+    cfg.snapshot_every = 1u << 30;
+    return cfg;
+}
+
+// The first pad relaunched from a saved world and session file, with a saver on that world again.
+std::unique_ptr<save::Saver> relaunch(Rig& rig, const std::string& world_dir, const std::string& storage) {
+    rig.cl(0).disconnect();
+    rig.ipads[0].client.reset();
+    rig.ipads[0].world.reset();
+    save::Loaded l = save::load(world_dir, size_t(1) << 30);
+    REQUIRE(l.world);
+    rig.ipads[0].world = std::move(l.world);
+    rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, storage);
+    return std::make_unique<save::Saver>(rig.ip(0), world_dir, 1, saved_by_hand());
+}
+
+void rejoin(Rig& rig) {
+    rig.connect(0);
+    REQUIRE(step_until([&] { rig.run(1); }, [&] { return rig.cl(0).joined(); }));
+}
+
+} // namespace
+
+TEST_CASE("faults: what an iPad writes after relaunching from its save, before it rejoins, reaches the node under the board's type numbers") {
+    TempDir dir;
+    Rig rig(0, Timing{60, 2, kNoSummaries});
+    std::string world_dir = dir.path + "/w", storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    auto saver = std::make_unique<save::Saver>(rig.ip(0), world_dir, 1, saved_by_hand());
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, ss::Note{1, 1});
+    rig.run(20);
+    REQUIRE(rig.node->get<ss::Note>(e)->size == 1);
+    saver->flush();
+    rig.cl(0).flush_storage();
+    saver.reset();
+    saver = relaunch(rig, world_dir, storage);
+    rig.ip(0).set(e, ss::Note{2, 1});
+    rig.ip(0).step();
+    rejoin(rig);
+    rig.run(20);
+    CHECK(rig.node->get<ss::Note>(e)->size == 2);
+    CHECK(rig.ip(0).get<ss::Note>(e)->size == 2);
+}
+
+TEST_CASE("faults: an iPad back from a crash lays the writes it still has queued over the node's newer copy, as the node applies them after it") {
+    TempDir dir;
+    Rig rig(0, Timing{60, 2, kNoSummaries});
+    std::string world_dir = dir.path + "/w", storage = dir.path + "/c";
+    rig.add(storage);
+    rig.run(6);
+    auto saver = std::make_unique<save::Saver>(rig.ip(0), world_dir, 1, saved_by_hand());
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, ss::Note{1, 1});
+    rig.run(20);
+    rig.cl(0).disconnect();
+    rig.ip(0).set(e, ss::Note{2, 1});
+    rig.ip(0).step();
+    saver->flush();
+    rig.cl(0).flush_storage();
+    copy_tree(world_dir, dir.path + "/w0");
+    copy_tree(storage, dir.path + "/c0");
+    rejoin(rig);
+    rig.ip(0).set(e, ss::Note{3, 1});
+    rig.run(20);
+    REQUIRE(rig.node->get<ss::Note>(e)->size == 3);
+    saver.reset();
+    saver = relaunch(rig, dir.path + "/w0", dir.path + "/c0");
+    REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 2);
+    rejoin(rig);
+    rig.run(20);
+    CHECK(rig.node->get<ss::Note>(e)->size == 2);
+    CHECK(rig.ip(0).get<ss::Note>(e)->size == 2);
+}
+
 TEST_CASE("visibility: a hidden element kept as the placement of an iPad's own element goes once that element moves out from under it") {
     Rig rig(1);
     Id a = rig.node->create();

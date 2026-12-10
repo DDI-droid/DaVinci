@@ -111,6 +111,8 @@ private:
         BucketSums owned;
         // Elements each applied batch wrote, until the device's saved world holds that batch.
         std::deque<std::pair<uint64_t, std::vector<Id>>> after_save;
+        // The highest seal applied from the device, which a restored iPad seals past.
+        uint64_t last_seal = 0;
         bool known = false;
     };
     struct Arrived {
