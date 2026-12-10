@@ -42,14 +42,23 @@ void open_window(xcb_connection_t* c, uint32_t colour) {
     xcb_flush(c);
 }
 
-// Prints each event; "brief" ends once the window has been made fullscreen.
+// Prints each event and repaints what is exposed; "brief" ends once the window has been made fullscreen.
 int run(xcb_connection_t* c, bool brief) {
-    while (xcb_generic_event_t* e = xcb_wait_for_event(c)) {
+    bool done = false;
+    while (!done) {
+        xcb_generic_event_t* e = xcb_wait_for_event(c);
+        if (!e) break;
         switch (e->response_type & kEventTypeMask) {
+        case XCB_EXPOSE: {
+            auto* ev = reinterpret_cast<xcb_expose_event_t*>(e);
+            xcb_clear_area(c, 0, ev->window, 0, 0, 0, 0);
+            xcb_flush(c);
+            break;
+        }
         case XCB_CONFIGURE_NOTIFY: {
             auto* ev = reinterpret_cast<xcb_configure_notify_event_t*>(e);
             say("configured %ux%u\n", ev->width, ev->height);
-            if (brief && ev->width > kInitialSide) return 0;
+            done = brief && ev->width > kInitialSide;
             break;
         }
         case XCB_KEY_PRESS:
@@ -88,7 +97,7 @@ int show(uint32_t colour, bool brief) {
 // The tree's own cookie gets in; a client without it is turned away, through the abstract socket too.
 int check_authority() {
     xcb_connection_t* own = open_connection();
-    say(own ? "connected\n" : "refused\n");
+    say(own ? "own connected\n" : "own refused\n");
     setenv("XAUTHORITY", kNoAuthority, 1);
     xcb_connection_t* stranger = open_connection();
     say(stranger ? "stranger connected\n" : "stranger refused\n");

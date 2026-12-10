@@ -203,8 +203,8 @@ struct Rig {
         return seen;
     }
 
+    // The oldest frame not yet looked at; frames that arrived while waiting for something else count.
     std::optional<display::ReceivedFrame> next_frame() {
-        frames.clear();
         if (!until([&] { return !frames.empty(); })) return std::nullopt;
         auto f = std::move(frames.front());
         frames.erase(frames.begin());
@@ -486,7 +486,7 @@ TEST_CASE("compositor: an X11 app runs through Xwayland, fills the output, and g
     bool coloured = false;
     for (auto deadline = Clock::now() + kWait; !coloured && Clock::now() < deadline;) {
         auto f = r.next_frame();
-        REQUIRE(f);
+        if (!f) break;
         coloured = (centre_pixel(*f) & kColourMask) == kColourValue;
     }
     CHECK_MESSAGE(coloured, r.output());
@@ -507,9 +507,8 @@ TEST_CASE("compositor: an X11 app runs through Xwayland, fills the output, and g
 TEST_CASE("compositor: only clients holding the tree's cookie reach its X display") {
     Rig r({"authority", kColour}, {}, DV_TEST_X11_CLIENT);
     REQUIRE(r.until_printed("stranger refused"));
-    std::string out = r.output();
-    CHECK(out.find("connected\n") == 0);
-    CHECK(out.find("stranger connected") == std::string::npos);
+    CHECK(r.printed("own connected"));
+    CHECK_FALSE(r.printed("stranger connected"));
 }
 
 TEST_CASE("compositor: with --outlives-app an X11 launcher's display ends when what it started ends") {
