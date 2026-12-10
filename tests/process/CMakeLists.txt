@@ -16,3 +16,16 @@ target_compile_definitions(dv_process_tests PRIVATE
   DV_PRELOAD_PROBE="$<TARGET_FILE:dv_preload_probe>"
   DV_PROCESS_LAUNCHER="$<TARGET_FILE:davinci-launch>")
 add_dependencies(dv_process_tests dv_process_probe dv_preload_probe davinci-launch)
+
+# Pads seen as games see them, through libudev and SDL; built where both are installed (the process CI job).
+find_package(PkgConfig)
+if(PkgConfig_FOUND)
+  pkg_check_modules(DV_SDL2 IMPORTED_TARGET sdl2)
+  pkg_check_modules(DV_LIBUDEV IMPORTED_TARGET libudev)
+endif()
+if(DV_SDL2_FOUND AND DV_LIBUDEV_FOUND)
+  add_executable(dv_pad_probe pad_probe.cpp)
+  target_link_libraries(dv_pad_probe PRIVATE PkgConfig::DV_SDL2 PkgConfig::DV_LIBUDEV dv_warnings)
+  target_compile_definitions(dv_process_tests PRIVATE DV_PAD_PROBE="$<TARGET_FILE:dv_pad_probe>")
+  add_dependencies(dv_process_tests dv_pad_probe)
+endif()

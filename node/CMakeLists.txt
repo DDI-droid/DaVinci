@@ -8,6 +8,7 @@ add_library(dv_process STATIC
   src/process/cgroup.cpp
   src/process/display.cpp
   src/process/launch.cpp
+  src/process/pad.cpp
   src/process/supervisor.cpp
 )
 target_include_directories(dv_process PUBLIC include)

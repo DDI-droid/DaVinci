@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -768,3 +769,92 @@ TEST_CASE("process: a plain fork of the node does not keep the delegated cgroup 
     ::kill(child, SIGKILL);
     ::waitpid(child, nullptr, 0);
 }
+
+TEST_CASE("process: a pad kind must be one the node knows") {
+    LaunchSpec s;
+    s.argv = {"true"};
+    s.pads = {"gamepad", "no-such-pad"};
+    CHECK(invalid(s) == "unknown pad kind no-such-pad");
+}
+
+#ifdef DV_PAD_PROBE
+namespace {
+
+// CI sets DV_REQUIRE_UHID, so there a missing /dev/uhid fails instead of skipping.
+bool has_uhid() {
+    if (::access(kUhidPath, R_OK | W_OK) == 0) return true;
+    REQUIRE_FALSE(std::getenv("DV_REQUIRE_UHID"));
+    MESSAGE("no usable /dev/uhid: pad tests skipped");
+    return false;
+}
+
+LaunchSpec pad_probe(Rig& r, const char* mode, std::vector<std::string> pads, const char* log) {
+    LaunchSpec s;
+    s.argv = {DV_PAD_PROBE, mode};
+    s.pads = std::move(pads);
+    s.log = r.log_path(log);
+    s.env = {"ASAN_OPTIONS=detect_leaks=0"};
+    return s;
+}
+
+std::vector<std::string> lines_with(const std::string& text, const std::string& prefix) {
+    std::vector<std::string> out;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.compare(0, prefix.size(), prefix) == 0) out.push_back(line.substr(prefix.size()));
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("process: a tree sees its own pads as joysticks, through libudev and SDL, and never another tree's") {
+    if (!has_uhid()) return;
+    Rig r;
+    auto other = pad_probe(r, "hold", {"gamepad", "gamepad"}, "other.log");
+    Handle held = r.launch(other);
+    REQUIRE(r.until([&] { return slurp(other.log).find("sdl ") != std::string::npos; }));
+    auto own = pad_probe(r, "list", {"gamepad"}, "own.log");
+    r.wait(r.launch(own), Event::Kind::Ended);
+    auto bare = pad_probe(r, "list", {}, "bare.log");
+    r.wait(r.launch(bare), Event::Kind::Ended);
+
+    std::string seen = slurp(own.log), theirs = slurp(other.log), none = slurp(bare.log);
+    CHECK_MESSAGE(lines_with(seen, "sdl ") == std::vector<std::string>{"1"}, seen);
+    CHECK_MESSAGE(lines_with(theirs, "sdl ") == std::vector<std::string>{"2"}, theirs);
+    CHECK_MESSAGE(lines_with(none, "sdl ") == std::vector<std::string>{"0"}, none);
+    CHECK(lines_with(none, "node ").empty());
+    CHECK(lines_with(none, "udev ").empty());
+    auto names = lines_with(seen, "sdl-name ");
+    REQUIRE(names.size() == 1);
+    CHECK(names[0].find("DaVinci") != std::string::npos);
+
+    auto own_nodes = lines_with(seen, "node ");
+    REQUIRE_FALSE(own_nodes.empty());
+    for (const auto& node : lines_with(theirs, "node ")) {
+        CHECK(std::find(own_nodes.begin(), own_nodes.end(), node) == own_nodes.end());
+    }
+    for (const auto& udev_node : lines_with(seen, "udev ")) {
+        std::string name = udev_node.substr(udev_node.rfind('/') + 1);
+        CHECK(std::find(own_nodes.begin(), own_nodes.end(), name) != own_nodes.end());
+    }
+    CHECK_FALSE(lines_with(seen, "udev ").empty());
+    REQUIRE(r.sup->stop(held));
+    r.wait(held, Event::Kind::Ended);
+}
+
+TEST_CASE("process: the state the node sends a pad reaches the app as joystick input") {
+    if (!has_uhid()) return;
+    Rig r;
+    auto s = pad_probe(r, "press", {"gamepad"}, "press.log");
+    Handle h = r.launch(s);
+    REQUIRE(r.until([&] { return slurp(s.log).find("ready\n") != std::string::npos; }));
+    GamepadState state;
+    state.buttons = 1;
+    REQUIRE(r.sup->pad(h, 0));
+    CHECK(r.sup->pad(h, 0)->send(state));
+    CHECK(r.wait(h, Event::Kind::Ended).status.code == 0);
+    CHECK_MESSAGE(slurp(s.log).find("pressed\n") != std::string::npos, slurp(s.log));
+    CHECK_FALSE(r.sup->pad(h, 0));
+}
+#endif
