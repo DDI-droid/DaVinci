@@ -11,8 +11,12 @@ public struct View {
 
 public struct Time {
     public uint2 step;        // the board step, low and high words
-    public float seconds;     // since the board's step 0
+    public float seconds_hi;  // since the board's step 0, split like positions
+    public float seconds_lo;
     public float step_rate;   // steps per second
+    public float pad0;
+    public float pad1;
+    public float pad2;
 };
 
 // An element's world placement and local bounds.

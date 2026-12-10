@@ -32,10 +32,12 @@ struct ViewData {
     Vec4 clip;
 };
 
+// Seconds since step 0 split like positions, so old boards keep sub-frame precision on the GPU.
 struct TimeData {
     uint32_t step_lo = 0, step_hi = 0;
-    float seconds = 0;
+    float seconds_hi = 0, seconds_lo = 0;
     float step_rate = 0;
+    float pad[3] = {};
 };
 
 struct ElementData {
@@ -48,11 +50,12 @@ struct ElementData {
     uint32_t id[4] = {};
 };
 
-static_assert(sizeof(ViewData) == 64 && sizeof(TimeData) == 16 && sizeof(ElementData) == 112);
+static_assert(sizeof(ViewData) == 64 && sizeof(TimeData) == 32 && sizeof(ElementData) == 112);
 
 // A target of width x height pixels; clip_y_down is the device's clip-space convention.
 ViewData view_data(const ViewParams& v, uint32_t width, uint32_t height, bool clip_y_down);
 TimeData time_data(World& w);
+TimeData time_data(uint64_t step, float step_rate);
 ElementData element_data(Id id, const WorldPlacement& at, const Bounds& local);
 
 } // namespace dv::render

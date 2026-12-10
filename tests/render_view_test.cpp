@@ -73,3 +73,19 @@ TEST_CASE("render view: a split position keeps its precision far from the origin
     CHECK(double(s.hi.x) + double(s.lo.x) == far.x);
     CHECK(double(s.hi.y) + double(s.lo.y) == far.y);
 }
+
+TEST_CASE("render view: time since step 0 is split like positions, so a board running for weeks keeps sub-millisecond steps") {
+    constexpr float kRate = 60;
+    constexpr double kMillisecond = 1e-3;
+    for (uint64_t step : {uint64_t(0), uint64_t(36) * 3600 * 60, uint64_t(21) * 24 * 3600 * 60 + 1}) {
+        TimeData t = time_data(step, kRate);
+        double exact = double(step) / kRate;
+        INFO(step);
+        CHECK(std::abs(double(t.seconds_hi) + double(t.seconds_lo) - exact) < kMillisecond);
+        CHECK((uint64_t(t.step_hi) << 32 | t.step_lo) == step);
+    }
+    TimeData next = time_data(uint64_t(21) * 24 * 3600 * 60 + 2, kRate);
+    TimeData now = time_data(uint64_t(21) * 24 * 3600 * 60 + 1, kRate);
+    double step_seconds = (double(next.seconds_hi) - double(now.seconds_hi)) + (double(next.seconds_lo) - double(now.seconds_lo));
+    CHECK(std::abs(step_seconds - 1.0 / kRate) < kMillisecond);
+}

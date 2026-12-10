@@ -35,11 +35,13 @@ ViewData view_data(const ViewParams& v, uint32_t width, uint32_t height, bool cl
     };
 }
 
-TimeData time_data(World& w) {
-    uint64_t step = w.board_step();
-    float rate = steps_per_second(w);
-    return {uint32_t(step), uint32_t(step >> 32), float(double(step) / rate), rate};
+TimeData time_data(uint64_t step, float step_rate) {
+    double seconds = double(step) / step_rate;
+    float hi = float(seconds);
+    return {uint32_t(step), uint32_t(step >> 32), hi, float(seconds - hi), step_rate, {}};
 }
+
+TimeData time_data(World& w) { return time_data(w.board_step(), steps_per_second(w)); }
 
 ElementData element_data(Id id, const WorldPlacement& at, const Bounds& local) {
     Split p = split(at.pos);
