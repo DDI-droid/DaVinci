@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -86,6 +87,22 @@ bool attached(const std::string& board) {
     return false;
 }
 
+// The agent process's pid, as --status gives it; 0 when it gives none.
+pid_t agent_pid(const std::string& board) {
+    std::string out = clang(board, "--status").output;
+    size_t at = out.find(", pid ");
+    return at == std::string::npos ? 0 : pid_t(std::atoi(out.c_str() + at + 6));
+}
+
+// Gone, or a zombie waiting for whoever adopted it to reap it.
+bool ended(pid_t pid) {
+    std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+    if (!stat) return true;
+    std::string all((std::istreambuf_iterator<char>(stat)), {});
+    size_t paren = all.rfind(')');
+    return paren != std::string::npos && paren + 2 < all.size() && all[paren + 2] == 'Z';
+}
+
 std::string read_file(const std::string& path) {
     std::ifstream in(path);
     return std::string(std::istreambuf_iterator<char>(in), {});
@@ -145,4 +162,20 @@ TEST_CASE("node: where the board's world cannot be placed for an agent process, 
     int status = node.stop();
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("node: an agent process never outlives its node, even one killed without a chance to stop it") {
+    ScratchDir dir;
+    std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log);
+    REQUIRE_MESSAGE(attached(board), log);
+    pid_t agent = agent_pid(board);
+    REQUIRE(agent > 0);
+    CHECK_FALSE(ended(agent));
+    kill(node.pid, SIGKILL);
+    waitpid(node.pid, nullptr, 0);
+    node.pid = 0;
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!ended(agent) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(ended(agent));
 }

@@ -740,3 +740,31 @@ TEST_CASE("agent process: a once-action that crashes the process fails its snipp
     CHECK(b.host->session().disabled.empty());
     REQUIRE(b.attach());
 }
+
+TEST_CASE("agent process: the running one dying while a successor loads hands over to the successor, which attaches") {
+    Board b;
+    b.host->start();
+    REQUIRE(b.attach());
+    std::string flag = "/tmp/dv-agent-slow-reload-" + std::to_string(getpid());
+    std::remove(flag.c_str());
+    // Loads at once the first time; a fresh process loading it after the flag exists takes two seconds.
+    std::string slow = "#include <cstdio>\n#include <unistd.h>\nint slow_reload = [] { if (std::FILE* f = std::fopen(\"" + flag +
+                       "\", \"r\")) { std::fclose(f); usleep(2000000); } return 0; }();\n";
+    REQUIRE(b.compile(slow).ok);
+    std::FILE* f = std::fopen(flag.c_str(), "w");
+    REQUIRE(f);
+    std::fclose(f);
+    pid_t first = b.host->pid();
+    b.host->retire();
+    REQUIRE(b.step_until([&] { return b.host->starts() == 2; }));
+    kill(first, SIGKILL);
+    bool attached = b.step_until([&] { return b.host->attached() && b.host->pid() != first; });
+    std::remove(flag.c_str());
+    REQUIRE(attached);
+    REQUIRE(b.crashes.size() == 1);
+    CHECK_FALSE(b.crashes[0].successor);
+    CHECK_FALSE(b.host->retiring());
+    CHECK(b.host->starts() == 2);
+    CHECK(b.host->session().snippets == std::vector<std::string>{slow});
+    CHECK(b.host->session().disabled.empty());
+}
