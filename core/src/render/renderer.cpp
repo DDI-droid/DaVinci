@@ -200,19 +200,29 @@ uint64_t Renderer::upload(std::span<const std::byte> bytes) {
     return at;
 }
 
-void Renderer::flush_uploads() {
-    if (staged_.empty()) return;
+bool Renderer::flush_uploads() {
+    if (staged_.empty()) return true;
     if (staged_.size() > upload_capacity_) {
         if (upload_buffer_) d_.destroy(upload_buffer_);
         upload_capacity_ = std::max<uint64_t>(kInitialUpload, std::bit_ceil(staged_.size()));
         upload_buffer_ = d_.create_buffer({upload_capacity_, kUseUniform | kUseStorage | kUseUpload});
+        if (!upload_buffer_) {
+            upload_capacity_ = 0;
+            return false;
+        }
     }
     d_.write_buffer(upload_buffer_, 0, staged_);
+    return true;
 }
 
+// A cached handle, made on first use; nothing is cached when the device cannot make it.
 DeviceHandle Renderer::kept(std::map<std::string, Kept>& in, const std::string& key, const std::function<DeviceHandle()>& make) {
     auto it = in.find(key);
-    if (it == in.end()) it = in.emplace(key, Kept{make(), 0}).first;
+    if (it == in.end()) {
+        DeviceHandle h = make();
+        if (!h) return kNoHandle;
+        it = in.emplace(key, Kept{h, 0}).first;
+    }
     it->second.used = rendering_;
     return it->second.handle;
 }
@@ -251,6 +261,7 @@ DeviceHandle Renderer::pooled(const Pooled& want) {
     }
     Pooled made = want;
     made.handle = want.is_texture ? d_.create_texture(want.texture) : d_.create_buffer(want.buffer);
+    if (!made.handle) return kNoHandle;
     made.busy = true;
     pool_.push_back(made);
     return made.handle;
@@ -258,13 +269,13 @@ DeviceHandle Renderer::pooled(const Pooled& want) {
 
 DeviceHandle Renderer::zeroed_buffer(const BufferInfo& info) {
     DeviceHandle h = d_.create_buffer(info);
-    d_.write_buffer(h, 0, std::vector<std::byte>(info.bytes));
+    if (h) d_.zero_buffer(h);
     return h;
 }
 
 DeviceHandle Renderer::zeroed_texture(const TextureInfo& info) {
     DeviceHandle h = d_.create_texture(info);
-    d_.write_texture(h, std::vector<std::byte>(size_t(info.width) * info.height * bytes_per_pixel(info.format)));
+    if (h) d_.write_texture(h, std::vector<std::byte>(size_t(info.width) * info.height * bytes_per_pixel(info.format)));
     return h;
 }
 
@@ -299,7 +310,12 @@ bool Renderer::bind_payload(Prepared& p, uint32_t index, const Resource& r, uint
             error = "payload view " + r.world.view + " does not make a " + (r.kind == Kind::Texture ? "texture" : "buffer");
             return false;
         }
-        it = payload_data_.emplace(key, upload_payload(gpu, usage)).first;
+        PayloadGpu made = upload_payload(gpu, usage);
+        if (!made.kept.handle) {
+            error = "the device could not hold the payload " + r.world.type + "." + r.world.field;
+            return false;
+        }
+        it = payload_data_.emplace(key, made).first;
     }
     it->second.kept.used = rendering_;
     Bound& b = p.bound[index];
@@ -315,8 +331,9 @@ Renderer::PayloadGpu Renderer::upload_payload(const GpuData& gpu, uint32_t usage
     PayloadGpu out;
     out.format = gpu.format;
     if (gpu.kind == Kind::Texture) {
+        if (gpu.width > d_.limits().texture_size || gpu.height > d_.limits().texture_size) return out;
         out.kept.handle = d_.create_texture({gpu.width, gpu.height, gpu.format, usage | kUseSampled});
-        d_.write_texture(out.kept.handle, gpu.bytes);
+        if (out.kept.handle) d_.write_texture(out.kept.handle, gpu.bytes);
         out.width = gpu.width;
         out.height = gpu.height;
         return out;
@@ -324,7 +341,7 @@ Renderer::PayloadGpu Renderer::upload_payload(const GpuData& gpu, uint32_t usage
     std::vector<std::byte> bytes = padded(gpu.bytes.data(), gpu.bytes.size());
     out.size = bytes.size();
     out.kept.handle = d_.create_buffer({bytes.size(), usage | kUseStorage | kUseUpload});
-    d_.write_buffer(out.kept.handle, 0, bytes);
+    if (out.kept.handle) d_.write_buffer(out.kept.handle, 0, bytes);
     return out;
 }
 
@@ -385,6 +402,7 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
         }
     }
     p.bound.assign(d.resources.size(), Bound{});
+    uint64_t total = 0;
     for (uint32_t i = 0; i < d.resources.size(); ++i) {
         const Resource& r = d.resources[i];
         Bound& b = p.bound[i];
@@ -397,6 +415,7 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
             if (!bind_world(p, i, r, usage[i], error)) return false;
             continue;
         }
+        if (!fits(p, i, total, error)) return false;
         std::string key = hex(p.hash) + "/" + r.name;
         if (r.kind == Kind::Sampler) {
             b.handle = kept(samplers_, std::to_string(int(r.filter)) + "/" + std::to_string(int(r.address)),
@@ -419,6 +438,37 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
             b.handle = r.origin == Origin::Persistent ? kept(persistent_, persistent_key(p.id, p.hash, r.name), [&] { return zeroed_buffer(info); })
                                                       : pooled({info, {}, false});
         }
+        if (!b.handle) {
+            error = "the device could not make '" + r.name + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether a resource the description makes fits this device, and all of them the memory one description may take.
+bool Renderer::fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const {
+    const Resource& r = p.d->resources[index];
+    const Bound& b = p.bound[index];
+    Limits limits = d_.limits();
+    uint64_t bytes = 0;
+    if (r.kind == Kind::Texture) {
+        if (b.width > limits.texture_size || b.height > limits.texture_size) {
+            error = "texture '" + r.name + "' is larger than this device's " + std::to_string(limits.texture_size) + " pixels";
+            return false;
+        }
+        bytes = uint64_t(b.width) * b.height * bytes_per_pixel(r.format);
+    } else if (r.kind == Kind::Buffer) {
+        bytes = r.origin == Origin::Constant ? r.data.size() : r.bytes + r.per_instance;
+        if (bytes > limits.buffer_bytes) {
+            error = "buffer '" + r.name + "' is larger than this device's buffers";
+            return false;
+        }
+    }
+    total += bytes;
+    if (total > kMaxDescriptionBytes) {
+        error = "the description needs more than " + std::to_string(kMaxDescriptionBytes >> 20) + " MB of GPU memory";
+        return false;
     }
     return true;
 }
@@ -575,10 +625,13 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
         }
         ready.push_back(std::move(p));
     }
-    flush_uploads();
+    if (!flush_uploads()) {
+        result.failed = "the device could not make the upload buffer";
+        ready.clear();
+    }
     if (options.clear) clear_target(target, width, height);
     for (const Prepared& p : ready) record(p, width, height);
-    d_.submit();
+    if (!d_.submit(&result.failed)) ready.clear();
     result.drawn = uint32_t(ready.size());
 
     for (Pooled& p : pool_) p.busy = false;

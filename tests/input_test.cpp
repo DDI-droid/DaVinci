@@ -32,6 +32,7 @@ using namespace input_rig;
 // A device that draws nothing: the tests need only the renderer's drawing order.
 struct NoDevice : render::Device {
     uint32_t features() const override { return 0; }
+    render::Limits limits() const override { return {}; }
     render::Code code() const override { return render::Code::Spirv; }
     bool clip_y_down() const override { return true; }
     uint64_t binding_alignment() const override { return 1; }
@@ -41,11 +42,12 @@ struct NoDevice : render::Device {
     render::DeviceHandle create_pipeline(const render::PipelineInfo&, std::string*) override { return render::kNoHandle; }
     void destroy(render::DeviceHandle) override {}
     void write_buffer(render::DeviceHandle, uint64_t, std::span<const std::byte>) override {}
+    void zero_buffer(render::DeviceHandle) override {}
     void write_texture(render::DeviceHandle, std::span<const std::byte>) override {}
     void begin_render_pass(const render::RenderPassInfo&) override {}
     void end_render_pass() override {}
     void execute(const render::Call&) override {}
-    void submit() override {}
+    bool submit(std::string*) override { return true; }
     bool read_texture(render::DeviceHandle, std::vector<std::byte>&) override { return false; }
     bool read_buffer(render::DeviceHandle, uint64_t, uint64_t, std::vector<std::byte>&) override { return false; }
 };

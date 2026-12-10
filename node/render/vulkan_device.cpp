@@ -19,6 +19,8 @@ constexpr uint32_t kDescriptorsPerType = 1024;
 constexpr uint64_t kMinBindingAlignment = 16;
 constexpr uint32_t kIndirectDrawStride = sizeof(VkDrawIndirectCommand);
 constexpr uint32_t kIndirectIndexedStride = sizeof(VkDrawIndexedIndirectCommand);
+constexpr VkImageUsageFlags kViewUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 
 VkFormat vk_format(Format f) {
     switch (f) {
@@ -153,6 +155,10 @@ struct VulkanDevice::Impl {
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     VkPhysicalDeviceDriverProperties driver{};
+    Limits limits;
+    bool lost = false;
+    // The first thing that failed since the last submit, which that submit reports.
+    std::string failure;
     std::vector<Object> objects{Object{}};
     std::vector<DeviceHandle> free_handles;
     std::vector<VkDescriptorPool> pools;
@@ -181,8 +187,10 @@ struct VulkanDevice::Impl {
     void transition_all(std::span<const Use> uses, bool compute);
     VkDescriptorSet allocate_set(VkDescriptorSetLayout layout);
     VkDescriptorPool make_pool();
-    void bind(const Call& call, Object& pipe);
-    void finish();
+    void fail(std::string why);
+    bool usable(DeviceHandle h, ObjectKind kind) const;
+    bool bind(const Call& call, Object& pipe);
+    bool finish(std::string* error);
 };
 
 namespace {
@@ -316,9 +324,15 @@ bool VulkanDevice::Impl::pick_device(const std::string& name, std::string* error
     vkGetPhysicalDeviceProperties(physical, &props);
     vkGetPhysicalDeviceMemoryProperties(physical, &memory);
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    VkPhysicalDeviceVulkan13Properties p13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
     driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+    driver.pNext = &p13;
     p2.pNext = &driver;
     vkGetPhysicalDeviceProperties2(physical, &p2);
+    driver.pNext = nullptr;
+    const VkPhysicalDeviceLimits& l = props.limits;
+    limits = {l.maxImageDimension2D, p13.maxBufferSize, l.maxUniformBufferRange, l.maxStorageBufferRange,
+              {l.maxComputeWorkGroupCount[0], l.maxComputeWorkGroupCount[1], l.maxComputeWorkGroupCount[2]}};
     return true;
 }
 
@@ -498,27 +512,46 @@ VkDescriptorPool VulkanDevice::Impl::make_pool() {
     info.poolSizeCount = uint32_t(std::size(sizes));
     info.pPoolSizes = sizes;
     VkDescriptorPool p = VK_NULL_HANDLE;
-    vkCreateDescriptorPool(device, &info, nullptr, &p);
+    if (vkCreateDescriptorPool(device, &info, nullptr, &p) != VK_SUCCESS) return VK_NULL_HANDLE;
     return p;
 }
 
+// A set from the pools in use, then from a new pool; none when even a new pool cannot hold it.
 VkDescriptorSet VulkanDevice::Impl::allocate_set(VkDescriptorSetLayout layout) {
     for (;; ++pool_at) {
-        if (pool_at == pools.size()) pools.push_back(make_pool());
+        bool fresh = pool_at == pools.size();
+        if (fresh) {
+            VkDescriptorPool p = make_pool();
+            if (!p) return VK_NULL_HANDLE;
+            pools.push_back(p);
+        }
         VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         info.descriptorPool = pools[pool_at];
         info.descriptorSetCount = 1;
         info.pSetLayouts = &layout;
         VkDescriptorSet set = VK_NULL_HANDLE;
         if (vkAllocateDescriptorSets(device, &info, &set) == VK_SUCCESS) return set;
+        if (fresh) return VK_NULL_HANDLE;
     }
 }
 
-void VulkanDevice::Impl::bind(const Call& call, Object& pipe) {
-    vkCmdBindPipeline(cmd, pipe.bind_point, pipe.pipeline);
-    if (pipe.sets.empty()) return;
+void VulkanDevice::Impl::fail(std::string why) {
+    if (failure.empty()) failure = std::move(why);
+}
+
+bool VulkanDevice::Impl::usable(DeviceHandle h, ObjectKind kind) const { return h != kNoHandle && h < objects.size() && objects[h].kind == kind; }
+
+bool VulkanDevice::Impl::bind(const Call& call, Object& pipe) {
     std::vector<VkDescriptorSet> sets;
-    for (VkDescriptorSetLayout l : pipe.sets) sets.push_back(allocate_set(l));
+    for (VkDescriptorSetLayout l : pipe.sets) {
+        sets.push_back(allocate_set(l));
+        if (!sets.back()) {
+            fail("descriptor sets ran out");
+            return false;
+        }
+    }
+    vkCmdBindPipeline(cmd, pipe.bind_point, pipe.pipeline);
+    if (pipe.sets.empty()) return true;
     std::vector<VkWriteDescriptorSet> writes;
     std::vector<VkDescriptorBufferInfo> buffers(call.bindings.size());
     std::vector<VkDescriptorImageInfo> images(call.bindings.size());
@@ -545,28 +578,37 @@ void VulkanDevice::Impl::bind(const Call& call, Object& pipe) {
     }
     vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
     vkCmdBindDescriptorSets(cmd, pipe.bind_point, pipe.layout, 0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+    return true;
 }
 
-void VulkanDevice::Impl::finish() {
-    if (!recording) return;
-    vkEndCommandBuffer(cmd);
-    VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    info.commandBufferCount = 1;
-    info.pCommandBuffers = &cmd;
-    VkResult r = vkQueueSubmit(queue, 1, &info, fence);
-    DV_CHECK(r == VK_SUCCESS, "vkQueueSubmit failed (%d)", int(r));
-    r = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
-    DV_CHECK(r == VK_SUCCESS, "vkWaitForFences failed (%d)", int(r));
-    vkResetFences(device, 1, &fence);
-    vkResetCommandPool(device, commands, 0);
-    for (VkDescriptorPool p : pools) vkResetDescriptorPool(device, p, 0);
-    pool_at = 0;
-    for (Object& o : staging) release(o);
-    for (Object& o : dying) release(o);
-    staging.clear();
-    dying.clear();
-    recording = false;
-    ++epoch;
+// Submits and waits; a lost device fails this and every later submit, and nothing stops the node.
+bool VulkanDevice::Impl::finish(std::string* error) {
+    if (recording) {
+        vkEndCommandBuffer(cmd);
+        VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        info.commandBufferCount = 1;
+        info.pCommandBuffers = &cmd;
+        VkResult r = lost ? VK_ERROR_DEVICE_LOST : vkQueueSubmit(queue, 1, &info, fence);
+        if (r == VK_SUCCESS) r = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (r == VK_SUCCESS) vkResetFences(device, 1, &fence);
+        else fail(vk_error(lost ? "the device was lost before; submitting" : "submitting", r));
+        if (r == VK_ERROR_DEVICE_LOST) lost = true;
+        vkResetCommandPool(device, commands, 0);
+        for (VkDescriptorPool p : pools) vkResetDescriptorPool(device, p, 0);
+        pool_at = 0;
+        for (Object& o : staging) release(o);
+        for (Object& o : dying) release(o);
+        staging.clear();
+        dying.clear();
+        recording = false;
+        ++epoch;
+    } else if (lost) {
+        fail("the device was lost");
+    }
+    bool ok = failure.empty();
+    if (error && !ok) *error = failure;
+    failure.clear();
+    return ok;
 }
 
 VulkanDevice::VulkanDevice(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -591,6 +633,8 @@ std::string VulkanDevice::first_validation_error() const {
     std::lock_guard<std::mutex> g(impl_->error_mu);
     return impl_->first_error;
 }
+
+Limits VulkanDevice::limits() const { return impl_->limits; }
 
 uint32_t VulkanDevice::features() const { return kFeatureCompute | kFeatureIndirect | kFeatureDepth | kFeatureFloat32Targets | kFeaturePersistent; }
 
@@ -639,12 +683,17 @@ DeviceHandle VulkanDevice::create_texture(const TextureInfo& info) {
         return kNoHandle;
     }
     vkBindImageMemory(m.device, o.image, o.memory, 0);
+    // Only shaders and attachments see a texture through a view; a texture only copied to and from has none.
+    if (!(usage & kViewUsage)) return m.add(std::move(o));
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = o.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = ii.format;
     vi.subresourceRange = {o.aspect, 0, 1, 0, 1};
-    vkCreateImageView(m.device, &vi, nullptr, &o.view);
+    if (vkCreateImageView(m.device, &vi, nullptr, &o.view) != VK_SUCCESS) {
+        m.release(o);
+        return kNoHandle;
+    }
     return m.add(std::move(o));
 }
 
@@ -785,12 +834,14 @@ void VulkanDevice::destroy(DeviceHandle h) {
 
 void VulkanDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) {
     Impl& m = *impl_;
+    if (!m.usable(buffer, ObjectKind::Buffer) || offset + bytes.size() > m.at(buffer).bytes) return m.fail("a write outside any buffer");
     Object& o = m.at(buffer);
     if (o.mapped && !(m.recording && o.used_in == m.epoch)) {
         std::memcpy(static_cast<std::byte*>(o.mapped) + offset, bytes.data(), bytes.size());
         return;
     }
     Object stage = m.make_buffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    if (!stage.buffer) return m.fail("no memory to stage a buffer write");
     std::memcpy(stage.mapped, bytes.data(), bytes.size());
     m.begin();
     m.transition(o, kTransferWrite);
@@ -799,10 +850,22 @@ void VulkanDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<
     m.staging.push_back(std::move(stage));
 }
 
+void VulkanDevice::zero_buffer(DeviceHandle buffer) {
+    Impl& m = *impl_;
+    if (!m.usable(buffer, ObjectKind::Buffer)) return m.fail("zeroing a buffer that does not exist");
+    Object& o = m.at(buffer);
+    m.begin();
+    m.transition(o, kTransferWrite);
+    vkCmdFillBuffer(m.cmd, o.buffer, 0, VK_WHOLE_SIZE, 0);
+}
+
 void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte> pixels) {
     Impl& m = *impl_;
+    if (!m.usable(texture, ObjectKind::Texture)) return m.fail("a write to a texture that does not exist");
     Object& o = m.at(texture);
+    if (pixels.size() != uint64_t(o.texture.width) * o.texture.height * bytes_per_pixel(o.texture.format)) return m.fail("a texture write of the wrong size");
     Object stage = m.make_buffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    if (!stage.buffer) return m.fail("no memory to stage a texture write");
     std::memcpy(stage.mapped, pixels.data(), pixels.size());
     m.begin();
     m.transition(o, kTransferWrite);
@@ -816,6 +879,9 @@ void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte
 void VulkanDevice::begin_render_pass(const RenderPassInfo& info) {
     Impl& m = *impl_;
     m.begin();
+    for (const Target& t : info.colors)
+        if (!m.usable(t.texture, ObjectKind::Texture)) m.fail("a render pass draws into a texture that does not exist");
+    if (info.depth.texture && !m.usable(info.depth.texture, ObjectKind::Texture)) m.fail("a render pass has a depth texture that does not exist");
     m.transition_all(info.uses, false);
     std::vector<VkRenderingAttachmentInfo> colors;
     for (const Target& t : info.colors) {
@@ -853,9 +919,13 @@ void VulkanDevice::end_render_pass() { vkCmdEndRendering(impl_->cmd); }
 void VulkanDevice::execute(const Call& call) {
     Impl& m = *impl_;
     m.begin();
+    if (!m.usable(call.pipeline, ObjectKind::Pipeline)) return m.fail("a call has no pipeline");
+    for (const Use& u : call.uses)
+        if (u.resource == kNoHandle || u.resource >= m.objects.size() || m.objects[u.resource].kind == ObjectKind::Free)
+            return m.fail("a call uses a resource that does not exist");
     Object& pipe = m.at(call.pipeline);
     if (call.action == Action::Dispatch) m.transition_all(call.uses, true);
-    m.bind(call, pipe);
+    if (!m.bind(call, pipe)) return;
     VkBuffer indirect = call.indirect ? m.at(call.indirect).buffer : VK_NULL_HANDLE;
     switch (call.action) {
     case Action::Draw:
@@ -874,14 +944,15 @@ void VulkanDevice::execute(const Call& call) {
     }
 }
 
-void VulkanDevice::submit() { impl_->finish(); }
+bool VulkanDevice::submit(std::string* error) { return impl_->finish(error); }
 
 bool VulkanDevice::read_texture(DeviceHandle texture, std::vector<std::byte>& out) {
     Impl& m = *impl_;
+    if (!m.usable(texture, ObjectKind::Texture)) return false;
     Object& o = m.at(texture);
-    if (o.kind != ObjectKind::Texture) return false;
     uint64_t bytes = uint64_t(o.texture.width) * o.texture.height * bytes_per_pixel(o.texture.format);
     Object stage = m.make_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+    if (!stage.buffer) return false;
     m.begin();
     m.transition(o, kTransferRead);
     VkBufferImageCopy copy{};
@@ -890,29 +961,34 @@ bool VulkanDevice::read_texture(DeviceHandle texture, std::vector<std::byte>& ou
     m.transition(stage, kTransferWrite);
     vkCmdCopyImageToBuffer(m.cmd, o.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stage.buffer, 1, &copy);
     m.transition(stage, {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
-    m.finish();
-    out.resize(bytes);
-    std::memcpy(out.data(), stage.mapped, bytes);
+    bool ok = m.finish(nullptr);
+    if (ok) {
+        out.resize(bytes);
+        std::memcpy(out.data(), stage.mapped, bytes);
+    }
     m.release(stage);
-    return true;
+    return ok;
 }
 
 bool VulkanDevice::read_buffer(DeviceHandle buffer, uint64_t offset, uint64_t size, std::vector<std::byte>& out) {
     Impl& m = *impl_;
+    if (!m.usable(buffer, ObjectKind::Buffer) || offset + size > m.at(buffer).bytes) return false;
     Object& o = m.at(buffer);
-    if (o.kind != ObjectKind::Buffer || offset + size > o.bytes) return false;
     Object stage = m.make_buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+    if (!stage.buffer) return false;
     m.begin();
     m.transition(o, kTransferRead);
     m.transition(stage, kTransferWrite);
     VkBufferCopy copy{offset, 0, size};
     vkCmdCopyBuffer(m.cmd, o.buffer, stage.buffer, 1, &copy);
     m.transition(stage, {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED});
-    m.finish();
-    out.resize(size);
-    std::memcpy(out.data(), stage.mapped, size);
+    bool ok = m.finish(nullptr);
+    if (ok) {
+        out.resize(size);
+        std::memcpy(out.data(), stage.mapped, size);
+    }
     m.release(stage);
-    return true;
+    return ok;
 }
 
 } // namespace dv::render

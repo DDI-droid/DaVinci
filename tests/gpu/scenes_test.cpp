@@ -9,6 +9,7 @@
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/render/renderer.hpp"
+#include "gpu/faulty_device.hpp"
 #include "gpu/gpu_device.hpp"
 #include "test_world.hpp"
 
@@ -490,5 +491,105 @@ TEST_CASE("scene: shaders keep IEEE floats, NaN and infinity included, as with f
     CHECK(got.x == 1);
     CHECK(got.y == 1);
     d->destroy(target);
+    check_clean();
+}
+
+namespace {
+
+// The fill description with one more resource of its own, which it never binds.
+Description with_scratch(Scene& s, Resource scratch) {
+    Description d = fill(s.shader, world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint"));
+    d.resources.push_back(std::move(scratch));
+    return d;
+}
+
+Resource scratch_buffer(uint64_t bytes) {
+    Resource r;
+    r.name = "scratch";
+    r.bytes = bytes;
+    return r;
+}
+
+} // namespace
+
+TEST_CASE("scene: a resource the device cannot make refuses its element by name, and the others are drawn") {
+    Device* d = scene_device();
+    if (!d) return;
+    constexpr uint64_t kRefused = 4096;
+    gputest::FaultyDevice faulty(*d);
+    faulty.refuse_buffer_bytes = kRefused;
+    Scene s;
+    Id refused = s.square({40, 40, 0}, 8, kBlue, 0, put(*s.w, with_scratch(s, scratch_buffer(kRefused))));
+    s.square({16, 16, 0}, 8, kBlue);
+    s.w->step();
+    RenderResult result;
+    Image img = draw(s, faulty, unit_view(), "a-resource-the-device-cannot-make-refuse-1", &result);
+    CHECK(result.drawn == 1);
+    REQUIRE(result.refused.size() == 1);
+    CHECK(result.refused[0].element == refused);
+    CHECK(result.refused[0].reason == "the device could not make 'scratch'");
+    check_pixel(img, 16, 16, kBlue);
+    check_pixel(img, 40, 40, kClear);
+    check_clean();
+}
+
+TEST_CASE("scene: a texture larger than the device makes, or more memory than a description may take, is refused before anything is made") {
+    Device* d = scene_device();
+    if (!d) return;
+    constexpr uint32_t kSmallTextures = kSize / 2;
+    gputest::FaultyDevice faulty(*d);
+    faulty.limits_.texture_size = kSmallTextures;
+    Scene s;
+    Resource texture;
+    texture.name = "scratch";
+    texture.kind = Kind::Texture;
+    Id wide = s.square({16, 16, 0}, 8, kBlue, 0, put(*s.w, with_scratch(s, texture)));
+    Id greedy = s.square({40, 40, 0}, 8, kBlue, 0, put(*s.w, with_scratch(s, scratch_buffer(kMaxDescriptionBytes + 1))));
+    s.w->step();
+    RenderResult result;
+    draw(s, faulty, unit_view(), "a-texture-larger-than-the-device-makes-o-1", &result);
+    CHECK(result.drawn == 0);
+    REQUIRE(result.refused.size() == 2);
+    for (const Refusal& r : result.refused) {
+        if (r.element == wide) CHECK(r.reason == "texture 'scratch' is larger than this device's " + std::to_string(kSmallTextures) + " pixels");
+        if (r.element == greedy) CHECK(r.reason == "the description needs more than 512 MB of GPU memory");
+    }
+    check_clean();
+}
+
+TEST_CASE("scene: a rendering the device fails is reported, not fatal, and the next one draws") {
+    Device* d = scene_device();
+    if (!d) return;
+    gputest::FaultyDevice faulty(*d);
+    Scene s;
+    s.square({16, 16, 0}, 8, kBlue);
+    s.w->step();
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    Renderer r(*s.w, faulty);
+    faulty.fail_next_submit = true;
+    RenderResult failed = r.render(unit_view(), target, kSize, kSize);
+    CHECK(failed.failed == "the device was lost (simulated)");
+    CHECK(failed.drawn == 0);
+    RenderResult next = r.render(unit_view(), target, kSize, kSize);
+    CHECK(next.failed.empty());
+    CHECK(next.drawn == 1);
+    d->destroy(target);
+    check_clean();
+}
+
+TEST_CASE("scene: a persistent texture no pass uses is made without a view, which validation would refuse") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    Resource kept;
+    kept.name = "scratch";
+    kept.kind = Kind::Texture;
+    kept.origin = Origin::Persistent;
+    s.square({16, 16, 0}, 8, kBlue, 0, put(*s.w, with_scratch(s, kept)));
+    s.w->step();
+    RenderResult result;
+    Image img = draw(s, *d, unit_view(), "a-persistent-texture-no-pass-uses-is-mad-1", &result);
+    CHECK(result.drawn == 1);
+    check_pixel(img, 16, 16, kBlue);
     check_clean();
 }

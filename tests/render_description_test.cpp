@@ -218,3 +218,23 @@ TEST_CASE("render description: a huge declared count is refused before anything 
     CHECK_FALSE(decode(w.buf(), &error));
     CHECK(error == "truncated or malformed description");
 }
+
+TEST_CASE("render description: a texture sized in pixels is a whole number of them, at least one") {
+    for (float bad : {0.5f, 0.f, 2.5f}) {
+        Description d = element_quad();
+        Resource scratch;
+        scratch.name = "scratch";
+        scratch.kind = Kind::Texture;
+        scratch.extent = {false, bad, 8};
+        d.resources.push_back(scratch);
+        INFO(bad);
+        CHECK(!validate(d).empty());
+    }
+    Description d = element_quad();
+    Resource scratch;
+    scratch.name = "scratch";
+    scratch.kind = Kind::Texture;
+    scratch.extent = {false, 1, 8};
+    d.resources.push_back(scratch);
+    CHECK(validate(d).empty());
+}

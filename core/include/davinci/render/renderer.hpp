@@ -14,6 +14,8 @@ namespace dv::render {
 
 // Renderings an unused cached resource survives before it is freed.
 constexpr uint64_t kKeepRenderings = 120;
+// The most GPU memory one description's own resources may take.
+constexpr uint64_t kMaxDescriptionBytes = uint64_t(512) << 20;
 
 struct RenderOptions {
     bool clear = true;
@@ -29,6 +31,8 @@ struct Refusal {
 struct RenderResult {
     uint32_t drawn = 0;
     std::vector<Refusal> refused;
+    // Why the device failed the whole rendering; empty when it did not.
+    std::string failed;
 };
 
 // Board order: lower layers first, then lower order keys, then elements in the order they were made.
@@ -93,6 +97,7 @@ private:
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     bool bind_payload(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     PayloadGpu upload_payload(const GpuData& gpu, uint32_t usage);
+    bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
     bool make_pipelines(Prepared& p, std::string& error);
     void record(const Prepared& p, uint32_t width, uint32_t height);
     DeviceHandle pooled(const Pooled& want);
@@ -103,7 +108,7 @@ private:
     void sweep_payloads();
     void clear_target(DeviceHandle target, uint32_t width, uint32_t height);
     uint64_t upload(std::span<const std::byte> bytes);
-    void flush_uploads();
+    bool flush_uploads();
 
     World& w_;
     Device& d_;

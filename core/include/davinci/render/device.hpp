@@ -98,17 +98,28 @@ struct Call {
     std::vector<Use> uses;
 };
 
+// The largest textures, buffers, bound ranges and dispatches a device runs; descriptions past them are refused.
+struct Limits {
+    uint32_t texture_size = 0;
+    uint64_t buffer_bytes = 0;
+    uint64_t uniform_range = 0;
+    uint64_t storage_range = 0;
+    uint32_t dispatch[3] = {};
+};
+
 class Device {
 public:
     virtual ~Device() = default;
 
     virtual uint32_t features() const = 0;
+    virtual Limits limits() const = 0;
     virtual Code code() const = 0;
     // Whether clip-space y grows downward on the target, as in Vulkan; Metal's grows upward.
     virtual bool clip_y_down() const = 0;
     // The alignment of a buffer range bound as a uniform or storage parameter.
     virtual uint64_t binding_alignment() const = 0;
 
+    // Each returns kNoHandle when the device cannot make it.
     virtual DeviceHandle create_buffer(const BufferInfo& info) = 0;
     virtual DeviceHandle create_texture(const TextureInfo& info) = 0;
     virtual DeviceHandle create_sampler(const SamplerInfo& info) = 0;
@@ -117,6 +128,8 @@ public:
 
     // CPU writes, made outside passes; they reach the GPU in the order they are made, before what is recorded after them.
     virtual void write_buffer(DeviceHandle buffer, uint64_t offset, std::span<const std::byte> bytes) = 0;
+    // Zeros over the whole buffer, written by the GPU.
+    virtual void zero_buffer(DeviceHandle buffer) = 0;
     // Tightly packed pixels for the whole texture.
     virtual void write_texture(DeviceHandle texture, std::span<const std::byte> pixels) = 0;
 
@@ -124,8 +137,8 @@ public:
     virtual void end_render_pass() = 0;
     virtual void execute(const Call& call) = 0;
 
-    // Sends everything recorded since the last submit and waits until the GPU has done it.
-    virtual void submit() = 0;
+    // Sends what was recorded since the last submit and waits for the GPU; false, saying why, when the GPU failed it.
+    virtual bool submit(std::string* error) = 0;
     // Reads back after a submit: tightly packed pixels, or a range of a buffer.
     virtual bool read_texture(DeviceHandle texture, std::vector<std::byte>& out) = 0;
     virtual bool read_buffer(DeviceHandle buffer, uint64_t offset, uint64_t size, std::vector<std::byte>& out) = 0;

@@ -1,5 +1,6 @@
 #include "davinci/render/description.hpp"
 
+#include <cmath>
 #include <set>
 
 #include "davinci/bytes.hpp"
@@ -46,6 +47,8 @@ std::string check_resource(const Description& d, const Resource& r) {
         const Extent& e = r.extent;
         float limit = e.relative ? kMaxRelativeExtent : float(kMaxTexturePixels);
         if (!(e.width > 0 && e.height > 0 && e.width <= limit && e.height <= limit)) return named("texture", r.name, "size out of range");
+        if (!e.relative && (std::floor(e.width) != e.width || std::floor(e.height) != e.height || e.width < 1 || e.height < 1))
+            return named("texture", r.name, "a size in pixels is a whole number from 1");
         return {};
     }
     case Kind::Buffer:
