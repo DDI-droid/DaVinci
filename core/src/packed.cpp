@@ -16,6 +16,10 @@ constexpr uint32_t kMaxWidth = 56;
 constexpr uint8_t kOrderOne = 0x80, kWidthMask = 0x7F;
 constexpr uint32_t kLaneShift = 4, kCountMask = 15;
 constexpr size_t kHeader = 5;
+// A varint: 7 bits a byte, the top bit set while more follow.
+constexpr uint32_t kVarBits = 7;
+constexpr uint8_t kVarMore = 0x80;
+constexpr uint32_t kByteBits = 8;
 
 uint64_t zig(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
 int64_t unzig(uint64_t v) { return int64_t(v >> 1) ^ -int64_t(v & 1); }
@@ -43,7 +47,7 @@ float field_at(const std::byte* record, const Field& f) {
 void put(std::vector<std::byte>& out, uint8_t b) { out.push_back(std::byte(b)); }
 
 void put_var(std::vector<std::byte>& out, uint64_t v) {
-    for (; v >= 0x80; v >>= 7) put(out, uint8_t(v) | 0x80);
+    for (; v >= kVarMore; v >>= kVarBits) put(out, uint8_t(v) | kVarMore);
     put(out, uint8_t(v));
 }
 
@@ -52,18 +56,18 @@ void put_bits(std::vector<std::byte>& out, const uint64_t* v, size_t n, uint32_t
     uint32_t have = 0;
     for (size_t i = 0; i < n; ++i) {
         acc |= v[i] << have;
-        for (have += width; have >= 8; have -= 8, acc >>= 8) put(out, uint8_t(acc));
+        for (have += width; have >= kByteBits; have -= kByteBits, acc >>= kByteBits) put(out, uint8_t(acc));
     }
     if (have) put(out, uint8_t(acc));
 }
 
 bool get_bits(Reader& r, uint64_t* v, size_t n, uint32_t width) {
-    const std::byte* p = r.raw((n * width + 7) / 8);
+    const std::byte* p = r.raw((n * width + kByteBits - 1) / kByteBits);
     if (!p) return false;
     uint64_t acc = 0, mask = (uint64_t(1) << width) - 1;
     uint32_t have = 0;
     for (size_t i = 0; i < n; ++i) {
-        for (; have < width; have += 8) acc |= uint64_t(uint8_t(*p++)) << have;
+        for (; have < width; have += kByteBits) acc |= uint64_t(uint8_t(*p++)) << have;
         v[i] = acc & mask;
         acc >>= width;
         have -= width;

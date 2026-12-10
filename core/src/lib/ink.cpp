@@ -174,7 +174,7 @@ bool read_points(World& w, Id id, size_t from, std::vector<Vec3>& out) {
     return true;
 }
 
-// Moves whole blocks of pending samples, or all of them, into the stroke's samples payload; old bytes stay its prefix.
+// Seals whole blocks of pending samples, or all, into the samples payload; old bytes stay a prefix.
 bool seal_samples(World& w, Id id, bool all) {
     Stroke s = *w.get<Stroke>(id);
     std::vector<std::byte> bytes;
@@ -259,7 +259,7 @@ bool same_points(std::span<const Vec2> a, std::span<const Vec2> b, const packed:
 
 constexpr size_t kNotFound = SIZE_MAX;
 
-// Where the sealed right side sits, reversed, in a finished polygon that starts with the sealed left; kNotFound if it does not.
+// Where the reversed sealed right side sits in the finished polygon; kNotFound if absent.
 size_t sealed_right_at(std::span<const Vec2> poly, const Shaping& sh) {
     size_t nl = sh.sealed[kLeft], nr = sh.sealed[kRight];
     std::span<const Vec2> left = sh.live.settled_left(), right = sh.live.settled_right();
@@ -289,7 +289,7 @@ void settle(World& w, Id id, Stroke s) {
     w.remove<Unfinished>(id);
 }
 
-// The whole outline from every sample. The sealed blocks stay its prefix when the polygon keeps them, else it is packed anew.
+// The whole outline from every sample, the sealed blocks kept as its prefix when they still fit.
 void finish(World& w, Id id, Shaping& sh) {
     if (sh.points.empty()) {
         w.destroy(id);
@@ -312,7 +312,7 @@ void finish(World& w, Id id, Shaping& sh) {
     settle(w, id, s);
 }
 
-// The stroke as drawn here: the newest outline payload held, then the end it follows; true when that payload is the stroke's own.
+// The stroke as drawn here, from the newest outline held and its live end; true when exact.
 bool drawn(World& w, Id stroke, bool ask, Points& lanes, float* step = nullptr) {
     const Stroke* s = w.get<Stroke>(stroke);
     if (!s) return false;
@@ -333,7 +333,7 @@ bool drawn(World& w, Id stroke, bool ask, Points& lanes, float* step = nullptr) 
     return exact;
 }
 
-// With no samples to shape from, what this device draws of the stroke becomes final; false when it draws nothing.
+// With no samples to shape from, what is drawn here becomes final; false if nothing is.
 bool finish_as_drawn(World& w, Id id) {
     Points lanes;
     float step = 0;
@@ -381,7 +381,7 @@ void note(World& w, Cache& cache, Id id, const char* what) {
 
 bool is_node(World& w) { return !w.follows_registry(); }
 
-// An unfinished stroke this device owns and is not drawing: finished from its samples here, else by the node from the newest it keeps.
+// Finishes an unfinished stroke this device owns but does not draw, or hands it to the node.
 void recover_stroke(World& w, Id id, Cache& cache) {
     Stroke s = *w.get<Stroke>(id);
     std::vector<Sample> saved;
@@ -405,7 +405,7 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     w.destroy(id);
 }
 
-// On the node: an unfinished stroke whose iPad has been away too long is taken home, then finished like any other.
+// On the node: a stroke whose iPad is away too long is taken home, then finished.
 void take_orphan(World& w, Id id, Cache& cache, const std::unordered_map<uint16_t, uint64_t>& away_since) {
     auto it = away_since.find(authority_of(w, id).device);
     if (it == away_since.end() || cache.noted.count(id.v)) return;

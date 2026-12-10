@@ -51,7 +51,7 @@ struct Record {
 
 class Saver {
 public:
-    // Saves w into dir from now on. The step only builds records; a writer thread and a snapshot thread do the disk work.
+    // Saves w into dir from now on; the step builds records, two threads do the disk work.
     Saver(World& w, std::string dir, uint64_t board_id, Config config = {});
     ~Saver();
     Saver(const Saver&) = delete;

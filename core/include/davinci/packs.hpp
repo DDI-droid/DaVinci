@@ -35,7 +35,7 @@ class Packs {
 public:
     // The store for dir as it is on disk, one per directory in a process; reading it never changes a file.
     static std::shared_ptr<Packs> view(const std::string& dir);
-    // The same store readied for its one writer: a torn tail past `named` is cut off; damage before it stops all writing.
+    // The store readied for its one writer: cuts a torn tail past `named`; damage before it stops writing.
     static std::shared_ptr<Packs> open(const std::string& dir, const PackConfig& cfg = {}, Durable named = {});
     ~Packs();
     Packs(const Packs&) = delete;
@@ -58,7 +58,7 @@ public:
         // Why collection stopped: a record that does not read, or a failed write.
         int error = 0;
     };
-    // Rewrites the oldest sealed packs with enough garbage into one, keeping what keep() names; a kept extension whose base goes is written whole.
+    // Rewrites the oldest packs past the garbage share into one, keeping what keep() names.
     Collected collect(const std::function<bool(Hash128)>& keep, const Commit& commit);
 
     size_t files();

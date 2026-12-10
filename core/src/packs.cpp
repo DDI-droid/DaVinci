@@ -32,7 +32,8 @@ constexpr size_t kPackHeader = 16;
 constexpr size_t kRecordHeader = 40;
 // The CRC32C and the length, which counts the rest of the record.
 constexpr size_t kRecordPrefix = 8;
-constexpr size_t kLengthAt = 4;
+constexpr size_t kCrcBytes = sizeof(uint32_t), kLengthAt = kCrcBytes;
+constexpr mode_t kFileMode = 0644, kDirMode = 0755;
 constexpr size_t kRecordFields = kRecordHeader - kRecordPrefix;
 // The most bytes a record's length field can count.
 constexpr size_t kMaxRecordData = UINT32_MAX - kRecordFields;
@@ -63,7 +64,7 @@ static_assert(sizeof(IndexHeader) == 32);
 
 bool before(const IndexEntry& e, Hash128 h) { return e.hi < h.hi || (e.hi == h.hi && e.lo < h.lo); }
 
-// A sealed pack's filter (RocksDB's full filter): each hash sets its probes in one cache line, so a miss reads no index.
+// A sealed pack's Bloom filter, one cache line per hash, so a miss reads no index.
 constexpr uint32_t kFilterBitsPerKey = 10, kFilterProbes = 6;
 constexpr uint32_t kFilterBlockBits = 512, kProbeBits = 9;
 constexpr size_t kFilterBlockWords = kFilterBlockBits / 64;
@@ -119,7 +120,7 @@ bool read_at(int fd, void* p, size_t n, uint64_t at) {
 
 // A file written whole and made durable under the name given.
 bool write_durable(const std::string& path, const std::vector<std::byte>& bytes) {
-    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, kFileMode);
     if (fd < 0) return false;
     bool ok = write_at(fd, bytes.data(), bytes.size(), 0) && sync_data(fd) == 0;
     int err = errno;
@@ -138,11 +139,11 @@ std::vector<std::byte> record(Hash128 h, Hash128 base, std::span<const std::byte
     std::vector<std::byte> r(kRecordHeader + data.size());
     uint32_t len = uint32_t(kRecordFields + data.size());
     uint64_t fields[4] = {h.lo, h.hi, base.lo, base.hi};
-    std::memcpy(r.data() + 4, &len, 4);
-    std::memcpy(r.data() + 8, fields, sizeof(fields));
+    std::memcpy(r.data() + kLengthAt, &len, sizeof(len));
+    std::memcpy(r.data() + kRecordPrefix, fields, sizeof(fields));
     if (!data.empty()) std::memcpy(r.data() + kRecordHeader, data.data(), data.size());
-    uint32_t crc = crc32c(r.data() + 4, r.size() - 4);
-    std::memcpy(r.data(), &crc, 4);
+    uint32_t crc = crc32c(r.data() + kCrcBytes, r.size() - kCrcBytes);
+    std::memcpy(r.data(), &crc, kCrcBytes);
     return r;
 }
 
@@ -150,11 +151,11 @@ std::vector<std::byte> record(Hash128 h, Hash128 base, std::span<const std::byte
 bool parse_record(std::span<const std::byte> r, Hash128& h, Hash128& base, std::span<const std::byte>& data) {
     if (r.size() < kRecordHeader) return false;
     uint32_t crc, len;
-    std::memcpy(&crc, r.data(), 4);
-    std::memcpy(&len, r.data() + 4, 4);
-    if (len < kRecordFields || size_t(len) + 8 != r.size() || crc32c(r.data() + 4, r.size() - 4) != crc) return false;
+    std::memcpy(&crc, r.data(), kCrcBytes);
+    std::memcpy(&len, r.data() + kLengthAt, sizeof(len));
+    if (len < kRecordFields || size_t(len) + kRecordPrefix != r.size() || crc32c(r.data() + kCrcBytes, r.size() - kCrcBytes) != crc) return false;
     uint64_t fields[4];
-    std::memcpy(fields, r.data() + 8, sizeof(fields));
+    std::memcpy(fields, r.data() + kRecordPrefix, sizeof(fields));
     h = {fields[0], fields[1]};
     base = {fields[2], fields[3]};
     data = r.subspan(kRecordHeader);
@@ -171,7 +172,8 @@ std::vector<std::byte> pack_header(uint32_t id) {
 // pack-NNNNNNNN.ext
 bool parse_pack_name(const std::string& name, const char* ext, uint32_t& id) {
     constexpr size_t kDigits = 8, kPrefix = 5;
-    if (name.size() != kPrefix + kDigits + 4 || name.compare(0, kPrefix, "pack-") != 0 || name.compare(kPrefix + kDigits, 4, ext) != 0) return false;
+    size_t ext_len = std::strlen(ext);
+    if (name.size() != kPrefix + kDigits + ext_len || name.compare(0, kPrefix, "pack-") != 0 || name.compare(kPrefix + kDigits, ext_len, ext) != 0) return false;
     std::string digits = name.substr(kPrefix, kDigits);
     if (digits.find_first_not_of("0123456789") != std::string::npos) return false;
     id = uint32_t(std::strtoul(digits.c_str(), nullptr, 10));
@@ -203,7 +205,7 @@ bool valid_header(std::span<const std::byte> bytes, uint32_t id) {
     return h[0] == kPackMagic && h[1] == kPackFormat && h[2] == id;
 }
 
-// The record at `at`, if whole and its checksum holds; `next` is where the following one starts, 0 if its length runs past the end.
+// The whole, checked record at `at`; `next` is 0 when its length runs past the end.
 bool whole_record(std::span<const std::byte> bytes, uint64_t at, Hash128& h, Hash128& base, uint64_t& next) {
     next = 0;
     if (at + kRecordPrefix > bytes.size()) return false;
@@ -222,7 +224,7 @@ struct Scan {
     uint64_t end = kPackHeader, bad = kNone;
 };
 
-// Index entries for a pack's records in file order; a record failing its check is stepped over when the one after it holds.
+// A pack's records in file order, stepping over a bad one when the next holds.
 Scan index_records(std::span<const std::byte> bytes, std::vector<IndexEntry>& out) {
     Scan s;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
@@ -323,6 +325,7 @@ std::vector<std::byte> index_file(uint32_t id, uint64_t data_len, std::vector<In
     Writer w;
     w.put(h);
     for (uint32_t s : sources) w.u32(s);
+    // An even count keeps the entries 8-byte aligned.
     if (sources.size() % 2) w.u32(0);
     for (const IndexEntry& e : entries) w.put(e);
     for (uint64_t word : filter) w.put(word);
@@ -337,7 +340,7 @@ std::shared_ptr<Packs::Pack> open_sealed(const std::string& data_path, const std
     int ifd = ::open(index_path.c_str(), O_RDONLY | O_CLOEXEC);
     if (ifd < 0) return nullptr;
     struct stat st {};
-    bool ok = fstat(ifd, &st) == 0 && size_t(st.st_size) >= sizeof(IndexHeader) + 4;
+    bool ok = fstat(ifd, &st) == 0 && size_t(st.st_size) >= sizeof(IndexHeader) + kCrcBytes;
     if (ok) {
         p->map_len = size_t(st.st_size);
         p->map = mmap(nullptr, p->map_len, PROT_READ, MAP_PRIVATE, ifd, 0);
@@ -349,17 +352,17 @@ std::shared_ptr<Packs::Pack> open_sealed(const std::string& data_path, const std
     auto* bytes = static_cast<const std::byte*>(p->map);
     IndexHeader h;
     std::memcpy(&h, bytes, sizeof(h));
-    size_t sources_len = (size_t(h.nsources) + h.nsources % 2) * 4;
+    size_t sources_len = (size_t(h.nsources) + h.nsources % 2) * sizeof(uint32_t);
     size_t entries_len = size_t(h.count) * sizeof(IndexEntry);
     bool filtered = h.format == kIndexFormat && h.filter_blocks;
     size_t filter_len = filtered ? size_t(h.filter_blocks) * kFilterBlockWords * sizeof(uint64_t) : 0;
-    size_t want = sizeof(h) + sources_len + entries_len + filter_len + 4;
+    size_t want = sizeof(h) + sources_len + entries_len + filter_len + kCrcBytes;
     uint32_t crc;
-    std::memcpy(&crc, bytes + p->map_len - 4, 4);
+    std::memcpy(&crc, bytes + p->map_len - kCrcBytes, kCrcBytes);
     bool known = h.format == kIndexFormat || (h.format == kIndexUnfiltered && !h.filter_blocks);
-    if (h.magic != kIndexMagic || !known || h.id != id || want != p->map_len || crc32c(bytes, p->map_len - 4) != crc) return nullptr;
+    if (h.magic != kIndexMagic || !known || h.id != id || want != p->map_len || crc32c(bytes, p->map_len - kCrcBytes) != crc) return nullptr;
     p->sources.resize(h.nsources);
-    if (h.nsources) std::memcpy(p->sources.data(), bytes + sizeof(h), size_t(h.nsources) * 4);
+    if (h.nsources) std::memcpy(p->sources.data(), bytes + sizeof(h), size_t(h.nsources) * sizeof(uint32_t));
     p->entries = reinterpret_cast<const IndexEntry*>(bytes + sizeof(h) + sources_len);
     p->count = h.count;
     if (filtered) {
@@ -383,7 +386,7 @@ void remove_unnamed(const std::string& data_path, const std::string& index_path)
     ::unlink(temp_name(data_path).c_str());
 }
 
-// A rewrite made durable under temporary names, which open deletes: until its commit names it, a stop keeps the old packs.
+// A rewrite under temporary names: until its commit names it, a stop keeps the old packs.
 std::shared_ptr<Packs::Pack> write_unnamed(const std::string& data_path, const std::string& index_path, uint32_t id, const std::vector<std::byte>& body,
                                            std::vector<IndexEntry> index, const std::vector<uint32_t>& sources, int& error) {
     std::shared_ptr<Packs::Pack> p;
@@ -450,7 +453,7 @@ std::string Packs::loose_path(Hash128 h) const {
     return dir_ + "/payloads/" + name;
 }
 
-// Sealed packs through their index, unsealed ones through their whole records, leaving out what a named rewrite replaced; nothing is changed.
+// The packs as found, minus those a named rewrite replaced; changes nothing.
 void Packs::read_dir() {
     Listing l = list_payloads(dir_ + "/payloads");
     for (uint32_t id : l.index) {
@@ -509,7 +512,7 @@ bool Packs::begin_writing(const PackConfig& cfg, Durable named) {
     return error == 0;
 }
 
-// Files a stop left that no reader uses: temporary files, indexes without their pack, packs a named rewrite replaced, packs without a header.
+// Removes, or sets aside, what a stop left that no reader uses.
 void Packs::remove_leftovers() {
     std::string pdir = dir_ + "/payloads";
     for (const std::string& n : left_.temps) ::unlink((pdir + "/" + n).c_str());
@@ -527,7 +530,7 @@ void Packs::remove_leftovers() {
     left_ = {};
 }
 
-// Each pack a stop left unsealed but the newest is sealed, the newest written to from its first bad record on; a bad record the journal names is damage.
+// Seals every unsealed pack but the newest, which is written on after its last good record.
 bool Packs::resume_unsealed(Durable named) {
     std::vector<std::shared_ptr<Pack>> found;
     for (auto& p : sealed_)
@@ -574,7 +577,7 @@ bool Packs::cut_tail(Pack& p) {
     return ftruncate(p.fd, off_t(p.length)) == 0;
 }
 
-// Payloads an older board kept a file each, moved into the pack being written; a file failing its hash is set aside.
+// Moves an older board's loose payload files into the pack; one failing its hash is set aside.
 void Packs::pack_loose() {
     std::unordered_set<Hash128, Hash128Hash> loose;
     {
@@ -621,14 +624,14 @@ bool Packs::writable() {
 }
 
 bool Packs::start_pack() {
-    ::mkdir((dir_ + "/payloads").c_str(), 0755);
+    ::mkdir((dir_ + "/payloads").c_str(), kDirMode);
     auto p = std::make_shared<Pack>();
     {
         std::lock_guard<std::mutex> g(m_);
         p->id = next_id_++;
     }
     // A new pack never overwrites a file already there.
-    p->fd = ::open(path(p->id, "dvp").c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    p->fd = ::open(path(p->id, "dvp").c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, kFileMode);
     std::vector<std::byte> header = pack_header(p->id);
     if (p->fd < 0 || !write_at(p->fd, header.data(), header.size(), 0)) {
         error = errno;
@@ -814,7 +817,7 @@ struct Rewrite {
     std::vector<uint32_t> sources;
 };
 
-// The kept records in file order, each checked; one whose base goes is written whole. EIO when a record or base does not read.
+// Copies the kept records, each checked; one whose base goes is written whole.
 int copy_kept(const std::vector<Pick>& picks, Rewrite& rw, const std::function<bool(Hash128, std::vector<std::byte>&)>& whole) {
     std::unordered_map<Hash128, uint32_t, Hash128Hash> depth;
     for (const Pick& k : picks) {

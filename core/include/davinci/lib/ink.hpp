@@ -19,7 +19,7 @@ struct Brush {
     uint32_t pad = 0;
 };
 
-// One pen sample, relative to the stroke's placement. Pressure 0..1 is negative without a pressure sensor; t is in ms.
+// One pen sample, relative to the stroke's placement; pressure below 0 without a sensor, t in ms.
 struct Sample {
     float x = 0, y = 0;
     float pressure = -1;
@@ -39,16 +39,17 @@ enum SampleField : uint8_t { kX = 1, kY = 2, kPressure = 4, kTime = 8, kAltitude
 constexpr uint8_t kPenFields = kX | kY | kPressure | kTime;
 constexpr uint8_t kPointFields = kX | kY;
 
-// Samples: positions to the stream's step, pressure 1/1024, time 0.01 ms, angles 1/2048 rad. Outline points: positions.
+// Steps: positions per stream, pressure 1/1024, time 0.01 ms, angles 1/2048 rad.
 const packed::Schema& sample_schema();
 const packed::Schema& point_schema();
-// The position step: 1/64 point at the zoom the stroke is drawn at, the zoom kept within what a stream can carry.
+// The position step: 1/64 point at the zoom drawn at, within what a stream carries.
 float position_step(float zoom);
 
-// The outline is relative to the element's placement: sealed blocks while drawn, the whole polygon once complete.
-// Samples are the pen samples, packed; saved on the node and fetched by viewers only when code asks.
+// A stroke: its outline and pen samples as payloads, and its brush.
 struct Stroke {
+    // Relative to the placement: sealed blocks while drawn, the polygon once complete.
     Hash128 outline;
+    // Packed pen samples, kept on the node and fetched only when code asks.
     Hash128 samples;
     uint32_t noutline = 0;
     uint32_t nsamples = 0;
@@ -59,7 +60,7 @@ struct Stroke {
 
 constexpr uint32_t kEndBytes = 2048;
 
-// The outline points of a stroke being drawn that are not in sealed blocks, packed, after the sealed points per lane it follows.
+// The unsealed outline points of a stroke being drawn, packed after the sealed counts they follow.
 struct Unsettled {
     uint32_t follows[packed::kLanes] = {};
     uint32_t size = 0;
@@ -84,7 +85,7 @@ struct Input {
 };
 
 void register_types(World& w);
-// Installs "dv.ink.shape": shapes strokes drawn here and finishes unfinished ones this device owns. Replaceable per board.
+// Installs "dv.ink.shape", replaceable per board: shapes and finishes this device's strokes.
 void install(World& w);
 
 // A finished stroke from its samples.

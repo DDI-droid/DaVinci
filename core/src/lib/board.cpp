@@ -110,7 +110,7 @@ bool Library::is_shape(TypeId t) {
     return std::any_of(bounds_from_.begin(), bounds_from_.end(), [&](const auto& b) { return b.first(w_) == t; });
 }
 
-// Bounds from the first shape the element carries; true when they changed. A shape not here yet is tried again next step.
+// Bounds from the element's first shape; true when changed. A shape not here yet waits.
 bool Library::update_bounds(Id id) {
     Store& s = w_.store();
     for (auto& [shape, fn] : bounds_from_) {
@@ -260,7 +260,7 @@ void Library::assign_order_keys(World& w) {
     }
 }
 
-// Recomputes bounds whose shape changed, then only subtrees whose placement, bounds or parent changed, each once from its topmost root.
+// Recomputes changed bounds, then each changed subtree once from its topmost root.
 void Library::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     bind_types();
     Store& s = w_.store();

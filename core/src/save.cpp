@@ -37,7 +37,7 @@ std::string journal_path(const std::string& dir, uint64_t step) {
 
 void make_dir(const std::string& p) { mkdir(p.c_str(), 0755); }
 
-// Present only while no Saver runs on the directory, so its absence at start means the last run stopped without one.
+// Present only while no Saver runs; missing at start means the last run crashed.
 std::string clean_path(const std::string& dir) { return dir + "/stopped-cleanly"; }
 
 // Numbers a world may have handed out after its last save are skipped by this much after a crash.
@@ -230,7 +230,7 @@ bool parse_record(Reader& r, Record& rec) {
     return !r.failed();
 }
 
-// Calls f for each complete record in the first `limit` bytes, with the rest of its frame; false if any of those bytes are not whole records.
+// Calls f for each whole record in the first `limit` bytes; false if any bytes are not whole records.
 bool each_frame(const std::string& path, const std::function<void(const Record&, Reader& rest)>& f, size_t limit = SIZE_MAX) {
     std::vector<std::byte> data;
     if (!read_file(path, data)) return false;
@@ -256,7 +256,7 @@ bool each_record(const std::string& path, const std::function<void(const Record&
     return each_frame(path, [&](const Record& rec, Reader&) { f(rec); }, limit);
 }
 
-// A record ends with how far the pack being written was durable whenever that changed since the record before it in its journal.
+// A record ends with the pack's durable point whenever it changed since the journal's last record.
 constexpr size_t kMarkBytes = sizeof(uint32_t) + sizeof(uint64_t);
 
 void put_mark(std::vector<std::byte>& record, Durable d) {
@@ -266,7 +266,7 @@ void put_mark(std::vector<std::byte>& record, Durable d) {
     record.insert(record.end(), w.buf().begin(), w.buf().end());
 }
 
-// The newest durable point of the pack being written that a journal records, read up to the journal's first bad record.
+// The newest durable point a journal records, read up to its first bad record.
 Durable journal_mark(const std::string& dir) {
     std::vector<uint64_t> starts = journals_in(dir);
     for (auto start = starts.rbegin(); start != starts.rend(); ++start) {
@@ -350,7 +350,7 @@ struct SnapshotReader {
     }
 };
 
-// The last step the history on disk holds without a gap, from the newest snapshot on; 0 when there is no snapshot.
+// The last step saved without a gap since the newest snapshot; 0 with no snapshot.
 uint64_t saved_through(const std::string& dir) {
     std::vector<uint64_t> snaps = snapshots_in(dir);
     if (snaps.empty()) return 0;
@@ -364,7 +364,7 @@ uint64_t saved_through(const std::string& dir) {
     return at;
 }
 
-// The board as of `until`: the newest snapshot at or before it, then every journal from there, up to the first gap.
+// The board as of `until`: the snapshot before it, then the journals up to the first gap.
 Loaded load_until(const std::string& dir, uint64_t until, const std::function<std::unique_ptr<World>()>& make_world) {
     Loaded out;
     std::vector<uint64_t> snaps = snapshots_in(dir);
@@ -445,7 +445,7 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
     return out;
 }
 
-// Hashes every kept snapshot and journal refer to, the cut journal read up to cut_len; nothing if any is unreadable.
+// Hashes the kept snapshots and journals name; nothing if any is unreadable.
 std::optional<std::unordered_set<Hash128, Hash128Hash>> referenced_payloads(const std::string& dir, uint64_t cut_start, size_t cut_len) {
     std::unordered_set<Hash128, Hash128Hash> marked;
     std::vector<uint64_t> snaps = snapshots_in(dir);
@@ -493,7 +493,7 @@ std::optional<std::unordered_set<Hash128, Hash128Hash>> referenced_payloads(cons
 
 } // namespace
 
-// Disk work off the step thread: a writer applies jobs in order; a snapshot thread builds snapshots, then collects payloads.
+// Disk work off the step thread: a writer thread for jobs, a snapshot thread that also collects.
 struct Saver::Disk {
     enum class Kind : uint8_t { Payload, Record, Rotate, Recheck, Sync };
     struct Job {
@@ -537,7 +537,7 @@ struct Saver::Disk {
     // The durable point of the pack being written last put in this journal.
     std::optional<Durable> mark;
 
-    // A disk error stops saving for good, so nothing is ever written after a torn record; the step thread reports it.
+    // A disk error stops saving for good, so nothing follows a torn record.
     void fail(const std::string& what, int err) {
         std::lock_guard<std::mutex> g(m);
         if (!stopped) errors.push_back("save: " + what + " in " + dir + " (" + strerror(err) + "); saving stopped");
@@ -589,7 +589,7 @@ struct Saver::Disk {
         return true;
     }
 
-    // A payload is in a pack before the record that names it, and protected from collection until that record is written.
+    // A payload goes in a pack before the record naming it, protected from collection until then.
     void write_payload(Job& j) {
         if (!packs->append(j.hash, *j.payload, j.base, j.base_len)) return fail("cannot write a payload", packs->error);
         lost.erase(j.hash);
@@ -597,7 +597,7 @@ struct Saver::Disk {
         unrecorded.insert(j.hash);
     }
 
-    // Records and rotations keep their order; a record waits until every payload it names that this board holds is in a pack.
+    // Records and rotations keep their order; a record waits until its payloads are in a pack.
     void order(Job& j) {
         {
             std::lock_guard<std::mutex> g(m);
@@ -628,7 +628,7 @@ struct Saver::Disk {
         return out;
     }
 
-    // Asks the step thread for payloads a collection dropped again; what waits stays protected from collection meanwhile.
+    // Asks the step thread again for payloads a collection dropped; what waits stays protected.
     void wait_for(const std::vector<Hash128>& missing) {
         std::vector<Hash128> ask;
         for (Hash128 h : missing)
@@ -648,7 +648,7 @@ struct Saver::Disk {
         release();
     }
 
-    // Its payloads count as named before they are looked for, so a collection either keeps them or is seen to have dropped them.
+    // Named before looked up, so a collection either keeps them or is seen to drop them.
     bool write_record(Job& j) {
         {
             std::lock_guard<std::mutex> g(m);
@@ -723,7 +723,7 @@ struct Saver::Disk {
         return recent.count(h) || unrecorded.count(h);
     }
 
-    // Rewrites packs whose payloads nothing kept on disk refers to; records written meanwhile protect what they name.
+    // Rewrites packs of payloads nothing on disk names; records written meanwhile protect theirs.
     void collect() {
         uint64_t cut_start;
         size_t cut_len;
@@ -784,7 +784,7 @@ struct Saver::Disk {
         }
     }
 
-    // Builds snapshot `step` from the files, drops history beyond what is kept, then collects payloads; one at a time.
+    // Builds snapshot `step` from the files, drops old history, then collects payloads.
     void compactor_loop() {
         for (;;) {
             uint64_t step;
@@ -831,9 +831,9 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
             if (s.has(id, t_notsaved_)) unsaved_.set(id, true);
         }
     journal_step_ = last_sync_ = s.step;
-    // After a crash, numbers used since the last save are skipped, and the skip is saved first so a second crash skips on.
+    // After a crash, numbers used since the last save are skipped, the skip saved first.
     bool crashed = !snapshots_in(dir_).empty() && access(clean_path(dir_).c_str(), F_OK) != 0;
-    // The node skips only its own numbers, since it tells each device where to go on; an iPad may not know its own yet.
+    // The node skips only its own numbers; it tells each device where to go on.
     if (crashed) {
         for (size_t d = 0; d < s.next_counters.n; ++d)
             if (w_.follows_registry() || d == s.device) s.set_next_counter(uint16_t(d), s.next_counters[d] + kCrashGap);
@@ -854,13 +854,13 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
-// The saved history continues from this world's step: journals past it go, a snapshot starts it again if needed, torn journal ends are cut.
+// Continues the saved history from this world's step, cutting what is past it or torn.
 void Saver::continue_history(bool crashed) {
     Store& s = w_.store();
     // Journals that start after this world's step belong to a history it never reached, such as one past a gap.
     for (uint64_t start : journals_in(dir_))
         if (start > s.step) ::unlink(journal_path(dir_, start).c_str());
-    // A history that does not reach this world's step exactly (none yet, or a gap) starts again from a snapshot of it.
+    // A history not reaching this step exactly starts again from a snapshot.
     if (crashed || snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
         types_written_ = s.type_count();
         revision_written_ = s.registry_revision;
@@ -934,7 +934,7 @@ void Saver::extension_base(Hash128 h, const std::vector<std::byte>& data, Hash12
     base_len = b->size();
 }
 
-// Queues the payload's bytes for its pack unless it is already on disk; one named before it arrived is stored on arrival.
+// Queues the payload for its pack unless on disk; one named before it arrived is stored on arrival.
 void Saver::store_payload(Hash128 h) {
     if (!h || stored_.count(h)) return;
     if (disk_->packs->has(h)) {
@@ -955,7 +955,7 @@ void Saver::store_payload(Hash128 h) {
     stored_.insert(h);
 }
 
-// Collection's news; dropped payloads are forgotten a bounded number a step, since one still thought stored is resent anyway.
+// Collection's news; dropped payloads are forgotten a bounded number a step.
 void Saver::take_disk_news() {
     constexpr size_t kForgetPerStep = 8192;
     std::vector<Hash128> removed, resend;

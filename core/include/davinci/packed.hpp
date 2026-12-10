@@ -7,7 +7,7 @@
 #include <type_traits>
 #include <vector>
 
-// Growing lists of numeric records as payloads: fields quantized, predicted from the values before, bit-packed in blocks.
+// Numeric records as growing payloads: quantized, predicted, bit-packed in blocks.
 namespace dv::packed {
 
 constexpr uint32_t kMaxFields = 8;
@@ -46,7 +46,7 @@ struct Lane {
     uint64_t count = 0;
 };
 
-// Which of the schema's fields a stream holds (a bit each), its own step, each lane, and the record written last in any lane.
+// A stream's fields (a bit each), its step, and where each lane stands.
 struct State {
     uint8_t fields = 0;
     uint8_t pad[3] = {};
@@ -57,12 +57,12 @@ struct State {
 
 // Starts a stream: its header, then blocks.
 void begin(std::vector<std::byte>& out, State& s);
-// Appends records to one lane, in blocks of kBlock and a last shorter one; false, writing nothing, if a value cannot be kept.
+// Appends records to one lane in blocks; false, writing nothing, if a value cannot be kept.
 bool append(std::vector<std::byte>& out, State& s, const Schema& schema, uint32_t lane, const void* records, size_t n);
-// Reads a whole stream, record by record; false if the bytes are not one, a step is out of range or a value is not finite.
+// Reads a whole stream; false if the bytes are not one or a value is out of range.
 bool unpack(std::span<const std::byte> in, const Schema& schema, const std::function<void(uint32_t lane, const std::byte* record)>& out,
             State* end = nullptr, size_t limit = kMaxRecords);
-// A record as a stream keeps it: each field it holds rounded to its step, the others blank. False if it cannot be kept.
+// A record as a stream keeps it, each field rounded to its step; false if it cannot be kept.
 bool kept(const Schema& schema, const State& s, const void* in, void* out);
 
 template <class T> bool append(std::vector<std::byte>& out, State& s, const Schema& schema, uint32_t lane, std::span<const T> records) {
@@ -88,7 +88,7 @@ template <class T> T kept(const Schema& schema, const State& s, const T& in, boo
     return out;
 }
 
-// A live end joins only onto exactly the sealed records per lane it names; with other records held, the sealed part stands alone.
+// Joins a live end onto exactly the sealed records it names; otherwise the sealed part stands alone.
 template <class T> bool join(std::vector<T> (&lanes)[kLanes], const std::vector<T> (&end)[kLanes], const uint32_t (&follows)[kLanes]) {
     for (uint32_t l = 0; l < kLanes; ++l)
         if (lanes[l].size() != follows[l]) return false;
