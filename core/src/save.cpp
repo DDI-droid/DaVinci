@@ -2,6 +2,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -35,10 +36,15 @@ std::string journal_path(const std::string& dir, uint64_t step) {
     return dir + name;
 }
 
-void make_dir(const std::string& p) { mkdir(p.c_str(), 0755); }
+constexpr mode_t kFileMode = 0644, kDirMode = 0755;
+
+void make_dir(const std::string& p) { mkdir(p.c_str(), kDirMode); }
 
 // Present only while no Saver runs; missing at start means the last run crashed.
 std::string clean_path(const std::string& dir) { return dir + "/stopped-cleanly"; }
+
+// Held by the board's one writer, as SQLite and LevelDB lock theirs.
+std::string lock_path(const std::string& dir) { return dir + "/LOCK"; }
 
 // Numbers a world may have handed out after its last save are skipped by this much after a crash.
 constexpr uint64_t kCrashGap = uint64_t(1) << 24;
@@ -67,7 +73,7 @@ bool write_all(int fd, const void* p, size_t n) {
 
 bool write_file(const std::string& path, const void* p, size_t n) {
     std::string tmp = path + ".tmp";
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, kFileMode);
     if (fd < 0) return false;
     bool ok = write_all(fd, p, n);
     if (ok) fsync(fd);
@@ -536,12 +542,22 @@ struct Saver::Disk {
     uint64_t written = 0;
     // The durable point of the pack being written last put in this journal.
     std::optional<Durable> mark;
+    int lock = -1;
 
     // A disk error stops saving for good, so nothing follows a torn record.
     void fail(const std::string& what, int err) {
         std::lock_guard<std::mutex> g(m);
         if (!stopped) errors.push_back("save: " + what + " in " + dir + " (" + strerror(err) + "); saving stopped");
         stopped = true;
+    }
+
+    // One writer per board folder; a second is refused before it reads or changes anything.
+    bool lock_board() {
+        lock = ::open(lock_path(dir).c_str(), O_RDWR | O_CREAT | O_CLOEXEC, kFileMode);
+        if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0) return true;
+        int err = errno;
+        fail(err == EWOULDBLOCK ? "another writer holds this board" : "cannot lock this board", err);
+        return false;
     }
 
     bool halted() {
@@ -565,7 +581,7 @@ struct Saver::Disk {
         }
         std::string path = journal_path(dir, step);
         size_t keep = access(path.c_str(), F_OK) == 0 ? journal_valid_length(path) : 0;
-        journal = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        journal = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, kFileMode);
         if (journal < 0 || ftruncate(journal, off_t(keep)) != 0 || lseek(journal, off_t(keep), SEEK_SET) < 0) {
             fail("cannot open " + path, errno);
             return false;
@@ -831,6 +847,21 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
             if (s.has(id, t_notsaved_)) unsaved_.set(id, true);
         }
     journal_step_ = last_sync_ = s.step;
+    disk_->dir = dir_;
+    disk_->board = board_;
+    disk_->cfg = cfg_;
+    if (disk_->lock_board()) open_history();
+    else disk_->packs = Packs::view(dir_);
+    w_.set_durable_step(s.step);
+    disk_->on_durable = [w = &w_](uint64_t step) { w->set_durable_step(step); };
+    disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
+    disk_->compactor = std::thread([d = disk_.get()] { d->compactor_loop(); });
+    hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+}
+
+// Under the board's lock: the crash check, the packs readied for writing, then the history.
+void Saver::open_history() {
+    Store& s = w_.store();
     // After a crash, numbers used since the last save are skipped, the skip saved first.
     bool crashed = !snapshots_in(dir_).empty() && access(clean_path(dir_).c_str(), F_OK) != 0;
     // The node skips only its own numbers; it tells each device where to go on.
@@ -840,18 +871,10 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
         w_.resume_requests(w_.next_request() + kCrashGap);
     }
     ::unlink(clean_path(dir_).c_str());
-    disk_->dir = dir_;
-    disk_->board = board_;
-    disk_->cfg = cfg_;
     disk_->packs = Packs::open(dir_, cfg_.packs, journal_mark(dir_));
     for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());
     if (disk_->packs->error) disk_->fail("cannot open the payload packs", disk_->packs->error);
     if (!disk_->halted()) continue_history(crashed);
-    w_.set_durable_step(s.step);
-    disk_->on_durable = [w = &w_](uint64_t step) { w->set_durable_step(step); };
-    disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
-    disk_->compactor = std::thread([d = disk_.get()] { d->compactor_loop(); });
-    hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
 }
 
 // Continues the saved history from this world's step, cutting what is past it or torn.
@@ -900,6 +923,7 @@ Saver::~Saver() {
         ::close(disk_->journal);
     }
     if (!disk_->halted()) write_file(clean_path(dir_), nullptr, 0);
+    if (disk_->lock >= 0) ::close(disk_->lock);
     w_.set_durable_step(~uint64_t(0));
 }
 

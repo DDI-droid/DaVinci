@@ -51,7 +51,7 @@ struct Record {
 
 class Saver {
 public:
-    // Saves w into dir from now on; the step builds records, two threads do the disk work.
+    // Saves w into dir from now on; the step builds records, two threads do the disk work. One Saver per board folder.
     Saver(World& w, std::string dir, uint64_t board_id, Config config = {});
     ~Saver();
     Saver(const Saver&) = delete;
@@ -59,11 +59,12 @@ public:
     // Returns once everything handed over so far is on disk and no snapshot is being built.
     void flush();
     const std::string& dir() const { return dir_; }
-    // False once a disk error stopped saving; the error was reported through the world.
+    // False once a disk error stopped saving, or another writer holds the folder; reported through the world.
     bool saving() const;
 
 private:
     struct Disk;
+    void open_history();
     void continue_history(bool crashed);
     void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void store_payload(Hash128 h);

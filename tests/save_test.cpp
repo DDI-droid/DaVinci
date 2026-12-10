@@ -4,6 +4,7 @@
 
 #include <csignal>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -67,6 +68,42 @@ std::map<std::pair<uint64_t, TypeId>, std::vector<std::byte>> contents(World& w)
 } // namespace
 
 DV_FIELDS(Shape, outline)
+
+TEST_CASE("save: one writer per board folder; a second is refused, says so, and changes nothing") {
+    TempDir dir;
+    auto a = test_world(0, size_t(1) << 30);
+    register_framework(*a);
+    auto b = test_world(0, size_t(1) << 30);
+    register_framework(*b);
+    std::vector<std::string> notes;
+    b->on_error = [&](const std::string& m) { notes.push_back(m); };
+    Id e = a->create();
+    {
+        save::Saver first(*a, dir.path, 1);
+        a->set(e, t::Pos{1, 2});
+        a->step();
+        {
+            save::Saver second(*b, dir.path, 1);
+            CHECK(!second.saving());
+            for (int k = 0; k < 3; ++k) {
+                b->set(b->create(), t::Pos{3, 4});
+                b->step();
+            }
+        }
+        CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& m) { return m.find("another writer holds this board") != std::string::npos; }));
+        CHECK(first.saving());
+        a->set(e, t::Pos{5, 6});
+        a->step();
+    }
+    {
+        save::Saver again(*a, dir.path, 1);
+        CHECK(again.saving());
+        a->step();
+    }
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    CHECK(contents(*l.world) == contents(*a));
+}
 
 TEST_CASE("save: a board round-trips through snapshot and journal exactly") {
     TempDir dir;
