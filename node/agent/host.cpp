@@ -26,8 +26,10 @@ constexpr uint64_t kNsPerMs = 1000000;
 
 int open_pidfd(pid_t pid) { return int(syscall(SYS_pidfd_open, pid, 0)); }
 
+constexpr size_t kExitTextChars = 128;
+
 std::string exit_text(int status) {
-    char buf[128];
+    char buf[kExitTextChars];
     if (WIFSIGNALED(status)) std::snprintf(buf, sizeof(buf), "killed by signal %d (%s)", WTERMSIG(status), strsignal(WTERMSIG(status)));
     else if (WIFEXITED(status)) std::snprintf(buf, sizeof(buf), "exited with status %d", WEXITSTATUS(status));
     else std::snprintf(buf, sizeof(buf), "ended with status %#x", status);
@@ -181,42 +183,47 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
 
 void Host::poll() {
     reap();
-    if (state_ == AgentState::Waiting && Clock::now() >= restart_at_) {
-        if (auto p = spawn()) {
-            become_running(std::move(p));
-        } else {
-            restart_at_ = Clock::now() + restart_delay();
-            ++crashes_in_a_row_;
-        }
-    }
-    if (now_) {
-        bool open = now_->pump();
-        bool ready = false;
-        read(*now_, ready, now_->loaded);
-        if (ready) {
-            now_->ready = true;
-            state_ = AgentState::Attached;
-            if (on_loaded) on_loaded(now_->loaded);
-        }
-        if (!open || !now_->alive()) ended(false, Ending::Died);
-        else if (compile_overdue(*now_)) ended(false, Ending::CompileOverdue);
-    }
-    if (next_) {
-        bool open = next_->pump();
-        bool ready = false;
-        read(*next_, ready, next_->loaded);
-        next_->ready |= ready;
-        bool alive = open && next_->alive();
-        bool overdue = alive && compile_overdue(*next_);
-        if (!alive || overdue) successor_ended(overdue);
-        else if (next_->ready) become_running(std::move(next_));
-    }
+    if (state_ == AgentState::Waiting && Clock::now() >= restart_at_) restart();
+    if (now_) pump_running();
+    if (next_) pump_successor();
     // The successor loads the session once every snippet sent before the retire has its answer.
     if (retiring_ && !next_ && sent_.empty() && now_) {
         next_ = spawn();
         if (!next_) no_successor();
     }
     if (!awaiting_once_.empty() && attached()) run_once();
+}
+
+void Host::restart() {
+    if (auto p = spawn()) return become_running(std::move(p));
+    restart_at_ = Clock::now() + restart_delay();
+    ++crashes_in_a_row_;
+}
+
+// Its frames; it attaches once loaded, and its end or a compile past the deadline is handled.
+void Host::pump_running() {
+    bool open = now_->pump();
+    bool ready = false;
+    read(*now_, ready, now_->loaded);
+    if (ready) {
+        now_->ready = true;
+        state_ = AgentState::Attached;
+        if (on_loaded) on_loaded(now_->loaded);
+    }
+    if (!open || !now_->alive()) ended(false, Ending::Died);
+    else if (compile_overdue(*now_)) ended(false, Ending::CompileOverdue);
+}
+
+// It takes over once loaded, or is ended if it died or hung while loading.
+void Host::pump_successor() {
+    bool open = next_->pump();
+    bool ready = false;
+    read(*next_, ready, next_->loaded);
+    next_->ready |= ready;
+    bool alive = open && next_->alive();
+    bool overdue = alive && compile_overdue(*next_);
+    if (!alive || overdue) successor_ended(overdue);
+    else if (next_->ready) become_running(std::move(next_));
 }
 
 void Host::run_once() {
@@ -305,7 +312,8 @@ std::string Host::describe(Ending why, int status) const {
     case Ending::TurnOverdue: return "ran past the turn deadline of " + std::to_string(settings_.wait.deadline_ns / kNsPerMs) + " ms and was ended";
     case Ending::Broken: return "broke the turn protocol and was ended";
     case Ending::Oversize: return "answered a turn with more than " + std::to_string(settings_.answer_limit) + " bytes and was ended";
-    case Ending::CompileOverdue: return "ran past the compile deadline of " + std::to_string(settings_.compile_deadline.count()) + " ms and was ended";
+    case Ending::CompileOverdue:
+        return "ran past the compile deadline of " + std::to_string(settings_.compile_deadline.count()) + " ms and was ended";
     case Ending::Damaged: return "was ended: a failed snippet damaged its session and no fresh process took over";
     case Ending::Died: break;
     }

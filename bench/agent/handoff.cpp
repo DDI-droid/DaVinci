@@ -64,7 +64,8 @@ float read_back(World& w, uint32_t rows) {
     });
 }
 
-uint64_t now_ns() { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
+// The clock the turns themselves keep time with.
+uint64_t now_ns() { return Turns::clock_ns(); }
 
 struct Quantiles {
     double p50, p99, p999;

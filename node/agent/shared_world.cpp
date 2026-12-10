@@ -11,11 +11,14 @@ namespace dv::agent {
 
 namespace {
 
+// Long enough for any line of /proc/self/maps that names [stack]; and for a reason a place cannot be used.
+constexpr size_t kMapsLineChars = 512, kReasonChars = 256;
+
 // The main thread's stack, from the kernel's own map of this process.
 uintptr_t stack_end() {
     FILE* f = std::fopen("/proc/self/maps", "r");
     if (!f) return 0;
-    char line[512];
+    char line[kMapsLineChars];
     uintptr_t end = 0;
     while (std::fgets(line, sizeof(line), f)) {
         if (!std::strstr(line, "[stack]")) continue;
@@ -35,7 +38,7 @@ uintptr_t user_address_end() {
 }
 
 std::string check_place(const WorldPlace& p) {
-    char buf[256];
+    char buf[kReasonChars];
     if (p.address % WorldPlace::kAlign) {
         std::snprintf(buf, sizeof(buf), "world address %#" PRIxPTR " is not 2 MB aligned", p.address);
         return buf;

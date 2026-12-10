@@ -50,6 +50,11 @@ constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
 constexpr uint32_t kRunOnce = 0xFFFFFFFDu;
 constexpr uint64_t kOnceAction = uint64_t(1) << 63;
 
+// The agent process as the main process sees it, sent in a StatusReport as a number.
+enum class AgentState : uint8_t { Starting, Attached, Waiting, Stopped };
+// Its name for the harness; "unknown" for a number no state has.
+const char* state_name(uint8_t state);
+
 // What the board's agent session is: the snippets that compiled, in order, and the behaviors disabled after a crash.
 struct SessionState {
     std::vector<std::string> snippets;

@@ -4,6 +4,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 #include "davinci/bytes.hpp"
 
@@ -52,6 +53,12 @@ bool decode(std::span<const std::byte> b, StatusReport& m) {
     m.notices = get_strings(r);
     m.resident = r.u64();
     return finished(r);
+}
+
+const char* state_name(uint8_t state) {
+    constexpr const char* kNames[] = {"starting", "attached", "waiting to restart", "stopped"};
+    static_assert(std::size(kNames) == size_t(AgentState::Stopped) + 1, "a name for every agent state, in order");
+    return state < std::size(kNames) ? kNames[state] : "unknown";
 }
 
 std::vector<std::byte> encode(const AskRequest& m) {

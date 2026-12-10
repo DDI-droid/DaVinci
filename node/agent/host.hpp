@@ -46,8 +46,6 @@ struct HostSettings {
     uint64_t memory_limit = 0;
 };
 
-enum class AgentState : uint8_t { Starting, Attached, Waiting, Stopped };
-
 // How an agent process ended, what each of its threads was running then (0 when nothing), and which faulted.
 struct Crash {
     int status = 0;
@@ -124,6 +122,9 @@ private:
     enum class Ending : uint8_t { Died, TurnOverdue, Broken, Oversize, CompileOverdue, Damaged };
 
     std::unique_ptr<Process> spawn();
+    void restart();
+    void pump_running();
+    void pump_successor();
     void read(Process& p, bool& ready, LoadResult& loaded);
     void become_running(std::unique_ptr<Process> p);
     Waited turn(Process& p, uint32_t kind, size_t bytes, uint64_t until);
