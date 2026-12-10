@@ -7,6 +7,7 @@ add_library(dv_preload_probe SHARED preload_probe.cpp)
 add_executable(dv_process_tests
   ../main.cpp
   display_test.cpp
+  hook_test.cpp
   launch_test.cpp
   supervisor_test.cpp
 )
@@ -16,6 +17,16 @@ target_compile_definitions(dv_process_tests PRIVATE
   DV_PRELOAD_PROBE="$<TARGET_FILE:dv_preload_probe>"
   DV_PROCESS_LAUNCHER="$<TARGET_FILE:davinci-launch>")
 add_dependencies(dv_process_tests dv_process_probe dv_preload_probe davinci-launch)
+
+# The Vulkan hook layer with a real Vulkan app, where the node built the layer.
+if(TARGET VkLayer_davinci_hook)
+  add_executable(dv_vk_present_probe vk_present_probe.cpp)
+  target_link_libraries(dv_vk_present_probe PRIVATE Vulkan::Vulkan dv_warnings)
+  target_compile_definitions(dv_process_tests PRIVATE
+    DV_VK_PRESENT_PROBE="$<TARGET_FILE:dv_vk_present_probe>"
+    DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")
+  add_dependencies(dv_process_tests dv_vk_present_probe VkLayer_davinci_hook)
+endif()
 
 # Pads seen as games see them, through libudev and SDL; built where both are installed (the process CI job).
 find_package(PkgConfig)

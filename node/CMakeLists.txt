@@ -7,6 +7,7 @@ target_link_libraries(davinci-node PRIVATE dv_core dv_warnings)
 add_library(dv_process STATIC
   src/process/cgroup.cpp
   src/process/display.cpp
+  src/process/hook.cpp
   src/process/launch.cpp
   src/process/pad.cpp
   src/process/supervisor.cpp
@@ -18,6 +19,18 @@ add_dependencies(dv_process davinci-launch)
 add_executable(davinci-launch src/process/launcher_main.cpp)
 target_include_directories(davinci-launch PRIVATE include)
 target_link_libraries(davinci-launch PRIVATE dv_warnings)
+
+# The Vulkan hook layer, which agent code adds through a preload and a channel (davinci/process/hook.hpp).
+# It needs only the Vulkan headers; its manifest sits next to it.
+find_package(Vulkan)
+if(Vulkan_FOUND)
+  add_library(VkLayer_davinci_hook MODULE vkhook/capture.cpp vkhook/connection.cpp vkhook/dispatch.cpp vkhook/layer.cpp)
+  target_include_directories(VkLayer_davinci_hook PRIVATE include)
+  target_link_libraries(VkLayer_davinci_hook PRIVATE Vulkan::Headers dv_warnings)
+  set_target_properties(VkLayer_davinci_hook PROPERTIES PREFIX lib CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  file(GENERATE OUTPUT $<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json
+       INPUT ${CMAKE_CURRENT_SOURCE_DIR}/vkhook/VkLayer_davinci_hook.json.in)
+endif()
 
 # One headless compositor per app, on wlroots 0.20 built here with meson.
 option(DV_BUILD_COMPOSITOR "Build davinci-compositor (needs meson; builds wlroots 0.20)" OFF)

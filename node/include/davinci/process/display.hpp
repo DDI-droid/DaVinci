@@ -22,6 +22,8 @@ constexpr std::chrono::milliseconds kFrameDoneTimeout{1000};
 constexpr uint32_t kMaxDimension = 16384;
 // The compositor's exit code when the node closed the channel.
 constexpr int kDisplayClosedExit = 3;
+// What receive reports once the sender (a compositor, or a process through the Vulkan hook) has closed its end.
+constexpr const char* kClosed = "the sender closed the channel";
 // The largest cursor image side sent, in buffer pixels.
 constexpr uint32_t kMaxCursorSide = 256;
 // Named cursors are wp_cursor_shape_device_v1 shapes, 1 (default) to 36 (all_resize) at version 2.
@@ -47,6 +49,7 @@ enum class Kind : uint32_t {
     Cursor = 4,         // compositor to node: the cursor the app set, drawn on the iPad
     PointerState = 5,   // compositor to node: the pointer locked, confined or moved by the compositor
     TextInputState = 6, // compositor to node: the app's text field, so the iPad raises its keyboard
+    Connect = 7,        // app to node, on a hook channel only: one end of the process's own display connection
     Key = 16,           // node to compositor, from M7: a key by Linux evdev code
     PointerMotion = 17,
     PointerButton = 18,
