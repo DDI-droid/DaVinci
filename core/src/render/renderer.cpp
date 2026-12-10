@@ -395,6 +395,16 @@ Renderer::PayloadGpu Renderer::upload_payload(const GpuData& gpu, uint32_t usage
     return out;
 }
 
+// Raw component bytes are bound as they are, so every parameter reading them must lay them out as C++ does.
+std::string Renderer::check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const {
+    for (const Pass& pass : p.d->passes)
+        for (const Command& c : pass.commands)
+            for (const Bind& b : c.binds)
+                if (b.resource == index)
+                    if (std::string e = check_component_layout(*find_param(*p.shaders[c.pipeline], b.param), t); !e.empty()) return e;
+    return {};
+}
+
 bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error) {
     Bound& b = p.bound[index];
     auto stage = [&](std::vector<std::byte> bytes) {
@@ -420,6 +430,10 @@ bool Renderer::bind_world(Prepared& p, uint32_t index, const Resource& r, uint32
         const void* v = t == kNoType ? nullptr : s.get(p.id, t);
         if (!v) {
             error = "the element has no component " + r.world.type;
+            return false;
+        }
+        if (std::string e = check_component_binds(p, index, s.type(t)); !e.empty()) {
+            error = e;
             return false;
         }
         stage(padded(v, s.type(t).size));

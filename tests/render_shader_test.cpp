@@ -4,6 +4,16 @@
 #include "davinci/render/shader.hpp"
 #include "test_world.hpp"
 
+namespace rendertest {
+// A component whose C++ layout packs b right after a.
+struct Pair {
+    float a;
+    dv::Vec2 b;
+};
+} // namespace rendertest
+
+DV_FIELDS(rendertest::Pair, a, b)
+
 using namespace dv;
 using namespace dv::render;
 
@@ -189,4 +199,24 @@ TEST_CASE("render shader: every parameter an entry point uses must be bound, and
     d.resources.push_back(element);
     d.passes[0].commands[0].binds.push_back({"element", 2});
     CHECK(check_use(d, 0, s).empty());
+}
+
+TEST_CASE("render shader: raw component bytes bind only to a parameter that lays them out as C++ does") {
+    auto w = test_world(0, size_t(1) << 30);
+    w->component<rendertest::Pair>(Storage::Table);
+    const TypeInfo& pair = w->store().type(w->type<rendertest::Pair>());
+    Param packed{"pair", ParamKind::Storage, 0, 0, 0, 12, {{"a", 0, 0}, {"b.x", 4, 0}, {"b.y", 8, 0}}};
+    CHECK(check_component_layout(packed, pair).empty());
+    Param std140 = packed;
+    std140.kind = ParamKind::Uniform;
+    std140.element = 16;
+    std140.fields = {{"a", 0, 0}, {"b.x", 8, 0}, {"b.y", 12, 0}};
+    CHECK(check_component_layout(std140, pair) == "'b.x' is at byte 4 in rendertest::Pair but 8 in the shader");
+    Param more = packed;
+    more.fields.push_back({"c", 12, 0});
+    CHECK(check_component_layout(more, pair) == "parameter 'pair' reads 'c', which rendertest::Pair lacks");
+    Param whole{"pair", ParamKind::Storage, 0, 0, 0, 16, {}};
+    CHECK(check_component_layout(whole, pair) == "parameter 'pair' reads 16 bytes a value, and rendertest::Pair is 12");
+    whole.element = 12;
+    CHECK(check_component_layout(whole, pair).empty());
 }

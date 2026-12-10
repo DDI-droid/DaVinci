@@ -156,3 +156,29 @@ TEST_CASE("shader compiler: the record says which parameters each entry point us
     CHECK(uses("solid_fragment") == std::vector<std::string>{"color"});
     CHECK(uses("count_compute") == std::vector<std::string>{"counter"});
 }
+
+TEST_CASE("shader compiler: a buffer element's fields are recorded where its layout puts them, std140 for constant buffers") {
+    std::string error;
+    std::optional<Compiled> c = compiler().compile("pairs", R"(
+        struct Pair { float a; float2 b; };
+        ConstantBuffer<Pair> pair;
+        StructuredBuffer<float4> plain;
+        RWStructuredBuffer<float4> output;
+        [shader("compute")] [numthreads(1, 1, 1)]
+        void spread(uint3 id : SV_DispatchThreadID) { output[0] = float4(pair.a, pair.b, 0) + plain[0]; }
+    )", &error);
+    REQUIRE_MESSAGE(c, error);
+    const Param* pair = find_param(c->shader, "pair");
+    REQUIRE(pair);
+    REQUIRE(pair->fields.size() == 3);
+    CHECK(pair->fields[0].name == "a");
+    CHECK(pair->fields[0].offset == 0);
+    CHECK(pair->fields[1].name == "b.x");
+    CHECK(pair->fields[1].offset == 8);
+    CHECK(pair->fields[2].name == "b.y");
+    CHECK(pair->fields[2].offset == 12);
+    const Param* plain = find_param(c->shader, "plain");
+    REQUIRE(plain);
+    CHECK(plain->fields.empty());
+    CHECK(plain->element == 16);
+}

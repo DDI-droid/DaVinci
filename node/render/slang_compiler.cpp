@@ -101,6 +101,34 @@ std::string implicit_resource(const spirv_cross::CompilerMSL& msl) {
     return {};
 }
 
+// The leaves of a buffer element, at byte offsets in the layout the parameter's kind gives (std140 or std430).
+void flatten(slang::TypeLayoutReflection* t, const std::string& path, uint32_t base, std::vector<ParamField>& out, int depth = 0) {
+    static const char* lanes[4] = {"x", "y", "z", "w"};
+    auto join = [&](const std::string& name) { return path.empty() ? name : path + "." + name; };
+    switch (t->getKind()) {
+    case slang::TypeReflection::Kind::Struct:
+        if (depth > kMaxLayoutDepth) return;
+        for (unsigned i = 0; i < t->getFieldCount(); ++i) {
+            slang::VariableLayoutReflection* f = t->getFieldByIndex(i);
+            flatten(f->getTypeLayout(), join(f->getName()), base + uint32_t(f->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM)), out, depth + 1);
+        }
+        return;
+    case slang::TypeReflection::Kind::Vector: {
+        uint32_t lane = uint32_t(t->getElementTypeLayout()->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM));
+        for (unsigned i = 0; i < t->getElementCount() && i < 4; ++i) out.push_back({join(lanes[i]), base + i * lane, 0});
+        return;
+    }
+    case slang::TypeReflection::Kind::Array: out.push_back({path, base, uint32_t(t->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM))}); return;
+    default: out.push_back({path, base, 0}); return;
+    }
+}
+
+// A buffer parameter's element: its size, and its leaves when it is a struct, which a component's layout must match.
+void describe_element(slang::TypeLayoutReflection* element, Param& p) {
+    p.element = uint32_t(element->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM));
+    if (element->getKind() == slang::TypeReflection::Kind::Struct) flatten(element, "", 0, p.fields);
+}
+
 bool reflect(slang::ProgramLayout* layout, Shader& s, std::string* error) {
     auto fail = [&](std::string why) {
         if (error) *error = std::move(why);
@@ -112,7 +140,8 @@ bool reflect(slang::ProgramLayout* layout, Shader& s, std::string* error) {
         if (!kind) return fail(std::string("parameter '") + v->getName() + "': use ConstantBuffer, a structured buffer, Texture2D or SamplerState");
         if (buffer_kind(*kind))
             if (std::string e = check_layout(v->getTypeLayout()->getElementTypeLayout(), v->getName()); !e.empty()) return fail("parameter " + e);
-        s.params.push_back({v->getName(), *kind, v->getBindingSpace(), v->getBindingIndex(), 0});
+        s.params.push_back({v->getName(), *kind, v->getBindingSpace(), v->getBindingIndex(), 0, 0, {}});
+        if (buffer_kind(*kind)) describe_element(v->getTypeLayout()->getElementTypeLayout(), s.params.back());
     }
     for (SlangUInt i = 0; i < layout->getEntryPointCount(); ++i) {
         slang::EntryPointReflection* e = layout->getEntryPointByIndex(i);

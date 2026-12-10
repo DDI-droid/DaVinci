@@ -197,6 +197,26 @@ std::string check_access(const Description& d, std::span<const Shader* const> sh
     return {};
 }
 
+std::string check_component_layout(const Param& p, const TypeInfo& t) {
+    std::string type(t.name.view());
+    if (p.fields.empty()) {
+        if (p.element && p.element != t.size)
+            return "parameter '" + p.name + "' reads " + std::to_string(p.element) + " bytes a value, and " + type + " is " + std::to_string(t.size);
+        return {};
+    }
+    for (const ParamField& f : p.fields) {
+        const FieldInfo* c = nullptr;
+        for (const FieldInfo& field : t.fields)
+            if (field.name.view() == f.name) c = &field;
+        if (!c) return "parameter '" + p.name + "' reads '" + f.name + "', which " + type + " lacks";
+        if (c->offset != f.offset)
+            return "'" + f.name + "' is at byte " + std::to_string(c->offset) + " in " + type + " but " + std::to_string(f.offset) + " in the shader";
+        if (f.stride && c->count > 1 && c->size != f.stride)
+            return "'" + f.name + "' steps " + std::to_string(c->size) + " bytes in " + type + " but " + std::to_string(f.stride) + " in the shader";
+    }
+    return {};
+}
+
 std::vector<std::byte> encode(const Shader& s) {
     Writer w;
     w.u32(kMagic);
@@ -217,6 +237,13 @@ std::vector<std::byte> encode(const Shader& s) {
         w.u32(p.vulkan_set);
         w.u32(p.vulkan_binding);
         w.u32(p.metal_index);
+        w.u32(p.element);
+        w.var(p.fields.size());
+        for (const ParamField& f : p.fields) {
+            w.str(f.name);
+            w.u32(f.offset);
+            w.u32(f.stride);
+        }
     }
     w.put(s.spirv);
     w.str(s.compilers);
@@ -249,6 +276,13 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
         p.vulkan_set = r.u32();
         p.vulkan_binding = r.u32();
         p.metal_index = r.u32();
+        p.element = r.u32();
+        p.fields.resize(read_count(r, kMaxParamFields, ok));
+        for (ParamField& f : p.fields) {
+            f.name = read_str(r, ok);
+            f.offset = r.u32();
+            f.stride = r.u32();
+        }
     }
     s.spirv = r.get<Hash128>();
     s.compilers = read_str(r, ok, kMaxCompilersBytes);

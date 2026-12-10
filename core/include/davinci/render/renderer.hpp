@@ -118,6 +118,7 @@ private:
     bool prepare(Id id, Prepared& p, const ViewParams& view, uint32_t width, uint32_t height, std::string& error);
     bool bind_resources(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool bind_world(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
+    std::string check_component_binds(const Prepared& p, uint32_t index, const TypeInfo& t) const;
     bool bind_payload(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     PayloadGpu upload_payload(const GpuData& gpu, uint32_t usage);
     bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
