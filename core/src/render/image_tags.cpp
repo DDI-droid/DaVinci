@@ -71,6 +71,10 @@ Primaries from_iccp(std::span<const std::byte> data) {
     return p;
 }
 
+bool is_png(std::span<const std::byte> bytes) {
+    return bytes.size() >= kPngSignature.size() && std::memcmp(bytes.data(), kPngSignature.data(), kPngSignature.size()) == 0;
+}
+
 Primaries png_primaries(std::span<const std::byte> png) {
     for (size_t at = kPngSignature.size(); at + kPngChunkHead <= png.size();) {
         uint32_t length = be32(png.data() + at);
@@ -108,10 +112,18 @@ Primaries jpeg_primaries(std::span<const std::byte> jpeg) {
 } // namespace
 
 Primaries image_primaries(std::span<const std::byte> encoded) {
-    if (encoded.size() >= kPngSignature.size() && std::memcmp(encoded.data(), kPngSignature.data(), kPngSignature.size()) == 0)
-        return png_primaries(encoded);
+    if (is_png(encoded)) return png_primaries(encoded);
     if (encoded.size() >= 2 && uint8_t(encoded[0]) == kJpegMarker && uint8_t(encoded[1]) == kJpegStart) return jpeg_primaries(encoded);
     return kSrgb;
+}
+
+bool png_size(std::span<const std::byte> encoded, uint32_t& width, uint32_t& height) {
+    constexpr size_t kIhdrData = kPngSignature.size() + kPngChunkHead, kIhdrSizes = 8;
+    if (!is_png(encoded) || encoded.size() < kIhdrData + kIhdrSizes) return false;
+    if (std::string_view(reinterpret_cast<const char*>(encoded.data() + kPngSignature.size() + 4), 4) != "IHDR") return false;
+    width = be32(encoded.data() + kIhdrData);
+    height = be32(encoded.data() + kIhdrData + 4);
+    return true;
 }
 
 } // namespace dv::render

@@ -2,7 +2,7 @@
 
 #include <stb_image.h>
 
-#include <string_view>
+#include <algorithm>
 
 #include "davinci/render/colour.hpp"
 #include "image_tags.hpp"
@@ -18,25 +18,21 @@ bool bytes_view(std::span<const std::byte> payload, GpuData& out, std::string&) 
 }
 
 constexpr int kRgba = 4;
-// stb_image's refusal at the header of an image too large to decode; only a side past kMaxTexturePixels brings it.
-constexpr std::string_view kStbTooLarge = "too large";
-
-bool too_large_to_decode() {
-    const char* why = stbi_failure_reason();
-    return why && why == kStbTooLarge;
-}
+constexpr const char* kTooLarge = "the image is larger than a texture can be";
 
 // Decoded straight from the payload, once its header says it fits a texture; 16-bit images keep their precision.
 bool image_view(std::span<const std::byte> payload, GpuData& out, std::string& error) {
     const auto* data = reinterpret_cast<const stbi_uc*>(payload.data());
     int len = int(payload.size()), width = 0, height = 0, channels = 0;
-    bool known = stbi_info_from_memory(data, len, &width, &height, &channels);
-    if (!known && !too_large_to_decode()) {
-        error = "the payload is not an image";
+    if (!stbi_info_from_memory(data, len, &width, &height, &channels)) {
+        // stb_image refuses at its header a PNG past a gigabyte decoded, which only a side past a texture's brings.
+        uint32_t png_width = 0, png_height = 0;
+        bool oversized = png_size(payload, png_width, png_height) && std::max(png_width, png_height) > kMaxTexturePixels;
+        error = oversized ? kTooLarge : "the payload is not an image";
         return false;
     }
-    if (!known || width < 1 || height < 1 || uint32_t(width) > kMaxTexturePixels || uint32_t(height) > kMaxTexturePixels) {
-        error = "the image is larger than a texture can be";
+    if (width < 1 || height < 1 || uint32_t(width) > kMaxTexturePixels || uint32_t(height) > kMaxTexturePixels) {
+        error = kTooLarge;
         return false;
     }
     Primaries primaries = image_primaries(payload);
