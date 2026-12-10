@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 
 namespace dv::render {
 
@@ -23,6 +24,12 @@ constexpr uint32_t kIndirectDrawStride = sizeof(VkDrawIndirectCommand);
 constexpr uint32_t kIndirectIndexedStride = sizeof(VkDrawIndexedIndirectCommand);
 constexpr VkImageUsageFlags kViewUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                          VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+// Timestamps one submit can take; steps past them go untimed.
+constexpr uint32_t kTimestamps = 4096;
+constexpr double kNanosecondsPerMs = 1e6;
+constexpr const char* kCopyStep = "copy";
+constexpr const char* kFillStep = "fill";
+constexpr const char* kTextureCopyStep = "texture copy";
 
 VkFormat vk_format(Format f) {
     switch (f) {
@@ -136,9 +143,17 @@ struct Object {
     SyncState state;
     // The recording that last used it, so a CPU write never changes what recorded commands read.
     uint64_t used_in = 0;
+    // A pipeline's entry points, which name its calls in step times.
+    std::string step;
 };
 
 std::string vk_error(const char* what, VkResult r) { return std::string(what) + " failed (" + std::to_string(int(r)) + ")"; }
+
+std::string step_name(const PipelineInfo& info) {
+    std::string out;
+    for (const StageCode& s : info.stages) out += (out.empty() ? "" : "+") + s.entry;
+    return out;
+}
 
 } // namespace
 
@@ -173,6 +188,14 @@ struct VulkanDevice::Impl {
     std::atomic<uint32_t> errors{0};
     mutable std::mutex error_mu;
     std::string first_error;
+    // Step timing: the queue's valid timestamp bits and nanoseconds per tick, whether the next recording and this one
+    // are timed, the step each timestamp ends, and the last submit's step times.
+    uint32_t timestamp_bits = 0;
+    double tick_ns = 0;
+    bool time_next = false, timing = false;
+    VkQueryPool timestamps = VK_NULL_HANDLE;
+    std::vector<std::string> marked;
+    std::vector<StepTime> times;
 
     ~Impl();
     bool create_instance(bool validation, std::string* error);
@@ -186,6 +209,8 @@ struct VulkanDevice::Impl {
     bool allocate(VkMemoryRequirements req, bool host, Object& o);
     Object make_buffer(uint64_t bytes, VkBufferUsageFlags usage, bool host);
     void begin();
+    void mark(std::string_view step);
+    void read_times();
     void barrier(Object& o, const Barrier& b);
     void transition(Object& o, const Want& w);
     void transition_all(std::span<const Use> uses, bool compute);
@@ -247,6 +272,7 @@ VulkanDevice::Impl::~Impl() {
         for (Object& o : staging) release(o);
         for (Object& o : dying) release(o);
         for (VkDescriptorPool p : pools) vkDestroyDescriptorPool(device, p, nullptr);
+        if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
         if (fence) vkDestroyFence(device, fence, nullptr);
         if (commands) vkDestroyCommandPool(device, commands, nullptr);
         vkDestroyDevice(device, nullptr);
@@ -322,6 +348,7 @@ bool VulkanDevice::Impl::pick_device(const std::string& name, std::string* error
             best = device_rank(p.deviceType);
             physical = pd;
             family = q;
+            timestamp_bits = qs[q].timestampValidBits;
             break;
         }
     }
@@ -331,6 +358,7 @@ bool VulkanDevice::Impl::pick_device(const std::string& name, std::string* error
     }
     vkGetPhysicalDeviceProperties(physical, &props);
     vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+    tick_ns = props.limits.timestampPeriod;
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     VkPhysicalDeviceVulkan13Properties p13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
     driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
@@ -461,6 +489,29 @@ void VulkanDevice::Impl::begin() {
     info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &info);
     recording = true;
+    timing = time_next;
+    marked.clear();
+    if (!timing) return;
+    vkCmdResetQueryPool(cmd, timestamps, 0, kTimestamps);
+    mark({});
+}
+
+// A timestamp once every command recorded so far has finished.
+void VulkanDevice::Impl::mark(std::string_view step) {
+    if (!timing || marked.size() == kTimestamps) return;
+    vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps, uint32_t(marked.size()));
+    marked.emplace_back(step);
+}
+
+void VulkanDevice::Impl::read_times() {
+    if (marked.size() < 2) return;
+    std::vector<uint64_t> ticks(marked.size());
+    VkResult r = vkGetQueryPoolResults(device, timestamps, 0, uint32_t(ticks.size()), ticks.size() * sizeof(uint64_t), ticks.data(),
+                                       sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    if (r != VK_SUCCESS) return;
+    uint64_t valid = timestamp_bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << timestamp_bits) - 1;
+    for (size_t i = 1; i < ticks.size(); ++i)
+        times.push_back({marked[i], double((ticks[i] - ticks[i - 1]) & valid) * tick_ns / kNanosecondsPerMs});
 }
 
 void VulkanDevice::Impl::barrier(Object& o, const Barrier& b) {
@@ -595,6 +646,7 @@ bool VulkanDevice::Impl::bind(const Call& call, Object& pipe) {
 
 // Submits and waits; a lost device fails this and every later submit, and nothing stops the node.
 bool VulkanDevice::Impl::finish(std::string* error) {
+    times.clear();
     if (recording) {
         vkEndCommandBuffer(cmd);
         VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -602,8 +654,12 @@ bool VulkanDevice::Impl::finish(std::string* error) {
         info.pCommandBuffers = &cmd;
         VkResult r = lost ? VK_ERROR_DEVICE_LOST : vkQueueSubmit(queue, 1, &info, fence);
         if (r == VK_SUCCESS) r = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
-        if (r == VK_SUCCESS) vkResetFences(device, 1, &fence);
-        else fail(vk_error(lost ? "the device was lost before; submitting" : "submitting", r));
+        if (r == VK_SUCCESS) {
+            vkResetFences(device, 1, &fence);
+            read_times();
+        } else {
+            fail(vk_error(lost ? "the device was lost before; submitting" : "submitting", r));
+        }
         if (r == VK_ERROR_DEVICE_LOST) lost = true;
         vkResetCommandPool(device, commands, 0);
         for (VkDescriptorPool p : pools) vkResetDescriptorPool(device, p, 0);
@@ -645,6 +701,21 @@ std::string VulkanDevice::first_validation_error() const {
     std::lock_guard<std::mutex> g(impl_->error_mu);
     return impl_->first_error;
 }
+
+void VulkanDevice::set_timing(bool on) {
+    Impl& m = *impl_;
+    if (on && !m.timestamps && can_time()) {
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = kTimestamps;
+        if (vkCreateQueryPool(m.device, &info, nullptr, &m.timestamps) != VK_SUCCESS) m.timestamps = VK_NULL_HANDLE;
+    }
+    m.time_next = on && m.timestamps;
+}
+
+bool VulkanDevice::can_time() const { return impl_->timestamp_bits != 0; }
+
+std::vector<StepTime> VulkanDevice::step_times() const { return impl_->times; }
 
 Limits VulkanDevice::limits() const { return impl_->limits; }
 
@@ -842,6 +913,7 @@ DeviceHandle VulkanDevice::create_pipeline(const PipelineInfo& info, std::string
     bool compute = info.state->is_compute();
     Object o;
     o.kind = ObjectKind::Pipeline;
+    o.step = step_name(info);
     o.bind_point = compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
     VkShaderStageFlags stages = compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     VkResult r = VK_ERROR_INITIALIZATION_FAILED;
@@ -878,6 +950,7 @@ void VulkanDevice::write_buffer(DeviceHandle buffer, uint64_t offset, std::span<
     m.transition(o, kTransferWrite);
     VkBufferCopy copy{0, offset, bytes.size()};
     vkCmdCopyBuffer(m.cmd, stage.buffer, o.buffer, 1, &copy);
+    m.mark(kCopyStep);
     m.staging.push_back(std::move(stage));
 }
 
@@ -888,6 +961,7 @@ void VulkanDevice::zero_buffer(DeviceHandle buffer) {
     m.begin();
     m.transition(o, kTransferWrite);
     vkCmdFillBuffer(m.cmd, o.buffer, 0, VK_WHOLE_SIZE, 0);
+    m.mark(kFillStep);
 }
 
 void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte> pixels) {
@@ -904,6 +978,7 @@ void VulkanDevice::write_texture(DeviceHandle texture, std::span<const std::byte
     copy.imageSubresource = {o.aspect, 0, 0, 1};
     copy.imageExtent = {o.texture.width, o.texture.height, 1};
     vkCmdCopyBufferToImage(m.cmd, stage.buffer, o.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    m.mark(kTextureCopyStep);
     m.staging.push_back(std::move(stage));
 }
 
@@ -973,6 +1048,7 @@ void VulkanDevice::execute(const Call& call) {
         else vkCmdDispatch(m.cmd, call.counts[0], call.counts[1], call.counts[2]);
         break;
     }
+    m.mark(pipe.step);
 }
 
 bool VulkanDevice::submit(std::string* error) { return impl_->finish(error); }

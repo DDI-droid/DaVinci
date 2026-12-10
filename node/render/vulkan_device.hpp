@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "davinci/render/device.hpp"
 
@@ -12,6 +13,13 @@ struct VulkanOptions {
     bool validation = false;
     // Picks the first device whose name contains this; empty takes the first suitable device.
     std::string device_name;
+};
+
+// GPU time from the end of the previous recorded step to the end of this one: a pipeline's call, named by its entry
+// points, or a copy or fill.
+struct StepTime {
+    std::string step;
+    double ms = 0;
 };
 
 class VulkanDevice final : public Device {
@@ -26,6 +34,11 @@ public:
     bool validating() const;
     uint32_t validation_errors() const;
     std::string first_validation_error() const;
+    // With timing on, recordings from the next one on put a GPU timestamp after each step, which can stop steps
+    // overlapping; off by default. Whether the queue has timestamps; the last submit's steps in record order, or none.
+    void set_timing(bool on);
+    bool can_time() const;
+    std::vector<StepTime> step_times() const;
 
     uint32_t features() const override;
     Limits limits() const override;

@@ -64,6 +64,17 @@ std::string problems() {
     return std::to_string(d->validation_errors()) + " validation errors, the first: " + d->first_validation_error();
 }
 
+void time_steps(bool on) {
+    if (dv::render::VulkanDevice* d = vulkan()) d->set_timing(on);
+}
+
+std::vector<Step> step_times() {
+    std::vector<Step> out;
+    if (dv::render::VulkanDevice* d = vulkan())
+        for (const dv::render::StepTime& s : d->step_times()) out.push_back({s.step, s.ms});
+    return out;
+}
+
 bool draws_scenes() { return vulkan() != nullptr; }
 
 dv::Hash128 shader(dv::World& w, const std::string& name) { return stored(w, std::string(DV_SHADERS_DIR) + "/test", name); }

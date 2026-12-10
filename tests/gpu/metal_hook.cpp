@@ -32,6 +32,10 @@ std::string problems() {
     return std::to_string(d->errors()) + " command buffers failed, the first: " + d->first_error();
 }
 
+void time_steps(bool) {}
+
+std::vector<Step> step_times() { return {}; }
+
 // Scenes need the shaders the lavapipe run compiled, as the iPad needs the node's.
 bool draws_scenes() {
     if (!metal()) return false;

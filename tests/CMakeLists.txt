@@ -51,7 +51,8 @@ target_link_libraries(dv_hb_raster PUBLIC dv_harfbuzz PRIVATE dv_exact_float)
 
 # GPU tests need the node's renderer (Vulkan and Slang); on CI they run on lavapipe.
 if(TARGET dv_render_node)
-  add_executable(dv_gpu_tests ${DV_GPU_SHARED} gpu/shader_compiler_test.cpp gpu/vulkan_hook.cpp gpu/vulkan_sync_test.cpp)
+  add_executable(dv_gpu_tests ${DV_GPU_SHARED} gpu/shader_compiler_test.cpp gpu/vulkan_hook.cpp gpu/vulkan_sync_test.cpp
+    gpu/vulkan_timing_test.cpp)
   target_link_libraries(dv_gpu_tests PRIVATE dv_render_node dv_hb_raster dv_doctest dv_warnings)
   target_include_directories(dv_gpu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_gpu_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)

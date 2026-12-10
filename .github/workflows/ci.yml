@@ -299,6 +299,15 @@ jobs:
           dpkg-query -W mesa-vulkan-drivers vulkan-validationlayers
           if [ "${{ matrix.vector_width }}" = "256" ]; then export DV_GPU_EXPORT="$RUNNER_TEMP/lavapipe"; fi
           ./build/tests/dv_gpu_tests
+      - name: The R3 gate's own code on a few strokes, with validation; lavapipe's timings mean nothing
+        if: matrix.vector_width == '256'
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_VULKAN_VALIDATION: "1"
+          DV_SCENE_BENCH: "50"
+        run: |
+          export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
+          ./build/tests/dv_gpu_tests --test-case="scene bench*"
       - name: Keep the shaders and scene images for the Metal run
         if: matrix.vector_width == '256'
         uses: actions/upload-artifact@v4

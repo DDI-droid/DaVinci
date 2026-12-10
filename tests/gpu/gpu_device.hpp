@@ -26,6 +26,14 @@ dv::render::Device* device();
 // What the backend reported wrong since the device opened, such as validation errors; empty when nothing.
 std::string problems();
 
+// GPU time per step of a submit, where the backend measures it (Vulkan); Metal reports no steps.
+struct Step {
+    std::string name;
+    double ms = 0;
+};
+void time_steps(bool on);
+std::vector<Step> step_times();
+
 // Whether this run draws scenes: it has a device and the test shaders.
 bool draws_scenes();
 // Test shader `name` from shaders/test, its record and code put into w. Vulkan compiles it here; Metal takes what the

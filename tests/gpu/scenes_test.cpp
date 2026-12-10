@@ -8,9 +8,10 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
-#include <sstream>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <sstream>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
@@ -1008,7 +1009,7 @@ namespace {
 constexpr const char* kSceneBench = "DV_SCENE_BENCH";
 // An iPad Pro 12.9-inch screen of handwriting-sized strokes, all on screen.
 constexpr uint32_t kGateWidth = 2732, kGateHeight = 2048;
-constexpr int kGateSamples = 60, kGateFrames = 30;
+constexpr int kGateSamples = 60, kGateFrames = 30, kGateTimedFrames = 10;
 constexpr float kGateStep = 1.5f, kGateBrush = 3, kGateTurn = 0.5f, kGateAlpha = 0.8f;
 constexpr double kMsPerSecond = 1000;
 
@@ -1048,6 +1049,51 @@ double ms_since(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() * kMsPerSecond;
 }
 
+double median(std::vector<double> v) {
+    std::sort(v.begin(), v.end());
+    return v.empty() ? 0 : v[v.size() / 2];
+}
+
+// One frame's GPU time per step name, steps of one name added up, in the order the names first ran.
+struct FrameSteps {
+    std::vector<std::string> order;
+    std::map<std::string, double> ms;
+    double total = 0;
+};
+
+FrameSteps frame_steps() {
+    FrameSteps out;
+    for (const gpu::Step& s : gpu::step_times()) {
+        if (!out.ms.count(s.name)) out.order.push_back(s.name);
+        out.ms[s.name] += s.ms;
+        out.total += s.ms;
+    }
+    return out;
+}
+
+// The median GPU time of the whole frame and of each step over timed frames, where the backend times steps.
+std::string gate_steps(Renderer& r, const ViewParams& view, DeviceHandle target) {
+    gpu::time_steps(true);
+    std::vector<std::string> order;
+    std::map<std::string, std::vector<double>> per_step;
+    std::vector<double> totals;
+    for (int f = 0; f < kGateTimedFrames; ++f) {
+        r.render(view, target, kGateWidth, kGateHeight);
+        FrameSteps frame = frame_steps();
+        for (const std::string& name : frame.order) {
+            if (!per_step.count(name)) order.push_back(name);
+            per_step[name].push_back(frame.ms[name]);
+        }
+        totals.push_back(frame.total);
+    }
+    gpu::time_steps(false);
+    if (order.empty()) return "this backend does not time steps";
+    std::ostringstream out;
+    out << "GPU p50 " << median(totals) << " ms:";
+    for (const std::string& name : order) out << " " << name << " " << median(per_step[name]) << " ms;";
+    return out.str();
+}
+
 } // namespace
 
 TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 gate" * doctest::skip(!gpu::env_on(kSceneBench))) {
@@ -1062,9 +1108,12 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
         Renderer r(*s.w, *d, s.lib.order());
         r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
         ViewParams view{{kGateWidth / 2.0, kGateHeight / 2.0, 0}, 1, {float(kGateWidth), float(kGateHeight)}, 1};
+        gpu::time_steps(true);
         auto start = std::chrono::steady_clock::now();
         RenderResult first = r.render(view, target, kGateWidth, kGateHeight);
         double first_ms = ms_since(start);
+        double first_gpu_ms = frame_steps().total;
+        gpu::time_steps(false);
         check_drew(first, 0, uint32_t(n));
         std::vector<double> ms;
         for (int f = 0; f < kGateFrames; ++f) {
@@ -1074,8 +1123,10 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
         }
         std::sort(ms.begin(), ms.end());
         double atlas_mb = double(r.scene().atlas().texels().size_bytes()) / double(1 << 20);
-        MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms, then p50 "
-                            << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10] << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
+        MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms ("
+                            << first_gpu_ms << " ms on the GPU), then p50 " << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10]
+                            << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
+        MESSAGE("R3 gate steps: " << n << " strokes: " << gate_steps(r, view, target));
         d->destroy(target);
     }
     check_clean();
