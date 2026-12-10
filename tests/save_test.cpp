@@ -442,6 +442,27 @@ TEST_CASE("save: a snapshot is taken once the journal reaches its set size, howe
     CHECK(l.world->get<t::Pos>(e)->x == kSteps - 1);
 }
 
+TEST_CASE("save: the first record after a snapshot writes no id counter the snapshot already holds") {
+    constexpr uint16_t kDevices = 64;
+    constexpr uint64_t kNext = 100;
+    TempDir dir;
+    auto w = test_world(0, size_t(1) << 30);
+    for (uint16_t d = 1; d < kDevices; ++d) w->store().set_next_counter(d, kNext);
+    {
+        save::Saver saver(*w, dir.path, 1);
+        w->create();
+        w->step();
+        saver.flush();
+    }
+    std::vector<std::pair<uint16_t, uint64_t>> written;
+    save::history(dir.path, 0, UINT64_MAX, [&](const save::Record& r) { written.insert(written.end(), r.counters.begin(), r.counters.end()); });
+    REQUIRE(written.size() == 1);
+    CHECK(written[0].first == 0);
+    save::Loaded l = save::load(dir.path);
+    REQUIRE(l.world);
+    CHECK(l.world->store().next_counter(kDevices - 1) == kNext);
+}
+
 TEST_CASE("save: a history query reads the journals that hold its steps and returns exactly those steps") {
     constexpr uint64_t kSnapshotEvery = 5, kFrom = 12, kTo = 17;
     constexpr int kSteps = 30;

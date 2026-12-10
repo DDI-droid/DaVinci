@@ -1158,8 +1158,10 @@ void Saver::continue_history(bool crashed, bool damaged) {
         if (start > s.step) remove_with_refs(journal_path(dir_, start));
     // A history not reaching this step exactly, or with damaged payloads, starts again from a snapshot.
     if (crashed || damaged || snapshots_in(dir_).empty() || saved_through(dir_) != s.step) {
+        // What this snapshot holds, the next record does not write again.
         types_written_ = s.type_count();
         revision_written_ = s.registry_revision;
+        saved_next_.assign(s.next_counters.begin(), s.next_counters.end());
         std::vector<Hash128> refs;
         std::vector<std::byte> snapshot = encode_snapshot(s, board_, s.step, [this](Id id) { return saved_element(id); }, refs);
         // The payloads it names are made durable first; a damaged one is written again from memory.
