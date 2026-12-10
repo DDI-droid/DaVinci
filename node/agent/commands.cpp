@@ -26,10 +26,13 @@ CommandApplier::Result CommandApplier::apply(std::span<const std::byte> commands
             return r;
         }
         Reader b(body, size);
-        if (!h->second(b) || b.failed() || !b.done()) {
+        Action act = h->second(b);
+        // Every byte read and none left over before anything changes.
+        if (!act || b.failed() || !b.done()) {
             r.error = "command " + std::to_string(r.applied + 1) + " of kind " + std::to_string(kind) + " is malformed";
             return r;
         }
+        act();
         ++r.applied;
     }
     return r;

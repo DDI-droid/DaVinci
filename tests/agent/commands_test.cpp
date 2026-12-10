@@ -22,13 +22,13 @@ struct Applied {
 
 CommandApplier applier(Applied& out) {
     CommandApplier a;
-    a.on(kCreate, [&](Reader& r) {
-        out.created.push_back(r.u64());
-        return true;
+    a.on(kCreate, [&out](Reader& r) -> CommandApplier::Action {
+        uint64_t id = r.u64();
+        return [&out, id] { out.created.push_back(id); };
     });
-    a.on(kName, [&](Reader& r) {
-        out.names.push_back(r.str());
-        return true;
+    a.on(kName, [&out](Reader& r) -> CommandApplier::Action {
+        std::string name = r.str();
+        return [&out, name] { out.names.push_back(name); };
     });
     return a;
 }
@@ -81,6 +81,9 @@ TEST_CASE("commands: one the main process cannot read stops the rest and says wh
     Applied left;
     r = applier(left).apply(extra.take());
     CHECK(r.error.find("malformed") != std::string::npos);
+    // Bytes left over make it malformed before it applies: nothing of it took effect, and it is not counted.
+    CHECK(r.applied == 0);
+    CHECK(left.created.empty());
 }
 
 TEST_CASE("commands: a turn's commands larger than its message reach the main process whole and in order") {
@@ -110,10 +113,11 @@ TEST_CASE("commands: a turn's commands larger than its message reach the main pr
 
     uint64_t next = 0;
     CommandApplier a;
-    a.on(agent_test::kNumbered, [&](Reader& r) {
+    a.on(agent_test::kNumbered, [&](Reader& r) -> CommandApplier::Action {
         bool in_order = r.u64() == next++;
         r.raw(kPad);
-        return in_order;
+        if (!in_order) return {};
+        return [] {};
     });
     CommandApplier::Result r = a.apply(host.answer());
     CHECK(r.error.empty());
