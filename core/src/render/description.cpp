@@ -11,6 +11,7 @@ namespace dv::render {
 namespace {
 
 constexpr uint32_t kMagic = 0x44525644; // "DVRD"
+constexpr uint32_t kIndirectAlign = 4;
 constexpr float kMaxRelativeExtent = 4;
 
 bool is_depth(Format f) { return f == Format::Depth32Float; }
@@ -116,6 +117,7 @@ std::string check_command(const Description& d, const Pass& p, const Command& c,
         if (std::string e = check_buffer_ref(d, c.indices, "the index buffer"); !e.empty()) return e;
     if (c.indirect != kNone)
         if (std::string e = check_buffer_ref(d, c.indirect, "the indirect buffer"); !e.empty()) return e;
+    if (c.indirect_offset % kIndirectAlign) return named("pass", p.name, "an indirect offset is a multiple of 4");
     return {};
 }
 

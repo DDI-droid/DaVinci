@@ -11,6 +11,9 @@ namespace {
 
 constexpr uint64_t kWorldDataAlign = 16;
 constexpr uint64_t kInitialUpload = 64 << 10;
+constexpr uint64_t kIndexBytes = 4;
+// Bytes one indirect command reads: draw, indexed draw and dispatch arguments.
+constexpr uint64_t kDrawArgs = 16, kIndexedArgs = 20, kDispatchArgs = 12;
 
 // A resource as one element's rendering uses it: a handle and, for data in the upload buffer, its range.
 struct Bound {
@@ -446,6 +449,48 @@ bool Renderer::bind_resources(Prepared& p, uint32_t width, uint32_t height, std:
     return true;
 }
 
+uint64_t indirect_bytes(Action a) { return a == Action::Draw ? kDrawArgs : a == Action::DrawIndexed ? kIndexedArgs : kDispatchArgs; }
+
+bool range_fits(ParamKind k, uint64_t size, const Limits& limits) {
+    if (k == ParamKind::Uniform) return size <= limits.uniform_range;
+    if (k == ParamKind::Storage || k == ParamKind::StorageRW) return size <= limits.storage_range;
+    return true;
+}
+
+// Counts, bound ranges and attachments within what the device runs, checked before anything is recorded.
+bool Renderer::check_commands(const Prepared& p, uint32_t width, uint32_t height, std::string& error) const {
+    const Description& d = *p.d;
+    Limits limits = d_.limits();
+    auto refuse = [&](const Pass& pass, const std::string& why) {
+        error = "pass '" + pass.name + "' " + why;
+        return false;
+    };
+    for (const Pass& pass : d.passes) {
+        for (const Attachment& a : pass.color) {
+            const Bound& first = p.bound[pass.color.empty() ? pass.depth.resource : pass.color[0].resource];
+            if (p.bound[a.resource].width != first.width || p.bound[a.resource].height != first.height) return refuse(pass, "has attachments of different sizes");
+        }
+        for (const Command& c : pass.commands) {
+            uint32_t n[3];
+            for (int i = 0; i < 3; ++i) n[i] = resolve(c.count[i], width, height);
+            if (c.action == Action::Dispatch) {
+                for (int i = 0; i < 3; ++i)
+                    if (n[i] > limits.dispatch[i]) return refuse(pass, "dispatches more groups than this device runs");
+            } else if (n[0] > kMaxDrawCount || n[1] > kMaxDrawCount) {
+                return refuse(pass, "draws more than " + std::to_string(kMaxDrawCount) + " at once");
+            }
+            if (c.action == Action::DrawIndexed && c.indirect == kNone && uint64_t(n[0]) * kIndexBytes > p.bound[c.indices].size)
+                return refuse(pass, "draws more indices than its index buffer holds");
+            if (c.indirect != kNone && c.indirect_offset + indirect_bytes(c.action) > p.bound[c.indirect].size)
+                return refuse(pass, "reads indirect counts past the end of their buffer");
+            for (const Bind& b : c.binds)
+                if (!range_fits(find_param(*p.shaders[c.pipeline], b.param)->kind, p.bound[b.resource].size, limits))
+                    return refuse(pass, "binds '" + d.resources[b.resource].name + "' as a range larger than this device binds");
+        }
+    }
+    return true;
+}
+
 // Whether a resource the description makes fits this device, and all of them the memory one description may take.
 bool Renderer::fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const {
     const Resource& r = p.d->resources[index];
@@ -531,7 +576,7 @@ bool Renderer::prepare(Id id, Prepared& p, const ViewParams&, uint32_t width, ui
         error = e;
         return false;
     }
-    return bind_resources(p, width, height, error) && make_pipelines(p, error);
+    return bind_resources(p, width, height, error) && check_commands(p, width, height, error) && make_pipelines(p, error);
 }
 
 void Renderer::record(const Prepared& p, uint32_t width, uint32_t height) {

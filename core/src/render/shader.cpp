@@ -41,6 +41,56 @@ std::string check_binds(const Description& d, const Command& c, const Shader& s)
     return {};
 }
 
+// Every parameter an entry point uses is bound, so no shader reads a descriptor nothing wrote.
+std::string check_bound(const Command& c, const Shader& s, const std::string& entry) {
+    const EntryPoint* e = find_entry(s, entry);
+    for (uint32_t i : e->params) {
+        const std::string& name = s.params[i].name;
+        bool bound = std::any_of(c.binds.begin(), c.binds.end(), [&](const Bind& b) { return b.param == name; });
+        if (!bound) return "parameter '" + name + "', which '" + entry + "' uses, is not bound";
+    }
+    return {};
+}
+
+// Metal's three argument tables.
+enum class Table : uint32_t { Buffers, Textures, Samplers };
+
+Table table_of(ParamKind k) {
+    switch (k) {
+    case ParamKind::Uniform:
+    case ParamKind::Storage:
+    case ParamKind::StorageRW: return Table::Buffers;
+    case ParamKind::Texture:
+    case ParamKind::StorageTexture: return Table::Textures;
+    case ParamKind::Sampler: return Table::Samplers;
+    }
+    return Table::Buffers;
+}
+
+uint32_t table_limit(ParamKind k) {
+    switch (table_of(k)) {
+    case Table::Buffers: return kMetalBuffers;
+    case Table::Textures: return kMetalTextures;
+    case Table::Samplers: return kMetalSamplers;
+    }
+    return 0;
+}
+
+// Bindings within what every device has, none shared: a Vulkan set and binding, a Metal index in its table.
+std::string check_bindings(const Shader& s) {
+    std::set<std::pair<uint32_t, uint32_t>> vulkan, metal;
+    for (const Param& p : s.params) {
+        if (p.vulkan_set >= kMaxSets || p.vulkan_binding >= kMaxBindings) return "parameter '" + p.name + "' is bound past the Vulkan sets every device has";
+        if (p.metal_index >= table_limit(p.kind)) return "parameter '" + p.name + "' is bound past Metal's argument table";
+        if (!vulkan.insert({p.vulkan_set, p.vulkan_binding}).second) return "parameter '" + p.name + "' shares a Vulkan binding";
+        if (!metal.insert({uint32_t(table_of(p.kind)), p.metal_index}).second) return "parameter '" + p.name + "' shares a Metal index";
+    }
+    for (const EntryPoint& e : s.entries)
+        for (uint32_t i : e.params)
+            if (i >= s.params.size()) return "entry point '" + e.name + "' uses a parameter the shader lacks";
+    return {};
+}
+
 bool writable(ParamKind k) { return k == ParamKind::StorageRW || k == ParamKind::StorageTexture; }
 
 // Only resources made for this element or this description may be written: never shared, constant or world data.
@@ -111,7 +161,7 @@ std::string validate(const Shader& s) {
     names.clear();
     for (const Param& p : s.params)
         if (p.name.empty() || p.name.size() > kMaxNameBytes || !names.insert(p.name).second) return "parameter names are unique and short";
-    return {};
+    return check_bindings(s);
 }
 
 std::string check_use(const Description& d, uint32_t pipeline, const Shader& s) {
@@ -123,9 +173,13 @@ std::string check_use(const Description& d, uint32_t pipeline, const Shader& s) 
         if (std::string e = check_entry(s, pl.fragment, Stage::Fragment); !e.empty()) return e;
     }
     for (const Pass& p : d.passes)
-        for (const Command& c : p.commands)
-            if (c.pipeline == pipeline)
-                if (std::string e = check_binds(d, c, s); !e.empty()) return e;
+        for (const Command& c : p.commands) {
+            if (c.pipeline != pipeline) continue;
+            if (std::string e = check_binds(d, c, s); !e.empty()) return e;
+            for (const std::string& entry : {pl.vertex, pl.fragment, pl.compute})
+                if (!entry.empty())
+                    if (std::string e = check_bound(c, s, entry); !e.empty()) return e;
+        }
     return {};
 }
 
@@ -153,6 +207,8 @@ std::vector<std::byte> encode(const Shader& s) {
         w.u8(uint8_t(e.stage));
         for (uint32_t t : e.threads) w.u32(t);
         w.put(e.msl);
+        w.var(e.params.size());
+        for (uint32_t i : e.params) w.u32(i);
     }
     w.var(s.params.size());
     for (const Param& p : s.params) {
@@ -183,6 +239,8 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
         e.stage = read_enum(r, Stage::Compute, ok);
         for (uint32_t& t : e.threads) t = r.u32();
         e.msl = r.get<Hash128>();
+        e.params.resize(read_count(r, kMaxParams, ok));
+        for (uint32_t& i : e.params) i = r.u32();
     }
     s.params.resize(read_count(r, kMaxParams, ok));
     for (Param& p : s.params) {

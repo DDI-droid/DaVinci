@@ -157,3 +157,36 @@ TEST_CASE("render shader: in a render pass, a resource one command writes is use
     d.passes[0].commands.pop_back();
     CHECK(check_access(d, shaders).empty());
 }
+
+TEST_CASE("render shader: bindings stay within what every device has, and no two parameters share one") {
+    auto refused = [](auto&& change, std::string_view why) {
+        Shader s = quad_shader();
+        change(s);
+        CHECK(validate(s) == why);
+    };
+    refused([](Shader& s) { s.params[1].vulkan_set = kMaxSets; }, "parameter 'element' is bound past the Vulkan sets every device has");
+    refused([](Shader& s) { s.params[1].vulkan_set = 0xFFFFFFF0u; }, "parameter 'element' is bound past the Vulkan sets every device has");
+    refused([](Shader& s) { s.params[1].vulkan_binding = kMaxBindings; }, "parameter 'element' is bound past the Vulkan sets every device has");
+    refused([](Shader& s) { s.params[1].metal_index = kMetalBuffers; }, "parameter 'element' is bound past Metal's argument table");
+    refused([](Shader& s) { s.params[1].vulkan_binding = 0; }, "parameter 'element' shares a Vulkan binding");
+    refused([](Shader& s) { s.params[1].metal_index = 0; }, "parameter 'element' shares a Metal index");
+    refused([](Shader& s) { s.entries[0].params = {7}; }, "entry point 'quad_vertex' uses a parameter the shader lacks");
+}
+
+TEST_CASE("render shader: every parameter an entry point uses must be bound, and the record keeps which") {
+    Shader s = quad_shader();
+    s.entries[0].params = {0, 1};
+    REQUIRE(validate(s).empty());
+    std::optional<Shader> back = decode_shader(encode(s));
+    REQUIRE(back);
+    CHECK(back->entries[0].params == std::vector<uint32_t>{0, 1});
+    Description d = quad_use("quad_vertex", {{"view", 1}});
+    CHECK(check_use(d, 0, s) == "parameter 'element', which 'quad_vertex' uses, is not bound");
+    Resource element;
+    element.name = "element";
+    element.origin = Origin::World;
+    element.world.source = Source::Element;
+    d.resources.push_back(element);
+    d.passes[0].commands[0].binds.push_back({"element", 2});
+    CHECK(check_use(d, 0, s).empty());
+}

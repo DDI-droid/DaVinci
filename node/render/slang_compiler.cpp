@@ -14,8 +14,6 @@ constexpr const char* kSpirvProfile = "spirv_1_5";
 // The Metal Shading Language version the iPad compiles: MSL 3.0 runs on iPadOS 16 and later.
 constexpr uint32_t kMslMajor = 3, kMslMinor = 0;
 constexpr int kMaxLayoutDepth = 16;
-// Metal's argument tables per stage on every iPad that runs MSL 3.0 (Metal feature set tables, Apple3 family).
-constexpr uint32_t kMetalBuffers = 31, kMetalTextures = 31, kMetalSamplers = 16;
 
 std::string text(slang::IBlob* blob) { return blob ? std::string(static_cast<const char*>(blob->getBufferPointer()), blob->getBufferSize()) : std::string(); }
 
@@ -132,6 +130,47 @@ bool reflect(slang::ProgramLayout* layout, Shader& s, std::string* error) {
     return true;
 }
 
+// Which parameters each entry point uses, from Slang's metadata, so a description must bind them.
+bool mark_used(slang::IComponentType* linked, Shader& s, std::string* error) {
+    for (size_t e = 0; e < s.entries.size(); ++e) {
+        Slang::ComPtr<slang::IMetadata> metadata;
+        Slang::ComPtr<slang::IBlob> diagnostics;
+        if (SLANG_FAILED(linked->getEntryPointMetadata(SlangInt(e), 0, metadata.writeRef(), diagnostics.writeRef()))) {
+            if (error) *error = "Slang gave no metadata for '" + s.entries[e].name + "': " + text(diagnostics);
+            return false;
+        }
+        for (uint32_t p = 0; p < s.params.size(); ++p) {
+            bool used = false;
+            metadata->isParameterLocationUsed(SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT, s.params[p].vulkan_set, s.params[p].vulkan_binding, used);
+            if (used) s.entries[e].params.push_back(p);
+        }
+    }
+    return true;
+}
+
+Slang::ComPtr<slang::ISession> make_session(slang::IGlobalSession* global, const std::vector<std::string>& search_paths) {
+    slang::CompilerOptionEntry options[] = {
+        {slang::CompilerOptionName::VulkanUseEntryPointName, {slang::CompilerOptionValueKind::Int, 1, 0, nullptr, nullptr}},
+        {slang::CompilerOptionName::ValidateWithDownstreamCompiler, {slang::CompilerOptionValueKind::Int, 1, 0, nullptr, nullptr}},
+    };
+    slang::TargetDesc target{};
+    target.format = SLANG_SPIRV;
+    target.profile = global->findProfile(kSpirvProfile);
+    target.flags = SLANG_TARGET_FLAG_GENERATE_WHOLE_PROGRAM;
+    target.compilerOptionEntries = options;
+    target.compilerOptionEntryCount = uint32_t(std::size(options));
+    std::vector<const char*> paths;
+    for (const std::string& p : search_paths) paths.push_back(p.c_str());
+    slang::SessionDesc desc{};
+    desc.targets = &target;
+    desc.targetCount = 1;
+    desc.searchPaths = paths.data();
+    desc.searchPathCount = SlangInt(paths.size());
+    Slang::ComPtr<slang::ISession> session;
+    global->createSession(desc, session.writeRef());
+    return session;
+}
+
 // One entry point's Metal source from the SPIR-V, with every parameter at the Metal index the record gives it.
 bool to_msl(const std::vector<uint32_t>& words, const Shader& s, const EntryPoint& e, std::string& out, std::string* error) {
     try {
@@ -193,26 +232,8 @@ std::optional<Compiled> SlangCompiler::compile(const std::string& name, const st
         return std::nullopt;
     };
     if (!impl_->global) return fail("the Slang compiler did not start");
-
-    slang::CompilerOptionEntry options[] = {
-        {slang::CompilerOptionName::VulkanUseEntryPointName, {slang::CompilerOptionValueKind::Int, 1, 0, nullptr, nullptr}},
-        {slang::CompilerOptionName::ValidateWithDownstreamCompiler, {slang::CompilerOptionValueKind::Int, 1, 0, nullptr, nullptr}},
-    };
-    slang::TargetDesc target{};
-    target.format = SLANG_SPIRV;
-    target.profile = impl_->global->findProfile(kSpirvProfile);
-    target.flags = SLANG_TARGET_FLAG_GENERATE_WHOLE_PROGRAM;
-    target.compilerOptionEntries = options;
-    target.compilerOptionEntryCount = uint32_t(std::size(options));
-    std::vector<const char*> paths;
-    for (const std::string& p : impl_->search_paths) paths.push_back(p.c_str());
-    slang::SessionDesc desc{};
-    desc.targets = &target;
-    desc.targetCount = 1;
-    desc.searchPaths = paths.data();
-    desc.searchPathCount = SlangInt(paths.size());
-    Slang::ComPtr<slang::ISession> session;
-    if (SLANG_FAILED(impl_->global->createSession(desc, session.writeRef()))) return fail("creating a Slang session failed");
+    Slang::ComPtr<slang::ISession> session = make_session(impl_->global, impl_->search_paths);
+    if (!session) return fail("creating a Slang session failed");
 
     Slang::ComPtr<slang::IBlob> diagnostics;
     slang::IModule* module = session->loadModuleFromSourceString(name.c_str(), (name + ".slang").c_str(), source.c_str(), diagnostics.writeRef());
@@ -233,7 +254,7 @@ std::optional<Compiled> SlangCompiler::compile(const std::string& name, const st
         return fail("generating or validating SPIR-V for " + name + " failed", diagnostics);
 
     Compiled out;
-    if (!reflect(linked->getLayout(0), out.shader, error)) return std::nullopt;
+    if (!reflect(linked->getLayout(0), out.shader, error) || !mark_used(linked, out.shader, error)) return std::nullopt;
     const auto* bytes = static_cast<const std::byte*>(code->getBufferPointer());
     out.spirv.assign(bytes, bytes + code->getBufferSize());
     std::vector<uint32_t> words(out.spirv.size() / sizeof(uint32_t));

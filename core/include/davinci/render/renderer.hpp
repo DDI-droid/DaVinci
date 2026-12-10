@@ -16,6 +16,8 @@ namespace dv::render {
 constexpr uint64_t kKeepRenderings = 120;
 // The most GPU memory one description's own resources may take.
 constexpr uint64_t kMaxDescriptionBytes = uint64_t(512) << 20;
+// The most vertices, indices or instances one draw may count.
+constexpr uint32_t kMaxDrawCount = 1u << 26;
 
 struct RenderOptions {
     bool clear = true;
@@ -98,6 +100,7 @@ private:
     bool bind_payload(Prepared& p, uint32_t index, const Resource& r, uint32_t usage, std::string& error);
     PayloadGpu upload_payload(const GpuData& gpu, uint32_t usage);
     bool fits(const Prepared& p, uint32_t index, uint64_t& total, std::string& error) const;
+    bool check_commands(const Prepared& p, uint32_t width, uint32_t height, std::string& error) const;
     bool make_pipelines(Prepared& p, std::string& error);
     void record(const Prepared& p, uint32_t width, uint32_t height);
     DeviceHandle pooled(const Pooled& want);

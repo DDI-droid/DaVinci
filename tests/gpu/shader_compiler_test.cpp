@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -139,4 +140,19 @@ TEST_CASE("shader compiler: a three-wide vector is refused however deep it is ne
     source += "StructuredBuffer<L1> b;\nRWStructuredBuffer<float> o;\n[shader(\"compute\")] [numthreads(1, 1, 1)] void deep(uint3 id : SV_DispatchThreadID) { o[0] = b[0]" +
               path + ".bad.y; }\n";
     CHECK(refusal(source).find("is nested more than 16 deep") != std::string::npos);
+}
+
+TEST_CASE("shader compiler: the record says which parameters each entry point uses") {
+    std::string error;
+    std::optional<Compiled> c = compiler().compile("fill", read_shader("fill"), &error);
+    REQUIRE_MESSAGE(c, error);
+    auto uses = [&](std::string_view entry) {
+        std::vector<std::string> names;
+        for (uint32_t i : find_entry(c->shader, entry)->params) names.push_back(c->shader.params[i].name);
+        std::sort(names.begin(), names.end());
+        return names;
+    };
+    CHECK(uses("bounds_vertex") == std::vector<std::string>{"element", "view"});
+    CHECK(uses("solid_fragment") == std::vector<std::string>{"color"});
+    CHECK(uses("count_compute") == std::vector<std::string>{"counter"});
 }

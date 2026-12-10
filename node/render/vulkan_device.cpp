@@ -356,6 +356,8 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     want11.pNext = &want13;
     VkPhysicalDeviceFeatures2 want{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     want.pNext = &want11;
+    // Out-of-range shader reads and writes stay in their buffer instead of being undefined.
+    want.features.robustBufferAccess = have.features.robustBufferAccess;
     float priority = 1;
     VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     q.queueFamilyIndex = family;

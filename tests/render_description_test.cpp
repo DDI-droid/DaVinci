@@ -238,3 +238,12 @@ TEST_CASE("render description: a texture sized in pixels is a whole number of th
     d.resources.push_back(scratch);
     CHECK(validate(d).empty());
 }
+
+TEST_CASE("render description: an indirect offset is a multiple of 4") {
+    Description d = culled_instances();
+    uint32_t args = find_resource(d, "args");
+    for (Pass& p : d.passes)
+        for (Command& c : p.commands)
+            if (c.indirect == args) c.indirect_offset = 2;
+    CHECK(validate(d).find("an indirect offset is a multiple of 4") != std::string::npos);
+}

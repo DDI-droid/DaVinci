@@ -593,3 +593,65 @@ TEST_CASE("scene: a persistent texture no pass uses is made without a view, whic
     check_pixel(img, 16, 16, kBlue);
     check_clean();
 }
+
+TEST_CASE("vulkan: counts, indirect ranges and attachment sizes past what the device runs are refused before recording") {
+    VulkanDevice* d = device();
+    if (!d) return;
+    gputest::FaultyDevice faulty(*d);
+    faulty.limits_.dispatch[0] = 1;
+    Scene s;
+    Description wide_dispatch;
+    Resource counter;
+    counter.name = "counter";
+    counter.origin = Origin::Persistent;
+    counter.bytes = 16;
+    wide_dispatch.resources = {counter};
+    Pipeline count;
+    count.shader = s.shader;
+    count.compute = "count_compute";
+    wide_dispatch.pipelines = {count};
+    Command dispatch;
+    dispatch.action = Action::Dispatch;
+    dispatch.pipeline = 0;
+    dispatch.binds = {{"counter", 0}};
+    dispatch.count[0] = Count::of(2);
+    Pass compute;
+    compute.name = "count";
+    compute.kind = PassKind::Compute;
+    compute.commands = {dispatch};
+    wide_dispatch.passes = {compute};
+    Id dispatcher = s.square({8, 8, 0}, 4, kClear, 0, put(*s.w, wide_dispatch));
+
+    Description past_end = fill(s.shader, world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint"));
+    Resource args;
+    args.name = "args";
+    args.bytes = 16;
+    past_end.resources.push_back(args);
+    past_end.passes[0].commands[0].indirect = uint32_t(past_end.resources.size() - 1);
+    past_end.passes[0].commands[0].indirect_offset = 4;
+    Id overreader = s.square({24, 8, 0}, 4, kBlue, 0, put(*s.w, past_end));
+
+    Description uneven = fill(s.shader, world_resource("color", Kind::Buffer, Source::Component, "gputest::Tint"));
+    Resource half;
+    half.name = "half";
+    half.kind = Kind::Texture;
+    half.extent = {true, 0.5f, 0.5f};
+    uneven.resources.push_back(half);
+    uneven.passes[0].color.push_back({uint32_t(uneven.resources.size() - 1), Load::Keep, {}});
+    Id mismatched = s.square({40, 8, 0}, 4, kBlue, 0, put(*s.w, uneven));
+    s.square({16, 32, 0}, 8, kBlue);
+    s.w->step();
+
+    RenderResult result;
+    Image img = draw(s, faulty, unit_view(), &result);
+    CHECK(result.drawn == 1);
+    REQUIRE(result.refused.size() == 3);
+    for (const Refusal& r : result.refused) {
+        INFO(r.reason);
+        if (r.element == dispatcher) CHECK(r.reason == "pass 'count' dispatches more groups than this device runs");
+        else if (r.element == overreader) CHECK(r.reason == "pass 'fill' reads indirect counts past the end of their buffer");
+        else CHECK((r.element == mismatched && r.reason == "pass 'fill' has attachments of different sizes"));
+    }
+    check_pixel(img, 16, 32, kBlue);
+    check_clean(*d);
+}
