@@ -685,6 +685,8 @@ TEST_CASE("save: a snapshot that cannot be written whole stops saving, says so, 
     {
         save::Saver saver(*w, dir.path, 1);
         CHECK(!saver.saving());
+        // The saver's reports reach the world on its next step.
+        w->step();
     }
     setrlimit(RLIMIT_FSIZE, &old);
     size_t temps = 0;
