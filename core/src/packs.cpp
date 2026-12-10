@@ -41,8 +41,11 @@ constexpr uint32_t kMaxChainRead = 4096;
 constexpr size_t kHexName = 32;
 // A file not yet given its name; open deletes these.
 constexpr std::string_view kTemp = ".tmp";
+// A file that fails its check, kept for inspection and never read.
+constexpr std::string_view kSetAside = ".bad";
 
 std::string temp_name(const std::string& path) { return path + std::string(kTemp); }
+std::string set_aside_name(const std::string& path) { return path + std::string(kSetAside); }
 
 // A sealed pack's index entry, sorted by hash.
 struct IndexEntry {
@@ -517,7 +520,7 @@ void Packs::remove_leftovers() {
         notes.push_back("payload pack " + std::to_string(id) + " was replaced by a rewrite that finished before a stop; removed");
     }
     for (uint32_t id : left_.headless) {
-        ::rename(path(id, "dvp").c_str(), (path(id, "dvp") + ".bad").c_str());
+        ::rename(path(id, "dvp").c_str(), set_aside_name(path(id, "dvp")).c_str());
         notes.push_back("payload pack " + std::to_string(id) + " has no valid header; set aside");
     }
     for (uint32_t id : left_.unreadable) notes.push_back("payload pack " + std::to_string(id) + " cannot be read; left as it is");
@@ -571,17 +574,20 @@ bool Packs::cut_tail(Pack& p) {
     return ftruncate(p.fd, off_t(p.length)) == 0;
 }
 
-// Payloads an older board kept a file each, moved into the pack being written.
+// Payloads an older board kept a file each, moved into the pack being written; a file failing its hash is set aside.
 void Packs::pack_loose() {
     std::unordered_set<Hash128, Hash128Hash> loose;
     {
         std::lock_guard<std::mutex> g(m_);
         loose.swap(loose_);
     }
-    std::vector<Hash128> packed;
+    std::vector<Hash128> packed, failed;
+    size_t unreadable = 0;
     for (Hash128 h : loose) {
         std::vector<std::byte> bytes;
-        if (read_whole(loose_path(h), bytes) && content_hash(bytes.data(), bytes.size()) == h && append(h, bytes)) packed.push_back(h);
+        if (!read_whole(loose_path(h), bytes)) ++unreadable;
+        else if (content_hash(bytes.data(), bytes.size()) != h) failed.push_back(h);
+        else if (append(h, bytes)) packed.push_back(h);
     }
     if (!packed.empty() && sync()) {
         for (Hash128 h : packed) {
@@ -590,6 +596,10 @@ void Packs::pack_loose() {
         }
         notes.push_back(std::to_string(packed.size()) + " loose payload files were packed");
     }
+    for (Hash128 h : failed)
+        if (::rename(loose_path(h).c_str(), set_aside_name(loose_path(h)).c_str()) == 0) loose.erase(h);
+    if (!failed.empty()) notes.push_back(std::to_string(failed.size()) + " loose payload files fail their hash; set aside");
+    if (unreadable) notes.push_back(std::to_string(unreadable) + " loose payload files cannot be read; left as they are");
     std::lock_guard<std::mutex> g(m_);
     loose_ = std::move(loose);
 }

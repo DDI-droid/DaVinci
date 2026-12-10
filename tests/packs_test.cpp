@@ -617,6 +617,26 @@ TEST_CASE("packs: loose payload files from an older board are packed on open") {
     CHECK(!std::filesystem::exists(loose));
 }
 
+TEST_CASE("packs: a loose payload file failing its hash is set aside and reported once, never read again") {
+    PackDir dir;
+    std::vector<std::byte> good = bytes_of(77, 11), bad = bytes_of(60, 12);
+    write_loose(dir.path, good);
+    std::string broken = write_loose(dir.path, bad);
+    flip_byte(broken, 5);
+    {
+        auto p = Packs::open(dir.path);
+        CHECK(reads_back(*p, good));
+        std::vector<std::byte> got;
+        CHECK(!p->get(hash_of(bad), got));
+        CHECK(std::any_of(p->notes.begin(), p->notes.end(), [](const std::string& n) { return n.find("fail their hash") != std::string::npos; }));
+    }
+    CHECK(!std::filesystem::exists(broken));
+    CHECK(std::filesystem::exists(broken + ".bad"));
+    auto again = Packs::open(dir.path);
+    CHECK(again->notes.empty());
+    CHECK(reads_back(*again, good));
+}
+
 TEST_CASE("packs: a payload reader opens the board's packs once, holds them, and never changes a file") {
     PackDir dir;
     std::vector<std::byte> a = bytes_of(300, 1), b = bytes_of(90, 2);
