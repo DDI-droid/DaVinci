@@ -345,7 +345,7 @@ TEST_CASE("sync: an iPad joins over TCP") {
     CHECK(node->alive(mine));
 }
 
-TEST_CASE("sync: presence lives only while its iPad is connected; live sync outruns the state tick") {
+TEST_CASE("sync: presence stays when its iPad disconnects until node code moves it home and deletes it; live sync outruns the state tick") {
     Rig rig(2);
     board::Library on_node(*rig.node), on_0(rig.ip(0)), on_1(rig.ip(1));
     on_node.open();
@@ -362,6 +362,12 @@ TEST_CASE("sync: presence lives only while its iPad is connected; live sync outr
     CHECK(rig.ip(1).get<st::Ball>(pen)->pos.x == 3);
 
     rig.cl(0).disconnect();
+    rig.run(4);
+    CHECK(rig.node->alive(pen));
+    REQUIRE(rig.node->move(pen, kNodeDevice));
+    rig.run(8);
+    REQUIRE(rig.node->owns(pen));
+    rig.node->destroy(pen);
     rig.run(4);
     CHECK(!rig.node->alive(pen));
     CHECK(!rig.ip(1).alive(pen));

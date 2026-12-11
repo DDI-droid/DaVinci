@@ -81,8 +81,6 @@ bool valid_move_body(const std::byte* data, size_t size) {
     return data && size > kMoveHeader && (size - kMoveHeader) % sizeof(uint64_t) == 0 && uint8_t(data[0]) <= uint8_t(Handover::Now);
 }
 
-// How long a move LogicOn makes waits for the old owner, the same as a move's default.
-constexpr uint32_t kLogicMoveWaitMs = 30000;
 
 uint32_t move_wait_ms(const std::byte* data) {
     uint32_t ms;
@@ -222,7 +220,6 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     t_over_ = w_.type<OverrideOf>();
     t_aud_ = w_.type<Audience>();
     t_live_ = w_.type<LiveSync>();
-    t_logic_ = w_.type<LogicOn>();
     t_viewer_ = w_.type<Viewer>();
     t_place_ = w_.type<Placement>();
     std::random_device rd;
@@ -511,7 +508,6 @@ float Server::step_rate() { return steps_per_second(w_, timing_.steps_per_second
 
 void Server::step_begin() {
     drop_closed_peers();
-    run_logic_moves();
     queue_node_requests();
     take_inbox();
     apply_arrived();
@@ -1845,28 +1841,6 @@ void Server::deliver_answers(uint16_t requester) {
     }
 }
 
-// Setting where an element's logic runs moves its authority there.
-void Server::run_logic_moves() {
-    std::vector<Id> ids;
-    ids.swap(logic_moves_);
-    for (Id id : ids) {
-        const LogicOn* lo = w_.get<LogicOn>(id);
-        if (!lo || owner_of(id) == lo->device) continue;
-        std::array<std::byte, kMoveHeader + sizeof(uint64_t)> body{std::byte(Handover::LastChanges)};
-        uint32_t wait_ms = kLogicMoveWaitMs;
-        std::memcpy(body.data() + 1, &wait_ms, sizeof(wait_ms));
-        std::memcpy(body.data() + kMoveHeader, &id.v, sizeof(id.v));
-        Incoming q;
-        q.requester = kNodeDevice;
-        q.op = ReqOp::Move;
-        q.target = id;
-        q.device = lo->device;
-        q.data = body.data();
-        q.size = body.size();
-        on_move(q);
-    }
-}
-
 // Requests held for the old owner follow the element to the new one at the next step.
 void Server::complete_move(Id id, uint16_t to) {
     Authority a = authority_of(w_, id);
@@ -2024,7 +1998,6 @@ void Server::track_structure(std::span<const LoggedOp> ops, uint64_t label) {
                 override_key_.erase(it);
             }
         }
-        if (op.op == Op::Add && op.type == t_logic_) logic_moves_.push_back(op.id);
         if (op.op == Op::Remove && op.type == t_auth_) moved_.erase(op.id.v);
         if (op.op == Op::Destroy) {
             moved_.erase(op.id.v);
@@ -2050,7 +2023,6 @@ void Server::track_changes(std::span<const Change> changes, uint64_t label) {
     for (const Change& c : changes) {
         if (c.type == t_auth_)
             if (const Authority* a = w_.get<Authority>(c.id)) moved_[c.id.v] = *a;
-        if (c.type == t_logic_) logic_moves_.push_back(c.id);
         if (!synced(s_, c.type) && c.type != t_over_ && c.type != t_aud_) continue;
         mark_dirty(c.id);
         if (!s_.alive(c.id)) continue;

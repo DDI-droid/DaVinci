@@ -250,7 +250,6 @@ private:
     void notice_dropped(Status st, uint64_t step, Id target, TypeId type, ReqOp op);
     void deliver_answers(uint16_t requester);
     void put_pending(Id e, const PendingRequest& pr);
-    void run_logic_moves();
     bool away(uint16_t device);
     bool settled(uint16_t device);
     void advance_durable();
@@ -351,11 +350,10 @@ private:
     // Moves waiting in arrival order for an earlier move on any of their elements; started moves an element of which went.
     std::map<uint64_t, Id> queued_moves_;
     std::vector<Id> broken_moves_;
-    std::vector<Id> logic_moves_;
     uint64_t next_order_ = 1, next_stale_ = 0, repairs_ = 0;
 
     uint32_t steps_ = 0;
-    TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType, t_logic_ = kNoType;
+    TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType;
     TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_held_ = kNoType, t_viewer_ = kNoType, t_place_ = kNoType, t_decided_ = kNoType;
     std::map<std::tuple<uint16_t, uint64_t, uint64_t>, Id> decisions_;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;

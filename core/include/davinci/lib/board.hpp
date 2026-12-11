@@ -33,7 +33,7 @@ WorldPlacement compose(const WorldPlacement& parent, const Placement& local, con
 
 namespace board {
 
-// Presence, such as another user's pen: the board's home deletes it once its owner disconnects.
+// Presence, such as another user's pen: live and never saved; agent code decides when it goes.
 struct Presence {};
 
 // The colour under the board's elements, set on the board element; white when absent.
@@ -44,7 +44,7 @@ struct Background {
 // The board's background colour: its Background, or white.
 Vec4 background(World& w);
 
-// Makes id presence: synced live every step, never saved, gone when its owner disconnects.
+// Makes id presence: synced live every step and never saved.
 void presence(World& w, Id id);
 
 // The library on one device: its systems, its default observers and the world placements it keeps current.
