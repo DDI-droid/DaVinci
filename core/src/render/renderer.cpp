@@ -461,12 +461,18 @@ bool Renderer::sync_buffer(SceneBuffer& b, std::span<const std::byte> data, cons
 }
 
 bool Renderer::sync_scene(std::string& error) {
+    std::vector<std::pair<uint32_t, uint32_t>> items_written = scene_->take_items_written();
+    std::vector<std::pair<uint32_t, uint32_t>> elements_written = scene_->take_elements_written();
+    bool order_changed = scene_->take_order_changed();
+    std::vector<std::pair<uint32_t, uint32_t>> atlas_written = scene_->atlas().take_written();
     std::vector<std::pair<uint32_t, uint32_t>> order_written;
-    if (scene_->take_order_changed()) order_written.push_back({0, uint32_t(scene_->order().size())});
-    bool ok = sync_buffer(scene_items_, std::as_bytes(std::span(scene_->items())), scene_->take_items_written(), sizeof(Item)) &&
-              sync_buffer(scene_elements_, std::as_bytes(std::span(scene_->elements())), scene_->take_elements_written(), sizeof(ElementData)) &&
-              sync_buffer(scene_order_, std::as_bytes(std::span(scene_->order())), order_written, sizeof(uint32_t)) &&
-              sync_buffer(scene_atlas_, std::as_bytes(scene_->atlas().texels()), scene_->atlas().take_written(), sizeof(Texel));
+    if (order_changed) order_written.push_back({0, uint32_t(scene_->order().size())});
+
+    bool items_ok = sync_buffer(scene_items_, std::as_bytes(std::span(scene_->items())), items_written, sizeof(Item));
+    bool elements_ok = sync_buffer(scene_elements_, std::as_bytes(std::span(scene_->elements())), elements_written, sizeof(ElementData));
+    bool order_ok = sync_buffer(scene_order_, std::as_bytes(std::span(scene_->order())), order_written, sizeof(uint32_t));
+    bool atlas_ok = sync_buffer(scene_atlas_, std::as_bytes(scene_->atlas().texels()), atlas_written, sizeof(Texel));
+    bool ok = items_ok && elements_ok && order_ok && atlas_ok;
     if (!ok) error = "the device could not hold the scene's items, records, order or atlas";
     return ok;
 }
