@@ -204,7 +204,7 @@ TEST_CASE("restart: a device connected when the node stopped is away once it sta
     CHECK(c->last_seen_step == node->step_number());
 }
 
-TEST_CASE("restart: an unfinished stroke of an iPad that never returns after a node restart is taken home and finished") {
+TEST_CASE("restart: an unfinished stroke of an iPad that never returns after a node restart is finished once node code moves it home") {
     TempDir dir;
     Timing t{60, 2, 2};
     t.pull_wait = 4;
@@ -243,6 +243,9 @@ TEST_CASE("restart: an unfinished stroke of an iPad that never returns after a n
     lib.open();
     Server server(*l.world, board_id, t);
     REQUIRE(l.world->alive(s));
+    for (int k = 0; k < 60; ++k) l.world->step();
+    CHECK(l.world->has<ink::Unfinished>(s));
+    REQUIRE(l.world->move(s, kNodeDevice));
     for (int k = 0; k < 40 * 60 && l.world->has<ink::Unfinished>(s); ++k) l.world->step();
     CHECK(!l.world->has<ink::Unfinished>(s));
     CHECK(authority_of(*l.world, s).device == kNodeDevice);

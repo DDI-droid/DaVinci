@@ -708,7 +708,7 @@ TEST_CASE("ink: when the finished polygon no longer starts with the sealed block
     CHECK(same(ink::outline(*t.b.w, s), ink::outline(*t.a.w, ink::create(*t.a.w, pts, wider))));
 }
 
-TEST_CASE("ink: an unfinished stroke whose iPad went away for good is taken home by the node and finished from its saved samples") {
+TEST_CASE("ink: an unfinished stroke whose iPad went away stays its own until node code moves it home; then the node finishes it from its saved samples") {
     sync::Timing timing{60, 2, 2};
     timing.pull_wait = 4;
     Board node;
@@ -732,13 +732,14 @@ TEST_CASE("ink: an unfinished stroke whose iPad went away for good is taken home
         for (int k = 0; k < 20; ++k) node.w->step(), w->step();
     }
     REQUIRE(node.w->has<ink::Unfinished>(s));
-    std::vector<std::string> notes;
-    node.w->on_error = [&](const std::string& m) { notes.push_back(m); };
-    for (int k = 0; k < 40 * 60 && node.w->has<ink::Unfinished>(s); ++k) node.w->step();
+    for (int k = 0; k < 40 * 60; ++k) node.w->step();
+    CHECK(node.w->has<ink::Unfinished>(s));
+    CHECK(authority_of(*node.w, s).device != kNodeDevice);
+    REQUIRE(node.w->move(s, kNodeDevice));
+    for (int k = 0; k < 600 && node.w->has<ink::Unfinished>(s); ++k) node.w->step();
     REQUIRE(node.w->alive(s));
     CHECK(node.w->get<ink::Stroke>(s)->complete == 1);
     CHECK(authority_of(*node.w, s).device == kNodeDevice);
-    CHECK(std::any_of(notes.begin(), notes.end(), [](const std::string& m) { return m.find("went away") != std::string::npos; }));
     size_t saved = node.w->get<ink::Stroke>(s)->nsamples;
     CHECK(same(ink::outline(*node.w, s), ink::outline(*node.w, ink::create(*node.w, part(pts, 0, saved), ink::Brush{}))));
 }
