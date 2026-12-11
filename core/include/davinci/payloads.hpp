@@ -56,6 +56,8 @@ public:
     Payloads& operator=(const Payloads&) = delete;
 
     Hash128 put(const void* data, size_t n, uint64_t step = 0);
+    // Hears each put of a payload new here; loads through fetch or held are not puts.
+    std::function<void(Hash128, const void* data, size_t n)> on_put;
     const std::vector<std::byte>* get(Hash128 h) const;
     // The same bytes as get, shareable with other threads; payload bytes never change once stored.
     std::shared_ptr<const std::vector<std::byte>> share(Hash128 h) const;
@@ -93,6 +95,8 @@ private:
         bool pinned = false, stored = false;
         uint64_t touched = 0, born = 0;
     };
+    // Stores the bytes unless held already; true if they are new here.
+    bool keep(Hash128 h, const void* data, size_t n, uint64_t step);
     void ref(Hash128 h, int delta, uint64_t step);
     void refresh(Store& s, Id id, TypeId t, uint64_t step);
     void observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops);

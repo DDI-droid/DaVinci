@@ -3,6 +3,7 @@
 #include <xxhash.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
@@ -40,6 +41,14 @@ uint64_t layout_hash(const TypeDesc& d) {
     }
     return XXH3_64bits_digest(&st);
 }
+
+namespace {
+std::atomic<CompiledLayout> compiled_layouts_{nullptr};
+} // namespace
+
+void set_compiled_layouts(CompiledLayout find) { compiled_layouts_.store(find, std::memory_order_release); }
+
+CompiledLayout compiled_layouts() { return compiled_layouts_.load(std::memory_order_acquire); }
 
 namespace {
 
@@ -1018,7 +1027,7 @@ bool Store::set_parent(Handle h, Handle parent) {
 }
 
 Id Store::copy(Id src, Id parent, Id root) {
-    if (!alive(src)) return Id{};
+    if (!alive(src) || (root && alive(root))) return Id{};
     std::vector<Id> order{src};
     for (size_t i = 0; i < order.size(); ++i)
         for (Id c : kids(order[i])) order.push_back(c);

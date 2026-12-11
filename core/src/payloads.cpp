@@ -13,8 +13,14 @@ Hash128 content_hash(const void* data, size_t n) {
 
 Hash128 Payloads::put(const void* data, size_t n, uint64_t step) {
     Hash128 h = content_hash(data, n);
+    if (keep(h, data, n, step) && on_put) on_put(h, data, n);
+    return h;
+}
+
+bool Payloads::keep(Hash128 h, const void* data, size_t n, uint64_t step) {
     Entry& e = map_[h];
-    if (!e.stored) {
+    bool fresh = !e.stored;
+    if (fresh) {
         e.data = std::make_shared<const std::vector<std::byte>>(static_cast<const std::byte*>(data), static_cast<const std::byte*>(data) + n);
         e.stored = true;
         e.born = step;
@@ -23,7 +29,7 @@ Hash128 Payloads::put(const void* data, size_t n, uint64_t step) {
     }
     e.touched = step;
     if (!e.refs) unreferenced_.insert(h);
-    return h;
+    return fresh;
 }
 
 const std::vector<std::byte>* Payloads::get(Hash128 h) const {
@@ -40,7 +46,7 @@ const std::vector<std::byte>* Payloads::fetch(Hash128 h, uint64_t step) {
     if (const auto* d = get(h)) return d;
     std::vector<std::byte> data;
     if (!backing || !backing(h, data) || content_hash(data.data(), data.size()) != h) return nullptr;
-    put(data.data(), data.size(), step);
+    keep(h, data.data(), data.size(), step);
     return get(h);
 }
 
@@ -48,7 +54,7 @@ const std::vector<std::byte>* Payloads::held(Hash128 h, uint64_t step) {
     if (const auto* d = get(h)) return d;
     std::vector<std::byte> data;
     if (!local || !local(h, data) || content_hash(data.data(), data.size()) != h) return nullptr;
-    put(data.data(), data.size(), step);
+    keep(h, data.data(), data.size(), step);
     return get(h);
 }
 
