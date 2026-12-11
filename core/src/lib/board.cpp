@@ -53,7 +53,7 @@ namespace board {
 
 namespace {
 
-const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.presence"};
+const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"};
 const char* const kObservers[] = {"dv.parent_gone", "dv.order"};
 
 // Deletes a still-orphaned child this device owns, with its owned descendants; others' children hear of it from their parent.
@@ -64,28 +64,6 @@ void delete_owned(World& w, Id child) {
         for (Id c : w.kids(order[i]))
             if (authority_of(w, c).device == w.device()) order.push_back(c);
     for (size_t i = order.size(); i-- > 0;) w.destroy(order[i]);
-}
-
-// On the board's home: presence whose owner has disconnected moves home, then is deleted, even if its owner returned meanwhile.
-void clear_presence(World& w, std::unordered_set<uint64_t>& asked) {
-    if (w.device() != kNodeDevice) return;
-    std::unordered_map<uint16_t, bool> online;
-    w.query<const Connection>().each([&](Id, const Connection& c) { online[c.device] = c.connected; });
-    auto away = [&](uint16_t d) {
-        auto it = online.find(d);
-        return it != online.end() && !it->second;
-    };
-    std::vector<Id> gone, home;
-    w.query<const Presence>().each([&](Id id, const Presence&) {
-        uint16_t owner = authority_of(w, id).device;
-        if (owner == kNodeDevice && asked.count(id.v)) gone.push_back(id);
-        else if (owner != kNodeDevice && away(owner) && asked.insert(id.v).second) home.push_back(id);
-    });
-    for (Id id : home) w.move(id, kNodeDevice);
-    for (Id id : gone) {
-        asked.erase(id.v);
-        w.destroy(id);
-    }
 }
 
 } // namespace
@@ -174,7 +152,6 @@ Id Library::open() {
     }
     if (w_.has_system("dv.lifetime")) return root_;
 
-    w_.system("dv.presence", [asked = std::make_shared<std::unordered_set<uint64_t>>()](World& w) { clear_presence(w, *asked); });
     w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_owned(w, child); });
     w_.system("dv.lifetime", [](World& w) {
         uint64_t now = w.board_step();

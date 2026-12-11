@@ -23,7 +23,6 @@ constexpr float kLiveHz = 60;
 // How far from the end the finished polygon is searched for the sealed right side; the start cap is shorter.
 constexpr size_t kCapSearch = 64;
 // How long an unfinished stroke's iPad may be away before the node takes the stroke home and finishes it.
-constexpr float kOrphanSeconds = 30;
 // Records an unsettled end decodes to at most: two fields and a block tag per 16 records need 3 bytes.
 constexpr size_t kEndRecords = size_t(kEndBytes) * packed::kBlock / 3;
 // What a stroke being drawn has already reported, once each.
@@ -422,22 +421,6 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     w.destroy(id);
 }
 
-// On the node: a stroke whose iPad is away too long moves home, then is finished.
-void take_orphan(World& w, Id id, Cache& cache, const std::unordered_map<uint16_t, uint64_t>& away_since) {
-    auto it = away_since.find(authority_of(w, id).device);
-    if (it == away_since.end() || cache.noted.count(id.v)) return;
-    if (double(w.board_step() - it->second) < double(kOrphanSeconds) * double(steps_per_second(w))) return;
-    w.move(id, kNodeDevice);
-    note(w, cache, id, "was left by an iPad that went away; it moves home to the node to be finished");
-}
-
-std::unordered_map<uint16_t, uint64_t> away_devices(World& w) {
-    std::unordered_map<uint16_t, uint64_t> out;
-    w.query<const Connection>().each([&](Id, const Connection& c) {
-        if (!c.connected) out[c.device] = c.last_seen_step;
-    });
-    return out;
-}
 
 } // namespace
 
@@ -475,14 +458,8 @@ void install(World& w) {
     w.system("dv.ink.shape", [cache](World& w) {
         std::vector<Id> ids;
         w.query<const Unfinished>().each([&](Id id, const Unfinished&) { ids.push_back(id); });
-        std::unordered_map<uint16_t, uint64_t> away;
-        if (is_node(w) && !ids.empty()) away = away_devices(w);
         for (Id id : ids) {
-            if (!w.has<Stroke>(id)) continue;
-            if (authority_of(w, id).device != w.device()) {
-                if (is_node(w)) take_orphan(w, id, *cache, away);
-                continue;
-            }
+            if (!w.has<Stroke>(id) || authority_of(w, id).device != w.device()) continue;
             if (w.has<Input>(id)) step_stroke(w, id, *cache);
             else recover_stroke(w, id, *cache);
         }

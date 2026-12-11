@@ -583,17 +583,6 @@ TEST_CASE("moves: a move whose old owner hands over in time completes without a 
     CHECK(warned == 0);
 }
 
-TEST_CASE("logic placement: setting where an element's logic runs moves its authority there") {
-    Rig rig(1);
-    Id ball = rig.node->create();
-    rig.node->set(ball, rq::Ball{{0, 0}});
-    rig.run(4);
-    rig.node->set(ball, LogicOn{rig.cl(0).device()});
-    rig.run(10);
-    CHECK(rig.cl(0).owns(ball));
-    CHECK(authority_of(*rig.node, ball).device == rig.cl(0).device());
-}
-
 TEST_CASE("stale writes: re-checked against Access and applied by the new owner if allowed, else dropped with a notice; live values dropped") {
     enum Case { Closed, Open, Live };
     for (Case c : {Closed, Open, Live}) {

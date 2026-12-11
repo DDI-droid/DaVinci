@@ -36,12 +36,6 @@ struct Authority {
     uint32_t number = 0;
 };
 
-// Where the element's logic runs; absent means wherever its authority is.
-struct LogicOn {
-    uint16_t device = 0;
-    uint16_t pad = 0;
-};
-
 enum class RenderMethod : uint8_t { IPadNative = 0, NodeEncode = 1, VulkanHook = 2, Process = 3, None = 4 };
 
 // How the element reaches the screen; absent means drawn natively on the iPad.
@@ -158,8 +152,6 @@ DV_FIELDS(dv::Bounds, min, max)
 DV_FIELDS(dv::ElementRef, board, id)
 DV_FIELDS(dv::Authority, device, pad, number)
 DV_SPARSE(dv::Authority)
-DV_FIELDS(dv::LogicOn, device, pad)
-DV_SPARSE(dv::LogicOn)
 DV_FIELDS(dv::RenderOn, method, pad)
 DV_SPARSE(dv::RenderOn)
 DV_FIELDS(dv::Viewer, device, pad, zoom, camera, screen, scale, caps, step_seen)
