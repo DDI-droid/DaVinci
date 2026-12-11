@@ -2119,13 +2119,14 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
     }
 }
 
-// Authority changes reach holders and both owners, and values join the element's queue.
+// Authority changes reach holders and both owners; a new owner gets the whole element, with its latest values.
 void Server::queue_change(Peer& p, const Change& c, uint64_t label) {
     if (!s_.alive(c.id)) return;
     if (c.type == t_auth_) {
         auto prev = auth_prev_.find(c.id.v);
-        bool involved = owner_of(c.id) == p.device || (prev != auth_prev_.end() && prev->second == p.device);
-        if (p.held.has(c.id) && !p.queued.has(c.id)) p.sends.push_back(Peer::Send{Peer::Send::Kind::Set, c.id, c.type, false, label, {}});
+        bool now_owner = owner_of(c.id) == p.device;
+        bool involved = now_owner || (prev != auth_prev_.end() && prev->second == p.device);
+        if (p.held.has(c.id) && !p.queued.has(c.id) && !now_owner) p.sends.push_back(Peer::Send{Peer::Send::Kind::Set, c.id, c.type, false, label, {}});
         else if (involved) queue_element(p, c.id);
         return;
     }
