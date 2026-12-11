@@ -23,5 +23,4 @@ public static const uint kCorners = 4;
 public static const uint kQuadVertices = 6;
 public static const uint kMaxBands = 16;
 public static const uint kItemVertices = kQuadVertices * kMaxBands;
-public static const uint kStripTexels = kMaxBands / 2;
-public static const uint kCoverTexels = kStripTexels + kMaxBands * kMaxBands * 2 / 64;
+public static const uint kCoverTexels = kMaxBands / 2;

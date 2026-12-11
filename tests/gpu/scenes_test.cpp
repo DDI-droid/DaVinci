@@ -1262,11 +1262,8 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
                             << on_gpu(first_steps) << ", then p50 " << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10]
                             << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
         MESSAGE("R3 gate steps by bands: " << n << " strokes: " << gate_steps(r, view, target));
-        const std::pair<const char*, Hash128> others[] = {{"bands and cells", gpu::shader(*s.w, "scene_cells")}, {"whole boxes", gpu::shader(*s.w, "scene_whole")}};
-        for (const auto& [name, draw] : others) {
-            r.set_scene(put(*s.w, scene_description(s.scene_cull, draw, r.scene().kinds())));
-            MESSAGE("R3 gate steps by " << name << ": " << n << " strokes: " << gate_steps(r, view, target));
-        }
+        r.set_scene(put(*s.w, scene_description(s.scene_cull, gpu::shader(*s.w, "scene_whole"), r.scene().kinds())));
+        MESSAGE("R3 gate steps by whole boxes: " << n << " strokes: " << gate_steps(r, view, target));
         d->destroy(target);
     }
     check_clean();

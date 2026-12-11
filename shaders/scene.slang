@@ -5,8 +5,7 @@ import davinci;
 import scene_data;
 
 // How tightly an outline item is drawn. 1: a quad per hb-gpu band over the x range its curves reach (render/cover.hpp);
-// 0: the item's whole box, the reference 1 matches pixel for pixel; 2: also cells wholly outside or inside the shape
-// skip the curves, measured but not yet exact (shaders/test/scene_cells.slang).
+// 0: the item's whole box, the reference 1 matches pixel for pixel.
 #ifndef DV_SCENE_COVER
 #define DV_SCENE_COVER 1
 #endif
@@ -21,7 +20,6 @@ static const float kMinBandReaches = 2.0;
 // How far a band's quad reaches past its rows, for pixels whose band the fragment works out to be this one.
 static const float kSeamPixels = 0.25;
 static const uint kAllBands = 0xFFFFFFFFu;
-static const uint kOutside = 0u, kInside = 1u;
 // A quad's two triangles, as corner bits.
 static const uint kQuadCorner[kQuadVertices] = { 0u, 1u, 2u, 2u, 1u, 3u };
 // A quad that covers no pixel.
@@ -74,9 +72,9 @@ struct SceneVaryings {
     // they change by `per_pixel.xy` and `per_pixel.zw`, the same for every quad of the item.
     nointerpolation float4 origin : ORIGIN;
     nointerpolation float4 per_pixel : PER_PIXEL;
-    // hb-gpu's band scale and offset, and its vertical and horizontal band counts.
-    nointerpolation float4 bands : BANDS;
-    nointerpolation uint2 band_counts : BAND_COUNTS;
+    // How hb-gpu works out a pixel's horizontal band: scale and offset, and the band count.
+    nointerpolation float2 band_map : BAND_MAP;
+    nointerpolation uint hbands : HBANDS;
 };
 
 struct HbHeader {
@@ -99,13 +97,6 @@ float2 strip_range(uint at, uint b) {
     int2 x = t.rg;
     if ((b & 1u) != 0u) x = t.ba;
     return float2(x) * HB_GPU_INV_UNITS;
-}
-
-uint cell_class(uint at, uint2 cell) {
-    uint bit = (cell.y * kMaxBands + cell.x) * 2u;
-    uint2 t = atlas[at - kCoverTexels + kStripTexels + bit / 64u];
-    uint word = (bit & 32u) != 0u ? t.y : t.x;
-    return (word >> (bit & 31u)) & 3u;
 }
 
 // Band b's quad in element units: its rows of the shape and a seam either side, over the x range its pixels need with a
@@ -151,8 +142,8 @@ SceneVaryings scene_vertex(uint vertex : SV_VertexID, uint instance : SV_Instanc
     o.atlas_at = it.info.y;
     o.band = kAllBands;
     o.texcoord = lerp(it.shape.xy, it.shape.zw, corner);
-    o.bands = float4(0.0, 0.0, 0.0, 0.0);
-    o.band_counts = uint2(1u, 1u);
+    o.band_map = float2(0.0, 0.0);
+    o.hbands = 1u;
     float2 p0 = target_pixel(e, it.rect.xy);
     float2 px = target_pixel(e, float2(it.rect.z, it.rect.y)) - p0;
     float2 py = target_pixel(e, float2(it.rect.x, it.rect.w)) - p0;
@@ -162,10 +153,9 @@ SceneVaryings scene_vertex(uint vertex : SV_VertexID, uint instance : SV_Instanc
     o.per_pixel = float4(span.x * py.y, -span.y * px.y, -span.x * py.x, span.y * px.x);
     if (outline) {
         HbHeader h = hb_header(it.info.y);
-        float2 ext_size = max(h.ext.zw - h.ext.xy, float2(1.0 / 65536.0, 1.0 / 65536.0));
-        float2 scale = float2(float(h.vbands), float(h.hbands)) / ext_size;
-        o.bands = float4(scale, -h.ext.xy * scale);
-        o.band_counts = uint2(h.vbands, h.hbands);
+        float scale = float(h.hbands) / max(h.ext.w - h.ext.y, 1.0 / 65536.0);
+        o.band_map = float2(scale, -h.ext.y * scale);
+        o.hbands = h.hbands;
 #if DV_SCENE_COVER >= 1
         float reach = kReachPixels / min(ppu.x, ppu.y), seam = kSeamPixels / min(ppu.x, ppu.y);
         float band_units = abs((h.ext.w - h.ext.y) / float(h.hbands) * (it.rect.w - it.rect.y) / (it.shape.w - it.shape.y));
@@ -180,7 +170,7 @@ SceneVaryings scene_vertex(uint vertex : SV_VertexID, uint instance : SV_Instanc
     return o;
 }
 
-// hb_gpu_draw's coverage with its derivatives taken by the caller, before any pixel of the quad may leave early.
+// hb_gpu_draw's coverage with its derivatives taken by the caller, before a pixel of another band leaves early.
 float outline_coverage(float2 s, uint at, float2 ems_per_pixel) {
     float2 pixels_per_em = 1.0 / ems_per_pixel;
     float c = _hb_gpu_slug_single(s, pixels_per_em, at);
@@ -205,14 +195,7 @@ float4 scene_fragment(SceneVaryings v) : SV_Target {
     float2 from_origin = v.position.xy - v.origin.xy;
     float2 s = v.origin.zw + v.per_pixel.xy * from_origin.x + v.per_pixel.zw * from_origin.y;
     float2 ems_per_pixel = fwidth(s);
-    uint2 cell = uint2(clamp(int2(s * v.bands.xy + v.bands.zw), int2(0, 0), int2(v.band_counts) - 1));
-    if (v.band != kAllBands && cell.y != v.band) return float4(0.0, 0.0, 0.0, 0.0);
-#if DV_SCENE_COVER >= 2
-    if (all(ems_per_pixel * kReachPixels * v.bands.xy <= float2(1.0, 1.0))) {
-        uint c = cell_class(v.atlas_at, cell);
-        if (c == kOutside) return float4(0.0, 0.0, 0.0, 0.0);
-        if (c == kInside) return v.color;
-    }
-#endif
+    uint band = uint(clamp(int(s.y * v.band_map.x + v.band_map.y), 0, int(v.hbands) - 1));
+    if (v.band != kAllBands && band != v.band) return float4(0.0, 0.0, 0.0, 0.0);
     return v.color * outline_coverage(s, v.atlas_at, ems_per_pixel);
 }
