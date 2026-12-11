@@ -109,6 +109,17 @@ bool starts_with(const std::vector<std::byte>& a, const std::vector<std::byte>& 
 
 } // namespace
 
+TEST_CASE("board: the background is white until code sets the board element's Background") {
+    auto w = test_world(0);
+    board::Library lib(*w);
+    Id root = lib.open();
+    Vec4 white = board::background(*w);
+    CHECK((white.x == 1 && white.y == 1 && white.z == 1 && white.w == 1));
+    w->set(root, board::Background{{0.1f, 0.2f, 0.3f, 1}});
+    Vec4 set = board::background(*w);
+    CHECK((set.x == 0.1f && set.y == 0.2f && set.z == 0.3f && set.w == 1));
+}
+
 TEST_CASE("freehand: shaping a stroke frame by frame gives exactly the whole-stroke outline") {
     std::vector<Vec3> pts = wavy(200);
     freehand::Options o;
