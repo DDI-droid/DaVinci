@@ -1137,10 +1137,10 @@ TEST_CASE("scene: one Renderer matches a fresh Renderer after incremental board 
     Placement destination_at;
     destination_at.pos = {38, 32, 0};
     s.w->set(destination, destination_at);
-    auto child_stroke = [&](Id owner, std::initializer_list<Vec2> points, Vec3d at) {
+    auto child_stroke = [&](Id parent, std::initializer_list<Vec2> points, Vec3d at) {
         Placement placement;
         placement.pos = at;
-        return ink::create(*s.w, pen_path(points), even_brush(3, kBlue), {}, placement, owner);
+        return ink::create(*s.w, pen_path(points), even_brush(3, kBlue), {}, placement, parent);
     };
     Id removed = child_stroke(parent, {{0, 0}, {12, 0}}, {0, 8, 0});
     Id reparented = child_stroke(parent, {{0, 0}, {12, 6}}, {0, 20, 0});
