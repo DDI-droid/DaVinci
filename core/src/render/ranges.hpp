@@ -1,9 +1,11 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
+#include <utility>
 #include <vector>
 
-// Ranges of a growing array handed out and given back: first fit, and freed neighbours merged.
+// Ranges of a growing array with best-fit allocation and adjacent-free merging.
 namespace dv::render {
 
 class Ranges {
@@ -15,7 +17,8 @@ public:
     uint32_t end() const { return end_; }
 
 private:
-    std::map<uint32_t, uint32_t> free_;
+    std::map<uint32_t, uint32_t> free_by_offset_;
+    std::set<std::pair<uint32_t, uint32_t>> free_by_size_;
     uint32_t end_ = 0;
 };
 

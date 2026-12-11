@@ -5,11 +5,16 @@
 namespace dv::render {
 
 uint32_t Ranges::take(uint32_t n) {
-    for (auto it = free_.begin(); it != free_.end(); ++it) {
-        if (it->second < n) continue;
-        uint32_t at = it->first, left = it->second - n;
-        free_.erase(it);
-        if (left) free_.emplace(at + n, left);
+    auto best = free_by_size_.lower_bound({n, 0});
+    if (best != free_by_size_.end()) {
+        uint32_t size = best->first, at = best->second;
+        free_by_size_.erase(best);
+        free_by_offset_.erase(at);
+        uint32_t left = size - n;
+        if (left) {
+            free_by_offset_.emplace(at + n, left);
+            free_by_size_.emplace(left, at + n);
+        }
         return at;
     }
     uint32_t at = end_;
@@ -19,24 +24,27 @@ uint32_t Ranges::take(uint32_t n) {
 
 void Ranges::give(uint32_t at, uint32_t n) {
     if (n == 0) return;
-    auto next = free_.lower_bound(at);
-    if (next != free_.end() && next->first == at + n) {
+    auto next = free_by_offset_.lower_bound(at);
+    if (next != free_by_offset_.end() && next->first == at + n) {
         n += next->second;
-        next = free_.erase(next);
+        free_by_size_.erase({next->second, next->first});
+        next = free_by_offset_.erase(next);
     }
-    if (next != free_.begin()) {
+    if (next != free_by_offset_.begin()) {
         auto prev = std::prev(next);
         if (prev->first + prev->second == at) {
             at = prev->first;
             n += prev->second;
-            free_.erase(prev);
+            free_by_size_.erase({prev->second, prev->first});
+            free_by_offset_.erase(prev);
         }
     }
     if (at + n == end_) {
         end_ = at;
         return;
     }
-    free_.emplace(at, n);
+    free_by_offset_.emplace(at, n);
+    free_by_size_.emplace(n, at);
 }
 
 void Dirty::mark(uint32_t at, uint32_t n) {
