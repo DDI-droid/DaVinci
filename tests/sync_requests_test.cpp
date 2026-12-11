@@ -537,6 +537,8 @@ TEST_CASE("moves: a move unfinished at its deadline completes from the node's co
     Id e = rig.ip(0).create();
     rig.ip(0).set(e, rq::Note{4, 1});
     rig.run(6);
+    int warned = 0;
+    rig.node->on<HandoverMissed>([&](World&, Id id, const HandoverMissed&) { warned += id == e; });
     REQUIRE(rig.node->move(e, kNodeDevice));
     rig.node->step();
     rig.node->step();
@@ -544,10 +546,38 @@ TEST_CASE("moves: a move unfinished at its deadline completes from the node's co
     for (int i = 0; i < 10; ++i) rig.node->step();
     CHECK(rig.node->owns(e));
     CHECK(rig.node->get<rq::Note>(e)->size == 4);
+    CHECK(warned == 1);
     rig.run(8);
     CHECK(!rig.cl(0).owns(e));
     CHECK(rig.ip(0).get<rq::Note>(e)->size == 4);
     CHECK(authority_of(rig.ip(0), e).number == 1);
+}
+
+TEST_CASE("moves: Handover::Now switches at once, without waiting out the deadline for the old owner, and warns of nothing") {
+    Rig rig(1);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, rq::Note{4, 1});
+    rig.run(6);
+    int warned = 0;
+    rig.node->on<HandoverMissed>([&](World&, Id, const HandoverMissed&) { ++warned; });
+    REQUIRE(rig.node->move(e, kNodeDevice, Handover::Now));
+    for (int i = 0; i < 12; ++i) rig.node->step();
+    CHECK(rig.node->owns(e));
+    CHECK(rig.node->get<rq::Note>(e)->size == 4);
+    CHECK(warned == 0);
+}
+
+TEST_CASE("moves: a move whose old owner hands over in time completes without a warning") {
+    Rig rig(1);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, rq::Note{4, 1});
+    rig.run(6);
+    int warned = 0;
+    rig.node->on<HandoverMissed>([&](World&, Id, const HandoverMissed&) { ++warned; });
+    REQUIRE(rig.node->move(e, kNodeDevice));
+    rig.run(12);
+    CHECK(rig.node->owns(e));
+    CHECK(warned == 0);
 }
 
 TEST_CASE("logic placement: setting where an element's logic runs moves its authority there") {

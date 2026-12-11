@@ -435,14 +435,15 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-// One request names the whole group; a deferred world may move elements its turn created.
-bool World::move(std::span<const Id> ids, uint16_t device) {
+// One request names the whole group, its handover mode first; a deferred world may move elements its turn created.
+bool World::move(std::span<const Id> ids, uint16_t device, Handover mode) {
     if (ids.empty()) return false;
     for (Id id : ids)
         if ((!deferred_ && !s_->alive(id)) || !allowed(ReqOp::Move, id)) return false;
     Request& q = queue_request(ReqOp::Move, ids.front(), kNoType, {}, device);
-    q.value.resize(ids.size() * sizeof(uint64_t));
-    for (size_t i = 0; i < ids.size(); ++i) std::memcpy(q.value.data() + i * sizeof(uint64_t), &ids[i].v, sizeof(uint64_t));
+    q.value.resize(1 + ids.size() * sizeof(uint64_t));
+    q.value[0] = std::byte(mode);
+    for (size_t i = 0; i < ids.size(); ++i) std::memcpy(q.value.data() + 1 + i * sizeof(uint64_t), &ids[i].v, sizeof(uint64_t));
     return true;
 }
 

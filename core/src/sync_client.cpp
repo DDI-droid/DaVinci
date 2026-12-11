@@ -953,7 +953,7 @@ void Client::on_request(Reader& r) {
     message(Msg::Result, body);
 }
 
-// A write the owner applied ends quietly; a dropped one is a notice on its element.
+// A write the owner applied ends quietly; a dropped one is a notice on its element, and a late move a warning.
 void Client::on_result(Reader& r) {
     r.u64();
     r.u64();
@@ -963,6 +963,7 @@ void Client::on_result(Reader& r) {
     TypeId type = r.u32();
     ReqOp op = ReqOp(r.u8());
     if (r.failed() || st == Status::Applied) return;
+    if (st == Status::Late) return w_.emit(target, HandoverMissed{step});
     WriteDropped ev;
     ev.step = step;
     ev.type = type == kNoType ? kNoType : s_.from_wire(type);
