@@ -66,7 +66,7 @@ void delete_owned(World& w, Id child) {
     for (size_t i = order.size(); i-- > 0;) w.destroy(order[i]);
 }
 
-// On the board's home: presence whose owner has disconnected is taken back, then deleted, even if its owner returned meanwhile.
+// On the board's home: presence whose owner has disconnected moves home, then is deleted, even if its owner returned meanwhile.
 void clear_presence(World& w, std::unordered_set<uint64_t>& asked) {
     if (w.device() != kNodeDevice) return;
     std::unordered_map<uint16_t, bool> online;
@@ -75,13 +75,13 @@ void clear_presence(World& w, std::unordered_set<uint64_t>& asked) {
         auto it = online.find(d);
         return it != online.end() && !it->second;
     };
-    std::vector<Id> gone, take;
+    std::vector<Id> gone, home;
     w.query<const Presence>().each([&](Id id, const Presence&) {
         uint16_t owner = authority_of(w, id).device;
         if (owner == kNodeDevice && asked.count(id.v)) gone.push_back(id);
-        else if (owner != kNodeDevice && away(owner) && asked.insert(id.v).second) take.push_back(id);
+        else if (owner != kNodeDevice && away(owner) && asked.insert(id.v).second) home.push_back(id);
     });
-    for (Id id : take) w.take(id);
+    for (Id id : home) w.move(id, kNodeDevice);
     for (Id id : gone) {
         asked.erase(id.v);
         w.destroy(id);

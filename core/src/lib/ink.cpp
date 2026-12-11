@@ -414,7 +414,7 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     }
     if (!is_node(w)) {
         if (cache.noted.count(id.v)) return;
-        w.move_to(id, kNodeDevice);
+        w.move(id, kNodeDevice);
         return note(w, cache, id, "has no samples on this device; handed to the node to finish");
     }
     if (finish_as_drawn(w, id)) return w.report("ink: unfinished stroke %llx has no samples on the node; finished as drawn", (unsigned long long)id.v);
@@ -423,13 +423,13 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     w.destroy(id);
 }
 
-// On the node: a stroke whose iPad is away too long is taken home, then finished.
+// On the node: a stroke whose iPad is away too long moves home, then is finished.
 void take_orphan(World& w, Id id, Cache& cache, const std::unordered_map<uint16_t, uint64_t>& away_since) {
     auto it = away_since.find(authority_of(w, id).device);
     if (it == away_since.end() || cache.noted.count(id.v)) return;
     if (double(w.board_step() - it->second) < double(kOrphanSeconds) * double(steps_per_second(w))) return;
-    w.take(id);
-    note(w, cache, id, "was left by an iPad that went away; the node takes it home to finish");
+    w.move(id, kNodeDevice);
+    note(w, cache, id, "was left by an iPad that went away; it moves home to the node to be finished");
 }
 
 std::unordered_map<uint16_t, uint64_t> away_devices(World& w) {

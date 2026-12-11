@@ -119,7 +119,8 @@ struct LoggedOp {
     Author author;
 };
 
-enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move, Event, Create };
+// Saved and sent by number, so a retired operation's number (4, a take) is never reused.
+enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, Move = 5, Event, Create };
 enum class Status : uint8_t { Applied, Refused, Gone };
 
 // A notice raised on the element when a write this device made to it was dropped instead of applied.
@@ -301,10 +302,10 @@ public:
     // The device allowed to write the element: its Authority, else the device that created it.
     uint16_t owner(Handle h) { return owner_at(s_->slot_of(h), h.id); }
     bool owns(Handle h) { return owner(h) == device(); }
-    // Asks for authority over the element.
-    void take(Handle h);
-    // Hands an element this device owns to another device.
-    void move_to(Handle h, uint16_t device);
+    // Moves the elements' ownership to the device in one handoff, all or none, under the move right on each; false if
+    // Access refuses any, with nothing sent. The node runs the handoff; a dropped move is a notice on the first element.
+    bool move(std::span<const Id> ids, uint16_t device);
+    bool move(Handle h, uint16_t device) { return move(std::span<const Id>(&h.id, 1), device); }
     Ownership ownership();
 
     // For the sync layer: the writes to send to owners, in the order code made them.

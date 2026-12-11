@@ -170,7 +170,7 @@ TEST_CASE("sync: authority moves from the node and between iPads, by handshake")
     Id ball = rig.node->create();
     rig.node->set(ball, st::Ball{{0, 0}});
     rig.run(4);
-    rig.server->move(ball, rig.cl(0).device());
+    REQUIRE(rig.node->move(ball, rig.cl(0).device()));
     rig.run(4);
     CHECK(rig.cl(0).owns(ball));
     CHECK(authority_of(*rig.node, ball).number == 1);
@@ -179,7 +179,7 @@ TEST_CASE("sync: authority moves from the node and between iPads, by handshake")
     CHECK(rig.node->get<st::Ball>(ball)->pos.x == 7);
     CHECK(rig.ip(1).get<st::Ball>(ball)->pos.x == 7);
 
-    rig.server->move(ball, rig.cl(1).device());
+    REQUIRE(rig.node->move(ball, rig.cl(1).device()));
     rig.run(6);
     CHECK(rig.cl(1).owns(ball));
     CHECK(!rig.cl(0).owns(ball));
@@ -188,7 +188,8 @@ TEST_CASE("sync: authority moves from the node and between iPads, by handshake")
     rig.run(6);
     CHECK(rig.ip(0).get<st::Ball>(ball)->pos.x == 8);
 
-    rig.cl(0).take(ball);
+    CHECK(!rig.ip(0).move(ball, rig.cl(0).device()));
+    REQUIRE(rig.ip(1).move(ball, rig.cl(0).device()));
     rig.run(8);
     CHECK(rig.cl(0).owns(ball));
     CHECK(!rig.cl(1).owns(ball));

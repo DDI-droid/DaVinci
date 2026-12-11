@@ -63,6 +63,8 @@ struct Timing {
     uint64_t payload_grace = 600;
     // Steps an owner's answer waits for its request after the node restarted between them.
     uint64_t decision_keep = 216000;
+    // Seconds of board steps a move waits for its old owners to hand over before it completes from the node's copy.
+    float move_deadline_seconds = 30;
 };
 
 // Traffic classes in the order a link sends them, so a large payload never delays input or a step.

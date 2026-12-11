@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <random>
 #include <thread>
 
@@ -63,6 +64,18 @@ bool batched(Msg kind) {
 }
 
 Msg kind_of(const std::vector<std::byte>& frame) { return frame.size() > kLengthBytes ? frame_kind(frame.data()) : Msg(0); }
+
+// Ids a move lists, each once, in the order given.
+std::vector<Id> listed_ids(const std::byte* data, size_t size) {
+    std::vector<Id> ids;
+    std::unordered_set<uint64_t> seen;
+    for (size_t at = 0; data && at + sizeof(uint64_t) <= size; at += sizeof(uint64_t)) {
+        uint64_t v;
+        std::memcpy(&v, data + at, sizeof(v));
+        if (v && seen.insert(v).second) ids.push_back(Id(v));
+    }
+    return ids;
+}
 
 } // namespace
 
@@ -248,8 +261,16 @@ void Server::restore_pending() {
             put_pending(e, pr);
             waiting_[pr.owner][pr.order] = e;
             break;
-        case RequestStage::Waiting: waiting_[pr.owner][pr.order] = e; break;
-        case RequestStage::Moving: moving_[pr.target.v] = e; break;
+        case RequestStage::Waiting:
+            if (pr.op == ReqOp::Move) queued_moves_[pr.order] = e;
+            else waiting_[pr.owner][pr.order] = e;
+            break;
+        case RequestStage::Moving:
+            if (!track_move(e, pr)) {
+                broken_moves_.push_back(e);
+                targets_gone_ = true;
+            }
+            break;
         case RequestStage::Answered: answered_[pr.requester].push_back(e); break;
         }
     }
@@ -494,25 +515,25 @@ void Server::step_begin() {
             on_hello(*pp, r);
         }
     if (targets_gone_) answer_gone();
-    // Moves from an away owner finish once what it sent is on disk.
-    std::vector<Id> moves;
-    for (auto& [target, e] : moving_) moves.push_back(e);
-    for (Id e : moves)
-        if (const PendingRequest* pr = pending(e); pr && away(pr->owner)) dispatch(e);
+    // Moves go on as old owners go away or reach the deadline; queued ones start as their elements come free.
+    advance_moves();
+    start_queued_moves();
     // Requests follow elements that moved.
     std::vector<uint16_t> owners;
     owners.swap(rehomed_);
     for (uint16_t o : owners) dispatch_for(o);
 }
 
-// A request whose element is gone is answered Gone, whatever stage it waits in.
+// A request whose element is gone is answered Gone, whatever stage it waits in; so is a move any of whose elements went.
 void Server::answer_gone() {
     targets_gone_ = false;
     std::vector<Id> gone;
+    gone.swap(broken_moves_);
     w_.query<const PendingRequest>().each([&](Id e, const PendingRequest& pr) {
         if (pr.stage != RequestStage::Answered && !s_.alive(pr.target)) gone.push_back(e);
     });
-    for (Id e : gone) answer(e, Status::Gone, w_.step_number() + 1);
+    for (Id e : gone)
+        if (const PendingRequest* pr = pending(e); pr && pr->stage != RequestStage::Answered) answer(e, Status::Gone, w_.step_number() + 1);
 }
 
 // Applies frames in arrival order, a batch once whole, and defers a link past its share.
@@ -755,13 +776,14 @@ void Server::redeliver(uint16_t device_number) {
     });
     for (Id e : asked) {
         forget_messages(e);
-        asked_.erase(e.v);
         PendingRequest pr = *pending(e);
         if (pr.stage != RequestStage::Sent) continue;
         pr.stage = RequestStage::Waiting;
         put_pending(e, pr);
         waiting_[pr.owner][pr.order] = e;
     }
+    for (auto& [v, h] : handoffs_)
+        if (h.asked.erase(device_number)) forget_message(device(device_number), Id(v));
 }
 
 // Welcome, new registry entries, then a catch-up, the rest of a snapshot, or a new one.
@@ -846,7 +868,7 @@ void Server::on_write_end(Peer& p) {
         auto it = moving_.find(h.id.v);
         Authority a = authority_of(w_, h.id);
         if (it == moving_.end() || a.device != p.device || a.number != h.number) continue;
-        if (h.seq <= d.applied) finish_move(it->second);
+        if (h.seq <= d.applied) handed_over(it->second, h.id, p.device);
         else p.releases.push_back(h);
     }
 }
@@ -1129,7 +1151,7 @@ void Server::queue_node_requests() {
     rx_->inbox.insert(rx_->inbox.end(), entries.begin(), entries.end());
 }
 
-// An owner's answer settles its request, waits for one a restart lost, or starts an approved take.
+// An owner's answer settles its request, or waits for one a restart lost.
 void Server::on_result(Peer& p, Reader& r) {
     r.u64();
     Id e(r.u64());
@@ -1142,7 +1164,6 @@ void Server::on_result(Peer& p, Reader& r) {
     bool open = pr && (pr->stage == RequestStage::Sent || pr->stage == RequestStage::Waiting);
     if (!open || pr->owner != p.device || pr->requester != requester || pr->req != req || request_digest(incoming_of(*pr)) != digest)
         return keep_decision(p.device, requester, req, digest, st);
-    if (pr->op == ReqOp::TakeAuthority && st == Status::Applied) return begin_handshake(e);
     answer(e, st, step);
 }
 
@@ -1157,7 +1178,7 @@ void Server::keep_decision(uint16_t owner, uint16_t requester, uint64_t req, uin
 
 // A request its owner answered before a node restart takes that answer instead of a new decision.
 bool Server::use_decision(const Incoming& q) {
-    if (q.op == ReqOp::TakeAuthority || q.op == ReqOp::Move || decisions_.empty()) return false;
+    if (decisions_.empty()) return false;
     auto it = decisions_.find({q.requester, q.req, request_digest(q)});
     if (it == decisions_.end()) return false;
     const auto* d = static_cast<const HeldDecision*>(s_.get(it->second, t_decided_));
@@ -1189,7 +1210,7 @@ void Server::on_release(Peer& p, Reader& r) {
     Authority a = authority_of(w_, id);
     if (r.failed() || it == moving_.end() || a.device != p.device || a.number != number) return;
     if (seq > device(p.device).applied) return p.releases.push_back({id, number, seq});
-    finish_move(it->second);
+    handed_over(it->second, id, p.device);
 }
 
 void Server::on_summary(Peer& p, Reader& r) {
@@ -1343,11 +1364,10 @@ void Server::pull_missing() {
 
 // Every routed write ends applied, refused or gone: re-checked against Access here, then applied by its owner.
 void Server::route(const Incoming& q) {
+    if (q.op == ReqOp::Move) return on_move(q);
     if (use_decision(q)) return;
     if (!s_.alive(q.target)) return answer_now(q, Status::Gone);
     if (!valid(q) || !permitted(q)) return answer_now(q, Status::Refused);
-    if (q.op == ReqOp::TakeAuthority) return on_take(q);
-    if (q.op == ReqOp::Move) return on_move(q);
     uint16_t owner = owner_of(q.target);
     if (owner == q.requester) return answer_now(q, Status::Refused);
     if (owner == kNodeDevice) return answer_now(q, decide_on_node(q));
@@ -1369,13 +1389,7 @@ bool Server::stale_live(Id id, TypeId t) {
 // The node re-checks every write against Access, for the device that made it.
 bool Server::permitted(const Incoming& q) { return access_allows(w_, q.op, q.target, q.type, q.parent, q.requester); }
 
-Status Server::decide_on_node(const Incoming& q) {
-    if (q.op != ReqOp::TakeAuthority) return apply_request(q) ? Status::Applied : Status::Refused;
-    RequestView v{q.requester, q.op, q.target, q.type, q.parent, q.device, q.number, q.data, q.size};
-    if (take_policy && !take_policy(w_, v)) return Status::Refused;
-    complete_move(q.target, q.requester);
-    return Status::Applied;
-}
+Status Server::decide_on_node(const Incoming& q) { return apply_request(q) ? Status::Applied : Status::Refused; }
 
 // The node applies what it owns as its own change, reaching the requester like any other.
 bool Server::apply_request(const Incoming& q) {
@@ -1463,8 +1477,7 @@ Id Server::hold(const Incoming& q, uint16_t owner, RequestStage stage) {
     Id e = s_.create();
     put_pending(e, pr);
     hold_payloads(e, q);
-    if (stage == RequestStage::Waiting) waiting_[owner][pr.order] = e;
-    if (stage == RequestStage::Moving) moving_[q.target.v] = e;
+    if (stage == RequestStage::Waiting && q.op != ReqOp::Move) waiting_[owner][pr.order] = e;
     return e;
 }
 
@@ -1509,29 +1522,10 @@ uint64_t Server::request_digest(const Incoming& q) {
     return content_hash(scratch_.buf().data(), scratch_.size()).lo;
 }
 
-// What a held request says to a device at its stage, logged there until acknowledged.
+// What a held request says to a device: the request to its owner, or once answered, the answer to its requester.
 void Server::message(uint16_t to, Id pending_id, const PendingRequest& pr) {
     Writer body;
-    Msg kind = Msg::Request;
-    switch (pr.stage) {
-    case RequestStage::Waiting:
-    case RequestStage::Sent: {
-        Incoming q = incoming_of(pr);
-        body.u64(pending_id.v);
-        body.u16(pr.requester);
-        body.u64(pr.req);
-        write_request_content(body, q);
-        if (Peer* p = peer_of(to); p && q.data && pr.type < s_.meta.n && q.size == s_.meta[pr.type].size) offer_payloads(*p, s_.type(pr.type), q.data);
-        break;
-    }
-    case RequestStage::Moving:
-        kind = Msg::MoveAsk;
-        body.id(pr.target);
-        body.u16(pr.device);
-        body.u32(authority_of(w_, pr.target).number);
-        break;
-    case RequestStage::Answered:
-        kind = Msg::Result;
+    if (pr.stage == RequestStage::Answered) {
         body.u64(pr.first);
         body.u64(pr.req);
         body.u8(uint8_t(pr.status));
@@ -1539,8 +1533,19 @@ void Server::message(uint16_t to, Id pending_id, const PendingRequest& pr) {
         body.id(pr.target);
         body.u32(pr.type);
         body.u8(uint8_t(pr.op));
-        break;
+        return log_message(to, pending_id, Msg::Result, body);
     }
+    Incoming q = incoming_of(pr);
+    body.u64(pending_id.v);
+    body.u16(pr.requester);
+    body.u64(pr.req);
+    write_request_content(body, q);
+    if (Peer* p = peer_of(to); p && q.data && pr.type < s_.meta.n && q.size == s_.meta[pr.type].size) offer_payloads(*p, s_.type(pr.type), q.data);
+    log_message(to, pending_id, Msg::Request, body);
+}
+
+// A numbered message for the device, logged there until acknowledged and sent at once if it is connected.
+void Server::log_message(uint16_t to, Id pending_id, Msg kind, const Writer& body) {
     Device& d = device(to);
     d.out.add(kind, body.buf().data(), body.size());
     uint64_t seq = d.out.number_new();
@@ -1554,12 +1559,15 @@ void Server::message(uint16_t to, Id pending_id, const PendingRequest& pr) {
 
 // A held request's messages that no longer apply leave their logs.
 void Server::forget_messages(Id pending_id) {
-    for (auto& [d, dev] : devices_)
-        if (auto it = dev.message_of.find(pending_id.v); it != dev.message_of.end()) {
-            dev.out.cancel(it->second);
-            dev.carries.erase(it->second);
-            dev.message_of.erase(it);
-        }
+    for (auto& [d, dev] : devices_) forget_message(dev, pending_id);
+}
+
+void Server::forget_message(Device& dev, Id pending_id) {
+    auto it = dev.message_of.find(pending_id.v);
+    if (it == dev.message_of.end()) return;
+    dev.out.cancel(it->second);
+    dev.carries.erase(it->second);
+    dev.message_of.erase(it);
 }
 
 // How far the device's numbered traffic reached, acknowledged once the saver has that step on disk.
@@ -1580,103 +1588,149 @@ void Server::record_acks(Peer& p, uint64_t label) {
     p.out.end();
 }
 
-// The first take moves the element, from the node's copy if its owner is away.
-void Server::on_take(const Incoming& q) {
-    Authority a = authority_of(w_, q.target);
-    if (a.device == q.requester) return answer_now(q, Status::Applied);
-    auto mv = moving_.find(q.target.v);
-    Incoming t = q;
-    t.device = q.requester;
-    if (mv == moving_.end() && q.number == a.number) {
-        if (a.device == kNodeDevice || (away(a.device) && settled(a.device))) {
-            complete_move(q.target, q.requester);
-            return answer_now(q, Status::Applied);
-        }
-        return dispatch(hold(t, a.device, RequestStage::Moving));
-    }
-    uint16_t next = mv != moving_.end() ? pending(mv->second)->device : a.device;
-    forward(t, next);
-}
-
+// A move needs the move right on every element it lists and a device to go to. It is held whole and starts once no
+// earlier move holds any of its elements.
 void Server::on_move(const Incoming& q) {
-    Authority a = authority_of(w_, q.target);
-    if (a.device != q.requester || moving_.count(q.target.v)) return answer_now(q, Status::Refused);
-    if (q.device == a.device) return answer_now(q, Status::Applied);
-    if (a.device == kNodeDevice) {
-        complete_move(q.target, q.device);
-        return answer_now(q, Status::Applied);
+    std::vector<Id> ids = listed_ids(q.data, q.size);
+    if (ids.empty() || q.size % sizeof(uint64_t) || !known_device(q.device)) return answer_now(q, Status::Refused);
+    Incoming m = q;
+    m.target = ids.front();
+    for (Id id : ids)
+        if (!s_.alive(id)) return answer_now(m, Status::Gone);
+    for (Id id : ids)
+        if (!access_allows(w_, ReqOp::Move, id, kNoType, {}, q.requester)) return answer_now(m, Status::Refused);
+    Id e = hold(m, kNodeDevice, RequestStage::Waiting);
+    queued_moves_[pending(e)->order] = e;
+    start_queued_moves();
+}
+
+bool Server::known_device(uint16_t d) { return d == kNodeDevice || viewer_of(d); }
+
+// The elements a held move lists, or its target alone.
+std::vector<Id> Server::move_ids(const PendingRequest& pr) {
+    Incoming q = incoming_of(pr);
+    std::vector<Id> ids = listed_ids(q.data, q.size);
+    if (ids.empty()) ids.push_back(pr.target);
+    return ids;
+}
+
+uint64_t Server::deadline_steps() { return uint64_t(std::ceil(double(timing_.move_deadline_seconds) * double(step_rate()))); }
+
+// In arrival order, each queued move starts once no started move, and no move queued before it, holds its elements.
+void Server::start_queued_moves() {
+    std::unordered_set<uint64_t> claimed;
+    std::vector<Id> ready;
+    for (auto& [order, e] : queued_moves_) {
+        const PendingRequest* pr = pending(e);
+        if (!pr) continue;
+        std::vector<Id> ids = move_ids(*pr);
+        bool free = std::none_of(ids.begin(), ids.end(), [&](Id id) { return moving_.count(id.v) || claimed.count(id.v); });
+        for (Id id : ids) claimed.insert(id.v);
+        if (free) ready.push_back(e);
     }
-    dispatch(hold(q, a.device, RequestStage::Moving));
+    for (Id e : ready) start_move(e);
 }
 
-void Server::move(Id id, uint16_t device_number) {
-    if (!s_.alive(id)) return;
-    Authority a = authority_of(w_, id);
-    if (a.device == device_number || moving_.count(id.v)) return;
-    if (a.device == kNodeDevice || (away(a.device) && settled(a.device))) return complete_move(id, device_number);
-    Incoming q;
-    q.requester = kNodeDevice;
-    q.op = ReqOp::Move;
-    q.target = id;
-    q.number = a.number;
-    q.device = device_number;
-    dispatch(hold(q, a.device, RequestStage::Moving));
-}
-
-void Server::take(Id id, uint16_t device_number) {
-    if (!s_.alive(id)) return;
-    if (auto mv = moving_.find(id.v); mv != moving_.end()) answer(mv->second, Status::Refused, w_.step_number() + 1);
-    complete_move(id, device_number);
-    dispatch_for(device_number);
-}
-
-// An owner approved a take: the element moves from it to the requester by handshake.
-void Server::begin_handshake(Id e) {
-    forget_messages(e);
+// The deadline runs from the start; every old owner still holding an element is asked to hand it over.
+void Server::start_move(Id e) {
     PendingRequest pr = *pending(e);
-    waiting_[pr.owner].erase(pr.order);
+    queued_moves_.erase(pr.order);
     pr.stage = RequestStage::Moving;
-    pr.device = pr.requester;
+    pr.deadline = w_.step_number() + deadline_steps();
     put_pending(e, pr);
-    moving_[pr.target.v] = e;
-    asked_.erase(e.v);
-    dispatch(e);
+    if (!track_move(e, pr)) return answer(e, Status::Gone, w_.step_number() + 1);
+    advance_move(e);
 }
 
-void Server::finish_move(Id e) {
+// Follows a started move's elements by the owner each is with; false if any of them is gone.
+bool Server::track_move(Id e, const PendingRequest& pr) {
+    Handoff& h = handoffs_[e.v];
+    h.ids = move_ids(pr);
+    bool whole = true;
+    for (Id id : h.ids) {
+        moving_[id.v] = e;
+        h.holding[owner_of(id)].insert(id.v);
+        whole = whole && s_.alive(id);
+    }
+    return whole;
+}
+
+void Server::advance_moves() {
+    std::vector<Id> started;
+    for (auto& [v, h] : handoffs_) started.push_back(Id(v));
+    for (Id e : started) advance_move(e);
+}
+
+// An old owner hands its elements over, or the node's copy at its last acknowledged write stands in once it is away or
+// the deadline passed and what it sent is on disk. The move completes when no old owner holds any of its elements.
+void Server::advance_move(Id e) {
+    auto it = handoffs_.find(e.v);
+    const PendingRequest* pr = pending(e);
+    if (it == handoffs_.end() || !pr) return;
+    Handoff& h = it->second;
+    bool late = w_.step_number() >= pr->deadline;
+    uint16_t to = pr->device;
+    for (auto o = h.holding.begin(); o != h.holding.end();) {
+        uint16_t owner = o->first;
+        if (owner == to || owner == kNodeDevice || ((late || away(owner)) && settled(owner))) {
+            o = h.holding.erase(o);
+            continue;
+        }
+        if (!away(owner) && h.asked.insert(owner).second) ask_release(owner, e, to, o->second);
+        ++o;
+    }
+    if (h.holding.empty()) complete_handoff(e);
+}
+
+// One message per old owner: it stops, sends its last writes and releases each element in the batch that holds them.
+void Server::ask_release(uint16_t owner, Id e, uint16_t to, const std::set<uint64_t>& ids) {
+    Writer body;
+    body.u16(to);
+    body.u32(uint32_t(ids.size()));
+    for (uint64_t v : ids) {
+        body.id(Id(v));
+        body.u32(authority_of(w_, Id(v)).number);
+    }
+    log_message(owner, e, Msg::MoveAsk, body);
+}
+
+void Server::handed_over(Id e, Id id, uint16_t owner) {
+    auto it = handoffs_.find(e.v);
+    if (it == handoffs_.end()) return;
+    auto held = it->second.holding.find(owner);
+    if (held == it->second.holding.end()) return;
+    held->second.erase(id.v);
+    if (held->second.empty()) it->second.holding.erase(held);
+    advance_move(e);
+}
+
+// Every element changes owner in the same step, so the move is all or none.
+void Server::complete_handoff(Id e) {
     PendingRequest pr = *pending(e);
-    if (!s_.alive(pr.target)) return answer(e, Status::Gone, w_.step_number() + 1);
-    moving_.erase(pr.target.v);
-    asked_.erase(e.v);
-    complete_move(pr.target, pr.device);
+    std::vector<Id> ids = handoffs_[e.v].ids;
+    if (!std::all_of(ids.begin(), ids.end(), [&](Id id) { return s_.alive(id); })) return answer(e, Status::Gone, w_.step_number() + 1);
+    for (Id id : ids)
+        if (owner_of(id) != pr.device) complete_move(id, pr.device);
     answer(e, Status::Applied, w_.step_number() + 1);
     dispatch_for(pr.device);
 }
 
-// Sends a held request or move to its connected owner, or completes a move from an away owner.
+// A move that ended frees its elements for the moves queued behind it.
+void Server::end_move(Id e, const PendingRequest& pr) {
+    if (auto q = queued_moves_.find(pr.order); q != queued_moves_.end() && q->second == e) queued_moves_.erase(q);
+    auto it = handoffs_.find(e.v);
+    if (it == handoffs_.end()) return;
+    for (Id id : it->second.ids)
+        if (auto mv = moving_.find(id.v); mv != moving_.end() && mv->second == e) moving_.erase(mv);
+    handoffs_.erase(it);
+}
+
+// Sends a held write to its connected owner, or applies it here for the node.
 void Server::dispatch(Id e) {
     const PendingRequest* cur = pending(e);
     if (!cur) return;
     PendingRequest pr = *cur;
-    if (pr.stage == RequestStage::Moving) {
-        // A move is done once its element reached its device, and follows it anywhere else.
-        uint16_t now = owner_of(pr.target);
-        if (s_.alive(pr.target) && now == pr.device) return answer(e, Status::Applied, w_.step_number() + 1);
-        if (now != pr.owner) {
-            forget_messages(e);
-            asked_.erase(e.v);
-            pr.owner = now;
-            put_pending(e, pr);
-        }
-        if (now == kNodeDevice) return finish_move(e);
-        if (away(pr.owner)) {
-            if (settled(pr.owner)) finish_move(e);
-            return;
-        }
-        if (!asked_.insert(e.v).second || device(pr.owner).message_of.count(e.v)) return;
-        return message(pr.owner, e, pr);
-    }
-    if (pr.stage != RequestStage::Waiting) return;
+    if (pr.stage != RequestStage::Waiting || pr.op == ReqOp::Move) return;
     if (auto mv = moving_.find(pr.target.v); mv != moving_.end() && mv->second != e) return;
     if (!s_.alive(pr.target)) return answer(e, Status::Gone, w_.step_number() + 1);
     retarget(e, pr);
@@ -1703,8 +1757,6 @@ void Server::retarget(Id e, PendingRequest& pr) {
 void Server::dispatch_for(uint16_t owner) {
     std::vector<Id> ids;
     for (auto& [order, e] : waiting_[owner]) ids.push_back(e);
-    for (auto& [target, e] : moving_)
-        if (const PendingRequest* pr = pending(e); pr && pr->owner == owner) ids.push_back(e);
     for (Id e : ids) dispatch(e);
 }
 
@@ -1713,10 +1765,9 @@ void Server::answer(Id e, Status st, uint64_t step) {
     const PendingRequest* cur = pending(e);
     if (!cur) return;
     PendingRequest pr = *cur;
-    waiting_[pr.owner].erase(pr.order);
+    if (pr.op == ReqOp::Move) end_move(e, pr);
+    else waiting_[pr.owner].erase(pr.order);
     if (auto it = last_waiting_.find(pr.owner); it != last_waiting_.end() && it->second == e) last_waiting_.erase(it);
-    if (auto it = moving_.find(pr.target.v); it != moving_.end() && it->second == e) moving_.erase(it);
-    asked_.erase(e.v);
     forget_messages(e);
     if (pr.req && pr.requester == kNodeDevice) notice_dropped(st, step, pr.target, pr.type, pr.op);
     if (!pr.req || pr.requester == kNodeDevice) return drop_pending(e);
@@ -1766,8 +1817,18 @@ void Server::deliver_answers(uint16_t requester) {
 void Server::run_logic_moves() {
     std::vector<Id> ids;
     ids.swap(logic_moves_);
-    for (Id id : ids)
-        if (const LogicOn* lo = w_.get<LogicOn>(id); lo && owner_of(id) != lo->device) move(id, lo->device);
+    for (Id id : ids) {
+        const LogicOn* lo = w_.get<LogicOn>(id);
+        if (!lo || owner_of(id) == lo->device) continue;
+        Incoming q;
+        q.requester = kNodeDevice;
+        q.op = ReqOp::Move;
+        q.target = id;
+        q.device = lo->device;
+        q.data = reinterpret_cast<const std::byte*>(&id.v);
+        q.size = sizeof(id.v);
+        on_move(q);
+    }
 }
 
 // Requests held for the old owner follow the element to the new one at the next step.
@@ -1833,7 +1894,7 @@ void Server::end_saved_connections() {
     if (!was.empty()) w_.collect(as(kNodeDevice));
 }
 
-// Between steps the device is marked away, its moves complete here and its requests wait.
+// Between steps the device is marked away and its requests wait; moves from it complete from the node's copy.
 void Server::cleanup(Peer& p) {
     bool had_session = p.in_session();
     p.stage = Stage::Closed;
@@ -1845,14 +1906,9 @@ void Server::cleanup(Peer& p) {
     }
     std::vector<std::pair<Id, PendingRequest>> owned;
     w_.query<const PendingRequest>().each([&](Id e, const PendingRequest& pr) {
-        if (pr.owner == p.device && (pr.stage == RequestStage::Sent || pr.stage == RequestStage::Moving)) owned.push_back({e, pr});
+        if (pr.owner == p.device && pr.stage == RequestStage::Sent) owned.push_back({e, pr});
     });
     for (auto& [e, pr] : owned) {
-        asked_.erase(e.v);
-        if (pr.stage == RequestStage::Moving) {
-            dispatch(e);
-            continue;
-        }
         pr.stage = RequestStage::Waiting;
         put_pending(e, pr);
         waiting_[pr.owner][pr.order] = e;
@@ -1939,6 +1995,7 @@ void Server::track_structure(std::span<const LoggedOp> ops, uint64_t label) {
             changes_.deleted(op.id, label);
             deleted_.set(op.id, true);
             targets_gone_ = true;
+            if (auto mv = moving_.find(op.id.v); mv != moving_.end()) broken_moves_.push_back(mv->second);
             for (auto& pp : peers_) {
                 pp->state_q.forget(op.id);
                 pp->live_q.forget(op.id);
