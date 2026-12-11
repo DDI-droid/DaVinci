@@ -459,6 +459,21 @@ uint32_t MetalDevice::errors() const { return impl_->errors; }
 
 std::string MetalDevice::first_error() const { return impl_->first_error; }
 
+void* MetalDevice::native_device() const { return (__bridge void*)impl_->device; }
+
+DeviceHandle MetalDevice::adopt_texture(void* texture, const TextureInfo& info) {
+    id<MTLTexture> t = (__bridge id<MTLTexture>)texture;
+    MTLTextureUsage needed = mtl_usage(info.usage);
+    bool fits = t && t.device == impl_->device && t.textureType == MTLTextureType2D && t.width == info.width && t.height == info.height &&
+                t.pixelFormat == mtl_format(info.format) && (t.usage & needed) == needed;
+    if (!fits) return kNoHandle;
+    Object o;
+    o.kind = ObjectKind::Texture;
+    o.info = info;
+    o.texture = t;
+    return impl_->add(std::move(o));
+}
+
 uint32_t MetalDevice::features() const {
     uint32_t f = kFeatureCompute | kFeatureIndirect | kFeatureDepth | kFeaturePersistent;
     // Descriptions blend by default, and RGBA32Float blends where 32-bit floats filter (MoltenVK's format table).
