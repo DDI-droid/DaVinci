@@ -537,8 +537,9 @@ void World::enable_system(const std::string& name, bool on) {
 }
 
 void World::remove_hook(uint64_t id) {
-    for (auto& [hid, fn] : step_begin_)
-        if (hid == id) fn = nullptr;
+    for (auto* hooks : {&step_begin_, &observer_round_})
+        for (auto& [hid, fn] : *hooks)
+            if (hid == id) fn = nullptr;
     for (auto& [hid, fn] : publish_)
         if (hid == id) fn = nullptr;
 }
@@ -679,7 +680,7 @@ void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map,
 
 // Cursors persist until step() clears the lists, so observers see each change and op once.
 void World::dispatch_observers() {
-    if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty()) {
+    if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty() && observer_round_.empty()) {
         events_.clear();
         seen_ops_ = ops_.size();
         seen_changes_ = changes_.size();
@@ -742,6 +743,10 @@ void World::dispatch_observers() {
             event_step_ = kNoEventStep;
         }
         events_work_.clear();
+        for (size_t i = 0; i < observer_round_.size(); ++i) {
+            HookFn h = observer_round_[i].second;
+            if (h) h(*this);
+        }
         collect(author_);
         if (changes_.size() + ops_.size() == before && events_.empty()) break;
     }
