@@ -235,6 +235,30 @@ TEST_CASE("packs: another thread reads the pack being written while its writer a
     CHECK(failed == 0);
 }
 
+TEST_CASE("packs: appends gather in a write buffer, read back from it, and reach the file together at a sync or once it fills") {
+    constexpr size_t kBig = 4096, kPastBuffer = (size_t(1) << 20) / kBig + 1;
+    PackDir dir;
+    auto p = Packs::open(dir.path);
+    auto on_disk = [&] {
+        uintmax_t n = 0;
+        for (const auto& f : packs_in(dir.path)) n += std::filesystem::file_size(f);
+        return n;
+    };
+    std::vector<std::byte> small = bytes_of(300, 1);
+    REQUIRE(p->append(hash_of(small), small));
+    uintmax_t header = on_disk();
+    CHECK(header < small.size());
+    CHECK(reads_back(*p, small));
+    REQUIRE(p->sync());
+    uintmax_t synced = on_disk();
+    CHECK(synced > header + small.size());
+    for (uint32_t k = 0; k < kPastBuffer; ++k) {
+        std::vector<std::byte> big = bytes_of(kBig, k + 2);
+        REQUIRE(p->append(hash_of(big), big));
+    }
+    CHECK(on_disk() > synced + (kPastBuffer - 1) * kBig);
+}
+
 TEST_CASE("packs: a stop mid-append leaves a torn record that open cuts off; what was synced before it reads back") {
     PackDir dir;
     std::vector<std::byte> kept = bytes_of(300, 3), torn = bytes_of(300, 4);

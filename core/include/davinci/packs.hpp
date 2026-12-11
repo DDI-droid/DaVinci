@@ -44,7 +44,8 @@ public:
     bool has(Hash128 h);
     // The payload, its bases joined on and its hash checked.
     bool get(Hash128 h, std::vector<std::byte>& out);
-    // Appends h, as its bytes past base_len when base (a prefix of it) is in the same pack; durable after sync().
+    // Appends h, as its bytes past base_len when base (a prefix of it) is in the same pack; buffered, written by sync()
+    // or once the buffer fills, and durable after sync().
     bool append(Hash128 h, std::span<const std::byte> data, Hash128 base = {}, size_t base_len = 0);
     // Makes every appended record durable, then seals the pack being written once it is full.
     bool sync();
@@ -105,6 +106,9 @@ private:
     bool writable();
     bool start_pack();
     bool seal();
+    void buffer_for(const std::shared_ptr<Pack>& p);
+    bool write_buffered();
+    bool read_record(const Pack& p, const Loc& loc, std::vector<std::byte>& out);
     uint32_t extension_depth(Hash128& base, size_t& base_len, size_t size);
     bool full_for(size_t record_bytes) const;
     bool find(Hash128 h, std::shared_ptr<Pack>& pack, Loc& loc);
@@ -121,6 +125,11 @@ private:
     bool unsynced_ = false, new_file_ = false;
     Durable durable_;
     uint64_t searches_ = 0;
+    // Records of the pack being written that are not in its file yet, from file offset buffer_at_; written in one go.
+    std::mutex buffer_m_;
+    std::vector<std::byte> buffer_;
+    uint64_t buffer_at_ = 0;
+    const Pack* buffer_pack_ = nullptr;
     std::mutex begin_m_;
     std::atomic<bool> writing_{false};
     Leftovers left_;

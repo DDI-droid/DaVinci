@@ -448,7 +448,10 @@ std::shared_ptr<Packs> Packs::open(const std::string& dir, const PackConfig& cfg
 
 Packs::Packs(std::string dir) : dir_(std::move(dir)) {}
 
-Packs::~Packs() = default;
+// Closing writes what is still buffered, as a closed file does; only a crash loses it.
+Packs::~Packs() {
+    if (active_) write_buffered();
+}
 
 std::string Packs::path(uint32_t id, const char* ext) const {
     char name[64];
@@ -587,6 +590,7 @@ bool Packs::resume(const std::shared_ptr<Pack>& found, uint64_t keep) {
         error = errno;
         return false;
     }
+    buffer_for(p);
     std::lock_guard<std::mutex> g(m_);
     std::erase(sealed_, found);
     active_ = p;
@@ -653,6 +657,43 @@ bool Packs::writable() {
     return false;
 }
 
+// Appends gather here and reach the pack's file in one write, as LevelDB's and RocksDB's writable files do.
+constexpr size_t kWriteBufferBytes = size_t(1) << 20;
+
+// The write buffer starts empty at the end of what p's file holds; none once no pack is being written.
+void Packs::buffer_for(const std::shared_ptr<Pack>& p) {
+    std::lock_guard<std::mutex> g(buffer_m_);
+    buffer_.clear();
+    buffer_pack_ = p.get();
+    buffer_at_ = p ? p->length.load() : 0;
+}
+
+bool Packs::write_buffered() {
+    std::lock_guard<std::mutex> g(buffer_m_);
+    if (buffer_.empty()) return true;
+    if (!write_at(active_->fd, buffer_.data(), buffer_.size(), buffer_at_)) {
+        error = errno;
+        return false;
+    }
+    buffer_at_ += buffer_.size();
+    buffer_.clear();
+    return true;
+}
+
+// A record of the pack being written may still be in the write buffer.
+bool Packs::read_record(const Pack& p, const Loc& loc, std::vector<std::byte>& out) {
+    {
+        std::lock_guard<std::mutex> g(buffer_m_);
+        if (&p == buffer_pack_ && loc.offset >= buffer_at_) {
+            if (loc.offset + loc.len > buffer_at_ + buffer_.size()) return false;
+            auto from = buffer_.begin() + long(loc.offset - buffer_at_);
+            out.assign(from, from + loc.len);
+            return true;
+        }
+    }
+    return p.read(loc.offset, loc.len, out);
+}
+
 bool Packs::start_pack() {
     ::mkdir((dir_ + "/payloads").c_str(), kDirMode);
     auto p = std::make_shared<Pack>();
@@ -668,6 +709,7 @@ bool Packs::start_pack() {
         return false;
     }
     p->length = kPackHeader;
+    buffer_for(p);
     std::lock_guard<std::mutex> g(m_);
     active_ = p;
     active_index_.clear();
@@ -678,6 +720,7 @@ bool Packs::start_pack() {
 // The pack being written becomes read-only behind its sorted index; the next append starts a new one.
 bool Packs::seal() {
     if (!active_) return true;
+    if (!write_buffered()) return false;
     // Only this thread changes the pack being written, so its index is read without holding readers off.
     std::vector<IndexEntry> entries;
     entries.reserve(active_index_.size());
@@ -693,6 +736,7 @@ bool Packs::seal() {
         error = EIO;
         return false;
     }
+    buffer_for(nullptr);
     std::lock_guard<std::mutex> g(m_);
     sealed_.push_back(p);
     active_.reset();
@@ -742,7 +786,7 @@ bool Packs::get(Hash128 h, std::vector<std::byte>& out) {
         std::vector<std::byte> rec;
         Hash128 got, base;
         std::span<const std::byte> data;
-        if (!find(want, pack, loc) || !pack->read(loc.offset, loc.len, rec) || !parse_record(rec, got, base, data) || got != want) return false;
+        if (!find(want, pack, loc) || !read_record(*pack, loc, rec) || !parse_record(rec, got, base, data) || got != want) return false;
         parts.emplace_back(data.begin(), data.end());
         want = base;
     }
@@ -779,19 +823,25 @@ bool Packs::append(Hash128 h, std::span<const std::byte> data, Hash128 base, siz
     }
     std::vector<std::byte> rec = record(h, base, data.subspan(base_len));
     uint64_t at = active_->length;
-    if (!write_at(active_->fd, rec.data(), rec.size(), at)) {
-        error = errno;
-        return false;
+    size_t buffered;
+    {
+        std::lock_guard<std::mutex> g(buffer_m_);
+        buffer_.insert(buffer_.end(), rec.begin(), rec.end());
+        buffered = buffer_.size();
     }
-    std::lock_guard<std::mutex> g(m_);
-    active_->length += rec.size();
-    active_index_[h] = Loc{at, uint32_t(rec.size()), depth, base};
-    unsynced_ = true;
-    return true;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        active_->length += rec.size();
+        active_index_[h] = Loc{at, uint32_t(rec.size()), depth, base};
+        unsynced_ = true;
+    }
+    return buffered < kWriteBufferBytes || write_buffered();
 }
 
+// The write buffer goes to the file first, so what is made durable is every record appended.
 bool Packs::sync() {
     if (!active_) return true;
+    if (!write_buffered()) return false;
     if (unsynced_ && sync_data(active_->fd) != 0) {
         error = errno;
         return false;
