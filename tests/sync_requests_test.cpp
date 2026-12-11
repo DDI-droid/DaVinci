@@ -147,7 +147,7 @@ TEST_CASE("writes: the node re-checks a routed write against Access as it is whe
     CHECK(heard.heard == std::vector<std::pair<uint64_t, Status>>{{s.v, Status::Refused}});
 }
 
-TEST_CASE("requests: a query that writes visits only elements this device owns; a taken element is written from then on") {
+TEST_CASE("requests: a query that writes visits only elements this device owns; an element moved to it is written from then on") {
     Rig rig(1);
     Id mine = rig.node->create();
     rig.node->set(mine, rq::Ball{{0, 0}});
@@ -173,7 +173,7 @@ TEST_CASE("requests: a query that writes visits only elements this device owns; 
     rig.node->query<const rq::Ball>().each([&](Id, const rq::Ball&) { ++read; });
     CHECK(read == 2);
 
-    rig.node->take(theirs);
+    REQUIRE(rig.node->move(theirs, kNodeDevice));
     rig.run(10);
     CHECK(rig.node->owns(theirs));
     push();
@@ -456,30 +456,98 @@ TEST_CASE("capabilities: an iPad reports its flags when it joins") {
     CHECK(rig.node->get<Viewer>(rig.viewer(0))->caps == 0x5);
 }
 
-TEST_CASE("taking: the first take moves the element; a competing take asks the new owner; an owner moves its own element") {
+TEST_CASE("moves: only a device with the move right moves an element; a move between iPads goes through the node, keeping the old owner's "
+          "last writes; a move of an element already moving waits for it") {
     Rig rig(2);
-    Id ball = rig.node->create();
-    rig.node->set(ball, rq::Ball{{0, 0}});
+    Drops heard(rig.ip(0)), node_heard(*rig.node);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, rq::Note{1, 1});
     rig.run(6);
-    Drops heard(rig.ip(1));
-    rig.cl(0).take_policy = [](World&, const RequestView&) { return false; };
-    rig.ip(0).take(ball);
-    rig.ip(1).take(ball);
+    CHECK(!rig.ip(1).move(e, rig.cl(1).device()));
+    rig.ip(0).set(e, rq::Note{2, 1});
+    REQUIRE(rig.ip(0).move(e, rig.cl(1).device()));
+    rig.run(10);
+    CHECK(rig.cl(1).owns(e));
+    CHECK(!rig.cl(0).owns(e));
+    CHECK(authority_of(*rig.node, e).number == 1);
+    for (World* w : {rig.node.get(), &rig.ip(0), &rig.ip(1)}) CHECK(w->get<rq::Note>(e)->size == 2);
+    rig.ip(1).set(e, rq::Note{3, 1});
+    rig.run(8);
+    CHECK(rig.ip(0).get<rq::Note>(e)->size == 3);
+
+    rig.ip(1).set(e, open_access({Right::Move}));
+    rig.run(8);
+    REQUIRE(rig.ip(0).move(e, kNodeDevice));
+    rig.run(10);
+    CHECK(rig.node->owns(e));
+    CHECK(rig.ip(0).get<rq::Note>(e)->size == 3);
+
+    rig.node->set(e, default_access());
+    REQUIRE(rig.node->move(e, rig.cl(0).device()));
+    rig.run(6);
+    REQUIRE(rig.cl(0).owns(e));
+    REQUIRE(rig.node->move(e, rig.cl(1).device()));
+    REQUIRE(rig.node->move(e, kNodeDevice));
+    rig.run(14);
+    CHECK(rig.node->owns(e));
+    CHECK(authority_of(*rig.node, e).number == 5);
+    CHECK(heard.heard.empty());
+    CHECK(node_heard.heard.empty());
+}
+
+TEST_CASE("moves: several elements move in one handoff, all or none; one gone during the handoff moves none and is a notice") {
+    Rig rig(2);
+    Drops heard(*rig.node);
+    Id a = rig.ip(0).create(), b = rig.ip(1).create(), c = rig.node->create();
+    rig.ip(0).set(a, rq::Note{1, 1});
+    rig.ip(1).set(b, rq::Note{2, 1});
+    rig.node->set(c, rq::Note{3, 1});
+    rig.run(6);
+    std::vector<Id> group{a, b, c};
+    REQUIRE(rig.node->move(group, rig.cl(1).device()));
+    rig.run(10);
+    for (Id id : group) {
+        CHECK(rig.cl(1).owns(id));
+        CHECK(authority_of(*rig.node, id).device == rig.cl(1).device());
+    }
+    CHECK(heard.heard.empty());
+
+    Id d = rig.node->create();
+    rig.node->set(d, rq::Note{4, 1});
+    rig.run(4);
+    std::vector<Id> again{a, b, d};
+    REQUIRE(rig.node->move(again, rig.cl(0).device()));
+    // The old owner of a and b hears nothing yet, so the handoff is still open when d goes.
     rig.node->step();
-    rig.ip(0).step();
-    rig.ip(1).step();
+    rig.node->step();
+    rig.node->destroy(d);
+    rig.node->step();
+    rig.node->step();
     rig.run(10);
-    CHECK(rig.cl(0).owns(ball));
-    CHECK(heard.heard == std::vector<std::pair<uint64_t, Status>>{{ball.v, Status::Refused}});
+    CHECK(rig.cl(1).owns(a));
+    CHECK(rig.cl(1).owns(b));
+    CHECK(authority_of(*rig.node, a).device == rig.cl(1).device());
+    CHECK(heard.heard == std::vector<std::pair<uint64_t, Status>>{{a.v, Status::Gone}});
+}
 
-    rig.cl(0).take_policy = nullptr;
-    rig.ip(1).take(ball);
-    rig.run(10);
-    CHECK(rig.cl(1).owns(ball));
-
-    rig.ip(1).move_to(ball, rig.cl(0).device());
-    rig.run(10);
-    CHECK(rig.cl(0).owns(ball));
+TEST_CASE("moves: a move unfinished at its deadline completes from the node's copy, though the old owner stays connected") {
+    Timing t{60, 2, 2};
+    t.move_deadline_seconds = 0.1f;
+    Rig rig(1, t);
+    Id e = rig.ip(0).create();
+    rig.ip(0).set(e, rq::Note{4, 1});
+    rig.run(6);
+    REQUIRE(rig.node->move(e, kNodeDevice));
+    rig.node->step();
+    rig.node->step();
+    CHECK(!rig.node->owns(e));
+    for (int i = 0; i < 10; ++i) rig.node->step();
+    CHECK(rig.node->owns(e));
+    CHECK(rig.node->get<rq::Note>(e)->size == 4);
+    rig.run(8);
+    CHECK(!rig.cl(0).owns(e));
+    CHECK(rig.ip(0).get<rq::Note>(e)->size == 4);
+    CHECK(authority_of(rig.ip(0), e).number == 1);
 }
 
 TEST_CASE("logic placement: setting where an element's logic runs moves its authority there") {
@@ -509,7 +577,7 @@ TEST_CASE("stale writes: re-checked against Access and applied by the new owner 
         rig.run(2);
         rig.ip(0).set(s, rq::Note{7, 1});
         rig.run(2);
-        rig.server->take(s);
+        REQUIRE(rig.node->move(s, kNodeDevice));
         rig.run(2);
         rig.connect(0);
         rig.run(12);
@@ -634,22 +702,59 @@ TEST_CASE("sync: values an owner changes in a step with structural changes arriv
     CHECK(rig.ip(1).get<rq::Note>(p)->size == 2);
 }
 
-TEST_CASE("requests: takes are decided in the order they arrive, node code's among them") {
-    Rig rig(2);
-    Drops pad_heard(rig.ip(0)), node_heard(*rig.node);
-    Id e = rig.ip(1).create();
-    rig.ip(1).set(e, rq::Note{1, 1});
-    rig.run(6);
-    auto refuse = [](World&, const RequestView&) { return false; };
-    rig.server->take_policy = refuse;
-    rig.cl(0).take_policy = refuse;
-    rig.ip(0).take(e);
-    rig.ip(0).step();
-    rig.node->take(e);
-    rig.run(12);
-    CHECK(pad_heard.heard.empty());
-    CHECK(node_heard.heard == std::vector<std::pair<uint64_t, Status>>{{e.v, Status::Refused}});
-    CHECK(rig.node->owner(e) == rig.cl(0).device());
+TEST_CASE("moves: a move the node holds survives a node restart, and completes from the node's copy while its old owner is away") {
+    TempDir dir;
+    Timing timing{60, 2, 2};
+    auto node = test_world(0, size_t(1) << 30);
+    auto server = std::make_unique<Server>(*node, 9, timing);
+    register_types(*node);
+    auto saver = std::make_unique<save::Saver>(*node, dir.path, 9);
+    std::vector<Device> pads(2);
+    auto connect = [&](int i) {
+        auto [a, b] = loop_pair();
+        server->attach(std::move(a));
+        pads[size_t(i)].client->connect(std::move(b));
+    };
+    auto run = [&](int n) {
+        for (int r = 0; r < n; ++r) {
+            node->step();
+            for (auto& d : pads) d.world->step();
+        }
+    };
+    for (int i = 0; i < 2; ++i) {
+        pads[size_t(i)].world = test_world(0, size_t(1) << 30);
+        pads[size_t(i)].client = std::make_unique<Client>(*pads[size_t(i)].world, 600 + uint64_t(i), timing);
+        connect(i);
+    }
+    auto both_joined = [&] { return pads[0].client->joined() && pads[1].client->joined(); };
+    REQUIRE(step_until([&] { run(1); }, both_joined));
+    Id e = pads[0].world->create();
+    pads[0].world->set(e, rq::Note{5, 1});
+    run(6);
+    REQUIRE(node->move(e, pads[1].client->device()));
+    node->step();
+    node->step();
+    REQUIRE(held_requests(*node) == 1);
+
+    saver->flush();
+    saver.reset();
+    server.reset();
+    node.reset();
+    save::Loaded l = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(l.world);
+    node = std::move(l.world);
+    node->payloads().backing = save::payload_reader(dir.path);
+    server = std::make_unique<Server>(*node, 9, timing);
+    saver = std::make_unique<save::Saver>(*node, dir.path, 9);
+    CHECK(held_requests(*node) == 1);
+    connect(0);
+    connect(1);
+    REQUIRE(step_until([&] { run(1); }, both_joined));
+    run(12);
+    CHECK(pads[1].client->owns(e));
+    CHECK(!pads[0].client->owns(e));
+    CHECK(node->get<rq::Note>(e)->size == 5);
+    CHECK(held_requests(*node) == 0);
 }
 
 TEST_CASE("writes: a routed write waiting on the node keeps every payload its value names until it ends") {

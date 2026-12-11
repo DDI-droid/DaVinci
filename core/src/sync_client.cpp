@@ -477,10 +477,13 @@ void Client::on_reliable(Reader& r) {
     case Msg::Request: return on_request(r);
     case Msg::Result: return on_result(r);
     case Msg::MoveAsk: {
-        Id id = r.id();
         r.u16();
-        uint32_t number = r.u32();
-        if (!r.failed()) outbox_.releases.push_back({id, number});
+        uint32_t n = r.u32();
+        for (uint32_t i = 0; i < n && !r.failed(); ++i) {
+            Id id = r.id();
+            uint32_t number = r.u32();
+            if (!r.failed()) outbox_.releases.push_back({id, number});
+        }
         return;
     }
     default: return;
@@ -889,7 +892,7 @@ bool Client::decided_before(uint16_t requester, uint64_t req, uint64_t digest, S
     return found;
 }
 
-// A forwarded request, decided once by this owner's policy, however often it comes.
+// A routed write or event, applied once by this owner however often it comes.
 void Client::on_request(Reader& r) {
     uint64_t fid = r.u64();
     uint16_t requester = r.u16();
@@ -899,8 +902,8 @@ void Client::on_request(Reader& r) {
     Id target = r.id();
     TypeId type = r.u32();
     Id parent = r.id();
-    uint32_t number = r.u32();
-    uint16_t device = r.u16();
+    r.u32();
+    r.u16();
     uint64_t sent = r.u64();
     auto [bytes, size] = r.bytes();
     if (r.failed()) return;
@@ -917,28 +920,24 @@ void Client::on_request(Reader& r) {
     bool again = decided_before(requester, req, digest, st);
     if (!again && !s_.alive(target)) st = Status::Gone;
     else if (!again && owns(target)) {
-        RequestView v{requester, op, target, type, parent, device, number, static_cast<const std::byte*>(data), size};
-        bool ok = op != ReqOp::TakeAuthority || !take_policy || take_policy(w_, v);
         w_.set_author(Author{});
-        if (ok) {
-            switch (op) {
-            case ReqOp::Set:
-                ok = type < s_.meta.n && size == s_.meta[type].size && synced(s_, type) && type != t_auth_;
-                if (ok) s_.add(target, type, size ? data : nullptr);
-                break;
-            case ReqOp::Remove:
-                if (type != t_auth_) s_.remove(target, type);
-                break;
-            case ReqOp::Destroy: s_.destroy(target); break;
-            case ReqOp::Parent: ok = s_.set_parent(target, s_.alive(parent) ? parent : Id{}); break;
-            case ReqOp::Event:
-                ok = type < s_.meta.n && size == s_.meta[type].size;
-                if (ok) w_.emit_raw(type, target, data, size, sent);
-                break;
-            case ReqOp::TakeAuthority: break;
-            case ReqOp::Move:
-            case ReqOp::Create: ok = false; break;
-            }
+        bool ok = true;
+        switch (op) {
+        case ReqOp::Set:
+            ok = type < s_.meta.n && size == s_.meta[type].size && synced(s_, type) && type != t_auth_;
+            if (ok) s_.add(target, type, size ? data : nullptr);
+            break;
+        case ReqOp::Remove:
+            if (type != t_auth_) s_.remove(target, type);
+            break;
+        case ReqOp::Destroy: s_.destroy(target); break;
+        case ReqOp::Parent: ok = s_.set_parent(target, s_.alive(parent) ? parent : Id{}); break;
+        case ReqOp::Event:
+            ok = type < s_.meta.n && size == s_.meta[type].size;
+            if (ok) w_.emit_raw(type, target, data, size, sent);
+            break;
+        // The node runs moves; an operation this build does not know is refused.
+        default: ok = false; break;
         }
         w_.collect(Author{});
         st = ok ? Status::Applied : Status::Refused;

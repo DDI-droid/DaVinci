@@ -11,7 +11,7 @@
 // order code made them, then the writes and events routed to owners.
 namespace dv::agent {
 
-enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Take, Move, Event };
+enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Move, Event };
 
 // The agent process's side: its world is deferred, and the payloads agent code stores are kept for the turn's answer.
 class TurnCommands {

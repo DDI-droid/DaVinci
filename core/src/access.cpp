@@ -83,8 +83,9 @@ bool access_allows(World& w, ReqOp op, Id target, TypeId t, Id parent, uint16_t 
     case ReqOp::Destroy: return may(w, target, Right::Remove, device);
     case ReqOp::Parent: return may(w, target, Right::Change, device) && may_add_child(w, parent, device);
     case ReqOp::Create: return may_add_child(w, parent, device);
-    default: return true;
+    case ReqOp::Move: return may(w, target, Right::Move, device);
     }
+    return false;
 }
 
 AccessTags::AccessTags(World& w) : w_(w) { t_tag_ = w_.type<Changeable>(); }

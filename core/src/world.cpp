@@ -435,9 +435,16 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-void World::take(Handle h) { queue_request(ReqOp::TakeAuthority, h.id, kNoType); }
-
-void World::move_to(Handle h, uint16_t device) { queue_request(ReqOp::Move, h.id, kNoType, {}, device); }
+// One request names the whole group; a deferred world may move elements its turn created.
+bool World::move(std::span<const Id> ids, uint16_t device) {
+    if (ids.empty()) return false;
+    for (Id id : ids)
+        if ((!deferred_ && !s_->alive(id)) || !allowed(ReqOp::Move, id)) return false;
+    Request& q = queue_request(ReqOp::Move, ids.front(), kNoType, {}, device);
+    q.value.resize(ids.size() * sizeof(uint64_t));
+    for (size_t i = 0; i < ids.size(); ++i) std::memcpy(q.value.data() + i * sizeof(uint64_t), &ids[i].v, sizeof(uint64_t));
+    return true;
+}
 
 std::vector<Request> World::take_requests() {
     std::vector<Request> out;

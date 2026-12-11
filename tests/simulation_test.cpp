@@ -76,7 +76,7 @@ struct Sim {
     std::string failure;
     int tick = 0, node_up_since = 0;
     std::atomic<int>* beat = nullptr;
-    // The session layer runs by default; requests, takes and moves (rebuilt in stage 2) only with DV_SIM_OWNERSHIP=1.
+    // The session layer runs by default; routed writes and moves only with DV_SIM_OWNERSHIP=1, until stage 2a's mix.
     bool ownership_on = env_or("DV_SIM_OWNERSHIP", 0) != 0;
     uint32_t next_value = 1;
     // Each element's Note values in the order written (unique, so the final value names the write that won), and the oldest it may be.
@@ -332,16 +332,15 @@ struct Sim {
         note("pad" + std::to_string(i) + (routed ? " routed write on " : " refused write on ") + std::to_string(e.v) + " value " + std::to_string(v));
     }
 
-    void move_or_take(World& w, const std::string& who, Id e) {
-        if (!e || pens.count(e.v)) return;
-        if (w.owns(e) && !pads.empty()) {
-            uint16_t to = pads[size_t(pick(int(pads.size())))].c->device();
-            if (to && to != w.device()) w.move_to(e, to);
-            note(who + " move " + std::to_string(e.v));
-        } else if (!w.owns(e)) {
-            w.take(e);
-            note(who + " take " + std::to_string(e.v));
-        }
+    // A move of e, with up to two more elements in the same handoff, to a pad or the node.
+    void move_some(World& w, const std::string& who, Id e, const std::vector<Id>& ids) {
+        if (!e || pens.count(e.v) || pads.empty()) return;
+        std::vector<Id> group{e};
+        for (int k = pick(3); k > 0; --k)
+            if (Id more = any_of(ids); more && !pens.count(more.v)) group.push_back(more);
+        uint16_t to = chance(25) ? kNodeDevice : pads[size_t(pick(int(pads.size())))].c->device();
+        bool sent = w.move(group, to);
+        note(who + (sent ? " move " : " refused move ") + std::to_string(e.v) + " +" + std::to_string(group.size() - 1) + " to " + std::to_string(to));
     }
 
     void change_outline(World& w, const std::string& who) {
@@ -477,7 +476,7 @@ struct Sim {
             owner_deleted.insert(e.v);
             note(who + " delete " + std::to_string(e.v));
         } else if (op < 58) {
-            if (ownership_on) move_or_take(w, who, any_of(all));
+            if (ownership_on) move_some(w, who, any_of(all), all);
         } else if (op < 62) {
             if (!bound_on<ss::Outline>(w)) return;
             Id e = created(w.create());
@@ -512,7 +511,7 @@ struct Sim {
             may_vanish.insert(e.v);
             note("node delete " + std::to_string(e.v));
         } else if (op < 60) {
-            if (ownership_on) move_or_take(*node, "node", any_of(all));
+            if (ownership_on) move_some(*node, "node", any_of(all), all);
         } else if (op < 64) {
             Id e = created(node->create());
             node->set(e, ss::Outline{new_payload(*node, {})});

@@ -41,7 +41,8 @@ bool may(World& w, Id id, Right right, uint16_t device);
 // Whether the device may add a child to the parent, or to the board's root for a parentless element.
 bool may_add_child(World& w, Id parent, uint16_t device);
 // Whether Access lets the device make the write: change, or change Access for the Access component; remove for a
-// delete; for a reparent, change and add-child on the new parent; add-child for a new element. Every edit path asks this.
+// delete; for a reparent, change and add-child on the new parent; add-child for a new element; move for a move of
+// ownership. Every edit path asks this.
 bool access_allows(World& w, ReqOp op, Id target, TypeId t, Id parent, uint16_t device);
 
 // Keeps Changeable on exactly the elements this iPad may change, recomputed where an Access, a parent or an owner changed.

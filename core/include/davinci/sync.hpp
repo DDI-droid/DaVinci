@@ -14,7 +14,7 @@
 // What the node and iPads exchange to keep one board consistent, with the node as the only hub.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 7;
+constexpr uint16_t kProtocol = 8;
 
 // Why the node turns a device away.
 enum class Refusal : uint8_t { OtherBoard = 1 };
@@ -37,7 +37,7 @@ enum class Msg : uint8_t {
     WriteEnd,       // iPad
     Request,        // id, requester, its number, op, target, type, parent, number, device, sender's step, value
     Result,         // ids, status, step, target, type, op, or an owner's requester, number, digest
-    MoveAsk,        // node to owner: id, to device, number
+    MoveAsk,        // node to old owner: to device, count, then id and number of each element it hands over
     Release,        // owner to node: id, number, the batch that holds its last writes
     Live,           // session epoch, step, id, authority number, latest component values
     Summary,        // group hashes of what the receiver should hold from the sender

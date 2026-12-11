@@ -87,11 +87,10 @@ void put_request(CommandBuffer& cb, const Request& q) {
             w.id(q.parent);
         });
         return;
-    case ReqOp::TakeAuthority: add(cb, Command::Take, [&](Writer& w) { w.id(q.target); }); return;
     case ReqOp::Move:
         add(cb, Command::Move, [&](Writer& w) {
-            w.id(q.target);
             w.u16(q.device);
+            w.bytes(q.value.data(), q.value.size());
         });
         return;
     case ReqOp::Event:
@@ -161,14 +160,16 @@ public:
             Id root = r.id(), parent = r.id(), source = r.id();
             return [this, root, parent, source] { done(reserved(root) && w_.copy_as(source, parent, root)); };
         });
-        on(Command::Take, [this](Reader& r) {
-            Id id = r.id();
-            return [this, id] { w_.take(id); };
-        });
         on(Command::Move, [this](Reader& r) {
-            Id id = r.id();
             uint16_t device = r.u16();
-            return [this, id, device] { w_.move_to(id, device); };
+            std::span<const std::byte> v = bytes_of(r);
+            std::vector<Id> ids;
+            for (size_t at = 0; at + sizeof(uint64_t) <= v.size(); at += sizeof(uint64_t)) {
+                uint64_t id;
+                std::memcpy(&id, v.data() + at, sizeof(id));
+                ids.push_back(Id(id));
+            }
+            return [this, ids = std::move(ids), device] { done(w_.move(ids, device)); };
         });
         on(Command::Event, [this](Reader& r) {
             Id id = r.id();

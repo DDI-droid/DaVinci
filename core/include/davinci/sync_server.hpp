@@ -2,6 +2,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -10,19 +11,6 @@
 #include "davinci/session.hpp"
 
 namespace dv::sync {
-
-// A request as the owner sees it, with the device a take or move would give the element.
-struct RequestView {
-    uint16_t requester = 0;
-    ReqOp op = ReqOp::Set;
-    Id target;
-    TypeId type = kNoType;
-    Id parent;
-    uint16_t device = 0;
-    uint32_t number = 0;
-    const std::byte* data = nullptr;
-    size_t size = 0;
-};
 
 // An iPad's pairing, and how far each side applied the other's numbered traffic.
 struct Paired {
@@ -39,13 +27,16 @@ struct Paired {
 
 enum class RequestStage : uint8_t { Waiting, Sent, Moving, Answered };
 
-// A request the node holds until its owner decides and its requester hears, saved with the board.
+// A request the node holds until its owner decides and its requester hears, saved with the board. A move is held
+// whole: its value lists every element it moves, target the first.
 struct PendingRequest {
     Id target, parent;
     uint64_t first = 0, req = 0;
     uint64_t order = 0;
     // The step the owner answered at; the requester's board step when it made the request.
     uint64_t step = 0, sent = 0;
+    // A started move: the step from which it completes from the node's copy.
+    uint64_t deadline = 0;
     Hash128 value;
     TypeId type = kNoType;
     uint32_t number = 0;
@@ -77,12 +68,6 @@ public:
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;
     void attach(std::unique_ptr<Link> link);
-    // Moves id to device: at once when the node owns it or its owner is away, else by handshake.
-    void move(Id id, uint16_t device);
-    // Takes authority without the owner's release, for an owner that is offline.
-    void take(Id id, uint16_t device = kNodeDevice);
-    // Decides takes of node-owned elements, by default granting them in arrival order.
-    std::function<bool(World&, const RequestView&)> take_policy;
     // Runs when a viewer joins, before its snapshot is built, so code can set audiences first.
     std::function<void(World&, Id viewer)> on_join;
     size_t connected() const;
@@ -224,7 +209,9 @@ private:
 
     Device& device(uint16_t d);
     void message(uint16_t to, Id pending, const PendingRequest& pr);
+    void log_message(uint16_t to, Id pending, Msg kind, const Writer& body);
     void forget_messages(Id pending);
+    void forget_message(Device& d, Id pending);
     void record_acks(Peer& p, uint64_t label);
 
     void route(const Incoming& q);
@@ -238,10 +225,19 @@ private:
     void stash(PendingRequest& pr, const Incoming& q);
     void hold_payloads(Id pending, const Incoming& q);
     void drop_pending(Id pending);
-    void on_take(const Incoming& q);
     void on_move(const Incoming& q);
-    void begin_handshake(Id pending);
-    void finish_move(Id pending);
+    bool known_device(uint16_t d);
+    std::vector<Id> move_ids(const PendingRequest& pr);
+    uint64_t deadline_steps();
+    void start_queued_moves();
+    void start_move(Id pending);
+    bool track_move(Id pending, const PendingRequest& pr);
+    void advance_moves();
+    void advance_move(Id pending);
+    void ask_release(uint16_t owner, Id pending, uint16_t to, const std::set<uint64_t>& ids);
+    void handed_over(Id pending, Id id, uint16_t owner);
+    void complete_handoff(Id pending);
+    void end_move(Id pending, const PendingRequest& pr);
     void dispatch(Id pending);
     void retarget(Id pending, PendingRequest& pr);
     void dispatch_for(uint16_t owner);
@@ -341,8 +337,18 @@ private:
     std::unordered_map<uint16_t, std::map<uint64_t, Id>> waiting_;
     std::unordered_map<uint16_t, Id> last_waiting_;
     std::unordered_map<uint16_t, std::vector<Id>> answered_;
+    // A started move: its elements, those not yet handed over by the old owner holding them, and the owners asked.
+    struct Handoff {
+        std::vector<Id> ids;
+        std::map<uint16_t, std::set<uint64_t>> holding;
+        std::set<uint16_t> asked;
+    };
+    std::map<uint64_t, Handoff> handoffs_;
+    // Each element of a started move, to its move.
     std::unordered_map<uint64_t, Id> moving_;
-    std::unordered_set<uint64_t> asked_;
+    // Moves waiting in arrival order for an earlier move on any of their elements; started moves an element of which went.
+    std::map<uint64_t, Id> queued_moves_;
+    std::vector<Id> broken_moves_;
     std::vector<Id> logic_moves_;
     uint64_t next_order_ = 1, next_stale_ = 0, repairs_ = 0;
 
@@ -358,7 +364,8 @@ private:
 
 DV_FIELDS(dv::sync::Paired, key, connection, device, pad, last_seq, epoch, msgs_in, msgs_out, msgs_acked)
 DV_SPARSE(dv::sync::Paired)
-DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, sent, value, type, number, requester, owner, device, op, stage, status, pad)
+DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, sent, deadline, value, type, number, requester, owner, device, op, stage,
+          status, pad)
 DV_SPARSE(dv::sync::PendingRequest)
 DV_FIELDS(dv::sync::HeldPayload, hash)
 DV_SPARSE(dv::sync::HeldPayload)

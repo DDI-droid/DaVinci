@@ -112,7 +112,7 @@ TEST_CASE("access: an iPad tags the elements it may change, and retags them when
     rig.node->set(kid, Access{});
     rig.run(10);
     CHECK(rig.ip(1).has<Changeable>(kid));
-    rig.ip(1).take(shut);
+    REQUIRE(rig.node->move(shut, rig.cl(1).device()));
     rig.run(20);
     REQUIRE(rig.ip(1).owns(shut));
     CHECK(rig.ip(1).has<Changeable>(shut));
