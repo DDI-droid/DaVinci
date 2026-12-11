@@ -15,6 +15,7 @@ add_executable(dv_tests
   render_cover_test.cpp
   render_description_test.cpp
   render_scene_test.cpp
+  ranges_test.cpp
   render_shader_test.cpp
   render_view_test.cpp
   render_colour_test.cpp
