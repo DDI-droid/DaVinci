@@ -4,11 +4,11 @@
 import davinci;
 import scene_data;
 
-// How tightly an outline item is drawn. 2: a quad per hb-gpu band over the x range its curves reach, and cells wholly
-// outside or inside the shape skip the curves (render/cover.hpp); 1: the quads only; 0: the item's whole box, the
-// reference the others must match pixel for pixel.
+// How tightly an outline item is drawn. 1: a quad per hb-gpu band over the x range its curves reach (render/cover.hpp);
+// 0: the item's whole box, the reference 1 matches pixel for pixel; 2: also cells wholly outside or inside the shape
+// skip the curves, measured but not yet exact (shaders/test/scene_cells.slang).
 #ifndef DV_SCENE_COVER
-#define DV_SCENE_COVER 2
+#define DV_SCENE_COVER 1
 #endif
 
 // Pixels an outline's box grows by so its edge pixels are covered.

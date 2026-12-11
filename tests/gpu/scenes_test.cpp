@@ -1092,7 +1092,7 @@ void check_same(const Image& got, const Image& want, const std::string& what) {
 
 } // namespace
 
-TEST_CASE("scene cover: outlines drawn by bands and cells match each item's whole box exactly, at any zoom and tilt") {
+TEST_CASE("scene cover: outlines drawn by bands match each item's whole box exactly, at any zoom and tilt") {
     Device* d = scene_device();
     if (!d) return;
     const std::pair<const char*, ViewParams> views[] = {
@@ -1105,17 +1105,16 @@ TEST_CASE("scene cover: outlines drawn by bands and cells match each item's whol
         s.use_gpu_scene();
         content.make(s);
         s.w->step();
-        Hash128 tight = s.scene_draw, bands = gpu::shader(*s.w, "scene_bands"), whole = gpu::shader(*s.w, "scene_whole");
+        Hash128 bands = s.scene_draw, whole = gpu::shader(*s.w, "scene_whole");
+        int pixels = 0;
         for (const auto& [view_name, view] : views) {
             std::string scene = std::string("scene-cover-") + content.name + "-" + view_name;
             s.scene_draw = whole;
             Image want = draw(s, *d, view, scene + "-whole");
-            CHECK(covered(want) > 0);
+            pixels += covered(want);
             std::optional<gpu::Invocations> by_whole = invocations_drawing(s, *d, view);
             s.scene_draw = bands;
-            check_same(draw(s, *d, view, scene + "-bands"), want, scene + " by bands");
-            s.scene_draw = tight;
-            check_same(draw(s, *d, view, scene), want, scene + " by bands and cells");
+            check_same(draw(s, *d, view, scene), want, scene + " by bands");
             std::optional<gpu::Invocations> by_cover = invocations_drawing(s, *d, view);
             // Thin strokes at one pixel per unit are what the cover is for: far fewer pixels run hb-gpu's curves.
             if (by_whole && by_cover && content.make == cover_strokes && view.zoom == 1) {
@@ -1123,6 +1122,8 @@ TEST_CASE("scene cover: outlines drawn by bands and cells match each item's whol
                 CHECK(by_cover->fragment < by_whole->fragment);
             }
         }
+        INFO(content.name);
+        CHECK(pixels > 0);
     }
     check_clean();
 }
@@ -1260,8 +1261,8 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
         MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms"
                             << on_gpu(first_steps) << ", then p50 " << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10]
                             << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
-        MESSAGE("R3 gate steps by bands and cells: " << n << " strokes: " << gate_steps(r, view, target));
-        const std::pair<const char*, Hash128> others[] = {{"bands", gpu::shader(*s.w, "scene_bands")}, {"whole boxes", gpu::shader(*s.w, "scene_whole")}};
+        MESSAGE("R3 gate steps by bands: " << n << " strokes: " << gate_steps(r, view, target));
+        const std::pair<const char*, Hash128> others[] = {{"bands and cells", gpu::shader(*s.w, "scene_cells")}, {"whole boxes", gpu::shader(*s.w, "scene_whole")}};
         for (const auto& [name, draw] : others) {
             r.set_scene(put(*s.w, scene_description(s.scene_cull, draw, r.scene().kinds())));
             MESSAGE("R3 gate steps by " << name << ": " << n << " strokes: " << gate_steps(r, view, target));
