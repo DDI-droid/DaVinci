@@ -36,6 +36,15 @@ namespace board {
 // Presence, such as another user's pen: the board's home deletes it once its owner disconnects.
 struct Presence {};
 
+// What lies under the board's elements, a component of the board element that agent code sets; straight-alpha sRGB, as
+// components carry colours. A board without one is white.
+struct Background {
+    Vec4 color{1, 1, 1, 1};
+};
+
+// The board's background colour, straight-alpha sRGB: its Background, or the library default.
+Vec4 background(World& w);
+
 // Makes id presence: synced live every step, never saved, gone when its owner disconnects.
 void presence(World& w, Id id);
 
@@ -90,3 +99,5 @@ private:
 DV_FIELDS(dv::WorldPlacement, pos, rot, scale, layer, order, bmin, bmax)
 DV_TAG(dv::board::Presence)
 DV_SPARSE(dv::board::Presence)
+DV_FIELDS(dv::board::Background, color)
+DV_SPARSE(dv::board::Background)

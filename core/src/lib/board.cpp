@@ -143,10 +143,17 @@ bool Library::drop_bounds(Id id) {
     return true;
 }
 
+Vec4 background(World& w) {
+    Id root = dv::root(w);
+    const Background* b = root ? w.get<Background>(root) : nullptr;
+    return b ? b->color : Background{}.color;
+}
+
 Id Library::open() {
     register_framework(w_);
     w_.component<WorldPlacement>(Storage::Table, kTypeNoSync | kTypeNoSave);
     w_.component<Presence>(Storage::Sparse);
+    w_.component<Background>(Storage::Sparse);
     w_.component<save::NotSaved>(Storage::Sparse, kTypeNoSave);
     ink::register_types(w_);
     text::register_types(w_);
