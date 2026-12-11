@@ -74,6 +74,19 @@ bool may_add_child(World& w, Id parent, uint16_t device) {
     return may(w, parent && w.alive(parent) ? parent : root(w), Right::AddChild, device);
 }
 
+bool access_allows(World& w, ReqOp op, Id target, TypeId t, Id parent, uint16_t device) {
+    if (device == kNodeDevice) return true;
+    switch (op) {
+    case ReqOp::Set:
+    case ReqOp::Remove: return may(w, target, t != kNoType && t == access_type(w) ? Right::ChangeAccess : Right::Change, device);
+    case ReqOp::Event: return may(w, target, Right::Change, device);
+    case ReqOp::Destroy: return may(w, target, Right::Remove, device);
+    case ReqOp::Parent: return may(w, target, Right::Change, device) && may_add_child(w, parent, device);
+    case ReqOp::Create: return may_add_child(w, parent, device);
+    default: return true;
+    }
+}
+
 AccessTags::AccessTags(World& w) : w_(w) { t_tag_ = w_.type<Changeable>(); }
 
 void AccessTags::bind() {

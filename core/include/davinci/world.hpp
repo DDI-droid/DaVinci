@@ -119,7 +119,7 @@ struct LoggedOp {
     Author author;
 };
 
-enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move, Event };
+enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move, Event, Create };
 enum class Status : uint8_t { Applied, Refused, Gone };
 
 // A notice raised on the element when a write this device made to it was dropped instead of applied.
@@ -444,7 +444,10 @@ private:
     bool may_write(Handle h, TypeId t) { return may_write_at(s_->slot_of(h), h.id, t); }
     bool may_write_at(uint32_t slot, Id id, TypeId t);
     uint16_t owner_at(uint32_t slot, Id id);
-    bool allowed(ReqOp op, Id target, Id parent = {});
+    // Whether Access lets this device make the write, as every edit path asks.
+    bool allowed(ReqOp op, Id target, TypeId t = kNoType, Id parent = {});
+    // The owner too changes its element only as Access allows.
+    bool owner_allowed(ReqOp op, Id id, TypeId t, Id parent = {});
     bool may_adopt(Id parent);
     bool route(ReqOp op, Id target, TypeId type, Id parent = {});
     Request& queue_request(ReqOp op, Id target, TypeId type, Id parent = {}, uint16_t device = 0);
@@ -525,11 +528,13 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
 template <class T> Mut<T> World::write(Handle h) {
     TypeId t = type<T>();
     uint32_t s = s_->slot_of(h);
+    auto refused = [&] { return Mut<T>(reinterpret_cast<T*>(refused_value(t).data()), scratch_bits_, scratch_summary_, 0, &refused_written_, nullptr, &scratch_any_); };
     if (DV_UNLIKELY(!may_write_at(s, h.id, t))) {
-        if (!allowed(ReqOp::Set, h.id)) return Mut<T>(reinterpret_cast<T*>(refused_value(t).data()), scratch_bits_, scratch_summary_, 0, &refused_written_, nullptr, &scratch_any_);
+        if (!allowed(ReqOp::Set, h.id, t)) return refused();
         Request& q = pending_set(h.id, t);
         return Mut<T>(reinterpret_cast<T*>(q.value.data()), scratch_bits_, scratch_summary_, 0, &q.written, nullptr, &scratch_any_);
     }
+    if (DV_UNLIKELY(!owner_allowed(ReqOp::Set, h.id, t))) return refused();
     const char* name = t < s_->meta.n ? s_->type(t).name.p : "unbound type";
     DV_CHECK(s && t < s_->meta.n, "write: element has no %s", name);
     const TypeMeta m = s_->meta[t];

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -830,4 +831,52 @@ TEST_CASE("events: an event is tagged with the board step its sender sent it at,
     CHECK(tags[5].first == from_node);
     CHECK(tags[5].second > from_node);
     CHECK(rig.ip(0).event_step() == rig.ip(0).board_step());
+}
+
+TEST_CASE("writes: an owner's writes made offline that a lock refuses on return are notices, and the owner takes back the node's copy") {
+    Rig rig(1);
+    Drops heard(rig.ip(0));
+    Id region = rig.node->create();
+    rig.run(4);
+    Id kept = rig.ip(0).create(region);
+    rig.ip(0).set(kept, rq::Note{1, 1});
+    Id spared = rig.ip(0).create(region);
+    rig.ip(0).set(spared, rq::Note{2, 2});
+    rig.run(8);
+    REQUIRE(rig.node->alive(kept));
+    REQUIRE(rig.node->alive(spared));
+
+    rig.cl(0).disconnect();
+    rig.run(2);
+    Access lock = default_access();
+    for (Right r : {Right::Change, Right::Remove, Right::AddChild, Right::ChangeAccess}) lock.grants[size_t(r)] = 0;
+    lock.enforced = 1;
+    rig.node->set(region, lock);
+    rig.run(2);
+    CHECK(rig.ip(0).set(kept, rq::Note{5, 1}));
+    CHECK(rig.ip(0).destroy(spared));
+    Id late = rig.ip(0).create(region);
+    REQUIRE(late);
+    rig.ip(0).set(late, rq::Note{3, 3});
+    rig.ip(0).step();
+    rig.connect(0);
+    rig.run(20);
+
+    CHECK(rig.node->get<rq::Note>(kept)->size == 1);
+    CHECK(rig.ip(0).get<rq::Note>(kept)->size == 1);
+    CHECK(rig.node->alive(spared));
+    REQUIRE(rig.ip(0).alive(spared));
+    CHECK(rig.ip(0).get<rq::Note>(spared)->size == 2);
+    CHECK(!rig.node->alive(late));
+    CHECK(!rig.ip(0).alive(late));
+    std::vector<std::pair<uint64_t, Status>> want{{kept.v, Status::Refused}, {spared.v, Status::Refused}, {late.v, Status::Refused}};
+    std::vector<std::pair<uint64_t, Status>> got = heard.heard;
+    std::sort(want.begin(), want.end());
+    std::sort(got.begin(), got.end());
+    CHECK(got == want);
+
+    CHECK(!rig.ip(0).set(kept, rq::Note{6, 1}));
+    rig.run(8);
+    CHECK(rig.node->get<rq::Note>(kept)->size == 1);
+    CHECK(heard.heard.size() == want.size());
 }

@@ -267,6 +267,7 @@ StructChange& World::queue(StructChange::Kind kind, Id id, Id parent, TypeId typ
 
 bool World::destroy(Handle h) {
     if (!may_write(h, kNoType)) return route(ReqOp::Destroy, h.id, kNoType);
+    if (!owner_allowed(ReqOp::Destroy, h.id, kNoType)) return false;
     if (deferred_) queue(StructChange::Kind::Destroy, h.id);
     else if (!iterating_) s_->destroy(h);
     else cmds_.push_back({CmdKind::Destroy, kNoType, h.id, {}, {}, 0, 0, false});
@@ -283,12 +284,13 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
     }
     uint32_t s = s_->slot_of(h);
     if (!may_write_at(s, h.id, t)) {
-        if (!allowed(ReqOp::Set, h.id)) return false;
+        if (!allowed(ReqOp::Set, h.id, t)) return false;
         Request& q = pending_set(h.id, t);
         if (value && size) std::memcpy(q.value.data(), value, size);
         q.written = 1;
         return true;
     }
+    if (!owner_allowed(ReqOp::Set, h.id, t)) return false;
     if (!deferred_ && !iterating_) {
         if (!s) return false;
         s_->add(Handle{h.id, s}, t, value);
@@ -313,6 +315,7 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
 
 bool World::remove_raw(Handle h, TypeId t) {
     if (t < s_->meta.n && !may_write(h, t)) return route(ReqOp::Remove, h.id, t);
+    if (!owner_allowed(ReqOp::Remove, h.id, t)) return false;
     if (deferred_) queue(StructChange::Kind::Remove, h.id, {}, t);
     else if (!iterating_) s_->remove(h, t);
     else cmds_.push_back({CmdKind::Remove, t, h.id, {}, {}, 0, 0, false});
@@ -321,7 +324,7 @@ bool World::remove_raw(Handle h, TypeId t) {
 
 bool World::set_parent(Handle h, Handle parent) {
     if (!may_write(h, kNoType)) return route(ReqOp::Parent, h.id, kNoType, parent.id);
-    if (!may_adopt(parent.id)) return false;
+    if (!owner_allowed(ReqOp::Parent, h.id, kNoType, parent.id)) return false;
     if (deferred_) queue(StructChange::Kind::Parent, h.id, parent.id);
     else if (!iterating_) return s_->set_parent(h, parent);
     else cmds_.push_back({CmdKind::Parent, kNoType, h.id, parent.id, {}, 0, 0, false});
@@ -351,17 +354,13 @@ bool World::may_write_at(uint32_t slot, Id id, TypeId t) {
     return owner_at(slot, id) == s_->device;
 }
 
-// Whether Access lets this device make the write to an element another device owns.
-bool World::allowed(ReqOp op, Id target, Id parent) {
-    uint16_t me = s_->device;
-    switch (op) {
-    case ReqOp::Set:
-    case ReqOp::Remove:
-    case ReqOp::Event: return may(*this, target, Right::Change, me);
-    case ReqOp::Destroy: return may(*this, target, Right::Remove, me);
-    case ReqOp::Parent: return may(*this, target, Right::Change, me) && may_adopt(parent);
-    default: return true;
-    }
+bool World::allowed(ReqOp op, Id target, TypeId t, Id parent) { return access_allows(*this, op, target, t, parent, s_->device); }
+
+// Local-only types stay free, and the node holds every right.
+bool World::owner_allowed(ReqOp op, Id id, TypeId t, Id parent) {
+    if (s_->device == kNodeDevice) return true;
+    if (t != kNoType && (t >= s_->meta.n || (s_->types[t].flags & kTypeNoSync))) return true;
+    return allowed(op, id, t, parent);
 }
 
 // Whether this device may add a child to the parent, or to the root when parentless.
@@ -377,11 +376,11 @@ bool World::send_raw(Handle target, TypeId t, const void* data, size_t size) {
     }
     uint32_t slot = s_->slot_of(target);
     if (!slot && !deferred_) return false;
+    if (!allowed(ReqOp::Event, target.id, t)) return false;
     if (!deferred_ && owner_at(slot, target.id) == s_->device) {
         emit_raw(t, target.id, data, size);
         return true;
     }
-    if (!allowed(ReqOp::Event, target.id)) return false;
     Request& q = queue_request(ReqOp::Event, target.id, t);
     q.value.assign(static_cast<const std::byte*>(data), static_cast<const std::byte*>(data) + size);
     return true;
@@ -389,7 +388,7 @@ bool World::send_raw(Handle target, TypeId t, const void* data, size_t size) {
 
 // A write Access allows goes to the owner; one it refuses is false, with nothing sent.
 bool World::route(ReqOp op, Id target, TypeId type, Id parent) {
-    if (!allowed(op, target, parent)) return false;
+    if (!allowed(op, target, type, parent)) return false;
     queue_request(op, target, type, parent);
     return true;
 }
@@ -458,6 +457,7 @@ Ownership World::ownership() {
 
 void World::touch(Handle h, TypeId t) {
     if (!may_write(h, t)) return report("touch of %llx ignored: another device owns it", (unsigned long long)h.id.v);
+    if (!owner_allowed(ReqOp::Set, h.id, t)) return;
     s_->mark(h, t);
     s_->any_dirty = 1;
 }

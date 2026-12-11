@@ -198,6 +198,9 @@ private:
     void on_state_op(Peer& p, Msg kind, Reader& r);
     void apply_owner_write(Peer& p, Incoming& q, TypeId sent_type);
     void on_create(Peer& p, Reader& r);
+    bool may_upload(const Peer& p, Id id, Id parent, bool fresh);
+    void refuse_owner_write(Peer& p, Incoming& q);
+    void send_node_copy(Peer& p, Id id);
     bool accept_new(Peer& p, Id id, const Reader& element);
     bool adopt_unsaved(Peer& p, Id id, const Reader& element);
     void on_request(Peer& p, Reader& r);

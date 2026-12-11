@@ -22,7 +22,8 @@ constexpr uint32_t kSessionMagic = 0x44565337;
 constexpr size_t kReadChunk = size_t(64) << 10;
 
 bool is_state_op(Msg kind) {
-    return kind == Msg::Create || kind == Msg::Destroy || kind == Msg::Parent || kind == Msg::Set || kind == Msg::Remove || kind == Msg::Hide;
+    return kind == Msg::Create || kind == Msg::Destroy || kind == Msg::Parent || kind == Msg::Set || kind == Msg::Remove || kind == Msg::Hide ||
+           kind == Msg::Revert;
 }
 
 bool read_all(const std::string& path, std::vector<std::byte>& out) {
@@ -279,7 +280,8 @@ void Client::handle(Msg kind, Reader& r) {
     case Msg::Parent:
     case Msg::Set:
     case Msg::Remove:
-    case Msg::Hide: {
+    case Msg::Hide:
+    case Msg::Revert: {
         size_t n = r.left();
         const std::byte* p = r.raw(n);
         std::vector<std::pair<Msg, std::vector<std::byte>>> one{{kind, std::vector<std::byte>(p, p + n)}};
@@ -934,7 +936,8 @@ void Client::on_request(Reader& r) {
                 if (ok) w_.emit_raw(type, target, data, size, sent);
                 break;
             case ReqOp::TakeAuthority: break;
-            case ReqOp::Move: ok = false; break;
+            case ReqOp::Move:
+            case ReqOp::Create: ok = false; break;
             }
         }
         w_.collect(Author{});
@@ -1166,8 +1169,12 @@ void Client::adopt_authority(Id id, const Reader& element) {
     }
 }
 
-// A node copy of an element this iPad owns is applied only when it names another owner.
+// A node copy of an element this iPad owns is applied only when it names another owner, or follows a revert.
 void Client::apply_remote(Msg kind, Reader& r, uint64_t step) {
+    if (kind == Msg::Revert) {
+        node_newer_.set(r.id(), true);
+        return;
+    }
     if (kind == Msg::Hide) return apply_hide(r);
     if (kind == Msg::Joined) return on_joined(r);
     if (kind == Msg::Create) {

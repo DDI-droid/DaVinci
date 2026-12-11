@@ -929,6 +929,16 @@ void Server::on_create(Peer& p, Reader& r) {
         return;
     }
     bool fresh = !s_.alive(id);
+    if (!may_upload(p, id, parent, fresh)) {
+        skip_element(r);
+        Incoming q;
+        q.requester = p.device;
+        q.op = fresh ? ReqOp::Create : ReqOp::Set;
+        q.target = id;
+        q.parent = parent;
+        if (fresh) deleted_.set(id, true);
+        return refuse_owner_write(p, q);
+    }
     if (p.batch_seq) p.batch_ids.push_back(id);
     w_.set_author(as(p.device));
     apply_element(w_, r);
@@ -939,6 +949,32 @@ void Server::on_create(Peer& p, Reader& r) {
     hold_named_parent(p, parent);
     fix_authority(id);
     each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { note_payloads(p.device, s_.type(t), v); });
+}
+
+// Access lets a peer make its element as sent: add-child for a new one; change, and add-child on a new parent, for one held.
+bool Server::may_upload(const Peer& p, Id id, Id parent, bool fresh) {
+    if (fresh) return access_allows(w_, ReqOp::Create, id, kNoType, parent, p.device);
+    ReqOp op = parent == s_.parent(id) ? ReqOp::Set : ReqOp::Parent;
+    return access_allows(w_, op, id, kNoType, parent, p.device);
+}
+
+// A write its owner made that Access refuses is a notice to the owner, which takes the node's copy back.
+void Server::refuse_owner_write(Peer& p, Incoming& q) {
+    q.req = kStaleWrite | ++next_stale_;
+    answer_now(q, Status::Refused);
+    send_node_copy(p, q.target);
+}
+
+// The element as the node holds it, for its owner to take over its own; one the node does not hold goes.
+void Server::send_node_copy(Peer& p, Id id) {
+    if (!s_.alive(id)) return queue_destroy(p, id);
+    FrameWriter f;
+    f.begin(Msg::Revert);
+    f.w.id(id);
+    f.end();
+    queue_frame(p, f);
+    p.queued.set(id, true);
+    p.sends.push_back(Peer::Send{Peer::Send::Kind::Element, id, kNoType, false, w_.step_number() + 1, {}});
 }
 
 bool Server::read_state_op(Msg kind, Reader& r, Incoming& q, uint32_t& number, std::vector<std::byte>& value) {
@@ -989,6 +1025,7 @@ void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
         return;
     }
     if (q.type != kNoType && !p.steps.state(q.target, q.type, write_step(p.batch_seq))) return;
+    if (!permitted(q)) return refuse_owner_write(p, q);
     apply_owner_write(p, q, sent_type);
 }
 
@@ -1014,6 +1051,8 @@ void Server::on_live(Peer& p, Reader& r) {
     if (r.failed() || h.epoch != p.epoch || !s_.alive(h.id)) return;
     Authority a = authority_of(w_, h.id);
     if (a.device != p.device || a.number != h.number) return;
+    // Superseded by the owner's next batch, whose writes the node refuses with a notice.
+    if (!access_allows(w_, ReqOp::Set, h.id, kNoType, {}, p.device)) return;
     std::vector<std::byte> value, buf;
     w_.set_author(as(p.device));
     for (uint32_t i = 0; i < h.count && !r.failed(); ++i) {
@@ -1327,17 +1366,8 @@ bool Server::stale_live(Id id, TypeId t) {
     return ls && t != kNoType && live_type(s_, lists_.get(w_, ls->types), t);
 }
 
-// The node re-checks every routed write against Access, for the device that made it.
-bool Server::permitted(const Incoming& q) {
-    switch (q.op) {
-    case ReqOp::Set:
-    case ReqOp::Remove:
-    case ReqOp::Event: return may(w_, q.target, Right::Change, q.requester);
-    case ReqOp::Destroy: return may(w_, q.target, Right::Remove, q.requester);
-    case ReqOp::Parent: return may(w_, q.target, Right::Change, q.requester) && may_add_child(w_, q.parent, q.requester);
-    default: return true;
-    }
-}
+// The node re-checks every write against Access, for the device that made it.
+bool Server::permitted(const Incoming& q) { return access_allows(w_, q.op, q.target, q.type, q.parent, q.requester); }
 
 Status Server::decide_on_node(const Incoming& q) {
     if (q.op != ReqOp::TakeAuthority) return apply_request(q) ? Status::Applied : Status::Refused;
