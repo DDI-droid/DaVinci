@@ -510,6 +510,22 @@ Done (stage 1 closed, 2026-12-08; doc rev 316):
 - Numbered messages carry only requests, results and releases today, so the default mix soaks batch numbering but not
   the message log; events take that lane in stage 2 and join the default mix then.
 
+Done (stage 1 closed again, 2026-12-11; doc rev 409, "Sending", "Saving and recovery", "Identity and structure"):
+- Soak seeds found after the first close, each fixed generally:
+  - 9001198 and 2: writes lost after an iPad restarts from its save. The session file keeps the board's type numbers;
+    the Welcome carries the node's last applied seal and the iPad seals past it; taking the node copy of its own
+    element, an iPad lays its queued, unapplied writes over it (23baec5).
+  - 14001593: a returning iPad's catch-up missed what changed in the first node step after its last (c6dac5b), and a
+    placement no own element sits under any more goes after a catch-up as it would live (4a500e4).
+  - 17001465: a write made in the tick an iPad reconnected was lost under the node's copy; own writes not yet in a batch
+    go over any node copy the iPad takes (c6dac5b).
+  - 23001322: a parent an iPad names in a write is one it holds: the node anchors it while hidden and sends its delete
+    if it is gone, so an iPad's placements always end in a node anchor or a delete (5e0236c, fcc08d5).
+  - The simulation oracle: a node crash keeps only what the node held at its durable step (2a6e319).
+- Code quality: dead code, named constants, shared iPad and node session code, one Stage per peer (3b2c57e).
+- Closing soak, default mix, on fcc08d5: 16,558 seeds on Linux and 8,620 on the M1 runner, none failed
+  (run 48700566212).
+
 Still open from the doc (not built yet): additive per-viewer cell hashes (M5); move deadlines (stage 2); Timing as
 replicated root settings (waits on the policies decision). The ink stage is built (see Decided, "Ink encoding and live
 strokes").
