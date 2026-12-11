@@ -583,6 +583,21 @@ uint64_t layout_hash(const TypeDesc& d);
 // Converts a value between two layouts by field name: same names kept, new fields keep dst, removed fields dropped.
 bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, void* dst);
 
+// Layouts a compiler in this process reported for types without DV_FIELDS, found by their C++ name.
+using CompiledLayout = const TypeDesc* (*)(std::string_view cxx_name);
+void set_compiled_layouts(CompiledLayout find);
+CompiledLayout compiled_layouts();
+
+namespace detail {
+// T's C++ name as the compiler spells it in this function's signature, such as "__dv::s3::Velocity".
+template <class T> std::string_view cxx_name() {
+    constexpr std::string_view kMark = "T = ";
+    std::string_view f = __PRETTY_FUNCTION__;
+    size_t from = f.find(kMark) + kMark.size();
+    return f.substr(from, f.find_first_of(";]", from) - from);
+}
+} // namespace detail
+
 template <class T> TypeDesc describe(std::string name = {}, Storage storage = Storage::Table) {
     static_assert(kComponentOk<T>, "components must be trivially copyable, standard layout");
     TypeDesc d;
@@ -612,8 +627,14 @@ template <class T> TypeDesc describe(std::string name = {}, Storage storage = St
             d.defaults.resize(sizeof(T));
             std::memcpy(d.defaults.data(), &v, sizeof(T));
         }
+    } else if (name.empty()) {
+        CompiledLayout find = compiled_layouts();
+        const TypeDesc* compiled = find ? find(detail::cxx_name<T>()) : nullptr;
+        DV_CHECK(compiled, "a component without DV_FIELDS needs a name or a layout from the compiler");
+        DV_CHECK(compiled->size == (std::is_empty_v<T> ? 0 : sizeof(T)), "the compiler's layout of %s is not this build's", compiled->name.c_str());
+        d = *compiled;
+        d.storage = storage;
     } else {
-        DV_CHECK(!name.empty(), "a component without DV_FIELDS needs a name");
         d.name = name;
         d.size = std::is_empty_v<T> ? 0 : sizeof(T);
         d.align = alignof(T);

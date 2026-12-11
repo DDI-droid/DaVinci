@@ -143,6 +143,24 @@ struct Request {
     std::vector<std::byte> value;
 };
 
+// A change to the store's structure a deferred world queued instead of making, for the process that owns the store.
+struct StructChange {
+    enum class Kind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Register };
+    Kind kind = Kind::Create;
+    // The element; Create, Copy: the id reserved for the new one.
+    Id id;
+    // Create, Parent, Copy.
+    Id parent;
+    // Copy: the element copied.
+    Id source;
+    // Set, Remove; Register: the placeholder the deferred world uses until it rebinds.
+    TypeId type = kNoType;
+    // Set: false adds with defaults.
+    bool has_value = false;
+    std::vector<std::byte> value;
+    TypeDesc desc;
+};
+
 namespace detail {
 uint32_t next_type_key();
 template <class T> uint32_t type_key() {
@@ -244,6 +262,16 @@ public:
 
     // Needs the right to add children to the parent, or to the board's root when parentless; else no id.
     Id create(Id parent = {});
+    // As create(), with an id reserved elsewhere; false if Access refuses or the id is taken.
+    bool create_with_id(Id id, Id parent = {});
+
+    // Deferred, as agent code's world is: reads, and writes of components an element already carries, stay in place;
+    // creates, deletes, adds, removes, parents, copies and types new to the board queue in program order for the
+    // process that owns the store. Ids are reserved at once; flush() never applies; routed writes and events stay requests.
+    void set_deferred(bool on);
+    bool deferred() const { return deferred_; }
+    // The queued changes, leaving none.
+    std::vector<StructChange> take_structure();
     // A write applies here if this device owns the element, goes to its owner if Access allows it, and is false otherwise.
     // Per-element calls take a Handle; an Id converts to one without a hint, and queries hand out handles with one.
     bool destroy(Handle h);
@@ -284,8 +312,11 @@ public:
     Id parent(Handle h) const { return s_->parent(h); }
     Kids kids(Handle h) const { return s_->kids(h); }
     template <class F> void children(Handle h, F&& f) const { s_->children(h, std::forward<F>(f)); }
+    // Copies need the right to add children to the parent, as create() does.
     Id copy(Id id);
     Id copy(Id id, Id parent);
+    // The copy's root takes `root`, reserved elsewhere; its descendants get fresh ids. None if `root` is taken.
+    Id copy_as(Id source, Id parent, Id root);
 
     template <class... Ts> Query<Ts...> query();
 
@@ -390,6 +421,15 @@ private:
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
     TypeId placeholder(uint32_t key) const { return kUnboundBase + key; }
     bool dead(TypeId t) const { return t < s_->types.n && (s_->types[t].flags & kTypeDead); }
+    // The board's type for this layout, else a placeholder whose registration is queued.
+    TypeId bound_or_queued(const TypeDesc& d, uint32_t key);
+    TypeId queue_type(const TypeDesc& d, uint32_t key);
+    const TypeDesc* queued_type(TypeId t) const;
+    // A value's size for a type this world can write: bound, or queued by this deferred world.
+    bool sized(TypeId t, uint32_t& size) const;
+    StructChange& queue(StructChange::Kind kind, Id id, Id parent = {}, TypeId type = kNoType);
+    void create_later(Id id, Id parent);
+    Id copy_later(Id source, Id parent, Id root);
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     TypeId authority_type();
@@ -420,6 +460,10 @@ private:
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
+    bool deferred_ = false;
+    std::vector<StructChange> structure_;
+    // Each queued type's placeholder and its Register in structure_.
+    std::vector<std::pair<TypeId, size_t>> queued_types_;
     std::vector<std::vector<std::byte>> reshape_defaults_;
     std::vector<std::byte> events_, events_work_;
     std::vector<Change> changes_, published_changes_;
@@ -464,7 +508,7 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
     TypeDesc d = describe<T>({}, storage);
     d.flags |= flags;
     uint32_t key = detail::type_key<T>();
-    remember(key, &describe_registered<T>, component(d));
+    remember(key, &describe_registered<T>, deferred_ ? bound_or_queued(d, key) : component(d));
     return type_cache_[key];
 }
 

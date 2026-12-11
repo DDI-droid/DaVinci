@@ -71,9 +71,43 @@ void World::report(const char* fmt, ...) {
 TypeId World::resolve(uint32_t key, TypeDesc (*describe_fn)()) {
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
-    if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = component(d);
+    if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = deferred_ ? queue_type(d, key) : component(d);
     remember(key, describe_fn, t);
     return type_cache_[key];
+}
+
+TypeId World::bound_or_queued(const TypeDesc& d, uint32_t key) {
+    TypeId t = s_->find_type(d.name);
+    if (t != kNoType && s_->type(t).layout_hash == layout_hash(d)) return t;
+    return queue_type(d, key);
+}
+
+// A layout queued already this turn keeps its placeholder.
+TypeId World::queue_type(const TypeDesc& d, uint32_t key) {
+    uint64_t lh = layout_hash(d);
+    for (auto [p, at] : queued_types_)
+        if (structure_[at].desc.name == d.name && layout_hash(structure_[at].desc) == lh) return p;
+    StructChange& c = queue(StructChange::Kind::Register, {}, {}, placeholder(key));
+    c.desc = d;
+    queued_types_.push_back({c.type, structure_.size() - 1});
+    return c.type;
+}
+
+const TypeDesc* World::queued_type(TypeId p) const {
+    if (!deferred_) return nullptr;
+    for (auto [q, at] : queued_types_)
+        if (q == p) return &structure_[at].desc;
+    return nullptr;
+}
+
+bool World::sized(TypeId t, uint32_t& size) const {
+    if (t < s_->meta.n && !dead(t)) {
+        size = s_->meta[t].size;
+        return true;
+    }
+    const TypeDesc* d = queued_type(t);
+    if (d) size = d->size;
+    return d != nullptr;
 }
 
 void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) {
@@ -81,12 +115,13 @@ void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) {
         type_cache_.resize(key + 1, kNoType);
         describers_.resize(key + 1, nullptr);
     }
-    type_cache_[key] = t == kNoType || unbound(t) ? placeholder(key) : t;
+    type_cache_[key] = t == kNoType ? placeholder(key) : t;
     describers_[key] = describe_fn;
 }
 
 // A new layout for a name already in use becomes the next version, and this device's values are converted to it.
 TypeId World::component(const TypeDesc& d) {
+    if (deferred_) return bound_or_queued(d, detail::next_type_key());
     TypeId latest = s_->find_type(d.name);
     if (follows_registry_ && !(d.flags & kTypeNoSync)) {
         if (latest != kNoType && s_->type(latest).layout_hash == layout_hash(d)) return latest;
@@ -125,7 +160,7 @@ void World::rebind_types() {
         if (!unbound(was) || key >= describers_.size() || !describers_[key]) continue;
         type_cache_[key] = kNoType;
         TypeId now = resolve(key, describers_[key]);
-        if (!unbound(now)) move_observers(was, now);
+        if (now != was) move_observers(was, now);
     }
 }
 
@@ -192,26 +227,60 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
 
 Id World::create(Id parent) {
     if (!may_adopt(parent)) return Id{};
-    if (!iterating_) return s_->create(parent);
+    if (!deferred_ && !iterating_) return s_->create(parent);
     Id id = s_->new_id();
-    cmds_.push_back({CmdKind::Create, kNoType, id, parent, {}, 0, 0, false});
+    create_later(id, parent);
     return id;
+}
+
+bool World::create_with_id(Id id, Id parent) {
+    if (!id.counter() || s_->alive(id) || !may_adopt(parent)) return false;
+    if (!deferred_ && !iterating_) return s_->create_with_id(id, parent);
+    create_later(id, parent);
+    return true;
+}
+
+void World::create_later(Id id, Id parent) {
+    if (deferred_) queue(StructChange::Kind::Create, id, parent);
+    else cmds_.push_back({CmdKind::Create, kNoType, id, parent, {}, 0, 0, false});
+}
+
+void World::set_deferred(bool on) {
+    DV_CHECK(!iterating_, "set_deferred: not while a query iterates");
+    flush();
+    deferred_ = on;
+}
+
+std::vector<StructChange> World::take_structure() {
+    queued_types_.clear();
+    return std::exchange(structure_, {});
+}
+
+StructChange& World::queue(StructChange::Kind kind, Id id, Id parent, TypeId type) {
+    StructChange& c = structure_.emplace_back();
+    c.kind = kind;
+    c.id = id;
+    c.parent = parent;
+    c.type = type;
+    return c;
 }
 
 bool World::destroy(Handle h) {
     if (!may_write(h, kNoType)) return route(ReqOp::Destroy, h.id, kNoType);
-    if (!iterating_) s_->destroy(h);
+    if (deferred_) queue(StructChange::Kind::Destroy, h.id);
+    else if (!iterating_) s_->destroy(h);
     else cmds_.push_back({CmdKind::Destroy, kNoType, h.id, {}, {}, 0, 0, false});
     return true;
 }
 
-// While iterating, a write that needs no structural change runs at once unless earlier writes are queued.
+// While iterating, a write that needs no structural change runs at once unless earlier writes are queued; a deferred
+// world writes in place whatever the element already carries.
 bool World::set_raw(Handle h, TypeId t, const void* value) {
-    if (t >= s_->meta.n || dead(t)) {
+    uint32_t size = 0;
+    if (!sized(t, size)) {
         report("write of an unbound type to %llx ignored", (unsigned long long)h.id.v);
         return false;
     }
-    uint32_t size = s_->meta[t].size;
     uint32_t s = s_->slot_of(h);
     if (!may_write_at(s, h.id, t)) {
         if (!allowed(ReqOp::Set, h.id)) return false;
@@ -220,19 +289,32 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
         q.written = 1;
         return true;
     }
-    if (!iterating_ || (cmds_.empty() && s_->get_at(s, t))) {
+    if (!deferred_ && !iterating_) {
+        if (!s) return false;
         s_->add(Handle{h.id, s}, t, value);
         return true;
     }
+    if ((deferred_ || cmds_.empty()) && s_->get_at(s, t)) {
+        s_->add(Handle{h.id, s}, t, value);
+        return true;
+    }
+    const auto* bytes = static_cast<const std::byte*>(value);
+    if (deferred_) {
+        StructChange& c = queue(StructChange::Kind::Set, h.id, {}, t);
+        c.has_value = value != nullptr;
+        if (value) c.value.assign(bytes, bytes + size);
+        return true;
+    }
     Cmd c{CmdKind::Set, t, h.id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
-    if (value && size) cmd_data_.insert(cmd_data_.end(), static_cast<const std::byte*>(value), static_cast<const std::byte*>(value) + size);
+    if (value && size) cmd_data_.insert(cmd_data_.end(), bytes, bytes + size);
     cmds_.push_back(c);
     return true;
 }
 
 bool World::remove_raw(Handle h, TypeId t) {
     if (t < s_->meta.n && !may_write(h, t)) return route(ReqOp::Remove, h.id, t);
-    if (!iterating_) s_->remove(h, t);
+    if (deferred_) queue(StructChange::Kind::Remove, h.id, {}, t);
+    else if (!iterating_) s_->remove(h, t);
     else cmds_.push_back({CmdKind::Remove, t, h.id, {}, {}, 0, 0, false});
     return true;
 }
@@ -240,8 +322,9 @@ bool World::remove_raw(Handle h, TypeId t) {
 bool World::set_parent(Handle h, Handle parent) {
     if (!may_write(h, kNoType)) return route(ReqOp::Parent, h.id, kNoType, parent.id);
     if (!may_adopt(parent.id)) return false;
-    if (!iterating_) return s_->set_parent(h, parent);
-    cmds_.push_back({CmdKind::Parent, kNoType, h.id, parent.id, {}, 0, 0, false});
+    if (deferred_) queue(StructChange::Kind::Parent, h.id, parent.id);
+    else if (!iterating_) return s_->set_parent(h, parent);
+    else cmds_.push_back({CmdKind::Parent, kNoType, h.id, parent.id, {}, 0, 0, false});
     return true;
 }
 
@@ -284,15 +367,17 @@ bool World::allowed(ReqOp op, Id target, Id parent) {
 // Whether this device may add a child to the parent, or to the root when parentless.
 bool World::may_adopt(Id parent) { return may_add_child(*this, parent, s_->device); }
 
-// The owner's code hears an event here at once; elsewhere it goes to the owner if Access allows it.
+// The owner's code hears an event here at once; elsewhere it goes to the owner if Access allows it. A deferred world
+// sends every event on, so the process that owns the store hears it.
 bool World::send_raw(Handle target, TypeId t, const void* data, size_t size) {
-    if (t >= s_->meta.n || dead(t) || size != s_->meta[t].size) {
+    uint32_t want = 0;
+    if (!sized(t, want) || size != want) {
         report("event of an unbound type to %llx ignored", (unsigned long long)target.id.v);
         return false;
     }
     uint32_t slot = s_->slot_of(target);
-    if (!slot) return false;
-    if (owner_at(slot, target.id) == s_->device) {
+    if (!slot && !deferred_) return false;
+    if (!deferred_ && owner_at(slot, target.id) == s_->device) {
         emit_raw(t, target.id, data, size);
         return true;
     }
@@ -379,9 +464,20 @@ void World::touch(Handle h, TypeId t) {
 Id World::copy(Id id) { return copy(id, parent(id)); }
 
 Id World::copy(Id id, Id parent) {
-    if (!iterating_) return s_->copy(id, parent);
-    Id root = s_->new_id();
-    cmds_.push_back({CmdKind::Copy, kNoType, id, parent, root, 0, 0, false});
+    if (!may_adopt(parent)) return Id{};
+    if (!deferred_ && !iterating_) return s_->copy(id, parent);
+    return copy_later(id, parent, s_->new_id());
+}
+
+Id World::copy_as(Id source, Id parent, Id root) {
+    if (!root.counter() || s_->alive(root) || !may_adopt(parent)) return Id{};
+    if (!deferred_ && !iterating_) return s_->copy(source, parent, root);
+    return copy_later(source, parent, root);
+}
+
+Id World::copy_later(Id source, Id parent, Id root) {
+    if (deferred_) queue(StructChange::Kind::Copy, root, parent).source = source;
+    else cmds_.push_back({CmdKind::Copy, kNoType, source, parent, root, 0, 0, false});
     return root;
 }
 
