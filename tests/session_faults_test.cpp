@@ -132,6 +132,7 @@ TEST_CASE("faults: an iPad back without its session file numbers on from what th
     Rig rig(1);
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     save::Config cfg;
     cfg.sync_every = 100000;
     auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42, cfg);
@@ -154,11 +155,10 @@ TEST_CASE("faults: an iPad back without its session file numbers on from what th
     REQUIRE(rig.cl(0).joined());
     Id b = rig.ip(0).create();
     rig.ip(0).set(b, ss::Note{99, 9});
-    uint64_t req = rig.ip(0).set(n, ss::Note{77, 7});
+    CHECK(rig.ip(0).set(n, ss::Note{77, 7}));
     rig.run(40);
     CHECK(rig.node->alive(b));
     CHECK(rig.node->get<ss::Note>(n)->size == 77);
-    CHECK(status_of(rig.ip(0), req) == Status::Applied);
 }
 
 TEST_CASE("faults: an iPad with a damaged session file rejoins and its new work is applied") {
@@ -166,6 +166,7 @@ TEST_CASE("faults: an iPad with a damaged session file rejoins and its new work 
     Rig rig(0);
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     std::string storage = dir.path + "/c";
     rig.add(storage);
     rig.run(6);
@@ -186,11 +187,10 @@ TEST_CASE("faults: an iPad with a damaged session file rejoins and its new work 
     rig.run(6);
     Id b = rig.ip(0).create();
     rig.ip(0).set(b, ss::Note{5, 5});
-    uint64_t req = rig.ip(0).set(n, ss::Note{6, 6});
+    CHECK(rig.ip(0).set(n, ss::Note{6, 6}));
     rig.run(10);
     CHECK(rig.node->alive(b));
     CHECK(rig.node->get<ss::Note>(n)->size == 6);
-    CHECK(status_of(rig.ip(0), req) == Status::Applied);
 }
 
 TEST_CASE("faults: a session file that cannot be written is reported once, and writing resumes when it can") {
@@ -198,6 +198,7 @@ TEST_CASE("faults: a session file that cannot be written is reported once, and w
     Rig rig(0);
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     std::string storage = dir.path + "/c";
     rig.add(storage);
     std::vector<std::string> errors;
@@ -227,6 +228,7 @@ TEST_CASE("faults: an older session file never replays what the node applied, an
     Rig rig(0);
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     std::string storage = dir.path + "/c";
     rig.add(storage);
     rig.run(6);
@@ -249,11 +251,10 @@ TEST_CASE("faults: an older session file never replays what the node applied, an
     CHECK(rig.node->get<ss::Note>(n)->size == 3);
     Id b = rig.ip(0).create();
     rig.ip(0).set(b, ss::Note{4, 4});
-    uint64_t req = rig.ip(0).set(n, ss::Note{4, 4});
+    CHECK(rig.ip(0).set(n, ss::Note{4, 4}));
     rig.run(10);
     CHECK(rig.node->alive(b));
     CHECK(rig.node->get<ss::Note>(n)->size == 4);
-    CHECK(status_of(rig.ip(0), req) == Status::Applied);
 }
 
 TEST_CASE("faults: the old link's last batch, applied in the step the new Hello arrives, is counted in its Welcome") {
@@ -380,13 +381,13 @@ TEST_CASE("faults: after a node restart that lost journal steps, its messages ar
     Rig rig(1);
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     save::Config cfg;
     cfg.sync_every = 100000;
     auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42, cfg);
     rig.run(4);
-    uint64_t first = rig.ip(0).set(n, ss::Note{2, 2});
+    CHECK(rig.ip(0).set(n, ss::Note{2, 2}));
     rig.run(6);
-    REQUIRE(status_of(rig.ip(0), first) == Status::Applied);
     saver->flush();
     copy_tree(dir.path, copy.path + "/disk");
     for (int i = 0; i < 3; ++i) {
@@ -403,9 +404,8 @@ TEST_CASE("faults: after a node restart that lost journal steps, its messages ar
     rig.server = std::make_unique<Server>(*rig.node, 42, rig.timing);
     rig.connect(0);
     rig.run(8);
-    uint64_t later = rig.ip(0).set(n, ss::Note{9, 9});
+    CHECK(rig.ip(0).set(n, ss::Note{9, 9}));
     rig.run(8);
-    CHECK(status_of(rig.ip(0), later) == Status::Applied);
     CHECK(rig.node->get<ss::Note>(n)->size == 9);
 }
 
@@ -626,7 +626,7 @@ TEST_CASE("faults: payload transfers resume in order, extend a base, and refuse 
     CHECK(prefix_of(store.get(h), wrong) == 0);
 }
 
-TEST_CASE("faults: an iPad that crashes after deciding a forwarded request takes the decided value back from the node") {
+TEST_CASE("faults: an iPad that crashes after applying a routed write takes the applied value back from the node") {
     TempDir dir;
     Rig rig(0);
     std::string storage = dir.path + "/c";
@@ -635,6 +635,7 @@ TEST_CASE("faults: an iPad that crashes after deciding a forwarded request takes
     rig.run(6);
     Id e = rig.ip(0).create();
     rig.ip(0).set(e, ss::Note{1, 1});
+    rig.ip(0).set(e, open_access({Right::Change}));
     rig.run(6);
     save::Config cfg;
     cfg.sync_every = 100000;
@@ -642,14 +643,8 @@ TEST_CASE("faults: an iPad that crashes after deciding a forwarded request takes
     rig.run(2);
     saver->flush();
     copy_tree(dir.path + "/w", dir.path + "/saved");
-    int decided = 0;
-    rig.cl(0).request_policy = [&](World&, const RequestView&) {
-        ++decided;
-        return true;
-    };
-    rig.ip(1).set(e, ss::Note{7, 7});
+    REQUIRE(rig.ip(1).set(e, ss::Note{7, 7}));
     rig.run(6);
-    REQUIRE(decided == 1);
     REQUIRE(rig.node->get<ss::Note>(e)->size == 7);
     rig.cl(0).flush_storage();
     saver.reset();
@@ -660,13 +655,8 @@ TEST_CASE("faults: an iPad that crashes after deciding a forwarded request takes
     rig.ipads[0].world = std::move(l.world);
     REQUIRE(rig.ip(0).get<ss::Note>(e)->size == 1);
     rig.ipads[0].client = std::make_unique<Client>(rig.ip(0), 3000, rig.timing, storage);
-    rig.cl(0).request_policy = [&](World&, const RequestView&) {
-        ++decided;
-        return true;
-    };
     rig.connect(0);
     rig.run(10);
-    CHECK(decided == 1);
     CHECK(rig.ip(0).get<ss::Note>(e)->size == 7);
     CHECK(rig.node->get<ss::Note>(e)->size == 7);
 }

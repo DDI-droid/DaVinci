@@ -1,5 +1,6 @@
 #include "davinci/sync_server.hpp"
 
+#include "davinci/access.hpp"
 #include "davinci/save.hpp"
 
 #include <fcntl.h>
@@ -982,9 +983,9 @@ void Server::on_state_op(Peer& p, Msg kind, Reader& r) {
     }
     Authority a = authority_of(w_, q.target);
     if (a.device != p.device || number < a.number) {
+        if (stale_live(q.target, q.type)) return;
         q.req = kStaleWrite | ++next_stale_;
-        const SyncRules* rules = root_setting<SyncRules>(w_);
-        if (!rules || !rules->drop_stale_writes) route(q);
+        route(q);
         return;
     }
     if (q.type != kNoType && !p.steps.state(q.target, q.type, write_step(p.batch_seq))) return;
@@ -1308,11 +1309,11 @@ void Server::pull_missing() {
     }
 }
 
-// Every request ends applied, refused or gone, decided by the owner or by the node for its own.
+// Every routed write ends applied, refused or gone: re-checked against Access here, then applied by its owner.
 void Server::route(const Incoming& q) {
     if (use_decision(q)) return;
     if (!s_.alive(q.target)) return answer_now(q, Status::Gone);
-    if (!valid(q)) return answer_now(q, Status::Refused);
+    if (!valid(q) || !permitted(q)) return answer_now(q, Status::Refused);
     if (q.op == ReqOp::TakeAuthority) return on_take(q);
     if (q.op == ReqOp::Move) return on_move(q);
     uint16_t owner = owner_of(q.target);
@@ -1327,14 +1328,29 @@ bool Server::valid(const Incoming& q) const {
     return q.op == ReqOp::Remove || q.size == s_.meta[q.type].size;
 }
 
-Status Server::decide_on_node(const Incoming& q) {
-    RequestView v{q.requester, q.op, q.target, q.type, q.parent, q.device, q.number, q.data, q.size};
-    if (request_policy && !request_policy(w_, v)) return Status::Refused;
-    if (q.op == ReqOp::TakeAuthority) {
-        complete_move(q.target, q.requester);
-        return Status::Applied;
+// A stale value of a component the element's live sync lists is superseded, so it is dropped unreported.
+bool Server::stale_live(Id id, TypeId t) {
+    const LiveSync* ls = w_.get<LiveSync>(id);
+    return ls && t != kNoType && live_type(s_, lists_.get(w_, ls->types), t);
+}
+
+// The node re-checks every routed write against Access, for the device that made it.
+bool Server::permitted(const Incoming& q) {
+    switch (q.op) {
+    case ReqOp::Set:
+    case ReqOp::Remove: return may(w_, q.target, Right::Change, q.requester);
+    case ReqOp::Destroy: return may(w_, q.target, Right::Remove, q.requester);
+    case ReqOp::Parent: return may(w_, q.target, Right::Change, q.requester) && may_add_child(w_, q.parent, q.requester);
+    default: return true;
     }
-    return apply_request(q) ? Status::Applied : Status::Refused;
+}
+
+Status Server::decide_on_node(const Incoming& q) {
+    if (q.op != ReqOp::TakeAuthority) return apply_request(q) ? Status::Applied : Status::Refused;
+    RequestView v{q.requester, q.op, q.target, q.type, q.parent, q.device, q.number, q.data, q.size};
+    if (take_policy && !take_policy(w_, v)) return Status::Refused;
+    complete_move(q.target, q.requester);
+    return Status::Applied;
 }
 
 // The node applies what it owns as its own change, reaching the requester like any other.
@@ -1673,7 +1689,7 @@ void Server::answer(Id e, Status st, uint64_t step) {
     if (auto it = moving_.find(pr.target.v); it != moving_.end() && it->second == e) moving_.erase(it);
     asked_.erase(e.v);
     forget_messages(e);
-    if (pr.req && pr.requester == kNodeDevice) w_.settle(pr.first, pr.req, st, step, pr.target, pr.op);
+    if (pr.req && pr.requester == kNodeDevice) notice_dropped(st, step, pr.target, pr.type, pr.op);
     if (!pr.req || pr.requester == kNodeDevice) return drop_pending(e);
     pr.stage = RequestStage::Answered;
     pr.status = st;
@@ -1683,11 +1699,22 @@ void Server::answer(Id e, Status st, uint64_t step) {
     else answered_[pr.requester].push_back(e);
 }
 
+// A write node code made that was dropped is a notice on its element; an applied one ends quietly.
+void Server::notice_dropped(Status st, uint64_t step, Id target, TypeId type, ReqOp op) {
+    if (st == Status::Applied) return;
+    WriteDropped ev;
+    ev.step = step;
+    ev.type = type;
+    ev.op = op;
+    ev.status = st;
+    w_.emit(target, ev);
+}
+
 // An answer to a request decided at once, held like any other until acknowledged.
 void Server::answer_now(const Incoming& q, Status st) {
     if (!q.req) return;
     uint64_t step = w_.step_number() + 1;
-    if (q.requester == kNodeDevice) return w_.settle(q.req, q.req, st, step, q.target, q.op);
+    if (q.requester == kNodeDevice) return notice_dropped(st, step, q.target, q.type, q.op);
     Id e = hold(q, kNodeDevice, RequestStage::Answered);
     PendingRequest pr = *pending(e);
     pr.status = st;

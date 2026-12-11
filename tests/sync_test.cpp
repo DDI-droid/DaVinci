@@ -124,29 +124,32 @@ TEST_CASE("sync: an iPad's own elements reach the node and the other iPads") {
     CHECK(!rig.ip(1).alive(s));
 }
 
-TEST_CASE("sync: writing someone else's element becomes a request the owner decides") {
+TEST_CASE("sync: a write Access allows on another device's element goes to its owner; one it refuses is false and goes nowhere") {
     Rig rig(3);
     World& a = rig.ip(0);
     Id s = a.create();
     a.set(s, st::Stroke{1, 1});
     rig.run(6);
-    rig.ip(1).set(s, st::Stroke{9, 1});
+    CHECK(!rig.ip(1).set(s, st::Stroke{20, 1}));
+    rig.run(8);
+    CHECK(a.get<st::Stroke>(s)->width == 1);
+    CHECK(rig.node->get<st::Stroke>(s)->width == 1);
+
+    a.set(s, open_access({Right::Change}));
+    rig.run(8);
+    CHECK(rig.ip(1).set(s, st::Stroke{9, 1}));
+    CHECK(rig.ip(1).get<st::Stroke>(s)->width == 1);
     rig.run(8);
     CHECK(a.get<st::Stroke>(s)->width == 9);
     CHECK(rig.node->get<st::Stroke>(s)->width == 9);
     CHECK(rig.ip(2).get<st::Stroke>(s)->width == 9);
-
-    rig.cl(0).request_policy = [](World&, const RequestView&) { return false; };
-    rig.ip(1).set(s, st::Stroke{20, 1});
-    rig.run(10);
-    CHECK(a.get<st::Stroke>(s)->width == 9);
-    CHECK(rig.ip(1).get<st::Stroke>(s)->width == 9);
 }
 
-TEST_CASE("sync: node-owned elements take requests; node writes to iPad elements are requests too") {
+TEST_CASE("sync: an iPad writes a node element Access opens to it; the node's writes to an iPad's element go to that iPad") {
     Rig rig(2);
     Id ball = rig.node->create();
     rig.node->set(ball, st::Ball{{0, 0}});
+    rig.node->set(ball, open_access({Right::Change}));
     rig.run(4);
     rig.ip(0).set(ball, st::Ball{{5, 5}});
     rig.run(6);
@@ -185,10 +188,8 @@ TEST_CASE("sync: authority moves from the node and between iPads, by handshake")
     rig.run(6);
     CHECK(rig.ip(0).get<st::Ball>(ball)->pos.x == 8);
 
-    uint64_t req = rig.cl(0).take(ball);
+    rig.cl(0).take(ball);
     rig.run(8);
-    REQUIRE(rig.cl(0).result(req));
-    CHECK(*rig.cl(0).result(req) == Status::Applied);
     CHECK(rig.cl(0).owns(ball));
     CHECK(!rig.cl(1).owns(ball));
     CHECK(authority_of(*rig.node, ball).number == 3);

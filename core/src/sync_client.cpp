@@ -227,12 +227,6 @@ uint32_t Client::number_of(Id id) const {
 
 bool Client::owns(Id id) const { return s_.alive(id) && owner_of(id) == s_.device; }
 
-std::optional<Status> Client::result(uint64_t request) const {
-    auto r = w_.result(request);
-    if (!r) return std::nullopt;
-    return r->status;
-}
-
 void Client::mark_dirty(Id id) {
     held_sums_.mark(id);
     owned_sums_.mark(id);
@@ -921,7 +915,7 @@ void Client::on_request(Reader& r) {
     if (!again && !s_.alive(target)) st = Status::Gone;
     else if (!again && owns(target)) {
         RequestView v{requester, op, target, type, parent, device, number, static_cast<const std::byte*>(data), size};
-        bool ok = !request_policy || request_policy(w_, v);
+        bool ok = op != ReqOp::TakeAuthority || !take_policy || take_policy(w_, v);
         w_.set_author(Author{});
         if (ok) {
             switch (op) {
@@ -952,17 +946,17 @@ void Client::on_request(Reader& r) {
     message(Msg::Result, body);
 }
 
-// Answers settle this device's requests, and answers to its stale writes become events.
+// A write the owner applied ends quietly; a dropped one is a notice on its element.
 void Client::on_result(Reader& r) {
-    uint64_t first = r.u64(), last = r.u64();
+    r.u64();
+    r.u64();
     Status st = Status(r.u8());
     uint64_t step = r.u64();
     Id target = r.id();
     TypeId type = r.u32();
     ReqOp op = ReqOp(r.u8());
-    if (r.failed()) return;
-    if (!(last & kStaleWrite)) return w_.settle(first, last, st, step, target, op);
-    WriteResult ev;
+    if (r.failed() || st == Status::Applied) return;
+    WriteDropped ev;
     ev.step = step;
     ev.type = type == kNoType ? kNoType : s_.from_wire(type);
     ev.op = op;

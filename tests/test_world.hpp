@@ -39,3 +39,11 @@ inline Slots test_slots() {
 inline std::unique_ptr<dv::World> test_world(uint16_t device, size_t reserve = dv::World::kDefaultReserve) {
     return make_world(device, reserve, test_slots());
 }
+
+// The notices of dropped writes a world hears: element and why.
+struct Drops {
+    std::vector<std::pair<uint64_t, dv::Status>> heard;
+    explicit Drops(dv::World& w) {
+        w.on<dv::WriteDropped>([this](dv::World&, dv::Id id, const dv::WriteDropped& d) { heard.push_back({id.v, d.status}); });
+    }
+};

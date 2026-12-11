@@ -278,12 +278,6 @@ private:
 // Byte counts are taken without the hash backstop's summaries in between.
 inline const Timing kQuiet{60, 2, 100000};
 
-inline Status status_of(World& w, uint64_t req) {
-    auto r = w.result(req);
-    REQUIRE(r);
-    return r->status;
-}
-
 } // namespace dvtest
 
 using namespace dvtest;

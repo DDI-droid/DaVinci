@@ -19,7 +19,7 @@ constexpr uint16_t kProtocol = 7;
 // Why the node turns a device away.
 enum class Refusal : uint8_t { OtherBoard = 1 };
 
-// Ids the node gives stale writes, whose answers come back as WriteResult events.
+// Ids the node gives stale writes, whose drops come back as WriteDropped notices.
 constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {

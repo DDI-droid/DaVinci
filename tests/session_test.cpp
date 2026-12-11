@@ -126,41 +126,35 @@ TEST_CASE("session: values carry their step; one older than what the element hol
     CHECK(node->get<ss::Note>(x)->size == 6);
 }
 
-TEST_CASE("session: a request resent after its acknowledgement was lost is applied once and answered") {
+TEST_CASE("session: a routed write resent after its acknowledgement was lost is applied once") {
     Rig rig(1);
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     int decided = 0;
-    rig.server->request_policy = [&](World&, const RequestView&) {
-        ++decided;
-        return true;
-    };
+    rig.node->on_set<ss::Note>([&](World&, Id id, const ss::Note& v) { decided += id == n && v.size == 5; });
     rig.run(4);
-    uint64_t req = rig.ip(0).set(n, ss::Note{5, 1});
+    CHECK(rig.ip(0).set(n, ss::Note{5, 1}));
     rig.ip(0).step();
     rig.node->step();
     rig.cl(0).disconnect();
     rig.run(2);
-    REQUIRE(!rig.cl(0).result(req));
     rig.connect(0);
     rig.run(8);
     CHECK(decided == 1);
     CHECK(rig.node->get<ss::Note>(n)->size == 5);
-    CHECK(status_of(rig.ip(0), req) == Status::Applied);
     CHECK(rig.cl(0).outbox() == 0);
 }
 
-TEST_CASE("session: a request the node resends after a reconnect is decided once by its owner") {
+TEST_CASE("session: a routed write the node resends after a reconnect is applied once by its owner") {
     Rig rig(2);
     Id e = rig.ip(0).create();
     rig.ip(0).set(e, ss::Note{1, 1});
+    rig.ip(0).set(e, open_access({Right::Change}));
     rig.run(6);
     int decided = 0;
-    rig.cl(0).request_policy = [&](World&, const RequestView&) {
-        ++decided;
-        return true;
-    };
-    uint64_t req = rig.ip(1).set(e, ss::Note{7, 1});
+    rig.ip(0).on_set<ss::Note>([&](World&, Id id, const ss::Note& v) { decided += id == e && v.size == 7; });
+    CHECK(rig.ip(1).set(e, ss::Note{7, 1}));
     rig.ip(1).step();
     rig.node->step();
     rig.stats(0).lose_sends = true;
@@ -172,7 +166,6 @@ TEST_CASE("session: a request the node resends after a reconnect is decided once
     rig.run(10);
     CHECK(decided == 1);
     CHECK(rig.node->get<ss::Note>(e)->size == 7);
-    CHECK(status_of(rig.ip(1), req) == Status::Applied);
 }
 
 TEST_CASE("session: offline edits keep one batch with the latest of each component; a create then delete sends nothing") {
@@ -204,17 +197,15 @@ TEST_CASE("session: offline edits keep one batch with the latest of each compone
     CHECK(rig.cl(0).bytes_sent() - before < 400);
 }
 
-TEST_CASE("session: a relaunched iPad sends its offline request once and hears the answer") {
+TEST_CASE("session: a relaunched iPad sends its offline routed write once") {
     TempDir dir;
     Rig rig(0);
     std::string world_dir = dir.path + "/world", client_dir = dir.path + "/client";
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     int decided = 0;
-    rig.server->request_policy = [&](World&, const RequestView&) {
-        ++decided;
-        return true;
-    };
+    rig.node->on_set<ss::Note>([&](World&, Id id, const ss::Note& v) { decided += id == n && v.size == 9; });
     rig.add(client_dir);
     rig.run(6);
     REQUIRE(rig.cl(0).joined());
@@ -337,7 +328,7 @@ TEST_CASE("lanes: a large payload goes in chunks behind each step's changes and 
     CHECK(rig.cl(0).bytes_sent() - before < bytes * 3 / 4);
 }
 
-TEST_CASE("lanes: one iPad's burst never holds back another iPad's request") {
+TEST_CASE("lanes: one iPad's burst never holds back another iPad's routed write") {
     Timing t{60, 2, 2};
     t.apply_budget = 2000;
     Rig rig(2, t);
@@ -345,14 +336,15 @@ TEST_CASE("lanes: one iPad's burst never holds back another iPad's request") {
     for (int i = 0; i < 60; ++i) {
         targets.push_back(rig.node->create());
         rig.node->set(targets.back(), ss::Note{0, 0});
+        rig.node->set(targets.back(), open_access({Right::Change}));
     }
     Id m = rig.node->create();
     rig.node->set(m, ss::Note{0, 0});
+    rig.node->set(m, open_access({Right::Change}));
     std::vector<uint16_t> order;
-    rig.server->request_policy = [&](World&, const RequestView& v) {
-        order.push_back(v.requester);
-        return true;
-    };
+    rig.node->on_set<ss::Note>([&](World&, Id id, const ss::Note& v) {
+        if (v.size > 0) order.push_back(id == m ? rig.cl(1).device() : rig.cl(0).device());
+    });
     rig.run(4);
     for (Id t_id : targets) rig.ip(0).set(t_id, ss::Note{1, 1});
     rig.ip(1).set(m, ss::Note{2, 2});
@@ -411,6 +403,7 @@ TEST_CASE("durable: the node acknowledges batches and messages only once they ar
     Rig rig(1);
     Id n = rig.node->create();
     rig.node->set(n, ss::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
     save::Config cfg;
     cfg.sync_every = 100000;
     auto saver = std::make_unique<save::Saver>(*rig.node, dir.path, 42, cfg);

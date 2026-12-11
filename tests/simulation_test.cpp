@@ -54,8 +54,6 @@ struct Sim {
         bool has_checkpoint = false;
         Id pen;
         int online_since = -1, pen_from = -1, pen_last = -1, fast_since = 0;
-        std::set<uint64_t> requests;
-        std::map<uint32_t, int> decided;
         // How many of each element's writes its world had published, and the last checkpoint holds.
         std::map<uint64_t, size_t> published, saved;
         // Elements of its last big step, deleted whole by the next.
@@ -74,8 +72,6 @@ struct Sim {
     std::vector<Pad> pads;
     std::set<uint64_t> final_deletes, recent_deletes, pens;
     std::set<std::pair<uint64_t, uint64_t>> lost_payloads;
-    std::map<uint32_t, int> node_decided;
-    std::map<uint32_t, uint16_t> request_from;
     std::vector<std::string> log;
     std::string failure;
     int tick = 0, node_up_since = 0;
@@ -136,7 +132,6 @@ struct Sim {
         server = std::make_unique<Server>(*node, 1, t);
         register_types(*node);
         node->component<save::NotSaved>(Storage::Sparse, kTypeNoSave);
-        server->request_policy = [this](World&, const RequestView& v) { return decide(node_decided, "the node", v); };
         save::Config cfg;
         cfg.sync_every = 1u << 30;
         cfg.snapshot_every = 1u << 30;
@@ -146,18 +141,6 @@ struct Sim {
                 if (o.op.op == Op::Destroy) recent_deletes.insert(o.op.id.v);
         });
         node_up_since = tick;
-    }
-
-    // Each request carries its own value; an owner's write that later took that value is not the request again.
-    bool decide(std::map<uint32_t, int>& seen, const std::string& who, const RequestView& v) {
-        if (v.op == ReqOp::Set && v.size == sizeof(ss::Note)) {
-            ss::Note n;
-            std::memcpy(&n, v.data, sizeof(n));
-            auto from = request_from.find(n.color);
-            if (from != request_from.end() && from->second == v.requester && ++seen[n.color] > 1)
-                fail("request " + std::to_string(n.color) + " decided twice by " + who);
-        }
-        return true;
     }
 
     void fail(const std::string& why) {
@@ -252,9 +235,6 @@ struct Sim {
         cfg.sync_every = 1u << 30;
         cfg.snapshot_every = 1u << 30;
         p.saver = std::make_unique<save::Saver>(*p.w, p.world_dir, 1, cfg);
-        p.c->request_policy = [this, i](World&, const RequestView& v) { return decide(pads[i].decided, "pad" + std::to_string(i), v); };
-        p.requests.clear();
-        p.decided.clear();
         p.pen = Id{};
         p.online_since = -1;
     }
@@ -348,10 +328,8 @@ struct Sim {
 
     void request(size_t i, Id e) {
         uint32_t v = next_value++;
-        uint64_t req = pads[i].w->set(e, ss::Note{float(v), v});
-        if (req) pads[i].requests.insert(req);
-        request_from[v] = pads[i].c->device();
-        note("pad" + std::to_string(i) + " request " + std::to_string(req) + " on " + std::to_string(e.v) + " value " + std::to_string(v));
+        bool routed = pads[i].w->set(e, ss::Note{float(v), v});
+        note("pad" + std::to_string(i) + (routed ? " routed write on " : " refused write on ") + std::to_string(e.v) + " value " + std::to_string(v));
     }
 
     void move_or_take(World& w, const std::string& who, Id e) {
@@ -590,7 +568,6 @@ struct Sim {
         node_published = held_writes(*node, kNodeDevice);
         node_published_at.clear();
         keep_node_disk();
-        node_decided.clear();
         for (size_t i = 0; i < pads.size(); ++i) pads[i].online_since = -1;
     }
 
@@ -908,8 +885,6 @@ struct Sim {
             });
         if (p.c->held_changes()) fail(who + " still holds back " + std::to_string(p.c->held_changes()) + " node changes");
         if (p.c->outbox()) fail(who + " still has " + std::to_string(p.c->outbox()) + " writes the node has not saved");
-        for (uint64_t req : p.requests)
-            if (!p.w->result(req)) fail(who + "'s request " + std::to_string(req) + " was never answered");
     }
 
     void check_state(const std::string& when) {

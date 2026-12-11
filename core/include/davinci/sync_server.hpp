@@ -80,8 +80,8 @@ public:
     void move(Id id, uint16_t device);
     // Takes authority without the owner's release, for an owner that is offline.
     void take(Id id, uint16_t device = kNodeDevice);
-    // Decides requests aimed at node-owned elements, by default applying them in arrival order.
-    std::function<bool(World&, const RequestView&)> request_policy;
+    // Decides takes of node-owned elements, by default granting them in arrival order.
+    std::function<bool(World&, const RequestView&)> take_policy;
     // Runs when a viewer joins, before its snapshot is built, so code can set audiences first.
     std::function<void(World&, Id viewer)> on_join;
     size_t connected() const;
@@ -224,6 +224,8 @@ private:
 
     void route(const Incoming& q);
     bool valid(const Incoming& q) const;
+    bool permitted(const Incoming& q);
+    bool stale_live(Id id, TypeId t);
     Status decide_on_node(const Incoming& q);
     bool apply_request(const Incoming& q);
     void forward(const Incoming& q, uint16_t owner);
@@ -243,6 +245,7 @@ private:
     Incoming incoming_of(const PendingRequest& pr);
     void answer(Id pending, Status st, uint64_t step);
     void answer_now(const Incoming& q, Status st);
+    void notice_dropped(Status st, uint64_t step, Id target, TypeId type, ReqOp op);
     void deliver_answers(uint16_t requester);
     void put_pending(Id e, const PendingRequest& pr);
     void run_logic_moves();

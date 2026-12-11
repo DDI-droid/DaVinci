@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "davinci/access.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 
@@ -190,55 +191,55 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
 }
 
 Id World::create(Id parent) {
+    if (!may_adopt(parent)) return Id{};
     if (!iterating_) return s_->create(parent);
     Id id = s_->new_id();
     cmds_.push_back({CmdKind::Create, kNoType, id, parent, {}, 0, 0, false});
     return id;
 }
 
-uint64_t World::destroy(Handle h) {
-    if (!may_write(h, kNoType)) return last_request_ = queue_request(ReqOp::Destroy, h.id, kNoType).id;
+bool World::destroy(Handle h) {
+    if (!may_write(h, kNoType)) return route(ReqOp::Destroy, h.id, kNoType);
     if (!iterating_) s_->destroy(h);
     else cmds_.push_back({CmdKind::Destroy, kNoType, h.id, {}, {}, 0, 0, false});
-    return 0;
+    return true;
 }
 
 // While iterating, a write that needs no structural change runs at once unless earlier writes are queued.
-uint64_t World::set_raw(Handle h, TypeId t, const void* value) {
+bool World::set_raw(Handle h, TypeId t, const void* value) {
     if (t >= s_->meta.n || dead(t)) {
         report("write of an unbound type to %llx ignored", (unsigned long long)h.id.v);
-        return 0;
+        return false;
     }
     uint32_t size = s_->meta[t].size;
     uint32_t s = s_->slot_of(h);
     if (!may_write_at(s, h.id, t)) {
+        if (!allowed(ReqOp::Set, h.id)) return false;
         Request& q = pending_set(h.id, t);
         if (value && size) std::memcpy(q.value.data(), value, size);
         q.written = 1;
-        return last_request_ = q.id;
+        return true;
     }
     if (!iterating_ || (cmds_.empty() && s_->get_at(s, t))) {
         s_->add(Handle{h.id, s}, t, value);
-        return 0;
+        return true;
     }
     Cmd c{CmdKind::Set, t, h.id, {}, {}, uint32_t(cmd_data_.size()), size, value != nullptr};
     if (value && size) cmd_data_.insert(cmd_data_.end(), static_cast<const std::byte*>(value), static_cast<const std::byte*>(value) + size);
     cmds_.push_back(c);
-    return 0;
+    return true;
 }
 
-uint64_t World::remove_raw(Handle h, TypeId t) {
-    if (t < s_->meta.n && !may_write(h, t)) return last_request_ = queue_request(ReqOp::Remove, h.id, t).id;
+bool World::remove_raw(Handle h, TypeId t) {
+    if (t < s_->meta.n && !may_write(h, t)) return route(ReqOp::Remove, h.id, t);
     if (!iterating_) s_->remove(h, t);
     else cmds_.push_back({CmdKind::Remove, t, h.id, {}, {}, 0, 0, false});
-    return 0;
+    return true;
 }
 
 bool World::set_parent(Handle h, Handle parent) {
-    if (!may_write(h, kNoType)) {
-        last_request_ = queue_request(ReqOp::Parent, h.id, kNoType, parent.id).id;
-        return true;
-    }
+    if (!may_write(h, kNoType)) return route(ReqOp::Parent, h.id, kNoType, parent.id);
+    if (!may_adopt(parent.id)) return false;
     if (!iterating_) return s_->set_parent(h, parent);
     cmds_.push_back({CmdKind::Parent, kNoType, h.id, parent.id, {}, 0, 0, false});
     return true;
@@ -267,6 +268,34 @@ bool World::may_write_at(uint32_t slot, Id id, TypeId t) {
     return owner_at(slot, id) == s_->device;
 }
 
+// Whether Access lets this device make the write to an element another device owns.
+bool World::allowed(ReqOp op, Id target, Id parent) {
+    uint16_t me = s_->device;
+    switch (op) {
+    case ReqOp::Set:
+    case ReqOp::Remove: return may(*this, target, Right::Change, me);
+    case ReqOp::Destroy: return may(*this, target, Right::Remove, me);
+    case ReqOp::Parent: return may(*this, target, Right::Change, me) && may_adopt(parent);
+    default: return true;
+    }
+}
+
+// Whether this device may add a child to the parent, or to the root when parentless.
+bool World::may_adopt(Id parent) { return may_add_child(*this, parent, s_->device); }
+
+// A write Access allows goes to the owner; one it refuses is false, with nothing sent.
+bool World::route(ReqOp op, Id target, TypeId type, Id parent) {
+    if (!allowed(op, target, parent)) return false;
+    queue_request(op, target, type, parent);
+    return true;
+}
+
+std::vector<std::byte>& World::refused_value(TypeId t) {
+    std::vector<std::byte>& v = refused_[t];
+    if (v.empty()) v.resize(std::max<uint32_t>(s_->meta[t].size, 1));
+    return v;
+}
+
 Request& World::queue_request(ReqOp op, Id target, TypeId type, Id parent, uint16_t device) {
     if (op != ReqOp::Set) {
         auto lo = pending_sets_.lower_bound({target.v, 0});
@@ -281,7 +310,6 @@ Request& World::queue_request(ReqOp op, Id target, TypeId type, Id parent, uint1
     q.device = device;
     TypeId ta = authority_type();
     if (auto* a = ta != kNoType ? static_cast<const Authority*>(s_->get(target, ta)) : nullptr) q.number = a->number;
-    outstanding_[q.id] = Outstanding{target, type, op};
     return q;
 }
 
@@ -303,44 +331,18 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-uint64_t World::take(Handle h) { return last_request_ = queue_request(ReqOp::TakeAuthority, h.id, kNoType).id; }
+void World::take(Handle h) { queue_request(ReqOp::TakeAuthority, h.id, kNoType); }
 
-uint64_t World::move_to(Handle h, uint16_t device) { return last_request_ = queue_request(ReqOp::Move, h.id, kNoType, {}, device).id; }
-
-std::optional<RequestResult> World::result(uint64_t request) const {
-    auto it = results_.find(request);
-    if (it == results_.end()) return std::nullopt;
-    return it->second;
-}
+void World::move_to(Handle h, uint16_t device) { queue_request(ReqOp::Move, h.id, kNoType, {}, device); }
 
 std::vector<Request> World::take_requests() {
     std::vector<Request> out;
     out.reserve(requests_.size());
     for (Request& q : requests_)
         if (q.written) out.push_back(std::move(q));
-        else outstanding_.erase(q.id);
     requests_.clear();
     pending_sets_.clear();
     return out;
-}
-
-void World::settle(uint64_t first, uint64_t last, Status st, uint64_t step, Id target, ReqOp op) {
-    auto it = outstanding_.find(last);
-    if (it != outstanding_.end() && (it->second.target != target || it->second.op != op)) return;
-    if (first < last && it != outstanding_.end()) {
-        Outstanding o = it->second;
-        for (auto i = outstanding_.lower_bound(first); i != outstanding_.end() && i->first <= last;) {
-            bool merged = i->second.op == ReqOp::Set && i->second.target == o.target && i->second.type == o.type;
-            if (!merged) {
-                ++i;
-                continue;
-            }
-            results_[i->first] = RequestResult{st, step};
-            i = outstanding_.erase(i);
-        }
-    }
-    outstanding_.erase(last);
-    results_[last] = RequestResult{st, step};
 }
 
 Ownership World::ownership() {

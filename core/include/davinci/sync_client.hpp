@@ -32,11 +32,10 @@ public:
     uint64_t node_step() const { return session_.applied; }
     uint64_t run_id() const { return session_.run; }
     bool owns(Id id) const;
-    // Asks for authority over id, answered by a result and, if granted, an Authority change.
-    uint64_t take(Id id) { return w_.take(id); }
-    std::optional<Status> result(uint64_t request) const;
-    // Decides requests aimed at elements this iPad owns, by default applying them in arrival order.
-    std::function<bool(World&, const RequestView&)> request_policy;
+    // Asks for authority over id; granted, an Authority change follows.
+    void take(Id id) { w_.take(id); }
+    // Decides takes of elements this iPad owns, by default granting them in arrival order.
+    std::function<bool(World&, const RequestView&)> take_policy;
     // Asks the node for a payload, typically when an element naming it is about to be drawn.
     void want(Hash128 h);
     // Capability flags reported on joining, such as the render features the app supports.

@@ -22,11 +22,10 @@ void register_framework(World& w) {
     w.component<OverrideOf>(Storage::Sparse, kTypeNoSync);
     w.component<LiveSync>(Storage::Sparse);
     w.component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<WriteResult>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<WriteDropped>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<BoardJoined>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<WorldBatch>(Storage::Sparse, kTypeNoSync);
     w.component<StepRate>(Storage::Sparse);
-    w.component<SyncRules>(Storage::Sparse);
     w.component<Root>(Storage::Sparse);
     w.component<Bounds>(Storage::Table, kTypeNoSync | kTypeNoSave);
     w.component<Access>(Storage::Sparse);

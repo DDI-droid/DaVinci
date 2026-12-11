@@ -97,12 +97,6 @@ struct Rig {
     Id viewer(int i) { return server->viewer_of(cl(i).device()); }
 };
 
-Status status_of(World& w, uint64_t req) {
-    auto r = w.result(req);
-    REQUIRE(r);
-    return r->status;
-}
-
 size_t held_requests(World& node) {
     size_t n = 0;
     node.query<const PendingRequest>().each([&](Id, const PendingRequest&) { ++n; });
@@ -111,30 +105,44 @@ size_t held_requests(World& node) {
 
 } // namespace
 
-TEST_CASE("requests: a write to another device's element changes nothing here until its owner applies it") {
+TEST_CASE("writes: a routed write changes nothing on the writer until its owner applies it; one Access refuses is false and sent nowhere") {
     Rig rig(2);
+    Drops node_heard(*rig.node), pad_heard(rig.ip(1));
     Id s = rig.ip(0).create();
     rig.ip(0).set(s, rq::Note{1, 1});
     rig.run(6);
-    uint64_t req = rig.node->set(s, rq::Note{5, 1});
-    CHECK(req != 0);
+    CHECK(rig.node->set(s, rq::Note{5, 1}));
     CHECK(rig.node->get<rq::Note>(s)->size == 1);
     rig.run(8);
-    CHECK(status_of(*rig.node, req) == Status::Applied);
     for (World* w : {rig.node.get(), &rig.ip(0), &rig.ip(1)}) CHECK(w->get<rq::Note>(s)->size == 5);
 
+    CHECK(!rig.ip(1).set(s, rq::Note{9, 1}));
+    rig.ip(1).write<rq::Note>(s)->size = 8;
+    rig.run(8);
+    for (World* w : {rig.node.get(), &rig.ip(0), &rig.ip(1)}) CHECK(w->get<rq::Note>(s)->size == 5);
+
+    rig.ip(0).set(s, open_access({Right::Change}));
+    rig.run(8);
     rig.ip(1).write<rq::Note>(s)->size = 7;
-    uint64_t by_write = rig.ip(1).last_request();
     CHECK(rig.ip(1).get<rq::Note>(s)->size == 5);
     rig.run(8);
-    CHECK(status_of(rig.ip(1), by_write) == Status::Applied);
-    CHECK(rig.ip(0).get<rq::Note>(s)->size == 7);
-
-    rig.cl(0).request_policy = [](World&, const RequestView&) { return false; };
-    uint64_t refused = rig.ip(1).set(s, rq::Note{9, 1});
-    rig.run(10);
-    CHECK(status_of(rig.ip(1), refused) == Status::Refused);
     for (World* w : {rig.node.get(), &rig.ip(0), &rig.ip(1)}) CHECK(w->get<rq::Note>(s)->size == 7);
+    CHECK(node_heard.heard.empty());
+    CHECK(pad_heard.heard.empty());
+}
+
+TEST_CASE("writes: the node re-checks a routed write against Access as it is when the write arrives, and a refused one is a notice") {
+    Rig rig(2);
+    Drops heard(rig.ip(1));
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, rq::Note{1, 1});
+    rig.ip(0).set(s, open_access({Right::Change}));
+    rig.run(8);
+    rig.ip(0).set(s, default_access());
+    CHECK(rig.ip(1).set(s, rq::Note{4, 1}));
+    rig.run(10);
+    for (World* w : {rig.node.get(), &rig.ip(0), &rig.ip(1)}) CHECK(w->get<rq::Note>(s)->size == 1);
+    CHECK(heard.heard == std::vector<std::pair<uint64_t, Status>>{{s.v, Status::Refused}});
 }
 
 TEST_CASE("requests: a query that writes visits only elements this device owns; a taken element is written from then on") {
@@ -163,23 +171,25 @@ TEST_CASE("requests: a query that writes visits only elements this device owns; 
     rig.node->query<const rq::Ball>().each([&](Id, const rq::Ball&) { ++read; });
     CHECK(read == 2);
 
-    uint64_t req = rig.node->take(theirs);
+    rig.node->take(theirs);
     rig.run(10);
-    CHECK(status_of(*rig.node, req) == Status::Applied);
+    CHECK(rig.node->owns(theirs));
     push();
     rig.run(8);
     CHECK(visited.size() == 2);
     CHECK(rig.ip(0).get<rq::Ball>(theirs)->pos.x == 1);
 }
 
-TEST_CASE("requests: an answer reaches a requester that was away; a request for a deleted element is gone") {
+TEST_CASE("writes: a routed write waits on the node for an owner that is away and ends there once applied; one to a deleted element is a notice") {
     Rig rig(2);
+    Drops heard(rig.ip(1));
     Id s = rig.ip(0).create();
     rig.ip(0).set(s, rq::Note{1, 1});
+    rig.ip(0).set(s, open_access({Right::Change}));
     rig.run(6);
     rig.cl(0).disconnect();
     rig.run(2);
-    uint64_t req = rig.ip(1).set(s, rq::Note{3, 1});
+    CHECK(rig.ip(1).set(s, rq::Note{3, 1}));
     rig.run(4);
     CHECK(held_requests(*rig.node) == 1);
     rig.cl(1).disconnect();
@@ -187,37 +197,70 @@ TEST_CASE("requests: an answer reaches a requester that was away; a request for 
     rig.connect(0);
     rig.run(8);
     CHECK(rig.ip(0).get<rq::Note>(s)->size == 3);
-    CHECK(!rig.ip(1).result(req));
     rig.connect(1);
     rig.run(8);
-    CHECK(status_of(rig.ip(1), req) == Status::Applied);
+    CHECK(rig.ip(1).get<rq::Note>(s)->size == 3);
     CHECK(held_requests(*rig.node) == 0);
+    CHECK(heard.heard.empty());
 
     rig.ip(0).destroy(s);
     rig.ip(0).step();
-    uint64_t late = rig.ip(1).set(s, rq::Note{4, 1});
+    CHECK(rig.ip(1).set(s, rq::Note{4, 1}));
     rig.ip(1).step();
     rig.run(8);
-    CHECK(status_of(rig.ip(1), late) == Status::Gone);
+    CHECK(heard.heard == std::vector<std::pair<uint64_t, Status>>{{s.v, Status::Gone}});
 }
 
-TEST_CASE("requests: Sets waiting for an offline owner merge, and every merged request gets the answer") {
+TEST_CASE("writes: deleting, adding a child and reparenting follow Access's remove and add-child rights") {
+    Rig rig(2);
+    Id a = rig.ip(0).create();
+    rig.ip(0).set(a, rq::Note{1, 1});
+    Id mine = rig.ip(1).create();
+    rig.ip(1).set(mine, rq::Note{2, 2});
+    rig.run(8);
+    CHECK(rig.ip(1).set_parent(mine, a));
+    Id kid = rig.ip(1).create(a);
+    CHECK(bool(kid));
+    CHECK(!rig.ip(1).destroy(a));
+    rig.run(8);
+    CHECK(rig.node->parent(mine) == a);
+    CHECK(rig.node->alive(kid));
+    CHECK(rig.ip(0).alive(a));
+
+    rig.ip(0).set(a, Access{});
+    rig.run(8);
+    CHECK(!rig.ip(1).create(a));
+    CHECK(rig.ip(1).set_parent(mine, Id{}));
+    CHECK(!rig.ip(1).set_parent(mine, a));
+    rig.run(8);
+    CHECK(!rig.node->parent(mine));
+
+    rig.ip(0).set(a, open_access({Right::Remove}));
+    rig.run(8);
+    CHECK(rig.ip(1).destroy(a));
+    CHECK(rig.ip(1).alive(a));
+    rig.run(8);
+    for (World* w : {rig.node.get(), &rig.ip(0), &rig.ip(1)}) CHECK(!w->alive(a));
+}
+
+TEST_CASE("writes: Sets waiting for an offline owner merge to the latest value") {
     Rig rig(1);
+    Drops heard(*rig.node);
     Id s = rig.ip(0).create();
     rig.ip(0).set(s, rq::Note{1, 1});
     rig.run(6);
     rig.cl(0).disconnect();
     rig.run(2);
-    uint64_t a = rig.node->set(s, rq::Note{2, 1});
+    rig.node->set(s, rq::Note{2, 1});
     rig.run(1);
-    uint64_t b = rig.node->set(s, rq::Note{3, 1});
+    rig.node->set(s, rq::Note{3, 1});
     rig.run(2);
     CHECK(held_requests(*rig.node) == 1);
     rig.connect(0);
     rig.run(8);
     CHECK(rig.ip(0).get<rq::Note>(s)->size == 3);
-    CHECK(status_of(*rig.node, a) == Status::Applied);
-    CHECK(status_of(*rig.node, b) == Status::Applied);
+    CHECK(held_requests(*rig.node) == 0);
+    CHECK(heard.heard.empty());
 }
 
 TEST_CASE("requests: requests the node holds survive a node restart") {
@@ -246,12 +289,14 @@ TEST_CASE("requests: requests the node holds survive a node restart") {
     }
     auto both_joined = [&] { return pads[0].client->joined() && pads[1].client->joined(); };
     REQUIRE(step_until([&] { run(1); }, both_joined));
+    Drops heard(*pads[1].world);
     Id s = pads[0].world->create();
     pads[0].world->set(s, rq::Note{1, 1});
+    pads[0].world->set(s, open_access({Right::Change}));
     run(6);
     pads[0].client->disconnect();
     run(2);
-    uint64_t req = pads[1].world->set(s, rq::Note{6, 1});
+    CHECK(pads[1].world->set(s, rq::Note{6, 1}));
     run(4);
     REQUIRE(held_requests(*node) == 1);
 
@@ -272,7 +317,7 @@ TEST_CASE("requests: requests the node holds survive a node restart") {
     run(12);
     CHECK(pads[0].world->get<rq::Note>(s)->size == 6);
     CHECK(node->get<rq::Note>(s)->size == 6);
-    CHECK(status_of(*pads[1].world, req) == Status::Applied);
+    CHECK(heard.heard.empty());
     CHECK(held_requests(*node) == 0);
 }
 
@@ -349,10 +394,11 @@ TEST_CASE("audiences: keyed by viewer id; hiding never deletes what the viewer o
     CHECK(rig.ip(1).alive(only));
 }
 
-TEST_CASE("arrival order: requests from two iPads apply in the order they arrived, not the order the iPads joined") {
+TEST_CASE("arrival order: routed writes from two iPads apply in the order they arrived, not the order the iPads joined") {
     Rig rig(2);
     Id ball = rig.node->create();
     rig.node->set(ball, rq::Ball{{0, 0}});
+    rig.node->set(ball, open_access({Right::Change}));
     rig.run(6);
     rig.ip(1).set(ball, rq::Ball{{1, 0}});
     rig.ip(0).set(ball, rq::Ball{{2, 0}});
@@ -413,26 +459,24 @@ TEST_CASE("taking: the first take moves the element; a competing take asks the n
     Id ball = rig.node->create();
     rig.node->set(ball, rq::Ball{{0, 0}});
     rig.run(6);
-    rig.cl(0).request_policy = [](World&, const RequestView& v) { return v.op != ReqOp::TakeAuthority; };
-    uint64_t first = rig.ip(0).take(ball);
-    uint64_t second = rig.ip(1).take(ball);
+    Drops heard(rig.ip(1));
+    rig.cl(0).take_policy = [](World&, const RequestView&) { return false; };
+    rig.ip(0).take(ball);
+    rig.ip(1).take(ball);
     rig.node->step();
     rig.ip(0).step();
     rig.ip(1).step();
     rig.run(10);
-    CHECK(status_of(rig.ip(0), first) == Status::Applied);
-    CHECK(status_of(rig.ip(1), second) == Status::Refused);
     CHECK(rig.cl(0).owns(ball));
+    CHECK(heard.heard == std::vector<std::pair<uint64_t, Status>>{{ball.v, Status::Refused}});
 
-    rig.cl(0).request_policy = nullptr;
-    uint64_t again = rig.ip(1).take(ball);
+    rig.cl(0).take_policy = nullptr;
+    rig.ip(1).take(ball);
     rig.run(10);
-    CHECK(status_of(rig.ip(1), again) == Status::Applied);
     CHECK(rig.cl(1).owns(ball));
 
-    uint64_t moved = rig.ip(1).move_to(ball, rig.cl(0).device());
+    rig.ip(1).move_to(ball, rig.cl(0).device());
     rig.run(10);
-    CHECK(status_of(rig.ip(1), moved) == Status::Applied);
     CHECK(rig.cl(0).owns(ball));
 }
 
@@ -447,16 +491,17 @@ TEST_CASE("logic placement: setting where an element's logic runs moves its auth
     CHECK(authority_of(*rig.node, ball).device == rig.cl(0).device());
 }
 
-TEST_CASE("stale writes: they become requests to the current owner, or are dropped when the board says so") {
-    for (bool drop : {false, true}) {
+TEST_CASE("stale writes: re-checked against Access and applied by the new owner if allowed, else dropped with a notice; live values dropped") {
+    enum Case { Closed, Open, Live };
+    for (Case c : {Closed, Open, Live}) {
+        CAPTURE(int(c));
         Rig rig(1);
+        Drops heard(rig.ip(0));
         Id s = rig.ip(0).create();
         rig.ip(0).set(s, rq::Note{1, 1});
-        if (drop) {
-            Id root = rig.node->create();
-            rig.node->add<Root>(root);
-            rig.node->set(root, SyncRules{1});
-        }
+        if (c != Closed) rig.ip(0).set(s, open_access({Right::Change}));
+        TypeId note = rig.ip(0).type<rq::Note>();
+        if (c == Live) live_sync(rig.ip(0), s, 60, 0, std::span<const TypeId>(&note, 1));
         rig.run(6);
         rig.cl(0).disconnect();
         rig.run(2);
@@ -466,17 +511,20 @@ TEST_CASE("stale writes: they become requests to the current owner, or are dropp
         rig.run(2);
         rig.connect(0);
         rig.run(12);
-        CHECK(rig.node->get<rq::Note>(s)->size == (drop ? 1 : 7));
-        CHECK(rig.ip(0).get<rq::Note>(s)->size == (drop ? 1 : 7));
+        uint32_t want = c == Open ? 7 : 1;
+        CHECK(rig.node->get<rq::Note>(s)->size == want);
+        CHECK(rig.ip(0).get<rq::Note>(s)->size == want);
+        CHECK(heard.heard.size() == (c == Closed ? 1u : 0u));
     }
 }
 
-TEST_CASE("payloads: what a held request refers to stays until the request is answered") {
+TEST_CASE("payloads: what a routed write waiting on the node refers to stays until its owner applies it") {
     Timing t{60, 2, 2};
     t.payload_grace = 2;
     Rig rig(2, t);
     Id s = rig.ip(0).create();
     rig.ip(0).set(s, rq::Pic{});
+    rig.ip(0).set(s, open_access({Right::Change}));
     rig.run(6);
     rig.cl(0).disconnect();
     rig.run(2);
@@ -534,7 +582,7 @@ TEST_CASE("client payloads: a want ends once nothing here names its payload") {
     CHECK(!rig.ip(0).payloads().get(h));
 }
 
-TEST_CASE("requests over TCP: two iPads, one writes the other's element through the node") {
+TEST_CASE("writes over TCP: two iPads, one writes the other's element through the node") {
     auto node = test_world(0, size_t(1) << 30);
     Server server(*node, 1, Timing{60, 2, 2});
     register_types(*node);
@@ -561,11 +609,11 @@ TEST_CASE("requests over TCP: two iPads, one writes the other's element through 
     REQUIRE(pads[1].client->joined());
     Id s = pads[0].world->create();
     pads[0].world->set(s, rq::Note{1, 1});
-    pump_until([&] { return pads[1].world->alive(s); });
-    REQUIRE(pads[1].world->alive(s));
-    uint64_t req = pads[1].world->set(s, rq::Note{8, 1});
-    pump_until([&] { return pads[1].world->result(req).has_value(); });
-    CHECK(status_of(*pads[1].world, req) == Status::Applied);
+    pads[0].world->set(s, open_access({Right::Change}));
+    pump_until([&] { return pads[1].world->has<Access>(s); });
+    REQUIRE(pads[1].world->has<Access>(s));
+    CHECK(pads[1].world->set(s, rq::Note{8, 1}));
+    pump_until([&] { return pads[0].world->get<rq::Note>(s)->size == 8; });
     CHECK(pads[0].world->get<rq::Note>(s)->size == 8);
 }
 
@@ -584,52 +632,31 @@ TEST_CASE("sync: values an owner changes in a step with structural changes arriv
     CHECK(rig.ip(1).get<rq::Note>(p)->size == 2);
 }
 
-TEST_CASE("requests: a write made under an old authority number has its answer raised on the writer as an event") {
-    Rig rig(1);
-    Id e = rig.ip(0).create();
-    rig.ip(0).set(e, rq::Note{1, 1});
-    rig.run(6);
-    rig.cl(0).disconnect();
-    rig.run(2);
-    rig.server->take(e);
-    rig.run(2);
-    std::vector<WriteResult> heard;
-    rig.ip(0).on<WriteResult>([&](World&, Id id, const WriteResult& r) {
-        if (id == e) heard.push_back(r);
-    });
-    rig.ip(0).set(e, rq::Note{9, 1});
-    rig.run(2);
-    rig.connect(0);
-    rig.run(12);
-    REQUIRE(heard.size() == 1);
-    CHECK(heard[0].status == Status::Applied);
-    CHECK(heard[0].op == ReqOp::Set);
-    CHECK(rig.node->get<rq::Note>(e)->size == 9);
-}
-
 TEST_CASE("requests: takes are decided in the order they arrive, node code's among them") {
     Rig rig(2);
+    Drops pad_heard(rig.ip(0)), node_heard(*rig.node);
     Id e = rig.ip(1).create();
     rig.ip(1).set(e, rq::Note{1, 1});
     rig.run(6);
-    auto refuse_takes = [](World&, const RequestView& v) { return v.op != ReqOp::TakeAuthority; };
-    rig.server->request_policy = refuse_takes;
-    rig.cl(0).request_policy = refuse_takes;
-    uint64_t first = rig.ip(0).take(e);
+    auto refuse = [](World&, const RequestView&) { return false; };
+    rig.server->take_policy = refuse;
+    rig.cl(0).take_policy = refuse;
+    rig.ip(0).take(e);
     rig.ip(0).step();
-    uint64_t second = rig.node->take(e);
+    rig.node->take(e);
     rig.run(12);
-    CHECK(status_of(rig.ip(0), first) == Status::Applied);
-    CHECK(status_of(*rig.node, second) == Status::Refused);
+    CHECK(pad_heard.heard.empty());
+    CHECK(node_heard.heard == std::vector<std::pair<uint64_t, Status>>{{e.v, Status::Refused}});
     CHECK(rig.node->owner(e) == rig.cl(0).device());
 }
 
-TEST_CASE("requests: a held request keeps every payload its value names until it ends") {
+TEST_CASE("writes: a routed write waiting on the node keeps every payload its value names until it ends") {
     Timing t{60, 2, 2};
     t.payload_grace = 1;
     Rig rig(2, t);
     Id e = rig.ip(0).create();
     rig.ip(0).set(e, rq::Gallery{});
+    rig.ip(0).set(e, open_access({Right::Change}));
     rig.run(6);
     rig.cl(0).disconnect();
     rig.run(2);

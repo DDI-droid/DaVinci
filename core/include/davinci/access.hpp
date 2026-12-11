@@ -38,6 +38,8 @@ Id access_source(World& w, Id id);
 Access effective_access(World& w, Id id);
 // Whether the device holds the right over id; the node always does.
 bool may(World& w, Id id, Right right, uint16_t device);
+// Whether the device may add a child to the parent, or to the board's root for a parentless element.
+bool may_add_child(World& w, Id parent, uint16_t device);
 
 // Keeps Changeable on exactly the elements this iPad may change, recomputed where an Access, a parent or an owner changed.
 class AccessTags {

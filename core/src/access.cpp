@@ -69,6 +69,11 @@ Access effective_access(World& w, Id id) {
 
 bool may(World& w, Id id, Right right, uint16_t device) { return device == kNodeDevice || holds(w, effective_access(w, id), right, id, device); }
 
+bool may_add_child(World& w, Id parent, uint16_t device) {
+    if (device == kNodeDevice) return true;
+    return may(w, parent && w.alive(parent) ? parent : root(w), Right::AddChild, device);
+}
+
 AccessTags::AccessTags(World& w) : w_(w) { t_tag_ = w_.type<Changeable>(); }
 
 void AccessTags::bind() {

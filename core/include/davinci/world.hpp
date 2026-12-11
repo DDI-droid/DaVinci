@@ -122,21 +122,16 @@ struct LoggedOp {
 enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move };
 enum class Status : uint8_t { Applied, Refused, Gone };
 
-struct RequestResult {
-    Status status = Status::Applied;
-    uint64_t step = 0;
-};
-
-// Raised on the element when a write this device made as its owner arrived after authority moved and went to the new owner.
-struct WriteResult {
+// A notice raised on the element when a write this device made to it was dropped instead of applied.
+struct WriteDropped {
     uint64_t step = 0;
     TypeId type = kNoType;
     ReqOp op = ReqOp::Set;
-    Status status = Status::Applied;
+    Status status = Status::Refused;
     uint8_t pad[2] = {};
 };
 
-// A write this device may not make itself; it goes to the element's owner, who decides.
+// A write Access lets this device make to an element it does not own; it goes to the owner, who applies it.
 struct Request {
     uint64_t id = 0;
     ReqOp op = ReqOp::Set;
@@ -247,15 +242,16 @@ public:
     // Converts this device's values of an older layout to a newer one by field name; false if any cannot convert.
     bool convert_owned(TypeId from, TypeId to);
 
-    // Writes to an element this device does not own become requests to its owner and return the request id; else 0.
+    // Needs the right to add children to the parent, or to the board's root when parentless; else no id.
     Id create(Id parent = {});
+    // A write applies here if this device owns the element, goes to its owner if Access allows it, and is false otherwise.
     // Per-element calls take a Handle; an Id converts to one without a hint, and queries hand out handles with one.
-    uint64_t destroy(Handle h);
+    bool destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }
     Handle handle(Id id) const { return s_->handle(id); }
-    template <class T> uint64_t set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }
-    template <class T> uint64_t add(Handle h) { return set_raw(h, type<T>(), nullptr); }
-    template <class T> uint64_t remove(Handle h) { return remove_raw(h, type<T>()); }
+    template <class T> bool set(Handle h, const T& v) { return set_raw(h, type<T>(), &v); }
+    template <class T> bool add(Handle h) { return set_raw(h, type<T>(), nullptr); }
+    template <class T> bool remove(Handle h) { return remove_raw(h, type<T>()); }
     template <class T> bool has(Handle h) { return s_->has(h, type<T>()); }
     template <class T> const T* get(Handle h) { return static_cast<const T*>(s_->get(h, type<T>())); }
     template <class T> std::optional<T> read(Handle h) {
@@ -263,27 +259,23 @@ public:
         return p ? std::optional<T>(*p) : std::nullopt;
     }
     template <class T> Mut<T> write(Handle h);
-    uint64_t set_raw(Handle h, TypeId t, const void* value);
-    uint64_t remove_raw(Handle h, TypeId t);
+    bool set_raw(Handle h, TypeId t, const void* value);
+    bool remove_raw(Handle h, TypeId t);
     void touch(Handle h, TypeId t);
+    // Also needs the right to add children to the new parent, or to the root when parentless.
     bool set_parent(Handle h, Handle parent);
 
     // The device allowed to write the element: its Authority, else the device that created it.
     uint16_t owner(Handle h) { return owner_at(s_->slot_of(h), h.id); }
     bool owns(Handle h) { return owner(h) == device(); }
     // Asks for authority over the element.
-    uint64_t take(Handle h);
+    void take(Handle h);
     // Hands an element this device owns to another device.
-    uint64_t move_to(Handle h, uint16_t device);
-    std::optional<RequestResult> result(uint64_t request) const;
-    // The request made by the last write this device could not make itself.
-    uint64_t last_request() const { return last_request_; }
+    void move_to(Handle h, uint16_t device);
     Ownership ownership();
 
-    // For the sync layer: requests to send and their answers.
+    // For the sync layer: the writes to send to owners, in the order code made them.
     std::vector<Request> take_requests();
-    // Settles `last` and the Sets merged into it from `first`; an answer naming another target or op is a lost run's.
-    void settle(uint64_t first, uint64_t last, Status st, uint64_t step, Id target, ReqOp op);
     uint64_t next_request() const { return next_request_; }
     void resume_requests(uint64_t next) { next_request_ = std::max(next_request_, next); }
     Id parent(Handle h) const { return s_->parent(h); }
@@ -391,12 +383,6 @@ private:
         Id id;
     };
 
-    struct Outstanding {
-        Id target;
-        TypeId type;
-        ReqOp op;
-    };
-
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
     TypeId placeholder(uint32_t key) const { return kUnboundBase + key; }
@@ -407,8 +393,12 @@ private:
     bool may_write(Handle h, TypeId t) { return may_write_at(s_->slot_of(h), h.id, t); }
     bool may_write_at(uint32_t slot, Id id, TypeId t);
     uint16_t owner_at(uint32_t slot, Id id);
+    bool allowed(ReqOp op, Id target, Id parent = {});
+    bool may_adopt(Id parent);
+    bool route(ReqOp op, Id target, TypeId type, Id parent = {});
     Request& queue_request(ReqOp op, Id target, TypeId type, Id parent = {}, uint16_t device = 0);
     Request& pending_set(Id id, TypeId t);
+    std::vector<std::byte>& refused_value(TypeId t);
     void apply_commands();
     void dispatch_observers();
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
@@ -441,9 +431,10 @@ private:
 
     std::deque<Request> requests_;
     std::map<std::pair<uint64_t, TypeId>, size_t> pending_sets_;
-    std::map<uint64_t, Outstanding> outstanding_;
-    std::unordered_map<uint64_t, RequestResult> results_;
-    uint64_t next_request_ = 1, last_request_ = 0;
+    // Where a write Access refused goes, per type, so code writing through write() changes nothing.
+    std::unordered_map<TypeId, std::vector<std::byte>> refused_;
+    uint32_t refused_written_ = 0;
+    uint64_t next_request_ = 1;
     TypeId t_auth_ = kNoType;
     size_t auth_checked_ = 0;
     uint64_t scratch_bits_[1] = {}, scratch_summary_[1] = {};
@@ -479,8 +470,8 @@ template <class T> Mut<T> World::write(Handle h) {
     TypeId t = type<T>();
     uint32_t s = s_->slot_of(h);
     if (DV_UNLIKELY(!may_write_at(s, h.id, t))) {
+        if (!allowed(ReqOp::Set, h.id)) return Mut<T>(reinterpret_cast<T*>(refused_value(t).data()), scratch_bits_, scratch_summary_, 0, &refused_written_, nullptr, &scratch_any_);
         Request& q = pending_set(h.id, t);
-        last_request_ = q.id;
         return Mut<T>(reinterpret_cast<T*>(q.value.data()), scratch_bits_, scratch_summary_, 0, &q.written, nullptr, &scratch_any_);
     }
     const char* name = t < s_->meta.n ? s_->type(t).name.p : "unbound type";
@@ -687,5 +678,5 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
 
 DV_FIELDS(dv::ParentGone, parent)
 DV_LOCAL(dv::ParentGone)
-DV_FIELDS(dv::WriteResult, step, type, op, status, pad)
-DV_LOCAL(dv::WriteResult)
+DV_FIELDS(dv::WriteDropped, step, type, op, status, pad)
+DV_LOCAL(dv::WriteDropped)

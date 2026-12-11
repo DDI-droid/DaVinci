@@ -99,12 +99,6 @@ struct LiveSync {
 // Marks the board's root, which holds the board's settings.
 struct Root {};
 
-// Board rules code sets on the root: writes made under an old authority number are dropped instead of requested.
-struct SyncRules {
-    uint8_t drop_stale_writes = 0;
-    uint8_t pad[7] = {};
-};
-
 // On an iPad's viewer: the board its world belongs to and the last write batch whose changes it holds; saved, never synced.
 struct WorldBatch {
     uint64_t seal = 0;
@@ -180,8 +174,6 @@ DV_SPARSE(dv::OverrideOf)
 DV_FIELDS(dv::LiveSync, rate_hz, precision, types, viewers, viewers_mode, pad)
 DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types, viewers)
 DV_SPARSE(dv::LiveSync)
-DV_FIELDS(dv::SyncRules, drop_stale_writes, pad)
-DV_SPARSE(dv::SyncRules)
 DV_FIELDS(dv::WorldBatch, seal, board)
 DV_FIELDS(dv::BoardJoined, step)
 DV_LOCAL(dv::BoardJoined)
