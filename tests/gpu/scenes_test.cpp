@@ -155,6 +155,20 @@ Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name,
     return img;
 }
 
+Image read_image(Device& d, DeviceHandle target) {
+    std::vector<std::byte> bytes;
+    REQUIRE(d.read_texture(target, bytes));
+    Image img;
+    img.width = kSize;
+    img.rgba.resize(bytes.size() / 2);
+    for (size_t i = 0; i < img.rgba.size(); ++i) {
+        uint16_t h;
+        std::memcpy(&h, bytes.data() + i * 2, 2);
+        img.rgba[i] = from_half(h);
+    }
+    return img;
+}
+
 void check_pixel(const Image& img, uint32_t x, uint32_t y, Vec4 want) {
     Vec4 got = img.at(x, y);
     INFO("pixel " << x << "," << y << " is " << got.x << " " << got.y << " " << got.z << " " << got.w);
@@ -1090,7 +1104,141 @@ void check_same(const Image& got, const Image& want, const std::string& what) {
     CHECK(differ == 0);
 }
 
+void check_close(const Image& got, const Image& want, const std::string& what) {
+    INFO(what);
+    REQUIRE(got.rgba.size() == want.rgba.size());
+    size_t different = 0;
+    float worst = 0;
+    for (size_t i = 0; i < got.rgba.size(); ++i) {
+        float delta = std::abs(got.rgba[i] - want.rgba[i]);
+        if (!std::isfinite(delta) || delta > kHalfTolerance) ++different;
+        if (std::isfinite(delta)) worst = std::max(worst, delta);
+    }
+    INFO(different << " values differ beyond tolerance; worst difference " << worst);
+    CHECK(different == 0);
+}
+
 } // namespace
+
+TEST_CASE("scene: one Renderer matches a fresh Renderer after incremental board changes") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    std::vector<char> font = inter_font();
+    REQUIRE(!font.empty());
+    Hash128 font_hash = text::add_font(*s.w, font.data(), font.size());
+
+    Id parent = s.w->create(s.lib.root());
+    Placement parent_at;
+    parent_at.pos = {8, 8, 0};
+    s.w->set(parent, parent_at);
+    Id destination = s.w->create(s.lib.root());
+    Placement destination_at;
+    destination_at.pos = {38, 32, 0};
+    s.w->set(destination, destination_at);
+    auto child_stroke = [&](Id owner, std::initializer_list<Vec2> points, Vec3d at) {
+        Placement placement;
+        placement.pos = at;
+        return ink::create(*s.w, pen_path(points), even_brush(3, kBlue), {}, placement, owner);
+    };
+    Id removed = child_stroke(parent, {{0, 0}, {12, 0}}, {0, 8, 0});
+    Id reparented = child_stroke(parent, {{0, 0}, {12, 6}}, {0, 20, 0});
+    child_stroke(parent, {{0, 0}, {12, 0}}, {0, 32, 0});
+    child_stroke(destination, {{0, 0}, {10, 0}}, {0, 0, 0});
+    text::Style style;
+    style.size = 8;
+    Placement text_at;
+    text_at.pos = {2, 40, 0};
+    Id label = text::create(*s.w, "A", font_hash, style, text_at, parent);
+    s.w->step();
+    const WorldPlacement* initial_label = s.w->get<WorldPlacement>(label);
+    REQUIRE(initial_label);
+    Vec3d initial_label_pos = initial_label->pos;
+
+    DeviceHandle incremental_target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    REQUIRE(incremental_target != kNoHandle);
+    Renderer incremental(*s.w, *d, s.lib.order());
+    Hash128 scene = put(*s.w, scene_description(s.scene_cull, s.scene_draw, incremental.scene().kinds()));
+    incremental.set_scene(scene);
+    RenderResult first = incremental.render(unit_view(), incremental_target, kSize, kSize);
+    CHECK(first.refused.empty());
+    CHECK(first.scene_items > 0);
+    CHECK(covered(read_image(*d, incremental_target)) > 0);
+
+    Placement moved_parent = *s.w->get<Placement>(parent);
+    moved_parent.pos.x += 8;
+    moved_parent.pos.y += 4;
+    s.w->set(parent, moved_parent);
+    s.w->destroy(removed);
+    REQUIRE(s.w->set_parent(reparented, destination));
+    text::set_text(*s.w, label, "A longer label");
+    stroke(s, {{20, 8}, {30, 8}}, 3, {0, 1, 0, 1});
+    s.w->step();
+    const WorldPlacement* moved_label = s.w->get<WorldPlacement>(label);
+    REQUIRE(moved_label);
+    CHECK(moved_label->pos.x == doctest::Approx(initial_label_pos.x + 8));
+    CHECK(moved_label->pos.y == doctest::Approx(initial_label_pos.y + 4));
+    CHECK(s.w->parent(reparented) == destination);
+    CHECK(text::get_text(*s.w, label) == "A longer label");
+
+    RenderResult updated = incremental.render(unit_view(), incremental_target, kSize, kSize);
+    CHECK(updated.refused.empty());
+    CHECK(updated.scene_items > 0);
+    Image incremental_image = read_image(*d, incremental_target);
+    CHECK(covered(incremental_image) > 0);
+
+    DeviceHandle fresh_target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    REQUIRE(fresh_target != kNoHandle);
+    Renderer fresh(*s.w, *d, s.lib.order());
+    fresh.set_scene(scene);
+    RenderResult reference = fresh.render(unit_view(), fresh_target, kSize, kSize);
+    CHECK(reference.refused.empty());
+    CHECK(reference.scene_items == updated.scene_items);
+    Image fresh_image = read_image(*d, fresh_target);
+    CHECK(covered(fresh_image) > 0);
+    check_close(incremental_image, fresh_image, "incremental Renderer versus fresh Renderer");
+    d->destroy(incremental_target);
+    d->destroy(fresh_target);
+    check_clean();
+}
+
+TEST_CASE("scene: GPU cull scan handles more than 65,536 mostly culled items") {
+    Device* d = scene_device();
+    if (!d) return;
+    constexpr uint32_t kOffscreenItems = 65536;
+    Scene s;
+    s.use_gpu_scene();
+    stroke(s, {{8, 32}, {56, 32}}, 4, kBlue);
+    Placement far;
+    far.pos = {1000, 1000, 0};
+    Id seed = ink::create(*s.w, pen_path({{0, 0}, {10, 0}}), even_brush(2, kBlue), {}, far, s.lib.root());
+    s.w->step();
+
+    bool copies_created = true;
+    for (uint32_t i = 1; i < kOffscreenItems; ++i)
+        if (!bool(s.w->copy(seed, s.lib.root()))) {
+            copies_created = false;
+            break;
+        }
+    REQUIRE(copies_created);
+    s.w->step();
+
+    DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    REQUIRE(target != kNoHandle);
+    Renderer renderer(*s.w, *d, s.lib.order());
+    renderer.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, renderer.scene().kinds())));
+    RenderResult result = renderer.render(unit_view(), target, kSize, kSize);
+    REQUIRE(result.refused.empty());
+    CHECK(result.scene_items == kOffscreenItems + 1);
+    Image image = read_image(*d, target);
+    CHECK(covered(image) > 0);
+    CHECK(covered(image) < int(kSize * kSize / 2));
+    check_pixel(image, 32, 32, working_colour(kBlue));
+    check_pixel(image, 4, 4, kClear);
+    d->destroy(target);
+    check_clean();
+}
 
 TEST_CASE("scene cover: outlines drawn by bands match each item's whole box exactly, at any zoom and tilt") {
     Device* d = scene_device();
