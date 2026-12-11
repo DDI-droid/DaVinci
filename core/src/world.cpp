@@ -412,6 +412,7 @@ Request& World::queue_request(ReqOp op, Id target, TypeId type, Id parent, uint1
     q.type = type;
     q.parent = parent;
     q.device = device;
+    q.step = board_step();
     TypeId ta = authority_type();
     if (auto* a = ta != kNoType ? static_cast<const Authority*>(s_->get(target, ta)) : nullptr) q.number = a->number;
     return q;
@@ -595,10 +596,10 @@ std::span<const LoggedOp> World::step_ops() {
     return ops_;
 }
 
-void World::emit_raw(TypeId t, Id id, const void* data, size_t size) {
+void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step) {
     size_t at = events_.size(), padded = align_up(size, 8);
     events_.resize(at + sizeof(EventHdr) + padded);
-    EventHdr h{t, uint32_t(size), id};
+    EventHdr h{t, uint32_t(size), id, step};
     std::memcpy(events_.data() + at, &h, sizeof(h));
     std::memcpy(events_.data() + at + sizeof(EventHdr), data, size);
 }
@@ -735,7 +736,10 @@ void World::dispatch_observers() {
                 list = it == on_event_.end() ? nullptr : &it->second;
                 last_type = h.type;
             }
-            if (list) run_list(*list, h.id, payload);
+            if (!list) continue;
+            event_step_ = h.step;
+            run_list(*list, h.id, payload);
+            event_step_ = kNoEventStep;
         }
         events_work_.clear();
         collect(author_);

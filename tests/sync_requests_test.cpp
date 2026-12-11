@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <thread>
 
 #include "davinci/payloads.hpp"
@@ -785,4 +786,48 @@ TEST_CASE("events: node code's event to an iPad's element reaches that iPad afte
     rig.connect(0);
     rig.run(10);
     CHECK(heard == 1);
+}
+
+TEST_CASE("events: an event is tagged with the board step its sender sent it at, also after waiting for an owner that was away") {
+    Rig rig(2);
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, rq::Note{1, 1});
+    rig.ip(0).set(s, open_access({Right::Change}));
+    Id n = rig.node->create();
+    rig.node->set(n, rq::Note{1, 1});
+    rig.node->set(n, open_access({Right::Change}));
+    rig.run(8);
+    // Per color: the step the event is tagged with, and the hearer's board step when it heard it.
+    std::map<uint32_t, std::pair<uint64_t, uint64_t>> tags;
+    auto listen = [&](World& w, Id, const rq::Note& note) { tags[note.color] = {w.event_step(), w.board_step()}; };
+    rig.ip(0).on<rq::Note>(listen);
+    rig.node->on<rq::Note>(listen);
+
+    uint64_t from_pad = rig.ip(1).board_step();
+    REQUIRE(rig.ip(1).send(s, rq::Note{0, 2}));
+    REQUIRE(rig.ip(1).send(n, rq::Note{0, 3}));
+    rig.run(10);
+    REQUIRE(tags.count(2));
+    REQUIRE(tags.count(3));
+    CHECK(tags[2].first == from_pad);
+    CHECK(tags[2].second >= from_pad);
+    CHECK(tags[3].first == from_pad);
+    CHECK(tags[3].second > from_pad);
+
+    uint64_t own = rig.ip(0).board_step();
+    REQUIRE(rig.ip(0).send(s, rq::Note{0, 4}));
+    rig.ip(0).step();
+    CHECK(tags[4].first == own);
+
+    rig.cl(0).disconnect();
+    rig.run(2);
+    uint64_t from_node = rig.node->board_step();
+    REQUIRE(rig.node->send(s, rq::Note{0, 5}));
+    rig.run(4);
+    rig.connect(0);
+    rig.run(12);
+    REQUIRE(tags.count(5));
+    CHECK(tags[5].first == from_node);
+    CHECK(tags[5].second > from_node);
+    CHECK(rig.ip(0).event_step() == rig.ip(0).board_step());
 }

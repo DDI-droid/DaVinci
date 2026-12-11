@@ -140,6 +140,8 @@ struct Request {
     uint16_t device = 0;
     uint32_t number = 0;
     uint32_t written = 1;
+    // The writer's board step when it made the write; an event is tagged with it.
+    uint64_t step = 0;
     std::vector<std::byte> value;
 };
 
@@ -354,7 +356,11 @@ public:
     template <class T, class F> void on_set(F&& fn, Author author = {}) {
         on_set_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const T*>(d)); }, author, {}});
     }
-    void emit_raw(TypeId t, Id id, const void* data, size_t size);
+    // An event is tagged with the board step it was sent at: now for one emitted here, else its sender's.
+    void emit_raw(TypeId t, Id id, const void* data, size_t size) { emit_raw(t, id, data, size, board_step()); }
+    void emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step);
+    // The step the event an observer hears is tagged with, as Croquet's now() is; elsewhere the board step.
+    uint64_t event_step() const { return event_step_ == kNoEventStep ? board_step() : event_step_; }
 
     using PublishFn = std::function<void(World&, std::span<const Change>, std::span<const LoggedOp>)>;
     using HookFn = std::function<void(World&)>;
@@ -415,7 +421,9 @@ private:
         TypeId type;
         uint32_t size;
         Id id;
+        uint64_t step;
     };
+    static constexpr uint64_t kNoEventStep = ~uint64_t(0);
 
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
@@ -466,6 +474,7 @@ private:
     std::vector<std::pair<TypeId, size_t>> queued_types_;
     std::vector<std::vector<std::byte>> reshape_defaults_;
     std::vector<std::byte> events_, events_work_;
+    uint64_t event_step_ = kNoEventStep;
     std::vector<Change> changes_, published_changes_;
     std::vector<LoggedOp> ops_, published_ops_;
     size_t seen_changes_ = 0, seen_ops_ = 0;

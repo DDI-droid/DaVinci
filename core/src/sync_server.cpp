@@ -1066,6 +1066,7 @@ Server::Incoming Server::read_request(Reader& r, uint16_t requester) {
     q.parent = r.id();
     q.number = r.u32();
     q.device = r.u16();
+    q.step = r.u64();
     auto [bytes, size] = r.bytes();
     q.data = bytes;
     q.size = size;
@@ -1081,15 +1082,7 @@ void Server::queue_node_requests() {
     for (const Request& q : reqs) {
         f.w.clear();
         f.begin(Msg::Request);
-        f.w.u64(q.id);
-        f.w.u16(kNodeDevice);
-        f.w.u8(uint8_t(q.op));
-        f.w.id(q.target);
-        f.w.u32(q.type);
-        f.w.id(q.parent);
-        f.w.u32(q.number);
-        f.w.u16(q.device);
-        f.w.bytes(q.value.data(), q.value.size());
+        write_request(f.w, q, kNodeDevice, q.type);
         f.end();
         append_inbox(entries, 0, f.w.buf().data(), f.w.size());
     }
@@ -1365,7 +1358,7 @@ bool Server::apply_request(const Incoming& q) {
     case ReqOp::Remove: s_.remove(q.target, q.type); break;
     case ReqOp::Destroy: s_.destroy(q.target); break;
     case ReqOp::Parent: ok = s_.set_parent(q.target, s_.alive(q.parent) ? q.parent : Id{}); break;
-    case ReqOp::Event: w_.emit_raw(q.type, q.target, q.data, q.size); break;
+    case ReqOp::Event: w_.emit_raw(q.type, q.target, q.data, q.size, q.step); break;
     default: ok = false;
     }
     w_.collect(as(kNodeDevice));
@@ -1393,6 +1386,7 @@ bool Server::merge(const Incoming& q, uint16_t owner) {
     if (device(owner).message_of.count(it->second.v)) return false;
     PendingRequest pr = *cur;
     pr.req = q.req;
+    pr.sent = q.step;
     stash(pr, q);
     put_pending(it->second, pr);
     hold_payloads(it->second, q);
@@ -1427,6 +1421,7 @@ Id Server::hold(const Incoming& q, uint16_t owner, RequestStage stage) {
     pr.parent = q.parent;
     pr.first = pr.req = q.req;
     pr.order = next_order_++;
+    pr.sent = q.step;
     stash(pr, q);
     pr.type = q.type;
     pr.number = q.number;
@@ -1458,6 +1453,7 @@ Server::Incoming Server::incoming_of(const PendingRequest& pr) {
     q.type = pr.type;
     q.number = pr.number;
     q.device = pr.device;
+    q.step = pr.sent;
     if (const auto* v = pr.value ? w_.payloads().fetch(pr.value, w_.step_number()) : nullptr) {
         q.data = v->data();
         q.size = v->size();
@@ -1473,6 +1469,7 @@ void Server::write_request_content(Writer& w, const Incoming& q) {
     w.id(q.parent);
     w.u32(q.number);
     w.u16(q.device);
+    w.u64(q.step);
     w.bytes(q.data, q.size);
 }
 

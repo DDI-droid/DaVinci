@@ -899,6 +899,7 @@ void Client::on_request(Reader& r) {
     Id parent = r.id();
     uint32_t number = r.u32();
     uint16_t device = r.u16();
+    uint64_t sent = r.u64();
     auto [bytes, size] = r.bytes();
     if (r.failed()) return;
     size_t span = content.left() - r.left();
@@ -930,7 +931,7 @@ void Client::on_request(Reader& r) {
             case ReqOp::Parent: ok = s_.set_parent(target, s_.alive(parent) ? parent : Id{}); break;
             case ReqOp::Event:
                 ok = type < s_.meta.n && size == s_.meta[type].size;
-                if (ok) w_.emit_raw(type, target, data, size);
+                if (ok) w_.emit_raw(type, target, data, size, sent);
                 break;
             case ReqOp::TakeAuthority: break;
             case ReqOp::Move: ok = false; break;
@@ -1355,15 +1356,7 @@ void Client::send_requests() {
     for (Request& q : w_.take_requests()) {
         if (q.op == ReqOp::Set && q.type < s_.meta.n && q.value.size() == s_.meta[q.type].size) offer_payloads(s_.type(q.type), q.value.data(), true);
         Writer body;
-        body.u64(q.id);
-        body.u16(s_.device);
-        body.u8(uint8_t(q.op));
-        body.id(q.target);
-        body.u32(q.type == kNoType ? kNoType : s_.to_wire(q.type));
-        body.id(q.parent);
-        body.u32(q.number);
-        body.u16(q.device);
-        body.bytes(q.value.data(), q.value.size());
+        write_request(body, q, s_.device, q.type == kNoType ? kNoType : s_.to_wire(q.type));
         message(Msg::Request, body);
     }
 }

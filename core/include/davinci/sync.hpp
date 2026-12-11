@@ -268,6 +268,8 @@ bool encoded_component(const Store& s, Reader r, TypeId t, std::vector<std::byte
 TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byte>& buf);
 void write_typedef(const Store& s, TypeId t, Writer& w);
 TypeDesc read_typedef(Reader& r, TypeId& id);
+// A routed write or event as its writer sends it to the node, its type as the wire numbers it.
+void write_request(Writer& w, const Request& q, uint16_t from, TypeId wire_type);
 // Rounds the value's float fields to multiples of precision, for live messages.
 void round_floats(const TypeInfo& t, std::byte* value, float precision);
 // Whether this world's type t goes out live under the policy's list, where none means all.
