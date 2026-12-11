@@ -44,8 +44,7 @@ add_test(NAME dv_tests COMMAND dv_tests)
 
 # Each test directory is added when the targets it uses were built.
 
-# The device and scene tests run on every backend, each through its hook; gpu/exchange.cpp hands lavapipe's shaders
-# and images to the Metal run.
+# Device and scene tests on every backend; gpu/exchange.cpp hands lavapipe's shaders and images to the Metal run.
 set(DV_GPU_SHARED gpu/main.cpp gpu/device_test.cpp gpu/scenes_test.cpp gpu/exchange.cpp)
 
 # HarfBuzz's CPU rasteriser (hb-raster), the reference the GPU scene's glyph coverage is checked against.

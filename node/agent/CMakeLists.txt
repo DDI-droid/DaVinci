@@ -1,5 +1,4 @@
-# Agent code: the board's agent process, its Clang-REPL engine and the main process's side of it.
-# LLVM and Clang 18 come through llvm-config (DV_LLVM_CONFIG), so a system install and an unpacked prefix both work.
+# Agent code: its process, Clang-REPL engine and main-process side; LLVM 18 found through DV_LLVM_CONFIG.
 if(NOT DV_LLVM_CONFIG)
   message(FATAL_ERROR "Agent code needs LLVM and Clang 18 (apt: llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev). "
                       "Set DV_LLVM_CONFIG, or configure with -DDV_BUILD_AGENT=OFF.")

@@ -5,6 +5,14 @@ on:
   workflow_dispatch: {}
 
 jobs:
+  comments:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every comment is one line
+        run: python3 .github/one_line_comments.py
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -51,8 +59,7 @@ jobs:
       - name: Agent code
         run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true
 
-  # Agent code, the node and the agent process under the address and undefined-behaviour sanitizers; any finding fails
-  # the job. The sanitizers' own crash handlers are off, so a crash a test makes on purpose ends the process as it would.
+  # Agent code under ASan and UBSan; any finding fails, and their crash handlers are off for deliberate crashes.
   agent-sanitizers:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -82,8 +89,7 @@ jobs:
         # No stdbuf here: its preloaded library would come before the ASan runtime.
         run: timeout 3600 ./build/tests/agent/dv_agent_tests --duration=true
 
-  # The turns, the compile thread and the main process's side under the thread sanitizer. Its shadow memory sits where
-  # the node puts the world, so the tests put it in the sanitizer's high application range instead.
+  # Turns and the compile thread under TSan, with the world moved to its high range off TSan's shadow memory.
   agent-threads:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -246,10 +252,7 @@ jobs:
       - name: Build the Metal backend for iOS
         run: cmake --build build-ios --config Release --target dv_render_metal -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 
-  # The iPad's Metal backend on the macOS runner's GPU, with Metal's API validation on. The scenes draw with the shaders
-  # the lavapipe run compiled, as the iPad draws with the node's, and must match lavapipe's images within tolerance.
-  # Not shader validation: on the runner's paravirtual GPU it reports a texture usage mismatch for every texture a
-  # fragment stage reads, though the texture has ShaderRead, and reads zero. Correctness only, never timings.
+  # Metal backend on the runner's GPU with API validation, matching lavapipe's images; no shader validation (false reports).
   metal:
     needs: gpu
     runs-on: macos-latest
@@ -293,9 +296,7 @@ jobs:
       - name: Test
         run: ./build/tests/dv_tests
 
-  # The node's renderer on lavapipe (Mesa's Vulkan on the CPU), with the validation layer on: images are checked against
-  # pixels the tests work out, not stored goldens, so Mesa updates do not break them. Correctness only, never timings.
-  # The 128-bit leg runs shaders at a subgroup size of 4 instead of 8.
+  # The renderer on lavapipe with validation, against computed pixels, not goldens; the 128-bit leg uses subgroups of 4.
   gpu:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -368,8 +369,7 @@ jobs:
           name: metal-source
           path: msl
 
-  # Apple's Metal compiler checks the Metal source the node makes for the iPad (SPIRV-Cross from the validated SPIR-V)
-  # for iOS and macOS. Slang's own Metal output is compiled alongside for comparison and does not fail the job.
+  # Apple's compiler checks the node's SPIRV-Cross Metal source for iOS and macOS; Slang's own output only compared.
   metal-source:
     needs: gpu
     runs-on: macos-latest

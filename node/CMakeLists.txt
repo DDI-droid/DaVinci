@@ -20,8 +20,7 @@ add_executable(davinci-launch src/process/launcher_main.cpp)
 target_include_directories(davinci-launch PRIVATE include)
 target_link_libraries(davinci-launch PRIVATE dv_warnings)
 
-# The Vulkan hook layer, which agent code adds through a preload and a channel (davinci/process/hook.hpp).
-# It needs only the Vulkan headers; its manifest sits next to it.
+# The Vulkan hook layer (davinci/process/hook.hpp): needs only the Vulkan headers; its manifest sits beside it.
 find_package(Vulkan)
 if(Vulkan_FOUND)
   add_library(VkLayer_davinci_hook MODULE vkhook/capture.cpp vkhook/connection.cpp vkhook/dispatch.cpp vkhook/layer.cpp)
