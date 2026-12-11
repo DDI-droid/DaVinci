@@ -671,7 +671,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     signalled, so the node reads hook frames with `display::receive` as it reads the compositor's. Each process
     opens its own connection by passing a socket pair over the shared channel (`hook::accept`). A full ring skips
     the capture and a closed connection ends it; the game never waits and never gets SIGPIPE. Tested on CI with a
-    real Vulkan app on lavapipe. Apps that ask for Vulkan 1.0 are not captured.
+    real Vulkan app on lavapipe, headless and through davinci-compositor (Wayland surface), where its frames reach
+    the node both from the compositor and on the hook's own connection. Apps that ask for Vulkan 1.0 are not captured.
   - Known limits: an X11 app can read a character's first use on a spare key before Xwayland has its keymap update,
     so that first character may arrive as the key's old symbol.
   - Next: DualSense and Switch kinds, the desired-state component.
