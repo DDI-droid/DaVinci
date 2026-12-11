@@ -1953,6 +1953,7 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
     const StructOp& op = lo.op;
     Id id = op.id;
     if (op.op == Op::Parent && owner_of(id) == p.device && s_.alive(id)) return follow_own_move(p, id);
+    if (op.op == Op::Create && owner_of(id) == p.device && s_.alive(id)) return anchor_chain(p, s_.parent(id));
     if (lo.author.device == p.device || (op.op != Op::Destroy && owner_of(id) == p.device)) return;
     switch (op.op) {
     case Op::Create:

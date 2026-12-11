@@ -960,6 +960,26 @@ TEST_CASE("faults: a returning iPad's catch-up carries what changed in the first
     CHECK(!rig.ip(0).alive(gone));
 }
 
+TEST_CASE("visibility: an element hidden while an iPad was away, which it made its own element under, still goes from it when deleted") {
+    Rig rig(1);
+    Id h = rig.node->create();
+    rig.node->set(h, ss::Note{1, 1});
+    rig.run(6);
+    REQUIRE(rig.ip(0).alive(h));
+    rig.cl(0).disconnect();
+    rig.node->set(h, Audience{sorted_list(*rig.node, {rig.viewer(0).v}), AudienceMode::Except});
+    Id mine = rig.ip(0).create(h);
+    rig.ip(0).set(mine, ss::Note{2, 2});
+    rig.run(4);
+    rig.connect(0);
+    rig.run(20);
+    REQUIRE(rig.node->alive(mine));
+    REQUIRE(rig.ip(0).alive(h));
+    rig.node->destroy(h);
+    rig.run(20);
+    CHECK(!rig.ip(0).alive(h));
+}
+
 TEST_CASE("visibility: a hidden element kept as the placement of an iPad's own element goes once that element moves out from under it") {
     Rig rig(1);
     Id a = rig.node->create();
