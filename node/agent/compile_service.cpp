@@ -11,8 +11,7 @@ namespace dv::agent {
 
 namespace {
 
-// Compiles one snippet; its structs' layouts and the behaviors it registered are kept only if it compiled, the layouts
-// first, so the event types its observers hear are described, and a behavior that runs finds them.
+// Compiles a snippet, keeping its layouts first and its behaviors only if it compiled.
 Compiled compile_registering(Engine& engine, std::string_view source, Registered& registered) {
     Behaviors::Scope registering(source);
     Compiled c = engine.compile(source);

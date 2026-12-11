@@ -9,8 +9,7 @@ using namespace dv::render;
 
 namespace {
 
-// What the shader does with a board point (davinci.slang: from_camera, clip_position), then the rasterizer's
-// clip-to-pixel step, for a device whose clip y points down or up.
+// What the shader and rasterizer do to a board point, for clip y pointing down or up.
 Vec2 pixel_through_clip(const ViewData& v, Vec3d board, uint32_t width, uint32_t height, bool clip_y_down) {
     Split p = split(board);
     double off_x = double(p.hi.x - v.camera_hi.x) + double(p.lo.x - v.camera_lo.x);

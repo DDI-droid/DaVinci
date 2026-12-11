@@ -44,8 +44,7 @@ public:
     bool has(Hash128 h);
     // The payload, its bases joined on and its hash checked.
     bool get(Hash128 h, std::vector<std::byte>& out);
-    // Appends h, as its bytes past base_len when base (a prefix of it) is in the same pack; buffered, written by sync()
-    // or once the buffer fills, and durable after sync().
+    // Appends h (only its bytes past base_len when base is its prefix in this pack); buffered, durable after sync().
     bool append(Hash128 h, std::span<const std::byte> data, Hash128 base = {}, size_t base_len = 0);
     // Makes every appended record durable, then seals the pack being written once it is full.
     bool sync();

@@ -24,8 +24,7 @@ struct CliLimits {
     size_t node_fds = 256;
 };
 
-// As Redis does at start: raises this process's soft limit on open descriptors to the hard limit, then returns how many
-// clients fit beside the descriptors open now and the node's own; fewer than asked, with the reason in `why`.
+// As Redis does: raises the soft fd limit to the hard one and returns how many clients fit, with why if fewer.
 size_t fit_clients(const CliLimits& limits, std::string* why);
 
 // The node's end of the Clang CLI: a Unix socket per board, in the main process so it outlasts any agent process.

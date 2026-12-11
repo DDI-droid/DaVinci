@@ -95,12 +95,10 @@ Id begin(World& w, const Brush& brush, const Pen& pen = {}, const Placement& at 
 void add(World& w, Id stroke, std::span<const Sample> samples);
 void end(World& w, Id stroke);
 
-// A partial erase in the stroke's own space: reshaped from its pen samples into the pieces outside the capsule
-// around from..to, the first keeping its element, or destroyed when nothing is left; false while not finished or its samples are not here.
+// Erases the capsule from..to in the stroke's space, keeping the pieces outside; false while unfinished.
 bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius);
 
-// A late settled pen value for sample `index` of a stroke being drawn here, its position and time unchanged:
-// the unsettled end is reshaped from it; false once the sample is sealed, since sealed ink is final.
+// A late settled pen value for an unsealed sample of a stroke drawn here; false once it is sealed.
 bool settle_sample(World& w, Id stroke, uint32_t index, float pressure, float altitude, float azimuth, float roll);
 
 // The outline to draw: the newest outline payload held, then the unsettled end while drawn. Never reshapes.

@@ -6,9 +6,7 @@
 
 #include "davinci/world.hpp"
 
-// What agent code did in a turn that only the main process may apply (the doc's commands, as Bevy's Commands and flecs's
-// deferred mode): payloads first, so each exists before anything names it, then the store's structural changes in the
-// order code made them, then the writes and events routed to owners.
+// What only the main process may apply from a turn: payloads, then structural changes, then routed writes and events.
 namespace dv::agent {
 
 enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Move, Event };
@@ -28,8 +26,7 @@ private:
     std::vector<std::vector<std::byte>> payloads_;
 };
 
-// The main process's side: each command is a write of the board's own world, so Access applies and a write to another
-// device's element goes to its owner. Nothing the agent process sent is trusted: what does not fit the board is refused.
+// The main side: each command is a write of the board's world under Access; what does not fit is refused.
 struct CommandsApplied {
     size_t applied = 0, refused = 0;
     // The first command that could not be read stops the rest.
@@ -37,8 +34,7 @@ struct CommandsApplied {
 };
 CommandsApplied apply_commands(World& board, std::span<const std::byte> commands);
 
-// The board's type for a layout agent code sent: the one it has already, or a new one, or a new version of one of agent
-// code's own; kNoType for an unsound layout or a new layout for one of the board's own types.
+// The board's type for a layout agent code sent; kNoType if unsound or a new layout for a board type.
 TypeId register_agent_type(World& board, const TypeDesc& d);
 
 } // namespace dv::agent

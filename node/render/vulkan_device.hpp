@@ -16,8 +16,7 @@ struct VulkanOptions {
     std::string device_name;
 };
 
-// GPU time from the end of the previous recorded step to the end of this one: a pipeline's call, named by its entry
-// points, or a copy or fill.
+// GPU time from the previous step's end to this one's: a pipeline call by its entry points, or a copy or fill.
 struct StepTime {
     std::string step;
     double ms = 0;
@@ -40,10 +39,11 @@ public:
     bool validating() const;
     uint32_t validation_errors() const;
     std::string first_validation_error() const;
-    // With timing on, recordings from the next one on put a GPU timestamp after each step, which can stop steps
-    // overlapping; off by default. Whether the queue has timestamps; the last submit's steps in record order, or none.
+    // Timestamps after each step from the next recording on; off by default, and may stop steps overlapping.
     void set_timing(bool on);
+    // Whether the queue has timestamps.
     bool can_time() const;
+    // The last submit's step times in record order, or none.
     std::vector<StepTime> step_times() const;
     // The last timed submit's shader invocations, where the device counts pipeline statistics.
     std::optional<Invocations> invocations() const;

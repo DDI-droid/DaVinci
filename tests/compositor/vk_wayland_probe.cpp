@@ -1,5 +1,4 @@
-// A Vulkan app under the compositor: shows one toplevel, presents frames of one colour to it through Vulkan's Wayland
-// surface, then exits 0. Arguments: frames, milliseconds between them, the colour as RRGGBB.
+// A Vulkan app under the compositor: presents frames of one colour, then exits 0. Args: frames, ms, RRGGBB.
 #include <wayland-client.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_wayland.h>

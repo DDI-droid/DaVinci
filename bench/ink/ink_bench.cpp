@@ -1,9 +1,4 @@
-// Ink experiments.
-// (a) Pen sample encodings: bytes per sample, reconstruction error, encode and decode speed.
-// (b) Carriers for a stroke being drawn: bytes on the wire per second of drawing, elements created, node journal bytes.
-// (c) The built ink: its codec, and live strokes through a real node and two iPads on counted links.
-//   bench_ink [--strokes file] [--synthetic 20000] [--speed] [--live 3000]
-// A strokes file holds one stroke per line: size duration_ms n x y pressure ... (samples evenly spaced in time).
+// Ink experiments: encodings, live carriers, the built ink. --strokes file lines: size duration_ms n then x y pressure...
 #include <unistd.h>
 
 #include <algorithm>

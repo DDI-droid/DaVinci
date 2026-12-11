@@ -27,8 +27,7 @@ namespace {
 constexpr const char* kCompileMs = "10000";
 constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
 
-// davinci-node on a board directory, as the user runs it, with the real agent process; under a shell's hard limit on
-// open files when `open_files` is given.
+// davinci-node on a board directory with the real agent process, under a hard open-files limit if given.
 struct Node {
     pid_t pid = 0;
     Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {},

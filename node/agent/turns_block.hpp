@@ -13,8 +13,7 @@ struct alignas(64) TurnSignal {
     std::atomic<uint32_t> sleepers{0};
 };
 
-// The memory both processes map. The main process writes the settings once; afterwards it reads only the answer
-// fields, the markers and the signals, and checks them.
+// The memory both processes map; after setup the main process only reads answers, markers and signals.
 struct Turns::Block {
     static constexpr uint64_t kMagic = 0x32534E5255545644ull;
     static constexpr size_t kLine = 64;

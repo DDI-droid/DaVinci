@@ -1,6 +1,4 @@
-// Both stores in one process: every workload runs on both within the same frame, in alternating order, so they share
-// memory and CPU conditions. On a noisy machine this is the comparison to trust. Prints each store's p50 and the median
-// of the per-frame ratios (v1 / prototype).
+// Both stores in one process, alternating per frame; prints each p50 and the median v1/prototype ratio.
 #include <map>
 
 #include "prototype/adapter.hpp"

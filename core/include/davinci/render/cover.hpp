@@ -5,8 +5,7 @@
 
 #include "davinci/render/atlas.hpp"
 
-// What the GPU scene needs to draw an hb-gpu shape tightly, worked out once from its encoded blob: for each of the
-// blob's horizontal bands, the x range any pixel with coverage can lie in, so an item draws a quad per band.
+// Per band of an hb-gpu blob, the x range pixels with coverage can lie in, so an item draws a quad per band.
 namespace dv::render {
 
 // hb-gpu's most bands each way (the Slug paper's cap).
@@ -16,8 +15,7 @@ constexpr uint32_t kCoverTexels = kMaxBands / 2;
 
 struct Cover {
     uint32_t hbands = 0;
-    // Per horizontal band, in hb-gpu's 16-bit units: the least and greatest x of the curves in it and its two
-    // neighbours, so pixels a curve's antialiasing reaches from the next band are kept; lo > hi when there are none.
+    // Per band, in hb-gpu units, the x range of its curves and its neighbours'; lo > hi when there are none.
     std::array<std::array<int16_t, 2>, kMaxBands> strips{};
 };
 

@@ -13,8 +13,7 @@ constexpr int kOffsetBias = 32768;
 constexpr uint32_t kHeaderTexels = 2;
 constexpr int16_t kNoX = std::numeric_limits<int16_t>::max(), kNoXEnd = std::numeric_limits<int16_t>::min();
 
-// Band h's curves as hb-gpu's shader reaches them, its list then each curve's two texels, widen `out` to the least and
-// greatest x of their control points; false when the blob is not what hb-gpu writes.
+// Widens `out` to band h's control-point x range as hb-gpu reads it; false when the blob is not hb-gpu's.
 bool band_range(std::span<const Texel> blob, uint32_t h, std::array<int16_t, 2>& out) {
     auto fits = [&](int at, int n) { return at >= 0 && size_t(at) + size_t(n) <= blob.size(); };
     const Texel& b = blob[kHeaderTexels + h];

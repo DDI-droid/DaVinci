@@ -190,8 +190,7 @@ struct Sim {
         }
     }
 
-    // Which write of each of device's elements a world holds now.
-    // Known limit of the crash rule: an owner's delete its crash undid races writes made since; such elements are not followed.
+    // Which write of each device element a world holds; deletes a crash undid are not followed (known limit).
     void forget_rewound_deletes(World& w) {
         for (uint64_t v : owner_deleted)
             if (Id(v).device() == w.device() && w.alive(Id(v))) {

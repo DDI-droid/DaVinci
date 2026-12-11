@@ -10,8 +10,7 @@
 
 namespace dv::agent {
 
-// A board's agent code on the node: its agent process, the session it keeps in the world, the systems and observers
-// agent code runs in the board's steps, and the Clang CLI's socket.
+// A board's agent code on the node: its process, session, systems, observers and the Clang CLI's socket.
 class BoardAgent {
 public:
     // Starts the agent process with the board's saved session; null with the reason when the CLI socket fails.

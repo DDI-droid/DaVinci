@@ -192,8 +192,7 @@ struct VulkanDevice::Impl {
     std::atomic<uint32_t> errors{0};
     mutable std::mutex error_mu;
     std::string first_error;
-    // Step timing: the queue's valid timestamp bits and nanoseconds per tick, whether the next recording and this one
-    // are timed, the step each timestamp ends, and the last submit's step times.
+    // Step timing: valid timestamp bits, ns per tick, whether recordings are timed, and the last submit's times.
     uint32_t timestamp_bits = 0;
     double tick_ns = 0;
     bool time_next = false, timing = false;

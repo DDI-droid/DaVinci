@@ -1,5 +1,4 @@
-// DaVinci's Vulkan hook layer: captures each presented image for the node (see capture.hpp), and otherwise passes
-// every call through. Dispatch follows the loader's layer interface, version 2.
+// DaVinci's Vulkan hook layer: captures presented images (capture.hpp) and passes every call through.
 #include <algorithm>
 #include <cstring>
 #include <memory>

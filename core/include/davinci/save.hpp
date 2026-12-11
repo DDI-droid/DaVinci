@@ -24,8 +24,7 @@ struct Config {
     uint64_t sync_every = 60;
     // A journal this large is closed with a snapshot sooner than snapshot_every; 0 never.
     uint64_t snapshot_bytes = uint64_t(256) << 20;
-    // Steps between saves of a component's values while the node keeps changing them, by component name; a value is
-    // saved in the step after it settles, and a clean stop saves the rest. Components not named are saved every step.
+    // Steps between saves of a node-changed component's values, by name; a clean stop saves what is held.
     std::unordered_map<std::string, uint64_t> save_every;
     // How payloads are packed on disk.
     PackConfig packs;

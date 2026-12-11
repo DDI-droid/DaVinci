@@ -25,8 +25,7 @@ struct AppStatus {
     int signal = 0;
 };
 
-// The channels the node handed the compositor for its app (such as the Vulkan hook's): every inherited fd past
-// stdio but the display channel. Taken before anything else opens fds; kept from the compositor's other children.
+// Every inherited fd past stdio but the display channel, taken before anything else opens fds.
 std::vector<int> take_app_channels();
 
 // One app's headless compositor: one output the app fills, its frames out to the node, the node's input in.

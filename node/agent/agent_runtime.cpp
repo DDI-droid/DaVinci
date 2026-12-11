@@ -53,8 +53,7 @@ void catch_faults(Turns& t) {
     for (int sig : kFaults) sigaction(sig, &sa, nullptr);
 }
 
-// The process goes when the main process does, whichever of its threads started this one (PR_SET_PDEATHSIG follows
-// that thread). The descriptor is taken before the parent is checked, so it can only be the real parent's.
+// The process ends with the main process, whichever thread started it; the pidfd is taken before the check.
 void watch_parent(pid_t parent) {
     int fd = int(syscall(SYS_pidfd_open, parent, 0));
     if (fd < 0 || getppid() != parent) quit("the main process is gone");

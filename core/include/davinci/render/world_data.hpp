@@ -5,8 +5,7 @@
 // The values a render description binds from the world, laid out as shaders/davinci.slang declares them.
 namespace dv::render {
 
-// What one viewer sees: the board point at the screen centre, screen points per board unit, the screen in points,
-// and pixels per point. Board y points down, as screen y does.
+// One viewer's view: centre board point, points per board unit, screen in points, pixels per point; y down.
 struct ViewParams {
     Vec3d camera;
     float zoom = 1;

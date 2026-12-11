@@ -41,8 +41,7 @@ std::optional<Invocations> invocations();
 
 // Whether this run draws scenes: it has a device and the test shaders.
 bool draws_scenes();
-// Test shader `name` from shaders/test, its record and code put into w. Vulkan compiles it here; Metal takes what the
-// lavapipe run compiled, as the iPad takes its shaders from the node.
+// Test shader `name` put into w: Vulkan compiles it here; Metal takes lavapipe's, as the iPad takes the node's.
 dv::Hash128 shader(dv::World& w, const std::string& name);
 // The library's shader `name` from shaders, the same way: the node compiles it, the Metal run takes lavapipe's.
 dv::Hash128 library_shader(dv::World& w, const std::string& name);

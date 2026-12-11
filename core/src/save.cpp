@@ -261,8 +261,7 @@ template <class F> bool read_refs(const std::string& source, F&& add) {
     return true;
 }
 
-// A snapshot or journal goes with its list.
-// Beside a journal's list, every kIndexEvery-th record's step and where it starts, so history seeks to a step.
+// Beside a journal's list, every kIndexEvery-th record's step and offset, so history seeks to a step.
 constexpr uint32_t kStepsMagic = 0x58495644;
 constexpr uint64_t kIndexEvery = 64;
 constexpr size_t kStepEntry = 2 * sizeof(uint64_t);

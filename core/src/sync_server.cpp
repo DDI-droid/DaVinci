@@ -1597,8 +1597,7 @@ void Server::record_acks(Peer& p, uint64_t label) {
     p.out.end();
 }
 
-// Only node code moves; a move lists its elements and a device to go to. It is held whole and starts once no earlier
-// move holds any of its elements.
+// Only node code moves; a move is held whole and starts once no earlier move holds any of its elements.
 void Server::on_move(const Incoming& q) {
     std::vector<Id> ids = listed_ids(q.data, q.size);
     if (q.requester != kNodeDevice || ids.empty() || !valid_move_body(q.data, q.size) || !known_device(q.device))
@@ -1681,8 +1680,7 @@ void Server::advance_moves() {
     for (Id e : started) advance_move(e);
 }
 
-// An old owner hands its elements over, or the node's copy at its last acknowledged write stands in once it is away,
-// the deadline passed or the move switches now, and what it sent is on disk. It completes once no old owner holds any.
+// Each old owner hands over, or the node's copy stands in once it is away, late or switching now; then it completes.
 void Server::advance_move(Id e) {
     auto it = handoffs_.find(e.v);
     const PendingRequest* pr = pending(e);
