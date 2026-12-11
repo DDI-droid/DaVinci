@@ -340,6 +340,8 @@ public:
     template <class E, class F> void on(const std::string& name, F&& fn, Author author = {}) {
         on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, name});
     }
+    // A named observer of events of type t, for code that knows the type only by its number (the board's agent code).
+    void on_raw(TypeId t, std::string name, ObserverFn fn, Author author = {}) { on_event_[t].push_back({std::move(fn), author, std::move(name)}); }
     void remove_observer(const std::string& name);
     bool has_observer(const std::string& name) const;
     template <class E> void emit(Id id, const E& e) { emit_raw(type<E>(), id, &e, sizeof(E)); }
@@ -361,6 +363,9 @@ public:
     void emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step);
     // The step the event an observer hears is tagged with, as Croquet's now() is; elsewhere the board step.
     uint64_t event_step() const { return event_step_ == kNoEventStep ? board_step() : event_step_; }
+    static constexpr uint64_t kNoEventStep = ~uint64_t(0);
+    // What event_step() names while code outside dispatch delivers one event (the board's agent process); kNoEventStep clears it.
+    void set_event_step(uint64_t step) { event_step_ = step; }
 
     using PublishFn = std::function<void(World&, std::span<const Change>, std::span<const LoggedOp>)>;
     using HookFn = std::function<void(World&)>;
@@ -371,6 +376,12 @@ public:
     }
     uint64_t on_step_begin(HookFn fn) {
         step_begin_.push_back({++next_hook_, std::move(fn)});
+        return next_hook_;
+    }
+    // Once per round of observers, after the round's observers ran and before its changes are collected, so what a hook
+    // changes or emits is heard in the next round (the board's agent process: one turn per round).
+    uint64_t on_observer_round(HookFn fn) {
+        observer_round_.push_back({++next_hook_, std::move(fn)});
         return next_hook_;
     }
     void remove_hook(uint64_t id);
@@ -423,7 +434,6 @@ private:
         Id id;
         uint64_t step;
     };
-    static constexpr uint64_t kNoEventStep = ~uint64_t(0);
 
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
@@ -482,7 +492,7 @@ private:
     std::vector<LoggedOp> ops_, published_ops_;
     size_t seen_changes_ = 0, seen_ops_ = 0;
     std::vector<std::pair<uint64_t, PublishFn>> publish_;
-    std::vector<std::pair<uint64_t, HookFn>> step_begin_;
+    std::vector<std::pair<uint64_t, HookFn>> step_begin_, observer_round_;
     uint64_t next_hook_ = 0;
     int iterating_ = 0;
     bool follows_registry_ = false;

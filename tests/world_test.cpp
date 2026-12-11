@@ -359,3 +359,69 @@ INDEX_CASE("query: a query that writes visits only this device's elements; reads
         CHECK(changed.count(ids[i].v) == size_t(mine(i)));
     }
 }
+
+TEST_CASE("observer rounds: a round hook runs once a round, after its observers and before its changes are collected") {
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    w->set(e, t::Pos{0, 0});
+    w->step();
+    std::vector<std::string> order;
+    w->on<t::Hit>([&](World&, Id, const t::Hit& h) { order.push_back("hit " + std::to_string(int(h.force))); });
+    w->on_set<t::Pos>([&](World&, Id, const t::Pos& p) { order.push_back("pos " + std::to_string(int(p.x))); });
+    int rounds = 0;
+    uint64_t hook = w->on_observer_round([&](World& world) {
+        order.push_back("round");
+        // What the hook changes and emits is heard in the next round.
+        if (++rounds == 1) {
+            world.write<t::Pos>(e)->x = 5;
+            world.emit(e, t::Hit{2});
+        }
+    });
+    w->emit(e, t::Hit{1});
+    w->step();
+    CHECK(order == std::vector<std::string>{"hit 1", "round", "pos 5", "hit 2", "round"});
+
+    w->remove_hook(hook);
+    order.clear();
+    w->emit(e, t::Hit{3});
+    w->step();
+    CHECK(order == std::vector<std::string>{"hit 3"});
+    CHECK(rounds == 2);
+}
+
+TEST_CASE("observer rounds: a round hook alone still gets its rounds") {
+    auto w = test_world(0, size_t(1) << 30);
+    int rounds = 0;
+    w->on_observer_round([&](World&) { ++rounds; });
+    w->step();
+    CHECK(rounds == 1);
+}
+
+TEST_CASE("observer rounds: set_event_step is what event_step() reads while code outside dispatch delivers an event") {
+    auto w = test_world(0, size_t(1) << 30);
+    w->step();
+    w->step();
+    CHECK(w->event_step() == w->board_step());
+    w->set_event_step(1);
+    CHECK(w->event_step() == 1);
+    w->set_event_step(World::kNoEventStep);
+    CHECK(w->event_step() == w->board_step());
+}
+
+TEST_CASE("observer rounds: an observer registered by type number hears its type's events and goes by name") {
+    auto w = test_world(0, size_t(1) << 30);
+    Id e = w->create();
+    std::vector<float> heard;
+    w->on_raw(w->type<t::Hit>(), "raw hits", [&](World&, Id id, const void* d) {
+        if (id == e) heard.push_back(static_cast<const t::Hit*>(d)->force);
+    });
+    CHECK(w->has_observer("raw hits"));
+    w->emit(e, t::Hit{4});
+    w->step();
+    CHECK(heard == std::vector<float>{4});
+    w->remove_observer("raw hits");
+    CHECK_FALSE(w->has_observer("raw hits"));
+    w->emit(e, t::Hit{5});
+    w->step();
+    CHECK(heard == std::vector<float>{4});
+}
