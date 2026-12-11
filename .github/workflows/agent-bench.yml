@@ -24,7 +24,11 @@ jobs:
           uname -a
           lscpu | head -20
       - name: Toolchain
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+        run: |
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -print
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
       - name: Build
