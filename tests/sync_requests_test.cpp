@@ -469,7 +469,15 @@ TEST_CASE("moves: only node code moves an element, never an iPad; a move between
     rig.node->on<HandoverMissed>([&](World&, Id, const HandoverMissed&) { ++missed; });
     rig.ip(0).set(e, rq::Note{2, 1});
     REQUIRE(rig.node->move(e, rig.cl(1).device()));
-    rig.run(10);
+    std::string trace;
+    for (int i = 0; i < 10; ++i) {
+        rig.run(1);
+        trace += "step " + std::to_string(i) + ": node " + std::to_string(rig.node->get<rq::Note>(e)->size) + " owner " +
+                 std::to_string(authority_of(*rig.node, e).device) + " | pad0 " + std::to_string(rig.ip(0).get<rq::Note>(e)->size) +
+                 " owner " + std::to_string(authority_of(rig.ip(0), e).device) + " | pad1 " +
+                 std::to_string(rig.ip(1).get<rq::Note>(e)->size) + " owner " + std::to_string(authority_of(rig.ip(1), e).device) + "\n";
+    }
+    INFO(trace);
     CHECK(missed == 0);
     CHECK(rig.cl(1).owns(e));
     CHECK(!rig.cl(0).owns(e));
