@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <unordered_map>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
@@ -10,6 +11,7 @@
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/render/gpu_scene.hpp"
+#include "davinci/render/renderer.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
@@ -105,6 +107,69 @@ std::vector<Id> records_written(GpuScene& s) {
     return out;
 }
 
+struct AllocationDevice : Device {
+    DeviceHandle next_handle = 1;
+    uint32_t fail_next_buffer_allocations = 0;
+    bool invalid_buffer_write = false;
+    std::vector<DeviceHandle> created_buffers;
+    std::vector<uint64_t> failed_buffer_sizes;
+    std::unordered_map<DeviceHandle, std::vector<std::byte>> buffers;
+
+    uint32_t features() const override { return kAllFeatures; }
+    Limits limits() const override {
+        Limits out;
+        out.texture_size = 16384;
+        out.buffer_bytes = uint64_t(1) << 30;
+        out.uniform_range = uint64_t(1) << 30;
+        out.storage_range = uint64_t(1) << 30;
+        out.dispatch[0] = out.dispatch[1] = out.dispatch[2] = 65535;
+        return out;
+    }
+    Code code() const override { return Code::Spirv; }
+    bool clip_y_down() const override { return true; }
+    uint64_t binding_alignment() const override { return 16; }
+    DeviceHandle create_buffer(const BufferInfo& info) override {
+        if (fail_next_buffer_allocations) {
+            --fail_next_buffer_allocations;
+            failed_buffer_sizes.push_back(info.bytes);
+            return kNoHandle;
+        }
+        DeviceHandle handle = next_handle++;
+        buffers.emplace(handle, std::vector<std::byte>(size_t(info.bytes)));
+        created_buffers.push_back(handle);
+        return handle;
+    }
+    DeviceHandle create_texture(const TextureInfo&) override { return next_handle++; }
+    DeviceHandle create_sampler(const SamplerInfo&) override { return next_handle++; }
+    DeviceHandle create_pipeline(const PipelineInfo&, std::string*) override { return next_handle++; }
+    void destroy(DeviceHandle handle) override { buffers.erase(handle); }
+    void write_buffer(DeviceHandle handle, uint64_t offset, std::span<const std::byte> bytes) override {
+        auto it = buffers.find(handle);
+        if (it == buffers.end() || offset > it->second.size() || bytes.size() > it->second.size() - size_t(offset)) {
+            invalid_buffer_write = true;
+            return;
+        }
+        std::copy(bytes.begin(), bytes.end(), it->second.begin() + std::vector<std::byte>::difference_type(offset));
+    }
+    void zero_buffer(DeviceHandle handle) override {
+        auto it = buffers.find(handle);
+        if (it != buffers.end()) std::fill(it->second.begin(), it->second.end(), std::byte{});
+    }
+    void write_texture(DeviceHandle, std::span<const std::byte>) override {}
+    void begin_render_pass(const RenderPassInfo&) override {}
+    void end_render_pass() override {}
+    void execute(const Call&) override {}
+    bool submit(std::string*) override { return true; }
+    bool read_texture(DeviceHandle, std::vector<std::byte>&) override { return false; }
+    bool read_buffer(DeviceHandle handle, uint64_t offset, uint64_t size, std::vector<std::byte>& out) override {
+        auto it = buffers.find(handle);
+        if (it == buffers.end() || offset > it->second.size() || size > it->second.size() - size_t(offset)) return false;
+        auto first = it->second.begin() + std::vector<std::byte>::difference_type(offset);
+        out.assign(first, first + std::vector<std::byte>::difference_type(size));
+        return true;
+    }
+};
+
 } // namespace
 
 TEST_CASE("render scene: strokes and text become items in draw order, each element's items together") {
@@ -194,6 +259,62 @@ TEST_CASE("render scene: moving an element rewrites only its record, in the step
     CHECK(s.size() == 1);
     CHECK(s.order().size() == 1);
     CHECK(element_at(s, 0) == moved);
+}
+
+TEST_CASE("renderer keeps changed order after an earlier scene buffer allocation fails") {
+    Fixture b;
+    Id first = b.stroke(0);
+    b.w->step();
+
+    AllocationDevice device;
+    DeviceHandle target = device.create_texture({64, 64, kWorkingFormat, kUseAttachment});
+    Renderer renderer(*b.w, device, b.lib.order());
+    Description scene;
+    scene.scope = Scope::Instances;
+    scene.query = renderer.scene().kinds();
+    REQUIRE(validate(scene).empty());
+    renderer.set_scene(put(*b.w, scene));
+
+    ViewParams view{{20, 0, 0}, 1, {64, 64}, 1};
+    RenderResult initial = renderer.render(view, target, 64, 64);
+    REQUIRE(initial.refused.empty());
+    REQUIRE(initial.scene_items == 1);
+    REQUIRE(renderer.scene().items().size() == 1);
+    REQUIRE(renderer.scene().order().size() == 1);
+    REQUIRE(device.created_buffers.size() >= 4);
+
+    DeviceHandle order_buffer = device.created_buffers[2];
+    size_t item_capacity = device.buffers.at(device.created_buffers[0]).size();
+    size_t order_capacity = device.buffers.at(order_buffer).size();
+    size_t target_items = item_capacity / sizeof(Item) + 1;
+    REQUIRE(target_items > renderer.scene().items().size());
+    REQUIRE(target_items * sizeof(uint32_t) <= order_capacity);
+
+    Placement raised = *b.w->get<Placement>(first);
+    raised.layer = 1;
+    b.w->set(first, raised);
+    for (size_t i = renderer.scene().items().size(); i < target_items; ++i) b.stroke(float(10 * (i + 1)));
+    b.w->step();
+
+    device.fail_next_buffer_allocations = 1;
+    RenderResult failed = renderer.render(view, target, 64, 64);
+    REQUIRE(failed.refused.size() == 1);
+    CHECK(failed.refused.front().reason.find("could not hold the scene's items") != std::string::npos);
+    REQUIRE(device.failed_buffer_sizes.size() == 1);
+    CHECK(device.failed_buffer_sizes.front() > item_capacity);
+    REQUIRE(renderer.scene().order().size() == target_items);
+    CHECK(element_at(renderer.scene(), 0) != first);
+    CHECK(element_at(renderer.scene(), renderer.scene().order().size() - 1) == first);
+
+    RenderResult recovered = renderer.render(view, target, 64, 64);
+    CHECK(recovered.refused.empty());
+    CHECK(recovered.scene_items == renderer.scene().order().size());
+    CHECK_FALSE(device.invalid_buffer_write);
+    auto expected = std::as_bytes(std::span(renderer.scene().order()));
+    const auto& uploaded = device.buffers.at(order_buffer);
+    REQUIRE(expected.size() <= uploaded.size());
+    CHECK(std::equal(expected.begin(), expected.end(), uploaded.begin()));
+    device.destroy(target);
 }
 
 TEST_CASE("render scene: elements another method draws are left out") {
