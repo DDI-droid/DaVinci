@@ -2,18 +2,13 @@
 #include <doctest/doctest.h>
 
 #include <fcntl.h>
-#include <linux/dma-buf.h>
 #include <poll.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <limits>
 #include <string>
 #include <variant>
@@ -21,6 +16,7 @@
 
 #include "davinci/process/hook.hpp"
 #include "rig.hpp"
+#include "vk_frames.hpp"
 
 using namespace dv::process;
 using namespace dv::process::test;
@@ -138,25 +134,11 @@ constexpr const char* kNoWaitMs = "0";
 constexpr const char* kColour = "336699";
 constexpr const char* kSecondColour = "cc8844";
 constexpr uint32_t kWidth = 64, kHeight = 48;
-constexpr uint64_t kLinear = 0; // DRM_FORMAT_MOD_LINEAR
 // lavapipe compiles its shaders at start, and slower under the sanitizers.
 constexpr std::chrono::seconds kTreeTime{60};
 
-struct Pixel {
-    uint8_t b, g, r;
-    bool operator==(const Pixel&) const = default;
-};
 constexpr Pixel kExpected{0x99, 0x66, 0x33};
 constexpr Pixel kSecondExpected{0x44, 0x88, 0xcc};
-
-// A device that can export dmabufs: lavapipe through udmabuf, or a GPU's render node.
-// CI sets DV_REQUIRE_VKHOOK, so there one missing fails instead of skipping.
-bool can_export() {
-    if (::access("/dev/udmabuf", R_OK | W_OK) == 0 || std::filesystem::exists("/dev/dri/renderD128")) return true;
-    REQUIRE_FALSE(std::getenv("DV_REQUIRE_VKHOOK"));
-    MESSAGE("no /dev/udmabuf or render node: Vulkan hook tests skipped");
-    return false;
-}
 
 LaunchSpec vk_app(Rig& r, std::vector<std::string> args, const char* log) {
     LaunchSpec s;
@@ -166,23 +148,6 @@ LaunchSpec vk_app(Rig& r, std::vector<std::string> args, const char* log) {
     s.env = {"ASAN_OPTIONS=detect_leaks=0"};
     hook::add(s, DV_VKHOOK_MANIFEST);
     return s;
-}
-
-// The first pixel of a frame, read from its dmabuf as the CPU sees it.
-Pixel first_pixel(const display::ReceivedFrame& f) {
-    REQUIRE(f.frame.modifier == kLinear);
-    size_t size = f.frame.offsets[0] + size_t(f.frame.strides[0]) * f.frame.height;
-    int fd = f.fds[0].get();
-    void* map = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
-    REQUIRE(map != MAP_FAILED);
-    dma_buf_sync sync{DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
-    ::ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
-    const auto* p = static_cast<const uint8_t*>(map) + f.frame.offsets[0];
-    Pixel pixel{p[0], p[1], p[2]};
-    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-    ::ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
-    ::munmap(map, size);
-    return pixel;
 }
 
 struct Received {

@@ -1,7 +1,13 @@
 # The compositor launched by the supervisor, with a small Wayland app; run like the process tests.
 set(protocol_dir ${CMAKE_CURRENT_BINARY_DIR}/protocols)
+
+# xdg-shell, which every test app needs for its toplevel.
+dv_wayland_protocol(xdg_shell_code client ${DV_WAYLAND_PROTOCOLS}/stable/xdg-shell/xdg-shell.xml ${protocol_dir})
+add_library(dv_test_xdg_shell STATIC ${xdg_shell_code})
+target_include_directories(dv_test_xdg_shell SYSTEM PUBLIC ${protocol_dir})
+target_link_libraries(dv_test_xdg_shell PUBLIC dv_wayland_client)
+
 set(client_protocols
-  stable/xdg-shell/xdg-shell.xml
   stable/tablet/tablet-v2.xml
   staging/cursor-shape/cursor-shape-v1.xml
   unstable/pointer-constraints/pointer-constraints-unstable-v1.xml
@@ -13,8 +19,7 @@ foreach(xml ${client_protocols})
   list(APPEND client_protocol_code ${generated})
 endforeach()
 add_executable(dv_test_wayland_client client.cpp ${client_protocol_code})
-target_include_directories(dv_test_wayland_client PRIVATE ${protocol_dir})
-target_link_libraries(dv_test_wayland_client PRIVATE dv_wayland_client)
+target_link_libraries(dv_test_wayland_client PRIVATE dv_test_xdg_shell)
 
 # An X11 app, which runs through the compositor's Xwayland.
 add_executable(dv_test_x11_client x11_client.cpp)
@@ -28,3 +33,14 @@ target_compile_definitions(dv_compositor_tests PRIVATE
   DV_TEST_CLIENT="$<TARGET_FILE:dv_test_wayland_client>"
   DV_TEST_X11_CLIENT="$<TARGET_FILE:dv_test_x11_client>")
 add_dependencies(dv_compositor_tests davinci-compositor dv_test_wayland_client dv_test_x11_client davinci-launch)
+
+# A Vulkan app presenting through the compositor under the hook layer, where the node built the layer.
+if(TARGET VkLayer_davinci_hook)
+  find_package(Vulkan REQUIRED) # imported targets are seen only in the directory that found them
+  add_executable(dv_vk_wayland_probe vk_wayland_probe.cpp)
+  target_link_libraries(dv_vk_wayland_probe PRIVATE dv_test_xdg_shell Vulkan::Vulkan dv_warnings)
+  target_compile_definitions(dv_compositor_tests PRIVATE
+    DV_VK_WAYLAND_PROBE="$<TARGET_FILE:dv_vk_wayland_probe>"
+    DV_VKHOOK_MANIFEST="$<TARGET_FILE_DIR:VkLayer_davinci_hook>/VkLayer_davinci_hook.json")
+  add_dependencies(dv_compositor_tests dv_vk_wayland_probe VkLayer_davinci_hook)
+endif()

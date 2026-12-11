@@ -15,9 +15,12 @@
 #include <fstream>
 #include <functional>
 #include <sstream>
+#include <variant>
 #include <vector>
 
+#include "../process/vk_frames.hpp"
 #include "davinci/process/display.hpp"
+#include "davinci/process/hook.hpp"
 #include "davinci/process/supervisor.hpp"
 
 using namespace dv::process;
@@ -127,8 +130,9 @@ struct Rig {
     std::vector<display::PointerState> pointers;
     std::vector<display::TextInputState> texts;
 
+    // `extend` adds what the app needs beyond the display, such as its own channels or a Vulkan layer.
     explicit Rig(std::vector<std::string> app, std::vector<std::string> options = {}, const char* client = DV_TEST_CLIENT,
-                 std::vector<Channel> app_channels = {}) {
+                 const std::function<void(LaunchSpec&)>& extend = {}) {
         SupervisorSettings settings;
         settings.launcher = DV_PROCESS_LAUNCHER;
         std::string error;
@@ -143,7 +147,7 @@ struct Rig {
         s.argv.push_back(client);
         s.argv.insert(s.argv.end(), app.begin(), app.end());
         s.channels = {{display::kChannelName, display::kChannelEnv}};
-        s.channels.insert(s.channels.end(), app_channels.begin(), app_channels.end());
+        if (extend) extend(s);
         s.log = log.string();
         auto launched = sup->launch(s);
         REQUIRE_MESSAGE(launched.handle, launched.error);
@@ -529,7 +533,10 @@ TEST_CASE("compositor: the app inherits no fd beyond stdin, stdout and stderr") 
 }
 
 TEST_CASE("compositor: the app gets its own channels from the launch spec, such as the Vulkan hook's, never the display") {
-    Rig r({"fds", kColour}, {}, DV_TEST_CLIENT, {{"hook", "DV_TEST_HOOK_FD"}, {"more", "DV_TEST_MORE_FD"}});
+    Rig r({"fds", kColour}, {}, DV_TEST_CLIENT, [](LaunchSpec& s) {
+        s.channels.push_back({"hook", "DV_TEST_HOOK_FD"});
+        s.channels.push_back({"more", "DV_TEST_MORE_FD"});
+    });
     REQUIRE(r.until_printed("mapped 320x200"));
     std::string out = r.output();
     CHECK(out.find("fd 0\nfd 1\nfd 2\nfd 4\nfd 5\n") == 0);
@@ -602,3 +609,88 @@ TEST_CASE("compositor: a resize out of range is ignored and one in range changes
     CHECK(resized);
     CHECK(r.sup->state(r.h) == State::Running);
 }
+
+#if defined(DV_VK_WAYLAND_PROBE) && defined(DV_VKHOOK_MANIFEST)
+namespace {
+
+constexpr const char* kVulkanFrames = "90";
+constexpr const char* kVulkanFrameMs = "16";
+// lavapipe compiles its shaders at start.
+constexpr auto kVulkanWait = 60s;
+constexpr test::Pixel kCapturedColour{0x99, 0x66, 0x33}; // kColour as XR24 bytes
+
+struct Captured {
+    display::Frame frame;
+    test::Pixel pixel;
+};
+
+// The node's side of the hook in a tree under the compositor: each process's own connection, and what came on it.
+struct HookTap {
+    int channel;
+    std::vector<Fd> connections;
+    std::vector<Captured> frames;
+
+    // New connections are taken only while the tree runs: the supervisor closes the shared channel when it ends.
+    void pump(bool tree_running) {
+        while (tree_running) {
+            auto c = hook::accept(channel);
+            if (!c) break;
+            connections.push_back(std::move(*c));
+        }
+        for (Fd& c : connections) read(c);
+    }
+
+    void read(Fd& connection) {
+        std::string error;
+        while (connection) {
+            auto m = display::receive(connection.get(), &error);
+            if (!m) break;
+            auto* f = std::get_if<display::ReceivedFrame>(&*m);
+            REQUIRE(f);
+            frames.push_back({f->frame, test::first_pixel(*f)});
+            display::FrameDone done;
+            done.sequence = f->frame.sequence;
+            ::send(connection.get(), &done, sizeof(done), MSG_NOSIGNAL | MSG_DONTWAIT);
+        }
+        if (error.empty()) return;
+        CHECK(error == display::kClosed);
+        connection.reset();
+    }
+};
+
+} // namespace
+
+TEST_CASE("compositor: a Vulkan app presents through the compositor while the hook sends its frames on their own connection") {
+    if (!test::can_export()) return;
+    Rig r({kVulkanFrames, kVulkanFrameMs, kColour}, {}, DV_VK_WAYLAND_PROBE,
+          [](LaunchSpec& s) { hook::add(s, DV_VKHOOK_MANIFEST); });
+    HookTap tap{r.sup->channel(r.h, hook::kChannelName), {}, {}};
+    REQUIRE(tap.channel >= 0);
+    bool shown = false;
+    r.until([&] {
+        bool running = r.ended() == nullptr;
+        tap.pump(running);
+        for (const auto& f : r.frames) shown = shown || (centre_pixel(f) & kColourMask) == kColourValue;
+        r.frames.clear();
+        return !running;
+    }, kVulkanWait);
+    INFO(r.output());
+    REQUIRE(r.ended());
+    CHECK(r.ended()->status == ExitStatus{});
+    CHECK(r.printed("presenting 320x200"));
+    tap.pump(false); // what was still on the connections when the tree ended
+
+    CHECK(shown);
+    CHECK(tap.connections.size() == 1);
+    CHECK(tap.frames.size() > display::kMaxFramesInFlight);
+    uint64_t last = 0;
+    for (const Captured& got : tap.frames) {
+        CHECK(got.frame.width == uint32_t(kWidth));
+        CHECK(got.frame.height == uint32_t(kHeight));
+        CHECK(got.frame.format == display::fourcc('X', 'R', '2', '4'));
+        CHECK(got.pixel == kCapturedColour);
+        CHECK(got.frame.sequence > last);
+        last = got.frame.sequence;
+    }
+}
+#endif
