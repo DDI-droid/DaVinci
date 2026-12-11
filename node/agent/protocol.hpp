@@ -116,9 +116,11 @@ struct CompileResult {
     std::vector<SystemEntry> systems;
 };
 
-// The answer of a kRunSystem turn: why the system did not run through, empty when it did.
+// The answer of a kRunSystem turn: why the system did not run through, empty when it did, and the commands it left for
+// the main process (TurnCommands).
 struct SystemOutcome {
     std::string error;
+    std::vector<std::byte> commands;
 };
 
 // The harness's question for the status; each agent has its own place in the notices.

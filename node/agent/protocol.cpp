@@ -165,12 +165,15 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
 std::vector<std::byte> encode(const SystemOutcome& m) {
     Writer w;
     w.str(m.error);
+    w.bytes(m.commands.data(), m.commands.size());
     return std::move(w.buf());
 }
 
 bool decode(std::span<const std::byte> b, SystemOutcome& m) {
     Reader r = reader_of(b);
     m.error = r.str();
+    std::pair<const std::byte*, size_t> commands = r.bytes();
+    if (!r.failed()) m.commands.assign(commands.first, commands.first + commands.second);
     return finished(r);
 }
 

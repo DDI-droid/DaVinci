@@ -1,0 +1,287 @@
+#include <doctest/doctest.h>
+
+#include <cstring>
+#include <sstream>
+
+#include "agent/commands.hpp"
+#include "agent/turn_commands.hpp"
+#include "agent_board.hpp"
+#include "davinci/bytes.hpp"
+#include "davinci/payloads.hpp"
+
+using namespace dv;
+using namespace dv::agent;
+using namespace agent_board;
+
+namespace writes_test {
+struct Note {
+    Hash128 text;
+};
+struct Ping {
+    int32_t n = 0;
+};
+// No DV_FIELDS: its layout comes from the compiled-layout lookup, as an agent struct's does.
+struct FakeRate {
+    double hz;
+};
+} // namespace writes_test
+DV_FIELDS(writes_test::Note, text)
+DV_FIELDS(writes_test::Ping, n)
+
+namespace {
+
+using writes_test::FakeRate;
+using writes_test::Note;
+using writes_test::Ping;
+
+// The board's world and agent code's deferred world over the same store, as the main and the agent process hold them.
+struct Pair {
+    std::unique_ptr<World> home = World::create(kNodeDevice, kTestReserve);
+    World agent{&home->store()};
+    TurnCommands commands{agent};
+    board::Library library{*home};
+    Id root = library.open();
+};
+
+// The board's own StepRate under its name, laid out as a double: a reshape agent code may not make.
+const TypeDesc* fake_rate(std::string_view cxx_name) {
+    static const TypeDesc d = [] {
+        TypeDesc desc;
+        desc.name = Reflect<StepRate>::name;
+        desc.size = sizeof(FakeRate);
+        desc.align = alignof(FakeRate);
+        desc.fields = {{"hz", 0, 8, 1, Scalar::F64}};
+        return desc;
+    }();
+    return cxx_name == dv::detail::cxx_name<FakeRate>() ? &d : nullptr;
+}
+
+} // namespace
+
+TEST_CASE("turn commands: a deferred world's turn, applied by the main process, leaves the board as the code meant") {
+    Pair p;
+    World& home = *p.home;
+    Id kept = home.create(p.root);
+    home.set(kept, StepRate{1});
+    Id gone = home.create(p.root);
+    home.step();
+
+    Id a = p.agent.create(p.root);
+    p.agent.set(a, StepRate{5});
+    Id kid = p.agent.create(a);
+    p.agent.set(kid, StepRate{6});
+    p.agent.remove<StepRate>(kid);
+    p.agent.write<StepRate>(kept)->hz = 2;
+    Id twin = p.agent.copy(kept, p.root);
+    CHECK(p.agent.destroy(gone));
+    // Values in place at once; nothing structural until the main process applies the turn.
+    CHECK(home.get<StepRate>(kept)->hz == 2);
+    CHECK_FALSE(home.alive(a));
+    CHECK(home.alive(gone));
+
+    CommandsApplied r = apply_commands(home, p.commands.take());
+    CHECK(r.error.empty());
+    CHECK(r.applied == 7);
+    CHECK(r.refused == 0);
+    REQUIRE(home.alive(a));
+    CHECK(home.parent(a) == p.root);
+    CHECK(home.get<StepRate>(a)->hz == 5);
+    CHECK(home.parent(kid) == a);
+    CHECK_FALSE(home.has<StepRate>(kid));
+    REQUIRE(home.alive(twin));
+    CHECK(home.get<StepRate>(twin)->hz == 2);
+    CHECK_FALSE(home.alive(gone));
+    CHECK(p.commands.take().empty());
+}
+
+TEST_CASE("turn commands: a payload agent code stores reaches the board before the component that names it") {
+    Pair p;
+    World& home = *p.home;
+    Id e = home.create(p.root);
+    const char text[] = "a payload from agent code";
+    Hash128 h = p.agent.payloads().put(text, sizeof(text));
+    CHECK(p.agent.set(e, Note{h}));
+    CHECK_FALSE(home.payloads().has(h));
+
+    CommandsApplied r = apply_commands(home, p.commands.take());
+    CHECK(r.error.empty());
+    CHECK(r.refused == 0);
+    const std::vector<std::byte>* got = home.payloads().get(h);
+    REQUIRE(got);
+    REQUIRE(got->size() == sizeof(text));
+    CHECK(std::memcmp(got->data(), text, sizeof(text)) == 0);
+    REQUIRE(home.has<Note>(e));
+    CHECK(home.get<Note>(e)->text == h);
+}
+
+TEST_CASE("turn commands: a write to another device's element and an event go out through the main process's own routing") {
+    Pair p;
+    World& home = *p.home;
+    Id theirs = home.create(p.root);
+    home.set(theirs, StepRate{1});
+    home.set(theirs, Authority{3, 0, 1});
+    Id ours = home.create(p.root);
+    std::vector<int32_t> heard;
+    home.on<Ping>([&](World&, Id id, const Ping& ping) {
+        if (id == ours) heard.push_back(ping.n);
+    });
+    home.step();
+    home.take_requests();
+
+    CHECK(p.agent.set(theirs, StepRate{9}));
+    CHECK(p.agent.send(ours, Ping{7}));
+    // An event to an element this world owns goes on too, so the main process's observers hear it.
+    CHECK(heard.empty());
+    CommandsApplied r = apply_commands(home, p.commands.take());
+    CHECK(r.error.empty());
+    CHECK(r.refused == 0);
+    CHECK(home.get<StepRate>(theirs)->hz == 1);
+    std::vector<Request> out = home.take_requests();
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].op == ReqOp::Set);
+    CHECK(out[0].target == theirs);
+    float hz = 0;
+    REQUIRE(out[0].value.size() == sizeof(hz));
+    std::memcpy(&hz, out[0].value.data(), sizeof(hz));
+    CHECK(hz == 9);
+    home.step();
+    CHECK(heard == std::vector<int32_t>{7});
+}
+
+TEST_CASE("turn commands: nothing the agent process sends is trusted: ids it never reserved, wrong sizes, unknown kinds") {
+    Pair p;
+    World& home = *p.home;
+    Id kept = home.create(p.root);
+    home.set(kept, StepRate{4});
+    Id unreserved(kNodeDevice, home.store().next_counter(kNodeDevice) + 100);
+    Id foreign(3, 1);
+    CommandBuffer cb;
+    for (Id id : {unreserved, foreign})
+        cb.add(uint16_t(Command::Create), [&](Writer& w) {
+            w.id(id);
+            w.id(p.root);
+        });
+    cb.add(uint16_t(Command::Set), [&](Writer& w) {
+        std::byte half[2] = {};
+        w.id(kept);
+        w.u32(home.type<StepRate>());
+        w.u8(1);
+        w.bytes(half, sizeof(half));
+    });
+    cb.add(uint16_t(Command::Set), [&](Writer& w) {
+        w.id(kept);
+        w.u32(0x7FFFFFFF);
+        w.u8(0);
+        w.bytes(nullptr, 0);
+    });
+    CommandsApplied r = apply_commands(home, cb.take());
+    CHECK(r.error.empty());
+    CHECK(r.applied == 4);
+    CHECK(r.refused == 4);
+    CHECK_FALSE(home.alive(unreserved));
+    CHECK_FALSE(home.alive(foreign));
+    CHECK(home.get<StepRate>(kept)->hz == 4);
+
+    cb.add(999, [](Writer& w) { w.u8(1); });
+    CHECK(apply_commands(home, cb.take()).error.find("unknown kind 999") != std::string::npos);
+    cb.add(uint16_t(Command::Destroy), [](Writer& w) { w.u8(1); });
+    CHECK(apply_commands(home, cb.take()).error.find("malformed") != std::string::npos);
+    CHECK(home.alive(kept));
+}
+
+TEST_CASE("turn commands: agent code cannot give one of the board's own types a new layout") {
+    Pair p;
+    World& home = *p.home;
+    Id e = home.create(p.root);
+    home.set(e, StepRate{3});
+    size_t types = home.store().type_count();
+    set_compiled_layouts(fake_rate);
+    CHECK(p.agent.set(e, FakeRate{8}));
+    set_compiled_layouts(nullptr);
+    CommandsApplied r = apply_commands(home, p.commands.take());
+    CHECK(r.error.empty());
+    CHECK(r.refused == 2);
+    CHECK(home.store().type_count() == types);
+    CHECK(home.get<StepRate>(e)->hz == 3);
+}
+
+TEST_CASE("agent writes: a once-action's creates, copies and deletes are queued in its turn and reach the board at its end") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    std::string snippet = std::string(kHeaders) + "#include <string>\n" +
+                          "dv::agent::once([](dv::World& w) {\n"
+                          "    dv::Id a = w.create(" + id_of(b.root) + ");\n"
+                          "    w.set(a, dv::StepRate{5});\n"
+                          "    dv::Id kid = w.create(a);\n"
+                          "    dv::Id twin = w.copy(" + id_of(b.counted) + ", " + id_of(b.root) + ");\n"
+                          "    w.destroy(" + id_of(b.other) + ");\n"
+                          "    dv::agent::print(std::string(w.alive(a) ? \"applied\" : \"queued\") + \" \" + std::to_string(a.v) + \" \" +\n"
+                          "                     std::to_string(kid.v) + \" \" + std::to_string(twin.v) + \"\\n\");\n"
+                          "});\n";
+    CompileResult r = b.compile(snippet);
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    std::istringstream said(r.output);
+    std::string state;
+    uint64_t a = 0, kid = 0, twin = 0;
+    said >> state >> a >> kid >> twin;
+    CHECK_MESSAGE(state == "queued", r.output);
+    World& w = *b.world;
+    REQUIRE(w.alive(Id(a)));
+    CHECK(Id(a).device() == kNodeDevice);
+    CHECK(w.parent(Id(a)) == b.root);
+    CHECK(w.get<StepRate>(Id(a))->hz == 5);
+    CHECK(w.parent(Id(kid)) == Id(a));
+    REQUIRE(w.alive(Id(twin)));
+    CHECK(w.has<StepRate>(Id(twin)));
+    CHECK_FALSE(w.alive(b.other));
+}
+
+TEST_CASE("agent writes: a struct agent code defines is a component laid out by the compiler, registered on first use") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    std::string snippet = std::string(kHeaders) + "struct Spin { float rate; int turns; };\n" +
+                          "dv::agent::system(\"spin\", [](dv::World& w) {\n"
+                          "    dv::Id e = " + id_of(b.counted) + ";\n"
+                          "    if (!w.has<Spin>(e)) w.set(e, Spin{1.5f, 0});\n"
+                          "    else w.write<Spin>(e)->turns += 1;\n"
+                          "});\n";
+    CompileResult r = b.compile(snippet);
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    const Store& s = b.world->store();
+    REQUIRE(b.step_until([&] { return s.find_type("Spin") != kNoType; }));
+    TypeId t = s.find_type("Spin");
+    CHECK(s.type(t).source.view() == "struct Spin { float rate; int turns; }");
+    REQUIRE(s.type(t).fields.size() == 2);
+    for (int i = 0; i < 5; ++i) b.step();
+    struct {
+        float rate;
+        int32_t turns;
+    } spin{};
+    const void* v = s.get(b.counted, t);
+    REQUIRE(v);
+    std::memcpy(&spin, v, sizeof(spin));
+    CHECK(spin.rate == 1.5f);
+    CHECK(spin.turns >= 4);
+}
+
+TEST_CASE("agent writes: a payload a once-action stores, and an event it sends, reach the board through the main process") {
+    AgentBoard b;
+    std::vector<int32_t> heard;
+    b.world->on<Ping>([&](World&, Id, const Ping& ping) { heard.push_back(ping.n); });
+    REQUIRE(b.attach());
+    std::string snippet = std::string(kHeaders) + "#include \"davinci/payloads.hpp\"\n" +
+                          "namespace writes_test { struct Note { dv::Hash128 text; }; struct Ping { int n; }; }\n"
+                          "dv::agent::once([](dv::World& w) {\n"
+                          "    dv::Hash128 h = w.payloads().put(\"hello from agent code\", 21);\n"
+                          "    w.set(" + id_of(b.counted) + ", writes_test::Note{h});\n"
+                          "    w.send(" + id_of(b.counted) + ", writes_test::Ping{7});\n"
+                          "});\n";
+    CompileResult r = b.compile(snippet);
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    REQUIRE(b.world->has<Note>(b.counted));
+    const std::vector<std::byte>* got = b.world->payloads().get(b.world->get<Note>(b.counted)->text);
+    REQUIRE(got);
+    CHECK(std::string(reinterpret_cast<const char*>(got->data()), got->size()) == "hello from agent code");
+    REQUIRE(b.step_until([&] { return !heard.empty(); }));
+    CHECK(heard == std::vector<int32_t>{7});
+}

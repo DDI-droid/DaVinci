@@ -196,6 +196,8 @@ bool component_candidate(const clang::CXXRecordDecl* rd) {
 TypeDesc describe_record(const clang::ASTContext& c, const clang::CXXRecordDecl* rd) {
     TypeDesc d;
     d.name = without_session(rd->getQualifiedNameAsString());
+    const clang::SourceManager& sm = c.getSourceManager();
+    d.source = clang::Lexer::getSourceText(sm.getExpansionRange(rd->getSourceRange()), sm, c.getLangOpts()).str();
     if (rd->isEmpty()) {
         d.size = 0;
         d.align = 1;
@@ -209,7 +211,7 @@ TypeDesc describe_record(const clang::ASTContext& c, const clang::CXXRecordDecl*
     return d;
 }
 
-void collect_records(const clang::ASTContext& c, const clang::DeclContext* dc, std::vector<TypeDesc>& out) {
+void collect_records(const clang::ASTContext& c, const clang::DeclContext* dc, std::vector<Record>& out) {
     for (const clang::Decl* d : dc->decls()) {
         if (auto* ns = llvm::dyn_cast<clang::NamespaceDecl>(d)) {
             collect_records(c, ns, out);
@@ -217,7 +219,7 @@ void collect_records(const clang::ASTContext& c, const clang::DeclContext* dc, s
         }
         auto* rd = llvm::dyn_cast<clang::CXXRecordDecl>(d);
         if (!rd || !rd->isCompleteDefinition()) continue;
-        if (component_candidate(rd)) out.push_back(describe_record(c, rd));
+        if (component_candidate(rd)) out.push_back({rd->getQualifiedNameAsString(), describe_record(c, rd)});
         collect_records(c, rd, out);
     }
 }

@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 
+#include "agent/compiled_types.hpp"
 #include "agent/once.hpp"
 #include "agent/systems.hpp"
 #include "agent/wire.hpp"
@@ -10,7 +11,8 @@ namespace dv::agent {
 
 namespace {
 
-// Compiles one snippet; the systems it registered are kept only if it compiled.
+// Compiles one snippet; its structs' layouts and the systems it registered are kept only if it compiled, the layouts
+// first, so a system that runs finds them.
 Compiled compile_registering(Engine& engine, std::string_view source, std::vector<SystemEntry>& systems) {
     Systems::Scope registering(source);
     Compiled c = engine.compile(source);
@@ -18,6 +20,7 @@ Compiled compile_registering(Engine& engine, std::string_view source, std::vecto
         Systems::get().drop();
         return c;
     }
+    keep_records(c.records);
     for (SystemEntry& s : Systems::get().commit()) systems.push_back(std::move(s));
     return c;
 }

@@ -30,8 +30,8 @@ Engine& fresh_engine() {
 template <class F> F* function(const char* name, Engine& e = engine()) { return reinterpret_cast<F*>(e.symbol(name)); }
 
 const TypeDesc* record(const Compiled& c, const std::string& name) {
-    for (const TypeDesc& d : c.records)
-        if (d.name == name) return &d;
+    for (const Record& r : c.records)
+        if (r.desc.name == name) return &r.desc;
     return nullptr;
 }
 
@@ -150,7 +150,14 @@ TEST_CASE("engine: only plain data can be a component; an empty struct is a tag;
     REQUIRE(tag);
     CHECK(tag->size == 0);
     CHECK((tag->flags & kTypeTag));
-    CHECK(record(c, "phys::Spin"));
+    const TypeDesc* spin = record(c, "phys::Spin");
+    REQUIRE(spin);
+    CHECK(spin->source == "struct Spin { float rate; }");
+    // The C++ name keeps the session's namespaces, as the compiler spells the type in a template's signature.
+    for (const Record& r : c.records) {
+        CHECK(r.cxx_name.starts_with("__dv::s"));
+        CHECK(r.cxx_name.ends_with("::" + r.desc.name));
+    }
 }
 
 TEST_CASE("engine: Clang's errors carry the snippet's own lines and names, and say the session is damaged") {

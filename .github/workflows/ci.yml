@@ -100,7 +100,7 @@ jobs:
         env:
           DV_TEST_WORLD_ADDRESS: "7e8000000000"
           TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
-        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true "-tc=turns:*,agent process:*,agent system:*,commands:*"
+        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_agent_tests --duration=true "-tc=turns:*,agent process:*,agent system:*,agent writes:*,commands:*"
 
   # Real process trees in a cgroup systemd delegates to the runner's user, as built and under the sanitizers.
   process:

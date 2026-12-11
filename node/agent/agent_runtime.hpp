@@ -10,6 +10,7 @@
 
 #include "agent/protocol.hpp"
 #include "agent/shared_world.hpp"
+#include "agent/turn_commands.hpp"
 #include "agent/turns.hpp"
 
 namespace dv::agent {
@@ -29,7 +30,9 @@ public:
     // Maps the world first, then the turn block; ends the process with the reason if either cannot be mapped.
     AgentRuntime(int argc, char** argv);
 
+    // Deferred: agent code changes values in place and leaves everything else to the main process (TurnCommands).
     World& world() { return *world_; }
+    TurnCommands& commands() { return *commands_; }
     Turns& turns() { return *turns_; }
     int control() const { return kControlFd; }
     const AgentArgs& args() const { return args_; }
@@ -50,6 +53,7 @@ private:
     AgentArgs args_;
     std::unique_ptr<SharedWorld> shared_;
     std::unique_ptr<World> world_;
+    std::unique_ptr<TurnCommands> commands_;
     std::unique_ptr<Turns> turns_;
     std::unordered_map<uint32_t, Handler> handlers_;
     std::mutex send_mu_;

@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "agent/turn_commands.hpp"
 #include "davinci/bytes.hpp"
 
 namespace dv::agent {
@@ -54,12 +55,15 @@ void SystemTurns::run(const std::string& name) {
     call.u64(b);
     std::memcpy(host_.message().data(), call.buf().data(), call.size());
     if (host_.call(kRunSystem, call.size()) != Waited::Answered) return;
-    report(name, host_.answer());
+    finish(name, host_.answer());
 }
 
-void SystemTurns::report(const std::string& name, std::span<const std::byte> answer) {
+// What the system left is applied at its place in the step, then what went wrong, if anything, is told once.
+void SystemTurns::finish(const std::string& name, std::span<const std::byte> answer) {
     SystemOutcome out;
     if (!decode(answer, out)) out.error = "the agent process answered its turn with something unreadable";
+    CommandsApplied applied = apply_commands(w_, out.commands);
+    if (!applied.error.empty() && out.error.empty()) out.error = "its commands stopped at " + applied.error;
     auto it = systems_.find(name);
     if (it == systems_.end() || it->second.error == out.error) return;
     it->second.error = out.error;

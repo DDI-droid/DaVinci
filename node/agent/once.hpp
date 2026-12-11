@@ -10,6 +10,12 @@
 
 namespace dv::agent {
 
+// What one request's once-actions printed.
+struct OnceOutput {
+    uint64_t request = 0;
+    std::string output;
+};
+
 // Once-actions wait here from the compile that queued them to the turn that runs them; print() goes to the current request.
 class OnceQueue {
 public:
@@ -33,8 +39,8 @@ public:
     size_t queued(uint64_t request);
     void drop(uint64_t request);
 
-    // Runs every queued action in order; the outputs, per request, go into the answer.
-    std::vector<std::byte> run_all(World& w, const std::function<void(uint64_t)>& running);
+    // Runs every queued action in order; what each request's actions printed, in the order they ran.
+    std::vector<OnceOutput> run_all(World& w, const std::function<void(uint64_t)>& running);
 
 private:
     struct Action {
@@ -45,11 +51,12 @@ private:
     std::vector<Action> actions_;
 };
 
-// The answer of a kRunOnce turn: each request's output, in the order they ran.
-struct OnceOutput {
-    uint64_t request = 0;
-    std::string output;
+// The answer of a kRunOnce turn: each request's output, and the commands its actions left for the main process.
+struct OnceAnswer {
+    std::vector<OnceOutput> outputs;
+    std::vector<std::byte> commands;
 };
-std::vector<OnceOutput> decode_once_outputs(std::span<const std::byte> b, bool* ok);
+std::vector<std::byte> encode(const OnceAnswer& a);
+bool decode(std::span<const std::byte> b, OnceAnswer& a);
 
 } // namespace dv::agent
