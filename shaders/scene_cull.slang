@@ -1,6 +1,4 @@
-// The GPU scene's compute passes: every item culled against the view, the visible ones compacted in draw order, then
-// each segment's indirect draw written. Kept apart from scene.slang's draw, since Metal refuses groupshared memory in a
-// draw entry point. render/ready_made.cpp binds these parameters.
+// Compute culling, compaction and draw counts; Metal forbids groupshared memory in draw shaders.
 import davinci;
 import scene_data;
 

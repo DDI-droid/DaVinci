@@ -38,8 +38,7 @@ struct Barrier {
     VkImageLayout new_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 };
 
-// The barrier this access needs, if any, and the state after it. A read waits for the last write unless that write
-// is already visible to it; a write waits for every access since; a layout change counts as a write.
+// Reads wait for the last write; writes wait for prior accesses; layout changes act as writes.
 std::optional<Barrier> access(SyncState& s, const Want& w, bool texture);
 
 // One access standing for several uses of a resource that no barrier can separate, such as those of one render pass.
