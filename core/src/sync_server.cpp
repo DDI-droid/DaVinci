@@ -65,11 +65,11 @@ bool batched(Msg kind) {
 
 Msg kind_of(const std::vector<std::byte>& frame) { return frame.size() > kLengthBytes ? frame_kind(frame.data()) : Msg(0); }
 
-// Ids a move lists after its handover mode, each once, in the order given.
+// Ids a move lists after its header, each once, in the order given.
 std::vector<Id> listed_ids(const std::byte* data, size_t size) {
     std::vector<Id> ids;
     std::unordered_set<uint64_t> seen;
-    for (size_t at = 1; data && at + sizeof(uint64_t) <= size; at += sizeof(uint64_t)) {
+    for (size_t at = kMoveHeader; data && at + sizeof(uint64_t) <= size; at += sizeof(uint64_t)) {
         uint64_t v;
         std::memcpy(&v, data + at, sizeof(v));
         if (v && seen.insert(v).second) ids.push_back(Id(v));
@@ -77,9 +77,17 @@ std::vector<Id> listed_ids(const std::byte* data, size_t size) {
     return ids;
 }
 
-// A move's first byte: wait for the old owners' last changes, or switch at once.
 bool valid_move_body(const std::byte* data, size_t size) {
-    return data && size > 1 && (size - 1) % sizeof(uint64_t) == 0 && uint8_t(data[0]) <= uint8_t(Handover::Now);
+    return data && size > kMoveHeader && (size - kMoveHeader) % sizeof(uint64_t) == 0 && uint8_t(data[0]) <= uint8_t(Handover::Now);
+}
+
+// How long a move LogicOn makes waits for the old owner, the same as a move's default.
+constexpr uint32_t kLogicMoveWaitMs = 30000;
+
+uint32_t move_wait_ms(const std::byte* data) {
+    uint32_t ms;
+    std::memcpy(&ms, data + 1, sizeof(ms));
+    return ms;
 }
 
 } // namespace
@@ -1593,11 +1601,12 @@ void Server::record_acks(Peer& p, uint64_t label) {
     p.out.end();
 }
 
-// A move needs the move right on every element it lists and a device to go to. It is held whole and starts once no
-// earlier move holds any of its elements.
+// Only node code moves; a move lists its elements and a device to go to. It is held whole and starts once no earlier
+// move holds any of its elements.
 void Server::on_move(const Incoming& q) {
     std::vector<Id> ids = listed_ids(q.data, q.size);
-    if (ids.empty() || !valid_move_body(q.data, q.size) || !known_device(q.device)) return answer_now(q, Status::Refused);
+    if (q.requester != kNodeDevice || ids.empty() || !valid_move_body(q.data, q.size) || !known_device(q.device))
+        return answer_now(q, Status::Refused);
     Incoming m = q;
     m.target = ids.front();
     for (Id id : ids)
@@ -1624,7 +1633,12 @@ Handover Server::handover_of(const PendingRequest& pr) {
     return valid_move_body(q.data, q.size) ? Handover(q.data[0]) : Handover::LastChanges;
 }
 
-uint64_t Server::deadline_steps() { return uint64_t(std::ceil(double(timing_.move_deadline_seconds) * double(step_rate()))); }
+// The steps a move waits for its old owners, from the wait it names.
+uint64_t Server::deadline_steps(const PendingRequest& pr) {
+    Incoming q = incoming_of(pr);
+    double seconds = valid_move_body(q.data, q.size) ? move_wait_ms(q.data) / 1000.0 : 0.0;
+    return uint64_t(std::ceil(seconds * double(step_rate())));
+}
 
 // In arrival order, each queued move starts once no started move, and no move queued before it, holds its elements.
 void Server::start_queued_moves() {
@@ -1646,7 +1660,7 @@ void Server::start_move(Id e) {
     PendingRequest pr = *pending(e);
     queued_moves_.erase(pr.order);
     pr.stage = RequestStage::Moving;
-    pr.deadline = w_.step_number() + deadline_steps();
+    pr.deadline = w_.step_number() + deadline_steps(pr);
     put_pending(e, pr);
     if (!track_move(e, pr)) return answer(e, Status::Gone, w_.step_number() + 1);
     advance_move(e);
@@ -1838,8 +1852,10 @@ void Server::run_logic_moves() {
     for (Id id : ids) {
         const LogicOn* lo = w_.get<LogicOn>(id);
         if (!lo || owner_of(id) == lo->device) continue;
-        std::array<std::byte, 1 + sizeof(uint64_t)> body{std::byte(Handover::LastChanges)};
-        std::memcpy(body.data() + 1, &id.v, sizeof(id.v));
+        std::array<std::byte, kMoveHeader + sizeof(uint64_t)> body{std::byte(Handover::LastChanges)};
+        uint32_t wait_ms = kLogicMoveWaitMs;
+        std::memcpy(body.data() + 1, &wait_ms, sizeof(wait_ms));
+        std::memcpy(body.data() + kMoveHeader, &id.v, sizeof(id.v));
         Incoming q;
         q.requester = kNodeDevice;
         q.op = ReqOp::Move;

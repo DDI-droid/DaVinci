@@ -124,8 +124,10 @@ enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, Move = 5, Event, Crea
 // Late: a move applied without an old owner's last changes.
 enum class Status : uint8_t { Applied, Refused, Gone, Late };
 
-// How a move treats the old owner: wait for its last changes (up to the move deadline), or switch at once.
+// How a move treats the old owner: wait for its last changes (up to the move's wait), or switch at once.
 enum class Handover : uint8_t { LastChanges, Now };
+// A move's body: its Handover, its wait in milliseconds (u32), then the ids it hands over.
+inline constexpr size_t kMoveHeader = 1 + sizeof(uint32_t);
 
 // A notice raised on the element when a write this device made to it was dropped instead of applied.
 struct WriteDropped {
@@ -311,10 +313,10 @@ public:
     // The device allowed to write the element: its Authority, else the device that created it.
     uint16_t owner(Handle h) { return owner_at(s_->slot_of(h), h.id); }
     bool owns(Handle h) { return owner(h) == device(); }
-    // One handoff of the elements to the device, all or none, under the move right; the node runs it.
-    bool move(std::span<const Id> ids, uint16_t device, Handover mode = Handover::LastChanges);
-    bool move(Handle h, uint16_t device, Handover mode = Handover::LastChanges) {
-        return move(std::span<const Id>(&h.id, 1), device, mode);
+    // Node code only: one handoff of the elements to the device, all or none, waiting up to wait_seconds if it waits.
+    bool move(std::span<const Id> ids, uint16_t device, Handover mode = Handover::LastChanges, float wait_seconds = 30);
+    bool move(Handle h, uint16_t device, Handover mode = Handover::LastChanges, float wait_seconds = 30) {
+        return move(std::span<const Id>(&h.id, 1), device, mode, wait_seconds);
     }
     Ownership ownership();
 

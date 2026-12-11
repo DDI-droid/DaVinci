@@ -824,7 +824,8 @@ TEST_CASE("ink: an unfinished stroke with nothing drawn anywhere is removed") {
     CHECK(!b.w->alive(s));
 }
 
-TEST_CASE("ink: an iPad back with a fresh world hands its unfinished stroke to the node, which finishes it; nothing is deleted") {
+TEST_CASE("ink: an iPad back with a fresh world keeps its unfinished stroke and notes it; node code moves it home and the node "
+          "finishes it; nothing is deleted") {
     sync::Timing timing{60, 2, 2};
     timing.pull_wait = 4;
     Board node;
@@ -870,11 +871,15 @@ TEST_CASE("ink: an iPad back with a fresh world hands its unfinished stroke to t
     run(fresh.get(), 40);
     REQUIRE(node.w->alive(s));
     REQUIRE(fresh->alive(s));
+    CHECK(authority_of(*node.w, s).device == 91);
+    CHECK(!fresh->move(s, kNodeDevice));
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("left for code on the node") != std::string::npos);
+    REQUIRE(node.w->move(s, kNodeDevice));
+    run(fresh.get(), 40);
     CHECK(node.w->get<ink::Stroke>(s)->complete == 1);
     CHECK(fresh->get<ink::Stroke>(s)->complete == 1);
     CHECK(authority_of(*node.w, s).device == kNodeDevice);
-    REQUIRE(notes.size() == 1);
-    CHECK(notes[0].find("handed to the node") != std::string::npos);
     size_t saved = node.w->get<ink::Stroke>(s)->nsamples;
     CHECK(saved == pts.size() / packed::kBlock * packed::kBlock);
     Id once = ink::create(*node.w, part(pts, 0, saved), ink::Brush{});

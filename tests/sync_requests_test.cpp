@@ -456,16 +456,17 @@ TEST_CASE("capabilities: an iPad reports its flags when it joins") {
     CHECK(rig.node->get<Viewer>(rig.viewer(0))->caps == 0x5);
 }
 
-TEST_CASE("moves: only a device with the move right moves an element; a move between iPads goes through the node, keeping the old owner's "
-          "last writes; a move of an element already moving waits for it") {
+TEST_CASE("moves: only node code moves an element, never an iPad; a move between iPads keeps the old owner's last writes; a move of "
+          "an element already moving waits for it") {
     Rig rig(2);
     Drops heard(rig.ip(0)), node_heard(*rig.node);
     Id e = rig.ip(0).create();
     rig.ip(0).set(e, rq::Note{1, 1});
     rig.run(6);
     CHECK(!rig.ip(1).move(e, rig.cl(1).device()));
+    CHECK(!rig.ip(0).move(e, rig.cl(1).device()));
     rig.ip(0).set(e, rq::Note{2, 1});
-    REQUIRE(rig.ip(0).move(e, rig.cl(1).device()));
+    REQUIRE(rig.node->move(e, rig.cl(1).device()));
     rig.run(10);
     CHECK(rig.cl(1).owns(e));
     CHECK(!rig.cl(0).owns(e));
@@ -477,7 +478,8 @@ TEST_CASE("moves: only a device with the move right moves an element; a move bet
 
     rig.ip(1).set(e, open_access({Right::Move}));
     rig.run(8);
-    REQUIRE(rig.ip(0).move(e, kNodeDevice));
+    CHECK(!rig.ip(0).move(e, kNodeDevice));
+    REQUIRE(rig.node->move(e, kNodeDevice));
     rig.run(10);
     CHECK(rig.node->owns(e));
     CHECK(rig.ip(0).get<rq::Note>(e)->size == 3);
@@ -531,15 +533,13 @@ TEST_CASE("moves: several elements move in one handoff, all or none; one gone du
 }
 
 TEST_CASE("moves: a move unfinished at its deadline completes from the node's copy, though the old owner stays connected") {
-    Timing t{60, 2, 2};
-    t.move_deadline_seconds = 0.1f;
-    Rig rig(1, t);
+    Rig rig(1);
     Id e = rig.ip(0).create();
     rig.ip(0).set(e, rq::Note{4, 1});
     rig.run(6);
     int warned = 0;
     rig.node->on<HandoverMissed>([&](World&, Id id, const HandoverMissed&) { warned += id == e; });
-    REQUIRE(rig.node->move(e, kNodeDevice));
+    REQUIRE(rig.node->move(e, kNodeDevice, Handover::LastChanges, 0.1f));
     rig.node->step();
     rig.node->step();
     CHECK(!rig.node->owns(e));

@@ -414,8 +414,7 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     }
     if (!is_node(w)) {
         if (cache.noted.count(id.v)) return;
-        w.move(id, kNodeDevice);
-        return note(w, cache, id, "has no samples on this device; handed to the node to finish");
+        return note(w, cache, id, "has no samples on this device; left for code on the node to finish");
     }
     if (finish_as_drawn(w, id)) return w.report("ink: unfinished stroke %llx has no samples on the node; finished as drawn", (unsigned long long)id.v);
     if (s.samples || s.outline) return note(w, cache, id, "names payloads the node does not hold and draws nothing; kept as it is");
