@@ -465,9 +465,12 @@ TEST_CASE("moves: only node code moves an element, never an iPad; a move between
     rig.run(6);
     CHECK(!rig.ip(1).move(e, rig.cl(1).device()));
     CHECK(!rig.ip(0).move(e, rig.cl(1).device()));
+    int missed = 0;
+    rig.node->on<HandoverMissed>([&](World&, Id, const HandoverMissed&) { ++missed; });
     rig.ip(0).set(e, rq::Note{2, 1});
     REQUIRE(rig.node->move(e, rig.cl(1).device()));
     rig.run(10);
+    CHECK(missed == 0);
     CHECK(rig.cl(1).owns(e));
     CHECK(!rig.cl(0).owns(e));
     CHECK(authority_of(*rig.node, e).number == 1);
