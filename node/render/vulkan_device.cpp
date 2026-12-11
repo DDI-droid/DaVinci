@@ -389,8 +389,7 @@ bool VulkanDevice::Impl::create_device(std::string* error) {
     VkPhysicalDeviceFeatures2 have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     have.pNext = &have11;
     vkGetPhysicalDeviceFeatures2(physical, &have);
-    // Slang reads the base vertex to give SV_VertexID its meaning on every backend, which needs draw parameters; the GPU
-    // scene starts each segment's indirect draw at its first shown item, which needs a first instance.
+    // Require draw parameters for SV_VertexID and first-instance indirect draws.
     if (!have13.dynamicRendering || !have13.synchronization2 || !have11.shaderDrawParameters || !have.features.drawIndirectFirstInstance) {
         if (error) *error = "the device lacks dynamic rendering, synchronization2, shader draw parameters or indirect first instances";
         return false;

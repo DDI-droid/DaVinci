@@ -12,14 +12,12 @@
 #include "davinci/render/description.hpp"
 #include "davinci/render/draw_order.hpp"
 
-// The GPU scene: elements of the kinds that have an item maker, as quads in one list in draw order, drawn through one
-// instances description whose pipeline branches on kind.
+// Item-maker elements become ordered quads drawn by one kind-branching instances description.
 namespace dv::render {
 
 enum class ItemKind : uint32_t { Outline = 0, Image = 1 };
 
-// One quad: its element-local rect (x0, y0, x1, y1; y down), the shape coordinates at (x0, y0) and at (x1, y1), its
-// premultiplied working-space colour, then its kind, atlas texel offset and element record.
+// Quad data: local rect, shape coordinates, premultiplied working-space colour, kind, atlas offset and element slot.
 struct Item {
     Vec4 rect;
     Vec4 shape;
@@ -34,8 +32,7 @@ struct SceneData {
 
 static_assert(sizeof(Item) == 64 && sizeof(SceneData) == 16);
 
-// Draw-order positions [begin, end) that one indirect draw covers, the key of its first element, and for an image's own
-// segment, the image's element.
+// Draw-order range for one indirect draw, with its first key and optional image element.
 struct Segment {
     uint32_t begin = 0, end = 0;
     DrawKey first;
@@ -74,8 +71,7 @@ public:
     GpuScene(const GpuScene&) = delete;
     GpuScene& operator=(const GpuScene&) = delete;
 
-    // The maker for elements carrying component `type`, run again when that or a component in `also` changes; a later
-    // maker for the same type replaces it.
+    // Register or replace a type's maker and the components that retrigger it.
     void add_maker(std::string type, ItemMaker maker, std::vector<std::string> also = {});
     // The component types that have makers, sorted.
     std::vector<std::string> kinds() const;

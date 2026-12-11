@@ -42,8 +42,7 @@ std::vector<std::string> GpuScene::kinds() const {
     return out;
 }
 
-// A change to what a maker reads makes the element again; one to its placement or bounds only rewrites its record. The
-// library places a moved subtree while this step publishes, so a move rewrites the subtree's records at once.
+// Maker inputs rebuild items; placement moves refresh subtree records, bounds changes refresh records.
 void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     const Store& s = w_.store();
     watched_ = {w_.type<RenderDescription>(), w_.type<RenderOn>()};

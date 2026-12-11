@@ -1,6 +1,4 @@
-// The GPU scene's draw: each segment's shown items as quads through one pipeline that branches on kind. Outline coverage
-// is HarfBuzz's GPU path (hb-gpu, the Slug method), included unchanged from the vendored HarfBuzz with its licence
-// notice. scene_cull.slang culls and compacts first; render/ready_made.cpp binds these parameters.
+// Draws culled items as quads with the vendored, license-preserving hb-gpu outline path.
 import davinci;
 import scene_data;
 

@@ -60,8 +60,7 @@ public:
     // The elements with descriptions of their own that a rendering would draw, in board order.
     std::vector<Id> visible(const ViewParams& view, const RenderOptions& options = {});
 
-    // Elements of kinds with an item maker draw through this instances description, made by scene_description(); until
-    // one is set they are not drawn.
+    // Item-maker kinds stay hidden until an instances description is set.
     void set_scene(Hash128 description) { scene_description_ = description; }
     GpuScene& scene() { return *scene_; }
 
