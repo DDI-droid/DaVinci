@@ -19,10 +19,9 @@ public:
     uint32_t errors() const;
     std::string first_error() const;
 
-    // The id<MTLDevice> the device runs on, unretained, so a CAMetalLayer makes its drawables on the same GPU.
+    // The device's id<MTLDevice>, unretained, for a CAMetalLayer on the same GPU.
     void* native_device() const;
-    // A texture made outside the device (an id<MTLTexture>, such as a CAMetalLayer drawable's), used like the device's
-    // own and held until destroy(); kNoHandle unless it is a 2D texture of this GPU with info's size, format and usage.
+    // An outside id<MTLTexture>, such as a drawable, held until destroy(); kNoHandle unless it matches info.
     DeviceHandle adopt_texture(void* texture, const TextureInfo& info);
 
     uint32_t features() const override;

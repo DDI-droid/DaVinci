@@ -36,13 +36,12 @@ namespace board {
 // Presence, such as another user's pen: the board's home deletes it once its owner disconnects.
 struct Presence {};
 
-// What lies under the board's elements, a component of the board element that agent code sets; straight-alpha sRGB, as
-// components carry colours. A board without one is white.
+// The colour under the board's elements, set on the board element; white when absent.
 struct Background {
     Vec4 color{1, 1, 1, 1};
 };
 
-// The board's background colour, straight-alpha sRGB: its Background, or the library default.
+// The board's background colour: its Background, or white.
 Vec4 background(World& w);
 
 // Makes id presence: synced live every step, never saved, gone when its owner disconnects.
