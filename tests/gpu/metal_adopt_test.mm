@@ -35,7 +35,8 @@ TEST_CASE("metal: a texture made outside the device is held and drawn into like 
     DeviceHandle target = kNoHandle;
     @autoreleasepool {
         id<MTLTexture> made = outside_texture(*d, MTLPixelFormatRGBA16Float, MTLTextureUsageRenderTarget);
-        REQUIRE(made != nil);
+        bool exists = made != nil;
+        REQUIRE(exists);
         target = d->adopt_texture((__bridge void*)made, drawable_info());
     }
     REQUIRE(target != kNoHandle);
