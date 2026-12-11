@@ -143,6 +143,8 @@ void put_request(CommandBuffer& cb, const Request& q) {
             w.bytes(q.value.data(), q.value.size());
         });
         return;
+    // Only Access checks name it; a world never queues one.
+    case ReqOp::Create: return;
     }
 }
 
