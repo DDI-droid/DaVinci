@@ -928,6 +928,10 @@ void Client::on_request(Reader& r) {
                 break;
             case ReqOp::Destroy: s_.destroy(target); break;
             case ReqOp::Parent: ok = s_.set_parent(target, s_.alive(parent) ? parent : Id{}); break;
+            case ReqOp::Event:
+                ok = type < s_.meta.n && size == s_.meta[type].size;
+                if (ok) w_.emit_raw(type, target, data, size);
+                break;
             case ReqOp::TakeAuthority: break;
             case ReqOp::Move: ok = false; break;
             }

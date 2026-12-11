@@ -119,7 +119,7 @@ struct LoggedOp {
     Author author;
 };
 
-enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move };
+enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, TakeAuthority, Move, Event };
 enum class Status : uint8_t { Applied, Refused, Gone };
 
 // A notice raised on the element when a write this device made to it was dropped instead of applied.
@@ -264,6 +264,9 @@ public:
     void touch(Handle h, TypeId t);
     // Also needs the right to add children to the new parent, or to the root when parentless.
     bool set_parent(Handle h, Handle parent);
+    // An event for the element's owner, ordered and lossless, under the right to change the element; E is a board type.
+    template <class E> bool send(Handle target, const E& e) { return send_raw(target, type<E>(), &e, sizeof(E)); }
+    bool send_raw(Handle target, TypeId t, const void* data, size_t size);
 
     // The device allowed to write the element: its Authority, else the device that created it.
     uint16_t owner(Handle h) { return owner_at(s_->slot_of(h), h.id); }

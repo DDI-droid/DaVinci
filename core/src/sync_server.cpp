@@ -1323,7 +1323,7 @@ void Server::route(const Incoming& q) {
 }
 
 bool Server::valid(const Incoming& q) const {
-    if (q.op != ReqOp::Set && q.op != ReqOp::Remove) return true;
+    if (q.op != ReqOp::Set && q.op != ReqOp::Remove && q.op != ReqOp::Event) return true;
     if (q.type >= s_.meta.n || q.type == t_auth_ || !synced(s_, q.type)) return false;
     return q.op == ReqOp::Remove || q.size == s_.meta[q.type].size;
 }
@@ -1338,7 +1338,8 @@ bool Server::stale_live(Id id, TypeId t) {
 bool Server::permitted(const Incoming& q) {
     switch (q.op) {
     case ReqOp::Set:
-    case ReqOp::Remove: return may(w_, q.target, Right::Change, q.requester);
+    case ReqOp::Remove:
+    case ReqOp::Event: return may(w_, q.target, Right::Change, q.requester);
     case ReqOp::Destroy: return may(w_, q.target, Right::Remove, q.requester);
     case ReqOp::Parent: return may(w_, q.target, Right::Change, q.requester) && may_add_child(w_, q.parent, q.requester);
     default: return true;
@@ -1364,6 +1365,7 @@ bool Server::apply_request(const Incoming& q) {
     case ReqOp::Remove: s_.remove(q.target, q.type); break;
     case ReqOp::Destroy: s_.destroy(q.target); break;
     case ReqOp::Parent: ok = s_.set_parent(q.target, s_.alive(q.parent) ? q.parent : Id{}); break;
+    case ReqOp::Event: w_.emit_raw(q.type, q.target, q.data, q.size); break;
     default: ok = false;
     }
     w_.collect(as(kNodeDevice));

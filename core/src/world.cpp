@@ -273,7 +273,8 @@ bool World::allowed(ReqOp op, Id target, Id parent) {
     uint16_t me = s_->device;
     switch (op) {
     case ReqOp::Set:
-    case ReqOp::Remove: return may(*this, target, Right::Change, me);
+    case ReqOp::Remove:
+    case ReqOp::Event: return may(*this, target, Right::Change, me);
     case ReqOp::Destroy: return may(*this, target, Right::Remove, me);
     case ReqOp::Parent: return may(*this, target, Right::Change, me) && may_adopt(parent);
     default: return true;
@@ -282,6 +283,24 @@ bool World::allowed(ReqOp op, Id target, Id parent) {
 
 // Whether this device may add a child to the parent, or to the root when parentless.
 bool World::may_adopt(Id parent) { return may_add_child(*this, parent, s_->device); }
+
+// The owner's code hears an event here at once; elsewhere it goes to the owner if Access allows it.
+bool World::send_raw(Handle target, TypeId t, const void* data, size_t size) {
+    if (t >= s_->meta.n || dead(t) || size != s_->meta[t].size) {
+        report("event of an unbound type to %llx ignored", (unsigned long long)target.id.v);
+        return false;
+    }
+    uint32_t slot = s_->slot_of(target);
+    if (!slot) return false;
+    if (owner_at(slot, target.id) == s_->device) {
+        emit_raw(t, target.id, data, size);
+        return true;
+    }
+    if (!allowed(ReqOp::Event, target.id)) return false;
+    Request& q = queue_request(ReqOp::Event, target.id, t);
+    q.value.assign(static_cast<const std::byte*>(data), static_cast<const std::byte*>(data) + size);
+    return true;
+}
 
 // A write Access allows goes to the owner; one it refuses is false, with nothing sent.
 bool World::route(ReqOp op, Id target, TypeId type, Id parent) {

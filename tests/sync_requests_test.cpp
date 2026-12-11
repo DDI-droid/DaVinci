@@ -735,3 +735,54 @@ TEST_CASE("sync: an element holding an older layout hashes as its newest, so cop
     Writer s1, s2;
     CHECK(hash_element(*older, e, Id{}, s1) == hash_element(*newer, e, Id{}, s2));
 }
+
+TEST_CASE("events: an event goes to its element's owner once, in its sender's order, under the right to change the element; one to a deleted element is a notice") {
+    Rig rig(2);
+    Drops heard(rig.ip(1));
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, rq::Note{1, 1});
+    rig.run(6);
+    std::vector<uint32_t> got;
+    rig.ip(0).on<rq::Note>([&](World&, Id id, const rq::Note& n) {
+        if (id == s) got.push_back(n.color);
+    });
+    CHECK(!rig.ip(1).send(s, rq::Note{0, 9}));
+    rig.ip(0).set(s, open_access({Right::Change}));
+    rig.run(8);
+    for (uint32_t k = 2; k <= 4; ++k) CHECK(rig.ip(1).send(s, rq::Note{0, k}));
+    rig.run(10);
+    CHECK(rig.node->send(s, rq::Note{0, 5}));
+    rig.run(10);
+    CHECK(rig.ip(0).send(s, rq::Note{0, 6}));
+    rig.run(2);
+    CHECK(got == std::vector<uint32_t>{2, 3, 4, 5, 6});
+    CHECK(rig.ip(0).get<rq::Note>(s)->size == 1);
+    CHECK(heard.heard.empty());
+
+    rig.ip(0).destroy(s);
+    rig.ip(0).step();
+    CHECK(rig.ip(1).send(s, rq::Note{0, 7}));
+    rig.ip(1).step();
+    rig.run(8);
+    CHECK(heard.heard == std::vector<std::pair<uint64_t, Status>>{{s.v, Status::Gone}});
+}
+
+TEST_CASE("events: node code's event to an iPad's element reaches that iPad after it was away, once") {
+    Rig rig(1);
+    Id s = rig.ip(0).create();
+    rig.ip(0).set(s, rq::Note{1, 1});
+    rig.run(6);
+    int heard = 0;
+    rig.ip(0).on<rq::Note>([&](World&, Id id, const rq::Note& n) { heard += id == s && n.color == 3; });
+    rig.cl(0).disconnect();
+    rig.run(2);
+    CHECK(rig.node->send(s, rq::Note{0, 3}));
+    rig.run(4);
+    rig.connect(0);
+    rig.run(10);
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.connect(0);
+    rig.run(10);
+    CHECK(heard == 1);
+}
