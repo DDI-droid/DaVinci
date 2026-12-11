@@ -438,13 +438,14 @@ std::string Renderer::check_component_binds(const Prepared& p, uint32_t index, c
     return {};
 }
 
-// The scene's array on the device: grown to a power of two when it no longer fits, else only the written ranges copied.
+// The scene's array on the device, in its own memory since every cull, vertex and coverage pass reads it: grown to a
+// power of two when it no longer fits, else only the written ranges copied through staging.
 bool Renderer::sync_buffer(SceneBuffer& b, std::span<const std::byte> data, const std::vector<std::pair<uint32_t, uint32_t>>& written, uint32_t stride) {
     b.bytes = std::max<uint64_t>(align_up(data.size(), kWorldDataAlign), kWorldDataAlign);
     if (b.bytes > b.capacity) {
         if (b.handle) d_.destroy(b.handle);
         b.capacity = std::bit_ceil(b.bytes);
-        b.handle = d_.create_buffer({b.capacity, kUseStorage | kUseUpload});
+        b.handle = d_.create_buffer({b.capacity, kUseStorage});
         if (!b.handle) {
             b.capacity = 0;
             return false;
