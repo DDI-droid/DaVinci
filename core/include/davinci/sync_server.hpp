@@ -229,7 +229,7 @@ private:
     bool known_device(uint16_t d);
     std::vector<Id> move_ids(const PendingRequest& pr);
     Handover handover_of(const PendingRequest& pr);
-    uint64_t deadline_steps();
+    uint64_t deadline_steps(const PendingRequest& pr);
     void start_queued_moves();
     void start_move(Id pending);
     bool track_move(Id pending, const PendingRequest& pr);

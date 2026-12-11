@@ -435,15 +435,17 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-// One request names the whole group, its handover mode first; a deferred world may move elements its turn created.
-bool World::move(std::span<const Id> ids, uint16_t device, Handover mode) {
-    if (ids.empty()) return false;
+// One request names the whole group after its mode and wait; a deferred world may move elements its turn created.
+bool World::move(std::span<const Id> ids, uint16_t device, Handover mode, float wait_seconds) {
+    if (ids.empty() || this->device() != kNodeDevice || !(wait_seconds >= 0)) return false;
     for (Id id : ids)
         if ((!deferred_ && !s_->alive(id)) || !allowed(ReqOp::Move, id)) return false;
     Request& q = queue_request(ReqOp::Move, ids.front(), kNoType, {}, device);
-    q.value.resize(1 + ids.size() * sizeof(uint64_t));
+    uint32_t wait_ms = uint32_t(std::min(double(wait_seconds) * 1000.0, double(UINT32_MAX)));
+    q.value.resize(kMoveHeader + ids.size() * sizeof(uint64_t));
     q.value[0] = std::byte(mode);
-    for (size_t i = 0; i < ids.size(); ++i) std::memcpy(q.value.data() + 1 + i * sizeof(uint64_t), &ids[i].v, sizeof(uint64_t));
+    std::memcpy(q.value.data() + 1, &wait_ms, sizeof(wait_ms));
+    for (size_t i = 0; i < ids.size(); ++i) std::memcpy(q.value.data() + kMoveHeader + i * sizeof(uint64_t), &ids[i].v, sizeof(uint64_t));
     return true;
 }
 

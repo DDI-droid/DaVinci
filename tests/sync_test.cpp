@@ -189,7 +189,8 @@ TEST_CASE("sync: authority moves from the node and between iPads, by handshake")
     CHECK(rig.ip(0).get<st::Ball>(ball)->pos.x == 8);
 
     CHECK(!rig.ip(0).move(ball, rig.cl(0).device()));
-    REQUIRE(rig.ip(1).move(ball, rig.cl(0).device()));
+    CHECK(!rig.ip(1).move(ball, rig.cl(0).device()));
+    REQUIRE(rig.node->move(ball, rig.cl(0).device()));
     rig.run(8);
     CHECK(rig.cl(0).owns(ball));
     CHECK(!rig.cl(1).owns(ball));
