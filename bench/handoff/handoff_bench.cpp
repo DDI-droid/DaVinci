@@ -1,5 +1,4 @@
-// Q13: the cost of handing a board step from the main process to the board's agent process and back, through the
-// shared world arena, for three ways of waiting; and the cost of the agent touching shared rows versus in-process.
+// Q13: handing a board step to the agent process and back, three ways of waiting, and shared-row access.
 #include <linux/futex.h>
 #include <sched.h>
 #include <sys/syscall.h>

@@ -10,9 +10,7 @@
 
 namespace dv::agent {
 
-// The main process's side of agent code's observers: the board's world observes each event type they hear, and what
-// one round of the board's observers heard goes to the agent process as one turn at the round's end, so what the
-// observers change or send is heard in the next round.
+// The main side of agent observers: each heard event type is observed, and a round's events go as one turn.
 class ObserverTurns {
 public:
     ObserverTurns(World& w, Host& host);
@@ -20,8 +18,7 @@ public:
     ObserverTurns(const ObserverTurns&) = delete;
     ObserverTurns& operator=(const ObserverTurns&) = delete;
 
-    // A compile's observers: a new name hears from the next event on, after those registered before it; a known one
-    // runs its new behavior.
+    // A compile's observers: a new name hears from the next event on, a known one runs its new behavior.
     void add(const std::vector<ObserverEntry>& observers, uint16_t agent);
     // What a process that loaded the session registered: those observers stay or join, any other goes.
     void loaded(const std::vector<ObserverEntry>& observers);

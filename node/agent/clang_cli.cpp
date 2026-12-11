@@ -91,8 +91,7 @@ int connect_to(const std::string& path) {
     return -1;
 }
 
-// One request and its answer; false when the node closed the connection or answered something else. A node that turns
-// the client away writes why and closes, maybe before the request is sent, so the answer is read either way.
+// One request and its answer; false if the node closed or answered otherwise; a refusal is read either way.
 template <class Answer> bool ask(int fd, Msg kind, std::span<const std::byte> body, Msg want, Answer& out) {
     Frame f;
     bool sent = send_frame(fd, uint32_t(kind), body);

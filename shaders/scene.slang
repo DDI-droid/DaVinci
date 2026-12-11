@@ -2,8 +2,7 @@
 import davinci;
 import scene_data;
 
-// How tightly an outline item is drawn. 1: a quad per hb-gpu band over the x range its curves reach (render/cover.hpp);
-// 0: the item's whole box, the reference 1 matches pixel for pixel.
+// 1: a quad per hb-gpu band over its curves' x range (cover.hpp); 0: the whole box, which 1 matches exactly.
 #ifndef DV_SCENE_COVER
 #define DV_SCENE_COVER 1
 #endif
@@ -66,8 +65,7 @@ struct SceneVaryings {
     nointerpolation uint atlas_at : ATLAS;
     // The band whose pixels this quad draws, or all of them.
     nointerpolation uint band : BAND;
-    // Shape coordinates from the target pixel: at pixel `origin.xy` they are `origin.zw`, and per pixel along x and y
-    // they change by `per_pixel.xy` and `per_pixel.zw`, the same for every quad of the item.
+    // Shape coordinates from the pixel: origin.zw at pixel origin.xy, changing by per_pixel, the same for every quad.
     nointerpolation float4 origin : ORIGIN;
     nointerpolation float4 per_pixel : PER_PIXEL;
     // How hb-gpu works out a pixel's horizontal band: scale and offset, and the band count.
@@ -97,8 +95,7 @@ float2 strip_range(uint at, uint b) {
     return float2(x) * HB_GPU_INV_UNITS;
 }
 
-// Band b's quad in element units: its rows of the shape and a seam either side, over the x range its pixels need with a
-// reach either side, inside the item's grown box; the outer bands run to the box's edge.
+// Band b's quad in element units: its rows plus seams, over its pixels' x range plus reach, inside the grown box.
 float4 band_quad(Item it, HbHeader h, uint b, float4 box, float reach, float seam) {
     float2 unit_per_shape = (it.rect.zw - it.rect.xy) / (it.shape.zw - it.shape.xy);
     float2 reach_shape = reach / abs(unit_per_shape);
@@ -185,8 +182,7 @@ float outline_coverage(float2 s, uint at, float2 ems_per_pixel) {
     return c;
 }
 
-// Kind is the same over a quad, so the branch keeps whole pixel quads together for the derivatives. Shape coordinates
-// come from the pixel, so every quad of an item, and the reference, evaluates a pixel at exactly the same point.
+// Kind is uniform per quad, keeping pixel quads together; coordinates from the pixel make every quad agree.
 [shader("fragment")]
 float4 scene_fragment(SceneVaryings v) : SV_Target {
     if (v.kind == kImage) return image.SampleLevel(image_sampler, v.texcoord, 0.0) * v.color;

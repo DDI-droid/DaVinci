@@ -1,5 +1,4 @@
-// A board that peaks and is cleared: the worst step and resident memory at each stage, and whether it grows back in place.
-//   bench_store_peak [--n 10000000] [--step 10000] [--quiet 600] [--shared]
+// A board that peaks and is cleared: worst step and memory per stage. Args: --n --step --quiet --shared.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>

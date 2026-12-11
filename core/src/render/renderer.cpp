@@ -438,8 +438,7 @@ std::string Renderer::check_component_binds(const Prepared& p, uint32_t index, c
     return {};
 }
 
-// The scene's array on the device, in its own memory since every cull, vertex and coverage pass reads it: grown to a
-// power of two when it no longer fits, else only the written ranges copied through staging.
+// The scene array in device memory: regrown to a power of two when too small, else only written ranges staged.
 bool Renderer::sync_buffer(SceneBuffer& b, std::span<const std::byte> data, const std::vector<std::pair<uint32_t, uint32_t>>& written, uint32_t stride) {
     b.bytes = std::max<uint64_t>(align_up(data.size(), kWorldDataAlign), kWorldDataAlign);
     if (b.bytes > b.capacity) {
@@ -836,8 +835,7 @@ void Renderer::clear_target(DeviceHandle target, uint32_t width, uint32_t height
     d_.end_render_pass();
 }
 
-// The scene culls and compacts before anything draws; then its segments draw between the elements with descriptions of
-// their own, each run of segments in one render pass, all in draw order.
+// Cull and compact first; then segments draw between elements with their own descriptions, in draw order.
 RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options) {
     ++rendering_;
     RenderResult result;

@@ -242,8 +242,7 @@ TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that
     CHECK(exit_code(busy) == 2);
     CHECK(busy.output.find("serving 1 Clang CLI clients already") != std::string::npos);
 
-    // A compile sent and left behind still holds the place until it is answered. This one runs until the test lets it
-    // finish (or 20 s pass, under the compile deadline), so the third client provably arrives while it runs.
+    // A left-behind compile holds its place until answered; this one waits for the test, so the third client arrives meanwhile.
     std::string release = n.dir.path + "/release";
     std::string gated = "#include <cstdio>\n#include <unistd.h>\nint dv_left_behind = [] {\n"
                         "    for (int i = 0; i < 2000; ++i) {\n"

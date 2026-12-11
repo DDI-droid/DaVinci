@@ -81,8 +81,7 @@ void ObserverTurns::hear(TypeId t, Id id, const void* event) {
     heard_.push_back({t, id, w_.event_step(), std::vector<std::byte>(p, p + w_.store().type(t).size)});
 }
 
-// While no agent process is attached the board's observers go on without agent code's, as its steps go on without its
-// systems; a round too big for one turn's message goes in several.
+// Without an agent process observers go on without agent code's; a round too big for one message goes in several.
 void ObserverTurns::round() {
     if (heard_.empty()) return;
     std::vector<Heard> heard = std::move(heard_);

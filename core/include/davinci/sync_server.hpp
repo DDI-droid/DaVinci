@@ -27,8 +27,7 @@ struct Paired {
 
 enum class RequestStage : uint8_t { Waiting, Sent, Moving, Answered };
 
-// A request the node holds until its owner decides and its requester hears, saved with the board. A move is held
-// whole: its value lists every element it moves, target the first.
+// A request the node holds, saved, until its owner decides and its requester hears; a move lists all its elements.
 struct PendingRequest {
     Id target, parent;
     uint64_t first = 0, req = 0;

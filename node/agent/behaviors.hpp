@@ -11,8 +11,7 @@
 #include "agent/protocol.hpp"
 #include "davinci/world.hpp"
 
-// The systems and observers agent code registers in the board's agent process: staged while their snippet compiles,
-// kept once it compiled.
+// Systems and observers agent code registers: staged while their snippet compiles, kept once it compiled.
 namespace dv::agent {
 
 // The same name in the same snippet text is the same behavior, in every process that loads the session.

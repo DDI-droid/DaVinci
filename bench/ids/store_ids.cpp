@@ -1,5 +1,4 @@
-// The store's own id index under the ink churn of id_index.cpp, so the integrated numbers line up with the model's.
-//   bench_store_ids [--n 1000000] [--frames 30] [--sustain 36000000]
+// The store's own id index under id_index.cpp's churn, for comparison. Args: --n --frames --sustain.
 #include <algorithm>
 #include <chrono>
 #include <cmath>

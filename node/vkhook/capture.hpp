@@ -70,8 +70,7 @@ struct Swapchain {
     std::shared_ptr<Ring> ring;
 };
 
-// Capture for one VkDevice: copies each presented image of the process's current swapchain into a ring of
-// exported images, and a thread of its own sends each to the node once the copy's fence has signalled.
+// Capture for one VkDevice: copies each presented image into a ring; its own thread sends each once copied.
 class DeviceCapture {
 public:
     DeviceCapture(const DeviceTable& table, DeviceSupport support);

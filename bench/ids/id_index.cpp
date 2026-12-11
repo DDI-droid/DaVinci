@@ -1,6 +1,4 @@
-// Id lookup under ink-like churn. Every candidate maps a permanent id to its element's record; each frame runs every
-// workload on every candidate in rotating order, so a noisy machine affects them alike. Prints medians over frames.
-//   bench_ids [--n 1000000] [--frames 30] [--reps 3] [--sustain 36000000] [--check]
+// Id lookup under ink-like churn, candidates in rotating order per frame. Args: --n --frames --reps --sustain --check.
 #include <sys/mman.h>
 
 #include <algorithm>

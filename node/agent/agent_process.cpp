@@ -20,8 +20,7 @@ constexpr const char* kNoCode = "the agent process has no code for it";
 // What an observer of a tag event, which has no bytes, is handed.
 alignas(std::max_align_t) constexpr std::byte kTagEvent[1] = {};
 
-// Agent code's part of a turn: types the main process registered since the last turn are bound first, and everything
-// the code left for the main process goes back with the answer.
+// Agent code's part of a turn: newly registered types bound first, its commands returned with the answer.
 template <class F> std::vector<std::byte> run_agent_code(AgentRuntime& rt, F&& run) {
     rt.world().rebind_types();
     run();
@@ -50,8 +49,7 @@ Answer run_system(AgentRuntime& rt, std::span<const std::byte> call) {
     return Answer{kRunSystem, encode(out)};
 }
 
-// One round's observers: each event goes to its observers in order, each named as running so a crash disables it,
-// with event_step() the step the event was sent at.
+// One observer round: each event to its observers in order, each named so a crash disables only it.
 Answer run_observers(AgentRuntime& rt, std::span<const std::byte> call) {
     ObserverRound round;
     ObserversOutcome out;

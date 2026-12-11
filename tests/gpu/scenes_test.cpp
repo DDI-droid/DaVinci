@@ -130,8 +130,7 @@ struct Image {
     }
 };
 
-// Draws the scene, and hands its image to the exchange under `name`, so Metal's is compared with lavapipe's.
-// Without `result`, every element must be drawn.
+// Draws the scene and hands its image to the exchange under name; without result, every element must draw.
 Image draw(Scene& s, Device& d, const ViewParams& view, const std::string& name, RenderResult* result = nullptr) {
     DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     Renderer r(*s.w, d, s.lib.order());
@@ -1033,9 +1032,7 @@ Id tilted_stroke(Scene& s, std::initializer_list<Vec2> corners, float size, Vec4
     return ink::create(*s.w, pen_path(corners), even_brush(size, srgb), {}, p, s.lib.root());
 }
 
-// What the cover must keep exact, one kind of content per scene: wandering and self-crossing see-through strokes, a
-// tilted stroke whose bands slant across the pixel grid, text large enough to have inside cells, and text small enough
-// for hb-gpu's extra samples.
+// Content the cover must keep exact: self-crossing see-through strokes, a tilted stroke, large and small text.
 void cover_strokes(Scene& s) {
     stroke(s, {{6, 10}, {56, 40}, {10, 54}, {40, 6}}, 4, {0.2f, 0.4f, 0.9f, kSeeThrough});
     stroke(s, {{4, 60}, {60, 4}}, 2, {1, 0, 0, kSeeThrough});
@@ -1351,8 +1348,7 @@ std::string on_gpu(const FrameSteps& f) {
     return out.str();
 }
 
-// The median GPU time of the whole frame and of each step over timed frames, and the fragments run, where the backend
-// times steps and counts them.
+// Median GPU time of the frame and each step over timed frames, and fragments, where the backend reports them.
 std::string gate_steps(Renderer& r, const ViewParams& view, DeviceHandle target) {
     gpu::time_steps(true);
     std::vector<std::string> order;

@@ -1,6 +1,4 @@
-// A Vulkan app for the hook tests: presents frames of one colour through a headless surface, then exits 0.
-// Arguments: frames, milliseconds between them, the colour as RRGGBB, and optionally the colour of a second process
-// it starts in the same tree, as a launcher starts a game.
+// Hook-test Vulkan app: presents one colour headlessly, maybe starting a second process. Args: frames ms RRGGBB [RRGGBB].
 #include <spawn.h>
 #include <sys/wait.h>
 

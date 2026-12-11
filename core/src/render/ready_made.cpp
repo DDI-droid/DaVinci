@@ -12,8 +12,7 @@ namespace dv::render {
 
 namespace {
 
-// Items one workgroup culls and compacts, segments one workgroup writes draws for, and an item's vertices: two
-// triangles for each of hb-gpu's bands (cover.hpp). The shaders match.
+// Items per cull workgroup, segments per draw workgroup, and an item's vertices: two triangles per hb-gpu band.
 constexpr uint32_t kSceneGroup = 256, kSegmentGroup = 64, kQuadVertices = 6, kItemVertices = kQuadVertices * kMaxBands;
 // Bytes per item of each culling buffer, and per segment of the draws.
 constexpr uint32_t kWordBytes = 4, kDrawBytes = 16;
@@ -101,8 +100,7 @@ void add_ready_made_makers(GpuScene& scene) {
     scene.add_maker(Reflect<image::Image>::name, make_image);
 }
 
-// Cull each item against the view, count the visible per workgroup, scan the counts, compact the visible items in draw
-// order, write each segment's indirect draw; then each segment's one draw, its quads branching on kind.
+// Cull, count per workgroup, scan, compact in draw order, write each segment's draw; then one draw per segment.
 Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::string> kinds) {
     enum : uint32_t { kTarget, kView, kCounts, kItems, kElements, kOrder, kSegments, kAtlas, kImage, kSampler, kVisible, kBlockCounts, kBlockOffsets, kPrefix, kCompacted, kDraws };
     Description d;

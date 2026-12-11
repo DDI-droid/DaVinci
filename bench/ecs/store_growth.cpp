@@ -1,5 +1,4 @@
-// A table growing to millions of rows: the worst single step while it grows, then whole-column passes over it.
-//   bench_store_growth [--rows 4000000] [--step 10000]
+// A table growing to millions of rows: worst step while it grows, then column passes. Args: --rows --step.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>

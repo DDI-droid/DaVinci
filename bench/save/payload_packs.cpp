@@ -1,6 +1,4 @@
-// Payload packs under a board that saves: strokes whose payloads grow in versions, as ink's do, through the real saver.
-//   bench_packs [--strokes 1000000] [--per-step 10]
-// Reports files and bytes in payloads/, bytes per stroke against the finished payloads, the worst steps, and the run's pace.
+// Payload packs under the real saver with growing ink-like payloads. Args: --strokes --per-step.
 #include <unistd.h>
 
 #include <algorithm>

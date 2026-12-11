@@ -20,8 +20,7 @@ struct WorldPlace {
 // The end of the user address range the kernel hands out by default: the main thread's stack sits just under it.
 uintptr_t user_address_end();
 
-// Why the place cannot be mapped: this CPU's and kernel's address bits, or something in the process already there.
-// Empty when it can.
+// Why the place cannot be mapped (address bits, or something already there); empty when it can.
 std::string check_place(const WorldPlace& p);
 
 // A board's world on a shared arena: created by the main process, mapped again by the board's agent process.

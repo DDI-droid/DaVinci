@@ -6,8 +6,7 @@
 // Components DaVinci itself needs. Code reads and writes them like any other component.
 namespace dv {
 
-// Where an element sits, relative to its parent; mask is a shape-mask payload, none for its bounds.
-// order is its fractional index within its layer (dv::order): one number, most significant byte first.
+// Where an element sits relative to its parent; order is its fractional index within its layer (dv::order).
 struct Placement {
     Vec3d pos;
     Quat rot;

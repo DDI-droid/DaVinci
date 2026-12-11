@@ -1,6 +1,5 @@
 #pragma once
-// Prototype DaVinci store: archetype tables for hot components, paged sparse pools for toggled and agent-defined ones,
-// O(1) id lookup, runtime-registered byte components, per-entity dirty bits, parent column + children index.
+// Prototype store: archetype tables for hot components, paged sparse pools for the rest, O(1) id lookup.
 
 #include <algorithm>
 #include <cstddef>
@@ -58,8 +57,7 @@ struct Table {
     bool has(CompId c) const { return c < colOf.size() && colOf[c] >= 0; }
 };
 
-// Dense values, a flat id -> slot index, and a membership bitset (1 bit per id, stays in cache) so attach
-// never has to load the index to check for an existing value.
+// Dense values, an id -> slot index, and a membership bitset so attach never loads the index to check.
 struct Pool {
     Buffer data;
     std::vector<Entity> owner;

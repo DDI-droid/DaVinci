@@ -20,8 +20,7 @@ struct EngineOptions {
 // Where this build's Clang and DaVinci headers are.
 EngineOptions default_engine_options();
 
-// A struct a snippet defined that can be a component: its C++ name as the compiler spells it (in the session's
-// namespaces), and its layout, named as the agent wrote it, with its definition as the source.
+// A struct a snippet defined: its compiler-spelled C++ name and its layout, with its definition as source.
 struct Record {
     std::string cxx_name;
     TypeDesc desc;

@@ -142,8 +142,7 @@ private:
 // The library's kinds: text glyphs and ink outlines from the atlas, images in segments of their own.
 void add_ready_made_makers(GpuScene& scene);
 
-// The instances description that culls the scene through `cull` (shaders/scene_cull.slang) and draws it through `draw`
-// (shaders/scene.slang).
+// The instances description that culls through `cull` (scene_cull.slang) and draws through `draw` (scene.slang).
 Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::string> kinds);
 
 } // namespace dv::render

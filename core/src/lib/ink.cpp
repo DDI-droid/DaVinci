@@ -22,7 +22,6 @@ constexpr float kPressureStep = 1.f / 1024, kTimeStep = 0.01f, kAngleStep = 1.f 
 constexpr float kLiveHz = 60;
 // How far from the end the finished polygon is searched for the sealed right side; the start cap is shorter.
 constexpr size_t kCapSearch = 64;
-// How long an unfinished stroke's iPad may be away before the node takes the stroke home and finishes it.
 // Records an unsettled end decodes to at most: two fields and a block tag per 16 records need 3 bytes.
 constexpr size_t kEndRecords = size_t(kEndBytes) * packed::kBlock / 3;
 // What a stroke being drawn has already reported, once each.

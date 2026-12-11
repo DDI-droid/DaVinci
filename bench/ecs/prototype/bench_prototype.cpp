@@ -1,5 +1,4 @@
-// Prototype DaVinci store on the shared harness. Hot components in archetype tables, toggled and agent components in
-// sparse pools. Extra mode "treeinc" measures propagation down changed subtrees only.
+// The prototype store on the shared harness; mode "treeinc" propagates down changed subtrees only.
 
 #include "adapter.hpp"
 

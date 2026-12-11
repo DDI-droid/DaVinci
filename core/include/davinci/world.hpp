@@ -226,8 +226,7 @@ private:
 
 class World {
 public:
-    // Address only, committed as pages are written; a column grows in place up to 1/256 of it. iOS maps about 63 GB
-    // for an app without the extended-virtual-addressing entitlement, so the iPad asks for less.
+    // Address only, committed as written; the iPad asks for less, since iOS maps about 63 GB without the entitlement.
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     static constexpr size_t kDefaultReserve = size_t(8) << 30;
 #else
@@ -279,15 +278,12 @@ public:
     // As create(), with an id reserved elsewhere; false if Access refuses or the id is taken.
     bool create_with_id(Id id, Id parent = {});
 
-    // Deferred, as agent code's world is: reads, and writes of components an element already carries, stay in place;
-    // creates, deletes, adds, removes, parents, copies and types new to the board queue in program order for the
-    // process that owns the store. Ids are reserved at once; flush() never applies; routed writes and events stay requests.
+    // Deferred, as agent code's world is: reads and value writes in place, structural changes queued for the owner.
     void set_deferred(bool on);
     bool deferred() const { return deferred_; }
     // The queued changes, leaving none.
     std::vector<StructChange> take_structure();
-    // A write applies here if this device owns the element, goes to its owner if Access allows it, and is false otherwise.
-    // Per-element calls take a Handle; an Id converts to one without a hint, and queries hand out handles with one.
+    // A write applies if this device owns the element, goes to its owner if Access allows, else returns false.
     bool destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }
     Handle handle(Id id) const { return s_->handle(id); }
@@ -391,8 +387,7 @@ public:
         step_begin_.push_back({++next_hook_, std::move(fn)});
         return next_hook_;
     }
-    // Once per round of observers, after the round's observers ran and before its changes are collected, so what a hook
-    // changes or emits is heard in the next round (the board's agent process: one turn per round).
+    // Runs once per observer round, before its changes are collected, so what it emits is heard next round.
     uint64_t on_observer_round(HookFn fn) {
         observer_round_.push_back({++next_hook_, std::move(fn)});
         return next_hook_;

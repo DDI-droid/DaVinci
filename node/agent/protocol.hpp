@@ -153,8 +153,7 @@ struct CompileResult {
     Registered registered;
 };
 
-// The answer of a kRunSystem turn: why the system did not run through, empty when it did, and the commands it left for
-// the main process (TurnCommands).
+// A kRunSystem turn's answer: why the system did not finish (empty if it did) and its commands.
 struct SystemOutcome {
     std::string error;
     std::vector<std::byte> commands;

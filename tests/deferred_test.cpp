@@ -1,5 +1,4 @@
-// Agent code's world: deferred structural changes for the process that owns the store, the owner's side under Access,
-// layouts from the compiler, and the payloads agent code puts.
+// Agent code's world: deferred structural changes, the owner's side under Access, compiled layouts, payloads.
 #include <doctest/doctest.h>
 
 #include <string>

@@ -274,8 +274,7 @@ bool World::destroy(Handle h) {
     return true;
 }
 
-// While iterating, a write that needs no structural change runs at once unless earlier writes are queued; a deferred
-// world writes in place whatever the element already carries.
+// Mid-iteration, a non-structural write runs at once unless writes are queued; a deferred world writes in place.
 bool World::set_raw(Handle h, TypeId t, const void* value) {
     uint32_t size = 0;
     if (!sized(t, size)) {
@@ -366,8 +365,7 @@ bool World::owner_allowed(ReqOp op, Id id, TypeId t, Id parent) {
 // Whether this device may add a child to the parent, or to the root when parentless.
 bool World::may_adopt(Id parent) { return may_add_child(*this, parent, s_->device); }
 
-// The owner's code hears an event here at once; elsewhere it goes to the owner if Access allows it. A deferred world
-// sends every event on, so the process that owns the store hears it.
+// The owner hears an event at once; elsewhere it goes to the owner under Access; a deferred world sends all on.
 bool World::send_raw(Handle target, TypeId t, const void* data, size_t size) {
     uint32_t want = 0;
     if (!sized(t, want) || size != want) {

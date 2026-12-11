@@ -22,8 +22,7 @@ struct Pixel {
     bool operator==(const Pixel&) const = default;
 };
 
-// A device that can export dmabufs: lavapipe through udmabuf, or a GPU's render node.
-// CI sets DV_REQUIRE_VKHOOK, so there one missing fails instead of skipping.
+// A device that can export dmabufs (lavapipe via udmabuf, or a GPU); with DV_REQUIRE_VKHOOK set, none fails.
 inline bool can_export() {
     if (::access("/dev/udmabuf", R_OK | W_OK) == 0 || std::filesystem::exists("/dev/dri/renderD128")) return true;
     REQUIRE_FALSE(std::getenv("DV_REQUIRE_VKHOOK"));
