@@ -995,6 +995,26 @@ each step, as medians of 10 frames. The second of two runs; the first ran while 
 - All 52 GPU tests pass on the T4, with and without the validation layer.
 - The fallback, a cached triangulation per stroke, is not built; the decision is the user's.
 
+**R3 gate in device memory, by band quads** (Kaggle T4 at e39b402, the same strokes; second of two runs). The scene's
+arrays and atlas now live in GPU memory (review M6), and each outline item draws one quad per hb-gpu band over the x
+range its curves reach (render/cover.hpp), pixel-exact against whole boxes. GPU draw time and fragment shader
+invocations per frame:
+
+| Strokes | whole boxes, host memory (above) | whole boxes, device memory | band quads | fragments, whole → bands | wall p50 by bands |
+|---|---|---|---|---|---|
+| 1,000 | 1.40 ms | 0.76 ms | 0.58 ms | 2.87M → 1.29M | 0.76 ms |
+| 5,000 | 7.24 ms | 4.15 ms | 3.16 ms | 14.3M → 6.56M | 7.47 ms |
+| 10,000 | 14.44 ms | 7.91 ms | 6.12 ms | 28.6M → 13.1M | 6.69 ms |
+| 20,000 | 28.72 ms | 15.80 ms | 12.49 ms | 57.3M → 26.2M | 13.26 ms |
+
+- Device memory alone is 1.8x. Bands halve the fragments but save only 23% of the time: the pixels they drop are
+  far from the curves, where hb-gpu's loops end early.
+- Classifying band-grid cells as outside, inside or edge (as Pathfinder and Vello class tiles) ran slower than bands
+  alone for these thin strokes (6.41 against 6.24 ms at 10k) and cost 86 µs a stroke to class, so it was dropped.
+- The first frame is back to about 53 µs a stroke; the cover adds nothing measurable.
+- The target put to the user, 10,000 visible see-through strokes at 120 Hz on the iPad, is about 4 ms on the T4.
+  Bands reach 6.1 ms.
+
 ## Deferred to later phases (from the design)
 
 Networking and resource limits (gaps 19–23, Q10), the harness itself, audio with speech and conversation, iPad testing through TestFlight.
