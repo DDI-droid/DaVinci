@@ -36,6 +36,8 @@ void time_steps(bool) {}
 
 std::vector<Step> step_times() { return {}; }
 
+std::optional<Invocations> invocations() { return std::nullopt; }
+
 // Scenes need the shaders the lavapipe run compiled, as the iPad needs the node's.
 bool draws_scenes() {
     if (!metal()) return false;

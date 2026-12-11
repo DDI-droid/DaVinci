@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,11 @@ struct StepTime {
     double ms = 0;
 };
 
+// Vertex and fragment shader invocations over a submit, as the GPU counts them.
+struct Invocations {
+    uint64_t vertex = 0, fragment = 0;
+};
+
 class VulkanDevice final : public Device {
 public:
     // Opens a device, or returns nothing and says why.
@@ -39,6 +45,8 @@ public:
     void set_timing(bool on);
     bool can_time() const;
     std::vector<StepTime> step_times() const;
+    // The last timed submit's shader invocations, where the device counts pipeline statistics.
+    std::optional<Invocations> invocations() const;
 
     uint32_t features() const override;
     Limits limits() const override;

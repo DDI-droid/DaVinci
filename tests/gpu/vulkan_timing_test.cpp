@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <optional>
 #include <vector>
 
 #include "gpu/gpu_device.hpp"
@@ -35,11 +36,16 @@ TEST_CASE("vulkan timing: a timed submit names each step in record order; an unt
     CHECK(steps[0].step == "copy");
     CHECK(steps[1].step == "fill");
     for (const StepTime& s : steps) CHECK(s.ms >= 0);
+    if (std::optional<Invocations> n = d->invocations()) {
+        CHECK(n->vertex == 0);
+        CHECK(n->fragment == 0);
+    }
 
     d->set_timing(false);
     d->zero_buffer(b);
     REQUIRE(d->submit(nullptr));
     CHECK(d->step_times().empty());
+    CHECK_FALSE(d->invocations());
     d->destroy(b);
 }
 

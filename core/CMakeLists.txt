@@ -65,6 +65,7 @@ add_library(dv_core STATIC
   src/render/image_tags.cpp
   src/render/shader.cpp
   src/render/atlas.cpp
+  src/render/cover.cpp
   src/render/colour.cpp
   src/render/gpu_scene.cpp
   src/render/payload_view.cpp

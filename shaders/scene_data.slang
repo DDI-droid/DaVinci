@@ -17,4 +17,11 @@ public struct SceneCounts {
 };
 
 public static const uint kImage = 1;
-public static const uint kQuadVertices = 4;
+public static const uint kCorners = 4;
+// Each item draws a quad of two triangles per hb-gpu band, at most kMaxBands; render/ready_made.cpp matches
+// kItemVertices, and render/cover.hpp the cover's layout in the atlas.
+public static const uint kQuadVertices = 6;
+public static const uint kMaxBands = 16;
+public static const uint kItemVertices = kQuadVertices * kMaxBands;
+public static const uint kStripTexels = kMaxBands / 2;
+public static const uint kCoverTexels = kStripTexels + kMaxBands * kMaxBands * 2 / 64;

@@ -33,6 +33,11 @@ struct Step {
 };
 void time_steps(bool on);
 std::vector<Step> step_times();
+// Vertex and fragment shader invocations over the last timed submit, where the backend counts them.
+struct Invocations {
+    uint64_t vertex = 0, fragment = 0;
+};
+std::optional<Invocations> invocations();
 
 // Whether this run draws scenes: it has a device and the test shaders.
 bool draws_scenes();

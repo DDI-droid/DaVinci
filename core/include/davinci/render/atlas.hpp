@@ -25,7 +25,8 @@ struct AtlasKeyHash {
     size_t operator()(const AtlasKey& k) const { return size_t(k.source.lo ^ (k.source.hi * 31) ^ (k.detail * 0x9E3779B97F4A7C15ull)); }
 };
 
-// An encoded shape: where its texels start, and the box it covers in its own coordinates (min x, min y, max x, max y).
+// An encoded shape: where hb-gpu's texels start, with its cover (cover.hpp) in the kCoverTexels just before, and the
+// box it covers in its own coordinates (min x, min y, max x, max y).
 // A glyph's coordinates are its font's units, y up, and `scale` is the units per em; an outline's are its points' less
 // `origin`, times `scale`.
 struct Blob {

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "davinci/payloads.hpp"
+#include "davinci/render/cover.hpp"
 #include "davinci/render/renderer.hpp"
 #include "ranges.hpp"
 
@@ -98,10 +99,13 @@ struct Atlas::Impl {
         blob.texels = bytes / sizeof(Texel);
         blob.box = box_of(extents);
         if (blob.texels) {
-            blob.at = ranges.take(blob.texels);
+            uint32_t first = ranges.take(kCoverTexels + blob.texels);
+            blob.at = first + kCoverTexels;
             if (ranges.end() > texels.size()) texels.resize(ranges.end());
             std::memcpy(texels.data() + blob.at, data, size_t(blob.texels) * sizeof(Texel));
-            written.mark(blob.at, blob.texels);
+            std::array<Texel, kCoverTexels> cover = pack(cover_of(std::span(texels).subspan(blob.at, blob.texels)));
+            std::copy(cover.begin(), cover.end(), texels.begin() + first);
+            written.mark(first, kCoverTexels + blob.texels);
             hb_gpu_draw_recycle_blob(draw, encoded);
         } else {
             hb_blob_destroy(encoded);
@@ -175,7 +179,7 @@ void Atlas::sweep(uint64_t rendering) {
     for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
         const Impl::Entry& e = it->second;
         if (e.holders == 0 && rendering - e.idle_since > kKeepRenderings) {
-            impl_->ranges.give(e.blob.at, e.blob.texels);
+            impl_->ranges.give(e.blob.at - kCoverTexels, kCoverTexels + e.blob.texels);
             it = impl_->entries.erase(it);
         } else {
             ++it;

@@ -75,6 +75,13 @@ std::vector<Step> step_times() {
     return out;
 }
 
+std::optional<Invocations> invocations() {
+    dv::render::VulkanDevice* d = vulkan();
+    std::optional<dv::render::Invocations> n = d ? d->invocations() : std::nullopt;
+    if (!n) return std::nullopt;
+    return Invocations{n->vertex, n->fragment};
+}
+
 bool draws_scenes() { return vulkan() != nullptr; }
 
 dv::Hash128 shader(dv::World& w, const std::string& name) { return stored(w, std::string(DV_SHADERS_DIR) + "/test", name); }

@@ -11,6 +11,7 @@ add_executable(dv_tests
   memory_test.cpp
   order_test.cpp
   render_atlas_test.cpp
+  render_cover_test.cpp
   render_description_test.cpp
   render_scene_test.cpp
   render_shader_test.cpp

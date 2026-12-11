@@ -34,7 +34,7 @@ bool on_screen(Item it) {
     Element e = elements[it.info.z];
     float2 lo = float2(kFar, kFar);
     float2 hi = -lo;
-    for (uint k = 0; k < kQuadVertices; ++k) {
+    for (uint k = 0; k < kCorners; ++k) {
         float2 corner = float2(float(k & 1u), float(k >> 1u));
         float2 c = clip_position(view, from_camera(view, e, float3(lerp(it.rect.xy, it.rect.zw, corner), 0.0))).xy;
         lo = min(lo, c);
@@ -114,12 +114,12 @@ uint shown_before(uint position) {
     return block_offsets[(counts.items + kGroup - 1) / kGroup];
 }
 
-// Each segment's draw: a quad for each shown item in its draw-order range, from its place among the shown.
+// Each segment's draw: an item's quads for each shown item in its draw-order range, from its place among the shown.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void scene_draws(uint3 id : SV_DispatchThreadID) {
     if (id.x >= counts.segments) return;
     uint2 range = segments[id.x];
     uint first = shown_before(range.x);
-    draws_out[id.x] = uint4(kQuadVertices, shown_before(range.y) - first, 0u, first);
+    draws_out[id.x] = uint4(kItemVertices, shown_before(range.y) - first, 0u, first);
 }

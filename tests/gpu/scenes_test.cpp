@@ -11,6 +11,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <sstream>
 
 #include "davinci/lib/board.hpp"
@@ -1005,6 +1006,106 @@ TEST_CASE("scene: items off screen are culled across many workgroups, and those 
 
 namespace {
 
+// A tilt that makes an element's bands slant across the pixel grid.
+constexpr float kTiltRadians = 0.5f;
+constexpr float kSmallGlyph = 9, kSeeThrough = 0.6f;
+// Views in which the cover's bands and cells are many pixels, about one, and too thin to use.
+constexpr float kNearZoom = 3, kFarZoom = 0.4f;
+constexpr int kMinCoveredPixels = 50;
+
+Id tilted_stroke(Scene& s, std::initializer_list<Vec2> corners, float size, Vec4 srgb, Vec3d at) {
+    Placement p;
+    p.pos = at;
+    p.rot = Quat{0, 0, std::sin(kTiltRadians / 2), std::cos(kTiltRadians / 2)};
+    return ink::create(*s.w, pen_path(corners), even_brush(size, srgb), {}, p, s.lib.root());
+}
+
+// Wandering, self-crossing and tilted see-through strokes, and text large enough to have inside cells and small
+// enough to take hb-gpu's extra samples.
+void cover_scene(Scene& s) {
+    stroke(s, {{6, 10}, {56, 40}, {10, 54}, {40, 6}}, 4, {0.2f, 0.4f, 0.9f, kSeeThrough});
+    stroke(s, {{4, 60}, {60, 4}}, 2, {1, 0, 0, kSeeThrough});
+    tilted_stroke(s, {{-20, 0}, {20, 0}, {0, 15}}, 3, {0, 0.6f, 0.2f, kSeeThrough}, {32, 40, 0});
+    std::vector<char> font = inter_font();
+    REQUIRE(!font.empty());
+    Hash128 inter = text::add_font(*s.w, font.data(), font.size());
+    text::Style big, small;
+    big.size = kGlyphSize;
+    small.size = kSmallGlyph;
+    Placement at;
+    at.pos = {4, 8, 0};
+    text::create(*s.w, "Ag", inter, big, at, s.lib.root());
+    at.pos = {36, 50, 0};
+    text::create(*s.w, "draw", inter, small, at, s.lib.root());
+    s.w->step();
+}
+
+// The shader invocations one rendering of the scene runs, where the backend counts them.
+std::optional<gpu::Invocations> invocations_drawing(Scene& s, Device& d, const ViewParams& view) {
+    DeviceHandle target = d.create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
+    Renderer r(*s.w, d, s.lib.order());
+    r.set_scene(put(*s.w, scene_description(s.scene_cull, s.scene_draw, r.scene().kinds())));
+    gpu::time_steps(true);
+    r.render(view, target, kSize, kSize);
+    std::optional<gpu::Invocations> n = gpu::invocations();
+    gpu::time_steps(false);
+    d.destroy(target);
+    return n;
+}
+
+int covered(const Image& img) {
+    int n = 0;
+    for (size_t i = 3; i < img.rgba.size(); i += 4) n += img.rgba[i] > 0;
+    return n;
+}
+
+void check_same(const Image& got, const Image& want, const std::string& what) {
+    INFO(what);
+    REQUIRE(got.rgba.size() == want.rgba.size());
+    int differ = 0;
+    for (size_t i = 0; i < got.rgba.size(); ++i)
+        if (got.rgba[i] != want.rgba[i]) {
+            if (!differ) MESSAGE("first difference at pixel " << i / 4 % kSize << "," << i / 4 / kSize << ": " << got.rgba[i] << " against " << want.rgba[i]);
+            ++differ;
+        }
+    CHECK(differ == 0);
+}
+
+} // namespace
+
+TEST_CASE("scene cover: outlines drawn by bands and cells match each item's whole box exactly, at any zoom and tilt") {
+    Device* d = scene_device();
+    if (!d) return;
+    Scene s;
+    s.use_gpu_scene();
+    cover_scene(s);
+    Hash128 tight = s.scene_draw, bands = gpu::shader(*s.w, "scene_bands"), whole = gpu::shader(*s.w, "scene_whole");
+    const std::pair<const char*, ViewParams> views[] = {
+        {"unit", unit_view()},
+        {"near", {{kSize / 2.0, kSize / 2.0, 0}, kNearZoom, {float(kSize), float(kSize)}, 1}},
+        {"far", {{kSize / 2.0, kSize / 2.0, 0}, kFarZoom, {float(kSize), float(kSize)}, 1}},
+    };
+    for (const auto& [name, view] : views) {
+        std::string scene = std::string("scene-cover-") + name;
+        s.scene_draw = whole;
+        Image want = draw(s, *d, view, scene + "-whole");
+        CHECK(covered(want) > kMinCoveredPixels);
+        std::optional<gpu::Invocations> by_whole = invocations_drawing(s, *d, view);
+        s.scene_draw = bands;
+        check_same(draw(s, *d, view, scene + "-bands"), want, scene + " by bands");
+        s.scene_draw = tight;
+        check_same(draw(s, *d, view, scene), want, scene + " by bands and cells");
+        std::optional<gpu::Invocations> by_cover = invocations_drawing(s, *d, view);
+        if (by_whole && by_cover && view.zoom >= 1) {
+            INFO(scene << ": " << by_cover->fragment << " fragments against " << by_whole->fragment);
+            CHECK(by_cover->fragment < by_whole->fragment);
+        }
+    }
+    check_clean();
+}
+
+namespace {
+
 // The R3 gate runs only where DV_SCENE_BENCH lists stroke counts, on a real GPU: the Metal runner, Kaggle or the node.
 constexpr const char* kSceneBench = "DV_SCENE_BENCH";
 // An iPad Pro 12.9-inch screen of handwriting-sized strokes, all on screen.
@@ -1078,14 +1179,16 @@ std::string on_gpu(const FrameSteps& f) {
     return out.str();
 }
 
-// The median GPU time of the whole frame and of each step over timed frames, where the backend times steps.
+// The median GPU time of the whole frame and of each step over timed frames, and the fragments run, where the backend
+// times steps and counts them.
 std::string gate_steps(Renderer& r, const ViewParams& view, DeviceHandle target) {
     gpu::time_steps(true);
     std::vector<std::string> order;
     std::map<std::string, std::vector<double>> per_step;
-    std::vector<double> totals;
+    std::vector<double> totals, fragments;
     for (int f = 0; f < kGateTimedFrames; ++f) {
         r.render(view, target, kGateWidth, kGateHeight);
+        if (std::optional<gpu::Invocations> n = gpu::invocations()) fragments.push_back(double(n->fragment));
         FrameSteps frame = frame_steps();
         for (const std::string& name : frame.order) {
             if (!per_step.count(name)) order.push_back(name);
@@ -1098,6 +1201,7 @@ std::string gate_steps(Renderer& r, const ViewParams& view, DeviceHandle target)
     std::ostringstream out;
     out << "GPU p50 " << median(totals) << " ms:";
     for (const std::string& name : order) out << " " << name << " " << median(per_step[name]) << " ms;";
+    if (!fragments.empty()) out << " " << uint64_t(median(fragments)) << " fragments";
     return out.str();
 }
 
@@ -1133,7 +1237,12 @@ TEST_CASE("scene bench: frame time of thousands of see-through strokes, the R3 g
         MESSAGE("R3 gate: " << n << " strokes at " << kGateWidth << "x" << kGateHeight << ": first frame " << first_ms << " ms"
                             << on_gpu(first_steps) << ", then p50 " << ms[ms.size() / 2] << " ms, p90 " << ms[ms.size() * 9 / 10]
                             << " ms, max " << ms.back() << " ms; atlas " << atlas_mb << " MB");
-        MESSAGE("R3 gate steps: " << n << " strokes: " << gate_steps(r, view, target));
+        MESSAGE("R3 gate steps by bands and cells: " << n << " strokes: " << gate_steps(r, view, target));
+        const std::pair<const char*, Hash128> others[] = {{"bands", gpu::shader(*s.w, "scene_bands")}, {"whole boxes", gpu::shader(*s.w, "scene_whole")}};
+        for (const auto& [name, draw] : others) {
+            r.set_scene(put(*s.w, scene_description(s.scene_cull, draw, r.scene().kinds())));
+            MESSAGE("R3 gate steps by " << name << ": " << n << " strokes: " << gate_steps(r, view, target));
+        }
         d->destroy(target);
     }
     check_clean();

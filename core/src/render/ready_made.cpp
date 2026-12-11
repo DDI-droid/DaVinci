@@ -4,6 +4,7 @@
 #include "davinci/lib/text.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
+#include "davinci/render/cover.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/payload_view.hpp"
 
@@ -11,8 +12,9 @@ namespace dv::render {
 
 namespace {
 
-// Items one workgroup culls and compacts, segments one workgroup writes draws for, and a quad's strip; the shaders match.
-constexpr uint32_t kSceneGroup = 256, kSegmentGroup = 64, kQuadVertices = 4;
+// Items one workgroup culls and compacts, segments one workgroup writes draws for, and an item's vertices: two
+// triangles for each of hb-gpu's bands (cover.hpp). The shaders match.
+constexpr uint32_t kSceneGroup = 256, kSegmentGroup = 64, kQuadVertices = 6, kItemVertices = kQuadVertices * kMaxBands;
 // Bytes per item of each culling buffer, and per segment of the draws.
 constexpr uint32_t kWordBytes = 4, kDrawBytes = 16;
 
@@ -140,7 +142,7 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
     quads.shader = draw;
     quads.vertex = "scene_vertex";
     quads.fragment = "scene_fragment";
-    quads.topology = Topology::TriangleStrip;
+    quads.topology = Topology::Triangles;
     d.pipelines.push_back(quads);
     d.passes = {compute_pass("cull", 0,
                              {{"view", kView}, {"counts", kCounts}, {"items", kItems}, {"elements", kElements}, {"order", kOrder},
@@ -158,7 +160,7 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
     shown.pipeline = 4;
     shown.binds = {{"view", kView}, {"items", kItems}, {"elements", kElements}, {"compacted", kCompacted},
                    {"atlas", kAtlas}, {"image", kImage}, {"image_sampler", kSampler}};
-    shown.count[0] = Count::of(kQuadVertices);
+    shown.count[0] = Count::of(kItemVertices);
     shown.indirect = kDraws;
     shown.per_segment = true;
     Pass drawing;
