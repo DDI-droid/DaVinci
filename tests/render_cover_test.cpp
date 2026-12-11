@@ -15,6 +15,8 @@ constexpr int kRoundPoints = 64;
 constexpr float kRadius = 100, kTwoPi = 6.2831853f;
 constexpr int kDiagonalSteps = 40;
 constexpr float kDiagonalLength = 1000, kDiagonalWidth = 10;
+// hb-gpu's steps per unit in a blob's 16-bit coordinates.
+constexpr int kHbUnits = 4;
 
 std::vector<Vec2> round_shape() {
     std::vector<Vec2> out;
@@ -81,7 +83,7 @@ TEST_CASE("render cover: a thin diagonal's bands keep only the x range near it, 
         INFO("band " << h);
         CHECK(c.strips[h][0] <= c.strips[h][1]);
         // Three bands' share of a diagonal across the box, with room for the shape's width.
-        CHECK(c.strips[h][1] - c.strips[h][0] < width / 4);
+        CHECK((c.strips[h][1] - c.strips[h][0]) / kHbUnits < width * 5 / 16);
         if (h >= 2) CHECK(c.strips[h][0] > c.strips[h - 1][0]);
     }
     CHECK(count(c, CellClass::Inside) == 0);

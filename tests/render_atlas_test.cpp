@@ -8,6 +8,7 @@
 
 #include "davinci/payloads.hpp"
 #include "davinci/render/atlas.hpp"
+#include "davinci/render/cover.hpp"
 #include "davinci/render/renderer.hpp"
 #include "test_world.hpp"
 
@@ -52,7 +53,7 @@ TEST_CASE("render atlas: a glyph is encoded once per font, weight and glyph, and
     CHECK(first.blob->scale >= 1000);
     std::vector<std::pair<uint32_t, uint32_t>> written = atlas.take_written();
     REQUIRE(written.size() == 1);
-    CHECK(written[0].first == first.blob->at);
+    CHECK(written[0].first == first.blob->at - kCoverTexels);
     CHECK(written[0].second == first.blob->at + first.blob->texels);
     Lookup again = atlas.glyph(*w, h, kRegular, a);
     CHECK(again.blob == first.blob);

@@ -18,6 +18,8 @@ static const float kTiny = 1.0e-20;
 static const float kReachPixels = 1.0;
 // Bands narrower than this many reaches draw the item whole, so a band's neighbours hold every curve that reaches it.
 static const float kMinBandReaches = 2.0;
+// How far a band's quad reaches past its rows, for pixels whose band the fragment works out to be this one.
+static const float kSeamPixels = 0.25;
 static const uint kAllBands = 0xFFFFFFFFu;
 static const uint kOutside = 0u, kInside = 1u;
 // A quad's two triangles, as corner bits.
@@ -106,18 +108,19 @@ uint cell_class(uint at, uint2 cell) {
     return (word >> (bit & 31u)) & 3u;
 }
 
-// Band b's quad in element units: its rows of the shape with a reach either side, over the x range its pixels need,
-// inside the item's grown box; the outer bands run to the box's edge.
-float4 band_quad(Item it, HbHeader h, uint b, float4 box, float reach) {
+// Band b's quad in element units: its rows of the shape and a seam either side, over the x range its pixels need with a
+// reach either side, inside the item's grown box; the outer bands run to the box's edge.
+float4 band_quad(Item it, HbHeader h, uint b, float4 box, float reach, float seam) {
     float2 unit_per_shape = (it.rect.zw - it.rect.xy) / (it.shape.zw - it.shape.xy);
     float2 reach_shape = reach / abs(unit_per_shape);
+    float seam_shape = seam / abs(unit_per_shape.y);
     float2 box_a = it.shape.xy + (box.xy - it.rect.xy) / unit_per_shape;
     float2 box_b = it.shape.xy + (box.zw - it.rect.xy) / unit_per_shape;
     float2 box_lo = min(box_a, box_b), box_hi = max(box_a, box_b);
     float band_height = (h.ext.w - h.ext.y) / float(h.hbands);
     float2 x = strip_range(it.info.y, b);
-    float lo_y = b == 0u ? box_lo.y : h.ext.y + float(b) * band_height - reach_shape.y;
-    float hi_y = b + 1u == h.hbands ? box_hi.y : h.ext.y + float(b + 1u) * band_height + reach_shape.y;
+    float lo_y = b == 0u ? box_lo.y : h.ext.y + float(b) * band_height - seam_shape;
+    float hi_y = b + 1u == h.hbands ? box_hi.y : h.ext.y + float(b + 1u) * band_height + seam_shape;
     float2 lo = max(float2(x.x - reach_shape.x, lo_y), box_lo);
     float2 hi = min(float2(x.y + reach_shape.x, hi_y), box_hi);
     if (any(lo >= hi)) return kNoQuad;
@@ -164,11 +167,11 @@ SceneVaryings scene_vertex(uint vertex : SV_VertexID, uint instance : SV_Instanc
         o.bands = float4(scale, -h.ext.xy * scale);
         o.band_counts = uint2(h.vbands, h.hbands);
 #if DV_SCENE_COVER >= 1
-        float reach = kReachPixels / min(ppu.x, ppu.y);
+        float reach = kReachPixels / min(ppu.x, ppu.y), seam = kSeamPixels / min(ppu.x, ppu.y);
         float band_units = abs((h.ext.w - h.ext.y) / float(h.hbands) * (it.rect.w - it.rect.y) / (it.shape.w - it.shape.y));
         if (band_units >= kMinBandReaches * reach) {
             r = kNoQuad;
-            if (quad < h.hbands) r = band_quad(it, h, quad, box, reach);
+            if (quad < h.hbands) r = band_quad(it, h, quad, box, reach, seam);
             o.band = quad;
         }
 #endif

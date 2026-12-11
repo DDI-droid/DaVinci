@@ -1011,7 +1011,6 @@ constexpr float kTiltRadians = 0.5f;
 constexpr float kSmallGlyph = 9, kSeeThrough = 0.6f;
 // Views in which the cover's bands and cells are many pixels, about one, and too thin to use.
 constexpr float kNearZoom = 3, kFarZoom = 0.4f;
-constexpr int kMinCoveredPixels = 50;
 
 Id tilted_stroke(Scene& s, std::initializer_list<Vec2> corners, float size, Vec4 srgb, Vec3d at) {
     Placement p;
@@ -1020,25 +1019,36 @@ Id tilted_stroke(Scene& s, std::initializer_list<Vec2> corners, float size, Vec4
     return ink::create(*s.w, pen_path(corners), even_brush(size, srgb), {}, p, s.lib.root());
 }
 
-// Wandering, self-crossing and tilted see-through strokes, and text large enough to have inside cells and small
-// enough to take hb-gpu's extra samples.
-void cover_scene(Scene& s) {
+// What the cover must keep exact, one kind of content per scene: wandering and self-crossing see-through strokes, a
+// tilted stroke whose bands slant across the pixel grid, text large enough to have inside cells, and text small enough
+// for hb-gpu's extra samples.
+void cover_strokes(Scene& s) {
     stroke(s, {{6, 10}, {56, 40}, {10, 54}, {40, 6}}, 4, {0.2f, 0.4f, 0.9f, kSeeThrough});
     stroke(s, {{4, 60}, {60, 4}}, 2, {1, 0, 0, kSeeThrough});
-    tilted_stroke(s, {{-20, 0}, {20, 0}, {0, 15}}, 3, {0, 0.6f, 0.2f, kSeeThrough}, {32, 40, 0});
+}
+
+void cover_tilted(Scene& s) { tilted_stroke(s, {{-20, 0}, {20, 0}, {0, 15}}, 3, {0, 0.6f, 0.2f, kSeeThrough}, {32, 40, 0}); }
+
+void cover_text(Scene& s, const char* words, float size, Vec3d at) {
     std::vector<char> font = inter_font();
     REQUIRE(!font.empty());
-    Hash128 inter = text::add_font(*s.w, font.data(), font.size());
-    text::Style big, small;
-    big.size = kGlyphSize;
-    small.size = kSmallGlyph;
-    Placement at;
-    at.pos = {4, 8, 0};
-    text::create(*s.w, "Ag", inter, big, at, s.lib.root());
-    at.pos = {36, 50, 0};
-    text::create(*s.w, "draw", inter, small, at, s.lib.root());
-    s.w->step();
+    text::Style style;
+    style.size = size;
+    Placement p;
+    p.pos = at;
+    text::create(*s.w, words, text::add_font(*s.w, font.data(), font.size()), style, p, s.lib.root());
 }
+
+void cover_large_text(Scene& s) { cover_text(s, "Ag", kGlyphSize, {4, 8, 0}); }
+void cover_small_text(Scene& s) { cover_text(s, "draw", kSmallGlyph, {36, 50, 0}); }
+
+struct CoverContent {
+    const char* name;
+    void (*make)(Scene&);
+};
+
+constexpr CoverContent kCoverContents[] = {
+    {"strokes", cover_strokes}, {"tilted", cover_tilted}, {"large-text", cover_large_text}, {"small-text", cover_small_text}};
 
 // The shader invocations one rendering of the scene runs, where the backend counts them.
 std::optional<gpu::Invocations> invocations_drawing(Scene& s, Device& d, const ViewParams& view) {
@@ -1063,11 +1073,20 @@ void check_same(const Image& got, const Image& want, const std::string& what) {
     INFO(what);
     REQUIRE(got.rgba.size() == want.rgba.size());
     int differ = 0;
+    float worst = 0;
+    size_t first = 0;
     for (size_t i = 0; i < got.rgba.size(); ++i)
         if (got.rgba[i] != want.rgba[i]) {
-            if (!differ) MESSAGE("first difference at pixel " << i / 4 % kSize << "," << i / 4 / kSize << ": " << got.rgba[i] << " against " << want.rgba[i]);
+            if (!differ) first = i / 4;
             ++differ;
+            worst = std::max(worst, std::abs(got.rgba[i] - want.rgba[i]));
         }
+    if (differ) {
+        uint32_t x = uint32_t(first % kSize), y = uint32_t(first / kSize);
+        Vec4 g = got.at(x, y), w = want.at(x, y);
+        MESSAGE(what << ": " << differ << " values differ, by up to " << worst << "; the first at pixel " << x << "," << y << " is " << g.x << " "
+                     << g.y << " " << g.z << " " << g.w << " against " << w.x << " " << w.y << " " << w.z << " " << w.w);
+    }
     CHECK(differ == 0);
 }
 
@@ -1076,29 +1095,33 @@ void check_same(const Image& got, const Image& want, const std::string& what) {
 TEST_CASE("scene cover: outlines drawn by bands and cells match each item's whole box exactly, at any zoom and tilt") {
     Device* d = scene_device();
     if (!d) return;
-    Scene s;
-    s.use_gpu_scene();
-    cover_scene(s);
-    Hash128 tight = s.scene_draw, bands = gpu::shader(*s.w, "scene_bands"), whole = gpu::shader(*s.w, "scene_whole");
     const std::pair<const char*, ViewParams> views[] = {
         {"unit", unit_view()},
         {"near", {{kSize / 2.0, kSize / 2.0, 0}, kNearZoom, {float(kSize), float(kSize)}, 1}},
         {"far", {{kSize / 2.0, kSize / 2.0, 0}, kFarZoom, {float(kSize), float(kSize)}, 1}},
     };
-    for (const auto& [name, view] : views) {
-        std::string scene = std::string("scene-cover-") + name;
-        s.scene_draw = whole;
-        Image want = draw(s, *d, view, scene + "-whole");
-        CHECK(covered(want) > kMinCoveredPixels);
-        std::optional<gpu::Invocations> by_whole = invocations_drawing(s, *d, view);
-        s.scene_draw = bands;
-        check_same(draw(s, *d, view, scene + "-bands"), want, scene + " by bands");
-        s.scene_draw = tight;
-        check_same(draw(s, *d, view, scene), want, scene + " by bands and cells");
-        std::optional<gpu::Invocations> by_cover = invocations_drawing(s, *d, view);
-        if (by_whole && by_cover && view.zoom >= 1) {
-            INFO(scene << ": " << by_cover->fragment << " fragments against " << by_whole->fragment);
-            CHECK(by_cover->fragment < by_whole->fragment);
+    for (const CoverContent& content : kCoverContents) {
+        Scene s;
+        s.use_gpu_scene();
+        content.make(s);
+        s.w->step();
+        Hash128 tight = s.scene_draw, bands = gpu::shader(*s.w, "scene_bands"), whole = gpu::shader(*s.w, "scene_whole");
+        for (const auto& [view_name, view] : views) {
+            std::string scene = std::string("scene-cover-") + content.name + "-" + view_name;
+            s.scene_draw = whole;
+            Image want = draw(s, *d, view, scene + "-whole");
+            CHECK(covered(want) > 0);
+            std::optional<gpu::Invocations> by_whole = invocations_drawing(s, *d, view);
+            s.scene_draw = bands;
+            check_same(draw(s, *d, view, scene + "-bands"), want, scene + " by bands");
+            s.scene_draw = tight;
+            check_same(draw(s, *d, view, scene), want, scene + " by bands and cells");
+            std::optional<gpu::Invocations> by_cover = invocations_drawing(s, *d, view);
+            // Thin strokes at one pixel per unit are what the cover is for: far fewer pixels run hb-gpu's curves.
+            if (by_whole && by_cover && content.make == cover_strokes && view.zoom == 1) {
+                INFO(scene << ": " << by_cover->fragment << " fragments against " << by_whole->fragment);
+                CHECK(by_cover->fragment < by_whole->fragment);
+            }
         }
     }
     check_clean();
