@@ -130,11 +130,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
           timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
-          # Pads: uhid and joydev (in the runner kernel's extra modules), and what a node's udev rule grants its user.
+          # Pads: uhid, joydev and the DualSense and Switch drivers (in the runner kernel's extra modules), and what a
+          # node's udev rule grants its user.
           sudo modprobe uhid || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe uhid; }
           sudo modprobe joydev || true
-          printf '%s\n' 'KERNEL=="uhid", MODE="0666"' 'SUBSYSTEM=="input", KERNELS=="uhid", MODE="0666"' |
-            sudo tee /etc/udev/rules.d/70-davinci-pads.rules
+          sudo modprobe hid-playstation && sudo modprobe hid-nintendo
+          printf '%s\n' 'KERNEL=="uhid", MODE="0666"' 'SUBSYSTEM=="input", KERNELS=="uhid", MODE="0666"' \
+            'SUBSYSTEM=="hidraw", KERNELS=="uhid", MODE="0666"' | sudo tee /etc/udev/rules.d/70-davinci-pads.rules
           sudo udevadm control --reload-rules
           sudo chmod 0666 /dev/uhid
           # The hook tests: lavapipe exports dmabufs through udmabuf.

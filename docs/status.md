@@ -29,7 +29,7 @@ This is the short version, kept up to date. The design doc holds the details: ht
    - run the node under systemd with Delegate=yes;
    - allow unprivileged user namespaces: `kernel.apparmor_restrict_unprivileged_userns=0`, or an AppArmor profile that allows them for the node;
    - give the node a user session, so XDG_RUNTIME_DIR is set (/run/user/UID);
-   - for virtual gamepads, load uhid and joydev at boot (/etc/modules-load.d) and add the udev rule `KERNEL=="uhid", MODE="0660", GROUP="<node group>"` plus `SUBSYSTEM=="input", KERNELS=="uhid", MODE="0660", GROUP="<node group>"`.
+   - for virtual gamepads, load uhid, joydev, hid-playstation and hid-nintendo at boot (/etc/modules-load.d) and add the udev rule `KERNEL=="uhid", MODE="0660", GROUP="<node group>"` plus `SUBSYSTEM=="input", KERNELS=="uhid", MODE="0660", GROUP="<node group>"` and `SUBSYSTEM=="hidraw", KERNELS=="uhid", MODE="0660", GROUP="<node group>"`.
 6. **On the laptop, to build the compositor** (run it yourself):
 
    ```

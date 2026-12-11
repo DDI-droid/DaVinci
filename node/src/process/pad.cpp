@@ -5,7 +5,10 @@
 #include <linux/input.h>
 #include <linux/uhid.h>
 #include <poll.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/inotify.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -21,54 +24,25 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* kInputClass = "/sys/class/input";
-constexpr const char* kInputDevicePrefix = "input";
-constexpr const char* kNodePrefixes[] = {"event", "js"};
-constexpr const char* kPhys = "davinci";
-// pid.codes, the open-source vendor id, and its first test product id.
-constexpr uint16_t kOpenVendor = 0x1209;
-constexpr uint16_t kTestProduct = 0x0001;
-constexpr uint32_t kGenericVersion = 1;
-constexpr uint8_t kLastHat = 7;
-constexpr uint8_t kNibbleMask = 0x0F;
-constexpr unsigned kByteBits = 8;
-constexpr unsigned kByteMask = 0xFF;
+constexpr const char* kHidDevices = "/sys/bus/hid/devices";
+constexpr const char* kPhysKey = "HID_PHYS=";
+constexpr const char* kInputChildren = "/input";
+constexpr const char* kRawChildren = "/hidraw";
+constexpr const char* kEventPrefix = "event";
+constexpr const char* kJoystickPrefix = "js";
+constexpr const char* kDevDir = "/dev/";
+// INPUT_PROP_* bits as /sys/class/input/*/properties shows them, which udev's input_id reads too.
+constexpr unsigned long kPropPointer = 1ul << INPUT_PROP_POINTER;
+constexpr unsigned long kPropButtonpad = 1ul << INPUT_PROP_BUTTONPAD;
+constexpr unsigned long kPropAccelerometer = 1ul << INPUT_PROP_ACCELEROMETER;
+constexpr int kHexBase = 16;
 // A node udev has not made usable yet is looked at again this often, besides each change in /dev/input.
 constexpr std::chrono::milliseconds kRecheck{50};
 constexpr size_t kInotifyBuffer = 4096;
-
-// Game Pad: buttons 1-16, a hat (4 bits and 4 of padding), X Y Rx Ry as 16-bit signed, Z Rz as 8-bit unsigned.
-const std::vector<uint8_t> kGenericDescriptor = {
-    0x05, 0x01, 0x09, 0x05, 0xA1, 0x01,                         // Generic Desktop, Game Pad, Application
-    0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01, // Buttons 1-16, 0..1
-    0x75, 0x01, 0x95, 0x10, 0x81, 0x02,                         // 16 x 1 bit, Input
-    0x05, 0x01, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07,             // Hat switch, 0..7
-    0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14,                   // 0..315 degrees
-    0x75, 0x04, 0x95, 0x01, 0x81, 0x42,                         // 4 bits, Input with a null state
-    0x45, 0x00, 0x65, 0x00,                                     // physical range and unit reset
-    0x75, 0x04, 0x95, 0x01, 0x81, 0x03,                         // 4 bits of padding
-    0x09, 0x30, 0x09, 0x31, 0x09, 0x33, 0x09, 0x34,             // X, Y, Rx, Ry
-    0x16, 0x00, 0x80, 0x26, 0xFF, 0x7F,                         // -32768..32767
-    0x75, 0x10, 0x95, 0x04, 0x81, 0x02,                         // 4 x 16 bits, Input
-    0x09, 0x32, 0x09, 0x35, 0x15, 0x00, 0x26, 0xFF, 0x00,       // Z, Rz, 0..255
-    0x75, 0x08, 0x95, 0x02, 0x81, 0x02,                         // 2 x 8 bits, Input
-    0xC0,                                                       // End Collection
-};
-
-void put16(std::vector<uint8_t>& out, uint16_t v) {
-    out.push_back(uint8_t(v & kByteMask));
-    out.push_back(uint8_t(v >> kByteBits));
-}
-
-std::vector<uint8_t> encode_generic(const GamepadState& s) {
-    std::vector<uint8_t> report;
-    put16(report, s.buttons);
-    report.push_back(uint8_t(std::min(s.hat, GamepadState::kHatCentred) & kNibbleMask));
-    for (int16_t axis : {s.left_x, s.left_y, s.right_x, s.right_y}) put16(report, uint16_t(axis));
-    report.push_back(s.left_trigger);
-    report.push_back(s.right_trigger);
-    return report;
-}
+constexpr int kServeEvents = 4;
+constexpr uint64_t kTagDevice = 0, kTagStop = 1, kTagTimer = 2;
+constexpr long kNanosPerMilli = 1000000;
+constexpr long kMillisPerSecond = 1000;
 
 template <size_t N>
 void put_text(uint8_t (&field)[N], const std::string& text) {
@@ -84,22 +58,32 @@ std::string first_line(const std::string& path) {
 
 bool starts_with(const std::string& s, const char* prefix) { return s.compare(0, std::strlen(prefix), prefix) == 0; }
 
-bool is_node_name(const std::string& name) {
-    return std::any_of(std::begin(kNodePrefixes), std::end(kNodePrefixes), [&](const char* p) { return starts_with(name, p); });
-}
-
 std::vector<std::string> entries(const std::string& dir) {
     std::vector<std::string> out;
     if (DIR* d = ::opendir(dir.c_str())) {
-        while (dirent* e = ::readdir(d)) out.emplace_back(e->d_name);
+        while (dirent* e = ::readdir(d)) {
+            if (e->d_name[0] != '.') out.emplace_back(e->d_name);
+        }
         ::closedir(d);
     }
+    std::sort(out.begin(), out.end());
     return out;
 }
 
-bool usable(const std::vector<std::string>& nodes) {
-    bool has_event = std::any_of(nodes.begin(), nodes.end(), [](const std::string& n) { return n.find("/event") != std::string::npos; });
-    return has_event && std::all_of(nodes.begin(), nodes.end(), [](const std::string& n) { return ::access(n.c_str(), R_OK | W_OK) == 0; });
+bool has_line(const std::string& path, const std::string& wanted) {
+    std::ifstream in(path);
+    for (std::string line; std::getline(in, line);) {
+        if (line == wanted) return true;
+    }
+    return false;
+}
+
+// As udev's input_id: accelerometers and touchpads by their input properties, everything else a joystick.
+NodeClass input_class(const std::string& input_dir) {
+    unsigned long props = std::strtoul(first_line(input_dir + "/properties").c_str(), nullptr, kHexBase);
+    if (props & kPropAccelerometer) return NodeClass::Accelerometer;
+    if (props & (kPropPointer | kPropButtonpad)) return NodeClass::Touchpad;
+    return NodeClass::Joystick;
 }
 
 void drain(int fd) {
@@ -107,16 +91,24 @@ void drain(int fd) {
     while (::read(fd, buf, sizeof(buf)) > 0) {}
 }
 
+bool epoll_in(int epoll, int fd, uint64_t tag) {
+    epoll_event ev{};
+    ev.events = EPOLLIN;
+    ev.data.u64 = tag;
+    return ::epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &ev) == 0;
+}
+
+void notify(int eventfd) {
+    uint64_t one = 1;
+    [[maybe_unused]] ssize_t n = ::write(eventfd, &one, sizeof(one));
+}
+
+bool write_event(int fd, const uhid_event& ev) { return ::write(fd, &ev, sizeof(ev)) == ssize_t(sizeof(ev)); }
+
 } // namespace
 
-const PadKind& generic_gamepad() {
-    static const PadKind kind{"gamepad", kOpenVendor, kTestProduct, kGenericVersion, kGenericDescriptor, encode_generic};
-    return kind;
-}
-
-const PadKind* find_pad_kind(const std::string& name) {
-    return name == generic_gamepad().name ? &generic_gamepad() : nullptr;
-}
+Pad::Pad(const PadKind& kind, Fd device, std::string unique)
+    : kind_(kind), device_(std::move(device)), unique_(std::move(unique)), protocol_(kind.make(unique_)) {}
 
 std::unique_ptr<Pad> Pad::create(const PadKind& kind, const std::string& unique, std::string* error) {
     auto fail = [&](const std::string& why) -> std::unique_ptr<Pad> {
@@ -131,7 +123,7 @@ std::unique_ptr<Pad> Pad::create(const PadKind& kind, const std::string& unique,
         return fail("the descriptor of pad kind " + kind.name + " is too long");
     }
     put_text(c.name, "DaVinci " + kind.name);
-    put_text(c.phys, kPhys);
+    put_text(c.phys, unique);
     put_text(c.uniq, unique);
     c.rd_size = uint16_t(kind.descriptor.size());
     std::memcpy(c.rd_data, kind.descriptor.data(), kind.descriptor.size());
@@ -139,42 +131,178 @@ std::unique_ptr<Pad> Pad::create(const PadKind& kind, const std::string& unique,
     c.vendor = kind.vendor;
     c.product = kind.product;
     c.version = kind.version;
+    std::unique_ptr<Pad> pad(new Pad(kind, std::move(fd), unique));
+    // The thread runs before the device exists, since the driver's probe asks it questions.
+    if (!pad->start()) return fail("cannot serve pad " + unique);
     uhid_event ev{};
     ev.type = UHID_CREATE2;
     std::memcpy(&ev.u.create2, &c, sizeof(c));
-    if (::write(fd.get(), &ev, sizeof(ev)) != ssize_t(sizeof(ev))) return fail("cannot create pad " + unique);
-    return std::unique_ptr<Pad>(new Pad(kind, std::move(fd), unique));
+    if (!write_event(pad->device_.get(), ev)) return fail("cannot create pad " + unique);
+    return pad;
 }
 
-// The kernel's own events (start, open, close) carry nothing a plain gamepad needs; they are read and dropped.
-bool Pad::send(const GamepadState& state) const {
-    drain(fd_.get());
-    std::vector<uint8_t> report = kind_.encode(state);
+bool Pad::start() {
+    feedback_ready_ = Fd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    stop_ = Fd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    if (!feedback_ready_ || !stop_) return false;
+    if (kind_.cadence.count() > 0) {
+        timer_ = Fd(::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK));
+        long ms = long(kind_.cadence.count());
+        timespec period{ms / kMillisPerSecond, (ms % kMillisPerSecond) * kNanosPerMilli};
+        itimerspec every{period, period};
+        if (!timer_ || ::timerfd_settime(timer_.get(), 0, &every, nullptr) != 0) return false;
+    }
+    thread_ = std::thread([this] { serve(); });
+    return true;
+}
+
+Pad::~Pad() {
+    if (thread_.joinable()) {
+        notify(stop_.get());
+        thread_.join();
+    }
+}
+
+void Pad::serve() {
+    Fd epoll(::epoll_create1(EPOLL_CLOEXEC));
+    if (!epoll || !epoll_in(epoll.get(), device_.get(), kTagDevice) || !epoll_in(epoll.get(), stop_.get(), kTagStop)) return;
+    if (timer_ && !epoll_in(epoll.get(), timer_.get(), kTagTimer)) return;
+    for (;;) {
+        epoll_event evs[kServeEvents];
+        int n = ::epoll_wait(epoll.get(), evs, kServeEvents, -1);
+        for (int i = 0; i < n; ++i) {
+            uint64_t tag = evs[i].data.u64;
+            if (tag == kTagStop) return;
+            if (tag == kTagDevice) handle_events();
+            if (tag == kTagTimer) {
+                drain(timer_.get());
+                std::lock_guard lock(mutex_);
+                write_input(protocol_->input(state_));
+            }
+        }
+    }
+}
+
+// Requests from the drivers are answered at once: each holds its driver up to 5 s, and others queue behind it.
+void Pad::handle_events() {
+    uhid_event ev{};
+    while (::read(device_.get(), &ev, sizeof(ev)) > 0) {
+        switch (ev.type) {
+        case UHID_GET_REPORT:
+            answer_feature(ev.u.get_report.id, ev.u.get_report.rnum, ev.u.get_report.rtype);
+            break;
+        case UHID_SET_REPORT:
+            answer_set(ev.u.set_report.id, {ev.u.set_report.data, std::min<size_t>(ev.u.set_report.size, UHID_DATA_MAX)});
+            break;
+        case UHID_OUTPUT:
+            take_output({ev.u.output.data, std::min<size_t>(ev.u.output.size, UHID_DATA_MAX)});
+            break;
+        default: // start, stop, open and close carry nothing a pad needs
+            break;
+        }
+    }
+}
+
+void Pad::answer_feature(uint32_t request, uint8_t number, uint8_t type) {
+    uhid_event reply{};
+    reply.type = UHID_GET_REPORT_REPLY;
+    reply.u.get_report_reply.id = request;
+    std::optional<PadReport> report;
+    {
+        std::lock_guard lock(mutex_);
+        if (type == UHID_FEATURE_REPORT) report = protocol_->feature(number);
+    }
+    if (report && report->size() <= UHID_DATA_MAX) {
+        reply.u.get_report_reply.size = uint16_t(report->size());
+        std::memcpy(reply.u.get_report_reply.data, report->data(), report->size());
+    } else {
+        reply.u.get_report_reply.err = EIO;
+    }
+    write_event(device_.get(), reply);
+}
+
+void Pad::answer_set(uint32_t request, std::span<const uint8_t> report) {
+    take_output(report);
+    uhid_event reply{};
+    reply.type = UHID_SET_REPORT_REPLY;
+    reply.u.set_report_reply.id = request;
+    write_event(device_.get(), reply);
+}
+
+void Pad::take_output(std::span<const uint8_t> report) {
+    std::lock_guard lock(mutex_);
+    PadFeedback before = feedback_;
+    for (const PadReport& answer : protocol_->output(report, state_, feedback_)) write_input(answer);
+    if (feedback_ == before) return;
+    feedback_changed_ = true;
+    notify(feedback_ready_.get());
+}
+
+bool Pad::write_input(const PadReport& report) {
     uhid_event ev{};
     ev.type = UHID_INPUT2;
     if (report.size() > sizeof(ev.u.input2.data)) return false;
     ev.u.input2.size = uint16_t(report.size());
     std::memcpy(ev.u.input2.data, report.data(), report.size());
-    return ::write(fd_.get(), &ev, sizeof(ev)) == ssize_t(sizeof(ev));
+    return write_event(device_.get(), ev);
 }
 
-// Event and joystick nodes of the input devices the kernel made for this pad, found by its unique name.
-std::vector<std::string> Pad::nodes() const {
-    std::vector<std::string> out;
-    for (const auto& device : entries(kInputClass)) {
-        std::string dir = std::string(kInputClass) + "/" + device;
-        if (!starts_with(device, kInputDevicePrefix) || first_line(dir + "/uniq") != unique_) continue;
-        for (const auto& child : entries(dir)) {
-            if (is_node_name(child)) out.push_back(std::string(kInputDir) + "/" + child);
-        }
+bool Pad::send(const GamepadState& state) {
+    std::lock_guard lock(mutex_);
+    state_ = state;
+    return kind_.cadence.count() > 0 || write_input(protocol_->input(state_));
+}
+
+std::optional<PadFeedback> Pad::take_feedback() {
+    std::lock_guard lock(mutex_);
+    drain(feedback_ready_.get());
+    if (!feedback_changed_) return std::nullopt;
+    feedback_changed_ = false;
+    return feedback_;
+}
+
+// The HID device the kernel made of this pad, found by its phys, which drivers keep while they rewrite uniq.
+std::optional<std::string> Pad::hid_device_dir() const {
+    for (const auto& name : entries(kHidDevices)) {
+        std::string dir = std::string(kHidDevices) + "/" + name;
+        if (has_line(dir + "/uevent", kPhysKey + unique_)) return dir;
     }
-    std::sort(out.begin(), out.end());
+    return std::nullopt;
+}
+
+// Every input device the driver made, each with its event node, and the hidraw node; empty until all are there.
+std::vector<PadNode> Pad::nodes() const {
+    auto dir = hid_device_dir();
+    if (!dir) return {};
+    auto inputs = entries(*dir + kInputChildren);
+    if (inputs.size() != kind_.input_devices) return {};
+    std::vector<PadNode> out;
+    for (const auto& input : inputs) {
+        std::string input_dir = *dir + kInputChildren + "/" + input;
+        NodeClass kind = input_class(input_dir);
+        bool has_event = false;
+        for (const auto& child : entries(input_dir)) {
+            has_event = has_event || starts_with(child, kEventPrefix);
+            if (starts_with(child, kEventPrefix) || starts_with(child, kJoystickPrefix)) {
+                out.push_back({std::string(kInputDir) + "/" + child, kind});
+            }
+        }
+        if (!has_event) return {};
+    }
+    auto raw = entries(*dir + kRawChildren);
+    if (raw.empty()) return {};
+    for (const auto& node : raw) out.push_back({kDevDir + node, NodeClass::Raw});
     return out;
 }
 
-std::vector<std::string> Pad::wait_for_nodes(std::chrono::milliseconds limit) const {
+std::vector<PadNode> Pad::wait_for_nodes(std::chrono::milliseconds limit) const {
     Fd changes(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
     if (changes) ::inotify_add_watch(changes.get(), kInputDir, IN_CREATE | IN_ATTRIB);
+    auto usable = [](const std::vector<PadNode>& found) {
+        return !found.empty() && std::all_of(found.begin(), found.end(), [](const PadNode& n) {
+            return ::access(n.path.c_str(), R_OK | W_OK) == 0;
+        });
+    };
     for (auto deadline = Clock::now() + limit;;) {
         auto found = nodes();
         if (usable(found)) return found;

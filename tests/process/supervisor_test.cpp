@@ -676,8 +676,48 @@ TEST_CASE("process: a plain fork of the node does not keep the delegated cgroup 
 TEST_CASE("process: a pad kind must be one the node knows") {
     LaunchSpec s;
     s.argv = {"true"};
-    s.pads = {"gamepad", "no-such-pad"};
+    s.pads = {"gamepad", "dualsense", "switch-pro", "no-such-pad"};
     CHECK(invalid(s) == "unknown pad kind no-such-pad");
+}
+
+TEST_CASE("process: a launch spec's devices are paths under /dev") {
+    LaunchSpec s;
+    s.argv = {"true"};
+    for (const char* bad : {"/etc/passwd", "/dev/../etc/passwd", "/dev/a b", "/dev/a\nraw /dev/b", "/dev/", "dev/kvm"}) {
+        s.devices = {bad};
+        CHECK_MESSAGE(invalid(s), bad);
+    }
+    s.devices = {"/dev/kvm", "/dev/dri"};
+    CHECK_FALSE(invalid(s));
+}
+
+TEST_CASE("process: a tree has a /dev of its own: basic devices, the host's GPUs, the spec's devices, new terminals, its own shm") {
+    Rig r;
+    auto held = r.probe({"dev", "hold"});
+    held.log = r.log_path("dev-held.log");
+    Handle h = r.launch(held);
+    REQUIRE(r.until([&] { return slurp(held.log).find("shm-write") != std::string::npos; }));
+    auto s = r.probe({"dev"});
+    s.log = r.log_path("dev.log");
+    s.devices = {"/dev/kmsg"};
+    CHECK(r.wait(r.launch(s), Event::Kind::Ended).status == ExitStatus{});
+    std::string out = slurp(s.log), held_out = slurp(held.log);
+    INFO(out);
+    auto shows = [&](const std::string& name) { return out.find("dev " + name + "\n") != std::string::npos; };
+    for (const char* name : {"null", "zero", "full", "random", "urandom", "tty", "stdin", "stdout", "stderr", "fd", "ptmx",
+                             "pts", "shm", "input", "kmsg"}) {
+        CHECK_MESSAGE(shows(name), name);
+    }
+    if (::access("/dev/udmabuf", F_OK) == 0) CHECK(shows("udmabuf"));
+    if (::access("/dev/dri", F_OK) == 0) CHECK(shows("dri"));
+    CHECK_FALSE(shows("uhid"));
+    CHECK(held_out.find("dev kmsg\n") == std::string::npos);
+    CHECK(out.find("pty ok\n") != std::string::npos);
+    CHECK(out.find("null ok\n") != std::string::npos);
+    CHECK(out.find("shm 0\n") != std::string::npos);
+    CHECK(out.find("shm-write ok\n") != std::string::npos);
+    REQUIRE(r.sup->stop(h));
+    r.wait(h, Event::Kind::Ended);
 }
 
 #ifdef DV_PAD_PROBE
@@ -753,11 +793,92 @@ TEST_CASE("process: the state the node sends a pad reaches the app as joystick i
     Handle h = r.launch(s);
     REQUIRE(r.until([&] { return slurp(s.log).find("ready\n") != std::string::npos; }));
     GamepadState state;
-    state.buttons = 1;
+    state.buttons = button_bit(PadButton::South);
     REQUIRE(r.sup->pad(h, 0));
     CHECK(r.sup->pad(h, 0)->send(state));
     CHECK(r.wait(h, Event::Kind::Ended).status.code == 0);
     CHECK_MESSAGE(slurp(s.log).find("pressed\n") != std::string::npos, slurp(s.log));
     CHECK_FALSE(r.sup->pad(h, 0));
+}
+
+namespace {
+
+constexpr std::chrono::seconds kDriveTime{30};
+constexpr uint16_t kFullStrength = 0xFFFF;
+constexpr uint16_t kHalfStrength = 0x80 * 257; // SDL's 0x8000 as a DualSense motor byte, back to 16 bits
+constexpr float kTurnRadiansPerSecond = 1.0f;
+
+struct Driven {
+    std::string log;
+    ExitStatus status;
+    std::vector<PadFeedback> feedback;
+
+    bool printed(const std::string& line) const { return log.find(line + "\n") != std::string::npos; }
+    bool any(const std::function<bool(const PadFeedback&)>& wanted) const {
+        return std::any_of(feedback.begin(), feedback.end(), wanted);
+    }
+};
+
+// A tree with one pad of `kind` running pad_probe drive: the node sends `state` until the probe exits, and keeps
+// what comes back.
+Driven drive_pad(Rig& r, const char* kind, const GamepadState& state) {
+    auto s = pad_probe(r, "drive", {kind}, (std::string(kind) + ".log").c_str());
+    Handle h = r.launch(s);
+    bool ended = r.until([&] {
+        Pad* pad = r.sup->pad(h, 0);
+        if (pad && slurp(s.log).find("ready\n") != std::string::npos) pad->send(state);
+        return r.find(h, Event::Kind::Ended) != nullptr;
+    }, kDriveTime);
+    Driven d{slurp(s.log), {}, {}};
+    REQUIRE_MESSAGE(ended, d.log);
+    d.status = r.find(h, Event::Kind::Ended)->status;
+    for (const Event& e : r.events) {
+        if (e.process == h && e.kind == Event::Kind::PadFeedback && e.slot == 0) d.feedback.push_back(e.feedback);
+    }
+    return d;
+}
+
+GamepadState start_turning_touching() {
+    GamepadState state;
+    state.buttons = button_bit(PadButton::Start);
+    state.gyro = {kTurnRadiansPerSecond, 0, 0};
+    state.touch[0] = {true, 0.5f, 0.5f};
+    return state;
+}
+
+} // namespace
+
+TEST_CASE("process: a DualSense pad is a PS5 controller to SDL, with motion and touchpad, and its lights and rumble come back") {
+    if (!has_uhid()) return;
+    Rig r;
+    Driven d = drive_pad(r, "dualsense", start_turning_touching());
+    INFO(d.log);
+    CHECK(d.status == ExitStatus{});
+    CHECK(d.printed("type ps5"));
+    CHECK(d.printed("pressed"));
+    CHECK(d.printed("gyro"));
+    CHECK(d.printed("touch"));
+    CHECK(d.any([](const PadFeedback& f) { return f.light.has_value(); }));
+    CHECK(d.any([](const PadFeedback& f) { return f.player_lights.value_or(0) != 0; }));
+    CHECK(d.printed("rumble 0"));
+    CHECK(d.any([](const PadFeedback& f) { return f.rumble_strong == kFullStrength && f.rumble_weak == kHalfStrength; }));
+    // SDL sets the light through hidraw; through evdev it has no way to.
+    if (d.log.find("path /dev/hidraw") != std::string::npos) {
+        CHECK(d.any([](const PadFeedback& f) { return f.light == std::array<uint8_t, 3>{0x11, 0x22, 0x33}; }));
+    }
+}
+
+TEST_CASE("process: a Switch Pro pad is a Switch Pro Controller to SDL, with motion, and its player lights and rumble come back") {
+    if (!has_uhid()) return;
+    Rig r;
+    Driven d = drive_pad(r, "switch-pro", start_turning_touching());
+    INFO(d.log);
+    CHECK(d.status == ExitStatus{});
+    CHECK(d.printed("type switch-pro"));
+    CHECK(d.printed("pressed"));
+    CHECK(d.printed("gyro"));
+    CHECK(d.any([](const PadFeedback& f) { return f.player_lights.value_or(0) != 0; }));
+    CHECK(d.printed("rumble 0"));
+    CHECK(d.any([](const PadFeedback& f) { return f.rumble_strong > 0; }));
 }
 #endif

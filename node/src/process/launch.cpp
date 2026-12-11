@@ -116,6 +116,12 @@ std::optional<std::string> invalid(const Limits& l) {
     return std::nullopt;
 }
 
+bool is_device_path(const std::string& path) {
+    constexpr const char* kDevPrefix = "/dev/";
+    return path.compare(0, std::strlen(kDevPrefix), kDevPrefix) == 0 && path.size() > std::strlen(kDevPrefix) &&
+           path.find("..") == std::string::npos && path.find_first_of(" \t\n") == std::string::npos;
+}
+
 std::optional<std::string> invalid(const LaunchSpec& spec) {
     if (spec.argv.empty() || spec.argv[0].empty()) return "argv is empty";
     for (const auto& e : spec.env) {
@@ -128,6 +134,9 @@ std::optional<std::string> invalid(const LaunchSpec& spec) {
     }
     for (const auto& kind : spec.pads) {
         if (!find_pad_kind(kind)) return "unknown pad kind " + kind;
+    }
+    for (const auto& device : spec.devices) {
+        if (!is_device_path(device)) return "a device must be a path under /dev without .., spaces or newlines: " + device;
     }
     return invalid(spec.limits);
 }

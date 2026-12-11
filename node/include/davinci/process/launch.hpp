@@ -43,6 +43,7 @@ struct LaunchSpec {
     std::vector<Preload> preload;
     std::vector<Channel> channels;
     std::vector<std::string> pads;  // one pad slot per entry, by kind name, made before the app starts
+    std::vector<std::string> devices; // host device nodes or directories the tree also sees, such as /dev/kvm
     Limits limits;
     bool outlives_main = false;     // the tree keeps running after its main process exits
     uint32_t stop_grace_ms = 10000; // from SIGTERM to SIGKILL when the tree is stopped
@@ -55,6 +56,9 @@ constexpr uint64_t kCpuPeriodUs = 100000;
 // The kernel's smallest cpu.max quota is 1 ms, a hundredth of the period.
 constexpr double kMinCpus = 0.01;
 constexpr double kMaxCpus = 65536;
+
+// Whether a path can name a host device for a tree: under /dev, with no .. and nothing that would split a line.
+bool is_device_path(const std::string& path);
 
 // Why a spec or a set of limits cannot be applied, or nothing.
 std::optional<std::string> invalid(const LaunchSpec& spec);

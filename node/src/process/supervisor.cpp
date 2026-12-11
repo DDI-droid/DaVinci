@@ -63,9 +63,19 @@ constexpr const char* kDelegateYes = "yes\n";
 
 // What an epoll entry is: the low bits name the source, the rest the process.
 constexpr int kTagBits = 3;
-constexpr uint64_t kTagInotify = 0, kTagPidfd = 1, kTagTimer = 2, kTagWake = 3, kTagReap = 4;
+constexpr uint64_t kTagInotify = 0, kTagPidfd = 1, kTagTimer = 2, kTagWake = 3, kTagReap = 4, kTagPad = 5;
 
 uint64_t tag(uint64_t process, uint64_t source) { return (process << kTagBits) | source; }
+
+const char* device_class(NodeClass kind) {
+    switch (kind) {
+    case NodeClass::Accelerometer: return kAccelerometerClass;
+    case NodeClass::Touchpad: return kTouchpadClass;
+    case NodeClass::Raw: return kRawClass;
+    case NodeClass::Joystick: break;
+    }
+    return kJoystickClass;
+}
 
 bool epoll_add(int epoll, int fd, uint64_t data) {
     epoll_event ev{};
@@ -308,7 +318,7 @@ struct Supervisor::Proc {
     Clock::time_point deadline{};
     std::map<std::string, Fd> channels;
     std::vector<std::unique_ptr<Pad>> pads;
-    std::vector<std::string> devices; // the pads' device nodes the tree is shown
+    std::vector<std::string> devices; // what the tree is shown of the host's devices, as davinci-launch lines
     std::vector<int> watches;
     bool leftover = false;
     bool outlives_main = false;
@@ -493,9 +503,24 @@ std::optional<std::string> Supervisor::make_pads(Proc& p, const LaunchSpec& spec
     for (const auto& pad : p.pads) {
         auto nodes = pad->wait_for_nodes(kPadReadyTimeout);
         if (nodes.empty()) return "pad " + pad->unique() + " got no device node its tree may open (the node's user needs a udev rule for its pads)";
-        p.devices.insert(p.devices.end(), nodes.begin(), nodes.end());
+        for (const PadNode& n : nodes) p.devices.push_back(std::string(device_class(n.kind)) + " " + n.path);
+        if (!epoll_add(epoll_.get(), pad->feedback_fd(), tag(p.handle.v, kTagPad))) return errno_text("cannot watch pad " + pad->unique());
     }
+    for (const auto& d : spec.devices) p.devices.push_back(std::string(kHostClass) + " " + d);
     return std::nullopt;
+}
+
+void Supervisor::on_pad_feedback(Proc& p, std::vector<Event>& out) {
+    for (size_t slot = 0; slot < p.pads.size(); ++slot) {
+        auto feedback = p.pads[slot]->take_feedback();
+        if (!feedback) continue;
+        Event e;
+        e.process = p.handle;
+        e.kind = Event::Kind::PadFeedback;
+        e.slot = slot;
+        e.feedback = *feedback;
+        out.push_back(e);
+    }
 }
 
 bool Supervisor::watch(Proc& p) {
@@ -740,6 +765,7 @@ void Supervisor::poll(int timeout_ms, std::vector<Event>& out) {
         } else if (p && source == kTagPidfd) on_pidfd(*p, out);
         else if (p && source == kTagTimer) on_grace_over(*p);
         else if (p && source == kTagReap) on_reap_retry(*p, out);
+        else if (p && source == kTagPad) on_pad_feedback(*p, out);
     }
     for (uint64_t v : changed) {
         if (auto it = procs_.find(v); it != procs_.end()) on_cgroup_change(*it->second, out);
@@ -839,6 +865,7 @@ void Supervisor::release(Proc& p) {
     if (p.pidfd) ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.pidfd.get(), nullptr);
     if (p.timer) ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.timer.get(), nullptr);
     if (p.reap_timer) ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, p.reap_timer.get(), nullptr);
+    for (const auto& pad : p.pads) ::epoll_ctl(epoll_.get(), EPOLL_CTL_DEL, pad->feedback_fd(), nullptr);
     p.timer.reset();
     p.reap_timer.reset();
     p.channels.clear();

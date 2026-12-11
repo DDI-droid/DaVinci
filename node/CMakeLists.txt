@@ -10,6 +10,9 @@ add_library(dv_process STATIC
   src/process/hook.cpp
   src/process/launch.cpp
   src/process/pad.cpp
+  src/process/pad_dualsense.cpp
+  src/process/pad_kinds.cpp
+  src/process/pad_switch_pro.cpp
   src/process/supervisor.cpp
 )
 target_include_directories(dv_process PUBLIC include)

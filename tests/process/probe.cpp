@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,9 @@ constexpr size_t kPage = 4096;
 constexpr size_t kMiB = size_t(1) << 20;
 constexpr const char* kOwnView = "/sys/fs/cgroup";
 constexpr const char* kX11SocketDir = "/tmp/.X11-unix";
+constexpr const char* kDevDir = "/dev";
+constexpr const char* kShmDir = "/dev/shm";
+constexpr mode_t kShmFileMode = 0600;
 
 [[noreturn]] void sleep_forever() {
     for (;;) ::pause();
@@ -150,6 +154,30 @@ int runtime() {
     return 0;
 }
 
+// What the tree's /dev holds, whether its terminals and /dev/null work, and what its /dev/shm held before this wrote
+// to it; "hold" then waits to be stopped.
+int dev(const char* then) {
+    std::vector<std::string> names;
+    if (DIR* d = ::opendir(kDevDir)) {
+        while (dirent* e = ::readdir(d)) {
+            if (e->d_name[0] != '.') names.emplace_back(e->d_name);
+        }
+        ::closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    for (const auto& n : names) std::printf("dev %s\n", n.c_str());
+    int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    bool pty = master >= 0 && ::grantpt(master) == 0 && ::unlockpt(master) == 0 && ::ptsname(master) &&
+               ::open(::ptsname(master), O_RDWR | O_NOCTTY | O_CLOEXEC) >= 0;
+    report("pty", pty);
+    report("null", write_file("/dev/null", "x"));
+    std::printf("shm %d\n", visible_entries(kShmDir));
+    report("shm-write", ::creat((std::string(kShmDir) + "/dv_probe_" + std::to_string(::getpid())).c_str(), kShmFileMode) >= 0);
+    std::fflush(stdout);
+    if (then && std::string(then) == "hold") sleep_forever();
+    return 0;
+}
+
 // Asks the user's systemd for a scope of its own, which would put a process outside the tree.
 int user_manager(const char* self) {
     pid_t pid = ::fork();
@@ -219,6 +247,7 @@ int main(int argc, char** argv) {
         sleep_forever();
     }
     if (mode == "runtime") return runtime();
+    if (mode == "dev") return dev(arg);
     if (mode == "user-manager") return user_manager(argv[0]);
     if (mode == "traceable-exit") {
         ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);

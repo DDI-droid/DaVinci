@@ -35,12 +35,14 @@ struct ExitStatus {
 };
 
 struct Event {
-    enum class Kind : uint8_t { MainExited, Paused, Resumed, OutOfMemory, Ended };
+    enum class Kind : uint8_t { MainExited, Paused, Resumed, OutOfMemory, Ended, PadFeedback };
     Handle process;
     Kind kind = Kind::Ended;
     ExitStatus status;      // MainExited and Ended
     bool requested = false; // Ended: by stop or kill
     uint64_t oom_kills = 0; // OutOfMemory and Ended: processes the OOM killer took so far
+    size_t slot = 0;        // PadFeedback: the pad's slot in the launch spec
+    PadFeedback feedback;   // PadFeedback: everything the app's drivers now ask of the pad
 };
 
 struct Usage {
@@ -117,6 +119,7 @@ private:
     void remove_tree(const Cgroup& parent, const std::string& name) const;
     std::unique_ptr<Proc> new_proc(std::string& error);
     std::optional<std::string> make_pads(Proc& p, const LaunchSpec& spec);
+    void on_pad_feedback(Proc& p, std::vector<Event>& out);
     std::optional<std::string> spawn(Proc& p, const LaunchSpec& spec);
     void abandon(Proc& p);
     bool kill_all(Proc& p);
