@@ -121,7 +121,11 @@ struct LoggedOp {
 
 // Saved and sent by number, so a retired operation's number (4, a take) is never reused.
 enum class ReqOp : uint8_t { Set, Remove, Destroy, Parent, Move = 5, Event, Create };
-enum class Status : uint8_t { Applied, Refused, Gone };
+// Late: a move applied without an old owner's last changes.
+enum class Status : uint8_t { Applied, Refused, Gone, Late };
+
+// How a move treats the old owner: wait for its last changes (up to the move deadline), or switch at once.
+enum class Handover : uint8_t { LastChanges, Now };
 
 // A notice raised on the element when a write this device made to it was dropped instead of applied.
 struct WriteDropped {
@@ -130,6 +134,11 @@ struct WriteDropped {
     ReqOp op = ReqOp::Set;
     Status status = Status::Refused;
     uint8_t pad[2] = {};
+};
+
+// A notice raised on a moved element when its move completed without an old owner's last changes.
+struct HandoverMissed {
+    uint64_t step = 0;
 };
 
 // A write Access lets this device make to an element it does not own; it goes to the owner, who applies it.
@@ -302,10 +311,11 @@ public:
     // The device allowed to write the element: its Authority, else the device that created it.
     uint16_t owner(Handle h) { return owner_at(s_->slot_of(h), h.id); }
     bool owns(Handle h) { return owner(h) == device(); }
-    // Moves the elements' ownership to the device in one handoff, all or none, under the move right on each; false if
-    // Access refuses any, with nothing sent. The node runs the handoff; a dropped move is a notice on the first element.
-    bool move(std::span<const Id> ids, uint16_t device);
-    bool move(Handle h, uint16_t device) { return move(std::span<const Id>(&h.id, 1), device); }
+    // One handoff of the elements to the device, all or none, under the move right; the node runs it.
+    bool move(std::span<const Id> ids, uint16_t device, Handover mode = Handover::LastChanges);
+    bool move(Handle h, uint16_t device, Handover mode = Handover::LastChanges) {
+        return move(std::span<const Id>(&h.id, 1), device, mode);
+    }
     Ownership ownership();
 
     // For the sync layer: the writes to send to owners, in the order code made them.
@@ -752,3 +762,5 @@ DV_FIELDS(dv::ParentGone, parent)
 DV_LOCAL(dv::ParentGone)
 DV_FIELDS(dv::WriteDropped, step, type, op, status, pad)
 DV_LOCAL(dv::WriteDropped)
+DV_FIELDS(dv::HandoverMissed, step)
+DV_LOCAL(dv::HandoverMissed)

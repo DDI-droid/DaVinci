@@ -65,16 +65,21 @@ bool batched(Msg kind) {
 
 Msg kind_of(const std::vector<std::byte>& frame) { return frame.size() > kLengthBytes ? frame_kind(frame.data()) : Msg(0); }
 
-// Ids a move lists, each once, in the order given.
+// Ids a move lists after its handover mode, each once, in the order given.
 std::vector<Id> listed_ids(const std::byte* data, size_t size) {
     std::vector<Id> ids;
     std::unordered_set<uint64_t> seen;
-    for (size_t at = 0; data && at + sizeof(uint64_t) <= size; at += sizeof(uint64_t)) {
+    for (size_t at = 1; data && at + sizeof(uint64_t) <= size; at += sizeof(uint64_t)) {
         uint64_t v;
         std::memcpy(&v, data + at, sizeof(v));
         if (v && seen.insert(v).second) ids.push_back(Id(v));
     }
     return ids;
+}
+
+// A move's first byte: wait for the old owners' last changes, or switch at once.
+bool valid_move_body(const std::byte* data, size_t size) {
+    return data && size > 1 && (size - 1) % sizeof(uint64_t) == 0 && uint8_t(data[0]) <= uint8_t(Handover::Now);
 }
 
 } // namespace
@@ -1592,7 +1597,7 @@ void Server::record_acks(Peer& p, uint64_t label) {
 // earlier move holds any of its elements.
 void Server::on_move(const Incoming& q) {
     std::vector<Id> ids = listed_ids(q.data, q.size);
-    if (ids.empty() || q.size % sizeof(uint64_t) || !known_device(q.device)) return answer_now(q, Status::Refused);
+    if (ids.empty() || !valid_move_body(q.data, q.size) || !known_device(q.device)) return answer_now(q, Status::Refused);
     Incoming m = q;
     m.target = ids.front();
     for (Id id : ids)
@@ -1612,6 +1617,11 @@ std::vector<Id> Server::move_ids(const PendingRequest& pr) {
     std::vector<Id> ids = listed_ids(q.data, q.size);
     if (ids.empty()) ids.push_back(pr.target);
     return ids;
+}
+
+Handover Server::handover_of(const PendingRequest& pr) {
+    Incoming q = incoming_of(pr);
+    return valid_move_body(q.data, q.size) ? Handover(q.data[0]) : Handover::LastChanges;
 }
 
 uint64_t Server::deadline_steps() { return uint64_t(std::ceil(double(timing_.move_deadline_seconds) * double(step_rate()))); }
@@ -1661,18 +1671,24 @@ void Server::advance_moves() {
     for (Id e : started) advance_move(e);
 }
 
-// An old owner hands its elements over, or the node's copy at its last acknowledged write stands in once it is away or
-// the deadline passed and what it sent is on disk. The move completes when no old owner holds any of its elements.
+// An old owner hands its elements over, or the node's copy at its last acknowledged write stands in once it is away,
+// the deadline passed or the move switches now, and what it sent is on disk. It completes once no old owner holds any.
 void Server::advance_move(Id e) {
     auto it = handoffs_.find(e.v);
     const PendingRequest* pr = pending(e);
     if (it == handoffs_.end() || !pr) return;
     Handoff& h = it->second;
-    bool late = w_.step_number() >= pr->deadline;
+    bool now = handover_of(*pr) == Handover::Now;
+    bool late = now || w_.step_number() >= pr->deadline;
     uint16_t to = pr->device;
     for (auto o = h.holding.begin(); o != h.holding.end();) {
         uint16_t owner = o->first;
-        if (owner == to || owner == kNodeDevice || ((late || away(owner)) && settled(owner))) {
+        if (owner == to || owner == kNodeDevice) {
+            o = h.holding.erase(o);
+            continue;
+        }
+        if ((late || away(owner)) && settled(owner)) {
+            h.missed = h.missed || !now;
             o = h.holding.erase(o);
             continue;
         }
@@ -1704,14 +1720,15 @@ void Server::handed_over(Id e, Id id, uint16_t owner) {
     advance_move(e);
 }
 
-// Every element changes owner in the same step, so the move is all or none.
+// Every element changes owner in the same step, so the move is all or none; Late if an owner never handed over.
 void Server::complete_handoff(Id e) {
     PendingRequest pr = *pending(e);
     std::vector<Id> ids = handoffs_[e.v].ids;
+    bool missed = handoffs_[e.v].missed;
     if (!std::all_of(ids.begin(), ids.end(), [&](Id id) { return s_.alive(id); })) return answer(e, Status::Gone, w_.step_number() + 1);
     for (Id id : ids)
         if (owner_of(id) != pr.device) complete_move(id, pr.device);
-    answer(e, Status::Applied, w_.step_number() + 1);
+    answer(e, missed ? Status::Late : Status::Applied, w_.step_number() + 1);
     dispatch_for(pr.device);
 }
 
@@ -1779,9 +1796,10 @@ void Server::answer(Id e, Status st, uint64_t step) {
     else answered_[pr.requester].push_back(e);
 }
 
-// A write node code made that was dropped is a notice on its element; an applied one ends quietly.
+// A write node code made that was dropped is a notice on its element; an applied one ends quietly, a late move warns.
 void Server::notice_dropped(Status st, uint64_t step, Id target, TypeId type, ReqOp op) {
     if (st == Status::Applied) return;
+    if (st == Status::Late) return w_.emit(target, HandoverMissed{step});
     WriteDropped ev;
     ev.step = step;
     ev.type = type;
@@ -1820,13 +1838,15 @@ void Server::run_logic_moves() {
     for (Id id : ids) {
         const LogicOn* lo = w_.get<LogicOn>(id);
         if (!lo || owner_of(id) == lo->device) continue;
+        std::array<std::byte, 1 + sizeof(uint64_t)> body{std::byte(Handover::LastChanges)};
+        std::memcpy(body.data() + 1, &id.v, sizeof(id.v));
         Incoming q;
         q.requester = kNodeDevice;
         q.op = ReqOp::Move;
         q.target = id;
         q.device = lo->device;
-        q.data = reinterpret_cast<const std::byte*>(&id.v);
-        q.size = sizeof(id.v);
+        q.data = body.data();
+        q.size = body.size();
         on_move(q);
     }
 }

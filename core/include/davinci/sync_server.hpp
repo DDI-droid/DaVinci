@@ -228,6 +228,7 @@ private:
     void on_move(const Incoming& q);
     bool known_device(uint16_t d);
     std::vector<Id> move_ids(const PendingRequest& pr);
+    Handover handover_of(const PendingRequest& pr);
     uint64_t deadline_steps();
     void start_queued_moves();
     void start_move(Id pending);
@@ -337,11 +338,12 @@ private:
     std::unordered_map<uint16_t, std::map<uint64_t, Id>> waiting_;
     std::unordered_map<uint16_t, Id> last_waiting_;
     std::unordered_map<uint16_t, std::vector<Id>> answered_;
-    // A started move: its elements, those not yet handed over by the old owner holding them, and the owners asked.
+    // A started move: its elements, those an old owner still holds, the owners asked, and whether one never handed over.
     struct Handoff {
         std::vector<Id> ids;
         std::map<uint16_t, std::set<uint64_t>> holding;
         std::set<uint16_t> asked;
+        bool missed = false;
     };
     std::map<uint64_t, Handoff> handoffs_;
     // Each element of a started move, to its move.

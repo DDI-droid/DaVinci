@@ -163,13 +163,15 @@ public:
         on(Command::Move, [this](Reader& r) {
             uint16_t device = r.u16();
             std::span<const std::byte> v = bytes_of(r);
+            bool valid = !v.empty() && uint8_t(v[0]) <= uint8_t(Handover::Now);
+            Handover mode = valid ? Handover(v[0]) : Handover::LastChanges;
             std::vector<Id> ids;
-            for (size_t at = 0; at + sizeof(uint64_t) <= v.size(); at += sizeof(uint64_t)) {
+            for (size_t at = 1; valid && at + sizeof(uint64_t) <= v.size(); at += sizeof(uint64_t)) {
                 uint64_t id;
                 std::memcpy(&id, v.data() + at, sizeof(id));
                 ids.push_back(Id(id));
             }
-            return [this, ids = std::move(ids), device] { done(w_.move(ids, device)); };
+            return [this, ids = std::move(ids), device, mode] { done(w_.move(ids, device, mode)); };
         });
         on(Command::Event, [this](Reader& r) {
             Id id = r.id();
