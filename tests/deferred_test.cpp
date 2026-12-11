@@ -36,7 +36,7 @@ struct Pair {
 };
 
 // Applies a deferred world's changes as the process that owns the store does, placeholders mapped to the board's types.
-void apply(World& w, const std::vector<StructChange>& changes) {
+void apply_turn(World& w, const std::vector<StructChange>& changes) {
     std::unordered_map<TypeId, TypeId> bound;
     auto type = [&](TypeId t) {
         auto it = bound.find(t);
@@ -108,7 +108,7 @@ TEST_CASE("deferred: values an element carries are written in place; structural 
     CHECK(p.agent.take_structure().empty());
     using K = StructChange::Kind;
     CHECK(kinds(q) == std::vector<K>{K::Create, K::Set, K::Set, K::Parent, K::Copy, K::Destroy, K::Set, K::Remove});
-    apply(home, q);
+    apply_turn(home, q);
     CHECK(home.parent(kid) == a);
     CHECK(home.get<t::Pos>(kid)->y == 6);
     CHECK(home.has<t::Frozen>(a));
@@ -137,7 +137,7 @@ TEST_CASE("deferred: a type new to the board queues its layout once, and writes 
     CHECK(q[0].type == held);
     CHECK(q[0].desc.name == Reflect<m9::Spin>::name);
     CHECK(q[2].type == held);
-    apply(*p.home, q);
+    apply_turn(*p.home, q);
     CHECK(p.home->get<m9::Spin>(e)->rate == 3);
     p.agent.rebind_types();
     CHECK(!unbound(p.agent.type<m9::Spin>()));
