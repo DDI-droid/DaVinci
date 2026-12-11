@@ -118,9 +118,6 @@ void notify(int eventfd) {
 
 bool write_event(int fd, const uhid_event& ev) { return ::write(fd, &ev, sizeof(ev)) == ssize_t(sizeof(ev)); }
 
-Pad::Pad(const PadKind& kind, Fd device, std::string unique)
-    : kind_(kind), device_(std::move(device)), unique_(std::move(unique)), protocol_(kind.make(unique_)) {}
-
 // Listens for the kernel's device events, opened before the pad exists so its driver's bind cannot be missed.
 Fd open_uevents() {
     Fd fd(::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT));
@@ -141,6 +138,9 @@ void read_binds(int uevents, std::set<std::string>& bound) {
 }
 
 } // namespace
+
+Pad::Pad(const PadKind& kind, Fd device, std::string unique)
+    : kind_(kind), device_(std::move(device)), unique_(std::move(unique)), protocol_(kind.make(unique_)) {}
 
 std::unique_ptr<Pad> Pad::create(const PadKind& kind, const std::string& unique, std::string* error) {
     auto fail = [&](const std::string& why) -> std::unique_ptr<Pad> {
