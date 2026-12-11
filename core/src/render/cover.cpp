@@ -127,7 +127,7 @@ Cover cover_of(std::span<const Texel> blob) {
     int hbands = r.texel(1).v[0], vbands = r.texel(1).v[1];
     if (hbands < 1 || vbands < 1 || hbands > int(kMaxBands) || vbands > int(kMaxBands) || !r.fits(int(kHeaderTexels), hbands + vbands)) return out;
 
-    std::vector<std::vector<int>> bands(size_t(hbands));
+    std::vector<std::vector<int>> bands(static_cast<size_t>(hbands));
     for (uint32_t h = 0; h < uint32_t(hbands); ++h)
         if (!r.band(h, bands[h])) return out;
     std::vector<int> all;
