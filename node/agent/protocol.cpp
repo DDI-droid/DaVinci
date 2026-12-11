@@ -27,6 +27,23 @@ std::vector<std::string> get_strings(Reader& r) {
     return v;
 }
 
+void put_systems(Writer& w, const std::vector<SystemEntry>& v) {
+    w.var(v.size());
+    for (const SystemEntry& s : v) {
+        w.str(s.name);
+        w.u64(s.behavior);
+    }
+}
+
+std::vector<SystemEntry> get_systems(Reader& r) {
+    std::vector<SystemEntry> v(size_t(std::min<uint64_t>(r.var(), r.left())));
+    for (SystemEntry& s : v) {
+        s.name = r.str();
+        s.behavior = r.u64();
+    }
+    return v;
+}
+
 } // namespace
 
 std::vector<std::byte> encode(const StatusReport& m) {
@@ -84,6 +101,7 @@ std::vector<std::byte> encode(const LoadResult& m) {
     w.u32(m.loaded);
     w.u32(m.failed);
     w.str(m.diagnostics);
+    put_systems(w, m.systems);
     return std::move(w.buf());
 }
 
@@ -104,6 +122,7 @@ std::vector<std::byte> encode(const CompileResult& m) {
     w.u32(m.once);
     w.u8(m.damaged);
     w.u8(m.not_compiled);
+    put_systems(w, m.systems);
     return std::move(w.buf());
 }
 
@@ -118,6 +137,7 @@ bool decode(std::span<const std::byte> b, LoadResult& m) {
     m.loaded = r.u32();
     m.failed = r.u32();
     m.diagnostics = r.str();
+    m.systems = get_systems(r);
     return finished(r);
 }
 
@@ -138,6 +158,19 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
     m.once = r.u32();
     m.damaged = r.u8() != 0;
     m.not_compiled = r.u8() != 0;
+    m.systems = get_systems(r);
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const SystemOutcome& m) {
+    Writer w;
+    w.str(m.error);
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, SystemOutcome& m) {
+    Reader r = reader_of(b);
+    m.error = r.str();
     return finished(r);
 }
 

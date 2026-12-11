@@ -27,6 +27,8 @@ add_library(dv_agent STATIC
   protocol.cpp
   session_record.cpp
   shared_world.cpp
+  system_turns.cpp
+  systems.cpp
   turns.cpp
   wire.cpp
 )

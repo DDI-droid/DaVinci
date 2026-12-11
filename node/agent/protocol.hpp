@@ -21,6 +21,8 @@ enum class Msg : uint32_t {
     Report = 4,
     // Node to the CLI, then it closes: too many clients at once. Carries the reason as text.
     Busy = 5,
+    // Node to the CLI, then it closes: the board runs without agent code. Carries the cause and how to fix it as text.
+    Off = 6,
     // Main, first of all: the snippets to compile again before turns start. Carries a LoadRequest.
     Load = 16,
     // Main, and the CLI to the node: C++ to compile into the board's session. Carries a CompileRequest.
@@ -49,6 +51,16 @@ constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
 // The turn that runs the once-actions compiles queued; and what the turn thread names as running during one.
 constexpr uint32_t kRunOnce = 0xFFFFFFFDu;
 constexpr uint64_t kOnceAction = uint64_t(1) << 63;
+// The turn that runs one system of agent code, named by its behavior (u64), which is never 0 and never has kOnceAction.
+constexpr uint32_t kRunSystem = 0xFFFFFFFCu;
+constexpr uint64_t kBehaviorMask = kOnceAction - 1;
+
+// A system agent code registered: its name in the step's order, and the behavior its current code is.
+struct SystemEntry {
+    std::string name;
+    uint64_t behavior = 0;
+    bool operator==(const SystemEntry&) const = default;
+};
 
 // The agent process as the main process sees it, sent in a StatusReport as a number.
 enum class AgentState : uint8_t { Starting, Attached, Waiting, Stopped };
@@ -80,6 +92,8 @@ struct LoadRequest {
 struct LoadResult {
     uint32_t loaded = 0, failed = 0;
     std::string diagnostics;
+    // Every system the loaded snippets registered, in the order they did.
+    std::vector<SystemEntry> systems;
 };
 
 struct CompileRequest {
@@ -98,6 +112,13 @@ struct CompileResult {
     uint32_t once = 0;
     // The failure damaged the session, which must be renewed; or the snippet was not compiled, in a damaged session.
     bool damaged = false, not_compiled = false;
+    // The systems it registered, in order; none unless it compiled.
+    std::vector<SystemEntry> systems;
+};
+
+// The answer of a kRunSystem turn: why the system did not run through, empty when it did.
+struct SystemOutcome {
+    std::string error;
 };
 
 // The harness's question for the status; each agent has its own place in the notices.
@@ -111,7 +132,9 @@ std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
 std::vector<std::byte> encode(const CompileResult& m);
 std::vector<std::byte> encode(const StatusReport& m);
+std::vector<std::byte> encode(const SystemOutcome& m);
 bool decode(std::span<const std::byte> b, AskRequest& m);
+bool decode(std::span<const std::byte> b, SystemOutcome& m);
 bool decode(std::span<const std::byte> b, LoadRequest& m);
 bool decode(std::span<const std::byte> b, LoadResult& m);
 bool decode(std::span<const std::byte> b, CompileRequest& m);

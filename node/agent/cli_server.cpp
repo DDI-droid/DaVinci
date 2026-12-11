@@ -1,24 +1,46 @@
 #include "agent/cli_server.hpp"
 
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <iterator>
 
 #include "agent/protocol.hpp"
 
 namespace dv::agent {
 
 namespace {
+
 constexpr int kBacklog = 16;
+constexpr mode_t kPrivateDir = 0700, kPrivateSocket = 0600;
+
+// Descriptors this process has open, from the kernel's list of them.
+size_t open_descriptors() {
+    std::error_code ec;
+    std::filesystem::directory_iterator listing("/proc/self/fd", ec);
+    if (ec) return 0;
+    auto n = size_t(std::distance(listing, std::filesystem::directory_iterator{}));
+    // The listing's own descriptor is gone once it is done.
+    return n ? n - 1 : 0;
 }
 
-namespace {
-
-constexpr mode_t kPrivateDir = 0700, kPrivateSocket = 0600;
+// The soft limit raised as far as the hard one allows; the limit in force after.
+uint64_t raise_open_files() {
+    rlimit lim{};
+    if (getrlimit(RLIMIT_NOFILE, &lim) != 0) return 0;
+    if (lim.rlim_cur < lim.rlim_max) {
+        rlimit want{lim.rlim_max, lim.rlim_max};
+        if (setrlimit(RLIMIT_NOFILE, &want) == 0) lim = want;
+    }
+    return uint64_t(lim.rlim_cur);
+}
 
 // A directory only `owner` may enter: made so, or an existing one of theirs made so; another's is refused.
 bool private_dir(const std::string& dir, uid_t owner, std::string* error) {
@@ -34,16 +56,15 @@ bool private_dir(const std::string& dir, uid_t owner, std::string* error) {
     return true;
 }
 
-} // namespace
-
-std::unique_ptr<CliServer> CliServer::listen(const std::string& board, Host& host, std::string* error, uid_t allowed, CliLimits limits) {
-    if (!private_dir(cli_dir(board), geteuid(), error)) return nullptr;
+// The board's CLI socket, listening, non-blocking, in its private directory; -1 with the reason when it cannot be.
+int listen_socket(const std::string& board, std::string* error) {
+    if (!private_dir(cli_dir(board), geteuid(), error)) return -1;
     std::string path = cli_socket(board);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     if (path.size() >= sizeof(addr.sun_path)) {
         if (error) *error = "the Clang CLI socket path is too long: " + path;
-        return nullptr;
+        return -1;
     }
     std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
@@ -52,9 +73,62 @@ std::unique_ptr<CliServer> CliServer::listen(const std::string& board, Host& hos
         ::listen(fd, kBacklog) != 0) {
         if (error) *error = "cannot listen for the Clang CLI on " + path + ": " + std::strerror(errno);
         if (fd >= 0) close(fd);
-        return nullptr;
+        return -1;
     }
-    return std::unique_ptr<CliServer>(new CliServer(fd, path, host, allowed, limits));
+    return fd;
+}
+
+// The kernel's word on who connected: only the allowed user may run C++ in the node.
+bool same_user(int client, uid_t allowed) {
+    ucred cred{};
+    socklen_t len = sizeof(cred);
+    return getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.uid == allowed;
+}
+
+} // namespace
+
+size_t fit_clients(const CliLimits& limits, std::string* why) {
+    uint64_t open_files = raise_open_files();
+    uint64_t taken = uint64_t(open_descriptors()) + limits.node_fds;
+    uint64_t room = open_files > taken ? open_files - taken : 0;
+    if (room >= limits.clients) return limits.clients;
+    if (why)
+        *why = "Clang CLI: " + std::to_string(limits.clients) + " clients at once need " + std::to_string(limits.clients + taken) +
+               " open descriptors, and this process may open " + std::to_string(open_files) + "; it serves at most " +
+               std::to_string(room) + " (raise the node's hard limit on open files to serve them all)";
+    return size_t(room);
+}
+
+std::unique_ptr<CliServer> CliServer::listen(const std::string& board, Host& host, std::string* error, uid_t allowed, CliLimits limits) {
+    std::string fewer;
+    limits.clients = fit_clients(limits, &fewer);
+    if (!fewer.empty()) std::fprintf(stderr, "%s\n", fewer.c_str());
+    int fd = listen_socket(board, error);
+    if (fd < 0) return nullptr;
+    return std::unique_ptr<CliServer>(new CliServer(fd, cli_socket(board), host, allowed, limits));
+}
+
+std::unique_ptr<CliRefusal> CliRefusal::listen(const std::string& board, std::string reason, std::string* error, uid_t allowed) {
+    int fd = listen_socket(board, error);
+    if (fd < 0) return nullptr;
+    return std::unique_ptr<CliRefusal>(new CliRefusal(fd, cli_socket(board), std::move(reason), allowed));
+}
+
+CliRefusal::~CliRefusal() {
+    close(fd_);
+    unlink(path_.c_str());
+}
+
+// The reason fits the few bytes a new socket always takes, so it is written whole without waiting.
+void CliRefusal::poll() {
+    for (int fd; (fd = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC)) >= 0;) {
+        if (same_user(fd, allowed_)) {
+            FrameWriter off;
+            off.add(uint32_t(Msg::Off), std::as_bytes(std::span(reason_)));
+            off.flush(fd);
+        }
+        close(fd);
+    }
 }
 
 CliServer::CliServer(int fd, std::string path, Host& host, uid_t allowed, CliLimits limits)
@@ -85,7 +159,7 @@ CliServer::~CliServer() {
 
 void CliServer::poll() {
     for (int fd; (fd = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC)) >= 0;) {
-        if (!allowed(fd)) {
+        if (!same_user(fd, allowed_)) {
             close(fd);
             continue;
         }
@@ -128,12 +202,6 @@ void CliServer::send(Client& c, Msg kind, std::span<const std::byte> body) {
     if (!c.writer.flush(c.fd)) drop(c);
 }
 
-// The kernel's word on who connected: only the allowed user may run C++ in the node.
-bool CliServer::allowed(int client) const {
-    ucred cred{};
-    socklen_t len = sizeof(cred);
-    return getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.uid == allowed_;
-}
 
 // A compile or a retire at a time per client, a status any time; anything else, or a second request, drops the client.
 void CliServer::take(uint64_t who, Client& c) {

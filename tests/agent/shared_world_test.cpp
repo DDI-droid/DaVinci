@@ -32,6 +32,18 @@ TEST_CASE("shared world: the place is checked against this machine's address bit
     CHECK_FALSE(error.empty());
 }
 
+TEST_CASE("shared world: a place something in the process already holds is refused with the reason, never a crash") {
+    std::string error;
+    auto first = SharedWorld::create(0, test_place(), &error);
+    REQUIRE_MESSAGE(first, error);
+    CHECK(check_place(test_place()).find("already holds") != std::string::npos);
+    auto second = SharedWorld::create(0, test_place(), &error);
+    CHECK_FALSE(second);
+    CHECK(error.find("already holds") != std::string::npos);
+    first.reset();
+    CHECK(check_place(test_place()).empty());
+}
+
 TEST_CASE("shared world: another process maps it at the same place and finds the same world") {
     std::string error;
     auto shared = SharedWorld::create(0, test_place(), &error);

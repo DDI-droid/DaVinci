@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -335,4 +336,22 @@ TEST_CASE("Clang CLI: a bad agent number or a missing file is an error, and noth
     CHECK(missing.output.find("cannot read") != std::string::npos);
     n.step(20);
     CHECK(n.host->session().snippets.empty());
+}
+
+TEST_CASE("Clang CLI: open files raised to the hard limit; more clients than they hold are cut to what fits, with the reason") {
+    CliLimits fits;
+    fits.clients = 1;
+    std::string why;
+    CHECK(fit_clients(fits, &why) == 1);
+    CHECK(why.empty());
+    rlimit lim{};
+    REQUIRE(getrlimit(RLIMIT_NOFILE, &lim) == 0);
+    CHECK((lim.rlim_cur == lim.rlim_max || lim.rlim_max == RLIM_INFINITY));
+
+    CliLimits too_many;
+    too_many.clients = size_t(1) << 40;
+    size_t served = fit_clients(too_many, &why);
+    CHECK(served < too_many.clients);
+    CHECK(served + too_many.node_fds < lim.rlim_cur);
+    CHECK_MESSAGE(why.find("it serves at most " + std::to_string(served)) != std::string::npos, why);
 }

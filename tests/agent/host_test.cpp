@@ -30,20 +30,7 @@ namespace {
 constexpr uint64_t kCrashingBehavior = 77;
 constexpr int kHighFd = 100;
 
-// Hard caps on every agent process a test starts: a compile never runs long, memory never runs away.
-constexpr auto kTestCompileDeadline = std::chrono::seconds(10);
-constexpr uint64_t kTestMemoryLimit = kSanitized ? 0 : uint64_t(2) << 30;
 constexpr auto kHangDeadline = std::chrono::seconds(3);
-
-HostSettings test_settings() {
-    HostSettings s;
-    s.program = DV_TEST_AGENT;
-    s.engine = DV_CLANG_ENGINE;
-    s.turn_bytes = size_t(1) << 20;
-    s.compile_deadline = kTestCompileDeadline;
-    s.memory_limit = kTestMemoryLimit;
-    return s;
-}
 
 HostSettings hang_settings() {
     HostSettings s = test_settings();
@@ -767,4 +754,20 @@ TEST_CASE("agent process: the running one dying while a successor loads hands ov
     CHECK(b.host->starts() == 2);
     CHECK(b.host->session().snippets == std::vector<std::string>{slow});
     CHECK(b.host->session().disabled.empty());
+}
+
+TEST_CASE("agent process: started from a node thread that then ends, it lives on, attached") {
+    Board b;
+    std::thread([&] { b.host->start(); }).join();
+    REQUIRE(b.attach());
+    pid_t pid = b.host->pid();
+    for (int i = 0; i < 20; ++i) {
+        b.host->poll();
+        b.world().step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(b.crashes.empty());
+    CHECK(b.host->attached());
+    CHECK(b.host->pid() == pid);
+    CHECK(b.host->starts() == 1);
 }

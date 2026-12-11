@@ -104,7 +104,13 @@ int main(int argc, char** argv) {
     agent::WorldPlace place;
     place.address = args.world_address;
     auto shared = agent::SharedWorld::create(0, place, &why);
-    if (!shared) std::fprintf(stderr, "agent code is off: the board's world cannot be placed for an agent process: %s\n", why.c_str());
+    // Said loudly: in the log now, and to every Clang CLI client while the board runs.
+    std::string agent_off;
+    if (!shared) {
+        agent_off = "agent code is off on this board: its world cannot be placed for an agent process: " + why +
+                    "; start davinci-node with --agent-world-address HEX for a free, 2 MB aligned address in range";
+        std::fprintf(stderr, "%s\n", agent_off.c_str());
+    }
     auto make_world = [&] { return shared ? shared->make_world() : World::create(0); };
 #else
     auto make_world = [] { return World::create(0); };
@@ -150,12 +156,12 @@ int main(int argc, char** argv) {
     }
 #if DV_AGENT
     std::unique_ptr<agent::BoardAgent> board_agent;
-    if (shared) {
-        board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, args.agent, &why);
-        if (!board_agent) {
-            std::fprintf(stderr, "%s\n", why.c_str());
-            return 1;
-        }
+    std::unique_ptr<agent::CliRefusal> refusal;
+    if (shared) board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, args.agent, &why);
+    else refusal = agent::CliRefusal::listen(args.board, agent_off, &why);
+    if (!board_agent && !refusal) {
+        std::fprintf(stderr, "%s\n", why.c_str());
+        return 1;
     }
 #endif
     std::printf("listening on %s:%u, %.0f steps a second, run %016llx\n", args.all_interfaces ? "0.0.0.0" : "127.0.0.1", listener->port(), double(rate()),
@@ -167,6 +173,7 @@ int main(int argc, char** argv) {
         while (auto link = listener->accept()) server.attach(std::move(link));
 #if DV_AGENT
         if (board_agent) board_agent->poll();
+        if (refusal) refusal->poll();
 #endif
         world->step();
         float hz = std::max(1.0f, rate());

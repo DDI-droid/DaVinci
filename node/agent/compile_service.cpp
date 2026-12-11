@@ -3,18 +3,31 @@
 #include <cstdlib>
 
 #include "agent/once.hpp"
+#include "agent/systems.hpp"
 #include "agent/wire.hpp"
 
 namespace dv::agent {
 
 namespace {
 
+// Compiles one snippet; the systems it registered are kept only if it compiled.
+Compiled compile_registering(Engine& engine, std::string_view source, std::vector<SystemEntry>& systems) {
+    Systems::Scope registering(source);
+    Compiled c = engine.compile(source);
+    if (!c.ok) {
+        Systems::get().drop();
+        return c;
+    }
+    for (SystemEntry& s : Systems::get().commit()) systems.push_back(std::move(s));
+    return c;
+}
+
 LoadResult load(AgentRuntime& rt, Engine& engine, const LoadRequest& req) {
     OnceQueue::Scope replay(OnceQueue::kReplay, nullptr);
     LoadResult r;
     for (size_t i = 0; i < req.sources.size(); ++i) {
         rt.turns().set_compiling(kLoadingSnippet | i);
-        Compiled c = engine.compile(req.sources[i]);
+        Compiled c = compile_registering(engine, req.sources[i], r.systems);
         if (c.ok) {
             ++r.loaded;
             continue;
@@ -51,7 +64,7 @@ void serve_compiles(AgentRuntime& rt, Engine& engine) {
         Compiled c;
         {
             OnceQueue::Scope scope(req.id, &result.output);
-            c = engine.compile(req.source);
+            c = compile_registering(engine, req.source, result.systems);
         }
         rt.turns().set_compiling(0);
         if (!c.ok) OnceQueue::get().drop(req.id);
