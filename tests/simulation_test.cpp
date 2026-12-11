@@ -86,6 +86,8 @@ struct Sim {
     // Each element's Note values in the order written (unique, so the final value names the write that won), and the oldest it may be.
     std::map<uint64_t, std::vector<uint32_t>> written;
     std::map<uint64_t, size_t> oldest, node_published, node_saved;
+    // What the node held after each step its disk may not have yet, so a crash keeps only what was durable.
+    std::map<uint64_t, std::map<uint64_t, size_t>> node_published_at;
     std::set<uint64_t> may_vanish, unchecked, owner_deleted;
     bool lockstep = true;
     static constexpr int kQuietTicks = 160, kSettleBy = 120, kJoinTicks = 60;
@@ -563,7 +565,9 @@ struct Sim {
         replace_dir(dir.path + "/node", dir.path + "/node_ckpt");
         node_checkpoint = true;
         node_durable = node->durable_step();
-        node_saved = node_published;
+        auto after = node_published_at.upper_bound(node_durable);
+        node_saved = after == node_published_at.begin() ? node_published : std::prev(after)->second;
+        if (after != node_published_at.begin()) node_published_at.erase(node_published_at.begin(), std::prev(after));
         final_deletes.insert(recent_deletes.begin(), recent_deletes.end());
         recent_deletes.clear();
     }
@@ -584,6 +588,7 @@ struct Sim {
         if (!l.world) return fail("the node's checkpoint did not load: " + l.error);
         start_node(std::move(l.world));
         node_published = held_writes(*node, kNodeDevice);
+        node_published_at.clear();
         keep_node_disk();
         node_decided.clear();
         for (size_t i = 0; i < pads.size(); ++i) pads[i].online_since = -1;
@@ -693,6 +698,7 @@ struct Sim {
             if (p.wire) p.wire->tick();
         node->step();
         node_published = held_writes(*node, kNodeDevice);
+        node_published_at[node->step_number()] = node_published;
         if (node->durable_step() != node_durable) keep_node_disk();
         for (auto& p : pads) {
             if (p.wire) p.wire->tick();
