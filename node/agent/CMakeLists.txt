@@ -17,6 +17,7 @@ set(DV_CLANG_RESOURCE_DIR "${DV_LLVM_LIBDIR}/clang/${DV_LLVM_MAJOR}")
 add_library(dv_agent STATIC
   agent_process.cpp
   agent_runtime.cpp
+  behaviors.cpp
   board_agent.cpp
   cli_server.cpp
   commands.cpp
@@ -24,12 +25,12 @@ add_library(dv_agent STATIC
   compiled_types.cpp
   engine.cpp
   host.cpp
+  observer_turns.cpp
   once.cpp
   protocol.cpp
   session_record.cpp
   shared_world.cpp
   system_turns.cpp
-  systems.cpp
   turn_commands.cpp
   turns.cpp
   wire.cpp

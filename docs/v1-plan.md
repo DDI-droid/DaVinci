@@ -662,6 +662,13 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     registered the first time agent code uses it, with its source; the board's own types keep their layouts. The
     main process trusts nothing it is sent: ids the agent process never reserved, wrong sizes and unsound layouts are
     refused.
+  - Observers of agent code (binding events): a snippet's top level registers one with `dv::agent::on<E>(name, fn)`,
+    kept only if the snippet compiled; its event type is described from the compiler once the snippet compiled and
+    registered on the board as agent code's types are. On the node, the board's world observes each such type, and
+    what one round of the board's observers heard goes to the agent process as one turn at the round's end (the
+    core's on_observer_round), so what the observers change or send is heard in the next round of the same step. Each
+    observer runs named as running, so a crash disables it, with event_step() the step the event was sent at; one
+    that throws is told once. Notices such as WriteDropped are ordinary events to it.
   - The agent process ends with the main process through a pidfd on it, watched by its own thread, so which node thread
     started it no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request

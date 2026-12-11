@@ -27,21 +27,42 @@ std::vector<std::string> get_strings(Reader& r) {
     return v;
 }
 
-void put_systems(Writer& w, const std::vector<SystemEntry>& v) {
-    w.var(v.size());
-    for (const SystemEntry& s : v) {
+std::span<const std::byte> bytes_of(Reader& r) {
+    std::pair<const std::byte*, size_t> b = r.bytes();
+    return {b.first, b.second};
+}
+
+// A count read off the wire, never more than the bytes left could hold.
+size_t count_of(Reader& r) { return size_t(std::min<uint64_t>(r.var(), r.left())); }
+
+void put_registered(Writer& w, const Registered& m) {
+    w.var(m.systems.size());
+    for (const SystemEntry& s : m.systems) {
         w.str(s.name);
         w.u64(s.behavior);
     }
+    w.var(m.observers.size());
+    for (const ObserverEntry& o : m.observers) {
+        w.str(o.name);
+        w.u64(o.behavior);
+        put_desc(w, o.event);
+    }
 }
 
-std::vector<SystemEntry> get_systems(Reader& r) {
-    std::vector<SystemEntry> v(size_t(std::min<uint64_t>(r.var(), r.left())));
-    for (SystemEntry& s : v) {
+Registered get_registered(Reader& r) {
+    Registered m;
+    m.systems.resize(count_of(r));
+    for (SystemEntry& s : m.systems) {
         s.name = r.str();
         s.behavior = r.u64();
     }
-    return v;
+    m.observers.resize(count_of(r));
+    for (ObserverEntry& o : m.observers) {
+        o.name = r.str();
+        o.behavior = r.u64();
+        o.event = get_desc(r);
+    }
+    return m;
 }
 
 } // namespace
@@ -101,7 +122,7 @@ std::vector<std::byte> encode(const LoadResult& m) {
     w.u32(m.loaded);
     w.u32(m.failed);
     w.str(m.diagnostics);
-    put_systems(w, m.systems);
+    put_registered(w, m.registered);
     return std::move(w.buf());
 }
 
@@ -122,7 +143,7 @@ std::vector<std::byte> encode(const CompileResult& m) {
     w.u32(m.once);
     w.u8(m.damaged);
     w.u8(m.not_compiled);
-    put_systems(w, m.systems);
+    put_registered(w, m.registered);
     return std::move(w.buf());
 }
 
@@ -137,7 +158,7 @@ bool decode(std::span<const std::byte> b, LoadResult& m) {
     m.loaded = r.u32();
     m.failed = r.u32();
     m.diagnostics = r.str();
-    m.systems = get_systems(r);
+    m.registered = get_registered(r);
     return finished(r);
 }
 
@@ -158,7 +179,7 @@ bool decode(std::span<const std::byte> b, CompileResult& m) {
     m.once = r.u32();
     m.damaged = r.u8() != 0;
     m.not_compiled = r.u8() != 0;
-    m.systems = get_systems(r);
+    m.registered = get_registered(r);
     return finished(r);
 }
 
@@ -175,6 +196,99 @@ bool decode(std::span<const std::byte> b, SystemOutcome& m) {
     std::pair<const std::byte*, size_t> commands = r.bytes();
     if (!r.failed()) m.commands.assign(commands.first, commands.first + commands.second);
     return finished(r);
+}
+
+std::vector<std::byte> encode(const ObserverRound& m) {
+    Writer w;
+    w.var(m.events.size());
+    for (const HeardEvent& e : m.events) {
+        w.id(e.id);
+        w.u64(e.step);
+        w.var(e.behaviors.size());
+        for (uint64_t b : e.behaviors) w.u64(b);
+        w.bytes(e.event.data(), e.event.size());
+    }
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, ObserverRound& m) {
+    Reader r = reader_of(b);
+    m.events.resize(count_of(r));
+    for (HeardEvent& e : m.events) {
+        e.id = r.id();
+        e.step = r.u64();
+        e.behaviors.resize(count_of(r));
+        for (uint64_t& behavior : e.behaviors) behavior = r.u64();
+        std::span<const std::byte> event = bytes_of(r);
+        e.event.assign(event.begin(), event.end());
+    }
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const ObserversOutcome& m) {
+    Writer w;
+    w.var(m.errors.size());
+    for (const auto& [behavior, error] : m.errors) {
+        w.u64(behavior);
+        w.str(error);
+    }
+    w.bytes(m.commands.data(), m.commands.size());
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, ObserversOutcome& m) {
+    Reader r = reader_of(b);
+    m.errors.resize(count_of(r));
+    for (auto& [behavior, error] : m.errors) {
+        behavior = r.u64();
+        error = r.str();
+    }
+    std::span<const std::byte> commands = bytes_of(r);
+    m.commands.assign(commands.begin(), commands.end());
+    return finished(r);
+}
+
+void put_desc(Writer& w, const TypeDesc& d) {
+    w.str(d.name);
+    w.u32(d.version);
+    w.u32(d.size);
+    w.u32(d.align);
+    w.u32(d.flags);
+    w.u8(uint8_t(d.storage));
+    w.var(d.fields.size());
+    for (const FieldDesc& f : d.fields) {
+        w.str(f.name);
+        w.u32(f.offset);
+        w.u32(f.size);
+        w.u32(f.count);
+        w.u8(uint8_t(f.kind));
+        w.u8(uint8_t(f.delivery));
+    }
+    w.str(d.source);
+    w.bytes(d.defaults.data(), d.defaults.size());
+}
+
+TypeDesc get_desc(Reader& r) {
+    TypeDesc d;
+    d.name = r.str();
+    d.version = r.u32();
+    d.size = r.u32();
+    d.align = r.u32();
+    d.flags = r.u32();
+    d.storage = Storage(r.u8());
+    d.fields.resize(size_t(std::min<uint64_t>(r.var(), r.left())));
+    for (FieldDesc& f : d.fields) {
+        f.name = r.str();
+        f.offset = r.u32();
+        f.size = r.u32();
+        f.count = r.u32();
+        f.kind = Scalar(r.u8());
+        f.delivery = Delivery(r.u8());
+    }
+    d.source = r.str();
+    std::span<const std::byte> defaults = bytes_of(r);
+    d.defaults.assign(defaults.begin(), defaults.end());
+    return d;
 }
 
 std::string cli_dir(const std::string& board) { return board + "/" + kCliDirName; }

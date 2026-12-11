@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "agent/commands.hpp"
+#include "agent/protocol.hpp"
 #include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
 
@@ -22,49 +23,6 @@ template <class F> void add(CommandBuffer& cb, Command kind, F&& body) { cb.add(
 std::span<const std::byte> bytes_of(Reader& r) {
     std::pair<const std::byte*, size_t> b = r.bytes();
     return {b.first, b.second};
-}
-
-void put_desc(Writer& w, const TypeDesc& d) {
-    w.str(d.name);
-    w.u32(d.version);
-    w.u32(d.size);
-    w.u32(d.align);
-    w.u32(d.flags);
-    w.u8(uint8_t(d.storage));
-    w.var(d.fields.size());
-    for (const FieldDesc& f : d.fields) {
-        w.str(f.name);
-        w.u32(f.offset);
-        w.u32(f.size);
-        w.u32(f.count);
-        w.u8(uint8_t(f.kind));
-        w.u8(uint8_t(f.delivery));
-    }
-    w.str(d.source);
-    w.bytes(d.defaults.data(), d.defaults.size());
-}
-
-TypeDesc get_desc(Reader& r) {
-    TypeDesc d;
-    d.name = r.str();
-    d.version = r.u32();
-    d.size = r.u32();
-    d.align = r.u32();
-    d.flags = r.u32();
-    d.storage = Storage(r.u8());
-    d.fields.resize(size_t(std::min<uint64_t>(r.var(), r.left())));
-    for (FieldDesc& f : d.fields) {
-        f.name = r.str();
-        f.offset = r.u32();
-        f.size = r.u32();
-        f.count = r.u32();
-        f.kind = Scalar(r.u8());
-        f.delivery = Delivery(r.u8());
-    }
-    d.source = r.str();
-    std::span<const std::byte> defaults = bytes_of(r);
-    d.defaults.assign(defaults.begin(), defaults.end());
-    return d;
 }
 
 void put_set(Writer& w, Id id, TypeId t, bool has_value, std::span<const std::byte> value) {
@@ -161,11 +119,6 @@ bool sound(const TypeDesc& d) {
     return true;
 }
 
-// The board's own types keep the layout they were built with; agent code's types carry their source.
-bool built_in(const Store& s, const std::string& name) {
-    TypeId t = s.find_type(name);
-    return t != kNoType && s.type(t).source.view().empty();
-}
 
 // Applies one turn's commands, holding what the turn's registrations bound its placeholders to.
 class Applier {
@@ -247,7 +200,7 @@ private:
         return id.device() == me && id.counter() && id.counter() < w_.store().next_counter(me);
     }
     TypeId register_type(const TypeDesc& d) {
-        TypeId t = sound(d) && !built_in(w_.store(), d.name) ? w_.component(d) : kNoType;
+        TypeId t = register_agent_type(w_, d);
         done(t != kNoType);
         return t;
     }
@@ -279,6 +232,16 @@ std::vector<std::byte> TurnCommands::take() {
     for (const StructChange& c : w_.take_structure()) put_change(cb, c);
     for (const Request& q : w_.take_requests()) put_request(cb, q);
     return cb.take();
+}
+
+// The board's own types keep the layout they were built with; agent code's types carry their source.
+TypeId register_agent_type(World& board, const TypeDesc& d) {
+    if (!sound(d)) return kNoType;
+    const Store& s = board.store();
+    TypeId t = s.find_type(d.name);
+    if (t != kNoType && s.type(t).layout_hash == layout_hash(d)) return t;
+    if (t != kNoType && s.type(t).source.view().empty()) return kNoType;
+    return board.component(d);
 }
 
 CommandsApplied apply_commands(World& board, std::span<const std::byte> commands) {

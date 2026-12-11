@@ -37,4 +37,8 @@ struct CommandsApplied {
 };
 CommandsApplied apply_commands(World& board, std::span<const std::byte> commands);
 
+// The board's type for a layout agent code sent: the one it has already, or a new one, or a new version of one of agent
+// code's own; kNoType for an unsound layout or a new layout for one of the board's own types.
+TypeId register_agent_type(World& board, const TypeDesc& d);
+
 } // namespace dv::agent

@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-#include "agent/systems.hpp"
+#include "agent/behaviors.hpp"
 #include "agent_board.hpp"
 
 using namespace dv;
@@ -11,31 +11,32 @@ using namespace dv::agent;
 using namespace agent_board;
 
 TEST_CASE("agent system: staged while its snippet compiles, kept only if the snippet compiled") {
-    Systems& s = Systems::get();
+    Behaviors& s = Behaviors::get();
     int runs = 0;
-    std::vector<SystemEntry> kept;
+    Registered kept;
     {
-        Systems::Scope compiling("snippet that fails");
-        s.add("ghost", [&](World&) { ++runs; });
+        Behaviors::Scope compiling("snippet that fails");
+        s.add_system("ghost", [&](World&) { ++runs; });
         s.drop();
     }
     {
-        Systems::Scope compiling("snippet that compiles");
-        s.add("kept", [&](World&) { ++runs; });
+        Behaviors::Scope compiling("snippet that compiles");
+        s.add_system("kept", [&](World&) { ++runs; });
         kept = s.commit();
     }
     auto w = World::create(0, kTestReserve);
-    CHECK_FALSE(s.run(behavior_of("snippet that fails", "ghost"), *w));
-    REQUIRE(kept.size() == 1);
-    CHECK(kept[0] == SystemEntry{"kept", behavior_of("snippet that compiles", "kept")});
-    CHECK(s.run(kept[0].behavior, *w));
+    CHECK_FALSE(s.run_system(behavior_of("snippet that fails", "ghost"), *w));
+    REQUIRE(kept.systems.size() == 1);
+    CHECK(kept.systems[0] == SystemEntry{"kept", behavior_of("snippet that compiles", "kept")});
+    CHECK(s.run_system(kept.systems[0].behavior, *w));
     CHECK(runs == 1);
-    CHECK_THROWS_AS(s.add("outside a snippet", [](World&) {}), std::logic_error);
+    CHECK_THROWS_AS(s.add_system("outside a snippet", [](World&) {}), std::logic_error);
 
-    // A behavior is its name in its snippet's text: never 0, never a once-action's mark.
+    // A behavior is its name in its snippet's text: never 0, never a once-action's mark, never an observer's.
     CHECK(behavior_of("a", "x") == behavior_of("a", "x"));
     CHECK(behavior_of("a", "x") != behavior_of("b", "x"));
     CHECK(behavior_of("a", "x") != behavior_of("a", "y"));
+    CHECK(behavior_of("a", "x") != observer_behavior_of("a", "x"));
     CHECK(behavior_of("a", "x") != 0);
     CHECK((behavior_of("a", "x") & kOnceAction) == 0);
 }
@@ -45,9 +46,9 @@ TEST_CASE("agent system: runs every board step as one turn, at its place among t
     REQUIRE(b.attach());
     CompileResult r = b.compile(system_snippet("grow", b.counted, "r->hz += 1;"));
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
-    REQUIRE(r.systems.size() == 1);
-    CHECK(r.systems[0].name == "grow");
-    CHECK(b.agent->systems().behavior("grow") == r.systems[0].behavior);
+    REQUIRE(r.registered.systems.size() == 1);
+    CHECK(r.registered.systems[0].name == "grow");
+    CHECK(b.agent->systems().behavior("grow") == r.registered.systems[0].behavior);
     CHECK(b.world->has_system("grow"));
 
     std::vector<float> after;
@@ -68,9 +69,9 @@ TEST_CASE("agent system: a later snippet's code for the same name takes over at 
     b.world->system("test.after", [&](World&) { after.push_back(b.count()); });
     CompileResult ten = b.compile(system_snippet("grow", b.counted, "r->hz += 10;"));
     REQUIRE_MESSAGE(ten.ok, ten.diagnostics);
-    REQUIRE(ten.systems.size() == 1);
-    CHECK(ten.systems[0].behavior != one.systems[0].behavior);
-    CHECK(b.agent->systems().behavior("grow") == ten.systems[0].behavior);
+    REQUIRE(ten.registered.systems.size() == 1);
+    CHECK(ten.registered.systems[0].behavior != one.registered.systems[0].behavior);
+    CHECK(b.agent->systems().behavior("grow") == ten.registered.systems[0].behavior);
 
     b.before.clear();
     after.clear();
@@ -85,7 +86,7 @@ TEST_CASE("agent system: one that crashes the agent process is disabled; the oth
     REQUIRE(b.compile(system_snippet("steady", b.counted, "r->hz += 1;")).ok);
     CompileResult boom = b.compile("#include <cstdlib>\n" + system_snippet("boom", b.other, "r->hz += 1; if (r->hz >= 3) std::abort();"));
     REQUIRE_MESSAGE(boom.ok, boom.diagnostics);
-    uint64_t crashed = boom.systems.at(0).behavior;
+    uint64_t crashed = boom.registered.systems.at(0).behavior;
 
     REQUIRE(b.step_until([&] { return b.agent->host().disabled(crashed); }));
     CHECK(b.agent->host().session().disabled == std::vector<uint64_t>{crashed});
@@ -107,7 +108,7 @@ TEST_CASE("agent system: a snippet that fails after registering one leaves no sy
                           id_of(b.counted) + ")->hz += 100; }), 0);\nextern \"C\" int dv_no_such_symbol();\ndv_no_such_symbol();\n";
     CompileResult r = b.compile(failing);
     CHECK_FALSE(r.ok);
-    CHECK(r.systems.empty());
+    CHECK(r.registered.systems.empty());
     CHECK_FALSE(b.world->has_system("ghost"));
     REQUIRE(b.attach());
     float was = b.count();

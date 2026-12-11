@@ -167,7 +167,7 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
             p.damaged = true;
             retiring_ = true;
         }
-        if (r.ok && !r.systems.empty() && on_systems) on_systems(r.systems, sent_.front().agent);
+        if (r.ok && !r.registered.empty() && on_registered) on_registered(r.registered, sent_.front().agent);
         if (r.ok && r.once) {
             session_.snippets.push_back(std::move(sent_.front().source));
             sent_.pop_front();
