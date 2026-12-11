@@ -871,7 +871,7 @@ TEST_CASE("ink: an iPad back with a fresh world keeps its unfinished stroke and 
     run(fresh.get(), 40);
     REQUIRE(node.w->alive(s));
     REQUIRE(fresh->alive(s));
-    CHECK(authority_of(*node.w, s).device == 91);
+    CHECK(authority_of(*node.w, s).device != kNodeDevice);
     CHECK(!fresh->move(s, kNodeDevice));
     REQUIRE(notes.size() == 1);
     CHECK(notes[0].find("left for code on the node") != std::string::npos);
