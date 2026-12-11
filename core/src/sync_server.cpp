@@ -922,7 +922,7 @@ bool Server::adopt_unsaved(Peer& p, Id id, const Reader& element) {
 
 void Server::on_create(Peer& p, Reader& r) {
     Reader peek = r;
-    Id id = peek.id();
+    Id id = peek.id(), parent = peek.id();
     if (!accept_new(p, id, r)) {
         skip_element(r);
         return;
@@ -935,6 +935,7 @@ void Server::on_create(Peer& p, Reader& r) {
     p.held.set(id, true);
     w_.collect(as(p.device));
     w_.set_author(as(kNodeDevice));
+    hold_named_parent(p, parent);
     fix_authority(id);
     each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { note_payloads(p.device, s_.type(t), v); });
 }
@@ -1002,6 +1003,7 @@ void Server::apply_owner_write(Peer& p, Incoming& q, TypeId sent_type) {
     }
     w_.collect(as(p.device));
     w_.set_author(as(kNodeDevice));
+    if (q.op == ReqOp::Parent) hold_named_parent(p, q.parent);
     if (q.op == ReqOp::Set) note_payloads(p.device, s_.type(q.type), q.data);
 }
 
@@ -1175,7 +1177,7 @@ void Server::on_bucket_data(Peer& p, Reader& r) {
     r.u8();
     uint32_t n = r.u32();
     if (r.failed() || from >= end || end > kBuckets) return;
-    std::vector<Id> got;
+    std::vector<Id> got, named;
     w_.set_author(as(p.device));
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
         r.u8();
@@ -1185,6 +1187,7 @@ void Server::on_bucket_data(Peer& p, Reader& r) {
             skip_element(r);
             continue;
         }
+        named.push_back(peek.id());
         bool fresh = !s_.alive(id);
         got.push_back(apply_element(w_, r));
         if (fresh) index_.add(id);
@@ -1201,6 +1204,7 @@ void Server::on_bucket_data(Peer& p, Reader& r) {
     for (Id id : stale) s_.destroy(id);
     w_.collect(as(p.device));
     w_.set_author(as(kNodeDevice));
+    for (Id parent : named) hold_named_parent(p, parent);
     for (Id id : got) {
         fix_authority(id);
         each_component(w_, id, Id{}, [&](TypeId t, const void* v, size_t) { note_payloads(p.device, s_.type(t), v); });
@@ -1953,7 +1957,6 @@ void Server::stream_op(Peer& p, const LoggedOp& lo) {
     const StructOp& op = lo.op;
     Id id = op.id;
     if (op.op == Op::Parent && owner_of(id) == p.device && s_.alive(id)) return follow_own_move(p, id);
-    if (op.op == Op::Create && owner_of(id) == p.device && s_.alive(id)) return anchor_chain(p, s_.parent(id));
     if (lo.author.device == p.device || (op.op != Op::Destroy && owner_of(id) == p.device)) return;
     switch (op.op) {
     case Op::Create:
@@ -2312,6 +2315,13 @@ void Server::anchor_chain(Peer& p, Id from) {
     std::vector<Id> chain;
     for (Id a = from; a && owner_of(a) != p.device && !p.anchors.has(a) && !visible(p, a); a = s_.parent(a)) chain.push_back(a);
     for (size_t i = chain.size(); i-- > 0;) queue_hide(p, chain[i], true);
+}
+
+// A parent the peer names in a write is one it holds: kept as a placement while hidden, and its delete sent if gone here.
+void Server::hold_named_parent(Peer& p, Id parent) {
+    if (!parent || owner_of(parent) == p.device) return;
+    if (s_.alive(parent)) anchor_chain(p, parent);
+    else queue_destroy(p, parent);
 }
 
 bool Server::owns_below(uint16_t device, Id id) const {

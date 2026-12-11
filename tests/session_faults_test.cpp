@@ -980,6 +980,28 @@ TEST_CASE("visibility: an element hidden while an iPad was away, which it made i
     CHECK(!rig.ip(0).alive(h));
 }
 
+TEST_CASE("visibility: an element hidden while an iPad was away and deleted before the iPad's own element made under it arrives goes from the iPad") {
+    Rig rig(1);
+    Id h = rig.node->create();
+    rig.node->set(h, ss::Note{1, 1});
+    rig.run(6);
+    REQUIRE(rig.ip(0).alive(h));
+    rig.cl(0).disconnect();
+    rig.node->set(h, Audience{sorted_list(*rig.node, {rig.viewer(0).v}), AudienceMode::Except});
+    Id mine = rig.ip(0).create(h);
+    rig.ip(0).set(mine, ss::Note{2, 2});
+    rig.run(4);
+    rig.connect(0);
+    for (int i = 0; i < 40 && rig.ip(0).alive(h) && rig.ip(0).has<ss::Note>(h); ++i) rig.run(1);
+    REQUIRE(rig.ip(0).alive(h));
+    REQUIRE(!rig.node->alive(mine));
+    rig.node->destroy(h);
+    rig.run(20);
+    REQUIRE(rig.node->alive(mine));
+    CHECK(!rig.ip(0).alive(h));
+    CHECK(rig.ip(0).parent(mine) == rig.node->parent(mine));
+}
+
 TEST_CASE("visibility: a hidden element kept as the placement of an iPad's own element goes once that element moves out from under it") {
     Rig rig(1);
     Id a = rig.node->create();
