@@ -5,10 +5,12 @@
 #include "agent/cli_server.hpp"
 #include "agent/host.hpp"
 #include "agent/session_record.hpp"
+#include "agent/system_turns.hpp"
 
 namespace dv::agent {
 
-// A board's agent code on the node: its agent process, the session it keeps in the world, and the Clang CLI's socket.
+// A board's agent code on the node: its agent process, the session it keeps in the world, the systems agent code runs
+// in the board's steps, and the Clang CLI's socket.
 class BoardAgent {
 public:
     // Starts the agent process with the board's saved session; null with the reason when the CLI socket fails.
@@ -17,12 +19,14 @@ public:
     // Once a step, before the step runs.
     void poll();
     Host& host() { return host_; }
+    const SystemTurns& systems() const { return systems_; }
 
 private:
     BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings settings);
 
     SessionRecord record_;
     Host host_;
+    SystemTurns systems_;
     std::unique_ptr<CliServer> cli_;
 };
 

@@ -1,16 +1,20 @@
 #include "agent/agent_runtime.hpp"
 
+#include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "agent/wire.hpp"
@@ -49,6 +53,19 @@ void catch_faults(Turns& t) {
     for (int sig : kFaults) sigaction(sig, &sa, nullptr);
 }
 
+// The process goes when the main process does, whichever of its threads started this one (PR_SET_PDEATHSIG follows
+// that thread). The descriptor is taken before the parent is checked, so it can only be the real parent's.
+void watch_parent(pid_t parent) {
+    int fd = int(syscall(SYS_pidfd_open, parent, 0));
+    if (fd < 0 || getppid() != parent) quit("the main process is gone");
+    std::thread([fd] {
+        pollfd p{fd, POLLIN, 0};
+        while (::poll(&p, 1, -1) < 0 && errno == EINTR) {
+        }
+        quit("the main process is gone");
+    }).detach();
+}
+
 } // namespace
 
 void AgentRuntime::as_thread(Faulted role) {
@@ -72,9 +89,7 @@ AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc,
     shared_ = SharedWorld::map(kWorldFd, args_.place, &error);
     if (!shared_) quit("%s", error.c_str());
     world_ = shared_->make_world();
-    // The process goes when the main process does, even if it died before this line.
-    prctl(PR_SET_PDEATHSIG, SIGKILL);
-    if (getppid() != args_.parent) quit("the main process is gone");
+    watch_parent(args_.parent);
     // A crash in agent code is an expected event; a core dump of a process holding Clang delays its restart by seconds.
     if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);
     // Set before Clang loads, so a compile that runs away with memory fails here, not in the node.

@@ -9,6 +9,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -26,10 +27,12 @@ namespace {
 constexpr const char* kCompileMs = "10000";
 constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
 
-// davinci-node on a board directory, as the user runs it, with the real agent process.
+// davinci-node on a board directory, as the user runs it, with the real agent process; under a shell's hard limit on
+// open files when `open_files` is given.
 struct Node {
     pid_t pid = 0;
-    Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {}) {
+    Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {},
+         const std::string& open_files = {}) {
         posix_spawn_file_actions_t fa;
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -37,10 +40,12 @@ struct Node {
         std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--agent", DV_AGENT_BIN, "--agent-compile-ms", compile_ms,
                                           "--agent-memory-mb", kMemoryMb};
         args.insert(args.end(), extra.begin(), extra.end());
+        // The shell sets both limits, then becomes the node, keeping its pid.
+        if (!open_files.empty()) args.insert(args.begin(), {"/bin/sh", "-c", "ulimit -n " + open_files + " && exec \"$0\" \"$@\""});
         std::vector<char*> argv;
         for (std::string& a : args) argv.push_back(a.data());
         argv.push_back(nullptr);
-        REQUIRE(posix_spawn(&pid, DV_NODE, &fa, nullptr, argv.data(), environ) == 0);
+        REQUIRE(posix_spawn(&pid, argv[0], &fa, nullptr, argv.data(), environ) == 0);
         posix_spawn_file_actions_destroy(&fa);
     }
     // Stops it as SIGTERM does, so it saves what it has.
@@ -149,7 +154,7 @@ TEST_CASE("node: the compile deadline is a node setting, and a snippet Clang nev
     CHECK_MESSAGE(fine.code == 0, fine.output);
 }
 
-TEST_CASE("node: where the board's world cannot be placed for an agent process, the board runs without agent code") {
+TEST_CASE("node: where the board's world cannot be placed, the board runs without agent code, and the CLI says why and how") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     // The last 2 MB of the user range: whatever the address bits, the board's reserve cannot fit there.
@@ -162,7 +167,15 @@ TEST_CASE("node: where the board's world cannot be placed for an agent process, 
     std::string said = read_file(log);
     REQUIRE_MESSAGE(said.find("listening on") != std::string::npos, said);
     CHECK(said.find("agent code is off") != std::string::npos);
-    CHECK_FALSE(std::filesystem::exists(dv::agent::cli_socket(board)));
+    CHECK(said.find("user address range") != std::string::npos);
+    CHECK(said.find("--agent-world-address") != std::string::npos);
+    for (const char* args : {"", "--status"}) {
+        Run refused = clang(board, args, "extern \"C\" int dv_nowhere() { return 1; }\n");
+        CHECK(refused.code == 2);
+        CHECK_MESSAGE(refused.output.find("cannot be placed") != std::string::npos, refused.output);
+        CHECK_MESSAGE(refused.output.find("user address range") != std::string::npos, refused.output);
+        CHECK_MESSAGE(refused.output.find("--agent-world-address") != std::string::npos, refused.output);
+    }
     int status = node.stop();
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
@@ -182,4 +195,20 @@ TEST_CASE("node: an agent process never outlives its node, even one killed witho
     auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (!ended(agent) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(ended(agent));
+}
+
+TEST_CASE("node: a hard limit on open files too low for 1024 Clang CLI clients serves fewer and logs why once") {
+    ScratchDir dir;
+    std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log, kCompileMs, {}, "512");
+    REQUIRE_MESSAGE(attached(board), read_file(log));
+    std::string said = read_file(log);
+    size_t at = said.find("1024 clients at once need");
+    REQUIRE_MESSAGE(at != std::string::npos, said);
+    CHECK(said.find("1024 clients at once need", at + 1) == std::string::npos);
+    size_t most = said.find("it serves at most ", at);
+    REQUIRE(most != std::string::npos);
+    long served = std::atol(said.c_str() + most + std::strlen("it serves at most "));
+    CHECK(served > 0);
+    CHECK(served < 512);
 }

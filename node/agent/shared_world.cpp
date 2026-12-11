@@ -1,5 +1,6 @@
 #include "agent/shared_world.hpp"
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <bit>
@@ -30,6 +31,20 @@ uintptr_t stack_end() {
     return end;
 }
 
+// Why something in this process already holds part of the range, as an empty reservation there finds; empty when nothing does.
+std::string held(const WorldPlace& p) {
+    void* at = reinterpret_cast<void*>(p.address);
+    void* got = mmap(at, p.reserve, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (got == at) {
+        munmap(got, p.reserve);
+        return {};
+    }
+    if (got != MAP_FAILED) munmap(got, p.reserve);
+    char buf[kReasonChars];
+    std::snprintf(buf, sizeof(buf), "something in the process already holds part of %#" PRIxPTR " + %zu GB", p.address, p.reserve >> 30);
+    return buf;
+}
+
 } // namespace
 
 uintptr_t user_address_end() {
@@ -50,7 +65,7 @@ std::string check_place(const WorldPlace& p) {
                       p.reserve >> 30, std::countr_zero(end), end);
         return buf;
     }
-    return {};
+    return held(p);
 }
 
 std::unique_ptr<World> SharedWorld::make_world() {

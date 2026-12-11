@@ -647,6 +647,23 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
 - [ ] **M9 Agent code.** The world in shared memory; one agent process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
+  - Systems of agent code (provisional decision 2): a snippet's top level registers one with `dv::agent::system(name, fn)`;
+    it is kept only if the snippet compiled. Its behavior is its name in its snippet's text, the same in every process
+    that loads the session. On the node each is a system of the board's world whose run is one turn of the agent
+    process, at its place in the order; a later snippet's code for the same name takes over at the next turn, and a
+    session that loads sets exactly the systems the node runs. Skipped while no agent process is attached or its
+    behavior is disabled; one that throws is told to the harness once.
+  - The agent process ends with the main process through a pidfd on it, watched by its own thread, so which node thread
+    started it no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
+  - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request
+    at a time. The node raises its soft limit on open files to the hard limit at start, as Redis does, and serves fewer
+    clients, logging why, where the limit cannot hold them beside the node's own 256.
+  - World address decided by the user: where the board's world cannot be placed (outside the user address range, or
+    already held), the node opens the board without agent code, logs it, and answers every Clang CLI client with the
+    cause and `--agent-world-address`.
+  - Known limit (review L8): each snippet nests in the last one's namespace, so lookups and mangled names grow with the
+    session, and a retire replays every snippet at the same depth. Flattening needs to know which earlier names a
+    snippet hides; it waits for the reshape work, which recompiles dependents anyway.
 - [~] **M10 DaVinciProcess.** Launch specs; cgroup and pidfd supervision; pause and resume through the freezer; environment, preload and channel primitives; a wlroots compositor per app (xdg-shell, keyboard, pointer, relative pointer and locking, tablet-v2 pen, text-input-v3, dmabuf and shm buffers, Xwayland); app frames into M8 surfaces; input from M7; gamepads through uhid; the Vulkan hook layer rewritten.
   - Supervisor built (`node/include/davinci/process`; survey in the session scratchpad, survey-process.md). The node
     takes over a cgroup systemd delegates to it (checked by systemd's delegate attribute, one node per cgroup through

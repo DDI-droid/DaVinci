@@ -13,6 +13,7 @@ add_executable(dv_agent_tests
   node_test.cpp
   session_record_test.cpp
   shared_world_test.cpp
+  systems_test.cpp
   turns_test.cpp
 )
 target_link_libraries(dv_agent_tests PRIVATE dv_agent dv_doctest dv_warnings)

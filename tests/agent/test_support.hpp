@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <memory>
 
+#include "agent/host.hpp"
 #include "agent/shared_world.hpp"
 #include "scratch_dir.hpp"
 #include "test_world.hpp"
@@ -25,6 +26,21 @@ inline constexpr bool kSanitized = false;
 #else
 inline constexpr bool kSanitized = false;
 #endif
+
+// Hard caps on every agent process a test starts: a compile never runs long, memory never runs away.
+inline constexpr auto kTestCompileDeadline = std::chrono::seconds(10);
+inline constexpr uint64_t kTestMemoryLimit = kSanitized ? 0 : uint64_t(2) << 30;
+
+// The test agent process and the real Clang engine, under those caps.
+inline dv::agent::HostSettings test_settings() {
+    dv::agent::HostSettings s;
+    s.program = DV_TEST_AGENT;
+    s.engine = DV_CLANG_ENGINE;
+    s.turn_bytes = size_t(1) << 20;
+    s.compile_deadline = kTestCompileDeadline;
+    s.memory_limit = kTestMemoryLimit;
+    return s;
+}
 
 // The node's own address, or DV_TEST_WORLD_ADDRESS (hex) where a sanitizer keeps its shadow there.
 inline dv::agent::WorldPlace test_place() {
