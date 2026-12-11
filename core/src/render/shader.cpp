@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <set>
+#include <unordered_set>
 
 #include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
@@ -12,6 +13,8 @@ namespace {
 
 constexpr uint32_t kMagic = 0x53525644; // "DVRS"
 constexpr uint32_t kMaxCompilersBytes = 256;
+constexpr size_t kFileLengthBytes = sizeof(uint64_t);
+constexpr unsigned kBitsPerByte = 8;
 
 bool fits(ParamKind p, Kind r) {
     switch (p) {
@@ -304,6 +307,67 @@ std::optional<Shader> get_shader(World& w, Hash128 h, std::string* error) {
         return std::nullopt;
     }
     return decode_shader(*b, error);
+}
+
+namespace {
+
+void append_blob(std::vector<std::byte>& out, std::span<const std::byte> blob) {
+    uint64_t n = blob.size();
+    for (size_t i = 0; i < kFileLengthBytes; ++i) out.push_back(std::byte(n >> (kBitsPerByte * i)));
+    out.insert(out.end(), blob.begin(), blob.end());
+}
+
+// The file's blobs in order, or nothing when a length runs past its end.
+std::optional<std::vector<std::span<const std::byte>>> file_blobs(std::span<const std::byte> file) {
+    std::vector<std::span<const std::byte>> blobs;
+    for (size_t at = 0; at < file.size();) {
+        if (file.size() - at < kFileLengthBytes) return std::nullopt;
+        uint64_t n = 0;
+        for (size_t i = 0; i < kFileLengthBytes; ++i) n |= uint64_t(file[at + i]) << (kBitsPerByte * i);
+        at += kFileLengthBytes;
+        if (n > file.size() - at) return std::nullopt;
+        blobs.push_back(file.subspan(at, size_t(n)));
+        at += size_t(n);
+    }
+    return blobs;
+}
+
+using HashSet = std::unordered_set<Hash128, Hash128Hash>;
+
+HashSet named_code(const Shader& s) {
+    HashSet named;
+    if (s.spirv) named.insert(s.spirv);
+    for (const EntryPoint& e : s.entries)
+        if (e.msl) named.insert(e.msl);
+    return named;
+}
+
+} // namespace
+
+std::vector<std::byte> encode_shader_file(const Shader& s, std::span<const std::span<const std::byte>> payloads) {
+    std::vector<std::byte> out;
+    append_blob(out, encode(s));
+    for (std::span<const std::byte> p : payloads) append_blob(out, p);
+    return out;
+}
+
+std::optional<Hash128> put_shader_file(World& w, std::span<const std::byte> file, std::string* error) {
+    auto fail = [&](std::string why) -> std::optional<Hash128> {
+        if (error) *error = std::move(why);
+        return std::nullopt;
+    };
+    std::optional<std::vector<std::span<const std::byte>>> blobs = file_blobs(file);
+    if (!blobs || blobs->empty()) return fail("the shader file is cut short");
+    std::optional<Shader> s = decode_shader((*blobs)[0], error);
+    if (!s) return std::nullopt;
+    HashSet named = named_code(*s), carried;
+    for (size_t i = 1; i < blobs->size(); ++i) carried.insert(content_hash((*blobs)[i].data(), (*blobs)[i].size()));
+    if (carried != named) return fail("the shader file's code is not the code its record names");
+    Payloads& p = w.payloads();
+    for (size_t i = 1; i < blobs->size(); ++i) p.pin(p.put((*blobs)[i].data(), (*blobs)[i].size(), w.step_number()), true);
+    Hash128 h = put(w, *s);
+    p.pin(h, true);
+    return h;
 }
 
 } // namespace dv::render

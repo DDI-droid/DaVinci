@@ -71,7 +71,8 @@ endif()
 
 # The iPad's Metal backend on the Mac's GPU; on CI on the macOS runner.
 if(TARGET dv_render_metal)
-  add_executable(dv_metal_tests ${DV_GPU_SHARED} gpu/metal_device_test.cpp gpu/metal_hook.cpp)
+  add_executable(dv_metal_tests ${DV_GPU_SHARED} gpu/metal_device_test.cpp gpu/metal_adopt_test.mm gpu/metal_hook.cpp)
+  set_source_files_properties(gpu/metal_adopt_test.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
   target_link_libraries(dv_metal_tests PRIVATE dv_render_metal dv_hb_raster dv_doctest dv_warnings)
   target_include_directories(dv_metal_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(dv_metal_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)

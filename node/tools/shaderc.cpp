@@ -1,4 +1,5 @@
-// dv-shaderc: compiles a Slang file as the node does and writes its SPIR-V and each entry point's Metal source.
+// dv-shaderc: compiles a Slang file as the node does and writes its SPIR-V, each entry point's Metal source, and the
+// shader file an app build ships (NAME.shader: the record and that code, which put_shader_file reads).
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -48,6 +49,8 @@ int main(int argc, char** argv) {
     bool ok = write(out / (name + ".spv"), c->spirv.data(), c->spirv.size());
     for (size_t i = 0; i < c->shader.entries.size(); ++i)
         ok = ok && write(out / (name + "." + c->shader.entries[i].name + ".metal"), c->msl[i].data(), c->msl[i].size());
+    std::vector<std::byte> file = dv::render::shader_file(*c);
+    ok = ok && write(out / (name + ".shader"), file.data(), file.size());
     std::printf("%s: %zu entry points, %s\n", name.c_str(), c->shader.entries.size(), c->shader.compilers.c_str());
     return ok ? 0 : 1;
 }

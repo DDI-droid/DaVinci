@@ -47,10 +47,7 @@ const dv::render::Compiled& compiled(const std::string& dir, const std::string& 
 dv::Hash128 stored(dv::World& w, const std::string& dir, const std::string& name) {
     dv::render::Compiled c = compiled(dir, name);
     dv::Hash128 h = dv::render::store(w, c);
-    std::vector<std::byte> record = dv::render::encode(c.shader);
-    std::vector<std::span<const std::byte>> payloads{c.spirv};
-    for (const std::string& msl : c.msl) payloads.push_back(std::as_bytes(std::span(msl)));
-    export_shader(name, record, payloads);
+    export_shader(name, dv::render::shader_file(c));
     return h;
 }
 

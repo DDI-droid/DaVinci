@@ -76,4 +76,11 @@ std::optional<Shader> decode_shader(std::span<const std::byte> bytes, std::strin
 Hash128 put(World& w, const Shader& s);
 std::optional<Shader> get_shader(World& w, Hash128 h, std::string* error = nullptr);
 
+// A shader file, as dv-shaderc writes it: the record, then each payload it names (SPIR-V, then each entry point's Metal
+// source), each after its length as a little-endian uint64.
+std::vector<std::byte> encode_shader_file(const Shader& s, std::span<const std::span<const std::byte>> payloads);
+// Puts a shader file's payloads and record into w, pinned, since no component names a library shader; the record's
+// hash, or nothing when the file is malformed or its payloads are not exactly those its record names.
+std::optional<Hash128> put_shader_file(World& w, std::span<const std::byte> file, std::string* error = nullptr);
+
 } // namespace dv::render

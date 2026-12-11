@@ -37,5 +37,7 @@ private:
 
 // Stores the SPIR-V and each entry point's Metal source as payloads, and the shader record that names them.
 Hash128 store(World& w, Compiled& c);
+// The shader file dv-shaderc writes (encode_shader_file): the record, naming its code by content hash, then the code.
+std::vector<std::byte> shader_file(Compiled& c);
 
 } // namespace dv::render

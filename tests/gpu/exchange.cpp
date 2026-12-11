@@ -41,39 +41,18 @@ bool read_file(const std::string& path, std::vector<std::byte>& out) {
 
 } // namespace
 
-// Each blob as its 64-bit length, then its bytes.
-void export_shader(const std::string& name, std::span<const std::byte> record, const std::vector<std::span<const std::byte>>& payloads) {
-    std::string path = file_in(kExportDir, name + ".shader");
-    if (path.empty()) return;
-    std::vector<uint64_t> lengths{record.size()};
-    for (std::span<const std::byte> p : payloads) lengths.push_back(p.size());
-    std::vector<std::span<const std::byte>> parts;
-    for (size_t i = 0; i < lengths.size(); ++i) {
-        parts.push_back(std::as_bytes(std::span(&lengths[i], 1)));
-        parts.push_back(i == 0 ? record : payloads[i - 1]);
-    }
-    write_file(path, parts);
+void export_shader(const std::string& name, std::span<const std::byte> file) {
+    if (std::string path = file_in(kExportDir, name + ".shader"); !path.empty()) write_file(path, {file});
 }
 
 std::optional<dv::Hash128> import_shader(dv::World& w, const std::string& name) {
     std::string path = file_in(kImportDir, name + ".shader");
     std::vector<std::byte> bytes;
     if (path.empty() || !read_file(path, bytes)) return std::nullopt;
-    std::vector<std::span<const std::byte>> blobs;
-    for (size_t at = 0; at + sizeof(uint64_t) <= bytes.size();) {
-        uint64_t length;
-        std::memcpy(&length, bytes.data() + at, sizeof(length));
-        at += sizeof(length);
-        REQUIRE_MESSAGE(at + length <= bytes.size(), "shader " << name << " from the lavapipe run is cut short");
-        blobs.push_back(std::span(bytes).subspan(at, length));
-        at += length;
-    }
-    REQUIRE_MESSAGE(!blobs.empty(), "shader " << name << " from the lavapipe run is empty");
     std::string error;
-    std::optional<dv::render::Shader> record = dv::render::decode_shader(blobs[0], &error);
-    REQUIRE_MESSAGE(record, error);
-    for (size_t i = 1; i < blobs.size(); ++i) w.payloads().put(blobs[i].data(), blobs[i].size(), w.step_number());
-    return dv::render::put(w, *record);
+    std::optional<dv::Hash128> h = dv::render::put_shader_file(w, bytes, &error);
+    REQUIRE_MESSAGE(h, "shader " << name << " from the lavapipe run: " << error);
+    return h;
 }
 
 void exchange_image(const std::string& scene, const std::vector<float>& rgba, uint32_t width) {

@@ -79,6 +79,70 @@ TEST_CASE("render shader: a shader record survives encoding and is one payload")
     for (size_t cut = 0; cut < bytes.size(); ++cut) CHECK_FALSE(decode_shader(std::span(bytes.data(), cut)));
 }
 
+// A shader record naming its code by content hash, and that code: SPIR-V, then each entry point's Metal source.
+struct ShaderWithCode {
+    Shader shader = quad_shader();
+    std::vector<std::byte> spirv = std::vector<std::byte>(12, std::byte{3});
+    std::vector<std::string> msl{"vertex source", "fragment source", "kernel source"};
+    ShaderWithCode() {
+        shader.spirv = content_hash(spirv.data(), spirv.size());
+        for (size_t i = 0; i < msl.size(); ++i) shader.entries[i].msl = content_hash(msl[i].data(), msl[i].size());
+    }
+    std::vector<std::span<const std::byte>> code() const {
+        std::vector<std::span<const std::byte>> out{spirv};
+        for (const std::string& m : msl) out.push_back(std::as_bytes(std::span(m)));
+        return out;
+    }
+};
+
+TEST_CASE("render shader: a shader file puts its record and code into a world, pinned, so a sweep keeps them") {
+    ShaderWithCode c;
+    std::vector<std::byte> file = encode_shader_file(c.shader, c.code());
+    auto w = test_world(0, size_t(1) << 30);
+    std::string error;
+    std::optional<Hash128> h = put_shader_file(*w, file, &error);
+    REQUIRE_MESSAGE(h, error);
+    CHECK(*h == content_hash(encode(c.shader).data(), encode(c.shader).size()));
+    const char loose[] = "named by nothing";
+    Hash128 unpinned = w->payloads().put(loose, sizeof(loose));
+    constexpr uint64_t kLongAfter = uint64_t(1) << 40;
+    w->payloads().sweep(kLongAfter, 0);
+    CHECK_FALSE(w->payloads().has(unpinned));
+    std::optional<Shader> back = get_shader(*w, *h);
+    REQUIRE(back);
+    CHECK(encode(*back) == encode(c.shader));
+    for (std::span<const std::byte> code : c.code()) CHECK(w->payloads().has(content_hash(code.data(), code.size())));
+}
+
+TEST_CASE("render shader: a shader file cut short, or carrying code its record does not name, puts nothing") {
+    ShaderWithCode c;
+    auto refused = [](std::span<const std::byte> file) {
+        auto w = test_world(0, size_t(1) << 30);
+        size_t before = w->payloads().count();
+        std::string error;
+        bool none = !put_shader_file(*w, file, &error);
+        CHECK_FALSE(error.empty());
+        CHECK(w->payloads().count() == before);
+        return none;
+    };
+    std::vector<std::byte> file = encode_shader_file(c.shader, c.code());
+    CHECK(refused({}));
+    for (size_t cut : {size_t(3), size_t(9), file.size() / 2, file.size() - 1}) CHECK(refused(std::span(file.data(), cut)));
+
+    std::vector<std::span<const std::byte>> missing = c.code();
+    missing.pop_back();
+    CHECK(refused(encode_shader_file(c.shader, missing)));
+
+    std::string other = "other source";
+    std::vector<std::span<const std::byte>> swapped = c.code();
+    swapped[2] = std::as_bytes(std::span(other));
+    CHECK(refused(encode_shader_file(c.shader, swapped)));
+
+    std::vector<std::span<const std::byte>> extra = c.code();
+    extra.push_back(std::as_bytes(std::span(other)));
+    CHECK(refused(encode_shader_file(c.shader, extra)));
+}
+
 TEST_CASE("render shader: a description's use of a shader is checked against its entry points and parameters") {
     Shader s = quad_shader();
     CHECK(check_use(quad_use("quad_vertex", {{"view", 1}}), 0, s).empty());

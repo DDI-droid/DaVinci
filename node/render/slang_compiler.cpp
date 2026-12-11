@@ -322,4 +322,14 @@ Hash128 store(World& w, Compiled& c) {
     return put(w, c.shader);
 }
 
+std::vector<std::byte> shader_file(Compiled& c) {
+    c.shader.spirv = content_hash(c.spirv.data(), c.spirv.size());
+    std::vector<std::span<const std::byte>> code{c.spirv};
+    for (size_t i = 0; i < c.shader.entries.size() && i < c.msl.size(); ++i) {
+        c.shader.entries[i].msl = content_hash(c.msl[i].data(), c.msl[i].size());
+        code.push_back(std::as_bytes(std::span(c.msl[i])));
+    }
+    return encode_shader_file(c.shader, code);
+}
+
 } // namespace dv::render
