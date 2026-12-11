@@ -708,11 +708,16 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     cursor (named shape or image) sent to the node to draw on the iPad. X11 apps run through a lazily started
     Xwayland that requires the tree's own cookie (a seven-line patch to the pinned wlroots adds -auth). The node reads
     every compositor message with `display::receive`.
-  - Gamepads (survey sections 6 and 9, option 3, provisional): a launch spec lists pad slots by kind, and the
-    supervisor makes each slot a uhid device before the app starts. Kinds are data (report descriptor, ids,
-    encoder); the first is a plain HID gamepad. Every tree gets its own /dev/input and /run/udev holding only its
-    pads, marked as joysticks as Wolf marks them, so libudev and SDL list exactly the tree's pads. Tested on CI with
-    real uhid. The node machine needs a udev rule for /dev/uhid and the pads' input nodes (docs/status.md).
+  - Gamepads (survey sections 6, 9 and 11, provisional): a launch spec lists pad slots by kind, and the supervisor
+    makes each slot a uhid device before the app starts. A kind is a descriptor, ids and a small protocol: a plain
+    HID gamepad, a DualSense and a Switch Pro Controller, both wired USB with their real descriptors. Each pad has a
+    thread that answers the drivers (hid-playstation's feature reports, hid-nintendo's commands), keeps a kind's
+    report pace, and turns output reports into `PadFeedback` events (rumble, lightbar, player lights, motion on or
+    off). The state follows SDL's controller model. Every tree gets its own /dev (bubblewrap's basics, its own pts
+    and shm, the host's GPUs and ntsync, its pads' input and hidraw nodes, and devices the spec lists) and its own
+    /run/udev marking each pad node as what it is. Tested on CI with real uhid, hid-playstation and hid-nintendo,
+    through SDL. The node machine needs udev rules for /dev/uhid and the pads' input and hidraw nodes
+    (docs/status.md).
   - The Vulkan hook layer, rewritten (survey section 10; readiness and connections provisional): `node/vkhook`,
     added to a launch spec by `hook::add`. Dispatch kept; vkCreateDevice is looked up with the owning instance.
     Each present of the process's current swapchain is copied (or blitted to BGRA8) behind the app's semaphores
@@ -724,7 +729,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     the node both from the compositor and on the hook's own connection. Apps that ask for Vulkan 1.0 are not captured.
   - Known limits: an X11 app can read a character's first use on a spare key before Xwayland has its keymap update,
     so that first character may arrive as the key's old symbol.
-  - Next: DualSense and Switch kinds, the desired-state component.
+  - Next: the desired-state component, once stage 2a's world API is on main.
 - [ ] **M11 Python connector.** Columns through shared memory, commands through a socket; a Python package; a training-run style test pushing values into an element.
 
 ### iOS repo

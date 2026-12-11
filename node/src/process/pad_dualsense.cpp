@@ -12,8 +12,6 @@ using Clock = std::chrono::steady_clock;
 constexpr uint16_t kSonyVendor = 0x054C;
 constexpr uint16_t kDualSenseProduct = 0x0CE6;
 constexpr uint32_t kDualSenseVersion = 0x0100;
-// hid-playstation makes the pad, its motion sensors and its touchpad.
-constexpr size_t kDualSenseInputs = 3;
 
 // A real DualSense's USB report descriptor, as inputtino has it from github.com/nondebug/dualsense.
 const std::vector<uint8_t> kDescriptor = {
@@ -178,7 +176,7 @@ private:
 } // namespace
 
 const PadKind& dualsense() {
-    static const PadKind kind{"dualsense", kSonyVendor, kDualSenseProduct, kDualSenseVersion, kDescriptor, kDualSenseInputs,
+    static const PadKind kind{"dualsense", kSonyVendor, kDualSenseProduct, kDualSenseVersion, kDescriptor,
                               std::chrono::milliseconds{0},
                               [](const std::string& unique) -> std::unique_ptr<PadProtocol> { return std::make_unique<DualSense>(unique); }};
     return kind;

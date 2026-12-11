@@ -62,14 +62,13 @@ public:
     virtual std::vector<PadReport> output(std::span<const uint8_t>, const GamepadState&, PadFeedback&) { return {}; }
 };
 
-// A pad kind is data: what drivers bind to, how many input devices they make of it, how often the pad reports on its
-// own (zero: when its state changes), and its protocol for a pad of that unique name.
+// A pad kind is data: what drivers bind to, how often the pad reports on its own (zero: when its state changes), and
+// its protocol for a pad of that unique name.
 struct PadKind {
     std::string name;
     uint16_t vendor = 0, product = 0;
     uint32_t version = 0;
     std::vector<uint8_t> descriptor;
-    size_t input_devices = 1;
     std::chrono::milliseconds cadence{0};
     std::unique_ptr<PadProtocol> (*make)(const std::string& unique) = nullptr;
 };
@@ -82,7 +81,7 @@ constexpr const char* kUhidPath = "/dev/uhid";
 constexpr std::chrono::milliseconds kPadReadyTimeout{5000};
 
 // What udev would call a pad's device node, which decides the tree's udev entry for it.
-enum class NodeClass : uint8_t { Joystick, Accelerometer, Touchpad, Raw };
+enum class NodeClass : uint8_t { Joystick, Accelerometer, Touchpad, Other, Raw };
 struct PadNode {
     std::string path;
     NodeClass kind = NodeClass::Joystick;
@@ -100,9 +99,9 @@ public:
 
     // Takes a new state; a kind without a cadence sends it at once.
     bool send(const GamepadState& state);
-    // The pad's event, joystick and hidraw nodes once the driver has made every one and this user may open them,
-    // waiting up to `limit`.
-    std::vector<PadNode> wait_for_nodes(std::chrono::milliseconds limit) const;
+    // The pad's event, joystick and hidraw nodes once its driver has finished with it and this user may open them,
+    // waiting up to `limit`. Called once, after create.
+    std::vector<PadNode> wait_for_nodes(std::chrono::milliseconds limit);
     const std::string& unique() const { return unique_; }
     // Readable while feedback is waiting; take_feedback gives the latest once.
     int feedback_fd() const { return feedback_ready_.get(); }
@@ -129,6 +128,7 @@ private:
     PadFeedback feedback_;
     bool feedback_changed_ = false;
     Fd feedback_ready_, stop_, timer_;
+    Fd uevents_; // the kernel's device events from before the pad existed until its driver is bound
     std::thread thread_;
 };
 

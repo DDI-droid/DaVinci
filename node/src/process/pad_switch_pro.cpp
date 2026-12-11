@@ -8,8 +8,6 @@ namespace {
 constexpr uint16_t kNintendoVendor = 0x057E;
 constexpr uint16_t kProControllerProduct = 0x2009;
 constexpr uint32_t kProControllerVersion = 0x0210;
-// hid-nintendo makes the pad and its IMU.
-constexpr size_t kProControllerInputs = 2;
 // A real controller reports on its own; hid-nintendo paces subcommands and rumble by reports 8 to 17 ms apart.
 constexpr std::chrono::milliseconds kCadence{12};
 
@@ -236,7 +234,7 @@ private:
 
 const PadKind& switch_pro() {
     static const PadKind kind{"switch-pro", kNintendoVendor, kProControllerProduct, kProControllerVersion, kDescriptor,
-                              kProControllerInputs, kCadence,
+                              kCadence,
                               [](const std::string& unique) -> std::unique_ptr<PadProtocol> { return std::make_unique<SwitchPro>(unique); }};
     return kind;
 }

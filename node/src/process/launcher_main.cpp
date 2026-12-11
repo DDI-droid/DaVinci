@@ -193,6 +193,7 @@ const char* udev_entry(const std::string& kind) {
     if (kind == kJoystickClass) return kJoystickUdevEntry;
     if (kind == kAccelerometerClass) return kAccelerometerUdevEntry;
     if (kind == kTouchpadClass) return kTouchpadUdevEntry;
+    if (kind == kOtherInputClass) return kOtherInputUdevEntry;
     return nullptr;
 }
 

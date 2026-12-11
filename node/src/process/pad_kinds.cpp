@@ -69,7 +69,7 @@ private:
 } // namespace
 
 const PadKind& generic_gamepad() {
-    static const PadKind kind{"gamepad", kOpenVendor, kTestProduct, kGenericVersion, kGenericDescriptor, 1,
+    static const PadKind kind{"gamepad", kOpenVendor, kTestProduct, kGenericVersion, kGenericDescriptor,
                               std::chrono::milliseconds{0},
                               [](const std::string&) -> std::unique_ptr<PadProtocol> { return std::make_unique<Generic>(); }};
     return kind;

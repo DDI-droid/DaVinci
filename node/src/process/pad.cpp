@@ -3,18 +3,22 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/netlink.h>
 #include <linux/uhid.h>
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
+#include <sys/socket.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <fstream>
+#include <set>
 
 #include "davinci/process/launcher.hpp"
 
@@ -31,10 +35,16 @@ constexpr const char* kRawChildren = "/hidraw";
 constexpr const char* kEventPrefix = "event";
 constexpr const char* kJoystickPrefix = "js";
 constexpr const char* kDevDir = "/dev/";
+constexpr const char* kSysDir = "/sys";
+// The kernel's own uevents (not udev's), and the action the driver core sends once a driver's probe has finished.
+constexpr uint32_t kKernelUevents = 1;
+constexpr const char* kBindAction = "bind@";
+constexpr size_t kUeventBuffer = 8192;
 // INPUT_PROP_* bits as /sys/class/input/*/properties shows them, which udev's input_id reads too.
 constexpr unsigned long kPropPointer = 1ul << INPUT_PROP_POINTER;
 constexpr unsigned long kPropButtonpad = 1ul << INPUT_PROP_BUTTONPAD;
 constexpr unsigned long kPropAccelerometer = 1ul << INPUT_PROP_ACCELEROMETER;
+constexpr unsigned long kEventKeys = 1ul << EV_KEY, kEventAxes = 1ul << EV_ABS;
 constexpr int kHexBase = 16;
 // A node udev has not made usable yet is looked at again this often, besides each change in /dev/input.
 constexpr std::chrono::milliseconds kRecheck{50};
@@ -78,11 +88,14 @@ bool has_line(const std::string& path, const std::string& wanted) {
     return false;
 }
 
-// As udev's input_id: accelerometers and touchpads by their input properties, everything else a joystick.
+// As udev's input_id: accelerometers and touchpads by their input properties, devices with neither keys nor axes
+// (a headset jack's switches) as plain input, everything else a joystick.
 NodeClass input_class(const std::string& input_dir) {
     unsigned long props = std::strtoul(first_line(input_dir + "/properties").c_str(), nullptr, kHexBase);
+    unsigned long events = std::strtoul(first_line(input_dir + "/capabilities/ev").c_str(), nullptr, kHexBase);
     if (props & kPropAccelerometer) return NodeClass::Accelerometer;
     if (props & (kPropPointer | kPropButtonpad)) return NodeClass::Touchpad;
+    if (!(events & (kEventKeys | kEventAxes))) return NodeClass::Other;
     return NodeClass::Joystick;
 }
 
@@ -105,16 +118,37 @@ void notify(int eventfd) {
 
 bool write_event(int fd, const uhid_event& ev) { return ::write(fd, &ev, sizeof(ev)) == ssize_t(sizeof(ev)); }
 
-} // namespace
-
 Pad::Pad(const PadKind& kind, Fd device, std::string unique)
     : kind_(kind), device_(std::move(device)), unique_(std::move(unique)), protocol_(kind.make(unique_)) {}
+
+// Listens for the kernel's device events, opened before the pad exists so its driver's bind cannot be missed.
+Fd open_uevents() {
+    Fd fd(::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT));
+    sockaddr_nl address{};
+    address.nl_family = AF_NETLINK;
+    address.nl_groups = kKernelUevents;
+    if (fd && ::bind(fd.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) fd.reset();
+    return fd;
+}
+
+// The device paths the driver core has bound a driver to since the last read.
+void read_binds(int uevents, std::set<std::string>& bound) {
+    char buf[kUeventBuffer];
+    for (ssize_t n; (n = ::recv(uevents, buf, sizeof(buf) - 1, 0)) > 0;) {
+        buf[n] = 0; // the first string is "action@devpath"
+        if (starts_with(buf, kBindAction)) bound.insert(buf + std::strlen(kBindAction));
+    }
+}
+
+} // namespace
 
 std::unique_ptr<Pad> Pad::create(const PadKind& kind, const std::string& unique, std::string* error) {
     auto fail = [&](const std::string& why) -> std::unique_ptr<Pad> {
         if (error) *error = why + ": " + std::strerror(errno);
         return nullptr;
     };
+    Fd uevents = open_uevents();
+    if (!uevents) return fail("cannot listen for the kernel's device events");
     Fd fd(::open(kUhidPath, O_RDWR | O_CLOEXEC | O_NONBLOCK));
     if (!fd) return fail(std::string("cannot open ") + kUhidPath + " (the node's user needs a udev rule for it)");
     uhid_create2_req c{};
@@ -132,6 +166,7 @@ std::unique_ptr<Pad> Pad::create(const PadKind& kind, const std::string& unique,
     c.product = kind.product;
     c.version = kind.version;
     std::unique_ptr<Pad> pad(new Pad(kind, std::move(fd), unique));
+    pad->uevents_ = std::move(uevents);
     // The thread runs before the device exists, since the driver's probe asks it questions.
     if (!pad->start()) return fail("cannot serve pad " + unique);
     uhid_event ev{};
@@ -270,12 +305,11 @@ std::optional<std::string> Pad::hid_device_dir() const {
     return std::nullopt;
 }
 
-// Every input device the driver made, each with its event node, and the hidraw node; empty until all are there.
+// Every input device the driver made, each with its event node, and the hidraw node; empty if one is missing.
 std::vector<PadNode> Pad::nodes() const {
     auto dir = hid_device_dir();
     if (!dir) return {};
     auto inputs = entries(*dir + kInputChildren);
-    if (inputs.size() != kind_.input_devices) return {};
     std::vector<PadNode> out;
     for (const auto& input : inputs) {
         std::string input_dir = *dir + kInputChildren + "/" + input;
@@ -295,21 +329,35 @@ std::vector<PadNode> Pad::nodes() const {
     return out;
 }
 
-std::vector<PadNode> Pad::wait_for_nodes(std::chrono::milliseconds limit) const {
+// Bound means the driver's probe has finished, so every input device it makes exists; udev may still be setting the
+// nodes' permissions.
+std::vector<PadNode> Pad::wait_for_nodes(std::chrono::milliseconds limit) {
     Fd changes(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
     if (changes) ::inotify_add_watch(changes.get(), kInputDir, IN_CREATE | IN_ATTRIB);
+    std::set<std::string> bound;
+    auto is_bound = [&] {
+        read_binds(uevents_.get(), bound);
+        auto dir = hid_device_dir();
+        char real[PATH_MAX];
+        return dir && ::realpath(dir->c_str(), real) && bound.count(real + std::strlen(kSysDir)) > 0;
+    };
     auto usable = [](const std::vector<PadNode>& found) {
         return !found.empty() && std::all_of(found.begin(), found.end(), [](const PadNode& n) {
             return ::access(n.path.c_str(), R_OK | W_OK) == 0;
         });
     };
     for (auto deadline = Clock::now() + limit;;) {
-        auto found = nodes();
-        if (usable(found)) return found;
+        if (is_bound()) {
+            auto found = nodes();
+            if (usable(found)) {
+                uevents_.reset();
+                return found;
+            }
+        }
         auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
         if (left.count() <= 0) return {};
-        pollfd p{changes.get(), POLLIN, 0};
-        ::poll(&p, changes ? 1 : 0, int(std::min(left, kRecheck).count()));
+        pollfd p[] = {{changes.get(), POLLIN, 0}, {uevents_.get(), POLLIN, 0}};
+        ::poll(p, std::size(p), int(std::min(left, kRecheck).count()));
         if (changes) drain(changes.get());
     }
 }

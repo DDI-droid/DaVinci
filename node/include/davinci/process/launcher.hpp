@@ -23,12 +23,14 @@ constexpr const char* kUdevDir = "/run/udev";
 constexpr const char* kJoystickClass = "joystick";
 constexpr const char* kAccelerometerClass = "accelerometer";
 constexpr const char* kTouchpadClass = "touchpad";
+constexpr const char* kOtherInputClass = "input";
 constexpr const char* kRawClass = "raw";
 constexpr const char* kHostClass = "host";
 // The udev database lines for each input class, which libudev and SDL read, as Wolf writes them.
 constexpr const char* kJoystickUdevEntry = "E:ID_INPUT=1\nE:ID_INPUT_JOYSTICK=1\nE:ID_BUS=usb\nG:seat\nG:uaccess\nQ:seat\nQ:uaccess\nV:1\n";
 constexpr const char* kAccelerometerUdevEntry =
     "E:ID_INPUT=1\nE:ID_INPUT_ACCELEROMETER=1\nE:ID_BUS=usb\nG:seat\nG:uaccess\nQ:seat\nQ:uaccess\nV:1\n";
+constexpr const char* kOtherInputUdevEntry = "E:ID_INPUT=1\nE:ID_BUS=usb\nG:seat\nG:uaccess\nQ:seat\nQ:uaccess\nV:1\n";
 constexpr const char* kTouchpadUdevEntry = "E:ID_INPUT=1\nE:ID_INPUT_TOUCHPAD=1\nE:ID_BUS=usb\nG:seat\nG:uaccess\nQ:seat\nQ:uaccess\nV:1\n";
 constexpr const char* kNamespaceHint =
     "unprivileged user namespaces must be allowed, for example kernel.apparmor_restrict_unprivileged_userns=0 on Ubuntu";

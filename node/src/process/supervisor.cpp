@@ -71,6 +71,7 @@ const char* device_class(NodeClass kind) {
     switch (kind) {
     case NodeClass::Accelerometer: return kAccelerometerClass;
     case NodeClass::Touchpad: return kTouchpadClass;
+    case NodeClass::Other: return kOtherInputClass;
     case NodeClass::Raw: return kRawClass;
     case NodeClass::Joystick: break;
     }
