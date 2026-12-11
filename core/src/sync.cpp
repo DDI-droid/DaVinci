@@ -295,6 +295,19 @@ TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byt
     return to;
 }
 
+void write_request(Writer& w, const Request& q, uint16_t from, TypeId wire_type) {
+    w.u64(q.id);
+    w.u16(from);
+    w.u8(uint8_t(q.op));
+    w.id(q.target);
+    w.u32(wire_type);
+    w.id(q.parent);
+    w.u32(q.number);
+    w.u16(q.device);
+    w.u64(q.step);
+    w.bytes(q.value.data(), q.value.size());
+}
+
 void write_typedef(const Store& s, TypeId t, Writer& w) {
     const TypeInfo& ti = s.type(t);
     w.u32(t);

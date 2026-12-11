@@ -44,7 +44,8 @@ struct PendingRequest {
     Id target, parent;
     uint64_t first = 0, req = 0;
     uint64_t order = 0;
-    uint64_t step = 0;
+    // The step the owner answered at; the requester's board step when it made the request.
+    uint64_t step = 0, sent = 0;
     Hash128 value;
     TypeId type = kNoType;
     uint32_t number = 0;
@@ -134,6 +135,7 @@ private:
         TypeId type = kNoType;
         uint32_t number = 0;
         uint16_t device = 0;
+        uint64_t step = 0;
         const std::byte* data = nullptr;
         size_t size = 0;
     };
@@ -353,7 +355,7 @@ private:
 
 DV_FIELDS(dv::sync::Paired, key, connection, device, pad, last_seq, epoch, msgs_in, msgs_out, msgs_acked)
 DV_SPARSE(dv::sync::Paired)
-DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, value, type, number, requester, owner, device, op, stage, status, pad)
+DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, sent, value, type, number, requester, owner, device, op, stage, status, pad)
 DV_SPARSE(dv::sync::PendingRequest)
 DV_FIELDS(dv::sync::HeldPayload, hash)
 DV_SPARSE(dv::sync::HeldPayload)
