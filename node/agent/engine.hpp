@@ -20,6 +20,13 @@ struct EngineOptions {
 // Where this build's Clang and DaVinci headers are.
 EngineOptions default_engine_options();
 
+// A struct a snippet defined that can be a component: its C++ name as the compiler spells it (in the session's
+// namespaces), and its layout, named as the agent wrote it, with its definition as the source.
+struct Record {
+    std::string cxx_name;
+    TypeDesc desc;
+};
+
 // What compiling one snippet did.
 struct Compiled {
     bool ok = false;
@@ -27,8 +34,8 @@ struct Compiled {
     std::string diagnostics;
     // The failure reached Clang, so the session is no longer what a reload would make: it must be renewed.
     bool damaged = false;
-    // Structs the snippet defined that can be components, named as the agent wrote them, laid out by the compiler.
-    std::vector<TypeDesc> records;
+    // Structs the snippet defined that can be components, laid out by the compiler.
+    std::vector<Record> records;
 };
 
 // One Clang-REPL session at -O2 for the life of its process; each snippet nests in the last, so redefinitions hide.

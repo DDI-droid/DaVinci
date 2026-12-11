@@ -106,6 +106,8 @@ public:
     std::function<void(const CompileResult&)> on_compiled;
     // Systems a snippet from `agent` registered, as soon as its compile is answered, before its once-actions run.
     std::function<void(const std::vector<SystemEntry>&, uint16_t agent)> on_systems;
+    // What once-actions left for the main process to apply to the board's world (TurnCommands), before their results.
+    std::function<void(std::span<const std::byte> commands)> on_commands;
     // Every agent process that becomes the running one, with what its load did.
     std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;

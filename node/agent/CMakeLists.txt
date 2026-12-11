@@ -21,6 +21,7 @@ add_library(dv_agent STATIC
   cli_server.cpp
   commands.cpp
   compile_service.cpp
+  compiled_types.cpp
   engine.cpp
   host.cpp
   once.cpp
@@ -29,6 +30,7 @@ add_library(dv_agent STATIC
   shared_world.cpp
   system_turns.cpp
   systems.cpp
+  turn_commands.cpp
   turns.cpp
   wire.cpp
 )

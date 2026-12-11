@@ -653,6 +653,15 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     process, at its place in the order; a later snippet's code for the same name takes over at the next turn, and a
     session that loads sets exactly the systems the node runs. Skipped while no agent process is attached or its
     behavior is disabled; one that throws is told to the harness once.
+  - Agent code's world is deferred (provisional decision 1, on the core's deferred mode): it reads and writes the values
+    of components elements already carry in place; creates, deletes, adds, removes, reparenting, copies, types new to the
+    board, payloads it stores, routed writes and events go back with the turn's answer as commands, payloads first,
+    and the main process applies them as the board's own writes, so Access applies and other devices' elements are
+    routed to their owners. New elements have their ids at once, reserved from the board's counter. A struct agent
+    code defines is a component laid out by the compiler (the core's compiled-layout lookup, keyed by its C++ name),
+    registered the first time agent code uses it, with its source; the board's own types keep their layouts. The
+    main process trusts nothing it is sent: ids the agent process never reserved, wrong sizes and unsound layouts are
+    refused.
   - The agent process ends with the main process through a pidfd on it, watched by its own thread, so which node thread
     started it no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request

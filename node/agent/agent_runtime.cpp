@@ -89,6 +89,7 @@ AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc,
     shared_ = SharedWorld::map(kWorldFd, args_.place, &error);
     if (!shared_) quit("%s", error.c_str());
     world_ = shared_->make_world();
+    commands_ = std::make_unique<TurnCommands>(*world_);
     watch_parent(args_.parent);
     // A crash in agent code is an expected event; a core dump of a process holding Clang delays its restart by seconds.
     if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);

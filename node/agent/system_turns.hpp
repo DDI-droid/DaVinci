@@ -33,7 +33,7 @@ private:
         std::string error;
     };
     void run(const std::string& name);
-    void report(const std::string& name, std::span<const std::byte> answer);
+    void finish(const std::string& name, std::span<const std::byte> answer);
 
     World& w_;
     Host& host_;

@@ -50,7 +50,7 @@ void OnceQueue::drop(uint64_t request) {
     std::erase_if(actions_, [&](const Action& a) { return a.request == request; });
 }
 
-std::vector<std::byte> OnceQueue::run_all(World& w, const std::function<void(uint64_t)>& running) {
+std::vector<OnceOutput> OnceQueue::run_all(World& w, const std::function<void(uint64_t)>& running) {
     std::vector<Action> now;
     {
         std::lock_guard lock(mu_);
@@ -70,24 +70,30 @@ std::vector<std::byte> OnceQueue::run_all(World& w, const std::function<void(uin
         }
         running(0);
     }
+    return outputs;
+}
+
+std::vector<std::byte> encode(const OnceAnswer& a) {
     Writer out;
-    out.var(outputs.size());
-    for (const OnceOutput& o : outputs) {
+    out.var(a.outputs.size());
+    for (const OnceOutput& o : a.outputs) {
         out.u64(o.request);
         out.str(o.output);
     }
+    out.bytes(a.commands.data(), a.commands.size());
     return std::move(out.buf());
 }
 
-std::vector<OnceOutput> decode_once_outputs(std::span<const std::byte> b, bool* ok) {
+bool decode(std::span<const std::byte> b, OnceAnswer& a) {
     Reader r(b.data(), b.size());
-    std::vector<OnceOutput> out(size_t(std::min<uint64_t>(r.var(), r.left())));
-    for (OnceOutput& o : out) {
+    a.outputs.resize(size_t(std::min<uint64_t>(r.var(), r.left())));
+    for (OnceOutput& o : a.outputs) {
         o.request = r.u64();
         o.output = r.str();
     }
-    if (ok) *ok = !r.failed() && r.done();
-    return out;
+    std::pair<const std::byte*, size_t> commands = r.bytes();
+    if (!r.failed()) a.commands.assign(commands.first, commands.first + commands.second);
+    return !r.failed() && r.done();
 }
 
 void once(std::function<void(World&)> action) { OnceQueue::get().add(std::move(action)); }

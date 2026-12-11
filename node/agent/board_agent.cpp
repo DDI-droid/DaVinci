@@ -2,6 +2,8 @@
 
 #include <cstdio>
 
+#include "agent/turn_commands.hpp"
+
 namespace dv::agent {
 
 BoardAgent::BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings settings)
@@ -17,6 +19,10 @@ BoardAgent::BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings set
         if (saving) record_.write(s);
     };
     host_.on_systems = [this](const std::vector<SystemEntry>& s, uint16_t agent) { systems_.add(s, agent); };
+    host_.on_commands = [this, &w](std::span<const std::byte> commands) {
+        CommandsApplied applied = apply_commands(w, commands);
+        if (!applied.error.empty()) host_.notice("once-actions' commands stopped at " + applied.error);
+    };
     host_.on_loaded = [this](const LoadResult& r) {
         systems_.loaded(r.systems);
         std::fprintf(stderr, "agent process attached: %u snippets loaded, %u failed\n%s", r.loaded, r.failed, r.diagnostics.c_str());

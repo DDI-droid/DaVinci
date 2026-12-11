@@ -229,12 +229,13 @@ void Host::pump_successor() {
 
 void Host::run_once() {
     if (call(kRunOnce, 0) != Waited::Answered) return;
-    bool ok = false;
-    std::vector<OnceOutput> outputs = decode_once_outputs(answer(), &ok);
+    OnceAnswer a;
+    bool ok = decode(answer(), a);
+    if (ok && on_commands) on_commands(a.commands);
     std::vector<CompileResult> done = std::move(awaiting_once_);
     awaiting_once_.clear();
     for (CompileResult& r : done) {
-        for (const OnceOutput& o : outputs)
+        for (const OnceOutput& o : a.outputs)
             if (o.request == r.id) r.output += o.output;
         if (!ok) r.diagnostics += "the agent process answered its once-actions turn with something unreadable\n";
         if (on_compiled) on_compiled(r);
