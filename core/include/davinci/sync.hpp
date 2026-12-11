@@ -35,7 +35,7 @@ enum class Msg : uint8_t {
     StepEnd,        // step, step every change went out through, resume point while joining
     WriteBegin,     // iPad: session epoch, batch number, its seal, the saved world's seal
     WriteEnd,       // iPad
-    Request,        // id, requester, its number, op, target, type, parent, number, device, value
+    Request,        // id, requester, its number, op, target, type, parent, number, device, sender's step, value
     Result,         // ids, status, step, target, type, op, or an owner's requester, number, digest
     MoveAsk,        // node to owner: id, to device, number
     Release,        // owner to node: id, number, the batch that holds its last writes
@@ -52,6 +52,7 @@ enum class Msg : uint8_t {
     Reliable,       // session epoch, number, kind, body: applied once however often it arrives
     Ack,            // write batches and messages applied through, on the node once on disk
     Refused,        // node: why this device may not join, and the board the node serves
+    Revert,         // node to owner: its element as the node holds it, taken over a write Access refused
 };
 
 // A reliable, ordered byte pipe to one peer, whose send() fails once the link is down.

@@ -118,3 +118,35 @@ TEST_CASE("access: an iPad tags the elements it may change, and retags them when
     CHECK(rig.ip(1).has<Changeable>(shut));
     CHECK(!rig.ip(0).has<Changeable>(shut));
 }
+
+TEST_CASE("access: an owner changes its own element only as Access allows, and only the change-Access right lifts a lock") {
+    Access lock = default_access();
+    for (Right r : {Right::Change, Right::Remove, Right::AddChild, Right::ChangeAccess}) lock.grants[size_t(r)] = 0;
+    lock.enforced = 1;
+
+    auto w = test_world(kPad);
+    register_framework(*w);
+    Id region = w->create();
+    Id e = w->create(region);
+    REQUIRE(w->set(e, Placement{}));
+    REQUIRE(w->set(region, lock));
+    CHECK(!w->set(e, Placement{Vec3d{1, 2, 3}}));
+    w->write<Placement>(e)->layer = 7;
+    CHECK(w->get<Placement>(e)->layer == 0);
+    CHECK(w->get<Placement>(e)->pos.x == 0);
+    CHECK(!w->remove<Placement>(e));
+    CHECK(!w->destroy(e));
+    CHECK(w->alive(e));
+    CHECK(!w->create(e));
+    CHECK(!w->set(region, default_access()));
+    CHECK(!w->remove<Access>(region));
+    CHECK(w->take_requests().empty());
+
+    auto node = test_world(kNodeDevice);
+    register_framework(*node);
+    Id held = node->create();
+    Id kid = node->create(held);
+    REQUIRE(node->set(held, lock));
+    CHECK(node->set(kid, Placement{Vec3d{1, 2, 3}}));
+    CHECK(node->set(held, default_access()));
+}
