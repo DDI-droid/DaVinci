@@ -14,12 +14,16 @@ using namespace dv::input;
 constexpr uint16_t kIPad = 1;
 constexpr uint16_t kOther = 2;
 
+inline Id source_id(Source source, uint64_t instance = 0) {
+    return Id(kIPad, (uint64_t(1) << 40) + instance * 100 + uint8_t(source) + 1);
+}
+
 inline Input pointer(PointerId id, Phase phase, double x, double y, Source source = Source::Finger) {
     Input in;
     in.kind = Kind::Pointer;
     in.phase = phase;
     in.pointer = id;
-    in.source = source;
+    in.source = source_id(source);
     in.at = {x, y};
     in.screen = {float(x), float(y)};
     return in;
@@ -28,7 +32,7 @@ inline Input pointer(PointerId id, Phase phase, double x, double y, Source sourc
 inline Input key(uint32_t code, Phase phase, Source source = Source::Keyboard) {
     Input in;
     in.kind = Kind::Key;
-    in.source = source;
+    in.source = source_id(source);
     in.code = code;
     in.phase = phase;
     return in;
@@ -49,6 +53,12 @@ struct Rig {
     Rig() {
         device = w->create(root);
         w->set(device, IPad{});
+        for (uint8_t i = 0; i < kSourceCount; ++i) {
+            Id part = source_id(Source(i));
+            DV_CHECK(w->create_with_id(part, device), "failed to create test input source");
+            DV_CHECK(w->add<InputSource>(part), "failed to mark test input source");
+            DV_CHECK(w->set(part, InputCategory{Source(i)}), "failed to categorize test input source");
+        }
         screen = w->create(device);
         w->add<OutputPort>(screen);
         Screen geometry;

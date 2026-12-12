@@ -4,6 +4,8 @@
 #include <cstring>
 #include <limits>
 
+#include "davinci/framework.hpp"
+
 namespace dv::input {
 
 namespace {
@@ -25,8 +27,9 @@ enum Field : uint32_t {
     kCode = 1u << 13,
     kMods = 1u << 14,
     kText = 1u << 15,
+    kSource = 1u << 16,
 };
-constexpr uint32_t kAllFields = (1u << 16) - 1;
+constexpr uint32_t kAllFields = (1u << 17) - 1;
 constexpr float kNoPressure = -1;
 
 uint64_t zigzag(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
@@ -67,6 +70,7 @@ uint32_t present(const Input& in, const Input& prev) {
     if (in.code) m |= kCode;
     if (in.mods) m |= kMods;
     if (in.text_len) m |= kText;
+    if (in.source != prev.source) m |= kSource;
     return m;
 }
 
@@ -78,7 +82,7 @@ bool finite(const Input& in) {
 }
 
 bool valid(const Input& in) {
-    return uint8_t(in.kind) < kKindCount && uint8_t(in.source) < kSourceCount && uint8_t(in.phase) < kPhaseCount && in.text_len <= kTextBytes &&
+    return uint8_t(in.kind) < kKindCount && in.source && uint8_t(in.phase) < kPhaseCount && in.text_len <= kTextBytes &&
            !(in.flags & ~kPeerFlags) && finite(in);
 }
 
@@ -151,7 +155,6 @@ void encode(Writer& w, std::span<const Input> records) {
         uint32_t m = present(in, prev);
         w.var(m);
         w.u8(uint8_t(in.kind));
-        w.u8(uint8_t(in.source));
         w.u8(uint8_t(in.phase));
         w.u8(in.flags);
         if (m & kSeq) w.var(zigzag(int64_t(in.seq - prev.seq)));
@@ -173,6 +176,7 @@ void encode(Writer& w, std::span<const Input> records) {
         if (m & kCode) w.var(in.code);
         if (m & kMods) w.var(in.mods);
         if (m & kText) w.bytes(in.text, in.text_len);
+        if (m & kSource) w.id(in.source);
         prev = in;
     }
 }
@@ -188,8 +192,8 @@ bool decode_run(Reader& r, std::vector<Input>& out) {
         uint64_t m = r.var();
         if (m & ~uint64_t(kAllFields)) return false;
         Input in;
+        in.source = prev.source;
         in.kind = Kind(r.u8());
-        in.source = Source(r.u8());
         in.phase = Phase(r.u8());
         in.flags = r.u8();
         in.seq = m & kSeq ? prev.seq + uint64_t(unzigzag(r.var())) : prev.seq;
@@ -216,6 +220,7 @@ bool decode_run(Reader& r, std::vector<Input>& out) {
             in.text_len = uint8_t(len);
             if (len) std::memcpy(in.text, p, len);
         }
+        if (m & kSource) in.source = r.id();
         if (r.failed() || !valid(in)) return false;
         out.push_back(in);
         prev = in;
@@ -230,6 +235,13 @@ bool decode(Reader& r, std::vector<Input>& out) {
     if (!decode_run(r, got)) return false;
     out.insert(out.end(), got.begin(), got.end());
     return true;
+}
+
+std::optional<Source> source_category(World& w, Id source_part) {
+    if (!w.has<InputSource>(source_part)) return std::nullopt;
+    const InputCategory* category = w.get<InputCategory>(source_part);
+    if (!category || uint8_t(category->category) >= kSourceCount) return std::nullopt;
+    return category->category;
 }
 
 bool deliver(World& w, const Input& in) {

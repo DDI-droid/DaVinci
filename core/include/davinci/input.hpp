@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -9,7 +10,7 @@
 // The input stream: an iPad's input records in order, never dropped, each with the board step that was on screen.
 namespace dv::input {
 
-// What made an input; elements accept a set of these.
+// The category of input a source part produces.
 enum class Source : uint8_t { Finger, Pencil, Mouse, Trackpad, Keyboard, Gamepad };
 constexpr uint8_t kSourceCount = 6;
 constexpr uint8_t bit(Source s) { return uint8_t(1u << uint8_t(s)); }
@@ -47,7 +48,7 @@ constexpr size_t kTextBytes = 16;
 // A contact or hover pointer, unique on its iPad for the life of the board.
 using PointerId = uint64_t;
 
-// One record: `at` on the board, `screen` in points, `delta` summed motion, `of` the estimation key a Settle shares.
+// One record: the source part, target, `at` on the board, `screen` in points, summed `delta`, and the Settle key `of`.
 struct Input {
     uint64_t seq = 0;
     uint64_t step = 0;
@@ -63,7 +64,7 @@ struct Input {
     uint32_t code = 0;
     uint32_t mods = 0;
     Kind kind = Kind::Pointer;
-    Source source = Source::Finger;
+    Id source; // The source part that made this input.
     Phase phase = Phase::Down;
     uint8_t flags = 0;
     uint8_t text_len = 0;
@@ -114,6 +115,9 @@ private:
 void encode(Writer& w, std::span<const Input> records);
 // Appends the records, or nothing if the bytes are not a valid run: no NaN or infinity, known kinds and flags only.
 bool decode(Reader& r, std::vector<Input>& out);
+
+// The category stored on a source part, if it has one.
+std::optional<Source> source_category(World& w, Id source_part);
 
 // On the receiving device: raises the record as an Input event on its target; false if the target is gone.
 bool deliver(World& w, const Input& in);

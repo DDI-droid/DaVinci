@@ -15,7 +15,7 @@ constexpr double kNanosPerSecond = 1e9;
 bool ends(const Input& in) { return in.kind == Kind::Pointer && (in.phase == Phase::Up || in.phase == Phase::Cancel); }
 bool hovers(const Input& in) { return in.kind == Kind::Pointer && (in.phase == Phase::Hover || in.phase == Phase::HoverEnd); }
 bool contact(const Input& in) { return in.kind == Kind::Pointer && !hovers(in); }
-uint64_t key_of(const Input& in) { return (uint64_t(in.source) << 32) | in.code; }
+std::pair<uint64_t, uint32_t> key_of(const Input& in) { return {in.source.v, in.code}; }
 
 // A copy of a record with another phase.
 Input with_phase(Input in, Phase phase) {
@@ -44,13 +44,15 @@ Vec2d board_point(const ViewState& view, const Screen& screen, Vec2 point) {
 
 // The deepest element under the point that takes this source raw, inside the element the iPad named if it named one.
 Id NodeResolver::find(World& w, const Input& in) {
-    for (const Hit& h : picking_.at(in.at, in.step, in.source, radius_, Absent::Skip, may_change)) {
+    std::optional<Source> category = source_category(w, in.source);
+    if (!category) return {};
+    for (const Hit& h : picking_.at(in.at, in.step, *category, radius_, Absent::Skip, may_change)) {
         bool inside = !in.target;
         for (Id e = h.element.id; e && !inside; e = w.parent(e)) inside = e == in.target;
         if (!inside) continue;
         for (Id e = h.element.id; e; e = w.parent(e)) {
             const InputRules* r = w.get<InputRules>(e);
-            if (r && (r->raw & bit(in.source))) return e;
+            if (r && (r->raw & bit(*category))) return e;
             if (e == in.target) return e;
         }
     }
@@ -259,7 +261,7 @@ void Router::escape() {
     if (squeeze_) {
         Input cancel;
         cancel.kind = Kind::PencilSqueeze;
-        cancel.source = Source::Pencil;
+        cancel.source = squeeze_->source;
         play(squeeze_->releases, with_phase(cancel, Phase::Cancel));
         if (squeeze_->raw_to) deliver_to(squeeze_->raw_to, with_phase(cancel, Phase::Cancel));
         squeeze_.reset();
@@ -301,7 +303,8 @@ void Router::release(PointerId pointer) {
     auto it = pointers_.find(pointer);
     if (it == pointers_.end()) return;
     it->second.capture = {};
-    it->second.raw_to = raw_consumer(it->second.path, it->second.down.source);
+    std::optional<Source> category = source_category(w_, it->second.down.source);
+    it->second.raw_to = category ? raw_consumer(it->second.path, *category) : Id{};
 }
 
 Id Router::captured(PointerId pointer) const {
@@ -385,19 +388,23 @@ std::vector<Id> Router::path_of(const std::vector<Hit>& hits) {
 }
 
 std::vector<Id> Router::path_at(const Input& in) {
-    return path_of(picking_.at(in.at, in.step, in.source, board_units(settings_.hit_radius), Absent::Skip, may_change));
+    std::optional<Source> category = source_category(w_, in.source);
+    if (!category) return {};
+    return path_of(picking_.at(in.at, in.step, *category, board_units(settings_.hit_radius), Absent::Skip, may_change));
 }
 
 bool Router::loaded_at(const Input& in) { return !loaded || loaded(Box2::around(in.at, board_units(settings_.hit_radius))); }
 
 void Router::feed(Input in) {
+    if (!source_category(w_, in.source)) return;
     if (!in.step) in.step = screen_step_;
     if (in.kind == Kind::Pointer || in.kind == Kind::Settle) return route_pointer(in);
     if (in.flags & kPredicted) return;
     if (run_hooks(Hook::Intercept, in)) return;
     switch (in.kind) {
     case Kind::Scroll: {
-        Id to = raw_consumer(path_at(in), in.source);
+        std::optional<Source> category = source_category(w_, in.source);
+        Id to = category ? raw_consumer(path_at(in), *category) : Id{};
         if (!to || !deliver_to(to, in)) run_hooks(Hook::Unhandled, in);
         break;
     }
@@ -469,7 +476,9 @@ void Router::late_record(const Input& in) {
 
 // One hit test: the path, a node-tested element, pointer bindings, the raw consumer and the arena all come from it.
 void Router::start(Pointer& p, const Input& down, Absent absent) {
-    p.hits = picking_.at(down.at, down.step, down.source, board_units(settings_.hit_radius), absent, may_change);
+    std::optional<Source> category = source_category(w_, down.source);
+    if (category) p.hits = picking_.at(down.at, down.step, *category, board_units(settings_.hit_radius), absent, may_change);
+    else p.hits.clear();
     p.path = path_of(p.hits);
     if (!p.hits.empty() && p.hits.front().mode == HitMode::Node) {
         Id inner = id_image ? id_image(p.hits.front().element.id, p.hits.front().local) : Id{};
@@ -480,7 +489,7 @@ void Router::start(Pointer& p, const Input& down, Absent absent) {
         p.consumed = true;
         return;
     }
-    p.raw_to = raw_consumer(p.path, down.source);
+    p.raw_to = category ? raw_consumer(p.path, *category) : Id{};
     join_arena(p, down);
     pointer_record(p, down);
 }
@@ -656,19 +665,21 @@ void Router::route_hover(const Input& in) {
         h.at = in.at;
         h.step = in.step;
     }
-    Id to = raw_consumer(h.path, in.source);
+    std::optional<Source> category = source_category(w_, in.source);
+    Id to = category ? raw_consumer(h.path, *category) : Id{};
     if (!to || !deliver_to(to, in)) run_hooks(Hook::Unhandled, in);
     if (in.phase == Phase::HoverEnd) hover_.erase(in.pointer);
 }
 
 void Router::route_focused(const Input& in) {
-    Id to = raw_consumer(focus_path(), in.source);
+    std::optional<Source> category = source_category(w_, in.source);
+    Id to = category ? raw_consumer(focus_path(), *category) : Id{};
     if (!to || !deliver_to(to, in)) run_hooks(Hook::Unhandled, in);
 }
 
 // A key's release goes where its press went, even if focus moved; a release with no press here is dropped.
 void Router::route_key(const Input& in) {
-    uint64_t k = key_of(in);
+    auto k = key_of(in);
     auto it = held_.find(k);
     if (in.phase == Phase::Up || in.phase == Phase::Cancel) {
         if (it == held_.end()) return;
@@ -683,8 +694,9 @@ void Router::route_key(const Input& in) {
     }
     Held h;
     std::vector<Id> path = focus_path();
+    std::optional<Source> category = source_category(w_, in.source);
     if (!apply_actions(in, path, h.releases)) {
-        h.raw_to = raw_consumer(path, in.source);
+        h.raw_to = category ? raw_consumer(path, *category) : Id{};
         if (!h.raw_to || !deliver_to(h.raw_to, in)) run_hooks(Hook::Unhandled, in);
     }
     held_[k] = std::move(h);
@@ -694,8 +706,8 @@ void Router::release_held_keys() {
     for (auto& [k, h] : held_) {
         Input up;
         up.kind = Kind::Key;
-        up.source = Source(k >> 32);
-        up.code = uint32_t(k);
+        up.source = Id(k.first);
+        up.code = k.second;
         up.phase = Phase::Up;
         up.step = screen_step_;
         play(h.releases, up);
@@ -717,13 +729,15 @@ void Router::route_pencil_gesture(const Input& in) {
     }
     if (squeeze && in.phase != Phase::Down) return;
     Held h;
+    h.source = in.source;
     std::vector<Id> path = (in.flags & kPositioned) ? path_at(in) : focus_path();
     Id holding;
     if (!(in.flags & kPositioned))
         for (auto& [id, p] : pointers_)
             if (p.down.source == in.source && p.raw_to) holding = p.raw_to;
     if (!apply_actions(in, path, h.releases)) {
-        h.raw_to = holding ? holding : raw_consumer(path, in.source);
+        std::optional<Source> category = source_category(w_, in.source);
+        h.raw_to = holding ? holding : (category ? raw_consumer(path, *category) : Id{});
         if (!h.raw_to || !deliver_to(h.raw_to, in)) run_hooks(Hook::Unhandled, in);
     }
     if (squeeze) squeeze_ = std::move(h);
@@ -770,12 +784,13 @@ bool Router::apply_actions(const Input& in, const std::vector<Id>& under, std::v
 
 // A press raises the action or the remapped input now and leaves its release for when the press ends.
 bool Router::apply_binding(const Binding& b, const Input& in, Id context, std::vector<Release>& releases) {
-    if (b.kind != in.kind || b.source != in.source || (b.mods & in.mods) != b.mods) return false;
+    std::optional<Source> category = source_category(w_, in.source);
+    if (!category || b.kind != in.kind || b.source != *category || (b.mods & in.mods) != b.mods) return false;
     if (in.kind != Kind::Pointer && b.code != in.code) return false;
     if (b.remap_to) {
         Input out = in;
         out.kind = b.remap_kind;
-        out.source = b.remap_source;
+        if (b.remap_source) out.source = b.remap_source;
         out.code = b.remap_code;
         out.phase = Phase::Down;
         if (!deliver_to(b.remap_to, out)) return false;

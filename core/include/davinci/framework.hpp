@@ -63,6 +63,15 @@ struct InputSource {};
 // The input category a part produces.
 struct InputCategory { input::Source category = input::Source::Finger; };
 
+enum class InputBindingTarget : uint8_t { Element, Focus, UnderPointer };
+
+// Where this source part sends its input.
+struct InputBinding {
+    Id element;
+    InputBindingTarget target = InputBindingTarget::Element;
+    uint8_t pad[7] = {};
+};
+
 // Marks a part that provides output.
 struct OutputPort {};
 
@@ -184,6 +193,8 @@ DV_TAG(dv::InputSource)
 DV_SPARSE(dv::InputSource)
 DV_FIELDS(dv::InputCategory, category)
 DV_SPARSE(dv::InputCategory)
+DV_FIELDS(dv::InputBinding, element, target, pad)
+DV_SPARSE(dv::InputBinding)
 DV_TAG(dv::OutputPort)
 DV_SPARSE(dv::OutputPort)
 DV_FIELDS(dv::Screen, size, scale, refresh_hz, colour)

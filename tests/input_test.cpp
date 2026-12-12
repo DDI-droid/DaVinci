@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <cstring>
 #include <map>
 #include <random>
 #include <set>
@@ -28,6 +29,14 @@ DV_SPARSE(it::ProbeB)
 namespace {
 
 using namespace input_rig;
+
+bool same_input(const Input& a, const Input& b) {
+    return a.seq == b.seq && a.step == b.step && a.time_ns == b.time_ns && a.of == b.of && a.target == b.target && a.source == b.source &&
+           a.at.x == b.at.x && a.at.y == b.at.y && a.screen.x == b.screen.x && a.screen.y == b.screen.y && a.delta.x == b.delta.x &&
+           a.delta.y == b.delta.y && a.pressure == b.pressure && a.altitude == b.altitude && a.azimuth == b.azimuth && a.roll == b.roll &&
+           a.pointer == b.pointer && a.code == b.code && a.mods == b.mods && a.kind == b.kind && a.phase == b.phase && a.flags == b.flags &&
+           a.text_len == b.text_len && std::memcmp(a.text, b.text, sizeof(a.text)) == 0 && std::memcmp(a.pad, b.pad, sizeof(a.pad)) == 0;
+}
 
 // A device that draws nothing: the tests need only the renderer's drawing order.
 struct NoDevice : render::Device {
@@ -105,12 +114,46 @@ std::vector<Input> all_of(const Stream& s) {
 Input motion(float dx, float dy) {
     Input m;
     m.kind = Kind::Motion;
-    m.source = Source::Mouse;
+    m.source = source_id(Source::Mouse);
     m.delta = {dx, dy};
     return m;
 }
 
 } // namespace
+
+TEST_CASE("input source category is read from its source part") {
+    Rig r;
+    std::optional<Source> pencil = source_category(*r.w, source_id(Source::Pencil));
+    REQUIRE(pencil);
+    CHECK(*pencil == Source::Pencil);
+    Id not_source = r.box(10, 10, 10, 10);
+    REQUIRE(r.w->set(not_source, InputCategory{Source::Finger}));
+    CHECK_FALSE(source_category(*r.w, not_source));
+    Id invalid = source_id(Source::Keyboard, 1);
+    REQUIRE(r.w->create_with_id(invalid, r.device));
+    REQUIRE(r.w->add<InputSource>(invalid));
+    REQUIRE(r.w->set(invalid, InputCategory{Source(255)}));
+    CHECK_FALSE(source_category(*r.w, invalid));
+}
+
+TEST_CASE("routing: a source without a valid category is dropped before hooks") {
+    Rig r;
+    r.rules(r.root, Through::Stop, bit(Source::Mouse));
+    int intercepted = 0;
+    r.router->hook(Hook::Intercept, "count", [&](World&, const Input&) {
+        ++intercepted;
+        return Flow::Pass;
+    });
+    Id source = source_id(Source::Mouse, 1);
+    REQUIRE(r.w->create_with_id(source, r.device));
+    REQUIRE(r.w->add<InputSource>(source));
+    r.feed(pointer(1, Phase::Down, 1, 1, Source::Mouse));
+    Input in = pointer(2, Phase::Down, 1, 1, Source::Mouse);
+    in.source = source;
+    r.feed(in);
+    CHECK(intercepted == 1);
+    CHECK(r.raw.size() == 1);
+}
 
 TEST_CASE("input stream: every contact sample and key is kept, numbered in order") {
     Stream s;
@@ -146,6 +189,17 @@ TEST_CASE("input stream: hover and axis positions merge to the latest and motion
     CHECK(out[4].at.x == 5);
     CHECK(out[5].at.x == 6);
     for (size_t i = 0; i < out.size(); ++i) CHECK(out[i].seq == i + 1);
+}
+
+TEST_CASE("input stream: different parts of the same category never merge") {
+    Stream s;
+    Input first = pointer(1, Phase::Hover, 1, 1, Source::Mouse);
+    Input second = first;
+    second.source = source_id(Source::Mouse, 1);
+    second.at = {2, 2};
+    s.push(first);
+    s.push(second);
+    CHECK(all_of(s).size() == 2);
 }
 
 TEST_CASE("input stream: finger contacts and estimated samples never merge") {
@@ -211,16 +265,21 @@ TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are ref
     in.push_back(a);
     Input t;
     t.kind = Kind::Text;
-    t.source = Source::Keyboard;
+    t.source = source_id(Source::Keyboard);
     t.seq = 11;
     t.step = 99;
     t.text_len = 5;
     std::memcpy(t.text, "hello", 5);
     t.mods = 3;
     in.push_back(t);
+    Input t2 = t;
+    t2.seq = 12;
+    t2.text[0] = 'H';
+    in.push_back(t2);
     Input st;
     st.kind = Kind::Settle;
-    st.seq = 12;
+    st.source = a.source;
+    st.seq = 13;
     st.of = 10;
     st.pressure = 0.75f;
     in.push_back(st);
@@ -229,8 +288,11 @@ TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are ref
     Reader r(w.buf());
     std::vector<Input> out;
     REQUIRE(decode(r, out));
-    REQUIRE(out.size() == 3);
-    for (size_t i = 0; i < 3; ++i) CHECK(std::memcmp(&out[i], &in[i], sizeof(Input)) == 0);
+    REQUIRE(out.size() == 4);
+    for (size_t i = 0; i < 4; ++i) CHECK(same_input(out[i], in[i]));
+    CHECK(out[0].source == a.source);
+    CHECK(out[1].source == t.source);
+    CHECK(out[2].source == t.source);
     std::vector<std::byte> bad = w.buf();
     bad[2] = std::byte(200);
     Reader rb(bad);
@@ -275,6 +337,9 @@ TEST_CASE("input stream: a peer's NaN or infinity, unknown or predicted flags, o
     Input predicted = pointer(2, Phase::Move, 1, 1);
     predicted.flags = kPredicted;
     CHECK(refused(predicted));
+    Input source_less = pointer(2, Phase::Move, 1, 1);
+    source_less.source = {};
+    CHECK(refused(source_less));
     Input unknown = pointer(2, Phase::Move, 1, 1);
     unknown.flags = 0x80;
     CHECK(refused(unknown));
@@ -288,9 +353,12 @@ TEST_CASE("input stream: a peer's NaN or infinity, unknown or predicted flags, o
 
     Writer w;
     w.var(1);
-    w.var(1u << 13);
-    for (int i = 0; i < 4; ++i) w.u8(0);
+    w.var((1u << 13) | (1u << 16));
+    w.u8(uint8_t(Kind::Key));
+    w.u8(uint8_t(Phase::Down));
+    w.u8(0);
     w.var(uint64_t(1) << 40);
+    w.id(source_id(Source::Keyboard));
     Reader rc(w.buf());
     std::vector<Input> none;
     CHECK_FALSE(decode(rc, none));
@@ -539,7 +607,7 @@ TEST_CASE("routing: raw records go to the target, else up the tree, else to unha
     r.feed(pointer(2, Phase::Up, 5, 5, Source::Pencil));
     CHECK(unhandled == std::vector<Phase>{Phase::Down, Phase::Up});
 
-    r.router->hook(Hook::Intercept, "i", [](World&, const Input& in) { return in.source == Source::Finger ? Flow::Stop : Flow::Pass; });
+    r.router->hook(Hook::Intercept, "i", [](World&, const Input& in) { return in.source == source_id(Source::Finger) ? Flow::Stop : Flow::Pass; });
     r.raw.clear();
     r.feed(pointer(3, Phase::Down, 5, 5));
     r.feed(pointer(3, Phase::Up, 5, 5));
@@ -832,7 +900,7 @@ TEST_CASE("actions: a HUD element's touch is remapped into an app as a key, neve
     b.source = Source::Finger;
     b.remap_to = app;
     b.remap_kind = Kind::Key;
-    b.remap_source = Source::Gamepad;
+    b.remap_source = source_id(Source::Gamepad);
     b.remap_code = 7;
     ActionContext hud;
     hud.bindings = r.w->payloads().put(&b, sizeof(b), r.w->step_number());
@@ -845,7 +913,7 @@ TEST_CASE("actions: a HUD element's touch is remapped into an app as a key, neve
     for (auto& [id, in] : r.raw) {
         CHECK(id == app);
         CHECK(in.kind == Kind::Key);
-        CHECK(in.source == Source::Gamepad);
+        CHECK(in.source == source_id(Source::Gamepad));
         CHECK(in.code == 7);
     }
     CHECK(r.raw[0].second.phase == Phase::Down);
@@ -864,7 +932,7 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     r.feed(key(4, Phase::Down));
     Input t;
     t.kind = Kind::Text;
-    t.source = Source::Keyboard;
+    t.source = source_id(Source::Keyboard);
     t.text_len = 1;
     t.text[0] = 'a';
     r.feed(t);
@@ -875,7 +943,7 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     r.raw.clear();
     Input tap;
     tap.kind = Kind::PencilTap;
-    tap.source = Source::Pencil;
+    tap.source = source_id(Source::Pencil);
     r.feed(pointer(1, Phase::Down, 250, 50, Source::Pencil));
     r.feed(tap);
     REQUIRE(r.raw.size() == 2);
@@ -892,7 +960,7 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     r.raw.clear();
     Input squeeze;
     squeeze.kind = Kind::PencilSqueeze;
-    squeeze.source = Source::Pencil;
+    squeeze.source = source_id(Source::Pencil);
     squeeze.flags = kPositioned;
     squeeze.at = {250, 50};
     r.feed(squeeze);
@@ -1009,6 +1077,7 @@ TEST_CASE("routing: predicted samples reach recognizers only, and a late settled
     r.feed(pointer(1, Phase::Up, 6, 5, Source::Pencil));
     Input settle;
     settle.kind = Kind::Settle;
+    settle.source = source_id(Source::Pencil);
     settle.pointer = 1;
     settle.of = 1;
     settle.pressure = 0.4f;
