@@ -140,6 +140,7 @@ TEST_CASE("device components sync screen views and bidirectional HID description
     CHECK(received_screen->refresh_hz == 120);
     CHECK(received_screen->colour.red.x == doctest::Approx(render::kSrgb.red.x));
     CHECK(ipad->has<InputSource>(controller));
+    CHECK(ipad->get<InputCategory>(controller) == nullptr);
     CHECK(ipad->has<OutputPort>(controller));
 
     const input::HidDescription* received = ipad->get<input::HidDescription>(controller);
@@ -211,6 +212,7 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
     const ViewState* loaded_view = loaded.world->get<ViewState>(view);
     REQUIRE(loaded_view);
     CHECK(loaded_view->zoom == doctest::Approx(2.25));
+    CHECK(loaded.world->get<InputCategory>(controller) == nullptr);
     const input::HidDescription* loaded_description = loaded.world->get<input::HidDescription>(controller);
     REQUIRE(loaded_description);
     CHECK((loaded_description->version == 3 && loaded_description->vendor == 0x1209 && loaded_description->product == 0x0001));

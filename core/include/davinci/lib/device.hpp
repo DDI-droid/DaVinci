@@ -18,7 +18,6 @@ struct HidDescriptor {
 
 // The descriptions to register on one child part.
 struct Part {
-    std::optional<input::Source> source;
     std::optional<Screen> screen;
     Id view; // Required when screen is set.
     std::optional<HidDescriptor> hid;

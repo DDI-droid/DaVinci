@@ -14,8 +14,6 @@ Registration register_device(World& w, std::span<const Part> parts) {
     for (size_t i = 0; i < parts.size(); ++i) {
         const Part& part = parts[i];
         if (part.screen && (!part.view || !w.alive(part.view) || !w.has<ViewState>(part.view))) return {};
-        bool needs_hid = part.source && *part.source != input::Source::Finger && *part.source != input::Source::Pencil;
-        if (needs_hid && !part.hid) return {};
         if (part.hid) {
             std::vector<hid::Field> fields;
             if (part.hid->descriptor.empty() || !hid::read(part.hid->descriptor, fields)) return {};
@@ -25,11 +23,10 @@ Registration register_device(World& w, std::span<const Part> parts) {
             output_reports[i] = uint8_t(std::any_of(fields.begin(), fields.end(), [](const hid::Field& field) {
                 return field.kind == hid::Field::Kind::Output;
             }));
-            if (input_reports[i] && !part.source) return {};
-            if (needs_hid && !input_reports[i]) return {};
         }
+        bool has_input = input_reports[i];
         bool has_output = part.output || part.screen.has_value() || output_reports[i];
-        if (!part.source && !has_output) return {};
+        if (!has_input && !has_output) return {};
     }
 
     Id device = w.create();
@@ -48,7 +45,7 @@ Registration register_device(World& w, std::span<const Part> parts) {
         Id part = w.create(device);
         if (!part) return rollback();
         registration.parts.push_back(part);
-        if (spec.source && (!w.add<InputSource>(part) || !w.set(part, InputCategory{*spec.source}))) return rollback();
+        if (input_reports[i] && !w.add<InputSource>(part)) return rollback();
         if (spec.screen && (!w.set(part, *spec.screen) || !w.set(part, ScreenView{spec.view}))) return rollback();
         if (spec.hid) {
             input::HidDescription description;
