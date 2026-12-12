@@ -259,7 +259,7 @@ void add_input_devices(int report, const std::vector<Device>& devices) {
             break;
         }
         ::close(file);
-        std::string source = "/proc/self/fd/" + std::to_string(d.fd);
+        std::string source = d.path.rfind("/dev/hidraw", 0) == 0 ? d.path : "/proc/self/fd/" + std::to_string(d.fd);
         if (::mount(source.c_str(), target.c_str(), nullptr, MS_BIND, nullptr) != 0) {
             failure = "cannot show the tree the device " + d.path;
             failure_errno = errno;
