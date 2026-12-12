@@ -13,24 +13,24 @@ namespace dv::agent {
 struct WaitSettings {
     // Measured (doc, Q13): a round trip takes 0.15 us when the waiter spins up to 20 us, 18 us when it sleeps at once.
     uint32_t spin_ns = 20000;
-    // How often the sleeping main process checks that the agent process is still alive.
+    // How often the sleeping main process checks that the board process is still alive.
     uint32_t check_ns = 1000000;
-    // How long one turn may take before the main process gives up on the agent process, a node setting.
+    // How long one turn may take before the main process gives up on the board process, a node setting.
     uint64_t deadline_ns = 1000000000;
 };
 
 // Answered; Gone (the agent died or faulted); Overdue (past the deadline); Broken (its answer breaks the protocol).
 enum class Waited : uint8_t { Answered, Gone, Overdue, Broken };
 
-// Which of the agent process's threads took a fault, as its fault handler records it.
+// Which of the board process's threads took a fault, as its fault handler records it.
 enum class Faulted : uint32_t { None = 0, Turn = 1, Compile = 2 };
 
-// A board step handed to the agent process and back through shared memory, which the main process never trusts.
+// A board step handed to the board process and back through shared memory, which the main process never trusts.
 class Turns {
 public:
     // The main process makes the block; its messages hold up to `capacity` bytes, committed as they are written.
     static std::unique_ptr<Turns> create(size_t capacity, WaitSettings wait, std::string* error);
-    // The agent process maps the block it was handed.
+    // The board process maps the block it was handed.
     static std::unique_ptr<Turns> map(int fd, std::string* error);
     ~Turns();
     Turns(const Turns&) = delete;
@@ -50,21 +50,21 @@ public:
     std::span<const std::byte> answer() const;
     bool answer_continues() const { return answer_continues_; }
 
-    // Agent: waits for the next call and returns its kind; its bytes are in request().
+    // Board process: waits for the next call and returns its kind; its bytes are in request().
     uint32_t next();
     std::span<const std::byte> request() const;
-    // Agent: answers the call with `bytes` of message(); `continues` when the rest follows on the next call.
+    // Board process: answers the call with `bytes` of message(); `continues` when the rest follows on the next call.
     void reply(uint32_t kind, size_t bytes, bool continues = false);
 
-    // What each of the agent's threads runs now, so a crash names it; 0 when nothing.
+    // What each board process thread runs now, so a crash names it; 0 when nothing.
     void set_running(uint64_t behavior);
     uint64_t running() const;
     void set_compiling(uint64_t what);
     uint64_t compiling() const;
-    // The agent's fault handler records which thread faulted, so the main process need not wait for a core dump.
+    // The board process's fault handler records which thread faulted, so the main process need not wait for a core dump.
     void set_faulted(Faulted f);
     Faulted faulted() const;
-    // The agent process's resident memory as it last measured it; the main process cannot read a non-dumpable process.
+    // The board process's resident memory as it last measured it; the main process cannot read a non-dumpable process.
     void set_resident(uint64_t bytes);
     uint64_t resident() const;
 

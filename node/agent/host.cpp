@@ -38,7 +38,7 @@ std::string exit_text(int status) {
 
 } // namespace
 
-// One agent process and the channels to it.
+// One board process and the channels to it.
 struct Host::Process {
     pid_t pid = 0;
     int pidfd = -1, control = -1;
@@ -82,10 +82,10 @@ Host::Host(SharedWorld& world, HostSettings settings) : world_(world), settings_
 Host::~Host() { stop(); }
 
 void Host::start() {
-    if (state_ != AgentState::Stopped) return;
+    if (state_ != BoardProcessState::Stopped) return;
     crashes_in_a_row_ = 0;
     restart_at_ = Clock::now();
-    state_ = AgentState::Waiting;
+    state_ = BoardProcessState::Waiting;
     poll();
 }
 
@@ -93,16 +93,16 @@ void Host::stop() {
     now_.reset();
     next_.reset();
     dying_.clear();
-    state_ = AgentState::Stopped;
+    state_ = BoardProcessState::Stopped;
 }
 
 std::unique_ptr<Host::Process> Host::spawn() {
     auto p = std::make_unique<Process>();
     std::string error;
     p->turns = Turns::create(settings_.turn_bytes, settings_.wait, &error);
-    DV_CHECK(p->turns, "agent: %s", error.c_str());
+    DV_CHECK(p->turns, "board process: %s", error.c_str());
     int pair[2];
-    DV_CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0, "agent: socketpair failed (%s)", std::strerror(errno));
+    DV_CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0, "board process: socketpair failed (%s)", std::strerror(errno));
 
     const int handed[kHandedFds] = {world_.fd(), p->turns->fd(), pair[1]};
     int staged[kHandedFds];
@@ -110,7 +110,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
     posix_spawn_file_actions_init(&actions);
     for (int i = 0; i < kHandedFds; ++i) {
         staged[i] = fcntl(handed[i], F_DUPFD_CLOEXEC, kStagingFd);
-        DV_CHECK(staged[i] >= 0, "agent: cannot copy a descriptor (%s)", std::strerror(errno));
+        DV_CHECK(staged[i] >= 0, "board process: cannot copy a descriptor (%s)", std::strerror(errno));
         posix_spawn_file_actions_adddup2(&actions, staged[i], kFirstFd + i);
     }
     // Nothing else the node has open, such as its iPad listener and links, reaches agent code.
@@ -138,7 +138,7 @@ std::unique_ptr<Host::Process> Host::spawn() {
         return nullptr;
     }
     p->pidfd = open_pidfd(p->pid);
-    DV_CHECK(p->pidfd >= 0, "agent: pidfd_open failed (%s)", std::strerror(errno));
+    DV_CHECK(p->pidfd >= 0, "board process: pidfd_open failed (%s)", std::strerror(errno));
     p->started = Clock::now();
     p->loading = session_.snippets;
     p->writer.add(uint32_t(Msg::Load), encode(LoadRequest{session_.snippets}));
@@ -163,7 +163,7 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
         }
         // A fresh process replays what compiled; everything sent after this waits for it.
         if (r.damaged && !p.damaged) {
-            notice("a failed snippet damaged the session; a fresh agent process is loading it again");
+            notice("a failed snippet damaged the session; a fresh board process is loading it again");
             p.damaged = true;
             retiring_ = true;
         }
@@ -184,7 +184,7 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
 
 void Host::poll() {
     reap();
-    if (state_ == AgentState::Waiting && Clock::now() >= restart_at_) restart();
+    if (state_ == BoardProcessState::Waiting && Clock::now() >= restart_at_) restart();
     if (now_) pump_running();
     if (next_) pump_successor();
     // The successor loads the session once every snippet sent before the retire has its answer.
@@ -208,7 +208,7 @@ void Host::pump_running() {
     read(*now_, ready, now_->loaded);
     if (ready) {
         now_->ready = true;
-        state_ = AgentState::Attached;
+        state_ = BoardProcessState::Attached;
         if (on_loaded) on_loaded(now_->loaded);
     }
     if (!open || !now_->alive()) ended(false, Ending::Died);
@@ -237,7 +237,7 @@ void Host::run_once() {
     for (CompileResult& r : done) {
         for (const OnceOutput& o : a.outputs)
             if (o.request == r.id) r.output += o.output;
-        if (!ok) r.diagnostics += "the agent process answered its once-actions turn with something unreadable\n";
+        if (!ok) r.diagnostics += "the board process answered its once-actions turn with something unreadable\n";
         if (on_compiled) on_compiled(r);
     }
 }
@@ -248,7 +248,7 @@ void Host::fail_awaiting(const std::string& why) {
     awaiting_once_.clear();
     for (CompileResult& r : failed) {
         r.ok = false;
-        r.diagnostics += "compiled, but its once-actions did not run: the agent process " + why + "\n";
+        r.diagnostics += "compiled, but its once-actions did not run: the board process " + why + "\n";
         if (on_compiled) on_compiled(r);
     }
 }
@@ -339,7 +339,7 @@ bool Host::compile_overdue(Process& p) {
 void Host::become_running(std::unique_ptr<Process> p) {
     now_ = std::move(p);
     retiring_ = false;
-    state_ = now_->ready ? AgentState::Attached : AgentState::Starting;
+    state_ = now_->ready ? BoardProcessState::Attached : BoardProcessState::Starting;
     if (now_->ready && on_loaded) on_loaded(now_->loaded);
     send_held();
 }
@@ -361,7 +361,7 @@ Waited Host::turn(Process& p, uint32_t kind, size_t bytes, uint64_t until) {
 
 // One deadline for the whole turn, however many parts its answer takes, and a limit on how big it grows.
 Waited Host::call(uint32_t kind, size_t bytes) {
-    DV_CHECK(attached(), "agent: a turn needs an attached agent process");
+    DV_CHECK(attached(), "board process: a turn needs an attached board process");
     Process& p = *now_;
     answered_ = in_parts_ = false;
     whole_answer_.clear();
@@ -440,7 +440,7 @@ Waited Host::ended(bool in_turn, Ending why) {
     }
     restart_at_ = Clock::now() + restart_delay();
     ++crashes_in_a_row_;
-    state_ = AgentState::Waiting;
+    state_ = BoardProcessState::Waiting;
     return as_turn;
 }
 
@@ -502,14 +502,14 @@ Culprit culprit(const Crash& c) {
 
 // Never restart into the same failure: the behavior that ran is disabled, a snippet that crashed compiling or loading goes.
 void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
-    notice("the agent process " + c.what);
+    notice("the board process " + c.what);
     switch (culprit(c)) {
     case Culprit::None: return;
     case Culprit::Turn:
         // A once-action never runs again, so there is nothing to disable.
         if (!c.running || (c.running & kOnceAction) || disabled(c.running)) return;
         session_.disabled.push_back(c.running);
-        notice("behavior " + std::to_string(c.running) + " is disabled: the agent process ended while it ran");
+        notice("behavior " + std::to_string(c.running) + " is disabled: the board process ended while it ran");
         session_changed();
         return;
     case Culprit::Compile: break;
@@ -518,11 +518,11 @@ void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
     uint64_t marker = c.compiling;
     if (!marker && c.compile_overdue && !sent_.empty()) marker = kCompilingSnippet | sent_.front().id;
     uint64_t which = marker & kMarkerValue;
-    if (marker & kCompilingSnippet) return fail_compile(which, "the agent process ended while compiling it: " + c.what + "\n");
+    if (marker & kCompilingSnippet) return fail_compile(which, "the board process ended while compiling it: " + c.what + "\n");
     if (!(marker & kLoadingSnippet) || which >= loaded.size()) return;
     auto it = std::find(session_.snippets.begin(), session_.snippets.end(), loaded[size_t(which)]);
     if (it == session_.snippets.end()) return;
-    notice("a snippet left the session: the agent process ended while loading it:\n" + *it);
+    notice("a snippet left the session: the board process ended while loading it:\n" + *it);
     session_.snippets.erase(it);
     session_changed();
 }

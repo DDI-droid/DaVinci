@@ -1,4 +1,4 @@
-#include "agent/agent_process.hpp"
+#include "agent/board_process.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -16,12 +16,12 @@ namespace dv::agent {
 
 namespace {
 
-constexpr const char* kNoCode = "the agent process has no code for it";
+constexpr const char* kNoCode = "the board process has no code for it";
 // What an observer of a tag event, which has no bytes, is handed.
 alignas(std::max_align_t) constexpr std::byte kTagEvent[1] = {};
 
 // Agent code's part of a turn: newly registered types bound first, its commands returned with the answer.
-template <class F> std::vector<std::byte> run_agent_code(AgentRuntime& rt, F&& run) {
+template <class F> std::vector<std::byte> run_agent_code(BoardProcessRuntime& rt, F&& run) {
     rt.world().rebind_types();
     run();
     return rt.commands().take();
@@ -39,10 +39,10 @@ template <class F> std::string guarded(F&& run) {
 }
 
 // One system's turn: its behavior runs on the world, named as running so a crash disables it.
-Answer run_system(AgentRuntime& rt, std::span<const std::byte> call) {
+Answer run_system(BoardProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     uint64_t behavior = r.u64();
-    if (r.failed() || !r.done()) return Answer{kRunSystem, encode(SystemOutcome{"the agent process could not read the system's turn", {}})};
+    if (r.failed() || !r.done()) return Answer{kRunSystem, encode(SystemOutcome{"the board process could not read the system's turn", {}})};
     SystemOutcome out;
     rt.turns().set_running(behavior);
     out.commands = run_agent_code(rt, [&] { out.error = guarded([&] { return Behaviors::get().run_system(behavior, rt.world()); }); });
@@ -50,11 +50,11 @@ Answer run_system(AgentRuntime& rt, std::span<const std::byte> call) {
 }
 
 // One observer round: each event to its observers in order, each named so a crash disables only it.
-Answer run_observers(AgentRuntime& rt, std::span<const std::byte> call) {
+Answer run_observers(BoardProcessRuntime& rt, std::span<const std::byte> call) {
     ObserverRound round;
     ObserversOutcome out;
     if (!decode(call, round)) {
-        out.errors.push_back({0, "the agent process could not read the round's events"});
+        out.errors.push_back({0, "the board process could not read the round's events"});
         return Answer{kRunObservers, encode(out)};
     }
     World& w = rt.world();
@@ -73,7 +73,7 @@ Answer run_observers(AgentRuntime& rt, std::span<const std::byte> call) {
     return Answer{kRunObservers, encode(out)};
 }
 
-Answer run_once(AgentRuntime& rt) {
+Answer run_once(BoardProcessRuntime& rt) {
     auto running = [&rt](uint64_t request) { rt.turns().set_running(request ? kOnceAction | request : 0); };
     OnceAnswer a;
     a.commands = run_agent_code(rt, [&] { a.outputs = OnceQueue::get().run_all(rt.world(), running); });
@@ -82,8 +82,8 @@ Answer run_once(AgentRuntime& rt) {
 
 } // namespace
 
-void run_agent_process(int argc, char** argv, const std::function<void(AgentRuntime&)>& install) {
-    AgentRuntime rt(argc, argv);
+void run_board_process(int argc, char** argv, const std::function<void(BoardProcessRuntime&)>& install) {
+    BoardProcessRuntime rt(argc, argv);
     use_compiled_layouts();
     std::string error;
     std::string path = rt.args().engine.empty() ? engine_beside_executable() : rt.args().engine;

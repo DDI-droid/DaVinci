@@ -6,7 +6,7 @@
 #include <bit>
 
 #include "agent/shared_world.hpp"
-#include "test_agent.hpp"
+#include "test_board_process.hpp"
 #include "test_support.hpp"
 
 using namespace dv;
@@ -57,7 +57,7 @@ TEST_CASE("shared world: another process maps it at the same place and finds the
 
     pid_t pid = fork();
     if (pid == 0) {
-        // As the board's agent process does: nothing at the place yet, then the world mapped there.
+        // As the board process does: nothing at the place yet, then the world mapped there.
         munmap(reinterpret_cast<void*>(test_place().address), kTestReserve);
         auto again = SharedWorld::map(shared->fd(), test_place(), nullptr);
         std::unique_ptr<World> mapped = again ? again->make_world() : nullptr;

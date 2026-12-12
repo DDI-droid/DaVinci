@@ -1,4 +1,4 @@
-# 2026-12-08 Intel Core Ultra 7 255H (16 cores), WSL2, main pinned to cpu 0, agent process to cpu 2, 20000 steps each
+# 2026-12-08 Intel Core Ultra 7 255H (16 cores), WSL2, main pinned to cpu 0, board process to cpu 2, 20000 steps each
 RESULT handoff rows=0 wait=block round_trip_us p50=17.71 p99=72.65 p999=158.37 | main_reads_after_us p50=0.02 p99=0.09
 RESULT handoff rows=0 wait=spin20us_then_block round_trip_us p50=0.15 p99=0.21 p999=0.22 | main_reads_after_us p50=0.01 p99=0.02
 RESULT handoff rows=0 wait=spin200us_then_block round_trip_us p50=0.15 p99=0.21 p999=0.26 | main_reads_after_us p50=0.01 p99=0.02

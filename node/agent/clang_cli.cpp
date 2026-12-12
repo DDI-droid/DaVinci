@@ -24,7 +24,7 @@ constexpr const char* kUsage =
     "usage: davinci-clang (--board DIR | --socket PATH) [--agent N] [--retire | --status] [FILE | -]\n"
     "  Compiles FILE (or standard input) into the board's session and prints Clang's messages.\n"
     "  --retire starts a fresh session with the same snippets and waits until it has taken over.\n"
-    "  --status prints the agent process's state, the session, and what happened since the last look.\n";
+    "  --status prints the board process's state, the session, and what happened since the last look.\n";
 
 constexpr int kNoNode = 2;
 
@@ -124,7 +124,7 @@ int retire(int fd) {
 int status(int fd, const Options& o) {
     StatusReport s;
     if (!ask(fd, Msg::Ask, encode(AskRequest{o.agent}), Msg::Report, s)) return kNoNode;
-    std::printf("agent process: %s, pid %d, started %llu times\n", state_name(s.state), s.pid, (unsigned long long)s.starts);
+    std::printf("board process: %s, pid %d, started %llu times\n", state_name(s.state), s.pid, (unsigned long long)s.starts);
     std::printf("memory: %llu MB resident\n", (unsigned long long)(s.resident >> 20));
     std::printf("session: %zu snippets\n", s.session.snippets.size());
     for (uint64_t b : s.session.disabled) std::printf("disabled behavior: %llu\n", (unsigned long long)b);

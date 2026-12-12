@@ -81,7 +81,7 @@ void ObserverTurns::hear(TypeId t, Id id, const void* event) {
     heard_.push_back({t, id, w_.event_step(), std::vector<std::byte>(p, p + w_.store().type(t).size)});
 }
 
-// Without an agent process observers go on without agent code's; a round too big for one message goes in several.
+// Without a board process observers go on without agent code's; a round too big for one message goes in several.
 void ObserverTurns::round() {
     if (heard_.empty()) return;
     std::vector<Heard> heard = std::move(heard_);
@@ -105,7 +105,7 @@ void ObserverTurns::round() {
     if (!call.events.empty()) turn(call);
 }
 
-// False when the turn ended the agent process, so the rest of the round goes unheard.
+// False when the turn ended the board process, so the rest of the round goes unheard.
 bool ObserverTurns::turn(const ObserverRound& call) {
     std::vector<std::byte> body = encode(call);
     std::span<std::byte> message = host_.message();

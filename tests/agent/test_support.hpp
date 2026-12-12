@@ -14,7 +14,7 @@ inline constexpr size_t kTestReserve = size_t(1) << 32;
 // Loading Clang takes a while on a busy runner; a test fails only past this.
 inline constexpr auto kPatience = std::chrono::seconds(120);
 
-// Sanitizers reserve terabytes of address space up front, which a cap on the agent process's memory would refuse.
+// Sanitizers reserve terabytes of address space up front, which a cap on the board process's memory would refuse.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 inline constexpr bool kSanitized = true;
 #elif defined(__has_feature)
@@ -27,14 +27,14 @@ inline constexpr bool kSanitized = false;
 inline constexpr bool kSanitized = false;
 #endif
 
-// Hard caps on every agent process a test starts: a compile never runs long, memory never runs away.
+// Hard caps on every board process a test starts: a compile never runs long, memory never runs away.
 inline constexpr auto kTestCompileDeadline = std::chrono::seconds(10);
 inline constexpr uint64_t kTestMemoryLimit = kSanitized ? 0 : uint64_t(2) << 30;
 
-// The test agent process and the real Clang engine, under those caps.
+// The test board process and the real Clang engine, under those caps.
 inline dv::agent::HostSettings test_settings() {
     dv::agent::HostSettings s;
-    s.program = DV_TEST_AGENT;
+    s.program = DV_TEST_BOARD_PROCESS;
     s.engine = DV_CLANG_ENGINE;
     s.turn_bytes = size_t(1) << 20;
     s.compile_deadline = kTestCompileDeadline;

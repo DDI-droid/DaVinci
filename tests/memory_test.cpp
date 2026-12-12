@@ -629,7 +629,7 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
 
         pid_t pid = fork();
         if (pid == 0) {
-            // The board's agent process maps the arena afresh and finds the given-back pages gone and never read.
+            // The board process maps the arena afresh and finds the given-back pages gone and never read.
             munmap(addr, reserve);
             Arena* b = Arena::attach(fd, addr, reserve);
             auto* s = static_cast<Store*>(b->root);

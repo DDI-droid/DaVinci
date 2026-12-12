@@ -10,7 +10,7 @@
 
 namespace dv::agent {
 
-// The main side of agent systems: each is a board system whose run is one agent-process turn.
+// The main side of agent systems: each is a board system whose run is one board-process turn.
 class SystemTurns {
 public:
     SystemTurns(World& w, Host& host);

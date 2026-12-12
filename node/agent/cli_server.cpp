@@ -146,7 +146,7 @@ CliServer::CliServer(int fd, std::string path, Host& host, uid_t allowed, CliLim
     auto crashed = host_.on_crash;
     host_.on_crash = [this, crashed](const Crash& c) {
         if (crashed) crashed(c);
-        if (c.successor) answer_retired(LoadResult{0, 0, "the fresh agent process ended while it loaded: " + c.what + "\n"});
+        if (c.successor) answer_retired(LoadResult{0, 0, "the fresh board process ended while it loaded: " + c.what + "\n"});
     };
 }
 

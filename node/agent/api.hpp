@@ -5,10 +5,10 @@
 
 #include "davinci/world.hpp"
 
-// What agent code calls from a snippet's top level, compiled into the board's agent process.
+// What agent code calls from a snippet's top level, compiled into the board process.
 namespace dv::agent {
 
-// Runs `action` on the board's world in the agent process's next turn, once: never again when the session reloads.
+// Runs `action` on the board's world in the board process's next turn, once: never again when the session reloads.
 void once(std::function<void(World&)> action);
 
 // A system: fn runs every board step as one turn in the systems' order; re-registering a name replaces it.

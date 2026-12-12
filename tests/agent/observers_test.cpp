@@ -57,7 +57,7 @@ TEST_CASE("agent observer: what it sends is heard in the next round of the same 
     CHECK(board_heard == std::vector<int32_t>{3, 2, 1, 0});
 }
 
-TEST_CASE("agent observer: one that crashes the agent process is disabled; the others and the board's own go on") {
+TEST_CASE("agent observer: one that crashes the board process is disabled; the others and the board's own go on") {
     AgentBoard b;
     REQUIRE(b.attach());
     REQUIRE(b.compile(observer_snippet("steady", "w.write<dv::StepRate>(id)->hz += 1;")).ok);

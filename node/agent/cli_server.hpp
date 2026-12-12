@@ -20,14 +20,14 @@ struct CliLimits {
     size_t frame = size_t(64) << 20;
     // Answers queued for a client that does not read them; past this it is dropped.
     size_t pending = size_t(256) << 20;
-    // Descriptors left for the node's own use (iPad links, agent processes, app trees, files) beside the clients.
+    // Descriptors left for the node's own use (iPad links, board processes, app trees, files) beside the clients.
     size_t node_fds = 256;
 };
 
 // As Redis does: raises the soft fd limit to the hard one and returns how many clients fit, with why if fewer.
 size_t fit_clients(const CliLimits& limits, std::string* why);
 
-// The node's end of the Clang CLI: a Unix socket per board, in the main process so it outlasts any agent process.
+// The node's end of the Clang CLI: a Unix socket per board, in the main process so it outlasts the board process.
 class CliServer {
 public:
     // The socket for `board`, which only processes of user `allowed` may use; null with the reason when it cannot be made.

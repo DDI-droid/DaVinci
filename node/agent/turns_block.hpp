@@ -20,7 +20,7 @@ struct Turns::Block {
     uint64_t magic = kMagic;
     uint64_t capacity = 0;
     WaitSettings wait;
-    TurnSignal to_agent, to_main;
+    TurnSignal to_board_process, to_main;
     std::atomic<uint64_t> running{0}, compiling{0};
     std::atomic<uint32_t> faulted{0};
     std::atomic<uint64_t> resident{0};

@@ -1,4 +1,4 @@
-// Q13: handing a board step to the agent process and back, three ways of waiting, and shared-row access.
+// Q13: handing a board step to the board process and back, three ways of waiting, and shared-row access.
 #include <linux/futex.h>
 #include <sched.h>
 #include <sys/syscall.h>

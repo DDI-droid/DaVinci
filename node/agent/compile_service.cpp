@@ -26,7 +26,7 @@ Compiled compile_registering(Engine& engine, std::string_view source, Registered
     return c;
 }
 
-LoadResult load(AgentRuntime& rt, Engine& engine, const LoadRequest& req) {
+LoadResult load(BoardProcessRuntime& rt, Engine& engine, const LoadRequest& req) {
     OnceQueue::Scope replay(OnceQueue::kReplay, nullptr);
     LoadResult r;
     for (size_t i = 0; i < req.sources.size(); ++i) {
@@ -45,8 +45,8 @@ LoadResult load(AgentRuntime& rt, Engine& engine, const LoadRequest& req) {
 
 } // namespace
 
-void serve_compiles(AgentRuntime& rt, Engine& engine) {
-    AgentRuntime::as_thread(Faulted::Compile);
+void serve_compiles(BoardProcessRuntime& rt, Engine& engine) {
+    BoardProcessRuntime::as_thread(Faulted::Compile);
     Frame f;
     LoadRequest first;
     if (!recv_frame(rt.control(), f) || f.kind != uint32_t(Msg::Load) || !decode(f.body, first)) quit("the main process sent no Load first");

@@ -21,21 +21,21 @@ struct Answer {
     std::vector<std::byte> bytes;
 };
 
-// This process's resident memory, from /proc/self/statm; 0 when it cannot be read.
+// The board process's resident memory, from /proc/self/statm; 0 when it cannot be read.
 uint64_t resident_bytes();
 
-// Inside the board's agent process: the shared world, mapped before anything else, and the turns it answers.
-class AgentRuntime {
+// The board process maps the shared world before loading code and answers its turns.
+class BoardProcessRuntime {
 public:
-    // Maps the world first, then the turn block; ends the process with the reason if either cannot be mapped.
-    AgentRuntime(int argc, char** argv);
+    // Maps the world first, then the turn block; ends the board process with the reason if either cannot be mapped.
+    BoardProcessRuntime(int argc, char** argv);
 
     // Deferred: agent code changes values in place and leaves everything else to the main process (TurnCommands).
     World& world() { return *world_; }
     TurnCommands& commands() { return *commands_; }
     Turns& turns() { return *turns_; }
     int control() const { return kControlFd; }
-    const AgentArgs& args() const { return args_; }
+    const BoardProcessArgs& args() const { return args_; }
 
     using Handler = std::function<Answer(std::span<const std::byte> call)>;
     void on(uint32_t kind, Handler h) { handlers_[kind] = std::move(h); }
@@ -44,13 +44,13 @@ public:
     static void as_thread(Faulted role);
     // A control frame to the main process; safe from any thread.
     bool send(uint32_t kind, std::span<const std::byte> body);
-    // Answers turns until the main process kills this process or goes away.
+    // Answers turns until the main process kills the board process or goes away.
     [[noreturn]] void serve();
 
 private:
     void reply(const Answer& a);
 
-    AgentArgs args_;
+    BoardProcessArgs args_;
     std::unique_ptr<SharedWorld> shared_;
     std::unique_ptr<World> world_;
     std::unique_ptr<TurnCommands> commands_;
@@ -59,7 +59,7 @@ private:
     std::mutex send_mu_;
 };
 
-// Ends the agent process with a reason the main process finds in its log.
+// Ends the board process with a reason the main process finds in its log.
 [[noreturn]] void quit(const char* fmt, ...);
 
 } // namespace dv::agent

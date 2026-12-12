@@ -8,7 +8,7 @@ using namespace dv::agent;
 
 namespace {
 
-// The session lives as long as the process, as in the agent process, which is killed rather than torn down.
+// The session lives as long as the process, as in the board process, which is killed rather than torn down.
 Engine& engine() {
     static Engine* e = [] {
         std::string error;

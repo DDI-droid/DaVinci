@@ -1,4 +1,4 @@
-// The Clang-REPL engine, built as its own library so the agent process loads LLVM only after it has mapped the world.
+// The Clang-REPL engine, built separately so the board process loads LLVM only after mapping the world.
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclCXX.h>

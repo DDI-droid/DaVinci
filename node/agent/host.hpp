@@ -19,7 +19,7 @@ namespace dv::agent {
 
 using Clock = std::chrono::steady_clock;
 
-// A crashed agent restarts at once, then after `again` doubling to `most`; a `healthy` run resets it (Kubernetes).
+// A crash restarts the board process at once, then after `again` doubling to `most`; a healthy run resets it (Kubernetes).
 struct RestartSettings {
     std::chrono::milliseconds again{500};
     std::chrono::milliseconds most{30000};
@@ -27,7 +27,7 @@ struct RestartSettings {
 };
 
 struct HostSettings {
-    // The agent executable, and the Clang engine library it loads (empty: the one beside the executable).
+    // The board process executable, and the Clang engine library it loads (empty: the one beside the executable).
     std::string program;
     std::string engine;
     // Largest message one turn carries each way; pages are committed only as they are written.
@@ -36,17 +36,17 @@ struct HostSettings {
     RestartSettings restart;
     // Notices kept for the harness between its looks; the oldest go first.
     size_t notices_kept = 64;
-    // Agent processes leave a core dump when they crash, for debugging the node; their restart then waits for it.
+    // Board processes leave a core dump when they crash, for debugging the node; their restart then waits for it.
     bool core_dumps = false;
     // How long one snippet may take to compile, or to load in a new process, before the process is ended; a node setting.
     std::chrono::milliseconds compile_deadline{30000};
-    // The largest whole answer one turn may give, in parts; past it the agent process is ended.
+    // The largest whole answer one turn may give, in parts; past it the board process is ended.
     size_t answer_limit = size_t(1) << 30;
-    // The agent process's data memory (RLIMIT_DATA, which the shared world does not count) in bytes; 0 for no limit.
+    // The board process's data memory (RLIMIT_DATA, which the shared world does not count) in bytes; 0 for no limit.
     uint64_t memory_limit = 0;
 };
 
-// How an agent process ended, what each of its threads was running then (0 when nothing), and which faulted.
+// How the board process ended, what each thread was running then (0 when nothing), and which faulted.
 struct Crash {
     int status = 0;
     uint64_t running = 0, compiling = 0;
@@ -54,12 +54,12 @@ struct Crash {
     bool in_turn = false;
     // A turn ran past its deadline or broke the protocol, or a snippet ran past its compile deadline, so it was ended.
     bool overdue = false, broken = false, compile_overdue = false;
-    // A successor that died while it loaded; the running agent process carried on.
+    // A successor that died while it loaded; the running board process carried on.
     bool successor = false;
     std::string what;
 };
 
-// The main process's side of a board's agent process: turns, compiles, restarts after a crash, retiring.
+// The main process's side of the board process: turns, compiles, restarts after a crash, retiring.
 class Host {
 public:
     Host(SharedWorld& world, HostSettings settings);
@@ -67,38 +67,38 @@ public:
     Host(const Host&) = delete;
     Host& operator=(const Host&) = delete;
 
-    // Starts the agent process; nothing waits for it to load.
+    // Starts the board process; nothing waits for it to load.
     void start();
-    // Kills the agent process and starts none again.
+    // Kills the board process and starts none again.
     void stop();
     // Once a step, between turns: notices crashes, restarts when due, attaches, switches to a loaded successor.
     void poll();
 
-    AgentState state() const { return state_; }
-    bool attached() const { return state_ == AgentState::Attached; }
+    BoardProcessState state() const { return state_; }
+    bool attached() const { return state_ == BoardProcessState::Attached; }
     pid_t pid() const;
     size_t starts() const { return starts_; }
 
     // Where a turn's message is written; valid while attached.
     std::span<std::byte> message();
-    // Hands the agent a turn and takes its whole answer; on Gone or Overdue its process has ended and been handled.
+    // Hands a turn to the board process and takes its whole answer; on Gone or Overdue it has ended and been handled.
     Waited call(uint32_t kind, size_t bytes);
     uint32_t answer_kind() const;
     std::span<const std::byte> answer() const;
 
     // C++ into the board's session, from `agent`; the result comes back through on_compiled. Held while retiring.
     uint64_t compile(std::string source, uint16_t agent);
-    // What every new agent process loads before it attaches, and the behaviors it must not run.
+    // What every new board process loads before it attaches, and the behaviors it must not run.
     const SessionState& session() const { return session_; }
     void set_session(SessionState s) { session_ = std::move(s); }
-    // A behavior that crashed the agent process; it stays disabled until the session says otherwise.
+    // A behavior that crashed the board process; it stays disabled until the session says otherwise.
     bool disabled(uint64_t behavior) const;
 
-    // A fresh agent process loads the session beside the running one and takes over at a step boundary.
+    // A fresh board process loads the session beside the running one and takes over at a step boundary.
     void retire();
     bool retiring() const { return retiring_; }
 
-    // The agent process's state, and the notices `agent` has not seen yet; every agent reads them all, each from its place.
+    // The board process's state, and the notices `agent` has not seen yet; every agent reads them all, each from its place.
     StatusReport look(uint16_t agent = 0);
     // Something the harness reads at its next look.
     void notice(std::string text);
@@ -108,7 +108,7 @@ public:
     std::function<void(const Registered&, uint16_t agent)> on_registered;
     // What once-actions left for the main process to apply to the board's world (TurnCommands), before their results.
     std::function<void(std::span<const std::byte> commands)> on_commands;
-    // Every agent process that becomes the running one, with what its load did.
+    // Every board process that becomes the running one, with what its load did.
     std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;
     // The session changed, so whoever keeps it in the world writes it again.
@@ -122,7 +122,7 @@ private:
         uint16_t agent;
         Clock::time_point sent_at;
     };
-    // Why the main process ended an agent process, if it did.
+    // Why the main process ended the board process, if it did.
     enum class Ending : uint8_t { Died, TurnOverdue, Broken, Oversize, CompileOverdue, Damaged };
 
     std::unique_ptr<Process> spawn();
@@ -154,7 +154,7 @@ private:
 
     SharedWorld& world_;
     HostSettings settings_;
-    AgentState state_ = AgentState::Stopped;
+    BoardProcessState state_ = BoardProcessState::Stopped;
     std::unique_ptr<Process> now_, next_;
     // Processes still writing a core dump; reaped once they end.
     std::vector<std::unique_ptr<Process>> dying_;

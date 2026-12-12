@@ -11,15 +11,15 @@
 
 namespace dv::agent {
 
-// Frames between the main process and the board's agent process, and on the Clang CLI's socket.
+// Frames between the main process and the board process, and on the Clang CLI's socket.
 enum class Msg : uint32_t {
-    // Agent: the world is mapped and the session loaded; turns may start. Carries a LoadResult.
+    // Board process: the world is mapped and the session loaded; turns may start. Carries a LoadResult.
     Ready = 1,
     // Agent, and the node to the CLI: what one Compile did. Carries a CompileResult.
     Compiled = 2,
     // Node to the CLI: a fresh session has taken over. Carries its LoadResult.
     Retired = 3,
-    // Node to the CLI: the agent process's state and what happened since the last look. Carries a StatusReport.
+    // Node to the CLI: the board process's state and what happened since the last look. Carries a StatusReport.
     Report = 4,
     // Node to the CLI, then it closes: too many clients at once. Carries the reason as text.
     Busy = 5,
@@ -31,7 +31,7 @@ enum class Msg : uint32_t {
     Compile = 17,
     // CLI: retire the session for a fresh one. Empty.
     Retire = 18,
-    // CLI: how is the board's agent process. Carries an AskRequest.
+    // CLI: how is the board process. Carries an AskRequest.
     Ask = 19,
 };
 
@@ -41,13 +41,13 @@ constexpr const char* kCliSocketName = "clang.sock";
 std::string cli_dir(const std::string& board);
 std::string cli_socket(const std::string& board);
 
-// What a new agent process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
+// What a new board process names as running while it compiles snippet i of its session: kLoadingSnippet | i.
 constexpr uint64_t kLoadingSnippet = uint64_t(1) << 63;
 // ... and while it compiles the snippet a Compile sent: kCompilingSnippet | its id.
 constexpr uint64_t kCompilingSnippet = uint64_t(1) << 62;
 constexpr uint64_t kMarkerValue = kCompilingSnippet - 1;
 
-// Turn kinds every agent process knows: the answer to a call nothing handles, and the call for an answer's next part.
+// Turn kinds every board process knows: the answer to a call nothing handles, and the call for an answer's next part.
 constexpr uint32_t kUnknownCall = 0xFFFFFFFFu;
 constexpr uint32_t kContinueCall = 0xFFFFFFFEu;
 // The turn that runs the once-actions compiles queued; and what the turn thread names as running during one.
@@ -99,8 +99,8 @@ struct ObserversOutcome {
     std::vector<std::byte> commands;
 };
 
-// The agent process as the main process sees it, sent in a StatusReport as a number.
-enum class AgentState : uint8_t { Starting, Attached, Waiting, Stopped };
+// The board process as the main process sees it, sent in a StatusReport as a number.
+enum class BoardProcessState : uint8_t { Starting, Attached, Waiting, Stopped };
 // Its name for the harness; "unknown" for a number no state has.
 const char* state_name(uint8_t state);
 
@@ -111,14 +111,14 @@ struct SessionState {
     bool operator==(const SessionState&) const = default;
 };
 
-// The agent process's state for the harness, and what happened to it since the harness last asked.
+// The board process's state for the harness, and what happened to it since the harness last asked.
 struct StatusReport {
     uint8_t state = 0;
     int32_t pid = 0;
     uint64_t starts = 0;
     SessionState session;
     std::vector<std::string> notices;
-    // The agent process's resident memory in bytes, as it last measured it.
+    // The board process's resident memory in bytes, as it last measured it.
     uint64_t resident = 0;
 };
 
@@ -187,24 +187,24 @@ bool decode(std::span<const std::byte> b, CompileRequest& m);
 bool decode(std::span<const std::byte> b, CompileResult& m);
 bool decode(std::span<const std::byte> b, StatusReport& m);
 
-// The descriptors the agent process starts with, in this order from kFirstFd.
+// The descriptors the board process starts with, in this order from kFirstFd.
 enum : int { kFirstFd = 3, kWorldFd = kFirstFd, kTurnsFd, kControlFd, kHandedFds = 3 };
 
-// What the main process tells the agent process on its command line.
-struct AgentArgs {
+// What the main process tells the board process on its command line.
+struct BoardProcessArgs {
     WorldPlace place;
     pid_t parent = 0;
-    // The Clang engine library; empty means the one beside the agent executable.
+    // The Clang engine library; empty means the one beside the board process executable.
     std::string engine;
-    // Leave crashes to the system's core dumps; otherwise the process dies at once and is restarted at once.
+    // Leave crashes to the system's core dumps; otherwise the board process dies and is restarted at once.
     bool core_dumps = false;
-    // The process's data memory limit in bytes (RLIMIT_DATA); 0 for none.
+    // The board process's data memory limit in bytes (RLIMIT_DATA); 0 for none.
     uint64_t memory_limit = 0;
     // A failed parse names the argument.
     std::string error;
 };
 
-AgentArgs parse_agent_args(int argc, char** argv);
+BoardProcessArgs parse_board_process_args(int argc, char** argv);
 std::string world_arg(const WorldPlace& p);
 
 } // namespace dv::agent

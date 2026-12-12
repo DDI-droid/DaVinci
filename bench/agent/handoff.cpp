@@ -1,4 +1,4 @@
-// The step handoff (doc, Q13) through the built agent process, against the same system in the main process. CI only.
+// The step handoff (doc, Q13) through the board process, against the same system in the main process. CI only.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -7,7 +7,7 @@
 #include <thread>
 #include <vector>
 
-#include "agent/agent_process.hpp"
+#include "agent/board_process.hpp"
 #include "agent/host.hpp"
 #include "davinci/bytes.hpp"
 
@@ -54,7 +54,7 @@ float read_back(World& w, uint32_t rows) {
 }
 
 [[noreturn]] void run_as_agent(int argc, char** argv) {
-    run_agent_process(argc, argv, [](AgentRuntime& rt) {
+    run_board_process(argc, argv, [](BoardProcessRuntime& rt) {
         rt.on(kEmpty, [](auto) { return Answer{kEmpty, {}}; });
         rt.on(kMove, [&rt](std::span<const std::byte> call) {
             Reader r(call.data(), call.size());
@@ -88,7 +88,7 @@ void measure_turns(Host& host, World& w, const char* wait, int iters) {
             std::memcpy(host.message().data(), b.buf().data(), b.size());
             uint64_t t0 = now_ns();
             if (host.call(rows ? kMove : kEmpty, b.size()) != Waited::Answered) {
-                std::fprintf(stderr, "the agent process died during a turn\n");
+                std::fprintf(stderr, "the board process died during a turn\n");
                 std::exit(1);
             }
             uint64_t t1 = now_ns();
@@ -134,7 +134,7 @@ std::unique_ptr<Host> attached_host(SharedWorld& shared, const std::string& engi
     auto until = std::chrono::steady_clock::now() + kAttachPatience;
     while (!host->attached()) {
         if (std::chrono::steady_clock::now() > until) {
-            std::fprintf(stderr, "the agent process did not attach\n");
+            std::fprintf(stderr, "the board process did not attach\n");
             std::exit(1);
         }
         host->poll();

@@ -125,9 +125,9 @@ WaitSettings short_deadline() {
 
 } // namespace
 
-TEST_CASE("turns: a step goes to the agent process and back, spinning first") { hand_turns(WaitSettings{}); }
+TEST_CASE("turns: a step goes to the board process and back, spinning first") { hand_turns(WaitSettings{}); }
 
-TEST_CASE("turns: a step goes to the agent process and back when both sides sleep at once") { hand_turns(WaitSettings{0, 1000000}); }
+TEST_CASE("turns: a step goes to the board process and back when both sides sleep at once") { hand_turns(WaitSettings{0, 1000000}); }
 
 TEST_CASE("turns: an answer that takes longer than the spin wakes the sleeping caller") {
     auto t = Turns::create(kCapacity, WaitSettings{1000, 1000000}, nullptr);
@@ -147,7 +147,7 @@ TEST_CASE("turns: a message fills the whole capacity both ways") {
     CHECK(t->answer()[kCapacity - 1] == std::byte(uint8_t(kCapacity - 1)));
 }
 
-TEST_CASE("turns: an agent process that dies during a turn never leaves the caller waiting, and names what ran") {
+TEST_CASE("turns: a board process that dies during a turn never leaves the caller waiting, and names what ran") {
     auto t = Turns::create(kCapacity, WaitSettings{1000, 1000000}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
@@ -165,7 +165,7 @@ TEST_CASE("turns: an answer bigger than the block is refused, never read") {
     CHECK(t->call(kHugeAnswer, 0, [&] { return c.alive(); }) == Waited::Broken);
 }
 
-TEST_CASE("turns: settings the agent overwrites in shared memory change nothing in the main process") {
+TEST_CASE("turns: settings the board process overwrites in shared memory change nothing in the main process") {
     auto t = Turns::create(kCapacity, short_deadline(), nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
@@ -182,7 +182,7 @@ TEST_CASE("turns: settings the agent overwrites in shared memory change nothing 
     CHECK(std::chrono::steady_clock::now() - before < kShortDeadline * 10);
 }
 
-TEST_CASE("turns: a fault the agent records ends the wait at once, even while its process is still alive") {
+TEST_CASE("turns: a fault the board process records ends the wait at once, even while it is still alive") {
     auto t = Turns::create(kCapacity, WaitSettings{}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
