@@ -29,6 +29,13 @@ void register_framework(World& w) {
     w.component<Root>(Storage::Sparse);
     w.component<Bounds>(Storage::Table, kTypeNoSync | kTypeNoSave);
     w.component<Access>(Storage::Sparse);
+    w.component<IPad>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
+    w.component<Source>(Storage::Sparse);
+    w.component<Output>(Storage::Sparse);
+    w.component<Screen>(Storage::Sparse);
+    w.component<ScreenView>(Storage::Sparse);
+    w.component<ViewState>(Storage::Sparse);
+    w.component<GpuFeatures>(Storage::Sparse);
 }
 
 Id root(World& w) {
