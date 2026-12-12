@@ -21,6 +21,12 @@ constexpr Author kFromNode{kNodeDevice, 0};
 constexpr uint32_t kSessionMagic = 0x44565337;
 constexpr size_t kReadChunk = size_t(64) << 10;
 
+size_t input_batch_budget(const Timing& timing) {
+    return std::max(kHeaderBytes + size_t(1), std::min(timing.input_budget, kInputBatchMax));
+}
+
+size_t input_batch_limit(const Timing& timing) { return std::max(input_batch_budget(timing), sizeof(input::Input) * 4); }
+
 bool is_state_op(Msg kind) {
     return kind == Msg::Create || kind == Msg::Destroy || kind == Msg::Parent || kind == Msg::Set || kind == Msg::Remove || kind == Msg::Hide ||
            kind == Msg::Revert;
@@ -178,6 +184,16 @@ void Client::disconnect() {
     live_q_.clear();
 }
 
+bool Client::send_input(const input::Input& record) {
+    if (!s_.device || session_.refused || !input::valid(record) || (record.flags & input::kPredicted) ||
+        record.kind == input::Kind::NotDelivered)
+        return false;
+    input::Input local = record;
+    local.origin_device = s_.device;
+    if (!local.origin_seq) local.origin_seq = local.seq;
+    return input_out_.try_push(local, timing_.input_backlog);
+}
+
 void Client::connect(std::unique_ptr<Link> link) {
     if (wire_.link) wire_.link->close();
     wire_.link = std::move(link);
@@ -187,6 +203,7 @@ void Client::connect(std::unique_ptr<Link> link) {
     wire_.lanes.clear();
     wire_.in_step = false;
     wire_.batches_sent = wire_.msgs_sent = 0;
+    wire_.input_sent = wire_.input_acked = 0;
     session_.refused = false;
     session_.joined = false;
     live_q_.clear();
@@ -205,6 +222,7 @@ void Client::connect(std::unique_ptr<Link> link) {
     f.w.u64(session_.types_held);
     f.w.u64(world_seal());
     f.w.u64(board());
+    f.w.u64(input_in_.applied());
     f.end();
     if (!wire_.lanes.flush(*wire_.link, timing_)) wire_.closed = true;
 }
@@ -297,6 +315,8 @@ void Client::handle(Msg kind, Reader& r) {
     case Msg::Live: return on_live(r);
     case Msg::Reliable: return on_reliable(r);
     case Msg::Ack: return on_ack(r);
+    case Msg::InputBatch: return on_input_batch(r);
+    case Msg::InputAck: return on_input_ack(r);
     case Msg::Refused: return on_refused(r);
     case Msg::Summary: return on_summary(r);
     case Msg::GroupHashes: return on_group_hashes(r);
@@ -340,6 +360,11 @@ void Client::on_welcome(Reader& r) {
     wire_.msgs_sent = msgs_applied;
     node_newer_.clear();
     for (uint32_t i = 0, n = r.u32(); i < n && !r.failed(); ++i) node_newer_.set(r.id(), true);
+    uint64_t input_applied = r.u64();
+    if (r.failed()) return;
+    if (session_.fresh_run) input_out_.rebase(input_applied);
+    else input_out_.welcomed(input_applied);
+    wire_.input_sent = wire_.input_acked = input_applied;
     persist_dirty_ = true;
 }
 
@@ -413,6 +438,7 @@ void Client::on_joined(Reader& r) {
     resume_outbox();
     resume_payloads();
     recheck_anchors();
+    queue_input_ack();
     if (s_.alive(session_.viewer)) w_.set(session_.viewer, WorldBatch{world_seal(), session_.board});
     w_.emit(session_.viewer, BoardJoined{session_.applied});
 }
@@ -498,6 +524,73 @@ void Client::on_ack(Reader& r) {
     outbox_.msgs.ack(msgs);
     track_outbox();
     persist_dirty_ = true;
+}
+
+// Node input is decoded as a whole, delivered once in order, then cumulatively acknowledged.
+void Client::on_input_batch(Reader& r) {
+    if (!session_.joined) return;
+    if (r.left() > input_batch_limit(timing_)) return disconnect();
+    std::vector<input::Input> records;
+    if (!input::decode(r, records) || !r.done()) return;
+    for (const input::Input& record : records) {
+        if (record.seq <= input_in_.applied()) continue;
+        if (record.seq != input_in_.applied() + 1) break;
+        if (record.kind == input::Kind::NotDelivered) {
+            if (record.origin_device != s_.device) break;
+            input::InputNotDelivered event;
+            event.origin_device = record.origin_device;
+            event.origin_seq = record.origin_seq;
+            event.step = record.step;
+            event.source = record.source;
+            event.target = record.target;
+            w_.emit(record.source, event);
+        } else {
+            if (!on_input) break;
+            on_input(w_, record);
+        }
+        if (!input_in_.accept(record.seq, record)) break;
+    }
+    queue_input_ack();
+}
+
+// The node's cumulative mark frees this device's stream; an unchanged mark asks for a resend.
+void Client::on_input_ack(Reader& r) {
+    if (!session_.joined) return;
+    uint64_t upto = r.u64();
+    if (r.failed() || !r.done() || upto < wire_.input_acked || upto > wire_.input_sent) return;
+    input_out_.ack(upto);
+    wire_.input_acked = upto;
+    if (upto < wire_.input_sent) wire_.input_sent = upto;
+}
+
+void Client::queue_input_ack() {
+    if (!session_.joined || !wire_.link || !wire_.link->up()) return;
+    FrameWriter& f = wire_.lanes.lane(Lane::Input);
+    f.begin(Msg::InputAck);
+    f.w.u64(input_in_.applied());
+    f.end();
+}
+
+// Input records stay numbered in the stream until the node cumulatively acknowledges them.
+void Client::transmit_input() {
+    if (!connected()) return;
+    std::span<const input::Input> records = input_out_.after(wire_.input_sent);
+    if (records.empty()) return;
+    size_t batch_budget = input_batch_budget(timing_);
+    size_t max_records = std::max<size_t>(1, (batch_budget - kHeaderBytes) / sizeof(input::Input));
+    if (records.size() > max_records) records = records.first(max_records);
+    Writer body;
+    size_t count = input::encode_prefix(body, records, batch_budget - kHeaderBytes);
+    if (!count) {
+        count = 1;
+        input::encode(body, records.first(count));
+    }
+    FrameWriter& f = wire_.lanes.lane(Lane::Input);
+    f.begin(Msg::InputBatch);
+    f.w.raw(body.buf().data(), body.size());
+    f.end();
+    wire_.input_sent = records[count - 1].seq;
+    input_out_.sent(wire_.input_sent);
 }
 
 // Latest values between steps, each dropped when older than the one held.
@@ -1538,6 +1631,7 @@ void Client::publish(std::span<const Change> changes, std::span<const LoggedOp> 
     send_releases();
     seal_batch();
     transmit();
+    transmit_input();
     if (connected()) flush_live();
     if (connected() && summary_due(now(), timing_)) backstop();
     mark_step();

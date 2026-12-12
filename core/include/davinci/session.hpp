@@ -63,6 +63,8 @@ struct Timing {
     uint64_t payload_grace = 600;
     // Steps an owner's answer waits for its request after the node restarted between them.
     uint64_t decision_keep = 216000;
+    // Unacknowledged input records a sender may retain before it backpressures its source.
+    size_t input_backlog = size_t(1) << 20;
 };
 
 // Traffic classes in the order a link sends them, so a large payload never delays input or a step.

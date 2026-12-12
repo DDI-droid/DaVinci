@@ -33,7 +33,8 @@ namespace {
 using namespace input_rig;
 
 bool same_input(const Input& a, const Input& b) {
-    return a.seq == b.seq && a.step == b.step && a.time_ns == b.time_ns && a.of == b.of && a.target == b.target && a.source == b.source &&
+    return a.seq == b.seq && a.origin_device == b.origin_device && a.origin_seq == b.origin_seq && a.step == b.step && a.time_ns == b.time_ns &&
+           a.of == b.of && a.target == b.target && a.source == b.source &&
            a.at.x == b.at.x && a.at.y == b.at.y && a.screen.x == b.screen.x && a.screen.y == b.screen.y && a.delta.x == b.delta.x &&
            a.delta.y == b.delta.y && a.pressure == b.pressure && a.altitude == b.altitude && a.azimuth == b.azimuth && a.roll == b.roll &&
            a.pointer == b.pointer && a.code == b.code && a.mods == b.mods && a.kind == b.kind && a.phase == b.phase && a.flags == b.flags &&
@@ -173,6 +174,35 @@ TEST_CASE("input stream: every contact sample and key is kept, numbered in order
     CHECK(s.last() == 7);
 }
 
+TEST_CASE("input stream: source origin survives stream re-sequencing") {
+    Stream source;
+    Input from_source = key(10, Phase::Down);
+    from_source.seq = 40;
+    CHECK(source.push(from_source) == 1);
+    CHECK(source.after(0).back().origin_seq == 40);
+
+    Input locally_numbered = motion(1, 0);
+    CHECK(source.push(locally_numbered) == 2);
+    CHECK(source.after(0).back().origin_seq == 2);
+
+    Input forwarded = motion(2, 0);
+    forwarded.origin_device = 7;
+    forwarded.origin_seq = 900;
+    CHECK(source.push(forwarded) == 3);
+    Input received = source.after(0).back();
+
+    Stream downstream;
+    downstream.push(key(20, Phase::Down));
+    downstream.push(key(21, Phase::Down));
+    downstream.push(key(22, Phase::Down));
+    CHECK(received.seq == 3);
+    CHECK(downstream.push(received) == 4);
+    const Input& resequenced = downstream.after(0).back();
+    CHECK(resequenced.seq == 4);
+    CHECK(resequenced.origin_device == 7);
+    CHECK(resequenced.origin_seq == 900);
+}
+
 TEST_CASE("input stream: hover and axis positions merge to the latest and motion sums, only back to back; drags never merge") {
     Stream s;
     s.push(pointer(1, Phase::Hover, 1, 1, Source::Pencil));
@@ -196,6 +226,16 @@ TEST_CASE("input stream: hover and axis positions merge to the latest and motion
     for (size_t i = 0; i < out.size(); ++i) CHECK(out[i].seq == i + 1);
 }
 
+TEST_CASE("input stream: overflowing summed motion stays as finite records") {
+    Stream s;
+    s.push(motion(3.0e38f, 0));
+    s.push(motion(3.0e38f, 0));
+    auto out = all_of(s);
+    REQUIRE(out.size() == 2);
+    CHECK(valid(out[0]));
+    CHECK(valid(out[1]));
+}
+
 TEST_CASE("input stream: different parts of the same category never merge") {
     Stream s;
     Input first = pointer(1, Phase::Hover, 1, 1, Source::Trackpad);
@@ -207,6 +247,25 @@ TEST_CASE("input stream: different parts of the same category never merge") {
     CHECK(all_of(s).size() == 2);
 }
 
+TEST_CASE("input stream: records from different origins never merge") {
+    Stream s;
+    Input first = pointer(1, Phase::Hover, 1, 1, Source::Trackpad);
+    first.origin_device = 4;
+    first.origin_seq = 101;
+    Input second = first;
+    second.origin_device = 5;
+    second.origin_seq = 201;
+    second.at = {2, 2};
+    s.push(first);
+    s.push(second);
+    auto out = all_of(s);
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].origin_device == 4);
+    CHECK(out[0].origin_seq == 101);
+    CHECK(out[1].origin_device == 5);
+    CHECK(out[1].origin_seq == 201);
+}
+
 TEST_CASE("input stream: finger contacts and estimated samples never merge") {
     Stream s;
     s.push(pointer(1, Phase::Move, 1, 1));
@@ -216,6 +275,35 @@ TEST_CASE("input stream: finger contacts and estimated samples never merge") {
     s.push(est);
     s.push(est);
     CHECK(all_of(s).size() == 4);
+}
+
+TEST_CASE("input stream: Pencil, text, transitions and notices never merge") {
+    Stream s;
+    Input pencil = pointer(1, Phase::Move, 1, 1, Source::Pencil);
+    Input pencil_next = pencil;
+    pencil_next.at = {2, 2};
+    s.push(pencil);
+    s.push(pencil_next);
+
+    Input text = key(0, Phase::Down);
+    text.kind = Kind::Text;
+    text.text_len = 1;
+    text.text[0] = 'a';
+    Input text_next = text;
+    text_next.text[0] = 'b';
+    s.push(text);
+    s.push(text_next);
+    s.push(key(4, Phase::Down));
+    s.push(key(4, Phase::Up));
+
+    Input notice = key(0, Phase::Down);
+    notice.kind = Kind::NotDelivered;
+    notice.origin_seq = 10;
+    Input notice_next = notice;
+    notice_next.origin_seq = 11;
+    s.push(notice);
+    s.push(notice_next);
+    CHECK(all_of(s).size() == 8);
 }
 
 TEST_CASE("input stream: a record that went out never changes; acks free records; after() resends from the node's mark") {
@@ -241,6 +329,30 @@ TEST_CASE("input stream: a record that went out never changes; acks free records
     CHECK(s.first() > s.last());
 }
 
+TEST_CASE("input stream: backpressure refuses an unmergeable record and retries after ack, but permits a merge at capacity") {
+    Stream s;
+    const size_t cap = sizeof(Input);
+    CHECK(s.pending_bytes() == 0);
+    REQUIRE(s.try_push(motion(1, 0), cap));
+    CHECK(s.pending_bytes() == cap);
+    REQUIRE(s.try_push(motion(2, 0), cap));
+    CHECK(s.pending_bytes() == cap);
+    REQUIRE(s.after(0).size() == 1);
+    CHECK(s.after(0)[0].delta.x == 3);
+    CHECK(s.after(0)[0].origin_seq == 1);
+
+    CHECK_FALSE(s.try_push(key(5, Phase::Down), cap));
+    CHECK(s.last() == 1);
+    CHECK(s.pending_bytes() == cap);
+    CHECK(s.after(0)[0].delta.x == 3);
+
+    s.ack(1);
+    CHECK(s.pending_bytes() == 0);
+    REQUIRE(s.try_push(key(5, Phase::Down), cap));
+    CHECK(s.last() == 2);
+    CHECK(s.pending_bytes() == cap);
+}
+
 TEST_CASE("input stream: a fresh stream numbers above the node's mark at its first Welcome; later Welcomes ack") {
     Stream s;
     s.push(key(1, Phase::Down));
@@ -255,10 +367,58 @@ TEST_CASE("input stream: a fresh stream numbers above the node's mark at its fir
     CHECK(s.after(0).size() == 2);
 }
 
+TEST_CASE("input stream: a restarted receiver gets retained records renumbered without changing their origins") {
+    Stream s;
+    Input first = key(1, Phase::Down);
+    first.origin_device = 7;
+    first.origin_seq = 401;
+    Input second = key(1, Phase::Up);
+    second.origin_device = 7;
+    second.origin_seq = 402;
+    CHECK(s.push(first) == 1);
+    CHECK(s.push(second) == 2);
+    s.sent(2);
+
+    s.rebase(0);
+    auto resent = all_of(s);
+    REQUIRE(resent.size() == 2);
+    CHECK(resent[0].seq == 1);
+    CHECK(resent[1].seq == 2);
+    CHECK(resent[0].origin_device == 7);
+    CHECK(resent[0].origin_seq == 401);
+    CHECK(resent[1].origin_seq == 402);
+    CHECK(s.push(key(2, Phase::Down)) == 3);
+}
+
+TEST_CASE("input stream: input batches fit their byte limit without splitting a record") {
+    std::vector<Input> records;
+    for (uint64_t seq = 1; seq <= 10; ++seq) {
+        Input in = key(uint32_t(seq), Phase::Down);
+        in.seq = seq;
+        in.origin_device = 4;
+        in.origin_seq = 100 + seq;
+        records.push_back(in);
+    }
+    Writer w;
+    size_t count = encode_prefix(w, records, 32);
+    REQUIRE(count > 0);
+    CHECK(count < records.size());
+    CHECK(w.size() <= 32);
+    Writer next;
+    encode(next, std::span<const Input>(records).first(count + 1));
+    CHECK(next.size() > 32);
+    Reader r(w.buf());
+    std::vector<Input> decoded;
+    REQUIRE(decode(r, decoded));
+    CHECK(decoded.size() == count);
+}
+
 TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are refused") {
     std::vector<Input> in;
     Input a = pointer(7, Phase::Down, 1.5, -2.25, Source::Pencil);
     a.seq = 10;
+    a.origin_device = 4;
+    a.origin_seq = 401;
     a.step = 99;
     a.time_ns = 123456789;
     a.pressure = 0.5f;
@@ -272,6 +432,8 @@ TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are ref
     t.kind = Kind::Text;
     t.source = source_id(Source::Keyboard);
     t.seq = 11;
+    t.origin_device = 9;
+    t.origin_seq = 901;
     t.step = 99;
     t.text_len = 5;
     std::memcpy(t.text, "hello", 5);
@@ -279,12 +441,15 @@ TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are ref
     in.push_back(t);
     Input t2 = t;
     t2.seq = 12;
+    t2.origin_seq = 902;
     t2.text[0] = 'H';
     in.push_back(t2);
     Input st;
     st.kind = Kind::Settle;
     st.source = a.source;
     st.seq = 13;
+    st.origin_device = 0;
+    st.origin_seq = 130;
     st.of = 10;
     st.pressure = 0.75f;
     in.push_back(st);
@@ -298,13 +463,32 @@ TEST_CASE("input stream: records cross the wire unchanged, and bad bytes are ref
     CHECK(out[0].source == a.source);
     CHECK(out[1].source == t.source);
     CHECK(out[2].source == t.source);
-    std::vector<std::byte> bad = w.buf();
-    bad[2] = std::byte(200);
-    Reader rb(bad);
+    Writer bad;
+    bad.var(1);
+    bad.var(1u << 19);
+    Reader rb(bad.buf());
     std::vector<Input> none;
     CHECK_FALSE(decode(rb, none));
     Reader cut(w.buf().data(), w.buf().size() - 3);
     CHECK_FALSE(decode(cut, none));
+}
+
+TEST_CASE("input stream: overflowing varints are rejected instead of wrapping into valid fields") {
+    Writer w;
+    w.var(1);
+    w.var((1u << 0) | (1u << 16) | (1u << 17) | (1u << 18));
+    w.u8(uint8_t(Kind::Key));
+    w.u8(uint8_t(Phase::Down));
+    w.u8(0);
+    w.var(2);
+    for (int i = 0; i < 9; ++i) w.u8(0x80);
+    w.u8(0x02);
+    w.var(1);
+    w.id(source_id(Source::Keyboard));
+    Reader r(w.buf());
+    std::vector<Input> out;
+    CHECK_FALSE(decode(r, out));
+    CHECK(out.empty());
 }
 
 TEST_CASE("input stream: the receiver applies each number once and in order, refusing duplicates and gaps") {
@@ -323,6 +507,10 @@ TEST_CASE("input stream: a peer's NaN or infinity, unknown or predicted flags, o
     auto bytes = [](Input in) {
         Writer w;
         Input ok = pointer(1, Phase::Move, 1, 1);
+        ok.seq = 1;
+        ok.origin_seq = 1;
+        in.seq = 2;
+        in.origin_seq = 2;
         std::vector<Input> two{ok, in};
         encode(w, two);
         return w.buf();
@@ -367,6 +555,17 @@ TEST_CASE("input stream: a peer's NaN or infinity, unknown or predicted flags, o
     Reader rc(w.buf());
     std::vector<Input> none;
     CHECK_FALSE(decode(rc, none));
+
+    Writer origin;
+    origin.var(1);
+    origin.var((1u << 17) | (1u << 16));
+    origin.u8(uint8_t(Kind::Key));
+    origin.u8(uint8_t(Phase::Down));
+    origin.u8(0);
+    origin.var(uint64_t(1) << 16);
+    origin.id(source_id(Source::Keyboard));
+    Reader ro(origin.buf());
+    CHECK_FALSE(decode(ro, none));
 }
 
 TEST_CASE("input stream: a delivered record is an Input event on its target") {

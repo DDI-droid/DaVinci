@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "davinci/input.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/session.hpp"
 
@@ -68,6 +69,10 @@ public:
     size_t connected() const;
     uint64_t run_id() const { return run_; }
     Id viewer_of(uint16_t device) const;
+    // Queues to a live owner; absent owners receive a source notice and full streams backpressure.
+    bool send_input(uint16_t device, const input::Input& record);
+    // Handles node-owned inputs after the receiver orders them; remote owner relay is a later step.
+    std::function<void(World&, uint16_t, const input::Input&)> on_input;
     // Elements the hash backstop had to repair, for tests that check nothing else missed them.
     uint64_t repairs() const { return repairs_; }
     // Bytes received that no step has applied yet, for tests that check the bound.
@@ -83,6 +88,8 @@ private:
     // What the node keeps per device across its connections.
     struct Device {
         uint64_t applied = 0, msgs_in = 0, paired_after = 0;
+        input::Receiver input_in;
+        input::Stream input_out;
         MessageLog out;
         std::unordered_map<uint64_t, Id> carries;
         std::unordered_map<uint64_t, uint64_t> message_of;
@@ -172,6 +179,11 @@ private:
     void on_write_end(Peer& p);
     void on_reliable(Peer& p, Reader& r);
     void on_ack(Peer& p, Reader& r);
+    void on_input_batch(Peer& p, Reader& r);
+    void on_input_ack(Peer& p, Reader& r);
+    void queue_input_ack(Peer& p);
+    bool notify_input_not_delivered(const input::Input& record);
+    void send_inputs(Peer& p);
     void acknowledged(uint16_t device, uint64_t upto);
     void on_live(Peer& p, Reader& r);
     bool read_state_op(Msg kind, Reader& r, Incoming& q, uint32_t& number, std::vector<std::byte>& value);
@@ -313,6 +325,7 @@ private:
     std::shared_ptr<Rx> rx_;
     std::deque<Arrived> arrived_;
     uint64_t next_serial_ = 0;
+    uint64_t next_node_input_seq_ = 0;
     BucketIndex index_;
     ChangeIndex changes_;
     std::map<std::pair<uint64_t, uint64_t>, Id> overrides_;

@@ -37,6 +37,7 @@ void register_framework(World& w) {
     w.component<GpuFeatures>(Storage::Sparse);
     w.component<InputCategory>(Storage::Sparse);
     w.component<InputBinding>(Storage::Sparse);
+    w.component<input::InputNotDelivered>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
 }
 
 Id root(World& w) {

@@ -3,6 +3,17 @@
 
 #include "session_rig.hpp"
 
+namespace {
+input::Input input_key(uint32_t code) {
+    input::Input in;
+    in.kind = input::Kind::Key;
+    in.phase = input::Phase::Down;
+    in.source = Id(1, 1);
+    in.code = code;
+    return in;
+}
+} // namespace
+
 TEST_CASE("values: runs of zeros are left out and come back exactly") {
     std::mt19937 rng(7);
     for (int trial = 0; trial < 200; ++trial) {
@@ -23,6 +34,234 @@ TEST_CASE("values: runs of zeros are left out and come back exactly") {
     Reader r(w.buf());
     std::vector<std::byte> out;
     CHECK(!unpack_value(r, 4000, out));
+}
+
+TEST_CASE("session input: both directions deliver ordered records and preserve their source origin") {
+    Rig rig(1);
+    std::vector<input::Input> to_node, to_pad;
+    const uint16_t device = rig.cl(0).device();
+    rig.server->on_input = [&](World&, uint16_t from, const input::Input& in) {
+        CHECK(from == device);
+        to_node.push_back(in);
+    };
+    rig.cl(0).on_input = [&](World&, const input::Input& in) { to_pad.push_back(in); };
+
+    input::Input a = input_key(10);
+    a.origin_seq = 401;
+    input::Input b = input_key(11);
+    b.origin_device = 73;
+    b.origin_seq = 902;
+    REQUIRE(rig.cl(0).send_input(a));
+    REQUIRE(rig.cl(0).send_input(b));
+
+    input::Input c = input_key(20);
+    c.origin_device = 0;
+    c.origin_seq = 7001;
+    input::Input d = input_key(21);
+    d.origin_device = 88;
+    d.origin_seq = 7002;
+    REQUIRE(rig.server->send_input(device, c));
+    REQUIRE(rig.server->send_input(device, d));
+    rig.run(8);
+
+    REQUIRE(to_node.size() == 2);
+    CHECK(to_node[0].seq == 1);
+    CHECK(to_node[1].seq == 2);
+    CHECK(to_node[0].origin_device == device);
+    CHECK(to_node[0].origin_seq == 401);
+    CHECK(to_node[1].origin_device == device);
+    CHECK(to_node[1].origin_seq == 902);
+    REQUIRE(to_pad.size() == 2);
+    CHECK(to_pad[0].seq == 1);
+    CHECK(to_pad[1].seq == 2);
+    CHECK(to_pad[0].origin_device == 0);
+    CHECK(to_pad[0].origin_seq == 7001);
+    CHECK(to_pad[1].origin_device == 88);
+    CHECK(to_pad[1].origin_seq == 7002);
+}
+
+TEST_CASE("session input: lost batches resend after reconnect in either direction") {
+    Rig rig(1);
+    std::vector<input::Input> to_node, to_pad;
+    const uint16_t device = rig.cl(0).device();
+    rig.server->on_input = [&](World&, uint16_t, const input::Input& in) { to_node.push_back(in); };
+    rig.cl(0).on_input = [&](World&, const input::Input& in) { to_pad.push_back(in); };
+
+    rig.stats(0).lose_sends = true;
+    REQUIRE(rig.cl(0).send_input(input_key(1)));
+    rig.run(2);
+    CHECK(to_node.empty());
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.connect(0);
+    rig.run(8);
+    REQUIRE(to_node.size() == 1);
+    CHECK(to_node[0].seq == 1);
+
+    rig.stats(0).lose_node_sends = true;
+    REQUIRE(rig.server->send_input(device, input_key(2)));
+    rig.run(2);
+    CHECK(to_pad.empty());
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.connect(0);
+    rig.run(8);
+    REQUIRE(to_pad.size() == 1);
+    CHECK(to_pad[0].seq == 1);
+}
+
+TEST_CASE("session input: Hello and Welcome applied marks suppress redelivery after a lost ack") {
+    Rig rig(1);
+    std::vector<input::Input> to_node, to_pad;
+    const uint16_t device = rig.cl(0).device();
+    rig.server->on_input = [&](World&, uint16_t, const input::Input& in) { to_node.push_back(in); };
+    rig.cl(0).on_input = [&](World&, const input::Input& in) { to_pad.push_back(in); };
+
+    rig.stats(0).lose_node_sends = true;
+    REQUIRE(rig.cl(0).send_input(input_key(1)));
+    rig.run(2);
+    REQUIRE(to_node.size() == 1);
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.connect(0);
+    rig.run(8);
+    CHECK(to_node.size() == 1);
+
+    rig.stats(0).lose_sends = true;
+    REQUIRE(rig.server->send_input(device, input_key(2)));
+    rig.run(2);
+    REQUIRE(to_pad.size() == 1);
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.connect(0);
+    rig.run(8);
+    CHECK(to_pad.size() == 1);
+}
+
+TEST_CASE("session input: repeated batches are suppressed in both directions") {
+    Rig rig(1);
+    std::vector<input::Input> to_node, to_pad;
+    const uint16_t device = rig.cl(0).device();
+    rig.server->on_input = [&](World&, uint16_t, const input::Input& in) { to_node.push_back(in); };
+    rig.cl(0).on_input = [&](World&, const input::Input& in) { to_pad.push_back(in); };
+
+    rig.stats(0).duplicate_input_sends = true;
+    REQUIRE(rig.cl(0).send_input(input_key(1)));
+    rig.run(4);
+    rig.stats(0).duplicate_input_sends = false;
+    REQUIRE(to_node.size() == 1);
+
+    rig.stats(0).duplicate_node_input_sends = true;
+    REQUIRE(rig.server->send_input(device, input_key(2)));
+    rig.run(4);
+    rig.stats(0).duplicate_node_input_sends = false;
+    REQUIRE(to_pad.size() == 1);
+}
+
+TEST_CASE("session input: input_backlog applies source backpressure until cumulative acks free both streams") {
+    Timing t{60, 2, 2};
+    t.input_backlog = 2 * sizeof(input::Input);
+    Rig rig(1, t);
+    std::vector<input::Input> to_node, to_pad;
+    const uint16_t device = rig.cl(0).device();
+    rig.server->on_input = [&](World&, uint16_t, const input::Input& in) { to_node.push_back(in); };
+    rig.cl(0).on_input = [&](World&, const input::Input& in) { to_pad.push_back(in); };
+
+    REQUIRE(rig.cl(0).send_input(input_key(1)));
+    REQUIRE(rig.cl(0).send_input(input_key(2)));
+    CHECK_FALSE(rig.cl(0).send_input(input_key(3)));
+    REQUIRE(rig.server->send_input(device, input_key(11)));
+    REQUIRE(rig.server->send_input(device, input_key(12)));
+    CHECK_FALSE(rig.server->send_input(device, input_key(13)));
+    rig.run(5);
+    REQUIRE(to_node.size() == 2);
+    REQUIRE(to_pad.size() == 2);
+    CHECK(rig.cl(0).send_input(input_key(3)));
+    CHECK(rig.server->send_input(device, input_key(13)));
+    rig.run(5);
+    CHECK(to_node.size() == 3);
+    CHECK(to_pad.size() == 3);
+}
+
+TEST_CASE("session input: an absent consumer backpressures until it accepts the record") {
+    Timing t{60, 2, 2};
+    t.input_backlog = sizeof(input::Input);
+    Rig rig(1, t);
+    std::vector<input::Input> delivered;
+    REQUIRE(rig.cl(0).send_input(input_key(7)));
+    rig.run(3);
+    CHECK_FALSE(rig.cl(0).send_input(input_key(8)));
+
+    rig.server->on_input = [&](World&, uint16_t, const input::Input& in) { delivered.push_back(in); };
+    rig.run(5);
+    REQUIRE(delivered.size() == 1);
+    CHECK(delivered[0].code == 7);
+    CHECK(rig.cl(0).send_input(input_key(8)));
+    rig.run(5);
+    REQUIRE(delivered.size() == 2);
+    CHECK(delivered[1].code == 8);
+}
+
+TEST_CASE("session input: an absent owner gets a not-delivered event, not a queued input") {
+    Rig rig(2);
+    Id source = rig.ip(0).create();
+    Id target = rig.ip(1).create();
+    rig.run(6);
+    uint16_t origin = rig.cl(0).device();
+    uint16_t owner = rig.cl(1).device();
+    std::vector<input::InputNotDelivered> source_notices, node_notices;
+    std::vector<input::Input> to_node, to_owner;
+    rig.ip(0).on<input::InputNotDelivered>([&](World&, Id id, const input::InputNotDelivered& event) {
+        if (id == source) source_notices.push_back(event);
+    });
+    rig.server->on_input = [&](World&, uint16_t, const input::Input& in) { to_node.push_back(in); };
+    rig.cl(1).on_input = [&](World&, const input::Input& in) {
+        if (in.kind != input::Kind::NotDelivered) to_owner.push_back(in);
+    };
+
+    rig.cl(1).disconnect();
+    rig.run(3);
+    input::Input remote = input_key(20);
+    remote.source = source;
+    remote.target = target;
+    remote.origin_seq = 900;
+    remote.step = 41;
+    rig.stats(0).lose_node_sends = true;
+    REQUIRE(rig.cl(0).send_input(remote));
+    rig.run(2);
+    CHECK(source_notices.empty());
+    rig.cl(0).disconnect();
+    rig.run(2);
+    rig.connect(0);
+    rig.run(10);
+    CHECK(to_node.empty());
+    REQUIRE(source_notices.size() == 1);
+    CHECK(source_notices[0].origin_device == origin);
+    CHECK(source_notices[0].origin_seq == 900);
+    CHECK(source_notices[0].step == 41);
+    CHECK(source_notices[0].source == source);
+    CHECK(source_notices[0].target == target);
+
+    Id node_source = rig.node->create();
+    rig.node->on<input::InputNotDelivered>([&](World&, Id id, const input::InputNotDelivered& event) {
+        if (id == node_source) node_notices.push_back(event);
+    });
+    input::Input local = input_key(21);
+    local.source = node_source;
+    local.target = target;
+    local.origin_device = kNodeDevice;
+    local.origin_seq = 901;
+    CHECK_FALSE(rig.server->send_input(owner, local));
+    rig.run(2);
+    REQUIRE(node_notices.size() == 1);
+    CHECK(node_notices[0].origin_device == kNodeDevice);
+    CHECK(node_notices[0].origin_seq == 901);
+    CHECK(node_notices[0].source == node_source);
+    CHECK(node_notices[0].target == target);
+
+    rig.connect(1);
+    rig.run(8);
+    CHECK(to_owner.empty());
 }
 
 TEST_CASE("session: a write batch that arrives twice is applied once; one from a replaced session is refused") {

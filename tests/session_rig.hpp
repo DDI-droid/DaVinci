@@ -58,17 +58,38 @@ struct TempDir {
 // A link that counts what it receives and can lose what it sends, like a connection dying mid-step.
 struct Stats {
     std::atomic<uint64_t> received{0};
-    std::atomic<bool> lose_sends{false};
+    std::atomic<bool> lose_sends{false}; // iPad to node
+    std::atomic<bool> lose_node_sends{false};
+    std::atomic<bool> duplicate_input_sends{false}; // iPad to node
+    std::atomic<bool> duplicate_node_input_sends{false};
 };
 
 class TestLink : public sync::Link {
 public:
-    TestLink(std::unique_ptr<sync::Link> inner, std::shared_ptr<Stats> stats) : inner_(std::move(inner)), stats_(std::move(stats)) {}
-    bool send(const std::byte* p, size_t n) override { return stats_->lose_sends ? inner_->up() : inner_->send(p, n); }
+    TestLink(std::unique_ptr<sync::Link> inner, std::shared_ptr<Stats> stats, bool node_end)
+        : inner_(std::move(inner)), stats_(std::move(stats)), node_end_(node_end) {}
+    bool send(const std::byte* p, size_t n) override {
+        bool lose = node_end_ ? stats_->lose_node_sends.load() : stats_->lose_sends.load();
+        if (lose) return inner_->up();
+        bool duplicate = node_end_ ? stats_->duplicate_node_input_sends.load() : stats_->duplicate_input_sends.load();
+        if (!duplicate || !n) return inner_->send(p, n);
+        std::vector<std::byte> bytes(p, p + n), out;
+        each_raw_frame(bytes, [&](const std::byte* frame, size_t size) {
+            out.insert(out.end(), frame, frame + size);
+            if (frame_kind(frame) == Msg::InputBatch) out.insert(out.end(), frame, frame + size);
+        });
+        if (!bytes.empty()) out.insert(out.end(), bytes.begin(), bytes.end());
+        return inner_->send(out.data(), out.size());
+    }
     void recv(std::vector<std::byte>& into) override {
         size_t before = into.size();
         inner_->recv(into);
-        stats_->received += into.size() - before;
+        if (!node_end_) stats_->received += into.size() - before;
+    }
+    void recv_upto(std::vector<std::byte>& into, size_t most) override {
+        size_t before = into.size();
+        inner_->recv_upto(into, most);
+        if (!node_end_) stats_->received += into.size() - before;
     }
     bool up() const override { return inner_->up(); }
     void close() override { inner_->close(); }
@@ -77,6 +98,7 @@ public:
 private:
     std::unique_ptr<sync::Link> inner_;
     std::shared_ptr<Stats> stats_;
+    bool node_end_;
 };
 
 inline void register_types(World& w) {
@@ -113,10 +135,10 @@ struct Rig {
     }
     void connect(int i) {
         auto [a, b] = loop_pair();
-        server->attach(std::move(a));
         auto& d = ipads[size_t(i)];
         d.stats = std::make_shared<Stats>();
-        d.client->connect(std::make_unique<TestLink>(std::move(b), d.stats));
+        server->attach(std::make_unique<TestLink>(std::move(a), d.stats, true));
+        d.client->connect(std::make_unique<TestLink>(std::move(b), d.stats, false));
     }
     void run(int rounds) {
         for (int r = 0; r < rounds; ++r) {
@@ -150,6 +172,7 @@ struct RawDevice {
         f.w.u64(0);
         f.w.u32(0);
         f.w.u32(0);
+        f.w.u64(0);
         f.w.u64(0);
         f.w.u64(0);
         f.w.u64(0);

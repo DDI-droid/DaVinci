@@ -32,6 +32,7 @@ void send_hello(sync::Link& l, uint64_t key) {
     f.w.u64(0);
     f.w.u64(0);
     f.w.u64(0);
+    f.w.u64(0);
     f.end();
     l.send(f.w.buf().data(), f.w.size());
 }
@@ -674,7 +675,11 @@ TEST_CASE("lanes: input always goes; messages, live and payloads wait while the 
     lanes.transfer(hb, std::make_shared<std::vector<std::byte>>(b), {}, 0, 0);
     auto queue_traffic = [&] {
         FrameWriter& in = lanes.lane(Lane::Input);
-        in.begin(Msg::Hello);
+        in.begin(Msg::InputBatch);
+        input::Input record;
+        record.kind = input::Kind::Key;
+        record.source = Id(1, 1);
+        input::encode(in.w, std::span<const input::Input>(&record, 1));
         in.end();
         FrameWriter& m = lanes.lane(Lane::Messages);
         m.begin(Msg::Ack);
@@ -691,7 +696,7 @@ TEST_CASE("lanes: input always goes; messages, live and payloads wait while the 
     link.pending = 100 << 10;
     lanes.flush(link, t);
     std::vector<Msg> held = kinds(link.sent);
-    CHECK(std::count(held.begin(), held.end(), Msg::Hello) == 1);
+    CHECK(std::count(held.begin(), held.end(), Msg::InputBatch) == 1);
     CHECK(std::count(held.begin(), held.end(), Msg::Ack) == 0);
     CHECK(std::count(held.begin(), held.end(), Msg::Live) == 0);
     CHECK(std::count(held.begin(), held.end(), Msg::BlobChunk) == 0);
@@ -701,7 +706,7 @@ TEST_CASE("lanes: input always goes; messages, live and payloads wait while the 
     lanes.flush(link, t);
     std::vector<Msg> order = kinds(link.sent);
     REQUIRE(order.size() >= 6);
-    CHECK(order[0] == Msg::Hello);
+    CHECK(order[0] == Msg::InputBatch);
     CHECK(order[1] == Msg::Ack);
     CHECK(order[2] == Msg::Ack);
     CHECK(order[3] == Msg::Live);

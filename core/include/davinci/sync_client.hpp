@@ -5,6 +5,7 @@
 #include <unordered_set>
 
 #include "davinci/access.hpp"
+#include "davinci/input.hpp"
 #include "davinci/sync_server.hpp"
 
 namespace dv::sync {
@@ -31,6 +32,10 @@ public:
     Id viewer() const { return session_.viewer; }
     uint64_t node_step() const { return session_.applied; }
     uint64_t run_id() const { return session_.run; }
+    // Queues a valid device-to-node record, refusing local-only or backpressured input.
+    bool send_input(const input::Input& record);
+    // A node-to-device record applied in order, once even when its batch is repeated.
+    std::function<void(World&, const input::Input&)> on_input;
     bool owns(Id id) const;
     // Asks the node for a payload, typically when an element naming it is about to be drawn.
     void want(Hash128 h);
@@ -62,6 +67,7 @@ private:
         Lanes lanes;
         bool closed = false, in_step = false;
         uint64_t batches_sent = 0, msgs_sent = 0;
+        uint64_t input_sent = 0, input_acked = 0;
         std::vector<std::pair<Msg, std::vector<std::byte>>> step_ops;
     };
     // Changes the node does not have on disk yet, numbered and kept until acknowledged.
@@ -146,6 +152,10 @@ private:
     void resume_payloads();
     void on_reliable(Reader& r);
     void on_ack(Reader& r);
+    void on_input_batch(Reader& r);
+    void on_input_ack(Reader& r);
+    void queue_input_ack();
+    void transmit_input();
     void on_refused(Reader& r);
     void on_live(Reader& r);
     void on_request(Reader& r);
@@ -253,6 +263,8 @@ private:
     Wire wire_;
     Outbox outbox_;
     FromNode from_node_;
+    input::Stream input_out_;
+    input::Receiver input_in_;
     PayloadState payloads_;
     bool persist_dirty_ = false, disk_failing_ = false;
     uint64_t repairs_ = 0;

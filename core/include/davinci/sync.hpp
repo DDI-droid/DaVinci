@@ -14,7 +14,8 @@
 // What the node and iPads exchange to keep one board consistent, with the node as the only hub.
 namespace dv::sync {
 
-constexpr uint16_t kProtocol = 8;
+constexpr uint16_t kProtocol = 9;
+constexpr size_t kInputBatchMax = size_t(64) << 10; // Bounds each input frame and decode allocation.
 
 // Why the node turns a device away.
 enum class Refusal : uint8_t { OtherBoard = 1 };
@@ -23,8 +24,8 @@ enum class Refusal : uint8_t { OtherBoard = 1 };
 constexpr uint64_t kStaleWrite = uint64_t(1) << 63;
 
 enum class Msg : uint8_t {
-    Hello = 1,      // iPad: protocol, key, run, through, resume, caps, counts, types, seal, board
-    Welcome,        // node: device, run, board, step, viewer, counter, epoch, counts, newer ids
+    Hello = 1,      // iPad: protocol, key, run, through, resume, caps, counts, types, seal, board, node-input applied
+    Welcome,        // node: device, run, board, step, viewer, counter, epoch, counts, newer ids, device-input applied
     TypeDef,        // node: one registry entry, in id order
     StepBegin,      // node: step and batches applied, then that step's changes up to StepEnd
     Create,         // element: id, parent, components
@@ -53,6 +54,8 @@ enum class Msg : uint8_t {
     Ack,            // write batches and messages applied through, on the node once on disk
     Refused,        // node: why this device may not join, and the board the node serves
     Revert,         // node to owner: its element as the node holds it, taken over a write Access refused
+    InputBatch,     // ordered input records on the input lane
+    InputAck,       // highest input sequence applied in the opposite direction
 };
 
 // A reliable, ordered byte pipe to one peer, whose send() fails once the link is down.

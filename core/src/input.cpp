@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 #include "davinci/framework.hpp"
 #include "davinci/lib/input_device.hpp"
@@ -30,8 +31,10 @@ enum Field : uint32_t {
     kMods = 1u << 14,
     kText = 1u << 15,
     kSource = 1u << 16,
+    kOriginDevice = 1u << 17,
+    kOriginSeq = 1u << 18,
 };
-constexpr uint32_t kAllFields = (1u << 17) - 1;
+constexpr uint32_t kAllFields = (1u << 19) - 1;
 constexpr float kNoPressure = -1;
 
 uint64_t zigzag(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
@@ -57,6 +60,8 @@ Vec2 get_vec(Reader& r) {
 uint32_t present(const Input& in, const Input& prev) {
     uint32_t m = 0;
     if (in.seq != prev.seq) m |= kSeq;
+    if (in.origin_device != prev.origin_device) m |= kOriginDevice;
+    if (in.origin_seq != prev.origin_seq) m |= kOriginSeq;
     if (in.step != prev.step) m |= kStep;
     if (in.time_ns != prev.time_ns) m |= kTime;
     if (in.of) m |= kOf;
@@ -83,42 +88,85 @@ bool finite(const Input& in) {
     return true;
 }
 
-bool valid(const Input& in) {
+bool valid_record(const Input& in) {
     return uint8_t(in.kind) < kKindCount && in.source && uint8_t(in.phase) < kPhaseCount && in.text_len <= kTextBytes &&
            !(in.flags & ~kPeerFlags) && finite(in);
 }
 
+bool input_var(Reader& r, uint64_t& out) {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 10; ++i) {
+        uint8_t byte = r.u8();
+        if (r.failed() || (i == 9 && (byte & 0xfe))) return false;
+        value |= uint64_t(byte & 0x7f) << (7 * i);
+        if (!(byte & 0x80)) {
+            out = value;
+            return true;
+        }
+    }
+    return false;
+}
+
+// A 16-bit field from the wire; false when the peer sent more.
+bool narrow(Reader& r, uint16_t& out) {
+    uint64_t v;
+    if (!input_var(r, v)) return false;
+    out = uint16_t(v);
+    return v <= std::numeric_limits<uint16_t>::max();
+}
+
 // A 32-bit field from the wire; false when the peer sent more.
 bool narrow(Reader& r, uint32_t& out) {
-    uint64_t v = r.var();
+    uint64_t v;
+    if (!input_var(r, v)) return false;
     out = uint32_t(v);
     return v <= std::numeric_limits<uint32_t>::max();
 }
 
 } // namespace
 
+bool valid(const Input& in) { return valid_record(in); }
+
 bool mergeable(const Input& prev, const Input& next) {
-    if (prev.kind != next.kind || prev.source != next.source || prev.phase != next.phase || prev.pointer != next.pointer) return false;
+    if (prev.kind != next.kind || prev.source != next.source || prev.phase != next.phase || prev.pointer != next.pointer ||
+        prev.origin_device != next.origin_device)
+        return false;
     if (prev.target != next.target || ((prev.flags | next.flags) & kEstimated) || prev.code != next.code || prev.mods != next.mods) return false;
+    if (is_summed(next) && (!std::isfinite(prev.delta.x + next.delta.x) || !std::isfinite(prev.delta.y + next.delta.y))) return false;
     return is_absolute_move(next) || is_summed(next);
 }
 
 void merge_into(Input& prev, const Input& next) {
     uint64_t seq = prev.seq;
+    uint64_t origin_seq = next.origin_seq ? next.origin_seq : prev.origin_seq;
     Vec2 sum{prev.delta.x + next.delta.x, prev.delta.y + next.delta.y};
     prev = next;
     prev.seq = seq;
+    prev.origin_seq = origin_seq;
     if (is_summed(next)) prev.delta = sum;
 }
 
 uint64_t Stream::push(const Input& in) {
     if (kept_.size() > head_ && kept_.back().seq > sent_ && mergeable(kept_.back(), in)) {
-        merge_into(kept_.back(), in);
+        Input next = in;
+        if (!next.origin_seq && next.seq) next.origin_seq = next.seq;
+        merge_into(kept_.back(), next);
         return kept_.back().seq;
     }
-    kept_.push_back(in);
-    kept_.back().seq = next_++;
-    return kept_.back().seq;
+    Input next = in;
+    uint64_t seq = next_++;
+    if (!next.origin_seq) next.origin_seq = next.seq ? next.seq : seq;
+    next.seq = seq;
+    kept_.push_back(next);
+    return seq;
+}
+
+bool Stream::try_push(const Input& in, size_t max_bytes) {
+    bool can_merge = kept_.size() > head_ && kept_.back().seq > sent_ && mergeable(kept_.back(), in);
+    size_t pending = pending_bytes();
+    if (!can_merge && (pending > max_bytes || sizeof(Input) > max_bytes - pending)) return false;
+    push(in);
+    return true;
 }
 
 std::span<const Input> Stream::after(uint64_t seq) const {
@@ -143,6 +191,14 @@ void Stream::welcomed(uint64_t applied) {
     next_ = seq + 1;
 }
 
+void Stream::rebase(uint64_t applied) {
+    uint64_t seq = applied;
+    for (size_t i = head_; i < kept_.size(); ++i) kept_[i].seq = ++seq;
+    next_ = seq + 1;
+    sent_ = seq;
+    welcomed_ = true;
+}
+
 bool Receiver::accept(uint64_t seq, const Input&) {
     if (seq != applied_ + 1) return false;
     applied_ = seq;
@@ -160,6 +216,8 @@ void encode(Writer& w, std::span<const Input> records) {
         w.u8(uint8_t(in.phase));
         w.u8(in.flags);
         if (m & kSeq) w.var(zigzag(int64_t(in.seq - prev.seq)));
+        if (m & kOriginDevice) w.var(in.origin_device);
+        if (m & kOriginSeq) w.var(in.origin_seq);
         if (m & kStep) w.var(zigzag(int64_t(in.step - prev.step)));
         if (m & kTime) w.var(zigzag(int64_t(in.time_ns - prev.time_ns)));
         if (m & kOf) w.var(in.of);
@@ -183,25 +241,67 @@ void encode(Writer& w, std::span<const Input> records) {
     }
 }
 
+size_t encode_prefix(Writer& w, std::span<const Input> records, size_t max_bytes) {
+    size_t low = 0, high = records.size();
+    std::vector<std::byte> best;
+    while (low < high) {
+        size_t mid = low + (high - low + 1) / 2;
+        Writer trial;
+        encode(trial, records.first(mid));
+        if (trial.size() <= max_bytes) {
+            low = mid;
+            best = std::move(trial.buf());
+        } else {
+            high = mid - 1;
+        }
+    }
+    if (!low) return 0;
+    w.raw(best.data(), best.size());
+    return low;
+}
+
 namespace {
 
 bool decode_run(Reader& r, std::vector<Input>& out) {
-    uint64_t n = r.var();
-    if (r.failed() || n > r.left()) return false;
+    uint64_t n;
+    if (!input_var(r, n) || n > r.left() / 4 || n > std::numeric_limits<size_t>::max() - out.size()) return false;
+    out.reserve(out.size() + size_t(n));
     Input prev;
     prev.pressure = kNoPressure;
     for (uint64_t i = 0; i < n; ++i) {
-        uint64_t m = r.var();
-        if (m & ~uint64_t(kAllFields)) return false;
+        uint64_t m;
+        if (!input_var(r, m) || (m & ~uint64_t(kAllFields))) return false;
         Input in;
         in.source = prev.source;
+        in.origin_device = prev.origin_device;
+        in.origin_seq = prev.origin_seq;
         in.kind = Kind(r.u8());
         in.phase = Phase(r.u8());
         in.flags = r.u8();
-        in.seq = m & kSeq ? prev.seq + uint64_t(unzigzag(r.var())) : prev.seq;
-        in.step = m & kStep ? prev.step + uint64_t(unzigzag(r.var())) : prev.step;
-        in.time_ns = m & kTime ? prev.time_ns + uint64_t(unzigzag(r.var())) : prev.time_ns;
-        if (m & kOf) in.of = r.var();
+        uint64_t delta;
+        if (m & kSeq) {
+            if (!input_var(r, delta)) return false;
+            in.seq = prev.seq + uint64_t(unzigzag(delta));
+        } else {
+            in.seq = prev.seq;
+        }
+        if ((m & kOriginDevice) && !narrow(r, in.origin_device)) return false;
+        if ((m & kOriginSeq) && !input_var(r, in.origin_seq)) return false;
+        if (m & kStep) {
+            if (!input_var(r, delta)) return false;
+            in.step = prev.step + uint64_t(unzigzag(delta));
+        } else {
+            in.step = prev.step;
+        }
+        if (m & kTime) {
+            if (!input_var(r, delta)) return false;
+            in.time_ns = prev.time_ns + uint64_t(unzigzag(delta));
+        } else {
+            in.time_ns = prev.time_ns;
+        }
+        if (m & kOf) {
+            if (!input_var(r, in.of)) return false;
+        }
         if (m & kTarget) in.target = r.id();
         if (m & kAt) {
             in.at.x = r.get<double>();
@@ -213,17 +313,18 @@ bool decode_run(Reader& r, std::vector<Input>& out) {
         if (m & kAltitude) in.altitude = r.get<float>();
         if (m & kAzimuth) in.azimuth = r.get<float>();
         if (m & kRoll) in.roll = r.get<float>();
-        if (m & kPointer) in.pointer = r.var();
+        if ((m & kPointer) && !input_var(r, in.pointer)) return false;
         if ((m & kCode) && !narrow(r, in.code)) return false;
         if ((m & kMods) && !narrow(r, in.mods)) return false;
         if (m & kText) {
-            auto [p, len] = r.bytes();
-            if (len > kTextBytes) return false;
+            uint64_t len;
+            if (!input_var(r, len) || len > kTextBytes || len > r.left()) return false;
+            const std::byte* p = r.raw(size_t(len));
+            if (len) std::memcpy(in.text, p, size_t(len));
             in.text_len = uint8_t(len);
-            if (len) std::memcpy(in.text, p, len);
         }
         if (m & kSource) in.source = r.id();
-        if (r.failed() || !valid(in)) return false;
+        if (r.failed() || !valid(in) || !in.seq || !in.origin_seq) return false;
         out.push_back(in);
         prev = in;
     }
@@ -254,7 +355,7 @@ std::optional<Source> source_category(World& w, Id source_part) {
 }
 
 bool deliver(World& w, const Input& in) {
-    if (!in.target || !w.alive(in.target)) return false;
+    if (in.kind == Kind::NotDelivered || !in.target || !w.alive(in.target)) return false;
     w.emit(in.target, in);
     return true;
 }

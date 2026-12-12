@@ -26,6 +26,12 @@ constexpr size_t kSerialBytes = sizeof(uint64_t);
 // Budget a queued frame or control message counts beyond its bytes.
 constexpr size_t kSendOverhead = 1;
 
+size_t input_batch_budget(const Timing& timing) {
+    return std::max(kHeaderBytes + size_t(1), std::min(timing.input_budget, kInputBatchMax));
+}
+
+size_t input_batch_limit(const Timing& timing) { return std::max(input_batch_budget(timing), sizeof(input::Input) * 4); }
+
 Author as(uint16_t device) { return Author{device, 0}; }
 
 // The receiver's wake-up pipe: non-blocking and closed on exec, like every node descriptor.
@@ -112,6 +118,8 @@ struct Server::Peer {
     Stage stage = Stage::Attached;
     bool skipping = false, counts_changed = false;
     uint64_t key = 0, epoch = 0, joined_step = 0, batch_seq = 0, batch_seal = 0, join_since = 0, snap_base = 0;
+    uint64_t input_sent = 0, input_acked = 0;
+    bool input_ready = false;
     std::vector<Id> batch_ids;
     uint32_t snap_next = kBuckets;
     // The Hello that runs again once its pairing is on disk.
@@ -289,6 +297,19 @@ size_t Server::connected() const {
     size_t n = 0;
     for (auto& p : peers_) n += p->in_session();
     return n;
+}
+
+bool Server::send_input(uint16_t device_number, const input::Input& record) {
+    if (!input::valid(record) || (record.flags & input::kPredicted) || record.kind == input::Kind::NotDelivered) return false;
+    input::Input local = record;
+    if (!local.origin_seq) local.origin_seq = local.seq ? local.seq : ++next_node_input_seq_;
+    Peer* owner = peer_of(device_number);
+    if (!paired_element(device_number) || !owner || owner->stage != Stage::Live ||
+        (local.target && (!s_.alive(local.target) || owner_of(local.target) != device_number))) {
+        notify_input_not_delivered(local);
+        return false;
+    }
+    return device(device_number).input_out.try_push(local, timing_.input_backlog);
 }
 
 Id Server::viewer_of(uint16_t device) const {
@@ -646,6 +667,12 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
     case Msg::Live: return on_live(p, r);
     case Msg::Reliable: return on_reliable(p, r);
     case Msg::Ack: return on_ack(p, r);
+    case Msg::InputBatch:
+        if (p.stage == Stage::Live) return on_input_batch(p, r);
+        return;
+    case Msg::InputAck:
+        if (p.stage == Stage::Live) return on_input_ack(p, r);
+        return;
     case Msg::Summary: return on_summary(p, r);
     case Msg::GroupHashes: return on_group_hashes(p, r);
     case Msg::BucketData: return on_bucket_data(p, r);
@@ -708,7 +735,7 @@ struct Server::Hello {
     uint16_t protocol = 0;
     uint64_t key = 0, last_run = 0, since = 0, resume_base = 0;
     uint32_t resume_next = 0, caps = 0;
-    uint64_t node_applied = 0, node_saved = 0, types_held = 0, world_seal = 0, board = 0;
+    uint64_t node_applied = 0, node_saved = 0, types_held = 0, world_seal = 0, board = 0, input_applied = 0;
 };
 
 Server::Hello Server::read_hello(Reader& r) {
@@ -725,6 +752,7 @@ Server::Hello Server::read_hello(Reader& r) {
     h.types_held = r.u64();
     h.world_seal = r.u64();
     h.board = r.u64();
+    h.input_applied = r.u64();
     return h;
 }
 
@@ -734,18 +762,22 @@ void Server::on_hello(Peer& p, Reader& r) {
     Hello h = read_hello(r);
     if (r.failed() || h.protocol != kProtocol || !h.key) return close_link(p);
     if (h.board && h.board != board_) return refuse(p, Refusal::OtherBoard);
-    close_others(p, h.key);
     Id device_element = find_paired(h.key);
     bool fresh_pairing = !device_element;
     if (fresh_pairing) device_element = pair(h.key);
     const Connection* connection = w_.get<Connection>(device_element);
     if (!connection || !w_.get<Paired>(device_element)) return close_link(p);
     Device& d = device(connection->device);
+    if (h.last_run == run_ && h.input_applied > d.input_out.last()) return close_link(p);
+    close_others(p, h.key);
     p.key = h.key;
     if (fresh_pairing) d.paired_after = w_.step_number() + 1;
     p.hello.clear();
     if (d.paired_after > w_.durable_step()) return wait_for_pairing(p, frame);
     if (!start_session(p, device_element, h)) return close_link(p);
+    d.input_out.welcomed(h.input_applied);
+    p.input_sent = p.input_acked = h.input_applied;
+    p.input_ready = false;
     open_connection(p, h.caps);
     acknowledged(p.device, h.node_saved);
     welcome(p, h, !fresh_pairing && h.last_run == run_);
@@ -871,6 +903,7 @@ void Server::write_welcome(Peer& p, uint64_t world_seal) {
         if (seal > world_seal) newer.insert(newer.end(), ids.begin(), ids.end());
     p.out.w.u32(uint32_t(newer.size()));
     for (Id id : newer) p.out.w.id(id);
+    p.out.w.u64(d.input_in.applied());
     p.out.end();
 }
 
@@ -940,6 +973,104 @@ void Server::on_ack(Peer& p, Reader& r) {
     r.u64();
     uint64_t upto = r.u64();
     if (!r.failed()) acknowledged(p.device, upto);
+}
+
+// A device batch is decoded before anything is delivered, then its new records apply once in sequence.
+void Server::on_input_batch(Peer& p, Reader& r) {
+    if (r.left() > input_batch_limit(timing_)) return close_link(p);
+    std::vector<input::Input> records;
+    if (!input::decode(r, records) || !r.done()) return;
+    Device& d = device(p.device);
+    for (const input::Input& record : records) {
+        if (record.seq <= d.input_in.applied()) continue;
+        if (record.origin_device != p.device || record.kind == input::Kind::NotDelivered) return close_link(p);
+        if (record.seq != d.input_in.applied() + 1) break;
+        if (record.target) {
+            if (!s_.alive(record.target)) {
+                if (!notify_input_not_delivered(record) || !d.input_in.accept(record.seq, record)) break;
+                continue;
+            }
+            uint16_t owner = owner_of(record.target);
+            if (owner != kNodeDevice) {
+                Peer* target = peer_of(owner);
+                if (!target || target->stage != Stage::Live) {
+                    if (!notify_input_not_delivered(record) || !d.input_in.accept(record.seq, record)) break;
+                    continue;
+                }
+                break;
+            }
+        }
+        if (!on_input) break;
+        on_input(w_, p.device, record);
+        if (!d.input_in.accept(record.seq, record)) break;
+    }
+    queue_input_ack(p);
+}
+
+// A cumulative acknowledgement frees the node-to-device stream; an unchanged mark asks for a resend.
+void Server::on_input_ack(Peer& p, Reader& r) {
+    uint64_t upto = r.u64();
+    if (r.failed() || !r.done() || upto < p.input_acked || upto > p.input_sent) return;
+    Device& d = device(p.device);
+    d.input_out.ack(upto);
+    p.input_acked = upto;
+    if (upto < p.input_sent) p.input_sent = upto;
+    p.input_ready = true;
+}
+
+void Server::queue_input_ack(Peer& p) {
+    if (p.stage != Stage::Live) return;
+    FrameWriter& f = p.lanes.lane(Lane::Input);
+    f.begin(Msg::InputAck);
+    f.w.u64(device(p.device).input_in.applied());
+    f.end();
+}
+
+bool Server::notify_input_not_delivered(const input::Input& record) {
+    if (!record.source) return false;
+    input::InputNotDelivered event;
+    event.origin_device = record.origin_device;
+    event.origin_seq = record.origin_seq ? record.origin_seq : record.seq;
+    event.step = record.step;
+    event.source = record.source;
+    event.target = record.target;
+    if (event.origin_device == kNodeDevice) {
+        if (!w_.alive(event.source)) return false;
+        w_.emit(event.source, event);
+        return true;
+    }
+    if (!paired_element(event.origin_device)) return false;
+    input::Input notice;
+    notice.kind = input::Kind::NotDelivered;
+    notice.origin_device = event.origin_device;
+    notice.origin_seq = event.origin_seq;
+    notice.step = event.step;
+    notice.source = event.source;
+    notice.target = event.target;
+    return device(event.origin_device).input_out.try_push(notice, timing_.input_backlog);
+}
+
+// Node input waits until the client confirms it has received Joined on this session.
+void Server::send_inputs(Peer& p) {
+    if (p.stage != Stage::Live || !p.input_ready) return;
+    Device& d = device(p.device);
+    std::span<const input::Input> records = d.input_out.after(p.input_sent);
+    if (records.empty()) return;
+    size_t batch_budget = input_batch_budget(timing_);
+    size_t max_records = std::max<size_t>(1, (batch_budget - kHeaderBytes) / sizeof(input::Input));
+    if (records.size() > max_records) records = records.first(max_records);
+    Writer body;
+    size_t count = input::encode_prefix(body, records, batch_budget - kHeaderBytes);
+    if (!count) {
+        count = 1;
+        input::encode(body, records.first(count));
+    }
+    FrameWriter& f = p.lanes.lane(Lane::Input);
+    f.begin(Msg::InputBatch);
+    f.w.raw(body.buf().data(), body.size());
+    f.end();
+    p.input_sent = records[count - 1].seq;
+    d.input_out.sent(p.input_sent);
 }
 
 // Node messages the device applied: answers delivered are done, requests wait for replies.
@@ -1981,6 +2112,7 @@ void Server::publish(std::span<const Change> changes, std::span<const LoggedOp> 
             p.held_sums.refresh([&](uint32_t b) { return bucket_sum(b, p); });
             write_summary(p.out, p.held_sums);
         }
+        send_inputs(p);
         if (!p.lanes.flush(*p.link, timing_)) p.stage = Stage::Failed;
     }
     auth_prev_.clear();
