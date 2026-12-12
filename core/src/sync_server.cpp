@@ -117,7 +117,7 @@ struct Server::Peer {
     // The Hello that runs again once its pairing is on disk.
     std::vector<std::byte> hello;
     uint16_t device = 0;
-    Id viewer, conn;
+    Id viewer, device_element;
     IdSet held, anchors, queued, needed;
     std::vector<Id> anchor_list;
     std::deque<Send> sends;
@@ -294,21 +294,31 @@ size_t Server::connected() const {
 
 Id Server::viewer_of(uint16_t device) const {
     Id found;
-    const_cast<World&>(w_).query<const Paired>().each([&](Id id, const Paired& p) {
-        if (p.device == device) found = id;
+    const_cast<World&>(w_).query<const Viewer>().each([&](Id id, const Viewer& v) {
+        if (v.device == device) found = id;
+    });
+    return found;
+}
+
+Id Server::paired_element(uint16_t device) const {
+    Id found;
+    World& world = const_cast<World&>(w_);
+    world.query<const Paired>().each([&](Id id, const Paired&) {
+        const Connection* connection = world.get<Connection>(id);
+        if (connection && connection->device == device) found = id;
     });
     return found;
 }
 
 Paired Server::paired(uint16_t device) const {
-    Id v = viewer_of(device);
-    const Paired* pr = v ? const_cast<World&>(w_).get<Paired>(v) : nullptr;
+    Id element = paired_element(device);
+    const Paired* pr = element ? const_cast<World&>(w_).get<Paired>(element) : nullptr;
     return pr ? *pr : Paired{};
 }
 
-void Server::put_paired(const Paired& pr) {
-    if (Id v = viewer_of(pr.device)) {
-        w_.set(v, pr);
+void Server::put_paired(uint16_t device, const Paired& pr) {
+    if (Id element = paired_element(device)) {
+        w_.set(element, pr);
         w_.collect(as(kNodeDevice));
     }
 }
@@ -607,7 +617,7 @@ void Server::save_counts() {
         Paired pr = paired(pp->device);
         pr.last_seq = d.applied;
         pr.msgs_in = d.msgs_in;
-        put_paired(pr);
+        put_paired(pp->device, pr);
     }
 }
 
@@ -644,30 +654,54 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
 }
 
 Id Server::find_paired(uint64_t key) {
-    Id viewer;
-    w_.query<const Paired>().each([&](Id id, const Paired& pr) {
-        if (pr.device >= s_.next_device) s_.next_device = uint32_t(pr.device) + 1;
-        if (pr.key == key) viewer = id;
+    Id device_element;
+    w_.query<const IPad>().each([&](Id id, const IPad& ipad) {
+        const Connection* connection = w_.get<Connection>(id);
+        if (!connection) return;
+        if (connection->device >= s_.next_device) s_.next_device = uint32_t(connection->device) + 1;
+        if (ipad.id == key) device_element = id;
     });
-    return viewer;
+    return device_element;
 }
 
-// A first pairing gets a device number that is never reused and a viewer element it owns.
+// A first pairing creates the node-owned device, its parts and the iPad-owned view.
 Id Server::pair(uint64_t key) {
     uint16_t device = uint16_t(s_.next_device++);
-    w_.set_author(as(device));
-    Id viewer = s_.create();
-    Id conn = s_.create(viewer);
-    w_.set(viewer, Viewer{device});
-    Paired pr;
-    pr.key = key;
-    pr.connection = conn;
-    pr.device = device;
-    w_.set(viewer, pr);
-    w_.collect(as(device));
     w_.set_author(as(kNodeDevice));
+    Id device_element = s_.create();
+    w_.set(device_element, Connection{device, 0, 0, 0, w_.step_number()});
+    w_.set(device_element, IPad{key});
+    w_.set(device_element, Paired{});
+
+    Viewer v{device};
+    Id screen = s_.create(device_element);
+    w_.add<OutputPort>(screen);
+    Screen screen_data;
+    screen_data.size = v.screen;
+    screen_data.scale = v.scale;
+    w_.set(screen, screen_data);
+    Id touch = s_.create(device_element);
+    w_.add<InputSource>(touch);
+    w_.set(touch, InputCategory{input::Source::Finger});
+    Id pencil = s_.create(device_element);
+    w_.add<InputSource>(pencil);
+    w_.set(pencil, InputCategory{input::Source::Pencil});
+    w_.collect(as(kNodeDevice));
+
+    w_.set_author(as(device));
+    Id viewer = s_.create(device_element);
+    w_.set(viewer, v);
+    ViewState view_state;
+    view_state.camera = v.camera;
+    view_state.zoom = v.zoom;
+    w_.set(viewer, view_state);
+    w_.collect(as(device));
+
+    w_.set_author(as(kNodeDevice));
+    w_.set(screen, ScreenView{viewer});
+    w_.collect(as(kNodeDevice));
     complete_move(viewer, device);
-    return viewer;
+    return device_element;
 }
 
 // What an iPad says when it connects.
@@ -702,15 +736,17 @@ void Server::on_hello(Peer& p, Reader& r) {
     if (r.failed() || h.protocol != kProtocol || !h.key) return close_link(p);
     if (h.board && h.board != board_) return refuse(p, Refusal::OtherBoard);
     close_others(p, h.key);
-    Id viewer = find_paired(h.key);
-    bool fresh_pairing = !viewer;
-    if (fresh_pairing) viewer = pair(h.key);
-    Device& d = device(w_.get<Paired>(viewer)->device);
+    Id device_element = find_paired(h.key);
+    bool fresh_pairing = !device_element;
+    if (fresh_pairing) device_element = pair(h.key);
+    const Connection* connection = w_.get<Connection>(device_element);
+    if (!connection || !w_.get<Paired>(device_element)) return close_link(p);
+    Device& d = device(connection->device);
     p.key = h.key;
     if (fresh_pairing) d.paired_after = w_.step_number() + 1;
     p.hello.clear();
     if (d.paired_after > w_.durable_step()) return wait_for_pairing(p, frame);
-    start_session(p, viewer, h);
+    if (!start_session(p, device_element, h)) return close_link(p);
     open_connection(p, h.caps);
     acknowledged(p.device, h.node_saved);
     welcome(p, h, !fresh_pairing && h.last_run == run_);
@@ -733,35 +769,56 @@ void Server::wait_for_pairing(Peer& p, Reader frame) {
 }
 
 // A new session epoch, with numbering past what either side applied.
-void Server::start_session(Peer& p, Id viewer, const Hello& h) {
-    Paired pr = *w_.get<Paired>(viewer);
-    Device& d = device(pr.device);
+bool Server::start_session(Peer& p, Id device_element, const Hello& h) {
+    const Paired* saved = w_.get<Paired>(device_element);
+    const Connection* connection = w_.get<Connection>(device_element);
+    if (!saved || !connection) return false;
+    Id viewer = viewer_of(connection->device);
+    if (!viewer) return false;
+    Paired pr = *saved;
+    Device& d = device(connection->device);
     pr.epoch += 1;
     d.out.resume(std::max(pr.msgs_out, h.node_applied));
     pr.msgs_out = d.out.last();
     if (h.node_saved < pr.msgs_acked) {
         pr.msgs_acked = h.node_saved;
-        redeliver(pr.device);
+        redeliver(connection->device);
     }
-    w_.set(viewer, pr);
-    p.device = pr.device;
+    w_.set(device_element, pr);
+    p.device = connection->device;
     p.viewer = viewer;
-    p.conn = pr.connection;
+    p.device_element = device_element;
     p.epoch = pr.epoch;
     p.joined_step = w_.step_number();
     p.stage = Stage::Joining;
+    return true;
 }
 
 // The device's connection and capabilities are set, then code's on_join runs.
 void Server::open_connection(Peer& p, uint32_t caps) {
-    w_.set(p.conn, Connection{p.device, 1, 0, 0, w_.step_number()});
+    w_.set_author(as(kNodeDevice));
+    w_.set(p.device_element, Connection{p.device, 1, 0, 0, w_.step_number()});
+    w_.set(p.device_element, GpuFeatures{caps});
     w_.collect(as(kNodeDevice));
     Viewer v = *w_.get<Viewer>(p.viewer);
     v.caps = caps;
     w_.set_author(as(p.device));
     s_.add(p.viewer, t_viewer_, &v);
+    ViewState view = *w_.get<ViewState>(p.viewer);
+    view.camera = v.camera;
+    view.zoom = v.zoom;
+    w_.set(p.viewer, view);
     w_.collect(as(p.device));
     w_.set_author(as(kNodeDevice));
+    for (Id part : w_.kids(p.device_element)) {
+        const Screen* current = w_.get<Screen>(part);
+        if (!current) continue;
+        Screen screen = *current;
+        screen.size = v.screen;
+        screen.scale = v.scale;
+        w_.set(part, screen);
+    }
+    w_.collect(as(kNodeDevice));
     if (on_join) on_join(w_, p.viewer);
     w_.flush();
     w_.collect(as(kNodeDevice));
@@ -910,7 +967,7 @@ void Server::acknowledged(uint16_t device_number, uint64_t upto) {
     Paired pr = paired(device_number);
     if (upto <= pr.msgs_acked) return;
     pr.msgs_acked = upto;
-    put_paired(pr);
+    put_paired(device_number, pr);
     d.out.ack(upto);
     std::vector<Id> done;
     for (auto it = d.carries.begin(); it != d.carries.end();) {
@@ -1562,7 +1619,7 @@ void Server::log_message(uint16_t to, Id pending_id, Msg kind, const Writer& bod
     d.message_of[pending_id.v] = seq;
     Paired pd = paired(to);
     pd.msgs_out = seq;
-    put_paired(pd);
+    put_paired(to, pd);
     if (Peer* p = peer_of(to)) write_reliable(p->out, p->epoch, seq, kind, body.buf().data(), body.size());
 }
 
@@ -1884,12 +1941,12 @@ void Server::refuse(Peer& p, Refusal why) {
     p.stage = Stage::Closed;
 }
 
-// The device on this connection is away from now on.
-void Server::mark_away(Id conn) {
-    Connection c = *w_.get<Connection>(conn);
+// Marks the device on this peer away.
+void Server::mark_away(Id device_element) {
+    Connection c = *w_.get<Connection>(device_element);
     c.connected = 0;
     c.last_seen_step = w_.step_number();
-    w_.set(conn, c);
+    w_.set(device_element, c);
 }
 
 // Devices connected when the node last stopped are away until they join again.
@@ -1908,8 +1965,8 @@ void Server::cleanup(Peer& p) {
     p.stage = Stage::Closed;
     p.link->close();
     if (!had_session || peer_of(p.device)) return;
-    if (s_.alive(p.conn)) {
-        mark_away(p.conn);
+    if (s_.alive(p.device_element)) {
+        mark_away(p.device_element);
         w_.collect(as(kNodeDevice));
     }
     std::vector<std::pair<Id, PendingRequest>> owned;
