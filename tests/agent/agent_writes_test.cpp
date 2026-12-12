@@ -34,7 +34,7 @@ using writes_test::FakeRate;
 using writes_test::Note;
 using writes_test::Ping;
 
-// The board's world and agent code's deferred world over the same store, as the main and the agent process hold them.
+// The board's world and agent code's deferred world over the same store, as the main and board processes hold them.
 struct Pair {
     std::unique_ptr<World> home = World::create(kNodeDevice, kTestReserve);
     World agent{&home->store()};
@@ -148,7 +148,7 @@ TEST_CASE("turn commands: a write to another device's element and an event go ou
     CHECK(heard == std::vector<int32_t>{7});
 }
 
-TEST_CASE("turn commands: nothing the agent process sends is trusted: ids it never reserved, wrong sizes, unknown kinds") {
+TEST_CASE("turn commands: nothing the board process sends is trusted: ids it never reserved, wrong sizes, unknown kinds") {
     Pair p;
     World& home = *p.home;
     Id kept = home.create(p.root);

@@ -1,4 +1,4 @@
-# Agent code: its process, Clang-REPL engine and main-process side; LLVM 18 found through DV_LLVM_CONFIG.
+# Agent code: its board process, Clang-REPL engine and main-process side; LLVM 18 found through DV_LLVM_CONFIG.
 if(NOT DV_LLVM_CONFIG)
   message(FATAL_ERROR "Agent code needs LLVM and Clang 18 (apt: llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev). "
                       "Set DV_LLVM_CONFIG, or configure with -DDV_BUILD_AGENT=OFF.")
@@ -12,10 +12,10 @@ if(NOT DV_LLVM_MAJOR STREQUAL "18")
 endif()
 set(DV_CLANG_RESOURCE_DIR "${DV_LLVM_LIBDIR}/clang/${DV_LLVM_MAJOR}")
 
-# Everything but Clang itself, shared by the node, the agent process and the tests.
-add_library(dv_agent STATIC
-  agent_process.cpp
-  agent_runtime.cpp
+# Everything but Clang itself, shared by the node, the board process and the tests.
+add_library(dv_board_process STATIC
+  board_process.cpp
+  board_process_runtime.cpp
   behaviors.cpp
   board_agent.cpp
   cli_server.cpp
@@ -34,14 +34,14 @@ add_library(dv_agent STATIC
   turns.cpp
   wire.cpp
 )
-target_include_directories(dv_agent PUBLIC ${PROJECT_SOURCE_DIR}/node)
-target_link_libraries(dv_agent PUBLIC dv_core ${CMAKE_DL_LIBS} PRIVATE dv_warnings)
-target_compile_definitions(dv_agent PRIVATE
+target_include_directories(dv_board_process PUBLIC ${PROJECT_SOURCE_DIR}/node)
+target_link_libraries(dv_board_process PUBLIC dv_core ${CMAKE_DL_LIBS} PRIVATE dv_warnings)
+target_compile_definitions(dv_board_process PRIVATE
   DV_CLANG_RESOURCE_DIR="${DV_CLANG_RESOURCE_DIR}"
   DV_CORE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/core/include"
   DV_NODE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/node")
 
-# Clang-REPL, loaded by the agent process only after it has mapped the world.
+# Clang-REPL, loaded by the board process only after it has mapped the world.
 add_library(dv_clang MODULE engine_clang.cpp)
 target_include_directories(dv_clang SYSTEM PRIVATE ${DV_LLVM_INCLUDE})
 target_include_directories(dv_clang PRIVATE ${PROJECT_SOURCE_DIR}/node ${PROJECT_SOURCE_DIR}/core/include)
@@ -49,13 +49,13 @@ target_link_libraries(dv_clang PRIVATE ${DV_LLVM_LIBDIR}/libclang-cpp.so ${DV_LL
 target_link_libraries(dv_clang PRIVATE dv_xxhash)
 set_target_properties(dv_clang PROPERTIES BUILD_RPATH ${DV_LLVM_LIBDIR} INSTALL_RPATH ${DV_LLVM_LIBDIR})
 
-# The board's agent process. Agent code links against the library inside it, so all of it is kept and exported.
-add_executable(davinci-agent agent_main.cpp)
-target_link_libraries(davinci-agent PRIVATE dv_agent dv_warnings)
-target_link_options(davinci-agent PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
-set_target_properties(davinci-agent PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(davinci-agent dv_clang)
+# The board process. Agent code links against the library inside it, so all of it is kept and exported.
+add_executable(davinci-board-process board_process_main.cpp)
+target_link_libraries(davinci-board-process PRIVATE dv_board_process dv_warnings)
+target_link_options(davinci-board-process PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
+set_target_properties(davinci-board-process PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(davinci-board-process dv_clang)
 
 # The Clang CLI, the harness's one tool.
 add_executable(davinci-clang clang_cli.cpp)
-target_link_libraries(davinci-clang PRIVATE dv_agent dv_warnings)
+target_link_libraries(davinci-clang PRIVATE dv_board_process dv_warnings)

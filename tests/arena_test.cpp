@@ -98,7 +98,7 @@ TEST_CASE("arena: shared memory is visible to another process at the same addres
     a->root = shared;
     pid_t pid = fork();
     if (pid == 0) {
-        // Drop the inherited mapping and attach from the descriptor, as the board's agent process does.
+        // Drop the inherited mapping and attach from the descriptor, as the board process does.
         munmap(addr, size_t(1) << 30);
         Arena* b = Arena::attach(fd, addr, size_t(1) << 30);
         auto* s = static_cast<uint64_t*>(b->root);

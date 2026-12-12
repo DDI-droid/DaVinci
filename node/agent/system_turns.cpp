@@ -47,7 +47,7 @@ uint64_t SystemTurns::behavior(const std::string& name) const {
     return it == systems_.end() ? 0 : it->second.behavior;
 }
 
-// While no agent process is attached, or the behavior crashed one, the board's step goes on without it.
+// While no board process is attached, or the behavior crashed one, the board's step goes on without it.
 void SystemTurns::run(const std::string& name) {
     uint64_t b = behavior(name);
     if (!b || !host_.attached() || host_.disabled(b)) return;
@@ -61,7 +61,7 @@ void SystemTurns::run(const std::string& name) {
 // What the system left is applied at its place in the step, then what went wrong, if anything, is told once.
 void SystemTurns::finish(const std::string& name, std::span<const std::byte> answer) {
     SystemOutcome out;
-    if (!decode(answer, out)) out.error = "the agent process answered its turn with something unreadable";
+    if (!decode(answer, out)) out.error = "the board process answered its turn with something unreadable";
     CommandsApplied applied = apply_commands(w_, out.commands);
     if (!applied.error.empty() && out.error.empty()) out.error = "its commands stopped at " + applied.error;
     auto it = systems_.find(name);

@@ -1,5 +1,5 @@
-// The agent process the tests start: a real one, plus calls that write the world, crash, sleep or answer big on demand.
-#include "test_agent.hpp"
+// The real board process the tests start, plus calls that write the world, crash, sleep or answer big on demand.
+#include "test_board_process.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -8,7 +8,7 @@
 #include <thread>
 #include <unistd.h>
 
-#include "agent/agent_process.hpp"
+#include "agent/board_process.hpp"
 #include "agent/commands.hpp"
 #include "davinci/bytes.hpp"
 
@@ -19,7 +19,7 @@ namespace {
 
 Answer echo(std::span<const std::byte> call) { return {agent_test::kEcho, {call.begin(), call.end()}}; }
 
-Answer write_counter(AgentRuntime& rt, std::span<const std::byte> call) {
+Answer write_counter(BoardProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     Id id = r.id();
     uint64_t value = r.u64();
@@ -27,13 +27,13 @@ Answer write_counter(AgentRuntime& rt, std::span<const std::byte> call) {
     return {agent_test::kWrite, {}};
 }
 
-Answer crash(AgentRuntime& rt, std::span<const std::byte> call) {
+Answer crash(BoardProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     rt.turns().set_running(r.u64());
     std::abort();
 }
 
-Answer sleep_then_answer(AgentRuntime& rt, std::span<const std::byte> call) {
+Answer sleep_then_answer(BoardProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     rt.turns().set_running(r.u64());
     std::this_thread::sleep_for(std::chrono::milliseconds(r.u32()));
@@ -63,7 +63,7 @@ Answer descriptors(std::span<const std::byte>) {
     return {agent_test::kDescriptors, {p, p + lines.size()}};
 }
 
-[[noreturn]] Answer endless_parts(AgentRuntime& rt, std::span<const std::byte> call) {
+[[noreturn]] Answer endless_parts(BoardProcessRuntime& rt, std::span<const std::byte> call) {
     Reader r(call.data(), call.size());
     size_t bytes = std::min<size_t>(r.u32(), rt.turns().capacity());
     uint32_t sleep_ms = r.u32();
@@ -74,7 +74,7 @@ Answer descriptors(std::span<const std::byte>) {
     }
 }
 
-[[noreturn]] Answer fault_and_hang(AgentRuntime& rt) {
+[[noreturn]] Answer fault_and_hang(BoardProcessRuntime& rt) {
     rt.turns().set_faulted(Faulted::Turn);
     for (;;) pause();
 }
@@ -89,7 +89,7 @@ Answer big(std::span<const std::byte> call) {
 } // namespace
 
 int main(int argc, char** argv) {
-    run_agent_process(argc, argv, [](AgentRuntime& rt) {
+    run_board_process(argc, argv, [](BoardProcessRuntime& rt) {
         rt.on(agent_test::kEcho, echo);
         rt.on(agent_test::kWrite, [&rt](auto call) { return write_counter(rt, call); });
         rt.on(agent_test::kCrash, [&rt](auto call) { return crash(rt, call); });

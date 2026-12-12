@@ -23,11 +23,11 @@ extern char** environ;
 
 namespace {
 
-// Hard caps on the agent process of every node a test starts.
+// Hard caps on the board process of every node a test starts.
 constexpr const char* kCompileMs = "10000";
 constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
 
-// davinci-node on a board directory with the real agent process, under a hard open-files limit if given.
+// davinci-node on a board directory with the real board process, under a hard open-files limit if given.
 struct Node {
     pid_t pid = 0;
     Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {},
@@ -36,8 +36,8 @@ struct Node {
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         posix_spawn_file_actions_adddup2(&fa, 1, 2);
-        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--agent", DV_AGENT_BIN, "--agent-compile-ms", compile_ms,
-                                          "--agent-memory-mb", kMemoryMb};
+        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--board-process", DV_BOARD_PROCESS_BIN,
+                                          "--board-process-compile-ms", compile_ms, "--board-process-memory-mb", kMemoryMb};
         args.insert(args.end(), extra.begin(), extra.end());
         // The shell sets both limits, then becomes the node, keeping its pid.
         if (!open_files.empty()) args.insert(args.begin(), {"/bin/sh", "-c", "ulimit -n " + open_files + " && exec \"$0\" \"$@\""});
@@ -81,7 +81,7 @@ Run clang(const std::string& board, const std::string& args, const std::string& 
     return r;
 }
 
-// Waits until the node's agent process has attached, as the harness would, by asking.
+// Waits until the board process has attached, as the harness would, by asking.
 bool attached(const std::string& board) {
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (std::chrono::steady_clock::now() < until) {
@@ -92,8 +92,8 @@ bool attached(const std::string& board) {
     return false;
 }
 
-// The agent process's pid, as --status gives it; 0 when it gives none.
-pid_t agent_pid(const std::string& board) {
+// The board process's pid, as --status gives it; 0 when it gives none.
+pid_t board_process_pid(const std::string& board) {
     std::string out = clang(board, "--status").output;
     size_t at = out.find(", pid ");
     return at == std::string::npos ? 0 : pid_t(std::atoi(out.c_str() + at + 6));
@@ -115,7 +115,7 @@ std::string read_file(const std::string& path) {
 
 } // namespace
 
-TEST_CASE("node: davinci-node runs the board's agent process; C++ sent through the CLI is saved with the board and loaded again") {
+TEST_CASE("node: davinci-node runs the board process; C++ sent through the CLI is saved with the board and loaded again") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     {
@@ -159,7 +159,7 @@ TEST_CASE("node: where the board's world cannot be placed, the board runs withou
     // The last 2 MB of the user range: whatever the address bits, the board's reserve cannot fit there.
     char past[32];
     std::snprintf(past, sizeof(past), "%#" PRIxPTR, dv::agent::user_address_end() - dv::agent::WorldPlace::kAlign);
-    Node node(board, log, kCompileMs, {"--agent-world-address", past});
+    Node node(board, log, kCompileMs, {"--board-process-world-address", past});
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (read_file(log).find("listening on") == std::string::npos && std::chrono::steady_clock::now() < until)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -167,33 +167,33 @@ TEST_CASE("node: where the board's world cannot be placed, the board runs withou
     REQUIRE_MESSAGE(said.find("listening on") != std::string::npos, said);
     CHECK(said.find("agent code is off") != std::string::npos);
     CHECK(said.find("user address range") != std::string::npos);
-    CHECK(said.find("--agent-world-address") != std::string::npos);
+    CHECK(said.find("--board-process-world-address") != std::string::npos);
     for (const char* args : {"", "--status"}) {
         Run refused = clang(board, args, "extern \"C\" int dv_nowhere() { return 1; }\n");
         CHECK(refused.code == 2);
         CHECK_MESSAGE(refused.output.find("cannot be placed") != std::string::npos, refused.output);
         CHECK_MESSAGE(refused.output.find("user address range") != std::string::npos, refused.output);
-        CHECK_MESSAGE(refused.output.find("--agent-world-address") != std::string::npos, refused.output);
+        CHECK_MESSAGE(refused.output.find("--board-process-world-address") != std::string::npos, refused.output);
     }
     int status = node.stop();
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
 }
 
-TEST_CASE("node: an agent process never outlives its node, even one killed without a chance to stop it") {
+TEST_CASE("node: a board process never outlives its node, even one killed without a chance to stop it") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log);
     REQUIRE_MESSAGE(attached(board), log);
-    pid_t agent = agent_pid(board);
-    REQUIRE(agent > 0);
-    CHECK_FALSE(ended(agent));
+    pid_t board_process = board_process_pid(board);
+    REQUIRE(board_process > 0);
+    CHECK_FALSE(ended(board_process));
     kill(node.pid, SIGKILL);
     waitpid(node.pid, nullptr, 0);
     node.pid = 0;
     auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!ended(agent) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK(ended(agent));
+    while (!ended(board_process) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(ended(board_process));
 }
 
 TEST_CASE("node: a hard limit on open files too low for 1024 Clang CLI clients serves fewer and logs why once") {

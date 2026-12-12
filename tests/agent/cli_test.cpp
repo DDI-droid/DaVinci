@@ -42,7 +42,7 @@ struct Node {
         REQUIRE(shared);
         board = board_world(*shared);
         HostSettings s;
-        s.program = DV_TEST_AGENT;
+        s.program = DV_TEST_BOARD_PROCESS;
         s.engine = DV_CLANG_ENGINE;
         s.turn_bytes = size_t(1) << 20;
         host = std::make_unique<Host>(*shared, s);
@@ -162,7 +162,7 @@ TEST_CASE("Clang CLI: --retire starts a fresh session with the same snippets and
     CHECK_FALSE(n.host->retiring());
 }
 
-TEST_CASE("Clang CLI: --status tells the harness what happened to the agent process since it last looked") {
+TEST_CASE("Clang CLI: --status tells the harness what happened to the board process since it last looked") {
     Node n;
     REQUIRE(exit_code(n.clang("", "extern \"C\" int dv_seen() { return 1; }\n")) == 0);
     kill(n.host->pid(), SIGKILL);
@@ -175,7 +175,7 @@ TEST_CASE("Clang CLI: --status tells the harness what happened to the agent proc
     CHECK_MESSAGE(exit_code(r) == 0, r.output);
     CHECK(r.output.find("session: 1 snippets") != std::string::npos);
     CHECK(r.output.find(" MB resident") != std::string::npos);
-    CHECK(r.output.find("notice: the agent process killed by signal 9") != std::string::npos);
+    CHECK(r.output.find("notice: the board process killed by signal 9") != std::string::npos);
     Run again = n.clang("--status");
     CHECK(again.output.find("notice:") == std::string::npos);
 }

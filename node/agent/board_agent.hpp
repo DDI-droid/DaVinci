@@ -10,10 +10,10 @@
 
 namespace dv::agent {
 
-// A board's agent code on the node: its process, session, systems, observers and the Clang CLI's socket.
+// A board's agent code on the node: its board process, session, systems, observers and the Clang CLI's socket.
 class BoardAgent {
 public:
-    // Starts the agent process with the board's saved session; null with the reason when the CLI socket fails.
+    // Starts the board process with the board's saved session; null with the reason when the CLI socket fails.
     static std::unique_ptr<BoardAgent> open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                             std::string* error);
     // Once a step, before the step runs.

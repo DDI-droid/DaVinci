@@ -5,7 +5,7 @@
 
 #include "agent/commands.hpp"
 #include "agent/host.hpp"
-#include "test_agent.hpp"
+#include "test_board_process.hpp"
 #include "test_support.hpp"
 
 using namespace dv;
@@ -90,7 +90,7 @@ TEST_CASE("commands: a turn's commands larger than its message reach the main pr
     auto shared = SharedWorld::create(0, test_place(), nullptr);
     REQUIRE(shared);
     HostSettings s;
-    s.program = DV_TEST_AGENT;
+    s.program = DV_TEST_BOARD_PROCESS;
     s.engine = DV_CLANG_ENGINE;
     s.turn_bytes = size_t(1) << 20;
     Host host(*shared, s);

@@ -1,10 +1,10 @@
-# Agent code: the agent process the tests start, and the tests.
-add_executable(dv_test_agent test_agent.cpp)
-target_link_libraries(dv_test_agent PRIVATE dv_agent dv_warnings)
-target_link_options(dv_test_agent PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
-set_target_properties(dv_test_agent PROPERTIES ENABLE_EXPORTS ON)
+# Agent code: the board process the tests start, and the tests.
+add_executable(dv_test_board_process test_board_process.cpp)
+target_link_libraries(dv_test_board_process PRIVATE dv_board_process dv_warnings)
+target_link_options(dv_test_board_process PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
+set_target_properties(dv_test_board_process PROPERTIES ENABLE_EXPORTS ON)
 
-add_executable(dv_agent_tests
+add_executable(dv_board_process_tests
   main.cpp
   agent_writes_test.cpp
   cli_test.cpp
@@ -18,10 +18,10 @@ add_executable(dv_agent_tests
   systems_test.cpp
   turns_test.cpp
 )
-target_link_libraries(dv_agent_tests PRIVATE dv_agent dv_doctest dv_warnings)
-target_include_directories(dv_agent_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
-target_compile_definitions(dv_agent_tests PRIVATE DV_TEST_AGENT="$<TARGET_FILE:dv_test_agent>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>"
+target_link_libraries(dv_board_process_tests PRIVATE dv_board_process dv_doctest dv_warnings)
+target_include_directories(dv_board_process_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+target_compile_definitions(dv_board_process_tests PRIVATE DV_TEST_BOARD_PROCESS="$<TARGET_FILE:dv_test_board_process>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>"
                                                   DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"
-                                                  DV_AGENT_BIN="$<TARGET_FILE:davinci-agent>")
-add_dependencies(dv_agent_tests dv_test_agent dv_clang davinci-clang davinci-node davinci-agent)
-add_test(NAME dv_agent_tests COMMAND dv_agent_tests)
+                                                  DV_BOARD_PROCESS_BIN="$<TARGET_FILE:davinci-board-process>")
+add_dependencies(dv_board_process_tests dv_test_board_process dv_clang davinci-clang davinci-node davinci-board-process)
+add_test(NAME dv_board_process_tests COMMAND dv_board_process_tests)

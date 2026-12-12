@@ -1,11 +1,11 @@
-name: agent-bench
+name: board-process-bench
 
-# The step handoff between the main process and a board's agent process, on runners only: Linux x86 and arm64.
+# The step handoff between the main process and a board process, on runners only: Linux x86 and arm64.
 on:
   workflow_dispatch: {}
   push:
     branches: [main]
-    paths: ['node/agent/**', 'bench/agent/**', '.github/workflows/agent-bench.yml']
+    paths: ['node/agent/**', 'bench/agent/**', '.github/workflows/board-process-bench.yml']
 
 jobs:
   handoff:
@@ -31,12 +31,12 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
       - name: Build
-        run: cmake --build build --target bench_agent_handoff
-      - name: Step handoff
+        run: cmake --build build --target bench_board_process_handoff
+      - name: Board process handoff
         run: |
           set -o pipefail
-          ./build/bench/bench_agent_handoff --engine build/node/agent/libdv_clang.so | tee handoff-${{ matrix.os }}.txt
+          ./build/bench/bench_board_process_handoff --engine build/node/agent/libdv_clang.so | tee board-process-handoff-${{ matrix.os }}.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: handoff-${{ matrix.os }}
-          path: 'handoff-*.txt'
+          name: board-process-handoff-${{ matrix.os }}
+          path: 'board-process-handoff-*.txt'

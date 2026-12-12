@@ -8,7 +8,7 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 - Each named agent system is one ordered board turn; an observer round with agent observers is another turn.
 - The board saves ordered Clang-REPL snippets in a hidden, unsynced session payload and recompiles them on load.
 - Once-actions run on the next turn and do not repeat after a session reload.
-- Q13: confirm the node-configured turn deadline that kills an overdue agent process.
+- Q13: confirm the node-configured turn deadline that kills an overdue board process.
 
 **D-A renderer design**
 - Decision 2 (maker selection): choose explicit slots, a unique matching default plus slots (recommended), or all matches.
@@ -46,7 +46,7 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 | M5 Board streaming / M8 node-rendered elements | Not started; cell streaming and surfaces to the iPad are still ahead. |
 | M6 Renderer | GPU scene is on main; R3 and P5 are the remaining decisions above. |
 | Input and devices | I3, D1a and D1b are merged. D1c (PR #24) is merged: Viewer removed, views and screens moved, and the iPad owns its screen part. I4 (sources and bindings, the pipe) is next; then I2 (node Linux devices from InputDevice elements). |
-| M9 Agent code | Implementation is on main: one process per board, Clang-REPL, CLI and crash restart. Process groups are deferred. |
+| M9 Agent code | Implementation is on main: one board process per board, Clang-REPL, CLI and crash restart. Process groups are deferred. |
 | M10 DaVinciProcess | Supervisor, compositor and runtime gamepad hotplug are on main; the Vulkan hook remains off main on `vkhook`. |
 | iPad app | I1 done; I2 (Metal), I3 (input) and I4 (sync client) are partly done; I5 (stream surfaces) and I6 (agent code on iPad) are not started. |
 | M11 Python connector | Not started. |
@@ -61,7 +61,7 @@ Since the last status (`0d47b86`), main also gained PRs #11 and #17 (one-line co
 - **Moves.** Only agent code on the node changes ownership; nothing moves automatically and an iPad never takes ownership. The default move waits for the old owner's last changes, up to the wait named by the move (30 seconds by default); code may switch immediately. If the wait expires or the old owner is unreachable, the move completes from the node's last acknowledged copy and the requester receives a `HandoverMissed` warning.
 - **Input.** `InputDevice` is a node-owned element under a DaVinciProcess element, with the HID report descriptor and vendor/product ids; `hid::gamepad` is the builder. A source reaches a target only through a binding, which is the pipe delivering `Input` events. Readers decide what the events mean. Agent code sets up the target, binding and reader together; agent code itself is not in the input path. Pencil and touch keep their fast path; other sources use HID. When a board opens, only Pencil and touch are bound (to what is under the pointer). Mouse, keyboard and controllers are unbound until agent code binds them; an unbound source goes nowhere without an error. There are no built-in device kinds.
 - **Devices, parts and views (principle 12).** PR #24 removed Viewer and moved views and screens into their own elements; the iPad owns its screen part. Devices connect directly to the node in a star. Each input/output part and view is its own element, and each screen has a screen-to-view component; the built-in iPad screen is bound to that iPad's view. External screens, keyboards and controllers connect to the node; no output is attached to an iPad, and the node draws external screens. Multiple screens may share one view.
-- **Crash isolation (R1).** Keep one agent process per board. PR #20 was closed by your choice; process groups are deferred. A crash restarts the board's agent process and disables the behavior that was running. Structural changes are applied from the turn's command batch at turn end, so structure is not half changed; component values already written in place remain written after a crash. PR #20's branch is kept for a later revisit.
+- **Crash isolation (R1).** Keep one board process per board. PR #20 was closed by your choice; process groups are deferred. A crash restarts the board process and disables the behavior that was running. Structural changes are applied from the turn's command batch at turn end, so structure is not half changed; component values already written in place remain written after a crash. PR #20's branch is kept for a later revisit.
 - **Compatibility.** The v1 app has never been used, and there are no saved boards or old protocol versions in use. Change formats and protocols freely; do not add migrations, converters or legacy cleanup paths.
 
 The node's CI workflow runs on every branch push. No builds, tests or measurements are run on this laptop.

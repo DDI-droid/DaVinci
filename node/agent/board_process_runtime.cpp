@@ -1,4 +1,4 @@
-#include "agent/agent_runtime.hpp"
+#include "agent/board_process_runtime.hpp"
 
 #include <poll.h>
 #include <signal.h>
@@ -67,7 +67,7 @@ void watch_parent(pid_t parent) {
 
 } // namespace
 
-void AgentRuntime::as_thread(Faulted role) {
+void BoardProcessRuntime::as_thread(Faulted role) {
     t_role = role;
     fault_stack();
 }
@@ -75,14 +75,14 @@ void AgentRuntime::as_thread(Faulted role) {
 void quit(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    std::fputs("davinci-agent: ", stderr);
+    std::fputs("davinci-board-process: ", stderr);
     std::vfprintf(stderr, fmt, ap);
     std::fputc('\n', stderr);
     va_end(ap);
     std::_Exit(1);
 }
 
-AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc, argv)) {
+BoardProcessRuntime::BoardProcessRuntime(int argc, char** argv) : args_(parse_board_process_args(argc, argv)) {
     if (!args_.error.empty()) quit("%s", args_.error.c_str());
     std::string error;
     shared_ = SharedWorld::map(kWorldFd, args_.place, &error);
@@ -90,7 +90,7 @@ AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc,
     world_ = shared_->make_world();
     commands_ = std::make_unique<TurnCommands>(*world_);
     watch_parent(args_.parent);
-    // A crash in agent code is an expected event; a core dump of a process holding Clang delays its restart by seconds.
+    // A crash in agent code is expected; a core dump of the board process holding Clang delays restart by seconds.
     if (!args_.core_dumps) prctl(PR_SET_DUMPABLE, 0);
     // Set before Clang loads, so a compile that runs away with memory fails here, not in the node.
     if (args_.memory_limit) {
@@ -103,7 +103,7 @@ AgentRuntime::AgentRuntime(int argc, char** argv) : args_(parse_agent_args(argc,
     as_thread(Faulted::Turn);
 }
 
-bool AgentRuntime::send(uint32_t kind, std::span<const std::byte> body) {
+bool BoardProcessRuntime::send(uint32_t kind, std::span<const std::byte> body) {
     std::lock_guard lock(send_mu_);
     return send_frame(kControlFd, kind, body);
 }
@@ -117,7 +117,7 @@ uint64_t resident_bytes() {
     return got == 2 ? uint64_t(resident) * uint64_t(sysconf(_SC_PAGESIZE)) : 0;
 }
 
-void AgentRuntime::serve() {
+void BoardProcessRuntime::serve() {
     std::vector<std::byte> call;
     uint64_t measured = 0;
     for (;;) {
@@ -137,7 +137,7 @@ void AgentRuntime::serve() {
 }
 
 // An answer bigger than one message goes in parts, each fetched by the main process with kContinueCall.
-void AgentRuntime::reply(const Answer& a) {
+void BoardProcessRuntime::reply(const Answer& a) {
     size_t at = 0;
     for (;;) {
         size_t n = std::min(a.bytes.size() - at, turns_->capacity());

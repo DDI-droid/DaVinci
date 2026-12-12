@@ -29,9 +29,9 @@ BoardAgent::BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings set
     host_.on_loaded = [this](const LoadResult& r) {
         systems_.loaded(r.registered.systems);
         observers_.loaded(r.registered.observers);
-        std::fprintf(stderr, "agent process attached: %u snippets loaded, %u failed\n%s", r.loaded, r.failed, r.diagnostics.c_str());
+        std::fprintf(stderr, "board process attached: %u snippets loaded, %u failed\n%s", r.loaded, r.failed, r.diagnostics.c_str());
     };
-    host_.on_crash = [](const Crash& c) { std::fprintf(stderr, "agent process %s\n", c.what.c_str()); };
+    host_.on_crash = [](const Crash& c) { std::fprintf(stderr, "board process %s\n", c.what.c_str()); };
 }
 
 std::unique_ptr<BoardAgent> BoardAgent::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,

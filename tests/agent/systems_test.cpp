@@ -80,7 +80,7 @@ TEST_CASE("agent system: a later snippet's code for the same name takes over at 
     for (size_t i = 0; i < 3; ++i) CHECK(after[i] == b.before[i] + 10);
 }
 
-TEST_CASE("agent system: one that crashes the agent process is disabled; the others come back with the fresh process") {
+TEST_CASE("agent system: one that crashes the board process is disabled; the others come back with the fresh process") {
     AgentBoard b;
     REQUIRE(b.attach());
     REQUIRE(b.compile(system_snippet("steady", b.counted, "r->hz += 1;")).ok);

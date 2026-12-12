@@ -131,8 +131,8 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
     DV_CHECK(bytes <= capacity_, "turns: a %zu-byte call does not fit %zu bytes", bytes, capacity_);
     b_->kind = kind;
     b_->bytes = bytes;
-    uint32_t n = b_->to_agent.seq.load(std::memory_order_relaxed) + 1;
-    raise_signal(b_->to_agent, n);
+    uint32_t n = b_->to_board_process.seq.load(std::memory_order_relaxed) + 1;
+    raise_signal(b_->to_board_process, n);
     bool answered = spin_for(b_->to_main, n, wait_.spin_ns);
     bool gone = false;
     if (!answered) {
@@ -143,7 +143,7 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
         answered = sleep_for(b_->to_main, n, wait_.check_ns, &carry_on);
     }
     if (!answered) return gone ? Waited::Gone : Waited::Overdue;
-    // Read once, then checked: the agent may write these at any time.
+    // Read once, then checked: the board process may write these at any time.
     answer_kind_ = b_->kind;
     uint64_t got = b_->bytes;
     uint32_t continues = b_->continues;
@@ -157,7 +157,7 @@ std::span<const std::byte> Turns::answer() const { return {b_->data(), answer_by
 
 uint32_t Turns::next() {
     uint32_t n = seen_ + 1;
-    if (!spin_for(b_->to_agent, n, wait_.spin_ns)) sleep_for(b_->to_agent, n, 0, nullptr);
+    if (!spin_for(b_->to_board_process, n, wait_.spin_ns)) sleep_for(b_->to_board_process, n, 0, nullptr);
     seen_ = n;
     return b_->kind;
 }

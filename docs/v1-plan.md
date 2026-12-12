@@ -153,7 +153,7 @@ Decided 2026-12-08 and written into the doc:
   board element (root); SyncRules' drop-all is superseded by the Access-based stale handling (Writes and events).
 - Doc consistency audit of rev 196 (scratchpad/review/doc-consistency.md, 47 findings), wording-only fixes applied
   in doc rev 197-288: rows 22 and 24 limited to agent-made or opened elements; reshaping converted per owner
-  (row 15, step 5); a node-rendered game has no live sync; one name, "the board's agent process", with the
+  (row 15, step 5); a node-rendered game has no live sync; one name, "the board process", with the
   harness outside sending C++ through the Clang CLI (Q13, tables); the authority number rises only when the owner
   changes; Q7 settled in rows 22 and 25; "only visible correction while a touch lasts", apart from prediction's
   smoothed resets; Open questions point to what is still open and Deferred; "hold" kept for interactions only
@@ -198,7 +198,7 @@ Decided 2026-12-08 and written into the doc:
      revert exactly them; the "undoable change" overclaim is removed. (Doc: Interactions.)
   9. Scenario 4: the button mapping is data the input path applies and agent code sets; input to apps never runs
      through agent code. (Doc: scenario 4.)
-  Also: "Moving to another parent" renamed "Reparenting"; Q13 and row 18 say "the board's agent process".
+  Also: "Moving to another parent" renamed "Reparenting"; Q13 and row 18 say "the board process".
 - Open decisions, all approved by the user 2026-12-09 (doc rev 334-357; each checked by the coordinator as proven
   in production or the most flexible general option):
   - Rendering, draw order: Placement gains an order key, a fractional index within the layer with ties broken by
@@ -226,7 +226,7 @@ Decided 2026-12-08 and written into the doc:
     build can read is drawn as stored, the owner lays out again only what it can't read; a direction setting
     (Auto, LTR, RTL) and Start/End alignment (CSS, Flutter, Android); layouts pushed as render data.
   - Also applied from scratchpad/doc-pending-edits.md (all entries now marked APPLIED or NO DOC CHANGE): the M9
-    agent's built behaviour (agent process started by fork+exec and mapping the world first, kernel address
+    agent's built behaviour (board process started by fork+exec and mapping the world first, kernel address
     range check, links per snippet, session takeover at a board step, turn watching), the M7 input agent's
     (dynamic AABB tree, actions placed after intercept, merging only hover/mouse/axis positions, refusal events
     local), the DaVinciProcess supervision text, and the text agent's glyph runs and older-layout sentences.
@@ -407,7 +407,7 @@ Decided 2026-12-08 and written into the doc:
     renames; conversion one version at a time; automatic conversion only when nothing is lost (widening);
     writes in an older layout keep current values for missing fields; namespaced type names.
   - Store (The world, store paragraph): no unmarked write path; tables grow without copying whole columns; the
-    agent process maps the store first or starts by fork; arm64 address bits checked at start. (Sparse
+    board process maps the store first or starts by fork; arm64 address bits checked at start. (Sparse
     membership keyed by slot goes with the ids decision.)
   - Text (Rendering): runs by script and direction, bidi and UAX #14 line breaking before M6's Noto work; a
     layout version; glyphs drawn by DaVinci's renderer on both devices; COLRv1 colour emoji.
@@ -558,7 +558,7 @@ Review of 87559b2 (24 findings) traced to three missing general mechanisms; buil
 Patchwork audit of 87559b2: no instance-specific code in the framework. Its findings, as general mechanisms
 (2026-12-08: the request, owner-decides and "gone" items are superseded by Writes and events; policies in the
 world and "viewer joined" as an event are deferred to the next version, see Decided):
-- Policies live in the world, where agent code (a separate process) can reach them: request decisions and
+- Policies live in the world, where the board process running agent code can reach them: request decisions and
   "viewer joined" as world events or observers with library defaults; sync timing, payload grace and save
   settings (snapshot frequency, retention, fsync) as root components, read from the root, never by scanning.
 - Node-owned takes go through the same owner-decides hook as everything else.
@@ -646,12 +646,12 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Text: fallback between fonts, Noto fonts for scripts Inter lacks, colour emoji. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
-- [ ] **M9 Agent code.** The world in shared memory; one agent process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
+- [ ] **M9 Agent code.** The world in shared memory; one board process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
   - Systems of agent code (provisional decision 2): a snippet's top level registers one with `dv::agent::system(name, fn)`;
     it is kept only if the snippet compiled. Its behavior is its name in its snippet's text, the same in every process
-    that loads the session. On the node each is a system of the board's world whose run is one turn of the agent
+    that loads the session. On the node each is a system of the board's world whose run is one turn of the board
     process, at its place in the order; a later snippet's code for the same name takes over at the next turn, and a
-    session that loads sets exactly the systems the node runs. Skipped while no agent process is attached or its
+    session that loads sets exactly the systems the node runs. Skipped while no board process is attached or its
     behavior is disabled; one that throws is told to the harness once.
   - Agent code's world is deferred (provisional decision 1, on the core's deferred mode): it reads and writes the values
     of components elements already carry in place; creates, deletes, adds, removes, reparenting, copies, types new to the
@@ -660,23 +660,23 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     routed to their owners. New elements have their ids at once, reserved from the board's counter. A struct agent
     code defines is a component laid out by the compiler (the core's compiled-layout lookup, keyed by its C++ name),
     registered the first time agent code uses it, with its source; the board's own types keep their layouts. The
-    main process trusts nothing it is sent: ids the agent process never reserved, wrong sizes and unsound layouts are
+    main process trusts nothing it is sent: ids the board process never reserved, wrong sizes and unsound layouts are
     refused.
   - Observers of agent code (binding events): a snippet's top level registers one with `dv::agent::on<E>(name, fn)`,
     kept only if the snippet compiled; its event type is described from the compiler once the snippet compiled and
     registered on the board as agent code's types are. On the node, the board's world observes each such type, and
-    what one round of the board's observers heard goes to the agent process as one turn at the round's end (the
+    what one round of the board's observers heard goes to the board process as one turn at the round's end (the
     core's on_observer_round), so what the observers change or send is heard in the next round of the same step. Each
     observer runs named as running, so a crash disables it, with event_step() the step the event was sent at; one
     that throws is told once. Notices such as WriteDropped are ordinary events to it.
-  - The agent process ends with the main process through a pidfd on it, watched by its own thread, so which node thread
+  - The board process ends with the main process through a pidfd on it, watched by its own thread, so which node thread
     started it no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request
     at a time. The node raises its soft limit on open files to the hard limit at start, as Redis does, and serves fewer
     clients, logging why, where the limit cannot hold them beside the node's own 256.
   - World address decided by the user: where the board's world cannot be placed (outside the user address range, or
     already held), the node opens the board without agent code, logs it, and answers every Clang CLI client with the
-    cause and `--agent-world-address`.
+    cause and `--board-process-world-address`.
   - Known limit (review L8): each snippet nests in the last one's namespace, so lookups and mangled names grow with the
     session, and a retire replays every snippet at the same depth. Flattening needs to know which earlier names a
     snippet hides; it waits for the reshape work, which recompiles dependents anyway.

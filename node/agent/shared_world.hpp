@@ -7,7 +7,7 @@
 
 namespace dv::agent {
 
-// Where a board's world is mapped: the same address in the main process and in the board's agent process.
+// Where a board's world is mapped: the same address in the main process and in the board process.
 struct WorldPlace {
     // Above the executable and its heap, far below the libraries and stack the kernel places top down.
     static constexpr uintptr_t kDefaultAddress = uintptr_t(0x200000000000);
@@ -23,7 +23,7 @@ uintptr_t user_address_end();
 // Why the place cannot be mapped (address bits, or something already there); empty when it can.
 std::string check_place(const WorldPlace& p);
 
-// A board's world on a shared arena: created by the main process, mapped again by the board's agent process.
+// A board's world on a shared arena: created by the main process, mapped again by the board process.
 class SharedWorld {
 public:
     // Null, with the reason in `error`, when the place does not fit this machine.

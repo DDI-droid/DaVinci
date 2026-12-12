@@ -19,7 +19,7 @@
 #include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/lib/board.hpp"
-#include "test_agent.hpp"
+#include "test_board_process.hpp"
 #include "test_support.hpp"
 
 using namespace dv;
@@ -44,7 +44,7 @@ bool told(Host& h, const std::string& what) {
     return false;
 }
 
-// A board with one element carrying a counter, and its agent process.
+// A board with one element carrying a counter, and its board process.
 struct Board {
     std::unique_ptr<SharedWorld> shared;
     std::unique_ptr<World> board;
@@ -142,7 +142,7 @@ TEST_CASE("board agent: a saved session it cannot read is never saved over, and 
     CHECK(holders == 1);
 }
 
-TEST_CASE("agent process: memory past the cap fails the snippet that asked for it, and the session goes on" * doctest::skip(kSanitized)) {
+TEST_CASE("board process: memory past the cap fails the snippet that asked for it, and the session goes on" * doctest::skip(kSanitized)) {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -154,7 +154,7 @@ TEST_CASE("agent process: memory past the cap fails the snippet that asked for i
     CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_huge", 5)});
 }
 
-TEST_CASE("agent process: it says how much memory it holds, which the main process cannot read from /proc") {
+TEST_CASE("board process: it says how much memory it holds, which the main process cannot read from /proc") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -163,10 +163,10 @@ TEST_CASE("agent process: it says how much memory it holds, which the main proce
     CHECK(b.host->look().resident > uint64_t(1) << 20);
 }
 
-TEST_CASE("agent process: the board runs while it loads, and turns start once it attaches") {
+TEST_CASE("board process: the board runs while it loads, and turns start once it attaches") {
     Board b;
     b.host->start();
-    CHECK(b.host->state() == AgentState::Starting);
+    CHECK(b.host->state() == BoardProcessState::Starting);
     for (int i = 0; i < 3; ++i) b.world().step();
     REQUIRE(b.attach());
     CHECK(b.host->starts() == 1);
@@ -179,7 +179,7 @@ TEST_CASE("agent process: the board runs while it loads, and turns start once it
     CHECK(std::memcmp(b.host->answer().data(), hello.buf().data(), 4) == 0);
 }
 
-TEST_CASE("agent process: what it writes during a turn is in the board's world, marked changed") {
+TEST_CASE("board process: what it writes during a turn is in the board's world, marked changed") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -190,7 +190,7 @@ TEST_CASE("agent process: what it writes during a turn is in the board's world, 
     CHECK(marked);
 }
 
-TEST_CASE("agent process: a crash during a turn returns at once, names the behavior, and the agent comes back") {
+TEST_CASE("board process: a crash during a turn returns at once, names the behavior, and the board process comes back") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -223,7 +223,7 @@ TEST_CASE("agent process: a crash during a turn returns at once, names the behav
     CHECK(b.world().get<agent_test::Counter>(b.element)->value == 6);
 }
 
-TEST_CASE("agent process: an answer bigger than a turn's message arrives whole, in parts") {
+TEST_CASE("board process: an answer bigger than a turn's message arrives whole, in parts") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -244,7 +244,7 @@ TEST_CASE("agent process: an answer bigger than a turn's message arrives whole, 
     CHECK(b.host->answer().size() == 4);
 }
 
-TEST_CASE("agent process: a turn past its deadline ends the process, disables what ran, and the board goes on") {
+TEST_CASE("board process: a turn past its deadline ends the process, disables what ran, and the board goes on") {
     HostSettings s = test_settings();
     s.wait.deadline_ns = 300'000'000;
     Board b(s);
@@ -266,7 +266,7 @@ TEST_CASE("agent process: a turn past its deadline ends the process, disables wh
     CHECK(b.world().get<agent_test::Counter>(b.element)->value == 3);
 }
 
-TEST_CASE("agent process: a snippet that kills the process while loading leaves the session, so the next start loads") {
+TEST_CASE("board process: a snippet that kills the process while loading leaves the session, so the next start loads") {
     Board b;
     std::string fatal = "#include <cstdlib>\nint crash_on_load = (std::abort(), 0);\n";
     b.host->set_session({{extern_c("dv_load_one", 1), fatal, extern_c("dv_load_two", 2)}, {}});
@@ -285,7 +285,7 @@ TEST_CASE("agent process: a snippet that kills the process while loading leaves 
     CHECK(told);
 }
 
-TEST_CASE("agent process: a crash between turns is noticed by the step's poll") {
+TEST_CASE("board process: a crash between turns is noticed by the step's poll") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -297,7 +297,7 @@ TEST_CASE("agent process: a crash between turns is noticed by the step's poll") 
     CHECK(b.host->starts() == 2);
 }
 
-TEST_CASE("agent process: crashes in a row back off before the next start") {
+TEST_CASE("board process: crashes in a row back off before the next start") {
     HostSettings s = test_settings();
     s.restart.again = std::chrono::milliseconds(400);
     Board b(s);
@@ -313,7 +313,7 @@ TEST_CASE("agent process: crashes in a row back off before the next start") {
     REQUIRE(b.attach());
 }
 
-TEST_CASE("agent process: the session's snippets are compiled before it attaches, every time it starts") {
+TEST_CASE("board process: the session's snippets are compiled before it attaches, every time it starts") {
     Board b;
     b.host->set_session({{extern_c("dv_loaded_one", 1), extern_c("dv_loaded_two", 2)}, {}});
     b.host->start();
@@ -327,7 +327,7 @@ TEST_CASE("agent process: the session's snippets are compiled before it attaches
     CHECK(b.loads[1].loaded == 2);
 }
 
-TEST_CASE("agent process: a snippet that fails to load again is named in the notices the harness reads") {
+TEST_CASE("board process: a snippet that fails to load again is named in the notices the harness reads") {
     Board b;
     b.host->set_session({{"int loads_no_more = no_such_name;\n"}, {}});
     b.host->start();
@@ -336,7 +336,7 @@ TEST_CASE("agent process: a snippet that fails to load again is named in the not
     CHECK(told(*b.host, "no_such_name"));
 }
 
-TEST_CASE("agent process: a failed snippet is undone entirely, its #include lines included") {
+TEST_CASE("board process: a failed snippet is undone entirely, its #include lines included") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -349,7 +349,7 @@ TEST_CASE("agent process: a failed snippet is undone entirely, its #include line
     CHECK(b.host->starts() >= 2);
 }
 
-TEST_CASE("agent process: what compiles joins the session; an error reports Clang's message and the session goes on") {
+TEST_CASE("board process: what compiles joins the session; an error reports Clang's message and the session goes on") {
     Board b;
     b.host->start();
     CompileResult bad = b.compile("int broken = no_such_name;\n");
@@ -368,7 +368,7 @@ TEST_CASE("agent process: what compiles joins the session; an error reports Clan
     CHECK(b.loads.back().failed == 0);
 }
 
-TEST_CASE("agent process: a failed snippet renews the session, so what was sent after it still sees earlier definitions") {
+TEST_CASE("board process: a failed snippet renews the session, so what was sent after it still sees earlier definitions") {
     Board b;
     b.host->start();
     REQUIRE(b.compile("int seen_before = 5;\n").ok);
@@ -384,11 +384,11 @@ TEST_CASE("agent process: a failed snippet renews the session, so what was sent 
     CHECK(b.host->session().snippets.size() == 2);
 }
 
-TEST_CASE("agent process: a damaged session whose fresh process cannot load it is replaced the way a crashed one is") {
+TEST_CASE("board process: a damaged session whose fresh process cannot load it is replaced the way a crashed one is") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
-    std::string flag = "/tmp/dv-agent-reload-trap-" + std::to_string(getpid());
+    std::string flag = "/tmp/dv-board-process-reload-trap-" + std::to_string(getpid());
     std::remove(flag.c_str());
     // Runs once fine; a fresh process loading it after the flag exists traps.
     std::string trap = "#include <cstdio>\nint reload_trap = [] { if (std::FILE* f = std::fopen(\"" + flag +
@@ -410,7 +410,7 @@ TEST_CASE("agent process: a damaged session whose fresh process cannot load it i
     CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_replaced", 4)});
 }
 
-TEST_CASE("agent process: a snippet that kills the process fails, stays out of the session, and the next one compiles") {
+TEST_CASE("board process: a snippet that kills the process fails, stays out of the session, and the next one compiles") {
     Board b;
     b.host->start();
     REQUIRE(b.compile(extern_c("dv_before_crash", 1)).ok);
@@ -423,7 +423,7 @@ TEST_CASE("agent process: a snippet that kills the process fails, stays out of t
     CHECK(b.host->session().snippets.size() == 2);
 }
 
-TEST_CASE("agent process: retiring loads a fresh process beside the running one, which takes over at a step boundary") {
+TEST_CASE("board process: retiring loads a fresh process beside the running one, which takes over at a step boundary") {
     Board b;
     b.host->start();
     REQUIRE(b.compile(extern_c("dv_kept_one", 1)).ok);
@@ -454,7 +454,7 @@ TEST_CASE("agent process: retiring loads a fresh process beside the running one,
     CHECK(b.world().get<agent_test::Counter>(b.element)->value == 12);
 }
 
-TEST_CASE("agent process: C++ sent while no agent process runs waits for the next one") {
+TEST_CASE("board process: C++ sent while no board process runs waits for the next one") {
     HostSettings s = test_settings();
     s.restart.again = std::chrono::milliseconds(300);
     Board b(s);
@@ -463,13 +463,13 @@ TEST_CASE("agent process: C++ sent while no agent process runs waits for the nex
     kill(b.host->pid(), SIGKILL);
     REQUIRE(b.step_until([&] { return b.host->starts() == 2; }));
     kill(b.host->pid(), SIGKILL);
-    REQUIRE(b.step_until([&] { return b.host->state() == AgentState::Waiting; }));
+    REQUIRE(b.step_until([&] { return b.host->state() == BoardProcessState::Waiting; }));
     CompileResult r = b.compile(extern_c("dv_while_away", 4));
     CHECK(r.ok);
     CHECK(b.host->starts() == 3);
 }
 
-TEST_CASE("agent process: inherits only the world, the turn block and its control socket, nothing else the node has open") {
+TEST_CASE("board process: inherits only the world, the turn block and its control socket, nothing else the node has open") {
     // Like the node's iPad listener and a pipe, opened without close-on-exec.
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(listener >= 0);
@@ -480,7 +480,7 @@ TEST_CASE("agent process: inherits only the world, the turn block and its contro
     REQUIRE(listen(listener, 1) == 0);
     int pipe_fds[2];
     REQUIRE(pipe(pipe_fds) == 0);
-    // Above the descriptors an agent process is handed, which the spawn would overwrite anyway.
+    // Above the descriptors a board process is handed, which the spawn would overwrite anyway.
     auto high = [](int fd) {
         int moved = fcntl(fd, F_DUPFD, kHighFd);
         close(fd);
@@ -507,7 +507,7 @@ TEST_CASE("agent process: inherits only the world, the turn block and its contro
     close(pipe_fds[1]);
 }
 
-TEST_CASE("agent process: a crash on the compile thread during a turn fails that snippet and disables no behavior") {
+TEST_CASE("board process: a crash on the compile thread during a turn fails that snippet and disables no behavior") {
     HostSettings s = test_settings();
     s.wait.deadline_ns = 60'000'000'000;
     Board b(s);
@@ -528,7 +528,7 @@ TEST_CASE("agent process: a crash on the compile thread during a turn fails that
     CHECK(b.host->session().snippets.empty());
 }
 
-TEST_CASE("agent process: a kill from outside blames nothing: no behavior disabled, no snippet dropped") {
+TEST_CASE("board process: a kill from outside blames nothing: no behavior disabled, no snippet dropped") {
     HostSettings s = test_settings();
     s.wait.deadline_ns = 60'000'000'000;
     Board b(s);
@@ -549,7 +549,7 @@ TEST_CASE("agent process: a kill from outside blames nothing: no behavior disabl
 
 }
 
-TEST_CASE("agent process: a kill from outside while a snippet loads leaves the snippet in the session") {
+TEST_CASE("board process: a kill from outside while a snippet loads leaves the snippet in the session") {
     Board b;
     std::string slow = "#include <unistd.h>\nint slow_to_load = (sleep(3), 0);\n";
     b.host->set_session({{slow}, {}});
@@ -561,7 +561,7 @@ TEST_CASE("agent process: a kill from outside while a snippet loads leaves the s
     CHECK(b.host->session().snippets == std::vector<std::string>{slow});
 }
 
-TEST_CASE("agent process: a compile that never ends is stopped at its deadline, and the next one compiles") {
+TEST_CASE("board process: a compile that never ends is stopped at its deadline, and the next one compiles") {
     Board b(hang_settings());
     b.host->start();
     REQUIRE(b.attach());
@@ -579,7 +579,7 @@ TEST_CASE("agent process: a compile that never ends is stopped at its deadline, 
     CHECK(b.host->session().snippets == std::vector<std::string>{extern_c("dv_after_hang", 1)});
 }
 
-TEST_CASE("agent process: compiles queued behind a hung one go to the next process") {
+TEST_CASE("board process: compiles queued behind a hung one go to the next process") {
     Board b(hang_settings());
     b.host->start();
     REQUIRE(b.attach());
@@ -592,7 +592,7 @@ TEST_CASE("agent process: compiles queued behind a hung one go to the next proce
     CHECK(b.compiled[1].ok);
 }
 
-TEST_CASE("agent process: a snippet that never finishes loading is dropped, and the process attaches without it") {
+TEST_CASE("board process: a snippet that never finishes loading is dropped, and the process attaches without it") {
     Board b(hang_settings());
     std::string hang = "#include <unistd.h>\nint never_loads = (sleep(1000), 0);\n";
     b.host->set_session({{extern_c("dv_loads_fine", 1), hang}, {}});
@@ -604,7 +604,7 @@ TEST_CASE("agent process: a snippet that never finishes loading is dropped, and 
     CHECK(told(*b.host, "never_loads"));
 }
 
-TEST_CASE("agent process: a retire never waits forever on a hung compile or a hung load") {
+TEST_CASE("board process: a retire never waits forever on a hung compile or a hung load") {
     Board b(hang_settings());
     b.host->start();
     REQUIRE(b.attach());
@@ -614,7 +614,7 @@ TEST_CASE("agent process: a retire never waits forever on a hung compile or a hu
     CHECK(b.host->session().snippets.empty());
 }
 
-TEST_CASE("agent process: an answer in parts that never ends is cut off at the answer limit") {
+TEST_CASE("board process: an answer in parts that never ends is cut off at the answer limit") {
     HostSettings s = test_settings();
     s.answer_limit = s.turn_bytes * 4;
     Board b(s);
@@ -631,7 +631,7 @@ TEST_CASE("agent process: an answer in parts that never ends is cut off at the a
     REQUIRE(b.attach());
 }
 
-TEST_CASE("agent process: an answer in slow parts is held to one deadline for the whole turn") {
+TEST_CASE("board process: an answer in slow parts is held to one deadline for the whole turn") {
     HostSettings s = test_settings();
     s.wait.deadline_ns = 500'000'000;
     Board b(s);
@@ -648,7 +648,7 @@ TEST_CASE("agent process: an answer in slow parts is held to one deadline for th
     CHECK(b.crashes[0].overdue);
 }
 
-TEST_CASE("agent process: a fault ends the turn at once and the process is killed, never waited on") {
+TEST_CASE("board process: a fault ends the turn at once and the process is killed, never waited on") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -661,7 +661,7 @@ TEST_CASE("agent process: a fault ends the turn at once and the process is kille
     CHECK(kill(old, 0) != 0);
 }
 
-TEST_CASE("agent process: with core dumps kept, a faulted process finishes its dump on its own while the board goes on") {
+TEST_CASE("board process: with core dumps kept, a faulted process finishes its dump on its own while the board goes on") {
     HostSettings s = test_settings();
     s.core_dumps = true;
     Board b(s);
@@ -692,7 +692,7 @@ std::string once_snippet(Id element, float hz) {
 
 } // namespace
 
-TEST_CASE("agent process: once() runs at the next step and reports what it printed, and never again on a reload") {
+TEST_CASE("board process: once() runs at the next step and reports what it printed, and never again on a reload") {
     Board b;
     b.world().set(b.element, StepRate{7});
     b.world().step();
@@ -715,7 +715,7 @@ TEST_CASE("agent process: once() runs at the next step and reports what it print
     CHECK(b.world().get<StepRate>(b.element)->hz == 7);
 }
 
-TEST_CASE("agent process: a once-action that crashes the process fails its snippet's result and disables nothing") {
+TEST_CASE("board process: a once-action that crashes the process fails its snippet's result and disables nothing") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
@@ -728,11 +728,11 @@ TEST_CASE("agent process: a once-action that crashes the process fails its snipp
     REQUIRE(b.attach());
 }
 
-TEST_CASE("agent process: the running one dying while a successor loads hands over to the successor, which attaches") {
+TEST_CASE("board process: the running one dying while a successor loads hands over to the successor, which attaches") {
     Board b;
     b.host->start();
     REQUIRE(b.attach());
-    std::string flag = "/tmp/dv-agent-slow-reload-" + std::to_string(getpid());
+    std::string flag = "/tmp/dv-board-process-slow-reload-" + std::to_string(getpid());
     std::remove(flag.c_str());
     // Loads at once the first time; a fresh process loading it after the flag exists takes two seconds.
     std::string slow = "#include <cstdio>\n#include <unistd.h>\nint slow_reload = [] { if (std::FILE* f = std::fopen(\"" + flag +
@@ -756,7 +756,7 @@ TEST_CASE("agent process: the running one dying while a successor loads hands ov
     CHECK(b.host->session().disabled.empty());
 }
 
-TEST_CASE("agent process: started from a node thread that then ends, it lives on, attached") {
+TEST_CASE("board process: started from a node thread that then ends, it lives on, attached") {
     Board b;
     std::thread([&] { b.host->start(); }).join();
     REQUIRE(b.attach());
