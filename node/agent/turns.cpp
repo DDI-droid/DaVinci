@@ -14,7 +14,7 @@
 
 #include "agent/turns_block.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -191,4 +191,4 @@ void Turns::set_resident(uint64_t bytes) { b_->resident.store(bytes, std::memory
 
 uint64_t Turns::resident() const { return b_->resident.load(std::memory_order_relaxed); }
 
-} // namespace dv::agent
+} // namespace dv::board_process

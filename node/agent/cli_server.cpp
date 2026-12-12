@@ -14,7 +14,7 @@
 
 #include "agent/protocol.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -250,4 +250,4 @@ void CliServer::answer_retired(const LoadResult& r) {
     retires_.clear();
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

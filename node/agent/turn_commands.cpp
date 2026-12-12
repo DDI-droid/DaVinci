@@ -9,7 +9,7 @@
 #include "davinci/bytes.hpp"
 #include "davinci/payloads.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -256,4 +256,4 @@ CommandsApplied apply_commands(World& board, std::span<const std::byte> commands
     return out;
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

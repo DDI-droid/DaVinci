@@ -15,8 +15,8 @@
 #include "davinci/sync_server.hpp"
 #include "davinci/tcp.hpp"
 
-#if DV_AGENT
-#include "agent/board_agent.hpp"
+#if DV_BOARD_PROCESS
+#include "agent/board_process_controller.hpp"
 #endif
 
 namespace {
@@ -30,10 +30,10 @@ struct Args {
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
-#if DV_AGENT
-    dv::agent::HostSettings board_process;
+#if DV_BOARD_PROCESS
+    dv::board_process::HostSettings board_process;
     // Where the board's world is mapped, the same in the board process.
-    uintptr_t world_address = dv::agent::WorldPlace::kDefaultAddress;
+    uintptr_t world_address = dv::board_process::WorldPlace::kDefaultAddress;
 #endif
 };
 
@@ -41,7 +41,7 @@ constexpr const char* kUsage =
     "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces]\n"
     "                    [--board-process PROGRAM] [--board-process-turn-ms N] [--board-process-compile-ms N]\n"
     "                    [--board-process-memory-mb N] [--board-process-core-dumps] [--board-process-world-address HEX]\n";
-#if DV_AGENT
+#if DV_BOARD_PROCESS
 constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
 #endif
 
@@ -61,7 +61,7 @@ constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
 
 Args parse(int argc, char** argv) {
     Args a;
-#if DV_AGENT
+#if DV_BOARD_PROCESS
     a.board_process.program = DV_BOARD_PROCESS_PROGRAM;
 #endif
     for (int i = 1; i < argc; ++i) {
@@ -77,7 +77,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--port") a.port = uint16_t(std::stoi(next()));
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
-#if DV_AGENT
+#if DV_BOARD_PROCESS
         else if (k == "--board-process") a.board_process.program = next();
         else if (k == "--board-process-turn-ms") a.board_process.wait.deadline_ns = number(next()) * kNsPerMs;
         else if (k == "--board-process-compile-ms") a.board_process.compile_deadline = std::chrono::milliseconds(number(next()));
@@ -98,12 +98,12 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
-#if DV_AGENT
+#if DV_BOARD_PROCESS
     // The board's world sits in memory the board process maps too; where it cannot, the board runs without agent code.
     std::string why;
-    agent::WorldPlace place;
+    board_process::WorldPlace place;
     place.address = args.world_address;
-    auto shared = agent::SharedWorld::create(0, place, &why);
+    auto shared = board_process::SharedWorld::create(0, place, &why);
     // Said loudly: in the log now, and to every Clang CLI client while the board runs.
     std::string agent_off;
     if (!shared) {
@@ -154,12 +154,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot listen on port %u\n", args.port);
         return 1;
     }
-#if DV_AGENT
-    std::unique_ptr<agent::BoardAgent> board_agent;
-    std::unique_ptr<agent::CliRefusal> refusal;
-    if (shared) board_agent = agent::BoardAgent::open(*shared, *world, root, args.board, args.board_process, &why);
-    else refusal = agent::CliRefusal::listen(args.board, agent_off, &why);
-    if (!board_agent && !refusal) {
+#if DV_BOARD_PROCESS
+    std::unique_ptr<board_process::BoardProcessController> board_process_controller;
+    std::unique_ptr<board_process::CliRefusal> refusal;
+    if (shared) board_process_controller = board_process::BoardProcessController::open(*shared, *world, root, args.board, args.board_process, &why);
+    else refusal = board_process::CliRefusal::listen(args.board, agent_off, &why);
+    if (!board_process_controller && !refusal) {
         std::fprintf(stderr, "%s\n", why.c_str());
         return 1;
     }
@@ -171,8 +171,8 @@ int main(int argc, char** argv) {
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
         while (auto link = listener->accept()) server.attach(std::move(link));
-#if DV_AGENT
-        if (board_agent) board_agent->poll();
+#if DV_BOARD_PROCESS
+        if (board_process_controller) board_process_controller->poll();
         if (refusal) refusal->poll();
 #endif
         world->step();

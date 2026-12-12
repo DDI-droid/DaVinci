@@ -19,7 +19,7 @@
 
 #include "agent/wire.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -151,4 +151,4 @@ void BoardProcessRuntime::reply(const Answer& a) {
     }
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

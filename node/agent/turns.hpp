@@ -7,7 +7,7 @@
 #include <span>
 #include <string>
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // How a waiting side waits: spin first, then sleep.
 struct WaitSettings {
@@ -85,4 +85,4 @@ private:
     bool answer_continues_ = false;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

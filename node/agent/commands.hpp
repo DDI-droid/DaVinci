@@ -9,7 +9,7 @@
 #include "davinci/base.hpp"
 #include "davinci/bytes.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // What agent code did that only the main process may apply, in order, answered at a turn's end (as Bevy's Commands).
 class CommandBuffer {
@@ -53,4 +53,4 @@ private:
     std::unordered_map<uint16_t, Handler> handlers_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

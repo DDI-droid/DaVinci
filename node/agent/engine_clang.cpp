@@ -22,7 +22,7 @@
 
 #include "agent/engine.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -410,10 +410,10 @@ private:
 
 } // namespace
 
-} // namespace dv::agent
+} // namespace dv::board_process
 
-extern "C" __attribute__((visibility("default"))) dv::agent::Engine* dv_make_engine(const dv::agent::EngineOptions& options, std::string* error) {
-    auto e = std::make_unique<dv::agent::ClangEngine>();
+extern "C" __attribute__((visibility("default"))) dv::board_process::Engine* dv_make_engine(const dv::board_process::EngineOptions& options, std::string* error) {
+    auto e = std::make_unique<dv::board_process::ClangEngine>();
     if (!e->start(options, error)) return nullptr;
     return e.release();
 }

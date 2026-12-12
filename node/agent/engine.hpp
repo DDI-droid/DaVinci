@@ -7,7 +7,7 @@
 
 #include "davinci/store.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 struct EngineOptions {
     // Clang's own headers, and DaVinci's.
@@ -59,4 +59,4 @@ std::unique_ptr<Engine> load_engine(const std::string& path, const EngineOptions
 // The engine library next to this process's executable.
 std::string engine_beside_executable();
 
-} // namespace dv::agent
+} // namespace dv::board_process

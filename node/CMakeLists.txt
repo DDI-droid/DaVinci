@@ -54,10 +54,10 @@ if(DV_BUILD_COMPOSITOR)
 endif()
 
 # With agent code, the node runs a board process per board and serves the Clang CLI.
-if(DV_BUILD_AGENT)
+if(DV_BUILD_BOARD_PROCESS)
   add_subdirectory(agent)
   target_link_libraries(davinci-node PRIVATE dv_board_process)
-  target_compile_definitions(davinci-node PRIVATE DV_AGENT=1 DV_BOARD_PROCESS_PROGRAM="$<TARGET_FILE:davinci-board-process>")
+  target_compile_definitions(davinci-node PRIVATE DV_BOARD_PROCESS=1 DV_BOARD_PROCESS_PROGRAM="$<TARGET_FILE:davinci-board-process>")
   add_dependencies(davinci-node davinci-board-process davinci-clang)
 endif()
 

@@ -81,11 +81,11 @@ Run clang(const std::string& board, const std::string& args, const std::string& 
     return r;
 }
 
-// Waits until the board process has attached, as the harness would, by asking.
+// Waits until the board process has attached, by asking the Clang CLI.
 bool attached(const std::string& board) {
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (std::chrono::steady_clock::now() < until) {
-        if (std::filesystem::exists(dv::agent::cli_socket(board)) && clang(board, "--status").output.find("attached") != std::string::npos)
+        if (std::filesystem::exists(dv::board_process::cli_socket(board)) && clang(board, "--status").output.find("attached") != std::string::npos)
             return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -158,7 +158,7 @@ TEST_CASE("node: where the board's world cannot be placed, the board runs withou
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     // The last 2 MB of the user range: whatever the address bits, the board's reserve cannot fit there.
     char past[32];
-    std::snprintf(past, sizeof(past), "%#" PRIxPTR, dv::agent::user_address_end() - dv::agent::WorldPlace::kAlign);
+    std::snprintf(past, sizeof(past), "%#" PRIxPTR, dv::board_process::user_address_end() - dv::board_process::WorldPlace::kAlign);
     Node node(board, log, kCompileMs, {"--board-process-world-address", past});
     auto until = std::chrono::steady_clock::now() + kPatience;
     while (read_file(log).find("listening on") == std::string::npos && std::chrono::steady_clock::now() < until)

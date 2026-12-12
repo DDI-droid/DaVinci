@@ -13,7 +13,7 @@
 #include "agent/turn_commands.hpp"
 #include "agent/turns.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // A turn's answer, of any size: what does not fit one message goes in parts.
 struct Answer {
@@ -62,4 +62,4 @@ private:
 // Ends the board process with a reason the main process finds in its log.
 [[noreturn]] void quit(const char* fmt, ...);
 
-} // namespace dv::agent
+} // namespace dv::board_process

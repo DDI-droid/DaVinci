@@ -5,7 +5,7 @@
 
 #include "davinci/world.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // Where a board's world is mapped: the same address in the main process and in the board process.
 struct WorldPlace {
@@ -48,4 +48,4 @@ private:
     bool made_ = false;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

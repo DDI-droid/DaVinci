@@ -16,7 +16,7 @@ This file turns it into milestones. Each milestone ends with its tests passing, 
 core/      shared C++20: world, ids, types, sync protocol, input routing, board streaming,
            ready-made elements, render descriptions, bulk operations
 node/      Linux only: main process, saving, Vulkan backend, streams (NVENC), DaVinciProcess
-           and its compositor, the Clang-REPL harness process, connectors
+           and its compositor, the board process with Clang-REPL, connectors
 shaders/   Slang sources (SPIR-V for the node, Metal source for the iPad)
 tests/     unit and scenario tests (one node and several simulated iPads in one process)
 bench/     benchmarks (the 15 store workloads and the rest of the Speed section)
@@ -646,13 +646,14 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M6 Renderer.** The render description (render graph as data, world bindings); Slang to SPIR-V and Metal source; the Vulkan backend (headless, RGBA, premultiplied, linear Display P3); GPU-driven culling for the ready-made elements. Text: fallback between fonts, Noto fonts for scripts Inter lacks, colour emoji. Image tests on llvmpipe.
 - [ ] **M7 Input.** The ordered, lossless input stream; routing in the core (capture, hit test through the spatial index, stop / pass / ignore, gesture arena, phases, input actions in contexts, focus per iPad, content not loaded yet).
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
-- [ ] **M9 Agent code.** The world in shared memory; one board process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the agent API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
-  - Systems of agent code (provisional decision 2): a snippet's top level registers one with `dv::agent::system(name, fn)`;
+- [ ] **M9 Agent code.** The world in shared memory; one board process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the board-process API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
+  - AI agents and the harness are not built yet.
+  - Systems of agent code (provisional decision 2): a snippet's top level registers one with `dv::board_process::system(name, fn)`;
     it is kept only if the snippet compiled. Its behavior is its name in its snippet's text, the same in every process
     that loads the session. On the node each is a system of the board's world whose run is one turn of the board
     process, at its place in the order; a later snippet's code for the same name takes over at the next turn, and a
     session that loads sets exactly the systems the node runs. Skipped while no board process is attached or its
-    behavior is disabled; one that throws is told to the harness once.
+    behavior is disabled; one that throws is reported to the Clang CLI once.
   - Agent code's world is deferred (provisional decision 1, on the core's deferred mode): it reads and writes the values
     of components elements already carry in place; creates, deletes, adds, removes, reparenting, copies, types new to the
     board, payloads it stores, routed writes and events go back with the turn's answer as commands, payloads first,
@@ -662,7 +663,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     registered the first time agent code uses it, with its source; the board's own types keep their layouts. The
     main process trusts nothing it is sent: ids the board process never reserved, wrong sizes and unsound layouts are
     refused.
-  - Observers of agent code (binding events): a snippet's top level registers one with `dv::agent::on<E>(name, fn)`,
+  - Observers of agent code (binding events): a snippet's top level registers one with `dv::board_process::on<E>(name, fn)`,
     kept only if the snippet compiled; its event type is described from the compiler once the snippet compiled and
     registered on the board as agent code's types are. On the node, the board's world observes each such type, and
     what one round of the board's observers heard goes to the board process as one turn at the round's end (the

@@ -8,7 +8,7 @@
 #include "agent/host.hpp"
 #include "davinci/world.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // The main side of agent systems: each is a board system whose run is one board-process turn.
 class SystemTurns {
@@ -39,4 +39,4 @@ private:
     std::map<std::string, Entry> systems_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

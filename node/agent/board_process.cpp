@@ -12,7 +12,7 @@
 #include "agent/once.hpp"
 #include "davinci/bytes.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -97,4 +97,4 @@ void run_board_process(int argc, char** argv, const std::function<void(BoardProc
     rt.serve();
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

@@ -8,7 +8,7 @@
 
 #include "davinci/bytes.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -291,7 +291,7 @@ TypeDesc get_desc(Reader& r) {
     return d;
 }
 
-std::string cli_dir(const std::string& board) { return board + "/" + kCliDirName; }
+std::string cli_dir(const std::string& board) { return board + "/" + kClangCliDirName; }
 
 std::string cli_socket(const std::string& board) { return cli_dir(board) + "/" + kCliSocketName; }
 
@@ -328,4 +328,4 @@ BoardProcessArgs parse_board_process_args(int argc, char** argv) {
     return a;
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

@@ -10,7 +10,7 @@
 #include "agent/host.hpp"
 #include "agent/wire.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // Limits on the Clang CLI's clients, so one local process that misbehaves cannot grow the node's memory.
 struct CliLimits {
@@ -93,4 +93,4 @@ private:
     uid_t allowed_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

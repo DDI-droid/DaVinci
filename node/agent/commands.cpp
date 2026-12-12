@@ -1,6 +1,6 @@
 #include "agent/commands.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 std::vector<std::byte> CommandBuffer::take() {
     std::vector<std::byte> out = std::move(w_.buf());
@@ -38,4 +38,4 @@ CommandApplier::Result CommandApplier::apply(std::span<const std::byte> commands
     return r;
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

@@ -9,7 +9,7 @@
 #include "agent/shared_world.hpp"
 #include "davinci/bytes.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // Frames between the main process and the board process, and on the Clang CLI's socket.
 enum class Msg : uint32_t {
@@ -36,7 +36,7 @@ enum class Msg : uint32_t {
 };
 
 // The Clang CLI's socket, in a directory of the board's that only the node's user may enter.
-constexpr const char* kCliDirName = "agent-cli";
+constexpr const char* kClangCliDirName = "clang-cli";
 constexpr const char* kCliSocketName = "clang.sock";
 std::string cli_dir(const std::string& board);
 std::string cli_socket(const std::string& board);
@@ -101,7 +101,7 @@ struct ObserversOutcome {
 
 // The board process as the main process sees it, sent in a StatusReport as a number.
 enum class BoardProcessState : uint8_t { Starting, Attached, Waiting, Stopped };
-// Its name for the harness; "unknown" for a number no state has.
+// Its name for the Clang CLI; "unknown" for a number no state has.
 const char* state_name(uint8_t state);
 
 // What the board's agent session is: the snippets that compiled, in order, and the behaviors disabled after a crash.
@@ -111,7 +111,7 @@ struct SessionState {
     bool operator==(const SessionState&) const = default;
 };
 
-// The board process's state for the harness, and what happened to it since the harness last asked.
+// The board process's state for the Clang CLI, and what happened since its last look.
 struct StatusReport {
     uint8_t state = 0;
     int32_t pid = 0;
@@ -159,7 +159,7 @@ struct SystemOutcome {
     std::vector<std::byte> commands;
 };
 
-// The harness's question for the status; each agent has its own place in the notices.
+// The Clang CLI's status question; each agent has its own place in the notices.
 struct AskRequest {
     uint16_t agent = 0;
 };
@@ -207,4 +207,4 @@ struct BoardProcessArgs {
 BoardProcessArgs parse_board_process_args(int argc, char** argv);
 std::string world_arg(const WorldPlace& p);
 
-} // namespace dv::agent
+} // namespace dv::board_process

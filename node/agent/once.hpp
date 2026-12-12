@@ -8,7 +8,7 @@
 
 #include "davinci/world.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // What one request's once-actions printed.
 struct OnceOutput {
@@ -59,4 +59,4 @@ struct OnceAnswer {
 std::vector<std::byte> encode(const OnceAnswer& a);
 bool decode(std::span<const std::byte> b, OnceAnswer& a);
 
-} // namespace dv::agent
+} // namespace dv::board_process

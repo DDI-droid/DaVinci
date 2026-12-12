@@ -5,7 +5,7 @@
 
 #include "agent/api.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -44,13 +44,13 @@ Behaviors::Scope::~Scope() {
 }
 
 void Behaviors::add_system(std::string name, SystemFn fn) {
-    require_scope("dv::agent::system");
+    require_scope("dv::board_process::system");
     uint64_t behavior = behavior_of(t_snippet, name);
     staged_systems_.push_back({SystemEntry{std::move(name), behavior}, std::make_shared<const SystemFn>(std::move(fn))});
 }
 
 void Behaviors::add_observer(std::string name, TypeDesc (*describe)(), ObserverFn fn) {
-    require_scope("dv::agent::on");
+    require_scope("dv::board_process::on");
     uint64_t behavior = observer_behavior_of(t_snippet, name);
     staged_observers_.push_back({std::move(name), behavior, describe, std::make_shared<const ObserverFn>(std::move(fn))});
 }
@@ -101,4 +101,4 @@ void observe(std::string name, TypeDesc (*describe)(), World::ObserverFn fn) {
     Behaviors::get().add_observer(std::move(name), describe, std::move(fn));
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

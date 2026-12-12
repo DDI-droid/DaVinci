@@ -18,7 +18,7 @@
 #include "agent/turns.hpp"
 #include "agent/turns_block.hpp"
 
-using namespace dv::agent;
+using namespace dv::board_process;
 
 namespace {
 

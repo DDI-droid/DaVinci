@@ -14,7 +14,7 @@
 #include "test_support.hpp"
 
 using namespace dv;
-using namespace dv::agent;
+using namespace dv::board_process;
 
 namespace {
 

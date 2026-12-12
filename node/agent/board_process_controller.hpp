@@ -8,13 +8,13 @@
 #include "agent/session_record.hpp"
 #include "agent/system_turns.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // A board's agent code on the node: its board process, session, systems, observers and the Clang CLI's socket.
-class BoardAgent {
+class BoardProcessController {
 public:
     // Starts the board process with the board's saved session; null with the reason when the CLI socket fails.
-    static std::unique_ptr<BoardAgent> open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
+    static std::unique_ptr<BoardProcessController> open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                             std::string* error);
     // Once a step, before the step runs.
     void poll();
@@ -23,7 +23,7 @@ public:
     const ObserverTurns& observers() const { return observers_; }
 
 private:
-    BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings settings);
+    BoardProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings);
 
     SessionRecord record_;
     Host host_;
@@ -32,4 +32,4 @@ private:
     std::unique_ptr<CliServer> cli_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process
