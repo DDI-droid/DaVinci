@@ -2,7 +2,7 @@
 
 namespace dv::render {
 
-ViewParams view_of(const Viewer& v) { return {v.camera, v.zoom, v.screen, v.scale}; }
+ViewParams view_of(const ViewState& view, const Screen& screen) { return {view.camera, view.zoom, screen.size, screen.scale}; }
 
 Vec2 pixel_of(const ViewParams& v, Vec3d board) {
     double x = (board.x - v.camera.x) * v.zoom + v.screen.x / 2.0;

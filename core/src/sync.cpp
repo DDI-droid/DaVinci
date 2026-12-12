@@ -15,7 +15,6 @@ void register_framework(World& w) {
     w.component<Placement>(Storage::Table);
     w.component<Authority>(Storage::Sparse, kTypeNoCopy);
     w.component<RenderOn>(Storage::Sparse);
-    w.component<Viewer>(Storage::Sparse);
     w.component<Connection>(Storage::Sparse);
     w.component<Audience>(Storage::Sparse, kTypeNoSync);
     w.component<OverrideOf>(Storage::Sparse, kTypeNoSync);

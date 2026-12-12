@@ -453,7 +453,10 @@ TEST_CASE("capabilities: an iPad reports its flags when it joins") {
     rig.add(0x5);
     rig.run(6);
     REQUIRE(rig.cl(0).joined());
-    CHECK(rig.node->get<Viewer>(rig.viewer(0))->caps == 0x5);
+    Id device = rig.node->parent(rig.viewer(0));
+    const GpuFeatures* features = rig.node->get<GpuFeatures>(device);
+    REQUIRE(features);
+    CHECK(features->features == 0x5);
 }
 
 TEST_CASE("moves: only node code moves an element, never an iPad; a move between iPads keeps the old owner's last writes; a move of "

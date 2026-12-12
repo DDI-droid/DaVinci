@@ -378,26 +378,39 @@ private:
     }
 
     void rebase() {
-        const Viewer* v = router->world().get<Viewer>(router->viewer());
-        if (v) start_view_ = *v;
+        World& w = router->world();
+        const ViewState* view = w.get<ViewState>(router->viewer());
+        const Screen* screen = screen_for_view(w, router->viewer());
+        if (view && screen) {
+            start_view_ = *view;
+            start_screen_ = *screen;
+        }
         start_centre_ = centre();
         start_spread_ = spread();
     }
 
     void move() {
         World& w = router->world();
-        if (!w.get<Viewer>(router->viewer()) || points_.empty()) return;
-        Viewer v = start_view_;
-        if (points_.size() >= kTwoFingers && start_spread_ > kTiny) v.zoom = start_view_.zoom * spread() / start_spread_;
-        Vec2d anchor = board_point(start_view_, start_centre_);
+        const ViewState* current_view = w.get<ViewState>(router->viewer());
+        const Screen* current_screen = screen_for_view(w, router->viewer());
+        if (!current_view || !current_screen || points_.empty()) return;
+        if (current_screen->size.x != start_screen_.size.x || current_screen->size.y != start_screen_.size.y ||
+            current_screen->scale != start_screen_.scale) {
+            rebase();
+            return;
+        }
+        ViewState view = start_view_;
+        if (points_.size() >= kTwoFingers && start_spread_ > kTiny) view.zoom = start_view_.zoom * spread() / start_spread_;
+        Vec2d anchor = board_point(start_view_, start_screen_, start_centre_);
         Vec2 c = centre();
-        v.camera.x = anchor.x - (c.x - v.screen.x / 2) / v.zoom;
-        v.camera.y = anchor.y - (c.y - v.screen.y / 2) / v.zoom;
-        w.set(router->viewer(), v);
+        view.camera.x = anchor.x - (c.x - start_screen_.size.x / 2) / view.zoom;
+        view.camera.y = anchor.y - (c.y - start_screen_.size.y / 2) / view.zoom;
+        w.set(router->viewer(), view);
     }
 
     std::map<PointerId, Vec2> points_;
-    Viewer start_view_;
+    ViewState start_view_;
+    Screen start_screen_;
     Vec2 start_centre_;
     float start_spread_ = 0;
     std::set<PointerId> won_;

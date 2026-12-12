@@ -9,6 +9,8 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/device.hpp"
 #include "davinci/lib/input_device.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/render/world_data.hpp"
 #include "davinci/sync_client.hpp"
 #include "davinci/sync_server.hpp"
 #include "test_world.hpp"
@@ -78,7 +80,7 @@ std::vector<uint8_t> controller_descriptor() {
 
 } // namespace
 
-TEST_CASE("pairing: the node creates an iPad device with parts and a linked viewer") {
+TEST_CASE("pairing: iPad-owned view and screen update render and routing on rotation") {
     PairRig rig;
     REQUIRE(rig.client->joined());
 
@@ -98,20 +100,14 @@ TEST_CASE("pairing: the node creates an iPad device with parts and a linked view
     CHECK(authority_of(*rig.node, viewer).device == number);
     const ViewState* view_state = rig.node->get<ViewState>(viewer);
     REQUIRE(view_state);
-    const Viewer* old_view = rig.node->get<Viewer>(viewer);
-    REQUIRE(old_view);
-    CHECK(view_state->camera.x == old_view->camera.x);
-    CHECK(view_state->zoom == old_view->zoom);
 
     Id screen = child_screen(*rig.node, device);
     REQUIRE(screen);
     CHECK(rig.node->parent(screen) == device);
     CHECK(rig.node->has<OutputPort>(screen));
+    CHECK(authority_of(*rig.node, screen).device == number);
     const Screen* initial_screen = rig.node->get<Screen>(screen);
     REQUIRE(initial_screen);
-    CHECK(initial_screen->size.x == old_view->screen.x);
-    CHECK(initial_screen->size.y == old_view->screen.y);
-    CHECK(initial_screen->scale == old_view->scale);
     const ScreenView* link = rig.node->get<ScreenView>(screen);
     REQUIRE(link);
     CHECK(link->view == viewer);
@@ -135,6 +131,8 @@ TEST_CASE("pairing: the node creates an iPad device with parts and a linked view
     }
     REQUIRE(finger);
     REQUIRE(pencil);
+    CHECK(authority_of(*rig.node, finger).device == kNodeDevice);
+    CHECK(authority_of(*rig.node, pencil).device == kNodeDevice);
     CHECK((finger_count == 1 && pencil_count == 1));
     CHECK(rig.ipad->alive(device));
     CHECK(rig.ipad->alive(screen));
@@ -151,18 +149,75 @@ TEST_CASE("pairing: the node creates an iPad device with parts and a linked view
     REQUIRE(ipad_pencil);
     CHECK(ipad_pencil->category == input::Source::Pencil);
 
-    const Viewer* client_view = rig.ipad->get<Viewer>(viewer);
+    const ViewState* client_view = rig.ipad->get<ViewState>(viewer);
     REQUIRE(client_view);
-    Viewer updated = *client_view;
-    updated.camera = {14, -8, 0};
-    updated.zoom = 2.5f;
-    updated.screen = {1600, 900};
-    updated.scale = 2;
-    rig.ipad->set(viewer, updated);
+    ViewState updated_view = *client_view;
+    updated_view.camera = {14, -8, 0};
+    updated_view.zoom = 2.5f;
+    rig.ipad->set(viewer, updated_view);
+    const Screen* client_screen = rig.ipad->get<Screen>(screen);
+    REQUIRE(client_screen);
+    Screen rotated = *client_screen;
+    rotated.size = {1600, 900};
+    rotated.scale = 2;
+    rig.ipad->set(screen, rotated);
     rig.run(6);
-    const Viewer* node_view = rig.node->get<Viewer>(viewer);
+    const ViewState* node_view = rig.node->get<ViewState>(viewer);
     REQUIRE(node_view);
     CHECK(node_view->camera.x == 14);
+    const Screen* node_screen = rig.node->get<Screen>(screen);
+    REQUIRE(node_screen);
+    CHECK(node_screen->size.x == 1600);
+    CHECK(node_screen->size.y == 900);
+    CHECK(node_screen->scale == 2);
+    Vec2d rotated_centre = input::board_point(*node_view, *node_screen, {800, 450});
+    CHECK(rotated_centre.x == doctest::Approx(14));
+    CHECK(rotated_centre.y == doctest::Approx(-8));
+    render::ViewParams rotated_render = render::view_of(*node_view, *node_screen);
+    CHECK(rotated_render.screen.x == 1600);
+    CHECK(rotated_render.screen.y == 900);
+    CHECK(rotated_render.scale == 2);
+    const Screen* ipad_screen = input::screen_for_view(*rig.node, viewer);
+    REQUIRE(ipad_screen);
+    CHECK(ipad_screen->size.x == 1600);
+
+    Screen monitor_geometry;
+    monitor_geometry.size = {1920, 1080};
+    monitor_geometry.scale = 1.5f;
+    device::Part monitor_part;
+    monitor_part.screen = monitor_geometry;
+    monitor_part.view = viewer;
+    std::array<device::Part, 1> monitor_parts{monitor_part};
+    device::Registration monitor = device::register_device(*rig.node, std::span<const device::Part>(monitor_parts));
+    REQUIRE(monitor.device);
+    REQUIRE(monitor.parts.size() == 1);
+    Id monitor_screen = monitor.parts.front();
+    CHECK(rig.node->parent(monitor_screen) == monitor.device);
+    CHECK(authority_of(*rig.node, monitor_screen).device == kNodeDevice);
+    const ScreenView* monitor_link = rig.node->get<ScreenView>(monitor_screen);
+    REQUIRE(monitor_link);
+    CHECK(monitor_link->view == viewer);
+    rig.run(6);
+    const Screen* ipad_monitor_screen = rig.ipad->get<Screen>(monitor_screen);
+    REQUIRE(ipad_monitor_screen);
+    CHECK(ipad_monitor_screen->size.x == 1920);
+    const ScreenView* ipad_monitor_link = rig.ipad->get<ScreenView>(monitor_screen);
+    REQUIRE(ipad_monitor_link);
+    CHECK(ipad_monitor_link->view == viewer);
+    const Screen* node_monitor_screen = rig.node->get<Screen>(monitor_screen);
+    REQUIRE(node_monitor_screen);
+    ipad_screen = input::screen_for_view(*rig.node, viewer);
+    REQUIRE(ipad_screen);
+    CHECK(ipad_screen->size.x == 1600);
+    node_view = rig.node->get<ViewState>(viewer);
+    REQUIRE(node_view);
+    Vec2d monitor_point = input::board_point(*node_view, *node_monitor_screen, {800, 450});
+    CHECK(monitor_point.x == doctest::Approx(-50));
+    CHECK(monitor_point.y == doctest::Approx(-44));
+    render::ViewParams monitor_render = render::view_of(*node_view, *node_monitor_screen);
+    CHECK(monitor_render.screen.x == 1920);
+    CHECK(monitor_render.screen.y == 1080);
+    CHECK(monitor_render.scale == 1.5f);
 
     const Connection* before_disconnect = rig.node->get<Connection>(device);
     REQUIRE(before_disconnect);
@@ -200,9 +255,6 @@ TEST_CASE("pairing: the node creates an iPad device with parts and a linked view
     const GpuFeatures* features = rig.node->get<GpuFeatures>(device);
     REQUIRE(features);
     CHECK(features->features == 0x25);
-    const Viewer* reconnected_view = rig.node->get<Viewer>(viewer);
-    REQUIRE(reconnected_view);
-    CHECK(reconnected_view->camera.x == 14);
     const ViewState* reconnected_state = rig.node->get<ViewState>(viewer);
     REQUIRE(reconnected_state);
     CHECK(reconnected_state->camera.x == 14);

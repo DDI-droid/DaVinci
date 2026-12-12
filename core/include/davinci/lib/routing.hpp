@@ -82,8 +82,10 @@ struct Action {
     Id viewer;
 };
 
-// The board point under a screen point, from the viewer's camera (the board point at the screen centre) and zoom.
-Vec2d board_point(const Viewer& v, Vec2 screen);
+// The screen part bound to this view on the device that owns it.
+const Screen* screen_for_view(World& w, Id view);
+// The board point under a screen point, from the view's camera and this screen's geometry.
+Vec2d board_point(const ViewState& view, const Screen& screen, Vec2 point);
 
 // On the node, one per iPad stream: targets what the iPad could not resolve, at the record's step, captured per pointer.
 class NodeResolver {

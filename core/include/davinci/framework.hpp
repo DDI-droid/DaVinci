@@ -45,18 +45,6 @@ struct RenderOn {
     uint8_t pad[3] = {};
 };
 
-// One connected iPad's view of the board. Owned by that iPad; caps are the capability flags it reported.
-struct Viewer {
-    uint16_t device = 0;
-    uint16_t pad = 0;
-    float zoom = 1;
-    Vec3d camera;
-    Vec2 screen;
-    float scale = 1;
-    uint32_t caps = 0;
-    uint64_t step_seen = 0;
-};
-
 // Whether a device is connected. Owned by the node.
 struct Connection {
     uint16_t device = 0;
@@ -188,8 +176,6 @@ DV_FIELDS(dv::Authority, device, pad, number)
 DV_SPARSE(dv::Authority)
 DV_FIELDS(dv::RenderOn, method, pad)
 DV_SPARSE(dv::RenderOn)
-DV_FIELDS(dv::Viewer, device, pad, zoom, camera, screen, scale, caps, step_seen)
-DV_SPARSE(dv::Viewer)
 DV_FIELDS(dv::Connection, device, connected, pad, pad2, last_seen_step)
 DV_SPARSE(dv::Connection)
 DV_FIELDS(dv::IPad, id)

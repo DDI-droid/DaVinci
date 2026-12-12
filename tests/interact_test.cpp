@@ -65,11 +65,6 @@ struct Board : Rig {
         w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
         w->on<Cut>([this](World&, Id id, const Cut& c) { cuts.push_back({id, c}); });
         router->send_event = [this](Id e, TypeId t, const void*, size_t) { sent.push_back({e, t}); };
-        Viewer v;
-        v.device = kIPad;
-        v.zoom = 1;
-        v.screen = {800, 600};
-        w->set(viewer, v);
         settle();
     }
     std::vector<Stage> stages(Id e) const {
@@ -398,12 +393,14 @@ TEST_CASE("navigation: one finger pans the viewer's camera, two zoom about the b
     move.phase = Phase::Move;
     move.screen = {450, 300};
     b.feed(move);
-    CHECK(b.w->get<Viewer>(b.viewer)->camera.x == doctest::Approx(-50));
+    CHECK(b.w->get<ViewState>(b.viewer)->camera.x == doctest::Approx(-50));
     move.phase = Phase::Up;
     b.feed(move);
 
-    Viewer v = *b.w->get<Viewer>(b.viewer);
-    Vec2d under = board_point(v, {400, 300});
+    ViewState v = *b.w->get<ViewState>(b.viewer);
+    const Screen* screen = screen_for_view(*b.w, b.viewer);
+    REQUIRE(screen);
+    Vec2d under = board_point(v, *screen, {400, 300});
     Input a = pointer(2, Phase::Down, 0, 0), c = pointer(3, Phase::Down, 0, 0);
     a.screen = {300, 300};
     c.screen = {500, 300};
@@ -414,11 +411,31 @@ TEST_CASE("navigation: one finger pans the viewer's camera, two zoom about the b
     c.screen = {600, 300};
     b.feed(a);
     b.feed(c);
-    const Viewer* now = b.w->get<Viewer>(b.viewer);
+    const ViewState* now = b.w->get<ViewState>(b.viewer);
     CHECK(now->zoom == doctest::Approx(2));
-    Vec2d still = board_point(*now, {400, 300});
+    Vec2d still = board_point(*now, *screen, {400, 300});
     CHECK(still.x == doctest::Approx(under.x));
     CHECK(still.y == doctest::Approx(under.y));
+}
+
+TEST_CASE("navigation: rotating a screen rebases an active pan without a jump") {
+    Board b;
+    Input down = pointer(1, Phase::Down, 400, 300);
+    b.feed(down);
+    Input move = down;
+    move.phase = Phase::Move;
+    move.screen = {450, 300};
+    b.feed(move);
+    CHECK(b.w->get<ViewState>(b.viewer)->camera.x == doctest::Approx(-50));
+
+    Screen rotated = *b.w->get<Screen>(b.screen);
+    rotated.size = {600, 800};
+    b.w->set(b.screen, rotated);
+    b.feed(move);
+    CHECK(b.w->get<ViewState>(b.viewer)->camera.x == doctest::Approx(-50));
+    move.screen.x = 460;
+    b.feed(move);
+    CHECK(b.w->get<ViewState>(b.viewer)->camera.x == doctest::Approx(-60));
 }
 
 TEST_CASE("gestures: taps, double taps and long presses, as data on the element") {
@@ -479,7 +496,7 @@ TEST_CASE("gestures: a pinch on an element that keeps board navigation out repor
     CHECK(b.gestures.front().second.stage == Stage::Began);
     CHECK(b.gestures.back().second.kind == GestureKind::Pinch);
     CHECK(b.gestures.back().second.scale == doctest::Approx(2));
-    CHECK(b.w->get<Viewer>(b.viewer)->zoom == 1);
+    CHECK(b.w->get<ViewState>(b.viewer)->zoom == 1);
 }
 
 TEST_CASE("escape: a finger swiped in from the left edge leaves anything, raising Escape on the viewer; the Pencil still draws there") {
