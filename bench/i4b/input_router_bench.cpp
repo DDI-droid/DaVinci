@@ -50,7 +50,7 @@ Input key(Id source, Phase phase) {
 }
 
 struct Scene {
-    std::unique_ptr<World> world = World::create(kDevice, size_t(1) << 24);
+    std::unique_ptr<World> world = World::create(kDevice, size_t(1) << 30);
     board::Library library{*world};
     Id root, device, viewer, pointer_target, focus_target, element_target;
     Id finger, focus_keyboard, element_keyboard;
