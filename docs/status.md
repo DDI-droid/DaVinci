@@ -4,10 +4,24 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 
 ## Waiting on you
 
-1. **D-A decisions 2 and 3 (agent code).** Confirm that each named agent system is one turn at its place in board-step order (and an observer round with agent observers is another), and that the board's ordered Clang-REPL snippets are saved as a hidden, unsynced session payload and recompiled on load. Both are still provisional in the design doc.
-2. **R3 renderer choice.** Choose glyph-style coverage for see-through strokes or a cached triangulation per stroke. The latest Kaggle T4 band-quad result is 6.1 ms at 10,000 strokes, above the 4 ms target; the fallback is not built.
-3. **P5 cull-memory decision.** The `block_counts` buffer is sized at four bytes per item. Decide whether to use one word per 256-item workgroup instead; P5 remains parked for you.
-4. **Node machine setup.** When the machine is provided: run the node under systemd with `Delegate=yes`; allow user namespaces via the AppArmor setting or a node profile; provide a user session with `XDG_RUNTIME_DIR`; load `uhid` and `joydev` at boot and apply the udev permissions for `/dev/uhid` and input nodes.
+**Agent code**
+- D-A #2: confirm each named system is one ordered board turn (and each observer round with agent observers is another).
+- D-A #3: confirm the ordered Clang-REPL snippets are saved in a hidden, unsynced session payload and recompiled on load.
+- D-A #4: confirm once-actions run once on the next turn and do not repeat after session reload.
+- Q13: confirm the node's per-turn deadline and killing an overdue agent process as a crash.
+
+**Saving**
+- Confirm the save-rate rules, including clean-stop writes and at most one interval of data lost on a crash.
+- Confirm damaged-pack quarantine/recovery and the one-writer-per-board lock.
+
+**Rendering and DaVinciProcess**
+- Confirm the minimum iPadOS version (18), the shader atlas's 16-bit packing restriction, and the colour-to-working-space conversion.
+- Confirm the per-process Vulkan hook socket-pair connection and the Xwayland per-tree cookie.
+
+**Other open items**
+- R3: choose glyph-style coverage or cached per-stroke triangulation after the T4 measurements; band quads are 6.1 ms at 10,000 strokes against a 4 ms target.
+- P5: decide whether `block_counts` should use one word per 256-item workgroup instead of four bytes per item.
+- Node machine: `Delegate=yes`, user namespaces, an `XDG_RUNTIME_DIR` user session, and boot-time `uhid`/`joydev` modules plus udev permissions.
 
 ## On main today, by milestone
 
