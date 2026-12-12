@@ -139,6 +139,10 @@ int watch() {
         SDL_Event event{};
         if (!SDL_WaitEventTimeout(&event, kPollMs)) continue;
         do {
+            if (event.type == SDL_QUIT) {
+                SDL_Quit();
+                return 0;
+            }
             if (event.type == SDL_JOYDEVICEADDED) {
                 SDL_Joystick* joystick = SDL_JoystickOpen(event.jdevice.which);
                 if (!joystick) {
