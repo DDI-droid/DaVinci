@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "davinci/hid.hpp"
+#include "davinci/payloads.hpp"
 
 namespace dv::device {
 
