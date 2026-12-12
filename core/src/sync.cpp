@@ -30,8 +30,8 @@ void register_framework(World& w) {
     w.component<Bounds>(Storage::Table, kTypeNoSync | kTypeNoSave);
     w.component<Access>(Storage::Sparse);
     w.component<IPad>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
-    w.component<Source>(Storage::Sparse);
-    w.component<Output>(Storage::Sparse);
+    w.component<InputSource>(Storage::Sparse);
+    w.component<OutputPort>(Storage::Sparse);
     w.component<Screen>(Storage::Sparse);
     w.component<ScreenView>(Storage::Sparse);
     w.component<ViewState>(Storage::Sparse);
