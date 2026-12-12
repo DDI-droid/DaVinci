@@ -5,23 +5,31 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 ## Waiting on you
 
 **Agent code**
-- D-A #2: confirm each named system is one ordered board turn (and each observer round with agent observers is another).
-- D-A #3: confirm the ordered Clang-REPL snippets are saved in a hidden, unsynced session payload and recompiled on load.
-- D-A #4: confirm once-actions run once on the next turn and do not repeat after session reload.
-- Q13: confirm the node's per-turn deadline and killing an overdue agent process as a crash.
+- D-A #2: confirm named agent systems run as turns at their registered place; an observer round with agent observers is another turn.
+- D-A #3: confirm compiled snippets are kept in order in a hidden, unsynced session payload and recompiled on load.
+- D-A #4: confirm once-actions run on the next turn and do not repeat after a session reload.
+- Q13: confirm the node-configured turn deadline that kills an overdue agent process.
 
 **Saving**
-- Confirm the save-rate rules, including clean-stop writes and at most one interval of data lost on a crash.
-- Confirm damaged-pack quarantine/recovery and the one-writer-per-board lock.
+- Confirm the per-component save-rate policy, including immediate first values and iPad writes.
+- Confirm clean-stop flush and the at-most-one-interval loss after a crash.
+- Confirm quarantine/recovery or reporting for damaged packs.
+- Confirm one writer lock per board folder.
 
 **Rendering and DaVinciProcess**
-- Confirm the minimum iPadOS version (18), the shader atlas's 16-bit packing restriction, and the colour-to-working-space conversion.
-- Confirm the per-process Vulkan hook socket-pair connection and the Xwayland per-tree cookie.
+- Confirm the minimum iPadOS version (18).
+- Confirm packing four 16-bit atlas values into two 32-bit words, avoiding 16-bit storage.
+- Confirm straight-alpha sRGB component colours convert to the linear Display P3 working space.
+- Confirm the per-process Vulkan hook socket-pair connection.
+- Confirm the Xwayland per-tree cookie.
 
 **Other open items**
 - R3: choose glyph-style coverage or cached per-stroke triangulation after the T4 measurements; band quads are 6.1 ms at 10,000 strokes against a 4 ms target.
 - P5: decide whether `block_counts` should use one word per 256-item workgroup instead of four bytes per item.
-- Node machine: `Delegate=yes`, user namespaces, an `XDG_RUNTIME_DIR` user session, and boot-time `uhid`/`joydev` modules plus udev permissions.
+- Node machine: set `Delegate=yes` in systemd.
+- Node machine: allow user namespaces by the sysctl or an AppArmor profile.
+- Node machine: provide a user session with `XDG_RUNTIME_DIR`.
+- Node machine: load `uhid` and `joydev` at boot and set udev permissions for `/dev/uhid` and input nodes.
 
 ## On main today, by milestone
 
