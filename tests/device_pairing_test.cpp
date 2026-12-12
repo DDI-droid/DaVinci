@@ -247,7 +247,6 @@ TEST_CASE("device registration: agent code creates monitor and controller device
 
     std::vector<uint8_t> descriptor = controller_descriptor();
     device::Part controller_part;
-    controller_part.source = input::Source::Gamepad;
     controller_part.hid = device::HidDescriptor{"Node controller", 0x1209, 0x0001,
                                                 std::span<const uint8_t>(descriptor.data(), descriptor.size()), 2};
     std::array<device::Part, 1> controller_parts{controller_part};
@@ -258,9 +257,7 @@ TEST_CASE("device registration: agent code creates monitor and controller device
     Id gamepad = controller.parts.front();
     CHECK(w->parent(gamepad) == controller.device);
     REQUIRE(w->has<InputSource>(gamepad));
-    const InputCategory* category = w->get<InputCategory>(gamepad);
-    REQUIRE(category);
-    CHECK(category->category == input::Source::Gamepad);
+    CHECK(w->get<InputCategory>(gamepad) == nullptr);
     CHECK(w->has<OutputPort>(gamepad));
     CHECK_FALSE(w->has<input::InputDevice>(gamepad));
     const input::HidDescription* hid_description = w->get<input::HidDescription>(gamepad);
@@ -272,17 +269,17 @@ TEST_CASE("device registration: agent code creates monitor and controller device
 
     std::vector<uint8_t> input_descriptor = hid::gamepad({.buttons = 4});
     device::Part input_only;
-    input_only.source = input::Source::Gamepad;
     input_only.hid = device::HidDescriptor{"Input only", 1, 2,
                                            std::span<const uint8_t>(input_descriptor.data(), input_descriptor.size()), 0};
     std::array<device::Part, 1> input_only_parts{input_only};
     device::Registration input_only_device = device::register_device(*w, std::span<const device::Part>(input_only_parts));
     REQUIRE(input_only_device.device);
+    CHECK(w->has<InputSource>(input_only_device.parts.front()));
+    CHECK(w->get<InputCategory>(input_only_device.parts.front()) == nullptr);
     CHECK_FALSE(w->has<OutputPort>(input_only_device.parts.front()));
 
     std::vector<uint8_t> malformed = {0xA1, 0x01};
     device::Part invalid;
-    invalid.source = input::Source::Gamepad;
     invalid.hid = device::HidDescriptor{"Broken", 1, 2, std::span<const uint8_t>(malformed.data(), malformed.size()), 0};
     std::array<device::Part, 1> invalid_parts{invalid};
     CHECK_FALSE(device::register_device(*w, std::span<const device::Part>(invalid_parts)).device);
