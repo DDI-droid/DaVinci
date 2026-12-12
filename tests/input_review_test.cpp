@@ -239,8 +239,9 @@ TEST_CASE("review P4: once a long press wins, its element's raw stream ends in a
     for (bool move : {false, true}) {
         Library r;
         Id e = r.box(0, 0, 100, 100);
+        r.raw_input(e);
         Gestures g;
-        g.kinds = gesture_bit(GestureKind::LongPress);
+        g.kinds = gesture_bit(GestureKind::Tap) | gesture_bit(GestureKind::LongPress);
         r.w->set(e, g);
         r.settle();
         r.feed(pointer(1, Phase::Down, 50, 50));

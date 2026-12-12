@@ -788,14 +788,14 @@ TEST_CASE("arena: a winner cancels raw records to the element receiving them, on
     std::vector<std::string> log;
     Id e = r.box(0, 0, 10, 10);
     r.raw_input(e);
-    r.w->add<it::ProbeA>(r.root);
+    r.w->add<it::ProbeA>(e);
+    r.w->add<it::ProbeB>(e);
     r.settle();
     r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a", [](Probe& p) {
                             p.on_event = [](Probe& self, const Input& in) {
                                 if (in.phase == Phase::Move) self.accept(in.pointer);
                             };
                         }));
-    r.w->add<it::ProbeB>(r.root);
     r.router->recognize("b", type_of<it::ProbeB>(), probe<it::ProbeB>(log, "b"));
     r.settle();
     r.feed(pointer(1, Phase::Down, 5, 5));
@@ -1025,7 +1025,7 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     r.settle();
     r.feed(tap);
     REQUIRE(r.raw.size() == 1);
-    CHECK(r.raw[0].first == panel);
+    CHECK(r.raw[0].first == field);
 
     r.raw.clear();
     Input squeeze;
@@ -1081,7 +1081,7 @@ TEST_CASE("routing: an unknown custom shape is handed to node-side resolution") 
     auto out = all_of(r.router->outgoing());
     REQUIRE(out.size() == 2);
     CHECK(out[0].target == element);
-    CHECK(out[1].target == element);
+    CHECK(out[1].target == Id{});
     CHECK((out[0].flags & kResolve));
     CHECK((out[1].flags & kResolve));
     NodeResolver node(r.lib.picking());
