@@ -775,6 +775,7 @@ TEST_CASE("process: a running tree discovers and loses a pad through its private
     // The test kind is the plain 16-button, hat, two-stick and two-trigger HID gamepad.
     auto slot = r.sup->add_pad(a, generic_gamepad(), &error);
     REQUIRE_MESSAGE(slot, error);
+    CHECK_MESSAGE(error.empty(), error);
     REQUIRE(r.until([&] { return slurp(first.log).find("udev-connected ") != std::string::npos; }));
     CHECK(lines_with(slurp(first.log), "connected ") == std::vector<std::string>{"DaVinci gamepad 1209 0001"});
     auto udev_added = lines_with(slurp(first.log), "udev-connected ");
@@ -784,6 +785,7 @@ TEST_CASE("process: a running tree discovers and loses a pad through its private
     CHECK(slurp(second.log) == "initial 0 udev 0\nready\n");
 
     REQUIRE_MESSAGE(r.sup->remove_pad(a, *slot, &error), error);
+    CHECK_MESSAGE(error.empty(), error);
     REQUIRE(r.until([&] { return slurp(first.log).find("udev-disconnected ") != std::string::npos; }));
     CHECK(lines_with(slurp(first.log), "disconnected ") == std::vector<std::string>{"DaVinci gamepad 1209 0001"});
     CHECK(lines_with(slurp(first.log), "udev-disconnected ") == std::vector<std::string>{"0"});

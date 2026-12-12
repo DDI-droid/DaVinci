@@ -794,7 +794,7 @@ std::optional<std::string> Supervisor::set_limits(Handle h, const Limits& limits
 }
 
 void Supervisor::begin_stop(Proc& p, milliseconds grace) {
-    bool was_frozen = p.state == State::Paused || p.state == State::Pausing;
+    bool was_frozen = p.state == State::Paused || p.state == State::Pausing || p.group->events().frozen;
     p.state = State::Stopping;
     // A handler for SIGTERM cannot run while the tree is frozen.
     if (was_frozen) p.group->freeze(false);
