@@ -1069,15 +1069,16 @@ TEST_CASE("routing: the node resolves what an iPad could not, at the record's st
     CHECK(outside.target == view);
 }
 
-TEST_CASE("routing: the viewer's camera maps screen points to the board") {
-    Viewer v;
-    v.camera = {100, 50, 0};
-    v.zoom = 2;
-    v.screen = {800, 600};
-    Vec2d centre = board_point(v, {400, 300});
+TEST_CASE("routing: a view and its screen map screen points to the board") {
+    ViewState view;
+    view.camera = {100, 50, 0};
+    view.zoom = 2;
+    Screen screen;
+    screen.size = {800, 600};
+    Vec2d centre = board_point(view, screen, {400, 300});
     CHECK(centre.x == 100);
     CHECK(centre.y == 50);
-    Vec2d corner = board_point(v, {0, 0});
+    Vec2d corner = board_point(view, screen, {0, 0});
     CHECK(corner.x == 100 - 200);
     CHECK(corner.y == 50 - 150);
 }

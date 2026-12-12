@@ -320,10 +320,10 @@ TEST_CASE("review P10: a pass-through overlay does not let board navigation unde
         r.rules(game, Through::Stop, 0, kAllSources, gesture_bit(GestureKind::Navigate));
         if (overlay) r.rules(r.box(100, 0, 100, 100, {}, 1), Through::Pass);
         r.settle();
-        Vec3d before = r.w->get<Viewer>(r.viewer)->camera;
+        Vec3d before = r.w->get<ViewState>(r.viewer)->camera;
         r.feed(pointer(1, Phase::Down, 150, 50));
         r.feed(pointer(1, Phase::Move, 190, 50));
-        Vec3d after = r.w->get<Viewer>(r.viewer)->camera;
+        Vec3d after = r.w->get<ViewState>(r.viewer)->camera;
         CHECK(before.x == after.x);
         CHECK(before.y == after.y);
     }
@@ -608,7 +608,7 @@ TEST_CASE("access: dragging another iPad's element raises refused, moves nothing
     Shared r;
     Id other = r.theirs(300, 300);
     r.settle();
-    Vec3d camera = r.w->get<Viewer>(r.viewer)->camera;
+    Vec3d camera = r.w->get<ViewState>(r.viewer)->camera;
     r.feed(pointer(1, Phase::Down, 350, 350));
     r.feed(pointer(1, Phase::Move, 420, 350));
     r.feed(pointer(1, Phase::Move, 440, 350));
@@ -617,7 +617,7 @@ TEST_CASE("access: dragging another iPad's element raises refused, moves nothing
     REQUIRE(r.phases.size() == 1);
     CHECK(r.phases[0].first == other);
     CHECK(r.phases[0].second.stage == Stage::Refused);
-    CHECK(r.w->get<Viewer>(r.viewer)->camera.x != camera.x);
+    CHECK(r.w->get<ViewState>(r.viewer)->camera.x != camera.x);
 }
 
 TEST_CASE("access: an element under another iPad's element gets the touch; explicit stop rules still stop it") {
@@ -702,9 +702,9 @@ TEST_CASE("navigation: losing a second finger to an element keeps panning with t
     one.phase = Phase::Move;
     one.screen.x = 360;
     r.feed(one);
-    double panned = r.w->get<Viewer>(r.viewer)->camera.x;
+    double panned = r.w->get<ViewState>(r.viewer)->camera.x;
     r.feed(pointer(2, Phase::Down, 550, 350));
     one.screen.x = 420;
     r.feed(one);
-    CHECK(r.w->get<Viewer>(r.viewer)->camera.x < panned);
+    CHECK(r.w->get<ViewState>(r.viewer)->camera.x < panned);
 }

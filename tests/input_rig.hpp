@@ -38,15 +38,25 @@ struct Rig {
     std::unique_ptr<World> w = test_world(kIPad, size_t(1) << 30);
     board::Library lib{*w};
     Id root = lib.open();
+    Id device;
     Id viewer;
+    Id screen;
     std::unique_ptr<Router> router;
     std::vector<std::pair<Id, Input>> raw;
     std::vector<std::pair<Id, Gesture>> gestures;
     std::vector<std::pair<Id, Action>> actions;
 
     Rig() {
-        viewer = w->create();
-        w->set(viewer, Viewer{kIPad});
+        device = w->create(root);
+        w->set(device, IPad{});
+        screen = w->create(device);
+        w->add<OutputPort>(screen);
+        Screen geometry;
+        geometry.size = {800, 600};
+        w->set(screen, geometry);
+        viewer = w->create(device);
+        w->set(viewer, ViewState{});
+        w->set(screen, ScreenView{viewer});
         w->on<Input>([this](World&, Id id, const Input& in) { raw.push_back({id, in}); });
         w->on<Gesture>([this](World&, Id id, const Gesture& g) { gestures.push_back({id, g}); });
         w->on<Action>([this](World&, Id id, const Action& a) { actions.push_back({id, a}); });

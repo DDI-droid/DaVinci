@@ -220,7 +220,6 @@ Server::Server(World& w, uint64_t board_id, Timing timing) : w_(w), s_(w.store()
     t_over_ = w_.type<OverrideOf>();
     t_aud_ = w_.type<Audience>();
     t_live_ = w_.type<LiveSync>();
-    t_viewer_ = w_.type<Viewer>();
     t_place_ = w_.type<Placement>();
     std::random_device rd;
     run_ = (uint64_t(rd()) << 32) ^ rd() ^ uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
@@ -293,11 +292,16 @@ size_t Server::connected() const {
 }
 
 Id Server::viewer_of(uint16_t device) const {
-    Id found;
-    const_cast<World&>(w_).query<const Viewer>().each([&](Id id, const Viewer& v) {
-        if (v.device == device) found = id;
+    World& world = const_cast<World&>(w_);
+    Id device_element;
+    world.query<const Connection>().each([&](Id id, const Connection& c) {
+        if (c.device == device) device_element = id;
     });
-    return found;
+    if (!device_element) return {};
+    for (Id child : world.kids(device_element)) {
+        if (world.get<ViewState>(child) && authority_of(world, child).device == device) return child;
+    }
+    return {};
 }
 
 Id Server::paired_element(uint16_t device) const {
@@ -664,7 +668,7 @@ Id Server::find_paired(uint64_t key) {
     return device_element;
 }
 
-// A first pairing creates the node-owned device, its parts and the iPad-owned view.
+// A first pairing creates the node-owned device and fixed input parts, plus iPad-owned screen and view.
 Id Server::pair(uint64_t key) {
     uint16_t device = uint16_t(s_.next_device++);
     w_.set_author(as(kNodeDevice));
@@ -673,13 +677,9 @@ Id Server::pair(uint64_t key) {
     w_.set(device_element, IPad{key});
     w_.set(device_element, Paired{});
 
-    Viewer v{device};
     Id screen = s_.create(device_element);
     w_.add<OutputPort>(screen);
-    Screen screen_data;
-    screen_data.size = v.screen;
-    screen_data.scale = v.scale;
-    w_.set(screen, screen_data);
+    w_.set(screen, Screen{});
     Id touch = s_.create(device_element);
     w_.add<InputSource>(touch);
     w_.set(touch, InputCategory{input::Source::Finger});
@@ -690,17 +690,14 @@ Id Server::pair(uint64_t key) {
 
     w_.set_author(as(device));
     Id viewer = s_.create(device_element);
-    w_.set(viewer, v);
-    ViewState view_state;
-    view_state.camera = v.camera;
-    view_state.zoom = v.zoom;
-    w_.set(viewer, view_state);
+    w_.set(viewer, ViewState{});
     w_.collect(as(device));
 
     w_.set_author(as(kNodeDevice));
     w_.set(screen, ScreenView{viewer});
     w_.collect(as(kNodeDevice));
     complete_move(viewer, device);
+    complete_move(screen, device);
     return device_element;
 }
 
@@ -800,25 +797,7 @@ void Server::open_connection(Peer& p, uint32_t caps) {
     w_.set(p.device_element, Connection{p.device, 1, 0, 0, w_.step_number()});
     w_.set(p.device_element, GpuFeatures{caps});
     w_.collect(as(kNodeDevice));
-    Viewer v = *w_.get<Viewer>(p.viewer);
-    v.caps = caps;
-    w_.set_author(as(p.device));
-    s_.add(p.viewer, t_viewer_, &v);
-    ViewState view = *w_.get<ViewState>(p.viewer);
-    view.camera = v.camera;
-    view.zoom = v.zoom;
-    w_.set(p.viewer, view);
-    w_.collect(as(p.device));
-    w_.set_author(as(kNodeDevice));
-    for (Id part : w_.kids(p.device_element)) {
-        const Screen* current = w_.get<Screen>(part);
-        if (!current) continue;
-        Screen screen = *current;
-        screen.size = v.screen;
-        screen.scale = v.scale;
-        w_.set(part, screen);
-    }
-    w_.collect(as(kNodeDevice));
+
     if (on_join) on_join(w_, p.viewer);
     w_.flush();
     w_.collect(as(kNodeDevice));

@@ -27,9 +27,19 @@ template <class T> void erase_value(std::vector<T>& v, const T& x) { v.erase(std
 
 } // namespace
 
-Vec2d board_point(const Viewer& v, Vec2 screen) {
-    double zoom = v.zoom > 0 ? v.zoom : 1;
-    return {v.camera.x + (screen.x - v.screen.x / 2) / zoom, v.camera.y + (screen.y - v.screen.y / 2) / zoom};
+const Screen* screen_for_view(World& w, Id view) {
+    Id device = w.parent(view);
+    if (!device) return nullptr;
+    for (Id part : w.kids(device)) {
+        const ScreenView* link = w.get<ScreenView>(part);
+        if (link && link->view == view) return w.get<Screen>(part);
+    }
+    return nullptr;
+}
+
+Vec2d board_point(const ViewState& view, const Screen& screen, Vec2 point) {
+    double zoom = view.zoom > 0 ? view.zoom : 1;
+    return {view.camera.x + (point.x - screen.size.x / 2) / zoom, view.camera.y + (point.y - screen.size.y / 2) / zoom};
 }
 
 // The deepest element under the point that takes this source raw, inside the element the iPad named if it named one.

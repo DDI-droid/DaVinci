@@ -350,7 +350,7 @@ private:
 
     uint32_t steps_ = 0;
     TypeId t_auth_ = kNoType, t_over_ = kNoType, t_aud_ = kNoType, t_live_ = kNoType;
-    TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_held_ = kNoType, t_viewer_ = kNoType, t_place_ = kNoType, t_decided_ = kNoType;
+    TypeId t_paired_ = kNoType, t_pending_ = kNoType, t_held_ = kNoType, t_place_ = kNoType, t_decided_ = kNoType;
     std::map<std::tuple<uint16_t, uint64_t, uint64_t>, Id> decisions_;
     uint64_t hook_begin_ = 0, hook_publish_ = 0;
     Writer scratch_;
