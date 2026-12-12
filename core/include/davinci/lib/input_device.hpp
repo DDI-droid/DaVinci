@@ -5,18 +5,21 @@
 
 #include "davinci/framework.hpp"
 
-// Input devices for apps: elements a DaVinciProcess's app sees as the devices their HID descriptors describe.
+// App-facing virtual HID devices and the shared HID description for real or virtual parts.
 namespace dv::input {
 
 constexpr size_t kDeviceNameBytes = 64;
 
-// On a child of a DaVinciProcess element: the device's HID report descriptor as a payload, its ids and its name.
-struct InputDevice {
+// The HID report descriptor payload and the identity shared by real and virtual devices.
+struct HidDescription {
     Hash128 descriptor;
     uint32_t version = 0;
     uint16_t vendor = 0, product = 0;
     char name[kDeviceNameBytes] = {};
 };
+
+// Marks a virtual HID device for an app.
+struct InputDevice {};
 
 void register_device_types(World& w);
 
@@ -26,5 +29,8 @@ Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, ui
 
 } // namespace dv::input
 
-DV_FIELDS(dv::input::InputDevice, descriptor, version, vendor, product, name)
+DV_FIELDS(dv::input::HidDescription, descriptor, version, vendor, product, name)
+DV_DELIVERY(dv::input::HidDescription, ::dv::Delivery::Pushed, descriptor)
+DV_SPARSE(dv::input::HidDescription)
+DV_TAG(dv::input::InputDevice)
 DV_SPARSE(dv::input::InputDevice)

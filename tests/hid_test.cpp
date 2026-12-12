@@ -112,8 +112,9 @@ TEST_CASE("input devices: an element carries its descriptor as a payload, and a 
     Id dev = input::create_device(*w, root, "Player 2", 0x1209, 0x0001, pad);
     REQUIRE(w->alive(dev));
     CHECK(w->parent(dev) == root);
-    const input::InputDevice* d = w->get<input::InputDevice>(dev);
+    const input::HidDescription* d = w->get<input::HidDescription>(dev);
     REQUIRE(d);
+    CHECK(w->has<input::InputDevice>(dev));
     CHECK((d->vendor == 0x1209 && d->product == 0x0001 && std::string(d->name) == "Player 2"));
     const std::vector<std::byte>* bytes = w->payloads().get(d->descriptor);
     REQUIRE(bytes);

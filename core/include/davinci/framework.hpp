@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 
+#include "davinci/render/colour.hpp"
 #include "davinci/world.hpp"
 
 // Components DaVinci itself needs. Code reads and writes them like any other component.
@@ -63,6 +64,36 @@ struct Connection {
     uint32_t pad2 = 0;
     uint64_t last_seen_step = 0;
 };
+
+// Marks an iPad device and keeps its node-private lasting id.
+struct IPad { uint64_t id = 0; };
+
+// Marks a part that provides input.
+struct Source {};
+
+// Marks a part that provides output.
+struct Output {};
+
+// A screen's display characteristics.
+struct Screen {
+    Vec2 size;
+    float scale = 1;
+    float refresh_hz = 60;
+    render::Primaries colour = render::kDisplayP3;
+};
+
+// The view shown by this screen.
+struct ScreenView { Id view; };
+
+// What a view displays: the board camera, or one fullscreen element.
+struct ViewState {
+    Vec3d camera;
+    float zoom = 1;
+    Id fullscreen;
+};
+
+// The GPU features this device supports.
+struct GpuFeatures { uint32_t features = 0; };
 
 enum class AudienceMode : uint8_t { Everyone = 0, Only = 1, Except = 2 };
 
@@ -157,6 +188,20 @@ DV_FIELDS(dv::Viewer, device, pad, zoom, camera, screen, scale, caps, step_seen)
 DV_SPARSE(dv::Viewer)
 DV_FIELDS(dv::Connection, device, connected, pad, pad2, last_seen_step)
 DV_SPARSE(dv::Connection)
+DV_FIELDS(dv::IPad, id)
+DV_SPARSE(dv::IPad)
+DV_TAG(dv::Source)
+DV_SPARSE(dv::Source)
+DV_TAG(dv::Output)
+DV_SPARSE(dv::Output)
+DV_FIELDS(dv::Screen, size, scale, refresh_hz, colour)
+DV_SPARSE(dv::Screen)
+DV_FIELDS(dv::ScreenView, view)
+DV_SPARSE(dv::ScreenView)
+DV_FIELDS(dv::ViewState, camera, zoom, fullscreen)
+DV_SPARSE(dv::ViewState)
+DV_FIELDS(dv::GpuFeatures, features)
+DV_SPARSE(dv::GpuFeatures)
 DV_FIELDS(dv::Audience, viewers, mode, pad)
 DV_DELIVERY(dv::Audience, ::dv::Delivery::Pushed, viewers)
 DV_SPARSE(dv::Audience)

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "davinci/base.hpp"
+#include "davinci/reflect.hpp"
 
 // Colour into DaVinci's working space: linear light, Display P3 primaries, premultiplied alpha, half floats.
 namespace dv::render {
@@ -43,3 +44,6 @@ std::vector<std::byte> srgb16_to_working(std::span<const uint16_t> rgba, const P
 Vec4 working_colour(Vec4 srgb);
 
 } // namespace dv::render
+
+DV_FIELDS(dv::render::Chromaticity, x, y)
+DV_FIELDS(dv::render::Primaries, red, green, blue, white)
