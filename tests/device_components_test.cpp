@@ -59,8 +59,8 @@ TEST_CASE("device component types register in the same order on node and iPad") 
     ipad_library.open();
 
     CHECK(node->type<IPad>() == ipad->type<IPad>());
-    CHECK(node->type<Source>() == ipad->type<Source>());
-    CHECK(node->type<Output>() == ipad->type<Output>());
+    CHECK(node->type<InputSource>() == ipad->type<InputSource>());
+    CHECK(node->type<OutputPort>() == ipad->type<OutputPort>());
     CHECK(node->type<Screen>() == ipad->type<Screen>());
     CHECK(node->type<ScreenView>() == ipad->type<ScreenView>());
     CHECK(node->type<ViewState>() == ipad->type<ViewState>());
@@ -96,7 +96,7 @@ TEST_CASE("device components sync screen views and bidirectional HID description
     view_state.fullscreen = fullscreen;
     node->set(view, view_state);
     Id screen = node->create(ipad_device);
-    node->add<Output>(screen);
+    node->add<OutputPort>(screen);
     Screen screen_data;
     screen_data.size = {2048, 1536};
     screen_data.scale = 2;
@@ -107,8 +107,8 @@ TEST_CASE("device components sync screen views and bidirectional HID description
 
     Id controller_device = node->create();
     Id controller = node->create(controller_device);
-    node->add<Source>(controller);
-    node->add<Output>(controller);
+    node->add<InputSource>(controller);
+    node->add<OutputPort>(controller);
     std::vector<uint8_t> descriptor_bytes = hid_with_input_and_output();
     node->set(controller, description(*node, descriptor_bytes));
     for (int i = 0; i < 10; ++i) {
@@ -138,8 +138,8 @@ TEST_CASE("device components sync screen views and bidirectional HID description
     CHECK(received_screen->scale == 2);
     CHECK(received_screen->refresh_hz == 120);
     CHECK(received_screen->colour.red.x == doctest::Approx(render::kSrgb.red.x));
-    CHECK(ipad->has<Source>(controller));
-    CHECK(ipad->has<Output>(controller));
+    CHECK(ipad->has<InputSource>(controller));
+    CHECK(ipad->has<OutputPort>(controller));
 
     const input::HidDescription* received = ipad->get<input::HidDescription>(controller);
     REQUIRE(received);
@@ -174,7 +174,7 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
         view_state.fullscreen = fullscreen;
         node->set(view, view_state);
         screen = node->create(device);
-        node->add<Output>(screen);
+        node->add<OutputPort>(screen);
         Screen screen_data;
         screen_data.size = {1920, 1080};
         screen_data.scale = 1.5f;
@@ -184,8 +184,8 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
         node->set(screen, ScreenView{view});
         Id controller_device = node->create();
         controller = node->create(controller_device);
-        node->add<Source>(controller);
-        node->add<Output>(controller);
+        node->add<InputSource>(controller);
+        node->add<OutputPort>(controller);
         node->set(controller, description(*node, descriptor_bytes));
         node->step();
         saver.flush();

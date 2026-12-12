@@ -69,10 +69,10 @@ struct Connection {
 struct IPad { uint64_t id = 0; };
 
 // Marks a part that provides input.
-struct Source {};
+struct InputSource {};
 
 // Marks a part that provides output.
-struct Output {};
+struct OutputPort {};
 
 // A screen's display characteristics.
 struct Screen {
@@ -190,10 +190,10 @@ DV_FIELDS(dv::Connection, device, connected, pad, pad2, last_seen_step)
 DV_SPARSE(dv::Connection)
 DV_FIELDS(dv::IPad, id)
 DV_SPARSE(dv::IPad)
-DV_TAG(dv::Source)
-DV_SPARSE(dv::Source)
-DV_TAG(dv::Output)
-DV_SPARSE(dv::Output)
+DV_TAG(dv::InputSource)
+DV_SPARSE(dv::InputSource)
+DV_TAG(dv::OutputPort)
+DV_SPARSE(dv::OutputPort)
 DV_FIELDS(dv::Screen, size, scale, refresh_hz, colour)
 DV_SPARSE(dv::Screen)
 DV_FIELDS(dv::ScreenView, view)
