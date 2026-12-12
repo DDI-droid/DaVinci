@@ -227,6 +227,7 @@ TEST_CASE("routing: same-category keys from distinct source parts release indepe
     r.feed(second);
     REQUIRE(r.raw.size() == 2);
     r.router->focus(b);
+    r.w->dispatch();
     REQUIRE(r.raw.size() == 4);
     CHECK(r.raw[2].first == a);
     CHECK(r.raw[2].second.phase == Phase::Up);
