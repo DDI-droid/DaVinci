@@ -49,6 +49,7 @@ add_library(dv_core STATIC
   src/tcp.cpp
   src/world.cpp
   src/lib/board.cpp
+  src/lib/device.cpp
   src/lib/freehand.cpp
   src/lib/ink.cpp
   src/lib/ink_interact.cpp

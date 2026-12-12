@@ -12,12 +12,8 @@
 
 namespace dv::sync {
 
-// An iPad's pairing, and how far each side applied the other's numbered traffic.
+// The sync counters for one paired device.
 struct Paired {
-    uint64_t key = 0;
-    Id connection;
-    uint16_t device = 0;
-    uint16_t pad[3] = {};
     uint64_t last_seq = 0;
     uint64_t epoch = 0;
     uint64_t msgs_in = 0;
@@ -169,7 +165,7 @@ private:
     void on_hello(Peer& p, Reader& r);
     void close_others(const Peer& p, uint64_t key);
     void wait_for_pairing(Peer& p, Reader frame);
-    void start_session(Peer& p, Id viewer, const Hello& h);
+    bool start_session(Peer& p, Id device, const Hello& h);
     void open_connection(Peer& p, uint32_t caps);
     void resume_traffic(Peer& p);
     void on_write_begin(Peer& p, Reader& r);
@@ -200,8 +196,9 @@ private:
     void on_blob_chunk(Peer& p, Reader& r);
     Id find_paired(uint64_t key);
     Id pair(uint64_t key);
+    Id paired_element(uint16_t device) const;
     Paired paired(uint16_t device) const;
-    void put_paired(const Paired& pr);
+    void put_paired(uint16_t device, const Paired& pr);
     void welcome(Peer& p, const Hello& h, bool same_run);
     void write_welcome(Peer& p, uint64_t world_seal);
     bool upgrade_incoming(Incoming& q, std::vector<std::byte>& buf);
@@ -264,7 +261,7 @@ private:
     void place_ancestors(Peer& p, Id id, IdSet& placed);
     void follow_own_move(Peer& p, Id id);
     bool owns_below(uint16_t device, Id id) const;
-    void mark_away(Id conn);
+    void mark_away(Id device_element);
     void refuse(Peer& p, Refusal why);
     void end_saved_connections();
     void stream_step(Peer& p, uint64_t label, std::span<const Change> changes, std::span<const LoggedOp> ops);
@@ -361,7 +358,7 @@ private:
 
 } // namespace dv::sync
 
-DV_FIELDS(dv::sync::Paired, key, connection, device, pad, last_seq, epoch, msgs_in, msgs_out, msgs_acked)
+DV_FIELDS(dv::sync::Paired, last_seq, epoch, msgs_in, msgs_out, msgs_acked)
 DV_SPARSE(dv::sync::Paired)
 DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, sent, deadline, value, type, number, requester, owner, device, op, stage,
           status, pad)

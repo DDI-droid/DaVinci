@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 
+#include "davinci/input.hpp"
 #include "davinci/render/colour.hpp"
 #include "davinci/world.hpp"
 
@@ -56,7 +57,7 @@ struct Viewer {
     uint64_t step_seen = 0;
 };
 
-// Whether a viewer's device is connected. Owned by the node.
+// Whether a device is connected. Owned by the node.
 struct Connection {
     uint16_t device = 0;
     uint8_t connected = 0;
@@ -68,8 +69,11 @@ struct Connection {
 // Marks an iPad device and keeps its node-private lasting id.
 struct IPad { uint64_t id = 0; };
 
-// Marks a part that provides input.
+// Marks an input source part.
 struct InputSource {};
+
+// The input category a part produces.
+struct InputCategory { input::Source category = input::Source::Finger; };
 
 // Marks a part that provides output.
 struct OutputPort {};
@@ -192,6 +196,8 @@ DV_FIELDS(dv::IPad, id)
 DV_SPARSE(dv::IPad)
 DV_TAG(dv::InputSource)
 DV_SPARSE(dv::InputSource)
+DV_FIELDS(dv::InputCategory, category)
+DV_SPARSE(dv::InputCategory)
 DV_TAG(dv::OutputPort)
 DV_SPARSE(dv::OutputPort)
 DV_FIELDS(dv::Screen, size, scale, refresh_hz, colour)
