@@ -111,6 +111,7 @@ TEST_CASE("ink: the board is Inkable and artifacts own local annotation children
     b.feed(pointer(1, Phase::Down, 210, 110, Source::Pencil));
     b.feed(pointer(1, Phase::Move, 230, 120, Source::Pencil));
     b.feed(pointer(1, Phase::Up, 230, 120, Source::Pencil));
+    b.settle();
     REQUIRE(count_strokes(*b.w) == before + 1);
     Id stroke;
     b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) {
