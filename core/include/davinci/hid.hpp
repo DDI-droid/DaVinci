@@ -11,8 +11,9 @@ namespace dv::hid {
 constexpr size_t kMaxDescriptorBytes = 4096;
 
 // Usage pages and usages from the HID Usage Tables.
-constexpr uint16_t kGenericDesktop = 0x01, kButtonPage = 0x09;
-constexpr uint16_t kGamePad = 0x05, kX = 0x30, kY = 0x31, kZ = 0x32, kRx = 0x33, kRy = 0x34, kRz = 0x35, kHatSwitch = 0x39;
+constexpr uint16_t kGenericDesktop = 0x01, kButtonPage = 0x09, kKeyboardKeypad = 0x07, kDigitizers = 0x0D;
+constexpr uint16_t kMouse = 0x02, kJoystick = 0x04, kGamePad = 0x05, kKeyboard = 0x06, kTouchPad = 0x05;
+constexpr uint16_t kX = 0x30, kY = 0x31, kZ = 0x32, kRx = 0x33, kRy = 0x34, kRz = 0x35, kHatSwitch = 0x39;
 // A usage with its page, as reports and extended usage items carry it.
 constexpr uint32_t usage(uint16_t page, uint16_t id) { return uint32_t(page) << 16 | id; }
 
@@ -62,6 +63,7 @@ std::vector<uint8_t> gamepad(const Gamepad& g);
 struct Field {
     enum class Kind : uint8_t { Input, Output, Feature };
     Kind kind = Kind::Input;
+    uint32_t application = 0; // Usage of the enclosing Application collection.
     uint8_t report_id = 0;
     uint32_t flags = 0;
     uint32_t offset = 0, size = 0, count = 0;

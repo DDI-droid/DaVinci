@@ -3,6 +3,8 @@
 #include "davinci/render/renderer.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 
 namespace dv::input {
 
@@ -21,6 +23,24 @@ constexpr double kTinyRadius = 1e-6;
 
 float largest(const Vec3& v) { return std::max({std::fabs(v.x), std::fabs(v.y), std::numeric_limits<float>::min()}); }
 
+template <class PointAt> Shape outline_hit_by(size_t count, PointAt point_at, Vec2 p, float tolerance) {
+    if (!count) return Shape::Unknown;
+    bool inside = false;
+    float near = tolerance * tolerance;
+    Vec2 a = point_at(count - 1);
+    for (size_t i = 0; i < count; ++i) {
+        Vec2 b = point_at(i);
+        if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) || !std::isfinite(b.y)) return Shape::Miss;
+        if ((b.y > p.y) != (a.y > p.y) && p.x < (a.x - b.x) * (p.y - b.y) / (a.y - b.y) + b.x) inside = !inside;
+        float dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+        float t = len > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0.f, 1.f) : 0;
+        float ex = a.x + t * dx - p.x, ey = a.y + t * dy - p.y;
+        if (ex * ex + ey * ey <= near) return Shape::Hit;
+        a = b;
+    }
+    return inside ? Shape::Hit : Shape::Miss;
+}
+
 } // namespace
 
 bool in_front(const WorldPlacement& a, Id ia, const WorldPlacement& b, Id ib, const order::Index& order) {
@@ -33,18 +53,7 @@ Vec2 to_local(const WorldPlacement& wp, Vec2d p) {
 }
 
 Shape outline_hit(std::span<const Vec2> outline, Vec2 p, float tolerance) {
-    if (outline.empty()) return Shape::Unknown;
-    bool inside = false;
-    float near = tolerance * tolerance;
-    for (size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
-        Vec2 a = outline[j], b = outline[i];
-        if ((b.y > p.y) != (a.y > p.y) && p.x < (a.x - b.x) * (p.y - b.y) / (a.y - b.y) + b.x) inside = !inside;
-        float dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
-        float t = len > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0.f, 1.f) : 0;
-        float ex = a.x + t * dx - p.x, ey = a.y + t * dy - p.y;
-        if (ex * ex + ey * ey <= near) return Shape::Hit;
-    }
-    return inside ? Shape::Hit : Shape::Miss;
+    return outline_hit_by(outline.size(), [&](size_t i) { return outline[i]; }, p, tolerance);
 }
 
 void Picking::hit_shape(TypeGetter shape, ShapeFn fn) { shapes_.push_back({std::move(shape), std::move(fn)}); }
@@ -127,49 +136,63 @@ template <class F> void Picking::candidates(const Box2& box, uint64_t step, Abse
     });
 }
 
-bool Picking::tested(Id id, const InputRules& rules, Vec2 local, float tolerance) {
+Shape Picking::tested(Id id, const HitShape& shape, Vec2 local, float tolerance) {
     const Bounds* b = w_.get<Bounds>(id);
-    if (!b || !(b->min.x <= b->max.x && b->min.y <= b->max.y)) return false;
+    if (!b || !(b->min.x <= b->max.x && b->min.y <= b->max.y)) return Shape::Miss;
     bool in_box = local.x >= b->min.x - tolerance && local.x <= b->max.x + tolerance && local.y >= b->min.y - tolerance &&
                   local.y <= b->max.y + tolerance;
-    if (!in_box || rules.hit == HitMode::Box || rules.hit == HitMode::Node) return in_box;
-    const Store& s = w_.store();
-    if (rules.hit == HitMode::Alpha) {
+    if (!in_box) return Shape::Miss;
+    if (shape.kind == HitShapeKind::Box) return Shape::Hit;
+    if (shape.kind == HitShapeKind::OpaquePixels) {
+        const Store& s = w_.store();
         for (auto& [type, fn] : alphas_) {
             TypeId t = type(w_);
             if (t >= s.meta.n || !s.has(id, t)) continue;
-            float a = fn(w_, id, local);
-            return a < 0 || a >= rules.alpha;
+            float alpha = fn(w_, id, local);
+            if (alpha < 0) return Shape::Unknown;
+            return alpha >= shape.threshold ? Shape::Hit : Shape::Miss;
         }
-        return true;
+        return Shape::Unknown;
     }
+    if (shape.kind == HitShapeKind::Custom) {
+        const std::vector<std::byte>* bytes = shape.shape ? w_.payloads().held(shape.shape, w_.step_number()) : nullptr;
+        if (!bytes) return Shape::Unknown;
+        if (bytes->empty() || bytes->size() % sizeof(Vec2)) return Shape::Miss;
+        size_t count = bytes->size() / sizeof(Vec2);
+        return outline_hit_by(count, [&](size_t i) {
+            Vec2 point;
+            std::memcpy(&point, bytes->data() + i * sizeof(Vec2), sizeof(point));
+            return point;
+        }, local, tolerance);
+    }
+    const Store& s = w_.store();
     for (auto& [type, fn] : shapes_) {
         TypeId t = type(w_);
         if (t >= s.meta.n || !s.has(id, t)) continue;
-        return fn(w_, id, local, tolerance) != Shape::Miss;
+        return fn(w_, id, local, tolerance);
     }
-    return true;
+    return Shape::Hit;
 }
 
-// Other iPads can draw over an element but not change it: without rules code set, one this iPad may not change passes.
-const std::vector<Hit>& Picking::at(Vec2d p, uint64_t step, Source source, double radius, Absent absent, const MayChange& may_change) {
-    found_.clear();
-    candidates(Box2::around(p, radius), step, absent, [&](Handle h, const WorldPlacement& wp) {
-        const InputRules* r = w_.get<InputRules>(h);
-        InputRules rules = r ? *r : InputRules{};
-        if (!r && may_change && !may_change(w_, h.id)) rules.through = Through::Pass;
-        if (!(rules.accepts & bit(source)) || rules.through == Through::Ignore) return;
-        Vec2 local = to_local(wp, p);
-        if (tested(h.id, rules, local, float(radius) / largest(wp.scale))) found_.push_back({{h, local, rules.hit}, wp, rules.through});
-    });
-    std::sort(found_.begin(), found_.end(), [&](const Found& a, const Found& b) {
-        return in_front(a.wp, a.hit.element.id, b.wp, b.hit.element.id, draw_order_);
-    });
+const std::vector<Hit>& Picking::at(Vec2d p, uint64_t step, Source source, double radius, Absent absent) {
     hits_.clear();
-    for (const Found& f : found_) {
-        hits_.push_back(f.hit);
-        if (f.through == Through::Stop) break;
-    }
+    if (!(kPointerSources & bit(source))) return hits_;
+    Found top{};
+    bool have_top = false;
+    candidates(Box2::around(p, radius), step, absent, [&](Handle h, const WorldPlacement& wp) {
+        const HitShape* hit_shape = w_.get<HitShape>(h);
+        HitShape fallback;
+        const HitShape& shape = hit_shape ? *hit_shape : fallback;
+        Vec2 local = to_local(wp, p);
+        Shape result = tested(h.id, shape, local, float(radius) / largest(wp.scale));
+        if (result == Shape::Miss) return;
+        Found candidate{{h, local, shape.kind, result}, wp};
+        if (!have_top || in_front(candidate.wp, candidate.hit.element.id, top.wp, top.hit.element.id, draw_order_)) {
+            top = candidate;
+            have_top = true;
+        }
+    });
+    if (have_top) hits_.push_back(top.hit);
     return hits_;
 }
 
@@ -180,13 +203,14 @@ const std::vector<Handle>& Picking::touching(Vec2d a, Vec2d b, uint64_t step, do
     double length = std::hypot(b.x - a.x, b.y - a.y);
     int samples = 1 + int(length / std::max(radius, kTinyRadius));
     candidates(span, step, Absent::Skip, [&](Handle h, const WorldPlacement& wp) {
-        const InputRules* r = w_.get<InputRules>(h);
-        InputRules rules = r ? *r : InputRules{};
+        const HitShape* hit_shape = w_.get<HitShape>(h);
+        HitShape fallback;
+        const HitShape& shape = hit_shape ? *hit_shape : fallback;
         float tolerance = float(radius) / largest(wp.scale);
         for (int i = 0; i <= samples; ++i) {
             double t = double(i) / samples;
             Vec2 local = to_local(wp, {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t});
-            if (tested(h.id, rules, local, tolerance)) {
+            if (tested(h.id, shape, local, tolerance) == Shape::Hit) {
                 touched_.push_back(h);
                 return;
             }

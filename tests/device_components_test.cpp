@@ -113,6 +113,7 @@ TEST_CASE("device components sync screen views and bidirectional HID description
     node->add<OutputPort>(controller);
     std::vector<uint8_t> descriptor_bytes = hid_with_input_and_output();
     node->set(controller, description(*node, descriptor_bytes));
+    node->set(controller, InputCategory{input::Source::Gamepad});
     node->set(controller, InputBinding{view, InputBindingTarget::Element});
     for (int i = 0; i < 10; ++i) {
         node->step();
@@ -142,7 +143,9 @@ TEST_CASE("device components sync screen views and bidirectional HID description
     CHECK(received_screen->refresh_hz == 120);
     CHECK(received_screen->colour.red.x == doctest::Approx(render::kSrgb.red.x));
     CHECK(ipad->has<InputSource>(controller));
-    CHECK(ipad->get<InputCategory>(controller) == nullptr);
+    const InputCategory* received_category = ipad->get<InputCategory>(controller);
+    REQUIRE(received_category);
+    CHECK(received_category->category == input::Source::Gamepad);
     const InputBinding* received_binding = ipad->get<InputBinding>(controller);
     REQUIRE(received_binding);
     CHECK(received_binding->target == InputBindingTarget::Element);
@@ -195,6 +198,7 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
         node->add<InputSource>(controller);
         node->add<OutputPort>(controller);
         node->set(controller, description(*node, descriptor_bytes));
+        node->set(controller, InputCategory{input::Source::Gamepad});
         node->set(controller, InputBinding{{}, InputBindingTarget::UnderPointer});
         node->step();
         saver.flush();
@@ -219,7 +223,9 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
     const ViewState* loaded_view = loaded.world->get<ViewState>(view);
     REQUIRE(loaded_view);
     CHECK(loaded_view->zoom == doctest::Approx(2.25));
-    CHECK(loaded.world->get<InputCategory>(controller) == nullptr);
+    const InputCategory* loaded_category = loaded.world->get<InputCategory>(controller);
+    REQUIRE(loaded_category);
+    CHECK(loaded_category->category == input::Source::Gamepad);
     const InputBinding* loaded_binding = loaded.world->get<InputBinding>(controller);
     REQUIRE(loaded_binding);
     CHECK(loaded_binding->target == InputBindingTarget::UnderPointer);

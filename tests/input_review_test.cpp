@@ -81,7 +81,7 @@ TEST_CASE("review P13: content that loads while a touch waits is hit where it ar
     r.router->loaded = [&](const Box2&) { return ready; };
     r.feed(pointer(1, Phase::Down, 50, 50, Source::Pencil));
     Id e = r.box(0, 0, 100, 100);
-    r.rules(e, Through::Stop, bit(Source::Pencil));
+    r.raw_input(e);
     r.settle();
     r.settle();
     ready = true;
@@ -93,7 +93,6 @@ TEST_CASE("review P13: content that loads while a touch waits is hit where it ar
 TEST_CASE("review P1: escape cancels a touch waiting for content, so it never replays") {
     Library r;
     Id canvas = r.box(250, 0, 100, 100);
-    r.rules(canvas, Through::Stop, bit(Source::Pencil));
     r.settle();
     bool ready = false;
     r.router->loaded = [&](const Box2& b) { return ready || b.max.x < 200; };
@@ -172,9 +171,8 @@ TEST_CASE("review High 3: a touch never waits longer than the node's hit history
 TEST_CASE("review P2: a squeeze's Down and Up reach the same element, and its action is released there") {
     Rig r;
     Id a = r.box(0, 0, 100, 100);
+    r.raw_input(a);
     Id b = r.box(200, 0, 100, 100);
-    r.rules(a, Through::Stop, bit(Source::Pencil));
-    r.rules(b, Through::Stop, bit(Source::Pencil));
     r.settle();
     Input s;
     s.kind = Kind::PencilSqueeze;
@@ -195,8 +193,7 @@ TEST_CASE("review P3: a key held while focus moves is released where it went, an
     Rig r;
     Id a = r.box(0, 0, 10, 10);
     Id b = r.box(20, 0, 10, 10);
-    r.rules(a, Through::Stop, bit(Source::Keyboard));
-    r.rules(b, Through::Stop, bit(Source::Keyboard));
+    r.bind(Source::Keyboard, InputBindingTarget::Focus);
     r.settle();
     r.router->focus(a);
     r.feed(key(4, Phase::Down));
@@ -213,12 +210,13 @@ TEST_CASE("routing: same-category keys from distinct source parts release indepe
     Rig r;
     Id a = r.box(0, 0, 10, 10);
     Id b = r.box(20, 0, 10, 10);
-    r.rules(a, Through::Stop, bit(Source::Keyboard));
+    r.bind(Source::Keyboard, InputBindingTarget::Focus);
     r.settle();
     Id second_keyboard = source_id(Source::Keyboard, 1);
     REQUIRE(r.w->create_with_id(second_keyboard, r.device));
     REQUIRE(r.w->add<InputSource>(second_keyboard));
     REQUIRE(r.w->set(second_keyboard, InputCategory{Source::Keyboard}));
+    r.bind(second_keyboard, InputBindingTarget::Focus);
     r.router->focus(a);
     Input first = key(4, Phase::Down);
     Input second = first;
@@ -241,7 +239,6 @@ TEST_CASE("review P4: once a long press wins, its element's raw stream ends in a
     for (bool move : {false, true}) {
         Library r;
         Id e = r.box(0, 0, 100, 100);
-        r.rules(e, Through::Stop, bit(Source::Finger));
         Gestures g;
         g.kinds = gesture_bit(GestureKind::LongPress);
         r.w->set(e, g);
@@ -341,19 +338,21 @@ TEST_CASE("review P9: an element whose Placement or last shape is removed is no 
     CHECK(r.hit(540, 50).empty());
 }
 
-TEST_CASE("review P10: a pass-through overlay does not let board navigation under an element that handles it") {
+TEST_CASE("review P10: gesture handling applies on the hit path and never sideways") {
     for (bool overlay : {false, true}) {
         Library r;
         Id game = r.box(100, 0, 100, 100);
-        r.rules(game, Through::Stop, 0, kAllSources, gesture_bit(GestureKind::Navigate));
-        if (overlay) r.rules(r.box(100, 0, 100, 100, {}, 1), Through::Pass);
+        r.handles(game, gesture_bit(GestureKind::Navigate));
+        Id cover;
+        if (overlay) cover = r.box(100, 0, 100, 100, {}, 1);
         r.settle();
         Vec3d before = r.w->get<ViewState>(r.viewer)->camera;
         r.feed(pointer(1, Phase::Down, 150, 50));
+        CHECK(r.router->targets(1) == std::vector<Id>{overlay ? cover : game});
         r.feed(pointer(1, Phase::Move, 190, 50));
         Vec3d after = r.w->get<ViewState>(r.viewer)->camera;
-        CHECK(before.x == after.x);
-        CHECK(before.y == after.y);
+        if (overlay) CHECK(before.x != after.x);
+        else CHECK(before.x == after.x);
     }
 }
 
@@ -444,10 +443,11 @@ TEST_CASE("review L20: the escape gesture can be replaced but never removed") {
 TEST_CASE("node resolver refuses an unresolved hit without a source category") {
     Rig r;
     Id target = r.box(0, 0, 10, 10);
-    r.rules(target, Through::Stop, kAllSources);
+    r.raw_input(target);
     Id source = source_id(Source::Pencil, 1);
     REQUIRE(r.w->create_with_id(source, r.device));
     REQUIRE(r.w->add<InputSource>(source));
+    r.bind(source, InputBindingTarget::UnderPointer);
     NodeResolver node(r.lib.picking());
     Input in = pointer(1, Phase::Down, 5, 5, Source::Pencil);
     in.source = source;
@@ -456,35 +456,39 @@ TEST_CASE("node resolver refuses an unresolved hit without a source category") {
     CHECK_FALSE(node.resolve(*r.w, in));
 }
 
-TEST_CASE("review L16: the node re-checks Access and forgets an iPad's pointers when it leaves") {
+TEST_CASE("review L16: the node bubbles past unchangeable elements and forgets captures on disconnect") {
     Rig r;
     Id game = r.box(0, 0, 100, 100);
-    InputRules rules;
-    rules.raw = kAllSources;
-    r.w->set(game, rules);
+    r.raw_input(game);
     r.settle();
     NodeResolver node(r.lib.picking());
     Input down = pointer(1, Phase::Down, 50, 50);
     down.flags = kResolve;
     down.step = r.shown();
     node.may_change = [&](World&, Id e) { return e != game; };
-    CHECK_FALSE(node.resolve(*r.w, down));
+    REQUIRE(node.resolve(*r.w, down));
+    CHECK(down.target == r.root);
     Input targeted = pointer(2, Phase::Move, 50, 50);
     targeted.target = game;
     CHECK_FALSE(node.resolve(*r.w, targeted));
     node.may_change = {};
-    REQUIRE(node.resolve(*r.w, down));
+    Input second = pointer(3, Phase::Down, 50, 50);
+    second.flags = kResolve;
+    second.step = r.shown();
+    REQUIRE(node.resolve(*r.w, second));
+    CHECK(second.target == game);
     node.disconnected();
-    Input move = pointer(1, Phase::Move, 500, 500);
+    Input move = pointer(3, Phase::Move, 500, 500);
     move.flags = kResolve;
     move.step = r.shown();
-    CHECK_FALSE(node.resolve(*r.w, move));
+    REQUIRE(node.resolve(*r.w, move));
+    CHECK(move.target == r.root);
 }
 
 TEST_CASE("review L17: a sink context on an element this iPad may not change, or not shown to it, swallows nothing") {
     Rig r;
     Id panel = r.box(0, 0, 10, 10);
-    r.rules(panel, Through::Stop, bit(Source::Keyboard));
+    r.bind(Source::Keyboard, InputBindingTarget::Focus);
     Binding b;
     b.action = 1;
     b.code = 4;
@@ -515,9 +519,8 @@ TEST_CASE("review L19: a Pencil double-tap without a position goes to focus, not
     Rig r;
     Id hovered = r.box(0, 0, 100, 100);
     Id panel = r.box(200, 0, 10, 10);
-    r.rules(hovered, Through::Stop, bit(Source::Pencil));
-    r.rules(panel, Through::Stop, bit(Source::Pencil));
     r.settle();
+    CHECK(r.hit(50, 50) == std::vector<Id>{hovered});
     r.feed(pointer(1, Phase::Hover, 50, 50, Source::Pencil));
     r.router->focus(panel);
     r.raw.clear();
@@ -548,7 +551,7 @@ TEST_CASE("review L21: an object eraser does not delete a parent whose child thi
 TEST_CASE("review L23: an escape's cancel carries the pointer's last position") {
     Rig r;
     Id e = r.box(100, 0, 100, 100);
-    r.rules(e, Through::Stop, kAllSources);
+    r.raw_input(e);
     r.settle();
     r.router->reserve_escape([](Router&, Handle) {
         struct Now : Recognizer {
@@ -601,10 +604,9 @@ struct Shared : Library {
         router->may_change = [](World& w, Id e) { return w.owns(e); };
         w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
     }
-    Id theirs(double x, double y, int32_t layer = 0, bool stops = false) {
+    Id theirs(double x, double y, int32_t layer = 0) {
         Id e = box(x, y, 100, 100, {}, layer);
         w->set(e, Draggable{});
-        if (stops) rules(e, Through::Stop);
         Authority a;
         a.device = kOther;
         w->set(e, a);
@@ -635,9 +637,16 @@ struct Listener : Recognizer {
 
 } // namespace
 
-TEST_CASE("access: the Pencil draws new ink over another iPad's element, which stays as it was") {
+TEST_CASE("access: the Pencil bubbles past another iPad's stroke and starts new ink on the board") {
     Shared r;
-    Id other = r.theirs(300, 300);
+    std::vector<ink::Sample> samples{{0, 0, 0.5f, 0}, {100, 100, 0.5f, 1}};
+    Placement at;
+    at.pos = {300, 300, 0};
+    Id other = ink::create(*r.w, samples, ink::Brush{}, ink::Pen{}, at, r.root);
+    REQUIRE(other);
+    Authority owner;
+    owner.device = kOther;
+    r.w->set(other, owner);
     r.settle();
     Placement before = *r.w->get<Placement>(other);
     size_t strokes = r.w->query<const ink::Stroke>().count();
@@ -645,6 +654,12 @@ TEST_CASE("access: the Pencil draws new ink over another iPad's element, which s
     r.feed(pointer(1, Phase::Move, 380, 360, Source::Pencil));
     r.feed(pointer(1, Phase::Up, 390, 370, Source::Pencil));
     CHECK(r.w->query<const ink::Stroke>().count() == strokes + 1);
+    Id annotation;
+    r.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) {
+        if (id != other && r.w->parent(id) == r.root) annotation = id;
+    });
+    REQUIRE(annotation);
+    CHECK(r.w->parent(annotation) == r.root);
     CHECK(std::memcmp(r.w->get<Placement>(other), &before, sizeof(before)) == 0);
 }
 
@@ -658,33 +673,24 @@ TEST_CASE("access: dragging another iPad's element raises refused, moves nothing
     r.feed(pointer(1, Phase::Move, 440, 350));
     r.feed(pointer(1, Phase::Up, 440, 350));
     CHECK(r.w->get<Placement>(other)->pos.x == 300);
-    REQUIRE(r.phases.size() == 1);
-    CHECK(r.phases[0].first == other);
-    CHECK(r.phases[0].second.stage == Stage::Refused);
+    CHECK(r.phases.empty());
     CHECK(r.w->get<ViewState>(r.viewer)->camera.x != camera.x);
 }
 
-TEST_CASE("access: an element under another iPad's element gets the touch; explicit stop rules still stop it") {
+TEST_CASE("access: an unchangeable top element bubbles to the board, never sideways to a sibling") {
     Shared r;
-    Id mine = r.box(300, 300, 100, 100);
-    r.w->set(mine, Draggable{});
+    Id below = r.box(300, 300, 100, 100);
+    r.w->set(below, Draggable{});
     Id other = r.theirs(300, 300, 1);
     r.settle();
+    Vec3d camera = r.w->get<ViewState>(r.viewer)->camera;
+    Placement before = *r.w->get<Placement>(other);
     r.feed(pointer(1, Phase::Down, 350, 350));
-    r.feed(pointer(1, Phase::Move, 400, 350));
-    r.feed(pointer(1, Phase::Up, 400, 350));
-    CHECK(r.w->get<Placement>(mine)->pos.x == doctest::Approx(350));
-    CHECK(r.w->get<Placement>(other)->pos.x == 300);
-
-    Shared s;
-    Id below = s.box(300, 300, 100, 100);
-    s.w->set(below, Draggable{});
-    s.theirs(300, 300, 1, true);
-    s.settle();
-    s.feed(pointer(1, Phase::Down, 350, 350));
-    s.feed(pointer(1, Phase::Move, 400, 350));
-    s.feed(pointer(1, Phase::Up, 400, 350));
-    CHECK(s.w->get<Placement>(below)->pos.x == 300);
+    r.feed(pointer(1, Phase::Move, 420, 350));
+    r.feed(pointer(1, Phase::Up, 440, 350));
+    CHECK(r.w->get<Placement>(below)->pos.x == 300);
+    CHECK(std::memcmp(r.w->get<Placement>(other), &before, sizeof(before)) == 0);
+    CHECK(r.w->get<ViewState>(r.viewer)->camera.x != camera.x);
 }
 
 TEST_CASE("holds: a second hold on a component another hold of this iPad writes is refused") {

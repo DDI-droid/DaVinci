@@ -13,9 +13,15 @@
 // Routing on the iPad: capture, hit test, gesture arena, stages, actions and focus, never waiting on the network.
 namespace dv::input {
 
-// Gesture kinds the recognizers know: an element asks for some (Gestures) and handles some itself (InputRules::handles).
+// Gesture kinds the recognizers know: an element asks for some (Gestures) and handles some itself.
 enum class GestureKind : uint8_t { Tap, DoubleTap, LongPress, Drag, Resize, Pinch, Rotate, Ink, Navigate, Erase, Escape, Custom };
 constexpr uint32_t gesture_bit(GestureKind k) { return 1u << uint8_t(k); }
+
+// Gestures handled by an element itself; All requests its raw input stream.
+struct HandlesGestures {
+    static constexpr uint32_t All = ~uint32_t(0);
+    uint32_t gestures = 0;
+};
 
 // The gestures an element asks the built-in recognizers for; each one recognized is raised on it as a Gesture event.
 struct Gestures {
@@ -217,7 +223,7 @@ public:
     void capture(PointerId pointer, Id element);
     void release(PointerId pointer);
     Id captured(PointerId pointer) const;
-    // The elements a pointer was routed to at its touch-down, front to back.
+    // The topmost element hit at the pointer's touch-down.
     std::vector<Id> targets(PointerId pointer) const;
 
     void focus(Id element);
@@ -248,8 +254,6 @@ public:
     std::function<bool(const Box2&)> loaded;
     // Events to an element another device owns (the sync layer). Default: raised here.
     std::function<void(Id, TypeId, const void*, size_t)> send_event;
-    // A streamed element's id image: the element under a local point, or none (M8). Default: none.
-    std::function<Id(Id element, Vec2 local)> id_image;
 
 private:
     // What a press set going, undone when it ends: an action to release, or an input to end on an element.
@@ -263,10 +267,10 @@ private:
         Input down, last;
         std::vector<Hit> hits;
         std::vector<Id> path;
+        Id target;
         Id capture;
         Id raw_to;
         bool raw_cancelled = false;
-        bool node_hit = false;
         bool node_resolves = false;
         bool consumed = false;
         bool escaped = false;
@@ -285,6 +289,7 @@ private:
         std::vector<Id> path;
         Vec2d at;
         uint64_t step = 0;
+        Id raw_to;
     };
     struct Entry {
         std::string name;
@@ -318,13 +323,13 @@ private:
     void release_held_keys();
     bool apply_actions(const Input& in, const std::vector<Id>& under, std::vector<Release>& releases);
     bool apply_binding(const Binding& b, const Input& in, Id context, std::vector<Release>& releases);
+    Id binding_target(const Input& in, std::vector<Hit>& hits, std::vector<Id>& path, Absent absent, bool& unresolved);
+    Id handler_target(const std::vector<Id>& path, Source source);
     void play(std::vector<Release>& releases, const Input& in);
     bool context_applies(Id element, const ActionContext& c, const std::vector<Id>& under, bool pointer);
-    Id raw_consumer(const std::vector<Id>& path, Source source);
+    Id raw_consumer(const std::vector<Id>& path);
     std::vector<Id> path_of(const std::vector<Hit>& hits);
-    std::vector<Id> path_at(const Input& in);
     std::vector<Id> ancestry(Id from);
-    std::vector<Id> focus_path();
     bool owned_here(Id element);
     bool loaded_at(const Input& in);
     void retire_recognizers();
@@ -355,6 +360,8 @@ private:
 
 DV_FIELDS(dv::input::Gestures, kinds, pad)
 DV_SPARSE(dv::input::Gestures)
+DV_FIELDS(dv::input::HandlesGestures, gestures)
+DV_SPARSE(dv::input::HandlesGestures)
 DV_FIELDS(dv::input::Gesture, kind, stage, pointers, pad, pad2, step, viewer, at, translation, scale, rotation)
 DV_LOCAL(dv::input::Gesture)
 DV_FIELDS(dv::input::Focus, element)

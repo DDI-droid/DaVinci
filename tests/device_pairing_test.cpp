@@ -67,6 +67,15 @@ Id child_screen(World& w, Id device) {
     return found;
 }
 
+std::vector<uint8_t> mouse_descriptor() {
+    hid::Builder b;
+    b.usage_page(hid::kGenericDesktop).usage(hid::kMouse).collection(hid::kApplication);
+    b.usage_page(hid::kGenericDesktop).usage(hid::kX).logical_min(-127).logical_max(127);
+    b.report_size(8).report_count(1).input(hid::kVariable);
+    b.end_collection();
+    return b.bytes();
+}
+
 std::vector<uint8_t> controller_descriptor() {
     hid::Builder b;
     b.usage_page(hid::kGenericDesktop).usage(hid::kGamePad).collection(hid::kApplication);
@@ -148,6 +157,20 @@ TEST_CASE("pairing: iPad-owned view and screen update render and routing on rota
     const InputCategory* ipad_pencil = rig.ipad->get<InputCategory>(pencil);
     REQUIRE(ipad_pencil);
     CHECK(ipad_pencil->category == input::Source::Pencil);
+    const InputBinding* finger_binding = rig.node->get<InputBinding>(finger);
+    REQUIRE(finger_binding);
+    CHECK(finger_binding->target == InputBindingTarget::UnderPointer);
+    CHECK_FALSE(finger_binding->element);
+    const InputBinding* pencil_binding = rig.node->get<InputBinding>(pencil);
+    REQUIRE(pencil_binding);
+    CHECK(pencil_binding->target == InputBindingTarget::UnderPointer);
+    CHECK_FALSE(pencil_binding->element);
+    const InputBinding* ipad_finger_binding = rig.ipad->get<InputBinding>(finger);
+    REQUIRE(ipad_finger_binding);
+    CHECK(ipad_finger_binding->target == InputBindingTarget::UnderPointer);
+    const InputBinding* ipad_pencil_binding = rig.ipad->get<InputBinding>(pencil);
+    REQUIRE(ipad_pencil_binding);
+    CHECK(ipad_pencil_binding->target == InputBindingTarget::UnderPointer);
 
     const ViewState* client_view = rig.ipad->get<ViewState>(viewer);
     REQUIRE(client_view);
@@ -266,7 +289,7 @@ TEST_CASE("pairing: iPad-owned view and screen update render and routing on rota
     CHECK(reconnected_screen->scale == 2);
 }
 
-TEST_CASE("device registration: agent code creates monitor and controller devices with their parts") {
+TEST_CASE("device registration: agent code creates monitor, mouse and controller parts") {
     auto w = test_world(kNodeDevice, size_t(1) << 30);
     board::Library library(*w);
     library.open();
@@ -309,7 +332,10 @@ TEST_CASE("device registration: agent code creates monitor and controller device
     Id gamepad = controller.parts.front();
     CHECK(w->parent(gamepad) == controller.device);
     REQUIRE(w->has<InputSource>(gamepad));
-    CHECK(w->get<InputCategory>(gamepad) == nullptr);
+    const InputCategory* gamepad_category = w->get<InputCategory>(gamepad);
+    REQUIRE(gamepad_category);
+    CHECK(gamepad_category->category == input::Source::Gamepad);
+    CHECK(input::source_category(*w, gamepad) == input::Source::Gamepad);
     CHECK(w->has<OutputPort>(gamepad));
     CHECK_FALSE(w->has<input::InputDevice>(gamepad));
     const input::HidDescription* hid_description = w->get<input::HidDescription>(gamepad);
@@ -319,6 +345,21 @@ TEST_CASE("device registration: agent code creates monitor and controller device
     REQUIRE(bytes);
     REQUIRE(bytes->size() == descriptor.size());
 
+    std::vector<uint8_t> mouse_hid = mouse_descriptor();
+    device::Part mouse_part;
+    mouse_part.hid = device::HidDescriptor{"Node mouse", 1, 3, std::span<const uint8_t>(mouse_hid.data(), mouse_hid.size()), 0};
+    std::array<device::Part, 1> mouse_parts{mouse_part};
+    device::Registration mouse = device::register_device(*w, std::span<const device::Part>(mouse_parts));
+    REQUIRE(mouse.device);
+    Id mouse_source = mouse.parts.front();
+    REQUIRE(w->has<InputSource>(mouse_source));
+    const InputCategory* mouse_category = w->get<InputCategory>(mouse_source);
+    REQUIRE(mouse_category);
+    CHECK(mouse_category->category == input::Source::Mouse);
+    CHECK(input::source_category(*w, mouse_source) == input::Source::Mouse);
+    CHECK_FALSE(w->has<InputBinding>(mouse_source));
+    CHECK_FALSE(w->has<InputBinding>(gamepad));
+
     std::vector<uint8_t> input_descriptor = hid::gamepad({.buttons = 4});
     device::Part input_only;
     input_only.hid = device::HidDescriptor{"Input only", 1, 2,
@@ -327,7 +368,9 @@ TEST_CASE("device registration: agent code creates monitor and controller device
     device::Registration input_only_device = device::register_device(*w, std::span<const device::Part>(input_only_parts));
     REQUIRE(input_only_device.device);
     CHECK(w->has<InputSource>(input_only_device.parts.front()));
-    CHECK(w->get<InputCategory>(input_only_device.parts.front()) == nullptr);
+    const InputCategory* input_only_category = w->get<InputCategory>(input_only_device.parts.front());
+    REQUIRE(input_only_category);
+    CHECK(input_only_category->category == input::Source::Gamepad);
     CHECK_FALSE(w->has<OutputPort>(input_only_device.parts.front()));
 
     std::vector<uint8_t> malformed = {0xA1, 0x01};

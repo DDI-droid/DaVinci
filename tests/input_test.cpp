@@ -5,7 +5,9 @@
 #include <random>
 #include <set>
 
+#include "davinci/hid.hpp"
 #include "davinci/input.hpp"
+#include "davinci/lib/input_device.hpp"
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/interact.hpp"
 #include "davinci/payloads.hpp"
@@ -136,9 +138,37 @@ TEST_CASE("input source category is read from its source part") {
     CHECK_FALSE(source_category(*r.w, invalid));
 }
 
+TEST_CASE("input source category and pointer kind can be derived from a mouse HID application collection") {
+    Rig r;
+    hid::Builder descriptor;
+    descriptor.usage_page(hid::kGenericDesktop).usage(hid::kMouse).collection(hid::kApplication);
+    descriptor.usage_page(hid::kGenericDesktop).usage(hid::kX).logical_min(-127).logical_max(127);
+    descriptor.report_size(8).report_count(1).input(hid::kVariable);
+    descriptor.end_collection();
+    Id source = source_id(Source::Mouse, 1);
+    REQUIRE(r.w->create_with_id(source, r.device));
+    REQUIRE(r.w->add<InputSource>(source));
+    HidDescription description;
+    description.descriptor = r.w->payloads().put(descriptor.bytes().data(), descriptor.bytes().size(), r.w->step_number());
+    REQUIRE(r.w->set(source, description));
+    REQUIRE(r.w->set(source, InputBinding{{}, InputBindingTarget::UnderPointer}));
+    CHECK(r.w->get<InputCategory>(source) == nullptr);
+    CHECK(source_category(*r.w, source) == Source::Mouse);
+    Id target = r.box(0, 0, 10, 10);
+    r.raw_input(target);
+    r.settle();
+    Input down = pointer(1, Phase::Down, 5, 5, Source::Mouse);
+    down.source = source;
+    r.feed(down);
+    down.phase = Phase::Up;
+    r.feed(down);
+    CHECK(r.raw_phases(target) == std::vector<Phase>{Phase::Down, Phase::Up});
+}
+
 TEST_CASE("routing: a source without a valid category is dropped before hooks") {
     Rig r;
-    r.rules(r.root, Through::Stop, bit(Source::Mouse));
+    r.bind(Source::Mouse, InputBindingTarget::UnderPointer);
+    r.raw_input(r.root);
     int intercepted = 0;
     r.router->hook(Hook::Intercept, "count", [&](World&, const Input&) {
         ++intercepted;
@@ -147,6 +177,8 @@ TEST_CASE("routing: a source without a valid category is dropped before hooks") 
     Id source = source_id(Source::Mouse, 1);
     REQUIRE(r.w->create_with_id(source, r.device));
     REQUIRE(r.w->add<InputSource>(source));
+    REQUIRE(r.w->set(source, InputCategory{Source(255)}));
+    r.bind(source, InputBindingTarget::UnderPointer);
     r.feed(pointer(1, Phase::Down, 1, 1, Source::Mouse));
     Input in = pointer(2, Phase::Down, 1, 1, Source::Mouse);
     in.source = source;
@@ -441,11 +473,10 @@ TEST_CASE("picking: front to back is the draw order: higher layer first, then th
     Rig r;
     Id low = r.box(0, 0, 100, 100);
     Id high = r.box(0, 0, 100, 100, {}, 1);
-    Id child = r.box(10, 10, 20, 20, low);
-    Id later = r.box(0, 0, 100, 100);
-    for (Id e : {low, high, child, later}) r.rules(e, Through::Pass);
+    r.box(10, 10, 20, 20, low);
+    r.box(0, 0, 100, 100);
     r.settle();
-    CHECK(r.hit(15, 15) == std::vector<Id>{high, later, child, low});
+    CHECK(r.hit(15, 15) == std::vector<Id>{high});
 }
 
 TEST_CASE("picking: the element the renderer draws on top is the one hit, by layer, order key and id") {
@@ -478,33 +509,21 @@ TEST_CASE("picking: the element the renderer draws on top is the one hit, by lay
     }
 }
 
-TEST_CASE("picking: stop ends the hits, pass lets what is underneath be hit too, ignore is skipped but its children are hit") {
+TEST_CASE("picking: only the frontmost hit is chosen; unhandled input bubbles through parents, never sideways") {
     Rig r;
     Id under = r.box(0, 0, 100, 100);
-    Id pass = r.box(0, 0, 100, 100);
-    Id ignore = r.box(0, 0, 100, 100);
-    Id kid = r.box(0, 0, 10, 10, ignore);
-    r.rules(pass, Through::Pass);
-    r.rules(ignore, Through::Ignore);
+    Id front = r.box(0, 0, 100, 100, {}, 1);
+    r.raw_input(under);
+    r.raw_input(r.root);
     r.settle();
-    CHECK(r.hit(5, 5) == std::vector<Id>{kid});
-    CHECK(r.hit(50, 50) == std::vector<Id>{pass, under});
-    r.rules(pass, Through::Stop);
-    r.settle();
-    CHECK(r.hit(50, 50) == std::vector<Id>{pass});
+    CHECK(r.hit(5, 5) == std::vector<Id>{front});
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(r.raw_phases(r.root) == std::vector<Phase>{Phase::Down, Phase::Up});
+    CHECK(r.raw_phases(under).empty());
 }
 
-TEST_CASE("picking: a source an element does not accept goes through it") {
-    Rig r;
-    Id under = r.box(0, 0, 100, 100);
-    Id fingers = r.box(0, 0, 100, 100);
-    r.rules(fingers, Through::Stop, 0, bit(Source::Finger));
-    r.settle();
-    CHECK(r.hit(5, 5, Source::Finger) == std::vector<Id>{fingers});
-    CHECK(r.hit(5, 5, Source::Pencil) == std::vector<Id>{under});
-}
-
-TEST_CASE("picking: box, shape and alpha modes, in the element's own rotated and scaled space") {
+TEST_CASE("picking: box, outline and opaque pixel modes in the element's own rotated and scaled space") {
     Rig r;
     std::vector<ink::Sample> line;
     for (int i = 0; i <= 50; ++i) line.push_back({float(i * 4), float(i * 4), 0.5f, float(i) * 4});
@@ -515,9 +534,7 @@ TEST_CASE("picking: box, shape and alpha modes, in the element's own rotated and
     r.settle();
     CHECK(r.hit(1100, 100) == std::vector<Id>{stroke});
     CHECK(r.hit(1190, 10).empty());
-    InputRules box;
-    box.hit = HitMode::Box;
-    r.w->set(stroke, box);
+    r.hit_shape(stroke, HitShapeKind::Box);
     r.settle();
     CHECK(r.hit(1190, 10) == std::vector<Id>{stroke});
 
@@ -531,15 +548,23 @@ TEST_CASE("picking: box, shape and alpha modes, in the element's own rotated and
     CHECK(r.hit(100, 5).empty());
 
     Id sprite = r.box(500, 0, 100, 100);
-    InputRules alpha;
-    alpha.hit = HitMode::Alpha;
-    alpha.alpha = 0.5f;
-    r.w->set(sprite, alpha);
+    r.hit_shape(sprite, HitShapeKind::OpaquePixels, {}, 0.5f);
     r.w->add<it::ProbeA>(sprite);
     r.lib.picking().alpha_of(type_of<it::ProbeA>(), [](World&, Id, Vec2 local) { return local.x < 50 ? 1.f : 0.f; });
     r.settle();
     CHECK(r.hit(510, 50) == std::vector<Id>{sprite});
     CHECK(r.hit(590, 50).empty());
+}
+
+TEST_CASE("picking: a custom HitShape path payload is hit on the iPad") {
+    Rig r;
+    Id element = r.box(0, 0, 100, 100);
+    std::vector<Vec2> path{{0, 0}, {50, 0}, {0, 50}};
+    Hash128 shape = r.w->payloads().put(path.data(), path.size() * sizeof(Vec2), r.w->step_number());
+    r.hit_shape(element, HitShapeKind::Custom, shape);
+    r.settle();
+    CHECK(r.hit(10, 10) == std::vector<Id>{element});
+    CHECK(r.hit(80, 80).empty());
 }
 
 TEST_CASE("picking: hit tests at an earlier step use the placements of that step") {
@@ -576,8 +601,8 @@ TEST_CASE("routing: a touch is hit-tested once at touch-down and stays captured 
     Rig r;
     Id a = r.box(0, 0, 10, 10);
     Id b = r.box(50, 0, 10, 10);
-    r.rules(a, Through::Stop, kAllSources);
-    r.rules(b, Through::Stop, kAllSources);
+    r.raw_input(a);
+    r.raw_input(b);
     r.settle();
     r.feed(pointer(1, Phase::Down, 5, 5));
     CHECK(r.router->targets(1) == std::vector<Id>{a});
@@ -587,17 +612,20 @@ TEST_CASE("routing: a touch is hit-tested once at touch-down and stays captured 
     CHECK(r.raw_phases(b).empty());
 }
 
-TEST_CASE("routing: raw records go to the target, else up the tree, else to unhandled hooks; intercept hooks see them first") {
+TEST_CASE("routing: HandlesGestures All receives raw input; otherwise records are unhandled") {
     Rig r;
     Id parent = r.box(0, 0, 100, 100);
     Id child = r.box(0, 0, 10, 10, parent);
-    r.rules(parent, Through::Stop, bit(Source::Finger));
+    r.raw_input(parent);
     r.settle();
     r.feed(pointer(1, Phase::Down, 5, 5));
-    CHECK(r.raw_phases(parent) == std::vector<Phase>{Phase::Down});
-    CHECK(r.raw_phases(child).empty());
     r.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(r.raw_phases(parent) == std::vector<Phase>{Phase::Down, Phase::Up});
+    CHECK(r.raw_phases(child).empty());
 
+    r.w->remove<HandlesGestures>(parent);
+    r.settle();
+    r.raw.clear();
     std::vector<Phase> unhandled;
     r.router->hook(Hook::Unhandled, "u", [&](World&, const Input& in) {
         unhandled.push_back(in.phase);
@@ -613,15 +641,16 @@ TEST_CASE("routing: raw records go to the target, else up the tree, else to unha
     r.feed(pointer(3, Phase::Up, 5, 5));
     CHECK(r.raw.empty());
     r.router->unhook("i");
+    r.raw_input(r.root);
     r.feed(pointer(4, Phase::Down, 5, 5));
-    CHECK(r.raw_phases(parent) == std::vector<Phase>{Phase::Down});
+    CHECK(r.raw_phases(r.root) == std::vector<Phase>{Phase::Down});
 }
 
 TEST_CASE("routing: code takes and releases capture") {
     Rig r;
     Id a = r.box(0, 0, 10, 10);
     Id other = r.box(50, 0, 10, 10);
-    r.rules(a, Through::Stop, kAllSources);
+    r.raw_input(a);
     r.settle();
     r.feed(pointer(1, Phase::Down, 5, 5));
     r.router->capture(1, other);
@@ -758,7 +787,7 @@ TEST_CASE("arena: a winner cancels raw records to the element receiving them, on
     Rig r;
     std::vector<std::string> log;
     Id e = r.box(0, 0, 10, 10);
-    r.rules(e, Through::Stop, kAllSources);
+    r.raw_input(e);
     r.w->add<it::ProbeA>(r.root);
     r.settle();
     r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a", [](Probe& p) {
@@ -780,7 +809,7 @@ TEST_CASE("arena: gestures an element handles itself keep its ancestors' recogni
     Rig r;
     std::vector<std::string> log;
     Id game = r.box(0, 0, 10, 10);
-    r.rules(game, Through::Stop, kAllSources, kAllSources, gesture_bit(GestureKind::Navigate));
+    r.handles(game, gesture_bit(GestureKind::Navigate));
     r.w->add<it::ProbeA>(r.root);
     r.w->add<it::ProbeB>(r.root);
     r.settle();
@@ -799,7 +828,7 @@ TEST_CASE("routing: the escape gesture sees every touch, even ones a hook takes,
     Rig r;
     std::vector<std::string> log;
     Id game = r.box(0, 0, 100, 100);
-    r.rules(game, Through::Stop, kAllSources, kAllSources, ~0u);
+    r.raw_input(game);
     r.w->add<it::ProbeA>(game);
     r.settle();
     r.router->recognize("a", type_of<it::ProbeA>(), probe<it::ProbeA>(log, "a", [](Probe& p) { p.cancel_raw = false; }));
@@ -838,7 +867,7 @@ TEST_CASE("actions: contexts by priority, a sink consumes, focused contexts appl
     shortcuts.bindings = bindings({undo});
     r.w->set(board, shortcuts);
     Id game = r.box(0, 0, 10, 10);
-    r.rules(game, Through::Stop, bit(Source::Keyboard));
+    r.bind(Source::Keyboard, InputBindingTarget::Focus);
     Binding jump = undo;
     jump.action = 2;
     ActionContext play;
@@ -890,10 +919,51 @@ TEST_CASE("actions: contexts by priority, a sink consumes, focused contexts appl
     CHECK(r.raw[0].first == game);
 }
 
+TEST_CASE("bindings: direct pointer targets do not wait for streamed content") {
+    Rig r;
+    Id target = r.box(0, 0, 10, 10);
+    r.raw_input(target);
+    r.bind(Source::Finger, InputBindingTarget::Focus);
+    r.router->focus(target);
+    int checks = 0;
+    r.router->loaded = [&](const Box2&) {
+        ++checks;
+        return false;
+    };
+    r.feed(pointer(1, Phase::Down, 5, 5));
+    r.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(checks == 0);
+    CHECK(r.raw_phases(target) == std::vector<Phase>{Phase::Down, Phase::Up});
+}
+
+TEST_CASE("bindings: keyboard Focus, controller element, unbound source and invalid UnderPointer") {
+    Rig r;
+    Id field = r.box(0, 0, 10, 10);
+    Id controller = r.box(20, 0, 10, 10);
+    r.bind(Source::Keyboard, InputBindingTarget::Focus);
+    r.bind(Source::Gamepad, InputBindingTarget::Element, controller);
+    r.router->focus(field);
+    r.feed(key(30, Phase::Down));
+    r.feed(key(30, Phase::Up));
+    r.feed(key(1, Phase::Down, Source::Gamepad));
+    r.feed(key(1, Phase::Up, Source::Gamepad));
+    REQUIRE(r.raw.size() == 4);
+    CHECK(r.raw[0].first == field);
+    CHECK(r.raw[1].first == field);
+    CHECK(r.raw[2].first == controller);
+    CHECK(r.raw[3].first == controller);
+
+    r.raw.clear();
+    r.feed(key(2, Phase::Down, Source::Mouse));
+    CHECK(r.raw.empty());
+    r.bind(Source::Keyboard, InputBindingTarget::UnderPointer);
+    r.feed(key(3, Phase::Down));
+    CHECK(r.raw.empty());
+}
+
 TEST_CASE("actions: a HUD element's touch is remapped into an app as a key, never through agent code") {
     Rig r;
     Id app = r.box(0, 0, 1000, 1000);
-    r.rules(app, Through::Stop, kAllSources);
     Id button = r.box(10, 10, 20, 20, {}, 5);
     Binding b;
     b.kind = Kind::Pointer;
@@ -925,8 +995,8 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     Id panel = r.box(0, 0, 100, 100);
     Id field = r.box(0, 0, 10, 10, panel);
     Id canvas = r.box(200, 0, 100, 100);
-    r.rules(panel, Through::Stop, bit(Source::Keyboard));
-    r.rules(canvas, Through::Stop, bit(Source::Pencil));
+    r.bind(Source::Keyboard, InputBindingTarget::Focus);
+    r.raw_input(canvas);
     r.settle();
     r.router->focus(field);
     r.feed(key(4, Phase::Down));
@@ -937,7 +1007,8 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     t.text[0] = 'a';
     r.feed(t);
     REQUIRE(r.raw.size() == 2);
-    CHECK(r.raw[0].first == panel);
+    CHECK(r.raw[0].first == field);
+    CHECK(r.raw[1].first == field);
     CHECK(r.raw[1].second.kind == Kind::Text);
 
     r.raw.clear();
@@ -951,7 +1022,6 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
     CHECK(r.raw[1].second.kind == Kind::PencilTap);
     r.feed(pointer(1, Phase::Up, 250, 50, Source::Pencil));
     r.raw.clear();
-    r.rules(panel, Through::Stop, bit(Source::Keyboard) | bit(Source::Pencil));
     r.settle();
     r.feed(tap);
     REQUIRE(r.raw.size() == 1);
@@ -971,7 +1041,7 @@ TEST_CASE("focus: keys and text go to the focused element and up the tree; Penci
 TEST_CASE("routing: a touch on content not loaded waits for it, then routes in order; too long and the node resolves it") {
     Rig r;
     Id e = r.box(0, 0, 10, 10);
-    r.rules(e, Through::Stop, kAllSources);
+    r.raw_input(e);
     r.settle();
     bool ready = false;
     r.router->loaded = [&](const Box2&) { return ready; };
@@ -1001,29 +1071,26 @@ TEST_CASE("routing: a touch on content not loaded waits for it, then routes in o
     CHECK(r.raw.empty());
 }
 
-TEST_CASE("routing: an element hit-tested on the node gets records marked for the node, unless its id image answers") {
+TEST_CASE("routing: an unknown custom shape is handed to node-side resolution") {
     Rig r;
-    Id view = r.box(0, 0, 100, 100);
-    Id part = r.box(0, 0, 1, 1, view);
-    InputRules rules;
-    rules.hit = HitMode::Node;
-    rules.raw = kAllSources;
-    r.w->set(view, rules);
-    InputRules none;
-    none.through = Through::Ignore;
-    none.raw = kAllSources;
-    r.w->set(part, none);
+    Id element = r.box(0, 0, 100, 100);
+    r.hit_shape(element, HitShapeKind::Custom);
     r.settle();
     r.feed(pointer(1, Phase::Down, 50, 50));
-    REQUIRE(r.raw.size() == 1);
-    CHECK((r.raw[0].second.flags & kResolve));
     r.feed(pointer(1, Phase::Up, 50, 50));
-    r.raw.clear();
-    r.router->id_image = [&](Id, Vec2) { return part; };
-    r.feed(pointer(2, Phase::Down, 50, 50));
-    REQUIRE(r.raw.size() == 1);
-    CHECK(r.raw[0].first == part);
-    CHECK_FALSE((r.raw[0].second.flags & kResolve));
+    auto out = all_of(r.router->outgoing());
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].target == element);
+    CHECK(out[1].target == element);
+    CHECK((out[0].flags & kResolve));
+    CHECK((out[1].flags & kResolve));
+    NodeResolver node(r.lib.picking());
+    for (Input& request : out) {
+        REQUIRE(node.resolve(*r.w, request));
+        CHECK(request.target == r.root);
+        CHECK_FALSE(request.flags & kResolve);
+    }
+    CHECK(r.raw.empty());
 }
 
 TEST_CASE("routing: records for an element another device owns go out on the stream; events go through send_event") {
@@ -1034,7 +1101,7 @@ TEST_CASE("routing: records for an element another device owns go out on the str
     Placement p;
     r.w->set(theirs, p);
     r.w->set(theirs, Bounds{{0, 0, 0}, {10, 10, 0}});
-    r.rules(theirs, Through::Stop, kAllSources);
+    r.raw_input(theirs);
     r.w->set(theirs, a);
     r.settle();
     std::vector<Id> sent;
@@ -1059,7 +1126,7 @@ TEST_CASE("routing: predicted samples reach recognizers only, and a late settled
     Rig r;
     std::vector<std::string> log;
     Id e = r.box(0, 0, 10, 10);
-    r.rules(e, Through::Stop, kAllSources);
+    r.raw_input(e);
     r.w->add<it::ProbeA>(e);
     r.settle();
     Probe* seen = nullptr;
@@ -1086,18 +1153,14 @@ TEST_CASE("routing: predicted samples reach recognizers only, and a late settled
     CHECK(r.raw.back().first == e);
 }
 
-TEST_CASE("routing: the node resolves what an iPad could not, at the record's step, keeping the pointer's target") {
+TEST_CASE("routing: the node resolves an under-pointer hit at the record's step and captures it") {
     Rig r;
     Id game = r.box(0, 0, 100, 100);
-    InputRules rules;
-    rules.raw = kAllSources;
-    r.w->set(game, rules);
+    r.raw_input(game);
     Id view = r.box(200, 0, 100, 100);
-    rules.hit = HitMode::Node;
-    r.w->set(view, rules);
+    r.raw_input(view);
     Id part = r.box(10, 10, 20, 20, view);
-    rules.hit = HitMode::Shape;
-    r.w->set(part, rules);
+    r.raw_input(part);
     r.settle();
     uint64_t before = r.shown();
     Placement p = *r.w->get<Placement>(game);
@@ -1120,9 +1183,16 @@ TEST_CASE("routing: the node resolves what an iPad could not, at the record's st
     Input up = move;
     up.phase = Phase::Up;
     REQUIRE(node.resolve(*r.w, up));
-    Input nothing = pointer(2, Phase::Down, 1000, 1000);
-    nothing.flags = kResolve;
-    CHECK_FALSE(node.resolve(*r.w, nothing));
+    Input empty = pointer(2, Phase::Down, 1000, 1000);
+    empty.flags = kResolve;
+    CHECK(node.resolve(*r.w, empty));
+    CHECK(empty.target == r.root);
+    Input stale = pointer(5, Phase::Down, 1000, 1000);
+    stale.flags = kResolve;
+    stale.target = view;
+    stale.step = r.shown();
+    REQUIRE(node.resolve(*r.w, stale));
+    CHECK(stale.target == r.root);
 
     Input inner = pointer(3, Phase::Down, 215, 15);
     inner.flags = kResolve;

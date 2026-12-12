@@ -149,6 +149,7 @@ Id Library::open() {
     if (!root_ && !w_.follows_registry()) {
         root_ = w_.create();
         w_.add<Root>(root_);
+        w_.add<input::Inkable>(root_);
         w_.set(root_, Placement{});
         w_.set(root_, StepRate{});
     }

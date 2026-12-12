@@ -16,7 +16,7 @@ namespace {
 constexpr double kTiny = 1e-9;
 // Pointers a one-finger gesture and a two-finger gesture (pan with zoom, pinch, rotate) follow.
 constexpr size_t kOneFinger = 1, kTwoFingers = 2;
-constexpr uint8_t kManipulateSources = bit(Source::Finger) | bit(Source::Mouse) | bit(Source::Trackpad);
+constexpr uint8_t kManipulateSources = bit(Source::Finger) | bit(Source::Mouse);
 
 float distance(Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
@@ -650,7 +650,8 @@ void register_types(World& w) {
     w.component<Gesture>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Action>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Interaction>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<InputRules>(Storage::Sparse);
+    w.component<HitShape>(Storage::Sparse);
+    w.component<HandlesGestures>(Storage::Sparse);
     w.component<HitHistory>(Storage::Sparse);
     w.component<Gestures>(Storage::Sparse);
     w.component<Focus>(Storage::Sparse);
@@ -658,6 +659,7 @@ void register_types(World& w) {
     w.component<Draggable>(Storage::Sparse);
     w.component<Resizable>(Storage::Sparse);
     w.component<Rotatable>(Storage::Sparse);
+    w.component<Inkable>(Storage::Sparse);
     w.component<Erasable>(Storage::Sparse);
     w.component<ObjectEraser>(Storage::Sparse);
     w.component<ActiveTool>(Storage::Sparse);

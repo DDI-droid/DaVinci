@@ -51,10 +51,12 @@ public:
         if (tool && w.alive(tool->tool) && !ink_tool) return false;
         pointer_ = down.pointer;
         down_ = down;
+        const WorldPlacement* placement = w.get<WorldPlacement>(element.id);
+        start_ = placement ? to_local(*placement, down.at) : Vec2{float(down.at.x), float(down.at.y)};
         Placement at;
-        at.pos = {down.at.x, down.at.y, 0};
+        at.pos = {start_.x, start_.y, 0};
         ink::Pen pen{float(router->zoom()), down.altitude != 0, down.roll != 0};
-        stroke_ = ink::begin(w, ink_tool ? ink_tool->brush : brush_, pen, at, root(w));
+        stroke_ = ink::begin(w, ink_tool ? ink_tool->brush : brush_, pen, at, element.id);
         add(down);
         return true;
     }
@@ -70,7 +72,9 @@ public:
 
 private:
     void add(const Input& in) {
-        ink::Sample s{float(in.at.x - down_.at.x), float(in.at.y - down_.at.y), in.pressure, float(double(in.time_ns - down_.time_ns) / kNanosPerMilli),
+        const WorldPlacement* placement = router->world().get<WorldPlacement>(element.id);
+        Vec2 local = placement ? to_local(*placement, in.at) : Vec2{float(in.at.x), float(in.at.y)};
+        ink::Sample s{local.x - start_.x, local.y - start_.y, in.pressure, float(double(in.time_ns - down_.time_ns) / kNanosPerMilli),
                       in.altitude, in.azimuth, in.roll};
         ink::add(router->world(), stroke_, std::span<const ink::Sample>(&s, 1));
         if (in.flags & kEstimated) estimates_->add(in.of, stroke_, samples_);
@@ -86,6 +90,7 @@ private:
     std::shared_ptr<Estimates> estimates_;
     PointerId pointer_ = 0;
     Input down_;
+    Vec2 start_;
     Id stroke_;
     uint32_t samples_ = 0;
 };
@@ -159,7 +164,7 @@ void register_hits(Picking& picking) {
 
 void install(Router& router, Holds& holds, Settings settings) {
     auto estimates = std::make_shared<Estimates>();
-    router.recognize("dv.ink", type_getter<Root>(),
+    router.recognize("dv.ink", type_getter<Inkable>(),
                      [brush = settings.brush, estimates](Router&, Handle) { return std::make_unique<InkStroke>(brush, estimates); });
     router.recognize("dv.ink.cut", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<CutEraser>(holds); });
     World& w = router.world();

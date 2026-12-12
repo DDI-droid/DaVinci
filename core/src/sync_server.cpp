@@ -683,9 +683,11 @@ Id Server::pair(uint64_t key) {
     Id touch = s_.create(device_element);
     w_.add<InputSource>(touch);
     w_.set(touch, InputCategory{input::Source::Finger});
+    w_.set(touch, InputBinding{{}, InputBindingTarget::UnderPointer});
     Id pencil = s_.create(device_element);
     w_.add<InputSource>(pencil);
     w_.set(pencil, InputCategory{input::Source::Pencil});
+    w_.set(pencil, InputBinding{{}, InputBindingTarget::UnderPointer});
     w_.collect(as(kNodeDevice));
 
     w_.set_author(as(device));

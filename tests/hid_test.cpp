@@ -41,6 +41,7 @@ TEST_CASE("hid: the gamepad builder writes the node's plain gamepad byte for byt
 TEST_CASE("hid: reading a descriptor places each field in its report") {
     std::vector<hid::Field> f = fields_of(kPlainGamepad);
     REQUIRE(f.size() == 5);
+    CHECK(f[0].application == hid::usage(hid::kGenericDesktop, hid::kGamePad));
     CHECK((f[0].offset == 0 && f[0].size == 1 && f[0].count == 16 && f[0].usages.size() == 16));
     CHECK((f[0].usages.front() == button(1) && f[0].usages.back() == button(16)));
     CHECK((f[1].offset == 16 && f[1].size == 4 && (f[1].flags & hid::kNullState) && f[1].logical_max == 7));
@@ -68,6 +69,7 @@ TEST_CASE("hid: a smaller gamepad pads its buttons to a byte and returns to the 
     std::vector<uint8_t> d = hid::gamepad({.buttons = 12, .sticks = 2});
     std::vector<hid::Field> f = fields_of(d);
     REQUIRE(f.size() == 3);
+    CHECK(f[0].application == hid::usage(hid::kGenericDesktop, hid::kGamePad));
     CHECK((f[0].count == 12 && f[1].offset == 12 && f[1].count == 4 && (f[1].flags & hid::kConstant)));
     CHECK((f[2].offset == 16 && f[2].usages.front() == desktop(hid::kX)));
     std::vector<hid::Value> pressed = {{button(12), 1}};

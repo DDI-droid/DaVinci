@@ -68,7 +68,7 @@ uint32_t full_usage(const Globals& g, std::span<const uint8_t> data) {
     return data.size() == 4 ? v : usage(uint16_t(g.page), uint16_t(v & kWordMask));
 }
 
-bool add_field(Field::Kind kind, uint32_t flags, const Globals& g, std::vector<uint32_t>& usages,
+bool add_field(Field::Kind kind, uint32_t flags, const Globals& g, uint32_t application, std::vector<uint32_t>& usages,
                std::map<std::pair<uint8_t, uint8_t>, uint32_t>& next_bit, std::vector<Field>& out) {
     if (g.size > kMaxReportSize || g.count > kMaxUsages) return false;
     uint32_t& next = next_bit[{uint8_t(kind), g.report_id}];
@@ -76,6 +76,7 @@ bool add_field(Field::Kind kind, uint32_t flags, const Globals& g, std::vector<u
     if (end > kMaxReportBits) return false;
     Field f;
     f.kind = kind;
+    f.application = application;
     f.report_id = g.report_id;
     f.flags = flags;
     f.offset = next;
@@ -184,13 +185,14 @@ bool read(std::span<const uint8_t> descriptor, std::vector<Field>& out) {
     Globals g;
     std::vector<Globals> stack;
     std::vector<uint32_t> usages;
-    uint32_t usage_min = 0;
+    uint32_t usage_min = 0, application = 0;
     bool have_min = false;
     int depth = 0;
+    std::vector<uint32_t> applications;
     std::map<std::pair<uint8_t, uint8_t>, uint32_t> next_bit;
     auto main_item = [&](Field::Kind kind, std::span<const uint8_t> data) {
         have_min = false;
-        return add_field(kind, udata(data), g, usages, next_bit, out);
+        return add_field(kind, udata(data), g, application, usages, next_bit, out);
     };
     size_t i = 0;
     while (i < descriptor.size()) {
@@ -238,13 +240,21 @@ bool read(std::span<const uint8_t> descriptor, std::vector<Field>& out) {
             have_min = false;
             break;
         }
-        case kCollectionItem:
+        case kCollectionItem: {
+            uint32_t kind = udata(data);
+            uint32_t app = usages.empty() ? 0 : usages.front();
+            applications.push_back(application);
+            if (kind == kApplication) application = app;
             ++depth;
             usages.clear();
             have_min = false;
             break;
+        }
         case kEndCollectionItem:
-            if (--depth < 0) return false;
+            if (depth <= 0 || applications.empty()) return false;
+            --depth;
+            application = applications.back();
+            applications.pop_back();
             usages.clear();
             have_min = false;
             break;
@@ -260,7 +270,7 @@ bool read(std::span<const uint8_t> descriptor, std::vector<Field>& out) {
         default: break;
         }
     }
-    return depth == 0;
+    return depth == 0 && applications.empty();
 }
 
 size_t report_bytes(std::span<const Field> fields, Field::Kind kind, uint8_t report_id) {
