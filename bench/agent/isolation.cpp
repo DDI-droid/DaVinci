@@ -99,7 +99,7 @@ MemoryStats self_memory() {
 uint64_t now_ns() { return Turns::clock_ns(); }
 
 std::string system_snippet(const std::string& name) {
-    return "#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n" +
+    return std::string("#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n") +
            "dv::agent::system(\"" + name + "\", [](dv::World&) {});\n";
 }
 
