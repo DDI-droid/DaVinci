@@ -44,7 +44,8 @@ public:
 
     bool admit(const Input& down) override {
         World& w = router->world();
-        if (stroke_ || !is_pointer(down) || !draws_with(router->settings(), down.source)) return false;
+        std::optional<Source> category = source_category(w, down.source);
+        if (stroke_ || !is_pointer(down) || !category || !draws_with(router->settings(), *category)) return false;
         const ActiveTool* tool = w.get<ActiveTool>(router->viewer());
         const InkTool* ink_tool = active_tool<InkTool>(w, router->viewer());
         if (tool && w.alive(tool->tool) && !ink_tool) return false;

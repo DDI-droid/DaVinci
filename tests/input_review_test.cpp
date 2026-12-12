@@ -178,7 +178,7 @@ TEST_CASE("review P2: a squeeze's Down and Up reach the same element, and its ac
     r.settle();
     Input s;
     s.kind = Kind::PencilSqueeze;
-    s.source = Source::Pencil;
+    s.source = source_id(Source::Pencil);
     s.flags = kPositioned;
     s.phase = Phase::Down;
     s.at = {50, 50};
@@ -207,6 +207,33 @@ TEST_CASE("review P3: a key held while focus moves is released where it went, an
     CHECK(r.raw[0].first == a);
     CHECK(r.raw[1].first == a);
     CHECK(r.raw[1].second.phase == Phase::Up);
+}
+
+TEST_CASE("routing: same-category keys from distinct source parts release independently") {
+    Rig r;
+    Id a = r.box(0, 0, 10, 10);
+    Id b = r.box(20, 0, 10, 10);
+    r.rules(a, Through::Stop, bit(Source::Keyboard));
+    r.settle();
+    Id second_keyboard = source_id(Source::Keyboard, 1);
+    REQUIRE(r.w->create_with_id(second_keyboard, r.device));
+    REQUIRE(r.w->add<InputSource>(second_keyboard));
+    REQUIRE(r.w->set(second_keyboard, InputCategory{Source::Keyboard}));
+    r.router->focus(a);
+    Input first = key(4, Phase::Down);
+    Input second = first;
+    second.source = second_keyboard;
+    r.feed(first);
+    r.feed(second);
+    REQUIRE(r.raw.size() == 2);
+    r.router->focus(b);
+    REQUIRE(r.raw.size() == 4);
+    CHECK(r.raw[2].first == a);
+    CHECK(r.raw[2].second.phase == Phase::Up);
+    CHECK(r.raw[2].second.source == first.source);
+    CHECK(r.raw[3].first == a);
+    CHECK(r.raw[3].second.phase == Phase::Up);
+    CHECK(r.raw[3].second.source == second_keyboard);
 }
 
 TEST_CASE("review P4: once a long press wins, its element's raw stream ends in a cancel, not an Up") {
@@ -364,7 +391,7 @@ TEST_CASE("review M12: a settled pen value reaches ink code with the stroke and 
     r.feed(pointer(1, Phase::Up, 320, 300, Source::Pencil));
     Input settle;
     settle.kind = Kind::Settle;
-    settle.source = Source::Pencil;
+    settle.source = source_id(Source::Pencil);
     settle.pointer = 1;
     settle.of = 77;
     settle.pressure = 0.9f;
@@ -387,7 +414,7 @@ TEST_CASE("ink: a settled pen value updates its sample while the sample waits un
     REQUIRE(stroke);
     Input settle;
     settle.kind = Kind::Settle;
-    settle.source = Source::Pencil;
+    settle.source = source_id(Source::Pencil);
     settle.pointer = 1;
     settle.of = 78;
     settle.pressure = 0.9f;
@@ -411,6 +438,21 @@ TEST_CASE("review L20: the escape gesture can be replaced but never removed") {
     r.router->reserve_escape({});
     swipe_escape(r, 1);
     CHECK(escaped(r));
+}
+
+TEST_CASE("node resolver refuses an unresolved hit without a source category") {
+    Rig r;
+    Id target = r.box(0, 0, 10, 10);
+    r.rules(target, Through::Stop, kAllSources);
+    Id source = source_id(Source::Pencil, 1);
+    REQUIRE(r.w->create_with_id(source, r.device));
+    REQUIRE(r.w->add<InputSource>(source));
+    NodeResolver node(r.lib.picking());
+    Input in = pointer(1, Phase::Down, 5, 5, Source::Pencil);
+    in.source = source;
+    in.target = target;
+    in.flags = kResolve;
+    CHECK_FALSE(node.resolve(*r.w, in));
 }
 
 TEST_CASE("review L16: the node re-checks Access and forgets an iPad's pointers when it leaves") {
@@ -480,7 +522,7 @@ TEST_CASE("review L19: a Pencil double-tap without a position goes to focus, not
     r.raw.clear();
     Input tap;
     tap.kind = Kind::PencilTap;
-    tap.source = Source::Pencil;
+    tap.source = source_id(Source::Pencil);
     r.feed(tap);
     REQUIRE(r.raw.size() == 1);
     CHECK(r.raw[0].first == panel);
@@ -521,6 +563,7 @@ TEST_CASE("review L23: an escape's cancel carries the pointer's last position") 
     r.feed(pointer(1, Phase::Move, 160, 55));
     Input settle;
     settle.kind = Kind::Settle;
+    settle.source = source_id(Source::Finger);
     settle.pointer = 1;
     r.feed(settle);
     r.feed(pointer(9, Phase::Down, 400, 400));

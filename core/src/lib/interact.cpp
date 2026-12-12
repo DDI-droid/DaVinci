@@ -61,8 +61,9 @@ public:
     GestureKind kind() const override { return kind_; }
 
     bool admit(const Input& down) override {
-        if (tracking_ || !is_pointer(down) || !(kManipulateSources & bit(down.source))) return false;
         World& w = router->world();
+        std::optional<Source> category = source_category(w, down.source);
+        if (tracking_ || !is_pointer(down) || !category || !(kManipulateSources & bit(*category))) return false;
         target_ = kind_ == GestureKind::Drag ? element.id : w.parent(element);
         const Placement* p = target_ ? w.get<Placement>(target_) : nullptr;
         if (!p || !read_affordance()) return false;
@@ -321,7 +322,8 @@ public:
     GestureKind kind() const override { return GestureKind::Navigate; }
 
     bool admit(const Input& down) override {
-        if (!is_pointer(down) || down.source != Source::Finger || points_.size() >= kTwoFingers) return false;
+        std::optional<Source> category = source_category(router->world(), down.source);
+        if (!is_pointer(down) || !category || *category != Source::Finger || points_.size() >= kTwoFingers) return false;
         points_[down.pointer] = down.screen;
         rebase();
         return true;
@@ -566,7 +568,8 @@ public:
     Escape(float edge, float travel) : edge_(edge), travel_(travel) {}
     GestureKind kind() const override { return GestureKind::Escape; }
     bool admit(const Input& down) override {
-        if (down.source != Source::Finger || down.screen.x > edge_) return false;
+        std::optional<Source> category = source_category(router->world(), down.source);
+        if (!category || *category != Source::Finger || down.screen.x > edge_) return false;
         starts_[down.pointer] = down.screen;
         return true;
     }
@@ -611,7 +614,8 @@ void raise_interaction(Router& r, Id element, GestureKind kind, Stage s, uint64_
 }
 
 bool PathTool::admit(const Input& down) {
-    if (pointer_ || !is_pointer(down) || !draws_with(router->settings(), down.source) || tool_radius() < 0) return false;
+    std::optional<Source> category = source_category(router->world(), down.source);
+    if (pointer_ || !is_pointer(down) || !category || !draws_with(router->settings(), *category) || tool_radius() < 0) return false;
     pointer_ = down.pointer;
     last_ = down;
     return true;

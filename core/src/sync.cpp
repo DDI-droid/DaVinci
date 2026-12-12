@@ -36,6 +36,7 @@ void register_framework(World& w) {
     w.component<ViewState>(Storage::Sparse);
     w.component<GpuFeatures>(Storage::Sparse);
     w.component<InputCategory>(Storage::Sparse);
+    w.component<InputBinding>(Storage::Sparse);
 }
 
 Id root(World& w) {

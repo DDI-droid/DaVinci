@@ -61,6 +61,7 @@ TEST_CASE("device component types register in the same order on node and iPad") 
     CHECK(node->type<IPad>() == ipad->type<IPad>());
     CHECK(node->type<InputSource>() == ipad->type<InputSource>());
     CHECK(node->type<InputCategory>() == ipad->type<InputCategory>());
+    CHECK(node->type<InputBinding>() == ipad->type<InputBinding>());
     CHECK(node->type<OutputPort>() == ipad->type<OutputPort>());
     CHECK(node->type<Screen>() == ipad->type<Screen>());
     CHECK(node->type<ScreenView>() == ipad->type<ScreenView>());
@@ -112,6 +113,7 @@ TEST_CASE("device components sync screen views and bidirectional HID description
     node->add<OutputPort>(controller);
     std::vector<uint8_t> descriptor_bytes = hid_with_input_and_output();
     node->set(controller, description(*node, descriptor_bytes));
+    node->set(controller, InputBinding{view, InputBindingTarget::Element});
     for (int i = 0; i < 10; ++i) {
         node->step();
         ipad->step();
@@ -141,6 +143,10 @@ TEST_CASE("device components sync screen views and bidirectional HID description
     CHECK(received_screen->colour.red.x == doctest::Approx(render::kSrgb.red.x));
     CHECK(ipad->has<InputSource>(controller));
     CHECK(ipad->get<InputCategory>(controller) == nullptr);
+    const InputBinding* received_binding = ipad->get<InputBinding>(controller);
+    REQUIRE(received_binding);
+    CHECK(received_binding->target == InputBindingTarget::Element);
+    CHECK(received_binding->element == view);
     CHECK(ipad->has<OutputPort>(controller));
 
     const input::HidDescription* received = ipad->get<input::HidDescription>(controller);
@@ -189,6 +195,7 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
         node->add<InputSource>(controller);
         node->add<OutputPort>(controller);
         node->set(controller, description(*node, descriptor_bytes));
+        node->set(controller, InputBinding{{}, InputBindingTarget::UnderPointer});
         node->step();
         saver.flush();
     }
@@ -213,6 +220,10 @@ TEST_CASE("device components and HID output descriptors survive save and load") 
     REQUIRE(loaded_view);
     CHECK(loaded_view->zoom == doctest::Approx(2.25));
     CHECK(loaded.world->get<InputCategory>(controller) == nullptr);
+    const InputBinding* loaded_binding = loaded.world->get<InputBinding>(controller);
+    REQUIRE(loaded_binding);
+    CHECK(loaded_binding->target == InputBindingTarget::UnderPointer);
+    CHECK_FALSE(loaded_binding->element);
     const input::HidDescription* loaded_description = loaded.world->get<input::HidDescription>(controller);
     REQUIRE(loaded_description);
     CHECK((loaded_description->version == 3 && loaded_description->vendor == 0x1209 && loaded_description->product == 0x0001));

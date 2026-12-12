@@ -66,7 +66,8 @@ struct Binding {
     Kind kind = Kind::Key;
     Source source = Source::Keyboard;
     Kind remap_kind = Kind::Key;
-    Source remap_source = Source::Keyboard;
+    uint8_t pad_source = 0;
+    Id remap_source; // Optional source part for a remapped input.
     Id remap_to;
     uint32_t remap_code = 0;
     uint32_t pad = 0;
@@ -277,6 +278,7 @@ private:
     };
     struct Held {
         Id raw_to;
+        Id source;
         std::vector<Release> releases;
     };
     struct Hover {
@@ -338,7 +340,7 @@ private:
     Arena arena_;
     std::map<PointerId, Pointer> pointers_;
     std::map<PointerId, Hover> hover_;
-    std::map<uint64_t, Held> held_;
+    std::map<std::pair<uint64_t, uint32_t>, Held> held_;
     std::optional<Held> squeeze_;
     std::vector<std::pair<Hook, std::pair<std::string, HookFn>>> hooks_;
     std::vector<Entry> entries_;
@@ -360,6 +362,6 @@ DV_SPARSE(dv::input::Focus)
 DV_FIELDS(dv::input::ActionContext, priority, enabled, sink, scope, pad, bindings)
 DV_DELIVERY(dv::input::ActionContext, ::dv::Delivery::Pushed, bindings)
 DV_SPARSE(dv::input::ActionContext)
-DV_FIELDS(dv::input::Binding, action, code, mods, kind, source, remap_kind, remap_source, remap_to, remap_code, pad)
+DV_FIELDS(dv::input::Binding, action, code, mods, kind, source, remap_kind, pad_source, remap_source, remap_to, remap_code, pad)
 DV_FIELDS(dv::input::Action, action, phase, pad, step, viewer)
 DV_LOCAL(dv::input::Action)
