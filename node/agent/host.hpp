@@ -15,7 +15,7 @@
 #include "agent/turns.hpp"
 #include "agent/wire.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 using Clock = std::chrono::steady_clock;
 
@@ -34,7 +34,7 @@ struct HostSettings {
     size_t turn_bytes = size_t(64) << 20;
     WaitSettings wait;
     RestartSettings restart;
-    // Notices kept for the harness between its looks; the oldest go first.
+    // Notices kept for the Clang CLI between looks; the oldest go first.
     size_t notices_kept = 64;
     // Board processes leave a core dump when they crash, for debugging the node; their restart then waits for it.
     bool core_dumps = false;
@@ -100,7 +100,7 @@ public:
 
     // The board process's state, and the notices `agent` has not seen yet; every agent reads them all, each from its place.
     StatusReport look(uint16_t agent = 0);
-    // Something the harness reads at its next look.
+    // Something the Clang CLI reads at its next look.
     void notice(std::string text);
 
     std::function<void(const CompileResult&)> on_compiled;
@@ -183,4 +183,4 @@ private:
     Clock::time_point restart_at_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

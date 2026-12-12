@@ -10,7 +10,7 @@
 #include "test_support.hpp"
 
 using namespace dv;
-using namespace dv::agent;
+using namespace dv::board_process;
 
 TEST_CASE("shared world: the place is checked against this machine's address bits") {
     uintptr_t end = user_address_end();

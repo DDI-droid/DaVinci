@@ -1,12 +1,12 @@
-#include "agent/board_agent.hpp"
+#include "agent/board_process_controller.hpp"
 
 #include <cstdio>
 
 #include "agent/turn_commands.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
-BoardAgent::BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings settings)
+BoardProcessController::BoardProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings)
     : record_(w, board), host_(shared, std::move(settings)), systems_(w, host_), observers_(w, host_) {
     std::optional<SessionState> saved = record_.read();
     // A saved session this node cannot read stays as it is, for whoever can; this run's session is not saved over it.
@@ -34,18 +34,18 @@ BoardAgent::BoardAgent(SharedWorld& shared, World& w, Id board, HostSettings set
     host_.on_crash = [](const Crash& c) { std::fprintf(stderr, "board process %s\n", c.what.c_str()); };
 }
 
-std::unique_ptr<BoardAgent> BoardAgent::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
+std::unique_ptr<BoardProcessController> BoardProcessController::open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                              std::string* error) {
-    std::unique_ptr<BoardAgent> a(new BoardAgent(shared, w, board, std::move(settings)));
-    a->cli_ = CliServer::listen(dir, a->host_, error);
-    if (!a->cli_) return nullptr;
-    a->host_.start();
-    return a;
+    std::unique_ptr<BoardProcessController> controller(new BoardProcessController(shared, w, board, std::move(settings)));
+    controller->cli_ = CliServer::listen(dir, controller->host_, error);
+    if (!controller->cli_) return nullptr;
+    controller->host_.start();
+    return controller;
 }
 
-void BoardAgent::poll() {
+void BoardProcessController::poll() {
     host_.poll();
     cli_->poll();
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

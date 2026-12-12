@@ -7,7 +7,7 @@
 #include "davinci/world.hpp"
 
 // What only the main process may apply from a turn: payloads, then structural changes, then routed writes and events.
-namespace dv::agent {
+namespace dv::board_process {
 
 enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Move, Event };
 
@@ -37,4 +37,4 @@ CommandsApplied apply_commands(World& board, std::span<const std::byte> commands
 // The board's type for a layout agent code sent; kNoType if unsound or a new layout for a board type.
 TypeId register_agent_type(World& board, const TypeDesc& d);
 
-} // namespace dv::agent
+} // namespace dv::board_process

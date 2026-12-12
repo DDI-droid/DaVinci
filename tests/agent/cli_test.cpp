@@ -20,7 +20,7 @@
 #include "test_support.hpp"
 
 using namespace dv;
-using namespace dv::agent;
+using namespace dv::board_process;
 
 namespace {
 
@@ -29,7 +29,7 @@ struct Run {
     std::string output;
 };
 
-// Runs the Clang CLI as the harness does, while the board steps, as the node does.
+// Runs the Clang CLI alongside board steps, as the node does.
 struct Node {
     ScratchDir dir;
     std::unique_ptr<SharedWorld> shared;
@@ -162,7 +162,7 @@ TEST_CASE("Clang CLI: --retire starts a fresh session with the same snippets and
     CHECK_FALSE(n.host->retiring());
 }
 
-TEST_CASE("Clang CLI: --status tells the harness what happened to the board process since it last looked") {
+TEST_CASE("Clang CLI: --status reports what happened to the board process since its last look") {
     Node n;
     REQUIRE(exit_code(n.clang("", "extern \"C\" int dv_seen() { return 1; }\n")) == 0);
     kill(n.host->pid(), SIGKILL);

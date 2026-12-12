@@ -10,7 +10,7 @@
 #include "davinci/payloads.hpp"
 
 using namespace dv;
-using namespace dv::agent;
+using namespace dv::board_process;
 using namespace agent_board;
 
 namespace writes_test {
@@ -209,13 +209,13 @@ TEST_CASE("agent writes: a once-action's creates, copies and deletes are queued 
     AgentBoard b;
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) + "#include <string>\n" +
-                          "dv::agent::once([](dv::World& w) {\n"
+                          "dv::board_process::once([](dv::World& w) {\n"
                           "    dv::Id a = w.create(" + id_of(b.root) + ");\n"
                           "    w.set(a, dv::StepRate{5});\n"
                           "    dv::Id kid = w.create(a);\n"
                           "    dv::Id twin = w.copy(" + id_of(b.counted) + ", " + id_of(b.root) + ");\n"
                           "    w.destroy(" + id_of(b.other) + ");\n"
-                          "    dv::agent::print(std::string(w.alive(a) ? \"applied\" : \"queued\") + \" \" + std::to_string(a.v) + \" \" +\n"
+                          "    dv::board_process::print(std::string(w.alive(a) ? \"applied\" : \"queued\") + \" \" + std::to_string(a.v) + \" \" +\n"
                           "                     std::to_string(kid.v) + \" \" + std::to_string(twin.v) + \"\\n\");\n"
                           "});\n";
     CompileResult r = b.compile(snippet);
@@ -240,7 +240,7 @@ TEST_CASE("agent writes: a struct agent code defines is a component laid out by 
     AgentBoard b;
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) + "struct Spin { float rate; int turns; };\n" +
-                          "dv::agent::system(\"spin\", [](dv::World& w) {\n"
+                          "dv::board_process::system(\"spin\", [](dv::World& w) {\n"
                           "    dv::Id e = " + id_of(b.counted) + ";\n"
                           "    if (!w.has<Spin>(e)) w.set(e, Spin{1.5f, 0});\n"
                           "    else w.write<Spin>(e)->turns += 1;\n"
@@ -271,7 +271,7 @@ TEST_CASE("agent writes: a payload a once-action stores, and an event it sends, 
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) + "#include \"davinci/payloads.hpp\"\n" +
                           "namespace writes_test { struct Note { dv::Hash128 text; }; struct Ping { int n; }; }\n"
-                          "dv::agent::once([](dv::World& w) {\n"
+                          "dv::board_process::once([](dv::World& w) {\n"
                           "    dv::Hash128 h = w.payloads().put(\"hello from agent code\", 21);\n"
                           "    w.set(" + id_of(b.counted) + ", writes_test::Note{h});\n"
                           "    w.send(" + id_of(b.counted) + ", writes_test::Ping{7});\n"

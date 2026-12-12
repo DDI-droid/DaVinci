@@ -86,6 +86,6 @@ if(TARGET dv_render_metal)
   add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()
 
-if(DV_BUILD_NODE AND DV_BUILD_AGENT)
+if(DV_BUILD_NODE AND DV_BUILD_BOARD_PROCESS)
   add_subdirectory(agent)
 endif()

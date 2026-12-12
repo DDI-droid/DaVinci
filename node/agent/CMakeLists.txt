@@ -1,7 +1,7 @@
 # Agent code: its board process, Clang-REPL engine and main-process side; LLVM 18 found through DV_LLVM_CONFIG.
 if(NOT DV_LLVM_CONFIG)
   message(FATAL_ERROR "Agent code needs LLVM and Clang 18 (apt: llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev). "
-                      "Set DV_LLVM_CONFIG, or configure with -DDV_BUILD_AGENT=OFF.")
+                      "Set DV_LLVM_CONFIG, or configure with -DDV_BUILD_BOARD_PROCESS=OFF.")
 endif()
 execute_process(COMMAND ${DV_LLVM_CONFIG} --version OUTPUT_VARIABLE DV_LLVM_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND ${DV_LLVM_CONFIG} --includedir OUTPUT_VARIABLE DV_LLVM_INCLUDE OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -17,7 +17,7 @@ add_library(dv_board_process STATIC
   board_process.cpp
   board_process_runtime.cpp
   behaviors.cpp
-  board_agent.cpp
+  board_process_controller.cpp
   cli_server.cpp
   commands.cpp
   compile_service.cpp
@@ -56,6 +56,6 @@ target_link_options(davinci-board-process PRIVATE "LINKER:--whole-archive" "$<TA
 set_target_properties(davinci-board-process PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(davinci-board-process dv_clang)
 
-# The Clang CLI, the harness's one tool.
+# The Clang CLI for sending agent-written code to the board process.
 add_executable(davinci-clang clang_cli.cpp)
 target_link_libraries(davinci-clang PRIVATE dv_board_process dv_warnings)

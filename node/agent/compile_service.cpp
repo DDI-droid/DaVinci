@@ -7,7 +7,7 @@
 #include "agent/once.hpp"
 #include "agent/wire.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -83,4 +83,4 @@ void serve_compiles(BoardProcessRuntime& rt, Engine& engine) {
     std::_Exit(0);
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

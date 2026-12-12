@@ -12,7 +12,7 @@
 #include "davinci/world.hpp"
 
 // Systems and observers agent code registers: staged while their snippet compiles, kept once it compiled.
-namespace dv::agent {
+namespace dv::board_process {
 
 // The same name in the same snippet text is the same behavior, in every process that loads the session.
 uint64_t behavior_of(std::string_view snippet, std::string_view name);
@@ -73,4 +73,4 @@ private:
     std::unordered_map<uint64_t, std::shared_ptr<const ObserverFn>> observers_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

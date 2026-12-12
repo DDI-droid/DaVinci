@@ -5,7 +5,7 @@
 #include "agent/api.hpp"
 #include "davinci/bytes.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 thread_local uint64_t t_request = OnceQueue::kReplay;
@@ -100,4 +100,4 @@ void once(std::function<void(World&)> action) { OnceQueue::get().add(std::move(a
 
 void print(std::string_view text) { OnceQueue::get().print(text); }
 
-} // namespace dv::agent
+} // namespace dv::board_process

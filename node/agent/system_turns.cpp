@@ -5,7 +5,7 @@
 #include "agent/turn_commands.hpp"
 #include "davinci/bytes.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 SystemTurns::SystemTurns(World& w, Host& host) : w_(w), host_(host) {}
 
@@ -70,4 +70,4 @@ void SystemTurns::finish(const std::string& name, std::span<const std::byte> ans
     if (!out.error.empty()) host_.notice("system " + name + ": " + out.error);
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

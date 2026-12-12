@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // A message on a stream socket: a kind and its bytes.
 struct Frame {
@@ -53,4 +53,4 @@ private:
     bool broken_ = false;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

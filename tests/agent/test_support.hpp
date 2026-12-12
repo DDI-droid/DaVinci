@@ -32,8 +32,8 @@ inline constexpr auto kTestCompileDeadline = std::chrono::seconds(10);
 inline constexpr uint64_t kTestMemoryLimit = kSanitized ? 0 : uint64_t(2) << 30;
 
 // The test board process and the real Clang engine, under those caps.
-inline dv::agent::HostSettings test_settings() {
-    dv::agent::HostSettings s;
+inline dv::board_process::HostSettings test_settings() {
+    dv::board_process::HostSettings s;
     s.program = DV_TEST_BOARD_PROCESS;
     s.engine = DV_CLANG_ENGINE;
     s.turn_bytes = size_t(1) << 20;
@@ -43,14 +43,14 @@ inline dv::agent::HostSettings test_settings() {
 }
 
 // The node's own address, or DV_TEST_WORLD_ADDRESS (hex) where a sanitizer keeps its shadow there.
-inline dv::agent::WorldPlace test_place() {
+inline dv::board_process::WorldPlace test_place() {
     const char* at = std::getenv("DV_TEST_WORLD_ADDRESS");
-    uintptr_t address = at ? uintptr_t(std::strtoull(at, nullptr, 16)) : dv::agent::WorldPlace::kDefaultAddress;
-    return dv::agent::WorldPlace{address, kTestReserve};
+    uintptr_t address = at ? uintptr_t(std::strtoull(at, nullptr, 16)) : dv::board_process::WorldPlace::kDefaultAddress;
+    return dv::board_process::WorldPlace{address, kTestReserve};
 }
 
 // The board's world in shared memory, with recycled slots when DV_TEST_SLOTS=recycled, as the core suite runs both ways.
-inline std::unique_ptr<dv::World> board_world(dv::agent::SharedWorld& shared) {
+inline std::unique_ptr<dv::World> board_world(dv::board_process::SharedWorld& shared) {
     std::unique_ptr<dv::World> w = shared.make_world();
     if (test_slots() == Slots::Recycled) recycle(w->store());
     return w;

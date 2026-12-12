@@ -4,7 +4,7 @@
 #include "agent/protocol.hpp"
 #include "davinci/world.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // The board's agent session in the world, on a node-owned element under the board element: saved, never synced.
 struct AgentSession {
@@ -30,12 +30,12 @@ private:
     Id board_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process
 
-DV_FIELDS(dv::agent::AgentSession, snippets, disabled)
+DV_FIELDS(dv::board_process::AgentSession, snippets, disabled)
 
 namespace dv {
-template <> struct ComponentTraits<agent::AgentSession> {
+template <> struct ComponentTraits<board_process::AgentSession> {
     static constexpr Storage storage = Storage::Sparse;
     static constexpr uint32_t flags = kTypeNoSync;
 };

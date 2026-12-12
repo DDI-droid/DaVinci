@@ -5,7 +5,7 @@
 
 #include "agent/turn_commands.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -142,4 +142,4 @@ void ObserverTurns::finish(const ObserverRound& call, std::span<const std::byte>
     }
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process

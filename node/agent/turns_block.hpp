@@ -5,7 +5,7 @@
 #include "agent/turns.hpp"
 #include "davinci/base.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // One direction's signal: a counter the waiter watches, and how many sleep on it.
 struct alignas(64) TurnSignal {
@@ -32,4 +32,4 @@ struct Turns::Block {
     std::byte* data() { return reinterpret_cast<std::byte*>(this) + header(); }
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

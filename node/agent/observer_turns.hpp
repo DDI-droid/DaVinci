@@ -8,7 +8,7 @@
 #include "agent/host.hpp"
 #include "davinci/world.hpp"
 
-namespace dv::agent {
+namespace dv::board_process {
 
 // The main side of agent observers: each heard event type is observed, and a round's events go as one turn.
 class ObserverTurns {
@@ -57,4 +57,4 @@ private:
     std::vector<Heard> heard_;
 };
 
-} // namespace dv::agent
+} // namespace dv::board_process

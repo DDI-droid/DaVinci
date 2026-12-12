@@ -1,4 +1,4 @@
-// davinci-clang: the harness's one tool. Sends C++ to a board's session on the node and prints what compiling it did.
+// davinci-clang: sends agent-written C++ to a board's session on the node and prints what compiling it did.
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -18,7 +18,7 @@
 
 namespace {
 
-using namespace dv::agent;
+using namespace dv::board_process;
 
 constexpr const char* kUsage =
     "usage: davinci-clang (--board DIR | --socket PATH) [--agent N] [--retire | --status] [FILE | -]\n"

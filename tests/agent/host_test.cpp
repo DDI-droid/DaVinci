@@ -12,7 +12,7 @@
 #include <filesystem>
 #include <thread>
 
-#include "agent/board_agent.hpp"
+#include "agent/board_process_controller.hpp"
 #include "agent/host.hpp"
 #include "agent/protocol.hpp"
 #include "agent/session_record.hpp"
@@ -23,7 +23,7 @@
 #include "test_support.hpp"
 
 using namespace dv;
-using namespace dv::agent;
+using namespace dv::board_process;
 
 namespace {
 
@@ -114,7 +114,7 @@ std::string extern_c(const char* name, int value) { return "extern \"C\" int " +
 
 } // namespace
 
-TEST_CASE("board agent: a saved session it cannot read is never saved over, and the harness is told") {
+TEST_CASE("board process: an unreadable saved agent-code session is never saved over, and the Clang CLI is told") {
     Board b;
     World& w = b.world();
     board::Library lib(w);
@@ -125,17 +125,17 @@ TEST_CASE("board agent: a saved session it cannot read is never saved over, and 
     w.step();
     ScratchDir dir;
     std::string error;
-    auto agent = BoardAgent::open(*b.shared, w, root, dir.path, test_settings(), &error);
-    REQUIRE_MESSAGE(agent, error);
-    CHECK(told(agent->host(), "cannot be read"));
-    agent->host().compile(extern_c("dv_not_saved", 1), 0);
+    auto controller = BoardProcessController::open(*b.shared, w, root, dir.path, test_settings(), &error);
+    REQUIRE_MESSAGE(controller, error);
+    CHECK(told(controller->host(), "cannot be read"));
+    controller->host().compile(extern_c("dv_not_saved", 1), 0);
     auto until = std::chrono::steady_clock::now() + kPatience;
-    while (agent->host().session().snippets.empty() && std::chrono::steady_clock::now() < until) {
-        agent->poll();
+    while (controller->host().session().snippets.empty() && std::chrono::steady_clock::now() < until) {
+        controller->poll();
         w.step();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    REQUIRE(agent->host().session().snippets.size() == 1);
+    REQUIRE(controller->host().session().snippets.size() == 1);
     CHECK(w.get<AgentSession>(holder)->snippets == unreadable.snippets);
     size_t holders = 0;
     w.query<const AgentSession>().each([&](Handle, const AgentSession&) { ++holders; });
@@ -205,7 +205,7 @@ TEST_CASE("board process: a crash during a turn returns at once, names the behav
     CHECK(b.crashes[0].what.find("signal") != std::string::npos);
     CHECK_FALSE(b.host->attached());
 
-    // The behavior that crashed is disabled, the session says so, and the harness can read why.
+    // The behavior that crashed is disabled, the session says so, and the Clang CLI can read why.
     CHECK(b.host->disabled(kCrashingBehavior));
     REQUIRE(!b.sessions.empty());
     CHECK(b.sessions.back().disabled == std::vector<uint64_t>{kCrashingBehavior});
@@ -327,7 +327,7 @@ TEST_CASE("board process: the session's snippets are compiled before it attaches
     CHECK(b.loads[1].loaded == 2);
 }
 
-TEST_CASE("board process: a snippet that fails to load again is named in the notices the harness reads") {
+TEST_CASE("board process: a snippet that fails to load again is named in notices the Clang CLI reads") {
     Board b;
     b.host->set_session({{"int loads_no_more = no_such_name;\n"}, {}});
     b.host->start();
@@ -685,9 +685,9 @@ namespace {
 // A snippet that prints at its top level and queues a once-action that writes the element's StepRate and prints.
 std::string once_snippet(Id element, float hz) {
     return "#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n"
-           "dv::agent::print(\"compiled\\n\");\n"
-           "dv::agent::once([](dv::World& w) { w.write<dv::StepRate>(dv::Id(" +
-           std::to_string(element.v) + "ull))->hz = " + std::to_string(hz) + "f; dv::agent::print(\"set\\n\"); });\n";
+           "dv::board_process::print(\"compiled\\n\");\n"
+           "dv::board_process::once([](dv::World& w) { w.write<dv::StepRate>(dv::Id(" +
+           std::to_string(element.v) + "ull))->hz = " + std::to_string(hz) + "f; dv::board_process::print(\"set\\n\"); });\n";
 }
 
 } // namespace
@@ -719,7 +719,7 @@ TEST_CASE("board process: a once-action that crashes the process fails its snipp
     Board b;
     b.host->start();
     REQUIRE(b.attach());
-    CompileResult r = b.compile("#include <cstdlib>\n#include \"agent/api.hpp\"\ndv::agent::once([](dv::World&) { std::abort(); });\n");
+    CompileResult r = b.compile("#include <cstdlib>\n#include \"agent/api.hpp\"\ndv::board_process::once([](dv::World&) { std::abort(); });\n");
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostics.find("once-actions did not run") != std::string::npos);
     REQUIRE(b.crashes.size() == 1);

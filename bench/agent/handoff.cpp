@@ -21,7 +21,7 @@ DV_FIELDS(bench::Body, pos, vel)
 namespace {
 
 using namespace dv;
-using namespace dv::agent;
+using namespace dv::board_process;
 
 enum : uint32_t { kEmpty = 1, kMove = 2 };
 constexpr uint32_t kMaxRows = 100000;

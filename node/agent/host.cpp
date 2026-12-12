@@ -16,7 +16,7 @@
 
 extern char** environ;
 
-namespace dv::agent {
+namespace dv::board_process {
 
 namespace {
 
@@ -541,4 +541,4 @@ std::chrono::milliseconds Host::restart_delay() const {
     return std::min(d, settings_.restart.most);
 }
 
-} // namespace dv::agent
+} // namespace dv::board_process
