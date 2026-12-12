@@ -305,6 +305,19 @@ bool wait_for_frozen(const Cgroup& group, bool frozen) {
     return group.events().frozen == frozen;
 }
 
+bool thaw_after_input_update(Cgroup& group, bool thaw, std::string& error) {
+    if (!thaw) return true;
+    if (!group.freeze(false)) {
+        error = errno_text("cannot resume the process tree after a pad update");
+        return false;
+    }
+    if (!wait_for_frozen(group, false)) {
+        error = "timed out resuming the process tree after a pad update";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 struct Supervisor::Proc {
@@ -541,9 +554,9 @@ std::optional<size_t> Supervisor::add_pad(Handle h, const PadKind& kind, std::st
     auto update = update_input_devices(*p, true, p->pads.back().nodes);
     if (update) p->pads.pop_back();
     std::string resume_error;
-    if (thaw && !p->group->freeze(false)) resume_error = errno_text("cannot resume the process tree after a pad update");
+    bool resumed = thaw_after_input_update(*p->group, thaw, resume_error);
     if (update) return fail(resume_error.empty() ? *update : *update + "; " + resume_error);
-    if (!resume_error.empty()) {
+    if (!resumed) {
         if (error) *error = resume_error;
         return slot;
     }
@@ -573,13 +586,15 @@ bool Supervisor::remove_pad(Handle h, size_t slot, std::string* error) {
     }
     auto update = update_input_devices(*p, false, p->pads[slot].nodes);
     if (update) {
-        if (thaw && !p->group->freeze(false)) return fail(*update + "; " + errno_text("cannot resume the process tree"));
-        return fail(*update);
+        std::string resume_error;
+        thaw_after_input_update(*p->group, thaw, resume_error);
+        return fail(resume_error.empty() ? *update : *update + "; " + resume_error);
     }
     p->pads[slot].pad.reset();
     p->pads[slot].nodes.clear();
-    if (thaw && !p->group->freeze(false)) {
-        if (error) *error = errno_text("cannot resume the process tree after a pad update");
+    std::string resume_error;
+    if (!thaw_after_input_update(*p->group, thaw, resume_error)) {
+        if (error) *error = resume_error;
         return true;
     }
     if (error) error->clear();
