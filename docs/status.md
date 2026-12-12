@@ -4,11 +4,15 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 
 ## Waiting on you
 
-**Agent code**
-- D-A #2: confirm named agent systems run as turns at their registered place; an observer round with agent observers is another turn.
-- D-A #3: confirm compiled snippets are kept in order in a hidden, unsynced session payload and recompiled on load.
-- D-A #4: confirm once-actions run on the next turn and do not repeat after a session reload.
+**Agent code (provisional in the doc)**
+- Each named agent system is one ordered board turn; an observer round with agent observers is another turn.
+- The board saves ordered Clang-REPL snippets in a hidden, unsynced session payload and recompiles them on load.
+- Once-actions run on the next turn and do not repeat after a session reload.
 - Q13: confirm the node-configured turn deadline that kills an overdue agent process.
+
+**D-A renderer design**
+- Decision 2 (maker selection): choose explicit slots, a unique matching default plus slots (recommended), or all matches.
+- Decision 3 (replacement): keep the previous ready output while a new definition prepares (recommended), or hide it until ready.
 
 **Saving**
 - Confirm the per-component save-rate policy, including immediate first values and iPad writes.
@@ -41,14 +45,17 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 | M4 Ready-made elements | In progress; text and ink are in place. Erasers follow with stage 2. |
 | M5 Board streaming / M8 node-rendered elements | Not started; cell streaming and surfaces to the iPad are still ahead. |
 | M6 Renderer | GPU scene is on main; R3 and P5 are the remaining decisions above. |
-| Input and devices | I3, D1a and D1b are merged. D1c is next, followed by I4 (sync/client) and I2 (Metal backend). |
-| M9 Agent code | Implementation is on main: one process per board, Clang-REPL, CLI and crash restart. Confirm D-A decisions 2/3 above; process groups are deferred. |
+| Input and devices | I3, D1a and D1b are merged. D1c is next, then I4 (sources and bindings, the pipe) and I2 (the node makes Linux devices from InputDevice elements). |
+| M9 Agent code | Implementation is on main: one process per board, Clang-REPL, CLI and crash restart. Process groups are deferred. |
 | M10 DaVinciProcess | Supervisor, compositor and runtime gamepad hotplug are on main; the Vulkan hook remains off main on `vkhook`. |
+| iPad app | I1 done; I2 (Metal), I3 (input) and I4 (sync client) are partly done; I5 (stream surfaces) and I6 (agent code on iPad) are not started. |
 | M11 Python connector | Not started. |
 
 Since the last status (`0d47b86`), main also gained PRs #11 and #17 (one-line comments and CI check), #13 (move rules), #14 (board background), #15 (range allocator), #16 (CI package-source retry), #18 and #19 (HID devices and runtime hotplug), and #21 and #22 (device/part schema and elements). PR #12 (built-in controller kinds) and PR #20 (process groups) were closed without merging.
 
 ## Things you need to know
+
+- **D-A renderer design.** It is about drawing any element kind, not only ink, text and images. Decision 1 is settled as A: agent code chooses who computes a kind's drawing; the node can give the iPad a recipe to render.
 
 - **Comments.** Keep every node-repo comment to one short line. The `comments` CI job runs `.github/one_line_comments.py` and fails on multi-line comments.
 - **Moves.** Only agent code on the node changes ownership; nothing moves automatically and an iPad never takes ownership. The default move waits for the old owner's last changes, up to the wait named by the move (30 seconds by default); code may switch immediately. If the wait expires or the old owner is unreachable, the move completes from the node's last acknowledged copy and the requester receives a `HandoverMissed` warning.
