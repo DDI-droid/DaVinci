@@ -1088,7 +1088,7 @@ TEST_CASE("routing: an unknown custom shape is handed to node-side resolution") 
     for (Input& request : out) {
         REQUIRE(node.resolve(*r.w, request));
         CHECK(request.target == r.root);
-        CHECK_FALSE(request.flags & kResolve);
+        CHECK((request.flags & kResolve) == 0);
     }
     CHECK(r.raw.empty());
 }

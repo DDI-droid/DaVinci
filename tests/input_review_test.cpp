@@ -172,7 +172,7 @@ TEST_CASE("review P2: a squeeze's Down and Up reach the same element, and its ac
     Rig r;
     Id a = r.box(0, 0, 100, 100);
     r.raw_input(a);
-    Id b = r.box(200, 0, 100, 100);
+    r.box(200, 0, 100, 100);
     r.settle();
     Input s;
     s.kind = Kind::PencilSqueeze;
