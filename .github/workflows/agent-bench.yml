@@ -31,12 +31,18 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
       - name: Build
-        run: cmake --build build --target bench_agent_handoff
+        run: cmake --build build --target bench_agent_handoff bench_agent_isolation
       - name: Step handoff
         run: |
           set -o pipefail
           ./build/bench/bench_agent_handoff --engine build/node/agent/libdv_clang.so | tee handoff-${{ matrix.os }}.txt
+      - name: Agents per board step
+        run: |
+          set -o pipefail
+          ./build/bench/bench_agent_isolation --engine build/node/agent/libdv_clang.so | tee isolation-${{ matrix.os }}.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: handoff-${{ matrix.os }}
-          path: 'handoff-*.txt'
+          name: agent-bench-${{ matrix.os }}
+          path: |
+            handoff-*.txt
+            isolation-*.txt

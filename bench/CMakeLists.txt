@@ -60,7 +60,7 @@ add_executable(bench_packs save/payload_packs.cpp)
 target_link_libraries(bench_packs PRIVATE dv_core)
 target_compile_options(bench_packs PRIVATE ${DV_EXPERIMENT_FLAGS})
 
-# The step handoff through the built agent process; the bench is its own agent process too, so it exports the core.
+# Agent process benches export the core for the Clang engine running in each child.
 if(TARGET dv_agent)
   add_executable(bench_agent_handoff agent/handoff.cpp)
   target_link_libraries(bench_agent_handoff PRIVATE dv_agent)
@@ -68,4 +68,11 @@ if(TARGET dv_agent)
   set_target_properties(bench_agent_handoff PROPERTIES ENABLE_EXPORTS ON)
   target_compile_options(bench_agent_handoff PRIVATE ${DV_EXPERIMENT_FLAGS})
   add_dependencies(bench_agent_handoff dv_clang)
+
+  add_executable(bench_agent_isolation agent/isolation.cpp)
+  target_link_libraries(bench_agent_isolation PRIVATE dv_agent)
+  target_link_options(bench_agent_isolation PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
+  set_target_properties(bench_agent_isolation PROPERTIES ENABLE_EXPORTS ON)
+  target_compile_options(bench_agent_isolation PRIVATE ${DV_EXPERIMENT_FLAGS})
+  add_dependencies(bench_agent_isolation dv_clang)
 endif()
