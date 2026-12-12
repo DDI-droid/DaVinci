@@ -60,6 +60,7 @@ TEST_CASE("device component types register in the same order on node and iPad") 
 
     CHECK(node->type<IPad>() == ipad->type<IPad>());
     CHECK(node->type<InputSource>() == ipad->type<InputSource>());
+    CHECK(node->type<InputCategory>() == ipad->type<InputCategory>());
     CHECK(node->type<OutputPort>() == ipad->type<OutputPort>());
     CHECK(node->type<Screen>() == ipad->type<Screen>());
     CHECK(node->type<ScreenView>() == ipad->type<ScreenView>());
