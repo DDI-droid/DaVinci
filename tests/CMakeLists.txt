@@ -4,6 +4,7 @@ add_executable(dv_tests
   bulk_test.cpp
   deferred_test.cpp
   float_test.cpp
+  hid_test.cpp
   ink_test.cpp
   input_test.cpp
   input_review_test.cpp

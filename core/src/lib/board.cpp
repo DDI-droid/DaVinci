@@ -2,6 +2,7 @@
 
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/ink_interact.hpp"
+#include "davinci/lib/input_device.hpp"
 #include "davinci/save.hpp"
 
 #include <algorithm>
@@ -140,6 +141,7 @@ Id Library::open() {
     video::register_types(w_);
     life::register_types(w_);
     input::register_types(w_);
+    input::register_device_types(w_);
     ink_input::register_types(w_);
     bind_types();
 

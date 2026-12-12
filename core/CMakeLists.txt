@@ -34,6 +34,7 @@ add_library(dv_core STATIC
   src/arena.cpp
   src/bulk.cpp
   src/crc32c.cpp
+  src/hid.cpp
   src/input.cpp
   src/packed.cpp
   src/packs.cpp
@@ -51,6 +52,7 @@ add_library(dv_core STATIC
   src/lib/freehand.cpp
   src/lib/ink.cpp
   src/lib/ink_interact.cpp
+  src/lib/input_device.cpp
   src/lib/interact.cpp
   src/lib/media.cpp
   src/lib/order.cpp
