@@ -267,16 +267,18 @@ TEST_CASE("interactions: rotate is a drag on a handle that turns the handle's pa
     CHECK(b.phases.back().second.kind == GestureKind::Rotate);
 }
 
-TEST_CASE("interactions: a drag Access refuses, or whose hold is refused or ended, raises refused or cancelled and stops") {
+TEST_CASE("interactions: unchangeable targets bubble; refused or ended holds stop an active drag") {
     Board b;
     Id e = b.box(0, 0, 10, 10);
     b.w->set(e, Draggable{});
     b.settle();
+    Vec3d camera = b.w->get<ViewState>(b.viewer)->camera;
     b.router->may_change = [&](World&, Id x) { return x != e; };
     b.drag(1, {5, 5}, {50, 5});
     CHECK(b.holds.holds.empty());
-    CHECK(b.stages(e) == std::vector<Stage>{Stage::Refused});
+    CHECK(b.stages(e).empty());
     CHECK(b.pos(e).x == 0);
+    CHECK(b.w->get<ViewState>(b.viewer)->camera.x != camera.x);
 
     b.router->may_change = {};
     b.phases.clear();
