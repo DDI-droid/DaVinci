@@ -1,7 +1,9 @@
 // davinci-launch isolates app trees and updates their private input devices.
 #include <fcntl.h>
+#include <linux/mount.h>
 #include <sched.h>
 #include <sys/mount.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -112,6 +114,7 @@ void mount_private_x11_dir(int report) {
 struct Device {
     std::string path;
     int fd = -1; // O_PATH, so the node stays reachable once the tmpfs covers its directory
+    int mount_fd = -1;
 };
 
 std::vector<Device> take_devices(int report) {
@@ -126,7 +129,7 @@ std::vector<Device> take_devices(int report) {
         if (path.empty()) continue;
         int fd = ::open(path.c_str(), O_PATH | O_CLOEXEC);
         if (fd < 0) fail(report, "cannot find the device " + path);
-        devices.push_back({path, fd});
+        devices.push_back({path, fd, -1});
     }
     return devices;
 }
@@ -225,13 +228,27 @@ std::vector<Device> take_device_paths(int report, char** paths, int count) {
         if (fd < 0) fail(report, "cannot open the input node " + path);
         struct stat st {};
         if (::fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode)) fail(report, path + " is not a character device");
-        devices.push_back({path, fd});
+        devices.push_back({path, fd, -1});
     }
     return devices;
 }
 
 void join_tree_user_namespace(int report, int pidfd) {
     if (::setns(pidfd, CLONE_NEWUSER) != 0 && errno != EINVAL) fail_namespace(report, "cannot join the tree's user namespace");
+}
+
+void isolate_helper_mount_namespace(int report) {
+    if (::unshare(CLONE_NEWNS) != 0 || ::mount(nullptr, "/", nullptr, MS_REC | MS_SLAVE, nullptr) != 0) {
+        fail_namespace(report, "cannot create the input helper's mount namespace");
+    }
+}
+
+void prepare_device_mounts(int report, std::vector<Device>& devices) {
+    for (auto& d : devices) {
+        long fd = ::syscall(SYS_open_tree, AT_FDCWD, d.path.c_str(), OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+        if (fd < 0) fail(report, "cannot prepare the device " + d.path + " for the tree");
+        d.mount_fd = int(fd);
+    }
 }
 
 void join_tree_mount_namespace(int report, int pidfd) {
@@ -259,10 +276,7 @@ void add_input_devices(int report, const std::vector<Device>& devices) {
             break;
         }
         ::close(file);
-        std::string source = d.path.rfind("/dev/hidraw", 0) == 0
-            ? d.path
-            : "/proc/" + std::to_string(::getppid()) + "/root" + d.path;
-        if (::mount(source.c_str(), target.c_str(), nullptr, MS_BIND, nullptr) != 0) {
+        if (::syscall(SYS_move_mount, d.mount_fd, "", AT_FDCWD, target.c_str(), MOVE_MOUNT_F_EMPTY_PATH) != 0) {
             failure = "cannot show the tree the device " + d.path;
             failure_errno = errno;
             ::unlink(target.c_str());
@@ -337,8 +351,11 @@ int input_device_helper(int argc, char** argv) {
         fail(report, "the input-device helper needs add or remove");
     }
     join_tree_user_namespace(report, pidfd);
-    // Open host nodes before joining the mount namespace that hides /dev/input.
     auto devices = take_device_paths(report, argv + kInputDeviceHelperArgs, argc - kInputDeviceHelperArgs);
+    if (add) {
+        isolate_helper_mount_namespace(report);
+        prepare_device_mounts(report, devices);
+    }
     join_tree_mount_namespace(report, pidfd);
     if (add) add_input_devices(report, devices);
     else remove_input_devices(report, devices);
