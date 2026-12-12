@@ -9,6 +9,27 @@
 
 namespace dv::input {
 
+std::optional<Source> category_from_hid(std::span<const uint8_t> descriptor) {
+    std::vector<hid::Field> fields;
+    if (!hid::read(descriptor, fields)) return std::nullopt;
+    std::optional<Source> category;
+    for (const hid::Field& field : fields) {
+        if (field.kind != hid::Field::Kind::Input) continue;
+        std::optional<Source> next;
+        switch (field.application) {
+        case hid::usage(hid::kGenericDesktop, hid::kMouse): next = Source::Mouse; break;
+        case hid::usage(hid::kGenericDesktop, hid::kJoystick):
+        case hid::usage(hid::kGenericDesktop, hid::kGamePad): next = Source::Gamepad; break;
+        case hid::usage(hid::kKeyboardKeypad, hid::kKeyboard): next = Source::Keyboard; break;
+        case hid::usage(hid::kDigitizers, hid::kTouchPad): next = Source::Trackpad; break;
+        }
+        if (!next) continue;
+        if (category && *category != *next) return std::nullopt;
+        category = next;
+    }
+    return category;
+}
+
 void register_device_types(World& w) {
     w.component<InputDevice>(Storage::Sparse);
     w.component<HidDescription>(Storage::Sparse);

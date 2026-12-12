@@ -8,20 +8,18 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/spatial.hpp"
 
-// Hit testing on one device: element boxes in a spatial index, the placements of recent steps, and each element's input rules.
+// Hit testing on one device: element boxes in a spatial index, recent placements, and each element's HitShape.
 namespace dv::input {
 
-enum class Through : uint8_t { Stop, Pass, Ignore };
-enum class HitMode : uint8_t { Shape, Box, Alpha, Node };
+enum class HitShapeKind : uint8_t { Outline, Box, OpaquePixels, Custom };
 
-// How an element takes pointer input; without it every source hits its shape, a touch stops there, no raw records.
-struct InputRules {
-    uint8_t accepts = kAllSources;
-    Through through = Through::Stop;
-    HitMode hit = HitMode::Shape;
-    uint8_t raw = 0;
-    float alpha = 0;
-    uint32_t handles = 0;
+// How the hit-test system checks an element; custom shape is a payload of local-space Vec2 path points.
+struct HitShape {
+    HitShapeKind kind = HitShapeKind::Outline;
+    uint8_t pad[7] = {};
+    Hash128 shape;
+    float threshold = 0;
+    uint32_t pad2 = 0;
 };
 
 // LAN latency plus the iPad's one step of smoothing, at 60 steps a second.
@@ -39,7 +37,8 @@ enum class Shape : uint8_t { Miss, Hit, Unknown };
 struct Hit {
     Handle element;
     Vec2 local;
-    HitMode mode = HitMode::Shape;
+    HitShapeKind kind = HitShapeKind::Outline;
+    Shape result = Shape::Hit;
 };
 
 // Front first: the reverse of the renderer's drawing order, so the element drawn on top is the one hit.
@@ -76,12 +75,9 @@ public:
     void hit_shape(TypeGetter shape, ShapeFn fn);
     void alpha_of(TypeGetter shape, AlphaFn fn);
 
-    // Access on this device: an element it may not change passes a touch on, unless code set its input rules.
-    using MayChange = std::function<bool(World&, Id)>;
-    // Elements under p as they were at step, front to back, for one source, after stop, pass and ignore.
-    const std::vector<Hit>& at(Vec2d p, uint64_t step, Source source, double radius, Absent absent = Absent::Skip,
-                               const MayChange& may_change = {});
-    // Every element whose shape at step lies within radius of the segment from a to b, whatever its input rules.
+    // The topmost element hit at step for this pointer source.
+    const std::vector<Hit>& at(Vec2d p, uint64_t step, Source source, double radius, Absent absent = Absent::Skip);
+    // Every element whose HitShape at step lies within radius of the segment from a to b.
     const std::vector<Handle>& touching(Vec2d a, Vec2d b, uint64_t step, double radius);
 
 private:
@@ -93,13 +89,12 @@ private:
     struct Found {
         Hit hit;
         WorldPlacement wp;
-        Through through;
     };
     void forget_old();
     void index_with_history(Handle h, const WorldPlacement& now);
     const WorldPlacement* then(Handle h, uint64_t step, Absent absent);
     template <class F> void candidates(const Box2& box, uint64_t step, Absent absent, F&& f);
-    bool tested(Id id, const InputRules& rules, Vec2 local, float tolerance);
+    Shape tested(Id id, const HitShape& shape, Vec2 local, float tolerance);
 
     World& w_;
     const order::Index& draw_order_;
@@ -109,14 +104,14 @@ private:
     uint64_t keep_ = kDefaultHitHistorySteps, keep_read_at_ = ~uint64_t(0);
     std::vector<std::pair<TypeGetter, ShapeFn>> shapes_;
     std::vector<std::pair<TypeGetter, AlphaFn>> alphas_;
-    std::vector<Found> found_;
     std::vector<Hit> hits_;
     std::vector<Handle> touched_;
 };
 
 } // namespace dv::input
 
-DV_FIELDS(dv::input::InputRules, accepts, through, hit, raw, alpha, handles)
-DV_SPARSE(dv::input::InputRules)
+DV_FIELDS(dv::input::HitShape, kind, pad, shape, threshold, pad2)
+DV_DELIVERY(dv::input::HitShape, ::dv::Delivery::Pushed, shape)
+DV_SPARSE(dv::input::HitShape)
 DV_FIELDS(dv::input::HitHistory, steps, pad)
 DV_SPARSE(dv::input::HitHistory)

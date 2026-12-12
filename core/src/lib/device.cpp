@@ -11,12 +11,14 @@ namespace dv::device {
 Registration register_device(World& w, std::span<const Part> parts) {
     if (w.device() != kNodeDevice || parts.empty()) return {};
     std::vector<uint8_t> input_reports(parts.size()), output_reports(parts.size());
+    std::vector<std::optional<input::Source>> categories(parts.size());
     for (size_t i = 0; i < parts.size(); ++i) {
         const Part& part = parts[i];
         if (part.screen && (!part.view || !w.alive(part.view) || !w.has<ViewState>(part.view))) return {};
         if (part.hid) {
             std::vector<hid::Field> fields;
             if (part.hid->descriptor.empty() || !hid::read(part.hid->descriptor, fields)) return {};
+            categories[i] = input::category_from_hid(part.hid->descriptor);
             input_reports[i] = uint8_t(std::any_of(fields.begin(), fields.end(), [](const hid::Field& field) {
                 return field.kind == hid::Field::Kind::Input;
             }));
@@ -46,6 +48,7 @@ Registration register_device(World& w, std::span<const Part> parts) {
         if (!part) return rollback();
         registration.parts.push_back(part);
         if (input_reports[i] && !w.add<InputSource>(part)) return rollback();
+        if (input_reports[i] && categories[i] && !w.set(part, InputCategory{*categories[i]})) return rollback();
         if (spec.screen && (!w.set(part, *spec.screen) || !w.set(part, ScreenView{spec.view}))) return rollback();
         if (spec.hid) {
             input::HidDescription description;

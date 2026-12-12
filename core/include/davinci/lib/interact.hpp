@@ -48,6 +48,9 @@ struct Rotatable {
     Hash128 writes;
 };
 
+// Marks an element the Pencil can draw ink on.
+struct Inkable {};
+
 // Marks an element erasers may erase: whole, by an object eraser, or cut, by a partial eraser.
 struct Erasable {
     uint8_t whole = 1;
@@ -188,6 +191,8 @@ DV_FIELDS(dv::input::Resizable, axes, runs, keep_aspect, pad, anchor, min_scale,
 DV_SPARSE(dv::input::Resizable)
 DV_FIELDS(dv::input::Rotatable, runs, pad, pivot, min_angle, max_angle, snap, writes)
 DV_SPARSE(dv::input::Rotatable)
+DV_TAG(dv::input::Inkable)
+DV_SPARSE(dv::input::Inkable)
 DV_FIELDS(dv::input::Erasable, whole, cut, pad)
 DV_SPARSE(dv::input::Erasable)
 DV_FIELDS(dv::input::ObjectEraser, radius, pad, writes)

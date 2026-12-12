@@ -5,6 +5,8 @@
 #include <limits>
 
 #include "davinci/framework.hpp"
+#include "davinci/lib/input_device.hpp"
+#include "davinci/payloads.hpp"
 
 namespace dv::input {
 
@@ -239,9 +241,16 @@ bool decode(Reader& r, std::vector<Input>& out) {
 
 std::optional<Source> source_category(World& w, Id source_part) {
     if (!w.has<InputSource>(source_part)) return std::nullopt;
-    const InputCategory* category = w.get<InputCategory>(source_part);
-    if (!category || uint8_t(category->category) >= kSourceCount) return std::nullopt;
-    return category->category;
+    if (const InputCategory* category = w.get<InputCategory>(source_part)) {
+        if (uint8_t(category->category) >= kSourceCount) return std::nullopt;
+        return category->category;
+    }
+    const HidDescription* description = w.get<HidDescription>(source_part);
+    if (!description || !description->descriptor) return std::nullopt;
+    const std::vector<std::byte>* bytes = w.payloads().held(description->descriptor, w.step_number());
+    if (!bytes) return std::nullopt;
+    auto descriptor = std::span(reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size());
+    return category_from_hid(descriptor);
 }
 
 bool deliver(World& w, const Input& in) {

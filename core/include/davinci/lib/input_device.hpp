@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -22,6 +23,9 @@ struct HidDescription {
 struct InputDevice {};
 
 void register_device_types(World& w);
+
+// The input category declared by a HID application collection, or none for an unknown descriptor.
+std::optional<Source> category_from_hid(std::span<const uint8_t> descriptor);
 
 // A new input device element under parent; none when hid::read refuses the descriptor.
 Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor,

@@ -59,6 +59,8 @@ struct Rig {
             DV_CHECK(w->add<InputSource>(part), "failed to mark test input source");
             DV_CHECK(w->set(part, InputCategory{Source(i)}), "failed to categorize test input source");
         }
+        DV_CHECK(w->set(source_id(Source::Finger), InputBinding{{}, InputBindingTarget::UnderPointer}), "failed to bind test finger");
+        DV_CHECK(w->set(source_id(Source::Pencil), InputBinding{{}, InputBindingTarget::UnderPointer}), "failed to bind test Pencil");
         screen = w->create(device);
         w->add<OutputPort>(screen);
         Screen geometry;
@@ -83,13 +85,16 @@ struct Rig {
         w->set(e, Bounds{{0, 0, 0}, {width, height, 0}});
         return e;
     }
-    void rules(Id e, Through through, uint8_t raw_sources = 0, uint8_t accepts = kAllSources, uint32_t handles = 0) {
-        InputRules r;
-        r.through = through;
-        r.raw = raw_sources;
-        r.accepts = accepts;
-        r.handles = handles;
-        w->set(e, r);
+    void bind(Id source, InputBindingTarget target, Id element = {}) { w->set(source, InputBinding{element, target}); }
+    void bind(Source source, InputBindingTarget target, Id element = {}) { bind(source_id(source), target, element); }
+    void raw_input(Id element) { w->set(element, HandlesGestures{HandlesGestures::All}); }
+    void handles(Id element, uint32_t gestures) { w->set(element, HandlesGestures{gestures}); }
+    void hit_shape(Id element, HitShapeKind kind, Hash128 shape = {}, float threshold = 0) {
+        HitShape hit;
+        hit.kind = kind;
+        hit.shape = shape;
+        hit.threshold = threshold;
+        w->set(element, hit);
     }
     // Runs a step; the screen then shows the state after it.
     void settle() {

@@ -3,6 +3,7 @@
 #include <map>
 
 #include "davinci/lib/ink_interact.hpp"
+#include "davinci/lib/media.hpp"
 #include "input_rig.hpp"
 
 using namespace input_rig;
@@ -99,6 +100,62 @@ struct Board : Rig {
 size_t count_strokes(World& w) { return w.query<const ink::Stroke>().count(); }
 
 } // namespace
+
+TEST_CASE("ink: the board is Inkable and artifacts own local annotation children") {
+    Board b;
+    CHECK(b.w->has<Inkable>(b.root));
+    Id artifact = b.box(200, 100, 100, 100);
+    b.w->add<Inkable>(artifact);
+    b.settle();
+    size_t before = count_strokes(*b.w);
+    b.feed(pointer(1, Phase::Down, 210, 110, Source::Pencil));
+    b.feed(pointer(1, Phase::Move, 230, 120, Source::Pencil));
+    b.feed(pointer(1, Phase::Up, 230, 120, Source::Pencil));
+    REQUIRE(count_strokes(*b.w) == before + 1);
+    Id stroke;
+    b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) {
+        if (b.w->parent(id) == artifact) stroke = id;
+    });
+    REQUIRE(stroke);
+    WorldPlacement before_move = *b.w->get<WorldPlacement>(stroke);
+    Placement moved = *b.w->get<Placement>(artifact);
+    moved.pos.x += 50;
+    b.w->set(artifact, moved);
+    b.settle();
+    const WorldPlacement* after_move = b.w->get<WorldPlacement>(stroke);
+    REQUIRE(after_move);
+    CHECK(after_move->pos.x - before_move.pos.x == doctest::Approx(50));
+
+    Vec3d camera = b.w->get<ViewState>(b.viewer)->camera;
+    size_t strokes = count_strokes(*b.w);
+    b.feed(pointer(2, Phase::Down, 260, 110, Source::Finger));
+    b.feed(pointer(2, Phase::Move, 300, 110, Source::Finger));
+    b.feed(pointer(2, Phase::Up, 300, 110, Source::Finger));
+    CHECK(count_strokes(*b.w) == strokes);
+    CHECK(b.w->get<ViewState>(b.viewer)->camera.x != camera.x);
+}
+
+TEST_CASE("ink: Pencil over video without Inkable bubbles to the board") {
+    Board b;
+    Id video_element = b.box(300, 100, 100, 100);
+    b.w->set(video_element, video::Video{});
+    CHECK_FALSE(b.w->has<Inkable>(video_element));
+    b.settle();
+    size_t before = count_strokes(*b.w);
+    b.feed(pointer(1, Phase::Down, 350, 150, Source::Pencil));
+    b.feed(pointer(1, Phase::Move, 360, 155, Source::Pencil));
+    b.feed(pointer(1, Phase::Up, 360, 155, Source::Pencil));
+    b.settle();
+    REQUIRE(count_strokes(*b.w) == before + 1);
+    Id annotation;
+    b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) {
+        if (b.w->parent(id) == b.root) annotation = id;
+    });
+    REQUIRE(annotation);
+    CHECK(b.w->parent(annotation) == b.root);
+    CHECK(b.w->parent(annotation) != video_element);
+    CHECK(b.hit(355, 152, Source::Pencil) == std::vector<Id>{annotation});
+}
 
 TEST_CASE("interactions: a drag claims its hold at touch-down, starts past the slop, and writes Placement in the parent's space") {
     Board b;
@@ -485,9 +542,7 @@ TEST_CASE("gestures: a pinch on an element that keeps board navigation out repor
     Gestures g;
     g.kinds = gesture_bit(GestureKind::Pinch);
     b.w->set(e, g);
-    InputRules r;
-    r.handles = gesture_bit(GestureKind::Navigate);
-    b.w->set(e, r);
+    b.w->set(e, HandlesGestures{gesture_bit(GestureKind::Navigate)});
     b.settle();
     b.feed(pointer(1, Phase::Down, 100, 100));
     b.feed(pointer(2, Phase::Down, 200, 100));
@@ -502,10 +557,8 @@ TEST_CASE("gestures: a pinch on an element that keeps board navigation out repor
 TEST_CASE("escape: a finger swiped in from the left edge leaves anything, raising Escape on the viewer; the Pencil still draws there") {
     Board b;
     Id game = b.box(0, 0, 800, 600);
-    InputRules r;
-    r.raw = kAllSources;
-    r.handles = ~0u;
-    b.w->set(game, r);
+    b.w->add<Inkable>(game);
+    b.w->set(game, HandlesGestures{HandlesGestures::All});
     b.settle();
     b.feed(pointer(1, Phase::Down, 300, 300));
     b.feed(pointer(2, Phase::Down, 200, 300));
