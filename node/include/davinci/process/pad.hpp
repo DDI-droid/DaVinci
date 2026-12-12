@@ -43,7 +43,7 @@ public:
     // Creates the device; `unique` names it among all pads on the machine.
     static std::unique_ptr<Pad> create(const PadKind& kind, const std::string& unique, std::string* error);
     bool send(const GamepadState& state) const;
-    // Its joystick nodes under /dev/input once each exists and this user may open it, waiting up to `limit`.
+    // Its event, joystick and hidraw nodes once the event node is usable, waiting up to `limit`.
     std::vector<std::string> wait_for_nodes(std::chrono::milliseconds limit) const;
     const std::string& unique() const { return unique_; }
 

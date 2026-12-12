@@ -70,6 +70,15 @@ TEST_CASE("process: the environment is the node's, then the spec's sets and unse
     CHECK_FALSE(names(env, "GONE"));
 }
 
+TEST_CASE("process: SDL watches the tree's private input directory instead of udev") {
+    LaunchSpec s;
+    s.argv = {"true"};
+    s.env = {"SDL_JOYSTICK_DISABLE_UDEV=0"};
+    auto env = build_environment(s, {"SDL_JOYSTICK_DISABLE_UDEV=0"});
+    CHECK(has(env, "SDL_JOYSTICK_DISABLE_UDEV=1"));
+    CHECK(std::count_if(env.begin(), env.end(), [](const std::string& e) { return e.rfind("SDL_JOYSTICK_DISABLE_UDEV=", 0) == 0; }) == 1);
+}
+
 TEST_CASE("process: preloads add to what is set and never replace it") {
     LaunchSpec s;
     s.argv = {"true"};

@@ -18,6 +18,7 @@ namespace {
 constexpr const char* kLayerPathVar = "VK_LAYER_PATH";
 constexpr const char* kAddLayerPathVar = "VK_ADD_LAYER_PATH";
 constexpr const char* kLayersEnableVar = "VK_LOADER_LAYERS_ENABLE";
+constexpr const char* kSdlJoystickDisableUdevVar = "SDL_JOYSTICK_DISABLE_UDEV";
 constexpr char kPathSeparator = ':';
 constexpr char kLayerListSeparator = ',';
 
@@ -141,6 +142,7 @@ std::vector<std::string> build_environment(const LaunchSpec& spec, const std::ve
     for (size_t i = 0; i < spec.channels.size(); ++i) {
         env.set(spec.channels[i].env, std::to_string(kFirstChannelFd + int(i)));
     }
+    env.set(kSdlJoystickDisableUdevVar, "1");
     return env.take();
 }
 

@@ -1,4 +1,4 @@
-// davinci-launch REPORT_FD PROGRAM [ARGS...]: gives a new tree its own namespaces, then becomes the app.
+// davinci-launch isolates app trees and updates their private input devices.
 #include <fcntl.h>
 #include <sched.h>
 #include <sys/mount.h>
@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "davinci/process/launcher.hpp"
@@ -56,9 +57,15 @@ bool write_file(const char* path, const std::string& text) {
 bool write_new_file(const char* path, const std::string& text) {
     int fd = ::open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, kSharedFileMode);
     if (fd < 0) return false;
-    bool ok = ::write(fd, text.data(), text.size()) == ssize_t(text.size());
+    ssize_t written = ::write(fd, text.data(), text.size());
+    int saved = written < 0 ? errno : EIO;
     ::close(fd);
-    return ok;
+    if (written != ssize_t(text.size())) {
+        ::unlink(path);
+        errno = saved;
+        return false;
+    }
+    return true;
 }
 
 bool is_directory(const char* path) {
@@ -141,16 +148,25 @@ void show_input_devices(int report, const std::vector<Device>& devices) {
     }
 }
 
+std::string udev_entry_for(const Device& d) {
+    std::string node = std::string(kInputDir) + d.path.substr(d.path.rfind('/'));
+    return "E:DEVNAME=" + node + "\n" + (d.path.rfind("/dev/hidraw", 0) == 0 ? kHidrawUdevEntry : kJoystickUdevEntry);
+}
+
+std::string udev_data_path(int report, const Device& d) {
+    struct stat st {};
+    if (::fstat(d.fd, &st) != 0 || !S_ISCHR(st.st_mode)) fail(report, d.path + " is not a character device");
+    return std::string(kUdevDataDir) + "/c" + std::to_string(major(st.st_rdev)) + ":" + std::to_string(minor(st.st_rdev));
+}
+
 // A udev database holding only the tree's pads, each marked a joystick, so libudev and SDL list exactly those.
 void show_udev_entries(int report, const std::vector<Device>& devices) {
     mount_tmpfs(report, kUdevDir, kUdevDir);
     if (::mkdir(kUdevDataDir, kSharedDirMode) != 0) fail(report, "cannot make the tree's udev database");
     if (!write_new_file(kUdevControl, "")) fail(report, "cannot mark udev present for the tree");
     for (const auto& d : devices) {
-        struct stat st {};
-        if (::fstat(d.fd, &st) != 0 || !S_ISCHR(st.st_mode)) fail(report, d.path + " is not a character device");
-        std::string entry = std::string(kUdevDataDir) + "/c" + std::to_string(major(st.st_rdev)) + ":" + std::to_string(minor(st.st_rdev));
-        if (!write_new_file(entry.c_str(), kJoystickUdevEntry)) fail(report, "cannot describe " + d.path + " to udev");
+        std::string entry = udev_data_path(report, d);
+        if (!write_new_file(entry.c_str(), udev_entry_for(d))) fail(report, "cannot describe " + d.path + " to udev");
     }
 }
 
@@ -170,6 +186,160 @@ void isolate(int report) {
     for (const auto& d : devices) ::close(d.fd);
 }
 
+bool numbered_name(const std::string& name, const char* prefix) {
+    size_t start = std::strlen(prefix);
+    if (name.compare(0, start, prefix) != 0 || start == name.size()) return false;
+    for (size_t i = start; i < name.size(); ++i) {
+        if (name[i] < '0' || name[i] > '9') return false;
+    }
+    return true;
+}
+
+std::string device_name(const std::string& path) {
+    size_t slash = path.rfind('/');
+    return slash == std::string::npos ? std::string{} : path.substr(slash + 1);
+}
+
+bool valid_device_path(const std::string& path) {
+    std::string name = device_name(path);
+    if (path == std::string(kInputDir) + "/" + name) {
+        return numbered_name(name, "event") || numbered_name(name, "js");
+    }
+    if (path == std::string("/dev/") + name) return numbered_name(name, "hidraw");
+    return false;
+}
+
+std::vector<Device> take_device_paths(int report, char** paths, int count) {
+    if (count <= 0) {
+        errno = EINVAL;
+        fail(report, "the input-device helper needs at least one node");
+    }
+    std::vector<Device> devices;
+    for (int i = 0; i < count; ++i) {
+        std::string path = paths[i];
+        if (!valid_device_path(path)) {
+            errno = EINVAL;
+            fail(report, "not a supported input node: " + path);
+        }
+        int fd = ::open(path.c_str(), O_PATH | O_CLOEXEC);
+        if (fd < 0) fail(report, "cannot open the input node " + path);
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode)) fail(report, path + " is not a character device");
+        devices.push_back({path, fd});
+    }
+    return devices;
+}
+
+void join_tree_namespaces(int report, int pidfd) {
+    if (::setns(pidfd, CLONE_NEWUSER | CLONE_NEWNS) == 0) return;
+    if (errno != EINVAL || ::setns(pidfd, CLONE_NEWNS) != 0) {
+        fail_namespace(report, "cannot join the tree's user and mount namespaces");
+    }
+}
+
+std::string input_target(const Device& d) { return std::string(kInputDir) + "/" + device_name(d.path); }
+
+void add_input_devices(int report, const std::vector<Device>& devices) {
+    if (!is_directory(kInputDir) || !is_directory(kUdevDataDir)) {
+        errno = ENOTDIR;
+        fail(report, "the tree has no private input directory or udev database");
+    }
+    std::vector<std::string> entries;
+    for (const auto& d : devices) entries.push_back(udev_data_path(report, d));
+    std::vector<std::string> targets, created_entries;
+    std::string failure;
+    int failure_errno = 0;
+    for (const auto& d : devices) {
+        std::string target = input_target(d);
+        int file = ::open(target.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, kMountPointMode);
+        if (file < 0) {
+            failure = "cannot place the device " + d.path;
+            failure_errno = errno;
+            break;
+        }
+        ::close(file);
+        std::string source = "/proc/self/fd/" + std::to_string(d.fd);
+        if (::mount(source.c_str(), target.c_str(), nullptr, MS_BIND, nullptr) != 0) {
+            failure = "cannot show the tree the device " + d.path;
+            failure_errno = errno;
+            ::unlink(target.c_str());
+            break;
+        }
+        targets.push_back(std::move(target));
+    }
+    if (failure.empty()) {
+        for (size_t i = 0; i < devices.size(); ++i) {
+            if (!write_new_file(entries[i].c_str(), udev_entry_for(devices[i]))) {
+                failure = "cannot describe " + devices[i].path + " to udev";
+                failure_errno = errno;
+                break;
+            }
+            created_entries.push_back(entries[i]);
+        }
+    }
+    if (!failure.empty()) {
+        for (const auto& entry : created_entries) ::unlink(entry.c_str());
+        for (auto i = targets.rbegin(); i != targets.rend(); ++i) {
+            ::umount2(i->c_str(), MNT_DETACH);
+            ::unlink(i->c_str());
+        }
+        errno = failure_errno;
+        fail(report, failure);
+    }
+}
+
+void remove_input_devices(int report, const std::vector<Device>& devices) {
+    int failure_errno = 0;
+    std::string failure;
+    for (const auto& d : devices) {
+        std::string target = input_target(d);
+        if (::umount2(target.c_str(), MNT_DETACH) != 0 && errno != EINVAL && errno != ENOENT && failure.empty()) {
+            failure = "cannot unmount the device " + d.path;
+            failure_errno = errno;
+        }
+        if (::unlink(target.c_str()) != 0 && errno != ENOENT && failure.empty()) {
+            failure = "cannot remove the device file " + target;
+            failure_errno = errno;
+        }
+        std::string entry = udev_data_path(report, d);
+        if (::unlink(entry.c_str()) != 0 && errno != ENOENT && failure.empty()) {
+            failure = "cannot remove the udev entry for " + d.path;
+            failure_errno = errno;
+        }
+    }
+    if (!failure.empty()) {
+        errno = failure_errno;
+        fail(report, failure);
+    }
+}
+
+int input_device_helper(int argc, char** argv) {
+    int report = argc > 2 ? std::atoi(argv[2]) : -1;
+    if (report < 0) return kLaunchFailedExit;
+    if (::fcntl(report, F_SETFD, FD_CLOEXEC) != 0) return kLaunchFailedExit;
+    if (argc <= kInputDeviceHelperArgs) {
+        errno = EINVAL;
+        fail(report, "usage: davinci-launch --input-device REPORT_FD PIDFD add|remove NODE...");
+    }
+    int pidfd = std::atoi(argv[3]);
+    if (pidfd < 0) {
+        errno = EINVAL;
+        fail(report, "invalid tree pidfd");
+    }
+    bool add;
+    if (std::strcmp(argv[4], "add") == 0) add = true;
+    else if (std::strcmp(argv[4], "remove") == 0) add = false;
+    else {
+        errno = EINVAL;
+        fail(report, "the input-device helper needs add or remove");
+    }
+    auto devices = take_device_paths(report, argv + kInputDeviceHelperArgs, argc - kInputDeviceHelperArgs);
+    join_tree_namespaces(report, pidfd);
+    if (add) add_input_devices(report, devices);
+    else remove_input_devices(report, devices);
+    return 0;
+}
+
 // Puts the app's loader variables back under their own names.
 void restore_loader_variables() {
     std::vector<std::string> stashed;
@@ -187,6 +357,7 @@ void restore_loader_variables() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], kInputDeviceHelperMode) == 0) return input_device_helper(argc, argv);
     if (argc <= kFirstProgramArg) {
         std::fprintf(stderr, "usage: davinci-launch REPORT_FD PROGRAM [ARGS...]\n");
         return kLaunchFailedExit;

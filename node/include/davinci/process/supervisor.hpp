@@ -2,6 +2,7 @@
 #include <sys/types.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -93,7 +94,11 @@ public:
     std::optional<Usage> usage(Handle h) const;
     // The node's non-blocking end of a channel, owned by the supervisor until the tree ends; -1 if there is none.
     int channel(Handle h, const std::string& name) const;
-    // The pad in that slot of the launch spec, to send its state; nullptr once the tree has ended.
+    // Adds a pad to a running tree and returns its stable slot.
+    std::optional<size_t> add_pad(Handle h, const PadKind& kind, std::string* error = nullptr);
+    // Removes a pad by its slot; launch-time pads remain available until explicitly removed.
+    bool remove_pad(Handle h, size_t slot, std::string* error = nullptr);
+    // The pad in that slot, to send its state; nullptr once removed or the tree has ended.
     Pad* pad(Handle h, size_t slot) const;
     std::optional<pid_t> main_pid(Handle h) const;
     std::optional<std::string> cgroup_path(Handle h) const;
@@ -117,6 +122,7 @@ private:
     void remove_tree(const Cgroup& parent, const std::string& name) const;
     std::unique_ptr<Proc> new_proc(std::string& error);
     std::optional<std::string> make_pads(Proc& p, const LaunchSpec& spec);
+    std::optional<std::string> update_input_devices(Proc& p, bool add, const std::vector<std::string>& nodes);
     std::optional<std::string> spawn(Proc& p, const LaunchSpec& spec);
     void abandon(Proc& p);
     bool kill_all(Proc& p);

@@ -22,7 +22,9 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr const char* kInputClass = "/sys/class/input";
+constexpr const char* kHidrawClass = "/sys/class/hidraw";
 constexpr const char* kInputDevicePrefix = "input";
+constexpr const char* kHidrawPrefix = "hidraw";
 constexpr const char* kNodePrefixes[] = {"event", "js"};
 constexpr const char* kPhys = "davinci";
 // pid.codes, the open-source vendor id, and its first test product id.
@@ -88,6 +90,19 @@ bool is_node_name(const std::string& name) {
     return std::any_of(std::begin(kNodePrefixes), std::end(kNodePrefixes), [&](const char* p) { return starts_with(name, p); });
 }
 
+std::string hidraw_unique(const std::string& dir) {
+    std::string unique = first_line(dir + "/device/uniq");
+    if (!unique.empty()) return unique;
+    unique = first_line(dir + "/uniq");
+    if (!unique.empty()) return unique;
+    std::ifstream uevent(dir + "/device/uevent");
+    for (std::string line; std::getline(uevent, line);) {
+        constexpr const char* kUniqueProperty = "HID_UNIQ=";
+        if (starts_with(line, kUniqueProperty)) return line.substr(std::strlen(kUniqueProperty));
+    }
+    return {};
+}
+
 std::vector<std::string> entries(const std::string& dir) {
     std::vector<std::string> out;
     if (DIR* d = ::opendir(dir.c_str())) {
@@ -99,7 +114,9 @@ std::vector<std::string> entries(const std::string& dir) {
 
 bool usable(const std::vector<std::string>& nodes) {
     bool has_event = std::any_of(nodes.begin(), nodes.end(), [](const std::string& n) { return n.find("/event") != std::string::npos; });
-    return has_event && std::all_of(nodes.begin(), nodes.end(), [](const std::string& n) { return ::access(n.c_str(), R_OK | W_OK) == 0; });
+    return has_event && std::all_of(nodes.begin(), nodes.end(), [](const std::string& n) {
+        return starts_with(n, "/dev/hidraw") || ::access(n.c_str(), R_OK | W_OK) == 0;
+    });
 }
 
 void drain(int fd) {
@@ -158,7 +175,7 @@ bool Pad::send(const GamepadState& state) const {
     return ::write(fd_.get(), &ev, sizeof(ev)) == ssize_t(sizeof(ev));
 }
 
-// Event and joystick nodes of the input devices the kernel made for this pad, found by its unique name.
+// Event, joystick and hidraw nodes of the input devices the kernel made for this pad.
 std::vector<std::string> Pad::nodes() const {
     std::vector<std::string> out;
     for (const auto& device : entries(kInputClass)) {
@@ -167,6 +184,11 @@ std::vector<std::string> Pad::nodes() const {
         for (const auto& child : entries(dir)) {
             if (is_node_name(child)) out.push_back(std::string(kInputDir) + "/" + child);
         }
+    }
+    for (const auto& device : entries(kHidrawClass)) {
+        std::string dir = std::string(kHidrawClass) + "/" + device;
+        if (!starts_with(device, kHidrawPrefix)) continue;
+        if (hidraw_unique(dir) == unique_) out.push_back(std::string("/dev/") + device);
     }
     std::sort(out.begin(), out.end());
     return out;

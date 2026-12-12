@@ -680,6 +680,18 @@ TEST_CASE("process: a pad kind must be one the node knows") {
     CHECK(invalid(s) == "unknown pad kind no-such-pad");
 }
 
+TEST_CASE("process: dynamic pads reject unknown trees and slots") {
+    Rig r;
+    std::string error;
+    CHECK_FALSE(r.sup->add_pad(Handle{999999}, generic_gamepad(), &error));
+    CHECK(error.find("no running main process") != std::string::npos);
+    Handle h = r.launch(r.probe({"sleep"}));
+    CHECK_FALSE(r.sup->remove_pad(h, 0, &error));
+    CHECK(error.find("no pad") != std::string::npos);
+    REQUIRE(r.sup->stop(h));
+    r.wait(h, Event::Kind::Ended);
+}
+
 #ifdef DV_PAD_PROBE
 namespace {
 
@@ -734,6 +746,7 @@ TEST_CASE("process: a tree sees its own pads as joysticks, through libudev and S
 
     auto own_nodes = lines_with(seen, "node ");
     REQUIRE_FALSE(own_nodes.empty());
+    CHECK(std::any_of(own_nodes.begin(), own_nodes.end(), [](const std::string& node) { return node.rfind("hidraw", 0) == 0; }));
     for (const auto& node : lines_with(theirs, "node ")) {
         CHECK(std::find(own_nodes.begin(), own_nodes.end(), node) == own_nodes.end());
     }
@@ -744,6 +757,44 @@ TEST_CASE("process: a tree sees its own pads as joysticks, through libudev and S
     CHECK_FALSE(lines_with(seen, "udev ").empty());
     REQUIRE(r.sup->stop(held));
     r.wait(held, Event::Kind::Ended);
+}
+
+TEST_CASE("process: a running tree discovers and loses a pad through its private input directory") {
+    if (!has_uhid()) return;
+    Rig r;
+    auto first = pad_probe(r, "watch", {}, "first-watch.log");
+    auto second = pad_probe(r, "watch", {}, "second-watch.log");
+    Handle a = r.launch(first);
+    Handle b = r.launch(second);
+    REQUIRE(r.until([&] { return slurp(first.log).find("ready\n") != std::string::npos; }));
+    REQUIRE(r.until([&] { return slurp(second.log).find("ready\n") != std::string::npos; }));
+    CHECK(lines_with(slurp(first.log), "initial ") == std::vector<std::string>{"0 udev 0"});
+    CHECK(lines_with(slurp(second.log), "initial ") == std::vector<std::string>{"0 udev 0"});
+
+    std::string error;
+    // The test kind is the plain 16-button, hat, two-stick and two-trigger HID gamepad.
+    auto slot = r.sup->add_pad(a, generic_gamepad(), &error);
+    REQUIRE_MESSAGE(slot, error);
+    REQUIRE(r.until([&] { return slurp(first.log).find("udev-connected ") != std::string::npos; }));
+    CHECK(lines_with(slurp(first.log), "connected ") == std::vector<std::string>{"DaVinci gamepad 1209 0001"});
+    auto udev_added = lines_with(slurp(first.log), "udev-connected ");
+    REQUIRE(udev_added.size() == 1);
+    CHECK(std::stoi(udev_added[0]) > 0);
+    CHECK_FALSE(r.sup->pad(b, *slot));
+    CHECK(slurp(second.log) == "initial 0 udev 0\nready\n");
+
+    REQUIRE_MESSAGE(r.sup->remove_pad(a, *slot, &error), error);
+    REQUIRE(r.until([&] { return slurp(first.log).find("udev-disconnected ") != std::string::npos; }));
+    CHECK(lines_with(slurp(first.log), "disconnected ") == std::vector<std::string>{"DaVinci gamepad 1209 0001"});
+    CHECK(lines_with(slurp(first.log), "udev-disconnected ") == std::vector<std::string>{"0"});
+    CHECK_FALSE(r.sup->pad(a, *slot));
+    r.sup->poll(int(kQuiet.count()), r.events);
+    CHECK(slurp(second.log) == "initial 0 udev 0\nready\n");
+
+    REQUIRE(r.sup->stop(a));
+    r.wait(a, Event::Kind::Ended);
+    REQUIRE(r.sup->stop(b));
+    r.wait(b, Event::Kind::Ended);
 }
 
 TEST_CASE("process: the state the node sends a pad reaches the app as joystick input") {
