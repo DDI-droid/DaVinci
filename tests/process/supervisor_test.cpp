@@ -792,9 +792,11 @@ TEST_CASE("process: a running tree discovers and loses a pad through its private
     CHECK(slurp(second.log) == "initial 0 udev 0\nready\n");
 
     REQUIRE(r.sup->stop(a));
-    r.wait(a, Event::Kind::Ended);
+    REQUIRE_MESSAGE(r.until([&] { return r.find(a, Event::Kind::Ended) != nullptr; }),
+                    "first tree state " << int(r.sup->state(a)) << ": " << slurp(first.log));
     REQUIRE(r.sup->stop(b));
-    r.wait(b, Event::Kind::Ended);
+    REQUIRE_MESSAGE(r.until([&] { return r.find(b, Event::Kind::Ended) != nullptr; }),
+                    "second tree state " << int(r.sup->state(b)) << ": " << slurp(second.log));
 }
 
 TEST_CASE("process: the state the node sends a pad reaches the app as joystick input") {
