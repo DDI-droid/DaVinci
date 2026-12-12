@@ -202,7 +202,7 @@ TEST_CASE("pairing: the node creates an iPad device with parts and a linked view
     CHECK(features->features == 0x25);
     const Viewer* reconnected_view = rig.node->get<Viewer>(viewer);
     REQUIRE(reconnected_view);
-    CHECK(reconnected_view->caps == 0x25);
+    CHECK(reconnected_view->camera.x == 14);
     const ViewState* reconnected_state = rig.node->get<ViewState>(viewer);
     REQUIRE(reconnected_state);
     CHECK(reconnected_state->camera.x == 14);
