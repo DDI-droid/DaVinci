@@ -230,11 +230,12 @@ std::vector<Device> take_device_paths(int report, char** paths, int count) {
     return devices;
 }
 
-void join_tree_namespaces(int report, int pidfd) {
-    if (::setns(pidfd, CLONE_NEWUSER | CLONE_NEWNS) == 0) return;
-    if (errno != EINVAL || ::setns(pidfd, CLONE_NEWNS) != 0) {
-        fail_namespace(report, "cannot join the tree's user and mount namespaces");
-    }
+void join_tree_user_namespace(int report, int pidfd) {
+    if (::setns(pidfd, CLONE_NEWUSER) != 0 && errno != EINVAL) fail_namespace(report, "cannot join the tree's user namespace");
+}
+
+void join_tree_mount_namespace(int report, int pidfd) {
+    if (::setns(pidfd, CLONE_NEWNS) != 0) fail_namespace(report, "cannot join the tree's mount namespace");
 }
 
 std::string input_target(const Device& d) { return std::string(kInputDir) + "/" + device_name(d.path); }
@@ -333,8 +334,10 @@ int input_device_helper(int argc, char** argv) {
         errno = EINVAL;
         fail(report, "the input-device helper needs add or remove");
     }
+    join_tree_user_namespace(report, pidfd);
+    // Open host nodes before joining the mount namespace that hides /dev/input.
     auto devices = take_device_paths(report, argv + kInputDeviceHelperArgs, argc - kInputDeviceHelperArgs);
-    join_tree_namespaces(report, pidfd);
+    join_tree_mount_namespace(report, pidfd);
     if (add) add_input_devices(report, devices);
     else remove_input_devices(report, devices);
     return 0;
