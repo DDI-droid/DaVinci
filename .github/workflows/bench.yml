@@ -9,6 +9,7 @@ on:
 
 jobs:
   experiments:
+    if: ${{ github.ref_name != 'pi/I4b-bench' }}
     strategy:
       fail-fast: false
       matrix:
@@ -56,3 +57,27 @@ jobs:
         with:
           name: results-${{ matrix.os }}
           path: '*-${{ matrix.os }}.txt'
+
+  i4b-router:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'pi/I4b-bench' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Machine
+        run: |
+          uname -a
+          if command -v lscpu >/dev/null; then lscpu | head -20; free -g; else sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; fi
+      - name: Compare main and PR #27
+        run: bash bench/i4b/run_compare.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: i4b-router-${{ matrix.os }}
+          path: i4b-router-*.txt
