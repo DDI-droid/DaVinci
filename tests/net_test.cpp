@@ -362,10 +362,14 @@ TEST_CASE("state and bulk progress under a sustained event flood") {
     Receiver receiver;
     REQUIRE(send_one(stack, ordered(TrafficKind::State, 1, 16 * kKiB)).code == SendCode::Accepted);
     REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB)).code == SendCode::Accepted);
+    std::size_t refused = 0;
     for (std::size_t i = 0; i < 200; ++i) {
-        send_one(stack, ordered(TrafficKind::Event, 3, 16));
+        const SendResult sent = send_one(stack, ordered(TrafficKind::Event, 3, 16));
+        if (sent.code == SendCode::Backpressured) ++refused;
+        else REQUIRE(sent.code == SendCode::Accepted);
         pump_units(stack, receiver, 1);
     }
+    CHECK(refused > 0);
     bool state_done = false;
     for (const Completion& done : receiver.sink.done) state_done = state_done || done.traffic == TrafficKind::State;
     CHECK(state_done);
@@ -896,6 +900,30 @@ TEST_CASE("abandoning a link returns what it held to the shared pools") {
     std::size_t units = 0;
     for (std::size_t i = 0; i < 12; ++i) units += stack.pump(kOtherLink).fragments;
     CHECK(units == 6);
+}
+
+TEST_CASE("invalid records and a too small receive buffer are refused with a reason") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Record record = ordered(TrafficKind::State, 1, kKiB);
+    record.traffic = static_cast<TrafficKind>(9);
+    const SendResult unknown_traffic = send_one(stack, record);
+    CHECK(unknown_traffic.code == SendCode::InvalidRecord);
+    CHECK(unknown_traffic.reason == RefusalReason::InvalidTraffic);
+    record = ordered(TrafficKind::State, 1, kKiB);
+    record.delivery = static_cast<DeliveryRule>(9);
+    CHECK(send_one(stack, record).reason == RefusalReason::InvalidDelivery);
+    record = ordered(TrafficKind::State, 1, kKiB);
+    record.source.reset();
+    CHECK(send_one(stack, record).reason == RefusalReason::NoSource);
+    REQUIRE(send_one(stack, ordered(TrafficKind::State, 1, kKiB)).code == SendCode::Accepted);
+    REQUIRE(stack.pump(kLink).fragments == 1);
+    const std::span<RecordFragment> none{};
+    CHECK(stack.receive(kLink, none).code == ReceiveCode::BufferTooSmall);
+    CHECK(stack.receive(99, none).code == ReceiveCode::UnknownLink);
+    REQUIRE(stack.set_link_up(kLink, false));
+    std::array<RecordFragment, 1> one;
+    CHECK(stack.receive(kLink, one).code == ReceiveCode::LinkDown);
 }
 
 TEST_CASE("link status follows open, down, up and close") {
