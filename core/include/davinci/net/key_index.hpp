@@ -21,7 +21,7 @@ inline std::uint64_t mix_bits(std::uint64_t value) {
     return value;
 }
 
-// Keyed hash of a traffic, channel and key triple; a random seed per owner keeps peers from choosing colliding keys.
+// Keyed hash of traffic, channel and key; a random seed stops peers from choosing colliding keys.
 class KeyHasher {
 public:
     explicit KeyHasher(std::uint64_t seed = 0) {
@@ -44,7 +44,7 @@ private:
     std::uint64_t second_ = 0;
 };
 
-// Open addressing with linear probing over cells sized to twice the capacity; never resizes and never refuses an insert within capacity.
+// Linear probing over twice the capacity in cells; never resizes, never refuses an insert within capacity.
 class KeyIndex {
 public:
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
@@ -55,7 +55,7 @@ public:
         mask_ = cells_.size() - 1;
     }
 
-    // Returns the stored slot whose hash is equal and for which match(slot) holds; counts each cell inspected in probes.
+    // Returns the slot with an equal hash for which match(slot) holds; counts each cell inspected.
     template <typename Match>
     std::size_t find(std::uint64_t hash, Match&& match, std::uint64_t& probes) const {
         for (std::size_t i = hash & mask_;; i = (i + 1) & mask_) {
@@ -66,10 +66,14 @@ public:
         }
     }
 
-    void insert(std::uint64_t hash, std::size_t slot) {
+    void insert(std::uint64_t hash, std::size_t slot, std::uint64_t& probes) {
         DV_CHECK(count_ < capacity_, "network key index is full");
         std::size_t i = hash & mask_;
-        while (cells_[i].slot != kNone) i = (i + 1) & mask_;
+        ++probes;
+        while (cells_[i].slot != kNone) {
+            i = (i + 1) & mask_;
+            ++probes;
+        }
         cells_[i] = Cell{hash, slot};
         ++count_;
     }

@@ -16,7 +16,7 @@ inline constexpr std::size_t kEventLane = 1;
 inline constexpr std::size_t kLaneCount = 2;
 inline constexpr std::size_t kNoSlot = KeyIndex::kNone;
 
-// A shared total: each link is guaranteed half an equal share and the rest is common headroom, so one stalled link cannot take it all.
+// A shared total: each link is guaranteed half an equal share, the rest is common headroom.
 class FairPool {
 public:
     FairPool() = default;
@@ -48,7 +48,7 @@ struct SendPools {
     std::array<FairPool, kLaneCount> bytes;
 };
 
-// What the transport can take now on one lane: whether a unit fits at all, and how many bytes.
+// What the transport can take now on one lane; room is per lane, and N1 adds per-channel credit.
 struct LaneRoom {
     bool open = false;
     std::size_t bytes = 0;
@@ -63,20 +63,21 @@ struct Admission {
     RecordId id = 0;
 };
 
-// One chunk chosen for the next packet; slot and lane tell the transport where to report it back.
+// One unit chosen for the next packet; slot and lane tell the transport where to report it back.
 struct SendUnit {
     RecordFragment fragment;
     std::size_t slot = kNoSlot;
     std::size_t lane = kDataLane;
 };
 
-// Idle: nothing queued. Blocked: records wait but no lane has room. SourceFailed: a record was dropped and awaits its report.
+// Idle: nothing queued; Blocked: no lane has room; SourceFailed: the unit is a void marker.
 enum class PickKind : std::uint8_t { Unit, Idle, Blocked, SourceFailed };
 
 struct RecordFailure {
     RecordId id = 0;
     TrafficKind traffic = TrafficKind::State;
     ChannelId channel = 0;
+    LinkError error = LinkError::None;
 };
 
 struct SchedulerStats {
@@ -84,12 +85,13 @@ struct SchedulerStats {
     std::uint64_t latest_index_probes = 0;
     std::uint64_t channel_index_probes = 0;
     std::uint64_t source_errors = 0;
+    std::uint64_t transport_failures = 0;
     std::uint64_t event_units = 0;
     std::uint64_t data_units = 0;
     std::uint64_t peak_record_bytes = 0;
 };
 
-// The send side of one link for any transport: admission, events first with a budget, weighted deficit round robin, restart after loss.
+// The send side of one link for any transport: admission, events first, deficit round robin, resume after loss.
 class LinkSender {
 public:
     LinkSender(const QueueLimits& limits, SendPools& pools);
@@ -98,20 +100,24 @@ public:
     LinkSender& operator=(const LinkSender&) = delete;
 
     Admission admit(const Record& record);
-    // Chooses among lanes that have room, events first within their budget, and queues nothing itself.
+    // Picks among lanes with room, events first within their budget; a failed record yields a void marker.
     PickKind pick(const LaneRooms& rooms, SendUnit& unit);
-    // The receiver took the fragment in order; false when its record was replaced or cancelled, and the last fragment frees it.
-    bool delivered(std::size_t slot, const RecordFragment& fragment);
-    // The transport gave the fragment up for good; a lost last fragment frees the record.
-    void lost(std::size_t slot, const RecordFragment& fragment);
-    // The link dropped: unfinished records resume at the receiver's confirmed offset, or at zero when it has nothing.
+    // The receiving lower stack handed these bytes to its upper stack in order; not a transport ack.
+    bool delivered(std::size_t slot, RecordId id, std::uint64_t offset, std::uint64_t bytes, bool last);
+    // The receiving lower stack handed up the void marker of a failed record.
+    bool marker_delivered(std::size_t slot, RecordId id);
+    // The transport gave a fragment up: latest-only may end there, an ordered record fails and is reported.
+    void lost(std::size_t slot, RecordId id, bool last);
+    // The link dropped: records resume at the offset handed up, or at zero when none was.
     void link_lost(bool keep_progress);
     // Frees every record and returns how many were cancelled, failed ones included.
     std::size_t cancel_all();
     bool pop_failure(RecordFailure& failure);
 
     std::size_t records() const { return records_[kDataLane] + records_[kEventLane]; }
+    std::size_t records(std::size_t lane) const { return records_[lane]; }
     std::size_t record_bytes() const { return bytes_[kDataLane] + bytes_[kEventLane]; }
+    std::size_t record_bytes(std::size_t lane) const { return bytes_[lane]; }
     TransferAttempt attempt() const { return attempt_; }
     const SchedulerStats& stats() const { return stats_; }
 
@@ -135,8 +141,11 @@ private:
         std::size_t order_next = kNone;
         std::size_t free_next = kNone; // Also the failure list link.
         SlotState state = SlotState::Free;
+        LinkError failure = LinkError::None;
         bool event = false;
         bool latest = false;
+        bool voiding = false; // Failed; its void marker is not yet handed up.
+        bool unreported = false; // Failed; its failure is not yet reported.
     };
 
     struct Channel {
@@ -148,7 +157,7 @@ private:
         std::size_t ring_previous = kNone; // Channels with unsent records form a round-robin ring.
         std::size_t ring_next = kNone;
         std::size_t free_next = kNone;
-        std::size_t records = 0; // Held records, sent or not, failed ones excluded.
+        std::size_t records = 0; // Held records, sent or not.
         std::size_t bytes = 0;
         std::uint64_t deficit = 0;
         ChannelWeight weight = 1;
@@ -165,7 +174,7 @@ private:
     std::size_t take_slot(std::size_t lane);
     void release_slot(std::size_t slot);
     void uncharge(std::size_t slot);
-    void fail(std::size_t slot);
+    void fail(std::size_t slot, LinkError error);
     void order_append(std::size_t slot);
     void order_remove(std::size_t slot);
     void append_fifo(std::size_t slot);
