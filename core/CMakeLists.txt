@@ -37,6 +37,8 @@ add_library(dv_core STATIC
   src/hid.cpp
   src/input.cpp
   src/net/loopback.cpp
+  src/net/reassembly.cpp
+  src/net/scheduler.cpp
   src/packed.cpp
   src/packs.cpp
   src/payloads.cpp

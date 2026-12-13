@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "davinci/net/loopback.hpp"
+#include "davinci/net/reassembly.hpp"
 
 namespace {
 
@@ -28,31 +29,40 @@ constexpr std::uint64_t kBigBytes = 256 * std::uint64_t(kMiB);
 constexpr std::size_t kSmallEvents = 200000;
 constexpr std::size_t kEventSamples = 1000;
 constexpr std::size_t kReplacementIterations = 50000;
-constexpr std::size_t kChainLimit = 8;
 constexpr std::array<std::byte, 1> kEndpoint{std::byte{1}};
 constexpr std::array<std::byte, 4> kPeerKey{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+
+void gate(bool holds, const char* what) {
+    if (holds) return;
+    std::fprintf(stderr, "network benchmark gate failed: %s\n", what);
+    std::abort();
+}
 
 QueueLimits bench_limits(std::size_t unit, std::size_t data_records, std::size_t data_chunks, std::size_t event_records) {
     constexpr std::size_t kUnlimited = std::numeric_limits<std::size_t>::max() / 4;
     QueueLimits q;
     q.max_links = 1;
     q.max_send_unit_bytes = unit;
+    q.min_unit_cost = std::min<std::size_t>(64, unit);
     q.max_events_per_round = 4;
     q.max_status_events = 8;
-    q.data.max_records_per_link = data_records;
-    q.data.max_channels_per_link = 16;
-    q.data.max_record_bytes_per_channel = kUnlimited;
-    q.data.max_record_bytes_per_link = kUnlimited;
-    q.data.max_record_bytes_total = kUnlimited;
-    q.data.max_chunks_per_link = data_chunks;
-    q.data.max_chunk_bytes_per_link = data_chunks * unit;
-    q.data.max_chunk_bytes_total = data_chunks * unit;
-    q.events.max_records_per_link = event_records;
-    q.events.max_record_bytes_per_link = kUnlimited;
-    q.events.max_record_bytes_total = kUnlimited;
-    q.events.max_chunks_per_link = 4;
-    q.events.max_chunk_bytes_per_link = 4 * unit;
-    q.events.max_chunk_bytes_total = 4 * unit;
+    q.data.records_per_link = data_records;
+    q.data.records_total = 2 * data_records;
+    q.data.records_per_channel = data_records;
+    q.data.channels_per_kind = 16;
+    q.data.bytes_per_channel = kUnlimited;
+    q.data.bytes_per_link = kUnlimited;
+    q.data.bytes_total = kUnlimited;
+    q.data.chunks_per_link = data_chunks;
+    q.data.chunk_bytes_per_link = data_chunks * unit;
+    q.data.chunk_bytes_total = 2 * data_chunks * unit;
+    q.events.records_per_link = event_records;
+    q.events.records_total = 2 * event_records;
+    q.events.bytes_per_link = kUnlimited;
+    q.events.bytes_total = kUnlimited;
+    q.events.chunks_per_link = 4;
+    q.events.chunk_bytes_per_link = 4 * unit;
+    q.events.chunk_bytes_total = 8 * unit;
     return q;
 }
 
@@ -74,6 +84,17 @@ public:
 private:
     std::uint64_t size_;
     std::byte value_;
+};
+
+// Counts the bytes the reassembler hands over and refuses any abort.
+class CountingSink final : public ReassemblySink {
+public:
+    void chunk(const RecordFragment& fragment) override { bytes += fragment.payload ? fragment.payload->size() : 0; }
+    void completed(const RecordFragment&, std::span<const BufferHandle>, bool) override { ++records; }
+    void aborted(TrafficKind, ChannelId, RecordId, AbortReason) override { gate(false, "the reassembler aborted a record"); }
+
+    std::uint64_t bytes = 0;
+    std::uint64_t records = 0;
 };
 
 Record make_record(TrafficKind traffic, DeliveryRule delivery, ChannelId channel, RecordKey key, RecordSourceHandle source) {
@@ -139,8 +160,37 @@ void big_record_bench() {
     }
     const double elapsed = ns(start, Clock::now());
     const double mib_per_second = double(bytes) * 1e9 / elapsed / (1024.0 * 1024.0);
-    std::printf("RESULT big_record bytes=%llu units=%zu unit_bytes=%zu mib_per_second=%.2f\n", static_cast<unsigned long long>(bytes),
-                fragments, unit, mib_per_second);
+    std::printf("RESULT big_record bytes=%llu units=%zu unit_bytes=%zu mib_per_second=%.2f peak_chunk_bytes=%llu peak_record_bytes=%llu\n",
+                static_cast<unsigned long long>(bytes), fragments, unit, mib_per_second,
+                static_cast<unsigned long long>(stack.stats(kLink).peak_chunk_bytes),
+                static_cast<unsigned long long>(stack.stats(kLink).peak_record_bytes));
+    gate(stack.stats(kLink).peak_chunk_bytes <= 4 * unit, "the chunk ring exceeded its byte limit");
+    gate(stack.stats(kLink).peak_record_bytes <= unit, "a streaming record was charged more than its window");
+}
+
+void reassembly_bench() {
+    constexpr std::size_t unit = 64 * kKiB;
+    Loopback stack(bench_limits(unit, 1, 4, 1), kPeerKey);
+    open_link(stack);
+    ReassemblyLimits limits;
+    limits.channels = 8;
+    limits.bytes_per_channel = 0;
+    limits.bytes_total = 0;
+    Reassembler reassembler(limits);
+    CountingSink sink;
+    const Record record = make_record(TrafficKind::Stream, DeliveryRule::Ordered, 2, 0, std::make_shared<ChunkSource>(kBigBytes, std::byte{0x53}));
+    if (!send_one(stack, record)) std::abort();
+    std::array<RecordFragment, 1> scratch;
+    const auto start = Clock::now();
+    while (sink.records == 0) {
+        if (stack.pump(kLink).fragments != 1) std::abort();
+        receive_records(stack, kLink, scratch, reassembler, sink);
+    }
+    const double elapsed = ns(start, Clock::now());
+    gate(sink.bytes == kBigBytes, "the reassembler lost bytes");
+    std::printf("RESULT reassembled_record bytes=%llu unit_bytes=%zu mib_per_second=%.2f held_bytes=%llu\n",
+                static_cast<unsigned long long>(sink.bytes), unit, double(sink.bytes) * 1e9 / elapsed / (1024.0 * 1024.0),
+                static_cast<unsigned long long>(reassembler.held_bytes()));
 }
 
 std::vector<double> idle_event_latencies(std::size_t samples, const Record& event) {
@@ -179,15 +229,86 @@ std::vector<double> busy_event_latencies(std::size_t samples, const Record& even
     return times;
 }
 
-void event_latency_bench() {
+void event_cost_bench() {
     const Record event = make_record(TrafficKind::Event, DeliveryRule::Ordered, 3, 0, std::make_shared<ChunkSource>(kEventBytes, std::byte{0x45}));
     const std::vector<double> idle = idle_event_latencies(kEventSamples, event);
     const std::vector<double> busy = busy_event_latencies(kEventSamples, event);
     const double idle_p50 = percentile(idle, 0.50);
     const double busy_p50 = percentile(busy, 0.50);
     const double busy_p99 = percentile(busy, 0.99);
-    std::printf("RESULT event_behind_big_record samples=%zu idle_p50_ns=%.1f busy_p50_ns=%.1f busy_p99_ns=%.1f extra_p50_ns=%.1f send_unit_bytes=%zu\n",
+    std::printf("RESULT event_cost_behind_big_record samples=%zu idle_p50_ns=%.1f busy_p50_ns=%.1f busy_p99_ns=%.1f extra_p50_ns=%.1f send_unit_bytes=%zu\n",
                 kEventSamples, idle_p50, busy_p50, busy_p99, busy_p50 - idle_p50, kPacketBytes);
+}
+
+void drain_all(Loopback& stack) {
+    std::array<RecordFragment, 4> received;
+    while (true) {
+        const std::size_t count = stack.receive(kLink, received).fragments;
+        for (std::size_t i = 0; i < count; ++i) received[i] = {};
+        if (!count) return;
+    }
+}
+
+// Pumps until one more event unit has been sent and returns how many data units went first.
+std::uint64_t data_units_before_next_event(Loopback& stack) {
+    const std::uint64_t events = stack.stats(kLink).event_units;
+    const std::uint64_t data = stack.stats(kLink).data_units;
+    for (std::size_t i = 0; i < 16 && stack.stats(kLink).event_units == events; ++i) stack.pump(kLink);
+    gate(stack.stats(kLink).event_units == events + 1, "an event was not sent within 16 pumps");
+    return stack.stats(kLink).data_units - data;
+}
+
+void event_wait_bench() {
+    const Record event = make_record(TrafficKind::Event, DeliveryRule::Ordered, 3, 0, std::make_shared<ChunkSource>(kEventBytes, std::byte{0x45}));
+    const std::size_t samples = 10000;
+
+    Loopback drained(bench_limits(kPacketBytes, 1, 8, 8), kPeerKey);
+    open_link(drained);
+    if (!send_one(drained, make_record(TrafficKind::Stream, DeliveryRule::Ordered, 4, 0,
+                                       std::make_shared<ChunkSource>((samples + 2) * std::uint64_t(kPacketBytes), std::byte{0x63}))))
+        std::abort();
+    std::array<RecordFragment, 2> received;
+    std::uint64_t drained_max = 0;
+    for (std::size_t i = 0; i < samples; ++i) {
+        if (drained.pump(kLink).fragments != 1 || drained.receive(kLink, received).fragments != 1) std::abort();
+        received[0] = {};
+        if (!send_one(drained, event)) std::abort();
+        drained_max = std::max(drained_max, data_units_before_next_event(drained));
+        if (drained.receive(kLink, received).fragments != 1) std::abort();
+        received[0] = {};
+    }
+
+    Loopback saturated(bench_limits(kPacketBytes, 1, 8, 8), kPeerKey);
+    open_link(saturated);
+    if (!send_one(saturated, make_record(TrafficKind::Stream, DeliveryRule::Ordered, 4, 0,
+                                         std::make_shared<ChunkSource>(kBigBytes, std::byte{0x63}))))
+        std::abort();
+    while (!saturated.pump(kLink).blocked) {
+    }
+    std::uint64_t saturated_max = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (!send_one(saturated, event)) std::abort();
+        saturated_max = std::max(saturated_max, data_units_before_next_event(saturated));
+    }
+
+    Loopback bounded(bench_limits(kPacketBytes, 1, 8, 8), kPeerKey);
+    open_link(bounded);
+    if (!send_one(bounded, make_record(TrafficKind::Stream, DeliveryRule::Ordered, 4, 0,
+                                       std::make_shared<ChunkSource>(kBigBytes, std::byte{0x63}))))
+        std::abort();
+    for (std::size_t i = 0; i < 5; ++i)
+        if (!send_one(bounded, event)) std::abort();
+    std::uint64_t bounded_max = 0;
+    for (std::size_t i = 0; i < 5; ++i) {
+        bounded_max = std::max(bounded_max, data_units_before_next_event(bounded));
+        drain_all(bounded);
+    }
+    std::printf("RESULT event_wait_in_units send_unit_bytes=%zu drained_max_data_units_before_event=%llu saturated_max=%llu run_of_five_max=%llu\n",
+                kPacketBytes, static_cast<unsigned long long>(drained_max), static_cast<unsigned long long>(saturated_max),
+                static_cast<unsigned long long>(bounded_max));
+    gate(drained_max == 0, "an event waited behind a data unit with room on both rings");
+    gate(saturated_max == 0, "an event waited behind a blocked data lane");
+    gate(bounded_max <= 1, "an event waited behind more than one data unit within its budget round");
 }
 
 void latest_replacement_bench() {
@@ -208,47 +329,29 @@ void latest_replacement_bench() {
     }
 }
 
-// Same hash as Loopback, so these keys share one latest-only bucket.
-std::size_t collision_hash(TrafficKind traffic, ChannelId channel, RecordKey key) {
-    std::uint64_t value = key ^ (channel + 0x9E3779B97F4A7C15ull + (key << 6) + (key >> 2));
-    value ^= std::uint64_t(traffic) * 0xD6E8FEB86659FD93ull;
-    value ^= value >> 30;
-    value *= 0xBF58476D1CE4E5B9ull;
-    value ^= value >> 27;
-    value *= 0x94D049BB133111EBull;
-    value ^= value >> 31;
-    return static_cast<std::size_t>(value);
-}
-
-std::vector<RecordKey> colliding_keys(std::size_t count, std::size_t buckets) {
-    const std::size_t target = collision_hash(TrafficKind::Stream, 7, 1) % buckets;
-    std::vector<RecordKey> keys;
-    for (RecordKey key = 1; keys.size() < count && key < 10000000; ++key)
-        if (collision_hash(TrafficKind::Stream, 7, key) % buckets == target) keys.push_back(key);
-    if (keys.size() != count) std::abort();
-    return keys;
-}
-
-void latest_collision_bench() {
-    constexpr std::size_t data_records = 16;
-    const std::vector<RecordKey> keys = colliding_keys(kChainLimit, 2 * data_records + 1);
-    Loopback stack(bench_limits(256, data_records, 1, 1), kPeerKey);
+// Keys that are multiples of a large power of two, which defeat a weak or unseeded hash, must still cost a few probes.
+void latest_adversarial_bench() {
+    constexpr std::size_t kKeys = 1024;
+    Loopback stack(bench_limits(256, kKeys, 1, 1), kPeerKey);
     open_link(stack);
     const RecordSourceHandle payload = std::make_shared<ChunkSource>(8, std::byte{0x7a});
+    std::vector<RecordKey> keys;
+    for (std::size_t i = 0; i < kKeys; ++i) keys.push_back(RecordKey(i + 1) << 20);
     for (RecordKey key : keys)
         if (!send_one(stack, make_record(TrafficKind::Stream, DeliveryRule::LatestOnly, 7, key, payload))) std::abort();
     std::vector<double> times;
     times.reserve(kReplacementIterations);
     for (std::size_t i = 0; i < kReplacementIterations; ++i) {
-        const Record update = make_record(TrafficKind::Stream, DeliveryRule::LatestOnly, 7, keys[i % kChainLimit], payload);
+        const Record update = make_record(TrafficKind::Stream, DeliveryRule::LatestOnly, 7, keys[i % kKeys], payload);
         const auto start = Clock::now();
         if (!send_one(stack, update)) std::abort();
         times.push_back(ns(start, Clock::now()));
     }
     const double elapsed = std::accumulate(times.begin(), times.end(), 0.0);
-    std::printf("RESULT latest_collision chain=%zu iterations=%zu ns_per_record=%.1f p99_ns=%.1f probes_per_record=%.1f\n", kChainLimit,
-                kReplacementIterations, elapsed / double(kReplacementIterations), percentile(times, 0.99),
-                double(stack.stats(kLink).latest_index_probes) / double(kReplacementIterations));
+    const double probes = double(stack.stats(kLink).latest_index_probes) / double(kReplacementIterations + kKeys);
+    std::printf("RESULT latest_adversarial_keys keys=%zu iterations=%zu ns_per_record=%.1f p99_ns=%.1f probes_per_record=%.2f\n", kKeys,
+                kReplacementIterations, elapsed / double(kReplacementIterations), percentile(times, 0.99), probes);
+    gate(probes < 8.0, "structured keys cost more than a few probes per record");
 }
 
 } // namespace
@@ -258,8 +361,10 @@ int main() {
     std::puts("Network loopback benchmarks: in-memory scheduler only; not QUIC or wire throughput.");
     small_event_bench();
     big_record_bench();
-    event_latency_bench();
+    reassembly_bench();
+    event_cost_bench();
+    event_wait_bench();
     latest_replacement_bench();
-    latest_collision_bench();
+    latest_adversarial_bench();
     return 0;
 }
