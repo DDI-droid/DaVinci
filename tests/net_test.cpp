@@ -179,6 +179,35 @@ TEST_CASE("data keeps flowing when the event ring is full and nobody receives") 
     CHECK(receiver.sink.corrupt == 0);
 }
 
+TEST_CASE("the event ring's byte limit holds back events and nothing else") {
+    QueueLimits q = limits();
+    q.max_events_per_round = 8;
+    q.events.chunk_bytes_per_link = 2 * kUnit;
+    q.events.chunk_bytes_total = 8 * kUnit;
+    Loopback stack(q, kPeerKey);
+    open_link(stack);
+    Receiver receiver;
+    for (std::size_t i = 0; i < 3; ++i) REQUIRE(send_one(stack, ordered(TrafficKind::Event, 1, kUnit)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB)).code == SendCode::Accepted);
+    CHECK(stack.pump(kLink).fragments == 1);
+    CHECK(stack.pump(kLink).fragments == 1);
+    CHECK(stack.stats(kLink).event_units == 2);
+    const PumpResult third = stack.pump(kLink);
+    CHECK(third.fragments == 1);
+    CHECK_FALSE(third.blocked);
+    CHECK(stack.stats(kLink).event_units == 2);
+    CHECK(stack.stats(kLink).data_units == 1);
+    receiver.drain(stack);
+    stack.pump(kLink);
+    CHECK(stack.stats(kLink).event_units == 3);
+    receiver.drain(stack);
+    std::size_t events = 0;
+    for (const Completion& done : receiver.sink.done)
+        if (done.traffic == TrafficKind::Event) ++events;
+    CHECK(events == 3);
+    CHECK(receiver.sink.corrupt == 0);
+}
+
 TEST_CASE("a stalled link cannot take the shared chunk total from another link or hold up its events") {
     QueueLimits q = limits();
     q.data.chunk_bytes_total = 10 * kUnit;
@@ -581,6 +610,95 @@ TEST_CASE("one link holding its whole shared share leaves the other link its gua
     const SendResult second = send_one(stack, ordered(TrafficKind::Stream, 1, kMiB), kOtherLink);
     CHECK(second.code == SendCode::Backpressured);
     CHECK(second.reason == RefusalReason::BytesTotal);
+}
+
+TEST_CASE("random sends, pumps, receives, drops and link flaps leave every shared account at zero") {
+    QueueLimits q = limits();
+    q.data.bytes_per_channel = 2 * kUnit;
+    q.data.bytes_per_link = 4 * kUnit;
+    q.data.bytes_total = 4 * kUnit;
+    q.data.chunk_bytes_total = 10 * kUnit;
+    Loopback stack(q, kPeerKey);
+    open_link(stack, kLink);
+    Receiver receiver;
+    std::uint64_t seed = 99;
+    const auto draw = [&seed](std::uint64_t bound) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        return (seed >> 33) % bound;
+    };
+    const std::array<std::uint64_t, 7> sizes{0, 1, 100, kUnit, 5000, 20000, 70000};
+    std::array<RecordFragment, 1> one;
+    std::array<LinkStatus, 8> statuses;
+    for (std::size_t step = 0; step < 6000; ++step) {
+        switch (draw(12)) {
+        case 0:
+        case 1:
+        case 2: {
+            const ChannelId channel = draw(6) + 1;
+            const std::uint64_t size = sizes[draw(sizes.size())];
+            const std::uint64_t kind = draw(3);
+            Record record;
+            if (kind == 0) record = ordered(TrafficKind::Event, channel, size);
+            else if (draw(3) == 0) record = latest(kind == 1 ? TrafficKind::State : TrafficKind::Stream, channel, draw(4), size);
+            else record = ordered(kind == 1 ? TrafficKind::State : TrafficKind::Stream, channel, size);
+            record.weight = static_cast<ChannelWeight>(channel % 3 + 1);
+            send_one(stack, record);
+            break;
+        }
+        case 3:
+        case 4:
+        case 5:
+        case 6:
+            stack.pump(kLink);
+            break;
+        case 7:
+            receiver.drain(stack);
+            break;
+        case 8:
+            receive_records(stack, kLink, one, receiver.reassembler, receiver.sink);
+            break;
+        case 9:
+            if (draw(6) == 0) {
+                if (draw(3) == 0) stack.forget_progress(kLink);
+                reconnect(stack);
+            }
+            break;
+        case 10:
+            if (draw(8) == 0) stack.drop_next_fragment(kLink);
+            break;
+        default:
+            stack.poll_status(statuses);
+            break;
+        }
+        const LoopbackStats now = stack.stats(kLink);
+        REQUIRE(now.held_record_bytes <= 4 * kUnit + 64 * kKiB);
+        REQUIRE(now.held_chunk_bytes <= 64 * kKiB);
+    }
+    for (std::size_t i = 0; i < 100000; ++i) {
+        const PumpResult result = stack.pump(kLink);
+        receiver.drain(stack);
+        if (!result.fragments && !result.dropped_fragments) break;
+    }
+    receiver.drain(stack);
+    CHECK(receiver.sink.corrupt == 0);
+    CHECK(stack.stats(kLink).held_record_bytes == 0);
+    CHECK(stack.stats(kLink).held_chunk_bytes == 0);
+    CHECK(stack.apply({LinkIntentKind::Close, kLink, {}}) == IntentResult::Accepted);
+
+    open_link(stack, kLink);
+    open_link(stack, kOtherLink);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB), kLink).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB), kLink).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB), kLink).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB), kLink).reason == RefusalReason::BytesTotal);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB), kOtherLink).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB), kOtherLink).reason == RefusalReason::BytesTotal);
+    std::size_t stalled_units = 0;
+    for (std::size_t i = 0; i < 12; ++i) stalled_units += stack.pump(kLink).fragments;
+    CHECK(stalled_units == 7);
+    std::size_t other_units = 0;
+    for (std::size_t i = 0; i < 12; ++i) other_units += stack.pump(kOtherLink).fragments;
+    CHECK(other_units == 3);
 }
 
 TEST_CASE("the record count limit refuses the rest of a batch explicitly") {

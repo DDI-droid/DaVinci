@@ -11,7 +11,7 @@
 namespace dv::net {
 
 struct ReassemblyLimits {
-    std::size_t channels = 0; // Traffic and channel pairs tracked; idle ones are recycled oldest first, open ones never.
+    std::size_t channels = 0; // State and stream channels tracked, at least the sender's; idle ones are recycled oldest first.
     std::uint64_t bytes_per_channel = 0; // Piece bytes one open record may hold; a larger record streams and keeps none.
     std::uint64_t bytes_total = 0; // Piece bytes all open records may hold together; the record that would pass it streams.
     std::uint64_t hash_seed = 0; // Zero draws a random seed.
@@ -59,7 +59,8 @@ private:
 
     struct Entry {
         TrafficKind traffic = TrafficKind::State;
-        ChannelId channel = 0;
+        ChannelId channel = 0; // The table key; every event shares channel zero, as events share one FIFO.
+        ChannelId record_channel = 0; // The open record's own channel, for reports.
         std::uint64_t hash = 0;
         bool open = false;
         bool listed = false;

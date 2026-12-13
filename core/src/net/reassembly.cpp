@@ -100,12 +100,13 @@ void Reassembler::abort_record(Entry& entry, AbortReason reason, ReassemblySink&
     const RecordId id = entry.id;
     close_record(entry);
     ++stats_.aborted;
-    sink.aborted(entry.traffic, entry.channel, id, reason);
+    sink.aborted(entry.traffic, entry.record_channel, id, reason);
 }
 
 void Reassembler::open_record(Entry& entry, const RecordFragment& fragment) {
     entry.open = true;
     entry.streamed = false;
+    entry.record_channel = fragment.channel;
     entry.id = fragment.id;
     entry.attempt = fragment.attempt;
     entry.offset = 0;
@@ -193,7 +194,7 @@ void Reassembler::process(Entry& entry, const RecordFragment& fragment, Reassemb
 }
 
 void Reassembler::accept(const RecordFragment& fragment, ReassemblySink& sink) {
-    const std::size_t index = acquire(fragment.traffic, fragment.channel);
+    const std::size_t index = acquire(fragment.traffic, fragment.traffic == TrafficKind::Event ? 0 : fragment.channel);
     if (index == kNone) {
         ++stats_.refused;
         if (fragment.record_offset == 0) sink.aborted(fragment.traffic, fragment.channel, fragment.id, AbortReason::NoRoom);
