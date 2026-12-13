@@ -426,16 +426,18 @@ bool Router::loaded_at(const Input& in) { return !loaded || loaded(Box2::around(
 
 void Router::feed(Input in) {
     const InputBinding* binding = w_.has<InputSource>(in.source) ? w_.get<InputBinding>(in.source) : nullptr;
+    bool invalid_binding = binding && uint8_t(binding->target) > uint8_t(InputBindingTarget::UnderPointer);
+    bool under_pointer = binding && binding->target == InputBindingTarget::UnderPointer;
     bool active_pointer = in.kind == Kind::Pointer && pointers_.count(in.pointer);
-    bool held_key = in.kind == Kind::Key && held_.count(key_of(in));
+    bool held_key = in.kind == Kind::Key && (!binding || invalid_binding || under_pointer) && held_.count(key_of(in));
     bool held_squeeze = in.kind == Kind::PencilSqueeze && squeeze_ && squeeze_->source == in.source && in.phase != Phase::Down;
     bool pending_settle = in.kind == Kind::Settle &&
                           std::any_of(ended_.begin(), ended_.end(), [&](const auto& ended) { return ended.first == in.pointer; });
     bool active_hover = hovers(in) && hover_.count(in.pointer);
     bool ongoing = active_pointer || held_key || held_squeeze || pending_settle || active_hover;
     if (!binding && !ongoing) return;
-    if (binding && !ongoing && uint8_t(binding->target) > uint8_t(InputBindingTarget::UnderPointer)) return;
-    if (binding && !ongoing && binding->target == InputBindingTarget::UnderPointer) {
+    if (binding && !ongoing && invalid_binding) return;
+    if (binding && !ongoing && under_pointer) {
         std::optional<Source> category = source_category(w_, in.source);
         if (!category || !(kPointerSources & bit(*category))) return;
     }
