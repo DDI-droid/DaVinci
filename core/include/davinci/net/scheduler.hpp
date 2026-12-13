@@ -1,0 +1,209 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "davinci/net/key_index.hpp"
+#include "davinci/net/stack.hpp"
+
+namespace dv::net {
+
+inline constexpr std::size_t kDataLane = 0;
+inline constexpr std::size_t kEventLane = 1;
+inline constexpr std::size_t kLaneCount = 2;
+inline constexpr std::size_t kNoSlot = KeyIndex::kNone;
+
+// A shared total: each link is guaranteed half an equal share and the rest is common headroom, so one stalled link cannot take it all.
+class FairPool {
+public:
+    FairPool() = default;
+    FairPool(std::size_t total, std::size_t links, std::size_t per_link_limit)
+        : guarantee_(std::min(per_link_limit, total / (2 * links))), headroom_(total - links * guarantee_) {}
+
+    // Whether a link holding `before` may hold `after`; the link's own usage must be the one passed.
+    bool allows(std::size_t before, std::size_t after) const { return excess_ - excess(before) + excess(after) <= headroom_; }
+    void move(std::size_t before, std::size_t after) { excess_ = excess_ - excess(before) + excess(after); }
+    // The most a link holding `used` can add right now.
+    std::size_t room(std::size_t used) const { return (used < guarantee_ ? guarantee_ - used : 0) + (headroom_ - excess_); }
+    // The most one link can ever hold when every other link holds nothing.
+    std::size_t largest() const { return guarantee_ + headroom_; }
+    std::size_t guarantee() const { return guarantee_; }
+
+private:
+    std::size_t excess(std::size_t used) const { return used > guarantee_ ? used - guarantee_ : 0; }
+
+    std::size_t guarantee_ = 0;
+    std::size_t headroom_ = 0;
+    std::size_t excess_ = 0;
+};
+
+// Admission pools shared by every link of one transport; limits must already satisfy check_limits.
+struct SendPools {
+    explicit SendPools(const QueueLimits& limits);
+
+    std::array<FairPool, kLaneCount> records;
+    std::array<FairPool, kLaneCount> bytes;
+};
+
+// What the transport can take now on one lane: whether a unit fits at all, and how many bytes.
+struct LaneRoom {
+    bool open = false;
+    std::size_t bytes = 0;
+};
+
+using LaneRooms = std::array<LaneRoom, kLaneCount>;
+
+struct Admission {
+    SendCode code = SendCode::Accepted;
+    RefusalReason reason = RefusalReason::None;
+    bool replaced = false;
+    RecordId id = 0;
+};
+
+// One chunk chosen for the next packet; slot and lane tell the transport where to report it back.
+struct SendUnit {
+    RecordFragment fragment;
+    std::size_t slot = kNoSlot;
+    std::size_t lane = kDataLane;
+};
+
+// Idle: nothing queued. Blocked: records wait but no lane has room. SourceFailed: a record was dropped and awaits its report.
+enum class PickKind : std::uint8_t { Unit, Idle, Blocked, SourceFailed };
+
+struct RecordFailure {
+    RecordId id = 0;
+    TrafficKind traffic = TrafficKind::State;
+    ChannelId channel = 0;
+};
+
+struct SchedulerStats {
+    std::uint64_t latest_replacements = 0;
+    std::uint64_t latest_index_probes = 0;
+    std::uint64_t channel_index_probes = 0;
+    std::uint64_t source_errors = 0;
+    std::uint64_t event_units = 0;
+    std::uint64_t data_units = 0;
+    std::uint64_t peak_record_bytes = 0;
+};
+
+// The send side of one link for any transport: admission, events first with a budget, weighted deficit round robin, restart after loss.
+class LinkSender {
+public:
+    LinkSender(const QueueLimits& limits, SendPools& pools);
+    ~LinkSender();
+    LinkSender(const LinkSender&) = delete;
+    LinkSender& operator=(const LinkSender&) = delete;
+
+    Admission admit(const Record& record);
+    // Chooses among lanes that have room, events first within their budget, and queues nothing itself.
+    PickKind pick(const LaneRooms& rooms, SendUnit& unit);
+    // The receiver took the fragment in order; false when its record was replaced or cancelled, and the last fragment frees it.
+    bool delivered(std::size_t slot, const RecordFragment& fragment);
+    // The transport gave the fragment up for good; a lost last fragment frees the record.
+    void lost(std::size_t slot, const RecordFragment& fragment);
+    // The link dropped: unfinished records resume at the receiver's confirmed offset, or at zero when it has nothing.
+    void link_lost(bool keep_progress);
+    // Frees every record and returns how many were cancelled, failed ones included.
+    std::size_t cancel_all();
+    bool pop_failure(RecordFailure& failure);
+
+    std::size_t records() const { return records_[kDataLane] + records_[kEventLane]; }
+    std::size_t record_bytes() const { return bytes_[kDataLane] + bytes_[kEventLane]; }
+    TransferAttempt attempt() const { return attempt_; }
+    const SchedulerStats& stats() const { return stats_; }
+
+private:
+    static constexpr std::size_t kNone = KeyIndex::kNone;
+
+    enum class SlotState : std::uint8_t { Free, Pending, Sent, Failed };
+
+    struct Slot {
+        Record record;
+        RecordId id = 0;
+        std::uint64_t size = 0;
+        std::uint64_t sent = 0;
+        std::uint64_t delivered = 0;
+        std::uint64_t latest_hash = 0;
+        std::size_t charge = 0;
+        std::size_t channel = kNone;
+        std::size_t previous = kNone; // Position in its FIFO: a channel's or the events'.
+        std::size_t next = kNone;
+        std::size_t order_previous = kNone; // Position among every held record, oldest first.
+        std::size_t order_next = kNone;
+        std::size_t free_next = kNone; // Also the failure list link.
+        SlotState state = SlotState::Free;
+        bool event = false;
+        bool latest = false;
+    };
+
+    struct Channel {
+        TrafficKind traffic = TrafficKind::State;
+        ChannelId id = 0;
+        std::uint64_t hash = 0;
+        std::size_t head = kNone; // Records not yet fully sent, oldest first.
+        std::size_t tail = kNone;
+        std::size_t ring_previous = kNone; // Channels with unsent records form a round-robin ring.
+        std::size_t ring_next = kNone;
+        std::size_t free_next = kNone;
+        std::size_t records = 0; // Held records, sent or not, failed ones excluded.
+        std::size_t bytes = 0;
+        std::uint64_t deficit = 0;
+        ChannelWeight weight = 1;
+    };
+
+    static std::size_t kind_index(TrafficKind traffic) { return traffic == TrafficKind::State ? 0 : 1; }
+
+    std::size_t find_latest(const Record& record);
+    void link_latest(std::size_t slot);
+    void unlink_latest(std::size_t slot);
+    std::size_t find_channel(TrafficKind traffic, ChannelId channel);
+    std::size_t create_channel(TrafficKind traffic, ChannelId channel);
+    void free_channel(std::size_t channel);
+    std::size_t take_slot(std::size_t lane);
+    void release_slot(std::size_t slot);
+    void uncharge(std::size_t slot);
+    void fail(std::size_t slot);
+    void order_append(std::size_t slot);
+    void order_remove(std::size_t slot);
+    void append_fifo(std::size_t slot);
+    void remove_fifo(std::size_t slot);
+    void activate(std::size_t channel);
+    void deactivate(std::size_t channel);
+    void grant(std::size_t channel);
+    void advance();
+    std::size_t data_candidate();
+    std::size_t chunk_of(std::size_t slot) const;
+    bool read_payload(const Slot& slot, std::size_t chunk, BufferHandle& payload) const;
+
+    QueueLimits limits_;
+    SendPools& pools_;
+    KeyHasher hasher_;
+    std::vector<Slot> slots_;
+    std::vector<Channel> channels_;
+    KeyIndex latest_index_;
+    KeyIndex channel_index_;
+    std::array<std::size_t, kLaneCount> lane_records_{};
+    std::array<std::size_t, kLaneCount> lane_bytes_{};
+    std::array<std::size_t, kLaneCount> free_head_{};
+    std::array<std::size_t, kLaneCount> records_{};
+    std::array<std::size_t, kLaneCount> bytes_{};
+    std::array<std::size_t, 2> kind_channels_{};
+    std::size_t channel_free_ = kNone;
+    std::size_t active_head_ = kNone;
+    std::size_t serving_ = kNone;
+    std::size_t event_head_ = kNone;
+    std::size_t event_tail_ = kNone;
+    std::size_t order_head_ = kNone;
+    std::size_t order_tail_ = kNone;
+    std::size_t failed_head_ = kNone;
+    std::size_t failed_tail_ = kNone;
+    std::size_t events_since_data_ = 0;
+    RecordId next_id_ = 1;
+    TransferAttempt attempt_ = 0;
+    SchedulerStats stats_;
+};
+
+} // namespace dv::net
