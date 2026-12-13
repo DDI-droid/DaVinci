@@ -32,7 +32,7 @@ bool handles_pointer(World& w, Id element, Source source, const RouterSettings& 
     const Gestures* gestures = w.get<Gestures>(element);
     if (gestures && gestures->kinds) return true;
     if (w.has<Inkable>(element) && draws_with(settings, source)) return true;
-    return (source == Source::Finger || source == Source::Mouse) &&
+    return source == Source::Finger &&
            (w.has<Draggable>(element) || w.has<Resizable>(element) || w.has<Rotatable>(element));
 }
 

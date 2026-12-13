@@ -116,7 +116,7 @@ std::vector<Input> all_of(const Stream& s) {
 Input motion(float dx, float dy) {
     Input m;
     m.kind = Kind::Motion;
-    m.source = source_id(Source::Mouse);
+    m.source = source_id(Source::Trackpad);
     m.delta = {dx, dy};
     return m;
 }
@@ -138,49 +138,22 @@ TEST_CASE("input source category is read from its source part") {
     CHECK_FALSE(source_category(*r.w, invalid));
 }
 
-TEST_CASE("input source category and pointer kind can be derived from a mouse HID application collection") {
-    Rig r;
-    hid::Builder descriptor;
-    descriptor.usage_page(hid::kGenericDesktop).usage(hid::kMouse).collection(hid::kApplication);
-    descriptor.usage_page(hid::kGenericDesktop).usage(hid::kX).logical_min(-127).logical_max(127);
-    descriptor.report_size(8).report_count(1).input(hid::kVariable);
-    descriptor.end_collection();
-    Id source = source_id(Source::Mouse, 1);
-    REQUIRE(r.w->create_with_id(source, r.device));
-    REQUIRE(r.w->add<InputSource>(source));
-    HidDescription description;
-    description.descriptor = r.w->payloads().put(descriptor.bytes().data(), descriptor.bytes().size(), r.w->step_number());
-    REQUIRE(r.w->set(source, description));
-    REQUIRE(r.w->set(source, InputBinding{{}, InputBindingTarget::UnderPointer}));
-    CHECK(r.w->get<InputCategory>(source) == nullptr);
-    CHECK(source_category(*r.w, source) == Source::Mouse);
-    Id target = r.box(0, 0, 10, 10);
-    r.raw_input(target);
-    r.settle();
-    Input down = pointer(1, Phase::Down, 5, 5, Source::Mouse);
-    down.source = source;
-    r.feed(down);
-    down.phase = Phase::Up;
-    r.feed(down);
-    CHECK(r.raw_phases(target) == std::vector<Phase>{Phase::Down, Phase::Up});
-}
-
 TEST_CASE("routing: a source without a valid category is dropped before hooks") {
     Rig r;
-    r.bind(Source::Mouse, InputBindingTarget::UnderPointer);
+    r.bind(Source::Finger, InputBindingTarget::UnderPointer);
     r.raw_input(r.root);
     int intercepted = 0;
     r.router->hook(Hook::Intercept, "count", [&](World&, const Input&) {
         ++intercepted;
         return Flow::Pass;
     });
-    Id source = source_id(Source::Mouse, 1);
+    Id source = source_id(Source::Finger, 1);
     REQUIRE(r.w->create_with_id(source, r.device));
     REQUIRE(r.w->add<InputSource>(source));
     REQUIRE(r.w->set(source, InputCategory{Source(255)}));
     r.bind(source, InputBindingTarget::UnderPointer);
-    r.feed(pointer(1, Phase::Down, 1, 1, Source::Mouse));
-    Input in = pointer(2, Phase::Down, 1, 1, Source::Mouse);
+    r.feed(pointer(1, Phase::Down, 1, 1, Source::Finger));
+    Input in = pointer(2, Phase::Down, 1, 1, Source::Finger);
     in.source = source;
     r.feed(in);
     CHECK(intercepted == 1);
@@ -209,8 +182,8 @@ TEST_CASE("input stream: hover and axis positions merge to the latest and motion
     s.push(motion(1, 2));
     s.push(key(9, Phase::Down));
     s.push(motion(1, 2));
-    s.push(pointer(2, Phase::Move, 5, 5, Source::Mouse));
-    s.push(pointer(2, Phase::Move, 6, 6, Source::Mouse));
+    s.push(pointer(2, Phase::Move, 5, 5, Source::Trackpad));
+    s.push(pointer(2, Phase::Move, 6, 6, Source::Trackpad));
     auto out = all_of(s);
     REQUIRE(out.size() == 6);
     CHECK(out[0].at.x == 3);
@@ -225,9 +198,9 @@ TEST_CASE("input stream: hover and axis positions merge to the latest and motion
 
 TEST_CASE("input stream: different parts of the same category never merge") {
     Stream s;
-    Input first = pointer(1, Phase::Hover, 1, 1, Source::Mouse);
+    Input first = pointer(1, Phase::Hover, 1, 1, Source::Trackpad);
     Input second = first;
-    second.source = source_id(Source::Mouse, 1);
+    second.source = source_id(Source::Trackpad, 1);
     second.at = {2, 2};
     s.push(first);
     s.push(second);
@@ -954,10 +927,13 @@ TEST_CASE("bindings: keyboard Focus, controller element, unbound source and inva
     CHECK(r.raw[3].first == controller);
 
     r.raw.clear();
-    r.feed(key(2, Phase::Down, Source::Mouse));
+    r.feed(key(2, Phase::Down, Source::Trackpad));
     CHECK(r.raw.empty());
     r.bind(Source::Keyboard, InputBindingTarget::UnderPointer);
     r.feed(key(3, Phase::Down));
+    CHECK(r.raw.empty());
+    r.bind(Source::Trackpad, InputBindingTarget::UnderPointer);
+    r.feed(pointer(4, Phase::Down, 5, 5, Source::Trackpad));
     CHECK(r.raw.empty());
 }
 

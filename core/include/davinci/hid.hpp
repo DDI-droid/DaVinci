@@ -12,7 +12,7 @@ constexpr size_t kMaxDescriptorBytes = 4096;
 
 // Usage pages and usages from the HID Usage Tables.
 constexpr uint16_t kGenericDesktop = 0x01, kButtonPage = 0x09, kKeyboardKeypad = 0x07, kDigitizers = 0x0D;
-constexpr uint16_t kMouse = 0x02, kJoystick = 0x04, kGamePad = 0x05, kKeyboard = 0x06, kTouchPad = 0x05;
+constexpr uint16_t kJoystick = 0x04, kGamePad = 0x05, kKeyboard = 0x06, kTouchPad = 0x05;
 constexpr uint16_t kX = 0x30, kY = 0x31, kZ = 0x32, kRx = 0x33, kRy = 0x34, kRz = 0x35, kHatSwitch = 0x39;
 // A usage with its page, as reports and extended usage items carry it.
 constexpr uint32_t usage(uint16_t page, uint16_t id) { return uint32_t(page) << 16 | id; }

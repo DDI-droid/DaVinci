@@ -11,11 +11,11 @@
 namespace dv::input {
 
 // The category of input a source part produces.
-enum class Source : uint8_t { Finger, Pencil, Mouse, Trackpad, Keyboard, Gamepad };
-constexpr uint8_t kSourceCount = 6;
+enum class Source : uint8_t { Finger, Pencil, Trackpad, Keyboard, Gamepad };
+constexpr uint8_t kSourceCount = 5;
 constexpr uint8_t bit(Source s) { return uint8_t(1u << uint8_t(s)); }
 constexpr uint8_t kAllSources = uint8_t((1u << kSourceCount) - 1);
-constexpr uint8_t kPointerSources = bit(Source::Finger) | bit(Source::Pencil) | bit(Source::Mouse);
+constexpr uint8_t kPointerSources = bit(Source::Finger) | bit(Source::Pencil);
 
 enum class Kind : uint8_t {
     Pointer,       // a contact or hover sample with a position

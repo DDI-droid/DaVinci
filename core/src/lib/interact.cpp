@@ -16,7 +16,7 @@ namespace {
 constexpr double kTiny = 1e-9;
 // Pointers a one-finger gesture and a two-finger gesture (pan with zoom, pinch, rotate) follow.
 constexpr size_t kOneFinger = 1, kTwoFingers = 2;
-constexpr uint8_t kManipulateSources = bit(Source::Finger) | bit(Source::Mouse);
+constexpr uint8_t kManipulateSources = bit(Source::Finger);
 
 float distance(Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
@@ -598,7 +598,7 @@ template <class T> Router::TypeGetter type_getter() {
 } // namespace
 
 bool draws_with(const RouterSettings& s, Source source) {
-    return source == Source::Pencil || (!s.pencil_only_draws && (source == Source::Finger || source == Source::Mouse));
+    return source == Source::Pencil || (!s.pencil_only_draws && source == Source::Finger);
 }
 
 void raise_interaction(Router& r, Id element, GestureKind kind, Stage s, uint64_t hold, Id handle) {
