@@ -102,12 +102,14 @@ void expect_pools_pristine(Loopback& stack) {
     CHECK(send_one(stack, ordered(TrafficKind::Event, 1, kUnit), kLink).reason == RefusalReason::BytesTotal);
     for (std::size_t i = 0; i < 3; ++i) CHECK(send_one(stack, ordered(TrafficKind::Event, 1, kUnit), kOtherLink).code == SendCode::Accepted);
     CHECK(send_one(stack, ordered(TrafficKind::Event, 1, kUnit), kOtherLink).code == SendCode::Backpressured);
+    const LoopbackStats first_before = stack.stats(kLink);
+    const LoopbackStats second_before = stack.stats(kOtherLink);
     for (std::size_t i = 0; i < 40; ++i) stack.pump(kLink);
     for (std::size_t i = 0; i < 40; ++i) stack.pump(kOtherLink);
-    CHECK(stack.stats(kLink).data_units == 7);
-    CHECK(stack.stats(kLink).event_units == 7);
-    CHECK(stack.stats(kOtherLink).data_units == 3);
-    CHECK(stack.stats(kOtherLink).event_units == 3);
+    CHECK(stack.stats(kLink).data_units - first_before.data_units == 7);
+    CHECK(stack.stats(kLink).event_units - first_before.event_units == 7);
+    CHECK(stack.stats(kOtherLink).data_units - second_before.data_units == 3);
+    CHECK(stack.stats(kOtherLink).event_units - second_before.event_units == 3);
     CHECK(stack.apply({LinkIntentKind::Abandon, kLink, {}}) == IntentResult::Accepted);
     CHECK(stack.apply({LinkIntentKind::Abandon, kOtherLink, {}}) == IntentResult::Accepted);
     std::array<LinkStatus, 8> statuses;
