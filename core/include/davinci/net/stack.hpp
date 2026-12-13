@@ -103,8 +103,7 @@ public:
     // A close that cannot preserve accepted records returns Backpressured and remains unapplied.
     virtual IntentResult apply(const LinkIntent& intent) = 0;
     virtual std::size_t poll_status(std::span<LinkStatus> into) = 0;
-    // A non-Accepted result accepts none; ordered records keep per-kind/channel order and latest-only replaces matching unsent records.
-    // A partial latest-only record finishes and is never replaced after its first fragment.
+    // A non-Accepted result accepts none; ordered channels retain order, and latest-only replaces unsent matches but finishes any started record.
     virtual SendResult send(LinkId link, std::span<const Record> records) = 0;
     // Receive exposes fragments as shared slices and never copies payload bytes.
     virtual ReceiveResult receive(LinkId link, std::span<RecordFragment> into) = 0;

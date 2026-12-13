@@ -8,8 +8,6 @@ namespace dv::net {
 
 namespace {
 
-constexpr std::size_t kNone = static_cast<std::size_t>(-1);
-
 std::size_t index_capacity(std::size_t count) {
     return count ? count * 2 + 1 : 1;
 }
