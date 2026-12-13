@@ -265,7 +265,7 @@ TEST_CASE("every event sent during a big record arrives before the record finish
     REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, 8 * kMiB)).code == SendCode::Accepted);
     std::size_t sent = 0;
     for (std::size_t unit = 0; unit < 4000 && assembler.completed.size() < 9; ++unit) {
-        if (unit % 300 == 7 && sent < 8) {
+        if (unit % 200 == 7 && sent < 8) {
             REQUIRE(send_one(stack, ordered(TrafficKind::Event, 1, 16)).code == SendCode::Accepted);
             ++sent;
         }
