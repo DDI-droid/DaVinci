@@ -10,7 +10,8 @@ namespace dv::net {
 namespace {
 
 const QueueLimits& checked(const QueueLimits& limits) {
-    DV_CHECK(check_limits(limits) == LimitProblem::None, "invalid network queue limits");
+    const LimitProblem problem = check_limits(limits);
+    DV_CHECK(problem == LimitProblem::None, "invalid network queue limits: %s", limit_problem_name(problem));
     return limits;
 }
 
@@ -43,7 +44,7 @@ LinkStatus Loopback::failure_status(LinkId link, const RecordFailure& failure) {
     LinkStatus status;
     status.kind = LinkStatusKind::RecordFailed;
     status.link = link;
-    status.error = LinkError::SourceFailed;
+    status.error = failure.error;
     status.record = failure.id;
     status.traffic = failure.traffic;
     status.channel = failure.channel;
@@ -73,7 +74,7 @@ IntentResult Loopback::apply(const LinkIntent& intent) {
             return IntentResult::Accepted;
         }
         if (links_.size() >= limits_.max_links || !has_status_room(2)) return IntentResult::Backpressured;
-        links_.try_emplace(intent.link, limits_, pools_, intent.endpoint);
+        links_.try_emplace(intent.link, limits_, pools_, intent.endpoint).first->second.epoch = next_epoch_++;
         statuses_.push_back({LinkStatusKind::Candidate, intent.link, peer_key_, LinkError::None});
         statuses_.push_back({LinkStatusKind::Up, intent.link, {}, LinkError::None});
         return IntentResult::Accepted;
@@ -134,6 +135,14 @@ SendResult Loopback::send(LinkId link, std::span<const Record> records) {
         result.code = SendCode::LinkDown;
         return result;
     }
+    const bool first_is_event = !records.empty() && records.front().traffic == TrafficKind::Event;
+    for (const Record& record : records) {
+        if ((record.traffic == TrafficKind::Event) != first_is_event) {
+            result.code = SendCode::InvalidRecord;
+            result.reason = RefusalReason::MixedBatch;
+            return result;
+        }
+    }
     for (const Record& record : records) {
         const Admission admission = state.sender.admit(record);
         if (admission.code != SendCode::Accepted) {
@@ -166,31 +175,27 @@ PumpResult Loopback::pump(LinkId link) {
     for (std::size_t lane = 0; lane < kLaneCount; ++lane) rooms[lane] = lane_room(state, lane);
 
     SendUnit unit;
-    switch (state.sender.pick(rooms, unit)) {
-    case PickKind::Idle:
-        return result;
-    case PickKind::Blocked:
+    const PickKind picked = state.sender.pick(rooms, unit);
+    if (picked == PickKind::Idle) return result;
+    if (picked == PickKind::Blocked) {
         result.blocked = true;
         ++state.stats.blocked_pumps;
         return result;
-    case PickKind::SourceFailed:
-        result.source_error = true;
-        report_failures(link, state);
-        return result;
-    case PickKind::Unit:
-        break;
     }
+    result.source_error = picked == PickKind::SourceFailed;
 
     const std::size_t bytes = unit.fragment.payload ? unit.fragment.payload->size() : 0;
     result.bytes = bytes;
-    if (state.drop_next) {
+    if (state.drop_next && !unit.fragment.voided) {
         state.drop_next = false;
         ++state.stats.fragments_dropped;
         state.stats.payload_bytes_dropped += bytes;
-        state.sender.lost(unit.slot, unit.fragment);
+        state.sender.lost(unit.slot, unit.fragment.id, unit.fragment.last);
         result.dropped_fragments = 1;
+        report_failures(link, state);
         return result;
     }
+    unit.fragment.epoch = state.epoch;
     Ring& ring = state.rings[unit.lane];
     Queued& queued = ring.items[(ring.head + ring.count) % ring.items.size()];
     queued.fragment = std::move(unit.fragment);
@@ -200,9 +205,11 @@ PumpResult Loopback::pump(LinkId link) {
     ring.bytes += bytes;
     ++state.stats.fragments_sent;
     state.stats.payload_bytes_sent += bytes;
+    if (queued.fragment.voided) ++state.stats.voids_sent;
     result.fragments = 1;
-    result.records_completed = queued.fragment.last ? 1 : 0;
+    result.records_completed = queued.fragment.last && !queued.fragment.voided ? 1 : 0;
     note_peaks(state);
+    if (result.source_error) report_failures(link, state);
     return result;
 }
 
@@ -212,8 +219,11 @@ void Loopback::take_one(LinkState& state, std::size_t lane, std::span<RecordFrag
     const std::size_t bytes = queued.fragment.payload ? queued.fragment.payload->size() : 0;
     chunk_bytes_[lane].move(ring.bytes, ring.bytes - bytes);
     ring.bytes -= bytes;
-    if (state.sender.delivered(queued.slot, queued.fragment)) {
-        if (queued.fragment.last) ++state.stats.records_completed;
+    const RecordFragment& fragment = queued.fragment;
+    const bool current = fragment.voided ? state.sender.marker_delivered(queued.slot, fragment.id)
+                                         : state.sender.delivered(queued.slot, fragment.id, fragment.record_offset, bytes, fragment.last);
+    if (current) {
+        if (fragment.last && !fragment.voided) ++state.stats.records_completed;
         into[result.fragments++] = std::move(queued.fragment);
         result.bytes += bytes;
     } else {
@@ -273,11 +283,17 @@ LoopbackStats Loopback::stats(LinkId link) const {
     copy.latest_replacements = scheduled.latest_replacements;
     copy.latest_index_probes = scheduled.latest_index_probes;
     copy.source_errors = scheduled.source_errors;
+    copy.transport_failures = scheduled.transport_failures;
     copy.event_units = scheduled.event_units;
     copy.data_units = scheduled.data_units;
     copy.peak_record_bytes = scheduled.peak_record_bytes;
     copy.held_record_bytes = state.sender.record_bytes();
     copy.held_chunk_bytes = state.rings[kDataLane].bytes + state.rings[kEventLane].bytes;
+    for (std::size_t lane = 0; lane < kLaneCount; ++lane) {
+        copy.held_records[lane] = state.sender.records(lane);
+        copy.held_lane_record_bytes[lane] = state.sender.record_bytes(lane);
+        copy.held_lane_chunk_bytes[lane] = state.rings[lane].bytes;
+    }
     return copy;
 }
 

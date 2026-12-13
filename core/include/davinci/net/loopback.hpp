@@ -32,12 +32,17 @@ struct LoopbackStats {
     std::uint64_t latest_replacements = 0;
     std::uint64_t latest_index_probes = 0;
     std::uint64_t source_errors = 0;
+    std::uint64_t transport_failures = 0;
+    std::uint64_t voids_sent = 0;
     std::uint64_t event_units = 0;
     std::uint64_t data_units = 0;
     std::uint64_t held_record_bytes = 0; // Admission charges of accepted records, now.
     std::uint64_t peak_record_bytes = 0;
     std::uint64_t held_chunk_bytes = 0; // Chunks queued toward the receiver, now.
     std::uint64_t peak_chunk_bytes = 0;
+    std::array<std::uint64_t, kLaneCount> held_records{}; // Slots held per lane, failed records included.
+    std::array<std::uint64_t, kLaneCount> held_lane_record_bytes{};
+    std::array<std::uint64_t, kLaneCount> held_lane_chunk_bytes{};
 };
 
 // An in-memory transport: each link's LinkSender picks units and the receiver's queues are two bounded rings.
@@ -52,13 +57,13 @@ public:
     SendResult send(LinkId link, std::span<const Record> records) override;
     ReceiveResult receive(LinkId link, std::span<RecordFragment> fragments) override;
 
-    // Queues one send unit, from a lane that has room: the next event unit, or else the next data unit in weighted rounds.
+    // Queues one send unit from a lane that has room: events first, then data in weighted rounds.
     PumpResult pump(LinkId link);
     bool drop_next_fragment(LinkId link);
     // The receiver reports nothing at the next link loss, so every unfinished record restarts at zero.
     bool forget_progress(LinkId link);
     LoopbackStats stats(LinkId link) const;
-    // Link loss drops queued units; unfinished records resume at what the receiver took. False when the status queue is full.
+    // Loss drops queued units and records resume where receive() left off; false if the status queue is full.
     bool set_link_up(LinkId link, bool up);
 
 private:
@@ -81,6 +86,7 @@ private:
         bool up = true;
         bool drop_next = false;
         bool forget = false;
+        LinkEpoch epoch = 0;
         LinkSender sender;
         std::array<Ring, kLaneCount> rings;
         std::size_t events_received = 0;
@@ -102,6 +108,7 @@ private:
     std::vector<std::byte> peer_key_;
     std::map<LinkId, LinkState> links_;
     std::vector<LinkStatus> statuses_;
+    LinkEpoch next_epoch_ = 1;
 };
 
 } // namespace dv::net

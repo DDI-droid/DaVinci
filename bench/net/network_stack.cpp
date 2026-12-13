@@ -329,8 +329,8 @@ void latest_replacement_bench() {
     }
 }
 
-// Keys that are multiples of a large power of two, which defeat a weak or unseeded hash, must still cost a few probes.
-void latest_adversarial_bench() {
+// Keys that are multiples of 2^20 against the seeded index; probes include inserts, and only the mean is gated.
+void latest_structured_keys_bench() {
     constexpr std::size_t kKeys = 1024;
     Loopback stack(bench_limits(256, kKeys, 1, 1), kPeerKey);
     open_link(stack);
@@ -340,18 +340,23 @@ void latest_adversarial_bench() {
     for (RecordKey key : keys)
         if (!send_one(stack, make_record(TrafficKind::Stream, DeliveryRule::LatestOnly, 7, key, payload))) std::abort();
     std::vector<double> times;
+    std::vector<double> probes;
     times.reserve(kReplacementIterations);
+    probes.reserve(kReplacementIterations);
     for (std::size_t i = 0; i < kReplacementIterations; ++i) {
         const Record update = make_record(TrafficKind::Stream, DeliveryRule::LatestOnly, 7, keys[i % kKeys], payload);
+        const std::uint64_t before = stack.stats(kLink).latest_index_probes;
         const auto start = Clock::now();
         if (!send_one(stack, update)) std::abort();
         times.push_back(ns(start, Clock::now()));
+        probes.push_back(double(stack.stats(kLink).latest_index_probes - before));
     }
     const double elapsed = std::accumulate(times.begin(), times.end(), 0.0);
-    const double probes = double(stack.stats(kLink).latest_index_probes) / double(kReplacementIterations + kKeys);
-    std::printf("RESULT latest_adversarial_keys keys=%zu iterations=%zu ns_per_record=%.1f p99_ns=%.1f probes_per_record=%.2f\n", kKeys,
-                kReplacementIterations, elapsed / double(kReplacementIterations), percentile(times, 0.99), probes);
-    gate(probes < 8.0, "structured keys cost more than a few probes per record");
+    const double mean_probes = std::accumulate(probes.begin(), probes.end(), 0.0) / double(probes.size());
+    std::printf("RESULT latest_structured_keys keys=%zu iterations=%zu ns_per_record=%.1f p99_ns=%.1f mean_probes=%.2f p99_probes=%.0f max_probes=%.0f\n",
+                kKeys, kReplacementIterations, elapsed / double(kReplacementIterations), percentile(times, 0.99), mean_probes,
+                percentile(probes, 0.99), percentile(probes, 1.0));
+    gate(mean_probes < 8.0, "structured keys cost more than a few probes per record");
 }
 
 } // namespace
@@ -365,6 +370,6 @@ int main() {
     event_cost_bench();
     event_wait_bench();
     latest_replacement_bench();
-    latest_adversarial_bench();
+    latest_structured_keys_bench();
     return 0;
 }

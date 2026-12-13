@@ -120,10 +120,13 @@ inline SendResult send_one(Loopback& stack, const Record& record, LinkId link = 
 
 // Takes the link down and up again and clears the status events both produce.
 inline void reconnect(Loopback& stack, LinkId link = kLink) {
+    std::array<LinkStatus, 8> statuses;
+    while (stack.poll_status(statuses)) {
+    }
     REQUIRE(stack.set_link_up(link, false));
     REQUIRE(stack.set_link_up(link, true));
-    std::array<LinkStatus, 8> statuses;
-    stack.poll_status(statuses);
+    while (stack.poll_status(statuses)) {
+    }
 }
 
 struct Completion {

@@ -81,6 +81,24 @@ LimitProblem check_limits(const QueueLimits& q) {
     return LimitProblem::None;
 }
 
+const char* limit_problem_name(LimitProblem problem) {
+    switch (problem) {
+    case LimitProblem::None: return "none";
+    case LimitProblem::Links: return "max_links";
+    case LimitProblem::StatusEvents: return "max_status_events";
+    case LimitProblem::SendUnit: return "max_send_unit_bytes";
+    case LimitProblem::UnitCost: return "min_unit_cost";
+    case LimitProblem::EventRound: return "max_events_per_round";
+    case LimitProblem::DataRecords: return "data record limits";
+    case LimitProblem::DataBytes: return "data byte limits";
+    case LimitProblem::DataChunks: return "data chunk limits";
+    case LimitProblem::EventRecords: return "event record limits";
+    case LimitProblem::EventBytes: return "event byte limits";
+    case LimitProblem::EventChunks: return "event chunk limits";
+    }
+    return "unknown";
+}
+
 SendPools::SendPools(const QueueLimits& limits) {
     records[kDataLane] = FairPool(limits.data.records_total, limits.max_links, limits.data.records_per_link);
     bytes[kDataLane] = FairPool(limits.data.bytes_total, limits.max_links, limits.data.bytes_per_link);
@@ -125,7 +143,7 @@ std::size_t LinkSender::find_latest(const Record& record) {
 void LinkSender::link_latest(std::size_t index) {
     Slot& slot = slots_[index];
     slot.latest_hash = hasher_(static_cast<std::uint8_t>(slot.record.traffic), slot.record.channel, slot.record.key);
-    latest_index_.insert(slot.latest_hash, index);
+    latest_index_.insert(slot.latest_hash, index, stats_.latest_index_probes);
     slot.latest = true;
 }
 
@@ -151,7 +169,7 @@ std::size_t LinkSender::create_channel(TrafficKind traffic, ChannelId channel) {
     created.traffic = traffic;
     created.id = channel;
     created.hash = hasher_(static_cast<std::uint8_t>(traffic), channel, 0);
-    channel_index_.insert(created.hash, index);
+    channel_index_.insert(created.hash, index, stats_.channel_index_probes);
     ++kind_channels_[kind_index(traffic)];
     return index;
 }
@@ -224,20 +242,26 @@ void LinkSender::release_slot(std::size_t index) {
     slot.charge = 0;
     slot.channel = kNone;
     slot.state = SlotState::Free;
+    slot.failure = LinkError::None;
+    slot.voiding = false;
+    slot.unreported = false;
     slot.free_next = free_head_[lane];
     free_head_[lane] = index;
 }
 
-void LinkSender::fail(std::size_t index) {
+void LinkSender::fail(std::size_t index, LinkError error) {
     Slot& slot = slots_[index];
-    ++stats_.source_errors;
-    remove_fifo(index);
+    if (error == LinkError::SourceFailed) ++stats_.source_errors;
+    else ++stats_.transport_failures;
     if (slot.latest) unlink_latest(index);
-    order_remove(index);
-    uncharge(index);
     slot.record.source.reset();
-    slot.channel = kNone;
-    slot.state = SlotState::Failed;
+    slot.failure = error;
+    slot.voiding = true;
+    slot.unreported = true;
+    if (slot.state == SlotState::Sent) {
+        slot.state = SlotState::Pending;
+        append_fifo(index);
+    }
     slot.free_next = kNone;
     if (failed_tail_ == kNone) failed_head_ = index;
     else slots_[failed_tail_].free_next = index;
@@ -251,9 +275,12 @@ bool LinkSender::pop_failure(RecordFailure& failure) {
     failure.id = slot.id;
     failure.traffic = slot.record.traffic;
     failure.channel = slot.record.channel;
+    failure.error = slot.failure;
     failed_head_ = slot.free_next;
     if (failed_head_ == kNone) failed_tail_ = kNone;
-    release_slot(index);
+    slot.free_next = kNone;
+    slot.unreported = false;
+    if (slot.state == SlotState::Failed) release_slot(index);
     return true;
 }
 
@@ -307,6 +334,7 @@ void LinkSender::advance() {
 
 std::size_t LinkSender::chunk_of(std::size_t index) const {
     const Slot& slot = slots_[index];
+    if (slot.voiding) return 0;
     return static_cast<std::size_t>(std::min<std::uint64_t>(slot.size - slot.sent, limits_.max_send_unit_bytes));
 }
 
@@ -450,24 +478,29 @@ PickKind LinkSender::pick(const LaneRooms& rooms, SendUnit& unit) {
     if (index == kNone) return PickKind::Blocked;
 
     Slot& slot = slots_[index];
-    const std::size_t chunk = chunk_of(index);
+    std::size_t chunk = chunk_of(index);
     BufferHandle payload;
+    bool source_failed = false;
     if (!read_payload(slot, chunk, payload)) {
-        fail(index);
-        return PickKind::SourceFailed;
+        fail(index, LinkError::SourceFailed);
+        source_failed = true;
+        chunk = 0;
+        payload.reset();
     }
-    const bool last = slot.sent + chunk == slot.size;
+    const bool voided = slot.voiding;
+    const bool last = voided || slot.sent + chunk == slot.size;
     unit.fragment = RecordFragment{slot.id,
                                    attempt_,
                                    slot.record.traffic,
                                    slot.record.delivery,
                                    slot.record.channel,
                                    slot.record.key,
-                                   slot.sent,
+                                   voided ? 0 : slot.sent,
                                    slot.size,
                                    std::move(payload),
-                                   slot.sent == 0,
+                                   !voided && slot.sent == 0,
                                    last};
+    unit.fragment.voided = voided;
     unit.slot = index;
     unit.lane = slot.event ? kEventLane : kDataLane;
     if (slot.event) {
@@ -483,20 +516,41 @@ PickKind LinkSender::pick(const LaneRooms& rooms, SendUnit& unit) {
         remove_fifo(index);
         slot.state = SlotState::Sent;
     }
-    return PickKind::Unit;
+    return source_failed ? PickKind::SourceFailed : PickKind::Unit;
 }
 
-bool LinkSender::delivered(std::size_t index, const RecordFragment& fragment) {
+bool LinkSender::delivered(std::size_t index, RecordId id, std::uint64_t offset, std::uint64_t bytes, bool last) {
     Slot& slot = slots_[index];
-    if ((slot.state != SlotState::Pending && slot.state != SlotState::Sent) || slot.id != fragment.id) return false;
-    if (fragment.record_offset == slot.delivered) slot.delivered += fragment.payload ? fragment.payload->size() : 0;
-    if (fragment.last) release_slot(index);
+    if ((slot.state != SlotState::Pending && slot.state != SlotState::Sent) || slot.id != id) return false;
+    if (slot.voiding) return true;
+    if (offset == slot.delivered) slot.delivered += bytes;
+    if (last) release_slot(index);
     return true;
 }
 
-void LinkSender::lost(std::size_t index, const RecordFragment& fragment) {
+bool LinkSender::marker_delivered(std::size_t index, RecordId id) {
+    Slot& slot = slots_[index];
+    if ((slot.state != SlotState::Pending && slot.state != SlotState::Sent) || slot.id != id || !slot.voiding) return false;
+    slot.voiding = false;
+    if (!slot.unreported) {
+        release_slot(index);
+        return true;
+    }
+    order_remove(index);
+    uncharge(index);
+    slot.channel = kNone;
+    slot.state = SlotState::Failed;
+    return true;
+}
+
+void LinkSender::lost(std::size_t index, RecordId id, bool last) {
     const Slot& slot = slots_[index];
-    if ((slot.state == SlotState::Pending || slot.state == SlotState::Sent) && slot.id == fragment.id && fragment.last) release_slot(index);
+    if ((slot.state != SlotState::Pending && slot.state != SlotState::Sent) || slot.id != id || slot.voiding) return;
+    if (slot.record.delivery == DeliveryRule::LatestOnly) {
+        if (last) release_slot(index);
+        return;
+    }
+    fail(index, LinkError::TransportFailure);
 }
 
 void LinkSender::link_lost(bool keep_progress) {
@@ -524,10 +578,10 @@ void LinkSender::link_lost(bool keep_progress) {
 
 std::size_t LinkSender::cancel_all() {
     const std::size_t count = records();
-    while (order_head_ != kNone) release_slot(order_head_);
     RecordFailure ignored;
     while (pop_failure(ignored)) {
     }
+    while (order_head_ != kNone) release_slot(order_head_);
     events_since_data_ = 0;
     return count;
 }

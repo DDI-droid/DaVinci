@@ -13,7 +13,7 @@
 
 namespace dv::net {
 
-// Serves views of one resident buffer; the whole buffer counts as retained, so the limits refuse it when too big.
+// Serves views of one resident buffer, all of which counts as retained.
 class ResidentSource final : public RecordSource {
 public:
     explicit ResidentSource(BufferHandle buffer) : buffer_(std::move(buffer)) {}
