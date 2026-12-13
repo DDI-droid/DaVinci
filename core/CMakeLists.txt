@@ -36,6 +36,7 @@ add_library(dv_core STATIC
   src/crc32c.cpp
   src/hid.cpp
   src/input.cpp
+  src/net/loopback.cpp
   src/packed.cpp
   src/packs.cpp
   src/payloads.cpp
