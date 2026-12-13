@@ -17,8 +17,7 @@ const ReassemblyLimits& validated(const ReassemblyLimits& limits) {
 } // namespace
 
 ReassemblyProblem check_reassembly_limits(const ReassemblyLimits& limits) {
-    constexpr std::size_t kMaxChannels = std::size_t(1) << 24;
-    if (limits.channels == 0 || limits.channels > kMaxChannels) return ReassemblyProblem::Channels;
+    if (limits.channels == 0 || limits.channels > kMaxChannelSlots) return ReassemblyProblem::Channels;
     if (limits.bytes_per_channel > limits.bytes_total) return ReassemblyProblem::Bytes;
     return ReassemblyProblem::None;
 }
@@ -32,7 +31,8 @@ const char* reassembly_problem_name(ReassemblyProblem problem) {
     return "unknown";
 }
 
-Reassembler::Reassembler(ReassemblyLimits limits) : limits_(validated(limits)), entries_(limits.channels) {
+Reassembler::Reassembler(ReassemblyLimits limits)
+    : limits_(validated(limits)), window_(std::max(kMinReports, 2 * limits.channels)), entries_(limits.channels) {
     initialize();
 }
 
@@ -62,19 +62,26 @@ std::size_t Reassembler::piece_capacity() const {
     return capacity;
 }
 
-bool Reassembler::reported(LinkEpoch epoch, RecordId id) const {
-    for (const Reported& seen : reports_)
-        if (seen.id == id && seen.epoch == epoch) return true;
-    return false;
+Reassembler::Reported* Reassembler::find_report(LinkEpoch epoch, RecordId id) {
+    for (Reported& seen : reports_)
+        if (seen.id == id && seen.epoch == epoch) return &seen;
+    return nullptr;
 }
 
-void Reassembler::report(ReassemblySink& sink, TrafficKind traffic, ChannelId channel, RecordId id, AbortReason reason, LinkEpoch epoch) {
-    if (reported(epoch, id)) {
-        ++stats_.repeats;
-        return;
+void Reassembler::report(ReassemblySink& sink, TrafficKind traffic, ChannelId channel, RecordId id, AbortReason reason, LinkEpoch epoch,
+                         std::uint64_t opening) {
+    if (Reported* seen = find_report(epoch, id)) {
+        if (seen->at >= opening) {
+            ++stats_.repeats;
+            return;
+        }
+        seen->at = openings_;
+    } else if (reports_.size() < window_) {
+        reports_.push_back(Reported{epoch, id, openings_});
+    } else {
+        reports_[reports_next_] = Reported{epoch, id, openings_};
+        reports_next_ = (reports_next_ + 1) % window_;
     }
-    reports_[reports_next_] = Reported{epoch, id};
-    reports_next_ = (reports_next_ + 1) % reports_.size();
     ++stats_.aborted;
     sink.aborted(traffic, channel, id, reason);
 }
@@ -93,7 +100,7 @@ void Reassembler::close_record(Entry& entry) {
 void Reassembler::abort_record(Entry& entry, AbortReason reason, ReassemblySink& sink) {
     const RecordId id = entry.id;
     close_record(entry);
-    report(sink, entry.traffic, entry.record_channel, id, reason, epoch_);
+    report(sink, entry.traffic, entry.record_channel, id, reason, epoch_, entry.opening);
 }
 
 void Reassembler::begin_instance(Entry& entry, const RecordFragment& fragment, ReassemblySink& sink) {
@@ -101,7 +108,6 @@ void Reassembler::begin_instance(Entry& entry, const RecordFragment& fragment, R
     if (entry.instance == 0) ++used_;
     entry.instance = fragment.channel_instance;
     entry.traffic = fragment.traffic;
-    entry.channel = fragment.channel;
     entry.has_done = false;
     entry.done = 0;
     entry.high = 0;
@@ -113,6 +119,7 @@ void Reassembler::open_record(Entry& entry, const RecordFragment& fragment) {
     entry.traffic = fragment.traffic;
     entry.record_channel = fragment.channel;
     entry.id = fragment.id;
+    entry.opening = ++openings_;
     entry.high = std::max(entry.high, fragment.id);
     entry.attempt = fragment.attempt;
     entry.offset = 0;
@@ -177,7 +184,8 @@ void Reassembler::process(Entry& entry, const RecordFragment& fragment, Reassemb
     if (!entry.open) {
         if (fragment.record_offset != 0) {
             ++stats_.orphans;
-            report(sink, fragment.traffic, fragment.channel, fragment.id, AbortReason::Orphan, epoch_);
+            const std::uint64_t opening = entry.id == fragment.id ? entry.opening : 0;
+            report(sink, fragment.traffic, fragment.channel, fragment.id, AbortReason::Orphan, epoch_, opening);
             return;
         }
         if (fragment.id < entry.high) {
@@ -214,29 +222,36 @@ void Reassembler::process(Entry& entry, const RecordFragment& fragment, Reassemb
     append(entry, trimmed, sink);
 }
 
-void Reassembler::accept(const RecordFragment& fragment, ReassemblySink& sink) {
-    if (fragment.epoch != 0 && fragment.epoch != epoch_) {
-        if (epoch_ != 0 && fragment.epoch < epoch_) {
-            ++stats_.stale_epoch;
-            report(sink, fragment.traffic, fragment.channel, fragment.id, AbortReason::StaleEpoch, fragment.epoch);
-            return;
-        }
-        if (epoch_ != 0) {
-            clear(sink, AbortReason::Epoch);
-            ++stats_.epoch_resets;
-        }
-        epoch_ = fragment.epoch;
+void Reassembler::start_epoch(LinkEpoch epoch, ReassemblySink& sink) {
+    if (epoch_ != 0) {
+        clear(sink, AbortReason::Epoch);
+        ++stats_.epoch_resets;
     }
+    epoch_ = epoch;
+}
+
+void Reassembler::begin_link(LinkEpoch epoch, ReassemblySink& sink) {
+    if (epoch != 0 && epoch != epoch_) start_epoch(epoch, sink);
+}
+
+void Reassembler::accept(const RecordFragment& fragment, ReassemblySink& sink) {
+    if (fragment.epoch == 0 || fragment.epoch < epoch_) {
+        ++stats_.stale_epoch;
+        report(sink, fragment.traffic, fragment.channel, fragment.id, AbortReason::StaleEpoch, fragment.epoch, 0);
+        return;
+    }
+    if (fragment.epoch != epoch_) start_epoch(fragment.epoch, sink);
     Entry* entry = &events_;
     if (fragment.traffic != TrafficKind::Event) {
         if (fragment.channel_slot >= entries_.size()) {
             ++stats_.refused;
-            if (!fragment.voided) report(sink, fragment.traffic, fragment.channel, fragment.id, AbortReason::NoRoom, epoch_);
+            if (!fragment.voided) report(sink, fragment.traffic, fragment.channel, fragment.id, AbortReason::NoRoom, epoch_, 0);
             return;
         }
         entry = &entries_[fragment.channel_slot];
         if (fragment.channel_instance < entry->instance) {
             ++stats_.stale;
+            if (!fragment.voided) report(sink, fragment.traffic, fragment.channel, fragment.id, AbortReason::StaleInstance, epoch_, 0);
             return;
         }
         if (fragment.channel_instance > entry->instance) begin_instance(*entry, fragment, sink);

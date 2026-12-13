@@ -45,10 +45,14 @@ struct LoopbackStats {
     std::array<std::uint64_t, kLaneCount> held_lane_chunk_bytes{};
 };
 
+// Reads nanoseconds since some fixed time, standing in for the wall clock a real sender uses for epochs.
+using EpochClock = std::uint64_t (*)();
+
 // An in-memory transport: each link's LinkSender picks units and the receiver's queues are two bounded rings.
 class Loopback final : public Stack {
 public:
-    Loopback(QueueLimits limits, std::span<const std::byte> peer_key);
+    // A null clock means the system clock.
+    Loopback(QueueLimits limits, std::span<const std::byte> peer_key, EpochClock clock = nullptr);
     Loopback(const Loopback&) = delete;
     Loopback& operator=(const Loopback&) = delete;
 
@@ -65,6 +69,8 @@ public:
     LoopbackStats stats(LinkId link) const;
     // Link loss drops queued units and records resume where receive() left off (false if statuses are full).
     bool set_link_up(LinkId link, bool up);
+    // The epoch a connection start announces to the receiver, or zero for an unknown link.
+    LinkEpoch link_epoch(LinkId link) const;
 
 private:
     struct Queued {
@@ -94,7 +100,7 @@ private:
     };
 
     bool has_status_room(std::size_t count) const;
-    // Wall-clock nanoseconds at open, forced increasing, so epochs also increase across restarts.
+    // The clock's reading forced above every epoch handed out, so epochs never repeat, fall or reach zero in one run.
     LinkEpoch allocate_epoch();
     IntentResult report_error(LinkId link, LinkError error);
     LaneRoom lane_room(const LinkState& state, std::size_t lane) const;
@@ -110,6 +116,7 @@ private:
     std::vector<std::byte> peer_key_;
     std::map<LinkId, LinkState> links_;
     std::vector<LinkStatus> statuses_;
+    EpochClock clock_;
     LinkEpoch last_epoch_ = 0;
 };
 

@@ -16,6 +16,11 @@ const QueueLimits& checked(const QueueLimits& limits) {
     return limits;
 }
 
+std::uint64_t system_nanoseconds() {
+    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count());
+}
+
 } // namespace
 
 Loopback::LinkState::LinkState(const QueueLimits& limits, SendPools& pools, std::span<const std::byte> endpoint_bytes)
@@ -24,8 +29,8 @@ Loopback::LinkState::LinkState(const QueueLimits& limits, SendPools& pools, std:
     rings[kEventLane].items.resize(limits.events.chunks_per_link);
 }
 
-Loopback::Loopback(QueueLimits limits, std::span<const std::byte> peer_key)
-    : limits_(checked(limits)), pools_(limits_), peer_key_(peer_key.begin(), peer_key.end()) {
+Loopback::Loopback(QueueLimits limits, std::span<const std::byte> peer_key, EpochClock clock)
+    : limits_(checked(limits)), pools_(limits_), peer_key_(peer_key.begin(), peer_key.end()), clock_(clock) {
     chunk_bytes_[kDataLane] = FairPool(limits_.data.chunk_bytes_total, limits_.max_links, limits_.data.chunk_bytes_per_link);
     chunk_bytes_[kEventLane] = FairPool(limits_.events.chunk_bytes_total, limits_.max_links, limits_.events.chunk_bytes_per_link);
     statuses_.reserve(limits_.max_status_events);
@@ -36,10 +41,13 @@ bool Loopback::has_status_room(std::size_t count) const {
 }
 
 LinkEpoch Loopback::allocate_epoch() {
-    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    const auto clock = static_cast<LinkEpoch>(std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count());
-    last_epoch_ = std::max(last_epoch_ + 1, clock);
+    last_epoch_ = std::max<LinkEpoch>(last_epoch_ + 1, clock_ ? clock_() : system_nanoseconds());
     return last_epoch_;
+}
+
+LinkEpoch Loopback::link_epoch(LinkId link) const {
+    const auto found = links_.find(link);
+    return found == links_.end() ? 0 : found->second.epoch;
 }
 
 IntentResult Loopback::report_error(LinkId link, LinkError error) {
