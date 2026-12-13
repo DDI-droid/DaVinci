@@ -16,10 +16,13 @@ import sys
 import time
 from typing import Any
 
+from pcap_metrics import measure_pcaps
+
 RTTS_MS = (0, 10, 50, 150)
 LATENCY_SECONDS = 3
 THROUGHPUT_SECONDS = 3
 QUIC_PORT = 4433
+APPBENCH_PORT = 4444
 UDP_PORT = 54321
 
 
@@ -28,14 +31,21 @@ def child_cpu_ns() -> int:
     return int((usage.ru_utime + usage.ru_stime) * 1_000_000_000)
 
 
-def udp_out_datagrams() -> int:
-    lines = pathlib.Path("/proc/net/snmp").read_text().splitlines()
-    for index in range(len(lines) - 1):
-        if lines[index].startswith("Udp:") and lines[index + 1].startswith("Udp:"):
-            headers = lines[index].split()[1:]
-            values = lines[index + 1].split()[1:]
-            return int(values[headers.index("OutDatagrams")])
-    raise RuntimeError("could not read IPv4 UDP counters from /proc/net/snmp")
+def qdisc_packet_counts() -> tuple[int, int]:
+    completed = subprocess.run(
+        ["sudo", "tc", "-s", "qdisc", "show", "dev", "lo"],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"could not read loopback qdisc counters: {completed.stderr.strip()}")
+    sent = re.search(r"Sent\s+\d+\s+bytes\s+(\d+)\s+pkt", completed.stdout)
+    dropped = re.search(r"\bdropped\s+(\d+)", completed.stdout)
+    if not sent:
+        raise RuntimeError("tc did not report a root qdisc sent-packet counter")
+    return int(sent.group(1)), int(dropped.group(1)) if dropped else 0
 
 
 def clear_netem(strict: bool = True) -> None:
@@ -92,11 +102,7 @@ def configure_netem(scenario: dict[str, Any], log_path: pathlib.Path) -> None:
     jitter_ms = scenario["jitter_ms"]
     loss_percent = scenario["loss_percent"]
     rate_kbit = scenario["rate_kbit"]
-    if delay_ms == 0 and jitter_ms == 0 and loss_percent == 0 and rate_kbit is None:
-        log_path.write_text("No root netem qdisc for the clean 0-ms case.\n", encoding="utf-8")
-        return
-
-    delay = "1us" if delay_ms == 0 and jitter_ms else f"{delay_ms:g}ms"
+    delay = "1us" if delay_ms == 0 and jitter_ms else ("0us" if delay_ms == 0 else f"{delay_ms:g}ms")
     command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "delay", delay]
     if jitter_ms:
         command.extend([f"{jitter_ms:g}ms", "distribution", "normal"])
@@ -114,7 +120,6 @@ def configure_netem(scenario: dict[str, Any], log_path: pathlib.Path) -> None:
 
 
 def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[str, tuple[list[str], int]]:
-    lsquic_port = 12345
     return {
         "msquic": ([args.msquic, f"-port:{QUIC_PORT}", "-exec:lowlat", "-cc:cubic"], QUIC_PORT),
         "picoquic": (
@@ -135,21 +140,31 @@ def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[
             ],
             QUIC_PORT,
         ),
-        "lsquic": (
+        "ngtcp2": (
             [
-                args.lsquic,
-                "-s",
-                f"127.0.0.1:{lsquic_port}",
-                "-c",
-                f"localhost,{args.certificate},{args.private_key}",
-                "-g",
-                "-j",
-                "-A",
-                "1",
-                "-L",
-                "error",
+                str(args.ngtcp2),
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                str(QUIC_PORT),
+                "--certificate",
+                str(args.certificate),
+                "--private-key",
+                str(args.private_key),
             ],
-            lsquic_port,
+            QUIC_PORT,
+        ),
+        "quiche": (
+            [
+                str(args.quiche),
+                "--listen",
+                f"127.0.0.1:{QUIC_PORT}",
+                "--certificate",
+                str(args.certificate),
+                "--private-key",
+                str(args.private_key),
+            ],
+            QUIC_PORT,
         ),
     }
 
@@ -163,6 +178,63 @@ def capture_tc_stats(path: pathlib.Path) -> None:
         check=False,
     )
     path.write_text(completed.stdout, encoding="utf-8")
+
+
+def start_packet_captures(
+    output_dir: pathlib.Path, label: str, port: int
+) -> list[tuple[subprocess.Popen[str], Any, pathlib.Path]]:
+    captures: list[tuple[subprocess.Popen[str], Any, pathlib.Path]] = []
+    directions = (
+        ("uplink-out", "out", f"udp dst port {port}"),
+        ("uplink-in", "in", f"udp dst port {port}"),
+        ("downlink-out", "out", f"udp src port {port}"),
+        ("downlink-in", "in", f"udp src port {port}"),
+    )
+    try:
+        for name, direction, filter_expression in directions:
+            pcap_path = output_dir / f"{label}-{name}.pcap"
+            log_file = pcap_path.with_suffix(".tcpdump.log").open("w", encoding="utf-8")
+            command = [
+                "sudo", "tcpdump", "-Q", direction, "-i", "lo", "-s", "1600", "-U",
+                "-c", "4000", "-w", str(pcap_path), filter_expression,
+            ]
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=log_file,
+                text=True,
+                start_new_session=True,
+            )
+            time.sleep(0.15)
+            if process.poll() is not None:
+                log_file.close()
+                raise RuntimeError(f"tcpdump {name} capture exited with status {process.returncode}")
+            captures.append((process, log_file, pcap_path))
+    except Exception:
+        stop_packet_captures(captures)
+        raise
+    return captures
+
+
+def stop_packet_captures(
+    captures: list[tuple[subprocess.Popen[str], Any, pathlib.Path]]
+) -> None:
+    errors: list[str] = []
+    for process, log_file, pcap_path in captures:
+        try:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            if process.returncode not in (0, -signal.SIGINT):
+                errors.append(f"tcpdump failed for {pcap_path} with status {process.returncode}")
+        finally:
+            log_file.close()
+    if errors:
+        raise RuntimeError("; ".join(errors))
 
 
 def start_server(command: list[str], log_path: pathlib.Path) -> tuple[subprocess.Popen[str], Any]:
@@ -201,12 +273,19 @@ def stop_server(process: subprocess.Popen[str], log_file: Any) -> None:
         log_file.close()
 
 
-def attach_process_metrics(record: dict[str, Any], child_cpu_before: int, udp_before: int) -> None:
-    process_cpu = child_cpu_ns() - child_cpu_before
-    udp_out = udp_out_datagrams() - udp_before
+def attach_process_metrics(
+    record: dict[str, Any], child_cpu_before: int, counters_before: tuple[int, int], include_cpu: bool = True
+) -> None:
+    process_cpu = child_cpu_ns() - child_cpu_before if include_cpu else None
+    sent_after, dropped_after = qdisc_packet_counts()
+    sent = max(0, sent_after - counters_before[0])
+    dropped = max(0, dropped_after - counters_before[1])
+    processed = sent + dropped
     record["total_process_cpu_ns"] = process_cpu
-    record["host_udp_out_datagrams"] = udp_out
-    record["process_cpu_ns_per_udp_datagram"] = process_cpu / udp_out if udp_out else None
+    record["qdisc_out_packets"] = sent
+    record["qdisc_dropped_packets"] = dropped
+    record["qdisc_processed_packets"] = processed
+    record["process_cpu_ns_per_qdisc_packet"] = process_cpu / processed if include_cpu and processed else None
 
 
 def run_client(
@@ -260,6 +339,9 @@ def run_client(
         else:
             picoquic_download = re.search(r"Result:\s*Download\s+([\d.]+)\s+kbps", completed.stdout, re.IGNORECASE)
             if not picoquic_download:
+                if completed.returncode == 0 and "App Main returning status 0" in completed.stdout:
+                    record["directions"] = [{"direction": "download", "kilobits_per_second": 0.0}]
+                    return record
                 record["error"] = f"could not parse upload/download throughput for {label}"
                 return record
             record["directions"] = [
@@ -277,8 +359,8 @@ def run_udp(
 ) -> dict[str, Any]:
     server_log = output_dir / f"udp-server-{mode}-{repetition}.log"
     server, server_file = start_server([str(executable), "server", "--port", str(UDP_PORT)], server_log)
+    packets_before = qdisc_packet_counts()
     child_cpu_before = child_cpu_ns()
-    udp_before = udp_out_datagrams()
     try:
         rate = 50 if mode == "latency" else 1
         size = 48 if mode == "latency" else 1200
@@ -314,19 +396,190 @@ def run_udp(
             record["udp_metrics"] = result
         except (IndexError, json.JSONDecodeError):
             record["error"] = "could not parse UDP benchmark JSON"
-        if completed.returncode != 0:
+        if completed.returncode != 0 and "udp_metrics" not in record:
             record["error"] = f"UDP benchmark exited with status {completed.returncode}"
     finally:
         stop_server(server, server_file)
-    attach_process_metrics(record, child_cpu_before, udp_before)
+    attach_process_metrics(record, child_cpu_before, packets_before)
     return record
+
+
+def run_appbench_trial(
+    executable: pathlib.Path,
+    mode: str,
+    scenario: dict[str, Any],
+    extra_args: list[str],
+    output_dir: pathlib.Path,
+    repetition: int,
+    certificate: pathlib.Path,
+    private_key: pathlib.Path,
+    timeout_seconds: int = 180,
+) -> dict[str, Any]:
+    label = f"appbench-{mode}-{scenario['name']}-r{repetition}"
+    server_log = output_dir / f"{label}-server.log"
+    client_log = output_dir / f"{label}.log"
+    netem_log = output_dir / f"{label}-netem.txt"
+    tc_log = output_dir / f"{label}-tc.txt"
+    record: dict[str, Any] = {
+        "implementation": "msquic-appbench",
+        "workload": mode,
+        "scenario": scenario,
+        "repetition": repetition,
+        "client_log": str(client_log),
+        "server_log": str(server_log),
+    }
+    server = None
+    server_file = None
+    child_cpu_before: int | None = None
+    packets_before: int | None = None
+    try:
+        configure_netem(scenario, netem_log)
+        server, server_file = start_server(
+            [
+                str(executable), "server", "--port", str(APPBENCH_PORT),
+                "--certificate", str(certificate), "--private-key", str(private_key),
+            ],
+            server_log,
+        )
+        packets_before = qdisc_packet_counts()
+        child_cpu_before = child_cpu_ns()
+        command = [
+            str(executable), mode, "--host", "127.0.0.1", "--port", str(APPBENCH_PORT),
+            *extra_args,
+        ]
+        started = time.monotonic()
+        completed = subprocess.run(
+            command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            check=False, timeout=timeout_seconds,
+        )
+        record["exit_code"] = completed.returncode
+        record["elapsed_seconds"] = time.monotonic() - started
+        client_log.write_text("$ " + " ".join(command) + "\n" + completed.stdout, encoding="utf-8")
+        metrics = None
+        for line in reversed(completed.stdout.splitlines()):
+            try:
+                candidate = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(candidate, dict) and "ok" in candidate:
+                metrics = candidate
+                break
+        if metrics is None:
+            record["error"] = "appbench emitted no result JSON"
+        else:
+            record["metrics"] = metrics
+            if completed.returncode != 0 or not metrics.get("ok"):
+                record["error"] = metrics.get("error", f"appbench exited with status {completed.returncode}")
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        client_log.write_text("timeout after " + str(timeout_seconds) + " seconds\n" + output, encoding="utf-8")
+        record["error"] = f"appbench exceeded {timeout_seconds}-second timeout"
+    except Exception as error:
+        record["error"] = f"appbench setup/execution failed: {error}"
+    finally:
+        if server is not None and server_file is not None:
+            stop_server(server, server_file)
+        if child_cpu_before is not None and packets_before is not None:
+            attach_process_metrics(record, child_cpu_before, packets_before)
+        capture_tc_stats(tc_log)
+        record["netem_log"] = str(netem_log)
+        record["tc_log"] = str(tc_log)
+    return record
+
+
+def run_appbench_matrix(
+    executable: pathlib.Path,
+    certificate: pathlib.Path,
+    private_key: pathlib.Path,
+    output_dir: pathlib.Path,
+) -> list[str]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    bulk_profile = {
+        "name": "bulk_interleave_150ms",
+        "rtt_target_ms": 150,
+        "jitter_ms": 1,
+        "loss_percent": 0.1,
+        "rate_kbit": 50_000,
+    }
+    input_profile = {
+        "name": "input_merge_150ms",
+        "rtt_target_ms": 150,
+        "jitter_ms": 5,
+        "loss_percent": 1,
+        "rate_kbit": 128,
+    }
+    results_path = output_dir / "appbench-results.jsonl"
+    records: list[dict[str, Any]] = []
+    failures: list[str] = []
+    with results_path.open("w", encoding="utf-8") as results_file:
+        for repetition in range(1, 4):
+            baseline = run_appbench_trial(
+                executable, "event-baseline", bulk_profile, ["--duration-seconds", "10"],
+                output_dir, repetition, certificate, private_key,
+            )
+            records.append(baseline)
+            results_file.write(json.dumps(baseline, sort_keys=True) + "\n")
+            results_file.flush()
+            if baseline.get("error"):
+                failures.append(baseline["error"])
+            else:
+                baseline_metrics = baseline["metrics"]
+                bulk = run_appbench_trial(
+                    executable, "bulk-events", bulk_profile,
+                    ["--baseline-p50-ns", str(baseline_metrics["one_way_p50_ns"]),
+                     "--baseline-p99-ns", str(baseline_metrics["one_way_p99_ns"])],
+                    output_dir, repetition, certificate, private_key, timeout_seconds=600,
+                )
+                records.append(bulk)
+                results_file.write(json.dumps(bulk, sort_keys=True) + "\n")
+                results_file.flush()
+                if bulk.get("error"):
+                    failures.append(bulk["error"])
+
+            for mode in ("input-distinct", "input-merge"):
+                input_record = run_appbench_trial(
+                    executable, mode, input_profile, ["--trace-seconds", "10"],
+                    output_dir, repetition, certificate, private_key, timeout_seconds=300,
+                )
+                records.append(input_record)
+                results_file.write(json.dumps(input_record, sort_keys=True) + "\n")
+                results_file.flush()
+                if input_record.get("error"):
+                    failures.append(input_record["error"])
+
+    summary_fields = (
+        "one_way_p50_ns", "one_way_p99_ns", "event_p50_delta_vs_baseline_ns",
+        "event_p99_delta_vs_baseline_ns",
+        "bulk_payload_bytes", "bulk_duration_ns", "bulk_goodput_mib_s", "events_acked",
+        "encoded_bytes", "application_stream_bytes", "generated_records", "serialized_records",
+        "superseded_records", "newest_sample_batch_age_p50_ns", "newest_sample_batch_age_p99_ns",
+        "newest_represented_sample_age_ns",
+    )
+    summary_rows = []
+    for mode in ("event-baseline", "bulk-events", "input-distinct", "input-merge"):
+        group = [r.get("metrics", {}) for r in records if r["workload"] == mode and not r.get("error")]
+        if not group:
+            continue
+        row: dict[str, Any] = {"workload": mode, "repeats": len(group)}
+        for field in summary_fields:
+            values = [float(m[field]) for m in group if m.get(field) is not None]
+            row[field] = median(values)
+        summary_rows.append(row)
+    summary_path = output_dir / "appbench-summary.csv"
+    with summary_path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=("workload", "repeats", *summary_fields))
+        writer.writeheader()
+        writer.writerows(summary_rows)
+    return failures
 
 
 def scenarios() -> list[dict[str, Any]]:
     profiles = (
         {"name": "clean", "jitter_ms": 0, "loss_percent": 0, "rate_kbit": None},
         {"name": "jitter_loss", "jitter_ms": 1, "loss_percent": 0.1, "rate_kbit": None},
-        {"name": "constrained", "jitter_ms": 5, "loss_percent": 1, "rate_kbit": 64},
+        {"name": "far_loss", "jitter_ms": 5, "loss_percent": 1, "rate_kbit": None},
     )
     return [
         {"rtt_target_ms": rtt_ms, **profile}
@@ -372,12 +625,23 @@ def summarize(results_path: pathlib.Path, output_dir: pathlib.Path) -> None:
         "udp_uplink_oneway_p99_us",
         "udp_downlink_oneway_p50_us",
         "udp_downlink_oneway_p99_us",
+        "quic_uplink_oneway_p50_us",
+        "quic_uplink_oneway_p99_us",
+        "quic_downlink_oneway_p50_us",
+        "quic_downlink_oneway_p99_us",
+        "quic_uplink_packets_matched",
+        "quic_uplink_packets_unmatched",
+        "quic_downlink_packets_matched",
+        "quic_downlink_packets_unmatched",
         "quic_requests_per_second",
         "quic_download_kbps",
         "udp_send_window_kbps",
         "udp_drained_receive_per_send_window_kbps",
         "udp_wall_receive_kbps",
-        "process_cpu_ns_per_udp_datagram",
+        "qdisc_out_packets",
+        "qdisc_dropped_packets",
+        "qdisc_processed_packets",
+        "process_cpu_ns_per_qdisc_packet",
     ]
     summary_rows: list[dict[str, Any]] = []
     for (implementation, workload, profile, target_rtt), items in sorted(grouped.items()):
@@ -387,15 +651,38 @@ def summarize(results_path: pathlib.Path, output_dir: pathlib.Path) -> None:
         uplink_p99_values: list[float] = []
         downlink_p50_values: list[float] = []
         downlink_p99_values: list[float] = []
+        quic_uplink_p50_values: list[float] = []
+        quic_uplink_p99_values: list[float] = []
+        quic_downlink_p50_values: list[float] = []
+        quic_downlink_p99_values: list[float] = []
+        quic_uplink_matched_values: list[float] = []
+        quic_uplink_unmatched_values: list[float] = []
+        quic_downlink_matched_values: list[float] = []
+        quic_downlink_unmatched_values: list[float] = []
         quic_rps_values: list[float] = []
         quic_download_values: list[float] = []
         udp_send_values: list[float] = []
         udp_drained_values: list[float] = []
         udp_wall_values: list[float] = []
-        cpu_values = [
-            float(item["process_cpu_ns_per_udp_datagram"])
+        packet_values = [
+            float(item["qdisc_out_packets"])
             for item in items
-            if item.get("process_cpu_ns_per_udp_datagram") is not None
+            if item.get("qdisc_out_packets") is not None
+        ]
+        dropped_values = [
+            float(item["qdisc_dropped_packets"])
+            for item in items
+            if item.get("qdisc_dropped_packets") is not None
+        ]
+        processed_values = [
+            float(item["qdisc_processed_packets"])
+            for item in items
+            if item.get("qdisc_processed_packets") is not None
+        ]
+        cpu_values = [
+            float(item["process_cpu_ns_per_qdisc_packet"])
+            for item in items
+            if item.get("process_cpu_ns_per_qdisc_packet") is not None
         ]
         for item in items:
             if implementation == "plain-udp":
@@ -434,6 +721,24 @@ def summarize(results_path: pathlib.Path, output_dir: pathlib.Path) -> None:
                     p99_values.append(float(item["p99_request_response_us"]))
                 if item.get("requests_per_second") is not None:
                     quic_rps_values.append(float(item["requests_per_second"]))
+                uplink_metrics = item.get("quic_uplink_packet_metrics", {})
+                downlink_metrics = item.get("quic_downlink_packet_metrics", {})
+                if uplink_metrics.get("transit_p50_us") is not None:
+                    quic_uplink_p50_values.append(float(uplink_metrics["transit_p50_us"]))
+                if uplink_metrics.get("transit_p99_us") is not None:
+                    quic_uplink_p99_values.append(float(uplink_metrics["transit_p99_us"]))
+                if downlink_metrics.get("transit_p50_us") is not None:
+                    quic_downlink_p50_values.append(float(downlink_metrics["transit_p50_us"]))
+                if downlink_metrics.get("transit_p99_us") is not None:
+                    quic_downlink_p99_values.append(float(downlink_metrics["transit_p99_us"]))
+                if uplink_metrics.get("matched_count") is not None:
+                    quic_uplink_matched_values.append(float(uplink_metrics["matched_count"]))
+                if uplink_metrics.get("unmatched_egress_count") is not None:
+                    quic_uplink_unmatched_values.append(float(uplink_metrics["unmatched_egress_count"]))
+                if downlink_metrics.get("matched_count") is not None:
+                    quic_downlink_matched_values.append(float(downlink_metrics["matched_count"]))
+                if downlink_metrics.get("unmatched_egress_count") is not None:
+                    quic_downlink_unmatched_values.append(float(downlink_metrics["unmatched_egress_count"]))
             else:
                 quic_download_values.extend(
                     float(direction["kilobits_per_second"])
@@ -453,12 +758,23 @@ def summarize(results_path: pathlib.Path, output_dir: pathlib.Path) -> None:
             "udp_uplink_oneway_p99_us": median(uplink_p99_values),
             "udp_downlink_oneway_p50_us": median(downlink_p50_values),
             "udp_downlink_oneway_p99_us": median(downlink_p99_values),
+            "quic_uplink_oneway_p50_us": median(quic_uplink_p50_values),
+            "quic_uplink_oneway_p99_us": median(quic_uplink_p99_values),
+            "quic_downlink_oneway_p50_us": median(quic_downlink_p50_values),
+            "quic_downlink_oneway_p99_us": median(quic_downlink_p99_values),
+            "quic_uplink_packets_matched": median(quic_uplink_matched_values),
+            "quic_uplink_packets_unmatched": median(quic_uplink_unmatched_values),
+            "quic_downlink_packets_matched": median(quic_downlink_matched_values),
+            "quic_downlink_packets_unmatched": median(quic_downlink_unmatched_values),
             "quic_requests_per_second": median(quic_rps_values),
             "quic_download_kbps": median(quic_download_values),
             "udp_send_window_kbps": median(udp_send_values),
             "udp_drained_receive_per_send_window_kbps": median(udp_drained_values),
             "udp_wall_receive_kbps": median(udp_wall_values),
-            "process_cpu_ns_per_udp_datagram": median(cpu_values),
+            "qdisc_out_packets": median(packet_values),
+            "qdisc_dropped_packets": median(dropped_values),
+            "qdisc_processed_packets": median(processed_values),
+            "process_cpu_ns_per_qdisc_packet": median(cpu_values),
         }
         summary_rows.append(row)
 
@@ -468,7 +784,7 @@ def summarize(results_path: pathlib.Path, output_dir: pathlib.Path) -> None:
         writer.writeheader()
         writer.writerows(summary_rows)
 
-    print("median results (p50/p99 columns are RTT; UDP one-way columns are direct clock measurements):", flush=True)
+    print("median results (request/response p50/p99 are RTT; UDP and QUIC packet one-way percentiles are direct measurements):", flush=True)
     for row in summary_rows:
         print(
             f"{row['implementation']},{row['workload']},{row['profile']},"
@@ -476,12 +792,19 @@ def summarize(results_path: pathlib.Path, output_dir: pathlib.Path) -> None:
             f"p50_us={row['p50_us']},p99_us={row['p99_us']},"
             f"udp_up_p99_us={row['udp_uplink_oneway_p99_us']},"
             f"udp_down_p99_us={row['udp_downlink_oneway_p99_us']},"
+            f"quic_up_p50_us={row['quic_uplink_oneway_p50_us']},"
+            f"quic_up_p99_us={row['quic_uplink_oneway_p99_us']},"
+            f"quic_down_p50_us={row['quic_downlink_oneway_p50_us']},"
+            f"quic_down_p99_us={row['quic_downlink_oneway_p99_us']},"
             f"quic_rps={row['quic_requests_per_second']},"
             f"quic_download_kbps={row['quic_download_kbps']},"
             f"udp_send_window_kbps={row['udp_send_window_kbps']},"
             f"udp_drained_receive_kbps={row['udp_drained_receive_per_send_window_kbps']},"
             f"udp_wall_receive_kbps={row['udp_wall_receive_kbps']},"
-            f"process_cpu_ns_per_udp_datagram={row['process_cpu_ns_per_udp_datagram']}",
+            f"qdisc_out_packets={row['qdisc_out_packets']},"
+            f"qdisc_dropped_packets={row['qdisc_dropped_packets']},"
+            f"qdisc_processed_packets={row['qdisc_processed_packets']},"
+            f"process_cpu_ns_per_qdisc_packet={row['process_cpu_ns_per_qdisc_packet']}",
             flush=True,
         )
 
@@ -490,7 +813,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--msquic", type=pathlib.Path, required=True)
     parser.add_argument("--picoquic", type=pathlib.Path, required=True)
-    parser.add_argument("--lsquic", type=pathlib.Path, required=True)
+    parser.add_argument("--ngtcp2", type=pathlib.Path, required=True)
+    parser.add_argument("--quiche", type=pathlib.Path, required=True)
+    parser.add_argument("--appbench", type=pathlib.Path, required=True)
     parser.add_argument("--udp", type=pathlib.Path, required=True)
     parser.add_argument("--certificate", type=pathlib.Path, required=True)
     parser.add_argument("--private-key", type=pathlib.Path, required=True)
@@ -543,7 +868,7 @@ def main() -> int:
                     for workload, quic_args, parse_kind in (
                         (
                             "latency",
-                            ["-rstream:1", f"-run:{LATENCY_SECONDS}s", "-up:512", "-down:4kb", "-plat:1"],
+                            ["-rstream:64", f"-run:{LATENCY_SECONDS}s", "-up:512", "-down:4kb", "-plat:1"],
                             "latency",
                         ),
                         (
@@ -562,12 +887,21 @@ def main() -> int:
                             file_log = server_command.index("-F") + 1
                             server_command[file_log] = str(scenario_dir / f"{label}-server.csv")
                         client_command = client + [f"-port:{server_port}"] + quic_args
+                        server = None
+                        server_file = None
+                        captures: list[tuple[subprocess.Popen[str], Any, pathlib.Path]] = []
                         try:
                             configure_netem(scenario, netem_log)
                             server, server_file = start_server(server_command, server_log)
+                            if workload == "latency":
+                                captures = start_packet_captures(scenario_dir, label, server_port)
+                            packets_before = qdisc_packet_counts()
                             child_cpu_before = child_cpu_ns()
-                            udp_before = udp_out_datagrams()
                         except Exception as error:
+                            if server is not None and server_file is not None:
+                                stop_server(server, server_file)
+                            if captures:
+                                stop_packet_captures(captures)
                             message = f"{label} server setup failed: {error}"
                             failures.append(message)
                             results_file.write(json.dumps({"scenario": scenario, "implementation": implementation, "workload": workload, "error": message}) + "\n")
@@ -576,15 +910,33 @@ def main() -> int:
                         try:
                             record = run_client(client_command, label, log_path, parse_kind)
                         except Exception as error:
+                            stop_server(server, server_file)
+                            if captures:
+                                stop_packet_captures(captures)
                             message = f"{label} failed: {error}"
                             failures.append(message)
                             results_file.write(json.dumps({"scenario": scenario, "implementation": implementation, "workload": workload, "error": message}) + "\n")
                             results_file.flush()
-                            stop_server(server, server_file)
                             continue
                         stop_server(server, server_file)
-                        attach_process_metrics(record, child_cpu_before, udp_before)
+                        attach_process_metrics(
+                            record, child_cpu_before, packets_before, include_cpu=(workload == "throughput")
+                        )
                         capture_tc_stats(stats_log)
+                        if captures:
+                            try:
+                                stop_packet_captures(captures)
+                                uplink_metrics = measure_pcaps(captures[0][2], captures[1][2])
+                                downlink_metrics = measure_pcaps(captures[2][2], captures[3][2])
+                                record["quic_uplink_packet_metrics"] = uplink_metrics
+                                record["quic_downlink_packet_metrics"] = downlink_metrics
+                                if uplink_metrics["matched_count"] == 0 or downlink_metrics["matched_count"] == 0:
+                                    record["error"] = "pcap did not match QUIC UDP packets in both directions"
+                                else:
+                                    for _, _, pcap_path in captures:
+                                        pcap_path.unlink(missing_ok=True)
+                            except Exception as error:
+                                record["error"] = f"could not measure QUIC one-way packet latency: {error}"
                         record.update(
                             {
                                 "implementation": implementation,
@@ -601,6 +953,7 @@ def main() -> int:
                             failures.append(record["error"])
 
     summarize(results_path, args.output)
+    failures.extend(run_appbench_matrix(args.appbench, args.certificate, args.private_key, args.output))
     clear_netem()
     if failures:
         print("\nBenchmark failures:", file=sys.stderr)

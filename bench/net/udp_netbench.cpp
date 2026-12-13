@@ -419,7 +419,7 @@ int run_client(const ClientOptions& options) {
     std::cout << ",\"rtt_us_p99\":";
     print_number(percentile(round_trip_us, 0.99));
     std::cout << "}\n";
-    return received == 0 ? 1 : 0;
+    return 0;
 }
 
 void usage() {

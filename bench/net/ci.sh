@@ -8,12 +8,15 @@ mkdir -p "$WORK"
 MSQUIC_TAG=v2.6.5
 PICOQUIC_TAG=v2026.12.12.f6d1596
 PICOQUIC_PICOTLS_TAG=e446233b4100ebcdec60901c05bfb7f4cd369c5d
-LSQUIC_TAG=v4.13.0
+NGTCP2_TAG=v1.26.0
 BORINGSSL_TAG=0.20250807.0
+QUICHE_VERSION=0.30.1
 
-printf 'msquic=%s\npicoquic=%s\npicotls=%s\nlsquic=%s\nboringssl=%s\n' \
-    "$MSQUIC_TAG" "$PICOQUIC_TAG" "$PICOQUIC_PICOTLS_TAG" "$LSQUIC_TAG" "$BORINGSSL_TAG" \
+printf 'msquic=%s\npicoquic=%s\npicotls=%s\nngtcp2=%s\nquiche=%s\nboringssl=%s\n' \
+    "$MSQUIC_TAG" "$PICOQUIC_TAG" "$PICOQUIC_PICOTLS_TAG" "$NGTCP2_TAG" "$QUICHE_VERSION" "$BORINGSSL_TAG" \
     > "$WORK/versions.txt"
+
+python3 "$ROOT/bench/net/test_pcap_metrics.py"
 
 g++ -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wpedantic \
     "$ROOT/bench/net/udp_netbench.cpp" -o "$WORK/udp_netbench"
@@ -32,6 +35,19 @@ if [[ -z "$MSQUIC_BIN" ]]; then
     printf '%s\n' 'secnetperf binary was not found after the MsQuic build' >&2
     exit 1
 fi
+MSQUIC_LIB=$(find "$WORK/msquic-build" -type f -name 'libmsquic.so*' -print -quit)
+if [[ -z "$MSQUIC_LIB" ]]; then
+    printf '%s\n' 'MsQuic shared library was not found after the build' >&2
+    exit 1
+fi
+g++ -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wpedantic \
+    -ffunction-sections -fdata-sections \
+    -I"$ROOT/core/include" -I"$WORK/msquic/src/inc" \
+    "$ROOT/bench/net/msquic_appbench.cpp" \
+    "$ROOT/core/src/input.cpp" "$ROOT/core/src/crc32c.cpp" \
+    "$MSQUIC_LIB" -Wl,--gc-sections \
+    -Wl,-rpath,"$(dirname "$MSQUIC_LIB")" -pthread -ldl \
+    -o "$WORK/msquic_appbench"
 printf 'msquic_sha=%s\n' "$(git -C "$WORK/msquic" rev-parse HEAD)" >> "$WORK/versions.txt"
 printf 'quictls_sha=%s\n' "$(git -C "$WORK/msquic/submodules/quictls" rev-parse HEAD)" >> "$WORK/versions.txt"
 
@@ -51,7 +67,7 @@ fi
 printf 'picoquic_sha=%s\n' "$(git -C "$WORK/picoquic" rev-parse HEAD)" >> "$WORK/versions.txt"
 printf 'picotls_sha=%s\n' "$(git -C "$WORK/picoquic-build/_deps/picotls-src" rev-parse HEAD)" >> "$WORK/versions.txt"
 
-printf '%s\n' 'Building BoringSSL for LSQUIC'
+printf '%s\n' 'Building BoringSSL for ngtcp2 and QUIC adapters'
 git clone --depth 1 --branch "$BORINGSSL_TAG" \
     https://boringssl.googlesource.com/boringssl "$WORK/boringssl"
 cmake -S "$WORK/boringssl" -B "$WORK/boringssl-build" -G Ninja \
@@ -65,24 +81,42 @@ if [[ -z "$BORINGSSL_SSL" || -z "$BORINGSSL_CRYPTO" ]]; then
 fi
 printf 'boringssl_sha=%s\n' "$(git -C "$WORK/boringssl" rev-parse HEAD)" >> "$WORK/versions.txt"
 
-printf '%s\n' 'Building LSQUIC performance server'
-git clone --depth 1 --branch "$LSQUIC_TAG" --recurse-submodules \
-    https://github.com/litespeedtech/lsquic.git "$WORK/lsquic"
-cmake -S "$WORK/lsquic" -B "$WORK/lsquic-build" -G Ninja \
+printf '%s\n' 'Building ngtcp2 QUICPerf server adapter'
+git clone --depth 1 --branch "$NGTCP2_TAG" --recurse-submodules \
+    https://github.com/ngtcp2/ngtcp2.git "$WORK/ngtcp2"
+cmake -S "$WORK/ngtcp2" -B "$WORK/ngtcp2-build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
-    -DLSQUIC_LIBSSL=BORINGSSL \
-    -DLSQUIC_BIN=ON \
-    -DLSQUIC_TESTS=OFF \
-    -DSSLLIB_INCLUDE="$WORK/boringssl/include" \
-    -DLIBSSL_LIB_ssl="$BORINGSSL_SSL" \
-    -DLIBSSL_LIB_crypto="$BORINGSSL_CRYPTO"
-cmake --build "$WORK/lsquic-build" --target perf_server -j 4
-LSQUIC_BIN=$(find "$WORK/lsquic-build" -type f -name perf_server -executable -print -quit)
-if [[ -z "$LSQUIC_BIN" ]]; then
-    printf '%s\n' 'LSQUIC perf_server binary was not found after the build' >&2
+    -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF \
+    -DENABLE_STATIC_LIB=ON -DENABLE_SHARED_LIB=OFF \
+    -DENABLE_BORINGSSL=ON \
+    -DBORINGSSL_INCLUDE_DIR="$WORK/boringssl/include" \
+    -DBORINGSSL_LIBRARIES="$BORINGSSL_SSL;$BORINGSSL_CRYPTO"
+cmake --build "$WORK/ngtcp2-build" \
+    --target ngtcp2_static ngtcp2_crypto_boringssl_static -j 4
+cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -DNGTCP2_STATICLIB \
+    -I"$WORK/ngtcp2-build/lib/includes" \
+    -I"$WORK/ngtcp2/lib/includes" \
+    -I"$WORK/ngtcp2-build/crypto/includes" \
+    -I"$WORK/ngtcp2/crypto/includes" \
+    -I"$WORK/boringssl/include" \
+    "$ROOT/bench/net/ngtcp2_perf_server.c" \
+    "$WORK/ngtcp2-build/crypto/boringssl/libngtcp2_crypto_boringssl.a" \
+    "$WORK/ngtcp2-build/lib/libngtcp2.a" \
+    "$BORINGSSL_SSL" "$BORINGSSL_CRYPTO" -pthread -ldl \
+    -o "$WORK/ngtcp2_perf_server"
+printf 'ngtcp2_sha=%s\n' "$(git -C "$WORK/ngtcp2" rev-parse HEAD)" >> "$WORK/versions.txt"
+
+printf '%s\n' 'Building quiche QUICPerf server adapter'
+cargo build --release --manifest-path "$ROOT/bench/net/Cargo.toml" \
+    --target-dir "$WORK/quiche-build" --bin quiche_perf_server
+QUICHE_BIN="$WORK/quiche-build/release/quiche_perf_server"
+if [[ ! -x "$QUICHE_BIN" ]]; then
+    printf '%s\n' 'quiche_perf_server binary was not found after the cargo build' >&2
     exit 1
 fi
-printf 'lsquic_sha=%s\n' "$(git -C "$WORK/lsquic" rev-parse HEAD)" >> "$WORK/versions.txt"
+cp "$ROOT/bench/net/Cargo.lock" "$WORK/quiche-Cargo.lock"
+rustc --version >> "$WORK/versions.txt"
+cargo --version >> "$WORK/versions.txt"
 printf 'openssl=%s\n' "$(openssl version)" >> "$WORK/versions.txt"
 
 umask 077
@@ -95,7 +129,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 \
 python3 "$ROOT/bench/net/run.py" \
     --msquic "$MSQUIC_BIN" \
     --picoquic "$PICOQUIC_BIN" \
-    --lsquic "$LSQUIC_BIN" \
+    --ngtcp2 "$WORK/ngtcp2_perf_server" \
+    --quiche "$QUICHE_BIN" \
+    --appbench "$WORK/msquic_appbench" \
     --udp "$WORK/udp_netbench" \
     --certificate "$WORK/server.crt" \
     --private-key "$WORK/server.key" \
