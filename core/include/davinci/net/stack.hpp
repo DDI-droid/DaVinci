@@ -17,7 +17,7 @@ using RecordKey = std::uint64_t; // Latest-only identity within one channel.
 using ChannelWeight = std::uint8_t; // Share among backlogged channels, fixed while the channel holds records.
 using RecordId = std::uint64_t; // Per link epoch, increasing along every channel, kept across reconnects.
 using TransferAttempt = std::uint64_t; // Per link, bumped at each link loss and stamped on later fragments.
-using LinkEpoch = std::uint64_t; // Per opening of a link and increasing across restarts; zero means no epoch.
+using LinkEpoch = std::uint64_t; // Per opening of a link, never zero, and increasing across restarts.
 using ChannelInstance = std::uint64_t; // Per channel opening at the sender, held by one table slot at a time.
 
 enum class TrafficKind : std::uint8_t { State, Event, Stream };
@@ -59,7 +59,7 @@ struct RecordFragment {
     bool first = false; // The fragment starts at offset zero.
     bool last = false; // The fragment ends the record, though a receiver still checks that every byte arrived.
     bool voided = false; // The sender dropped the record, so discard what was received of it.
-    LinkEpoch epoch = 0; // Separates openings of a link: ids and instances restart in a new epoch.
+    LinkEpoch epoch = 0; // Separates openings of a link and must be set, since a receiver rejects zero.
     std::uint32_t channel_slot = 0; // The sender's channel table slot, which a receiver keeps one entry for.
     ChannelInstance channel_instance = 0; // Which opening of the channel sits in that slot, zero for events.
 };
@@ -132,6 +132,9 @@ struct QueueLimits {
     DataLimits data;
     EventLimits events;
 };
+
+// Most channel slots a sender or a receiver table may have.
+inline constexpr std::size_t kMaxChannelSlots = std::size_t(1) << 24;
 
 // Channel slots a sender can use at once, one receiver entry each.
 inline std::size_t sender_channel_slots(const QueueLimits& limits) { return 2 * limits.data.channels_per_kind; }

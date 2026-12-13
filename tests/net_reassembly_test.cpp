@@ -6,10 +6,11 @@ using namespace net_test;
 
 namespace {
 
-// Channel c sits in slot c - 1 as its first instance, the way a fresh sender numbers its channels.
+// Channel c sits in slot c - 1 as its first instance in epoch 1, the way a fresh sender numbers its channels.
 RecordFragment fragment(RecordId id, TransferAttempt attempt, std::uint64_t offset, std::uint64_t length, std::uint64_t size,
                         ChannelId channel = 1, TrafficKind traffic = TrafficKind::Stream) {
     RecordFragment result;
+    result.epoch = 1;
     result.id = id;
     result.attempt = attempt;
     result.traffic = traffic;
@@ -39,6 +40,7 @@ RecordFragment on_slot(RecordFragment source, std::uint32_t slot, ChannelInstanc
 
 RecordFragment void_marker(RecordId id, ChannelId channel = 1, TrafficKind traffic = TrafficKind::Stream) {
     RecordFragment marker;
+    marker.epoch = 1;
     marker.id = id;
     marker.traffic = traffic;
     marker.channel = channel;
@@ -193,6 +195,7 @@ TEST_CASE("an abort is reported once however many fragments of the record follow
 
 TEST_CASE("the memory of reported records is bounded to the most recent ones") {
     Reassembler reassembler(reassembly_limits());
+    CHECK(reassembler.report_window() == Reassembler::kMinReports);
     Collector sink;
     for (RecordId id = 1; id <= 70; ++id) {
         reassembler.accept(fragment(id, 0, 0, 4, 12), sink);
@@ -203,6 +206,66 @@ TEST_CASE("the memory of reported records is bounded to the most recent ones") {
     CHECK(sink.cancelled.size() == 70);
     reassembler.accept(fragment(1, 0, 4, 4, 12), sink);
     CHECK(sink.cancelled.size() == 71);
+}
+
+TEST_CASE("the memory of reported records grows with the table and holds every interleaved refused record") {
+    ReassemblyLimits limits = reassembly_limits();
+    limits.channels = 40;
+    Reassembler reassembler(limits);
+    CHECK(reassembler.report_window() == 80);
+    Collector sink;
+    for (std::uint64_t offset = 0; offset < 12; offset += 4)
+        for (ChannelId channel = 41; channel <= 110; ++channel) reassembler.accept(fragment(channel, 0, offset, 4, 12, channel), sink);
+    REQUIRE(sink.cancelled.size() == 70);
+    for (const Abort& cancelled : sink.cancelled) CHECK(cancelled.reason == AbortReason::NoRoom);
+    CHECK(reassembler.stats().refused == 210);
+    CHECK(reassembler.stats().repeats == 140);
+    CHECK(sink.done.empty());
+}
+
+TEST_CASE("a record that reopens after it was reported is reported again when it is lost again") {
+    Reassembler reassembler(reassembly_limits());
+    Collector sink;
+    reassembler.accept(fragment(7, 0, 0, 4, 12), sink);
+    reassembler.accept(fragment(7, 0, 8, 4, 12), sink);
+    REQUIRE(sink.cancelled.size() == 1);
+    reassembler.accept(fragment(7, 1, 0, 4, 12), sink);
+    reassembler.accept(fragment(7, 1, 8, 4, 12), sink);
+    REQUIRE(sink.cancelled.size() == 2);
+    CHECK(sink.cancelled[1].id == 7);
+    CHECK(sink.cancelled[1].reason == AbortReason::Gap);
+    reassembler.accept(fragment(7, 1, 4, 4, 12), sink);
+    reassembler.accept(fragment(7, 1, 8, 4, 12), sink);
+    CHECK(sink.cancelled.size() == 2);
+    CHECK(reassembler.stats().repeats == 2);
+    CHECK(sink.corrupt == 0);
+}
+
+TEST_CASE("an orphan report does not hide the loss of the same record once it reopens") {
+    Reassembler reassembler(reassembly_limits());
+    Collector sink;
+    reassembler.accept(fragment(5, 0, 4, 4, 12), sink);
+    REQUIRE(sink.cancelled.size() == 1);
+    CHECK(sink.cancelled[0].reason == AbortReason::Orphan);
+    reassembler.accept(fragment(5, 1, 0, 4, 12), sink);
+    reassembler.accept(fragment(5, 1, 8, 4, 12), sink);
+    REQUIRE(sink.cancelled.size() == 2);
+    CHECK(sink.cancelled[1].reason == AbortReason::Gap);
+    CHECK(sink.corrupt == 0);
+}
+
+TEST_CASE("a record that restarts after a reset is reported again when it is lost again") {
+    Reassembler reassembler(reassembly_limits());
+    Collector sink;
+    reassembler.accept(fragment(7, 0, 0, 4, 12), sink);
+    reassembler.reset(sink);
+    REQUIRE(sink.cancelled.size() == 1);
+    CHECK(sink.cancelled[0].reason == AbortReason::Reset);
+    reassembler.accept(fragment(7, 1, 0, 4, 12), sink);
+    reassembler.accept(fragment(7, 1, 8, 4, 12), sink);
+    REQUIRE(sink.cancelled.size() == 2);
+    CHECK(sink.cancelled[1].reason == AbortReason::Gap);
+    CHECK(sink.corrupt == 0);
 }
 
 TEST_CASE("a fragment that disagrees about the record size voids the record") {
@@ -250,7 +313,7 @@ TEST_CASE("a new instance of a channel slot replaces the old one and reports wha
     CHECK(sink.corrupt == 0);
 }
 
-TEST_CASE("an older channel instance never comes back after a newer one") {
+TEST_CASE("an older channel instance never comes back after a newer one, and each record it drops is reported once") {
     Reassembler reassembler(reassembly_limits());
     Collector sink;
     reassembler.accept(on_slot(fragment(10, 0, 0, 4, 4, 7), 0, 5), sink);
@@ -258,11 +321,23 @@ TEST_CASE("an older channel instance never comes back after a newer one") {
     reassembler.accept(on_slot(fragment(3, 0, 0, 4, 4, 7), 0, 4), sink);
     CHECK(sink.done.size() == 1);
     CHECK(reassembler.stats().stale == 1);
+    REQUIRE(sink.cancelled.size() == 1);
+    CHECK(sink.cancelled[0].reason == AbortReason::StaleInstance);
+    CHECK(sink.cancelled[0].id == 3);
+    CHECK(sink.cancelled[0].channel == 7);
     reassembler.accept(on_slot(fragment(11, 0, 0, 4, 4, 9), 0, 6), sink);
     CHECK(sink.done.size() == 2);
     reassembler.accept(on_slot(fragment(10, 1, 0, 4, 4, 7), 0, 5), sink);
     CHECK(sink.done.size() == 2);
     CHECK(reassembler.stats().stale == 2);
+    REQUIRE(sink.cancelled.size() == 2);
+    CHECK(sink.cancelled[1].id == 10);
+    reassembler.accept(on_slot(fragment(10, 2, 0, 4, 4, 7), 0, 5), sink);
+    CHECK(sink.cancelled.size() == 2);
+    CHECK(reassembler.stats().repeats == 1);
+    reassembler.accept(on_slot(void_marker(4, 7), 0, 3), sink);
+    CHECK(sink.cancelled.size() == 2);
+    CHECK(reassembler.stats().stale == 4);
     CHECK(sink.corrupt == 0);
 }
 
@@ -384,7 +459,7 @@ TEST_CASE("a fragment of a newer link epoch resets the reassembler and reports t
     CHECK(sink.cancelled[0].channel == 5);
 }
 
-TEST_CASE("a fragment of an older epoch is reported once, and one without an epoch is accepted") {
+TEST_CASE("a fragment of an older epoch is reported once per record") {
     Reassembler reassembler(reassembly_limits());
     Collector sink;
     reassembler.accept(with_epoch(fragment(1, 0, 0, 4, 4), 5), sink);
@@ -397,10 +472,67 @@ TEST_CASE("a fragment of an older epoch is reported once, and one without an epo
     CHECK(sink.cancelled.size() == 1);
     CHECK(reassembler.stats().stale_epoch == 2);
     CHECK(sink.done.size() == 1);
-    reassembler.accept(fragment(2, 0, 0, 4, 4), sink);
+    reassembler.accept(with_epoch(fragment(2, 0, 0, 4, 4), 5), sink);
     REQUIRE(sink.done.size() == 2);
     CHECK(sink.done[1].id == 2);
     CHECK(reassembler.epoch() == 5);
+}
+
+TEST_CASE("a fragment with no epoch is rejected like an older one, in any state of the receiver") {
+    Reassembler reassembler(reassembly_limits());
+    Collector sink;
+    reassembler.accept(with_epoch(fragment(1, 0, 0, 4, 4), 0), sink);
+    CHECK(sink.done.empty());
+    REQUIRE(sink.cancelled.size() == 1);
+    CHECK(sink.cancelled[0].reason == AbortReason::StaleEpoch);
+    reassembler.accept(with_epoch(fragment(1, 0, 0, 4, 4), 0), sink);
+    CHECK(sink.cancelled.size() == 1);
+    CHECK(reassembler.stats().stale_epoch == 2);
+    CHECK(reassembler.epoch() == 0);
+    reassembler.accept(fragment(1, 0, 0, 4, 4), sink);
+    CHECK(sink.done.size() == 1);
+    reassembler.accept(with_epoch(fragment(2, 0, 0, 4, 4), 0), sink);
+    CHECK(sink.done.size() == 1);
+    CHECK(sink.cancelled.size() == 2);
+    CHECK(reassembler.epoch() == 1);
+}
+
+TEST_CASE("a connection start adopts a lower epoch, so a clock stepped back never wedges the link") {
+    Reassembler reassembler(reassembly_limits());
+    Collector sink;
+    reassembler.accept(with_epoch(fragment(1, 0, 0, 4, 4), 100), sink);
+    reassembler.accept(with_epoch(fragment(2, 0, 0, 4, 8, 2), 100), sink);
+    reassembler.accept(with_epoch(fragment(1, 0, 0, 4, 4), 50), sink);
+    CHECK(reassembler.stats().stale_epoch == 1);
+    REQUIRE(sink.cancelled.size() == 1);
+    CHECK(sink.cancelled[0].reason == AbortReason::StaleEpoch);
+    reassembler.begin_link(50, sink);
+    CHECK(reassembler.epoch() == 50);
+    CHECK(reassembler.stats().epoch_resets == 1);
+    REQUIRE(sink.cancelled.size() == 2);
+    CHECK(sink.cancelled[1].reason == AbortReason::Epoch);
+    CHECK(sink.cancelled[1].channel == 2);
+    reassembler.accept(with_epoch(fragment(1, 0, 0, 4, 4), 50), sink);
+    reassembler.accept(with_epoch(fragment(2, 0, 0, 4, 4, 2), 50), sink);
+    CHECK(sink.done.size() == 3);
+    CHECK(sink.corrupt == 0);
+}
+
+TEST_CASE("a connection start with the epoch already held keeps the open records, and zero changes nothing") {
+    Reassembler reassembler(reassembly_limits());
+    Collector sink;
+    reassembler.begin_link(7, sink);
+    CHECK(reassembler.epoch() == 7);
+    CHECK(reassembler.stats().epoch_resets == 0);
+    reassembler.accept(with_epoch(fragment(1, 0, 0, 4, 8), 7), sink);
+    reassembler.begin_link(7, sink);
+    reassembler.begin_link(0, sink);
+    CHECK(reassembler.epoch() == 7);
+    CHECK(sink.cancelled.empty());
+    reassembler.accept(with_epoch(fragment(1, 1, 4, 4, 8), 7), sink);
+    REQUIRE(sink.done.size() == 1);
+    CHECK(reassembler.stats().epoch_resets == 0);
+    CHECK(sink.corrupt == 0);
 }
 
 TEST_CASE("held bytes count what a piece really costs and its storage is released with the record") {

@@ -59,7 +59,7 @@ LimitProblem check_limits(const QueueLimits& q) {
     const DataLimits& d = q.data;
     if (d.records_per_link == 0 || d.records_per_channel == 0 || d.records_per_channel > d.records_per_link ||
         d.records_per_link > d.records_total || d.records_total > kMaxTotal || d.channels_per_kind == 0 ||
-        !pool_fits(d.records_total, d.records_per_link, links, 1))
+        d.channels_per_kind > kMaxChannelSlots / 2 || !pool_fits(d.records_total, d.records_per_link, links, 1))
         return LimitProblem::DataRecords;
     if (d.bytes_per_channel < unit || d.bytes_per_channel > d.bytes_per_link || d.bytes_per_link > d.bytes_total ||
         d.bytes_total > kMaxTotal || !pool_fits(d.bytes_total, d.bytes_per_link, links, unit))

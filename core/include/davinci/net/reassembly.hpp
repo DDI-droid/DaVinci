@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -35,7 +34,7 @@ inline bool reassembly_covers(const ReassemblyLimits& limits, const QueueLimits&
     return limits.channels >= sender_channel_slots(queue);
 }
 
-enum class AbortReason : std::uint8_t { Gap, Replaced, Overrun, Voided, Orphan, Reset, Epoch, StaleEpoch, NoRoom };
+enum class AbortReason : std::uint8_t { Gap, Replaced, Overrun, Voided, Orphan, Reset, Epoch, StaleEpoch, NoRoom, StaleInstance };
 
 struct ReassemblyStats {
     std::uint64_t completed = 0;
@@ -48,26 +47,31 @@ struct ReassemblyStats {
     std::uint64_t voids = 0; // Void markers received.
     std::uint64_t refused = 0; // Fragments of a channel slot beyond the table.
     std::uint64_t epoch_resets = 0;
-    std::uint64_t stale_epoch = 0; // Fragments of an older link epoch.
+    std::uint64_t stale_epoch = 0; // Fragments of an older link epoch or with none.
 };
 
-// A sink sees chunks in order and once each, then completed or aborted.
+// A sink sees chunks in order and once each, tentative until the record completes or aborts.
 class ReassemblySink {
 public:
     virtual ~ReassemblySink() = default;
     virtual void chunk(const RecordFragment& fragment) = 0;
     // Pieces hold the payloads in order, or none when the record streamed.
     virtual void completed(const RecordFragment& last, std::span<const BufferHandle> pieces, bool streamed) = 0;
-    // Fires at most once per record id, when its partial record is voided or its start never arrived.
+    // Fires once per lost record, again if the record reopens and is lost again, within the report window.
     virtual void aborted(TrafficKind traffic, ChannelId channel, RecordId id, AbortReason reason) = 0;
 };
 
-// One per link, one entry per sender channel slot: each id delivered once, each void reported once.
+// One per link, one entry per sender channel slot: each id delivered once per lifetime, each loss reported once.
 class Reassembler {
 public:
+    // Reports kept at least, and twice the table size when that is more.
+    static constexpr std::size_t kMinReports = 64;
+
     explicit Reassembler(ReassemblyLimits limits);
 
     void accept(const RecordFragment& fragment, ReassemblySink& sink);
+    // At a connection start with the sender's announced epoch: a different one replaces ours whatever its order.
+    void begin_link(LinkEpoch epoch, ReassemblySink& sink);
     // Reports every open record as aborted and forgets everything, for a link the upper stack closed.
     void reset(ReassemblySink& sink);
 
@@ -75,18 +79,17 @@ public:
     std::uint64_t held_bytes() const { return held_bytes_; }
     std::size_t tracked_channels() const { return used_; }
     std::size_t piece_capacity() const;
+    std::size_t report_window() const { return window_; }
     LinkEpoch epoch() const { return epoch_; }
     static constexpr std::uint64_t piece_overhead() { return kPieceOverhead; }
 
 private:
     // A piece's Buffer, its control block and two vector slots.
     static constexpr std::uint64_t kPieceOverhead = sizeof(Buffer) + 2 * sizeof(BufferHandle) + 2 * sizeof(void*);
-    static constexpr std::size_t kReports = 64;
 
     // One open record per slot, with a slot's records arriving in id order within an instance.
     struct Entry {
         TrafficKind traffic = TrafficKind::State;
-        ChannelId channel = 0;
         ChannelId record_channel = 0; // The open record's own channel, for reports.
         ChannelInstance instance = 0;
         bool open = false;
@@ -95,6 +98,7 @@ private:
         RecordId done = 0; // Highest id delivered or voided.
         RecordId high = 0; // Highest id opened or voided, so an older id never opens.
         RecordId id = 0;
+        std::uint64_t opening = 0; // Serial of the latest opening of id, so a report made before it no longer counts.
         TransferAttempt attempt = 0;
         std::uint64_t offset = 0; // Contiguous bytes held or streamed from zero.
         std::uint64_t size = 0;
@@ -105,12 +109,15 @@ private:
     struct Reported {
         LinkEpoch epoch = 0;
         RecordId id = 0;
+        std::uint64_t at = 0; // Openings counted when the report was made.
     };
 
     void initialize();
     void clear(ReassemblySink& sink, AbortReason reason);
-    bool reported(LinkEpoch epoch, RecordId id) const;
-    void report(ReassemblySink& sink, TrafficKind traffic, ChannelId channel, RecordId id, AbortReason reason, LinkEpoch epoch);
+    void start_epoch(LinkEpoch epoch, ReassemblySink& sink);
+    Reported* find_report(LinkEpoch epoch, RecordId id);
+    void report(ReassemblySink& sink, TrafficKind traffic, ChannelId channel, RecordId id, AbortReason reason, LinkEpoch epoch,
+                std::uint64_t opening);
     void begin_instance(Entry& entry, const RecordFragment& fragment, ReassemblySink& sink);
     void process(Entry& entry, const RecordFragment& fragment, ReassemblySink& sink);
     void void_record(Entry& entry, const RecordFragment& fragment, ReassemblySink& sink);
@@ -122,10 +129,12 @@ private:
     void abort_record(Entry& entry, AbortReason reason, ReassemblySink& sink);
 
     ReassemblyLimits limits_;
+    std::size_t window_;
     std::vector<Entry> entries_;
     Entry events_;
-    std::array<Reported, kReports> reports_{};
+    std::vector<Reported> reports_;
     std::size_t reports_next_ = 0;
+    std::uint64_t openings_ = 0;
     std::size_t used_ = 0;
     std::uint64_t held_bytes_ = 0;
     LinkEpoch epoch_ = 0;
