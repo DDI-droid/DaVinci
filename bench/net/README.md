@@ -5,7 +5,7 @@ This benchmark is deliberately invoked by `.github/workflows/network-bench.yml` 
 ## What it compares
 
 - Plain UDP echo is a lower-bound transport reference. It has no encryption, reliable delivery, ordered stream, congestion control, or connection setup; it is not a production candidate.
-- MsQuic, LSQUIC, and Picoquic servers use their implementations of the QUIC Performance Test Protocol (`draft-banks-quic-performance`). The same MsQuic `secnetperf` client drives each server so the server library is the variable under test. MsQuic is also run as its own server/client pair. The MsQuic Linux datapath probes `UDP_SEGMENT`/`UDP_GRO`; the LSQUIC server enables its `sendmmsg`/`recvmmsg` switches. These are different batching mechanisms, not a controlled offload-on/off comparison.
+- MsQuic, LSQUIC, and Picoquic servers use their implementations of the QUIC Performance Test Protocol (`draft-banks-quic-performance`). The same MsQuic `secnetperf` client drives each server so the server library is the variable under test. MsQuic is also run as its own server/client pair. CUBIC is selected at both endpoints to control congestion control. The MsQuic Linux datapath probes `UDP_SEGMENT`/`UDP_GRO`; the LSQUIC server enables its `sendmmsg`/`recvmmsg` switches. These are different batching mechanisms, not a controlled offload-on/off comparison.
 - ngtcp2 and quiche are surveyed in R11 but are not in this first common-protocol matrix: the pinned releases do not ship a compatible `perf` server executable. Adding them requires a reviewed adapter using the same workload, not substituting an unrelated HTTP/3 file-transfer test.
 
 ## Workloads and impairments
@@ -21,7 +21,7 @@ This benchmark is deliberately invoked by `.github/workflows/network-bench.yml` 
 ## Limitations
 
 - `secnetperf` reports p50/p99 request/response latency. `half_p99_rtt_estimate_oneway_us` is only a rough symmetric-path estimate; it is not a measured one-way p99. The UDP probe provides measured one-way calibration but is not QUIC.
-- Different TLS backends and sample-server event loops remain part of each candidate result. The shared client removes client-library variation but does not make server implementations identical.
+- Different TLS backends and sample-server event loops remain part of each candidate result. The shared client and CUBIC setting reduce two sources of variation but do not make server implementations identical; this is a server-stack comparison, not a QUIC-core-only benchmark.
 - Loopback can exercise Linux software `UDP_SEGMENT`/`UDP_GRO` code paths when available, but it does not measure hardware NIC offload gains. It also does not exercise Wi-Fi, routers, kernel bypass, or Internet route selection, and cannot establish half-world latency.
 - This matrix does not yet measure DaVinci's input-event merge policy. It tests transport behavior and exposes bandwidth/queue constraints; input policy remains a separate design question.
 - The runner is noisy. Compare repeated medians and confidence spread, not a single lowest number. Raw logs and the exact library revisions are retained in the artifact.

@@ -96,7 +96,8 @@ def configure_netem(scenario: dict[str, Any], log_path: pathlib.Path) -> None:
         log_path.write_text("No root netem qdisc for the clean 0-ms case.\n", encoding="utf-8")
         return
 
-    command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "delay", f"{delay_ms:g}ms"]
+    delay = "1us" if delay_ms == 0 and jitter_ms else f"{delay_ms:g}ms"
+    command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "delay", delay]
     if jitter_ms:
         command.extend([f"{jitter_ms:g}ms", "distribution", "normal"])
     if loss_percent:
@@ -112,33 +113,44 @@ def configure_netem(scenario: dict[str, Any], log_path: pathlib.Path) -> None:
         raise RuntimeError(f"tc netem setup failed: {completed.stderr.strip()}")
 
 
-def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[str, list[str]]:
+def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[str, tuple[list[str], int]]:
+    lsquic_port = 12345
     return {
-        "msquic": [args.msquic, "-bind:127.0.0.1", "-port:4433", "-exec:lowlat"],
-        "picoquic": [
-            args.picoquic,
-            "-p",
-            str(QUIC_PORT),
-            "-a",
-            "perf",
-            "-c",
-            str(args.certificate),
-            "-k",
-            str(args.private_key),
-            "-F",
-            str(output_dir / "picoquic-server.csv"),
-        ],
-        "lsquic": [
-            args.lsquic,
-            "-s",
-            f"127.0.0.1:{QUIC_PORT}",
-            "-c",
-            f"localhost,{args.certificate},{args.private_key}",
-            "-g",
-            "-j",
-            "-L",
-            "error",
-        ],
+        "msquic": ([args.msquic, f"-port:{QUIC_PORT}", "-exec:lowlat", "-cc:cubic"], QUIC_PORT),
+        "picoquic": (
+            [
+                args.picoquic,
+                "-p",
+                str(QUIC_PORT),
+                "-a",
+                "perf",
+                "-G",
+                "cubic",
+                "-c",
+                str(args.certificate),
+                "-k",
+                str(args.private_key),
+                "-F",
+                str(output_dir / "picoquic-server.csv"),
+            ],
+            QUIC_PORT,
+        ),
+        "lsquic": (
+            [
+                args.lsquic,
+                "-s",
+                f"127.0.0.1:{lsquic_port}",
+                "-c",
+                f"localhost,{args.certificate},{args.private_key}",
+                "-g",
+                "-j",
+                "-A",
+                "1",
+                "-L",
+                "error",
+            ],
+            lsquic_port,
+        ),
     }
 
 
@@ -166,6 +178,10 @@ def start_server(command: list[str], log_path: pathlib.Path) -> tuple[subprocess
     if process.poll() is not None:
         log_file.close()
         raise RuntimeError(f"server exited with status {process.returncode}; see {log_path}")
+    sockets = subprocess.run(["ss", "-H", "-lunp"], text=True, capture_output=True, check=False)
+    log_path.with_name(log_path.stem + "-sockets.log").write_text(
+        sockets.stdout + sockets.stderr, encoding="utf-8"
+    )
     return process, log_file
 
 
@@ -231,18 +247,24 @@ def run_client(
             completed.stdout,
             re.IGNORECASE,
         )
-        if not matches:
-            record["error"] = f"could not parse upload/download throughput for {label}"
-            return record
-        record["directions"] = [
-            {
-                "direction": direction.lower(),
-                "bytes": int(byte_count.replace(",", "")),
-                "kilobits_per_second": float(kbps),
-                "duration_ms": float(duration_ms),
-            }
-            for direction, byte_count, kbps, duration_ms in matches
-        ]
+        if matches:
+            record["directions"] = [
+                {
+                    "direction": direction.lower(),
+                    "bytes": int(byte_count.replace(",", "")),
+                    "kilobits_per_second": float(kbps),
+                    "duration_ms": float(duration_ms),
+                }
+                for direction, byte_count, kbps, duration_ms in matches
+            ]
+        else:
+            picoquic_download = re.search(r"Result:\s*Download\s+([\d.]+)\s+kbps", completed.stdout, re.IGNORECASE)
+            if not picoquic_download:
+                record["error"] = f"could not parse upload/download throughput for {label}"
+                return record
+            record["directions"] = [
+                {"direction": "download", "kilobits_per_second": float(picoquic_download.group(1))}
+            ]
     return record
 
 
@@ -254,9 +276,9 @@ def run_udp(
     repetition: int,
 ) -> dict[str, Any]:
     server_log = output_dir / f"udp-server-{mode}-{repetition}.log"
+    server, server_file = start_server([str(executable), "server", "--port", str(UDP_PORT)], server_log)
     child_cpu_before = child_cpu_ns()
     udp_before = udp_out_datagrams()
-    server, server_file = start_server([str(executable), "server", "--port", str(UDP_PORT)], server_log)
     try:
         rate = 50 if mode == "latency" else 1
         size = 48 if mode == "latency" else 1200
@@ -479,13 +501,7 @@ def main() -> int:
     failures: list[str] = []
     results_path = args.output / "results.jsonl"
     server_templates = server_commands(args, args.output)
-    client = [
-        str(args.msquic),
-        "-target:localhost",
-        "-ip:4",
-        f"-port:{QUIC_PORT}",
-        "-threads:1",
-    ]
+    client = [str(args.msquic), "-target:localhost", "-ip:4", "-threads:1", "-cc:cubic"]
 
     with results_path.open("w", encoding="utf-8") as results_file:
         for scenario_index, scenario in enumerate(scenarios()):
@@ -523,7 +539,7 @@ def main() -> int:
                         results_file.write(json.dumps({"scenario": scenario, "workload": mode, "error": message}) + "\n")
                         results_file.flush()
 
-                for implementation, command in server_templates.items():
+                for implementation, (command, server_port) in server_templates.items():
                     for workload, quic_args, parse_kind in (
                         (
                             "latency",
@@ -545,11 +561,12 @@ def main() -> int:
                         if implementation == "picoquic":
                             file_log = server_command.index("-F") + 1
                             server_command[file_log] = str(scenario_dir / f"{label}-server.csv")
+                        client_command = client + [f"-port:{server_port}"] + quic_args
                         try:
                             configure_netem(scenario, netem_log)
+                            server, server_file = start_server(server_command, server_log)
                             child_cpu_before = child_cpu_ns()
                             udp_before = udp_out_datagrams()
-                            server, server_file = start_server(server_command, server_log)
                         except Exception as error:
                             message = f"{label} server setup failed: {error}"
                             failures.append(message)
@@ -557,7 +574,7 @@ def main() -> int:
                             results_file.flush()
                             continue
                         try:
-                            record = run_client(client + quic_args, label, log_path, parse_kind)
+                            record = run_client(client_command, label, log_path, parse_kind)
                         except Exception as error:
                             message = f"{label} failed: {error}"
                             failures.append(message)
