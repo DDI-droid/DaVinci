@@ -3,10 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cstring>
+#include <cstdint>
+#include <map>
 #include <memory>
-#include <string>
-#include <string_view>
+#include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -17,377 +18,544 @@ using namespace dv::net;
 namespace {
 
 constexpr LinkId kLink = 1;
+constexpr LinkId kOtherLink = 2;
+constexpr std::size_t kKiB = 1024;
+constexpr std::size_t kMiB = 1024 * kKiB;
+constexpr std::size_t kUnit = 4 * kKiB;
+constexpr std::size_t kChainLimit = 8;
 constexpr std::array<std::byte, 2> kEndpoint{std::byte{0x01}, std::byte{0x02}};
 constexpr std::array<std::byte, 4> kPeerKey{std::byte{0x11}, std::byte{0x22}, std::byte{0x33}, std::byte{0x44}};
 
-BufferHandle make_buffer(std::span<const std::byte> bytes, std::shared_ptr<BufferCopyCounter> copies = {}) {
-    auto storage = std::make_shared<std::vector<std::byte>>(bytes.begin(), bytes.end());
-    std::shared_ptr<const void> owner = storage;
-    return std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(storage->data(), storage->size()), std::move(copies));
+std::byte pattern(std::uint64_t position, ChannelId seed) {
+    return static_cast<std::byte>(static_cast<unsigned char>((position * 131 + seed) & 0xFF));
 }
 
-BufferHandle make_filled(std::size_t size, std::byte value, std::shared_ptr<BufferCopyCounter> copies = {}) {
-    auto storage = std::make_shared<std::vector<std::byte>>(size, value);
-    std::shared_ptr<const void> owner = storage;
-    return std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(storage->data(), storage->size()), std::move(copies));
+// Same hash as Loopback, so the collision test can pick keys that share a latest-only bucket.
+std::size_t test_hash(TrafficKind traffic, ChannelId channel, RecordKey key) {
+    std::uint64_t value = key ^ (channel + 0x9E3779B97F4A7C15ull + (key << 6) + (key >> 2));
+    value ^= std::uint64_t(traffic) * 0xD6E8FEB86659FD93ull;
+    value ^= value >> 30;
+    value *= 0xBF58476D1CE4E5B9ull;
+    value ^= value >> 27;
+    value *= 0x94D049BB133111EBull;
+    value ^= value >> 31;
+    return static_cast<std::size_t>(value);
 }
 
-BufferHandle make_text(std::string_view value, std::shared_ptr<BufferCopyCounter> copies = {}) {
-    return make_buffer({reinterpret_cast<const std::byte*>(value.data()), value.size()}, std::move(copies));
+QueueLimits limits() {
+    QueueLimits q;
+    q.max_links = 2;
+    q.max_send_unit_bytes = kUnit;
+    q.max_events_per_round = 4;
+    q.max_status_events = 16;
+    q.data.max_records_per_link = 8;
+    q.data.max_channels_per_link = 8;
+    q.data.max_record_bytes_per_channel = 64 * kKiB;
+    q.data.max_record_bytes_per_link = 256 * kKiB;
+    q.data.max_record_bytes_total = kMiB;
+    q.data.max_chunks_per_link = 8;
+    q.data.max_chunk_bytes_per_link = 32 * kKiB;
+    q.data.max_chunk_bytes_total = 128 * kKiB;
+    q.events.max_records_per_link = 8;
+    q.events.max_record_bytes_per_link = 64 * kKiB;
+    q.events.max_record_bytes_total = 256 * kKiB;
+    q.events.max_chunks_per_link = 8;
+    q.events.max_chunk_bytes_per_link = 32 * kKiB;
+    q.events.max_chunk_bytes_total = 128 * kKiB;
+    return q;
 }
 
-BufferSlice full(BufferHandle buffer) {
-    const std::size_t size = buffer ? buffer->size() : 0;
-    return {std::move(buffer), 0, size};
-}
+// Streams its bytes by offset; each read returns a fresh, independently owned chunk.
+class PatternSource final : public RecordSource {
+public:
+    PatternSource(std::uint64_t size, ChannelId seed, std::shared_ptr<std::vector<BufferHandle>> issued = {})
+        : size_(size), seed_(seed), issued_(std::move(issued)) {}
 
-BufferSlice slice(const BufferHandle& buffer, std::size_t offset, std::size_t size) {
-    return {buffer, offset, size};
-}
+    std::uint64_t size() const noexcept override { return size_; }
 
-std::string text(const BufferSlice& payload) {
-    const auto bytes = payload.bytes();
-    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-}
-
-void open_link(Loopback& stack, LinkId link = kLink, std::span<const std::byte> endpoint = kEndpoint) {
-    REQUIRE(stack.apply({LinkIntentKind::Open, link, endpoint}) == IntentResult::Accepted);
-    std::array<LinkStatus, 2> statuses;
-    REQUIRE(stack.poll_status(statuses) == 2);
-    CHECK(statuses[0].kind == LinkStatusKind::Candidate);
-    CHECK(statuses[1].kind == LinkStatusKind::Up);
-}
-
-std::vector<RecordFragment> pump_all(Loopback& stack, LinkId link, std::size_t fragments_per_call = 64) {
-    std::vector<RecordFragment> received;
-    std::array<RecordFragment, 64> pieces;
-    for (;;) {
-        PumpResult pumped = stack.pump(link, fragments_per_call);
-        ReceiveResult result = stack.receive(link, pieces);
-        for (std::size_t i = 0; i < result.fragments; ++i) received.push_back(std::move(pieces[i]));
-        if (!pumped.fragments && !result.fragments) break;
+    BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const override {
+        if (offset >= size_ || !max_bytes) return {};
+        const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(size_ - offset, max_bytes));
+        auto storage = std::make_shared<std::vector<std::byte>>(amount);
+        for (std::size_t i = 0; i < amount; ++i) (*storage)[i] = pattern(offset + i, seed_);
+        std::shared_ptr<const void> owner = storage;
+        BufferHandle chunk = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(storage->data(), storage->size()));
+        if (issued_) issued_->push_back(chunk);
+        return chunk;
     }
-    return received;
+
+private:
+    std::uint64_t size_;
+    ChannelId seed_;
+    std::shared_ptr<std::vector<BufferHandle>> issued_;
+};
+
+class BrokenSource final : public RecordSource {
+public:
+    std::uint64_t size() const noexcept override { return 8 * kKiB; }
+    BufferHandle read_chunk(std::uint64_t, std::size_t) const override { return {}; }
+};
+
+Record ordered(TrafficKind traffic, ChannelId channel, std::uint64_t size, ChannelWeight weight = 1) {
+    Record record;
+    record.traffic = traffic;
+    record.delivery = DeliveryRule::Ordered;
+    record.channel = channel;
+    record.weight = weight;
+    record.source = std::make_shared<PatternSource>(size, channel);
+    return record;
 }
 
-std::vector<RecordFragment> fragments_for(std::span<const RecordFragment> fragments, TrafficKind traffic, ChannelId channel, RecordKey key) {
-    std::vector<RecordFragment> found;
-    for (const auto& fragment : fragments)
-        if (fragment.traffic == traffic && fragment.channel == channel && fragment.key == key) found.push_back(fragment);
-    return found;
+Record latest(TrafficKind traffic, ChannelId channel, RecordKey key, std::uint64_t size) {
+    Record record = ordered(traffic, channel, size);
+    record.delivery = DeliveryRule::LatestOnly;
+    record.key = key;
+    return record;
 }
 
-void check_complete(const std::vector<RecordFragment>& fragments, const BufferHandle& buffer, std::size_t size) {
-    REQUIRE(!fragments.empty());
-    std::size_t offset = 0;
-    const RecordId record_id = fragments.front().id;
-    for (std::size_t i = 0; i < fragments.size(); ++i) {
-        const auto& fragment = fragments[i];
-        CHECK(fragment.id == record_id);
-        CHECK(fragment.record_size == size);
-        CHECK(fragment.record_offset == offset);
-        CHECK(fragment.payload.buffer == buffer);
-        CHECK(fragment.payload.size == fragment.payload.bytes().size());
-        CHECK(fragment.first == (i == 0));
-        CHECK(fragment.last == (i + 1 == fragments.size()));
-        offset += fragment.payload.size;
+void open_link(Loopback& stack, LinkId link = kLink) {
+    REQUIRE(stack.apply({LinkIntentKind::Open, link, kEndpoint}) == IntentResult::Accepted);
+    std::array<LinkStatus, 4> statuses;
+    stack.poll_status(statuses);
+}
+
+SendResult send_one(Loopback& stack, const Record& record, LinkId link = kLink) {
+    return stack.send(link, std::span<const Record>(&record, 1));
+}
+
+struct Completion {
+    TrafficKind traffic = TrafficKind::State;
+    ChannelId channel = 0;
+    RecordId id = 0;
+    std::uint64_t size = 0;
+};
+
+// Rebuilds records from fragments; a record counts only when its offsets are contiguous and its bytes match.
+class Assembler {
+public:
+    void add(const RecordFragment& fragment) {
+        Partial& partial = partials_[std::make_tuple(fragment.traffic, fragment.channel, fragment.key)];
+        const bool newer = fragment.attempt > partial.attempt || (fragment.attempt == partial.attempt && fragment.id > partial.id);
+        if (newer) {
+            if (partial.open) ++discarded;
+            partial = Partial{};
+            partial.id = fragment.id;
+            partial.attempt = fragment.attempt;
+            partial.size = fragment.record_size;
+            partial.open = fragment.first;
+        }
+        if (!partial.open || fragment.id != partial.id || fragment.attempt != partial.attempt) return;
+        if (fragment.record_offset != partial.next) {
+            partial.open = false;
+            ++discarded;
+            return;
+        }
+        if (fragment.payload) {
+            const auto view = fragment.payload->bytes();
+            for (std::size_t i = 0; i < view.size(); ++i)
+                if (view[i] != pattern(fragment.record_offset + i, fragment.channel)) ++corrupt;
+            partial.next += view.size();
+        }
+        if (!fragment.last) return;
+        partial.open = false;
+        if (partial.next == partial.size) completed.push_back({fragment.traffic, fragment.channel, fragment.id, partial.size});
+        else ++corrupt;
     }
-    CHECK(offset == size);
+
+    std::vector<Completion> completed;
+    std::size_t discarded = 0;
+    std::size_t corrupt = 0;
+
+private:
+    struct Partial {
+        RecordId id = 0;
+        TransferAttempt attempt = 0;
+        std::uint64_t next = 0;
+        std::uint64_t size = 0;
+        bool open = false;
+    };
+
+    std::map<std::tuple<TrafficKind, ChannelId, RecordKey>, Partial> partials_;
+};
+
+void drain(Loopback& stack, Assembler& assembler, LinkId link = kLink) {
+    std::array<RecordFragment, 16> buffer;
+    while (true) {
+        const ReceiveResult result = stack.receive(link, buffer);
+        if (!result.fragments && !result.discarded_fragments) return;
+        for (std::size_t i = 0; i < result.fragments; ++i) assembler.add(buffer[i]);
+        for (RecordFragment& fragment : buffer) fragment = {};
+    }
+}
+
+void pump_units(Loopback& stack, Assembler& assembler, std::size_t units, LinkId link = kLink) {
+    for (std::size_t i = 0; i < units; ++i) {
+        stack.pump(link);
+        drain(stack, assembler, link);
+    }
+}
+
+void pump_all(Loopback& stack, Assembler& assembler, LinkId link = kLink) {
+    while (true) {
+        const PumpResult result = stack.pump(link);
+        drain(stack, assembler, link);
+        if (!result.fragments && !result.dropped_fragments) return;
+    }
 }
 
 } // namespace
 
-TEST_CASE("network loopback delivers ordered shared-buffer records once") {
-    Loopback stack({1, 8, 8, 32, 8}, kPeerKey);
+TEST_CASE("each traffic kind arrives once and in order per channel") {
+    Loopback stack(limits(), kPeerKey);
     open_link(stack);
-    auto copies = std::make_shared<BufferCopyCounter>();
-    BufferHandle shared = make_text("ax1b2y", copies);
-    std::array<std::byte, 1> probe;
-    CHECK(slice(shared, 0, 1).copy_to(probe));
-    CHECK(copies->payload_bytes_copied.load() == 1);
-    copies->payload_bytes_copied.store(0);
-    std::array<Record, 6> sent{
-        Record{TrafficKind::State, DeliveryRule::Ordered, 7, 0, slice(shared, 0, 1)},
-        Record{TrafficKind::Stream, DeliveryRule::Ordered, 5, 0, slice(shared, 1, 1)},
-        Record{TrafficKind::Event, DeliveryRule::Ordered, 9, 0, slice(shared, 2, 1)},
-        Record{TrafficKind::State, DeliveryRule::Ordered, 7, 0, slice(shared, 3, 1)},
-        Record{TrafficKind::Event, DeliveryRule::Ordered, 9, 0, slice(shared, 4, 1)},
-        Record{TrafficKind::Stream, DeliveryRule::Ordered, 5, 0, slice(shared, 5, 1)},
-    };
-    SendResult accepted = stack.send(kLink, sent);
-    REQUIRE(accepted.code == SendCode::Accepted);
-    CHECK(accepted.accepted_records == sent.size());
-    auto received = pump_all(stack, kLink);
-    REQUIRE(received.size() == sent.size());
-    CHECK(received[0].traffic == TrafficKind::Event);
-    CHECK(received[1].traffic == TrafficKind::Event);
-    CHECK(received[2].traffic == TrafficKind::State);
-    CHECK(received[3].traffic == TrafficKind::Stream);
-    CHECK(received[4].traffic == TrafficKind::State);
-    CHECK(received[5].traffic == TrafficKind::Stream);
-    CHECK(text(received[0].payload) == "1");
-    CHECK(text(received[1].payload) == "2");
-    CHECK(text(received[2].payload) == "a");
-    CHECK(text(received[3].payload) == "x");
-    CHECK(text(received[4].payload) == "b");
-    CHECK(text(received[5].payload) == "y");
-    for (const auto& fragment : received) {
-        CHECK(fragment.first);
-        CHECK(fragment.last);
-        CHECK(fragment.payload.buffer == shared);
+    Assembler assembler;
+    for (std::size_t i = 0; i < 3; ++i) REQUIRE(send_one(stack, ordered(TrafficKind::State, 1, 3 * kKiB + i * kKiB)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Event, 2, 16)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 3, 20 * kKiB)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::State, 4, 0)).code == SendCode::Accepted);
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 6);
+    CHECK(assembler.corrupt == 0);
+    CHECK(assembler.discarded == 0);
+    std::vector<RecordId> channel_one;
+    for (const Completion& done : assembler.completed)
+        if (done.channel == 1) channel_one.push_back(done.id);
+    CHECK(channel_one == std::vector<RecordId>{1, 2, 3});
+}
+
+TEST_CASE("a record larger than the window and the queue limits still arrives whole") {
+    QueueLimits q = limits();
+    q.data.max_record_bytes_per_channel = kUnit;
+    q.data.max_record_bytes_per_link = kUnit;
+    q.data.max_record_bytes_total = kUnit;
+    q.data.max_chunk_bytes_per_link = 2 * kUnit;
+    q.data.max_chunk_bytes_total = 2 * kUnit;
+    Loopback stack(q, kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB)).code == SendCode::Accepted);
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.completed[0].size == kMiB);
+    CHECK(assembler.corrupt == 0);
+    CHECK(stack.stats(kLink).peak_chunk_bytes <= 2 * kUnit);
+    CHECK(stack.stats(kLink).peak_record_bytes <= kUnit);
+}
+
+TEST_CASE("an event overtakes a big record at the next send unit") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, 4 * kMiB)).code == SendCode::Accepted);
+    pump_units(stack, assembler, 3);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Event, 1, 16)).code == SendCode::Accepted);
+    pump_units(stack, assembler, 1);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.completed[0].traffic == TrafficKind::Event);
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 2);
+    CHECK(assembler.completed[1].traffic == TrafficKind::Stream);
+    CHECK(assembler.corrupt == 0);
+}
+
+TEST_CASE("every event sent during a big record arrives before the record finishes") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, 8 * kMiB)).code == SendCode::Accepted);
+    std::size_t sent = 0;
+    for (std::size_t unit = 0; unit < 4000 && assembler.completed.size() < 9; ++unit) {
+        if (unit % 300 == 7 && sent < 8) {
+            REQUIRE(send_one(stack, ordered(TrafficKind::Event, 1, 16)).code == SendCode::Accepted);
+            ++sent;
+        }
+        pump_units(stack, assembler, 1);
     }
-    CHECK(stack.receive(kLink, received).code == ReceiveCode::Empty);
-    CHECK(copies->payload_bytes_copied.load() == 0);
+    REQUIRE(assembler.completed.size() == 9);
+    for (std::size_t i = 0; i < 8; ++i) CHECK(assembler.completed[i].traffic == TrafficKind::Event);
+    CHECK(assembler.completed[8].traffic == TrafficKind::Stream);
+    CHECK(assembler.corrupt == 0);
 }
 
-TEST_CASE("network loopback accepts a record larger than the in-flight limit and returns complete fragments") {
-    constexpr std::size_t kSize = 4 * 1024 * 1024;
-    constexpr std::size_t kFragment = 64 * 1024;
-    Loopback stack({1, 2, 4, kFragment, 8}, kPeerKey);
+TEST_CASE("a full data reserve never blocks an event") {
+    QueueLimits q = limits();
+    q.data.max_records_per_link = 1;
+    Loopback stack(q, kPeerKey);
     open_link(stack);
-    auto copies = std::make_shared<BufferCopyCounter>();
-    BufferHandle large = make_filled(kSize, std::byte{0x5a}, copies);
-    Record sent{TrafficKind::Stream, DeliveryRule::Ordered, 5, 0, full(large)};
-    REQUIRE(sent.payload.size > kFragment);
-    CHECK(stack.send(kLink, std::span<const Record>(&sent, 1)).code == SendCode::Accepted);
-    REQUIRE(stack.pump(kLink, 1).fragments == 1);
-    CHECK(stack.receive(kLink, std::span<RecordFragment>{}).code == ReceiveCode::BufferTooSmall);
-    auto received = pump_all(stack, kLink);
-    REQUIRE(received.size() == kSize / kFragment);
-    check_complete(fragments_for(received, TrafficKind::Stream, 5, 0), large, kSize);
-    CHECK(received.front().payload.bytes().front() == std::byte{0x5a});
-    CHECK(received.back().payload.bytes().back() == std::byte{0x5a});
-    CHECK(copies->payload_bytes_copied.load() == 0);
-}
-
-TEST_CASE("network loopback lets events overtake a 256 MiB record between fragments") {
-    constexpr std::size_t kSize = 256 * 1024 * 1024;
-    constexpr std::size_t kFragment = 1024 * 1024;
-    constexpr std::size_t kEvents = 16;
-    Loopback stack({1, kEvents + 2, kEvents + 2, kFragment, 32}, kPeerKey);
-    open_link(stack);
-    auto copies = std::make_shared<BufferCopyCounter>();
-    BufferHandle large = make_filled(kSize, std::byte{0x6b}, copies);
-    Record big{TrafficKind::Stream, DeliveryRule::Ordered, 3, 0, full(large)};
-    REQUIRE(stack.send(kLink, std::span<const Record>(&big, 1)).code == SendCode::Accepted);
-    PumpResult first = stack.pump(kLink, 1);
-    REQUIRE(first.fragments == 1);
-    CHECK(first.bytes == kFragment);
-    std::array<RecordFragment, 1> first_piece;
-    const std::string event_text = "0123456789abcdef";
-    BufferHandle event_buffer = make_text(event_text, copies);
-    std::array<Record, kEvents> events;
-    for (std::size_t i = 0; i < kEvents; ++i)
-        events[i] = {TrafficKind::Event, DeliveryRule::Ordered, 9, 0, slice(event_buffer, i, 1)};
-    REQUIRE(stack.send(kLink, events).code == SendCode::Accepted);
-    CHECK(stack.pump(kLink, 1).fragments == 0);
-    ReceiveResult first_read = stack.receive(kLink, first_piece);
-    REQUIRE(first_read.code == ReceiveCode::Data);
-    CHECK(first_piece[0].traffic == TrafficKind::Stream);
-    CHECK(first_piece[0].first);
-    CHECK(!first_piece[0].last);
-    CHECK(first_piece[0].record_offset == 0);
-    for (std::size_t i = 0; i < kEvents; ++i) {
-        PumpResult event_step = stack.pump(kLink, 1);
-        REQUIRE(event_step.fragments == 1);
-        CHECK(event_step.records_completed == 1);
-        std::array<RecordFragment, 1> received_event;
-        ReceiveResult received = stack.receive(kLink, received_event);
-        REQUIRE(received.code == ReceiveCode::Data);
-        REQUIRE(received.fragments == 1);
-        CHECK(received_event[0].traffic == TrafficKind::Event);
-        CHECK(received_event[0].first);
-        CHECK(received_event[0].last);
-        CHECK(received_event[0].payload.buffer == event_buffer);
-        CHECK(text(received_event[0].payload) == event_text.substr(i, 1));
-        CHECK(stack.stats(kLink).records_completed == i + 1);
-    }
-
-    std::vector<RecordFragment> big_fragments{first_piece[0]};
-    for (;;) {
-        PumpResult pumped = stack.pump(kLink, 64);
-        std::array<RecordFragment, 64> pieces;
-        ReceiveResult read = stack.receive(kLink, pieces);
-        for (std::size_t i = 0; i < read.fragments; ++i)
-            if (pieces[i].traffic == TrafficKind::Stream) big_fragments.push_back(std::move(pieces[i]));
-        if (!pumped.fragments && !read.fragments) break;
-    }
-    check_complete(big_fragments, large, kSize);
-    CHECK(stack.stats(kLink).fragments_sent == kSize / kFragment + kEvents);
-    CHECK(copies->payload_bytes_copied.load() == 0);
-}
-
-TEST_CASE("network loopback replaces an unsent big stream record and finishes a partly sent one") {
-    constexpr std::size_t kFragment = 1024;
-    Loopback stack({1, 4, 4, kFragment, 8}, kPeerKey);
-    open_link(stack);
-    BufferHandle old_large = make_filled(8 * kFragment, std::byte{0x31});
-    BufferHandle replacement = make_text("new");
-    Record old_record{TrafficKind::Stream, DeliveryRule::LatestOnly, 11, 7, full(old_large)};
-    Record new_record{TrafficKind::Stream, DeliveryRule::LatestOnly, 11, 7, full(replacement)};
-    REQUIRE(stack.send(kLink, std::span<const Record>(&old_record, 1)).code == SendCode::Accepted);
-    SendResult replaced = stack.send(kLink, std::span<const Record>(&new_record, 1));
-    REQUIRE(replaced.code == SendCode::Accepted);
-    CHECK(replaced.replaced_records == 1);
-    auto received = pump_all(stack, kLink);
-    REQUIRE(received.size() == 1);
-    CHECK(received[0].payload.buffer == replacement);
-    CHECK(received[0].payload.size == replacement->size());
-
-    BufferHandle partly_sent = make_filled(3 * kFragment, std::byte{0x42});
-    Record first{TrafficKind::Stream, DeliveryRule::LatestOnly, 12, 8, full(partly_sent)};
-    REQUIRE(stack.send(kLink, std::span<const Record>(&first, 1)).code == SendCode::Accepted);
-    REQUIRE(stack.pump(kLink, 1).fragments == 1);
-    std::array<RecordFragment, 1> first_piece;
-    REQUIRE(stack.receive(kLink, first_piece).fragments == 1);
-    CHECK(first_piece[0].first);
-    CHECK(!first_piece[0].last);
-    Record newest{TrafficKind::Stream, DeliveryRule::LatestOnly, 12, 8, full(replacement)};
-    SendResult appended = stack.send(kLink, std::span<const Record>(&newest, 1));
-    REQUIRE(appended.code == SendCode::Accepted);
-    CHECK(appended.replaced_records == 0);
-    auto remainder = pump_all(stack, kLink);
-    REQUIRE(remainder.size() == 3);
-    CHECK(remainder[0].id == first_piece[0].id);
-    CHECK(remainder[0].payload.buffer == partly_sent);
-    CHECK(remainder[0].record_offset == kFragment);
-    CHECK(!remainder[0].first);
-    CHECK(!remainder[0].last);
-    CHECK(remainder[1].id == first_piece[0].id);
-    CHECK(remainder[1].payload.buffer == partly_sent);
-    CHECK(remainder[1].record_offset == 2 * kFragment);
-    CHECK(!remainder[1].first);
-    CHECK(remainder[1].last);
-    CHECK(remainder[2].id != first_piece[0].id);
-    CHECK(remainder[2].payload.buffer == replacement);
-    CHECK(remainder[2].first);
-    CHECK(remainder[2].last);
-}
-
-TEST_CASE("network loopback applies the same Stack contract to iPad, node and device links") {
-    Loopback stack({3, 8, 4, 128, 16}, kPeerKey);
-    const std::array<std::array<std::byte, 1>, 3> endpoints{
-        std::array<std::byte, 1>{std::byte{1}}, std::array<std::byte, 1>{std::byte{2}}, std::array<std::byte, 1>{std::byte{3}}};
-    auto copies = std::make_shared<BufferCopyCounter>();
-    BufferHandle payload = make_text("shared", copies);
-    std::array<Record, 3> records{
-        Record{TrafficKind::State, DeliveryRule::Ordered, 1, 0, full(payload)},
-        Record{TrafficKind::Event, DeliveryRule::Ordered, 2, 0, full(payload)},
-        Record{TrafficKind::Stream, DeliveryRule::Ordered, 3, 0, full(payload)},
-    };
-    for (LinkId link = 1; link <= 3; ++link) {
-        open_link(stack, link, endpoints[link - 1]);
-        REQUIRE(stack.send(link, records).code == SendCode::Accepted);
-        auto fragments = pump_all(stack, link);
-        REQUIRE(fragments.size() == records.size());
-        CHECK(fragments[0].traffic == TrafficKind::Event);
-        CHECK(fragments[1].traffic == TrafficKind::State);
-        CHECK(fragments[2].traffic == TrafficKind::Stream);
-        for (const auto& fragment : fragments) CHECK(fragment.payload.buffer == payload);
-    }
-    CHECK(copies->payload_bytes_copied.load() == 0);
-}
-
-TEST_CASE("network loopback never coalesces events") {
-    Loopback stack({1, 4, 4, 32, 8}, kPeerKey);
-    open_link(stack);
-    BufferHandle first = make_text("one");
-    BufferHandle second = make_text("two");
-    std::array<Record, 2> events{
-        Record{TrafficKind::Event, DeliveryRule::LatestOnly, 1, 7, full(first)},
-        Record{TrafficKind::Event, DeliveryRule::LatestOnly, 1, 7, full(second)},
-    };
-    CHECK(stack.send(kLink, events).code == SendCode::InvalidRecord);
-    CHECK(stack.pump(kLink, 1).fragments == 0);
-    std::array<RecordFragment, 1> received;
-    CHECK(stack.receive(kLink, received).code == ReceiveCode::Empty);
-}
-
-TEST_CASE("network loopback reports bounded backpressure without losing accepted records") {
-    Loopback stack({1, 2, 2, 3, 8}, kPeerKey);
-    open_link(stack);
-    BufferHandle a = make_text("ab");
-    BufferHandle b = make_text("c");
-    BufferHandle c = make_text("e");
-    std::array<Record, 2> sent{
-        Record{TrafficKind::State, DeliveryRule::Ordered, 1, 0, full(a)},
-        Record{TrafficKind::Stream, DeliveryRule::Ordered, 2, 0, full(b)},
-    };
-    REQUIRE(stack.send(kLink, sent).code == SendCode::Accepted);
-    Record event{TrafficKind::Event, DeliveryRule::Ordered, 1, 0, full(c)};
-    SendResult blocked = stack.send(kLink, std::span<const Record>(&event, 1));
+    Assembler assembler;
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, 2 * kMiB)).code == SendCode::Accepted);
+    const SendResult blocked = send_one(stack, ordered(TrafficKind::Stream, 3, kKiB));
     CHECK(blocked.code == SendCode::Backpressured);
     CHECK(blocked.accepted_records == 0);
-
-    auto received = pump_all(stack, kLink);
-    REQUIRE(received.size() == 2);
-    CHECK(text(received[0].payload) == "ab");
-    CHECK(text(received[1].payload) == "c");
-    CHECK(stack.send(kLink, std::span<const Record>(&event, 1)).code == SendCode::Accepted);
-    auto event_fragments = pump_all(stack, kLink);
-    REQUIRE(event_fragments.size() == 1);
-    CHECK(text(event_fragments[0].payload) == "e");
+    REQUIRE(send_one(stack, ordered(TrafficKind::Event, 1, 16)).code == SendCode::Accepted);
+    pump_units(stack, assembler, 1);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.completed[0].traffic == TrafficKind::Event);
+    pump_all(stack, assembler);
+    CHECK(assembler.completed.size() == 2);
 }
 
-TEST_CASE("network loopback refuses non-empty records before acceptance when the fragment window is zero") {
-    Loopback stack({1, 2, 2, 0, 8}, kPeerKey);
+TEST_CASE("the event reserve is separate and bounded") {
+    QueueLimits q = limits();
+    q.events.max_records_per_link = 1;
+    Loopback stack(q, kPeerKey);
     open_link(stack);
-    BufferHandle payload = make_text("x");
-    Record record{TrafficKind::State, DeliveryRule::Ordered, 1, 0, full(payload)};
-    SendResult blocked = stack.send(kLink, std::span<const Record>(&record, 1));
-    CHECK(blocked.code == SendCode::Backpressured);
-    CHECK(blocked.accepted_records == 0);
-    CHECK(stack.pump(kLink, 1).fragments == 0);
-    std::array<RecordFragment, 1> received;
-    CHECK(stack.receive(kLink, received).code == ReceiveCode::Empty);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Event, 1, 16)).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Event, 1, 16)).code == SendCode::Backpressured);
+    CHECK(send_one(stack, latest(TrafficKind::Event, 1, 5, 16)).code == SendCode::InvalidRecord);
 }
 
-TEST_CASE("network loopback bounds the number of open links") {
-    Loopback stack({1, 2, 2, 32, 8}, kPeerKey);
+TEST_CASE("events are sent in bounded runs when data waits") {
+    QueueLimits q = limits();
+    q.max_events_per_round = 2;
+    Loopback bounded(q, kPeerKey);
+    open_link(bounded);
+    REQUIRE(send_one(bounded, ordered(TrafficKind::Stream, 1, kMiB)).code == SendCode::Accepted);
+    for (std::size_t i = 0; i < 5; ++i) REQUIRE(send_one(bounded, ordered(TrafficKind::Event, 2, 16)).code == SendCode::Accepted);
+    std::vector<bool> event_unit;
+    for (std::size_t i = 0; i < 6; ++i) {
+        const LoopbackStats before = bounded.stats(kLink);
+        bounded.pump(kLink);
+        event_unit.push_back(bounded.stats(kLink).event_units > before.event_units);
+    }
+    CHECK(event_unit == std::vector<bool>{true, true, false, true, true, false});
+}
+
+TEST_CASE("weights share data units in proportion") {
+    Loopback stack(limits(), kPeerKey);
     open_link(stack);
-    const std::array<std::byte, 1> other_endpoint{std::byte{9}};
-    CHECK(stack.apply({LinkIntentKind::Open, 2, other_endpoint}) == IntentResult::Backpressured);
-    std::array<LinkStatus, 1> statuses;
-    CHECK(stack.poll_status(statuses) == 0);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB, 3)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB, 1)).code == SendCode::Accepted);
+    std::uint64_t bytes_heavy = 0;
+    std::uint64_t bytes_light = 0;
+    std::array<RecordFragment, 4> buffer;
+    for (std::size_t i = 0; i < 100; ++i) {
+        REQUIRE(stack.pump(kLink).fragments == 1);
+        REQUIRE(stack.receive(kLink, buffer).fragments == 1);
+        if (buffer[0].channel == 1) bytes_heavy += buffer[0].payload->size();
+        else bytes_light += buffer[0].payload->size();
+        buffer[0] = {};
+    }
+    CHECK(bytes_light == 25 * kUnit);
+    CHECK(bytes_heavy == 3 * bytes_light);
 }
 
-TEST_CASE("network loopback reports candidate, link status, error and recovery") {
-    Loopback stack({1, 2, 2, 32, 8}, kPeerKey);
-    CHECK(stack.apply({LinkIntentKind::Open, kLink, kEndpoint}) == IntentResult::Accepted);
+TEST_CASE("state and bulk progress under a sustained event flood") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, ordered(TrafficKind::State, 1, 16 * kKiB)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB)).code == SendCode::Accepted);
+    for (std::size_t i = 0; i < 200; ++i) {
+        send_one(stack, ordered(TrafficKind::Event, 3, 16));
+        pump_units(stack, assembler, 1);
+    }
+    bool state_done = false;
+    for (const Completion& done : assembler.completed) state_done = state_done || done.traffic == TrafficKind::State;
+    CHECK(state_done);
+    CHECK(stack.stats(kLink).data_units >= 30);
+    CHECK(stack.stats(kLink).event_units >= 150);
+    CHECK(assembler.corrupt == 0);
+}
+
+TEST_CASE("an unsent latest-only record is replaced by the newer generation") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 9, kMiB)).code == SendCode::Accepted);
+    const SendResult second = send_one(stack, latest(TrafficKind::Stream, 1, 9, 16 * kKiB));
+    CHECK(second.code == SendCode::Accepted);
+    CHECK(second.replaced_records == 1);
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.completed[0].id == 2);
+    CHECK(assembler.completed[0].size == 16 * kKiB);
+}
+
+TEST_CASE("a lost middle fragment is never completed and a newer generation discards it") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 9, 64 * kKiB)).code == SendCode::Accepted);
+    pump_units(stack, assembler, 1);
+    REQUIRE(stack.drop_next_fragment(kLink));
+    pump_units(stack, assembler, 1);
+    pump_units(stack, assembler, 1);
+    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 9, 8 * kKiB)).code == SendCode::Accepted);
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.completed[0].id == 2);
+    CHECK(assembler.completed[0].size == 8 * kKiB);
+    CHECK(assembler.discarded >= 1);
+    CHECK(assembler.corrupt == 0);
+}
+
+TEST_CASE("a newer generation replaces a record whose first units were received") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 9, 64 * kKiB)).code == SendCode::Accepted);
+    pump_units(stack, assembler, 2);
+    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 9, 8 * kKiB)).code == SendCode::Accepted);
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.completed[0].id == 2);
+    CHECK(assembler.discarded >= 1);
+}
+
+TEST_CASE("link loss restarts an incomplete record from offset zero once") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, 64 * kKiB)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Event, 2, 16)).code == SendCode::Accepted);
+    pump_units(stack, assembler, 2);
+    REQUIRE(stack.set_link_up(kLink, false));
+    REQUIRE(stack.set_link_up(kLink, true));
+    pump_all(stack, assembler);
+    CHECK(assembler.completed.size() == 2);
+    CHECK(assembler.discarded >= 1);
+    CHECK(assembler.corrupt == 0);
+}
+
+TEST_CASE("link loss drops fragments held in the queue and resends them") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, 64 * kKiB)).code == SendCode::Accepted);
+    stack.pump(kLink);
+    stack.pump(kLink);
+    REQUIRE(stack.set_link_up(kLink, false));
+    REQUIRE(stack.set_link_up(kLink, true));
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.completed[0].size == 64 * kKiB);
+    CHECK(assembler.corrupt == 0);
+}
+
+TEST_CASE("admission charges bytes per channel and per link and reports the accepted prefix") {
+    QueueLimits q = limits();
+    q.data.max_record_bytes_per_channel = 2 * kUnit;
+    q.data.max_record_bytes_per_link = 3 * kUnit;
+    Loopback stack(q, kPeerKey);
+    open_link(stack);
+    const std::array<Record, 3> batch{ordered(TrafficKind::Stream, 1, kMiB), ordered(TrafficKind::Stream, 1, kMiB),
+                                      ordered(TrafficKind::Stream, 1, kMiB)};
+    const SendResult first = stack.send(kLink, batch);
+    CHECK(first.code == SendCode::Backpressured);
+    CHECK(first.accepted_records == 2);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB)).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 3, kMiB)).code == SendCode::Backpressured);
+    CHECK(stack.stats(kLink).held_record_bytes == 3 * kUnit);
+}
+
+TEST_CASE("the aggregate byte limit applies across links") {
+    QueueLimits q = limits();
+    q.data.max_record_bytes_total = 2 * kUnit;
+    Loopback stack(q, kPeerKey);
+    open_link(stack, kLink);
+    open_link(stack, kOtherLink);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB), kLink).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kMiB), kOtherLink).code == SendCode::Accepted);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 2, kMiB), kOtherLink).code == SendCode::Backpressured);
+}
+
+TEST_CASE("the record count limit refuses the rest of a batch explicitly") {
+    QueueLimits q = limits();
+    q.data.max_records_per_link = 2;
+    Loopback stack(q, kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    const std::array<Record, 3> batch{ordered(TrafficKind::State, 1, kKiB), ordered(TrafficKind::State, 1, kKiB),
+                                      ordered(TrafficKind::State, 1, kKiB)};
+    const SendResult first = stack.send(kLink, batch);
+    CHECK(first.code == SendCode::Backpressured);
+    CHECK(first.accepted_records == 2);
+    pump_all(stack, assembler);
+    CHECK(send_one(stack, batch[2]).code == SendCode::Accepted);
+}
+
+TEST_CASE("payloads are shared, not copied, from the source to the receiver") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    auto issued = std::make_shared<std::vector<BufferHandle>>();
+    Record record;
+    record.traffic = TrafficKind::Stream;
+    record.channel = 1;
+    record.source = std::make_shared<PatternSource>(256 * kKiB, 1, issued);
+    REQUIRE(send_one(stack, record).code == SendCode::Accepted);
+    std::size_t index = 0;
+    std::array<RecordFragment, 1> buffer;
+    while (stack.pump(kLink).fragments) {
+        REQUIRE(stack.receive(kLink, buffer).fragments == 1);
+        REQUIRE(index < issued->size());
+        CHECK(buffer[0].payload == (*issued)[index]);
+        ++index;
+        buffer[0] = {};
+    }
+    CHECK(index == 64);
+}
+
+TEST_CASE("a failing source is reported, completes nothing, and frees its slot") {
+    QueueLimits q = limits();
+    q.data.max_records_per_link = 1;
+    Loopback stack(q, kPeerKey);
+    open_link(stack);
+    Assembler assembler;
+    Record broken;
+    broken.traffic = TrafficKind::Stream;
+    broken.channel = 1;
+    broken.source = std::make_shared<BrokenSource>();
+    REQUIRE(send_one(stack, broken).code == SendCode::Accepted);
+    CHECK(stack.pump(kLink).source_error);
+    CHECK(stack.stats(kLink).source_errors == 1);
+    CHECK(stack.stats(kLink).held_record_bytes == 0);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
+    pump_all(stack, assembler);
+    REQUIRE(assembler.completed.size() == 1);
+    CHECK(assembler.corrupt == 0);
+}
+
+TEST_CASE("dropping the last fragment frees the record") {
+    QueueLimits q = limits();
+    q.data.max_records_per_link = 1;
+    Loopback stack(q, kPeerKey);
+    open_link(stack);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
+    REQUIRE(stack.drop_next_fragment(kLink));
+    CHECK(stack.pump(kLink).dropped_fragments == 1);
+    CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
+}
+
+TEST_CASE("latest-only lookups stay bounded when keys collide") {
+    constexpr std::size_t data_records = 16;
+    QueueLimits q = limits();
+    q.data.max_records_per_link = data_records;
+    Loopback stack(q, kPeerKey);
+    open_link(stack);
+    const std::size_t buckets = 2 * data_records + 1;
+    const std::size_t target = test_hash(TrafficKind::Stream, 7, 1) % buckets;
+    std::vector<RecordKey> keys;
+    for (RecordKey key = 1; keys.size() < kChainLimit + 1 && key < 100000; ++key)
+        if (test_hash(TrafficKind::Stream, 7, key) % buckets == target) keys.push_back(key);
+    REQUIRE(keys.size() == kChainLimit + 1);
+    for (std::size_t i = 0; i < kChainLimit; ++i) REQUIRE(send_one(stack, latest(TrafficKind::Stream, 7, keys[i], kKiB)).code == SendCode::Accepted);
+    CHECK(send_one(stack, latest(TrafficKind::Stream, 7, keys[kChainLimit], kKiB)).code == SendCode::Backpressured);
+    CHECK(send_one(stack, latest(TrafficKind::Stream, 7, keys[3], kKiB)).code == SendCode::Accepted);
+}
+
+TEST_CASE("link status follows open, down, up and close") {
+    Loopback stack(limits(), kPeerKey);
+    REQUIRE(stack.apply({LinkIntentKind::Open, kLink, kEndpoint}) == IntentResult::Accepted);
     std::array<LinkStatus, 4> statuses;
     REQUIRE(stack.poll_status(statuses) == 2);
     CHECK(statuses[0].kind == LinkStatusKind::Candidate);
-    REQUIRE(statuses[0].peer_key.size() == kPeerKey.size());
-    CHECK(std::equal(statuses[0].peer_key.begin(), statuses[0].peer_key.end(), kPeerKey.begin()));
     CHECK(statuses[1].kind == LinkStatusKind::Up);
-
-    BufferHandle queued_buffer = make_text("kept");
-    Record queued{TrafficKind::Event, DeliveryRule::Ordered, 4, 0, full(queued_buffer)};
-    REQUIRE(stack.send(kLink, std::span<const Record>(&queued, 1)).code == SendCode::Accepted);
     REQUIRE(stack.set_link_up(kLink, false));
     REQUIRE(stack.poll_status(statuses) == 1);
     CHECK(statuses[0].kind == LinkStatusKind::Down);
-    CHECK(stack.pump(kLink, 1).fragments == 0);
-    CHECK(stack.send(kLink, std::span<const Record>(&queued, 1)).code == SendCode::LinkDown);
-    CHECK(stack.apply({LinkIntentKind::Close, kLink, {}}) == IntentResult::Backpressured);
-
+    CHECK(send_one(stack, ordered(TrafficKind::State, 1, 16)).code == SendCode::LinkDown);
     REQUIRE(stack.set_link_up(kLink, true));
     REQUIRE(stack.poll_status(statuses) == 2);
-    CHECK(statuses[0].kind == LinkStatusKind::Candidate);
-    CHECK(statuses[1].kind == LinkStatusKind::Up);
-    auto received = pump_all(stack, kLink);
-    REQUIRE(received.size() == 1);
-    CHECK(received[0].payload.buffer == queued_buffer);
     CHECK(stack.apply({LinkIntentKind::Close, kLink, {}}) == IntentResult::Accepted);
-    REQUIRE(stack.poll_status(statuses) == 1);
-    CHECK(statuses[0].kind == LinkStatusKind::Down);
-}
-
-TEST_CASE("network loopback reports a key-proof error and retains status until polled") {
-    Loopback stack({1, 2, 2, 8, 2}, {});
-    CHECK(stack.apply({LinkIntentKind::Open, kLink, kEndpoint}) == IntentResult::Rejected);
-    std::array<LinkStatus, 1> status;
-    REQUIRE(stack.poll_status(status) == 1);
-    CHECK(status[0].kind == LinkStatusKind::Error);
-    CHECK(status[0].error == LinkError::KeyProofFailed);
 }

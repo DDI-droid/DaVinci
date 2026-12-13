@@ -11,7 +11,8 @@
 namespace dv::net {
 
 struct BufferCopyCounter {
-    std::atomic<std::uint64_t> payload_bytes_copied{0};
+    // Counts only bytes copied by BufferSlice::copy_to.
+    std::atomic<std::uint64_t> copy_to_bytes{0};
 };
 
 class Buffer {
@@ -52,7 +53,7 @@ struct BufferSlice {
     bool copy_to(std::span<std::byte> into) const {
         if (!valid() || into.size() < size) return false;
         if (size) std::memcpy(into.data(), bytes().data(), size);
-        if (size && buffer->copy_counter()) buffer->copy_counter()->payload_bytes_copied.fetch_add(static_cast<std::uint64_t>(size), std::memory_order_relaxed);
+        if (size && buffer->copy_counter()) buffer->copy_counter()->copy_to_bytes.fetch_add(static_cast<std::uint64_t>(size), std::memory_order_relaxed);
         return true;
     }
 };
