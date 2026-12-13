@@ -71,6 +71,7 @@ private:
 
     enum class List : std::uint8_t { Idle, Open, None };
 
+    // One open record per traffic and channel; a channel's records, latest-only keys included, arrive in id order.
     struct Entry {
         TrafficKind traffic = TrafficKind::State;
         ChannelId channel = 0; // The table key.
