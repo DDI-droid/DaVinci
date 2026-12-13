@@ -320,7 +320,7 @@ std::size_t Loopback::data_candidate(LinkState& state) {
         const Channel& channel = state.channels[state.serving];
         const Slot& head = state.slots[channel.head];
         const std::uint64_t cost = std::min<std::uint64_t>(head.size - head.sent, limits_.max_send_unit_bytes);
-        if (channel.deficit >= cost) return state.serving;
+        if (channel.deficit >= cost) return channel.head;
         advance(state);
     }
 }
