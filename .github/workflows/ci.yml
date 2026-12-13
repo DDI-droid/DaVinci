@@ -393,3 +393,30 @@ jobs:
             echo "== $f"
             xcrun -sdk iphoneos metal -std=metal3.0 -c "$f" -o /dev/null
           done
+
+  network-bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build
+      - name: Machine
+        run: uname -a && lscpu && free -g
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_WERROR=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=ON -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF
+      - name: Build
+        run: cmake --build build --target bench_net
+      - name: Network benchmarks
+        run: |
+          set -o pipefail
+          ./build/bench/bench_net | tee network-bench.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: network-bench
+          path: network-bench.txt

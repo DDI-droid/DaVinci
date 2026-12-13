@@ -60,6 +60,10 @@ add_executable(bench_packs save/payload_packs.cpp)
 target_link_libraries(bench_packs PRIVATE dv_core)
 target_compile_options(bench_packs PRIVATE ${DV_EXPERIMENT_FLAGS})
 
+add_executable(bench_net net/network_stack.cpp)
+target_link_libraries(bench_net PRIVATE dv_core)
+target_compile_options(bench_net PRIVATE ${DV_EXPERIMENT_FLAGS})
+
 # The step handoff through the board process; the bench starts its own process too, so it exports the core.
 if(TARGET dv_board_process)
   add_executable(bench_board_process_handoff agent/handoff.cpp)
