@@ -1,0 +1,44 @@
+name: r11-network-bench
+
+on:
+  push:
+    branches: [pi/R11]
+    paths:
+      - 'bench/net/**'
+      - '.github/workflows/network-bench.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  loopback:
+    if: github.ref == 'refs/heads/pi/R11'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CI-only benchmark dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git python3 openssl iproute2 \
+            libssl-dev libevent-dev zlib1g-dev liblttng-ust-dev libnuma-dev \
+            libnl-3-dev libnl-route-3-dev
+      - name: Runner and network environment
+        run: |
+          uname -a
+          lscpu
+          free -h
+          tc -V
+          ip link show dev lo
+      - name: Build transports and run loopback matrix
+        run: bash bench/net/ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r11-network-bench-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/r11-netbench/versions.txt
+            ${{ runner.temp }}/r11-netbench/results/
+          if-no-files-found: ignore
