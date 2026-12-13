@@ -174,6 +174,21 @@ TEST_CASE("the channel table is bounded, recycles idle channels and never evicts
     CHECK(sink.corrupt == 0);
 }
 
+TEST_CASE("events are delivered once however many event channels were used") {
+    ReassemblyLimits limits = reassembly_limits();
+    limits.channels = 2;
+    Reassembler reassembler(limits);
+    Collector sink;
+    for (ChannelId channel = 1; channel <= 50; ++channel)
+        reassembler.accept(fragment(channel, 0, 0, 4, 4, channel, TrafficKind::Event), sink);
+    CHECK(sink.done.size() == 50);
+    reassembler.accept(fragment(3, 1, 0, 4, 4, 3, TrafficKind::Event), sink);
+    CHECK(sink.done.size() == 50);
+    CHECK(reassembler.stats().duplicates == 1);
+    CHECK(reassembler.stats().recycled == 0);
+    CHECK(reassembler.tracked_channels() == 1);
+}
+
 TEST_CASE("a record above the piece limit streams its chunks and keeps nothing") {
     ReassemblyLimits limits = reassembly_limits();
     limits.bytes_per_channel = 64;
