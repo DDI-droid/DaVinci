@@ -37,7 +37,7 @@ constexpr float kNoPressure = -1;
 uint64_t zigzag(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
 int64_t unzigzag(uint64_t v) { return int64_t(v >> 1) ^ -int64_t(v & 1); }
 
-// Hover and axis positions merge; a contact's samples, a mouse drag's included, never do.
+// Hover and axis positions merge; contact samples are never dropped.
 bool is_absolute_move(const Input& in) { return in.kind == Kind::Axis || (in.kind == Kind::Pointer && in.phase == Phase::Hover); }
 
 bool is_summed(const Input& in) { return in.kind == Kind::Motion || in.kind == Kind::Scroll; }

@@ -17,7 +17,6 @@ std::optional<Source> category_from_hid(std::span<const uint8_t> descriptor) {
         if (field.kind != hid::Field::Kind::Input) continue;
         std::optional<Source> next;
         switch (field.application) {
-        case hid::usage(hid::kGenericDesktop, hid::kMouse): next = Source::Mouse; break;
         case hid::usage(hid::kGenericDesktop, hid::kJoystick):
         case hid::usage(hid::kGenericDesktop, hid::kGamePad): next = Source::Gamepad; break;
         case hid::usage(hid::kKeyboardKeypad, hid::kKeyboard): next = Source::Keyboard; break;
