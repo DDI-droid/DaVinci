@@ -1,6 +1,7 @@
 #include "davinci/net/loopback.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 #include "davinci/base.hpp"
@@ -32,6 +33,13 @@ Loopback::Loopback(QueueLimits limits, std::span<const std::byte> peer_key)
 
 bool Loopback::has_status_room(std::size_t count) const {
     return statuses_.size() <= limits_.max_status_events && count <= limits_.max_status_events - statuses_.size();
+}
+
+LinkEpoch Loopback::allocate_epoch() {
+    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
+    const auto clock = static_cast<LinkEpoch>(std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count());
+    last_epoch_ = std::max(last_epoch_ + 1, clock);
+    return last_epoch_;
 }
 
 IntentResult Loopback::report_error(LinkId link, LinkError error) {
@@ -74,7 +82,7 @@ IntentResult Loopback::apply(const LinkIntent& intent) {
             return IntentResult::Accepted;
         }
         if (links_.size() >= limits_.max_links || !has_status_room(2)) return IntentResult::Backpressured;
-        links_.try_emplace(intent.link, limits_, pools_, intent.endpoint).first->second.epoch = next_epoch_++;
+        links_.try_emplace(intent.link, limits_, pools_, intent.endpoint).first->second.epoch = allocate_epoch();
         statuses_.push_back({LinkStatusKind::Candidate, intent.link, peer_key_, LinkError::None});
         statuses_.push_back({LinkStatusKind::Up, intent.link, {}, LinkError::None});
         return IntentResult::Accepted;

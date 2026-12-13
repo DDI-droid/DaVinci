@@ -21,7 +21,7 @@ inline std::uint64_t mix_bits(std::uint64_t value) {
     return value;
 }
 
-// Keyed hash of traffic, channel and key; a random seed stops peers from choosing colliding keys.
+// Keyed hash of traffic, channel and key, so peers cannot choose colliding keys.
 class KeyHasher {
 public:
     explicit KeyHasher(std::uint64_t seed = 0) {
@@ -44,7 +44,7 @@ private:
     std::uint64_t second_ = 0;
 };
 
-// Linear probing over twice the capacity in cells; never resizes, never refuses an insert within capacity.
+// Linear probing over twice the capacity in cells, with no resize and no refusal within capacity.
 class KeyIndex {
 public:
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
@@ -55,7 +55,7 @@ public:
         mask_ = cells_.size() - 1;
     }
 
-    // Returns the slot with an equal hash for which match(slot) holds; counts each cell inspected.
+    // Returns the slot with an equal hash that match(slot) accepts, counting each cell inspected.
     template <typename Match>
     std::size_t find(std::uint64_t hash, Match&& match, std::uint64_t& probes) const {
         for (std::size_t i = hash & mask_;; i = (i + 1) & mask_) {

@@ -66,7 +66,7 @@ QueueLimits bench_limits(std::size_t unit, std::size_t data_records, std::size_t
     return q;
 }
 
-// Streams a constant-valued record; every read returns a fresh, independently owned chunk.
+// Streams a constant-valued record, each read returning a fresh, independently owned chunk.
 class ChunkSource final : public RecordSource {
 public:
     ChunkSource(std::uint64_t size, std::byte value) : size_(size), value_(value) {}
@@ -329,7 +329,7 @@ void latest_replacement_bench() {
     }
 }
 
-// Keys that are multiples of 2^20 against the seeded index; probes include inserts, and only the mean is gated.
+// Keys that are multiples of 2^20 against the seeded index, with inserts counted and only the mean gated.
 void latest_structured_keys_bench() {
     constexpr std::size_t kKeys = 1024;
     Loopback stack(bench_limits(256, kKeys, 1, 1), kPeerKey);

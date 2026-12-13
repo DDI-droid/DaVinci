@@ -32,7 +32,7 @@ private:
     BufferHandle buffer_;
 };
 
-// Produces each chunk on demand into a fresh buffer; the filler must give the same bytes for the same offset.
+// Produces each chunk on demand into a fresh buffer, from a filler that is pure in the offset.
 class GeneratedSource final : public RecordSource {
 public:
     using Filler = std::function<void(std::uint64_t offset, std::span<std::byte> out)>;
