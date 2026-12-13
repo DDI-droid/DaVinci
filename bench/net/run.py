@@ -134,6 +134,8 @@ def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[
             f"127.0.0.1:{QUIC_PORT}",
             "-c",
             f"localhost,{args.certificate},{args.private_key}",
+            "-g",
+            "-j",
             "-L",
             "error",
         ],
