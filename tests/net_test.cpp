@@ -351,15 +351,6 @@ TEST_CASE("network loopback bounds the number of open links") {
     CHECK(stack.poll_status(statuses) == 0);
 }
 
-TEST_CASE("network loopback bounds the number of open links") {
-    Loopback stack({1, 2, 2, 32, 8}, kPeerKey);
-    open_link(stack);
-    const std::array<std::byte, 1> other_endpoint{std::byte{9}};
-    CHECK(stack.apply({LinkIntentKind::Open, 2, other_endpoint}) == IntentResult::Backpressured);
-    std::array<LinkStatus, 1> statuses;
-    CHECK(stack.poll_status(statuses) == 0);
-}
-
 TEST_CASE("network loopback reports candidate, link status, error and recovery") {
     Loopback stack({1, 2, 2, 32, 8}, kPeerKey);
     CHECK(stack.apply({LinkIntentKind::Open, kLink, kEndpoint}) == IntentResult::Accepted);
