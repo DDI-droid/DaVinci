@@ -21,8 +21,10 @@ constexpr uint16_t kDevice = 1;
 constexpr size_t kNestedLevels = 16;
 constexpr size_t kSiblingsPerLevel = 6;
 constexpr size_t kMovesPerContact = 8;
-constexpr size_t kWarmupUnits = 2000;
-constexpr size_t kUnitsPerSample = 20000;
+constexpr size_t kWarmupPointerContacts = 2000;
+constexpr size_t kWarmupKeyPairs = 10000;
+constexpr size_t kPointerContactsPerSample = 50000;
+constexpr size_t kKeyPairsPerSample = 1000000;
 constexpr size_t kSamples = 7;
 
 Id source_id(Source source, uint64_t instance = 0) {
@@ -120,6 +122,11 @@ struct Scene {
         world->dispatch();
     }
 
+    void settle() {
+        world->step();
+        router->on_screen(world->board_step() - 1, 1);
+    }
+
     void pointer_contact() {
         PointerId id = next_pointer++;
         Input in = pointer(id, Phase::Down, 50, 50);
@@ -140,23 +147,26 @@ struct Scene {
     }
 };
 
-template <class Run> void measure(Scene& scene, std::string_view name, size_t records_per_unit, Run run) {
-    run(kWarmupUnits);
+template <class Run> void measure(Scene& scene, std::string_view name, size_t warmup_units, size_t units_per_sample,
+                                   size_t records_per_unit, Run run) {
+    run(warmup_units);
+    scene.settle();
     std::vector<double> ns_per_record;
     ns_per_record.reserve(kSamples);
     for (size_t sample = 0; sample < kSamples; ++sample) {
         uint64_t before = scene.delivered;
         auto start = std::chrono::steady_clock::now();
-        run(kUnitsPerSample);
+        run(units_per_sample);
         auto end = std::chrono::steady_clock::now();
-        size_t records = kUnitsPerSample * records_per_unit;
+        size_t records = units_per_sample * records_per_unit;
         if (scene.delivered - before != records) throw std::runtime_error("benchmark delivered an unexpected number of input records");
         double elapsed = std::chrono::duration<double, std::nano>(end - start).count();
         ns_per_record.push_back(elapsed / double(records));
+        scene.settle();
     }
     std::sort(ns_per_record.begin(), ns_per_record.end());
     double median = ns_per_record[ns_per_record.size() / 2];
-    std::cout << "scenario=" << name << " records_per_sample=" << kUnitsPerSample * records_per_unit << " samples=" << kSamples
+    std::cout << "scenario=" << name << " records_per_sample=" << units_per_sample * records_per_unit << " samples=" << kSamples
               << " median_ns_per_record=" << std::fixed << std::setprecision(2) << median
               << " records_per_second=" << std::setprecision(0) << (1e9 / median) << '\n';
 }
@@ -174,18 +184,19 @@ int main() {
         std::cout << "nested_levels=" << kNestedLevels << " siblings_per_level=" << kSiblingsPerLevel
                   << " moves_per_contact=" << kMovesPerContact << '\n';
 
-        measure(scene, "under-pointer hit-test+bubble+capture", kMovesPerContact + 2,
-                [&](size_t count) {
+        measure(scene, "under-pointer hit-test+bubble+capture", kWarmupPointerContacts, kPointerContactsPerSample,
+                kMovesPerContact + 2, [&](size_t count) {
                     for (size_t i = 0; i < count; ++i) scene.pointer_contact();
                 });
 
         scene.router->focus(scene.focus_target);
-        measure(scene, "keyboard Focus binding", 2, [&](size_t count) {
+        measure(scene, "keyboard Focus binding", kWarmupKeyPairs, kKeyPairsPerSample, 2, [&](size_t count) {
             for (size_t i = 0; i < count; ++i) scene.key_pair(scene.focus_keyboard);
         });
 
         scene.router->focus(scene.element_target);
-        measure(scene, "keyboard Element binding (main: Focus equivalent)", 2, [&](size_t count) {
+        measure(scene, "keyboard Element binding (main: Focus equivalent)", kWarmupKeyPairs, kKeyPairsPerSample, 2,
+                [&](size_t count) {
             for (size_t i = 0; i < count; ++i) scene.key_pair(scene.element_keyboard);
         });
         return 0;
