@@ -798,8 +798,6 @@ bool ConsumeServerBytes(ServerStream* s, const uint8_t* data, size_t length) {
     return true;
 }
 
-void ServerSendComplete(void* context, bool canceled) { static_cast<ServerStream*>(context)->SendComplete(canceled); }
-
 QUIC_STATUS QUIC_API ServerStreamCallback(HQUIC stream, void* context, QUIC_STREAM_EVENT* event) {
     auto* s = static_cast<ServerStream*>(context);
     switch (event->Type) {
@@ -809,13 +807,8 @@ QUIC_STATUS QUIC_API ServerStreamCallback(HQUIC stream, void* context, QUIC_STRE
             const QUIC_BUFFER& b = event->RECEIVE.Buffers[i];
             ok = ConsumeServerBytes(s, b.Buffer, b.Length);
         }
-        if (event->RECEIVE.TotalBufferLength != 0) {
-            QUIC_STATUS receive_status = g_api->StreamReceiveComplete(stream, event->RECEIVE.TotalBufferLength);
-            if (QUIC_FAILED(receive_status)) {
-                s->connection->Fail("server StreamReceiveComplete failed with status " + std::to_string(receive_status));
-                return QUIC_STATUS_SUCCESS;
-            }
-        }
+        if (event->RECEIVE.TotalBufferLength != 0)
+            g_api->StreamReceiveComplete(stream, event->RECEIVE.TotalBufferLength);
         if (!ok) return QUIC_STATUS_SUCCESS;
         break;
     }
@@ -1285,12 +1278,8 @@ QUIC_STATUS QUIC_API ClientStreamCallback(HQUIC stream, void* context, QUIC_STRE
         if (event->RECEIVE.TotalBufferLength != 0) {
             HQUIC receive_handle = nullptr;
             if (BeginClientStreamApiCall(*s, receive_handle)) {
-                QUIC_STATUS receive_status = g_api->StreamReceiveComplete(receive_handle, event->RECEIVE.TotalBufferLength);
+                g_api->StreamReceiveComplete(receive_handle, event->RECEIVE.TotalBufferLength);
                 EndClientStreamApiCall(*s);
-                if (QUIC_FAILED(receive_status)) {
-                    ClientProtocolFail(s, "client StreamReceiveComplete failed with status " + std::to_string(receive_status));
-                    return QUIC_STATUS_SUCCESS;
-                }
             }
         }
         if (!ok) return QUIC_STATUS_SUCCESS;
