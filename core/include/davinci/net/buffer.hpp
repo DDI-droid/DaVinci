@@ -8,7 +8,7 @@
 
 namespace dv::net {
 
-// Immutable bytes kept alive by a shared owner; a view shares the owner and copies nothing.
+// Immutable bytes kept alive by a shared owner and viewed without copying.
 class Buffer {
 public:
     // The owner keeps bytes immutable and address-stable until every shared handle is released.

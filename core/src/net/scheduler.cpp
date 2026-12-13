@@ -169,6 +169,7 @@ std::size_t LinkSender::create_channel(TrafficKind traffic, ChannelId channel) {
     created.traffic = traffic;
     created.id = channel;
     created.hash = hasher_(static_cast<std::uint8_t>(traffic), channel, 0);
+    created.instance = next_instance_++;
     channel_index_.insert(created.hash, index, stats_.channel_index_probes);
     ++kind_channels_[kind_index(traffic)];
     return index;
@@ -501,6 +502,10 @@ PickKind LinkSender::pick(const LaneRooms& rooms, SendUnit& unit) {
                                    !voided && slot.sent == 0,
                                    last};
     unit.fragment.voided = voided;
+    if (!slot.event) {
+        unit.fragment.channel_slot = static_cast<std::uint32_t>(slot.channel);
+        unit.fragment.channel_instance = channels_[slot.channel].instance;
+    }
     unit.slot = index;
     unit.lane = slot.event ? kEventLane : kDataLane;
     if (slot.event) {

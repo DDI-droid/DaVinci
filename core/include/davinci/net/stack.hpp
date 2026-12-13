@@ -12,12 +12,13 @@
 namespace dv::net {
 
 using LinkId = std::uint64_t;
-using ChannelId = std::uint64_t; // Ordering scope within one traffic kind; events share one FIFO per link.
+using ChannelId = std::uint64_t; // Ordering scope within one traffic kind, with one FIFO for all events of a link.
 using RecordKey = std::uint64_t; // Latest-only identity within one channel.
-using ChannelWeight = std::uint8_t; // Share among backlogged channels; fixed while the channel holds records.
+using ChannelWeight = std::uint8_t; // Share among backlogged channels, fixed while the channel holds records.
 using RecordId = std::uint64_t; // Per link epoch, increasing along every channel, kept across reconnects.
 using TransferAttempt = std::uint64_t; // Per link, bumped at each link loss and stamped on later fragments.
-using LinkEpoch = std::uint64_t; // Per opening of a link; ids restart in a new epoch, and zero means unset.
+using LinkEpoch = std::uint64_t; // Per opening of a link and increasing across restarts; zero means no epoch.
+using ChannelInstance = std::uint64_t; // Per channel opening at the sender, held by one table slot at a time.
 
 enum class TrafficKind : std::uint8_t { State, Event, Stream };
 enum class DeliveryRule : std::uint8_t { Ordered, LatestOnly };
@@ -27,9 +28,9 @@ class RecordSource {
 public:
     virtual ~RecordSource() = default;
     virtual std::uint64_t size() const noexcept = 0;
-    // For offset < size(): min(size() - offset, max_bytes) bytes of an immutable snapshot; no blocking I/O.
+    // For offset < size(), min(size() - offset, max_bytes) bytes of an immutable snapshot, without blocking I/O.
     virtual BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const = 0;
-    // Bytes kept resident for the record; the default trusts a streaming source to keep about one window.
+    // Bytes kept resident for the record, defaulting to about one window for a streaming source.
     virtual std::uint64_t retained_bytes(std::size_t window) const noexcept { return std::min<std::uint64_t>(size(), window); }
 };
 
@@ -44,10 +45,10 @@ struct Record {
     RecordSourceHandle source;
 };
 
-// Fragments of one record share an id; a Reassembler decides when every byte has arrived.
+// Fragments of one record share an id, and a Reassembler decides when every byte has arrived.
 struct RecordFragment {
     RecordId id = 0;
-    TransferAttempt attempt = 0;
+    TransferAttempt attempt = 0; // Orders resends of one record within a link epoch.
     TrafficKind traffic = TrafficKind::State;
     DeliveryRule delivery = DeliveryRule::Ordered;
     ChannelId channel = 0;
@@ -56,12 +57,14 @@ struct RecordFragment {
     std::uint64_t record_size = 0;
     BufferHandle payload; // Null for an empty fragment.
     bool first = false; // The fragment starts at offset zero.
-    bool last = false; // The fragment ends the record; a receiver still checks that every byte arrived.
-    bool voided = false; // The sender dropped the record; discard what was received of it.
-    LinkEpoch epoch = 0;
+    bool last = false; // The fragment ends the record, though a receiver still checks that every byte arrived.
+    bool voided = false; // The sender dropped the record, so discard what was received of it.
+    LinkEpoch epoch = 0; // Separates openings of a link: ids and instances restart in a new epoch.
+    std::uint32_t channel_slot = 0; // The sender's channel table slot, which a receiver keeps one entry for.
+    ChannelInstance channel_instance = 0; // Which opening of the channel sits in that slot, zero for events.
 };
 
-// Close waits for accepted records; Abandon cancels them and reports how many.
+// Close waits for accepted records, while Abandon cancels them and reports how many.
 enum class LinkIntentKind : std::uint8_t { Open, Close, Abandon };
 
 // Endpoint bytes are opaque and borrowed only for the duration of apply.
@@ -82,7 +85,7 @@ enum class LinkError : std::uint8_t {
     SourceFailed
 };
 
-// Candidate carries the opaque peer key; RecordFailed names one record; Abandoned counts the cancelled records.
+// Candidate carries the opaque peer key, RecordFailed names one record, Abandoned counts the cancelled ones.
 struct LinkStatus {
     LinkStatusKind kind = LinkStatusKind::Error;
     LinkId link = 0;
@@ -94,7 +97,7 @@ struct LinkStatus {
     std::uint64_t cancelled_records = 0;
 };
 
-// Data lane limits; each shared total guarantees every link half an equal share and shares the rest.
+// Data lane limits, where each shared total guarantees every link half an equal share.
 struct DataLimits {
     std::size_t records_per_link = 0;
     std::size_t records_total = 0;
@@ -108,7 +111,7 @@ struct DataLimits {
     std::size_t chunk_bytes_total = 0;
 };
 
-// Event lane limits; events have no channels and form one FIFO per link.
+// Event lane limits, for events that have no channels and form one FIFO per link.
 struct EventLimits {
     std::size_t records_per_link = 0;
     std::size_t records_total = 0;
@@ -121,14 +124,17 @@ struct EventLimits {
 
 struct QueueLimits {
     std::size_t max_links = 0;
-    std::size_t max_send_unit_bytes = 0; // The largest chunk one send unit carries; one packet in N1.
+    std::size_t max_send_unit_bytes = 0; // The largest chunk one send unit carries, which is one packet in N1.
     std::size_t min_unit_cost = 0; // Least deficit charged per unit, so tiny records cannot starve others.
-    std::size_t max_events_per_round = 0; // Event units before one data unit while data waits; also the receive ratio.
+    std::size_t max_events_per_round = 0; // Event units before one data unit while data waits, also the receive ratio.
     std::size_t max_status_events = 0;
     std::uint64_t hash_seed = 0; // Zero draws a random seed per link.
     DataLimits data;
     EventLimits events;
 };
+
+// Channel slots a sender can use at once, one receiver entry each.
+inline std::size_t sender_channel_slots(const QueueLimits& limits) { return 2 * limits.data.channels_per_kind; }
 
 enum class LimitProblem : std::uint8_t {
     None,
@@ -152,7 +158,7 @@ const char* limit_problem_name(LimitProblem problem);
 enum class IntentResult : std::uint8_t { Accepted, Backpressured, Rejected };
 enum class SendCode : std::uint8_t { Accepted, Backpressured, LinkDown, UnknownLink, InvalidRecord };
 
-// Why a record was refused; capacity reasons come from limits only, never from key hashes.
+// Why a record was refused, from limits only and never from key hashes.
 enum class RefusalReason : std::uint8_t {
     None,
     InvalidTraffic,
@@ -172,7 +178,7 @@ enum class RefusalReason : std::uint8_t {
     BytesTotal
 };
 
-// Accepts the longest prefix that fits; record i of it has id first_id + i.
+// Accepts the longest prefix that fits, giving record i of it the id first_id + i.
 struct SendResult {
     SendCode code = SendCode::Accepted;
     std::size_t accepted_records = 0;
@@ -190,16 +196,16 @@ struct ReceiveResult {
     std::size_t discarded_fragments = 0; // Fragments of replaced or cancelled records, dropped by the stack.
 };
 
-// Implementations are non-blocking; the upper stack serializes calls and polls status on its ECS thread.
+// Implementations never block, and the upper stack serializes calls and polls status on its ECS thread.
 class Stack {
 public:
     virtual ~Stack() = default;
-    // Close and Abandon free the link; a Close that would drop accepted records returns Backpressured.
+    // Close and Abandon free the link, and a Close that would drop accepted records returns Backpressured.
     virtual IntentResult apply(const LinkIntent& intent) = 0;
     virtual std::size_t poll_status(std::span<LinkStatus> into) = 0;
     // A batch is all events or all data, so a refused data record never holds back an event.
     virtual SendResult send(LinkId link, std::span<const Record> records) = 0;
-    // Events first, at most max_events_per_round in a row while data waits; what it returns counts as taken.
+    // Events first, at most max_events_per_round in a row while data waits, and what it returns counts as taken.
     virtual ReceiveResult receive(LinkId link, std::span<RecordFragment> into) = 0;
 };
 

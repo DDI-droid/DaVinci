@@ -23,7 +23,7 @@ public:
     FairPool(std::size_t total, std::size_t links, std::size_t per_link_limit)
         : guarantee_(std::min(per_link_limit, total / (2 * links))), headroom_(total - links * guarantee_) {}
 
-    // Whether a link holding `before` may hold `after`; the link's own usage must be the one passed.
+    // Whether a link holding `before` may hold `after`, given that link's own usage.
     bool allows(std::size_t before, std::size_t after) const { return excess_ - excess(before) + excess(after) <= headroom_; }
     void move(std::size_t before, std::size_t after) { excess_ = excess_ - excess(before) + excess(after); }
     // The most a link holding `used` can add right now.
@@ -40,7 +40,7 @@ private:
     std::size_t excess_ = 0;
 };
 
-// Admission pools shared by every link of one transport; limits must already satisfy check_limits.
+// Admission pools shared by every link of one transport, built from limits that passed check_limits.
 struct SendPools {
     explicit SendPools(const QueueLimits& limits);
 
@@ -48,7 +48,7 @@ struct SendPools {
     std::array<FairPool, kLaneCount> bytes;
 };
 
-// What the transport can take now on one lane; room is per lane, and N1 adds per-channel credit.
+// What the transport can take now on one lane, where N1 adds per-channel credit.
 struct LaneRoom {
     bool open = false;
     std::size_t bytes = 0;
@@ -63,14 +63,14 @@ struct Admission {
     RecordId id = 0;
 };
 
-// One unit chosen for the next packet; slot and lane tell the transport where to report it back.
+// One unit chosen for the next packet, with the slot and lane to report it back.
 struct SendUnit {
     RecordFragment fragment;
     std::size_t slot = kNoSlot;
     std::size_t lane = kDataLane;
 };
 
-// Idle: nothing queued; Blocked: no lane has room; SourceFailed: the unit is a void marker.
+// Idle means nothing queued, Blocked means no lane has room, SourceFailed means the unit is a void marker.
 enum class PickKind : std::uint8_t { Unit, Idle, Blocked, SourceFailed };
 
 struct RecordFailure {
@@ -100,9 +100,9 @@ public:
     LinkSender& operator=(const LinkSender&) = delete;
 
     Admission admit(const Record& record);
-    // Picks among lanes with room, events first within their budget; a failed record yields a void marker.
+    // Picks among lanes with room, events first within their budget, and turns a failed record into a void marker.
     PickKind pick(const LaneRooms& rooms, SendUnit& unit);
-    // The receiving lower stack handed these bytes to its upper stack in order; not a transport ack.
+    // The receiving lower stack handed these bytes to its upper stack in order, which is not a transport ack.
     bool delivered(std::size_t slot, RecordId id, std::uint64_t offset, std::uint64_t bytes, bool last);
     // The receiving lower stack handed up the void marker of a failed record.
     bool marker_delivered(std::size_t slot, RecordId id);
@@ -144,14 +144,15 @@ private:
         LinkError failure = LinkError::None;
         bool event = false;
         bool latest = false;
-        bool voiding = false; // Failed; its void marker is not yet handed up.
-        bool unreported = false; // Failed; its failure is not yet reported.
+        bool voiding = false; // Failed and its void marker is not yet handed up.
+        bool unreported = false; // Failed and its failure is not yet reported.
     };
 
     struct Channel {
         TrafficKind traffic = TrafficKind::State;
         ChannelId id = 0;
         std::uint64_t hash = 0;
+        ChannelInstance instance = 0;
         std::size_t head = kNone; // Records not yet fully sent, oldest first.
         std::size_t tail = kNone;
         std::size_t ring_previous = kNone; // Channels with unsent records form a round-robin ring.
@@ -211,6 +212,7 @@ private:
     std::size_t failed_tail_ = kNone;
     std::size_t events_since_data_ = 0;
     RecordId next_id_ = 1;
+    ChannelInstance next_instance_ = 1;
     TransferAttempt attempt_ = 0;
     SchedulerStats stats_;
 };

@@ -32,7 +32,7 @@ inline std::byte pattern(std::uint64_t position, ChannelId seed) {
     return static_cast<std::byte>(static_cast<unsigned char>((position * 131 + seed) & 0xFF));
 }
 
-// Streams its bytes by offset; each read returns a fresh, independently owned chunk.
+// Streams its bytes by offset, each read returning a fresh, independently owned chunk.
 class PatternSource final : public RecordSource {
 public:
     PatternSource(std::uint64_t size, ChannelId seed, std::shared_ptr<std::vector<BufferHandle>> issued = {})

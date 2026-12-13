@@ -18,7 +18,7 @@ struct PumpResult {
     std::size_t bytes = 0;
     std::size_t records_completed = 0; // Records whose last unit was queued.
     bool source_error = false;
-    bool blocked = false; // Records wait but the receiver's queues have no room; false when idle.
+    bool blocked = false; // True when records wait but the receiver's queues have no room.
 };
 
 struct LoopbackStats {
@@ -63,7 +63,7 @@ public:
     // The receiver reports nothing at the next link loss, so every unfinished record restarts at zero.
     bool forget_progress(LinkId link);
     LoopbackStats stats(LinkId link) const;
-    // Loss drops queued units and records resume where receive() left off; false if the status queue is full.
+    // Link loss drops queued units and records resume where receive() left off (false if statuses are full).
     bool set_link_up(LinkId link, bool up);
 
 private:
@@ -94,6 +94,8 @@ private:
     };
 
     bool has_status_room(std::size_t count) const;
+    // Wall-clock nanoseconds at open, forced increasing, so epochs also increase across restarts.
+    LinkEpoch allocate_epoch();
     IntentResult report_error(LinkId link, LinkError error);
     LaneRoom lane_room(const LinkState& state, std::size_t lane) const;
     void report_failures(LinkId link, LinkState& state);
@@ -108,7 +110,7 @@ private:
     std::vector<std::byte> peer_key_;
     std::map<LinkId, LinkState> links_;
     std::vector<LinkStatus> statuses_;
-    LinkEpoch next_epoch_ = 1;
+    LinkEpoch last_epoch_ = 0;
 };
 
 } // namespace dv::net
