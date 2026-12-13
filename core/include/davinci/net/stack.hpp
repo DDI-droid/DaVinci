@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -10,42 +11,46 @@
 namespace dv::net {
 
 using LinkId = std::uint64_t;
-using ChannelId = std::uint64_t; // Opaque ordering scope, distinct within each traffic kind.
-using RecordKey = std::uint64_t;
-using RecordId = std::uint64_t;
+using ChannelId = std::uint64_t; // Ordering scope, distinct within each traffic kind.
+using RecordKey = std::uint64_t; // Latest-only identity within one channel.
+using ChannelWeight = std::uint8_t; // Weighted share of a data channel; nonzero.
+using RecordId = std::uint64_t; // Assigned per link by the stack, monotonic, kept across reconnects.
+using TransferAttempt = std::uint64_t; // Counts link attempts; a newer attempt restarts records from offset zero.
 
 enum class TrafficKind : std::uint8_t { State, Event, Stream };
-enum class TrafficPriority : std::uint8_t { Events = 0, StateAndStreams = 1 };
 enum class DeliveryRule : std::uint8_t { Ordered, LatestOnly };
 
-constexpr TrafficPriority priority(TrafficKind traffic) {
-    switch (traffic) {
-    case TrafficKind::Event: return TrafficPriority::Events;
-    case TrafficKind::State:
-    case TrafficKind::Stream: return TrafficPriority::StateAndStreams;
-    }
-    return TrafficPriority::StateAndStreams;
-}
+// A source replays one record by offset and holds no more than its own reads need.
+class RecordSource {
+public:
+    virtual ~RecordSource() = default;
+    virtual std::uint64_t size() const noexcept = 0;
+    // For offset below size(), returns exactly min(size() - offset, max_bytes) bytes, identical on every read.
+    virtual BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const = 0;
+};
 
-// Payloads use immutable shared storage; copying a record copies only the handle.
+using RecordSourceHandle = std::shared_ptr<const RecordSource>;
+
 struct Record {
     TrafficKind traffic = TrafficKind::State;
     DeliveryRule delivery = DeliveryRule::Ordered;
     ChannelId channel = 0;
     RecordKey key = 0;
-    BufferSlice payload;
+    ChannelWeight weight = 1; // The newest admitted record on a data channel sets its weight.
+    RecordSourceHandle source;
 };
 
-// A receive fragment is transport framing; id associates fragments, and first/last delimit the logical record.
+// Fragments of one record share id and attempt; a receiver restarts a record on a newer attempt or id.
 struct RecordFragment {
     RecordId id = 0;
+    TransferAttempt attempt = 0;
     TrafficKind traffic = TrafficKind::State;
     DeliveryRule delivery = DeliveryRule::Ordered;
     ChannelId channel = 0;
     RecordKey key = 0;
-    std::size_t record_offset = 0;
-    std::size_t record_size = 0;
-    BufferSlice payload;
+    std::uint64_t record_offset = 0;
+    std::uint64_t record_size = 0;
+    BufferHandle payload; // Null for an empty record.
     bool first = false;
     bool last = false;
 };
@@ -70,18 +75,41 @@ struct LinkStatus {
     LinkError error = LinkError::None;
 };
 
-// max_links and max_status_events bound the stack; record, batch and fragment limits apply per link or call.
+// Each accepted record is charged its window, min(size, max_send_unit_bytes), per channel, per link and in total.
+struct DataLimits {
+    std::size_t max_records_per_link = 0;
+    std::size_t max_channels_per_link = 0;
+    std::size_t max_record_bytes_per_channel = 0;
+    std::size_t max_record_bytes_per_link = 0;
+    std::size_t max_record_bytes_total = 0;
+    std::size_t max_chunks_per_link = 0; // Fragments queued toward the receiver, not yet received.
+    std::size_t max_chunk_bytes_per_link = 0;
+    std::size_t max_chunk_bytes_total = 0;
+};
+
+// Events have no channels: they are charged per link and in total, in their own reserve.
+struct EventLimits {
+    std::size_t max_records_per_link = 0;
+    std::size_t max_record_bytes_per_link = 0;
+    std::size_t max_record_bytes_total = 0;
+    std::size_t max_chunks_per_link = 0;
+    std::size_t max_chunk_bytes_per_link = 0;
+    std::size_t max_chunk_bytes_total = 0;
+};
+
 struct QueueLimits {
     std::size_t max_links = 0;
-    std::size_t max_records = 0;
-    std::size_t max_batch_records = 0;
-    std::size_t max_in_flight_bytes = 0;
+    std::size_t max_send_unit_bytes = 0; // One send unit is at most one packet; events are checked before each unit.
+    std::size_t max_events_per_round = 0; // Event units allowed before one data unit is sent when data waits.
     std::size_t max_status_events = 0;
+    DataLimits data;
+    EventLimits events;
 };
 
 enum class IntentResult : std::uint8_t { Accepted, Backpressured, Rejected };
 enum class SendCode : std::uint8_t { Accepted, Backpressured, LinkDown, UnknownLink, InvalidRecord };
 
+// Accepts the longest prefix of records that fits; the records after accepted_records stay with the caller.
 struct SendResult {
     SendCode code = SendCode::Accepted;
     std::size_t accepted_records = 0;
@@ -94,6 +122,7 @@ struct ReceiveResult {
     ReceiveCode code = ReceiveCode::Empty;
     std::size_t fragments = 0;
     std::size_t bytes = 0;
+    std::size_t discarded_fragments = 0; // Fragments of replaced or restarted records, dropped by the stack.
 };
 
 // Implementations are non-blocking; the upper stack serializes calls and polls status on its ECS thread.
@@ -103,9 +132,8 @@ public:
     // A close that cannot preserve accepted records returns Backpressured and remains unapplied.
     virtual IntentResult apply(const LinkIntent& intent) = 0;
     virtual std::size_t poll_status(std::span<LinkStatus> into) = 0;
-    // A non-Accepted result accepts none; ordered channels retain order, and latest-only replaces unsent matches but finishes any started record.
     virtual SendResult send(LinkId link, std::span<const Record> records) = 0;
-    // Receive exposes fragments as shared slices and never copies payload bytes.
+    // Receive returns event fragments before data fragments; replaced or restarted fragments are never returned.
     virtual ReceiveResult receive(LinkId link, std::span<RecordFragment> into) = 0;
 };
 
