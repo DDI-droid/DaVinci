@@ -1,5 +1,3 @@
-#include <cstdio>
-
 #include "support.hpp"
 
 using namespace quic_test;
@@ -45,20 +43,12 @@ TEST_CASE("quic: events and big records cross in both directions on one connecti
     const SendResult down_result = pair.server->send(back, std::span<const Record>(&down, 1));
     REQUIRE(up_result.code == SendCode::Accepted);
     REQUIRE(down_result.code == SendCode::Accepted);
-    const bool all = pair.wait(
+    REQUIRE(pair.wait(
         [&] {
             return pair.server_side->sink.done.count(up_result.first_id) && pair.client_side->sink.done.count(down_result.first_id) &&
                    pair.server_side->sink.event_delay_us.size() == 100 && pair.client_side->sink.event_delay_us.size() == 100;
         },
-        30000);
-    const auto client_stats = pair.client->link_stats(Pair::kLink);
-    const auto server_stats = pair.server->link_stats(back);
-    std::printf("DIAG up_done=%d down_done=%d server_events=%zu client_events=%zu client_held=%llu server_held=%llu client_streams=%llu server_streams=%llu\n",
-                int(pair.server_side->sink.done.count(up_result.first_id)), int(pair.client_side->sink.done.count(down_result.first_id)),
-                pair.server_side->sink.event_delay_us.size(), pair.client_side->sink.event_delay_us.size(),
-                static_cast<unsigned long long>(client_stats->held_records), static_cast<unsigned long long>(server_stats->held_records),
-                static_cast<unsigned long long>(client_stats->streams_opened), static_cast<unsigned long long>(server_stats->streams_opened));
-    REQUIRE(all);
+        30000));
     CHECK(pair.server_side->sink.corrupt == 0);
     CHECK(pair.client_side->sink.corrupt == 0);
     CHECK(pair.server_side->sink.done[up_result.first_id] == 1);
