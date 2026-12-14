@@ -193,6 +193,57 @@ void reassembly_bench() {
                 static_cast<unsigned long long>(reassembler.held_bytes()));
 }
 
+// Times Reassembler::accept alone over fragments built beforehand as views of one buffer, so no source allocates inside the timing.
+void reassembler_accept_bench() {
+    ReassemblyLimits limits;
+    limits.channels = 8;
+    limits.bytes_per_channel = 0;
+    limits.bytes_total = 0;
+    auto storage = std::make_shared<std::vector<std::byte>>(kPacketBytes, std::byte{0x5a});
+    const std::shared_ptr<const void> owner = storage;
+    auto view = [&](std::size_t amount) { return std::make_shared<const Buffer>(owner, std::span<const std::byte>(storage->data(), amount)); };
+
+    const std::size_t pieces = static_cast<std::size_t>((kBigBytes + kPacketBytes - 1) / kPacketBytes);
+    std::vector<RecordFragment> stream(pieces);
+    for (std::size_t i = 0; i < pieces; ++i) {
+        RecordFragment& fragment = stream[i];
+        fragment.id = 1;
+        fragment.traffic = TrafficKind::Stream;
+        fragment.channel = 2;
+        fragment.record_offset = std::uint64_t(i) * kPacketBytes;
+        fragment.record_size = kBigBytes;
+        fragment.payload = view(static_cast<std::size_t>(std::min<std::uint64_t>(kPacketBytes, kBigBytes - fragment.record_offset)));
+        fragment.first = i == 0;
+        fragment.last = i + 1 == pieces;
+    }
+    std::vector<RecordFragment> events(kSmallEvents);
+    for (std::size_t i = 0; i < kSmallEvents; ++i) {
+        RecordFragment& fragment = events[i];
+        fragment.id = i + 1;
+        fragment.traffic = TrafficKind::Event;
+        fragment.record_size = kEventBytes;
+        fragment.payload = view(kEventBytes);
+        fragment.first = true;
+        fragment.last = true;
+    }
+
+    Reassembler streamed(limits);
+    CountingSink big_sink;
+    auto start = Clock::now();
+    for (const RecordFragment& fragment : stream) streamed.accept(fragment, big_sink);
+    const double big_ns = ns(start, Clock::now());
+    gate(big_sink.bytes == kBigBytes && big_sink.records == 1, "the reassembler lost bytes of a record built from small fragments");
+
+    Reassembler whole(limits);
+    CountingSink small_sink;
+    start = Clock::now();
+    for (const RecordFragment& fragment : events) whole.accept(fragment, small_sink);
+    const double small_ns = ns(start, Clock::now());
+    gate(small_sink.records == kSmallEvents, "the reassembler lost a whole small record");
+    std::printf("RESULT reassembler_accept stream_fragments=%zu ns_per_fragment=%.1f small_records=%zu ns_per_record=%.1f\n", pieces, big_ns / double(pieces), kSmallEvents,
+                small_ns / double(kSmallEvents));
+}
+
 std::vector<double> idle_event_latencies(std::size_t samples, const Record& event) {
     Loopback stack(bench_limits(kPacketBytes, 1, 1, 1), kPeerKey);
     open_link(stack);
@@ -367,6 +418,7 @@ int main() {
     small_event_bench();
     big_record_bench();
     reassembly_bench();
+    reassembler_accept_bench();
     event_cost_bench();
     event_wait_bench();
     latest_replacement_bench();

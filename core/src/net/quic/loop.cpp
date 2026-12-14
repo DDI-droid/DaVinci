@@ -1,9 +1,11 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <mutex>
 
@@ -195,6 +197,30 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
     return std::max<std::int64_t>(delay, 0);
 }
 
+namespace {
+
+// Sleeps up to delay_us in one call where the kernel can time an epoll wait, and through the timer descriptor where it cannot.
+int wait_for_events(int epoll_fd, int timer_fd, bool& timed_wait, epoll_event* events, std::int64_t delay_us) {
+    if (delay_us <= 0) return ::epoll_wait(epoll_fd, events, 16, 0);
+#ifdef SYS_epoll_pwait2
+    if (timed_wait) {
+        timespec timeout{};
+        timeout.tv_sec = delay_us / 1000000;
+        timeout.tv_nsec = (delay_us % 1000000) * 1000;
+        const long count = ::syscall(SYS_epoll_pwait2, epoll_fd, events, 16, &timeout, nullptr, 0);
+        if (count >= 0 || errno != ENOSYS) return static_cast<int>(count);
+    }
+#endif
+    timed_wait = false;
+    itimerspec timer{};
+    timer.it_value.tv_sec = delay_us / 1000000;
+    timer.it_value.tv_nsec = (delay_us % 1000000) * 1000;
+    ::timerfd_settime(timer_fd, 0, &timer, nullptr);
+    return ::epoll_wait(epoll_fd, events, 16, -1);
+}
+
+} // namespace
+
 void QuicStack::Impl::step(std::int64_t max_wait_us) {
     if (quic == nullptr) return;
     drive(picoquic_current_time());
@@ -209,14 +235,8 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
     if (delay > 0) publish_counters();
     idle.store(true);
     if (dirty.exchange(false)) delay = 0;
-    if (delay > 0) {
-        itimerspec timer{};
-        timer.it_value.tv_sec = delay / 1000000;
-        timer.it_value.tv_nsec = (delay % 1000000) * 1000;
-        ::timerfd_settime(timer_fd, 0, &timer, nullptr);
-    }
     epoll_event events[16];
-    const int count = ::epoll_wait(epoll_fd, events, 16, delay > 0 ? -1 : 0);
+    const int count = wait_for_events(epoll_fd, timer_fd, timed_wait, events, delay);
     idle.store(false);
     for (int i = 0; i < count; ++i) {
         const int fd = events[i].data.fd;

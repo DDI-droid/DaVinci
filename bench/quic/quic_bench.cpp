@@ -37,6 +37,12 @@ double cpu_seconds() {
     return double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
 }
 
+double system_seconds() {
+    rusage usage{};
+    ::getrusage(RUSAGE_SELF, &usage);
+    return double(usage.ru_stime.tv_sec) + double(usage.ru_stime.tv_usec) / 1e6;
+}
+
 double quantile(std::vector<std::uint32_t> values, double q) {
     if (values.empty()) return -1;
     std::sort(values.begin(), values.end());
@@ -209,7 +215,12 @@ public:
                 std::memcpy(&sent, fragment.payload->bytes().data(), sizeof(sent));
                 const std::uint8_t phase = static_cast<std::uint8_t>(fragment.payload->bytes()[8]);
                 const std::uint32_t delay = static_cast<std::uint32_t>((now_ns() - sent) / 1000);
-                (phase == 0 ? baseline_us : loaded_us).push_back(delay);
+                if (phase == 0) {
+                    baseline_us.push_back(delay);
+                } else if (phase == 1) {
+                    loaded_us.push_back(delay);
+                    loaded_sent_ns.push_back(sent);
+                }
             }
             return;
         }
@@ -218,6 +229,7 @@ public:
             cpu_first = cpu_seconds();
         }
         bulk_bytes += size;
+        bulk_last_ns = now_ns();
         if (verify) {
             const std::byte* bytes = fragment.payload->bytes().data();
             for (std::size_t i = 0; i < size; ++i)
@@ -248,10 +260,12 @@ public:
     bool progressed = false;
     std::vector<std::uint32_t> baseline_us;
     std::vector<std::uint32_t> loaded_us;
+    std::vector<std::uint64_t> loaded_sent_ns;
     std::map<RecordId, int> done;
     std::uint64_t bulk_bytes = 0;
     std::uint64_t bulk_first_ns = 0;
     std::uint64_t bulk_done_ns = 0;
+    std::uint64_t bulk_last_ns = 0;
     double cpu_first = 0;
     double cpu_done = 0;
     std::uint64_t corrupt = 0;
@@ -311,15 +325,26 @@ int run_server(const Args& args) {
     }
     const double cpu = cpu_seconds() - cpu_start;
     const auto stats = endpoint.link ? stack.link_stats(endpoint.link) : std::nullopt;
-    const double bulk_s = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? double(endpoint.bulk_done_ns - endpoint.bulk_first_ns) / 1e9 : 0;
+    const std::uint64_t bulk_end_ns = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? endpoint.bulk_done_ns : endpoint.bulk_last_ns;
+    const double bulk_s = bulk_end_ns > endpoint.bulk_first_ns ? double(bulk_end_ns - endpoint.bulk_first_ns) / 1e9 : 0;
     const double bulk_cpu_per_kib = endpoint.bulk_bytes && endpoint.cpu_done > endpoint.cpu_first ? (endpoint.cpu_done - endpoint.cpu_first) * 1e6 / (double(endpoint.bulk_bytes) / 1024.0) : 0.0;
+    std::vector<std::uint32_t> during;
+    std::vector<std::uint32_t> steady;
+    const std::uint64_t steady_from = endpoint.bulk_first_ns + (bulk_end_ns - endpoint.bulk_first_ns) * 3 / 10;
+    for (std::size_t i = 0; i < endpoint.loaded_us.size() && bulk_end_ns > endpoint.bulk_first_ns; ++i) {
+        if (endpoint.loaded_sent_ns[i] > bulk_end_ns) continue;
+        during.push_back(endpoint.loaded_us[i]);
+        if (endpoint.loaded_sent_ns[i] >= steady_from) steady.push_back(endpoint.loaded_us[i]);
+    }
+    if (bulk_end_ns <= endpoint.bulk_first_ns) during = endpoint.loaded_us;
     std::printf("{\"role\":\"server\",\"bulk_cpu_us_per_kib\":%.2f,\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,\"corrupt\":%llu,\"aborts\":%llu,"
                 "\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,\"loaded_events\":%zu,\"loaded_p50_us\":%.0f,\"loaded_p99_us\":%.0f,"
-                "\"loaded_max_us\":%.0f,\"records_done\":%zu,\"records_twice\":%d,\"resume_ms\":%.1f,\"bytes_at_break\":%llu,\"ups\":%d,\"downs\":%d,",
+                "\"loaded_max_us\":%.0f,\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,"
+                "\"records_done\":%zu,\"records_twice\":%d,\"resume_ms\":%.1f,\"bytes_at_break\":%llu,\"ups\":%d,\"downs\":%d,",
                 bulk_cpu_per_kib, (unsigned long long)endpoint.bulk_bytes, bulk_s, bulk_s > 0 ? double(endpoint.bulk_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
                 (unsigned long long)endpoint.corrupt, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(), quantile(endpoint.baseline_us, 0.5),
-                quantile(endpoint.baseline_us, 0.99), endpoint.loaded_us.size(), quantile(endpoint.loaded_us, 0.5), quantile(endpoint.loaded_us, 0.99),
-                quantile(endpoint.loaded_us, 1.0), endpoint.done.size(), [&] {
+                quantile(endpoint.baseline_us, 0.99), during.size(), quantile(during, 0.5), quantile(during, 0.99), quantile(during, 1.0), steady.size(),
+                quantile(steady, 0.5), quantile(steady, 0.99), endpoint.done.size(), [&] {
                     int twice = 0;
                     for (const auto& entry : endpoint.done) twice += entry.second > 1 ? 1 : 0;
                     return twice;
@@ -384,7 +409,7 @@ int run_client(const Args& args) {
             stack.send(kLink, std::span<const Record>(&record, 1));
             next_event += event_gap_ns;
         }
-        sleep_us(200);
+        sleep_us(1000);
     };
 
     if (scenario == "batching") {
@@ -433,6 +458,7 @@ int run_client(const Args& args) {
     const std::uint64_t baseline_end = now_ns() + static_cast<std::uint64_t>(baseline_s * 1e9);
     while (now_ns() < baseline_end) tick(0);
     const double cpu_before = cpu_seconds();
+    const double system_before = system_seconds();
     const std::uint64_t bulk_start = now_ns();
     std::vector<Record> bulk{bulk_record(1, bulk_bytes, pattern)};
     send_records(stack, bulk, endpoint);
@@ -455,14 +481,16 @@ int run_client(const Args& args) {
         }
     }
     const double cpu_used = cpu_seconds() - cpu_before;
+    const double system_used = system_seconds() - system_before;
     const double seconds = double(now_ns() - bulk_start) / 1e9;
     const std::uint64_t settle = now_ns();
-    while (double(now_ns() - settle) / 1e9 < 1.0) tick(1);
+    while (double(now_ns() - settle) / 1e9 < 1.0) tick(2);
     const auto totals = stack.totals();
-    std::printf("{\"role\":\"client\",\"scenario\":\"%s\",\"bulk_mib\":%llu,\"seconds\":%.3f,\"cpu_seconds\":%.3f,\"cpu_us_per_kib\":%.2f,"
+    std::printf("{\"role\":\"client\",\"scenario\":\"%s\",\"bulk_mib\":%llu,\"seconds\":%.3f,\"cpu_seconds\":%.3f,\"cpu_us_per_kib\":%.2f,\"sys_us_per_kib\":%.2f,"
                 "\"worst_in_flight_over_cap\":%.2f,\"gso\":%d,\"gro\":%d,\"send_calls\":%llu,\"segments_sent\":%llu,\"gso_calls\":%llu,"
                 "\"send_would_block\":%llu,\"loop_iterations\":%llu,\"wakeups\":%llu,",
-                scenario.c_str(), (unsigned long long)(bulk_bytes / kMiB), seconds, cpu_used, cpu_used * 1e6 / (double(bulk_bytes) / 1024.0), worst_in_flight_ratio,
+                scenario.c_str(), (unsigned long long)(bulk_bytes / kMiB), seconds, cpu_used, cpu_used * 1e6 / (double(bulk_bytes) / 1024.0),
+                system_used * 1e6 / (double(bulk_bytes) / 1024.0), worst_in_flight_ratio,
                 int(totals.gso), int(totals.gro), (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent, (unsigned long long)totals.gso_calls,
                 (unsigned long long)totals.send_would_block, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.wakeups);
     print_stats("link", stack.link_stats(kLink));

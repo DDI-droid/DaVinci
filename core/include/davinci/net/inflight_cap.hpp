@@ -11,20 +11,21 @@ namespace dv::net {
 class InflightCap {
 public:
     struct Settings {
-        double factor = 1.25; // Cap as a multiple of the bandwidth-delay product.
-        std::uint64_t floor_bytes = 256 * 1024;
+        double factor = 1.1; // Cap as a multiple of the bandwidth-delay product.
+        std::uint64_t floor_bytes = 32 * 1024;
         std::uint64_t sample_gap_us = 5000;
         std::uint64_t window_floor_us = 100000; // Shorter windows jump when feedback arrives in bursts.
         std::uint64_t settle_floor_us = 1000000;
         std::uint64_t idle_reset_us = 2000000; // A link that carried no data this long starts again, uncapped.
         double growth = 1.25; // The rate counts as still growing while it rises past this multiple of the reference.
+        std::uint64_t queue_slack_us = 1000; // Round trips this far past the base, plus a twentieth of it, show a queue.
     };
 
     InflightCap() : InflightCap(Settings{}) {}
     explicit InflightCap(Settings settings) : settings_(settings), times_(kHistory), delivered_(kHistory), rates_(kRates) {}
 
-    // delivered_bytes counts bytes acknowledged or given up on so far; rtt_us is the path's base round trip; busy tells that data was waiting to be sent.
-    void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t rtt_us, bool busy) {
+    // delivered_bytes counts bytes acknowledged or given up on so far; base_rtt_us is the path's quietest round trip and rtt_us its current one.
+    void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t base_rtt_us, bool busy, std::uint64_t rtt_us, std::uint64_t in_flight_bytes) {
         if (busy) {
             last_busy_us_ = now_us;
         } else if (last_busy_us_ != 0 && now_us - last_busy_us_ >= settings_.idle_reset_us) {
@@ -36,7 +37,7 @@ public:
         times_[samples_ % kHistory] = now_us;
         delivered_[samples_ % kHistory] = delivered_bytes;
         ++samples_;
-        rtt_us_ = rtt_us != 0 ? rtt_us : 100000;
+        rtt_us_ = base_rtt_us != 0 ? base_rtt_us : 100000;
         if (!busy) return;
         const std::uint64_t window = std::max<std::uint64_t>(2 * rtt_us_, settings_.window_floor_us);
 
@@ -60,8 +61,13 @@ public:
             last_growth_us_ = now_us;
         }
         if (!active_ && reference_ > 0 && now_us - last_growth_us_ >= std::max<std::uint64_t>(3 * window, settings_.settle_floor_us)) active_ = true;
-        const double cap = settings_.factor * static_cast<double>(bandwidth_) * static_cast<double>(rtt_us_) / 1e6;
-        cap_bytes_ = std::max<std::uint64_t>(settings_.floor_bytes, static_cast<std::uint64_t>(cap));
+        if (active_) {
+            const bool queueing = rtt_us > rtt_us_ + rtt_us_ / 20 + settings_.queue_slack_us;
+            if (queueing) probe_bytes_ = 0;
+            else if (in_flight_bytes + in_flight_bytes / 8 >= cap_bytes_) probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / 64;
+        }
+        const double formula = settings_.factor * static_cast<double>(bandwidth_) * static_cast<double>(rtt_us_) / 1e6;
+        cap_bytes_ = std::max({settings_.floor_bytes, static_cast<std::uint64_t>(formula), probe_bytes_});
     }
 
     // Data may be sent while in flight is under the cap, and always before the rate has settled.
@@ -82,6 +88,7 @@ public:
         bandwidth_ = 0;
         reference_ = 0;
         cap_bytes_ = 0;
+        probe_bytes_ = 0;
         active_ = false;
     }
 
@@ -102,6 +109,7 @@ private:
     std::uint64_t bandwidth_ = 0;
     std::uint64_t reference_ = 0;
     std::uint64_t cap_bytes_ = 0;
+    std::uint64_t probe_bytes_ = 0; // The cap while the path shows no queue and the sender is held at the cap, growing until a queue shows.
     bool active_ = false;
 };
 

@@ -112,7 +112,7 @@ def sample_queue(stop: threading.Event) -> None:
         stop.wait(0.2)
 
 
-def queue_summary(rate_kbit: int | None) -> dict:
+def queue_summary(rate_kbit: int | None, one_way_ms: float) -> dict:
     values = sorted(QUEUE) or [0]
 
     def pick(q: float) -> int:
@@ -120,9 +120,8 @@ def queue_summary(rate_kbit: int | None) -> dict:
 
     summary = {"queue_bytes_p50": pick(0.5), "queue_bytes_p99": pick(0.99), "queue_bytes_max": values[-1]}
     if rate_kbit:
-        summary["queue_delay_ms_p50"] = round(pick(0.5) * 8 / rate_kbit, 1)
-        summary["queue_delay_ms_p99"] = round(pick(0.99) * 8 / rate_kbit, 1)
-        summary["queue_delay_ms_max"] = round(values[-1] * 8 / rate_kbit, 1)
+        for name, q in (("p50", 0.5), ("p99", 0.99), ("max", 1.0)):
+            summary[f"standing_queue_ms_{name}"] = round(max(0.0, pick(q) * 8 / rate_kbit - one_way_ms), 1)
     return summary
 
 
@@ -179,8 +178,9 @@ def make_certs(out: pathlib.Path) -> dict:
     return certs
 
 
-def record(results: list, name: str, server: dict, client: dict, rate_kbit: int | None = None) -> None:
-    entry = {"name": name, "server": server, "client": client, "bottleneck": queue_summary(rate_kbit)}
+def record(results: list, name: str, server: dict, client: dict, profile: dict | None = None) -> None:
+    shaped = profile or {"rate": None, "rtt": 0}
+    entry = {"name": name, "server": server, "client": client, "bottleneck": queue_summary(shaped["rate"], shaped["rtt"] / 2)}
     results.append(entry)
     print(json.dumps(entry), flush=True)
 
@@ -201,7 +201,8 @@ def main() -> int:
     event_runs = [("rtt10_loss0", False, "bbr", ""), ("rtt10_loss1", False, "bbr", ""), ("rtt50_loss0", False, "bbr", ""), ("rtt50_loss1", False, "bbr", ""),
                   ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
                   ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
-                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt150", False, "bbr", "1.1"), ("shaped50_rtt150", False, "bbr", "off")]
+                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "1.25"), ("shaped50_rtt150", False, "bbr", "1.25"),
+                  ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
         event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
     try:
@@ -213,7 +214,7 @@ def main() -> int:
                 common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75"] + cap_args
                 marks = ["--events-dscp", "46"] if dscp else []
                 server, client = run_pair(args.binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
-                record(results, label, server, client, PROFILES[profile_name]["rate"])
+                record(results, label, server, client, PROFILES[profile_name])
                 if not server or not client or server.get("corrupt", 1) != 0:
                     failures += 1
         if args.set in ("all", "extras"):

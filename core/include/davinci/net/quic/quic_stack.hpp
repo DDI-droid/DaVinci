@@ -46,7 +46,7 @@ struct QuicConfig {
     std::vector<std::string> listen; // "ip:port" or "[ip6]:port"; empty means this machine only dials out.
     CongestionControl congestion = CongestionControl::Bbr;
     bool inflight_cap = true; // Data in flight stays near the bandwidth-delay product, so events do not queue behind it.
-    double inflight_cap_factor = 1.25; // The cap as a multiple of that product.
+    double inflight_cap_factor = 1.1; // The cap as a multiple of that product.
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;

@@ -327,6 +327,7 @@ struct QuicStack::Impl {
     std::vector<std::unique_ptr<quic::UdpSocket>> sockets;
     std::vector<int> listening;
     int epoll_fd = -1;
+    bool timed_wait = true; // False when the kernel has no epoll_pwait2 and the timer file descriptor times the wait.
     int timer_fd = -1;
     int wake_fd = -1;
     std::unordered_map<LinkId, std::unique_ptr<Link>> links;
