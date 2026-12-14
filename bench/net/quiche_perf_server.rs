@@ -37,6 +37,7 @@ struct Options {
     certificate: String,
     private_key: String,
     events_first: bool,
+    bbr: bool,
 }
 
 struct PerfStream {
@@ -68,6 +69,7 @@ struct Client {
     connection_ids: Vec<Vec<u8>>,
     streams: HashMap<u64, PerfStream>,
     response_queue: VecDeque<u64>,
+    held: Option<(Vec<u8>, SocketAddr, Instant)>,
 }
 
 impl Client {
@@ -84,6 +86,7 @@ impl Client {
             connection_ids: vec![server_scid],
             streams: HashMap::with_capacity(MAX_STREAMS_PER_CONNECTION),
             response_queue: VecDeque::with_capacity(MAX_STREAMS_PER_CONNECTION),
+            held: None,
         };
         client.remember_source_ids();
         client
@@ -141,7 +144,11 @@ fn run() -> Result<(), DynError> {
     config.load_cert_chain_from_pem_file(&options.certificate)?;
     config.load_priv_key_from_pem_file(&options.private_key)?;
     config.set_application_protos(&[b"perf"])?;
-    config.set_cc_algorithm(quiche::CongestionControlAlgorithm::CUBIC);
+    config.set_cc_algorithm(if options.bbr {
+        quiche::CongestionControlAlgorithm::Bbr2Gcongestion
+    } else {
+        quiche::CongestionControlAlgorithm::CUBIC
+    });
     config.set_max_idle_timeout(60_000);
     config.set_max_recv_udp_payload_size(MAX_DATAGRAM_SIZE);
     config.set_max_send_udp_payload_size(MAX_DATAGRAM_SIZE);
@@ -169,6 +176,7 @@ fn parse_options() -> Result<Option<Options>, DynError> {
     let mut certificate = None;
     let mut private_key = None;
     let mut events_first = false;
+    let mut bbr = false;
     let mut index = 0;
 
     while index < args.len() {
@@ -190,6 +198,17 @@ fn parse_options() -> Result<Option<Options>, DynError> {
             "--listen" => listen = value.parse::<SocketAddr>()?,
             "--certificate" | "--cert" => certificate = Some(value.clone()),
             "--private-key" | "--key" => private_key = Some(value.clone()),
+            "--cc" => match value.as_str() {
+                "bbr" => bbr = true,
+                "cubic" => bbr = false,
+                other => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid cc {other}"),
+                    )
+                    .into());
+                }
+            },
             "--policy" => match value.as_str() {
                 "events-first" => events_first = true,
                 "fair" => events_first = false,
@@ -224,6 +243,7 @@ fn parse_options() -> Result<Option<Options>, DynError> {
         certificate,
         private_key,
         events_first,
+        bbr,
     }))
 }
 
@@ -235,6 +255,7 @@ fn print_usage() {
                      --certificate FILE PEM certificate chain\n\
                      --private-key FILE PEM private key\n\
                      --policy P          fair (default) or events-first\n\
+                     --cc A              cubic (default) or bbr\n\
                      -h, --help          Print this help"
     );
 }
@@ -253,16 +274,24 @@ fn run_server(
         service_expired_connections(&socket, &mut clients)?;
         clients.retain(|_, client| !client.conn.is_closed());
 
+        let now = Instant::now();
+        for client in clients.values_mut() {
+            if matches!(&client.held, Some((_, _, at)) if *at <= now) {
+                service_client(&socket, client)?;
+            }
+        }
         let timeout = clients
             .values()
-            .filter_map(|client| client.conn.timeout())
+            .filter_map(|client| {
+                let held = client.held.as_ref().map(|(_, _, at)| at.saturating_duration_since(now));
+                match (client.conn.timeout(), held) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            })
             .min()
             .map(|timeout| {
-                if timeout.is_zero() {
-                    Duration::from_millis(1)
-                } else {
-                    timeout
-                }
+                timeout.max(Duration::from_micros(50))
             });
         socket.set_read_timeout(timeout)?;
 
@@ -764,6 +793,13 @@ fn send_connection_packets(socket: &UdpSocket, client: &mut Client) -> io::Resul
     let mut close_attempted = false;
 
     loop {
+        if let Some((bytes, to, at)) = client.held.take() {
+            if Instant::now() < at {
+                client.held = Some((bytes, to, at));
+                break;
+            }
+            send_udp_packet(socket, &bytes, to)?;
+        }
         let (written, send_info) = match client.conn.send(&mut packet) {
             Ok(result) => result,
             Err(quiche::Error::Done) => break,
@@ -781,9 +817,9 @@ fn send_connection_packets(socket: &UdpSocket, client: &mut Client) -> io::Resul
             }
         };
 
-        let now = Instant::now();
-        if send_info.at > now {
-            std::thread::sleep(send_info.at - now);
+        if send_info.at > Instant::now() {
+            client.held = Some((packet[..written].to_vec(), send_info.to, send_info.at));
+            break;
         }
         send_udp_packet(socket, &packet[..written], send_info.to)?;
     }

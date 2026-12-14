@@ -35,6 +35,8 @@ INTERLEAVE_PROFILES = (
     {"name": "il_clean_150", "rtt_target_ms": 150, "jitter_ms": 0, "loss_percent": 0, "rate_kbit": None, "max_bulk_seconds": 120},
     {"name": "il_loss_150", "rtt_target_ms": 150, "jitter_ms": 5, "loss_percent": 1, "rate_kbit": None, "max_bulk_seconds": 30},
     {"name": "il_shaped_150", "rtt_target_ms": 150, "jitter_ms": 1, "loss_percent": 0.1, "rate_kbit": 50_000, "max_bulk_seconds": 120},
+    {"name": "il_loss_150_bbr", "rtt_target_ms": 150, "jitter_ms": 5, "loss_percent": 1, "rate_kbit": None, "max_bulk_seconds": 30, "cc": "bbr"},
+    {"name": "il_shaped_150_bbr", "rtt_target_ms": 150, "jitter_ms": 1, "loss_percent": 0.1, "rate_kbit": 50_000, "max_bulk_seconds": 120, "cc": "bbr"},
 )
 
 
@@ -133,11 +135,11 @@ def configure_netem(scenario: dict[str, Any], log_path: pathlib.Path) -> None:
 
 
 def server_commands(
-    args: argparse.Namespace, output_dir: pathlib.Path, policy: str = "stock"
+    args: argparse.Namespace, output_dir: pathlib.Path, policy: str = "stock", cc: str = "cubic"
 ) -> dict[str, tuple[list[str], int]]:
-    policy_args = ["--policy", policy] if policy in ("fair", "events-first") else []
+    policy_args = (["--policy", policy] if policy in ("fair", "events-first") else []) + ["--cc", cc]
     commands = {
-        "msquic": ([str(args.msquic), f"-port:{QUIC_PORT}", "-exec:lowlat", "-cc:cubic"], QUIC_PORT),
+        "msquic": ([str(args.msquic), f"-port:{QUIC_PORT}", "-exec:lowlat", f"-cc:{cc}"], QUIC_PORT),
         "picoquic": (
             [
                 str(args.picoquic),
@@ -146,7 +148,7 @@ def server_commands(
                 "-a",
                 "perf",
                 "-G",
-                "cubic",
+                cc,
                 "-c",
                 str(args.certificate),
                 "-k",
@@ -551,7 +553,7 @@ def run_interleave_trial(
     packets_before: tuple[int, int] | None = None
     try:
         configure_netem(profile, il_dir / f"{label}-netem.txt")
-        command, port = server_commands(args, il_dir, policy)[implementation]
+        command, port = server_commands(args, il_dir, policy, profile.get("cc", "cubic"))[implementation]
         command = list(command)
         if "-F" in command:
             command[command.index("-F") + 1] = str(il_dir / f"{label}-server.csv")

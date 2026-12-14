@@ -87,6 +87,7 @@ struct perf_connection {
 struct perf_server {
   int fd;
   bool events_first;
+  bool bbr;
   SSL_CTX *ssl_ctx;
   struct sockaddr_storage local_addr;
   socklen_t local_addrlen;
@@ -99,6 +100,7 @@ struct server_options {
   const char *private_key;
   int port;
   bool events_first;
+  bool bbr;
 };
 
 static volatile sig_atomic_t g_running = 1;
@@ -465,7 +467,7 @@ static int initialize_connection(struct perf_server *server,
   ngtcp2_settings_default(&settings);
   settings.initial_ts = timestamp();
   settings.handshake_timeout = PERF_HANDSHAKE_TIMEOUT;
-  settings.cc_algo = NGTCP2_CC_ALGO_CUBIC;
+  settings.cc_algo = server->bbr ? NGTCP2_CC_ALGO_BBR : NGTCP2_CC_ALGO_CUBIC;
 
   ngtcp2_transport_params_default(&params);
   params.initial_max_stream_data_bidi_local = PERF_INITIAL_STREAM_WINDOW;
@@ -1184,7 +1186,8 @@ static void usage(FILE *out, const char *program) {
           "  -p, --port PORT       UDP port (default 4433)\n"
           "  -c, --certificate F   PEM certificate chain\n"
           "  -k, --private-key F   PEM private key\n"
-          "  -q, --policy P        fair (default) or events-first\n",
+          "  -q, --policy P        fair (default) or events-first\n"
+          "  -C, --cc A            cubic (default) or bbr\n",
           program);
 }
 
@@ -1210,6 +1213,7 @@ static int parse_options(int argc, char **argv,
       {"certificate", required_argument, NULL, 'c'},
       {"private-key", required_argument, NULL, 'k'},
       {"policy", required_argument, NULL, 'q'},
+      {"cc", required_argument, NULL, 'C'},
       {"help", no_argument, NULL, 'h'},
       {NULL, 0, NULL, 0},
   };
@@ -1220,8 +1224,9 @@ static int parse_options(int argc, char **argv,
   options->private_key = NULL;
   options->port = PERF_DEFAULT_PORT;
   options->events_first = false;
+  options->bbr = false;
 
-  while ((opt = getopt_long(argc, argv, "b:p:c:k:q:h", long_options, NULL)) !=
+  while ((opt = getopt_long(argc, argv, "b:p:c:k:q:C:h", long_options, NULL)) !=
          -1) {
     switch (opt) {
     case 'b':
@@ -1244,6 +1249,14 @@ static int parse_options(int argc, char **argv,
         options->events_first = true;
       } else if (strcmp(optarg, "fair") != 0) {
         fprintf(stderr, "invalid policy: %s\n", optarg);
+        return -1;
+      }
+      break;
+    case 'C':
+      if (strcmp(optarg, "bbr") == 0) {
+        options->bbr = true;
+      } else if (strcmp(optarg, "cubic") != 0) {
+        fprintf(stderr, "invalid cc: %s\n", optarg);
         return -1;
       }
       break;
@@ -1346,6 +1359,7 @@ int main(int argc, char **argv) {
   memset(&server, 0, sizeof(server));
   server.fd = -1;
   server.events_first = options.events_first;
+  server.bbr = options.bbr;
   server.ssl_ctx = create_tls_context(&options);
   if (server.ssl_ctx == NULL) {
     return 2;

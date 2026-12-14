@@ -147,7 +147,8 @@ QUIC_STATUS QUIC_API ConnectionCallback(HQUIC, void*, QUIC_CONNECTION_EVENT* eve
         g_connected = true;
         break;
     case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT:
-        g_connection_error = "transport shutdown, status " + std::to_string(event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status);
+        g_connection_error = "transport shutdown, status " + std::to_string(event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status) +
+                             ", transport error code " + std::to_string(event->SHUTDOWN_INITIATED_BY_TRANSPORT.ErrorCode);
         g_conn_dead.store(true);
         break;
     case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER:
