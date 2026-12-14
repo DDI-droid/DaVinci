@@ -53,10 +53,9 @@ typedef struct rt_ctx_s {
     int rx_done;
     int closed, finished, printed;
     uint64_t printed_us, local_err, remote_err;
-    int cap_on, paused, cap_wake_mode;
-    uint64_t poll_us;
+    int cap_on, cap_active, paused;
     double cap_factor;
-    uint64_t cap_bytes, rtt_min_ns, rtt_base_ns, last_est_ns;
+    uint64_t cap_bytes, rtt_min_ns, rtt_base_ns, last_est_ns, bw_ref, last_growth_ns;
 } rt_ctx_t;
 
 #define CAP_FLOOR 262144ull
@@ -206,13 +205,18 @@ static void cap_update(rt_ctx_t* c, uint64_t now)
     for (k = 0; k < span; k++) {
         if (g_rates[k] > bw) bw = g_rates[k];
     }
+    if ((double)bw > 1.25 * (double)c->bw_ref) {
+        c->bw_ref = bw;
+        c->last_growth_ns = now;
+    }
+    if (!c->cap_active && c->bw_ref > 0 && now - c->last_growth_ns >= (3 * window > 300000000ull ? 3 * window : 300000000ull)) c->cap_active = 1;
     c->cap_bytes = (uint64_t)(c->cap_factor * (double)bw * (double)rtt / 1e9);
     if (c->cap_bytes < CAP_FLOOR) c->cap_bytes = CAP_FLOOR;
     if (g_hist_n % 200 == 0 && c->cnx != NULL) {
         picoquic_path_quality_t q;
         memset(&q, 0, sizeof(q));
         picoquic_get_default_path_quality(c->cnx, &q);
-        fprintf(stderr, "cap bytes=%llu bw=%llu rtt_min_us=%llu transit=%llu cwin=%llu rtt_us=%llu paused=%d echo_bytes=%llu\n", (unsigned long long)c->cap_bytes,
+        fprintf(stderr, "cap active=%d bytes=%llu bw=%llu rtt_base_us=%llu transit=%llu cwin=%llu rtt_us=%llu paused=%d echo_bytes=%llu\n", c->cap_active, (unsigned long long)c->cap_bytes,
             (unsigned long long)bw, (unsigned long long)(rtt / 1000), (unsigned long long)q.bytes_in_transit, (unsigned long long)q.cwin,
             (unsigned long long)q.rtt, c->paused, (unsigned long long)c->p_bytes);
     }
@@ -289,13 +293,21 @@ static uint64_t bytes_in_transit(picoquic_cnx_t* cnx)
     return q.bytes_in_transit;
 }
 
+static void cap_resume(rt_ctx_t* c, picoquic_cnx_t* cnx)
+{
+    if (c->paused && (!c->cap_active || bytes_in_transit(cnx) < c->cap_bytes)) {
+        c->paused = 0;
+        picoquic_mark_active_stream(cnx, c->bulk_id, 1, NULL);
+    }
+}
+
 static int bulk_prepare(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* ctx, size_t length)
 {
     size_t want, n, o = 0;
     int fin;
     uint8_t* buf;
     if (!c->sender || stream_id != c->bulk_id) return 0;
-    if (c->cap_on && !c->cap_wake_mode && c->bulk_hdr && bytes_in_transit(cnx) >= c->cap_bytes) {
+    if (c->cap_on && c->cap_active && c->bulk_hdr && bytes_in_transit(cnx) >= c->cap_bytes) {
         c->paused = 1;
         return 0;
     }
@@ -398,17 +410,8 @@ static void sender_wake(rt_ctx_t* c, picoquic_cnx_t* cnx)
     if (c->finished || c->printed) return;
     wake = c->next_us;
     if (c->cap_on && c->state == 3) {
-        uint64_t transit;
         cap_update(c, now_ns());
-        transit = bytes_in_transit(cnx);
-        if (c->cap_wake_mode && !c->paused && transit >= c->cap_bytes) {
-            c->paused = 1;
-            picoquic_mark_active_stream(cnx, c->bulk_id, 0, NULL);
-        } else if (c->paused && transit < c->cap_bytes) {
-            c->paused = 0;
-            picoquic_mark_active_stream(cnx, c->bulk_id, 1, NULL);
-        }
-        if (c->poll_us > 0 && now_us + c->poll_us < wake) wake = now_us + c->poll_us;
+        cap_resume(c, cnx);
     }
     picoquic_set_app_wake_time(cnx, wake);
 }
@@ -477,6 +480,7 @@ static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, 
     rt_ctx_t* c = (rt_ctx_t*)ctx;
     (void)quic;
     (void)arg;
+    if (mode == picoquic_packet_loop_after_receive && c->cap_on && c->sender && c->paused && c->cnx != NULL) cap_resume(c, c->cnx);
     if (mode == picoquic_packet_loop_after_send) {
         if (c->finished) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
         if (c->sender && c->printed && picoquic_current_time() > c->printed_us + 1500000) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
@@ -497,8 +501,6 @@ int main(int argc, char** argv)
     const picoquic_tp_t* d;
 
     memset(&G, 0, sizeof(G));
-    G.poll_us = 1000;
-    G.cap_wake_mode = 1;
     G.total = 256ull << 20;
     G.cap_s = 30;
     G.warmup_s = 0.5;
@@ -523,9 +525,8 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--socket-buffer") == 0) sockbuf = atoi(v);
         else if (strcmp(a, "--cap") == 0) G.cap_on = strcmp(v, "bdp") == 0;
         else if (strcmp(a, "--cap-factor") == 0) G.cap_factor = atof(v);
-        else if (strcmp(a, "--cap-check") == 0) G.cap_wake_mode = strcmp(v, "wake") == 0;
+        else if (strcmp(a, "--cap-check") == 0 || strcmp(a, "--poll-us") == 0) continue;
         else if (strcmp(a, "--no-gso") == 0) no_gso = atoi(v);
-        else if (strcmp(a, "--poll-us") == 0) G.poll_us = strtoull(v, NULL, 10);
         else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }

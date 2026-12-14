@@ -22,6 +22,10 @@ PROFILES = {
     "rtt10_j0": {"name": "rtt10_j0", "rtt_ms": 10, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 20},
     "rtt10_j1": {"name": "rtt10_j1", "rtt_ms": 10, "jitter_ms": 1, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 20},
     "paced50": {"name": "paced50", "rtt_ms": 50, "jitter_ms": 2, "loss_pct": 0.1, "rate_kbit": 50000, "cap_s": 30},
+    "l150_j0": {"name": "l150_j0", "rtt_ms": 150, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 12},
+    "l150_j5": {"name": "l150_j5", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 12},
+    "n150_j0": {"name": "n150_j0", "rtt_ms": 150, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 12},
+    "n150_j5": {"name": "n150_j5", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 12},
 }
 APP_VARIANTS = (
     ("default", ""),
@@ -76,10 +80,10 @@ def timed_pair(server_cmd: list[str], client_cmd: list[str], timeout: float, log
     return {"rc": rc, "wall_s": wall, "client_cpu_s": client_cpu, "server_cpu_s": server_cpu, "timed_out": timed_out, "stdout": out[-2000:]}
 
 
-def secnetperf(binary: str, profile: dict[str, Any], direction: str, out: pathlib.Path, exec_mode: str = "maxtput") -> dict[str, Any]:
+def secnetperf(binary: str, profile: dict[str, Any], direction: str, out: pathlib.Path, exec_mode: str = "maxtput", seconds: int = 3) -> dict[str, Any]:
     server_cmd = [binary, f"-port:{PORT}", "-exec:lowlat", "-cc:cubic"]
-    client_cmd = [binary, "-target:127.0.0.1", "-ip:4", "-threads:1", "-cc:cubic", f"-exec:{exec_mode}", f"-{direction}:3s", "-ptput:1", f"-port:{PORT}"]
-    result = timed_pair(server_cmd, client_cmd, 40, out / f"secnetperf-{exec_mode}-{profile['name']}-{direction}.log")
+    client_cmd = [binary, "-target:127.0.0.1", "-ip:4", "-threads:1", "-cc:cubic", f"-exec:{exec_mode}", f"-{direction}:{seconds}s", "-ptput:1", f"-port:{PORT}"]
+    result = timed_pair(server_cmd, client_cmd, 40 + seconds, out / f"secnetperf-{exec_mode}-{profile['name']}-{direction}.log")
     rates = re.findall(r"(\d+)\s*kbps", result["stdout"])
     result["secnetperf_mbit_s"] = int(rates[-1]) / 1000.0 if rates else None
     return result
@@ -156,10 +160,12 @@ def main() -> int:
             for cc in ("cubic", "bbr"):
                 attempt(results["picoquic"], f"quicperf-{pname}-{cc}", lambda: quicperf(args.picoquicdemo, args.certificate, args.private_key, profile, cc, "up", size, out))
                 attempt(results["picoquic"], f"app-{pname}-{cc}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, profile, cc, "", size, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "receiver_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
-        rr.configure_network(PROFILES["rtt10_j1"], out / "net-capvariants.txt")
-        for vname, extra in (("prepare-poll1000", "--cap bdp --cap-check prepare"), ("wake-poll1000", "--cap bdp --cap-check wake"),
-                             ("prepare-nopoll", "--cap bdp --cap-check prepare --poll-us 0"), ("wake-nopoll", "--cap bdp --cap-check wake --poll-us 0")):
-            attempt(results["picoquic"], f"cap-{vname}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, PROFILES["rtt10_j1"], "cubic", extra, 128 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
+        for pname in ("n150_j0", "n150_j5", "l150_j0", "l150_j5"):
+            profile = PROFILES[pname]
+            rr.configure_network(profile, out / f"net-{pname}.txt")
+            attempt(results["msquic"], f"secnetperf-{pname}-up", lambda: secnetperf(args.secnetperf, profile, "up", out, "maxtput", 10))
+            attempt(results["msquic"], f"app-{pname}", lambda: {k: v for k, v in app_run(args, "diag-msquic", args.rt_msquic, profile, "cubic", "", 64 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "load_p50_us", "load_p99_us", "client_stderr_tail")})
+            attempt(results["picoquic"], f"app-{pname}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, profile, "cubic", "", 64 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
         for pname, size in (("rtt10_j1", 256 << 20), ("paced50", 32 << 20)):
             rr.configure_network(PROFILES[pname], out / f"net-nogso-{pname}.txt")
             for cc in ("cubic", "bbr"):

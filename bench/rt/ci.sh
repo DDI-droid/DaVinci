@@ -118,11 +118,16 @@ RUN_ARGS=(--lib "$LIB" --arch "$ARCH_NAME" --binary "$WORK/rt_$LIB" --certificat
 if [[ "${R11_MODE:-smoke}" == smoke ]]; then
     RUN_ARGS+=(--smoke --ccs cubic:off,cubic:bdp --pin 2,3)
 else
-    RUN_ARGS+=(--profiles "$MATRIX_PROFILES" --pin 2,3)
+    if [[ "${R11_MODE:-smoke}" == gate ]]; then
+        RUN_ARGS+=(--profiles rtt10_j0,rtt10_loss0,rtt50_j0,rtt50_loss0)
+    else
+        RUN_ARGS+=(--profiles "$MATRIX_PROFILES")
+    fi
+    RUN_ARGS+=(--pin 2,3)
     if [[ "$LIB" == picoquic ]]; then
         RUN_ARGS+=(--ccs cubic:off,cubic:bdp,cubic-r:off,cubic-r:bdp)
     else
-        RUN_ARGS+=(--ccs cubic:off,cubic:bdp,bbr:bdp)
+        RUN_ARGS+=(--ccs cubic:off,cubic:bdp,bbr:off,bbr:bdp)
     fi
 fi
 python3 "$ROOT/bench/rt/rt_run.py" "${RUN_ARGS[@]}"

@@ -90,6 +90,7 @@ std::recursive_mutex g_bulk_mu;
 uint64_t g_bulk_sent = 0, g_bulk_out = 0;
 bool g_bulk_fin = false;
 std::atomic<uint64_t> g_ideal{1}, g_cap_bytes{262144}, g_rtt_min_ns{UINT64_MAX}, g_rtt_base_ns{0};
+std::atomic<bool> g_cap_active{false};
 std::mutex g_s_mu;
 std::vector<std::pair<uint8_t, uint32_t>> g_samples;
 std::atomic<uint64_t> p_bytes{0}, p_first{0}, p_now{0}, p_cpu{0};
@@ -116,7 +117,8 @@ void SendSmall(HQUIC stream, const uint8_t* p, size_t n) {
 void Pump() {
     std::lock_guard<std::recursive_mutex> lock(g_bulk_mu);
     if (g_bulk == nullptr || g_bulk_fin) return;
-    const uint64_t limit = g_cfg.cap_on ? g_cap_bytes.load() : g_ideal.load() * g_cfg.ideal_mult;
+    const uint64_t ideal = g_ideal.load() * g_cfg.ideal_mult;
+    const uint64_t limit = (g_cfg.cap_on && g_cap_active.load()) ? std::min(ideal, g_cap_bytes.load()) : ideal;
     while (g_bulk_sent < g_cfg.bulk && (g_bulk_out < limit || g_bulk_out == 0)) {
         const uint64_t left = g_cfg.bulk - g_bulk_sent;
         const uint32_t n = left > g_cfg.chunk ? g_cfg.chunk : uint32_t(left);
@@ -359,15 +361,20 @@ struct CapEstimator {
         rates.push_back(rate);
         if (rates.size() > 600) rates.erase(rates.begin(), rates.begin() + 300);
         const uint64_t bw = *std::max_element(rates.begin(), rates.end());
+        if (double(bw) > 1.25 * double(bw_ref)) {
+            bw_ref = bw;
+            last_growth = now;
+        }
+        if (!g_cap_active.load() && bw_ref > 0 && now - last_growth >= std::max<uint64_t>(3 * window, 300000000ull)) g_cap_active.store(true);
         uint64_t cap = uint64_t(g_cfg.cap_factor * double(bw) * double(rtt_min) / 1e9);
         if (cap < kCapFloor) cap = kCapFloor;
         g_cap_bytes.store(cap);
         if (++ticks % 200 == 0) {
-            std::fprintf(stderr, "cap bytes=%llu bw=%llu rtt_min_us=%llu out=%llu echo_bytes=%llu\n", (unsigned long long)cap, (unsigned long long)bw,
-                         (unsigned long long)(rtt_min / 1000), (unsigned long long)g_bulk_out, (unsigned long long)p_bytes.load());
+            std::fprintf(stderr, "cap active=%d bytes=%llu bw=%llu rtt_base_us=%llu out=%llu echo_bytes=%llu\n", int(g_cap_active.load()), (unsigned long long)cap,
+                         (unsigned long long)bw, (unsigned long long)(rtt_min / 1000), (unsigned long long)g_bulk_out, (unsigned long long)p_bytes.load());
         }
     }
-    uint64_t ticks = 0;
+    uint64_t ticks = 0, bw_ref = 0, last_growth = 0;
 };
 
 void SenderMain() {
@@ -415,10 +422,7 @@ void SenderMain() {
             SendSmall(g_bulk, &tag_bulk, 1);
             Pump();
         }
-        if (g_cfg.cap_on) {
-            est.Update(now);
-            if (state == 3) Pump();
-        }
+        if (g_cfg.cap_on && state == 3) est.Update(now);
         if (state == 3) {
             if (p_done.load()) {
                 Finish(true);
