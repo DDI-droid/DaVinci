@@ -126,6 +126,17 @@ if [[ "$LIB" == diag ]]; then
     exit 0
 fi
 
+if [[ "${R11_MODE:-smoke}" == mild ]]; then
+    MILD_ARGS=(--arch "$ARCH_NAME" --certificate "$WORK/server.crt" --private-key "$WORK/server.key"
+        --profiles reorderm_rtt10,reorderm_rtt50,reorderm_rtt150 --ccs cubic:off,cubic:bdp --pin 2,3 --app-extra "--socket-buffer 8388608")
+    python3 "$ROOT/bench/rt/rt_run.py" --lib "$LIB" --binary "$WORK/rt_$LIB" --output "$WORK/results" "${MILD_ARGS[@]}"
+    if [[ "$LIB" == msquic ]]; then
+        build_msquic_tolerant
+        python3 "$ROOT/bench/rt/rt_run.py" --lib msquic-tolerant --binary "$WORK/rt_msquic_tolerant" --output "$WORK/results" "${MILD_ARGS[@]}"
+    fi
+    exit 0
+fi
+
 RUN_ARGS=(--lib "$LIB" --arch "$ARCH_NAME" --binary "$WORK/rt_$LIB" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results"
     --app-extra "--socket-buffer 8388608")
 if [[ "${R11_MODE:-smoke}" == smoke ]]; then

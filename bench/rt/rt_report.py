@@ -11,7 +11,7 @@ import statistics
 from collections import defaultdict
 from typing import Any
 
-PROFILE_ORDER = ["reorder_rtt10", "reorder1_rtt10", "reorder_rtt150_loss1", "reorder1_rtt150_loss1", "rtt10_j0", "rtt50_j0", "rtt150_loss0_j0", "rtt150_loss1_j0", "rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "down_rtt150_loss0", "down_reorder_rtt50", "down_heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
+PROFILE_ORDER = ["reorderm_rtt10", "reorderm_rtt50", "reorderm_rtt150", "reorder_rtt10", "reorder1_rtt10", "reorder_rtt150_loss1", "reorder1_rtt150_loss1", "rtt10_j0", "rtt50_j0", "rtt150_loss0_j0", "rtt150_loss1_j0", "rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "down_rtt150_loss0", "down_reorder_rtt50", "down_heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
 
 
 def quantile(values: list[int], q: float) -> float:
@@ -55,6 +55,9 @@ def load_records(root: pathlib.Path) -> list[dict[str, Any]]:
     return records
 
 
+ROW_LABELS: dict[tuple[str, str], str] = {}
+
+
 def table(title: str, arch: str, columns: list[tuple[str, str]], groups: dict, cell) -> list[str]:
     lines = [f"### {title} ({arch})", "", "| profile | " + " | ".join(f"{lib} {cc}" for lib, cc in columns) + " |", "|---|" + "---|" * len(columns)]
     for profile in PROFILE_ORDER:
@@ -64,7 +67,7 @@ def table(title: str, arch: str, columns: list[tuple[str, str]], groups: dict, c
         for lib, cc in columns:
             runs = groups.get((arch, lib, cc, profile), [])
             cells.append(cell(runs) if runs else "-")
-        lines.append(f"| {profile} | " + " | ".join(cells) + " |")
+        lines.append(f"| {ROW_LABELS.get((arch, profile), profile)} | " + " | ".join(cells) + " |")
     lines.append("")
     return lines
 
@@ -79,6 +82,10 @@ def main() -> int:
     for record in records:
         record["cc"] = record["cc"] + (" capped" if record.get("cap") == "bdp" else "") + (" pinned" if record.get("pinned") else "")
         groups[(record["arch"], record["lib"], record["cc"], record["profile"])].append(record)
+    for key in {(r["arch"], r["profile"]) for r in records}:
+        bases = [r["base_p50_us"] for r in records if (r["arch"], r["profile"]) == key and r.get("base_p50_us", -1) >= 0]
+        if bases:
+            ROW_LABELS[key] = f"{key[1]} [no-load RTT {statistics.median(bases) / 1000:.1f} ms]"
     archs = sorted({r["arch"] for r in records})
     columns = sorted({(r["lib"], r["cc"]) for r in records})
     out = [f"# R11 same-library results ({len(records)} runs)", "", "Cells: median (min-max) over the repeats. Delays are the echo round trip of a 64-byte event on the highest-priority stream, loaded minus baseline.", ""]

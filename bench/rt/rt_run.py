@@ -37,6 +37,9 @@ PROFILES = (
     {"name": "heavy_rtt150", "rtt_ms": 150, "jitter_ms": 30, "jitter_mode": "slot", "loss_pct": 5.0, "rate_kbit": None, "cap_s": 40, "bulk_bytes": 64 * 1024 * 1024},
     {"name": "reorder_rtt10", "rtt_ms": 10, "jitter_ms": 1, "jitter_mode": "plain", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "reorder_rtt150_loss1", "rtt_ms": 150, "jitter_ms": 5, "jitter_mode": "plain", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorderm_rtt10", "rtt_ms": 10, "jitter_ms": 0, "jitter_mode": "mild", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorderm_rtt50", "rtt_ms": 50, "jitter_ms": 0, "jitter_mode": "mild", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorderm_rtt150", "rtt_ms": 150, "jitter_ms": 0, "jitter_mode": "mild", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "reorder1_rtt10", "rtt_ms": 10, "jitter_ms": 0, "jitter_mode": "reorder1", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "reorder1_rtt150_loss1", "rtt_ms": 150, "jitter_ms": 0, "jitter_mode": "reorder1", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt10_j0", "rtt_ms": 10, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
@@ -128,6 +131,17 @@ def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
     limit = SHAPED_QUEUE_PACKETS if profile["rate_kbit"] else UNSHAPED_QUEUE_PACKETS
     command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "limit", str(limit), "delay", delay]
     mode = profile.get("jitter_mode", "plain")
+    if mode == "mild":
+        first = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "handle", "1:", "netem", "limit", str(limit), "delay", "30us", "reorder", "1%", "0%"]
+        second = ["sudo", "tc", "qdisc", "add", "dev", "lo", "parent", "1:1", "handle", "2:", "netem", "limit", str(limit), "delay", delay]
+        for step in (first, second):
+            done = sh(step)
+            log += "$ " + " ".join(step) + "\n" + done.stdout + done.stderr
+            if done.returncode != 0:
+                log_path.write_text(log, encoding="utf-8")
+                raise RuntimeError("tc netem chain setup failed: " + done.stderr.strip())
+        log_path.write_text(log, encoding="utf-8")
+        return method
     if profile["jitter_ms"]:
         if mode == "slot":
             command += ["slot", f"{profile['jitter_ms'] * 500:g}us", f"{profile['jitter_ms'] * 1500:g}us"]

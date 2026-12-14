@@ -49,17 +49,24 @@ def measure_current() -> dict:
     highest = -1
     reordered = 0
     worst = 0
+    skips = 0
+    biggest_skip = 0
     for seq, _, _ in seen:
         if seq < highest:
             reordered += 1
             worst = max(worst, highest - seq)
         else:
+            if highest >= 0 and seq - highest > 1:
+                skips += 1
+                biggest_skip = max(biggest_skip, seq - highest - 1)
             highest = seq
     delays = [(arrived - sent) / 1000.0 for _, sent, arrived in seen]
     return {
         "received": len(seen),
         "reordered_pct": round(100.0 * reordered / max(1, len(seen)), 3),
         "max_displacement_packets": worst,
+        "skip_ahead_events_pct": round(100.0 * skips / max(1, len(seen)), 3),
+        "max_skip_ahead_packets": biggest_skip,
         "delay_mean_us": round(statistics.fmean(delays), 1) if delays else None,
         "delay_stdev_us": round(statistics.pstdev(delays), 1) if delays else None,
     }
