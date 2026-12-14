@@ -201,6 +201,7 @@ def main() -> int:
     event_runs = [("rtt10_loss0", False, "bbr", ""), ("rtt10_loss1", False, "bbr", ""), ("rtt50_loss0", False, "bbr", ""), ("rtt50_loss1", False, "bbr", ""),
                   ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
                   ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
+                  ("shaped50_rtt50", "queues", "bbr", ""), ("shaped50_rtt150", "queues", "bbr", ""),
                   ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "1.25"), ("shaped50_rtt150", False, "bbr", "1.25"),
                   ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
@@ -208,11 +209,11 @@ def main() -> int:
     try:
         if args.set in ("all", "events", "smoke"):
             for profile_name, dscp, cc, cap in event_runs:
-                label = f"events_{profile_name}{'_dscp' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"
-                setup(PROFILES[profile_name], dscp, out)
+                label = f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"
+                setup(PROFILES[profile_name], bool(dscp), out)
                 cap_args = ["--cap", "off"] if cap == "off" else (["--cap-factor", cap] if cap else [])
                 common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75"] + cap_args
-                marks = ["--events-dscp", "46"] if dscp else []
+                marks = ["--events-dscp", "46"] if dscp is True else []
                 server, client = run_pair(args.binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
                 record(results, label, server, client, PROFILES[profile_name])
                 if not server or not client or server.get("corrupt", 1) != 0:

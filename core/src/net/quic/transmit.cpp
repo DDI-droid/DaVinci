@@ -40,6 +40,8 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     link.stats.rtt_min_us = quality.rtt_min;
     link.stats.cwin_bytes = quality.cwin;
     link.stats.pacing_rate = quality.pacing_rate;
+    link.stats.lost_packets = quality.lost;
+    link.stats.spurious_losses = quality.spurious_losses;
     link.stats.in_flight_bytes = quality.bytes_in_transit;
     link.stats.cap_bytes = link.cap.cap_bytes();
     link.stats.cap_active = link.cap.active() ? 1 : 0;

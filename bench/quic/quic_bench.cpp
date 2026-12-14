@@ -281,14 +281,14 @@ void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
     }
     std::printf("\"%s\":{\"packets_sent\":%llu,\"packets_received\":%llu,\"bytes_sent\":%llu,\"event_units\":%llu,\"data_units\":%llu,\"datagrams_sent\":%llu,"
                 "\"connections\":%llu,\"resumes_applied\":%llu,\"resumes_stale\":%llu,\"streams_opened\":%llu,\"cap_bytes\":%llu,\"cap_active\":%llu,"
-                "\"bandwidth\":%llu,\"in_flight\":%llu,\"rtt_min_us\":%llu,\"rtt_us\":%llu,\"cwin\":%llu,\"pending_peak\":%llu,\"held_records\":%llu}",
+                "\"bandwidth\":%llu,\"in_flight\":%llu,\"rtt_min_us\":%llu,\"rtt_us\":%llu,\"cwin\":%llu,\"pending_peak\":%llu,\"held_records\":%llu,\"lost\":%llu,\"spurious\":%llu}",
                 name, (unsigned long long)stats->packets_sent, (unsigned long long)stats->packets_received, (unsigned long long)stats->bytes_sent,
                 (unsigned long long)stats->event_units, (unsigned long long)stats->data_units, (unsigned long long)stats->datagrams_sent,
                 (unsigned long long)stats->connections, (unsigned long long)stats->resumes_applied, (unsigned long long)stats->resumes_stale,
                 (unsigned long long)stats->streams_opened, (unsigned long long)stats->cap_bytes, (unsigned long long)stats->cap_active,
                 (unsigned long long)stats->bandwidth_estimate, (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->rtt_min_us,
                 (unsigned long long)stats->rtt_us, (unsigned long long)stats->cwin_bytes, (unsigned long long)stats->pending_peak_bytes,
-                (unsigned long long)stats->held_records);
+                (unsigned long long)stats->held_records, (unsigned long long)stats->lost_packets, (unsigned long long)stats->spurious_losses);
 }
 
 int run_server(const Args& args) {

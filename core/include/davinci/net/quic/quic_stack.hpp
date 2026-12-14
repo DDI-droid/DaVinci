@@ -92,6 +92,8 @@ struct QuicLinkStats {
     std::uint64_t rtt_us = 0;
     std::uint64_t cwin_bytes = 0;
     std::uint64_t pacing_rate = 0;
+    std::uint64_t lost_packets = 0; // Packets the sender counted lost.
+    std::uint64_t spurious_losses = 0; // Those that were acknowledged afterwards.
     std::uint64_t datagram_max_bytes = 0;
     std::uint64_t peer_epoch = 0;
     std::uint64_t own_epoch = 0;

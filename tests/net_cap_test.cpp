@@ -67,7 +67,8 @@ TEST_CASE("inflight cap: once the rate settles the cap is the factor times the b
     link.run(cap, 10000000, 50000);
     REQUIRE(cap.active());
     CHECK(double(cap.bandwidth()) == doctest::Approx(12.5e6).epsilon(0.05));
-    const double expected = InflightCap::Settings{}.factor * 12.5e6 * 0.05;
+    const InflightCap::Settings settings;
+    const double expected = 12.5e6 * (settings.factor * 0.05 + double(settings.ack_slack_us) / 1e6);
     CHECK(double(cap.cap_bytes()) == doctest::Approx(expected).epsilon(0.06));
     CHECK(cap.allows(cap.cap_bytes() - 1));
     CHECK_FALSE(cap.allows(cap.cap_bytes()));
@@ -78,7 +79,8 @@ TEST_CASE("inflight cap: a long path gets a proportionally larger cap and a slow
     Link fast(12.5e6);
     fast.run(long_path, 12000000, 150000);
     REQUIRE(long_path.active());
-    CHECK(double(long_path.cap_bytes()) == doctest::Approx(InflightCap::Settings{}.factor * 12.5e6 * 0.15).epsilon(0.06));
+    const InflightCap::Settings settings;
+    CHECK(double(long_path.cap_bytes()) == doctest::Approx(12.5e6 * (settings.factor * 0.15 + double(settings.ack_slack_us) / 1e6)).epsilon(0.06));
 
     InflightCap slow;
     Link trickle(10e3);

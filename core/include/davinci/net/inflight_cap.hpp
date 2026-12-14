@@ -11,7 +11,8 @@ namespace dv::net {
 class InflightCap {
 public:
     struct Settings {
-        double factor = 1.1; // Cap as a multiple of the bandwidth-delay product.
+        double factor = 1.1; // Cap as a multiple of the bandwidth-delay product, plus the slack below at the same rate.
+        std::uint64_t ack_slack_us = 3000; // Time the acknowledgements take to come back beyond the round trip, which a short path would otherwise starve on.
         std::uint64_t floor_bytes = 32 * 1024;
         std::uint64_t sample_gap_us = 5000;
         std::uint64_t window_floor_us = 100000; // Shorter windows jump when feedback arrives in bursts.
@@ -64,9 +65,9 @@ public:
         if (active_) {
             const bool queueing = rtt_us > rtt_us_ + rtt_us_ / 20 + settings_.queue_slack_us;
             if (queueing) probe_bytes_ = 0;
-            else if (in_flight_bytes + in_flight_bytes / 8 >= cap_bytes_) probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / 64;
+            else if (4 * in_flight_bytes >= 3 * cap_bytes_) probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / 32;
         }
-        const double formula = settings_.factor * static_cast<double>(bandwidth_) * static_cast<double>(rtt_us_) / 1e6;
+        const double formula = static_cast<double>(bandwidth_) * (settings_.factor * static_cast<double>(rtt_us_) + static_cast<double>(settings_.ack_slack_us)) / 1e6;
         cap_bytes_ = std::max({settings_.floor_bytes, static_cast<std::uint64_t>(formula), probe_bytes_});
     }
 
