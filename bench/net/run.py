@@ -563,7 +563,7 @@ def run_interleave_trial(
             command[command.index("-F") + 1] = str(il_dir / f"{label}-server.csv")
             if smoke:
                 (il_dir / f"{label}-qlog").mkdir(exist_ok=True)
-                command += ["-q", str(il_dir / f"{label}-qlog")]
+                command += ["-q", str(il_dir / f"{label}-qlog"), "-L"]
         extra_env = {"R11_EVENTS_FIRST": "1"} if implementation in ("msquic", "picoquic") and policy == "events-first" else None
         server, server_file = start_server(command, il_dir / f"{label}-server.log", extra_env)
         packets_before = qdisc_packet_counts()
