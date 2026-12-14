@@ -198,17 +198,19 @@ def main() -> int:
     certs = make_certs(out)
     results: list = []
     failures = 0
-    event_runs = [("rtt10_loss0", False, "bbr"), ("rtt10_loss1", False, "bbr"), ("rtt50_loss0", False, "bbr"), ("rtt50_loss1", False, "bbr"), ("rtt150_loss0", False, "bbr"),
-                  ("rtt150_loss1", False, "bbr"), ("shaped50_rtt50", False, "bbr"), ("shaped50_rtt150", False, "bbr"), ("shaped50_rtt150", False, "cubic"),
-                  ("shaped50_rtt50", True, "bbr"), ("shaped50_rtt150", True, "bbr"), ("rtt50_loss1", False, "cubic")]
+    event_runs = [("rtt10_loss0", False, "bbr", ""), ("rtt10_loss1", False, "bbr", ""), ("rtt50_loss0", False, "bbr", ""), ("rtt50_loss1", False, "bbr", ""),
+                  ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
+                  ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
+                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt150", False, "bbr", "1.1"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
-        event_runs = [("rtt50_loss0", False, "bbr"), ("shaped50_rtt150", False, "bbr")]
+        event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
     try:
         if args.set in ("all", "events", "smoke"):
-            for profile_name, dscp, cc in event_runs:
-                label = f"events_{profile_name}{'_dscp' if dscp else ''}_{cc}"
+            for profile_name, dscp, cc, cap in event_runs:
+                label = f"events_{profile_name}{'_dscp' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"
                 setup(PROFILES[profile_name], dscp, out)
-                common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75"]
+                cap_args = ["--cap", "off"] if cap == "off" else (["--cap-factor", cap] if cap else [])
+                common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75"] + cap_args
                 marks = ["--events-dscp", "46"] if dscp else []
                 server, client = run_pair(args.binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
                 record(results, label, server, client, PROFILES[profile_name]["rate"])

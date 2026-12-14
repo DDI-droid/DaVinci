@@ -7,29 +7,37 @@
 
 namespace dv::net {
 
-// Bounds the data in flight to about the bandwidth-delay product, from the delivery rate seen on the acknowledgement stream.
+// Bounds the data in flight to about the bandwidth-delay product, from the delivery rate seen on the acknowledgement stream while data was waiting.
 class InflightCap {
 public:
     struct Settings {
         double factor = 1.25; // Cap as a multiple of the bandwidth-delay product.
         std::uint64_t floor_bytes = 256 * 1024;
         std::uint64_t sample_gap_us = 5000;
-        std::uint64_t window_floor_us = 500000; // Shorter windows jump when feedback arrives in bursts.
-        std::uint64_t settle_floor_us = 300000;
+        std::uint64_t window_floor_us = 100000; // Shorter windows jump when feedback arrives in bursts.
+        std::uint64_t settle_floor_us = 1000000;
+        std::uint64_t idle_reset_us = 2000000; // A link that carried no data this long starts again, uncapped.
         double growth = 1.25; // The rate counts as still growing while it rises past this multiple of the reference.
     };
 
     InflightCap() : InflightCap(Settings{}) {}
     explicit InflightCap(Settings settings) : settings_(settings), times_(kHistory), delivered_(kHistory), rates_(kRates) {}
 
-    // delivered_bytes counts bytes acknowledged or given up on so far; rtt_us is the path's base round trip.
-    void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t rtt_us) {
+    // delivered_bytes counts bytes acknowledged or given up on so far; rtt_us is the path's base round trip; busy tells that data was waiting to be sent.
+    void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t rtt_us, bool busy) {
+        if (busy) {
+            last_busy_us_ = now_us;
+        } else if (last_busy_us_ != 0 && now_us - last_busy_us_ >= settings_.idle_reset_us) {
+            reset();
+            return;
+        }
         if (samples_ > 0 && now_us - last_sample_us_ < settings_.sample_gap_us) return;
         last_sample_us_ = now_us;
         times_[samples_ % kHistory] = now_us;
         delivered_[samples_ % kHistory] = delivered_bytes;
         ++samples_;
         rtt_us_ = rtt_us != 0 ? rtt_us : 100000;
+        if (!busy) return;
         const std::uint64_t window = std::max<std::uint64_t>(2 * rtt_us_, settings_.window_floor_us);
 
         std::uint64_t rate = 0;
@@ -63,12 +71,23 @@ public:
     std::uint64_t bandwidth() const { return bandwidth_; }
     std::uint64_t base_rtt_us() const { return rtt_us_; }
 
-    // Forgets the path, for a new connection.
-    void reset() { *this = InflightCap(settings_); }
+    // Forgets the path, for a new connection or after the link went quiet.
+    void reset() {
+        samples_ = 0;
+        rate_samples_ = 0;
+        last_sample_us_ = 0;
+        last_busy_us_ = 0;
+        last_growth_us_ = 0;
+        rtt_us_ = 100000;
+        bandwidth_ = 0;
+        reference_ = 0;
+        cap_bytes_ = 0;
+        active_ = false;
+    }
 
 private:
     static constexpr std::size_t kHistory = 2048;
-    static constexpr std::size_t kRates = 600;
+    static constexpr std::size_t kRates = 1000;
 
     Settings settings_;
     std::vector<std::uint64_t> times_;
@@ -77,6 +96,7 @@ private:
     std::size_t samples_ = 0;
     std::size_t rate_samples_ = 0;
     std::uint64_t last_sample_us_ = 0;
+    std::uint64_t last_busy_us_ = 0;
     std::uint64_t last_growth_us_ = 0;
     std::uint64_t rtt_us_ = 100000;
     std::uint64_t bandwidth_ = 0;

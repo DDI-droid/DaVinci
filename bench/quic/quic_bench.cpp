@@ -163,6 +163,7 @@ QuicConfig make_config(const Args& args) {
     config.reconnect_max_ms = 500;
     config.congestion = args.get("cc", "bbr") == "cubic" ? CongestionControl::Cubic : CongestionControl::Bbr;
     config.inflight_cap = args.get("cap", "on") != "off";
+    config.inflight_cap_factor = args.number("cap-factor", 1.25);
     config.events_dscp = static_cast<std::uint8_t>(args.number("events-dscp", 0));
     config.data_dscp = static_cast<std::uint8_t>(args.number("data-dscp", 0));
     config.gso = args.get("gso", "on") != "off";

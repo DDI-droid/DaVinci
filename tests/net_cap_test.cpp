@@ -16,11 +16,11 @@ constexpr std::uint64_t kStepUs = 5000;
 struct Link {
     explicit Link(double ceiling) : ceiling_(ceiling) {}
 
-    void run(InflightCap& cap, std::uint64_t until_us, std::uint64_t rtt_us) {
+    void run(InflightCap& cap, std::uint64_t until_us, std::uint64_t rtt_us, bool busy = true) {
         for (; now_us_ < until_us; now_us_ += kStepUs) {
             const double rate = std::min(ceiling_, 1.5e6 * std::pow(2.0, double(now_us_) / 1e6));
             delivered_ += static_cast<std::uint64_t>(rate * double(kStepUs) / 1e6);
-            cap.update(now_us_, delivered_, rtt_us);
+            cap.update(now_us_ + kStepUs, delivered_, rtt_us, busy);
         }
     }
 
@@ -72,4 +72,49 @@ TEST_CASE("inflight cap: a new connection starts from nothing") {
     cap.reset();
     CHECK_FALSE(cap.active());
     CHECK(cap.bandwidth() == 0);
+}
+
+TEST_CASE("inflight cap: a trickle while no data waits never latches a cap") {
+    InflightCap cap;
+    Link trickle(20e3);
+    trickle.run(cap, 20000000, 50000, false);
+    CHECK_FALSE(cap.active());
+    CHECK(cap.bandwidth() == 0);
+    CHECK(cap.allows(std::uint64_t(1) << 40));
+}
+
+TEST_CASE("inflight cap: a link that went quiet starts the next burst uncapped") {
+    InflightCap cap;
+    Link link(12.5e6);
+    link.run(cap, 8000000, 50000);
+    REQUIRE(cap.active());
+    link.run(cap, 9000000, 50000, false);
+    CHECK(cap.active());
+    link.run(cap, 12000000, 50000, false);
+    CHECK_FALSE(cap.active());
+    CHECK(cap.bandwidth() == 0);
+    CHECK(cap.allows(std::uint64_t(1) << 40));
+}
+
+TEST_CASE("inflight cap: a cap latched on a slow rate follows a link that turns out faster") {
+    constexpr double kSlow = 1.25e6;
+    constexpr double kFast = 125e6;
+    constexpr std::uint64_t kRttUs = 50000;
+    InflightCap cap;
+    Link slow(kSlow);
+    slow.run(cap, 8000000, kRttUs);
+    REQUIRE(cap.active());
+    REQUIRE(cap.cap_bytes() == 256 * 1024);
+
+    std::uint64_t now = 8000000;
+    std::uint64_t delivered = slow.delivered_;
+    std::uint64_t reached_us = 0;
+    for (; now < 20000000; now += kStepUs) {
+        const double rate = std::min(kFast, double(cap.cap_bytes()) / (double(kRttUs) / 1e6));
+        delivered += static_cast<std::uint64_t>(rate * double(kStepUs) / 1e6);
+        cap.update(now + kStepUs, delivered, kRttUs, true);
+        if (reached_us == 0 && double(cap.bandwidth()) >= 0.9 * kFast) reached_us = now - 8000000;
+    }
+    REQUIRE(reached_us != 0);
+    CHECK(reached_us < 4000000);
 }
