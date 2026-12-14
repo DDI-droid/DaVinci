@@ -74,6 +74,7 @@ var bulkSent: UInt64 = 0
 var bulkOut = 0
 var events: NWConnection?
 var bulkConn: NWConnection?
+var receiveCount = 0
 var echoBuf = Data()
 var echoTagSeen = false
 var group: NWConnectionGroup?
@@ -158,13 +159,15 @@ func onEchoBytes(_ data: Data) {
 }
 
 func receiveLoop(_ connection: NWConnection, echo: Bool) {
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, context, isComplete, error in
+        receiveCount += 1
+        if receiveCount <= 6 { log("receive echo=\(echo) bytes=\(data?.count ?? -1) complete=\(isComplete) final=\(context?.isFinal ?? false) error=\(String(describing: error))") }
         if let data = data, !data.isEmpty, echo { onEchoBytes(data) }
         if let error = error {
             if !finished && echo { fail("receive error: \(error)") }
             return
         }
-        if !isComplete { receiveLoop(connection, echo: echo) }
+        if !isComplete || !(data?.isEmpty ?? true) { receiveLoop(connection, echo: echo) }
     }
 }
 
