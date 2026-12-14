@@ -444,12 +444,19 @@ struct SenderCore {
     uint64_t cap, epoch;
     uint64_t outstanding = 0, max_outstanding = 0;
     bool inband_reset = true;
-    std::atomic<uint64_t> units_data{0}, units_event{0}, bytes_posted{0}, resets_sent{0}, stale_resume{0}, resumes{0}, send_failed{0}, streams_opened{0}, marker_acks{0};
+    std::atomic<uint64_t> units_data{0}, units_event{0}, bytes_posted{0}, resets_sent{0}, stale_resume{0}, resumes{0}, send_failed{0}, streams_opened{0}, marker_acks{0},
+        failures_reported{0};
 
     virtual void Pump() = 0;
 
+    void DrainFailures() {
+        RecordFailure failure;
+        while (ls.pop_failure(failure)) ++failures_reported;
+    }
+
     Admission Admit(const Record& r) {
         std::lock_guard<std::recursive_mutex> l(mu);
+        DrainFailures();
         const Admission a = ls.admit(r);
         if (a.code == SendCode::Accepted && r.traffic == TrafficKind::Event) event_admits[a.id] = EventAdmit{NowNs(), units_data.load()};
         Pump();
@@ -545,6 +552,7 @@ struct SenderCore {
             }
         }
         acc.erase(acc.begin(), acc.begin() + long(pos));
+        DrainFailures();
         Pump();
     }
 };
@@ -599,7 +607,7 @@ inline void TestSched(const RigFactory& make) {
     const double secs = double(NowNs() - t0) / 1e9;
     Trace("sched data done");
     SleepMs(300);
-    std::lock_guard<std::recursive_mutex> l(rx.mu);
+    std::unique_lock<std::recursive_mutex> l(rx.mu);
     const double a = double(rx.snapshot[1]), b = double(rx.snapshot[2]), c = double(rx.snapshot[3]);
     const double total = a + b + c;
     const double ea = total > 0 ? (a / total) / (1.0 / 7.0) - 1 : 9, eb = total > 0 ? (b / total) / (2.0 / 7.0) - 1 : 9, ec = total > 0 ? (c / total) / (4.0 / 7.0) - 1 : 9;
@@ -614,6 +622,7 @@ inline void TestSched(const RigFactory& make) {
            ea * 100, eb * 100, ec * 100, 3.0 * double(kBytes) * 8 / secs / 1e6, load50 - base50, load99 - base99, events_sent, rx.lat_load_us.size(),
            (unsigned long long)st.event_units, (unsigned long long)st.data_units, (unsigned long long)rx.corrupt);
     Trace("sched reported");
+    l.unlock();
     rig->Close();
     Trace("sched closed");
 }
@@ -643,7 +652,7 @@ inline void TestOvertake(const RigFactory& make) {
     }, 180000);
     const uint64_t t1 = NowNs();
     SleepMs(300);
-    std::lock_guard<std::recursive_mutex> l(rx.mu);
+    std::unique_lock<std::recursive_mutex> l(rx.mu);
     const uint64_t done_at = rx.done_ns.count(big.id) ? rx.done_ns[big.id] : t1;
     const uint64_t margin = 300ull * 1000000ull;
     int must = 0, late = 0;
@@ -666,6 +675,7 @@ inline void TestOvertake(const RigFactory& make) {
            Quantile(tx.lag_units, 0.99), Quantile(tx.lag_units, 1.0), events_sent);
     Report("cap", done && cap_ok && rate_ok, "cap_bytes=%llu max_outstanding=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f rtt_us=%.0f", (unsigned long long)g_cap,
            (unsigned long long)tx.max_outstanding, goodput, bound, rtt_us);
+    l.unlock();
     rig->Close();
 }
 
@@ -684,12 +694,13 @@ inline void TestReset(const RigFactory& make) {
             return rx.done_count.count(c.id) != 0 && tx.marker_acks.load() >= 1;
         }, 30000);
         SleepMs(200);
-        std::lock_guard<std::recursive_mutex> l(rx.mu);
+        std::unique_lock<std::recursive_mutex> l(rx.mu);
         bool reset_seen = false;
         for (const auto& ab : rx.aborts) reset_seen = reset_seen || (ab.first == b.id && ab.second == AbortReason::Reset);
         const bool ok = done && reset_seen && rx.done_count[a.id] == 1 && rx.done_count[c.id] == 1 && rx.corrupt == 0;
         Report("reset_inband", ok, "record_before_complete=%d reset_reported=%d record_after_intact=%d stream_kept=1 streams_opened=%llu", int(rx.done_count[a.id] == 1),
                int(reset_seen), int(rx.done_count[c.id] == 1), (unsigned long long)tx.streams_opened.load());
+        l.unlock();
         rig->Close();
     }
     {
@@ -707,12 +718,13 @@ inline void TestReset(const RigFactory& make) {
             std::lock_guard<std::recursive_mutex> l(rx.mu);
             return rx.done_count.count(e.id) != 0;
         }, 30000);
-        std::lock_guard<std::recursive_mutex> l(rx.mu);
+        std::unique_lock<std::recursive_mutex> l(rx.mu);
         bool reset_seen = false;
         for (const auto& ab : rx.aborts) reset_seen = reset_seen || (ab.first == d.id && ab.second == AbortReason::Reset);
         Report("reset_stream", acked && done && reset_seen && rx.corrupt == 0,
                "RESET_STREAM_reported=%d partial_bytes_before_reset_below_6MiB=%d next_record_on_new_stream_intact=%d reset_to_marker_ack_ms=%.1f streams_opened=%llu", int(reset_seen),
                int(rx.channel_bytes[2] < (8ull << 20)), int(done), ack_ms, (unsigned long long)tx.streams_opened.load());
+        l.unlock();
         rig->Close();
     }
     {
@@ -755,20 +767,23 @@ inline void TestDatagram(const RigFactory& make) {
     }
     SleepMs(1500 + g_rtt_ms * 4);
     const bool refused = !rig->SendDatagram(std::vector<uint8_t>(size_t(rig->OversizeBytes()), 0));
-    std::lock_guard<std::recursive_mutex> l(rx.mu);
+    std::unique_lock<std::recursive_mutex> l(rx.mu);
     const uint64_t lost = sent - std::min(sent, rx.dg_total);
     Report("datagram", ready && max_len >= 1000 && sent > 0 && rx.dg_applied + rx.dg_stale == rx.dg_total && refused && (g_tag != "plain" || lost == 0),
            "max_datagram_bytes=%u sent=%llu received=%llu lost=%llu library_reported_lost=%llu applied_latest=%llu stale_after_newer_dropped=%llu oversize_refused=%d", max_len,
            (unsigned long long)sent, (unsigned long long)rx.dg_total, (unsigned long long)lost, (unsigned long long)rig->DatagramsLostByLibrary(), (unsigned long long)rx.dg_applied,
            (unsigned long long)rx.dg_stale, int(refused));
+    l.unlock();
     rig->Close();
 }
 
 inline void TestResume(const RigFactory& make) {
+    Trace("resume start");
     auto rig = make(20, false, g_cap);
     if (!rig->ok) return Report("resume", false, "setup failed");
     SenderCore& tx = *rig->tx;
     Receiver& rx = *rig->rx;
+    Trace("resume connected");
     constexpr uint64_t kSize = 6ull << 20;
     std::vector<uint64_t> ids;
     for (int round = 0; round < 4; ++round)
@@ -794,17 +809,20 @@ inline void TestResume(const RigFactory& make) {
         at_kill = rx.handed;
         rx.inject_stale_resume = true;
     }
+    Trace("resume killing");
     rig->KillFromReceiver();
     const bool lost = WaitUntil([&] {
         tick_events();
         return rig->Lost();
     }, 10000);
+    Trace(lost ? "resume sender saw the loss" : "resume sender did NOT see the loss");
     for (int i = 0; i < 150; ++i) {
         tick_events();
         SleepMs(2);
     }
     const uint64_t posted_before = tx.bytes_posted.load();
     const bool back = rig->Reconnect();
+    Trace(back ? "resume reconnected" : "resume reconnect FAILED");
     const bool done = WaitUntil([&] {
         tick_events();
         std::lock_guard<std::recursive_mutex> l(rx.mu);
@@ -812,8 +830,9 @@ inline void TestResume(const RigFactory& make) {
             if (rx.done_count.count(id) == 0) return false;
         return true;
     }, 120000);
+    Trace(done ? "resume all records done" : "resume records NOT done");
     SleepMs(1500);
-    std::lock_guard<std::recursive_mutex> l(rx.mu);
+    std::unique_lock<std::recursive_mutex> l(rx.mu);
     int exactly_once = 0;
     for (uint64_t id : ids) exactly_once += rx.done_count.count(id) && rx.done_count[id] == 1 ? 1 : 0;
     int events_once = 0;
@@ -827,6 +846,7 @@ inline void TestResume(const RigFactory& make) {
            double(at_kill) / 1048576.0, exactly_once, events_once, event_ids.size(), (unsigned long long)rx.corrupt, (unsigned long long)rs.rejected,
            (unsigned long long)rs.aborted, double(resent) / 1048576.0, double(total - at_kill) / 1048576.0, (unsigned long long)tx.stale_resume.load(),
            (unsigned long long)tx.resumes.load());
+    l.unlock();
     rig->Close();
 }
 

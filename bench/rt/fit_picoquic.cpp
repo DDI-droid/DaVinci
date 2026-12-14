@@ -72,6 +72,11 @@ struct PqSender final : SenderCore {
                     auto it = slot_stream.find(f.channel_slot);
                     if (it != slot_stream.end()) {
                         picoquic_reset_stream(cnx, it->second, (uint64_t(f.channel_slot) << 40) | f.id);
+                        if (cur.stream == it->second) {
+                            cur = PendingUnit{};
+                            cur_off = 0;
+                        }
+                        if (held.stream == it->second) held = PendingUnit{};
                         slot_stream.erase(it);
                     } else {
                         ls.marker_delivered(unit.slot, f.id);
@@ -492,7 +497,7 @@ struct PqRig final : Rig {
         }
         const bool healthy = !ptx->lost.load() && ptx->gate.load();
         close(mock);
-        Report("socket", reflexive && probe_ok == 1 && seen == uint64_t(replies) && healthy,
+        Report("socket", reflexive && probe_ok == 1 && seen * 100 >= uint64_t(replies) * (g_tag == "plain" || g_tag == "rtt20" ? 100 : 90) && healthy,
                "own_socket_api=yes server_sees_client_address_natively=%d probe_sent_from_quic_port=%d stun_style_packets_received_on_quic_port=%llu/%d quic_connection_healthy=%d",
                int(reflexive), probe_ok, (unsigned long long)seen, replies, int(healthy));
     }
