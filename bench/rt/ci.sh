@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LIB=${1:?usage: ci.sh msquic|picoquic}
+LIB=${1:?usage: ci.sh msquic|picoquic|diag}
 ROOT=$(git rev-parse --show-toplevel)
 WORK=${RUNNER_TEMP:?RUNNER_TEMP must be set}/r11b
 ARCH=$(uname -m)
@@ -15,6 +15,7 @@ mkdir -p "$WORK"
 MSQUIC_TAG=v2.6.5
 PICOQUIC_TAG=v2026.12.12.f6d1596
 PICOQUIC_PICOTLS_TAG=e446233b4100ebcdec60901c05bfb7f4cd369c5d
+MATRIX_PROFILES=rtt10_loss0,rtt10_loss1,rtt50_loss0,rtt50_loss1,rtt150_loss0,rtt150_loss1,shaped50_rtt50,shaped50_rtt150,heavy_rtt150
 
 printf 'lib=%s\narch=%s\nmode=%s\nmsquic=%s\npicoquic=%s\npicotls=%s\n' \
     "$LIB" "$ARCH_NAME" "${R11_MODE:-smoke}" "$MSQUIC_TAG" "$PICOQUIC_TAG" "$PICOQUIC_PICOTLS_TAG" > "$WORK/versions.txt"
@@ -22,11 +23,13 @@ uname -a >> "$WORK/versions.txt"
 lscpu | grep -i 'model name' >> "$WORK/versions.txt" || true
 
 build_msquic() {
+    local perf=OFF
+    if [[ "$LIB" == diag ]]; then perf=ON; fi
     git clone --depth 1 --branch "$MSQUIC_TAG" --recurse-submodules \
         https://github.com/microsoft/msquic.git "$WORK/msquic"
     cmake -S "$WORK/msquic" -B "$WORK/msquic-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
-        -DQUIC_BUILD_PERF=OFF -DQUIC_BUILD_TOOLS=OFF -DQUIC_BUILD_TEST=OFF \
+        -DQUIC_BUILD_PERF=$perf -DQUIC_BUILD_TOOLS=OFF -DQUIC_BUILD_TEST=OFF \
         -DQUIC_ENABLE_LOGGING=OFF
     cmake --build "$WORK/msquic-build" -j 4
     MSQUIC_LIB=$(find "$WORK/msquic-build" -type f -name 'libmsquic.so*' -print -quit)
@@ -38,7 +41,10 @@ build_msquic() {
         -I"$WORK/msquic/src/inc" \
         "$ROOT/bench/rt/rt_msquic.cpp" \
         "$MSQUIC_LIB" -Wl,-rpath,"$(dirname "$MSQUIC_LIB")" -pthread -ldl \
-        -o "$WORK/rt_bin"
+        -o "$WORK/rt_msquic"
+    if [[ "$LIB" == diag ]]; then
+        cp "$(find "$WORK/msquic-build" -type f -name secnetperf -executable -print -quit)" "$WORK/secnetperf"
+    fi
     printf 'msquic_sha=%s\n' "$(git -C "$WORK/msquic" rev-parse HEAD)" >> "$WORK/versions.txt"
 }
 
@@ -55,14 +61,19 @@ EOF
         -DPICOQUIC_FETCH_PTLS=ON \
         -DPICOQUIC_FETCH_PTLS_TAG="$PICOQUIC_PICOTLS_TAG" \
         -DRT_PICOQUIC_SRC="$ROOT/bench/rt/rt_picoquic.c"
-    cmake --build "$WORK/picoquic-build" --target rt_picoquic -j 4
+    local targets=(rt_picoquic)
+    if [[ "$LIB" == diag ]]; then targets+=(picoquicdemo); fi
+    cmake --build "$WORK/picoquic-build" --target "${targets[@]}" -j 4
     local bin
     bin=$(find "$WORK/picoquic-build" -type f -name rt_picoquic -executable -print -quit)
     if [[ -z "$bin" ]]; then
         printf '%s\n' 'rt_picoquic was not found after the build' >&2
         exit 1
     fi
-    cp "$bin" "$WORK/rt_bin"
+    cp "$bin" "$WORK/rt_picoquic"
+    if [[ "$LIB" == diag ]]; then
+        cp "$(find "$WORK/picoquic-build" -type f -name picoquicdemo -executable -print -quit)" "$WORK/picoquicdemo"
+    fi
     printf 'picoquic_sha=%s\n' "$(git -C "$WORK/picoquic" rev-parse HEAD)" >> "$WORK/versions.txt"
     printf 'picotls_sha=%s\n' "$(git -C "$WORK/picoquic-build/_deps/picotls-src" rev-parse HEAD)" >> "$WORK/versions.txt"
 }
@@ -70,6 +81,10 @@ EOF
 case "$LIB" in
     msquic) build_msquic ;;
     picoquic) build_picoquic ;;
+    diag)
+        build_msquic
+        build_picoquic
+        ;;
     *)
         printf 'unknown library %s\n' "$LIB" >&2
         exit 2
@@ -81,14 +96,33 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 \
     -keyout "$WORK/server.key" -out "$WORK/server.crt" \
     -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
 
-RUN_ARGS=(--lib "$LIB" --arch "$ARCH_NAME" --binary "$WORK/rt_bin" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results")
-if [[ "${R11_MODE:-smoke}" == smoke ]]; then
-    RUN_ARGS+=(--smoke)
-elif [[ "$LIB" == picoquic ]]; then
-    RUN_ARGS+=(--ccs cubic,cubic-r,bbr)
+sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+
+if [[ "$LIB" == diag ]]; then
+    python3 "$ROOT/bench/rt/rt_diag.py" --arch "$ARCH_NAME" --rt-msquic "$WORK/rt_msquic" --rt-picoquic "$WORK/rt_picoquic" \
+        --secnetperf "$WORK/secnetperf" --picoquicdemo "$WORK/picoquicdemo" \
+        --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results/diag" || true
+    for lib in msquic picoquic; do
+        for pin in "" "2,3"; do
+            python3 "$ROOT/bench/rt/rt_run.py" --lib "$lib" --arch "$ARCH_NAME" --binary "$WORK/rt_$lib" \
+                --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results/pin-$lib${pin:+-pinned}" \
+                --profiles rtt150_loss0,rtt150_loss1 --ccs cubic:off --reps 3 --pin "$pin" \
+                --app-extra "--socket-buffer 8388608" || true
+        done
+    done
+    exit 0
 fi
-if [[ "${R11_TUNED:-0}" == 1 ]]; then
-    sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
-    RUN_ARGS+=(--app-extra "--socket-buffer 8388608")
+
+RUN_ARGS=(--lib "$LIB" --arch "$ARCH_NAME" --binary "$WORK/rt_$LIB" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results"
+    --app-extra "--socket-buffer 8388608")
+if [[ "${R11_MODE:-smoke}" == smoke ]]; then
+    RUN_ARGS+=(--smoke --ccs cubic:off,cubic:bdp)
+else
+    RUN_ARGS+=(--profiles "$MATRIX_PROFILES" --pin 2,3)
+    if [[ "$LIB" == picoquic ]]; then
+        RUN_ARGS+=(--ccs cubic:off,cubic:bdp,cubic-r:off,cubic-r:bdp)
+    else
+        RUN_ARGS+=(--ccs cubic:off,cubic:bdp,bbr:bdp)
+    fi
 fi
 python3 "$ROOT/bench/rt/rt_run.py" "${RUN_ARGS[@]}"

@@ -202,19 +202,25 @@ def stop(process: subprocess.Popen[str]) -> None:
                 pass
 
 
-def run_one(args: argparse.Namespace, cc: str, profile: dict[str, Any], rep: int, out: pathlib.Path) -> dict[str, Any]:
-    label = f"{args.lib}-{args.arch}-{cc}-{profile['name']}-r{rep}"
+def run_one(args: argparse.Namespace, config: str, profile: dict[str, Any], rep: int, out: pathlib.Path) -> dict[str, Any]:
+    cc, _, cap_mode = config.partition(":")
+    cap_mode = cap_mode or "off"
+    capped = cap_mode == "bdp"
+    pin = [int(x) for x in args.pin.split(",")] if args.pin else []
+    label = f"{args.lib}-{args.arch}-{cc}{'-cap' if capped else ''}{'-pin' if pin else ''}-{profile['name']}-r{rep}"
     method = configure_network(profile, out / f"{label}-net.txt")
     bulk_bytes = args.bulk_bytes or profile.get("bulk_bytes", FULL_BULK_BYTES)
     cap_s = args.cap_s or profile["cap_s"]
     samples = out / f"{label}.csv"
     down = profile.get("direction") == "down"
-    common = ["--port", str(PORT), "--cc", cc] + shlex.split(args.app_extra)
+    common = ["--port", str(PORT), "--cc", cc] + shlex.split(args.app_extra) + (["--cap", "bdp", "--chunk", "16384"] if capped else [])
     sender_args = ["--bulk-bytes", str(bulk_bytes), "--cap-seconds", str(cap_s), "--samples", str(samples), "--warmup", str(WARMUP_S), "--baseline", str(BASELINE_S)]
     server_bin = args.server_binary or args.binary
     client_bin = args.client_binary or args.binary
-    server_cmd = [str(server_bin), "--role", "server", "--duty", "sender" if down else "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + (sender_args if down else []) + common
-    client_cmd = shlex.split(args.client_prefix) + [str(client_bin), "--role", "client", "--duty", "receiver" if down else "sender", "--host", "127.0.0.1"] + ([] if down else sender_args) + common + shlex.split(args.client_extra)
+    sender_pin = ["taskset", "-c", str(pin[0])] if len(pin) == 2 else []
+    receiver_pin = ["taskset", "-c", str(pin[1])] if len(pin) == 2 else []
+    server_cmd = (receiver_pin if not down else sender_pin) + [str(server_bin), "--role", "server", "--duty", "sender" if down else "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + (sender_args if down else []) + common
+    client_cmd = (sender_pin if not down else receiver_pin) + shlex.split(args.client_prefix) + [str(client_bin), "--role", "client", "--duty", "receiver" if down else "sender", "--host", "127.0.0.1"] + ([] if down else sender_args) + common + shlex.split(args.client_extra)
     udp_before = udp_counters()
     server_log = (out / f"{label}-server.log").open("w", encoding="utf-8")
     server = subprocess.Popen(server_cmd, text=True, stdout=server_log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -228,7 +234,7 @@ def run_one(args: argparse.Namespace, cc: str, profile: dict[str, Any], rep: int
         time.sleep(0.05)
     time.sleep(0.3)
     record: dict[str, Any] = {
-        "lib": args.lib, "arch": args.arch, "cc": cc, "profile": profile["name"], "rep": rep,
+        "lib": args.lib, "arch": args.arch, "cc": cc, "cap": cap_mode, "pinned": bool(pin), "profile": profile["name"], "rep": rep,
         "rtt_ms": profile["rtt_ms"], "jitter_ms": profile["jitter_ms"], "loss_pct": profile["loss_pct"],
         "rate_kbit": profile["rate_kbit"], "loss_method": method, "bulk_target_bytes": bulk_bytes, "cap_s": cap_s,
     }
@@ -283,7 +289,7 @@ def run_one(args: argparse.Namespace, cc: str, profile: dict[str, Any], rep: int
         "receiver_bulk_bytes": receiver.get("bulk_bytes"), "receiver_done": receiver.get("done"),
     })
     (out / f"{label}.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
-    print(f"{label}: completed={record['completed']} goodput={record['goodput_mbit_s']} Mbit/s added p50={record['added_p50_us']} p99={record['added_p99_us']} us internal_error={internal} err={record['connection_error']!r}", flush=True)
+    print(f"{label}: completed={record['completed']} goodput={record['goodput_mbit_s']} Mbit/s load p50={record['load_p50_us']} p99={record['load_p99_us']} us sender_cpu={record['sender_cpu_us_per_kib']} drops={record['udp_rcvbuf_errors']} err={record['connection_error']!r}", flush=True)
     return record
 
 
@@ -300,6 +306,8 @@ def main() -> int:
     parser.add_argument("--shape", default="linux", choices=("linux", "pf", "none"))
     parser.add_argument("--profile-set", default="linux", choices=("linux", "apple"))
     parser.add_argument("--ccs", default="")
+    parser.add_argument("--profiles", default="")
+    parser.add_argument("--pin", default="")
     parser.add_argument("--certificate", required=True)
     parser.add_argument("--private-key", required=True)
     parser.add_argument("--output", required=True)
@@ -314,7 +322,8 @@ def main() -> int:
     SHAPE["mode"] = args.shape
     pool = APPLE_PROFILES if args.profile_set == "apple" else PROFILES
     smoke_names = tuple(p["name"] for p in APPLE_PROFILES[:2]) if args.profile_set == "apple" else SMOKE_PROFILES
-    profiles = [p for p in pool if (not args.smoke or p["name"] in smoke_names) and (not args.only_profile or p["name"] == args.only_profile)]
+    wanted = set(args.profiles.split(",")) if args.profiles else set()
+    profiles = [p for p in pool if (not args.smoke or p["name"] in smoke_names) and (not args.only_profile or p["name"] == args.only_profile) and (not wanted or p["name"] in wanted)]
     ccs = tuple(args.ccs.split(",")) if args.ccs else (("cubic",) if args.smoke else CONGESTION_CONTROLLERS)
     reps = 1 if args.smoke else args.reps
     if args.smoke:

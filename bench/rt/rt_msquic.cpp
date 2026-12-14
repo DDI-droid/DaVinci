@@ -25,15 +25,15 @@ namespace {
 
 constexpr size_t kRec = 64;
 constexpr uint8_t kTagEvent = 1, kTagBulk = 2, kTagEcho = 3;
-constexpr uint32_t kChunk = 64 * 1024;
+constexpr uint32_t kChunkMax = 1024 * 1024;
 
 struct Config {
-    bool server = false, sender = false;
-    std::string host = "127.0.0.1", cert, key, cc = "cubic", samples;
+    bool server = false, sender = false, cap_on = false, send_buffering = false;
+    std::string host = "127.0.0.1", cert, key, cc = "cubic", samples, exec = "lowlat";
     uint16_t port = 4455;
     uint64_t bulk = 256ull << 20;
-    double cap = 30, warmup = 0.5, baseline = 3.0;
-    uint32_t hz = 200;
+    double cap = 30, warmup = 0.5, baseline = 3.0, cap_factor = 1.25;
+    uint32_t hz = 200, chunk = 64 * 1024, ideal_mult = 1;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
 } g_cfg;
 
@@ -69,7 +69,7 @@ bool g_conn_done = false;
 std::string g_conn_error;
 std::atomic<bool> g_finished{false}, g_printed{false};
 
-uint8_t g_pattern[kChunk];
+uint8_t g_pattern[kChunkMax];
 
 struct Op {
     QUIC_BUFFER buf;
@@ -88,7 +88,7 @@ HQUIC g_e1 = nullptr, g_bulk = nullptr;
 std::recursive_mutex g_bulk_mu;
 uint64_t g_bulk_sent = 0, g_bulk_out = 0;
 bool g_bulk_fin = false;
-std::atomic<uint64_t> g_ideal{1};
+std::atomic<uint64_t> g_ideal{1}, g_cap_bytes{65536}, g_rtt_min_ns{UINT64_MAX};
 std::mutex g_s_mu;
 std::vector<std::pair<uint8_t, uint32_t>> g_samples;
 std::atomic<uint64_t> p_bytes{0}, p_first{0}, p_now{0}, p_cpu{0};
@@ -115,9 +115,10 @@ void SendSmall(HQUIC stream, const uint8_t* p, size_t n) {
 void Pump() {
     std::lock_guard<std::recursive_mutex> lock(g_bulk_mu);
     if (g_bulk == nullptr || g_bulk_fin) return;
-    while (g_bulk_sent < g_cfg.bulk && (g_bulk_out < g_ideal.load() || g_bulk_out == 0)) {
+    const uint64_t limit = g_cfg.cap_on ? g_cap_bytes.load() : g_ideal.load() * g_cfg.ideal_mult;
+    while (g_bulk_sent < g_cfg.bulk && (g_bulk_out < limit || g_bulk_out == 0)) {
         const uint64_t left = g_cfg.bulk - g_bulk_sent;
-        const uint32_t n = left > kChunk ? kChunk : uint32_t(left);
+        const uint32_t n = left > g_cfg.chunk ? g_cfg.chunk : uint32_t(left);
         const bool last = n == left;
         auto* op = new Op;
         op->bulk = true;
@@ -212,6 +213,11 @@ void OnEchoRecord(const uint8_t* rec) {
     std::memcpy(&phase, rec + 16, 4);
     std::memcpy(&flags, rec + 20, 4);
     const uint64_t now = NowNs();
+    if (now > t_send) {
+        uint64_t cur = g_rtt_min_ns.load();
+        while (now - t_send < cur && !g_rtt_min_ns.compare_exchange_weak(cur, now - t_send)) {
+        }
+    }
     if (phase < 2 && now > t_send) {
         std::lock_guard<std::mutex> l(g_s_mu);
         g_samples.emplace_back(uint8_t(phase), uint32_t((now - t_send) / 1000));
@@ -323,7 +329,34 @@ void Finish(bool completed) {
     g_cv.notify_all();
 }
 
+struct CapEstimator {
+    std::vector<std::pair<uint64_t, uint64_t>> hist;
+    std::vector<uint64_t> rates;
+
+    // The in-flight cap is cap_factor times the delivery rate times the minimum round trip.
+    void Update(uint64_t now) {
+        hist.emplace_back(now, p_bytes.load());
+        const uint64_t rtt_min = g_rtt_min_ns.load() == UINT64_MAX ? 100000000ull : g_rtt_min_ns.load();
+        const uint64_t window = std::max<uint64_t>(rtt_min, 50000000ull);
+        uint64_t rate = 0;
+        for (size_t k = hist.size(); k-- > 0;) {
+            if (hist[k].first + window <= now) {
+                rate = (hist.back().second - hist[k].second) * 1000000000ull / (now - hist[k].first);
+                if (k > 4096) hist.erase(hist.begin(), hist.begin() + long(k - 2048));
+                break;
+            }
+        }
+        rates.push_back(rate);
+        if (rates.size() > 600) rates.erase(rates.begin(), rates.begin() + 300);
+        const uint64_t bw = *std::max_element(rates.begin(), rates.end());
+        uint64_t cap = uint64_t(g_cfg.cap_factor * double(bw) * double(rtt_min) / 1e9);
+        if (cap < 65536) cap = 65536;
+        g_cap_bytes.store(cap);
+    }
+};
+
 void SenderMain() {
+    CapEstimator est;
     g_e1 = OpenUni(0xFFFF);
     if (g_e1 == nullptr) {
         Finish(false);
@@ -355,6 +388,10 @@ void SenderMain() {
             const uint8_t tag_bulk = kTagBulk;
             SendSmall(g_bulk, &tag_bulk, 1);
             Pump();
+        }
+        if (g_cfg.cap_on) {
+            est.Update(now);
+            if (state == 3) Pump();
         }
         if (state == 3) {
             if (p_done.load()) {
@@ -452,12 +489,18 @@ int main(int argc, char** argv) {
         else if (a == "--win-stream") g_cfg.win_stream = std::strtoull(v, nullptr, 10);
         else if (a == "--win-conn") g_cfg.win_conn = std::strtoull(v, nullptr, 10);
         else if (a == "--socket-buffer") continue;
+        else if (a == "--cap") g_cfg.cap_on = std::string_view(v) == "bdp";
+        else if (a == "--cap-factor") g_cfg.cap_factor = std::atof(v);
+        else if (a == "--chunk") g_cfg.chunk = std::min<uint32_t>(kChunkMax, uint32_t(std::strtoul(v, nullptr, 10)));
+        else if (a == "--ideal-mult") g_cfg.ideal_mult = uint32_t(std::strtoul(v, nullptr, 10));
+        else if (a == "--send-buffering") g_cfg.send_buffering = std::string_view(v) == "1";
+        else if (a == "--exec") g_cfg.exec = v;
         else return 2;
     }
     std::memset(g_pattern, 0x5a, sizeof(g_pattern));
 
     if (QUIC_FAILED(MsQuicOpen2(&g_api))) return 20;
-    const QUIC_REGISTRATION_CONFIG reg_cfg{"r11b", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
+    const QUIC_REGISTRATION_CONFIG reg_cfg{"r11b", g_cfg.exec == "maxtput" ? QUIC_EXECUTION_PROFILE_TYPE_MAX_THROUGHPUT : QUIC_EXECUTION_PROFILE_LOW_LATENCY};
     if (QUIC_FAILED(g_api->RegistrationOpen(&reg_cfg, &g_reg))) return 21;
     const uint8_t alpn_bytes[] = {'r', '1', '1', 'b'};
     const QUIC_BUFFER alpn{sizeof(alpn_bytes), const_cast<uint8_t*>(alpn_bytes)};
@@ -466,7 +509,7 @@ int main(int argc, char** argv) {
     st.IsSet.IdleTimeoutMs = TRUE;
     st.CongestionControlAlgorithm = g_cfg.cc == "bbr" ? QUIC_CONGESTION_CONTROL_ALGORITHM_BBR : QUIC_CONGESTION_CONTROL_ALGORITHM_CUBIC;
     st.IsSet.CongestionControlAlgorithm = TRUE;
-    st.SendBufferingEnabled = FALSE;
+    st.SendBufferingEnabled = g_cfg.send_buffering ? TRUE : FALSE;
     st.IsSet.SendBufferingEnabled = TRUE;
     st.StreamRecvWindowDefault = uint32_t(g_cfg.win_stream);
     st.IsSet.StreamRecvWindowDefault = TRUE;

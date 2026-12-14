@@ -11,8 +11,38 @@ permissions:
   contents: read
 
 jobs:
+  diag:
+    if: github.ref == 'refs/heads/pi/R11' && (contains(github.event.head_commit.message, '[diag]') || contains(github.event.head_commit.message, '[diag-only]'))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CI-only benchmark dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git python3 openssl iproute2 iptables strace \
+            libssl-dev libevent-dev zlib1g-dev liblttng-ust-dev libnuma-dev \
+            libnl-3-dev libnl-route-3-dev
+      - name: Build both libraries, run the diagnostics and the pinning test
+        run: bash bench/rt/ci.sh diag
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r11c-diag-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/r11b/versions.txt
+            ${{ runner.temp }}/r11b/results/
+          if-no-files-found: ignore
+
   linux:
-    if: github.ref == 'refs/heads/pi/R11' && !contains(github.event.head_commit.message, '[apple-only]')
+    if: github.ref == 'refs/heads/pi/R11' && !contains(github.event.head_commit.message, '[apple-only]') && !contains(github.event.head_commit.message, '[diag-only]')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 170
     strategy:
@@ -76,13 +106,13 @@ jobs:
 
   report:
     if: always() && github.ref == 'refs/heads/pi/R11'
-    needs: [linux, apple]
+    needs: [linux, apple, diag]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: r11b-*-${{ github.run_id }}
+          pattern: r11*-${{ github.run_id }}
           path: artifacts
       - name: Aggregate results
         run: |

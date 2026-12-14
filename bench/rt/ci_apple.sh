@@ -202,6 +202,31 @@ build_picoquic_ios_sim() {
     xcrun vtool -show-build "$WORK/rt_picoquic_ios_sim" || true
 }
 
+build_openssl_ios_device() {
+    git clone --depth 1 --branch "$OPENSSL_TAG" https://github.com/openssl/openssl.git "$WORK/openssl-src-dev"
+    export CROSS_TOP="$(xcrun --sdk iphoneos --show-sdk-platform-path)/Developer"
+    export CROSS_SDK=iPhoneOS.sdk
+    (cd "$WORK/openssl-src-dev" && ./Configure ios64-xcrun no-shared no-tests no-apps no-asm \
+        -miphoneos-version-min=13.0 --prefix="$WORK/openssl-ios-dev" && make -j4 build_libs && make install_dev)
+    ls "$WORK/openssl-ios-dev/lib"
+}
+
+build_picoquic_ios_device() {
+    fetch_msquic
+    fetch_picoquic
+    ios_common_args OS64
+    cmake -S "$WORK/picoquic" -B "$WORK/picoquic-ios-dev" "${NINJA[@]}" -DCMAKE_BUILD_TYPE=Release "${IOS_TOOLCHAIN_ARGS[@]}" \
+        -DBUILD_DEMO=OFF -DBUILD_HTTP=OFF -DBUILD_PQBENCH=OFF -DBUILD_LOGREADER=OFF \
+        -DCMAKE_FIND_ROOT_PATH="$WORK/openssl-ios-dev" -DOPENSSL_ROOT_DIR="$WORK/openssl-ios-dev" -DOPENSSL_USE_STATIC_LIBS=TRUE \
+        -DPICOQUIC_FETCH_PTLS=ON -DPICOQUIC_FETCH_PTLS_TAG="$PICOTLS_TAG" \
+        -DRT_PICOQUIC_SRC="$ROOT/bench/rt/rt_picoquic.c"
+    cmake --build "$WORK/picoquic-ios-dev" --target rt_picoquic -j 4
+    local bin
+    bin=$(find "$WORK/picoquic-ios-dev" -type f -name rt_picoquic -perm -u+x -print -quit)
+    file "$bin"
+    xcrun vtool -show-build "$bin"
+}
+
 build_nw_ios_sim() {
     swiftc -O -swift-version 5 -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
         -target arm64-apple-ios15.0-simulator "$ROOT/bench/rt/apple/nw_client.swift" -o "$WORK/nw_client_ios_sim"
@@ -255,6 +280,8 @@ case "$MODE" in
         step build_msquic_ios_device build_msquic_ios_device
         step build_openssl_ios_sim build_openssl_ios_sim
         step build_picoquic_ios_sim build_picoquic_ios_sim
+        step build_openssl_ios_device build_openssl_ios_device
+        step build_picoquic_ios_device build_picoquic_ios_device
         step build_nw_ios_sim build_nw_ios_sim
         step boot_simulator boot_simulator
         step sim_smoke sim_smoke

@@ -77,10 +77,11 @@ def main() -> int:
     records = load_records(pathlib.Path(args.input))
     groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for record in records:
+        record["cc"] = record["cc"] + (" capped" if record.get("cap") == "bdp" else "") + (" pinned" if record.get("pinned") else "")
         groups[(record["arch"], record["lib"], record["cc"], record["profile"])].append(record)
     archs = sorted({r["arch"] for r in records})
     columns = sorted({(r["lib"], r["cc"]) for r in records})
-    out = [f"# R11b same-library results ({len(records)} runs)", "", "Cells: median (min-max) over the repeats. Delays are the echo round trip of a 64-byte event on the highest-priority stream, loaded minus baseline.", ""]
+    out = [f"# R11 same-library results ({len(records)} runs)", "", "Cells: median (min-max) over the repeats. Delays are the echo round trip of a 64-byte event on the highest-priority stream, loaded minus baseline.", ""]
     methods = sorted({r.get("loss_method", "") for r in records})
     out += [f"Loss method per run: {', '.join(methods)}", ""]
 
@@ -119,6 +120,16 @@ def main() -> int:
     def tx_cpu(runs):
         return spread([r["sender_cpu_us_per_kib"] for r in runs if r.get("sender_cpu_us_per_kib") is not None], 1.0, 2)
 
+    def paired(runs):
+        def med(key):
+            vals = [r[key] for r in runs if r.get(key) is not None and r[key] >= 0]
+            return statistics.median(vals) if vals else None
+
+        p50v, p99v, gp, cpu = med("load_p50_us"), med("load_p99_us"), med("goodput_mbit_s"), med("sender_cpu_us_per_kib")
+        done = sum(1 for r in runs if r.get("completed"))
+        fmt = lambda v, s, d: "-" if v is None else f"{v / s:.{d}f}"
+        return f"{fmt(p50v, 1000, 1)} / {fmt(p99v, 1000, 1)} ms, {fmt(gp, 1, 0)} Mbit/s, {fmt(cpu, 1, 1)} us/KiB [{done}/{len(runs)}]"
+
     def udp_drops(runs):
         return spread([r.get("udp_rcvbuf_errors") for r in runs if r.get("udp_rcvbuf_errors") is not None], 1.0, 0)
 
@@ -129,6 +140,7 @@ def main() -> int:
         return f"{closed} closed, {internal} INTERNAL_ERROR, {missing} no result / {len(runs)}"
 
     for arch in archs:
+        out += table("PAIRED: event round trip p50 / p99 while bulk runs, goodput, sender CPU per KiB [runs finished/runs]", arch, columns, groups, paired)
         out += table("Added event delay p50 in ms", arch, columns, groups, p50)
         out += table("Added event delay p99 in ms", arch, columns, groups, p99)
         out += table("Added event delay pooled over repeats, p50 / p99 in ms", arch, columns, groups, pooled)

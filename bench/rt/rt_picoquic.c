@@ -53,7 +53,16 @@ typedef struct rt_ctx_s {
     int rx_done;
     int closed, finished, printed;
     uint64_t printed_us, local_err, remote_err;
+    int cap_on, paused;
+    double cap_factor;
+    uint64_t cap_bytes, rtt_min_ns, last_est_ns;
 } rt_ctx_t;
+
+#define EST_HIST 2048
+#define EST_RATES 600
+
+static uint64_t g_hist_t[EST_HIST], g_hist_b[EST_HIST], g_rates[EST_RATES];
+static size_t g_hist_n, g_rates_n;
 
 static rt_ctx_t G;
 static uint8_t g_pattern[65536];
@@ -170,12 +179,42 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt
     }
 }
 
+static void cap_update(rt_ctx_t* c, uint64_t now)
+{
+    uint64_t rtt = c->rtt_min_ns == UINT64_MAX ? 100000000ull : c->rtt_min_ns;
+    uint64_t window = rtt > 50000000ull ? rtt : 50000000ull;
+    uint64_t rate = 0, bw = 0;
+    size_t k, i, span;
+    if (now - c->last_est_ns < 5000000ull) return;
+    c->last_est_ns = now;
+    g_hist_t[g_hist_n % EST_HIST] = now;
+    g_hist_b[g_hist_n % EST_HIST] = c->p_bytes;
+    g_hist_n++;
+    span = g_hist_n < EST_HIST ? g_hist_n : EST_HIST;
+    for (k = 1; k < span; k++) {
+        i = (g_hist_n - 1 - k) % EST_HIST;
+        if (g_hist_t[i] + window <= now) {
+            rate = (c->p_bytes - g_hist_b[i]) * 1000000000ull / (now - g_hist_t[i]);
+            break;
+        }
+    }
+    g_rates[g_rates_n % EST_RATES] = rate;
+    g_rates_n++;
+    span = g_rates_n < EST_RATES ? g_rates_n : EST_RATES;
+    for (k = 0; k < span; k++) {
+        if (g_rates[k] > bw) bw = g_rates[k];
+    }
+    c->cap_bytes = (uint64_t)(c->cap_factor * (double)bw * (double)rtt / 1e9);
+    if (c->cap_bytes < 65536) c->cap_bytes = 65536;
+}
+
 static void sender_echo(rt_ctx_t* c, const uint8_t* rec)
 {
     uint64_t t_send = get64(rec + 8), now = now_ns(), bytes = get64(rec + 24);
     uint32_t phase, flags;
     memcpy(&phase, rec + 16, 4);
     memcpy(&flags, rec + 20, 4);
+    if (now > t_send && now - t_send < c->rtt_min_ns) c->rtt_min_ns = now - t_send;
     if (phase < 2 && now > t_send) add_sample(c, (uint8_t)phase, (uint32_t)((now - t_send) / 1000));
     if (bytes >= c->p_bytes) {
         c->p_bytes = bytes;
@@ -232,12 +271,24 @@ static int on_data(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t
     return 0;
 }
 
-static int bulk_prepare(rt_ctx_t* c, uint64_t stream_id, uint8_t* ctx, size_t length)
+static uint64_t bytes_in_transit(picoquic_cnx_t* cnx)
+{
+    picoquic_path_quality_t q;
+    memset(&q, 0, sizeof(q));
+    picoquic_get_default_path_quality(cnx, &q);
+    return q.bytes_in_transit;
+}
+
+static int bulk_prepare(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* ctx, size_t length)
 {
     size_t want, n, o = 0;
     int fin;
     uint8_t* buf;
     if (!c->sender || stream_id != c->bulk_id) return 0;
+    if (c->cap_on && c->bulk_hdr && bytes_in_transit(cnx) >= c->cap_bytes) {
+        c->paused = 1;
+        return 0;
+    }
     want = (c->total - c->bulk_sent) + (c->bulk_hdr ? 0 : 1);
     n = want < length ? want : length;
     fin = (n == want);
@@ -303,7 +354,24 @@ static void sender_tick(rt_ctx_t* c, picoquic_cnx_t* cnx)
     picoquic_add_to_stream(cnx, c->e1_id, rec, REC, 0);
     c->next_us += c->period_us;
     if (c->next_us <= now_us) c->next_us = now_us + c->period_us;
-    picoquic_set_app_wake_time(cnx, c->next_us);
+}
+
+static void sender_wake(rt_ctx_t* c, picoquic_cnx_t* cnx)
+{
+    uint64_t now_us = picoquic_current_time(), wake;
+    if (c->finished || c->printed) return;
+    if (now_us >= c->next_us) sender_tick(c, cnx);
+    if (c->finished || c->printed) return;
+    wake = c->next_us;
+    if (c->cap_on && c->state == 3) {
+        cap_update(c, now_ns());
+        if (c->paused && bytes_in_transit(cnx) < c->cap_bytes) {
+            c->paused = 0;
+            picoquic_mark_active_stream(cnx, c->bulk_id, 1, NULL);
+        }
+        if (now_us + 500 < wake) wake = now_us + 500;
+    }
+    picoquic_set_app_wake_time(cnx, wake);
 }
 
 static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
@@ -346,14 +414,14 @@ static int rt_callback(picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* bytes, 
         }
         break;
     case picoquic_callback_app_wakeup:
-        if (c->sender) sender_tick(c, cnx);
+        if (c->sender) sender_wake(c, cnx);
         break;
     case picoquic_callback_stream_data:
         return on_data(c, cnx, stream_id, bytes, length, 0, v_stream_ctx);
     case picoquic_callback_stream_fin:
         return on_data(c, cnx, stream_id, bytes, length, 1, v_stream_ctx);
     case picoquic_callback_prepare_to_send:
-        return bulk_prepare(c, stream_id, bytes, length);
+        return bulk_prepare(c, cnx, stream_id, bytes, length);
     case picoquic_callback_stateless_reset:
     case picoquic_callback_close:
     case picoquic_callback_application_close:
@@ -412,9 +480,15 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--win-stream") == 0) win_stream = strtoull(v, NULL, 10);
         else if (strcmp(a, "--win-conn") == 0) win_conn = strtoull(v, NULL, 10);
         else if (strcmp(a, "--socket-buffer") == 0) sockbuf = atoi(v);
+        else if (strcmp(a, "--cap") == 0) G.cap_on = strcmp(v, "bdp") == 0;
+        else if (strcmp(a, "--cap-factor") == 0) G.cap_factor = atof(v);
+        else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }
     G.period_us = 1000000ull / hz;
+    G.rtt_min_ns = UINT64_MAX;
+    G.cap_bytes = 65536;
+    if (G.cap_factor <= 0) G.cap_factor = 1.25;
     memset(g_pattern, 0x5a, sizeof(g_pattern));
 
     quic = picoquic_create(8, G.is_client ? NULL : cert, G.is_client ? NULL : key, NULL, ALPN, rt_callback, &G, NULL, NULL, NULL, t,
