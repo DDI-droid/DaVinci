@@ -18,6 +18,7 @@
 
 #include <sys/resource.h>
 
+#define QUIC_API_ENABLE_PREVIEW_FEATURES 1
 #include "msquic.h"
 
 namespace {
@@ -436,9 +437,9 @@ int main(int argc, char** argv) {
     }
     std::memset(g_pattern, 0x5a, sizeof(g_pattern));
 
-    if (QUIC_FAILED(MsQuicOpen2(&g_api))) return 3;
+    if (QUIC_FAILED(MsQuicOpen2(&g_api))) return 20;
     const QUIC_REGISTRATION_CONFIG reg_cfg{"r11b", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
-    if (QUIC_FAILED(g_api->RegistrationOpen(&reg_cfg, &g_reg))) return 3;
+    if (QUIC_FAILED(g_api->RegistrationOpen(&reg_cfg, &g_reg))) return 21;
     const uint8_t alpn_bytes[] = {'r', '1', '1', 'b'};
     const QUIC_BUFFER alpn{sizeof(alpn_bytes), const_cast<uint8_t*>(alpn_bytes)};
     QUIC_SETTINGS st{};
@@ -456,7 +457,7 @@ int main(int argc, char** argv) {
     st.IsSet.PeerUnidiStreamCount = TRUE;
     st.PeerBidiStreamCount = 0;
     st.IsSet.PeerBidiStreamCount = TRUE;
-    if (QUIC_FAILED(g_api->ConfigurationOpen(g_reg, &alpn, 1, &st, sizeof(st), nullptr, &g_conf))) return 3;
+    if (QUIC_FAILED(g_api->ConfigurationOpen(g_reg, &alpn, 1, &st, sizeof(st), nullptr, &g_conf))) return 22;
     QUIC_CREDENTIAL_CONFIG cred{};
     QUIC_CERTIFICATE_FILE files{};
     if (g_cfg.server) {
@@ -468,19 +469,19 @@ int main(int argc, char** argv) {
         cred.Type = QUIC_CREDENTIAL_TYPE_NONE;
         cred.Flags = QUIC_CREDENTIAL_FLAG_CLIENT | QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
     }
-    if (QUIC_FAILED(g_api->ConfigurationLoadCredential(g_conf, &cred))) return 3;
+    if (QUIC_FAILED(g_api->ConfigurationLoadCredential(g_conf, &cred))) return 23;
 
     if (g_cfg.server) {
-        if (QUIC_FAILED(g_api->ListenerOpen(g_reg, ListenerCb, nullptr, &g_listener))) return 3;
+        if (QUIC_FAILED(g_api->ListenerOpen(g_reg, ListenerCb, nullptr, &g_listener))) return 24;
         QUIC_ADDR addr{};
         QuicAddrSetFamily(&addr, QUIC_ADDRESS_FAMILY_UNSPEC);
         QuicAddrSetPort(&addr, g_cfg.port);
-        if (QUIC_FAILED(g_api->ListenerStart(g_listener, &alpn, 1, &addr))) return 3;
+        if (QUIC_FAILED(g_api->ListenerStart(g_listener, &alpn, 1, &addr))) return 25;
         std::printf("LISTENING\n");
         std::fflush(stdout);
     } else {
-        if (QUIC_FAILED(g_api->ConnectionOpen(g_reg, ConnCb, nullptr, &g_conn))) return 3;
-        if (QUIC_FAILED(g_api->ConnectionStart(g_conn, g_conf, QUIC_ADDRESS_FAMILY_INET, g_cfg.host.c_str(), g_cfg.port))) return 3;
+        if (QUIC_FAILED(g_api->ConnectionOpen(g_reg, ConnCb, nullptr, &g_conn))) return 26;
+        if (QUIC_FAILED(g_api->ConnectionStart(g_conn, g_conf, QUIC_ADDRESS_FAMILY_INET, g_cfg.host.c_str(), g_cfg.port))) return 27;
     }
 
     {

@@ -390,8 +390,9 @@ int main(int argc, char** argv)
 
     quic = picoquic_create(8, G.is_client ? NULL : cert, G.is_client ? NULL : key, NULL, ALPN, rt_callback, &G, NULL, NULL, NULL, t,
         NULL, NULL, NULL, 0);
-    if (quic == NULL) return 3;
-    if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) return 3;
+    if (quic == NULL) return 10;
+    picoquic_register_all_congestion_control_algorithms();
+    if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) return 11;
     if (G.is_client) picoquic_set_null_verifier(quic);
     d = picoquic_get_default_tp(quic);
     if (d != NULL) {
@@ -407,13 +408,13 @@ int main(int argc, char** argv)
     if (G.is_client) {
         struct sockaddr_storage addr;
         int is_name = 0;
-        if (picoquic_get_server_address(host, port, &addr, &is_name) != 0) return 3;
+        if (picoquic_get_server_address(host, port, &addr, &is_name) != 0) return 12;
         cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id, (struct sockaddr*)&addr, t, 0,
             "localhost", ALPN, 1);
-        if (cnx == NULL) return 3;
+        if (cnx == NULL) return 13;
         picoquic_set_callback(cnx, rt_callback, &G);
         G.cnx = cnx;
-        if (picoquic_start_client_cnx(cnx) < 0) return 3;
+        if (picoquic_start_client_cnx(cnx) < 0) return 14;
         ret = picoquic_packet_loop(quic, 0, addr.ss_family, 0, 0, 0, rt_loop_cb, &G);
     } else {
         printf("LISTENING\n");
