@@ -352,7 +352,12 @@ struct CapEstimator {
         uint64_t cap = uint64_t(g_cfg.cap_factor * double(bw) * double(rtt_min) / 1e9);
         if (cap < 65536) cap = 65536;
         g_cap_bytes.store(cap);
+        if (++ticks % 200 == 0) {
+            std::fprintf(stderr, "cap bytes=%llu bw=%llu rtt_min_us=%llu out=%llu echo_bytes=%llu\n", (unsigned long long)cap, (unsigned long long)bw,
+                         (unsigned long long)(rtt_min / 1000), (unsigned long long)g_bulk_out, (unsigned long long)p_bytes.load());
+        }
     }
+    uint64_t ticks = 0;
 };
 
 void SenderMain() {

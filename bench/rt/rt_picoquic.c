@@ -206,6 +206,14 @@ static void cap_update(rt_ctx_t* c, uint64_t now)
     }
     c->cap_bytes = (uint64_t)(c->cap_factor * (double)bw * (double)rtt / 1e9);
     if (c->cap_bytes < 65536) c->cap_bytes = 65536;
+    if (g_hist_n % 200 == 0 && c->cnx != NULL) {
+        picoquic_path_quality_t q;
+        memset(&q, 0, sizeof(q));
+        picoquic_get_default_path_quality(c->cnx, &q);
+        fprintf(stderr, "cap bytes=%llu bw=%llu rtt_min_us=%llu transit=%llu cwin=%llu rtt_us=%llu paused=%d echo_bytes=%llu\n", (unsigned long long)c->cap_bytes,
+            (unsigned long long)bw, (unsigned long long)(rtt / 1000), (unsigned long long)q.bytes_in_transit, (unsigned long long)q.cwin,
+            (unsigned long long)q.rtt, c->paused, (unsigned long long)c->p_bytes);
+    }
 }
 
 static void sender_echo(rt_ctx_t* c, const uint8_t* rec)
