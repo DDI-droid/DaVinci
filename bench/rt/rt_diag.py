@@ -76,10 +76,10 @@ def timed_pair(server_cmd: list[str], client_cmd: list[str], timeout: float, log
     return {"rc": rc, "wall_s": wall, "client_cpu_s": client_cpu, "server_cpu_s": server_cpu, "timed_out": timed_out, "stdout": out[-2000:]}
 
 
-def secnetperf(binary: str, profile: dict[str, Any], direction: str, out: pathlib.Path) -> dict[str, Any]:
+def secnetperf(binary: str, profile: dict[str, Any], direction: str, out: pathlib.Path, exec_mode: str = "maxtput") -> dict[str, Any]:
     server_cmd = [binary, f"-port:{PORT}", "-exec:lowlat", "-cc:cubic"]
-    client_cmd = [binary, "-target:127.0.0.1", "-ip:4", "-threads:1", "-cc:cubic", "-exec:maxtput", f"-{direction}:3s", "-ptput:1", f"-port:{PORT}"]
-    result = timed_pair(server_cmd, client_cmd, 40, out / f"secnetperf-{profile['name']}-{direction}.log")
+    client_cmd = [binary, "-target:127.0.0.1", "-ip:4", "-threads:1", "-cc:cubic", f"-exec:{exec_mode}", f"-{direction}:3s", "-ptput:1", f"-port:{PORT}"]
+    result = timed_pair(server_cmd, client_cmd, 40, out / f"secnetperf-{exec_mode}-{profile['name']}-{direction}.log")
     rates = re.findall(r"(\d+)\s*kbps", result["stdout"])
     result["secnetperf_mbit_s"] = int(rates[-1]) / 1000.0 if rates else None
     return result
@@ -147,6 +147,7 @@ def main() -> int:
             rr.configure_network(profile, out / f"net-{pname}.txt")
             for direction in ("up", "down"):
                 attempt(results["msquic"], f"secnetperf-{pname}-{direction}", lambda: secnetperf(args.secnetperf, profile, direction, out))
+            attempt(results["msquic"], f"secnetperf-lowlat-{pname}-up", lambda: secnetperf(args.secnetperf, profile, "up", out, "lowlat"))
             for vname, extra in APP_VARIANTS:
                 attempt(results["msquic"], f"app-{vname}-{pname}", lambda: {k: v for k, v in app_run(args, "diag-msquic", args.rt_msquic, profile, "cubic", extra, 512 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "receiver_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
         for pname, size in (("rtt10_j1", 512 << 20), ("paced50", 48 << 20)):
@@ -155,6 +156,10 @@ def main() -> int:
             for cc in ("cubic", "bbr"):
                 attempt(results["picoquic"], f"quicperf-{pname}-{cc}", lambda: quicperf(args.picoquicdemo, args.certificate, args.private_key, profile, cc, "up", size, out))
                 attempt(results["picoquic"], f"app-{pname}-{cc}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, profile, cc, "", size, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "receiver_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
+        rr.configure_network(PROFILES["rtt10_j1"], out / "net-capvariants.txt")
+        for vname, extra in (("prepare-poll1000", "--cap bdp"), ("wake-poll1000", "--cap bdp --cap-check wake"),
+                             ("prepare-nopoll", "--cap bdp --poll-us 0"), ("wake-nopoll", "--cap bdp --cap-check wake --poll-us 0")):
+            attempt(results["picoquic"], f"cap-{vname}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, PROFILES["rtt10_j1"], "cubic", extra, 128 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
         profile = PROFILES["paced50"]
         attempt(results["strace"], "picoquic-paced50", lambda: strace_summary(args.rt_picoquic, profile, "cubic", args, out, "picoquic-paced50"))
         attempt(results["strace"], "msquic-paced50", lambda: strace_summary(args.rt_msquic, profile, "cubic", args, out, "msquic-paced50"))

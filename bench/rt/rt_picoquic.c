@@ -53,7 +53,8 @@ typedef struct rt_ctx_s {
     int rx_done;
     int closed, finished, printed;
     uint64_t printed_us, local_err, remote_err;
-    int cap_on, paused;
+    int cap_on, paused, cap_wake_mode;
+    uint64_t poll_us;
     double cap_factor;
     uint64_t cap_bytes, rtt_min_ns, rtt_base_ns, last_est_ns;
 } rt_ctx_t;
@@ -293,7 +294,7 @@ static int bulk_prepare(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, ui
     int fin;
     uint8_t* buf;
     if (!c->sender || stream_id != c->bulk_id) return 0;
-    if (c->cap_on && c->bulk_hdr && bytes_in_transit(cnx) >= c->cap_bytes) {
+    if (c->cap_on && !c->cap_wake_mode && c->bulk_hdr && bytes_in_transit(cnx) >= c->cap_bytes) {
         c->paused = 1;
         return 0;
     }
@@ -396,12 +397,17 @@ static void sender_wake(rt_ctx_t* c, picoquic_cnx_t* cnx)
     if (c->finished || c->printed) return;
     wake = c->next_us;
     if (c->cap_on && c->state == 3) {
+        uint64_t transit;
         cap_update(c, now_ns());
-        if (c->paused && bytes_in_transit(cnx) < c->cap_bytes) {
+        transit = bytes_in_transit(cnx);
+        if (c->cap_wake_mode && !c->paused && transit >= c->cap_bytes) {
+            c->paused = 1;
+            picoquic_mark_active_stream(cnx, c->bulk_id, 0, NULL);
+        } else if (c->paused && transit < c->cap_bytes) {
             c->paused = 0;
             picoquic_mark_active_stream(cnx, c->bulk_id, 1, NULL);
         }
-        if (now_us + 1000 < wake) wake = now_us + 1000;
+        if (c->poll_us > 0 && now_us + c->poll_us < wake) wake = now_us + c->poll_us;
     }
     picoquic_set_app_wake_time(cnx, wake);
 }
@@ -490,6 +496,7 @@ int main(int argc, char** argv)
     const picoquic_tp_t* d;
 
     memset(&G, 0, sizeof(G));
+    G.poll_us = 1000;
     G.total = 256ull << 20;
     G.cap_s = 30;
     G.warmup_s = 0.5;
@@ -514,6 +521,8 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--socket-buffer") == 0) sockbuf = atoi(v);
         else if (strcmp(a, "--cap") == 0) G.cap_on = strcmp(v, "bdp") == 0;
         else if (strcmp(a, "--cap-factor") == 0) G.cap_factor = atof(v);
+        else if (strcmp(a, "--cap-check") == 0) G.cap_wake_mode = strcmp(v, "wake") == 0;
+        else if (strcmp(a, "--poll-us") == 0) G.poll_us = strtoull(v, NULL, 10);
         else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }

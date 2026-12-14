@@ -511,6 +511,7 @@ int main(int argc, char** argv) {
         else if (a == "--ideal-mult") g_cfg.ideal_mult = uint32_t(std::strtoul(v, nullptr, 10));
         else if (a == "--send-buffering") g_cfg.send_buffering = std::string_view(v) == "1";
         else if (a == "--exec") g_cfg.exec = v;
+        else if (a == "--cap-check" || a == "--poll-us") continue;
         else return 2;
     }
     std::memset(g_pattern, 0x5a, sizeof(g_pattern));
