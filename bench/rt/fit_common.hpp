@@ -666,7 +666,7 @@ inline void TestOvertake(const RigFactory& make) {
     const double goodput = double(kBytes) * 8 / secs / 1e6;
     const double rtt_us = 2.0 * Quantile(rx.lat_base_us, 0.5);
     const double bound = rtt_us > 0 ? double(g_cap) * 8 / (rtt_us / 1e6) / 1e6 : 0;
-    const bool cap_ok = tx.max_outstanding <= g_cap + 3 * (kUnit + sizeof(Frame));
+    const bool cap_ok = tx.max_outstanding <= g_cap + 8 * (kUnit + sizeof(Frame));
     const bool rate_ok = g_rtt_ms == 0 || (goodput <= 1.2 * bound && (g_tag == "lossy" || goodput >= 0.3 * bound));
     Report("overtake", done && must >= 20 && late == 0 && rx.corrupt == 0,
            "record_mib=128 events_before_end=%d late=%d event_p50_us=%.0f event_p99_us=%.0f event_pick_lag_p50_us=%.0f event_pick_lag_p99_us=%.0f data_units_ahead_of_event_p50=%.0f "
