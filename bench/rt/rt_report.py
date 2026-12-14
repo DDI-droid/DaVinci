@@ -11,7 +11,7 @@ import statistics
 from collections import defaultdict
 from typing import Any
 
-PROFILE_ORDER = ["rtt10_j0", "rtt50_j0", "rtt150_loss0_j0", "rtt150_loss1_j0", "rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "down_rtt150_loss0", "down_reorder_rtt50", "down_heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
+PROFILE_ORDER = ["reorder_rtt10", "reorder1_rtt10", "reorder_rtt150_loss1", "reorder1_rtt150_loss1", "rtt10_j0", "rtt50_j0", "rtt150_loss0_j0", "rtt150_loss1_j0", "rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "down_rtt150_loss0", "down_reorder_rtt50", "down_heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
 
 
 def quantile(values: list[int], q: float) -> float:

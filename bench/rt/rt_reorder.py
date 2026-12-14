@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure how many UDP datagrams each netem jitter configuration delivers out of order on loopback."""
+"""Measure how many UDP datagrams each benchmark profile delivers out of order on loopback."""
 
 from __future__ import annotations
 
@@ -7,25 +7,19 @@ import json
 import socket
 import statistics
 import struct
-import subprocess
 import sys
 import threading
 import time
+import pathlib
+
+import rt_run as rr
 
 PACKETS = 40000
 PAYLOAD = 800
 PORT = 4466
 
 
-def tc(command: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["sudo", "tc"] + command, text=True, capture_output=True, check=False)
-
-
-def measure(netem: list[str]) -> dict:
-    tc(["qdisc", "del", "dev", "lo", "root"])
-    done = tc(["qdisc", "replace", "dev", "lo", "root", "netem", "limit", "250000"] + netem)
-    if done.returncode != 0:
-        return {"netem": " ".join(netem), "error": done.stderr.strip()}
+def measure_current() -> dict:
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 << 20)
     rx.bind(("127.0.0.1", PORT))
@@ -63,39 +57,34 @@ def measure(netem: list[str]) -> dict:
             highest = seq
     delays = [(arrived - sent) / 1000.0 for _, sent, arrived in seen]
     return {
-        "netem": " ".join(netem),
         "received": len(seen),
         "reordered_pct": round(100.0 * reordered / max(1, len(seen)), 3),
         "max_displacement_packets": worst,
         "delay_mean_us": round(statistics.fmean(delays), 1) if delays else None,
         "delay_stdev_us": round(statistics.pstdev(delays), 1) if delays else None,
-        "delay_min_us": round(min(delays), 1) if delays else None,
-        "delay_max_us": round(max(delays), 1) if delays else None,
     }
 
 
 def main() -> int:
+    out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "reorder.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
     results = []
-    cases = ((10, 1), (50, 2), (150, 5), (150, 30))
-    for rtt, jitter in cases:
-        delay = f"{rtt / 2:g}ms"
-        variants = {
-            "plain": ["delay", delay, f"{jitter}ms", "distribution", "normal"],
-            "corr95": ["delay", delay, f"{jitter}ms", "95%", "distribution", "normal"],
-            "corr99": ["delay", delay, f"{jitter}ms", "99%", "distribution", "normal"],
-            "rate": ["delay", delay, f"{jitter}ms", "distribution", "normal", "rate", "400gbit"],
-            "slot": ["delay", delay, "slot", "500us", "1500us"],
-        }
-        for name, netem in variants.items():
+    rr.clear_network()
+    try:
+        for profile in rr.PROFILES:
+            if profile.get("direction") or profile["name"].endswith("_j0"):
+                continue
             try:
-                result = measure(netem)
+                rr.configure_network(profile, out.parent / f"net-{profile['name']}.txt")
+                result = measure_current()
             except Exception as exc:
-                result = {"netem": " ".join(netem), "error": repr(exc)}
-            result.update({"rtt_ms": rtt, "jitter_ms": jitter, "mode": name})
+                result = {"error": repr(exc)}
+            result.update({"profile": profile["name"], "rtt_ms": profile["rtt_ms"], "jitter_ms": profile["jitter_ms"], "mode": profile.get("jitter_mode", "plain"), "loss_pct": profile["loss_pct"], "rate_kbit": profile["rate_kbit"]})
             results.append(result)
             print(json.dumps(result), flush=True)
-    tc(["qdisc", "del", "dev", "lo", "root"])
-    json.dump(results, open(sys.argv[1] if len(sys.argv) > 1 else "reorder.json", "w"), indent=1)
+    finally:
+        rr.clear_network()
+    out.write_text(json.dumps(results, indent=1), encoding="utf-8")
     return 0
 
 

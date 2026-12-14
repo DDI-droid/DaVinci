@@ -26,15 +26,19 @@ BASELINE_S = 3.0
 CONGESTION_CONTROLLERS = ("cubic", "bbr")
 
 PROFILES = (
-    {"name": "rtt10_loss0", "rtt_ms": 10, "jitter_ms": 1, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
-    {"name": "rtt10_loss1", "rtt_ms": 10, "jitter_ms": 1, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
-    {"name": "rtt50_loss0", "rtt_ms": 50, "jitter_ms": 2, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
-    {"name": "rtt50_loss1", "rtt_ms": 50, "jitter_ms": 2, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
-    {"name": "rtt150_loss0", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
-    {"name": "rtt150_loss1", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt10_loss0", "rtt_ms": 10, "jitter_ms": 1, "jitter_mode": "slot", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt10_loss1", "rtt_ms": 10, "jitter_ms": 1, "jitter_mode": "slot", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt50_loss0", "rtt_ms": 50, "jitter_ms": 2, "jitter_mode": "slot", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt50_loss1", "rtt_ms": 50, "jitter_ms": 2, "jitter_mode": "slot", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt150_loss0", "rtt_ms": 150, "jitter_ms": 5, "jitter_mode": "slot", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt150_loss1", "rtt_ms": 150, "jitter_ms": 5, "jitter_mode": "slot", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
     {"name": "shaped50_rtt50", "rtt_ms": 50, "jitter_ms": 2, "loss_pct": 0.1, "rate_kbit": 50000, "cap_s": 60},
     {"name": "shaped50_rtt150", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 0.1, "rate_kbit": 50000, "cap_s": 60},
-    {"name": "heavy_rtt150", "rtt_ms": 150, "jitter_ms": 30, "loss_pct": 5.0, "rate_kbit": None, "cap_s": 40, "bulk_bytes": 64 * 1024 * 1024},
+    {"name": "heavy_rtt150", "rtt_ms": 150, "jitter_ms": 30, "jitter_mode": "slot", "loss_pct": 5.0, "rate_kbit": None, "cap_s": 40, "bulk_bytes": 64 * 1024 * 1024},
+    {"name": "reorder_rtt10", "rtt_ms": 10, "jitter_ms": 1, "jitter_mode": "plain", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorder_rtt150_loss1", "rtt_ms": 150, "jitter_ms": 5, "jitter_mode": "plain", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorder1_rtt10", "rtt_ms": 10, "jitter_ms": 0, "jitter_mode": "reorder1", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorder1_rtt150_loss1", "rtt_ms": 150, "jitter_ms": 0, "jitter_mode": "reorder1", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt10_j0", "rtt_ms": 10, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt50_j0", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt150_loss1_j0", "rtt_ms": 150, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
@@ -125,16 +129,16 @@ def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
     command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "limit", str(limit), "delay", delay]
     mode = profile.get("jitter_mode", "plain")
     if profile["jitter_ms"]:
-        command += [f"{profile['jitter_ms']:g}ms"]
-        if mode in ("corr95", "corr99"):
-            command += [mode[4:] + "%"]
-        command += ["distribution", "normal"]
+        if mode == "slot":
+            command += ["slot", f"{profile['jitter_ms'] * 500:g}us", f"{profile['jitter_ms'] * 1500:g}us"]
+        else:
+            command += [f"{profile['jitter_ms']:g}ms", "distribution", "normal"]
+    if mode == "reorder1":
+        command += ["reorder", "1%", "0%"]
     if method == "netem-per-skb":
         command += ["loss", "random", f"{loss_pct:g}%"]
     if profile["rate_kbit"]:
         command += ["rate", f"{profile['rate_kbit']}kbit"]
-    elif profile["jitter_ms"] and mode == "rate":
-        command += ["rate", "400gbit"]
     done = sh(command)
     log += "$ " + " ".join(command) + "\n" + done.stdout + done.stderr
     log_path.write_text(log, encoding="utf-8")
@@ -245,7 +249,7 @@ def run_one(args: argparse.Namespace, config: str, profile: dict[str, Any], rep:
     time.sleep(0.3)
     record: dict[str, Any] = {
         "lib": args.lib, "arch": args.arch, "cc": cc, "cap": cap_mode, "pinned": bool(pin), "profile": profile["name"], "rep": rep,
-        "rtt_ms": profile["rtt_ms"], "jitter_ms": profile["jitter_ms"], "loss_pct": profile["loss_pct"],
+        "rtt_ms": profile["rtt_ms"], "jitter_ms": profile["jitter_ms"], "jitter_mode": profile.get("jitter_mode", "plain"), "loss_pct": profile["loss_pct"],
         "rate_kbit": profile["rate_kbit"], "loss_method": method, "bulk_target_bytes": bulk_bytes, "cap_s": cap_s,
     }
     budget = WARMUP_S + BASELINE_S + cap_s + 25
