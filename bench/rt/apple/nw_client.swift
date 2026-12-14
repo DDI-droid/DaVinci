@@ -37,6 +37,7 @@ while argIndex + 1 < argv.count {
     case "--samples": cfg.samples = value
     case "--prio": cfg.prio = value
     case "--outstanding": cfg.outstanding = Int(value) ?? cfg.outstanding
+    case "--chunk": cfg.chunk = Int(value) ?? cfg.chunk
     default: break
     }
     argIndex += 2

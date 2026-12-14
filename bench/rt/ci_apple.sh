@@ -142,6 +142,8 @@ native_matrix() {
     run_pair nw-relative-to-msquic "$WORK/rt_msquic_mac" "$WORK/nw_client_mac" cubic "--prio relative" ""
     run_pair nw-default-to-picoquic "$WORK/rt_picoquic_mac" "$WORK/nw_client_mac" cubic "" ""
     run_pair nw-relative-to-picoquic "$WORK/rt_picoquic_mac" "$WORK/nw_client_mac" cubic "--prio relative" ""
+    run_pair nw-chunk1m-to-msquic "$WORK/rt_msquic_mac" "$WORK/nw_client_mac" cubic "--chunk 1048576 --outstanding 33554432" ""
+    run_pair nw-chunk16k-to-msquic "$WORK/rt_msquic_mac" "$WORK/nw_client_mac" cubic "--chunk 16384 --outstanding 1048576" ""
 }
 
 IOS_TOOLCHAIN_ARGS=()
