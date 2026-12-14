@@ -29,8 +29,8 @@ Loopback::LinkState::LinkState(const QueueLimits& limits, SendPools& pools, std:
     rings[kEventLane].items.resize(limits.events.chunks_per_link);
 }
 
-Loopback::Loopback(QueueLimits limits, std::span<const std::byte> peer_key, EpochClock clock)
-    : limits_(checked(limits)), pools_(limits_), peer_key_(peer_key.begin(), peer_key.end()), clock_(clock) {
+Loopback::Loopback(QueueLimits limits, std::span<const std::byte> peer_key)
+    : limits_(checked(limits)), pools_(limits_), peer_key_(peer_key.begin(), peer_key.end()) {
     chunk_bytes_[kDataLane] = FairPool(limits_.data.chunk_bytes_total, limits_.max_links, limits_.data.chunk_bytes_per_link);
     chunk_bytes_[kEventLane] = FairPool(limits_.events.chunk_bytes_total, limits_.max_links, limits_.events.chunk_bytes_per_link);
     statuses_.reserve(limits_.max_status_events);
@@ -41,13 +41,8 @@ bool Loopback::has_status_room(std::size_t count) const {
 }
 
 LinkEpoch Loopback::allocate_epoch() {
-    last_epoch_ = std::max<LinkEpoch>(last_epoch_ + 1, clock_ ? clock_() : system_nanoseconds());
+    last_epoch_ = std::max<LinkEpoch>(last_epoch_ + 1, system_nanoseconds());
     return last_epoch_;
-}
-
-LinkEpoch Loopback::link_epoch(LinkId link) const {
-    const auto found = links_.find(link);
-    return found == links_.end() ? 0 : found->second.epoch;
 }
 
 IntentResult Loopback::report_error(LinkId link, LinkError error) {
@@ -202,16 +197,6 @@ PumpResult Loopback::pump(LinkId link) {
 
     const std::size_t bytes = unit.fragment.payload ? unit.fragment.payload->size() : 0;
     result.bytes = bytes;
-    if (state.drop_next && !unit.fragment.voided) {
-        state.drop_next = false;
-        ++state.stats.fragments_dropped;
-        state.stats.payload_bytes_dropped += bytes;
-        state.sender.lost(unit.slot, unit.fragment.id, unit.fragment.last);
-        result.dropped_fragments = 1;
-        report_failures(link, state);
-        return result;
-    }
-    unit.fragment.epoch = state.epoch;
     Ring& ring = state.rings[unit.lane];
     Queued& queued = ring.items[(ring.head + ring.count) % ring.items.size()];
     queued.fragment = std::move(unit.fragment);
@@ -221,9 +206,9 @@ PumpResult Loopback::pump(LinkId link) {
     ring.bytes += bytes;
     ++state.stats.fragments_sent;
     state.stats.payload_bytes_sent += bytes;
-    if (queued.fragment.voided) ++state.stats.voids_sent;
+    if (queued.fragment.reset) ++state.stats.resets_sent;
     result.fragments = 1;
-    result.records_completed = queued.fragment.last && !queued.fragment.voided ? 1 : 0;
+    result.records_completed = queued.fragment.last && !queued.fragment.reset ? 1 : 0;
     note_peaks(state);
     if (result.source_error) report_failures(link, state);
     return result;
@@ -236,10 +221,10 @@ void Loopback::take_one(LinkState& state, std::size_t lane, std::span<RecordFrag
     chunk_bytes_[lane].move(ring.bytes, ring.bytes - bytes);
     ring.bytes -= bytes;
     const RecordFragment& fragment = queued.fragment;
-    const bool current = fragment.voided ? state.sender.marker_delivered(queued.slot, fragment.id)
-                                         : state.sender.delivered(queued.slot, fragment.id, fragment.record_offset, bytes, fragment.last);
+    const bool current = fragment.reset ? state.sender.marker_delivered(queued.slot, fragment.id)
+                                        : state.sender.delivered(queued.slot, fragment.id, fragment.record_offset, bytes, fragment.last);
     if (current) {
-        if (fragment.last && !fragment.voided) ++state.stats.records_completed;
+        if (fragment.last && !fragment.reset) ++state.stats.records_completed;
         into[result.fragments++] = std::move(queued.fragment);
         result.bytes += bytes;
     } else {
@@ -267,15 +252,9 @@ ReceiveResult Loopback::receive(LinkId link, std::span<RecordFragment> fragments
         else if (data.count) ++state.events_received;
     }
     result.code = result.fragments ? ReceiveCode::Data : ReceiveCode::Empty;
+    if (result.fragments) result.epoch = state.epoch;
     note_peaks(state);
     return result;
-}
-
-bool Loopback::drop_next_fragment(LinkId link) {
-    auto found = links_.find(link);
-    if (found == links_.end() || !found->second.up) return false;
-    found->second.drop_next = true;
-    return true;
 }
 
 bool Loopback::forget_progress(LinkId link) {
@@ -299,7 +278,6 @@ LoopbackStats Loopback::stats(LinkId link) const {
     copy.latest_replacements = scheduled.latest_replacements;
     copy.latest_index_probes = scheduled.latest_index_probes;
     copy.source_errors = scheduled.source_errors;
-    copy.transport_failures = scheduled.transport_failures;
     copy.event_units = scheduled.event_units;
     copy.data_units = scheduled.data_units;
     copy.peak_record_bytes = scheduled.peak_record_bytes;
@@ -338,7 +316,6 @@ bool Loopback::set_link_up(LinkId link, bool up) {
     }
     if (!has_status_room(1)) return false;
     drop_rings(state);
-    state.drop_next = false;
     state.sender.link_lost(!state.forget);
     state.forget = false;
     state.up = false;

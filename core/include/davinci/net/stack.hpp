@@ -16,9 +16,7 @@ using ChannelId = std::uint64_t; // Ordering scope within one traffic kind, with
 using RecordKey = std::uint64_t; // Latest-only identity within one channel.
 using ChannelWeight = std::uint8_t; // Share among backlogged channels, fixed while the channel holds records.
 using RecordId = std::uint64_t; // Per link epoch, increasing along every channel, kept across reconnects.
-using TransferAttempt = std::uint64_t; // Per link, bumped at each link loss and stamped on later fragments.
-using LinkEpoch = std::uint64_t; // Per opening of a link, never zero, and increasing across restarts.
-using ChannelInstance = std::uint64_t; // Per channel opening at the sender, held by one table slot at a time.
+using LinkEpoch = std::uint64_t; // Names one opening of a link, announced at every connection start and compared only for equality.
 
 enum class TrafficKind : std::uint8_t { State, Event, Stream };
 enum class DeliveryRule : std::uint8_t { Ordered, LatestOnly };
@@ -45,10 +43,9 @@ struct Record {
     RecordSourceHandle source;
 };
 
-// Fragments of one record share an id, and a Reassembler decides when every byte has arrived.
+// Fragments of one record share an id and arrive in order, so a Reassembler only appends them.
 struct RecordFragment {
     RecordId id = 0;
-    TransferAttempt attempt = 0; // Orders resends of one record within a link epoch.
     TrafficKind traffic = TrafficKind::State;
     DeliveryRule delivery = DeliveryRule::Ordered;
     ChannelId channel = 0;
@@ -58,10 +55,8 @@ struct RecordFragment {
     BufferHandle payload; // Null for an empty fragment.
     bool first = false; // The fragment starts at offset zero.
     bool last = false; // The fragment ends the record, though a receiver still checks that every byte arrived.
-    bool voided = false; // The sender dropped the record, so discard what was received of it.
-    LinkEpoch epoch = 0; // Separates openings of a link and must be set, since a receiver rejects zero.
+    bool reset = false; // The sender cancelled the record, so discard what was received of it.
     std::uint32_t channel_slot = 0; // The sender's channel table slot, which a receiver keeps one entry for.
-    ChannelInstance channel_instance = 0; // Which opening of the channel sits in that slot, zero for events.
 };
 
 // Close waits for accepted records, while Abandon cancels them and reports how many.
@@ -81,7 +76,6 @@ enum class LinkError : std::uint8_t {
     UnknownLink,
     EndpointChanged,
     KeyProofFailed,
-    TransportFailure,
     SourceFailed
 };
 
@@ -136,7 +130,7 @@ struct QueueLimits {
 // Most channel slots a sender or a receiver table may have.
 inline constexpr std::size_t kMaxChannelSlots = std::size_t(1) << 24;
 
-// Channel slots a sender can use at once, one receiver entry each.
+// Channel slots a sender can use at once, one receiver entry each, which is the stream limit a receiver grants.
 inline std::size_t sender_channel_slots(const QueueLimits& limits) { return 2 * limits.data.channels_per_kind; }
 
 enum class LimitProblem : std::uint8_t {
@@ -197,6 +191,7 @@ struct ReceiveResult {
     std::size_t fragments = 0;
     std::size_t bytes = 0;
     std::size_t discarded_fragments = 0; // Fragments of replaced or cancelled records, dropped by the stack.
+    LinkEpoch epoch = 0; // The sender's epoch from the connection handshake, set whenever fragments are returned.
 };
 
 // Implementations never block, and the upper stack serializes calls and polls status on its ECS thread.

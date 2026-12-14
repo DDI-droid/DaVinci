@@ -222,7 +222,7 @@ inline void pump_all(Loopback& stack, Receiver& receiver, LinkId link = kLink) {
     while (true) {
         const PumpResult result = stack.pump(link);
         receiver.drain(stack, link);
-        if (!result.fragments && !result.dropped_fragments) return;
+        if (!result.fragments) return;
     }
 }
 
