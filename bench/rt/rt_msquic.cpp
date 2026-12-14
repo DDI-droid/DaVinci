@@ -26,6 +26,7 @@ namespace {
 constexpr size_t kRec = 64;
 constexpr uint8_t kTagEvent = 1, kTagBulk = 2, kTagEcho = 3;
 constexpr uint32_t kChunkMax = 1024 * 1024;
+constexpr uint64_t kCapFloor = 262144;
 
 struct Config {
     bool server = false, sender = false, cap_on = false, send_buffering = false;
@@ -88,7 +89,7 @@ HQUIC g_e1 = nullptr, g_bulk = nullptr;
 std::recursive_mutex g_bulk_mu;
 uint64_t g_bulk_sent = 0, g_bulk_out = 0;
 bool g_bulk_fin = false;
-std::atomic<uint64_t> g_ideal{1}, g_cap_bytes{65536}, g_rtt_min_ns{UINT64_MAX}, g_rtt_base_ns{0};
+std::atomic<uint64_t> g_ideal{1}, g_cap_bytes{262144}, g_rtt_min_ns{UINT64_MAX}, g_rtt_base_ns{0};
 std::mutex g_s_mu;
 std::vector<std::pair<uint8_t, uint32_t>> g_samples;
 std::atomic<uint64_t> p_bytes{0}, p_first{0}, p_now{0}, p_cpu{0};
@@ -350,7 +351,7 @@ struct CapEstimator {
         if (rates.size() > 600) rates.erase(rates.begin(), rates.begin() + 300);
         const uint64_t bw = *std::max_element(rates.begin(), rates.end());
         uint64_t cap = uint64_t(g_cfg.cap_factor * double(bw) * double(rtt_min) / 1e9);
-        if (cap < 65536) cap = 65536;
+        if (cap < kCapFloor) cap = kCapFloor;
         g_cap_bytes.store(cap);
         if (++ticks % 200 == 0) {
             std::fprintf(stderr, "cap bytes=%llu bw=%llu rtt_min_us=%llu out=%llu echo_bytes=%llu\n", (unsigned long long)cap, (unsigned long long)bw,
@@ -511,7 +512,7 @@ int main(int argc, char** argv) {
         else if (a == "--ideal-mult") g_cfg.ideal_mult = uint32_t(std::strtoul(v, nullptr, 10));
         else if (a == "--send-buffering") g_cfg.send_buffering = std::string_view(v) == "1";
         else if (a == "--exec") g_cfg.exec = v;
-        else if (a == "--cap-check" || a == "--poll-us") continue;
+        else if (a == "--cap-check" || a == "--poll-us" || a == "--no-gso") continue;
         else return 2;
     }
     std::memset(g_pattern, 0x5a, sizeof(g_pattern));

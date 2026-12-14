@@ -59,6 +59,7 @@ typedef struct rt_ctx_s {
     uint64_t cap_bytes, rtt_min_ns, rtt_base_ns, last_est_ns;
 } rt_ctx_t;
 
+#define CAP_FLOOR 262144ull
 #define EST_HIST 2048
 #define EST_RATES 600
 
@@ -206,7 +207,7 @@ static void cap_update(rt_ctx_t* c, uint64_t now)
         if (g_rates[k] > bw) bw = g_rates[k];
     }
     c->cap_bytes = (uint64_t)(c->cap_factor * (double)bw * (double)rtt / 1e9);
-    if (c->cap_bytes < 65536) c->cap_bytes = 65536;
+    if (c->cap_bytes < CAP_FLOOR) c->cap_bytes = CAP_FLOOR;
     if (g_hist_n % 200 == 0 && c->cnx != NULL) {
         picoquic_path_quality_t q;
         memset(&q, 0, sizeof(q));
@@ -486,7 +487,7 @@ static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, 
 int main(int argc, char** argv)
 {
     const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "cubic";
-    int port = 4455, i, sockbuf = 0;
+    int port = 4455, i, sockbuf = 0, no_gso = 0;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
     uint32_t hz = 200;
     picoquic_quic_t* quic;
@@ -497,6 +498,7 @@ int main(int argc, char** argv)
 
     memset(&G, 0, sizeof(G));
     G.poll_us = 1000;
+    G.cap_wake_mode = 1;
     G.total = 256ull << 20;
     G.cap_s = 30;
     G.warmup_s = 0.5;
@@ -522,13 +524,14 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--cap") == 0) G.cap_on = strcmp(v, "bdp") == 0;
         else if (strcmp(a, "--cap-factor") == 0) G.cap_factor = atof(v);
         else if (strcmp(a, "--cap-check") == 0) G.cap_wake_mode = strcmp(v, "wake") == 0;
+        else if (strcmp(a, "--no-gso") == 0) no_gso = atoi(v);
         else if (strcmp(a, "--poll-us") == 0) G.poll_us = strtoull(v, NULL, 10);
         else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }
     G.period_us = 1000000ull / hz;
     G.rtt_min_ns = UINT64_MAX;
-    G.cap_bytes = 65536;
+    G.cap_bytes = CAP_FLOOR;
     if (G.cap_factor <= 0) G.cap_factor = 1.25;
     memset(g_pattern, 0x5a, sizeof(g_pattern));
 
@@ -573,11 +576,11 @@ int main(int argc, char** argv)
         picoquic_set_callback(cnx, rt_callback, &G);
         G.cnx = cnx;
         if (picoquic_start_client_cnx(cnx) < 0) return 14;
-        ret = picoquic_packet_loop(quic, 0, addr.ss_family, 0, sockbuf, 0, rt_loop_cb, &G);
+        ret = picoquic_packet_loop(quic, 0, addr.ss_family, 0, sockbuf, no_gso, rt_loop_cb, &G);
     } else {
         printf("LISTENING\n");
         fflush(stdout);
-        ret = picoquic_packet_loop(quic, port, AF_INET, 0, sockbuf, 0, rt_loop_cb, &G);
+        ret = picoquic_packet_loop(quic, port, AF_INET, 0, sockbuf, no_gso, rt_loop_cb, &G);
     }
     if (G.sender && !G.printed) finalize_sender(&G, 0);
     (void)ret;

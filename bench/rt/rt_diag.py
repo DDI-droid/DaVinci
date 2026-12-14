@@ -157,9 +157,13 @@ def main() -> int:
                 attempt(results["picoquic"], f"quicperf-{pname}-{cc}", lambda: quicperf(args.picoquicdemo, args.certificate, args.private_key, profile, cc, "up", size, out))
                 attempt(results["picoquic"], f"app-{pname}-{cc}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, profile, cc, "", size, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "receiver_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
         rr.configure_network(PROFILES["rtt10_j1"], out / "net-capvariants.txt")
-        for vname, extra in (("prepare-poll1000", "--cap bdp"), ("wake-poll1000", "--cap bdp --cap-check wake"),
-                             ("prepare-nopoll", "--cap bdp --poll-us 0"), ("wake-nopoll", "--cap bdp --cap-check wake --poll-us 0")):
+        for vname, extra in (("prepare-poll1000", "--cap bdp --cap-check prepare"), ("wake-poll1000", "--cap bdp --cap-check wake"),
+                             ("prepare-nopoll", "--cap bdp --cap-check prepare --poll-us 0"), ("wake-nopoll", "--cap bdp --cap-check wake --poll-us 0")):
             attempt(results["picoquic"], f"cap-{vname}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, PROFILES["rtt10_j1"], "cubic", extra, 128 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
+        for pname, size in (("rtt10_j1", 256 << 20), ("paced50", 32 << 20)):
+            rr.configure_network(PROFILES[pname], out / f"net-nogso-{pname}.txt")
+            for cc in ("cubic", "bbr"):
+                attempt(results["picoquic"], f"app-nogso-{pname}-{cc}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, PROFILES[pname], cc, "--no-gso 1", size, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
         profile = PROFILES["paced50"]
         attempt(results["strace"], "picoquic-paced50", lambda: strace_summary(args.rt_picoquic, profile, "cubic", args, out, "picoquic-paced50"))
         attempt(results["strace"], "msquic-paced50", lambda: strace_summary(args.rt_msquic, profile, "cubic", args, out, "msquic-paced50"))
