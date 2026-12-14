@@ -10,6 +10,7 @@
 
 extern "C" {
 #include <picoquic.h>
+#include <picoquic_utils.h>
 }
 
 #include "fit_common.hpp"
