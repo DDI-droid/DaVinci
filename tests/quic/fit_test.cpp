@@ -1,3 +1,436 @@
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
 #include "support.hpp"
 
 using namespace quic_test;
+
+namespace {
+
+constexpr int kWaitMs = 180000;
+
+bool send_one(QuicStack& stack, LinkId link, Record record, SendResult* result = nullptr) {
+    const SendResult sent = stack.send(link, std::span<const Record>(&record, 1));
+    if (result) *result = sent;
+    return sent.accepted_records == 1;
+}
+
+// Sends events alone, every few milliseconds, so the path's own delay is on record before any load.
+void baseline_events(Pair& pair, int count) {
+    for (int i = 0; i < count; ++i) {
+        send_one(*pair.client, Pair::kLink, event_record(0));
+        pair.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.event_delay_us.size() >= static_cast<std::size_t>(count); }, 30000));
+}
+
+std::vector<std::uint32_t> loaded_delays(const Sink& sink, std::size_t baseline) {
+    if (sink.event_delay_us.size() <= baseline) return {};
+    return std::vector<std::uint32_t>(sink.event_delay_us.begin() + static_cast<std::ptrdiff_t>(baseline), sink.event_delay_us.end());
+}
+
+std::vector<std::uint32_t> baseline_delays(const Sink& sink, std::size_t baseline) {
+    return std::vector<std::uint32_t>(sink.event_delay_us.begin(), sink.event_delay_us.begin() + static_cast<std::ptrdiff_t>(baseline));
+}
+
+} // namespace
+
+TEST_CASE("quic fit: sched") {
+    Pair pair;
+    pair.connect();
+    baseline_events(pair, 200);
+    constexpr std::uint64_t kBytes = 48 * kMiB;
+    const std::uint64_t t0 = now_ns();
+    for (const Record& record : {data_record(1, 1, kBytes), data_record(2, 2, kBytes), data_record(3, 4, kBytes)})
+        REQUIRE(send_one(*pair.client, Pair::kLink, record));
+    int events_sent = 0;
+    std::uint64_t next_event = now_ns();
+    Sink& sink = pair.server_side->sink;
+    const bool done = pair.wait(
+        [&] {
+            if (now_ns() >= next_event) {
+                if (send_one(*pair.client, Pair::kLink, event_record(1))) ++events_sent;
+                next_event += 5000000;
+            }
+            return sink.channel_bytes[1] + sink.channel_bytes[2] + sink.channel_bytes[3] >= 3 * kBytes;
+        },
+        kWaitMs);
+    const double seconds = double(now_ns() - t0) / 1e9;
+    pair.wait([] { return false; }, 400);
+    const double a = double(sink.snapshot[1]);
+    const double b = double(sink.snapshot[2]);
+    const double c = double(sink.snapshot[3]);
+    const double total = a + b + c;
+    const double share_a = total > 0 ? (a / total) / (1.0 / 7.0) - 1 : 9;
+    const double share_b = total > 0 ? (b / total) / (2.0 / 7.0) - 1 : 9;
+    const double share_c = total > 0 ? (c / total) / (4.0 / 7.0) - 1 : 9;
+    const double added99 = quantile(loaded_delays(sink, 200), 0.99) - quantile(baseline_delays(sink, 200), 0.99);
+    const std::size_t delivered = sink.event_delay_us.size() - 200;
+    std::printf("FIT sched [%s] share_error_pct=%.1f/%.1f/%.1f goodput_mbit=%.0f event_added_p99_us=%.0f events_sent=%d events_delivered=%zu\n",
+                profile().tag.c_str(), share_a * 100, share_b * 100, share_c * 100, 3.0 * double(kBytes) * 8 / seconds / 1e6, added99, events_sent, delivered);
+    CHECK(done);
+    CHECK(std::abs(share_a) <= 0.15);
+    CHECK(std::abs(share_b) <= 0.15);
+    CHECK(std::abs(share_c) <= 0.15);
+    CHECK(delivered + 5 >= static_cast<std::size_t>(events_sent));
+    CHECK(sink.corrupt == 0);
+    CHECK(added99 < 100000);
+}
+
+TEST_CASE("quic fit: overtake") {
+    Pair pair;
+    pair.connect();
+    baseline_events(pair, 200);
+    constexpr std::uint64_t kBytes = 128 * kMiB;
+    const std::uint64_t t0 = now_ns();
+    SendResult big;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kBytes), &big));
+    Sink& sink = pair.server_side->sink;
+    int events_sent = 0;
+    std::uint64_t next_event = now_ns();
+    const bool done = pair.wait(
+        [&] {
+            if (now_ns() >= next_event) {
+                if (send_one(*pair.client, Pair::kLink, event_record(1))) ++events_sent;
+                next_event += 1000000;
+            }
+            return sink.done.count(big.first_id) != 0;
+        },
+        kWaitMs);
+    pair.wait([] { return false; }, 400);
+    const std::uint64_t done_at = sink.done_ns.count(big.first_id) ? sink.done_ns[big.first_id] : now_ns();
+    const std::uint64_t margin = std::max<std::uint64_t>(50000000, std::uint64_t(quantile(loaded_delays(sink, 200), 0.99)) * 4000);
+    int must = 0;
+    int late = 0;
+    for (const auto& event : sink.event_times) {
+        if (event.first >= t0 && event.first + margin < done_at) {
+            ++must;
+            if (event.second > done_at) ++late;
+        }
+    }
+    std::printf("FIT overtake [%s] events_before_end=%d late=%d event_p50_us=%.0f event_p99_us=%.0f events_sent=%d\n", profile().tag.c_str(), must, late,
+                quantile(loaded_delays(sink, 200), 0.5), quantile(loaded_delays(sink, 200), 0.99), events_sent);
+    CHECK(done);
+    CHECK(must >= 20);
+    CHECK(late == 0);
+    CHECK(sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: cap") {
+    Pair pair;
+    pair.connect();
+    baseline_events(pair, 100);
+    constexpr std::uint64_t kBytes = 96 * kMiB;
+    const std::uint64_t t0 = now_ns();
+    SendResult big;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kBytes), &big));
+    Sink& sink = pair.server_side->sink;
+    double worst_ratio = 0;
+    std::uint64_t last_cap = 0;
+    std::uint64_t last_rtt = 0;
+    bool latched = false;
+    const bool done = pair.wait(
+        [&] {
+            const auto stats = pair.client->link_stats(Pair::kLink);
+            if (stats && stats->cap_active != 0 && stats->cap_bytes != 0) {
+                latched = true;
+                worst_ratio = std::max(worst_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
+                last_cap = stats->cap_bytes;
+                last_rtt = stats->rtt_min_us;
+            }
+            return sink.done.count(big.first_id) != 0;
+        },
+        kWaitMs);
+    const double goodput = double(kBytes) * 8 / (double(now_ns() - t0) / 1e9) / 1e6;
+    const double bound = last_rtt ? double(last_cap) * 8 / (double(last_rtt) / 1e6) / 1e6 : 0;
+    std::printf("FIT cap [%s] latched=%d worst_in_flight_over_cap=%.2f cap_bytes=%llu rtt_min_us=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f\n",
+                profile().tag.c_str(), int(latched), worst_ratio, static_cast<unsigned long long>(last_cap), static_cast<unsigned long long>(last_rtt), goodput,
+                bound);
+    CHECK(done);
+    CHECK(sink.corrupt == 0);
+    CHECK(worst_ratio <= 1.6);
+    if (latched && profile().rtt_ms > 0) {
+        CHECK(goodput <= 1.2 * bound);
+        if (!profile().lossy) CHECK(goodput >= 0.3 * bound);
+    }
+}
+
+TEST_CASE("quic fit: reset in band") {
+    Pair pair;
+    pair.connect();
+    SendResult first;
+    SendResult failing;
+    SendResult after;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 2 * kMiB), &first));
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 6 * kMiB, 2 * kMiB), &failing));
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 2 * kMiB), &after));
+    Sink& sink = pair.server_side->sink;
+    const bool done = pair.wait(
+        [&] {
+            const auto stats = pair.client->link_stats(Pair::kLink);
+            return sink.done.count(after.first_id) != 0 && stats && stats->held_records == 0;
+        },
+        60000);
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    REQUIRE(stats.has_value());
+    std::printf("FIT reset_inband [%s] record_before_complete=%d reset_reported=%d record_after_intact=%d resets_in_band=%llu\n", profile().tag.c_str(),
+                int(sink.done[first.first_id] == 1), int(pair.server_side->has_aborted(failing.first_id, AbortReason::Reset)), int(sink.done[after.first_id] == 1),
+                static_cast<unsigned long long>(stats->resets_in_band));
+    CHECK(done);
+    CHECK(sink.done[first.first_id] == 1);
+    CHECK(sink.done[after.first_id] == 1);
+    CHECK(pair.server_side->has_aborted(failing.first_id, AbortReason::Reset));
+    CHECK(sink.corrupt == 0);
+    CHECK(stats->resets_in_band >= 1);
+    CHECK(stats->resets_by_stream == 0);
+    CHECK(pair.client_side->record_failures >= 1);
+}
+
+TEST_CASE("quic fit: reset stream") {
+    Pair pair;
+    pair.connect();
+    SendResult failing;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 6 * kMiB, kMiB), &failing));
+    Sink& sink = pair.server_side->sink;
+    const bool acknowledged = pair.wait(
+        [&] {
+            const auto stats = pair.client->link_stats(Pair::kLink);
+            return stats && stats->held_records == 0 && pair.server_side->has_aborted(failing.first_id, AbortReason::Reset);
+        },
+        60000);
+    SendResult after;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 2 * kMiB), &after));
+    const bool done = pair.wait([&] { return sink.done.count(after.first_id) != 0; }, 60000);
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    REQUIRE(stats.has_value());
+    std::printf("FIT reset_stream [%s] reset_reported=%d next_record_intact=%d resets_by_stream=%llu streams_opened=%llu\n", profile().tag.c_str(),
+                int(pair.server_side->has_aborted(failing.first_id, AbortReason::Reset)), int(sink.done[after.first_id] == 1),
+                static_cast<unsigned long long>(stats->resets_by_stream), static_cast<unsigned long long>(stats->streams_opened));
+    CHECK(acknowledged);
+    CHECK(done);
+    CHECK(sink.done[after.first_id] == 1);
+    CHECK(sink.corrupt == 0);
+    CHECK(stats->resets_by_stream == 1);
+    CHECK(stats->resets_in_band == 0);
+    CHECK(stats->streams_opened >= 2);
+}
+
+TEST_CASE("quic fit: max streams") {
+    const auto narrow = [](QuicConfig& config) { config.limits.data.channels_per_kind = 1; };
+    Pair pair(narrow, narrow);
+    pair.connect();
+    int cycles = 0;
+    const std::uint64_t t0 = now_ns();
+    for (; cycles < 80; ++cycles) {
+        REQUIRE(send_one(*pair.client, Pair::kLink, data_record(3, 1, 20000, 8000)));
+        const bool released = pair.wait(
+            [&] {
+                const auto stats = pair.client->link_stats(Pair::kLink);
+                return stats && stats->held_records == 0;
+            },
+            10000);
+        if (!released) break;
+    }
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    REQUIRE(stats.has_value());
+    std::printf("FIT max_streams [%s] stream_limit_granted=10 sequential_streams_opened=%llu cycles_completed=%d elapsed_ms=%.0f\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(stats->streams_opened), cycles, double(now_ns() - t0) / 1e6);
+    CHECK(cycles == 80);
+    CHECK(stats->streams_opened >= 80);
+    CHECK(pair.client_side->record_failures >= 80);
+}
+
+TEST_CASE("quic fit: datagram") {
+    Pair pair;
+    pair.connect();
+    std::uint64_t sent = 0;
+    for (int i = 0; i < 4000; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            Record record = latest_record(1, sent % 8, 1000);
+            if (pair.client->send(Pair::kLink, std::span<const Record>(&record, 1)).accepted_records == 1) ++sent;
+        }
+        pair.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    pair.wait([] { return false; }, 1500 + 4 * profile().rtt_ms);
+    Sink& sink = pair.server_side->sink;
+    const auto before = pair.client->link_stats(Pair::kLink);
+    REQUIRE(before.has_value());
+    SendResult oversize;
+    REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(2, 77, 5000), &oversize));
+    const bool stream_path = pair.wait([&] { return sink.done.count(oversize.first_id) != 0; }, 30000);
+    const auto after = pair.client->link_stats(Pair::kLink);
+    REQUIRE(after.has_value());
+    std::printf("FIT datagram [%s] sent=%llu applied=%llu datagrams_sent=%llu acked=%llu lost=%llu oversize_by_stream=%d\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(sent), static_cast<unsigned long long>(sink.standalone), static_cast<unsigned long long>(before->datagrams_sent),
+                static_cast<unsigned long long>(before->datagrams_acked), static_cast<unsigned long long>(before->datagrams_lost), int(stream_path));
+    CHECK(before->datagrams_sent > 0);
+    CHECK(sink.standalone > 0);
+    CHECK(sink.standalone_regressions == 0);
+    CHECK(sink.corrupt == 0);
+    CHECK(stream_path);
+    CHECK(after->datagrams_sent == before->datagrams_sent);
+    if (profile().tag == "plain" || profile().tag == "rtt20") CHECK(before->datagrams_lost == 0);
+}
+
+TEST_CASE("quic fit: resume") {
+    Pair pair;
+    pair.connect();
+    constexpr std::uint64_t kSize = 6 * kMiB;
+    std::vector<RecordId> ids;
+    for (int round = 0; round < 4; ++round) {
+        for (ChannelId channel = 1; channel <= 3; ++channel) {
+            SendResult result;
+            REQUIRE(send_one(*pair.client, Pair::kLink, data_record(channel, 1, kSize), &result));
+            ids.push_back(result.first_id);
+        }
+    }
+    std::vector<RecordId> event_ids;
+    std::uint64_t next_event = now_ns();
+    auto tick_events = [&] {
+        if (now_ns() >= next_event) {
+            SendResult result;
+            if (send_one(*pair.client, Pair::kLink, event_record(1), &result)) event_ids.push_back(result.first_id);
+            next_event += 20000000;
+        }
+    };
+    Sink& sink = pair.server_side->sink;
+    const std::uint64_t total = 12 * kSize;
+    auto handed = [&] { return sink.channel_bytes[1] + sink.channel_bytes[2] + sink.channel_bytes[3]; };
+    pair.wait(
+        [&] {
+            tick_events();
+            return handed() >= total * 4 / 10;
+        },
+        60000);
+    const std::uint64_t at_kill = handed();
+    const auto before = pair.client->link_stats(Pair::kLink);
+    REQUIRE(before.has_value());
+    REQUIRE(pair.server->break_connection(pair.server_side->link));
+    REQUIRE(pair.server->send_stale_resume(pair.server_side->link));
+    const bool lost = pair.wait(
+        [&] {
+            tick_events();
+            return pair.client_side->downs >= 1;
+        },
+        10000);
+    const bool done = pair.wait(
+        [&] {
+            tick_events();
+            for (RecordId id : ids)
+                if (sink.done.count(id) == 0) return false;
+            return true;
+        },
+        120000);
+    pair.wait([] { return false; }, 1500);
+    int exactly_once = 0;
+    for (RecordId id : ids) exactly_once += sink.done.count(id) && sink.done[id] == 1 ? 1 : 0;
+    int events_once = 0;
+    for (RecordId id : event_ids) events_once += sink.done.count(id) && sink.done[id] == 1 ? 1 : 0;
+    const auto after = pair.client->link_stats(Pair::kLink);
+    REQUIRE(after.has_value());
+    const std::uint64_t resent = after->bytes_sent - before->bytes_sent;
+    std::printf("FIT resume [%s] killed_at_mib=%.1f records_exactly_once=%d/12 events_exactly_once=%d/%zu bytes_sent_after_kill_mib=%.1f remaining_mib=%.1f "
+                "stale_resume_ignored=%llu resumes_applied=%llu reassembler_rejected=%llu aborted=%llu\n",
+                profile().tag.c_str(), double(at_kill) / 1048576.0, exactly_once, events_once, event_ids.size(), double(resent) / 1048576.0,
+                double(total - at_kill) / 1048576.0, static_cast<unsigned long long>(after->resumes_stale), static_cast<unsigned long long>(after->resumes_applied),
+                static_cast<unsigned long long>(pair.server_side->reassembler.stats().rejected),
+                static_cast<unsigned long long>(pair.server_side->reassembler.stats().aborted));
+    CHECK(lost);
+    CHECK(done);
+    CHECK(exactly_once == 12);
+    CHECK(events_once == static_cast<int>(event_ids.size()));
+    CHECK(sink.corrupt == 0);
+    CHECK(pair.server_side->reassembler.stats().rejected == 0);
+    CHECK(pair.server_side->reassembler.stats().aborted == 0);
+    CHECK(after->resumes_stale == 1);
+    CHECK(after->resumes_applied == 1);
+    CHECK(after->connections == 2);
+    CHECK(resent <= (total - at_kill) * 11 / 10 + 8 * kMiB);
+}
+
+TEST_CASE("quic fit: socket") {
+    std::atomic<int> seen{0};
+    Pair pair([&](QuicConfig& config) { config.on_probe_packet = [&](const std::string&, std::span<const std::byte>) { ++seen; }; });
+    pair.connect();
+    const std::string server_address = address_of(*pair.server);
+    const std::uint16_t server_port = static_cast<std::uint16_t>(std::stoi(server_address.substr(server_address.rfind(':') + 1)));
+
+    const int mock = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(mock >= 0);
+    sockaddr_in mock_address{};
+    mock_address.sin_family = AF_INET;
+    mock_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(mock, reinterpret_cast<sockaddr*>(&mock_address), sizeof(mock_address)) == 0);
+    socklen_t length = sizeof(mock_address);
+    ::getsockname(mock, reinterpret_cast<sockaddr*>(&mock_address), &length);
+    timeval timeout{1, 0};
+    ::setsockopt(mock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+    const std::string mock_text = "127.0.0.1:" + std::to_string(ntohs(mock_address.sin_port));
+    const std::vector<std::byte> probe = bytes_of("dv-probe");
+    REQUIRE(pair.server->send_probe(mock_text, probe));
+    char buffer[64];
+    sockaddr_in from{};
+    socklen_t from_length = sizeof(from);
+    const ssize_t received = ::recvfrom(mock, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &from_length);
+    const bool from_quic_port = received > 0 && ntohs(from.sin_port) == server_port;
+
+    sockaddr_in server_address_in{};
+    server_address_in.sin_family = AF_INET;
+    server_address_in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    server_address_in.sin_port = htons(server_port);
+    std::uint8_t stun[32] = {0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xA4, 0x42};
+    constexpr int kReplies = 200;
+    for (int i = 0; i < kReplies; ++i) ::sendto(mock, stun, sizeof(stun), 0, reinterpret_cast<sockaddr*>(&server_address_in), sizeof(server_address_in));
+    const int wanted = profile().tag == "plain" || profile().tag == "rtt20" ? kReplies : kReplies * 90 / 100;
+    const bool all_seen = pair.wait([&] { return seen.load() >= wanted; }, 5000);
+    ::close(mock);
+
+    REQUIRE(send_one(*pair.client, Pair::kLink, event_record(1)));
+    const bool healthy = pair.wait([&] { return pair.server_side->sink.event_delay_us.size() == 1; }, 10000);
+    std::printf("FIT socket [%s] probe_sent_from_quic_port=%d stun_style_packets_received_on_quic_port=%d/%d quic_connection_healthy=%d\n", profile().tag.c_str(),
+                int(from_quic_port), seen.load(), kReplies, int(healthy));
+    CHECK(from_quic_port);
+    CHECK(all_seen);
+    CHECK(healthy);
+    CHECK(pair.server_side->downs == 0);
+}
+
+TEST_CASE("quic fit: batching never waits") {
+    Pair pair;
+    pair.connect();
+    Sink& sink = pair.server_side->sink;
+    for (int i = 0; i < 40; ++i) {
+        REQUIRE(send_one(*pair.client, Pair::kLink, event_record(0)));
+        pair.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(pair.wait([&] { return sink.event_delay_us.size() >= 40; }, 10000));
+    const double trickle99 = quantile(sink.event_delay_us, 0.99);
+    const double limit = double(profile().rtt_ms) * 500 + 20000;
+
+    pair.wait([] { return false; }, 300);
+    const auto before = pair.client->link_stats(Pair::kLink);
+    REQUIRE(before.has_value());
+    constexpr std::size_t kBurst = 2000;
+    std::vector<Record> burst;
+    for (std::size_t i = 0; i < kBurst; ++i) burst.push_back(event_record(1));
+    REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(burst)).accepted_records == kBurst);
+    REQUIRE(pair.wait([&] { return sink.event_delay_us.size() >= 40 + kBurst; }, 20000));
+    const auto after = pair.client->link_stats(Pair::kLink);
+    REQUIRE(after.has_value());
+    const double packets_per_event = double(after->packets_sent - before->packets_sent) / double(kBurst);
+    std::printf("FIT batching [%s] trickle_p99_us=%.0f trickle_limit_us=%.0f burst_events=%zu packets_per_event=%.3f\n", profile().tag.c_str(), trickle99, limit, kBurst,
+                packets_per_event);
+    CHECK(trickle99 < limit);
+    CHECK(packets_per_event < 0.15);
+    CHECK(sink.corrupt == 0);
+}

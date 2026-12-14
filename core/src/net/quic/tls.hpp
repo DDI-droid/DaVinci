@@ -33,7 +33,4 @@ private:
     std::unique_ptr<State> state_;
 };
 
-// The SHA-256 of a public key, as the hex that an endpoint's pin carries.
-std::string key_fingerprint(std::span<const std::byte> key);
-
 } // namespace dv::net::quic

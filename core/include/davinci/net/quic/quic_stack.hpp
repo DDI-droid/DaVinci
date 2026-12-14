@@ -16,6 +16,9 @@ namespace dv::net {
 
 enum class CongestionControl : std::uint8_t { Bbr, Cubic };
 
+// The SHA-256 of a peer's public key as lowercase hex, which is what an endpoint's "#" pin carries.
+std::string key_fingerprint(std::span<const std::byte> key);
+
 // This machine's key and certificate as PEM files, which is what the TLS library loads; the certificate is only a carrier for the key.
 struct QuicIdentity {
     std::string certificate_file;

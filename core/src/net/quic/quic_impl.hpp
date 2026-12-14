@@ -158,6 +158,7 @@ struct QuicStack::Impl {
         picoquic_cnx_t* ended_cnx = nullptr;
         bool connection_ended = false;
         bool connection_ready = false;
+        bool session_confirmed = false;
         bool needs_start = false;
         bool up = false;
         bool had_connection = false;
@@ -267,6 +268,7 @@ struct QuicStack::Impl {
     void start_dial(Link& link, std::uint64_t now_us);
     Link* bind_inbound(picoquic_cnx_t* cnx);
     void on_ready(Link& link);
+    void confirm_session(Link& link);
     void on_connection_end(Link& link, picoquic_cnx_t* cnx);
     void end_connection(Link& link, std::uint64_t now_us);
     void start_session(Link& link);

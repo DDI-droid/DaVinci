@@ -75,6 +75,10 @@ void PeerVerifier::forget(picoquic_cnx_t* connection) {
     state_->rejected.erase(connection);
 }
 
+} // namespace dv::net::quic
+
+namespace dv::net {
+
 std::string key_fingerprint(std::span<const std::byte> key) {
     unsigned char digest[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char*>(key.data()), key.size(), digest);
@@ -87,4 +91,4 @@ std::string key_fingerprint(std::span<const std::byte> key) {
     return text;
 }
 
-} // namespace dv::net::quic
+} // namespace dv::net

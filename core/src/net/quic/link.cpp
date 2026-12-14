@@ -13,7 +13,7 @@ constexpr char kServerName[] = "davinci";
 constexpr std::uint64_t kRetireGraceUs = 3000000;
 
 LinkId inbound_link_id(const std::vector<std::byte>& key) {
-    const std::string fingerprint = quic::key_fingerprint(key);
+    const std::string fingerprint = key_fingerprint(key);
     return (std::stoull(fingerprint.substr(0, 16), nullptr, 16) | (std::uint64_t(1) << 63));
 }
 
@@ -94,7 +94,7 @@ void QuicStack::Impl::on_ready(Link& link) {
             picoquic_close(link.cnx, 1);
             return;
         }
-        if (!link.pin.empty() && quic::key_fingerprint(link.peer_key) != link.pin) {
+        if (!link.pin.empty() && key_fingerprint(link.peer_key) != link.pin) {
             link.handshake_rejected = true;
             link.ended_error = LinkError::KeyProofFailed;
             picoquic_close(link.cnx, 2);
@@ -103,8 +103,6 @@ void QuicStack::Impl::on_ready(Link& link) {
     }
     link.connection_ready = true;
     link.phase = Phase::Connected;
-    link.failure_reported = false;
-    link.backoff_ms = config.reconnect_min_ms;
     link.gate_open = !link.had_connection;
     link.had_connection = true;
     link.epoch_adopted = false;
@@ -115,6 +113,13 @@ void QuicStack::Impl::on_ready(Link& link) {
     picoquic_enable_keep_alive(link.cnx, std::uint64_t(config.idle_timeout_ms) * 1000 / 3);
     link.needs_start = true;
     ++link.stats.connections;
+}
+
+void QuicStack::Impl::confirm_session(Link& link) {
+    if (link.session_confirmed) return;
+    link.session_confirmed = true;
+    link.failure_reported = false;
+    link.backoff_ms = config.reconnect_min_ms;
     LinkStatus candidate;
     candidate.kind = LinkStatusKind::Candidate;
     candidate.link = link.id;
@@ -132,7 +137,7 @@ void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
     link.ended_cnx = cnx;
     link.cnx = nullptr;
     link.connection_ended = true;
-    if (!link.connection_ready) {
+    if (!link.session_confirmed) {
         std::uint64_t local = 0;
         std::uint64_t remote = 0;
         std::uint64_t local_application = 0;
@@ -152,8 +157,9 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
         verifier->forget(ended);
         if (!link.inbound) picoquic_delete_cnx(ended);
     }
-    const bool established = link.connection_ready;
+    const bool established = link.session_confirmed;
     link.connection_ready = false;
+    link.session_confirmed = false;
     link.gate_open = false;
     link.epoch_adopted = false;
     link.resume_to_send = false;

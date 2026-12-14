@@ -52,7 +52,7 @@ void QuicStack::Impl::register_socket(quic::UdpSocket& socket) {
 
 void QuicStack::Impl::set_writable(quic::UdpSocket& socket, bool wanted) {
     epoll_event event{};
-    event.events = EPOLLIN | (wanted ? EPOLLOUT : 0);
+    event.events = static_cast<std::uint32_t>(EPOLLIN) | (wanted ? static_cast<std::uint32_t>(EPOLLOUT) : 0u);
     event.data.fd = socket.fd();
     ::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, socket.fd(), &event);
 }

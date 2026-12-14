@@ -139,7 +139,10 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
         stage_datagram(link, fragment);
         return;
     }
-    if (fragment.reset && reset_by_stream(link, fragment)) return;
+    if (fragment.reset) {
+        if (reset_by_stream(link, fragment)) return;
+        ++link.stats.resets_in_band;
+    }
     TxStream* stream = event ? link.event_stream : nullptr;
     if (!event) {
         const auto found = link.channel_streams.find(fragment.channel_slot);
