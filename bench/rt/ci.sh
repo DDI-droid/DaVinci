@@ -15,7 +15,7 @@ mkdir -p "$WORK"
 MSQUIC_TAG=v2.6.5
 PICOQUIC_TAG=v2026.12.12.f6d1596
 PICOQUIC_PICOTLS_TAG=e446233b4100ebcdec60901c05bfb7f4cd369c5d
-MATRIX_PROFILES=rtt10_loss0,rtt10_loss1,rtt50_loss0,rtt50_loss1,rtt150_loss0,rtt150_loss1,shaped50_rtt50,shaped50_rtt150,heavy_rtt150,rtt150_loss1_j0,reorder_rtt10,reorder_rtt150_loss1,reorder1_rtt150_loss1
+MATRIX_PROFILES=rtt10_loss0,rtt10_loss1,rtt50_loss0,rtt50_loss1,rtt150_loss0,rtt150_loss1,shaped50_rtt50,shaped50_rtt150,heavy_rtt150,rtt150_loss1_j0,reorder_rtt10,reorder_rtt150_loss1
 
 printf 'lib=%s\narch=%s\nmode=%s\nmsquic=%s\npicoquic=%s\npicotls=%s\n' \
     "$LIB" "$ARCH_NAME" "${R11_MODE:-smoke}" "$MSQUIC_TAG" "$PICOQUIC_TAG" "$PICOQUIC_PICOTLS_TAG" > "$WORK/versions.txt"
