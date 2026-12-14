@@ -221,6 +221,9 @@ def check_budgets(results: list, arch: str) -> list[str]:
         entry = present(label)
         if entry is None:
             continue
+        if "failed" in entry["client"]:
+            problems.append(f"{label}: the client did not connect, error {entry['client'].get('error')}")
+            continue
         need(label, "events added at the median in the steady state, ms", added_ms(entry, "steady", 50), "<=", p50)
         need(label, "events added at the 99th percentile in the steady state, ms", added_ms(entry, "steady", 99), "<=", p99)
         need(label, "bulk rate, Mbit/s", entry["server"]["bulk_mbit"], ">=", mbit)

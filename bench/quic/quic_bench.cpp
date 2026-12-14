@@ -381,7 +381,8 @@ int run_client(const Args& args) {
     stack.apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(bytes)});
     const std::string scenario = args.get("scenario", "events_behind_bulk");
     const double deadline_s = args.number("connect-s", 20);
-    while (endpoint.ups == 0 && endpoint.errors == 0 && double(now_ns() - opened_ns) / 1e9 < deadline_s) {
+    const bool stop_on_error = scenario == "unreachable";
+    while (endpoint.ups == 0 && (endpoint.errors == 0 || !stop_on_error) && double(now_ns() - opened_ns) / 1e9 < deadline_s) {
         endpoint.pump();
         sleep_us(500);
     }
@@ -392,9 +393,10 @@ int run_client(const Args& args) {
         return 0;
     }
     if (endpoint.ups == 0) {
-        std::printf("{\"role\":\"client\",\"failed\":\"no connection\",\"errors\":%d}\n", endpoint.errors);
+        std::printf("{\"role\":\"client\",\"failed\":\"no connection\",\"errors\":%d,\"error\":%d}\n", endpoint.errors, int(endpoint.last_error));
         return 1;
     }
+    const int connect_errors = endpoint.errors;
     const auto pattern = make_pattern();
     const double event_hz = args.number("event-hz", 120);
     const std::uint64_t event_gap_ns = event_hz > 0 ? static_cast<std::uint64_t>(1e9 / event_hz) : 0;
@@ -486,10 +488,10 @@ int run_client(const Args& args) {
     const std::uint64_t settle = now_ns();
     while (double(now_ns() - settle) / 1e9 < 1.0) tick(2);
     const auto totals = stack.totals();
-    std::printf("{\"role\":\"client\",\"scenario\":\"%s\",\"bulk_mib\":%llu,\"seconds\":%.3f,\"cpu_seconds\":%.3f,\"cpu_us_per_kib\":%.2f,\"sys_us_per_kib\":%.2f,"
+    std::printf("{\"role\":\"client\",\"scenario\":\"%s\",\"connect_errors\":%d,\"bulk_mib\":%llu,\"seconds\":%.3f,\"cpu_seconds\":%.3f,\"cpu_us_per_kib\":%.2f,\"sys_us_per_kib\":%.2f,"
                 "\"worst_in_flight_over_cap\":%.2f,\"gso\":%d,\"gro\":%d,\"send_calls\":%llu,\"segments_sent\":%llu,\"gso_calls\":%llu,"
                 "\"send_would_block\":%llu,\"loop_iterations\":%llu,\"wakeups\":%llu,",
-                scenario.c_str(), (unsigned long long)(bulk_bytes / kMiB), seconds, cpu_used, cpu_used * 1e6 / (double(bulk_bytes) / 1024.0),
+                scenario.c_str(), connect_errors, (unsigned long long)(bulk_bytes / kMiB), seconds, cpu_used, cpu_used * 1e6 / (double(bulk_bytes) / 1024.0),
                 system_used * 1e6 / (double(bulk_bytes) / 1024.0), worst_in_flight_ratio,
                 int(totals.gso), int(totals.gro), (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent, (unsigned long long)totals.gso_calls,
                 (unsigned long long)totals.send_would_block, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.wakeups);
