@@ -133,7 +133,7 @@ TEST_CASE("inflight cap: at a bottleneck the cap settles a little over the bandw
 }
 
 TEST_CASE("inflight cap: a cap latched on a slow rate grows while the path shows no queue") {
-    constexpr double kSlow = 0.5e6;
+    constexpr double kSlow = 0.4e6;
     constexpr double kFast = 125e6;
     constexpr std::uint64_t kRttUs = 50000;
     InflightCap cap;

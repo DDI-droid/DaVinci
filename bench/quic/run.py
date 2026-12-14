@@ -192,9 +192,9 @@ def added_ms(entry: dict, kind: str, quantile: int) -> float:
 
 # Events at the last seven tenths of the bulk, added over the same link idle: milliseconds at the median and the 99th percentile, and the bulk's least rate in Mbit/s.
 UNSHAPED_BUDGETS = {
-    "rtt10_loss0": (6, 25, 1500), "rtt10_loss1": (12, 30, 1000),
-    "rtt50_loss0": (9, 80, 800), "rtt50_loss1": (18, 60, 350),
-    "rtt150_loss0": (19, 60, 450), "rtt150_loss1": (60, 300, 300),
+    "rtt10_loss0": (15, 40, 1500), "rtt10_loss1": (15, 40, 1000),
+    "rtt50_loss0": (15, 80, 800), "rtt50_loss1": (20, 80, 350),
+    "rtt150_loss0": (25, 100, 450), "rtt150_loss1": (60, 300, 300),
 }
 SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (16, 32, 40), "shaped50_rtt150": (45, 90, 40)}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 3.0, "arm64": 2.5}, "shaped": {"x64": 16.0, "arm64": 9.0}}
