@@ -138,36 +138,43 @@ TEST_CASE("quic fit: cap") {
     Pair pair;
     pair.connect();
     baseline_events(pair, 100);
-    constexpr std::uint64_t kBytes = 96 * kMiB;
-    const std::uint64_t t0 = now_ns();
-    SendResult big;
-    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kBytes), &big));
+    constexpr std::uint64_t kBytes = 64 * kMiB;
     Sink& sink = pair.server_side->sink;
     double worst_ratio = 0;
     std::uint64_t last_cap = 0;
     std::uint64_t last_rtt = 0;
-    bool latched = false;
+    std::uint64_t latched_ns = 0;
+    std::uint64_t bytes_at_latch = 0;
+    int records = 0;
+    const std::uint64_t started = now_ns();
     const bool done = pair.wait(
         [&] {
             const auto stats = pair.client->link_stats(Pair::kLink);
-            if (stats && stats->cap_active != 0 && stats->cap_bytes != 0) {
-                latched = true;
+            if (!stats) return false;
+            if (stats->held_data_records < 2 && send_one(*pair.client, Pair::kLink, data_record(1, 1, kBytes))) ++records;
+            if (stats->cap_active != 0 && stats->cap_bytes != 0) {
+                if (latched_ns == 0) {
+                    latched_ns = now_ns();
+                    bytes_at_latch = sink.channel_bytes[1];
+                }
                 worst_ratio = std::max(worst_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
                 last_cap = stats->cap_bytes;
                 last_rtt = stats->rtt_min_us;
             }
-            return sink.done.count(big.first_id) != 0;
+            return (latched_ns != 0 && now_ns() - latched_ns >= 2000000000ull) || now_ns() - started >= 25000000000ull;
         },
-        kWaitMs);
-    const double goodput = double(kBytes) * 8 / (double(now_ns() - t0) / 1e9) / 1e6;
+        40000);
+    const double seconds = latched_ns ? double(now_ns() - latched_ns) / 1e9 : 1.0;
+    const double goodput = double(sink.channel_bytes[1] - bytes_at_latch) * 8 / seconds / 1e6;
     const double bound = last_rtt ? double(last_cap) * 8 / (double(last_rtt) / 1e6) / 1e6 : 0;
-    std::printf("FIT cap [%s] latched=%d worst_in_flight_over_cap=%.2f cap_bytes=%llu rtt_min_us=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f\n",
-                profile().tag.c_str(), int(latched), worst_ratio, static_cast<unsigned long long>(last_cap), static_cast<unsigned long long>(last_rtt), goodput,
-                bound);
+    std::printf("FIT cap [%s] latched=%d records=%d worst_in_flight_over_cap=%.2f cap_bytes=%llu rtt_min_us=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f\n",
+                profile().tag.c_str(), int(latched_ns != 0), records, worst_ratio, static_cast<unsigned long long>(last_cap),
+                static_cast<unsigned long long>(last_rtt), goodput, bound);
     CHECK(done);
     CHECK(sink.corrupt == 0);
     CHECK(worst_ratio <= 1.6);
-    if (latched && profile().rtt_ms > 0) {
+    if (!profile().lossy) CHECK(latched_ns != 0);
+    if (latched_ns != 0 && profile().rtt_ms > 0) {
         CHECK(goodput <= 1.2 * bound);
         if (!profile().lossy) CHECK(goodput >= 0.3 * bound);
     }

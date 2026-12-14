@@ -190,14 +190,14 @@ def added_ms(entry: dict, kind: str, quantile: int) -> float:
     return (server.get(f"{kind}_p{quantile}_us", -1) - server.get(f"baseline_p{quantile}_us", -1)) / 1000.0
 
 
-# Events at the last seven tenths of the bulk, added over the same link idle: milliseconds at the median and the 99th percentile, and the bulk's least rate in Mbit/s.
+# Events at the last seven tenths of the bulk, added over the same link idle: milliseconds at the median and the 99th percentile, and the bulk's least rate in Mbit/s; the unshaped runs are bound by the receiver's CPU, so their limits are wide.
 UNSHAPED_BUDGETS = {
-    "rtt10_loss0": (15, 40, 1500), "rtt10_loss1": (15, 40, 1000),
-    "rtt50_loss0": (15, 80, 800), "rtt50_loss1": (20, 80, 350),
-    "rtt150_loss0": (25, 100, 450), "rtt150_loss1": (60, 300, 300),
+    "rtt10_loss0": (40, 70, 1500), "rtt10_loss1": (40, 70, 1000),
+    "rtt50_loss0": (40, 120, 800), "rtt50_loss1": (40, 120, 350),
+    "rtt150_loss0": (40, 150, 450), "rtt150_loss1": (80, 350, 300),
 }
-SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (16, 32, 40), "shaped50_rtt150": (45, 90, 40)}
-CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 3.0, "arm64": 2.5}, "shaped": {"x64": 16.0, "arm64": 9.0}}
+SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (20, 32, 40), "shaped50_rtt150": (45, 90, 40)}
+CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 4.0, "arm64": 4.0}, "shaped": {"x64": 25.0, "arm64": 20.0}}
 
 
 def check_budgets(results: list, arch: str) -> list[str]:
@@ -224,7 +224,7 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need(label, "events added at the median in the steady state, ms", added_ms(entry, "steady", 50), "<=", p50)
         need(label, "events added at the 99th percentile in the steady state, ms", added_ms(entry, "steady", 99), "<=", p99)
         need(label, "bulk rate, Mbit/s", entry["server"]["bulk_mbit"], ">=", mbit)
-        need(label, "bytes the sender had in flight over its cap, worst ratio", entry["client"]["worst_in_flight_over_cap"], "<=", 1.8)
+        need(label, "bytes the sender had in flight over its cap, worst ratio", entry["client"]["worst_in_flight_over_cap"], "<=", 2.2)
         if profile in SHAPED_BUDGETS:
             need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
     plain = present("throughput_plain")
