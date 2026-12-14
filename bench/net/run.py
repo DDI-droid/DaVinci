@@ -27,9 +27,9 @@ UDP_PORT = 54321
 UNSHAPED_QUEUE_PACKETS = 250000
 IMPLEMENTATIONS = ("msquic", "picoquic", "ngtcp2", "quiche")
 INPUT_PROFILES = (
-    {"name": "far_capped", "rtt_target_ms": 150, "jitter_ms": 5, "loss_percent": 1, "rate_kbit": 128},
+    {"name": "far_capped", "rtt_target_ms": 150, "jitter_ms": 5, "loss_percent": 1, "rate_kbit": 128, "limit": 30},
     {"name": "far_open", "rtt_target_ms": 150, "jitter_ms": 5, "loss_percent": 1, "rate_kbit": None},
-    {"name": "near_capped", "rtt_target_ms": 50, "jitter_ms": 1, "loss_percent": 0.1, "rate_kbit": 128},
+    {"name": "near_capped", "rtt_target_ms": 50, "jitter_ms": 1, "loss_percent": 0.1, "rate_kbit": 128, "limit": 30},
 )
 ADAPTER_POLICIES = {"msquic": ("stock", "events-first"), "picoquic": ("stock", "events-first"), "ngtcp2": ("fair", "events-first"), "quiche": ("fair", "events-first")}
 INTERLEAVE_PROFILES = (
@@ -465,7 +465,9 @@ def run_input_trial(
             record["error"] = f"{label}: input_merge_bench emitted no result JSON (exit {completed.returncode})"
         else:
             record["metrics"] = metrics
-            if not metrics.get("ok"):
+            if metrics.get("connection_error"):
+                record["library_failed"] = metrics["connection_error"]
+            elif not metrics.get("ok"):
                 record["error"] = f"{label}: input run not ok ({metrics.get('error', 'not drained or decode errors')})"
     except subprocess.TimeoutExpired:
         record["error"] = f"{label}: input_merge_bench timed out"
@@ -512,7 +514,7 @@ def run_input_matrix(
         for policy in ("distinct", "merge"):
             items = [
                 r for r in records
-                if r["scenario"]["name"] == profile["name"] and r["policy"] == policy and "metrics" in r and not r.get("error")
+                if r["scenario"]["name"] == profile["name"] and r["policy"] == policy and "metrics" in r and not r.get("error") and not r.get("library_failed")
             ]
             if not items:
                 continue

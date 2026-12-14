@@ -272,6 +272,8 @@ bool g_connection_done = false;
 bool g_result_ready = false;
 std::vector<uint8_t> g_reply;
 std::atomic<uint64_t> g_outstanding{0};
+std::atomic<bool> g_stream_closed{false};
+std::string g_connection_error;
 std::atomic<uint64_t> g_ideal{kMinOutstandingBytes};
 
 struct SendContext {
@@ -303,7 +305,9 @@ QUIC_STATUS QUIC_API ClientStreamCallback(HQUIC stream, void*, QUIC_STREAM_EVENT
         break;
     }
     case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
+        g_stream_closed.store(true);
         g_api->StreamClose(stream);
+        g_cv.notify_all();
         break;
     default:
         break;
@@ -314,6 +318,10 @@ QUIC_STATUS QUIC_API ClientStreamCallback(HQUIC stream, void*, QUIC_STREAM_EVENT
 QUIC_STATUS QUIC_API ClientConnectionCallback(HQUIC, void*, QUIC_CONNECTION_EVENT* event) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (event->Type == QUIC_CONNECTION_EVENT_CONNECTED) g_connected = true;
+    if (event->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT) {
+        g_connection_error = "transport shutdown, status " + std::to_string(event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status) +
+                             ", transport error code " + std::to_string(event->SHUTDOWN_INITIATED_BY_TRANSPORT.ErrorCode);
+    }
     if (event->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE) g_connection_done = true;
     g_cv.notify_all();
     return QUIC_STATUS_SUCCESS;
@@ -389,6 +397,7 @@ bool Flush(HQUIC stream, std::vector<Lane>& lanes, bool merge, ClientStats& stat
     bool pending = false;
     for (Lane& lane : lanes) pending = pending || !lane.stream.after(lane.cursor).empty();
     if (!pending) return false;
+    if (g_stream_closed.load()) return false;
     if (g_outstanding.load() > std::max(g_ideal.load(), kMinOutstandingBytes)) {
         ++stats.skipped_flushes;
         return true;
@@ -492,19 +501,19 @@ int RunClient(const std::string& host, uint16_t port, bool merge, double seconds
     while (true) {
         const bool more = Flush(stream, lanes, merge, stats, batch);
         if (!more && g_outstanding.load() == 0) break;
-        if (NowNs() - drain_start > kDrainTimeoutNs) {
+        if (g_stream_closed.load() || NowNs() - drain_start > kDrainTimeoutNs) {
             drained = false;
             break;
         }
         SleepUntil(NowNs() + 1000000000ull / 60);
     }
     const uint64_t drain_ns = NowNs() - drain_start;
-    g_api->StreamShutdown(stream, QUIC_STREAM_SHUTDOWN_FLAG_GRACEFUL, 0);
+    if (!g_stream_closed.load()) g_api->StreamShutdown(stream, QUIC_STREAM_SHUTDOWN_FLAG_GRACEFUL, 0);
     Result result;
     bool got = false;
     {
         std::unique_lock<std::mutex> lock(g_mutex);
-        got = g_cv.wait_for(lock, std::chrono::seconds(60), [] { return g_result_ready; });
+        got = g_cv.wait_for(lock, std::chrono::seconds(60), [] { return g_result_ready || g_stream_closed.load(); }) && g_result_ready;
         if (got) std::memcpy(&result, g_reply.data(), sizeof(Result));
     }
     const double last_hover = HoverX(ticks - 1);
@@ -514,7 +523,7 @@ int RunClient(const std::string& host, uint16_t port, bool merge, double seconds
                 "\"edges_generated\":%llu,\"edges_received\":%llu,\"received_records\":%llu,\"decode_errors\":%llu,"
                 "\"newest_age_p50_us\":%.1f,\"newest_age_p99_us\":%.1f,\"newest_age_max_us\":%.1f,\"last_frame_age_us\":%.1f,"
                 "\"record_age_p50_us\":%.1f,\"record_age_p99_us\":%.1f,\"motion_sum_error\":%.6f,\"hover_final_ok\":%s,\"axis_final_ok\":%s,"
-                "\"last_sample_to_end_ms\":%.1f}\n",
+                "\"last_sample_to_end_ms\":%.1f,\"connection_error\":\"%s\"}\n",
                 (got && drained && result.decode_errors == 0) ? "true" : "false", merge ? "merge" : "distinct", seconds,
                 drained ? "true" : "false", double(drain_ns) / 1e6, (unsigned long long)stats.generated,
                 (unsigned long long)stats.serialized, (unsigned long long)(stats.generated - stats.serialized),
@@ -526,7 +535,7 @@ int RunClient(const std::string& host, uint16_t port, bool merge, double seconds
                 std::abs(result.motion_x - stats.motion_x) + std::abs(result.motion_y - stats.motion_y),
                 std::abs(result.last_hover_x - last_hover) < 1e-9 ? "true" : "false",
                 std::abs(result.last_axis_x - last_axis) < 1e-9 ? "true" : "false",
-                double(NowNs() - last_tick_ns) / 1e6);
+                double(NowNs() - last_tick_ns) / 1e6, g_connection_error.c_str());
     std::fflush(stdout);
     g_api->ConnectionShutdown(connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
     {
