@@ -20,7 +20,7 @@
 #define ALPN "r11b"
 
 typedef struct rt_stream_s {
-    int tag;
+    int tag, echo_tagged;
     uint8_t rec[REC];
     size_t used;
 } rt_stream_t;
@@ -130,12 +130,22 @@ static void open_echo(rt_ctx_t* c, picoquic_cnx_t* cnx)
     c->e2_open = 1;
 }
 
-static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, const uint8_t* rec)
+static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt_stream_t* s, const uint8_t* rec)
 {
     uint8_t out[REC];
     uint32_t flags = c->rx_done ? 1u : 0u;
-    uint64_t nowv, cpu;
-    if (!c->e2_open) return;
+    uint64_t nowv, cpu, target = c->e2_id;
+    int bidi = (stream_id & 2) == 0;
+    if (bidi) {
+        target = stream_id;
+        if (!s->echo_tagged) {
+            uint8_t tag = TAG_ECHO;
+            picoquic_add_to_stream(cnx, target, &tag, 1, 0);
+            s->echo_tagged = 1;
+        }
+    } else if (!c->e2_open) {
+        return;
+    }
     memcpy(out, rec, REC);
     memcpy(out + 20, &flags, 4);
     put64(out + 24, c->rx_bytes);
@@ -144,7 +154,7 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, const uint8_t* rec)
     put64(out + 40, nowv);
     cpu = c->rx_first_ns ? ((c->rx_done ? c->rx_cpu_end_ns : cpu_ns()) - c->rx_cpu0_ns) : 0;
     put64(out + 48, cpu);
-    picoquic_add_to_stream(cnx, c->e2_id, out, REC, 0);
+    picoquic_add_to_stream(cnx, target, out, REC, 0);
 }
 
 static void sender_echo(rt_ctx_t* c, const uint8_t* rec)
@@ -200,7 +210,7 @@ static int on_data(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t
             s->used += take;
             i += take;
             if (s->used == REC) {
-                if (s->tag == TAG_EVENT) echo_record(c, cnx, s->rec);
+                if (s->tag == TAG_EVENT) echo_record(c, cnx, stream_id, s, s->rec);
                 else sender_echo(c, s->rec);
                 s->used = 0;
             }
@@ -401,6 +411,8 @@ int main(int argc, char** argv)
         tp.initial_max_data = win_conn;
         tp.initial_max_stream_data_uni = win_stream;
         tp.initial_max_streams_uni = 16;
+        tp.initial_max_streams_bidi = 16;
+        tp.initial_max_stream_data_bidi_remote = win_stream;
         tp.max_idle_timeout = 120000;
         picoquic_set_default_tp(quic, &tp);
     }

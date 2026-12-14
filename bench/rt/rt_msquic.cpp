@@ -96,6 +96,8 @@ std::atomic<bool> p_done{false};
 uint64_t g_cpu0 = 0;
 
 struct RxStream {
+    HQUIC h = nullptr;
+    bool bidi = false, echo_tagged = false;
     uint8_t tag = 0;
     uint8_t rec[kRec];
     size_t used = 0;
@@ -183,8 +185,14 @@ uint64_t Get64(const uint8_t* p) {
     return v;
 }
 
-void OnEventRecord(const uint8_t* rec) {
+void OnEventRecord(RxStream* s, const uint8_t* rec) {
     uint8_t out[kRec];
+    HQUIC target = s->bidi ? s->h : g_echo;
+    if (s->bidi && !s->echo_tagged) {
+        const uint8_t tag = kTagEcho;
+        SendSmall(target, &tag, 1);
+        s->echo_tagged = true;
+    }
     std::memcpy(out, rec, kRec);
     uint32_t flags = rx_done.load() ? 1u : 0u;
     std::memcpy(out + 20, &flags, 4);
@@ -194,7 +202,7 @@ void OnEventRecord(const uint8_t* rec) {
     const uint64_t first = rx_first.load();
     const uint64_t cpu = first ? (rx_done.load() ? rx_cpu_end.load() : CpuNs()) - rx_cpu0.load() : 0;
     Put64(out + 48, cpu);
-    SendSmall(g_echo, out, kRec);
+    SendSmall(target, out, kRec);
 }
 
 void OnEchoRecord(const uint8_t* rec) {
@@ -237,7 +245,7 @@ void OnData(RxStream* s, const uint8_t* d, size_t n) {
             s->used += take;
             i += take;
             if (s->used == kRec) {
-                if (s->tag == kTagEvent) OnEventRecord(s->rec);
+                if (s->tag == kTagEvent) OnEventRecord(s, s->rec);
                 else OnEchoRecord(s->rec);
                 s->used = 0;
             }
@@ -257,6 +265,9 @@ QUIC_STATUS QUIC_API RxCb(HQUIC stream, void* ctx, QUIC_STREAM_EVENT* ev) {
             rx_cpu_end.store(CpuNs());
             rx_done.store(true);
         }
+        break;
+    case QUIC_STREAM_EVENT_SEND_COMPLETE:
+        delete static_cast<Op*>(ev->SEND_COMPLETE.ClientContext);
         break;
     case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
         g_api->StreamClose(stream);
@@ -377,9 +388,13 @@ QUIC_STATUS QUIC_API ConnCb(HQUIC, void*, QUIC_CONNECTION_EVENT* ev) {
             SendSmall(g_echo, &tag, 1);
         }
         break;
-    case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED:
-        g_api->SetCallbackHandler(ev->PEER_STREAM_STARTED.Stream, reinterpret_cast<void*>(RxCb), new RxStream);
+    case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED: {
+        auto* rs = new RxStream;
+        rs->h = ev->PEER_STREAM_STARTED.Stream;
+        rs->bidi = (ev->PEER_STREAM_STARTED.Flags & QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL) == 0;
+        g_api->SetCallbackHandler(ev->PEER_STREAM_STARTED.Stream, reinterpret_cast<void*>(RxCb), rs);
         break;
+    }
     case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT: {
         std::lock_guard<std::mutex> l(g_mu);
         g_conn_error = "transport shutdown, status " + std::to_string(ev->SHUTDOWN_INITIATED_BY_TRANSPORT.Status) +
@@ -458,7 +473,7 @@ int main(int argc, char** argv) {
     st.IsSet.ConnFlowControlWindow = TRUE;
     st.PeerUnidiStreamCount = 8;
     st.IsSet.PeerUnidiStreamCount = TRUE;
-    st.PeerBidiStreamCount = 0;
+    st.PeerBidiStreamCount = 8;
     st.IsSet.PeerBidiStreamCount = TRUE;
     if (QUIC_FAILED(g_api->ConfigurationOpen(g_reg, &alpn, 1, &st, sizeof(st), nullptr, &g_conf))) return 22;
     QUIC_CREDENTIAL_CONFIG cred{};

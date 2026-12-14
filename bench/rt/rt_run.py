@@ -9,6 +9,7 @@ import math
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -36,13 +37,60 @@ PROFILES = (
     {"name": "heavy_rtt150", "rtt_ms": 150, "jitter_ms": 30, "loss_pct": 5.0, "rate_kbit": None, "cap_s": 40, "bulk_bytes": 64 * 1024 * 1024},
 )
 SMOKE_PROFILES = ("rtt10_loss0", "rtt150_loss1", "heavy_rtt150")
+APPLE_PROFILES = (
+    {"name": "mac_open", "rtt_ms": 0, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "mac_rtt50_50mbit", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 0.1, "rate_kbit": 50000, "cap_s": 40},
+    {"name": "mac_rtt50_loss1", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
+)
+SHAPE = {"mode": "linux"}
 
 
 def sh(command: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, text=True, capture_output=True, check=check)
 
 
+def clear_pf() -> None:
+    sh(["sudo", "pfctl", "-d"])
+    sh(["sudo", "dnctl", "-q", "flush"])
+
+
+def configure_pf(profile: dict[str, Any], log_path: pathlib.Path) -> str:
+    clear_pf()
+    if profile["rtt_ms"] == 0 and not profile["rate_kbit"] and not profile["loss_pct"]:
+        log_path.write_text("no shaping for this profile\n", encoding="utf-8")
+        return "none"
+    log = ""
+    one_way = f"{profile['rtt_ms'] / 2:g}"
+    forward = ["sudo", "dnctl", "pipe", "1", "config"]
+    if profile["rate_kbit"]:
+        forward += ["bw", f"{profile['rate_kbit']}Kbit/s"]
+    forward += ["delay", one_way]
+    if profile["loss_pct"]:
+        forward += ["plr", f"{profile['loss_pct'] / 100:.6f}"]
+    forward += ["queue", "100"]
+    backward = ["sudo", "dnctl", "pipe", "2", "config", "delay", one_way, "queue", "100"]
+    rules = (
+        f"dummynet in quick on lo0 proto udp from any to any port {PORT} pipe 1\n"
+        f"dummynet in quick on lo0 proto udp from any port {PORT} to any pipe 2\n"
+    )
+    rule_file = log_path.with_suffix(".pf")
+    rule_file.write_text(rules, encoding="utf-8")
+    for command in (forward, backward, ["sudo", "pfctl", "-E"], ["sudo", "pfctl", "-f", str(rule_file)]):
+        done = sh(command)
+        log += "$ " + " ".join(command) + "\n" + done.stdout + done.stderr
+        if done.returncode != 0:
+            log_path.write_text(log, encoding="utf-8")
+            raise RuntimeError("pf or dummynet setup failed: " + done.stderr.strip())
+    log_path.write_text(log, encoding="utf-8")
+    return "pf-dummynet"
+
+
 def clear_network() -> None:
+    if SHAPE["mode"] == "pf":
+        clear_pf()
+        return
+    if SHAPE["mode"] == "none":
+        return
     sh(["sudo", "tc", "qdisc", "del", "dev", "lo", "root"])
     listing = sh(["sudo", "iptables", "-S", "INPUT"])
     for line in listing.stdout.splitlines():
@@ -51,6 +99,11 @@ def clear_network() -> None:
 
 
 def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
+    if SHAPE["mode"] == "none":
+        log_path.write_text("shaping disabled\n", encoding="utf-8")
+        return "none"
+    if SHAPE["mode"] == "pf":
+        return configure_pf(profile, log_path)
     clear_network()
     loss_pct = profile["loss_pct"]
     method = "none"
@@ -78,6 +131,8 @@ def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
 
 
 def loss_rule_packets() -> int:
+    if SHAPE["mode"] != "linux":
+        return -1
     listing = sh(["sudo", "iptables", "-L", "INPUT", "-v", "-n", "-x"])
     for line in listing.stdout.splitlines():
         if "statistic" in line and "DROP" in line:
@@ -141,8 +196,10 @@ def run_one(args: argparse.Namespace, cc: str, profile: dict[str, Any], rep: int
     cap_s = args.cap_s or profile["cap_s"]
     samples = out / f"{label}.csv"
     common = ["--port", str(PORT), "--cc", cc]
-    server_cmd = [str(args.binary), "--role", "server", "--duty", "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + common
-    client_cmd = [str(args.binary), "--role", "client", "--duty", "sender", "--host", "127.0.0.1", "--bulk-bytes", str(bulk_bytes), "--cap-seconds", str(cap_s), "--samples", str(samples), "--warmup", str(WARMUP_S), "--baseline", str(BASELINE_S)] + common
+    server_bin = args.server_binary or args.binary
+    client_bin = args.client_binary or args.binary
+    server_cmd = [str(server_bin), "--role", "server", "--duty", "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + common
+    client_cmd = shlex.split(args.client_prefix) + [str(client_bin), "--role", "client", "--duty", "sender", "--host", "127.0.0.1", "--bulk-bytes", str(bulk_bytes), "--cap-seconds", str(cap_s), "--samples", str(samples), "--warmup", str(WARMUP_S), "--baseline", str(BASELINE_S)] + common + shlex.split(args.client_extra)
     server_log = (out / f"{label}-server.log").open("w", encoding="utf-8")
     server = subprocess.Popen(server_cmd, text=True, stdout=server_log, stderr=subprocess.STDOUT, start_new_session=True)
     started = time.monotonic()
@@ -213,7 +270,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--lib", required=True)
     parser.add_argument("--arch", required=True)
-    parser.add_argument("--binary", required=True)
+    parser.add_argument("--binary", default="")
+    parser.add_argument("--server-binary", default="")
+    parser.add_argument("--client-binary", default="")
+    parser.add_argument("--client-prefix", default="")
+    parser.add_argument("--client-extra", default="")
+    parser.add_argument("--shape", default="linux", choices=("linux", "pf", "none"))
+    parser.add_argument("--profile-set", default="linux", choices=("linux", "apple"))
+    parser.add_argument("--ccs", default="")
     parser.add_argument("--certificate", required=True)
     parser.add_argument("--private-key", required=True)
     parser.add_argument("--output", required=True)
@@ -225,14 +289,18 @@ def main() -> int:
     args = parser.parse_args()
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    profiles = [p for p in PROFILES if (not args.smoke or p["name"] in SMOKE_PROFILES) and (not args.only_profile or p["name"] == args.only_profile)]
-    ccs = ("cubic",) if args.smoke else CONGESTION_CONTROLLERS
+    SHAPE["mode"] = args.shape
+    pool = APPLE_PROFILES if args.profile_set == "apple" else PROFILES
+    smoke_names = tuple(p["name"] for p in APPLE_PROFILES[:2]) if args.profile_set == "apple" else SMOKE_PROFILES
+    profiles = [p for p in pool if (not args.smoke or p["name"] in smoke_names) and (not args.only_profile or p["name"] == args.only_profile)]
+    ccs = tuple(args.ccs.split(",")) if args.ccs else (("cubic",) if args.smoke else CONGESTION_CONTROLLERS)
     reps = 1 if args.smoke else args.reps
     if args.smoke:
         args.bulk_bytes = args.bulk_bytes or 32 * 1024 * 1024
         args.cap_s = args.cap_s or 12
-    if shutil.which("sudo") is None or shutil.which("tc") is None:
-        print("sudo and tc are required", file=sys.stderr)
+    needed = ("sudo", "tc") if args.shape == "linux" else (("sudo", "pfctl", "dnctl") if args.shape == "pf" else ())
+    if any(shutil.which(tool) is None for tool in needed):
+        print("missing tools: " + " ".join(tool for tool in needed if shutil.which(tool) is None), file=sys.stderr)
         return 2
     clear_network()
     failures = 0
