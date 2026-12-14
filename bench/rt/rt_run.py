@@ -123,12 +123,18 @@ def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
     delay = f"{profile['rtt_ms'] / 2:g}ms"
     limit = SHAPED_QUEUE_PACKETS if profile["rate_kbit"] else UNSHAPED_QUEUE_PACKETS
     command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "limit", str(limit), "delay", delay]
+    mode = profile.get("jitter_mode", "plain")
     if profile["jitter_ms"]:
-        command += [f"{profile['jitter_ms']:g}ms", "distribution", "normal"]
+        command += [f"{profile['jitter_ms']:g}ms"]
+        if mode in ("corr95", "corr99"):
+            command += [mode[4:] + "%"]
+        command += ["distribution", "normal"]
     if method == "netem-per-skb":
         command += ["loss", "random", f"{loss_pct:g}%"]
     if profile["rate_kbit"]:
         command += ["rate", f"{profile['rate_kbit']}kbit"]
+    elif profile["jitter_ms"] and mode == "rate":
+        command += ["rate", "400gbit"]
     done = sh(command)
     log += "$ " + " ".join(command) + "\n" + done.stdout + done.stderr
     log_path.write_text(log, encoding="utf-8")

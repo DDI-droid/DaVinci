@@ -128,6 +128,7 @@ def main() -> int:
     parser.add_argument("--rt-picoquic", required=True)
     parser.add_argument("--secnetperf", required=True)
     parser.add_argument("--picoquicdemo", required=True)
+    parser.add_argument("--rt-msquic-tolerant", default="")
     parser.add_argument("--certificate", required=True)
     parser.add_argument("--private-key", required=True)
     parser.add_argument("--output", required=True)
@@ -160,6 +161,10 @@ def main() -> int:
             for cc in ("cubic", "bbr"):
                 attempt(results["picoquic"], f"quicperf-{pname}-{cc}", lambda: quicperf(args.picoquicdemo, args.certificate, args.private_key, profile, cc, "up", size, out))
                 attempt(results["picoquic"], f"app-{pname}-{cc}", lambda: {k: v for k, v in app_run(args, "diag-picoquic", args.rt_picoquic, profile, cc, "", size, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "receiver_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
+        if args.rt_msquic_tolerant and pathlib.Path(args.rt_msquic_tolerant).exists():
+            for pname in ("rtt10_j1", "l150_j5"):
+                for tag, binary in (("stock", args.rt_msquic), ("tolerant", args.rt_msquic_tolerant)):
+                    attempt(results["msquic"], f"reorder-{tag}-{pname}", lambda: {k: v for k, v in app_run(args, f"diag-msquic-{tag}", binary, PROFILES[pname], "cubic", "", 128 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "load_p50_us", "load_p99_us", "client_stderr_tail")})
         for pname in ("n150_j0", "n150_j5", "l150_j0", "l150_j5"):
             profile = PROFILES[pname]
             rr.configure_network(profile, out / f"net-{pname}.txt")

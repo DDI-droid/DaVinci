@@ -78,12 +78,25 @@ EOF
     printf 'picotls_sha=%s\n' "$(git -C "$WORK/picoquic-build/_deps/picotls-src" rev-parse HEAD)" >> "$WORK/versions.txt"
 }
 
+build_msquic_tolerant() {
+    cp -r "$WORK/msquic" "$WORK/msquic-tolerant"
+    sed -i 's/\(#define QUIC_PACKET_REORDER_THRESHOLD[[:space:]]*\)3/\1 64/; s/\(#define QUIC_TIME_REORDER_THRESHOLD(rtt)[[:space:]]*\).*/\1((rtt) * 4)/' "$WORK/msquic-tolerant/src/core/quicdef.h"
+    grep -n 'QUIC_PACKET_REORDER_THRESHOLD \|QUIC_TIME_REORDER_THRESHOLD(rtt)' "$WORK/msquic-tolerant/src/core/quicdef.h" > "$WORK/tolerant-patch.txt"
+    cmake -S "$WORK/msquic-tolerant" -B "$WORK/msquic-tolerant-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DQUIC_BUILD_PERF=OFF -DQUIC_BUILD_TOOLS=OFF -DQUIC_BUILD_TEST=OFF -DQUIC_ENABLE_LOGGING=OFF
+    cmake --build "$WORK/msquic-tolerant-build" -j 4
+    local lib
+    lib=$(find "$WORK/msquic-tolerant-build" -type f -name 'libmsquic.so*' -print -quit)
+    g++ -std=c++20 -O3 -DNDEBUG -I"$WORK/msquic/src/inc" "$ROOT/bench/rt/rt_msquic.cpp" "$lib" -Wl,-rpath,"$(dirname "$lib")" -pthread -ldl -o "$WORK/rt_msquic_tolerant"
+}
+
 case "$LIB" in
     msquic) build_msquic ;;
     picoquic) build_picoquic ;;
     diag)
         build_msquic
         build_picoquic
+        build_msquic_tolerant || true
         ;;
     *)
         printf 'unknown library %s\n' "$LIB" >&2
@@ -100,7 +113,7 @@ sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
 
 if [[ "$LIB" == diag ]]; then
     python3 "$ROOT/bench/rt/rt_diag.py" --arch "$ARCH_NAME" --rt-msquic "$WORK/rt_msquic" --rt-picoquic "$WORK/rt_picoquic" \
-        --secnetperf "$WORK/secnetperf" --picoquicdemo "$WORK/picoquicdemo" \
+        --secnetperf "$WORK/secnetperf" --picoquicdemo "$WORK/picoquicdemo" --rt-msquic-tolerant "$WORK/rt_msquic_tolerant" \
         --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results/diag" || true
     for lib in msquic picoquic; do
         for pin in "" "2,3"; do
