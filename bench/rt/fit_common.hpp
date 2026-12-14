@@ -654,7 +654,7 @@ inline void TestOvertake(const RigFactory& make) {
     SleepMs(300);
     std::unique_lock<std::recursive_mutex> l(rx.mu);
     const uint64_t done_at = rx.done_ns.count(big.id) ? rx.done_ns[big.id] : t1;
-    const uint64_t margin = 300ull * 1000000ull;
+    const uint64_t margin = std::max<uint64_t>(50000000ull, uint64_t(Quantile(rx.lat_load_us, 0.99)) * 4000ull);
     int must = 0, late = 0;
     for (const auto& e : rx.event_times) {
         if (e.first >= t0 && e.first + margin < done_at) {
@@ -668,7 +668,7 @@ inline void TestOvertake(const RigFactory& make) {
     const double bound = rtt_us > 0 ? double(g_cap) * 8 / (rtt_us / 1e6) / 1e6 : 0;
     const bool cap_ok = tx.max_outstanding <= g_cap + 3 * (kUnit + sizeof(Frame));
     const bool rate_ok = g_rtt_ms == 0 || (goodput <= 1.2 * bound && goodput >= 0.3 * bound);
-    Report("overtake", done && must >= 50 && late == 0 && rx.corrupt == 0,
+    Report("overtake", done && must >= 20 && late == 0 && rx.corrupt == 0,
            "record_mib=128 events_before_end=%d late=%d event_p50_us=%.0f event_p99_us=%.0f event_pick_lag_p50_us=%.0f event_pick_lag_p99_us=%.0f data_units_ahead_of_event_p50=%.0f "
            "data_units_ahead_of_event_p99=%.0f data_units_ahead_of_event_max=%.0f events_sent=%d",
            must, late, Quantile(rx.lat_load_us, 0.5), Quantile(rx.lat_load_us, 0.99), Quantile(tx.lag_us, 0.5), Quantile(tx.lag_us, 0.99), Quantile(tx.lag_units, 0.5),

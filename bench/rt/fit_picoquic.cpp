@@ -136,7 +136,7 @@ struct PqSender final : SenderCore {
             cur_off = 0;
         }
         for (int guard = 0; guard < 64; ++guard) {
-            if (held.valid || cur_off != 0 || cur.bytes.size() >= kPack) break;
+            if (held.valid || cur_off != 0 || cur.bytes.size() >= kPack || cur.data_units > 0) break;
             PendingUnit next;
             if (!PickUnit(q.bytes_in_transit, next)) break;
             if (cur.bytes.empty()) {
