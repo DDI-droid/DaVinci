@@ -74,7 +74,7 @@ jobs:
           - {lib: msquic, runner: ubuntu-24.04-arm, arch: arm64}
           - {lib: picoquic, runner: ubuntu-24.04-arm, arch: arm64}
     env:
-      R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || (contains(github.event.head_commit.message, '[gate]') && 'gate' || (contains(github.event.head_commit.message, '[mild]') && 'mild' || 'smoke')) }}
+      R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || (contains(github.event.head_commit.message, '[gate]') && 'gate' || (contains(github.event.head_commit.message, '[mild]') && 'mild' || (contains(github.event.head_commit.message, '[veth]') && 'veth' || (contains(github.event.head_commit.message, '[vsmoke]') && 'vsmoke' || 'smoke')))) }}
       R11_TUNED: ${{ contains(github.event.head_commit.message, '[tuned]') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +82,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            build-essential cmake ninja-build pkg-config git python3 openssl iproute2 iptables \
+            build-essential cmake ninja-build pkg-config git python3 openssl iproute2 iptables strace ethtool \
             libssl-dev libevent-dev zlib1g-dev liblttng-ust-dev libnuma-dev \
             libnl-3-dev libnl-route-3-dev
       - name: Runner and network environment

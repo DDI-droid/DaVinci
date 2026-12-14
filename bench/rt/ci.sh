@@ -78,6 +78,16 @@ EOF
     printf 'picotls_sha=%s\n' "$(git -C "$WORK/picoquic-build/_deps/picotls-src" rev-parse HEAD)" >> "$WORK/versions.txt"
 }
 
+build_picoquic_select() {
+    cmake -S "$WORK/picoquic" -B "$WORK/picoquic-build-select" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-DPICOQUIC_USES_SELECT \
+        -DPICOQUIC_FETCH_PTLS=ON -DPICOQUIC_FETCH_PTLS_TAG="$PICOQUIC_PICOTLS_TAG" \
+        -DRT_PICOQUIC_SRC="$ROOT/bench/rt/rt_picoquic.c"
+    cmake --build "$WORK/picoquic-build-select" --target rt_picoquic -j 4
+    cp "$(find "$WORK/picoquic-build-select" -type f -name rt_picoquic -executable -print -quit)" "$WORK/rt_picoquic_select"
+    printf 'select_define_in_build=%s\n' "$(ninja -C "$WORK/picoquic-build-select" -t commands | grep -c 'sockloop.*PICOQUIC_USES_SELECT\|PICOQUIC_USES_SELECT.*sockloop')" >> "$WORK/versions.txt"
+}
+
 build_msquic_tolerant() {
     cp -r "$WORK/msquic" "$WORK/msquic-tolerant"
     sed -i 's/\(#define QUIC_PACKET_REORDER_THRESHOLD[[:space:]]*\)3/\1 64/; s/\(#define QUIC_TIME_REORDER_THRESHOLD(rtt)[[:space:]]*\).*/\1((rtt) * 4)/' "$WORK/msquic-tolerant/src/core/quicdef.h"
@@ -92,7 +102,10 @@ build_msquic_tolerant() {
 
 case "$LIB" in
     msquic) build_msquic ;;
-    picoquic) build_picoquic ;;
+    picoquic)
+        build_picoquic
+        if [[ "${R11_MODE:-smoke}" == veth || "${R11_MODE:-smoke}" == vsmoke ]]; then build_picoquic_select; fi
+        ;;
     diag)
         build_msquic
         build_picoquic
@@ -107,7 +120,7 @@ esac
 umask 077
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 \
     -keyout "$WORK/server.key" -out "$WORK/server.crt" \
-    -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+    -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:10.77.0.2'
 
 sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
 
@@ -123,6 +136,37 @@ if [[ "$LIB" == diag ]]; then
                 --app-extra "--socket-buffer 8388608" || true
         done
     done
+    exit 0
+fi
+
+if [[ "${R11_MODE:-smoke}" == veth || "${R11_MODE:-smoke}" == vsmoke ]]; then
+    umask 022
+    command -v ethtool > /dev/null || sudo apt-get install -y ethtool > /dev/null
+    VETH_COMMON=(--arch "$ARCH_NAME" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --topology veth --pin 2,3 --app-extra "--socket-buffer 8388608")
+    if [[ "$R11_MODE" == vsmoke ]]; then
+        VETH_COMMON+=(--reps 1 --bulk-bytes 33554432 --cap-s 12)
+        VETH_PROFILES=shaped50_rtt50,rtt50_loss1
+        VETH_CCS=cubic:off,cubic:bdp,bbr:bdp
+        QUICK_PROFILES=rtt50_loss1
+    else
+        VETH_PROFILES=shaped50_rtt50,shaped50_rtt150,rtt10_loss1,rtt50_loss1,rtt150_loss1,heavy_rtt150
+        VETH_CCS=cubic:off,cubic:bdp,bbr:off,bbr:bdp
+        QUICK_PROFILES=rtt10_loss1,rtt50_loss1,shaped50_rtt50,rtt10_loss1_j0,rtt50_loss1_j0
+    fi
+    if [[ "$LIB" == msquic ]]; then
+        python3 "$ROOT/bench/rt/rt_run.py" --lib msquic --binary "$WORK/rt_msquic" --output "$WORK/results" "${VETH_COMMON[@]}" --profiles "$VETH_PROFILES" --ccs "$VETH_CCS" || true
+        python3 "$ROOT/bench/rt/rt_run.py" --lib msquic --binary "$WORK/rt_msquic" --output "$WORK/results" "${VETH_COMMON[@]}" --profiles rtt10_loss1_j0,rtt50_loss1_j0 --ccs cubic:off,bbr:off || true
+    else
+        python3 "$ROOT/bench/rt/rt_run.py" --lib picoquic --binary "$WORK/rt_picoquic_select" --output "$WORK/results" "${VETH_COMMON[@]}" --profiles "$VETH_PROFILES" --ccs "$VETH_CCS" || true
+        python3 "$ROOT/bench/rt/rt_run.py" --lib picoquic --binary "$WORK/rt_picoquic_select" --output "$WORK/results" "${VETH_COMMON[@]}" --profiles rtt10_loss1_j0,rtt50_loss1_j0 --ccs cubic:off,bbr:off || true
+        python3 "$ROOT/bench/rt/rt_run.py" --lib picoquic-stock --binary "$WORK/rt_picoquic" --output "$WORK/results" "${VETH_COMMON[@]}" --profiles "$QUICK_PROFILES" --ccs cubic:off || true
+        for build in stock select; do
+            bin="$WORK/rt_picoquic"; if [[ "$build" == select ]]; then bin="$WORK/rt_picoquic_select"; fi
+            python3 "$ROOT/bench/rt/rt_run.py" --lib "picoquic-strace-$build" --binary "$bin" --output "$WORK/results" "${VETH_COMMON[@]}" --reps 1 --profiles rtt50_loss1,shaped50_rtt50 --ccs cubic:off \
+                --client-prefix "strace -f -c -o $WORK/results/strace-$build.txt" || true
+        done
+    fi
+    sudo chown -R "$(id -u):$(id -g)" "$WORK/results" || true
     exit 0
 fi
 

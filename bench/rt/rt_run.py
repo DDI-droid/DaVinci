@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -40,10 +41,15 @@ PROFILES = (
     {"name": "reorderm_rtt10", "rtt_ms": 10, "jitter_ms": 0, "jitter_mode": "mild", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "reorderm_rtt50", "rtt_ms": 50, "jitter_ms": 0, "jitter_mode": "mild", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "reorderm_rtt150", "rtt_ms": 150, "jitter_ms": 0, "jitter_mode": "mild", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorderm3_rtt50", "rtt_ms": 50, "jitter_ms": 0, "jitter_mode": "mild", "stage1": "3us", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorderm10_rtt50", "rtt_ms": 50, "jitter_ms": 0, "jitter_mode": "mild", "stage1": "10us", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "reorderm1_rtt50", "rtt_ms": 50, "jitter_ms": 0, "jitter_mode": "mild", "stage1": "1us", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "reorder1_rtt10", "rtt_ms": 10, "jitter_ms": 0, "jitter_mode": "reorder1", "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "reorder1_rtt150_loss1", "rtt_ms": 150, "jitter_ms": 0, "jitter_mode": "reorder1", "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt10_j0", "rtt_ms": 10, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt50_j0", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt10_loss1_j0", "rtt_ms": 10, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
+    {"name": "rtt50_loss1_j0", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt150_loss1_j0", "rtt_ms": 150, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
     {"name": "rtt150_loss0_j0", "rtt_ms": 150, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "down_rtt150_loss0", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30, "direction": "down"},
@@ -56,7 +62,10 @@ APPLE_PROFILES = (
     {"name": "mac_rtt50_50mbit", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": 50000, "cap_s": 40},
     {"name": "mac_rtt50_loss1", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
 )
-SHAPE = {"mode": "linux"}
+SHAPE = {"mode": "linux", "topology": "lo"}
+NS_CLIENT, NS_SERVER = "rtc", "rts"
+IF_CLIENT, IF_SERVER = "vc", "vs"
+IP_CLIENT, IP_SERVER = "10.77.0.1", "10.77.0.2"
 
 
 def sh(command: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
@@ -99,11 +108,100 @@ def configure_pf(profile: dict[str, Any], log_path: pathlib.Path) -> str:
     return "pf-dummynet"
 
 
+def ns_prefix(ns: str) -> list[str]:
+    return ["sudo", "ip", "netns", "exec", ns]
+
+
+def teardown_veth() -> None:
+    for ns in (NS_CLIENT, NS_SERVER):
+        sh(["sudo", "ip", "netns", "del", ns])
+
+
+def setup_veth(profile: dict[str, Any], log_path: pathlib.Path) -> str:
+    teardown_veth()
+    log = ""
+    method = "none"
+
+    def run(command: list[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal log
+        done = sh(command)
+        log += "$ " + " ".join(command) + "\n" + done.stdout + done.stderr
+        return done
+
+    steps = [["sudo", "ip", "netns", "add", NS_CLIENT], ["sudo", "ip", "netns", "add", NS_SERVER],
+             ["sudo", "ip", "link", "add", IF_CLIENT, "type", "veth", "peer", "name", IF_SERVER],
+             ["sudo", "ip", "link", "set", IF_CLIENT, "netns", NS_CLIENT], ["sudo", "ip", "link", "set", IF_SERVER, "netns", NS_SERVER]]
+    for step in steps:
+        if run(step).returncode != 0:
+            log_path.write_text(log, encoding="utf-8")
+            raise RuntimeError("veth setup failed: " + log[-300:])
+    delay = f"{profile['rtt_ms'] / 2:g}ms"
+    limit = SHAPED_QUEUE_PACKETS if profile["rate_kbit"] else UNSHAPED_QUEUE_PACKETS
+    netem = ["tc", "qdisc", "add", "dev", "IFACE", "root", "netem", "limit", str(limit), "delay", delay]
+    mode = profile.get("jitter_mode", "plain")
+    if profile["jitter_ms"]:
+        if mode == "slot":
+            netem += ["slot", f"{profile['jitter_ms'] * 500:g}us", f"{profile['jitter_ms'] * 1500:g}us"]
+        else:
+            netem += [f"{profile['jitter_ms']:g}ms", "distribution", "normal"]
+    if profile["rate_kbit"]:
+        netem += ["rate", f"{profile['rate_kbit']}kbit"]
+    for ns, iface, address in ((NS_CLIENT, IF_CLIENT, IP_CLIENT), (NS_SERVER, IF_SERVER, IP_SERVER)):
+        commands = [["ip", "addr", "add", f"{address}/24", "dev", iface], ["ip", "link", "set", iface, "up"], ["ip", "link", "set", "lo", "up"],
+                    ["ethtool", "-K", iface, "gso", "off", "tso", "off", "gro", "off"],
+                    ["sysctl", "-w", "net.core.rmem_max=33554432", "net.core.wmem_max=33554432"],
+                    [part if part != "IFACE" else iface for part in netem]]
+        if profile["loss_pct"] > 0:
+            commands.append(["iptables", "-I", "INPUT", "1", "-i", iface, "-p", "udp", "-m", "statistic", "--mode", "random", "--probability", f"{profile['loss_pct'] / 100:.6f}", "-j", "DROP"])
+            method = "iptables-per-packet"
+        for command in commands:
+            if run(ns_prefix(ns) + command).returncode != 0 and command[0] != "ethtool":
+                log_path.write_text(log, encoding="utf-8")
+                raise RuntimeError("veth namespace setup failed: " + log[-300:])
+    log_path.write_text(log, encoding="utf-8")
+    return method
+
+
+def veth_counters() -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for ns in (NS_CLIENT, NS_SERVER):
+        text = sh(ns_prefix(ns) + ["cat", "/proc/net/snmp"]).stdout
+        lines = [line.split() for line in text.splitlines() if line.startswith("Udp:")]
+        if len(lines) >= 2:
+            for name, value in zip(lines[0][1:], lines[1][1:]):
+                totals[name] = totals.get(name, 0) + int(value)
+    return totals
+
+
+def veth_loss_packets() -> int:
+    total = 0
+    for ns in (NS_CLIENT, NS_SERVER):
+        for line in sh(ns_prefix(ns) + ["iptables", "-L", "INPUT", "-v", "-n", "-x"]).stdout.splitlines():
+            fields = line.split()
+            if "statistic" in line and "DROP" in line and fields and fields[0].isdigit():
+                total += int(fields[0])
+    return total
+
+
+def sample_backlog(stop_event: threading.Event, samples: list[tuple[float, int, int]]) -> None:
+    started = time.monotonic()
+    while not stop_event.is_set():
+        text = sh(ns_prefix(NS_CLIENT) + ["tc", "-s", "qdisc", "show", "dev", IF_CLIENT]).stdout
+        found = re.search(r"backlog (\d+)b (\d+)p", text)
+        dropped = re.search(r"dropped (\d+)", text)
+        if found:
+            samples.append((time.monotonic() - started, int(found.group(1)), int(dropped.group(1)) if dropped else 0))
+        stop_event.wait(0.25)
+
+
 def clear_network() -> None:
     if SHAPE["mode"] == "pf":
         clear_pf()
         return
     if SHAPE["mode"] == "none":
+        return
+    if SHAPE["topology"] == "veth":
+        teardown_veth()
         return
     sh(["sudo", "tc", "qdisc", "del", "dev", "lo", "root"])
     listing = sh(["sudo", "iptables", "-S", "INPUT"])
@@ -118,6 +216,8 @@ def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
         return "none"
     if SHAPE["mode"] == "pf":
         return configure_pf(profile, log_path)
+    if SHAPE["topology"] == "veth":
+        return setup_veth(profile, log_path)
     clear_network()
     loss_pct = profile["loss_pct"]
     method = "none"
@@ -132,7 +232,7 @@ def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
     command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "limit", str(limit), "delay", delay]
     mode = profile.get("jitter_mode", "plain")
     if mode == "mild":
-        first = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "handle", "1:", "netem", "limit", str(limit), "delay", "30us", "reorder", "1%", "0%"]
+        first = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "handle", "1:", "netem", "limit", str(limit), "delay", profile.get("stage1", "30us"), "reorder", "1%", "0%"]
         second = ["sudo", "tc", "qdisc", "add", "dev", "lo", "parent", "1:1", "handle", "2:", "netem", "limit", str(limit), "delay", delay]
         for step in (first, second):
             done = sh(step)
@@ -164,6 +264,8 @@ def configure_network(profile: dict[str, Any], log_path: pathlib.Path) -> str:
 def loss_rule_packets() -> int:
     if SHAPE["mode"] != "linux":
         return -1
+    if SHAPE["topology"] == "veth":
+        return veth_loss_packets()
     listing = sh(["sudo", "iptables", "-L", "INPUT", "-v", "-n", "-x"])
     for line in listing.stdout.splitlines():
         if "statistic" in line and "DROP" in line:
@@ -174,6 +276,8 @@ def loss_rule_packets() -> int:
 
 
 def udp_counters() -> dict[str, int]:
+    if SHAPE["topology"] == "veth":
+        return veth_counters()
     path = pathlib.Path("/proc/net/snmp")
     if not path.exists():
         return {}
@@ -215,19 +319,22 @@ def last_json(text: str, prefix: str) -> dict[str, Any] | None:
     return found
 
 
+def kill_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        sh(["sudo", "kill", f"-{int(sig)}", "--", f"-{pid}"])
+
+
 def stop(process: subprocess.Popen[str]) -> None:
     if process.poll() is None:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
+        kill_group(process.pid, signal.SIGTERM)
         try:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_group(process.pid, signal.SIGKILL)
 
 
 def run_one(args: argparse.Namespace, config: str, profile: dict[str, Any], rep: int, out: pathlib.Path) -> dict[str, Any]:
@@ -247,9 +354,14 @@ def run_one(args: argparse.Namespace, config: str, profile: dict[str, Any], rep:
     client_bin = args.client_binary or args.binary
     sender_pin = ["taskset", "-c", str(pin[0])] if len(pin) == 2 else []
     receiver_pin = ["taskset", "-c", str(pin[1])] if len(pin) == 2 else []
-    server_cmd = (receiver_pin if not down else sender_pin) + [str(server_bin), "--role", "server", "--duty", "sender" if down else "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + (sender_args if down else []) + common
-    client_cmd = (sender_pin if not down else receiver_pin) + shlex.split(args.client_prefix) + [str(client_bin), "--role", "client", "--duty", "receiver" if down else "sender", "--host", "127.0.0.1"] + ([] if down else sender_args) + common + shlex.split(args.client_extra)
+    veth = SHAPE["topology"] == "veth"
+    host = IP_SERVER if veth else "127.0.0.1"
+    server_cmd = (ns_prefix(NS_SERVER) if veth else []) + (receiver_pin if not down else sender_pin) + [str(server_bin), "--role", "server", "--duty", "sender" if down else "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + (sender_args if down else []) + common
+    client_cmd = (ns_prefix(NS_CLIENT) if veth else []) + (sender_pin if not down else receiver_pin) + shlex.split(args.client_prefix) + [str(client_bin), "--role", "client", "--duty", "receiver" if down else "sender", "--host", host] + ([] if down else sender_args) + common + shlex.split(args.client_extra)
     udp_before = udp_counters()
+    backlog: list[tuple[float, int, int]] = []
+    sampler_stop = threading.Event()
+    sampler = threading.Thread(target=sample_backlog, args=(sampler_stop, backlog), daemon=True) if veth else None
     server_log = (out / f"{label}-server.log").open("w", encoding="utf-8")
     server = subprocess.Popen(server_cmd, text=True, stdout=server_log, stderr=subprocess.STDOUT, start_new_session=True)
     started = time.monotonic()
@@ -264,11 +376,13 @@ def run_one(args: argparse.Namespace, config: str, profile: dict[str, Any], rep:
     record: dict[str, Any] = {
         "lib": args.lib, "arch": args.arch, "cc": cc, "cap": cap_mode, "pinned": bool(pin), "profile": profile["name"], "rep": rep,
         "rtt_ms": profile["rtt_ms"], "jitter_ms": profile["jitter_ms"], "jitter_mode": profile.get("jitter_mode", "plain"), "loss_pct": profile["loss_pct"],
-        "rate_kbit": profile["rate_kbit"], "loss_method": method, "bulk_target_bytes": bulk_bytes, "cap_s": cap_s,
+        "rate_kbit": profile["rate_kbit"], "loss_method": method, "bulk_target_bytes": bulk_bytes, "cap_s": cap_s, "topology": SHAPE["topology"],
     }
     budget = WARMUP_S + BASELINE_S + cap_s + 25
     client_out = ""
     client_rc = None
+    if sampler is not None:
+        sampler.start()
     try:
         client = subprocess.run(client_cmd, text=True, capture_output=True, timeout=budget, check=False)
         client_out = client.stdout
@@ -278,6 +392,20 @@ def run_one(args: argparse.Namespace, config: str, profile: dict[str, Any], rep:
     except subprocess.TimeoutExpired as exc:
         client_out = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         record["client_timeout"] = True
+        if veth:
+            sh(["sudo", "pkill", "-KILL", "-f", str(client_bin)])
+    sampler_stop.set()
+    if sampler is not None:
+        sampler.join(timeout=5)
+        loaded = [b for t, b, _ in backlog if t > WARMUP_S + BASELINE_S + 2]
+        if loaded:
+            record["qdisc_backlog_p50_kb"] = sorted(loaded)[len(loaded) // 2] / 1024.0
+            record["qdisc_backlog_max_kb"] = max(loaded) / 1024.0
+            record["qdisc_dropped"] = backlog[-1][2]
+            if profile["rate_kbit"]:
+                pipe_kb = profile["rate_kbit"] * 1000 / 8 * (profile["rtt_ms"] / 2000.0) / 1024.0
+                record["queue_delay_p50_ms"] = max(0.0, (record["qdisc_backlog_p50_kb"] - pipe_kb) * 1024.0 * 8 / (profile["rate_kbit"] * 1000.0) * 1000.0)
+                record["queue_delay_max_ms"] = max(0.0, (record["qdisc_backlog_max_kb"] - pipe_kb) * 1024.0 * 8 / (profile["rate_kbit"] * 1000.0) * 1000.0)
     record["client_rc"] = client_rc
     record["loss_rule_packets"] = loss_rule_packets()
     try:
@@ -332,6 +460,7 @@ def main() -> int:
     parser.add_argument("--client-extra", default="")
     parser.add_argument("--app-extra", default="")
     parser.add_argument("--shape", default="linux", choices=("linux", "pf", "none"))
+    parser.add_argument("--topology", default="lo", choices=("lo", "veth"))
     parser.add_argument("--profile-set", default="linux", choices=("linux", "apple"))
     parser.add_argument("--ccs", default="")
     parser.add_argument("--profiles", default="")
@@ -348,6 +477,7 @@ def main() -> int:
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     SHAPE["mode"] = args.shape
+    SHAPE["topology"] = args.topology
     pool = APPLE_PROFILES if args.profile_set == "apple" else PROFILES
     smoke_names = tuple(p["name"] for p in APPLE_PROFILES[:2]) if args.profile_set == "apple" else SMOKE_PROFILES
     wanted = set(args.profiles.split(",")) if args.profiles else set()
@@ -357,7 +487,7 @@ def main() -> int:
     if args.smoke:
         args.bulk_bytes = args.bulk_bytes or 32 * 1024 * 1024
         args.cap_s = args.cap_s or 12
-    needed = ("sudo", "tc") if args.shape == "linux" else (("sudo", "pfctl", "dnctl") if args.shape == "pf" else ())
+    needed = ("sudo", "tc", "ip", "ethtool") if args.shape == "linux" and args.topology == "veth" else ("sudo", "tc") if args.shape == "linux" else (("sudo", "pfctl", "dnctl") if args.shape == "pf" else ())
     if any(shutil.which(tool) is None for tool in needed):
         print("missing tools: " + " ".join(tool for tool in needed if shutil.which(tool) is None), file=sys.stderr)
         return 2

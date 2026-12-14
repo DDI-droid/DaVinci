@@ -11,7 +11,7 @@ import statistics
 from collections import defaultdict
 from typing import Any
 
-PROFILE_ORDER = ["reorderm_rtt10", "reorderm_rtt50", "reorderm_rtt150", "reorder_rtt10", "reorder1_rtt10", "reorder_rtt150_loss1", "reorder1_rtt150_loss1", "rtt10_j0", "rtt50_j0", "rtt150_loss0_j0", "rtt150_loss1_j0", "rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "down_rtt150_loss0", "down_reorder_rtt50", "down_heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
+PROFILE_ORDER = ["rtt10_loss1_j0", "rtt50_loss1_j0", "reorderm1_rtt50", "reorderm3_rtt50", "reorderm10_rtt50", "reorderm_rtt10", "reorderm_rtt50", "reorderm_rtt150", "reorder_rtt10", "reorder1_rtt10", "reorder_rtt150_loss1", "reorder1_rtt150_loss1", "rtt10_j0", "rtt50_j0", "rtt150_loss0_j0", "rtt150_loss1_j0", "rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "down_rtt150_loss0", "down_reorder_rtt50", "down_heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
 
 
 def quantile(values: list[int], q: float) -> float:
@@ -137,6 +137,14 @@ def main() -> int:
         fmt = lambda v, s, d: "-" if v is None else f"{v / s:.{d}f}"
         return f"{fmt(p50v, 1000, 1)} / {fmt(p99v, 1000, 1)} ms, {fmt(gp, 1, 0)} Mbit/s, {fmt(cpu, 1, 1)} us/KiB [{done}/{len(runs)}]"
 
+    def queue(runs):
+        p50s = [r["queue_delay_p50_ms"] for r in runs if r.get("queue_delay_p50_ms") is not None]
+        maxes = [r["queue_delay_max_ms"] for r in runs if r.get("queue_delay_max_ms") is not None]
+        drops = [r.get("qdisc_dropped", 0) for r in runs if r.get("qdisc_dropped") is not None]
+        if not p50s:
+            return "-"
+        return f"{statistics.median(p50s):.0f} / {max(maxes):.0f} ms, {statistics.median(drops):.0f} tail drops"
+
     def udp_drops(runs):
         return spread([r.get("udp_rcvbuf_errors") for r in runs if r.get("udp_rcvbuf_errors") is not None], 1.0, 0)
 
@@ -148,6 +156,7 @@ def main() -> int:
 
     for arch in archs:
         out += table("PAIRED: event round trip p50 / p99 while bulk runs, goodput, sender CPU per KiB [runs finished/runs]", arch, columns, groups, paired)
+        out += table("Bottleneck queue from tc backlog, median / max in ms, shaped profiles only", arch, columns, groups, queue)
         out += table("Added event delay p50 in ms", arch, columns, groups, p50)
         out += table("Added event delay p99 in ms", arch, columns, groups, p99)
         out += table("Added event delay pooled over repeats, p50 / p99 in ms", arch, columns, groups, pooled)

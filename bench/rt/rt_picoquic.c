@@ -183,7 +183,7 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt
 static void cap_update(rt_ctx_t* c, uint64_t now)
 {
     uint64_t rtt = c->rtt_base_ns != 0 ? c->rtt_base_ns : (c->rtt_min_ns == UINT64_MAX ? 100000000ull : c->rtt_min_ns);
-    uint64_t window = rtt > 50000000ull ? rtt : 50000000ull;
+    uint64_t window = 2 * rtt > 200000000ull ? 2 * rtt : 200000000ull;
     uint64_t rate = 0, bw = 0;
     size_t k, i, span;
     if (now - c->last_est_ns < 5000000ull) return;
