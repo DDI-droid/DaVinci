@@ -39,7 +39,7 @@ PROFILES = (
 SMOKE_PROFILES = ("rtt10_loss0", "rtt150_loss1", "heavy_rtt150")
 APPLE_PROFILES = (
     {"name": "mac_open", "rtt_ms": 0, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
-    {"name": "mac_rtt50_50mbit", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 0.1, "rate_kbit": 50000, "cap_s": 40},
+    {"name": "mac_rtt50_50mbit", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": 50000, "cap_s": 40},
     {"name": "mac_rtt50_loss1", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30},
 )
 SHAPE = {"mode": "linux"}

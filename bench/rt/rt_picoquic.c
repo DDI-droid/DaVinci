@@ -314,7 +314,12 @@ static int rt_callback(picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* bytes, 
     picoquic_call_back_event_t ev, void* callback_ctx, void* v_stream_ctx)
 {
     rt_ctx_t* c = &G;
+    static int traced;
     (void)callback_ctx;
+    if (traced < 60 && getenv("RT_TRACE") != NULL) {
+        traced++;
+        fprintf(stderr, "cb ev=%d stream=%llu len=%zu\n", (int)ev, (unsigned long long)stream_id, length);
+    }
     if (c->cnx == NULL) c->cnx = cnx;
     switch (ev) {
     case picoquic_callback_ready:

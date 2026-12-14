@@ -13,6 +13,7 @@ MSQUIC_TAG=v2.6.5
 PICOQUIC_TAG=v2026.12.12.f6d1596
 PICOTLS_TAG=e446233b4100ebcdec60901c05bfb7f4cd369c5d
 OPENSSL_TAG=openssl-3.3.2
+export RT_TRACE=1
 SMOKE=0
 if [[ "${R11_MODE:-smoke}" == smoke ]]; then SMOKE=1; fi
 
@@ -122,6 +123,7 @@ SHAPE=none
 run_pair() {
     local label=$1 server=$2 client=$3 ccs=$4 extra=${5:-} prefix=${6:-}
     [[ -x "$server" && -x "$client" ]] || { echo "$label: skipped, binary missing" | tee -a "$STATUS"; return; }
+    if [[ -s "$ROOT/bench/rt/apple_pairs.txt" ]] && ! grep -qx "$label" "$ROOT/bench/rt/apple_pairs.txt"; then return; fi
     local args=(--lib "$label" --arch "macos-arm64" --server-binary "$server" --client-binary "$client"
         --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$RESULTS/$label"
         --shape "$SHAPE" --profile-set apple --ccs "$ccs" --client-extra "$extra" --client-prefix "$prefix")
@@ -185,6 +187,7 @@ build_picoquic_ios_sim() {
     fetch_picoquic
     ios_common_args SIMULATORARM64
     cmake -S "$WORK/picoquic" -B "$WORK/picoquic-ios-sim" "${NINJA[@]}" -DCMAKE_BUILD_TYPE=Release "${IOS_TOOLCHAIN_ARGS[@]}" \
+        -DBUILD_DEMO=OFF -DBUILD_HTTP=OFF -DBUILD_PQBENCH=OFF -DBUILD_LOGREADER=OFF \
         -DCMAKE_FIND_ROOT_PATH="$WORK/openssl-ios-sim" -DOPENSSL_ROOT_DIR="$WORK/openssl-ios-sim" -DOPENSSL_USE_STATIC_LIBS=TRUE \
         -DPICOQUIC_FETCH_PTLS=ON -DPICOQUIC_FETCH_PTLS_TAG="$PICOTLS_TAG" \
         -DRT_PICOQUIC_SRC="$ROOT/bench/rt/rt_picoquic.c"

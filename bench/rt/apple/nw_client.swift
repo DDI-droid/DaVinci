@@ -44,6 +44,10 @@ while argIndex + 1 < argv.count {
 
 func nowNs() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
 
+func log(_ message: String) {
+    FileHandle.standardError.write(Data(("nw " + message + "\n").utf8))
+}
+
 func cpuNs() -> UInt64 {
     var usage = rusage()
     getrusage(RUSAGE_SELF, &usage)
@@ -127,6 +131,7 @@ func u32(_ data: Data, _ offset: Int) -> UInt32 {
 }
 
 func onEchoBytes(_ data: Data) {
+    if pBytes == 0 && samples.isEmpty { log("first echo bytes \(data.count)") }
     var chunk = data
     if !echoTagSeen && !chunk.isEmpty {
         chunk = chunk.dropFirst()
@@ -207,6 +212,7 @@ func tick() {
         if let owner = group, let connection = NWConnection(from: owner) {
             bulkConn = connection
             connection.stateUpdateHandler = { s in
+                log("bulk stream state \(s)")
                 if case .failed(let e) = s { fail("bulk stream failed: \(e)") }
             }
             connection.start(queue: q)
@@ -248,6 +254,7 @@ group?.newConnectionHandler = { connection in
     receiveLoop(connection, echo: false)
 }
 group?.stateUpdateHandler = { newState in
+    log("group state \(newState)")
     switch newState {
     case .ready:
         guard let owner = group, let connection = NWConnection(from: owner) else {
@@ -256,6 +263,7 @@ group?.stateUpdateHandler = { newState in
         }
         events = connection
         connection.stateUpdateHandler = { s in
+            log("event stream state \(s)")
             if case .failed(let e) = s { fail("event stream failed: \(e)") }
         }
         connection.start(queue: q)
