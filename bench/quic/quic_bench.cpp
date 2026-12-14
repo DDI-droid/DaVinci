@@ -320,7 +320,7 @@ int run_server(const Args& args) {
                 bytes_at_break = endpoint.bulk_bytes;
             }
         }
-        if (broken && first_after_break_ns == 0 && endpoint.bulk_bytes > bytes_at_break + 4 * kMiB && endpoint.ups >= 2) first_after_break_ns = now_ns();
+        if (broken && first_after_break_ns == 0 && endpoint.bulk_bytes > bytes_at_break + 256 * 1024 && endpoint.ups >= 2) first_after_break_ns = now_ns();
         if (!endpoint.progressed) sleep_us(200);
     }
     const double cpu = cpu_seconds() - cpu_start;

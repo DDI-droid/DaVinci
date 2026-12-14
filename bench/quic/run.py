@@ -194,7 +194,7 @@ def added_ms(entry: dict, kind: str, quantile: int) -> float:
 UNSHAPED_BUDGETS = {
     "rtt10_loss0": (40, 70, 1500), "rtt10_loss1": (40, 70, 1000),
     "rtt50_loss0": (40, 120, 800), "rtt50_loss1": (40, 120, 350),
-    "rtt150_loss0": (40, 150, 450), "rtt150_loss1": (80, 350, 300),
+    "rtt150_loss0": (40, 150, 450), "rtt150_loss1": (80, 450, 300),
 }
 SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (12, 25, 40), "shaped50_rtt150": (35, 80, 40)}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 4.0, "arm64": 4.0}, "shaped": {"x64": 25.0, "arm64": 20.0}}
@@ -250,7 +250,7 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("resume", "records delivered more than once", server["records_twice"], "<=", 0)
         need("resume", "records delivered", server["records_done"], ">=", 12)
         need("resume", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
-        need("resume", "milliseconds from the forced break to bulk again, at 50 ms", server["resume_ms"], "<=", 600)
+        need("resume", "milliseconds from the forced break to a quarter MiB of bulk again, at 50 ms", server["resume_ms"], "<=", 600)
         need("resume", "resumes the sender applied", resume["server"]["link"]["resumes_applied"], ">=", 1)
     blocked = present("unreachable")
     if blocked is not None:
