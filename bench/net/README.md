@@ -1,38 +1,32 @@
 # R11 network benchmark
 
-This benchmark is invoked only by `.github/workflows/network-bench.yml` on `pi/R11`. It must never be built, run, or measured on the laptop. It uses GitHub-hosted Ubuntu loopback with `tc netem` and uploads pinned versions, raw logs, JSONL observations, and median summaries as a GitHub Actions artifact. Bounded packet captures used for one-way timing are deleted after successful analysis and retained only when parsing fails.
+The QUIC library comparison for DaVinci's network layer. It runs only through `.github/workflows/network-bench.yml` on branch `pi/R11` and must never be built, run or measured on a laptop. It uses GitHub-hosted Ubuntu loopback with `tc netem` and uploads pinned versions, raw logs, JSONL observations and median summaries as artifacts. The results, the run links and the recommendation are in `davinci-pi/research/reports/R11.md`.
 
-## Candidate matrix
+## How it runs
 
-- QUIC servers: MsQuic, ngtcp2, quiche, and Picoquic. A single pinned MsQuic `secnetperf` client drives the common QUICPerf `perf` ALPN against each server. ngtcp2 and quiche have benchmark-only adapters because their pinned releases do not ship a compatible QUICPerf server. This compares server stacks using the same client/workload, not isolated QUIC-core implementations. The QUICPerf Internet-Draft expired; it is a documented test protocol, not an RFC.
-- Plain UDP echo is a lower-bound reference only. It has no encryption, reliable delivery, ordered stream, congestion control, or peer connectivity, so it is not a production candidate.
-- All QUIC endpoints use CUBIC where the implementation exposes the setting. MsQuic runtime GSO/GRO and application event-loop differences remain part of the result; this is not a controlled offload-on/off study.
+- One job per target, on `ubuntu-24.04` (x64) and, for the four QUIC libraries, `ubuntu-24.04-arm` (arm64): `udp`, `msquic`, `picoquic`, `ngtcp2`, `quiche` and `input`. `ci.sh <target>` builds what the target needs and calls `run.py`.
+- Mode `smoke` (the default on a push) runs two scenarios once with 16 MiB transfers. Mode `full` (a commit message containing `[full]`, or a manual dispatch with `mode=full`) runs every scenario three times with the 256 MiB transfer. A manual dispatch also takes `target` to run one job.
+- Pinned: MsQuic v2.6.5, picoquic v2026.12.12 with picotls, ngtcp2 v1.26.0 on BoringSSL 0.20250807.0, quiche 0.30.1 on Rust 1.88.
 
-## Workloads and impairments
+## What is in this directory
 
-- Request/response: MsQuic SecNetPerf sends 512 bytes including its 8-byte response-length header, requests a 4,000-byte response (`-down:4kb` uses decimal kB), and runs 64 concurrent request streams over one persistent connection; each completed transaction uses a new bidirectional stream. Each run lasts three seconds. The output includes RPS and p50/p99 request-to-response RTT; those percentiles are not one-way latency.
-- Throughput: three-second server-to-client QUICPerf transfer. Reported download throughput is application-level payload rate.
-- QUIC one-way packet latency: tcpdump captures outgoing and incoming loopback UDP datagrams separately during each latency workload. The analyzer pairs identical datagrams by IP/UDP tuple and payload and reports direct p50/p99 transit time in each direction; it does not infer one-way latency by halving RTT. Captures are bounded to the first 4,000 packets per direction and record unmatched packets.
-- Plain-UDP latency: 50 probes/s with 48-byte datagrams and `CLOCK_MONOTONIC_RAW` timestamps from two processes sharing the runner kernel clock. This reports direct client-to-server and server-to-client one-way p50/p99, RTT, and reply shortfall.
-- Plain-UDP throughput: 1,200-byte echoed datagrams for three seconds. Offered, drained, and send-plus-drain wall rates are separate; zero replies are a valid measured result, not a harness error.
-- Target RTTs: 0, 10, 50, and 150 ms. `tc netem` adds half the target RTT to each loopback egress direction. The clean 0-ms profile still installs a zero-delay root qdisc so packet counters are available; it does not intentionally add delay.
-- Profiles: clean; 1-ms jitter + 0.1% random loss; 5-ms jitter + 1% random loss. No severe 64-kbit/s shaper is used in the cross-library handshake matrix: run #49115034678 showed that this shared loopback bottleneck prevented QUICPerf handshakes and made throughput output incomplete. A separate bounded-rate profile is reserved for the input-merge experiment.
-- Each condition is repeated three times. Process CPU is measured as client-plus-server user/system CPU divided by the per-test `tc netem` egress packets processed (sent + dropped). This is reported as ns per qdisc packet across both directions, including retransmissions; GSO/GRO may affect the relation to physical wire packets, so interpret it as a runner-level CPU/packet metric, not implementation instruction count. CPU/packet is taken from the separate throughput workload so concurrent tcpdump capture does not enter its numerator.
+- `run.py`: the runner, the netem profiles, the summaries.
+- `perf_interleave.cpp`: MsQuic client that downloads one large stream while 64-byte events go out on their own streams, and reports the added event latency.
+- `input_merge_bench.cpp`: MsQuic client and server that send the real `dv::input::Stream` and `encode` output, distinct against merged, and check that nothing was lost.
+- `udp_netbench.cpp`: plain-UDP lower bound with direct one-way timestamps.
+- `ngtcp2_perf_server.c`, `quiche_perf_server.rs`, `Cargo.toml`: small QUICPerf servers for ngtcp2 and quiche (single thread, one datagram per system call, optional `--policy events-first` and `--cc bbr`).
+- `patch_stock_servers.py`: adds an environment-gated events-first stream priority to the stock MsQuic and picoquic servers.
 
-## Input merging and interleaving measurements
+## Workloads
 
-The CI runner compares the actual `dv::input::Stream`/`encode` path with hover, axis, and motion samples kept distinct versus unsent records merged under its current policy. It generates a matched 240-Hz trace, flushes at 60 Hz, and keeps contact/key edge guards distinct. The far lossy profile is 150-ms RTT, 5-ms jitter, 1% loss, and a 128-kbit/s loopback rate cap. Results include generated, serialized, received, and superseded counts; exact encoded/application-stream bytes; and newest-sample age p50/p99 for each batch plus final newest-sample age.
-
-A second CI workload sends a 256-MiB logical bulk record in bounded 64-KiB chunks on one QUIC stream while sending 64-byte timestamped events at 120 Hz on a separate stream of the same connection. It first measures a 10-second event-only baseline, then compares loaded p50/p99 and their baseline deltas at 150-ms RTT, 1-ms jitter, 0.1% loss, and 50-Mbit/s loopback shaping. It reports event count/gaps, bulk duration/goodput, and verifies the final CRC32C. Each profile has three paired repeats. Both workloads run only in GitHub CI; they are benchmark harnesses, not a production QUIC integration of DaVinci's current `Link`.
+- Request/response and download throughput: the MsQuic `secnetperf` client against each server, 0, 10, 50 and 150 ms round trip, profiles clean, 0.1% loss with 1 ms jitter, 1% loss with 5 ms jitter. Server CPU per KiB and per request is read from `/proc`.
+- Events under a 256 MiB transfer at 150 ms: policies stock or fair against events-first, on a clean path, a 1% loss path and a 50 Mbit/s bottleneck, with CUBIC and with BBR.
+- Input merge: three 240 Hz sources and an edge lane, 20 s traces, on a 150 ms lossy link with and without a 128 kbit/s cap and on a 50 ms link with the cap.
 
 ## Limitations
 
-- Packet-capture transit latency is network datagram transit on loopback; it includes QUIC handshake/control packets as well as application data. The UDP timestamp workload independently calibrates the qdisc path. Neither is a real Wi-Fi/Internet measurement.
-- The common client and CUBIC reduce workload differences, but TLS backends, server event loops, and batching/offload implementations remain part of each candidate result.
-- Loopback cannot measure physical NIC offload, Wi-Fi airtime, routers, intercontinental routing, or half-world latency.
-- The large-record/event and input-policy experiments exercise benchmark harness code over MsQuic; they do not validate the production `dv::sync::Link`, which remains the development TCP adapter.
-- Compare three-run medians and inspect spreads/raw logs; a single low result does not establish a universal fastest implementation.
-- The user decided direct QUIC/UDP only. A peer on a UDP-blocked network fails clearly; no relay, TCP/TLS wrapper, or tunnel is used.
-- Input merge policy remains an open product decision. The benchmark reports both choices without silently selecting one.
-
-No result in this README is valid until the corresponding GitHub Actions run succeeds and its artifact is inspected. The run links and measured numbers belong in `research/reports/R11.md`.
+- Loopback with netem is not Wi-Fi, the Internet, a NIC with offloads, a GB10 or an iPad.
+- netem applies loss per packet buffer, so senders that use UDP GSO see fewer, burstier loss events, and netem jitter reorders packets. Compare loss rows with that in mind.
+- The ngtcp2 and quiche servers are plain adapters, so their CPU and throughput are lower bounds for those libraries.
+- QUIC one-way latency is not measured directly except for the input-merge job; request/response round trips are reported.
+- The user decided direct QUIC over UDP only. A network that blocks UDP fails and says so; no relay, TCP wrapper or tunnel is used.
