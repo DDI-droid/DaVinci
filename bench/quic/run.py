@@ -196,7 +196,7 @@ UNSHAPED_BUDGETS = {
     "rtt50_loss0": (40, 120, 800), "rtt50_loss1": (40, 120, 350),
     "rtt150_loss0": (40, 150, 450), "rtt150_loss1": (80, 350, 300),
 }
-SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (20, 32, 40), "shaped50_rtt150": (45, 90, 40)}
+SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (12, 25, 40), "shaped50_rtt150": (35, 80, 40)}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 4.0, "arm64": 4.0}, "shaped": {"x64": 25.0, "arm64": 20.0}}
 
 
@@ -231,7 +231,7 @@ def check_budgets(results: list, arch: str) -> list[str]:
     if plain is not None:
         need("throughput_plain", "client CPU, microseconds per KiB at line rate", plain["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
         need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 2500 if arch == "x64" else 2000)
-    for rtt, least in ((50, 1.5), (150, 3.0)):
+    for rtt, least in ((50, 3.0), (150, 5.0)):
         capped, uncapped = by_name.get(f"events_shaped50_rtt{rtt}_bbr"), by_name.get(f"events_shaped50_rtt{rtt}_bbr_capoff")
         if capped and uncapped:
             need(f"events_shaped50_rtt{rtt}", "events added at the 99th percentile without the cap over with it", added_ms(uncapped, "steady", 99) / max(added_ms(capped, "steady", 99), 1.0), ">=", least)
@@ -278,7 +278,7 @@ def main() -> int:
                   ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
                   ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
                   ("shaped50_rtt50", "queues", "bbr", ""), ("shaped50_rtt150", "queues", "bbr", ""),
-                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "1.1"), ("shaped50_rtt150", False, "bbr", "1.1"),
+                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "1.25"), ("shaped50_rtt150", False, "bbr", "1.25"),
                   ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
         event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
