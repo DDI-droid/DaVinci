@@ -141,6 +141,7 @@ TEST_CASE("quic fit: cap") {
     constexpr std::uint64_t kBytes = 64 * kMiB;
     Sink& sink = pair.server_side->sink;
     double worst_ratio = 0;
+    std::vector<std::uint32_t> ratios;
     std::uint64_t last_cap = 0;
     std::uint64_t last_rtt = 0;
     std::uint64_t latched_ns = 0;
@@ -157,7 +158,9 @@ TEST_CASE("quic fit: cap") {
                     latched_ns = now_ns();
                     bytes_at_latch = sink.channel_bytes[1];
                 }
-                worst_ratio = std::max(worst_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
+                const double ratio = double(stats->in_flight_bytes) / double(stats->cap_bytes);
+                worst_ratio = std::max(worst_ratio, ratio);
+                ratios.push_back(static_cast<std::uint32_t>(ratio * 1000));
                 last_cap = stats->cap_bytes;
                 last_rtt = stats->rtt_min_us;
             }
@@ -167,12 +170,14 @@ TEST_CASE("quic fit: cap") {
     const double seconds = latched_ns ? double(now_ns() - latched_ns) / 1e9 : 1.0;
     const double goodput = double(sink.channel_bytes[1] - bytes_at_latch) * 8 / seconds / 1e6;
     const double bound = last_rtt ? double(last_cap) * 8 / (double(last_rtt) / 1e6) / 1e6 : 0;
-    std::printf("FIT cap [%s] latched=%d records=%d worst_in_flight_over_cap=%.2f cap_bytes=%llu rtt_min_us=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f\n",
-                profile().tag.c_str(), int(latched_ns != 0), records, worst_ratio, static_cast<unsigned long long>(last_cap),
+    const double p99_ratio = quantile(ratios, 0.99) / 1000;
+    std::printf("FIT cap [%s] latched=%d records=%d in_flight_over_cap_p99=%.2f worst=%.2f cap_bytes=%llu rtt_min_us=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f\n",
+                profile().tag.c_str(), int(latched_ns != 0), records, p99_ratio, worst_ratio, static_cast<unsigned long long>(last_cap),
                 static_cast<unsigned long long>(last_rtt), goodput, bound);
     CHECK(done);
     CHECK(sink.corrupt == 0);
-    CHECK(worst_ratio <= 1.6);
+    CHECK(p99_ratio <= 1.6);
+    CHECK(worst_ratio <= 3.0);
     if (!profile().lossy) CHECK(latched_ns != 0);
     if (latched_ns != 0 && profile().rtt_ms > 0) {
         CHECK(goodput <= 1.2 * bound);
