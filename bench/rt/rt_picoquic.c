@@ -55,7 +55,7 @@ typedef struct rt_ctx_s {
     uint64_t printed_us, local_err, remote_err;
     int cap_on, paused;
     double cap_factor;
-    uint64_t cap_bytes, rtt_min_ns, last_est_ns;
+    uint64_t cap_bytes, rtt_min_ns, rtt_base_ns, last_est_ns;
 } rt_ctx_t;
 
 #define EST_HIST 2048
@@ -181,7 +181,7 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt
 
 static void cap_update(rt_ctx_t* c, uint64_t now)
 {
-    uint64_t rtt = c->rtt_min_ns == UINT64_MAX ? 100000000ull : c->rtt_min_ns;
+    uint64_t rtt = c->rtt_base_ns != 0 ? c->rtt_base_ns : (c->rtt_min_ns == UINT64_MAX ? 100000000ull : c->rtt_min_ns);
     uint64_t window = rtt > 50000000ull ? rtt : 50000000ull;
     uint64_t rate = 0, bw = 0;
     size_t k, i, span;
@@ -316,6 +316,29 @@ static int bulk_prepare(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, ui
     return 0;
 }
 
+static int cmp_u32(const void* a, const void* b)
+{
+    uint32_t x = *(const uint32_t*)a, y = *(const uint32_t*)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static uint64_t baseline_median_ns(rt_ctx_t* c)
+{
+    size_t i, k = 0;
+    uint32_t* tmp = (uint32_t*)malloc((c->n + 1) * sizeof(uint32_t));
+    uint64_t median = 0;
+    if (tmp == NULL) return 0;
+    for (i = 0; i < c->n; i++) {
+        if (c->phase[i] == 0) tmp[k++] = c->rtt[i];
+    }
+    if (k > 0) {
+        qsort(tmp, k, sizeof(uint32_t), cmp_u32);
+        median = (uint64_t)tmp[k / 2] * 1000ull;
+    }
+    free(tmp);
+    return median;
+}
+
 static void sender_tick(rt_ctx_t* c, picoquic_cnx_t* cnx)
 {
     uint64_t now_us = picoquic_current_time();
@@ -334,6 +357,7 @@ static void sender_tick(rt_ctx_t* c, picoquic_cnx_t* cnx)
     if (c->state == 1 && el >= c->warmup_s) c->state = 2;
     if (c->state == 2 && el >= c->warmup_s + c->baseline_s) {
         c->state = 3;
+        c->rtt_base_ns = baseline_median_ns(c);
         c->bulk_t0_us = now_us;
         c->bulk_t0_ns = now_ns();
         c->cpu0_ns = cpu_ns();
@@ -377,7 +401,7 @@ static void sender_wake(rt_ctx_t* c, picoquic_cnx_t* cnx)
             c->paused = 0;
             picoquic_mark_active_stream(cnx, c->bulk_id, 1, NULL);
         }
-        if (now_us + 500 < wake) wake = now_us + 500;
+        if (now_us + 1000 < wake) wake = now_us + 1000;
     }
     picoquic_set_app_wake_time(cnx, wake);
 }

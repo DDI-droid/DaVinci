@@ -88,7 +88,7 @@ HQUIC g_e1 = nullptr, g_bulk = nullptr;
 std::recursive_mutex g_bulk_mu;
 uint64_t g_bulk_sent = 0, g_bulk_out = 0;
 bool g_bulk_fin = false;
-std::atomic<uint64_t> g_ideal{1}, g_cap_bytes{65536}, g_rtt_min_ns{UINT64_MAX};
+std::atomic<uint64_t> g_ideal{1}, g_cap_bytes{65536}, g_rtt_min_ns{UINT64_MAX}, g_rtt_base_ns{0};
 std::mutex g_s_mu;
 std::vector<std::pair<uint8_t, uint32_t>> g_samples;
 std::atomic<uint64_t> p_bytes{0}, p_first{0}, p_now{0}, p_cpu{0};
@@ -336,7 +336,7 @@ struct CapEstimator {
     // The in-flight cap is cap_factor times the delivery rate times the minimum round trip.
     void Update(uint64_t now) {
         hist.emplace_back(now, p_bytes.load());
-        const uint64_t rtt_min = g_rtt_min_ns.load() == UINT64_MAX ? 100000000ull : g_rtt_min_ns.load();
+        const uint64_t rtt_min = g_rtt_base_ns.load() != 0 ? g_rtt_base_ns.load() : (g_rtt_min_ns.load() == UINT64_MAX ? 100000000ull : g_rtt_min_ns.load());
         const uint64_t window = std::max<uint64_t>(rtt_min, 50000000ull);
         uint64_t rate = 0;
         for (size_t k = hist.size(); k-- > 0;) {
@@ -385,6 +385,17 @@ void SenderMain() {
             state = 3;
             bulk_t0 = now;
             g_cpu0 = CpuNs();
+            {
+                std::vector<uint32_t> base;
+                std::lock_guard<std::mutex> l(g_s_mu);
+                for (auto& p : g_samples) {
+                    if (p.first == 0) base.push_back(p.second);
+                }
+                if (!base.empty()) {
+                    std::sort(base.begin(), base.end());
+                    g_rtt_base_ns.store(uint64_t(base[base.size() / 2]) * 1000ull);
+                }
+            }
             g_bulk = OpenUni(0x7FFF);
             if (g_bulk == nullptr) {
                 Finish(false);

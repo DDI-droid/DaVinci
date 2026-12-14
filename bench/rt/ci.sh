@@ -116,7 +116,7 @@ fi
 RUN_ARGS=(--lib "$LIB" --arch "$ARCH_NAME" --binary "$WORK/rt_$LIB" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results"
     --app-extra "--socket-buffer 8388608")
 if [[ "${R11_MODE:-smoke}" == smoke ]]; then
-    RUN_ARGS+=(--smoke --ccs cubic:off,cubic:bdp)
+    RUN_ARGS+=(--smoke --ccs cubic:off,cubic:bdp --pin 2,3)
 else
     RUN_ARGS+=(--profiles "$MATRIX_PROFILES" --pin 2,3)
     if [[ "$LIB" == picoquic ]]; then
