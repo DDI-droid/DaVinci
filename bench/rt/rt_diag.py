@@ -150,7 +150,7 @@ def main() -> int:
             attempt(results["msquic"], f"secnetperf-lowlat-{pname}-up", lambda: secnetperf(args.secnetperf, profile, "up", out, "lowlat"))
             for vname, extra in APP_VARIANTS:
                 attempt(results["msquic"], f"app-{vname}-{pname}", lambda: {k: v for k, v in app_run(args, "diag-msquic", args.rt_msquic, profile, "cubic", extra, 512 << 20, out).items() if k in ("goodput_mbit_s", "completed", "sender_cpu_us_per_kib", "receiver_cpu_us_per_kib", "load_p50_us", "load_p99_us")})
-        for pname, size in (("rtt10_j1", 512 << 20), ("paced50", 48 << 20)):
+        for pname, size in (("rtt10_j0", 256 << 20), ("rtt10_j1", 512 << 20), ("paced50", 48 << 20)):
             profile = PROFILES[pname]
             rr.configure_network(profile, out / f"net-quicperf-{pname}.txt")
             for cc in ("cubic", "bbr"):
