@@ -169,7 +169,6 @@ std::size_t LinkSender::create_channel(TrafficKind traffic, ChannelId channel) {
     created.traffic = traffic;
     created.id = channel;
     created.hash = hasher_(static_cast<std::uint8_t>(traffic), channel, 0);
-    created.instance = next_instance_++;
     channel_index_.insert(created.hash, index, stats_.channel_index_probes);
     ++kind_channels_[kind_index(traffic)];
     return index;
@@ -250,13 +249,12 @@ void LinkSender::release_slot(std::size_t index) {
     free_head_[lane] = index;
 }
 
-void LinkSender::fail(std::size_t index, LinkError error) {
+void LinkSender::fail(std::size_t index) {
     Slot& slot = slots_[index];
-    if (error == LinkError::SourceFailed) ++stats_.source_errors;
-    else ++stats_.transport_failures;
+    ++stats_.source_errors;
     if (slot.latest) unlink_latest(index);
     slot.record.source.reset();
-    slot.failure = error;
+    slot.failure = LinkError::SourceFailed;
     slot.voiding = true;
     slot.unreported = true;
     if (slot.state == SlotState::Sent) {
@@ -483,29 +481,25 @@ PickKind LinkSender::pick(const LaneRooms& rooms, SendUnit& unit) {
     BufferHandle payload;
     bool source_failed = false;
     if (!read_payload(slot, chunk, payload)) {
-        fail(index, LinkError::SourceFailed);
+        fail(index);
         source_failed = true;
         chunk = 0;
         payload.reset();
     }
-    const bool voided = slot.voiding;
-    const bool last = voided || slot.sent + chunk == slot.size;
+    const bool resetting = slot.voiding;
+    const bool last = resetting || slot.sent + chunk == slot.size;
     unit.fragment = RecordFragment{slot.id,
-                                   attempt_,
                                    slot.record.traffic,
                                    slot.record.delivery,
                                    slot.record.channel,
                                    slot.record.key,
-                                   voided ? 0 : slot.sent,
+                                   resetting ? 0 : slot.sent,
                                    slot.size,
                                    std::move(payload),
-                                   !voided && slot.sent == 0,
+                                   !resetting && slot.sent == 0,
                                    last};
-    unit.fragment.voided = voided;
-    if (!slot.event) {
-        unit.fragment.channel_slot = static_cast<std::uint32_t>(slot.channel);
-        unit.fragment.channel_instance = channels_[slot.channel].instance;
-    }
+    unit.fragment.reset = resetting;
+    if (!slot.event) unit.fragment.channel_slot = static_cast<std::uint32_t>(slot.channel);
     unit.slot = index;
     unit.lane = slot.event ? kEventLane : kDataLane;
     if (slot.event) {
@@ -548,18 +542,7 @@ bool LinkSender::marker_delivered(std::size_t index, RecordId id) {
     return true;
 }
 
-void LinkSender::lost(std::size_t index, RecordId id, bool last) {
-    const Slot& slot = slots_[index];
-    if ((slot.state != SlotState::Pending && slot.state != SlotState::Sent) || slot.id != id || slot.voiding) return;
-    if (slot.record.delivery == DeliveryRule::LatestOnly) {
-        if (last) release_slot(index);
-        return;
-    }
-    fail(index, LinkError::TransportFailure);
-}
-
 void LinkSender::link_lost(bool keep_progress) {
-    ++attempt_;
     event_head_ = kNone;
     event_tail_ = kNone;
     active_head_ = kNone;

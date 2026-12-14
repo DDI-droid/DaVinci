@@ -70,7 +70,7 @@ struct SendUnit {
     std::size_t lane = kDataLane;
 };
 
-// Idle means nothing queued, Blocked means no lane has room, SourceFailed means the unit is a void marker.
+// Idle means nothing queued, Blocked means no lane has room, SourceFailed means the unit is a reset.
 enum class PickKind : std::uint8_t { Unit, Idle, Blocked, SourceFailed };
 
 struct RecordFailure {
@@ -85,7 +85,6 @@ struct SchedulerStats {
     std::uint64_t latest_index_probes = 0;
     std::uint64_t channel_index_probes = 0;
     std::uint64_t source_errors = 0;
-    std::uint64_t transport_failures = 0;
     std::uint64_t event_units = 0;
     std::uint64_t data_units = 0;
     std::uint64_t peak_record_bytes = 0;
@@ -100,15 +99,13 @@ public:
     LinkSender& operator=(const LinkSender&) = delete;
 
     Admission admit(const Record& record);
-    // Picks among lanes with room, events first within their budget, and turns a failed record into a void marker.
+    // Picks among lanes with room, events first within their budget, and turns a failed record into a reset.
     PickKind pick(const LaneRooms& rooms, SendUnit& unit);
     // The receiving lower stack handed these bytes to its upper stack in order, which is not a transport ack.
     bool delivered(std::size_t slot, RecordId id, std::uint64_t offset, std::uint64_t bytes, bool last);
-    // The receiving lower stack handed up the void marker of a failed record.
+    // The receiving lower stack handed up the reset of a failed record.
     bool marker_delivered(std::size_t slot, RecordId id);
-    // The transport gave a fragment up: latest-only may end there, an ordered record fails and is reported.
-    void lost(std::size_t slot, RecordId id, bool last);
-    // The link dropped: records resume at the offset handed up, or at zero when none was.
+    // The connection dropped: records resume at the offset handed up, or at zero when none was.
     void link_lost(bool keep_progress);
     // Frees every record and returns how many were cancelled, failed ones included.
     std::size_t cancel_all();
@@ -118,7 +115,6 @@ public:
     std::size_t records(std::size_t lane) const { return records_[lane]; }
     std::size_t record_bytes() const { return bytes_[kDataLane] + bytes_[kEventLane]; }
     std::size_t record_bytes(std::size_t lane) const { return bytes_[lane]; }
-    TransferAttempt attempt() const { return attempt_; }
     const SchedulerStats& stats() const { return stats_; }
 
 private:
@@ -144,7 +140,7 @@ private:
         LinkError failure = LinkError::None;
         bool event = false;
         bool latest = false;
-        bool voiding = false; // Failed and its void marker is not yet handed up.
+        bool voiding = false; // Failed and its reset is not yet handed up.
         bool unreported = false; // Failed and its failure is not yet reported.
     };
 
@@ -152,7 +148,6 @@ private:
         TrafficKind traffic = TrafficKind::State;
         ChannelId id = 0;
         std::uint64_t hash = 0;
-        ChannelInstance instance = 0;
         std::size_t head = kNone; // Records not yet fully sent, oldest first.
         std::size_t tail = kNone;
         std::size_t ring_previous = kNone; // Channels with unsent records form a round-robin ring.
@@ -175,7 +170,7 @@ private:
     std::size_t take_slot(std::size_t lane);
     void release_slot(std::size_t slot);
     void uncharge(std::size_t slot);
-    void fail(std::size_t slot, LinkError error);
+    void fail(std::size_t slot);
     void order_append(std::size_t slot);
     void order_remove(std::size_t slot);
     void append_fifo(std::size_t slot);
@@ -212,8 +207,6 @@ private:
     std::size_t failed_tail_ = kNone;
     std::size_t events_since_data_ = 0;
     RecordId next_id_ = 1;
-    ChannelInstance next_instance_ = 1;
-    TransferAttempt attempt_ = 0;
     SchedulerStats stats_;
 };
 

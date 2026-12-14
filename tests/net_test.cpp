@@ -47,10 +47,6 @@ Record failing(TrafficKind traffic, ChannelId channel) {
     return record;
 }
 
-// A clock a test sets by hand, including backwards.
-std::uint64_t g_clock = 0;
-std::uint64_t test_clock() { return g_clock; }
-
 // Shared totals two links can exhaust exactly, so a leaked unit changes what the next links may take.
 QueueLimits pristine_limits() {
     QueueLimits q = limits();
@@ -519,25 +515,6 @@ TEST_CASE("an unsent latest-only record is replaced by the newer generation") {
     CHECK(receiver.sink.done[0].size == 16 * kKiB);
 }
 
-TEST_CASE("a lost middle fragment is never completed and a newer generation replaces it") {
-    Loopback stack(limits(), kPeerKey);
-    open_link(stack);
-    Receiver receiver;
-    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 9, 64 * kKiB)).code == SendCode::Accepted);
-    pump_units(stack, receiver, 1);
-    REQUIRE(stack.drop_next_fragment(kLink));
-    pump_units(stack, receiver, 1);
-    pump_units(stack, receiver, 1);
-    REQUIRE(receiver.sink.cancelled.size() == 1);
-    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Gap);
-    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 9, 8 * kKiB)).code == SendCode::Accepted);
-    pump_all(stack, receiver);
-    REQUIRE(receiver.sink.done.size() == 1);
-    CHECK(receiver.sink.done[0].id == 2);
-    CHECK(receiver.sink.done[0].size == 8 * kKiB);
-    CHECK(receiver.sink.corrupt == 0);
-}
-
 TEST_CASE("a newer generation replaces a record whose first units were received") {
     Loopback stack(limits(), kPeerKey);
     open_link(stack);
@@ -584,7 +561,7 @@ TEST_CASE("link loss resumes a partly received record at the offset the receiver
     CHECK(receiver.sink.corrupt == 0);
     CHECK(receiver.sink.cancelled.empty());
     CHECK(stack.stats(kLink).payload_bytes_sent == 18 * kUnit);
-    CHECK(receiver.reassembler.stats().duplicates == 0);
+    CHECK(receiver.reassembler.stats().rejected == 0);
 }
 
 TEST_CASE("link loss restarts a record from zero when the receiver took nothing of it") {
@@ -599,7 +576,6 @@ TEST_CASE("link loss restarts a record from zero when the receiver took nothing 
     REQUIRE(stack.pump(kLink).fragments == 1);
     REQUIRE(stack.receive(kLink, raw).fragments == 1);
     CHECK(raw[0].record_offset == 0);
-    CHECK(raw[0].attempt == 1);
     CHECK(raw[0].id == 1);
     receiver.reassembler.accept(raw[0], receiver.sink);
     pump_all(stack, receiver);
@@ -608,7 +584,7 @@ TEST_CASE("link loss restarts a record from zero when the receiver took nothing 
     CHECK(stack.stats(kLink).payload_bytes_sent == 18 * kUnit);
 }
 
-TEST_CASE("a receiver that lost its progress gets the record again and delivers it once") {
+TEST_CASE("a receiver that lost its progress gets the record again, reports the partial one and delivers it once") {
     Loopback stack(limits(), kPeerKey);
     open_link(stack);
     Receiver receiver;
@@ -619,9 +595,10 @@ TEST_CASE("a receiver that lost its progress gets the record again and delivers 
     pump_all(stack, receiver);
     REQUIRE(receiver.sink.done.size() == 1);
     CHECK(receiver.sink.corrupt == 0);
-    CHECK(receiver.sink.cancelled.empty());
+    REQUIRE(receiver.sink.cancelled.size() == 1);
+    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Replaced);
     CHECK(stack.stats(kLink).payload_bytes_sent == 19 * kUnit);
-    CHECK(receiver.reassembler.stats().duplicates == 3);
+    CHECK(receiver.reassembler.stats().rejected == 0);
 }
 
 TEST_CASE("records sent after a reconnect and after two outages are delivered") {
@@ -704,7 +681,7 @@ TEST_CASE("one link holding its whole shared share leaves the other link its gua
     CHECK(second.reason == RefusalReason::BytesTotal);
 }
 
-TEST_CASE("random sends, pumps, receives, drops and link flaps leave every shared account at zero") {
+TEST_CASE("random sends, pumps, receives and connection losses leave every shared account at zero") {
     const QueueLimits q = pristine_limits();
     Loopback stack(q, kPeerKey);
     expect_pools_pristine(stack);
@@ -762,9 +739,6 @@ TEST_CASE("random sends, pumps, receives, drops and link flaps leave every share
                 reconnect(stack);
             }
             break;
-        case 10:
-            if (draw(8) == 0) stack.drop_next_fragment(kLink);
-            break;
         default:
             stack.poll_status(statuses);
             break;
@@ -782,7 +756,7 @@ TEST_CASE("random sends, pumps, receives, drops and link flaps leave every share
         receiver.drain(stack);
         stack.poll_status(statuses);
         const LoopbackStats now = stack.stats(kLink);
-        if (!result.fragments && !result.dropped_fragments && now.held_records[kDataLane] + now.held_records[kEventLane] == 0) break;
+        if (!result.fragments && now.held_records[kDataLane] + now.held_records[kEventLane] == 0) break;
     }
     receiver.drain(stack);
     while (stack.poll_status(statuses)) {
@@ -864,14 +838,12 @@ void check_exactly_once(std::uint64_t first_seed) {
         if (!delivered.count(id)) ++missing;
         else if (delivered[id] != 1) ++repeated;
     }
-    std::size_t voided = 0;
-    for (const Abort& cancelled : receiver.sink.cancelled)
-        if (expected.count(cancelled.id)) ++voided;
     CHECK(expected.size() > 100);
     CHECK(missing == 0);
     CHECK(repeated == 0);
-    CHECK(voided == 0);
     CHECK(receiver.sink.corrupt == 0);
+    CHECK(receiver.reassembler.stats().rejected == 0);
+    CHECK(receiver.reassembler.stats().refused == 0);
 }
 
 void check_exactly_once_or_failed(std::uint64_t first_seed) {
@@ -930,9 +902,6 @@ void check_exactly_once_or_failed(std::uint64_t first_seed) {
                 REQUIRE(stack.set_link_up(kLink, true));
             }
             break;
-        case 10:
-            if (draw(6) == 0) stack.drop_next_fragment(kLink);
-            break;
         default:
             collect();
             break;
@@ -943,7 +912,7 @@ void check_exactly_once_or_failed(std::uint64_t first_seed) {
         receiver.drain(stack);
         collect();
         const LoopbackStats now = stack.stats(kLink);
-        if (!result.fragments && !result.dropped_fragments && now.held_records[kDataLane] + now.held_records[kEventLane] == 0) break;
+        if (!result.fragments && now.held_records[kDataLane] + now.held_records[kEventLane] == 0) break;
     }
     receiver.drain(stack);
     collect();
@@ -965,6 +934,7 @@ void check_exactly_once_or_failed(std::uint64_t first_seed) {
     CHECK(repeated == 0);
     CHECK(both == 0);
     CHECK(receiver.sink.corrupt == 0);
+    CHECK(receiver.reassembler.stats().rejected == 0);
 }
 
 } // namespace
@@ -976,21 +946,19 @@ TEST_CASE("every accepted ordered record is delivered exactly once through flaps
     }
 }
 
-TEST_CASE("every ordered record is delivered exactly once or reported failed, through failures, drops, flaps and restarts") {
+TEST_CASE("every ordered record is delivered exactly once or reported failed, through source failures, flaps and restarts") {
     for (const std::uint64_t seed : {777ull, 31ull, 65537ull}) {
         CAPTURE(seed);
         check_exactly_once_or_failed(seed);
     }
 }
 
-TEST_CASE("abandons, reopened links and a receiver smaller than the sender never corrupt or repeat a record") {
+TEST_CASE("abandons and reopened links never corrupt or repeat a record, with or without the receiver's reset") {
     const QueueLimits q = pristine_limits();
     Loopback stack(q, kPeerKey);
     expect_pools_pristine(stack);
     open_link(stack);
-    ReassemblyLimits small = reassembly_limits();
-    small.channels = 3;
-    Receiver receiver(small);
+    Receiver receiver;
     std::uint64_t seed = 2024;
     const auto draw = [&seed](std::uint64_t bound) {
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
@@ -1042,9 +1010,6 @@ TEST_CASE("abandons, reopened links and a receiver smaller than the sender never
                 reconnect(stack);
             }
             break;
-        case 10:
-            if (draw(8) == 0) stack.drop_next_fragment(kLink);
-            break;
         case 11:
             if (draw(10) == 0) {
                 while (stack.poll_status(statuses)) {
@@ -1068,7 +1033,7 @@ TEST_CASE("abandons, reopened links and a receiver smaller than the sender never
         receiver.drain(stack);
         stack.poll_status(statuses);
         const LoopbackStats now = stack.stats(kLink);
-        if (!result.fragments && !result.dropped_fragments && now.held_records[kDataLane] + now.held_records[kEventLane] == 0) break;
+        if (!result.fragments && now.held_records[kDataLane] + now.held_records[kEventLane] == 0) break;
     }
     receiver.drain(stack);
     while (stack.poll_status(statuses)) {
@@ -1076,7 +1041,8 @@ TEST_CASE("abandons, reopened links and a receiver smaller than the sender never
     close_segment();
     CHECK(abandons > 5);
     CHECK(receiver.sink.done.size() > 50);
-    CHECK(receiver.reassembler.stats().refused > 0);
+    CHECK(receiver.reassembler.stats().refused == 0);
+    CHECK(receiver.reassembler.stats().rejected == 0);
     CHECK(repeated == 0);
     CHECK(receiver.sink.corrupt == 0);
     CHECK(stack.apply({LinkIntentKind::Close, kLink, {}}) == IntentResult::Accepted);
@@ -1143,7 +1109,7 @@ TEST_CASE("payloads are shared, not copied, from the source to the receiver") {
     CHECK(index == 64);
 }
 
-TEST_CASE("a failing source is reported through poll_status and frees its slot when its void marker is taken") {
+TEST_CASE("a failing source is reported through poll_status and frees its slot when its reset is taken") {
     QueueLimits q = limits();
     q.data.records_per_link = 1;
     q.data.records_per_channel = 1;
@@ -1159,7 +1125,7 @@ TEST_CASE("a failing source is reported through poll_status and frees its slot w
     CHECK(failed.source_error);
     CHECK(failed.fragments == 1);
     CHECK(stack.stats(kLink).source_errors == 1);
-    CHECK(stack.stats(kLink).voids_sent == 1);
+    CHECK(stack.stats(kLink).resets_sent == 1);
     std::array<LinkStatus, 4> statuses;
     REQUIRE(stack.poll_status(statuses) == 1);
     CHECK(statuses[0].kind == LinkStatusKind::RecordFailed);
@@ -1202,56 +1168,46 @@ TEST_CASE("a source failure is kept until the status queue has room") {
     CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
 }
 
-TEST_CASE("dropping the last fragment of a latest-only record frees it") {
-    QueueLimits q = limits();
-    q.data.records_per_link = 1;
-    q.data.records_per_channel = 1;
-    Loopback stack(q, kPeerKey);
-    open_link(stack);
-    REQUIRE(send_one(stack, latest(TrafficKind::Stream, 1, 1, kUnit)).code == SendCode::Accepted);
-    REQUIRE(stack.drop_next_fragment(kLink));
-    CHECK(stack.pump(kLink).dropped_fragments == 1);
-    CHECK(stack.stats(kLink).transport_failures == 0);
-    CHECK(send_one(stack, latest(TrafficKind::Stream, 1, 1, kUnit)).code == SendCode::Accepted);
-}
-
-TEST_CASE("a fragment the transport gives up on fails an ordered record loudly and voids what the receiver holds") {
+TEST_CASE("a source that fails after its first unit resets the receiver's partial record and is reported") {
     Loopback stack(limits(), kPeerKey);
     open_link(stack);
     Receiver receiver;
-    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, 3 * kUnit)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, failing(TrafficKind::Stream, 1)).code == SendCode::Accepted);
     pump_units(stack, receiver, 1);
-    REQUIRE(stack.drop_next_fragment(kLink));
-    CHECK(stack.pump(kLink).dropped_fragments == 1);
-    CHECK(stack.stats(kLink).transport_failures == 1);
+    CHECK(receiver.reassembler.open_records() == 1);
+    CHECK(stack.pump(kLink).source_error);
     std::array<LinkStatus, 4> statuses;
     REQUIRE(stack.poll_status(statuses) == 1);
     CHECK(statuses[0].kind == LinkStatusKind::RecordFailed);
-    CHECK(statuses[0].error == LinkError::TransportFailure);
+    CHECK(statuses[0].error == LinkError::SourceFailed);
     CHECK(statuses[0].record == 1);
     pump_all(stack, receiver);
     REQUIRE(receiver.sink.cancelled.size() == 1);
-    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Voided);
+    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Reset);
     CHECK(receiver.sink.cancelled[0].id == 1);
+    CHECK(receiver.reassembler.stats().resets == 1);
+    CHECK(receiver.reassembler.open_records() == 0);
     CHECK(receiver.sink.done.empty());
     CHECK(stack.stats(kLink).held_record_bytes == 0);
     CHECK(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
 }
 
-TEST_CASE("an ordered record whose last fragment was given up fails too") {
+TEST_CASE("a reset is resent after a lost connection until the receiver has taken it") {
     Loopback stack(limits(), kPeerKey);
     open_link(stack);
     Receiver receiver;
-    REQUIRE(send_one(stack, ordered(TrafficKind::State, 1, kUnit)).code == SendCode::Accepted);
-    REQUIRE(stack.drop_next_fragment(kLink));
-    CHECK(stack.pump(kLink).dropped_fragments == 1);
-    std::array<LinkStatus, 4> statuses;
-    REQUIRE(stack.poll_status(statuses) == 1);
-    CHECK(statuses[0].error == LinkError::TransportFailure);
+    REQUIRE(send_one(stack, failing(TrafficKind::State, 1)).code == SendCode::Accepted);
+    pump_units(stack, receiver, 1);
+    CHECK(stack.pump(kLink).source_error);
+    reconnect(stack);
+    CHECK(stack.stats(kLink).held_records[kDataLane] == 1);
     pump_all(stack, receiver);
-    CHECK(stack.stats(kLink).held_record_bytes == 0);
-    CHECK(receiver.sink.done.empty());
-    CHECK(stack.apply({LinkIntentKind::Close, kLink, {}}) == IntentResult::Accepted);
+    REQUIRE(receiver.sink.cancelled.size() == 1);
+    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Reset);
+    CHECK(receiver.reassembler.open_records() == 0);
+    std::array<LinkStatus, 4> statuses;
+    stack.poll_status(statuses);
+    CHECK(stack.stats(kLink).held_records[kDataLane] == 0);
 }
 
 TEST_CASE("latest-only keys that share a home cell in the real index are never refused") {
@@ -1389,7 +1345,7 @@ TEST_CASE("a batch of events and data together is refused whole") {
     CHECK(stack.send(kLink, data).accepted_records == 2);
 }
 
-TEST_CASE("twenty failing records are each voided and reported at a receiver sized for the sender, and later records still flow") {
+TEST_CASE("twenty failing records are each reset and reported, and later records still flow") {
     QueueLimits q = limits();
     q.data.records_per_link = 24;
     q.data.records_per_channel = 4;
@@ -1406,8 +1362,9 @@ TEST_CASE("twenty failing records are each voided and reported at a receiver siz
         for (std::size_t i = 0; i < count; ++i)
             if (statuses[i].kind == LinkStatusKind::RecordFailed && statuses[i].error == LinkError::SourceFailed) ++failures;
     CHECK(failures == 20);
+    CHECK(receiver.reassembler.stats().resets == 20);
     REQUIRE(receiver.sink.cancelled.size() == 20);
-    for (const Abort& cancelled : receiver.sink.cancelled) CHECK(cancelled.reason == AbortReason::Voided);
+    for (const Abort& cancelled : receiver.sink.cancelled) CHECK(cancelled.reason == AbortReason::Reset);
     CHECK(receiver.sink.done.empty());
     CHECK(receiver.reassembler.held_bytes() == 0);
     CHECK(stack.stats(kLink).held_records[kDataLane] == 0);
@@ -1418,28 +1375,7 @@ TEST_CASE("twenty failing records are each voided and reported at a receiver siz
     CHECK(receiver.sink.corrupt == 0);
 }
 
-TEST_CASE("a receiver smaller than the sender reports every record it cannot hold once, and the others still complete") {
-    QueueLimits q = limits();
-    q.data.records_per_link = 24;
-    q.data.records_per_channel = 4;
-    q.data.records_total = 48;
-    q.data.channels_per_kind = 24;
-    Loopback stack(q, kPeerKey);
-    open_link(stack);
-    Receiver receiver;
-    CHECK_FALSE(reassembly_covers(reassembly_limits(), q));
-    for (ChannelId channel = 1; channel <= 20; ++channel) REQUIRE(send_one(stack, ordered(TrafficKind::Stream, channel, 8 * kKiB)).code == SendCode::Accepted);
-    pump_all(stack, receiver);
-    CHECK(receiver.sink.done.size() == 16);
-    REQUIRE(receiver.sink.cancelled.size() == 4);
-    for (const Abort& cancelled : receiver.sink.cancelled) CHECK(cancelled.reason == AbortReason::NoRoom);
-    CHECK(receiver.reassembler.stats().refused == 8);
-    CHECK(receiver.reassembler.stats().repeats == 4);
-    CHECK(receiver.sink.corrupt == 0);
-    CHECK(stack.stats(kLink).held_records[kDataLane] == 0);
-}
-
-TEST_CASE("a reopened link is never mistaken for duplicates and its old partial record is reported") {
+TEST_CASE("a reopened link starts a new session, and the old session's partial record is reported") {
     Loopback stack(limits(), kPeerKey);
     open_link(stack);
     Receiver receiver;
@@ -1455,69 +1391,14 @@ TEST_CASE("a reopened link is never mistaken for duplicates and its old partial 
     REQUIRE(receiver.sink.done.size() == 4);
     CHECK(receiver.sink.done[3].id == 1);
     CHECK(receiver.reassembler.stats().epoch_resets == 1);
-    CHECK(receiver.reassembler.stats().duplicates == 0);
     REQUIRE(receiver.sink.cancelled.size() == 1);
     CHECK(receiver.sink.cancelled[0].reason == AbortReason::Epoch);
     CHECK(receiver.sink.cancelled[0].channel == 2);
     CHECK(receiver.sink.corrupt == 0);
 }
 
-TEST_CASE("a sender that is ahead of the receiver loses the record loudly, never silently") {
-    Loopback stack(limits(), kPeerKey);
-    open_link(stack);
+TEST_CASE("a restarted sender starts a new session and the old session's partial record is reported") {
     Receiver receiver;
-    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, 64 * kKiB)).code == SendCode::Accepted);
-    pump_units(stack, receiver, 3);
-    receiver.reassembler = Reassembler(reassembly_limits());
-    reconnect(stack);
-    pump_all(stack, receiver);
-    CHECK(receiver.sink.done.empty());
-    REQUIRE(receiver.sink.cancelled.size() == 1);
-    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Orphan);
-    CHECK(receiver.sink.cancelled[0].id == 1);
-    CHECK(receiver.reassembler.stats().orphans == 13);
-    CHECK(receiver.reassembler.stats().repeats == 12);
-    CHECK(stack.stats(kLink).held_record_bytes == 0);
-}
-
-TEST_CASE("a reset that reported a partial record does not report its later fragments again") {
-    Loopback stack(limits(), kPeerKey);
-    open_link(stack);
-    Receiver receiver;
-    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, 64 * kKiB)).code == SendCode::Accepted);
-    pump_units(stack, receiver, 3);
-    receiver.reassembler.reset(receiver.sink);
-    reconnect(stack);
-    pump_all(stack, receiver);
-    REQUIRE(receiver.sink.cancelled.size() == 1);
-    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Reset);
-    CHECK(receiver.reassembler.stats().orphans == 13);
-}
-
-TEST_CASE("a marker queued behind a later record of its channel changes nothing at the receiver") {
-    Loopback stack(limits(), kPeerKey);
-    open_link(stack);
-    Receiver receiver;
-    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
-    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
-    REQUIRE(stack.drop_next_fragment(kLink));
-    CHECK(stack.pump(kLink).dropped_fragments == 1);
-    std::array<LinkStatus, 4> statuses;
-    REQUIRE(stack.poll_status(statuses) == 1);
-    CHECK(statuses[0].kind == LinkStatusKind::RecordFailed);
-    CHECK(statuses[0].record == 1);
-    pump_all(stack, receiver);
-    REQUIRE(receiver.sink.done.size() == 1);
-    CHECK(receiver.sink.done[0].id == 2);
-    CHECK(receiver.sink.cancelled.empty());
-    CHECK(receiver.reassembler.stats().voids == 1);
-    CHECK(stack.stats(kLink).held_record_bytes == 0);
-}
-
-TEST_CASE("a restarted sender whose ids start again is accepted, and a late fragment of the old sender is reported once") {
-    Receiver receiver;
-    RecordFragment late;
-    LinkEpoch first_epoch = 0;
     {
         Loopback first(limits(), kPeerKey);
         open_link(first);
@@ -1526,85 +1407,73 @@ TEST_CASE("a restarted sender whose ids start again is accepted, and a late frag
         REQUIRE(receiver.sink.done.size() == 3);
         REQUIRE(send_one(first, ordered(TrafficKind::Stream, 2, 64 * kKiB)).code == SendCode::Accepted);
         pump_units(first, receiver, 2);
-        REQUIRE(send_one(first, ordered(TrafficKind::State, 3, kKiB)).code == SendCode::Accepted);
-        std::array<RecordFragment, 1> raw;
-        for (std::size_t i = 0; i < 10 && !late.id; ++i) {
-            REQUIRE(first.pump(kLink).fragments == 1);
-            REQUIRE(first.receive(kLink, raw).fragments == 1);
-            if (raw[0].channel == 3) late = raw[0];
-            else receiver.reassembler.accept(raw[0], receiver.sink);
-        }
-        REQUIRE(late.id == 5);
-        first_epoch = late.epoch;
+        CHECK(receiver.reassembler.open_records() == 1);
     }
+    const LinkEpoch first_epoch = receiver.reassembler.epoch();
     Loopback second(limits(), kPeerKey);
     open_link(second);
     REQUIRE(send_one(second, ordered(TrafficKind::State, 1, kKiB)).first_id == 1);
     pump_all(second, receiver);
     REQUIRE(receiver.sink.done.size() == 4);
     CHECK(receiver.sink.done[3].id == 1);
-    CHECK(receiver.reassembler.epoch() > first_epoch);
+    CHECK(receiver.reassembler.epoch() != first_epoch);
     CHECK(receiver.reassembler.stats().epoch_resets == 1);
-    CHECK(receiver.reassembler.stats().duplicates == 0);
-    const std::size_t reports = receiver.sink.cancelled.size();
-    receiver.reassembler.accept(late, receiver.sink);
-    receiver.reassembler.accept(late, receiver.sink);
-    CHECK(receiver.reassembler.stats().stale_epoch == 2);
-    REQUIRE(receiver.sink.cancelled.size() == reports + 1);
-    CHECK(receiver.sink.cancelled.back().reason == AbortReason::StaleEpoch);
-    CHECK(receiver.sink.cancelled.back().id == 5);
+    REQUIRE(receiver.sink.cancelled.size() == 1);
+    CHECK(receiver.sink.cancelled[0].reason == AbortReason::Epoch);
+    CHECK(receiver.sink.cancelled[0].channel == 2);
     CHECK(receiver.sink.corrupt == 0);
 }
 
-TEST_CASE("epochs never fall, repeat or reach zero while one Loopback runs, even if its clock steps back") {
-    g_clock = 9000;
-    Loopback stack(limits(), kPeerKey, test_clock);
-    open_link(stack, kLink);
-    open_link(stack, kOtherLink);
-    CHECK(stack.link_epoch(kLink) == 9000);
-    CHECK(stack.link_epoch(kOtherLink) == 9001);
-    g_clock = 10;
+TEST_CASE("every connection announces the epoch of its link opening, which a reconnect keeps and a reopened link replaces") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    std::array<RecordFragment, 1> raw;
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, 64 * kKiB)).code == SendCode::Accepted);
+    REQUIRE(stack.pump(kLink).fragments == 1);
+    const ReceiveResult before = stack.receive(kLink, raw);
+    REQUIRE(before.fragments == 1);
+    CHECK(before.epoch != 0);
+    reconnect(stack);
+    REQUIRE(stack.pump(kLink).fragments == 1);
+    const ReceiveResult after = stack.receive(kLink, raw);
+    REQUIRE(after.fragments == 1);
+    CHECK(after.epoch == before.epoch);
+    CHECK(raw[0].record_offset == kUnit);
     CHECK(stack.apply({LinkIntentKind::Abandon, kLink, {}}) == IntentResult::Accepted);
     std::array<LinkStatus, 4> statuses;
     stack.poll_status(statuses);
-    open_link(stack, kLink);
-    CHECK(stack.link_epoch(kLink) == 9002);
-    CHECK(stack.link_epoch(99) == 0);
-    g_clock = 0;
-    Loopback fresh(limits(), kPeerKey, test_clock);
-    open_link(fresh);
-    CHECK(fresh.link_epoch(kLink) == 1);
+    open_link(stack);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Stream, 1, kUnit)).code == SendCode::Accepted);
+    REQUIRE(stack.pump(kLink).fragments == 1);
+    const ReceiveResult reopened = stack.receive(kLink, raw);
+    REQUIRE(reopened.fragments == 1);
+    CHECK(reopened.epoch != 0);
+    CHECK(reopened.epoch != before.epoch);
 }
 
-TEST_CASE("a restarted sender whose clock stepped back is refused loudly until the connection start announces its epoch") {
-    Receiver receiver;
-    g_clock = 5000000;
-    {
-        Loopback first(limits(), kPeerKey, test_clock);
-        open_link(first);
-        for (std::size_t i = 0; i < 2; ++i) REQUIRE(send_one(first, ordered(TrafficKind::State, 1, kKiB)).code == SendCode::Accepted);
-        pump_all(first, receiver);
-        REQUIRE(receiver.sink.done.size() == 2);
-        CHECK(receiver.reassembler.epoch() == 5000000);
+TEST_CASE("inside a connection every record's fragments arrive in order with no gap, interleaved with other channels") {
+    Loopback stack(limits(), kPeerKey);
+    open_link(stack);
+    for (ChannelId channel = 1; channel <= 4; ++channel) REQUIRE(send_one(stack, ordered(TrafficKind::Stream, channel, 40 * kKiB)).code == SendCode::Accepted);
+    REQUIRE(send_one(stack, ordered(TrafficKind::Event, 9, 3 * kKiB)).code == SendCode::Accepted);
+    std::map<RecordId, std::uint64_t> next;
+    std::array<RecordFragment, 4> raw;
+    std::size_t fragments = 0;
+    std::size_t gaps = 0;
+    while (true) {
+        const PumpResult pumped = stack.pump(kLink);
+        const ReceiveResult received = stack.receive(kLink, raw);
+        for (std::size_t i = 0; i < received.fragments; ++i) {
+            if (raw[i].record_offset != next[raw[i].id]) ++gaps;
+            next[raw[i].id] = raw[i].record_offset + (raw[i].payload ? raw[i].payload->size() : 0);
+            raw[i] = {};
+            ++fragments;
+        }
+        if (!pumped.fragments && !received.fragments) break;
     }
-    g_clock = 1000;
-    Loopback second(limits(), kPeerKey, test_clock);
-    open_link(second);
-    CHECK(second.link_epoch(kLink) == 1000);
-    REQUIRE(send_one(second, ordered(TrafficKind::State, 1, kKiB)).first_id == 1);
-    pump_all(second, receiver);
-    CHECK(receiver.sink.done.size() == 2);
-    REQUIRE(receiver.sink.cancelled.size() == 1);
-    CHECK(receiver.sink.cancelled[0].reason == AbortReason::StaleEpoch);
-    CHECK(receiver.reassembler.epoch() == 5000000);
-    receiver.reassembler.begin_link(second.link_epoch(kLink), receiver.sink);
-    CHECK(receiver.reassembler.epoch() == 1000);
-    REQUIRE(send_one(second, ordered(TrafficKind::State, 1, kKiB)).code == SendCode::Accepted);
-    pump_all(second, receiver);
-    REQUIRE(receiver.sink.done.size() == 3);
-    CHECK(receiver.sink.done[2].id == 2);
-    CHECK(receiver.sink.cancelled.size() == 1);
-    CHECK(receiver.sink.corrupt == 0);
+    CHECK(gaps == 0);
+    CHECK(next.size() == 5);
+    CHECK(fragments == 41);
 }
 
 TEST_CASE("a link with a failed record cannot close until the failure is reported and its marker taken") {
