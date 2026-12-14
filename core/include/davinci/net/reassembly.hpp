@@ -88,6 +88,7 @@ private:
         std::vector<BufferHandle> pieces;
     };
 
+    void accept_standalone(const RecordFragment& fragment, ReassemblySink& sink);
     void clear(ReassemblySink& sink, AbortReason reason);
     void open_record(Entry& entry, const RecordFragment& fragment);
     void append(Entry& entry, const RecordFragment& fragment, ReassemblySink& sink);

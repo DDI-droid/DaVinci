@@ -121,7 +121,20 @@ void Reassembler::append(Entry& entry, const RecordFragment& fragment, Reassembl
     }
 }
 
+void Reassembler::accept_standalone(const RecordFragment& fragment, ReassemblySink& sink) {
+    const std::uint64_t bytes = fragment.payload ? fragment.payload->size() : 0;
+    if (fragment.reset || !fragment.last || fragment.record_offset != 0 || fragment.record_size != bytes) {
+        ++stats_.rejected;
+        return;
+    }
+    sink.chunk(fragment);
+    const BufferHandle piece = fragment.payload;
+    sink.completed(fragment, std::span<const BufferHandle>(&piece, piece ? 1 : 0), false);
+    ++stats_.completed;
+}
+
 void Reassembler::accept(const RecordFragment& fragment, ReassemblySink& sink) {
+    if (fragment.standalone) return accept_standalone(fragment, sink);
     Entry* entry = &events_;
     if (fragment.traffic != TrafficKind::Event) {
         if (fragment.channel_slot >= entries_.size()) {

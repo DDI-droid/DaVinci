@@ -56,6 +56,7 @@ struct RecordFragment {
     bool first = false; // The fragment starts at offset zero.
     bool last = false; // The fragment ends the record, though a receiver still checks that every byte arrived.
     bool reset = false; // The sender cancelled the record, so discard what was received of it.
+    bool standalone = false; // A whole latest-only record that arrived outside any ordered stream, so it touches no channel slot.
     std::uint32_t channel_slot = 0; // The sender's channel table slot, which a receiver keeps one entry for.
 };
 
@@ -76,7 +77,9 @@ enum class LinkError : std::uint8_t {
     UnknownLink,
     EndpointChanged,
     KeyProofFailed,
-    SourceFailed
+    SourceFailed,
+    Unreachable, // No answer from the endpoint: a blocked network, a wrong address or a peer that is down.
+    ProtocolViolation // The peer broke the wire format or its flow-control credit.
 };
 
 // Candidate carries the opaque peer key, RecordFailed names one record, Abandoned counts the cancelled ones.

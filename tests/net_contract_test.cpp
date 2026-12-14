@@ -1,0 +1,144 @@
+#include "net_test_support.hpp"
+
+#include <limits>
+
+using namespace net_test;
+
+namespace {
+
+LaneRooms open_rooms() {
+    LaneRooms rooms;
+    rooms[kDataLane] = LaneRoom{true, std::numeric_limits<std::size_t>::max()};
+    rooms[kEventLane] = LaneRoom{true, std::numeric_limits<std::size_t>::max()};
+    return rooms;
+}
+
+RecordFragment fragment_of(RecordId id, ChannelId channel, std::uint32_t slot, std::uint64_t offset, std::uint64_t amount, std::uint64_t size) {
+    RecordFragment fragment;
+    fragment.id = id;
+    fragment.traffic = TrafficKind::State;
+    fragment.channel = channel;
+    fragment.record_offset = offset;
+    fragment.record_size = size;
+    fragment.payload = PatternSource(size, channel).read_chunk(offset, static_cast<std::size_t>(amount));
+    fragment.first = offset == 0;
+    fragment.last = offset + amount == size;
+    fragment.channel_slot = slot;
+    return fragment;
+}
+
+} // namespace
+
+TEST_CASE("net contract: a held record is found by its id until it is released") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    const Admission data = sender.admit(ordered(TrafficKind::State, 1, kUnit));
+    const Admission event = sender.admit(ordered(TrafficKind::Event, 0, 64));
+    REQUIRE(data.code == SendCode::Accepted);
+    REQUIRE(event.code == SendCode::Accepted);
+    CHECK(sender.find(data.id) != kNoSlot);
+    CHECK(sender.find(event.id) != kNoSlot);
+    CHECK(sender.find(data.id + 1000) == kNoSlot);
+
+    SendUnit unit;
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    CHECK(unit.fragment.id == event.id);
+    CHECK(sender.find(unit.fragment.id) == unit.slot);
+    REQUIRE(sender.delivered(unit.slot, unit.fragment.id, 0, 64, true));
+    CHECK(sender.find(event.id) == kNoSlot);
+    CHECK(sender.find(data.id) != kNoSlot);
+
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    REQUIRE(sender.delivered(unit.slot, data.id, 0, kUnit, true));
+    CHECK(sender.find(data.id) == kNoSlot);
+    CHECK(sender.records() == 0);
+}
+
+TEST_CASE("net contract: a channel without room is skipped while the others share the rest") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    REQUIRE(sender.admit(ordered(TrafficKind::State, 1, 3 * kUnit)).code == SendCode::Accepted);
+    REQUIRE(sender.admit(ordered(TrafficKind::State, 2, 3 * kUnit)).code == SendCode::Accepted);
+    std::vector<std::uint32_t> room(sender.channel_slots(), std::numeric_limits<std::uint32_t>::max());
+
+    SendUnit unit;
+    REQUIRE(sender.pick(open_rooms(), room, unit) == PickKind::Unit);
+    const std::uint32_t first_slot = unit.fragment.channel_slot;
+    const ChannelId first_channel = unit.fragment.channel;
+    room[first_slot] = 0;
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(sender.pick(open_rooms(), room, unit) == PickKind::Unit);
+        CHECK(unit.fragment.channel != first_channel);
+        CHECK(unit.fragment.channel_slot != first_slot);
+    }
+    CHECK(sender.pick(open_rooms(), room, unit) == PickKind::Blocked);
+
+    room[first_slot] = std::numeric_limits<std::uint32_t>::max();
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(sender.pick(open_rooms(), room, unit) == PickKind::Unit);
+        CHECK(unit.fragment.channel == first_channel);
+    }
+    CHECK(sender.pick(open_rooms(), room, unit) == PickKind::Idle);
+}
+
+TEST_CASE("net contract: a channel with room for less than its unit is not picked") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    REQUIRE(sender.admit(ordered(TrafficKind::State, 1, kUnit)).code == SendCode::Accepted);
+    std::vector<std::uint32_t> room(sender.channel_slots(), static_cast<std::uint32_t>(kUnit - 1));
+    SendUnit unit;
+    CHECK(sender.pick(open_rooms(), room, unit) == PickKind::Blocked);
+    room.assign(room.size(), static_cast<std::uint32_t>(kUnit));
+    CHECK(sender.pick(open_rooms(), room, unit) == PickKind::Unit);
+}
+
+TEST_CASE("net contract: events still go first when every data channel is blocked") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    REQUIRE(sender.admit(ordered(TrafficKind::State, 1, kUnit)).code == SendCode::Accepted);
+    const Admission event = sender.admit(ordered(TrafficKind::Event, 0, 64));
+    std::vector<std::uint32_t> room(sender.channel_slots(), 0);
+    SendUnit unit;
+    REQUIRE(sender.pick(open_rooms(), room, unit) == PickKind::Unit);
+    CHECK(unit.fragment.id == event.id);
+    CHECK(sender.pick(open_rooms(), room, unit) == PickKind::Blocked);
+}
+
+TEST_CASE("net reassembly: a standalone record completes without touching the open record of its slot") {
+    Receiver receiver;
+    receiver.reassembler.accept(fragment_of(1, 7, 0, 0, kKiB, 2 * kKiB), receiver.sink);
+    REQUIRE(receiver.reassembler.open_records() == 1);
+
+    RecordFragment alone = fragment_of(2, 8, 0, 0, 100, 100);
+    alone.standalone = true;
+    alone.delivery = DeliveryRule::LatestOnly;
+    alone.key = 3;
+    receiver.reassembler.accept(alone, receiver.sink);
+    REQUIRE(receiver.sink.done.size() == 1);
+    CHECK(receiver.sink.done[0].id == 2);
+    CHECK(receiver.sink.cancelled.empty());
+    CHECK(receiver.reassembler.open_records() == 1);
+
+    receiver.reassembler.accept(fragment_of(1, 7, 0, kKiB, kKiB, 2 * kKiB), receiver.sink);
+    REQUIRE(receiver.sink.done.size() == 2);
+    CHECK(receiver.sink.done[1].id == 1);
+    CHECK(receiver.sink.corrupt == 0);
+    CHECK(receiver.reassembler.open_records() == 0);
+}
+
+TEST_CASE("net reassembly: a standalone record that is not whole is rejected") {
+    Receiver receiver;
+    RecordFragment part = fragment_of(2, 8, 0, 0, 50, 100);
+    part.standalone = true;
+    receiver.reassembler.accept(part, receiver.sink);
+    RecordFragment shifted = fragment_of(3, 8, 0, 50, 50, 100);
+    shifted.standalone = true;
+    receiver.reassembler.accept(shifted, receiver.sink);
+    CHECK(receiver.sink.done.empty());
+    CHECK(receiver.reassembler.stats().rejected == 2);
+    CHECK(receiver.reassembler.open_records() == 0);
+}

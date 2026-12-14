@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "davinci/net/key_index.hpp"
@@ -84,6 +85,7 @@ struct SchedulerStats {
     std::uint64_t latest_replacements = 0;
     std::uint64_t latest_index_probes = 0;
     std::uint64_t channel_index_probes = 0;
+    std::uint64_t id_index_probes = 0;
     std::uint64_t source_errors = 0;
     std::uint64_t event_units = 0;
     std::uint64_t data_units = 0;
@@ -100,7 +102,13 @@ public:
 
     Admission admit(const Record& record);
     // Picks among lanes with room, events first within their budget, and turns a failed record into a reset.
-    PickKind pick(const LaneRooms& rooms, SendUnit& unit);
+    PickKind pick(const LaneRooms& rooms, SendUnit& unit) { return pick(rooms, {}, unit); }
+    // Also skips a channel whose slot has less room than its next unit; an empty span means every channel has room.
+    PickKind pick(const LaneRooms& rooms, std::span<const std::uint32_t> channel_room, SendUnit& unit);
+    // The slot of a held record by its id, or kNoSlot, for the progress and resume messages of a transport.
+    std::size_t find(RecordId id);
+    std::size_t channel_records(std::size_t channel_slot) const { return channels_[channel_slot].records; }
+    std::size_t channel_slots() const { return channels_.size(); }
     // The receiving lower stack handed these bytes to its upper stack in order, which is not a transport ack.
     bool delivered(std::size_t slot, RecordId id, std::uint64_t offset, std::uint64_t bytes, bool last);
     // The receiving lower stack handed up the reset of a failed record.
@@ -161,6 +169,7 @@ private:
 
     static std::size_t kind_index(TrafficKind traffic) { return traffic == TrafficKind::State ? 0 : 1; }
 
+    std::uint64_t id_hash(RecordId id) const;
     std::size_t find_latest(const Record& record);
     void link_latest(std::size_t slot);
     void unlink_latest(std::size_t slot);
@@ -179,7 +188,7 @@ private:
     void deactivate(std::size_t channel);
     void grant(std::size_t channel);
     void advance();
-    std::size_t data_candidate();
+    std::size_t data_candidate(std::span<const std::uint32_t> channel_room);
     std::size_t chunk_of(std::size_t slot) const;
     bool read_payload(const Slot& slot, std::size_t chunk, BufferHandle& payload) const;
 
@@ -190,6 +199,7 @@ private:
     std::vector<Channel> channels_;
     KeyIndex latest_index_;
     KeyIndex channel_index_;
+    KeyIndex id_index_;
     std::array<std::size_t, kLaneCount> lane_records_{};
     std::array<std::size_t, kLaneCount> lane_bytes_{};
     std::array<std::size_t, kLaneCount> free_head_{};
@@ -197,6 +207,7 @@ private:
     std::array<std::size_t, kLaneCount> bytes_{};
     std::array<std::size_t, 2> kind_channels_{};
     std::size_t channel_free_ = kNone;
+    std::size_t active_count_ = 0;
     std::size_t active_head_ = kNone;
     std::size_t serving_ = kNone;
     std::size_t event_head_ = kNone;

@@ -108,7 +108,8 @@ SendPools::SendPools(const QueueLimits& limits) {
 
 LinkSender::LinkSender(const QueueLimits& limits, SendPools& pools)
     : limits_(limits), pools_(pools), hasher_(limits.hash_seed), slots_(limits.data.records_per_link + limits.events.records_per_link),
-      channels_(2 * limits.data.channels_per_kind), latest_index_(limits.data.records_per_link), channel_index_(2 * limits.data.channels_per_kind) {
+      channels_(2 * limits.data.channels_per_kind), latest_index_(limits.data.records_per_link), channel_index_(2 * limits.data.channels_per_kind),
+      id_index_(limits.data.records_per_link + limits.events.records_per_link) {
     const std::size_t data_records = limits.data.records_per_link;
     lane_records_ = {data_records, limits.events.records_per_link};
     lane_bytes_ = {limits.data.bytes_per_link, limits.events.bytes_per_link};
@@ -228,6 +229,7 @@ void LinkSender::release_slot(std::size_t index) {
     const std::size_t lane = slot.event ? kEventLane : kDataLane;
     if (slot.state == SlotState::Pending) remove_fifo(index);
     if (slot.latest) unlink_latest(index);
+    id_index_.erase(id_hash(slot.id), index);
     if (slot.state != SlotState::Failed) {
         order_remove(index);
         uncharge(index);
@@ -284,11 +286,20 @@ bool LinkSender::pop_failure(RecordFailure& failure) {
 }
 
 void LinkSender::grant(std::size_t index) {
-    channels_[index].deficit += std::uint64_t(channels_[index].weight) * limits_.max_send_unit_bytes;
+    const std::uint64_t quantum = std::uint64_t(channels_[index].weight) * limits_.max_send_unit_bytes;
+    channels_[index].deficit = std::min<std::uint64_t>(channels_[index].deficit + quantum, quantum + limits_.max_send_unit_bytes);
+}
+
+std::uint64_t LinkSender::id_hash(RecordId id) const { return hasher_(0xFF, id, 0); }
+
+std::size_t LinkSender::find(RecordId id) {
+    return id_index_.find(
+        id_hash(id), [&](std::size_t index) { return slots_[index].id == id && slots_[index].state != SlotState::Free; }, stats_.id_index_probes);
 }
 
 void LinkSender::activate(std::size_t index) {
     Channel& channel = channels_[index];
+    ++active_count_;
     if (active_head_ == kNone) {
         active_head_ = index;
         serving_ = index;
@@ -308,6 +319,7 @@ void LinkSender::activate(std::size_t index) {
 void LinkSender::deactivate(std::size_t index) {
     Channel& channel = channels_[index];
     channel.deficit = 0;
+    --active_count_;
     if (channel.ring_next == index) {
         active_head_ = kNone;
         serving_ = kNone;
@@ -337,10 +349,18 @@ std::size_t LinkSender::chunk_of(std::size_t index) const {
     return static_cast<std::size_t>(std::min<std::uint64_t>(slot.size - slot.sent, limits_.max_send_unit_bytes));
 }
 
-std::size_t LinkSender::data_candidate() {
+std::size_t LinkSender::data_candidate(std::span<const std::uint32_t> channel_room) {
+    std::size_t blocked_run = 0;
     while (true) {
         const Channel& channel = channels_[serving_];
-        const std::uint64_t cost = std::max(chunk_of(channel.head), limits_.min_unit_cost);
+        const std::size_t chunk = chunk_of(channel.head);
+        if (!channel_room.empty() && channel_room[serving_] < chunk) {
+            if (++blocked_run >= active_count_) return kNone;
+            advance();
+            continue;
+        }
+        blocked_run = 0;
+        const std::uint64_t cost = std::max(chunk, limits_.min_unit_cost);
         if (channel.deficit >= cost) return channel.head;
         advance();
     }
@@ -424,6 +444,7 @@ Admission LinkSender::admit(const Record& record) {
     Slot& slot = slots_[index];
     slot.record = record;
     slot.id = next_id_++;
+    id_index_.insert(id_hash(slot.id), index, stats_.id_index_probes);
     slot.size = size;
     slot.sent = 0;
     slot.delivered = 0;
@@ -460,15 +481,15 @@ bool LinkSender::read_payload(const Slot& slot, std::size_t chunk, BufferHandle&
     return payload && payload->valid() && payload->size() == chunk;
 }
 
-PickKind LinkSender::pick(const LaneRooms& rooms, SendUnit& unit) {
+PickKind LinkSender::pick(const LaneRooms& rooms, std::span<const std::uint32_t> channel_room, SendUnit& unit) {
     const bool data_waiting = active_head_ != kNone;
     const bool event_waiting = event_head_ != kNone;
     if (!data_waiting && !event_waiting) return PickKind::Idle;
 
     std::size_t data_slot = kNone;
     if (data_waiting) {
-        data_slot = data_candidate();
-        if (!rooms[kDataLane].open || chunk_of(data_slot) > rooms[kDataLane].bytes) data_slot = kNone;
+        data_slot = data_candidate(channel_room);
+        if (data_slot != kNone && (!rooms[kDataLane].open || chunk_of(data_slot) > rooms[kDataLane].bytes)) data_slot = kNone;
     }
     std::size_t event_slot = kNone;
     if (event_waiting && rooms[kEventLane].open && chunk_of(event_head_) <= rooms[kEventLane].bytes) event_slot = event_head_;
@@ -546,6 +567,7 @@ void LinkSender::link_lost(bool keep_progress) {
     event_head_ = kNone;
     event_tail_ = kNone;
     active_head_ = kNone;
+    active_count_ = 0;
     serving_ = kNone;
     events_since_data_ = 0;
     for (Channel& channel : channels_) {
