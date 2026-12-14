@@ -43,6 +43,8 @@ std::atomic<uint64_t> g_events_failed[2];
 std::atomic<uint64_t> g_bulk_bytes{0};
 std::atomic<bool> g_bulk_fin{false};
 std::atomic<bool> g_bulk_failed{false};
+std::atomic<bool> g_bulk_closed{false};
+std::atomic<bool> g_conn_dead{false};
 std::atomic<uint64_t> g_bulk_end_ns{0};
 uint64_t g_bulk_start_ns = 0;
 
@@ -128,6 +130,7 @@ QUIC_STATUS QUIC_API BulkCallback(HQUIC stream, void* context, QUIC_STREAM_EVENT
         g_bulk_failed.store(true);
         break;
     case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
+        g_bulk_closed.store(true);
         g_api->StreamClose(stream);
         delete b;
         break;
@@ -145,12 +148,15 @@ QUIC_STATUS QUIC_API ConnectionCallback(HQUIC, void*, QUIC_CONNECTION_EVENT* eve
         break;
     case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT:
         g_connection_error = "transport shutdown, status " + std::to_string(event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status);
+        g_conn_dead.store(true);
         break;
     case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER:
         g_connection_error = "peer shutdown, code " + std::to_string(event->SHUTDOWN_INITIATED_BY_PEER.ErrorCode);
+        g_conn_dead.store(true);
         break;
     case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE:
         g_connection_done = true;
+        g_conn_dead.store(true);
         break;
     default:
         break;
@@ -160,6 +166,11 @@ QUIC_STATUS QUIC_API ConnectionCallback(HQUIC, void*, QUIC_CONNECTION_EVENT* eve
 }
 
 bool StartEvent(int phase) {
+    if (g_conn_dead.load()) {
+        g_events_started[phase].fetch_add(1);
+        g_events_failed[phase].fetch_add(1);
+        return false;
+    }
     auto* e = new EventStream;
     e->phase = phase;
     PutBe64(e->request, kEventBytes);
@@ -301,7 +312,7 @@ int main(int argc, char** argv) {
     const uint64_t loaded_start = NowNs();
     const uint64_t loaded_deadline = loaded_start + uint64_t(max_bulk_seconds * 1e9);
     bool timed_out = false;
-    while (!g_bulk_fin.load() && !g_bulk_failed.load()) {
+    while (!g_bulk_fin.load() && !g_bulk_failed.load() && !g_conn_dead.load()) {
         const uint64_t now = NowNs();
         if (now >= loaded_deadline) {
             timed_out = true;
@@ -313,7 +324,7 @@ int main(int argc, char** argv) {
     }
     const uint64_t bulk_stop_ns = g_bulk_fin.load() ? g_bulk_end_ns.load() : NowNs();
     const uint64_t bulk_received = g_bulk_bytes.load();
-    if (timed_out) g_api->StreamShutdown(bulk, QUIC_STREAM_SHUTDOWN_FLAG_ABORT, 0);
+    if (timed_out && !g_bulk_closed.load() && !g_conn_dead.load()) g_api->StreamShutdown(bulk, QUIC_STREAM_SHUTDOWN_FLAG_ABORT, 0);
     SleepUntil(NowNs() + 1500000000ull);
 
     const double bulk_ms = double(bulk_stop_ns - g_bulk_start_ns) / 1e6;
@@ -326,14 +337,14 @@ int main(int argc, char** argv) {
     }
     const double added_p50 = (double(Quantile(load, 0.50)) - double(Quantile(base, 0.50))) / 1000.0;
     const double added_p99 = (double(Quantile(load, 0.99)) - double(Quantile(base, 0.99))) / 1000.0;
-    std::printf("{\"ok\":%s,\"mode\":\"perf-interleave\",", (!g_bulk_failed.load() && !base.empty() && !load.empty()) ? "true" : "false");
+    std::printf("{\"ok\":%s,\"mode\":\"perf-interleave\",", (!g_bulk_failed.load() && !g_conn_dead.load() && !base.empty() && !load.empty()) ? "true" : "false");
     PrintStats("baseline", kBaseline);
     std::printf(",");
     PrintStats("loaded", kLoaded);
     std::printf(",\"added_p50_us\":%.1f,\"added_p99_us\":%.1f,\"bulk_requested_bytes\":%llu,\"bulk_received_bytes\":%llu,"
-                "\"bulk_completed\":%s,\"bulk_ms\":%.1f,\"bulk_goodput_mbit_s\":%.2f}\n",
+                "\"bulk_completed\":%s,\"bulk_ms\":%.1f,\"bulk_goodput_mbit_s\":%.2f,\"connection_error\":\"%s\"}\n",
                 added_p50, added_p99, (unsigned long long)bulk_bytes, (unsigned long long)bulk_received,
-                g_bulk_fin.load() ? "true" : "false", bulk_ms, goodput_mbit);
+                g_bulk_fin.load() ? "true" : "false", bulk_ms, goodput_mbit, g_connection_error.c_str());
     std::fflush(stdout);
 
     g_api->ConnectionShutdown(g_connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);

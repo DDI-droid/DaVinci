@@ -238,6 +238,35 @@ def stop_server(process: subprocess.Popen[str], log_file: Any) -> None:
         log_file.close()
 
 
+def proc_cpu_ns(pid: int) -> int | None:
+    try:
+        fields = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+        ticks = int(fields[11]) + int(fields[12])
+        return ticks * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def attach_server_cpu_rates(record: dict[str, Any], workload: str) -> None:
+    cpu = record.get("server_cpu_ns")
+    if cpu is None:
+        return
+    if workload == "throughput":
+        delivered = 0.0
+        for direction in record.get("directions", []):
+            if direction.get("direction") != "download":
+                continue
+            if direction.get("bytes") is not None:
+                delivered += float(direction["bytes"])
+            else:
+                delivered += float(direction.get("kilobits_per_second", 0.0)) * 1000.0 / 8.0 * THROUGHPUT_SECONDS
+        record["delivered_bytes"] = delivered
+        if delivered > 0:
+            record["server_cpu_ns_per_kib"] = cpu / (delivered / 1024.0)
+    elif record.get("requests_per_second"):
+        record["server_cpu_ns_per_request"] = cpu / (float(record["requests_per_second"]) * LATENCY_SECONDS)
+
+
 def attach_process_metrics(
     record: dict[str, Any], child_cpu_before: int, counters_before: tuple[int, int], include_cpu: bool = True
 ) -> None:
@@ -542,6 +571,7 @@ def run_interleave_trial(
             check=False, timeout=max_bulk + 90,
         )
         (il_dir / f"{label}.log").write_text("$ " + " ".join(client_command) + "\n" + completed.stdout, encoding="utf-8")
+        record["server_cpu_ns"] = proc_cpu_ns(server.pid)
         metrics = None
         for line in reversed(completed.stdout.splitlines()):
             try:
@@ -966,7 +996,9 @@ def main() -> int:
                             results_file.write(json.dumps({"scenario": scenario, "implementation": implementation, "workload": workload, "error": message}) + "\n")
                             results_file.flush()
                             continue
+                        record["server_cpu_ns"] = proc_cpu_ns(server.pid)
                         stop_server(server, server_file)
+                        attach_server_cpu_rates(record, workload)
                         attach_process_metrics(
                             record, child_cpu_before, packets_before, include_cpu=(workload == "throughput")
                         )

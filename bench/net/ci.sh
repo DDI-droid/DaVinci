@@ -119,7 +119,7 @@ build_ngtcp2() {
         "$ROOT/bench/net/ngtcp2_perf_server.c" \
         "$WORK/ngtcp2-build/crypto/boringssl/libngtcp2_crypto_boringssl.a" \
         "$WORK/ngtcp2-build/lib/libngtcp2.a" \
-        "$BORINGSSL_SSL" "$BORINGSSL_CRYPTO" -pthread -ldl \
+        "$BORINGSSL_SSL" "$BORINGSSL_CRYPTO" -pthread -ldl -lstdc++ \
         -o "$WORK/ngtcp2_perf_server"
     printf 'ngtcp2_sha=%s\n' "$(git -C "$WORK/ngtcp2" rev-parse HEAD)" >> "$WORK/versions.txt"
     RUN_ARGS+=(--ngtcp2 "$WORK/ngtcp2_perf_server")

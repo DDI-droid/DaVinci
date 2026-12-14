@@ -319,7 +319,14 @@ fn handle_packet(
     let (dcid, client_scid, packet_type, version) = {
         let header = match quiche::Header::from_slice(packet, quiche::MAX_CONN_ID_LEN) {
             Ok(header) => header,
-            Err(_) => return Ok(()),
+            Err(error) => {
+                debug_line(&format!(
+                    "header parse failed: {error:?}, {} bytes from {peer}, first bytes {:02x?}",
+                    packet.len(),
+                    &packet[..packet.len().min(12)]
+                ));
+                return Ok(());
+            }
         };
 
         (

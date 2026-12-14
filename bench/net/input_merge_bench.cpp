@@ -26,7 +26,7 @@ constexpr uint32_t kTickHz = 240;
 constexpr uint32_t kTicksPerFlush = 4;
 constexpr size_t kLanes = 4;
 constexpr size_t kMaxRecordsPerLaneFrame = 10;
-constexpr uint64_t kMaxOutstandingBytes = 4096;
+constexpr uint64_t kMinOutstandingBytes = 4096;
 constexpr uint32_t kMagic = 0x44564946u;
 constexpr size_t kHeaderBytes = 16;
 constexpr uint64_t kDrainTimeoutNs = 120ull * 1000000000ull;
@@ -272,6 +272,7 @@ bool g_connection_done = false;
 bool g_result_ready = false;
 std::vector<uint8_t> g_reply;
 std::atomic<uint64_t> g_outstanding{0};
+std::atomic<uint64_t> g_ideal{kMinOutstandingBytes};
 
 struct SendContext {
     std::vector<uint8_t> bytes;
@@ -288,6 +289,9 @@ QUIC_STATUS QUIC_API ClientStreamCallback(HQUIC stream, void*, QUIC_STREAM_EVENT
         }
         break;
     }
+    case QUIC_STREAM_EVENT_IDEAL_SEND_BUFFER_SIZE:
+        g_ideal.store(event->IDEAL_SEND_BUFFER_SIZE.ByteCount);
+        break;
     case QUIC_STREAM_EVENT_RECEIVE: {
         std::lock_guard<std::mutex> lock(g_mutex);
         for (uint32_t i = 0; i < event->RECEIVE.BufferCount; ++i) {
@@ -385,7 +389,7 @@ bool Flush(HQUIC stream, std::vector<Lane>& lanes, bool merge, ClientStats& stat
     bool pending = false;
     for (Lane& lane : lanes) pending = pending || !lane.stream.after(lane.cursor).empty();
     if (!pending) return false;
-    if (g_outstanding.load() > kMaxOutstandingBytes) {
+    if (g_outstanding.load() > std::max(g_ideal.load(), kMinOutstandingBytes)) {
         ++stats.skipped_flushes;
         return true;
     }
