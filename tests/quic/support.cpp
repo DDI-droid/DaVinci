@@ -1,5 +1,8 @@
 #include "support.hpp"
 
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -272,8 +275,69 @@ Pair::Pair(std::function<void(QuicConfig&)> tweak_server, std::function<void(Qui
     client_side = std::make_unique<Side>(*client, kLink);
 }
 
+UdpRelay::UdpRelay(const std::string& target) {
+    const std::size_t colon = target.rfind(':');
+    target_.sin_family = AF_INET;
+    ::inet_pton(AF_INET, target.substr(0, colon).c_str(), &target_.sin_addr);
+    target_.sin_port = htons(static_cast<std::uint16_t>(std::stoi(target.substr(colon + 1))));
+    front_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+    back_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    ::inet_pton(AF_INET, "127.0.0.1", &local.sin_addr);
+    REQUIRE(::bind(front_, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0);
+    REQUIRE(::bind(back_, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0);
+    socklen_t length = sizeof(local);
+    ::getsockname(front_, reinterpret_cast<sockaddr*>(&local), &length);
+    address_ = "127.0.0.1:" + std::to_string(ntohs(local.sin_port));
+    thread_ = std::thread([this] { run(); });
+}
+
+UdpRelay::~UdpRelay() {
+    stop_.store(true);
+    if (thread_.joinable()) thread_.join();
+    ::close(front_);
+    ::close(back_);
+}
+
+void UdpRelay::drop_next_from_client(std::size_t at_least, std::size_t at_most) {
+    at_least_.store(at_least);
+    at_most_.store(at_most);
+    armed_.store(true);
+}
+
+void UdpRelay::run() {
+    std::array<std::uint8_t, 65536> buffer;
+    sockaddr_in client{};
+    bool client_known = false;
+    pollfd fds[2] = {{front_, POLLIN, 0}, {back_, POLLIN, 0}};
+    while (!stop_.load()) {
+        if (::poll(fds, 2, 20) <= 0) continue;
+        if (fds[0].revents & POLLIN) {
+            sockaddr_in from{};
+            socklen_t length = sizeof(from);
+            const ssize_t size = ::recvfrom(front_, buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &length);
+            if (size > 0) {
+                client = from;
+                client_known = true;
+                const std::size_t bytes = static_cast<std::size_t>(size);
+                if (armed_.load() && bytes >= at_least_.load() && bytes <= at_most_.load()) {
+                    armed_.store(false);
+                    ++dropped_;
+                } else {
+                    ::sendto(back_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_));
+                }
+            }
+        }
+        if (fds[1].revents & POLLIN) {
+            const ssize_t size = ::recv(back_, buffer.data(), buffer.size(), 0);
+            if (size > 0 && client_known) ::sendto(front_, buffer.data(), static_cast<std::size_t>(size), 0, reinterpret_cast<const sockaddr*>(&client), sizeof(client));
+        }
+    }
+}
+
 void Pair::connect() {
-    const std::vector<std::byte> endpoint = bytes_of(address_of(*server));
+    const std::vector<std::byte> endpoint = bytes_of(dial_address.empty() ? address_of(*server) : dial_address);
     REQUIRE(client->apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
     REQUIRE(wait([&] { return client_side->ups >= 1 && server_side->ups >= 1; }, 15000));
 }

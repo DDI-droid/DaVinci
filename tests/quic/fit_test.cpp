@@ -523,3 +523,130 @@ TEST_CASE("quic fit: cubic is selectable and carries the same traffic") {
     CHECK(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, kWaitMs));
     CHECK(pair.server_side->sink.corrupt == 0);
 }
+
+TEST_CASE("quic fit: events and another channel pass a channel that has no peer credit") {
+    Pair pair;
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    Sink& sink = pair.server_side->sink;
+    SendResult stuck;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 64 * kMiB), &stuck));
+    const auto level = [&] { return pair.server->link_stats(back)->inbound_bytes; };
+    std::uint64_t stalled_level = 0;
+    std::uint64_t changed_at = now_ns();
+    REQUIRE(wait_until(
+        [&] {
+            pair.client_side->pump();
+            const std::uint64_t now_level = level();
+            if (now_level != stalled_level) {
+                stalled_level = now_level;
+                changed_at = now_ns();
+            }
+            return stalled_level > 0 && now_ns() - changed_at > 700000000ull;
+        },
+        30000));
+
+    std::vector<Record> events;
+    for (int i = 0; i < 5; ++i) events.push_back(event_record(1));
+    REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(events)).accepted_records == 5);
+    SendResult second;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 128 * kKiB), &second));
+    const bool passed = wait_until(
+        [&] {
+            pair.client_side->pump();
+            return level() >= stalled_level + 128 * kKiB;
+        },
+        8000);
+    std::printf("FIT stalled [%s] bytes_held_while_stalled=%llu passed_the_stalled_channel=%d\n", profile().tag.c_str(), static_cast<unsigned long long>(stalled_level),
+                int(passed));
+    CHECK(passed);
+
+    CHECK(pair.wait([&] { return sink.done.count(stuck.first_id) != 0 && sink.done.count(second.first_id) != 0 && sink.event_delay_us.size() >= 5; }, kWaitMs));
+    CHECK(sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: a slow reader on six channels is held back and the connection stays up") {
+    Pair pair;
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    Sink& sink = pair.server_side->sink;
+    std::vector<SendResult> sent(6);
+    for (int i = 0; i < 6; ++i) REQUIRE(send_one(*pair.client, Pair::kLink, data_record(ChannelId(i + 1), 1, 16 * kMiB), &sent[i]));
+    const std::uint64_t until = now_ns() + 3000000000ull;
+    std::uint64_t peak = 0;
+    while (now_ns() < until) {
+        pair.client_side->pump();
+        peak = std::max(peak, pair.server->link_stats(back)->inbound_bytes);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const auto held = pair.server->link_stats(back);
+    std::printf("FIT slow_reader [%s] peak_held_mib=%.1f ring_mib=%.1f server_connections=%llu\n", profile().tag.c_str(), double(peak) / 1048576.0,
+                double(limits().data.chunk_bytes_per_link) / 1048576.0, static_cast<unsigned long long>(held->connections));
+    CHECK(held->connections == 1);
+    CHECK(peak <= limits().data.chunk_bytes_per_link);
+    CHECK(pair.wait(
+        [&] {
+            for (const SendResult& result : sent)
+                if (sink.done.count(result.first_id) == 0) return false;
+            return true;
+        },
+        kWaitMs));
+    CHECK(pair.server_side->errors == 0);
+    CHECK(pair.client_side->errors == 0);
+    CHECK(pair.client->link_stats(Pair::kLink)->connections == 1);
+    CHECK(sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: the newest value of a latest-only key survives a lost datagram") {
+    Pair pair;
+    UdpRelay relay(address_of(*pair.server));
+    pair.dial_address = relay.address();
+    pair.connect();
+    pair.wait([] { return false; }, 300);
+    relay.drop_next_from_client(150, 600);
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(3, 9, 200), &sent));
+    Sink& sink = pair.server_side->sink;
+    const bool arrived = pair.wait([&] { return sink.standalone >= 1; }, 10000);
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    std::printf("FIT lost_datagram [%s] dropped=%d lost_by_transport=%llu arrived=%d\n", profile().tag.c_str(), relay.dropped(),
+                static_cast<unsigned long long>(stats->datagrams_lost), int(arrived));
+    CHECK(relay.dropped() == 1);
+    CHECK(stats->datagrams_lost >= 1);
+    CHECK(arrived);
+    CHECK(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->held_records == 0; }, 5000));
+    CHECK(sink.standalone == 1);
+}
+
+TEST_CASE("quic fit: a latest-only value that arrived is not lost when the connection ends before it was read") {
+    Pair pair;
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    Sink& sink = pair.server_side->sink;
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(3, 9, 300), &sent));
+    REQUIRE(wait_until(
+        [&] {
+            pair.client_side->pump();
+            return pair.server->link_stats(back)->inbound_bytes > 0;
+        },
+        5000));
+    wait_until(
+        [&] {
+            pair.client_side->pump();
+            return false;
+        },
+        300);
+    REQUIRE(pair.server->break_connection(back));
+    REQUIRE(wait_until(
+        [&] {
+            pair.client_side->pump();
+            return pair.client->link_stats(Pair::kLink)->connections >= 2 && pair.server->link_stats(back)->connections >= 2;
+        },
+        20000));
+    const bool arrived = pair.wait([&] { return sink.standalone >= 1; }, 8000);
+    pair.wait([] { return false; }, 500);
+    std::printf("FIT datagram_across_connections [%s] arrived=%d delivered_times=%llu\n", profile().tag.c_str(), int(arrived), static_cast<unsigned long long>(sink.standalone));
+    CHECK(arrived);
+    CHECK(sink.standalone == 1);
+}
