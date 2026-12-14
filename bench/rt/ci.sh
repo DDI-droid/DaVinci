@@ -78,6 +78,18 @@ EOF
     printf 'picotls_sha=%s\n' "$(git -C "$WORK/picoquic-build/_deps/picotls-src" rev-parse HEAD)" >> "$WORK/versions.txt"
 }
 
+build_fit() {
+    git fetch --depth 1 origin main
+    mkdir -p "$WORK/main-net"
+    git archive FETCH_HEAD core/include/davinci/base.hpp core/include/davinci/net core/src/net | tar -x -C "$WORK/main-net"
+    printf 'main_sha=%s\n' "$(git rev-parse FETCH_HEAD)" >> "$WORK/versions.txt"
+    g++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra \
+        -I"$WORK/msquic/src/inc" -I"$WORK/main-net/core/include" \
+        "$ROOT/bench/rt/fit_msquic.cpp" "$WORK/main-net/core/src/net/scheduler.cpp" "$WORK/main-net/core/src/net/reassembly.cpp" \
+        "$MSQUIC_LIB" -Wl,-rpath,"$(dirname "$MSQUIC_LIB")" -pthread -ldl \
+        -o "$WORK/fit_msquic"
+}
+
 build_picoquic_select() {
     cmake -S "$WORK/picoquic" -B "$WORK/picoquic-build-select" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-DPICOQUIC_USES_SELECT \
@@ -136,6 +148,14 @@ if [[ "$LIB" == diag ]]; then
                 --app-extra "--socket-buffer 8388608" || true
         done
     done
+    exit 0
+fi
+
+if [[ "${R11_MODE:-smoke}" == fit ]]; then
+    if [[ "$LIB" != msquic ]]; then exit 0; fi
+    build_fit
+    mkdir -p "$WORK/results"
+    python3 "$ROOT/bench/rt/rt_fit.py" --binary "$WORK/fit_msquic" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results" | tee "$WORK/results/fit-all.log" || true
     exit 0
 fi
 
