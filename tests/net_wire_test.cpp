@@ -232,6 +232,32 @@ TEST_CASE("wire: an oversized control count is refused before anything is alloca
     CHECK_FALSE(reader.parse(collected));
 }
 
+TEST_CASE("wire: a control stream that leaves more than its limit unparsed is refused") {
+    ControlReader reader(64);
+    std::vector<std::byte> bytes;
+    bytes.push_back(static_cast<std::byte>(ControlKind::Progress));
+    bytes.push_back(std::byte{50});
+    CHECK(reader.feed(bytes.data(), bytes.size()));
+    Collected collected;
+    CHECK(reader.parse(collected));
+    const std::vector<std::byte> filler(63, std::byte{0});
+    CHECK_FALSE(reader.feed(filler.data(), filler.size()));
+    CHECK(reader.feed(filler.data(), 62));
+}
+
+TEST_CASE("wire: progress ids that wrap are read back without signed overflow") {
+    std::vector<std::byte> bytes;
+    const std::array<ProgressEntry, 3> entries{ProgressEntry{~std::uint64_t(0) - 2, 5, true, false}, ProgressEntry{3, 7, true, false},
+                                               ProgressEntry{~std::uint64_t(0), 9, false, false}};
+    append_progress(bytes, entries);
+    ControlReader reader;
+    REQUIRE(reader.feed(bytes.data(), bytes.size()));
+    Collected collected;
+    REQUIRE(reader.parse(collected));
+    REQUIRE(collected.progress_entries.size() == entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) CHECK(collected.progress_entries[i].id == entries[i].id);
+}
+
 TEST_CASE("datagram guard: a record is applied once, and only if it is newer") {
     DatagramGuard guard(64);
     CHECK(guard.accept(TrafficKind::State, 1, 5, 10));

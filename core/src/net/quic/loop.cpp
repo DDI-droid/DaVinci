@@ -141,7 +141,7 @@ void QuicStack::Impl::start() {
         picoquic_tp_t parameters;
         std::memcpy(&parameters, defaults, sizeof(parameters));
         parameters.initial_max_data = config.connection_window_bytes;
-        parameters.initial_max_stream_data_uni = std::min(window_for(true), window_for(false));
+        parameters.initial_max_stream_data_uni = initial_window();
         parameters.initial_max_streams_uni = sender_channel_slots(config.limits) + 8;
         parameters.initial_max_streams_bidi = 0;
         parameters.max_idle_timeout = config.idle_timeout_ms;
@@ -192,6 +192,7 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
         const Link& link = *entry.second;
         if (!link.inbound && link.cnx == nullptr && link.phase == Phase::Idle && !link.close_requested)
             delay = std::min<std::int64_t>(delay, link.dial_at_us > now_us ? static_cast<std::int64_t>(link.dial_at_us - now_us) : 0);
+        if (link.recheck_us > now_us) delay = std::min<std::int64_t>(delay, static_cast<std::int64_t>(link.recheck_us - now_us));
     }
     if (!retired.empty()) delay = std::min<std::int64_t>(delay, 20000);
     return std::max<std::int64_t>(delay, 0);

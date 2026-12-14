@@ -253,6 +253,11 @@ void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
         if (!link.inbound && link.phase == Phase::Idle && !link.close_requested && now_us >= link.dial_at_us) start_dial(link, now_us);
         return;
     }
+    if (link.violation_pending) {
+        link.violation_pending = false;
+        violation(link, link.violation_text.c_str());
+        return;
+    }
     if (link.break_request) {
         link.break_request = false;
         picoquic_close(link.cnx, 77);

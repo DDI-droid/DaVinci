@@ -111,12 +111,22 @@ public:
 // Collects the bytes of one control stream and hands over each complete message.
 class ControlReader {
 public:
-    void feed(const std::byte* bytes, std::size_t size) { buffer_.insert(buffer_.end(), bytes, bytes + size); }
+    static constexpr std::size_t kDefaultLimit = std::size_t(1) << 20;
+
+    explicit ControlReader(std::size_t limit = kDefaultLimit) : limit_(limit) {}
+
+    // False when the peer left more than the limit unparsed, after which the stream must be dropped.
+    bool feed(const std::byte* bytes, std::size_t size) {
+        if (size > limit_ || buffered() > limit_ - size) return false;
+        buffer_.insert(buffer_.end(), bytes, bytes + size);
+        return true;
+    }
     // False when the stream held bytes that are not a message, after which the stream must be dropped.
     bool parse(ControlHandler& handler);
     std::size_t buffered() const { return buffer_.size() - position_; }
 
 private:
+    std::size_t limit_;
     std::vector<std::byte> buffer_;
     std::size_t position_ = 0;
 };

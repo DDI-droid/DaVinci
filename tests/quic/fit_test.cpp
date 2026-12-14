@@ -650,3 +650,28 @@ TEST_CASE("quic fit: a latest-only value that arrived is not lost when the conne
     CHECK(arrived);
     CHECK(sink.standalone == 1);
 }
+
+TEST_CASE("quic fit: latest-only values the receiver has no room for are refused and arrive once it reads") {
+    Pair pair([](QuicConfig& config) { config.limits.data.chunk_bytes_per_link = 128 * kKiB; });
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    Sink& sink = pair.server_side->sink;
+    std::vector<Record> values;
+    for (RecordKey key = 1; key <= 64; ++key) values.push_back(latest_record(3, key, 1000));
+    REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(values)).accepted_records == 64);
+    REQUIRE(wait_until(
+        [&] {
+            pair.client_side->pump();
+            return pair.server->link_stats(back)->datagrams_refused > 0;
+        },
+        5000));
+    const auto held = pair.server->link_stats(back);
+    CHECK(held->inbound_bytes <= 128 * kKiB / 4 + 64 * 1128);
+    const bool all = pair.wait([&] { return sink.last_standalone.size() == 64; }, 20000);
+    std::printf("FIT datagram_refusal [%s] refused=%llu requeued=%llu keys_delivered=%zu\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(pair.server->link_stats(back)->datagrams_refused),
+                static_cast<unsigned long long>(pair.client->link_stats(Pair::kLink)->datagrams_requeued), sink.last_standalone.size());
+    CHECK(all);
+    CHECK(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->held_records == 0; }, 10000));
+    CHECK(sink.standalone_regressions == 0);
+}

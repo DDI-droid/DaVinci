@@ -35,7 +35,7 @@ struct QuicStack::Impl {
     using Lock = std::lock_guard<std::recursive_mutex>;
 
     enum class Phase : std::uint8_t { Idle, Dialing, Connected, Failed };
-    enum class RxStage : std::uint8_t { Preface, Frames, Control, Dead };
+    enum class RxStage : std::uint8_t { Preface, Frames, Control };
 
     // One unit staged for a stream: its framing bytes, then a view of the payload that is copied once, into the packet.
     struct TxUnit {
@@ -63,67 +63,62 @@ struct QuicStack::Impl {
         bool open_record = false; // The last frame left its record unfinished, so the next may continue it.
         RecordId last_id = 0;
         std::uint64_t next_offset = 0;
+        std::uint64_t served_at_us = 0; // When picoquic last took bytes from this stream, or when it first had some.
+        bool stalled = false; // Staged bytes that picoquic has not taken for a while, as when the peer has given no credit.
     };
 
     struct DatagramUnit {
         std::array<std::byte, wire::kMaxDatagramHeader> head{};
         std::uint8_t head_size = 0;
+        RecordId id = 0;
         BufferHandle payload;
         std::size_t size() const { return head_size + (payload ? payload->size() : 0); }
     };
 
+    // A latest-only record sent as a datagram, kept under watch until the receiver reports it handed up.
+    struct DatagramWatch {
+        std::uint64_t deadline_us = 0;
+        std::uint32_t attempts = 0;
+    };
+
+    // Bytes that came off the wire, kept in the slab they were copied into until the upper stack asks for them.
+    struct RxChunk {
+        std::shared_ptr<std::vector<std::byte>> slab;
+        std::size_t offset = 0;
+        std::size_t length = 0;
+    };
+
+    // One stream of the peer: its preface is read at once, its frames only when the upper stack reads, so what a stream holds is exactly the credit it was given.
     struct RxStream {
+        explicit RxStream(std::size_t control_limit) : control(control_limit) {}
+
         std::uint64_t id = kNoStream;
         RxStage stage = RxStage::Preface;
         wire::Preface preface;
-        std::vector<std::byte> carry;
+        std::vector<std::byte> carry; // The preface so far, then a frame header cut by the end of the bytes.
         wire::ControlReader control;
+        std::deque<RxChunk> queue;
+        std::uint64_t queued = 0;
         bool in_payload = false;
         wire::FrameHeader frame;
         std::uint64_t payload_left = 0;
-        std::uint64_t overhead = 0; // Wire bytes of framing not yet charged to a fragment.
         bool context_open = false;
         wire::FrameHeader context;
         std::uint64_t next_offset = 0;
-        std::shared_ptr<std::vector<std::byte>> slab;
-        const std::uint8_t* slab_base = nullptr;
-        std::size_t slab_size = 0;
+        bool reset_pending = false; // The peer reset the stream; the reset is handed up once what came before it has been.
+        std::uint64_t reset_code = 0;
         std::uint64_t received = 0;
         std::uint64_t consumed = 0;
         std::uint64_t granted = 0;
-        bool needs_app_flow = true;
+        std::uint64_t active_us = 0;
+        bool ready = false; // On the link's list of streams the upper stack can read.
+        bool dead = false; // Reset and fully handed up, to be erased.
     };
 
-    struct Inbound {
+    // A latest-only record that arrived whole, held until the upper stack reads it.
+    struct HeldDatagram {
         RecordFragment fragment;
-        std::uint64_t stream = kNoStream;
         std::uint64_t charge = 0;
-        std::uint64_t wire_bytes = 0;
-    };
-
-    // Fragments parsed off the wire and not yet taken by the upper stack, bounded in bytes.
-    struct InboundRing {
-        std::deque<Inbound> items;
-        std::uint64_t charged = 0;
-        std::uint64_t limit = 0;
-
-        std::size_t count() const { return items.size(); }
-        bool push(Inbound item) {
-            if (charged + item.charge > limit) return false;
-            charged += item.charge;
-            items.push_back(std::move(item));
-            return true;
-        }
-        Inbound pop() {
-            Inbound item = std::move(items.front());
-            items.pop_front();
-            charged -= item.charge;
-            return item;
-        }
-        void clear() {
-            items.clear();
-            charged = 0;
-        }
     };
 
     // What the receiving upper stack took of the peer's records, kept across the connections of one session.
@@ -193,19 +188,30 @@ struct QuicStack::Impl {
         std::uint64_t pending_data_bytes = 0;
         std::uint64_t blocked_bytes = 0;
         std::size_t packet_capacity = 1100;
+        std::uint64_t reassess_at_us = 0;
+        std::uint64_t recheck_us = 0; // When to look again at data held back by bytes picoquic has not taken, if nothing else wakes the loop first.
+        std::unordered_map<RecordId, DatagramWatch> datagram_watch;
+        std::uint64_t watch_swept_us = 0;
         InflightCap cap;
         bool has_event_staged = false;
         bool datagram_ok = false;
 
         LinkEpoch peer_epoch = 0;
         std::unordered_map<std::uint64_t, std::unique_ptr<RxStream>> rx_streams;
-        std::array<InboundRing, kLaneCount> inbound_rings;
+        std::uint64_t event_rx = kNoStream; // The peer's events stream, once it has opened one.
+        std::deque<std::uint64_t> ready_streams; // Channel streams holding bytes, in the order the upper stack reads them.
+        std::vector<std::uint32_t> slot_streams; // Live streams of the peer for each channel slot: more than one while a reset stream is being handed up.
+        std::deque<HeldDatagram> datagram_ring;
+        std::uint64_t datagram_bytes = 0;
+        bool datagram_turn = false;
         std::size_t events_received = 0;
         std::vector<RxSlot> rx_slots;
         RxSlot rx_events;
         std::vector<wire::ProgressEntry> progress_out;
         DatagramGuard guard;
         bool credit_dirty = false;
+        bool violation_pending = false;
+        std::string violation_text;
         QuicLinkStats stats;
     };
 
@@ -285,7 +291,9 @@ struct QuicStack::Impl {
     // Transmit planning, in transmit.cpp.
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
-    void stage_until(Link& link, std::uint64_t wanted);
+    void stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us);
+    void reassess_stalled(Link& link, std::uint64_t now_us);
+    void sweep_datagram_watch(Link& link, std::uint64_t now_us);
     void stage(Link& link, SendUnit& unit);
     void stage_datagram(Link& link, const RecordFragment& fragment);
     bool reset_by_stream(Link& link, const RecordFragment& fragment);
@@ -301,18 +309,25 @@ struct QuicStack::Impl {
     void on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length);
     void on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id);
     void on_datagram(Link& link, const std::uint8_t* bytes, std::size_t length);
-    bool consume(Link& link, RxStream& stream, const std::uint8_t* data, std::size_t length);
+    bool read_preface(Link& link, RxStream& stream, const std::uint8_t*& data, std::size_t& length);
+    bool pull(Link& link, RxStream& stream, std::span<RecordFragment> into, std::size_t& produced, std::size_t limit);
     bool handle_header(Link& link, RxStream& stream);
-    bool emit_piece(Link& link, RxStream& stream, const std::uint8_t* data, std::size_t length, bool frame_done);
+    void drop_front(RxStream& stream, std::size_t bytes);
+    void make_ready(Link& link, RxStream& stream);
+    bool has_older_stream(const Link& link, const RxStream& stream) const;
+    void rearm_slot(Link& link, std::uint32_t slot);
     bool adopt_epoch(Link& link, LinkEpoch epoch);
     void violation(Link& link, const char* what);
+    void request_violation(Link& link, const char* what);
     void reset_receive_state(Link& link);
     void track_handed_up(Link& link, const RecordFragment& fragment, std::size_t bytes);
     void send_control(Link& link);
     void grant_credit(Link& link);
     void apply_resume(Link& link, const wire::Resume& resume);
     void on_hello(Link& link, const wire::Hello& hello);
-    std::uint64_t window_for(bool event) const;
+    bool has_unread(const Link& link) const;
+    std::uint64_t initial_window() const;
+    std::uint64_t held_bytes(const Link& link) const;
 
     static int on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std::uint8_t* bytes, std::size_t length, picoquic_call_back_event_t event,
                         void* callback_context, void* stream_context);

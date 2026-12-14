@@ -116,6 +116,8 @@ public:
     PickKind pick(const LaneRooms& rooms, std::span<const std::uint32_t> channel_room, SendUnit& unit);
     // The slot of a held record by its id, or kNoSlot, for the progress and resume messages of a transport.
     std::size_t find(RecordId id);
+    bool events_waiting() const { return event_head_ != kNone; }
+    bool data_waiting() const { return active_head_ != kNone; }
     std::size_t channel_records(std::size_t channel_slot) const { return channels_[channel_slot].records; }
     std::size_t channel_slots() const { return channels_.size(); }
     // The receiving lower stack handed these bytes to its upper stack in order, which is not a transport ack.
@@ -124,6 +126,8 @@ public:
     bool marker_delivered(std::size_t slot, RecordId id);
     // The receiver handed up more of a record, which is the next bytes after what it handed up before, or its reset by id.
     bool progress(RecordId id, std::uint64_t bytes, bool last, bool marker);
+    // A record that was sent but not handed up goes back to the queue from its handed-up offset, as when a transport reports its packet lost.
+    bool requeue(RecordId id);
     // The connection dropped: records resume at the offset handed up, or at zero when none was.
     void link_lost(bool keep_progress);
     // A new connection with the receiver's own account: sets every record's handed-up offset, finishes what it took, then resumes the rest.

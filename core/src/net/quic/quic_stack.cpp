@@ -71,8 +71,7 @@ QuicStack::Impl::Link::Link(Impl& stack, LinkId link_id, bool from_peer)
     } while (epoch == 0);
     channel_room.assign(sender->channel_slots(), stack.room_cap);
     rx_slots.resize(sender_channel_slots(stack.config.limits));
-    inbound_rings[kEventLane].limit = stack.config.limits.events.chunk_bytes_per_link;
-    inbound_rings[kDataLane].limit = stack.config.limits.data.chunk_bytes_per_link;
+    slot_streams.assign(rx_slots.size(), 0);
     backoff_ms = stack.config.reconnect_min_ms;
     InflightCap::Settings cap_settings;
     cap_settings.factor = stack.config.inflight_cap_factor;
@@ -143,7 +142,7 @@ IntentResult QuicStack::Impl::apply(const LinkIntent& intent) {
         const auto found = links.find(intent.link);
         if (found == links.end()) return report_error(intent.link, LinkError::UnknownLink);
         Link& link = *found->second;
-        if (link.sender->records() || link.inbound_rings[kEventLane].count() || link.inbound_rings[kDataLane].count()) return IntentResult::Backpressured;
+        if (link.sender->records() || has_unread(link)) return IntentResult::Backpressured;
         if (link.up) {
             LinkStatus down;
             down.kind = LinkStatusKind::Down;
@@ -158,7 +157,9 @@ IntentResult QuicStack::Impl::apply(const LinkIntent& intent) {
         if (found == links.end()) return report_error(intent.link, LinkError::UnknownLink);
         Link& link = *found->second;
         const std::size_t cancelled = link.sender->cancel_all();
-        for (auto& ring : link.inbound_rings) ring.clear();
+        reset_receive_state(link);
+        link.datagram_ring.clear();
+        link.datagram_bytes = 0;
         if (link.up) {
             LinkStatus down;
             down.kind = LinkStatusKind::Down;
@@ -267,32 +268,75 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
     const auto found = links.find(id);
     if (found == links.end()) return {ReceiveCode::UnknownLink, 0, 0};
     Link& link = *found->second;
-    InboundRing& events = link.inbound_rings[kEventLane];
-    InboundRing& data = link.inbound_rings[kDataLane];
-    if (!events.count() && !data.count()) return {link.up ? ReceiveCode::Empty : ReceiveCode::LinkDown, 0, 0};
+    if (!has_unread(link)) return {link.up ? ReceiveCode::Empty : ReceiveCode::LinkDown, 0, 0};
     if (into.empty()) return {ReceiveCode::BufferTooSmall, 0, 0};
     ReceiveResult result;
-    bool credit = false;
-    while (result.fragments < into.size() && (events.count() || data.count())) {
-        const bool events_turn = events.count() && (link.events_received < config.limits.max_events_per_round || !data.count());
-        Inbound item = (events_turn ? events : data).pop();
-        const std::size_t bytes = item.fragment.payload ? item.fragment.payload->size() : 0;
-        track_handed_up(link, item.fragment, bytes);
-        if (item.stream != kNoStream) {
-            const auto stream = link.rx_streams.find(item.stream);
-            if (stream != link.rx_streams.end()) {
-                stream->second->consumed += item.wire_bytes;
-                credit = true;
+    std::size_t produced = 0;
+    bool pulled = false;
+    bool events_dry = false;
+    const auto stream_of = [&](std::uint64_t stream_id) -> RxStream* {
+        const auto stream = link.rx_streams.find(stream_id);
+        return stream == link.rx_streams.end() ? nullptr : stream->second.get();
+    };
+    while (produced < into.size()) {
+        RxStream* events = events_dry || link.event_rx == kNoStream ? nullptr : stream_of(link.event_rx);
+        const bool events_ready = events != nullptr && (events->queued > 0 || events->reset_pending);
+        const bool data_ready = !link.ready_streams.empty() || !link.datagram_ring.empty();
+        if (!events_ready && !data_ready) break;
+        const std::size_t round = config.limits.max_events_per_round;
+        const bool events_turn = events_ready && (link.events_received < round || !data_ready);
+        const std::size_t before = produced;
+        if (events_turn) {
+            const std::size_t room = data_ready ? std::max<std::size_t>(round - link.events_received, 1) : into.size();
+            pulled = true;
+            if (!pull(link, *events, into, produced, room)) {
+                request_violation(link, "the peer's events stream held bytes that are not records");
+                break;
+            }
+            if (data_ready) link.events_received += produced - before;
+            if (produced == before) events_dry = true;
+            continue;
+        }
+        if (!link.datagram_ring.empty() && (link.datagram_turn || link.ready_streams.empty())) {
+            HeldDatagram& held = link.datagram_ring.front();
+            link.datagram_bytes -= held.charge;
+            into[produced++] = std::move(held.fragment);
+            link.datagram_ring.pop_front();
+            link.datagram_turn = false;
+        } else {
+            const std::uint64_t stream_id = link.ready_streams.front();
+            link.ready_streams.pop_front();
+            link.datagram_turn = true;
+            RxStream* stream = stream_of(stream_id);
+            if (stream == nullptr) continue;
+            stream->ready = false;
+            if (link.slot_streams[stream->preface.slot] > 1 && has_older_stream(link, *stream)) continue;
+            pulled = true;
+            if (!pull(link, *stream, into, produced, 16)) {
+                request_violation(link, "the peer's channel stream held bytes that are not records");
+                break;
+            }
+            if (stream->dead) {
+                const std::uint32_t slot = stream->preface.slot;
+                link.rx_streams.erase(stream_id);
+                if (link.slot_streams[slot] > 0) --link.slot_streams[slot];
+                rearm_slot(link, slot);
+            } else if (stream->queued > 0 || stream->reset_pending) {
+                stream->ready = true;
+                link.ready_streams.push_back(stream_id);
             }
         }
-        result.bytes += bytes;
-        into[result.fragments++] = std::move(item.fragment);
-        if (!events_turn) link.events_received = 0;
-        else if (data.count()) ++link.events_received;
+        if (produced > before) link.events_received = 0;
     }
-    result.code = result.fragments ? ReceiveCode::Data : ReceiveCode::Empty;
+    for (std::size_t i = 0; i < produced; ++i) {
+        const std::size_t bytes = into[i].payload ? into[i].payload->size() : 0;
+        track_handed_up(link, into[i], bytes);
+        result.bytes += bytes;
+    }
+    result.fragments = produced;
+    result.code = produced ? ReceiveCode::Data : ReceiveCode::Empty;
     result.epoch = link.peer_epoch;
-    if (credit || !link.progress_out.empty()) {
+    if (pulled || !link.progress_out.empty()) {
         link.credit_dirty = true;
         wake();
     }
@@ -308,7 +352,7 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     copy.peer_epoch = found->second->peer_epoch;
     copy.held_records = found->second->sender->records();
     copy.held_data_records = found->second->sender->records(kDataLane);
-    copy.inbound_bytes = found->second->inbound_rings[kEventLane].charged + found->second->inbound_rings[kDataLane].charged;
+    copy.inbound_bytes = held_bytes(*found->second);
     return copy;
 }
 

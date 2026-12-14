@@ -50,8 +50,8 @@ struct QuicConfig {
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;
-    std::size_t stream_window_bytes = 8u << 20; // Credit one channel's stream may have outstanding.
-    std::size_t connection_window_bytes = 32u << 20;
+    std::size_t stream_window_bytes = 64u << 20; // The most credit one channel's stream is given; it grows toward this with the path's bandwidth-delay product.
+    std::size_t connection_window_bytes = 128u << 20;
     std::uint32_t handshake_timeout_ms = 5000;
     std::uint32_t idle_timeout_ms = 30000;
     std::uint32_t reconnect_min_ms = 250;
@@ -76,6 +76,8 @@ struct QuicLinkStats {
     std::uint64_t datagrams_lost = 0;
     std::uint64_t datagrams_received = 0;
     std::uint64_t datagrams_stale = 0;
+    std::uint64_t datagrams_refused = 0; // Arrived while the receiver held its limit of them; the sender sends them again.
+    std::uint64_t datagrams_requeued = 0; // Sent again after the transport lost them or the receiver did not report them in time.
     std::uint64_t streams_opened = 0;
     std::uint64_t resets_in_band = 0;
     std::uint64_t resets_by_stream = 0;
@@ -100,6 +102,7 @@ struct QuicLinkStats {
     std::uint64_t held_records = 0; // Records the sender still holds, delivered ones excluded.
     std::uint64_t held_data_records = 0; // The same, events excluded.
     std::uint64_t inbound_bytes = 0; // Bytes read off the wire that the upper stack has not yet taken.
+    std::string last_violation; // What the peer did that closed its connection, as the receiver saw it.
 };
 
 // Counters of the whole loop and its sockets.

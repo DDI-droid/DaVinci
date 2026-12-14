@@ -571,6 +571,17 @@ bool LinkSender::progress(RecordId id, std::uint64_t bytes, bool last, bool mark
     return delivered(index, id, slot.delivered, std::min(bytes, slot.size - slot.delivered), last);
 }
 
+bool LinkSender::requeue(RecordId id) {
+    const std::size_t index = find(id);
+    if (index == kNone) return false;
+    Slot& slot = slots_[index];
+    if (slot.state != SlotState::Sent || slot.voiding) return false;
+    slot.sent = slot.delivered;
+    slot.state = SlotState::Pending;
+    append_fifo(index);
+    return true;
+}
+
 void LinkSender::resume(ResumeQuery& query) {
     std::size_t index = order_head_;
     while (index != kNone) {

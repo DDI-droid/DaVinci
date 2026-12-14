@@ -200,3 +200,42 @@ TEST_CASE("net contract: a resume sets each record's offset from the receiver's 
     CHECK(unit.fragment.last);
     CHECK(sender.pick(open_rooms(), unit) == PickKind::Idle);
 }
+
+TEST_CASE("net contract: a latest-only record sent but not handed up is queued again until the receiver reports it") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    const Admission first = sender.admit(latest(TrafficKind::State, 1, 7, 100));
+    REQUIRE(first.code == SendCode::Accepted);
+    SendUnit unit;
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    CHECK(unit.fragment.id == first.id);
+    CHECK(sender.pick(open_rooms(), unit) == PickKind::Idle);
+
+    CHECK(sender.requeue(first.id));
+    CHECK_FALSE(sender.requeue(first.id));
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    CHECK(unit.fragment.id == first.id);
+    CHECK(unit.fragment.first);
+    CHECK(unit.fragment.last);
+    CHECK(sender.find(first.id) != kNoSlot);
+
+    REQUIRE(sender.progress(first.id, 100, true, false));
+    CHECK(sender.find(first.id) == kNoSlot);
+    CHECK_FALSE(sender.requeue(first.id));
+}
+
+TEST_CASE("net contract: a newer record for the key replaces the one a lost packet would have requeued") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    const Admission old_value = sender.admit(latest(TrafficKind::State, 1, 7, 100));
+    SendUnit unit;
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    const Admission new_value = sender.admit(latest(TrafficKind::State, 1, 7, 100));
+    REQUIRE(new_value.code == SendCode::Accepted);
+    CHECK(new_value.replaced);
+    CHECK_FALSE(sender.requeue(old_value.id));
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    CHECK(unit.fragment.id == new_value.id);
+}

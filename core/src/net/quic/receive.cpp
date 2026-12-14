@@ -10,6 +10,10 @@ namespace {
 
 constexpr std::uint64_t kResetIdBits = 38;
 constexpr std::uint64_t kResetIdMask = (std::uint64_t(1) << kResetIdBits) - 1;
+constexpr std::uint64_t kDatagramEntryCharge = 128;
+constexpr std::size_t kProgressPerMessage = 4096;
+constexpr std::uint64_t kActiveWindowUs = 250000;
+constexpr std::uint64_t kMinimumWindow = std::uint64_t(1) << 20;
 
 // The receiver's account of a resume, as the sender asks for it record by record.
 class ResumeView final : public ResumeQuery {
@@ -36,22 +40,69 @@ private:
     std::unordered_map<std::uint32_t, RecordId> last_done_;
 };
 
+struct ControlSink final : wire::ControlHandler {
+    ControlSink(QuicStack::Impl& stack_ref, QuicStack::Impl::Link& link_ref) : stack(stack_ref), link(link_ref) {}
+    void hello(const wire::Hello& value) override { stack.on_hello(link, value); }
+    void progress(const wire::ProgressEntry& entry) override { link.sender->progress(entry.id, entry.bytes, entry.last, entry.marker); }
+    void resume(const wire::Resume& value) override { stack.apply_resume(link, value); }
+    QuicStack::Impl& stack;
+    QuicStack::Impl::Link& link;
+};
+
+std::size_t control_limit(const QueueLimits& limits) {
+    const std::size_t records = limits.data.records_per_link + limits.events.records_per_link;
+    return std::max<std::size_t>(wire::ControlReader::kDefaultLimit, 32 * records + 16 * sender_channel_slots(limits) + 4096);
+}
+
+void copy_front(const QuicStack::Impl::RxStream& stream, std::byte* out, std::size_t bytes) {
+    for (const QuicStack::Impl::RxChunk& chunk : stream.queue) {
+        if (bytes == 0) break;
+        const std::size_t take = std::min(bytes, chunk.length);
+        std::memcpy(out, chunk.slab->data() + chunk.offset, take);
+        out += take;
+        bytes -= take;
+    }
+}
+
 } // namespace
 
-std::uint64_t QuicStack::Impl::window_for(bool event) const {
-    const std::uint64_t ring = event ? config.limits.events.chunk_bytes_per_link : config.limits.data.chunk_bytes_per_link;
-    return std::max<std::uint64_t>(std::min<std::uint64_t>(config.stream_window_bytes, ring / 4), 2 * kPacketBytes);
+std::uint64_t QuicStack::Impl::initial_window() const {
+    const std::uint64_t slots = std::max<std::uint64_t>(sender_channel_slots(config.limits), 1);
+    const std::uint64_t share = config.limits.data.chunk_bytes_per_link / 2 / (4 * slots);
+    const std::uint64_t ceiling = std::min<std::uint64_t>(std::min<std::uint64_t>(config.stream_window_bytes, kMinimumWindow), config.limits.events.chunk_bytes_per_link / 2);
+    return std::max<std::uint64_t>(std::min(share, ceiling), 2 * kPacketBytes);
+}
+
+std::uint64_t QuicStack::Impl::held_bytes(const Link& link) const {
+    std::uint64_t total = link.datagram_bytes;
+    for (const auto& entry : link.rx_streams) total += entry.second->queued;
+    return total;
+}
+
+bool QuicStack::Impl::has_unread(const Link& link) const {
+    if (!link.datagram_ring.empty() || !link.ready_streams.empty()) return true;
+    if (link.event_rx == kNoStream) return false;
+    const auto found = link.rx_streams.find(link.event_rx);
+    return found != link.rx_streams.end() && (found->second->queued > 0 || found->second->reset_pending);
 }
 
 void QuicStack::Impl::violation(Link& link, const char* what) {
-    (void)what;
+    link.stats.last_violation = what;
     push_error(link, LinkError::ProtocolViolation);
     if (link.cnx != nullptr) picoquic_close(link.cnx, 0x0A);
 }
 
+void QuicStack::Impl::request_violation(Link& link, const char* what) {
+    link.violation_pending = true;
+    link.violation_text = what;
+    wake();
+}
+
 void QuicStack::Impl::reset_receive_state(Link& link) {
     link.rx_streams.clear();
-    for (InboundRing& ring : link.inbound_rings) ring.clear();
+    link.ready_streams.clear();
+    std::fill(link.slot_streams.begin(), link.slot_streams.end(), 0u);
+    link.event_rx = kNoStream;
     link.progress_out.clear();
     link.events_received = 0;
     link.credit_dirty = false;
@@ -65,6 +116,8 @@ bool QuicStack::Impl::adopt_epoch(Link& link, LinkEpoch epoch) {
         std::fill(link.rx_slots.begin(), link.rx_slots.end(), RxSlot{});
         link.rx_events = RxSlot{};
         link.guard.clear();
+        link.datagram_ring.clear();
+        link.datagram_bytes = 0;
         link.peer_epoch = epoch;
     }
     link.resume_to_send = true;
@@ -91,106 +144,114 @@ void QuicStack::Impl::apply_resume(Link& link, const wire::Resume& resume) {
     ++link.stats.resumes_applied;
 }
 
-void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t*, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length) {
+void QuicStack::Impl::make_ready(Link& link, RxStream& stream) {
+    if (stream.ready || stream.stage != RxStage::Frames) return;
+    stream.ready = true;
+    if (stream.preface.kind != wire::StreamKind::Events) link.ready_streams.push_back(stream.id);
+}
+
+// A reset stream is read to its end, reset included, before the stream that replaced it, so a channel's records keep their order.
+bool QuicStack::Impl::has_older_stream(const Link& link, const RxStream& stream) const {
+    for (const auto& entry : link.rx_streams) {
+        const RxStream& other = *entry.second;
+        if (other.id < stream.id && other.stage == RxStage::Frames && other.preface.kind == wire::StreamKind::Channel && other.preface.slot == stream.preface.slot) return true;
+    }
+    return false;
+}
+
+void QuicStack::Impl::rearm_slot(Link& link, std::uint32_t slot) {
+    for (auto& entry : link.rx_streams) {
+        RxStream& other = *entry.second;
+        if (other.stage == RxStage::Frames && other.preface.kind == wire::StreamKind::Channel && other.preface.slot == slot && (other.queued > 0 || other.reset_pending))
+            make_ready(link, other);
+    }
+}
+
+bool QuicStack::Impl::read_preface(Link& link, RxStream& stream, const std::uint8_t*& data, std::size_t& length) {
+    const std::size_t take = std::min(length, wire::kMaxPreface - stream.carry.size());
+    const auto* begin = reinterpret_cast<const std::byte*>(data);
+    stream.carry.insert(stream.carry.end(), begin, begin + take);
+    const std::size_t used = wire::get_preface(stream.carry.data(), stream.carry.size(), stream.preface);
+    if (used == wire::kInvalid || (used == wire::kIncomplete && stream.carry.size() >= wire::kMaxPreface)) {
+        violation(link, "the peer's stream does not begin with a preface");
+        return false;
+    }
+    if (used == wire::kIncomplete) {
+        data += take;
+        length -= take;
+        return true;
+    }
+    const std::size_t extra = stream.carry.size() - used;
+    data += take - extra;
+    length -= take - extra;
+    stream.consumed += used;
+    stream.carry.clear();
+    if (stream.preface.kind == wire::StreamKind::Control) {
+        stream.stage = RxStage::Control;
+        return true;
+    }
+    if (!adopt_epoch(link, stream.preface.epoch)) {
+        violation(link, "the peer's epoch is not the one it announced");
+        return false;
+    }
+    if (stream.preface.kind == wire::StreamKind::Channel && stream.preface.slot >= link.rx_slots.size()) {
+        violation(link, "the peer's stream names a channel slot beyond its table");
+        return false;
+    }
+    if (stream.preface.kind == wire::StreamKind::Events) {
+        if (link.event_rx != kNoStream && link.event_rx != stream.id) {
+            violation(link, "the peer opened a second events stream");
+            return false;
+        }
+        link.event_rx = stream.id;
+    } else {
+        ++link.slot_streams[stream.preface.slot];
+    }
+    stream.stage = RxStage::Frames;
+    return true;
+}
+
+void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length) {
     if ((stream_id & 3) != (link.inbound ? 2u : 3u)) {
         violation(link, "the peer opened a stream it may not");
         return;
     }
     auto found = link.rx_streams.find(stream_id);
     if (found == link.rx_streams.end()) {
-        auto stream = std::make_unique<RxStream>();
+        auto stream = std::make_unique<RxStream>(control_limit(config.limits));
         stream->id = stream_id;
-        stream->granted = std::min(window_for(true), window_for(false));
+        stream->granted = initial_window();
+        picoquic_set_app_flow_control(cnx, stream_id, 1);
         found = link.rx_streams.emplace(stream_id, std::move(stream)).first;
     }
     RxStream& stream = *found->second;
     stream.received += length;
-    if (stream.stage == RxStage::Dead || length == 0) return;
-    stream.slab.reset();
-    stream.slab_base = bytes;
-    stream.slab_size = length;
-    if (!consume(link, stream, bytes, length)) violation(link, "the peer sent bytes that are not a valid stream");
-    stream.slab.reset();
-}
-
-bool QuicStack::Impl::consume(Link& link, RxStream& stream, const std::uint8_t* data, std::size_t length) {
-    struct Handler final : wire::ControlHandler {
-        Handler(Impl& stack_ref, Link& link_ref) : stack(stack_ref), link(link_ref) {}
-        void hello(const wire::Hello& value) override { stack.on_hello(link, value); }
-        void progress(const wire::ProgressEntry& entry) override { link.sender->progress(entry.id, entry.bytes, entry.last, entry.marker); }
-        void resume(const wire::Resume& value) override { stack.apply_resume(link, value); }
-        Impl& stack;
-        Link& link;
-    };
-
-    std::size_t position = 0;
-    while (position < length) {
-        switch (stream.stage) {
-        case RxStage::Preface: {
-            const std::size_t take = std::min(length - position, wire::kMaxPreface - stream.carry.size());
-            const auto* begin = reinterpret_cast<const std::byte*>(data + position);
-            stream.carry.insert(stream.carry.end(), begin, begin + take);
-            const std::size_t used = wire::get_preface(stream.carry.data(), stream.carry.size(), stream.preface);
-            if (used == wire::kInvalid) return false;
-            if (used == wire::kIncomplete) {
-                if (stream.carry.size() >= wire::kMaxPreface) return false;
-                position += take;
-                break;
-            }
-            position += take - (stream.carry.size() - used);
-            stream.overhead = used;
-            stream.carry.clear();
-            if (stream.preface.kind == wire::StreamKind::Control) {
-                stream.stage = RxStage::Control;
-                break;
-            }
-            if (!adopt_epoch(link, stream.preface.epoch)) return false;
-            if (stream.preface.kind == wire::StreamKind::Channel && stream.preface.slot >= link.rx_slots.size()) return false;
-            stream.stage = RxStage::Frames;
-            break;
+    stream.active_us = picoquic_current_time();
+    if (length == 0) return;
+    const std::uint8_t* data = bytes;
+    std::size_t remaining = length;
+    if (stream.stage == RxStage::Preface && !read_preface(link, stream, data, remaining)) return;
+    link.credit_dirty = true;
+    if (stream.stage == RxStage::Control) {
+        if (remaining > 0 && !stream.control.feed(reinterpret_cast<const std::byte*>(data), remaining)) {
+            violation(link, "the control stream grew past its limit");
+            return;
         }
-        case RxStage::Control: {
-            stream.control.feed(reinterpret_cast<const std::byte*>(data + position), length - position);
-            position = length;
-            Handler handler(*this, link);
-            if (!stream.control.parse(handler)) return false;
-            stream.consumed = stream.received;
-            break;
+        ControlSink sink(*this, link);
+        if (!stream.control.parse(sink)) {
+            violation(link, "the control stream held bytes that are not a message");
+            return;
         }
-        case RxStage::Frames: {
-            if (!stream.in_payload) {
-                const std::size_t take = std::min(length - position, wire::kMaxFrameHeader - stream.carry.size());
-                const auto* begin = reinterpret_cast<const std::byte*>(data + position);
-                stream.carry.insert(stream.carry.end(), begin, begin + take);
-                const std::size_t used = wire::get_frame_header(stream.carry.data(), stream.carry.size(), stream.frame);
-                if (used == wire::kInvalid) return false;
-                if (used == wire::kIncomplete) {
-                    if (stream.carry.size() >= wire::kMaxFrameHeader) return false;
-                    position += take;
-                    break;
-                }
-                position += take - (stream.carry.size() - used);
-                stream.carry.clear();
-                stream.overhead += used;
-                if (!handle_header(link, stream)) return false;
-                if (stream.payload_left == 0) {
-                    if (!emit_piece(link, stream, nullptr, 0, true)) return false;
-                    stream.in_payload = false;
-                }
-                break;
-            }
-            const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(stream.payload_left, length - position));
-            stream.payload_left -= amount;
-            const bool done = stream.payload_left == 0;
-            if (!emit_piece(link, stream, data + position, amount, done)) return false;
-            position += amount;
-            if (done) stream.in_payload = false;
-            break;
-        }
-        case RxStage::Dead: return true;
-        }
+        stream.consumed = stream.received;
+        return;
     }
-    return true;
+    if (stream.stage != RxStage::Frames || remaining == 0) return;
+    RxChunk chunk;
+    chunk.slab = std::make_shared<std::vector<std::byte>>(reinterpret_cast<const std::byte*>(data), reinterpret_cast<const std::byte*>(data) + remaining);
+    chunk.length = remaining;
+    stream.queue.push_back(std::move(chunk));
+    stream.queued += remaining;
+    make_ready(link, stream);
 }
 
 bool QuicStack::Impl::handle_header(Link&, RxStream& stream) {
@@ -220,38 +281,87 @@ bool QuicStack::Impl::handle_header(Link&, RxStream& stream) {
     return true;
 }
 
-bool QuicStack::Impl::emit_piece(Link& link, RxStream& stream, const std::uint8_t* data, std::size_t length, bool frame_done) {
-    const wire::FrameHeader& frame = stream.frame;
-    const bool event = frame.traffic == TrafficKind::Event;
-    Inbound item;
-    RecordFragment& fragment = item.fragment;
-    fragment.id = frame.id;
-    fragment.traffic = frame.traffic;
-    fragment.delivery = frame.delivery;
-    fragment.channel = frame.channel;
-    fragment.key = frame.key;
-    fragment.record_offset = stream.next_offset;
-    fragment.record_size = frame.record_size;
-    fragment.reset = frame.reset;
-    fragment.first = !frame.reset && stream.next_offset == 0;
-    fragment.last = frame_done && frame.last;
-    fragment.channel_slot = event ? 0 : stream.preface.slot;
-    if (length > 0) {
-        if (!stream.slab) {
-            const auto* begin = reinterpret_cast<const std::byte*>(stream.slab_base);
-            stream.slab = std::make_shared<std::vector<std::byte>>(begin, begin + stream.slab_size);
-        }
-        std::shared_ptr<const void> owner = stream.slab;
-        const std::byte* view = stream.slab->data() + (data - stream.slab_base);
-        fragment.payload = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(view, length));
+void QuicStack::Impl::drop_front(RxStream& stream, std::size_t bytes) {
+    stream.consumed += bytes;
+    stream.queued -= bytes;
+    while (bytes > 0) {
+        RxChunk& chunk = stream.queue.front();
+        const std::size_t take = std::min(bytes, chunk.length);
+        chunk.offset += take;
+        chunk.length -= take;
+        bytes -= take;
+        if (chunk.length == 0) stream.queue.pop_front();
     }
-    item.stream = stream.id;
-    item.wire_bytes = length + stream.overhead;
-    item.charge = item.wire_bytes;
-    stream.overhead = 0;
-    stream.next_offset += length;
-    if (frame_done) stream.context_open = !frame.last && !frame.reset;
-    return link.inbound_rings[event ? kEventLane : kDataLane].push(std::move(item));
+}
+
+bool QuicStack::Impl::pull(Link& link, RxStream& stream, std::span<RecordFragment> into, std::size_t& produced, std::size_t limit) {
+    std::size_t made = 0;
+    const auto emit = [&](BufferHandle payload, std::size_t length, bool frame_done) {
+        const wire::FrameHeader& frame = stream.frame;
+        RecordFragment& fragment = into[produced++];
+        fragment = RecordFragment{};
+        fragment.id = frame.id;
+        fragment.traffic = frame.traffic;
+        fragment.delivery = frame.delivery;
+        fragment.channel = frame.channel;
+        fragment.key = frame.key;
+        fragment.record_offset = stream.next_offset;
+        fragment.record_size = frame.record_size;
+        fragment.reset = frame.reset;
+        fragment.first = !frame.reset && stream.next_offset == 0;
+        fragment.last = frame_done && frame.last;
+        fragment.channel_slot = frame.traffic == TrafficKind::Event ? 0 : stream.preface.slot;
+        fragment.payload = std::move(payload);
+        stream.next_offset += length;
+        if (frame_done) stream.context_open = !frame.last && !frame.reset;
+        ++made;
+    };
+    while (made < limit && produced < into.size() && stream.queued > 0) {
+        if (!stream.in_payload) {
+            std::array<std::byte, wire::kMaxFrameHeader> candidate;
+            const std::size_t have = stream.carry.size();
+            if (have > 0) std::memcpy(candidate.data(), stream.carry.data(), have);
+            const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(wire::kMaxFrameHeader - have, stream.queued));
+            copy_front(stream, candidate.data() + have, want);
+            const std::size_t total = have + want;
+            const std::size_t used = wire::get_frame_header(candidate.data(), total, stream.frame);
+            if (used == wire::kInvalid || (used == wire::kIncomplete && total >= wire::kMaxFrameHeader) || (used != wire::kIncomplete && used <= have)) return false;
+            if (used == wire::kIncomplete) {
+                stream.carry.assign(candidate.begin(), candidate.begin() + static_cast<std::ptrdiff_t>(total));
+                drop_front(stream, want);
+                continue;
+            }
+            drop_front(stream, used - have);
+            stream.carry.clear();
+            if (!handle_header(link, stream)) return false;
+            if (stream.payload_left == 0) {
+                emit(BufferHandle{}, 0, true);
+                stream.in_payload = false;
+            }
+            continue;
+        }
+        RxChunk& chunk = stream.queue.front();
+        const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(stream.payload_left, chunk.length));
+        std::shared_ptr<const void> owner = chunk.slab;
+        BufferHandle payload = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(chunk.slab->data() + chunk.offset, amount));
+        drop_front(stream, amount);
+        stream.payload_left -= amount;
+        const bool done = stream.payload_left == 0;
+        emit(std::move(payload), amount, done);
+        if (done) stream.in_payload = false;
+    }
+    if (stream.reset_pending && stream.queued == 0 && made < limit && produced < into.size()) {
+        RecordFragment& fragment = into[produced++];
+        fragment = RecordFragment{};
+        fragment.reset = true;
+        fragment.last = true;
+        fragment.id = stream.reset_code & kResetIdMask;
+        fragment.traffic = TrafficKind::Stream;
+        fragment.channel_slot = static_cast<std::uint32_t>(stream.reset_code >> kResetIdBits);
+        stream.reset_pending = false;
+        stream.dead = true;
+    }
+    return true;
 }
 
 void QuicStack::Impl::on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id) {
@@ -261,50 +371,83 @@ void QuicStack::Impl::on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint
         violation(link, "the peer reset a stream for a channel it does not have");
         return;
     }
-    const auto found = link.rx_streams.find(stream_id);
-    if (found != link.rx_streams.end()) found->second->stage = RxStage::Dead;
-    Inbound item;
-    item.fragment.reset = true;
-    item.fragment.last = true;
-    item.fragment.id = code & kResetIdMask;
-    item.fragment.traffic = TrafficKind::Stream;
-    item.fragment.channel_slot = static_cast<std::uint32_t>(slot);
-    if (!link.inbound_rings[kDataLane].push(std::move(item))) violation(link, "the receive queue overflowed");
+    auto found = link.rx_streams.find(stream_id);
+    if (found == link.rx_streams.end()) {
+        auto stream = std::make_unique<RxStream>(control_limit(config.limits));
+        stream->id = stream_id;
+        stream->granted = initial_window();
+        found = link.rx_streams.emplace(stream_id, std::move(stream)).first;
+    }
+    RxStream& stream = *found->second;
+    if (stream.stage == RxStage::Preface) {
+        stream.stage = RxStage::Frames;
+        stream.preface.kind = wire::StreamKind::Channel;
+        stream.preface.slot = static_cast<std::uint32_t>(slot);
+        stream.carry.clear();
+        ++link.slot_streams[slot];
+    }
+    if (stream.preface.kind != wire::StreamKind::Channel) {
+        violation(link, "the peer reset a stream that is not a channel's");
+        return;
+    }
+    stream.reset_pending = true;
+    stream.reset_code = code;
+    make_ready(link, stream);
 }
 
 void QuicStack::Impl::on_datagram(Link& link, const std::uint8_t* bytes, std::size_t length) {
     wire::DatagramHeader header;
     const std::size_t used = wire::get_datagram_header(reinterpret_cast<const std::byte*>(bytes), length, header);
     if (link.peer_epoch == 0 || used == wire::kIncomplete || used == wire::kInvalid) return;
-    if (!link.guard.accept(header.traffic, header.channel, header.key, header.id)) {
-        ++link.stats.datagrams_stale;
+    const std::uint64_t payload = length - used;
+    const std::uint64_t charge = payload + kDatagramEntryCharge;
+    if (link.datagram_bytes + charge > config.limits.data.chunk_bytes_per_link / 4 || link.datagram_ring.size() >= config.limits.data.chunks_per_link) {
+        ++link.stats.datagrams_refused;
         return;
     }
-    Inbound item;
-    RecordFragment& fragment = item.fragment;
+    if (!link.guard.accept(header.traffic, header.channel, header.key, header.id)) {
+        ++link.stats.datagrams_stale;
+        wire::ProgressEntry entry;
+        entry.id = header.id;
+        entry.bytes = payload;
+        entry.last = true;
+        link.progress_out.push_back(entry);
+        return;
+    }
+    HeldDatagram held;
+    RecordFragment& fragment = held.fragment;
     fragment.id = header.id;
     fragment.traffic = header.traffic;
     fragment.delivery = DeliveryRule::LatestOnly;
     fragment.channel = header.channel;
     fragment.key = header.key;
-    fragment.record_size = length - used;
+    fragment.record_size = payload;
     fragment.first = true;
     fragment.last = true;
     fragment.standalone = true;
-    if (length > used) {
+    if (payload > 0) {
         const auto* begin = reinterpret_cast<const std::byte*>(bytes + used);
-        auto storage = std::make_shared<std::vector<std::byte>>(begin, begin + (length - used));
+        auto storage = std::make_shared<std::vector<std::byte>>(begin, begin + payload);
         const std::byte* view = storage->data();
         const std::size_t size = storage->size();
         std::shared_ptr<const void> owner = std::move(storage);
         fragment.payload = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(view, size));
     }
-    item.charge = length - used;
-    if (link.inbound_rings[kDataLane].push(std::move(item))) ++link.stats.datagrams_received;
+    held.charge = charge;
+    link.datagram_bytes += charge;
+    link.datagram_ring.push_back(std::move(held));
+    ++link.stats.datagrams_received;
 }
 
 void QuicStack::Impl::track_handed_up(Link& link, const RecordFragment& fragment, std::size_t bytes) {
-    if (fragment.standalone) return;
+    if (fragment.standalone) {
+        wire::ProgressEntry entry;
+        entry.id = fragment.id;
+        entry.bytes = fragment.record_size;
+        entry.last = true;
+        link.progress_out.push_back(entry);
+        return;
+    }
     const bool event = fragment.traffic == TrafficKind::Event;
     RxSlot& slot = event ? link.rx_events : link.rx_slots[fragment.channel_slot];
     if (fragment.reset) {
@@ -362,29 +505,80 @@ void QuicStack::Impl::send_control(Link& link) {
         wire::append_resume(out, resume);
         link.resume_to_send = false;
     }
-    if (!link.progress_out.empty()) {
-        wire::append_progress(out, link.progress_out);
-        link.progress_out.clear();
+    for (std::size_t offset = 0; offset < link.progress_out.size(); offset += kProgressPerMessage) {
+        const std::size_t count = std::min(kProgressPerMessage, link.progress_out.size() - offset);
+        wire::append_progress(out, std::span<const wire::ProgressEntry>(link.progress_out.data() + offset, count));
     }
+    link.progress_out.clear();
     if (!out.empty()) picoquic_add_to_stream(link.cnx, link.control_stream, reinterpret_cast<const std::uint8_t*>(out.data()), out.size(), 0);
 }
 
 void QuicStack::Impl::grant_credit(Link& link) {
+    if (!link.credit_dirty || link.cnx == nullptr || !link.connection_ready) return;
+    link.credit_dirty = false;
+    picoquic_path_quality_t quality;
+    std::memset(&quality, 0, sizeof(quality));
+    picoquic_get_default_path_quality(link.cnx, &quality);
+    const std::uint64_t now = picoquic_current_time();
+    const std::uint64_t ceiling = config.stream_window_bytes;
+    const std::uint64_t initial = initial_window();
+    const std::uint64_t pipe = quality.receive_rate_estimate * std::max<std::uint64_t>(quality.rtt_min, 1000) / 1000000;
+    const std::uint64_t data_budget = config.limits.data.chunk_bytes_per_link / 2;
+    const std::uint64_t events_window = std::min<std::uint64_t>(ceiling, config.limits.events.chunk_bytes_per_link / 2);
+
+    std::uint64_t outstanding = 0;
+    std::size_t channel_streams = 0;
+    std::size_t active = 0;
+    for (const auto& entry : link.rx_streams) {
+        const RxStream& stream = *entry.second;
+        if (stream.stage != RxStage::Frames || stream.preface.kind != wire::StreamKind::Channel) continue;
+        ++channel_streams;
+        outstanding += stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
+        if (stream.queued > 0 || now - stream.active_us < kActiveWindowUs) ++active;
+    }
+    const std::uint64_t slots = sender_channel_slots(config.limits);
+    const std::uint64_t reserve = slots > channel_streams ? (slots - channel_streams) * initial : 0;
+    const std::uint64_t free_credit = data_budget > reserve + outstanding ? data_budget - reserve - outstanding : 0;
+    const std::uint64_t each = std::clamp<std::uint64_t>(4 * (active > 1 ? pipe / active : pipe), std::min(ceiling, kMinimumWindow), std::max(ceiling, initial));
+
+    struct Raise {
+        RxStream* stream;
+        std::uint64_t window;
+        std::uint64_t wanted;
+        bool shared;
+    };
+    std::vector<Raise> raises;
+    std::uint64_t total_wanted = 0;
     for (auto& entry : link.rx_streams) {
         RxStream& stream = *entry.second;
-        if (stream.stage == RxStage::Dead || stream.stage == RxStage::Preface) continue;
-        if (stream.needs_app_flow) {
-            picoquic_set_app_flow_control(link.cnx, stream.id, 1);
-            stream.needs_app_flow = false;
+        std::uint64_t window = 0;
+        bool shared = false;
+        if (stream.stage == RxStage::Control) {
+            window = std::max<std::uint64_t>(initial, 64 * 1024);
+        } else if (stream.stage == RxStage::Frames && stream.preface.kind == wire::StreamKind::Events) {
+            window = events_window;
+        } else if (stream.stage == RxStage::Frames) {
+            window = each;
+            shared = true;
+        } else {
+            continue;
         }
-        const std::uint64_t window = window_for(stream.preface.kind == wire::StreamKind::Events);
         const std::uint64_t limit = stream.consumed + window;
-        if (limit > stream.granted && limit - stream.granted >= window / 4) {
-            picoquic_open_flow_control(link.cnx, stream.id, limit > stream.received ? limit - stream.received : 0);
-            stream.granted = limit;
-        }
+        if (limit <= stream.granted) continue;
+        const std::uint64_t wanted = limit - stream.granted;
+        if (stream.granted > stream.received + window / 2 && wanted < window / 4) continue;
+        raises.push_back({&stream, window, wanted, shared});
+        if (shared) total_wanted += wanted;
     }
-    link.credit_dirty = false;
+    for (const Raise& raise : raises) {
+        RxStream& stream = *raise.stream;
+        std::uint64_t give = raise.wanted;
+        if (raise.shared && total_wanted > free_credit) give = total_wanted == 0 ? 0 : static_cast<std::uint64_t>(double(raise.wanted) * double(free_credit) / double(total_wanted));
+        if (give == 0) continue;
+        const std::uint64_t limit = stream.granted + give;
+        if (picoquic_open_flow_control(link.cnx, stream.id, limit > stream.received ? limit - stream.received : 0) == 0) stream.granted = limit;
+        else link.credit_dirty = true;
+    }
 }
 
 } // namespace dv::net

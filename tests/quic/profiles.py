@@ -12,7 +12,10 @@ import sys
 
 PROOFS = ("quic fit: sched", "quic fit: overtake", "quic fit: cap", "quic fit: reset in band", "quic fit: reset stream", "quic fit: max streams",
           "quic fit: datagram", "quic fit: resume", "quic fit: socket", "quic fit: batching never waits", "quic fit: credit follows what the receiver takes",
-          "quic fit: cubic is selectable and carries the same traffic")
+          "quic fit: cubic is selectable and carries the same traffic", "quic fit: events and another channel pass a channel that has no peer credit",
+          "quic fit: a slow reader on six channels is held back and the connection stays up", "quic fit: the newest value of a latest-only key survives a lost datagram",
+          "quic fit: a latest-only value that arrived is not lost when the connection ends before it was read",
+          "quic fit: latest-only values the receiver has no room for are refused and arrive once it reads")
 MEMORY = "quic fit: memory stays bounded while a record far larger than it streams through"
 PASSES = (
     {"tag": "plain", "rtt_ms": 0, "netem": None, "loss": 0.0, "tests": PROOFS + (MEMORY,)},

@@ -247,7 +247,7 @@ void append_progress(std::vector<std::byte>& out, std::span<const ProgressEntry>
     append_varint(out, entries.size());
     RecordId previous = 0;
     for (const ProgressEntry& entry : entries) {
-        append_varint(out, zigzag(static_cast<std::int64_t>(entry.id) - static_cast<std::int64_t>(previous)));
+        append_varint(out, zigzag(static_cast<std::int64_t>(entry.id - previous)));
         append_varint(out, (entry.bytes << 2) | (entry.last ? 2 : 0) | (entry.marker ? 1 : 0));
         previous = entry.id;
     }
@@ -286,7 +286,7 @@ bool ControlReader::parse(ControlHandler& handler) {
             RecordId previous = 0;
             for (std::uint64_t i = 0; i < count && !cursor.incomplete; ++i) {
                 ProgressEntry entry;
-                entry.id = static_cast<RecordId>(static_cast<std::int64_t>(previous) + unzigzag(cursor.varint()));
+                entry.id = previous + static_cast<RecordId>(unzigzag(cursor.varint()));
                 const std::uint64_t tail = cursor.varint();
                 entry.bytes = tail >> 2;
                 entry.last = (tail & 2) != 0;
