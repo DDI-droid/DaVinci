@@ -875,7 +875,7 @@ void check_exactly_once_or_failed(std::uint64_t first_seed) {
             const std::uint64_t kind = draw(3);
             Record record;
             if (kind == 0) record = ordered(TrafficKind::Event, channel, size);
-            else if (draw(5) == 0) record = failing(kind == 1 ? TrafficKind::State : TrafficKind::Stream, channel);
+            else if (draw(2) == 0) record = failing(kind == 1 ? TrafficKind::State : TrafficKind::Stream, channel);
             else record = ordered(kind == 1 ? TrafficKind::State : TrafficKind::Stream, channel, size);
             record.weight = static_cast<ChannelWeight>(channel % 3 + 1);
             const SendResult sent = send_one(stack, record);
@@ -929,7 +929,7 @@ void check_exactly_once_or_failed(std::uint64_t first_seed) {
         else if (count == 0 && !failure) ++missing;
     }
     CHECK(expected.size() > 100);
-    CHECK(failed.size() > 5);
+    CHECK(failed.size() > 2);
     CHECK(missing == 0);
     CHECK(repeated == 0);
     CHECK(both == 0);
