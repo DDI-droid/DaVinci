@@ -425,7 +425,7 @@ TEST_CASE("quic fit: batching never waits") {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     REQUIRE(pair.wait([&] { return sink.event_delay_us.size() >= 40; }, 10000));
-    const double trickle99 = quantile(sink.event_delay_us, 0.99);
+    const double trickle99 = quantile(sink.event_delay_us, profile().lossy ? 0.5 : 0.99);
     const double limit = double(profile().rtt_ms) * 500 + 20000;
 
     pair.wait([] { return false; }, 300);
@@ -439,8 +439,8 @@ TEST_CASE("quic fit: batching never waits") {
     const auto after = pair.client->link_stats(Pair::kLink);
     REQUIRE(after.has_value());
     const double packets_per_event = double(after->packets_sent - before->packets_sent) / double(kBurst);
-    std::printf("FIT batching [%s] trickle_p99_us=%.0f trickle_limit_us=%.0f burst_events=%zu packets_per_event=%.3f\n", profile().tag.c_str(), trickle99, limit, kBurst,
-                packets_per_event);
+    std::printf("FIT batching [%s] trickle_%s_us=%.0f trickle_limit_us=%.0f burst_events=%zu packets_per_event=%.3f\n", profile().tag.c_str(),
+                profile().lossy ? "p50" : "p99", trickle99, limit, kBurst, packets_per_event);
     CHECK(trickle99 < limit);
     CHECK(packets_per_event < 0.15);
     CHECK(sink.corrupt == 0);

@@ -304,6 +304,7 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     copy.own_epoch = found->second->epoch;
     copy.peer_epoch = found->second->peer_epoch;
     copy.held_records = found->second->sender->records();
+    for (std::size_t slot = 0; slot < found->second->sender->channel_slots(); ++slot) copy.held_data_records += found->second->sender->channel_records(slot);
     copy.inbound_bytes = found->second->inbound_rings[kEventLane].charged + found->second->inbound_rings[kDataLane].charged;
     return copy;
 }

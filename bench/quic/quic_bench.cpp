@@ -193,7 +193,7 @@ public:
             if (count < statuses.size()) break;
         }
         if (link == 0) return;
-        for (;;) {
+        for (int round = 0; round < 8; ++round) {
             const ReceiveResult result = receive_records(stack, link, scratch, reassembler, *this);
             if (!result.fragments) break;
             progressed = true;
@@ -212,7 +212,10 @@ public:
             }
             return;
         }
-        if (bulk_first_ns == 0) bulk_first_ns = now_ns();
+        if (bulk_first_ns == 0) {
+            bulk_first_ns = now_ns();
+            cpu_first = cpu_seconds();
+        }
         bulk_bytes += size;
         if (verify) {
             const std::byte* bytes = fragment.payload->bytes().data();
@@ -223,7 +226,10 @@ public:
 
     void completed(const RecordFragment& last, std::span<const BufferHandle>, bool) override {
         ++done[last.id];
-        if (last.traffic != TrafficKind::Event) bulk_done_ns = now_ns();
+        if (last.traffic != TrafficKind::Event) {
+            bulk_done_ns = now_ns();
+            cpu_done = cpu_seconds();
+        }
     }
 
     void aborted(TrafficKind, ChannelId, RecordId, AbortReason) override { ++aborts; }
@@ -245,6 +251,8 @@ public:
     std::uint64_t bulk_bytes = 0;
     std::uint64_t bulk_first_ns = 0;
     std::uint64_t bulk_done_ns = 0;
+    double cpu_first = 0;
+    double cpu_done = 0;
     std::uint64_t corrupt = 0;
     std::uint64_t aborts = 0;
 };
@@ -303,10 +311,11 @@ int run_server(const Args& args) {
     const double cpu = cpu_seconds() - cpu_start;
     const auto stats = endpoint.link ? stack.link_stats(endpoint.link) : std::nullopt;
     const double bulk_s = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? double(endpoint.bulk_done_ns - endpoint.bulk_first_ns) / 1e9 : 0;
-    std::printf("{\"role\":\"server\",\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,\"corrupt\":%llu,\"aborts\":%llu,"
+    const double bulk_cpu_per_kib = endpoint.bulk_bytes && endpoint.cpu_done > endpoint.cpu_first ? (endpoint.cpu_done - endpoint.cpu_first) * 1e6 / (double(endpoint.bulk_bytes) / 1024.0) : 0.0;
+    std::printf("{\"role\":\"server\",\"bulk_cpu_us_per_kib\":%.2f,\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,\"corrupt\":%llu,\"aborts\":%llu,"
                 "\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,\"loaded_events\":%zu,\"loaded_p50_us\":%.0f,\"loaded_p99_us\":%.0f,"
                 "\"loaded_max_us\":%.0f,\"records_done\":%zu,\"records_twice\":%d,\"resume_ms\":%.1f,\"bytes_at_break\":%llu,\"ups\":%d,\"downs\":%d,",
-                (unsigned long long)endpoint.bulk_bytes, bulk_s, bulk_s > 0 ? double(endpoint.bulk_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
+                bulk_cpu_per_kib, (unsigned long long)endpoint.bulk_bytes, bulk_s, bulk_s > 0 ? double(endpoint.bulk_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
                 (unsigned long long)endpoint.corrupt, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(), quantile(endpoint.baseline_us, 0.5),
                 quantile(endpoint.baseline_us, 0.99), endpoint.loaded_us.size(), quantile(endpoint.loaded_us, 0.5), quantile(endpoint.loaded_us, 0.99),
                 quantile(endpoint.loaded_us, 1.0), endpoint.done.size(), [&] {
@@ -441,7 +450,7 @@ int run_client(const Args& args) {
         }
         if (stats) {
             if (stats->cap_active && stats->cap_bytes) worst_in_flight_ratio = std::max(worst_in_flight_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
-            if (stats->held_records == 0) break;
+            if (stats->held_data_records == 0) break;
         }
     }
     const double cpu_used = cpu_seconds() - cpu_before;

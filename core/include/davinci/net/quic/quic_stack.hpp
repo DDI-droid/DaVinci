@@ -95,6 +95,7 @@ struct QuicLinkStats {
     std::uint64_t peer_epoch = 0;
     std::uint64_t own_epoch = 0;
     std::uint64_t held_records = 0; // Records the sender still holds, delivered ones excluded.
+    std::uint64_t held_data_records = 0; // The same, events excluded.
     std::uint64_t inbound_bytes = 0; // Bytes read off the wire that the upper stack has not yet taken.
 };
 

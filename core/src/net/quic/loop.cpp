@@ -302,9 +302,12 @@ bool QuicStack::Impl::send_pending() {
     const std::size_t buffer_size = train ? send_buffer.size() : kPacketBytes;
     for (int trains = 0; trains < 256; ++trains) {
         const std::uint64_t now = picoquic_current_time();
+        bool marked_packet = false;
         {
             Lock lock(mutex);
             plan_all(now);
+            if (config.events_dscp != config.data_dscp)
+                for (const auto& entry : links) marked_packet = marked_packet || entry.second->has_event_staged;
         }
         std::size_t send_length = 0;
         std::size_t segment = 0;
@@ -313,10 +316,10 @@ bool QuicStack::Impl::send_pending() {
         int interface_index = 0;
         picoquic_connection_id_t connection_id;
         picoquic_cnx_t* last = no_connection();
-        const int result = picoquic_prepare_next_packet_ex(quic, now, send_buffer.data(), buffer_size, &send_length, &peer, &source, &interface_index,
-                                                           &connection_id, &last, train ? &segment : nullptr);
+        const int result = picoquic_prepare_next_packet_ex(quic, now, send_buffer.data(), marked_packet ? kPacketBytes : buffer_size, &send_length, &peer, &source,
+                                                           &interface_index, &connection_id, &last, train ? &segment : nullptr);
         if (result != 0 || send_length == 0) return false;
-        std::uint8_t tos = 0;
+        std::uint8_t tos = static_cast<std::uint8_t>((marked_packet ? config.events_dscp : config.data_dscp) << 2);
         if (last != nullptr) {
             auto* binding = static_cast<Binding*>(picoquic_get_callback_context(last));
             if (binding != nullptr && binding->link != nullptr) {
@@ -325,8 +328,6 @@ bool QuicStack::Impl::send_pending() {
                 const std::size_t packets = segment ? (send_length + segment - 1) / segment : 1;
                 link.stats.packets_sent += packets;
                 link.stats.bytes_sent += send_length;
-                const std::uint8_t dscp = link.has_event_staged ? config.events_dscp : config.data_dscp;
-                tos = static_cast<std::uint8_t>(dscp << 2);
                 link.has_event_staged = false;
             }
         }
