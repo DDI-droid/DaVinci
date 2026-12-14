@@ -349,7 +349,7 @@ struct CapEstimator {
     void Update(uint64_t now) {
         hist.emplace_back(now, p_bytes.load());
         const uint64_t rtt_min = g_rtt_base_ns.load() != 0 ? g_rtt_base_ns.load() : (g_rtt_min_ns.load() == UINT64_MAX ? 100000000ull : g_rtt_min_ns.load());
-        const uint64_t window = std::max<uint64_t>(2 * rtt_min, 200000000ull);
+        const uint64_t window = std::max<uint64_t>(2 * rtt_min, 500000000ull);
         uint64_t rate = 0;
         for (size_t k = hist.size(); k-- > 0;) {
             if (hist[k].first + window <= now) {
