@@ -1,3 +1,2 @@
 nw-default-to-picoquic
-nw-relative-to-picoquic
-ios-nw-default-to-picoquic
+nw-default-to-msquic

@@ -14,6 +14,7 @@ PICOQUIC_TAG=v2026.12.12.f6d1596
 PICOTLS_TAG=e446233b4100ebcdec60901c05bfb7f4cd369c5d
 OPENSSL_TAG=openssl-3.3.2
 export RT_TRACE=1
+mkdir -p "$WORK/qlog"
 SMOKE=0
 if [[ "${R11_MODE:-smoke}" == smoke ]]; then SMOKE=1; fi
 
@@ -124,6 +125,8 @@ run_pair() {
     local label=$1 server=$2 client=$3 ccs=$4 extra=${5:-} prefix=${6:-}
     [[ -x "$server" && -x "$client" ]] || { echo "$label: skipped, binary missing" | tee -a "$STATUS"; return; }
     if [[ -s "$ROOT/bench/rt/apple_pairs.txt" ]] && ! grep -qx "$label" "$ROOT/bench/rt/apple_pairs.txt"; then return; fi
+    unset RT_QLOG
+    if [[ $SMOKE == 1 && $label == *nw-*-to-picoquic ]]; then export RT_QLOG=$WORK/qlog; fi
     local args=(--lib "$label" --arch "macos-arm64" --server-binary "$server" --client-binary "$client"
         --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$RESULTS/$label"
         --shape "$SHAPE" --profile-set apple --ccs "$ccs" --client-extra "$extra" --client-prefix "$prefix")
@@ -264,4 +267,5 @@ esac
 cp "$STATUS" "$RESULTS/status.txt"
 cp "$WORK/versions.txt" "$RESULTS/versions.txt"
 for f in "$WORK"/*.log; do cp "$f" "$RESULTS/" 2> /dev/null || true; done
+mkdir -p "$RESULTS/qlog" && ls -S "$WORK"/qlog/* 2> /dev/null | head -4 | while read -r f; do cp "$f" "$RESULTS/qlog/"; done
 echo "done"

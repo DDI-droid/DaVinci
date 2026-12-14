@@ -12,6 +12,12 @@
 #include <picosocks.h>
 #include <picoquic_utils.h>
 #include <picoquic_packet_loop.h>
+#if defined(__has_include)
+#if __has_include(<picoquic_qlog.h>)
+#include <picoquic_qlog.h>
+#define RT_HAVE_QLOG 1
+#endif
+#endif
 
 #define REC 64
 #define TAG_EVENT 1
@@ -154,7 +160,14 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt
     put64(out + 40, nowv);
     cpu = c->rx_first_ns ? ((c->rx_done ? c->rx_cpu_end_ns : cpu_ns()) - c->rx_cpu0_ns) : 0;
     put64(out + 48, cpu);
-    picoquic_add_to_stream(cnx, target, out, REC, 0);
+    {
+        static int failures;
+        int rc = picoquic_add_to_stream(cnx, target, out, REC, 0);
+        if (rc != 0 && failures < 10) {
+            failures++;
+            fprintf(stderr, "echo add_to_stream rc=%d stream=%llu\n", rc, (unsigned long long)target);
+        }
+    }
 }
 
 static void sender_echo(rt_ctx_t* c, const uint8_t* rec)
@@ -316,7 +329,7 @@ static int rt_callback(picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* bytes, 
     rt_ctx_t* c = &G;
     static int traced;
     (void)callback_ctx;
-    if (traced < 60 && getenv("RT_TRACE") != NULL) {
+    if (traced < 400 && (ev != picoquic_callback_stream_data || traced < 20) && getenv("RT_TRACE") != NULL) {
         traced++;
         fprintf(stderr, "cb ev=%d stream=%llu len=%zu\n", (int)ev, (unsigned long long)stream_id, length);
     }
@@ -416,6 +429,12 @@ int main(int argc, char** argv)
         return 11;
     }
     if (G.is_client) picoquic_set_null_verifier(quic);
+#ifdef RT_HAVE_QLOG
+    if (getenv("RT_QLOG") != NULL) {
+        picoquic_set_qlog(quic, getenv("RT_QLOG"));
+        picoquic_set_log_level(quic, 1);
+    }
+#endif
     d = picoquic_get_default_tp(quic);
     if (d != NULL) {
         picoquic_tp_t tp;
