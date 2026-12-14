@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TARGET=${1:?usage: ci.sh msquic|picoquic|ngtcp2|quiche|udp|appbench}
+TARGET=${1:?usage: ci.sh msquic|picoquic|ngtcp2|quiche|udp|input}
 ROOT=$(git rev-parse --show-toplevel)
 WORK=${RUNNER_TEMP:?RUNNER_TEMP must be set}/r11-netbench
 mkdir -p "$WORK"
@@ -17,7 +17,6 @@ printf 'target=%s\nmode=%s\nmsquic=%s\npicoquic=%s\npicotls=%s\nngtcp2=%s\nquich
     "$TARGET" "${R11_MODE:-full}" "$MSQUIC_TAG" "$PICOQUIC_TAG" "$PICOQUIC_PICOTLS_TAG" "$NGTCP2_TAG" "$QUICHE_VERSION" "$BORINGSSL_TAG" \
     > "$WORK/versions.txt"
 
-python3 "$ROOT/bench/net/test_pcap_metrics.py"
 python3 -m py_compile "$ROOT/bench/net/run.py"
 
 RUN_ARGS=(--only "$TARGET" --output "$WORK/results")
@@ -29,6 +28,7 @@ build_msquic() {
     printf '%s\n' 'Building MsQuic SecNetPerf and the interleave client'
     git clone --depth 1 --branch "$MSQUIC_TAG" --recurse-submodules \
         https://github.com/microsoft/msquic.git "$WORK/msquic"
+    python3 "$ROOT/bench/net/patch_stock_servers.py" --msquic "$WORK/msquic"
     cmake -S "$WORK/msquic" -B "$WORK/msquic-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DQUIC_BUILD_PERF=ON \
@@ -51,22 +51,23 @@ build_msquic() {
     RUN_ARGS+=(--msquic "$MSQUIC_BIN" --perf-interleave "$WORK/perf_interleave")
 }
 
-build_appbench() {
+build_input() {
     g++ -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wpedantic \
         -ffunction-sections -fdata-sections \
         -I"$ROOT/core/include" -I"$WORK/msquic/src/inc" \
-        "$ROOT/bench/net/msquic_appbench.cpp" \
+        "$ROOT/bench/net/input_merge_bench.cpp" \
         "$ROOT/core/src/input.cpp" "$ROOT/core/src/crc32c.cpp" \
         "$MSQUIC_LIB" -Wl,--gc-sections \
         -Wl,-rpath,"$(dirname "$MSQUIC_LIB")" -pthread -ldl \
-        -o "$WORK/msquic_appbench"
-    RUN_ARGS+=(--appbench "$WORK/msquic_appbench")
+        -o "$WORK/input_merge_bench"
+    RUN_ARGS+=(--input "$WORK/input_merge_bench")
 }
 
 build_picoquic() {
     printf '%s\n' 'Building Picoquic performance server'
     git clone --depth 1 --branch "$PICOQUIC_TAG" \
         https://github.com/private-octopus/picoquic.git "$WORK/picoquic"
+    python3 "$ROOT/bench/net/patch_stock_servers.py" --picoquic "$WORK/picoquic"
     cmake -S "$WORK/picoquic" -B "$WORK/picoquic-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DPICOQUIC_FETCH_PTLS=ON \
@@ -147,9 +148,9 @@ case "$TARGET" in
             "$ROOT/bench/net/udp_netbench.cpp" -o "$WORK/udp_netbench"
         RUN_ARGS+=(--udp "$WORK/udp_netbench")
         ;;
-    appbench)
+    input)
         build_msquic
-        build_appbench
+        build_input
         ;;
     msquic)
         build_msquic

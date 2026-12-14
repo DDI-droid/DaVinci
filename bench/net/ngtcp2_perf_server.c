@@ -420,7 +420,7 @@ static int initialize_connection(struct perf_server *server,
   connection->conn_ref.user_data = connection;
 
   memset(&server_scid, 0, sizeof(server_scid));
-  server_scid.datalen = NGTCP2_SV_SCIDLEN;
+  server_scid.datalen = PERF_SERVER_SCIDLEN;
   if (server_scid.datalen > sizeof(server_scid.data) ||
       RAND_bytes(server_scid.data, (int)server_scid.datalen) != 1 ||
       add_source_cid(connection, &server_scid) != 0) {
@@ -865,7 +865,7 @@ static struct perf_connection *find_connection(
   ngtcp2_version_cid version_cid;
   size_t i;
   int rv = ngtcp2_pkt_decode_version_cid(&version_cid, packet, packetlen,
-                                          NGTCP2_SV_SCIDLEN);
+                                          PERF_SERVER_SCIDLEN);
 
   if (rv != 0 && rv != NGTCP2_ERR_VERSION_NEGOTIATION) {
     return NULL;

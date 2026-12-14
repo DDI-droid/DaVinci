@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read};
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:4433";
@@ -28,6 +28,7 @@ const INITIAL_MAX_STREAM_DATA: u64 = 1024 * 1024;
 
 static RESPONSE_FILLER: [u8; RESPONSE_CHUNK_SIZE] = [b'Q'; RESPONSE_CHUNK_SIZE];
 static EVENTS_FIRST: AtomicBool = AtomicBool::new(false);
+static DEBUG_LINES: AtomicUsize = AtomicUsize::new(0);
 
 type DynError = Box<dyn Error>;
 
@@ -329,6 +330,14 @@ fn handle_packet(
         )
     };
 
+    if DEBUG_LINES.load(Ordering::Relaxed) < 80 {
+        debug_line(&format!(
+            "datagram {} bytes from {peer}: type {packet_type:?} version {version:#x} dcid {} bytes",
+            packet.len(),
+            dcid.len()
+        ));
+    }
+
     let existing_key = clients
         .iter()
         .find(|(_, client)| client.matches_dcid(&dcid, peer))
@@ -421,12 +430,25 @@ fn make_server_cid(
     ))
 }
 
+fn debug_line(message: &str) {
+    if DEBUG_LINES.fetch_add(1, Ordering::Relaxed) < 80 {
+        eprintln!("{message}");
+    }
+}
+
 fn service_client(socket: &UdpSocket, client: &mut Client) -> io::Result<()> {
     receive_request_streams(client);
     retire_stopped_streams(client);
     send_response_data(client);
     send_connection_packets(socket, client)?;
     client.remember_source_ids();
+    if client.conn.is_draining() || client.conn.is_closed() {
+        debug_line(&format!(
+            "connection ending: peer_error={:?} local_error={:?}",
+            client.conn.peer_error(),
+            client.conn.local_error()
+        ));
+    }
     Ok(())
 }
 

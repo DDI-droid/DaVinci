@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [udp, msquic, picoquic, ngtcp2, quiche, appbench]
+        target: [udp, msquic, picoquic, ngtcp2, quiche, input]
     env:
       R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || 'smoke' }}
     steps:
