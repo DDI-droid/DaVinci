@@ -1,0 +1,73 @@
+name: r11b-same-library-bench
+
+on:
+  push:
+    branches: [pi/R11]
+    paths:
+      - 'bench/rt/**'
+      - '.github/workflows/rt-bench.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/pi/R11'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {lib: msquic, runner: ubuntu-24.04, arch: x64}
+          - {lib: picoquic, runner: ubuntu-24.04, arch: x64}
+          - {lib: msquic, runner: ubuntu-24.04-arm, arch: arm64}
+          - {lib: picoquic, runner: ubuntu-24.04-arm, arch: arm64}
+    env:
+      R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || 'smoke' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CI-only benchmark dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git python3 openssl iproute2 iptables \
+            libssl-dev libevent-dev zlib1g-dev liblttng-ust-dev libnuma-dev \
+            libnl-3-dev libnl-route-3-dev
+      - name: Runner and network environment
+        run: |
+          uname -a
+          lscpu
+          tc -V
+          sudo iptables --version
+          ip link show dev lo
+      - name: Build the library and run the matrix
+        run: bash bench/rt/ci.sh ${{ matrix.lib }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r11b-${{ matrix.lib }}-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/r11b/versions.txt
+            ${{ runner.temp }}/r11b/results/
+          if-no-files-found: ignore
+
+  report:
+    if: always() && github.ref == 'refs/heads/pi/R11'
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r11b-*-${{ github.run_id }}
+          path: artifacts
+      - name: Aggregate results
+        run: |
+          python3 bench/rt/rt_report.py --input artifacts --output r11b-report.md
+          cat r11b-report.md >> "$GITHUB_STEP_SUMMARY"
+          cat r11b-report.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r11b-report-${{ github.run_id }}
+          path: r11b-report.md

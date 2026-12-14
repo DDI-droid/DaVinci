@@ -1,0 +1,427 @@
+// R11b same-library test on picoquic: one end sends a bulk stream and events, the other echoes events.
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <picoquic.h>
+#include <picosocks.h>
+#include <picoquic_utils.h>
+#include <picoquic_packet_loop.h>
+
+#define REC 64
+#define TAG_EVENT 1
+#define TAG_BULK 2
+#define TAG_ECHO 3
+#define ALPN "r11b"
+
+typedef struct rt_stream_s {
+    int tag;
+    uint8_t rec[REC];
+    size_t used;
+} rt_stream_t;
+
+typedef struct rt_ctx_s {
+    int is_client;
+    int sender;
+    uint64_t total;
+    double cap_s, warmup_s, baseline_s;
+    uint64_t period_us;
+    const char* samples_path;
+    picoquic_cnx_t* cnx;
+    int state;
+    uint64_t t0_us, next_us, bulk_t0_us, seq;
+    uint64_t e1_id, bulk_id, e2_id;
+    int e1_open, e2_open, bulk_hdr;
+    uint64_t bulk_sent, bulk_t0_ns, cpu0_ns;
+    uint32_t* rtt;
+    uint8_t* phase;
+    size_t n, cap;
+    uint64_t p_bytes, p_first_ns, p_now_ns, p_cpu_ns;
+    int p_done;
+    uint64_t rx_bytes, rx_first_ns, rx_last_ns, rx_cpu0_ns, rx_cpu_end_ns;
+    int rx_done;
+    int closed, finished, printed;
+    uint64_t printed_us, local_err, remote_err;
+} rt_ctx_t;
+
+static rt_ctx_t G;
+static uint8_t g_pattern[65536];
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t cpu_ns(void)
+{
+    struct rusage r;
+    getrusage(RUSAGE_SELF, &r);
+    return ((uint64_t)r.ru_utime.tv_sec + (uint64_t)r.ru_stime.tv_sec) * 1000000000ull +
+           ((uint64_t)r.ru_utime.tv_usec + (uint64_t)r.ru_stime.tv_usec) * 1000ull;
+}
+
+static void add_sample(rt_ctx_t* c, uint8_t phase, uint32_t rtt_us)
+{
+    if (c->n == c->cap) {
+        size_t nc = c->cap ? c->cap * 2 : 4096;
+        uint32_t* r = (uint32_t*)realloc(c->rtt, nc * sizeof(uint32_t));
+        uint8_t* p = (uint8_t*)realloc(c->phase, nc);
+        if (r == NULL || p == NULL) return;
+        c->rtt = r;
+        c->phase = p;
+        c->cap = nc;
+    }
+    c->rtt[c->n] = rtt_us;
+    c->phase[c->n] = phase;
+    c->n++;
+}
+
+static void finalize_sender(rt_ctx_t* c, int completed)
+{
+    size_t i, nb = 0, nl = 0;
+    double secs, mbit;
+    if (c->printed) return;
+    c->printed = 1;
+    secs = (c->p_first_ns && c->p_now_ns > c->p_first_ns) ? (double)(c->p_now_ns - c->p_first_ns) / 1e9 : 0.0;
+    mbit = secs > 0 ? (double)c->p_bytes * 8.0 / secs / 1e6 : 0.0;
+    for (i = 0; i < c->n; i++) {
+        if (c->phase[i] == 0) nb++;
+        else nl++;
+    }
+    if (c->samples_path != NULL) {
+        FILE* f = fopen(c->samples_path, "w");
+        if (f != NULL) {
+            for (i = 0; i < c->n; i++) fprintf(f, "%u,%u\n", (unsigned)c->phase[i], (unsigned)c->rtt[i]);
+            fclose(f);
+        }
+    }
+    printf("RESULT {\"lib\":\"picoquic\",\"duty\":\"sender\",\"completed\":%s,\"bulk_bytes\":%llu,\"bulk_s\":%.4f,"
+           "\"goodput_mbit_s\":%.2f,\"sender_cpu_ns\":%llu,\"receiver_cpu_ns\":%llu,\"events_baseline\":%zu,"
+           "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\"}\n",
+           completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
+           (unsigned long long)(cpu_ns() - c->cpu0_ns), (unsigned long long)c->p_cpu_ns, nb, nl,
+           (c->closed && !completed) ? 1 : 0, (unsigned long long)c->local_err, (unsigned long long)c->remote_err,
+           (c->closed && !completed) ? "connection closed before completion" : "");
+    fflush(stdout);
+    c->printed_us = picoquic_current_time();
+}
+
+static void put64(uint8_t* p, uint64_t v) { memcpy(p, &v, 8); }
+static uint64_t get64(const uint8_t* p)
+{
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static void open_echo(rt_ctx_t* c, picoquic_cnx_t* cnx)
+{
+    uint8_t tag = TAG_ECHO;
+    c->e2_id = picoquic_get_next_local_stream_id(cnx, 1);
+    picoquic_add_to_stream(cnx, c->e2_id, &tag, 1, 0);
+    picoquic_set_stream_priority(cnx, c->e2_id, 0);
+    c->e2_open = 1;
+}
+
+static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, const uint8_t* rec)
+{
+    uint8_t out[REC];
+    uint32_t flags = c->rx_done ? 1u : 0u;
+    uint64_t nowv, cpu;
+    if (!c->e2_open) return;
+    memcpy(out, rec, REC);
+    memcpy(out + 20, &flags, 4);
+    put64(out + 24, c->rx_bytes);
+    put64(out + 32, c->rx_first_ns);
+    nowv = c->rx_done ? c->rx_last_ns : now_ns();
+    put64(out + 40, nowv);
+    cpu = c->rx_first_ns ? ((c->rx_done ? c->rx_cpu_end_ns : cpu_ns()) - c->rx_cpu0_ns) : 0;
+    put64(out + 48, cpu);
+    picoquic_add_to_stream(cnx, c->e2_id, out, REC, 0);
+}
+
+static void sender_echo(rt_ctx_t* c, const uint8_t* rec)
+{
+    uint64_t t_send = get64(rec + 8), now = now_ns(), bytes = get64(rec + 24);
+    uint32_t phase, flags;
+    memcpy(&phase, rec + 16, 4);
+    memcpy(&flags, rec + 20, 4);
+    if (phase < 2 && now > t_send) add_sample(c, (uint8_t)phase, (uint32_t)((now - t_send) / 1000));
+    if (bytes >= c->p_bytes) {
+        c->p_bytes = bytes;
+        c->p_first_ns = get64(rec + 32);
+        c->p_now_ns = get64(rec + 40);
+        c->p_cpu_ns = get64(rec + 48);
+    }
+    if (flags & 1u) c->p_done = 1;
+}
+
+static int on_data(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* data, size_t len, int fin, void* v)
+{
+    rt_stream_t* s = (rt_stream_t*)v;
+    size_t i = 0;
+    if (s == NULL) {
+        s = (rt_stream_t*)calloc(1, sizeof(rt_stream_t));
+        if (s == NULL) return -1;
+        if (picoquic_set_app_stream_ctx(cnx, stream_id, s) != 0) {
+            free(s);
+            return -1;
+        }
+    }
+    if (s->tag == 0 && len > 0) {
+        s->tag = data[0];
+        i = 1;
+    }
+    if (s->tag == TAG_BULK) {
+        if (len > i) {
+            if (c->rx_first_ns == 0) {
+                c->rx_first_ns = now_ns();
+                c->rx_cpu0_ns = cpu_ns();
+            }
+            c->rx_bytes += len - i;
+        }
+        if (fin) {
+            c->rx_last_ns = now_ns();
+            c->rx_cpu_end_ns = cpu_ns();
+            c->rx_done = 1;
+        }
+    } else if (s->tag == TAG_EVENT || s->tag == TAG_ECHO) {
+        while (i < len) {
+            size_t take = REC - s->used;
+            if (take > len - i) take = len - i;
+            memcpy(s->rec + s->used, data + i, take);
+            s->used += take;
+            i += take;
+            if (s->used == REC) {
+                if (s->tag == TAG_EVENT) echo_record(c, cnx, s->rec);
+                else sender_echo(c, s->rec);
+                s->used = 0;
+            }
+        }
+    }
+    return 0;
+}
+
+static int bulk_prepare(rt_ctx_t* c, uint64_t stream_id, uint8_t* ctx, size_t length)
+{
+    size_t want, n, o = 0;
+    int fin;
+    uint8_t* buf;
+    if (!c->sender || stream_id != c->bulk_id) return 0;
+    want = (c->total - c->bulk_sent) + (c->bulk_hdr ? 0 : 1);
+    n = want < length ? want : length;
+    fin = (n == want);
+    buf = picoquic_provide_stream_data_buffer(ctx, n, fin, !fin);
+    if (buf == NULL) return -1;
+    if (!c->bulk_hdr) {
+        buf[o++] = TAG_BULK;
+        c->bulk_hdr = 1;
+    }
+    while (o < n) {
+        size_t k = n - o;
+        if (k > sizeof(g_pattern)) k = sizeof(g_pattern);
+        memcpy(buf + o, g_pattern, k);
+        o += k;
+        c->bulk_sent += k;
+    }
+    return 0;
+}
+
+static void sender_tick(rt_ctx_t* c, picoquic_cnx_t* cnx)
+{
+    uint64_t now_us = picoquic_current_time();
+    double el;
+    uint8_t rec[REC];
+    uint32_t phase;
+    if (c->finished || c->printed) return;
+    if (!c->e1_open) {
+        uint8_t tag = TAG_EVENT;
+        c->e1_id = picoquic_get_next_local_stream_id(cnx, 1);
+        picoquic_add_to_stream(cnx, c->e1_id, &tag, 1, 0);
+        picoquic_set_stream_priority(cnx, c->e1_id, 0);
+        c->e1_open = 1;
+    }
+    el = (double)(now_us - c->t0_us) / 1e6;
+    if (c->state == 1 && el >= c->warmup_s) c->state = 2;
+    if (c->state == 2 && el >= c->warmup_s + c->baseline_s) {
+        c->state = 3;
+        c->bulk_t0_us = now_us;
+        c->bulk_t0_ns = now_ns();
+        c->cpu0_ns = cpu_ns();
+        c->bulk_id = picoquic_get_next_local_stream_id(cnx, 1);
+        picoquic_mark_active_stream(cnx, c->bulk_id, 1, NULL);
+        picoquic_set_stream_priority(cnx, c->bulk_id, 9);
+    }
+    if (c->state == 3) {
+        if (c->p_done) {
+            finalize_sender(c, 1);
+            picoquic_close(cnx, 0);
+            return;
+        }
+        if ((double)(now_us - c->bulk_t0_us) / 1e6 > c->cap_s) {
+            finalize_sender(c, 0);
+            picoquic_close(cnx, 0);
+            return;
+        }
+    }
+    memset(rec, 0, sizeof(rec));
+    c->seq++;
+    put64(rec, c->seq);
+    put64(rec + 8, now_ns());
+    phase = c->state == 1 ? 2u : (c->state == 2 ? 0u : 1u);
+    memcpy(rec + 16, &phase, 4);
+    picoquic_add_to_stream(cnx, c->e1_id, rec, REC, 0);
+    c->next_us += c->period_us;
+    if (c->next_us <= now_us) c->next_us = now_us + c->period_us;
+    picoquic_set_app_wake_time(cnx, c->next_us);
+}
+
+static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
+{
+    c->closed = 1;
+    c->local_err = picoquic_get_local_error(cnx);
+    c->remote_err = picoquic_get_remote_error(cnx);
+    if (c->sender) {
+        finalize_sender(c, 0);
+    } else if (!c->printed) {
+        c->printed = 1;
+        printf("RECEIVER {\"lib\":\"picoquic\",\"bulk_bytes\":%llu,\"done\":%s,\"local_error\":%llu,\"remote_error\":%llu}\n",
+               (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->local_err,
+               (unsigned long long)c->remote_err);
+        fflush(stdout);
+    }
+    c->finished = 1;
+}
+
+static int rt_callback(picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* bytes, size_t length,
+    picoquic_call_back_event_t ev, void* callback_ctx, void* v_stream_ctx)
+{
+    rt_ctx_t* c = &G;
+    (void)callback_ctx;
+    if (c->cnx == NULL) c->cnx = cnx;
+    switch (ev) {
+    case picoquic_callback_ready:
+        if (c->sender) {
+            c->t0_us = picoquic_current_time();
+            c->next_us = c->t0_us + c->period_us;
+            c->state = 1;
+            picoquic_set_app_wake_time(cnx, c->next_us);
+        } else {
+            open_echo(c, cnx);
+        }
+        break;
+    case picoquic_callback_app_wakeup:
+        if (c->sender) sender_tick(c, cnx);
+        break;
+    case picoquic_callback_stream_data:
+        return on_data(c, cnx, stream_id, bytes, length, 0, v_stream_ctx);
+    case picoquic_callback_stream_fin:
+        return on_data(c, cnx, stream_id, bytes, length, 1, v_stream_ctx);
+    case picoquic_callback_prepare_to_send:
+        return bulk_prepare(c, stream_id, bytes, length);
+    case picoquic_callback_stateless_reset:
+    case picoquic_callback_close:
+    case picoquic_callback_application_close:
+        on_close(c, cnx);
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, void* ctx, void* arg)
+{
+    rt_ctx_t* c = (rt_ctx_t*)ctx;
+    (void)quic;
+    (void)arg;
+    if (mode == picoquic_packet_loop_after_send) {
+        if (c->finished) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
+        if (c->sender && c->printed && picoquic_current_time() > c->printed_us + 1500000) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
+    }
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "cubic";
+    int port = 4455, i;
+    uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
+    uint32_t hz = 200;
+    picoquic_quic_t* quic;
+    picoquic_cnx_t* cnx = NULL;
+    uint64_t t = picoquic_current_time();
+    int ret;
+    const picoquic_tp_t* d;
+
+    memset(&G, 0, sizeof(G));
+    G.total = 256ull << 20;
+    G.cap_s = 30;
+    G.warmup_s = 0.5;
+    G.baseline_s = 3.0;
+    for (i = 1; i + 1 < argc; i += 2) {
+        const char* a = argv[i];
+        const char* v = argv[i + 1];
+        if (strcmp(a, "--role") == 0) G.is_client = strcmp(v, "client") == 0;
+        else if (strcmp(a, "--duty") == 0) G.sender = strcmp(v, "sender") == 0;
+        else if (strcmp(a, "--host") == 0) host = v;
+        else if (strcmp(a, "--port") == 0) port = atoi(v);
+        else if (strcmp(a, "--cert") == 0) cert = v;
+        else if (strcmp(a, "--key") == 0) key = v;
+        else if (strcmp(a, "--cc") == 0) cc = v;
+        else if (strcmp(a, "--bulk-bytes") == 0) G.total = strtoull(v, NULL, 10);
+        else if (strcmp(a, "--cap-seconds") == 0) G.cap_s = atof(v);
+        else if (strcmp(a, "--samples") == 0) G.samples_path = v;
+        else if (strcmp(a, "--warmup") == 0) G.warmup_s = atof(v);
+        else if (strcmp(a, "--baseline") == 0) G.baseline_s = atof(v);
+        else if (strcmp(a, "--win-stream") == 0) win_stream = strtoull(v, NULL, 10);
+        else if (strcmp(a, "--win-conn") == 0) win_conn = strtoull(v, NULL, 10);
+        else return 2;
+    }
+    G.period_us = 1000000ull / hz;
+    memset(g_pattern, 0x5a, sizeof(g_pattern));
+
+    quic = picoquic_create(8, G.is_client ? NULL : cert, G.is_client ? NULL : key, NULL, ALPN, rt_callback, &G, NULL, NULL, NULL, t,
+        NULL, NULL, NULL, 0);
+    if (quic == NULL) return 3;
+    if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) return 3;
+    if (G.is_client) picoquic_set_null_verifier(quic);
+    d = picoquic_get_default_tp(quic);
+    if (d != NULL) {
+        picoquic_tp_t tp;
+        memcpy(&tp, d, sizeof(tp));
+        tp.initial_max_data = win_conn;
+        tp.initial_max_stream_data_uni = win_stream;
+        tp.initial_max_streams_uni = 16;
+        tp.max_idle_timeout = 120000;
+        picoquic_set_default_tp(quic, &tp);
+    }
+
+    if (G.is_client) {
+        struct sockaddr_storage addr;
+        int is_name = 0;
+        if (picoquic_get_server_address(host, port, &addr, &is_name) != 0) return 3;
+        cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id, (struct sockaddr*)&addr, t, 0,
+            "localhost", ALPN, 1);
+        if (cnx == NULL) return 3;
+        picoquic_set_callback(cnx, rt_callback, &G);
+        G.cnx = cnx;
+        if (picoquic_start_client_cnx(cnx) < 0) return 3;
+        ret = picoquic_packet_loop(quic, 0, addr.ss_family, 0, 0, 0, rt_loop_cb, &G);
+    } else {
+        printf("LISTENING\n");
+        fflush(stdout);
+        ret = picoquic_packet_loop(quic, port, AF_INET, 0, 0, 0, rt_loop_cb, &G);
+    }
+    if (G.sender && !G.printed) finalize_sender(&G, 0);
+    (void)ret;
+    fflush(stdout);
+    _exit(0);
+}
