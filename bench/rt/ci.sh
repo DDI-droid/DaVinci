@@ -55,15 +55,31 @@ build_picoquic() {
 
 add_executable(rt_picoquic ${RT_PICOQUIC_SRC})
 target_link_libraries(rt_picoquic PUBLIC ${PTLS_LIBRARIES} ${OPENSSL_LIBRARIES} picoquic-log picoquic-core)
+if(FIT_PICOQUIC_SRC)
+add_executable(fit_picoquic ${FIT_PICOQUIC_SRC})
+target_include_directories(fit_picoquic PRIVATE ${FIT_INC})
+set_target_properties(fit_picoquic PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+target_link_libraries(fit_picoquic PUBLIC ${PTLS_LIBRARIES} ${OPENSSL_LIBRARIES} picoquic-log picoquic-core)
+endif()
 EOF
+    local fit_args=()
+    local targets=(rt_picoquic)
+    if [[ "${R11_MODE:-smoke}" == fit ]]; then
+        fetch_main_net
+        fit_args=("-DFIT_PICOQUIC_SRC=$ROOT/bench/rt/fit_picoquic.cpp;$WORK/main-net/core/src/net/scheduler.cpp;$WORK/main-net/core/src/net/reassembly.cpp" "-DFIT_INC=$WORK/main-net/core/include")
+        targets+=(fit_picoquic)
+    fi
     cmake -S "$WORK/picoquic" -B "$WORK/picoquic-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DPICOQUIC_FETCH_PTLS=ON \
         -DPICOQUIC_FETCH_PTLS_TAG="$PICOQUIC_PICOTLS_TAG" \
-        -DRT_PICOQUIC_SRC="$ROOT/bench/rt/rt_picoquic.c"
-    local targets=(rt_picoquic)
+        -DRT_PICOQUIC_SRC="$ROOT/bench/rt/rt_picoquic.c" \
+        "${fit_args[@]}"
     if [[ "$LIB" == diag ]]; then targets+=(picoquicdemo); fi
     cmake --build "$WORK/picoquic-build" --target "${targets[@]}" -j 4
+    if [[ "${R11_MODE:-smoke}" == fit ]]; then
+        cp "$(find "$WORK/picoquic-build" -type f -name fit_picoquic -executable -print -quit)" "$WORK/fit_picoquic"
+    fi
     local bin
     bin=$(find "$WORK/picoquic-build" -type f -name rt_picoquic -executable -print -quit)
     if [[ -z "$bin" ]]; then
@@ -78,11 +94,15 @@ EOF
     printf 'picotls_sha=%s\n' "$(git -C "$WORK/picoquic-build/_deps/picotls-src" rev-parse HEAD)" >> "$WORK/versions.txt"
 }
 
-build_fit() {
+fetch_main_net() {
     git fetch --depth 1 origin main
     mkdir -p "$WORK/main-net"
     git archive FETCH_HEAD core/include/davinci/base.hpp core/include/davinci/net core/src/net | tar -x -C "$WORK/main-net"
     printf 'main_sha=%s\n' "$(git rev-parse FETCH_HEAD)" >> "$WORK/versions.txt"
+}
+
+build_fit_msquic() {
+    fetch_main_net
     g++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra \
         -I"$WORK/msquic/src/inc" -I"$WORK/main-net/core/include" \
         "$ROOT/bench/rt/fit_msquic.cpp" "$WORK/main-net/core/src/net/scheduler.cpp" "$WORK/main-net/core/src/net/reassembly.cpp" \
@@ -152,10 +172,9 @@ if [[ "$LIB" == diag ]]; then
 fi
 
 if [[ "${R11_MODE:-smoke}" == fit ]]; then
-    if [[ "$LIB" != msquic ]]; then exit 0; fi
-    build_fit
+    if [[ "$LIB" == msquic ]]; then build_fit_msquic; fi
     mkdir -p "$WORK/results"
-    python3 "$ROOT/bench/rt/rt_fit.py" --binary "$WORK/fit_msquic" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results" | tee "$WORK/results/fit-all.log" || true
+    python3 "$ROOT/bench/rt/rt_fit.py" --binary "$WORK/fit_$LIB" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results" | tee "$WORK/results/fit-all.log" || true
     exit 0
 fi
 
