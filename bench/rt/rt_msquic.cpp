@@ -314,6 +314,15 @@ void Finish(bool completed) {
             }
         }
     }
+    if (g_conn != nullptr) {
+        QUIC_STATISTICS_V2 st{};
+        uint32_t len = sizeof(st);
+        if (QUIC_SUCCEEDED(g_api->GetParam(g_conn, QUIC_PARAM_CONN_STATISTICS_V2, &len, &st))) {
+            std::fprintf(stderr, "msquic_stats packets=%llu suspected_lost=%llu spurious_lost=%llu congestion_events=%u persistent=%u cwnd=%u rtt_us=%u min_rtt_us=%u\n",
+                         (unsigned long long)st.SendTotalPackets, (unsigned long long)st.SendSuspectedLostPackets, (unsigned long long)st.SendSpuriousLostPackets,
+                         st.SendCongestionCount, st.SendPersistentCongestionCount, st.SendCongestionWindow, st.Rtt, st.MinRtt);
+        }
+    }
     std::string err;
     {
         std::lock_guard<std::mutex> l(g_mu);
