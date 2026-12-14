@@ -29,7 +29,7 @@ LinkStatus failure_status(LinkId link, const RecordFailure& failure) {
 }
 
 std::uint32_t room_ceiling(const QueueLimits& limits) {
-    return static_cast<std::uint32_t>(std::min<std::uint64_t>(2 * std::uint64_t(limits.max_send_unit_bytes), std::numeric_limits<std::uint32_t>::max()));
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(4 * std::uint64_t(limits.max_send_unit_bytes), std::numeric_limits<std::uint32_t>::max()));
 }
 
 } // namespace

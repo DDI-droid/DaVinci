@@ -1,0 +1,465 @@
+#include <sys/resource.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/reassembly.hpp"
+
+namespace {
+
+using namespace dv::net;
+using Clock = std::chrono::steady_clock;
+
+constexpr std::size_t kMiB = 1024 * 1024;
+constexpr std::size_t kUnit = 1200;
+constexpr std::size_t kPeriod = 4 * kMiB;
+constexpr LinkId kLink = 1;
+
+std::atomic<bool> g_stop{false};
+
+std::uint64_t now_ns() { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count()); }
+
+double cpu_seconds() {
+    rusage usage{};
+    ::getrusage(RUSAGE_SELF, &usage);
+    return double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
+}
+
+double quantile(std::vector<std::uint32_t> values, double q) {
+    if (values.empty()) return -1;
+    std::sort(values.begin(), values.end());
+    std::size_t index = static_cast<std::size_t>(q * double(values.size()));
+    if (index >= values.size()) index = values.size() - 1;
+    return double(values[index]);
+}
+
+struct Args {
+    std::map<std::string, std::string> values;
+
+    std::string get(const std::string& key, const std::string& fallback = "") const {
+        const auto found = values.find(key);
+        return found == values.end() ? fallback : found->second;
+    }
+    double number(const std::string& key, double fallback) const {
+        const auto found = values.find(key);
+        return found == values.end() ? fallback : std::atof(found->second.c_str());
+    }
+};
+
+Args parse(int argc, char** argv) {
+    Args args;
+    for (int i = 1; i + 1 < argc; i += 2) args.values[argv[i] + 2] = argv[i + 1];
+    return args;
+}
+
+// One shared buffer whose bytes repeat every four MiB, served as views so that a record of any size costs no memory.
+class RepeatSource final : public RecordSource {
+public:
+    RepeatSource(std::uint64_t size, std::shared_ptr<std::vector<std::byte>> buffer) : size_(size), buffer_(std::move(buffer)) {}
+
+    std::uint64_t size() const noexcept override { return size_; }
+
+    BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const override {
+        if (offset >= size_ || max_bytes == 0) return {};
+        const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(size_ - offset, max_bytes));
+        std::shared_ptr<const void> owner = buffer_;
+        return std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(buffer_->data() + offset % kPeriod, amount));
+    }
+
+private:
+    std::uint64_t size_;
+    std::shared_ptr<std::vector<std::byte>> buffer_;
+};
+
+std::shared_ptr<std::vector<std::byte>> make_pattern() {
+    auto buffer = std::make_shared<std::vector<std::byte>>(kPeriod + 64 * 1024);
+    for (std::size_t i = 0; i < buffer->size(); ++i) (*buffer)[i] = static_cast<std::byte>(((i % kPeriod) * 131 + 7) & 0xFF);
+    return buffer;
+}
+
+class TimedEvent final : public RecordSource {
+public:
+    explicit TimedEvent(std::uint8_t phase) : bytes_(std::make_shared<std::vector<std::byte>>(64)) {
+        const std::uint64_t now = now_ns();
+        std::memcpy(bytes_->data(), &now, sizeof(now));
+        (*bytes_)[8] = static_cast<std::byte>(phase);
+    }
+    std::uint64_t size() const noexcept override { return 64; }
+    BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const override {
+        if (offset >= 64 || max_bytes == 0) return {};
+        const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(64 - offset, max_bytes));
+        std::shared_ptr<const void> owner = bytes_;
+        return std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(bytes_->data() + offset, amount));
+    }
+
+private:
+    std::shared_ptr<std::vector<std::byte>> bytes_;
+};
+
+Record event_record(std::uint8_t phase) {
+    Record record;
+    record.traffic = TrafficKind::Event;
+    record.source = std::make_shared<TimedEvent>(phase);
+    return record;
+}
+
+Record bulk_record(ChannelId channel, std::uint64_t size, const std::shared_ptr<std::vector<std::byte>>& pattern) {
+    Record record;
+    record.traffic = TrafficKind::Stream;
+    record.channel = channel;
+    record.source = std::make_shared<RepeatSource>(size, pattern);
+    return record;
+}
+
+QueueLimits bench_limits() {
+    QueueLimits q;
+    q.max_links = 2;
+    q.max_send_unit_bytes = kUnit;
+    q.min_unit_cost = 256;
+    q.max_events_per_round = 4;
+    q.max_status_events = 64;
+    q.data.records_per_link = 64;
+    q.data.records_total = 128;
+    q.data.records_per_channel = 32;
+    q.data.channels_per_kind = 8;
+    q.data.bytes_per_channel = 8 * kMiB;
+    q.data.bytes_per_link = 64 * kMiB;
+    q.data.bytes_total = 256 * kMiB;
+    q.data.chunks_per_link = 1024;
+    q.data.chunk_bytes_per_link = 256 * kMiB;
+    q.data.chunk_bytes_total = 1024 * kMiB;
+    q.events.records_per_link = 8192;
+    q.events.records_total = 16384;
+    q.events.bytes_per_link = 4 * kMiB;
+    q.events.bytes_total = 16 * kMiB;
+    q.events.chunks_per_link = 1024;
+    q.events.chunk_bytes_per_link = 16 * kMiB;
+    q.events.chunk_bytes_total = 64 * kMiB;
+    return q;
+}
+
+QuicConfig make_config(const Args& args) {
+    QuicConfig config;
+    config.limits = bench_limits();
+    config.identity.certificate_file = args.get("cert");
+    config.identity.key_file = args.get("key");
+    config.accept_peer = [](std::span<const std::byte>) { return true; };
+    config.stream_window_bytes = 64 * kMiB;
+    config.connection_window_bytes = 128 * kMiB;
+    config.handshake_timeout_ms = static_cast<std::uint32_t>(args.number("handshake-ms", 4000));
+    config.reconnect_min_ms = 50;
+    config.reconnect_max_ms = 500;
+    config.congestion = args.get("cc", "bbr") == "cubic" ? CongestionControl::Cubic : CongestionControl::Bbr;
+    config.inflight_cap = args.get("cap", "on") != "off";
+    config.events_dscp = static_cast<std::uint8_t>(args.number("events-dscp", 0));
+    config.data_dscp = static_cast<std::uint8_t>(args.number("data-dscp", 0));
+    config.gso = args.get("gso", "on") != "off";
+    config.gro = args.get("gro", "on") != "off";
+    if (args.values.count("listen")) config.listen = {args.get("listen")};
+    return config;
+}
+
+// What the upper stack on one side sees: statuses, and every record through a reassembler into counters.
+class Endpoint final : public ReassemblySink {
+public:
+    Endpoint(QuicStack& owner_stack, bool verify_content) : stack(owner_stack), verify(verify_content), reassembler(reassembly_limits_for(bench_limits(), 16 * kMiB, 64 * kMiB)) {}
+
+    void pump() {
+        std::array<LinkStatus, 16> statuses;
+        for (;;) {
+            const std::size_t count = stack.poll_status(statuses);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (statuses[i].kind == LinkStatusKind::Candidate && link == 0) link = statuses[i].link;
+                if (statuses[i].kind == LinkStatusKind::Up) ++ups;
+                if (statuses[i].kind == LinkStatusKind::Down) ++downs;
+                if (statuses[i].kind == LinkStatusKind::Error) {
+                    ++errors;
+                    last_error = statuses[i].error;
+                    if (error_ns == 0) error_ns = now_ns();
+                }
+            }
+            if (count < statuses.size()) break;
+        }
+        if (link == 0) return;
+        for (;;) {
+            const ReceiveResult result = receive_records(stack, link, scratch, reassembler, *this);
+            if (!result.fragments) break;
+            progressed = true;
+        }
+    }
+
+    void chunk(const RecordFragment& fragment) override {
+        const std::size_t size = fragment.payload ? fragment.payload->size() : 0;
+        if (fragment.traffic == TrafficKind::Event) {
+            if (fragment.record_offset == 0 && size >= 9) {
+                std::uint64_t sent = 0;
+                std::memcpy(&sent, fragment.payload->bytes().data(), sizeof(sent));
+                const std::uint8_t phase = static_cast<std::uint8_t>(fragment.payload->bytes()[8]);
+                const std::uint32_t delay = static_cast<std::uint32_t>((now_ns() - sent) / 1000);
+                (phase == 0 ? baseline_us : loaded_us).push_back(delay);
+            }
+            return;
+        }
+        if (bulk_first_ns == 0) bulk_first_ns = now_ns();
+        bulk_bytes += size;
+        if (verify) {
+            const std::byte* bytes = fragment.payload->bytes().data();
+            for (std::size_t i = 0; i < size; ++i)
+                if (bytes[i] != static_cast<std::byte>((((fragment.record_offset + i) % kPeriod) * 131 + 7) & 0xFF)) ++corrupt;
+        }
+    }
+
+    void completed(const RecordFragment& last, std::span<const BufferHandle>, bool) override {
+        ++done[last.id];
+        if (last.traffic != TrafficKind::Event) bulk_done_ns = now_ns();
+    }
+
+    void aborted(TrafficKind, ChannelId, RecordId, AbortReason) override { ++aborts; }
+
+    QuicStack& stack;
+    bool verify;
+    Reassembler reassembler;
+    std::array<RecordFragment, 64> scratch;
+    LinkId link = 0;
+    int ups = 0;
+    int downs = 0;
+    int errors = 0;
+    LinkError last_error = LinkError::None;
+    std::uint64_t error_ns = 0;
+    bool progressed = false;
+    std::vector<std::uint32_t> baseline_us;
+    std::vector<std::uint32_t> loaded_us;
+    std::map<RecordId, int> done;
+    std::uint64_t bulk_bytes = 0;
+    std::uint64_t bulk_first_ns = 0;
+    std::uint64_t bulk_done_ns = 0;
+    std::uint64_t corrupt = 0;
+    std::uint64_t aborts = 0;
+};
+
+void sleep_us(int microseconds) { std::this_thread::sleep_for(std::chrono::microseconds(microseconds)); }
+
+void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
+    if (!stats) {
+        std::printf("\"%s\":{}", name);
+        return;
+    }
+    std::printf("\"%s\":{\"packets_sent\":%llu,\"packets_received\":%llu,\"bytes_sent\":%llu,\"event_units\":%llu,\"data_units\":%llu,\"datagrams_sent\":%llu,"
+                "\"connections\":%llu,\"resumes_applied\":%llu,\"resumes_stale\":%llu,\"streams_opened\":%llu,\"cap_bytes\":%llu,\"cap_active\":%llu,"
+                "\"bandwidth\":%llu,\"in_flight\":%llu,\"rtt_min_us\":%llu,\"rtt_us\":%llu,\"cwin\":%llu,\"pending_peak\":%llu,\"held_records\":%llu}",
+                name, (unsigned long long)stats->packets_sent, (unsigned long long)stats->packets_received, (unsigned long long)stats->bytes_sent,
+                (unsigned long long)stats->event_units, (unsigned long long)stats->data_units, (unsigned long long)stats->datagrams_sent,
+                (unsigned long long)stats->connections, (unsigned long long)stats->resumes_applied, (unsigned long long)stats->resumes_stale,
+                (unsigned long long)stats->streams_opened, (unsigned long long)stats->cap_bytes, (unsigned long long)stats->cap_active,
+                (unsigned long long)stats->bandwidth_estimate, (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->rtt_min_us,
+                (unsigned long long)stats->rtt_us, (unsigned long long)stats->cwin_bytes, (unsigned long long)stats->pending_peak_bytes,
+                (unsigned long long)stats->held_records);
+}
+
+int run_server(const Args& args) {
+    QuicConfig config = make_config(args);
+    QuicStack stack(std::move(config));
+    if (!stack.error().empty()) {
+        std::fprintf(stderr, "server cannot start: %s\n", stack.error().c_str());
+        return 2;
+    }
+    Endpoint endpoint(stack, args.get("verify", "off") == "on");
+    const double break_at = args.number("break-at", 0);
+    const double total_bytes = args.number("total-bytes", 0);
+    bool broken = false;
+    std::uint64_t break_ns = 0;
+    std::uint64_t first_after_break_ns = 0;
+    std::uint64_t bytes_at_break = 0;
+    const double cpu_start = cpu_seconds();
+    const std::uint64_t wall_start = now_ns();
+    const double run_s = args.number("run-s", 600);
+    std::fprintf(stderr, "listening %s\n", stack.local_addresses().front().c_str());
+    std::fflush(stderr);
+    while (!g_stop.load() && double(now_ns() - wall_start) / 1e9 < run_s) {
+        endpoint.progressed = false;
+        endpoint.pump();
+        if (break_at > 0 && !broken && endpoint.link != 0 && double(endpoint.bulk_bytes) >= break_at * total_bytes) {
+            if (stack.break_connection(endpoint.link)) {
+                broken = true;
+                break_ns = now_ns();
+                bytes_at_break = endpoint.bulk_bytes;
+            }
+        }
+        if (broken && first_after_break_ns == 0 && endpoint.bulk_bytes > bytes_at_break + 4 * kMiB && endpoint.ups >= 2) first_after_break_ns = now_ns();
+        if (!endpoint.progressed) sleep_us(200);
+    }
+    const double cpu = cpu_seconds() - cpu_start;
+    const auto stats = endpoint.link ? stack.link_stats(endpoint.link) : std::nullopt;
+    const double bulk_s = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? double(endpoint.bulk_done_ns - endpoint.bulk_first_ns) / 1e9 : 0;
+    std::printf("{\"role\":\"server\",\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,\"corrupt\":%llu,\"aborts\":%llu,"
+                "\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,\"loaded_events\":%zu,\"loaded_p50_us\":%.0f,\"loaded_p99_us\":%.0f,"
+                "\"loaded_max_us\":%.0f,\"records_done\":%zu,\"records_twice\":%d,\"resume_ms\":%.1f,\"bytes_at_break\":%llu,\"ups\":%d,\"downs\":%d,",
+                (unsigned long long)endpoint.bulk_bytes, bulk_s, bulk_s > 0 ? double(endpoint.bulk_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
+                (unsigned long long)endpoint.corrupt, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(), quantile(endpoint.baseline_us, 0.5),
+                quantile(endpoint.baseline_us, 0.99), endpoint.loaded_us.size(), quantile(endpoint.loaded_us, 0.5), quantile(endpoint.loaded_us, 0.99),
+                quantile(endpoint.loaded_us, 1.0), endpoint.done.size(), [&] {
+                    int twice = 0;
+                    for (const auto& entry : endpoint.done) twice += entry.second > 1 ? 1 : 0;
+                    return twice;
+                }(),
+                first_after_break_ns ? double(first_after_break_ns - break_ns) / 1e6 : -1.0, (unsigned long long)bytes_at_break, endpoint.ups, endpoint.downs);
+    print_stats("link", stats);
+    std::printf("}\n");
+    return 0;
+}
+
+void send_records(QuicStack& stack, std::vector<Record>& records, Endpoint& endpoint) {
+    std::size_t sent = 0;
+    while (sent < records.size() && !g_stop.load()) {
+        const SendResult result = stack.send(kLink, std::span<const Record>(records.data() + sent, records.size() - sent));
+        sent += result.accepted_records;
+        if (sent < records.size()) {
+            endpoint.pump();
+            sleep_us(500);
+        }
+    }
+}
+
+int run_client(const Args& args) {
+    QuicStack stack(make_config(args));
+    if (!stack.error().empty()) {
+        std::fprintf(stderr, "client cannot start: %s\n", stack.error().c_str());
+        return 2;
+    }
+    Endpoint endpoint(stack, false);
+    endpoint.link = kLink;
+    const std::string target = args.get("host") + ":" + args.get("port", "4466");
+    const std::vector<std::byte> bytes(reinterpret_cast<const std::byte*>(target.data()), reinterpret_cast<const std::byte*>(target.data()) + target.size());
+    const std::uint64_t opened_ns = now_ns();
+    stack.apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(bytes)});
+    const std::string scenario = args.get("scenario", "events_behind_bulk");
+    const double deadline_s = args.number("connect-s", 20);
+    while (endpoint.ups == 0 && endpoint.errors == 0 && double(now_ns() - opened_ns) / 1e9 < deadline_s) {
+        endpoint.pump();
+        sleep_us(500);
+    }
+    if (scenario == "unreachable") {
+        const double elapsed_ms = endpoint.error_ns ? double(endpoint.error_ns - opened_ns) / 1e6 : -1.0;
+        std::printf("{\"role\":\"client\",\"scenario\":\"unreachable\",\"ups\":%d,\"errors\":%d,\"error\":%d,\"error_after_ms\":%.0f}\n", endpoint.ups,
+                    endpoint.errors, int(endpoint.last_error), elapsed_ms);
+        return 0;
+    }
+    if (endpoint.ups == 0) {
+        std::printf("{\"role\":\"client\",\"failed\":\"no connection\",\"errors\":%d}\n", endpoint.errors);
+        return 1;
+    }
+    const auto pattern = make_pattern();
+    const double event_hz = args.number("event-hz", 120);
+    const std::uint64_t event_gap_ns = event_hz > 0 ? static_cast<std::uint64_t>(1e9 / event_hz) : 0;
+    const double baseline_s = args.number("baseline-s", 3);
+    const double cap_s = args.number("cap-s", 60);
+    const std::uint64_t bulk_bytes = static_cast<std::uint64_t>(args.number("bulk-mib", 256)) * kMiB;
+    std::uint64_t next_event = now_ns();
+    auto tick = [&](std::uint8_t phase) {
+        endpoint.pump();
+        if (event_gap_ns && now_ns() >= next_event) {
+            Record record = event_record(phase);
+            stack.send(kLink, std::span<const Record>(&record, 1));
+            next_event += event_gap_ns;
+        }
+        sleep_us(200);
+    };
+
+    if (scenario == "batching") {
+        const auto before_trickle = stack.link_stats(kLink);
+        for (int i = 0; i < 100; ++i) {
+            Record record = event_record(0);
+            stack.send(kLink, std::span<const Record>(&record, 1));
+            for (int slept = 0; slept < 50; ++slept) {
+                endpoint.pump();
+                sleep_us(1000);
+            }
+        }
+        const auto after_trickle = stack.link_stats(kLink);
+        std::vector<Record> burst;
+        for (int i = 0; i < 5000; ++i) burst.push_back(event_record(1));
+        send_records(stack, burst, endpoint);
+        const std::uint64_t waited = now_ns();
+        while (double(now_ns() - waited) / 1e9 < 5) {
+            endpoint.pump();
+            sleep_us(1000);
+        }
+        const auto after_burst = stack.link_stats(kLink);
+        std::printf("{\"role\":\"client\",\"scenario\":\"batching\",\"trickle_events\":100,\"trickle_packets\":%llu,\"burst_events\":5000,\"burst_packets\":%llu}\n",
+                    (unsigned long long)(after_trickle->packets_sent - before_trickle->packets_sent),
+                    (unsigned long long)(after_burst->packets_sent - after_trickle->packets_sent));
+        return 0;
+    }
+
+    if (scenario == "resume") {
+        std::vector<Record> records;
+        for (int i = 0; i < 12; ++i) records.push_back(bulk_record(1 + i % 3, bulk_bytes / 12, pattern));
+        send_records(stack, records, endpoint);
+        const std::uint64_t started = now_ns();
+        while (double(now_ns() - started) / 1e9 < cap_s) {
+            endpoint.pump();
+            const auto stats = stack.link_stats(kLink);
+            if (stats && stats->held_records == 0 && stats->connections >= 2) break;
+            sleep_us(500);
+        }
+        std::printf("{\"role\":\"client\",\"scenario\":\"resume\",");
+        print_stats("link", stack.link_stats(kLink));
+        std::printf("}\n");
+        return 0;
+    }
+
+    const std::uint64_t baseline_end = now_ns() + static_cast<std::uint64_t>(baseline_s * 1e9);
+    while (now_ns() < baseline_end) tick(0);
+    const double cpu_before = cpu_seconds();
+    const std::uint64_t bulk_start = now_ns();
+    std::vector<Record> bulk{bulk_record(1, bulk_bytes, pattern)};
+    send_records(stack, bulk, endpoint);
+    double worst_in_flight_ratio = 0;
+    while (double(now_ns() - bulk_start) / 1e9 < cap_s) {
+        tick(1);
+        const auto stats = stack.link_stats(kLink);
+        if (stats) {
+            if (stats->cap_active && stats->cap_bytes) worst_in_flight_ratio = std::max(worst_in_flight_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
+            if (stats->held_records == 0) break;
+        }
+    }
+    const double cpu_used = cpu_seconds() - cpu_before;
+    const double seconds = double(now_ns() - bulk_start) / 1e9;
+    const std::uint64_t settle = now_ns();
+    while (double(now_ns() - settle) / 1e9 < 1.0) tick(1);
+    const auto totals = stack.totals();
+    std::printf("{\"role\":\"client\",\"scenario\":\"%s\",\"bulk_mib\":%llu,\"seconds\":%.3f,\"cpu_seconds\":%.3f,\"cpu_us_per_kib\":%.2f,"
+                "\"worst_in_flight_over_cap\":%.2f,\"gso\":%d,\"gro\":%d,\"send_calls\":%llu,\"segments_sent\":%llu,\"gso_calls\":%llu,"
+                "\"send_would_block\":%llu,\"loop_iterations\":%llu,\"wakeups\":%llu,",
+                scenario.c_str(), (unsigned long long)(bulk_bytes / kMiB), seconds, cpu_used, cpu_used * 1e6 / (double(bulk_bytes) / 1024.0), worst_in_flight_ratio,
+                int(totals.gso), int(totals.gro), (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent, (unsigned long long)totals.gso_calls,
+                (unsigned long long)totals.send_would_block, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.wakeups);
+    print_stats("link", stack.link_stats(kLink));
+    std::printf("}\n");
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const Args args = parse(argc, argv);
+    std::signal(SIGTERM, [](int) { g_stop = true; });
+    std::signal(SIGINT, [](int) { g_stop = true; });
+    const std::string role = args.get("role");
+    if (role == "server") return run_server(args);
+    if (role == "client") return run_client(args);
+    std::fprintf(stderr, "usage: quic_bench --role server|client --cert file --key file ...\n");
+    return 2;
+}

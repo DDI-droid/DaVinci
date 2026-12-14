@@ -44,16 +44,20 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     link.stats.cap_bytes = link.cap.cap_bytes();
     link.stats.cap_active = link.cap.active() ? 1 : 0;
     link.stats.bandwidth_estimate = link.cap.bandwidth();
+    stage_until(link, link.packet_capacity + link.packet_capacity / 2);
+    activate(link);
+}
 
-    const std::uint64_t rate = std::min<std::uint64_t>(quality.pacing_rate, std::uint64_t(1) << 40);
-    const std::uint64_t smallest = 2 * kPacketBytes;
-    const std::uint64_t largest = std::max<std::uint64_t>(smallest, std::uint64_t(config.max_train_packets) * kPacketBytes);
-    const std::uint64_t budget = std::clamp<std::uint64_t>(rate * config.lookahead_microseconds / 1000000, smallest, largest);
+void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted) {
+    if (link.pending_bytes - link.blocked_bytes >= wanted) return;
+    picoquic_path_quality_t quality;
+    std::memset(&quality, 0, sizeof(quality));
+    picoquic_get_default_path_quality(link.cnx, &quality);
     auto data_open = [&] { return !config.inflight_cap || link.cap.allows(quality.bytes_in_transit + link.pending_data_bytes); };
     LaneRooms rooms;
     rooms[kEventLane] = LaneRoom{true, std::numeric_limits<std::size_t>::max()};
     rooms[kDataLane] = LaneRoom{data_open(), std::numeric_limits<std::size_t>::max()};
-    for (int guard = 0; guard < 8192 && link.pending_bytes < budget; ++guard) {
+    for (int guard = 0; guard < 4096 && link.pending_bytes - link.blocked_bytes < wanted; ++guard) {
         SendUnit unit;
         const PickKind kind = link.sender->pick(rooms, link.channel_room, unit);
         if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
@@ -61,7 +65,6 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
         rooms[kDataLane].open = data_open();
     }
     link.stats.pending_peak_bytes = std::max(link.stats.pending_peak_bytes, link.pending_bytes);
-    activate(link);
 }
 
 QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool event, std::uint32_t slot) {
@@ -91,10 +94,14 @@ QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool even
     return ref;
 }
 
-void QuicStack::Impl::refresh_room(Link& link, const TxStream& stream) {
+void QuicStack::Impl::refresh_room(Link& link, TxStream& stream) {
     if (stream.event) return;
     const std::uint32_t ceiling = room_cap;
-    link.channel_room[stream.slot] = stream.pending >= ceiling ? 0 : static_cast<std::uint32_t>(ceiling - stream.pending);
+    const bool blocked = stream.pending >= ceiling;
+    link.channel_room[stream.slot] = blocked ? 0 : static_cast<std::uint32_t>(ceiling - stream.pending);
+    link.blocked_bytes -= stream.blocked_bytes;
+    stream.blocked_bytes = blocked ? stream.pending : 0;
+    link.blocked_bytes += stream.blocked_bytes;
 }
 
 void QuicStack::Impl::stage_datagram(Link& link, const RecordFragment& fragment) {
@@ -119,6 +126,7 @@ bool QuicStack::Impl::reset_by_stream(Link& link, const RecordFragment& fragment
     TxStream* stream = found->second;
     link.pending_bytes -= stream->pending;
     link.pending_data_bytes -= stream->pending;
+    link.blocked_bytes -= stream->blocked_bytes;
     picoquic_reset_stream(link.cnx, stream->id, (std::uint64_t(fragment.channel_slot) << 38) | fragment.id);
     link.activation.erase(std::remove(link.activation.begin(), link.activation.end(), stream), link.activation.end());
     link.channel_streams.erase(found);
@@ -193,6 +201,11 @@ void QuicStack::Impl::activate(Link& link) {
 }
 
 int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length) {
+    link.packet_capacity = std::max<std::size_t>(link.packet_capacity, length);
+    if (link.gate_open) {
+        stage_until(link, length + link.packet_capacity / 2);
+        activate(link);
+    }
     const auto found = link.tx_streams.find(stream_id);
     if (found == link.tx_streams.end()) return 0;
     TxStream& stream = *found->second;
@@ -258,6 +271,7 @@ void QuicStack::Impl::reset_transmit_state(Link& link) {
     link.activation.clear();
     link.pending_bytes = 0;
     link.pending_data_bytes = 0;
+    link.blocked_bytes = 0;
     link.has_event_staged = false;
     std::fill(link.channel_room.begin(), link.channel_room.end(), room_cap);
 }

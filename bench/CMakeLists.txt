@@ -73,3 +73,10 @@ if(TARGET dv_board_process)
   target_compile_options(bench_board_process_handoff PRIVATE ${DV_EXPERIMENT_FLAGS})
   add_dependencies(bench_board_process_handoff dv_clang)
 endif()
+
+# The QUIC benchmark between two network namespaces on CI, built when the transport is.
+if(TARGET dv_quic)
+  add_executable(quic_bench quic/quic_bench.cpp)
+  target_link_libraries(quic_bench PRIVATE dv_quic)
+  target_compile_options(quic_bench PRIVATE -O2)
+endif()

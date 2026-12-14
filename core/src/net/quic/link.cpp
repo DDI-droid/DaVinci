@@ -82,25 +82,30 @@ QuicStack::Impl::Link* QuicStack::Impl::bind_inbound(picoquic_cnx_t* cnx) {
     link->peer_key = std::move(key);
     link->cnx = cnx;
     link->connection_ready = false;
+    link->peer_verified = false;
     link->phase = Phase::Dialing;
     picoquic_set_callback(cnx, &Impl::on_event, &link->binding);
     return link;
 }
 
-void QuicStack::Impl::on_ready(Link& link) {
-    if (link.connection_ready) return;
-    if (!link.inbound) {
-        if (!verifier->take_key(link.cnx, link.peer_key)) {
-            picoquic_close(link.cnx, 1);
-            return;
-        }
-        if (!link.pin.empty() && key_fingerprint(link.peer_key) != link.pin) {
-            link.handshake_rejected = true;
-            link.ended_error = LinkError::KeyProofFailed;
-            picoquic_close(link.cnx, 2);
-            return;
-        }
+bool QuicStack::Impl::verify_peer(Link& link) {
+    if (link.peer_verified) return true;
+    if (!link.inbound && !verifier->take_key(link.cnx, link.peer_key)) {
+        picoquic_close(link.cnx, 1);
+        return false;
     }
+    if (!link.pin.empty() && key_fingerprint(link.peer_key) != link.pin) {
+        link.handshake_rejected = true;
+        link.ended_error = LinkError::KeyProofFailed;
+        picoquic_close(link.cnx, 2);
+        return false;
+    }
+    link.peer_verified = true;
+    return true;
+}
+
+void QuicStack::Impl::on_ready(Link& link) {
+    if (link.connection_ready || !verify_peer(link)) return;
     link.connection_ready = true;
     link.phase = Phase::Connected;
     link.gate_open = !link.had_connection;
@@ -116,7 +121,7 @@ void QuicStack::Impl::on_ready(Link& link) {
 }
 
 void QuicStack::Impl::confirm_session(Link& link) {
-    if (link.session_confirmed) return;
+    if (link.session_confirmed || !verify_peer(link)) return;
     link.session_confirmed = true;
     link.failure_reported = false;
     link.backoff_ms = config.reconnect_min_ms;
@@ -160,6 +165,7 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
     const bool established = link.session_confirmed;
     link.connection_ready = false;
     link.session_confirmed = false;
+    link.peer_verified = false;
     link.gate_open = false;
     link.epoch_adopted = false;
     link.resume_to_send = false;

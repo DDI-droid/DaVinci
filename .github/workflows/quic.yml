@@ -11,7 +11,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,3 +27,104 @@ jobs:
         run: cmake --build build --target dv_quic_tests -- -k 0
       - name: Tests on loopback
         run: ./build/tests/quic/dv_quic_tests --duration=true
+
+  profiles:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target dv_quic_tests -- -k 0
+      - name: Fit proofs plain and behind delay, loss and reordering
+        run: |
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          python3 tests/quic/profiles.py --binary ./build/tests/quic/dv_quic_tests --output profiles-out | tee profiles-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-profiles-${{ matrix.runner }}
+          path: |
+            profiles-out/
+            profiles-out.txt
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [address, thread]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - name: Address randomness the thread sanitizer supports
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          "-DCMAKE_CXX_FLAGS=-fsanitize=${{ matrix.kind == 'address' && 'address,undefined' || 'thread' }} -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_C_FLAGS=-fsanitize=${{ matrix.kind == 'address' && 'address,undefined' || 'thread' }} -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=${{ matrix.kind == 'address' && 'address,undefined' || 'thread' }}"
+      - name: Build
+        run: cmake --build build --target dv_quic_tests -- -k 0
+      - name: Tests under the sanitizer
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=1
+        run: timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,udp:*" --duration=true
+
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Machine
+        run: uname -a && lscpu && free -g
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench -- -k 0
+      - name: Benchmarks between two network namespaces
+        run: python3 bench/quic/run.py --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-bench-${{ matrix.arch }}
+          path: |
+            bench-out/
+            bench-out.txt

@@ -59,6 +59,7 @@ struct QuicStack::Impl {
         std::uint64_t pending = 0;
         bool active = false;
         bool queued = false;
+        std::uint64_t blocked_bytes = 0; // The staged bytes, counted while the stream has no room for more.
         bool open_record = false; // The last frame left its record unfinished, so the next may continue it.
         RecordId last_id = 0;
         std::uint64_t next_offset = 0;
@@ -159,6 +160,7 @@ struct QuicStack::Impl {
         bool connection_ended = false;
         bool connection_ready = false;
         bool session_confirmed = false;
+        bool peer_verified = false;
         bool needs_start = false;
         bool up = false;
         bool had_connection = false;
@@ -189,6 +191,8 @@ struct QuicStack::Impl {
         std::vector<std::uint32_t> channel_room;
         std::uint64_t pending_bytes = 0;
         std::uint64_t pending_data_bytes = 0;
+        std::uint64_t blocked_bytes = 0;
+        std::size_t packet_capacity = 1100;
         InflightCap cap;
         bool has_event_staged = false;
         bool datagram_ok = false;
@@ -267,6 +271,7 @@ struct QuicStack::Impl {
     void drive_link(Link& link, std::uint64_t now_us);
     void start_dial(Link& link, std::uint64_t now_us);
     Link* bind_inbound(picoquic_cnx_t* cnx);
+    bool verify_peer(Link& link);
     void on_ready(Link& link);
     void confirm_session(Link& link);
     void on_connection_end(Link& link, picoquic_cnx_t* cnx);
@@ -279,12 +284,13 @@ struct QuicStack::Impl {
     // Transmit planning, in transmit.cpp.
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
+    void stage_until(Link& link, std::uint64_t wanted);
     void stage(Link& link, SendUnit& unit);
     void stage_datagram(Link& link, const RecordFragment& fragment);
     bool reset_by_stream(Link& link, const RecordFragment& fragment);
     TxStream& open_tx_stream(Link& link, bool event, std::uint32_t slot);
     void activate(Link& link);
-    void refresh_room(Link& link, const TxStream& stream);
+    void refresh_room(Link& link, TxStream& stream);
     int on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length);
     int on_prepare_datagram(Link& link, void* context, std::size_t length);
     void on_datagram_done(Link& link, const std::uint8_t* bytes, std::size_t length, bool acked);

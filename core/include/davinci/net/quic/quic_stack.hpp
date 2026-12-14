@@ -55,7 +55,6 @@ struct QuicConfig {
     std::uint32_t idle_timeout_ms = 30000;
     std::uint32_t reconnect_min_ms = 250;
     std::uint32_t reconnect_max_ms = 5000;
-    std::uint32_t lookahead_microseconds = 100; // Wire time the scheduler may commit ahead of the next packet.
     std::uint32_t max_train_packets = 32;
     bool gso = true;
     bool gro = true;

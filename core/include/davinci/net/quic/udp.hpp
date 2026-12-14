@@ -62,8 +62,7 @@ public:
     // Reads what is queued, at most max_calls batches, and returns how many datagrams the handler saw.
     std::size_t receive(Handler handler, void* context, std::size_t max_calls);
 
-    // Sends data as segments of the given size (the last may be shorter) to the peer, from the local address when it is set.
-    // Sending starts at offset and leaves it at the first byte not handed to the kernel, so a blocked send resumes there.
+    // Sends data as segments of the given size to the peer, from the local address when it is set, resuming at offset and leaving it at the first byte not sent.
     UdpSend send(const std::uint8_t* data, std::size_t size, std::size_t segment, const sockaddr_storage& peer, const sockaddr_storage& source,
                  std::uint8_t tos, std::size_t& offset);
 
