@@ -271,9 +271,9 @@ int main(int argc, char** argv) {
     settings.IsSet.IdleTimeoutMs = TRUE;
     settings.CongestionControlAlgorithm = QUIC_CONGESTION_CONTROL_ALGORITHM_CUBIC;
     settings.IsSet.CongestionControlAlgorithm = TRUE;
-    settings.StreamRecvWindowDefault = 64u << 20;
+    settings.StreamRecvWindowDefault = 8u << 20;
     settings.IsSet.StreamRecvWindowDefault = TRUE;
-    settings.ConnFlowControlWindow = 128u << 20;
+    settings.ConnFlowControlWindow = 16u << 20;
     settings.IsSet.ConnFlowControlWindow = TRUE;
     settings.PeerBidiStreamCount = 0;
     settings.IsSet.PeerBidiStreamCount = TRUE;
