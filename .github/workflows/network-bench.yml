@@ -14,12 +14,22 @@ permissions:
 jobs:
   loopback:
     if: github.ref == 'refs/heads/pi/R11'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        target: [udp, msquic, picoquic, ngtcp2, quiche, input]
+        include:
+          - {target: udp, runner: ubuntu-24.04, arch: x64}
+          - {target: msquic, runner: ubuntu-24.04, arch: x64}
+          - {target: picoquic, runner: ubuntu-24.04, arch: x64}
+          - {target: ngtcp2, runner: ubuntu-24.04, arch: x64}
+          - {target: quiche, runner: ubuntu-24.04, arch: x64}
+          - {target: input, runner: ubuntu-24.04, arch: x64}
+          - {target: msquic, runner: ubuntu-24.04-arm, arch: arm64}
+          - {target: picoquic, runner: ubuntu-24.04-arm, arch: arm64}
+          - {target: ngtcp2, runner: ubuntu-24.04-arm, arch: arm64}
+          - {target: quiche, runner: ubuntu-24.04-arm, arch: arm64}
     env:
       R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || 'smoke' }}
     steps:
@@ -30,7 +40,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             build-essential cmake ninja-build pkg-config git python3 golang-go openssl iproute2 \
-            tcpdump ethtool libssl-dev libevent-dev zlib1g-dev liblttng-ust-dev libnuma-dev \
+            ethtool libssl-dev libevent-dev zlib1g-dev liblttng-ust-dev libnuma-dev \
             libnl-3-dev libnl-route-3-dev
       - name: Runner and network environment
         run: |
@@ -44,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: r11-network-bench-${{ matrix.target }}-${{ github.run_id }}
+          name: r11-network-bench-${{ matrix.target }}-${{ matrix.arch }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/r11-netbench/versions.txt
             ${{ runner.temp }}/r11-netbench/quiche-Cargo.lock

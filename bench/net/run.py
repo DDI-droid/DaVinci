@@ -555,6 +555,9 @@ def run_interleave_trial(
         command = list(command)
         if "-F" in command:
             command[command.index("-F") + 1] = str(il_dir / f"{label}-server.csv")
+            if smoke:
+                (il_dir / f"{label}-qlog").mkdir(exist_ok=True)
+                command += ["-q", str(il_dir / f"{label}-qlog")]
         extra_env = {"R11_EVENTS_FIRST": "1"} if implementation in ("msquic", "picoquic") and policy == "events-first" else None
         server, server_file = start_server(command, il_dir / f"{label}-server.log", extra_env)
         packets_before = qdisc_packet_counts()
@@ -562,7 +565,7 @@ def run_interleave_trial(
         bulk_bytes = 16 << 20 if smoke else 256 << 20
         max_bulk = min(profile["max_bulk_seconds"], 20) if smoke else profile["max_bulk_seconds"]
         client_command = [
-            str(args.perf_interleave), "--host", "localhost", "--port", str(port),
+            str(args.perf_interleave), "--host", "127.0.0.1", "--port", str(port),
             "--bulk-bytes", str(bulk_bytes), "--max-bulk-seconds", str(max_bulk),
             "--baseline-seconds", "4",
         ]
@@ -585,7 +588,9 @@ def run_interleave_trial(
             record["error"] = f"{label}: perf_interleave emitted no result JSON (exit {completed.returncode})"
         else:
             record["metrics"] = metrics
-            if completed.returncode != 0 or not metrics.get("ok"):
+            if metrics.get("connection_error"):
+                record["library_failed"] = metrics["connection_error"]
+            elif completed.returncode != 0 or not metrics.get("ok"):
                 record["error"] = f"{label}: {metrics.get('error', 'interleave run not ok')}"
     except subprocess.TimeoutExpired:
         record["error"] = f"{label}: perf_interleave timed out"
@@ -628,9 +633,11 @@ def run_interleave_matrix(
         if record.get("error") or "metrics" not in record:
             continue
         grouped.setdefault((record["policy"], record["scenario"]["name"]), []).append(record)
-    for (policy, profile_name), items in sorted(grouped.items()):
+    for (policy, profile_name), all_items in sorted(grouped.items()):
+        items = [i for i in all_items if not i.get("library_failed")] or all_items
         row: dict[str, Any] = {
-            "implementation": implementation, "policy": policy, "profile": profile_name, "repeats": len(items),
+            "implementation": implementation, "policy": policy, "profile": profile_name, "repeats": len(all_items),
+            "connection_failed_runs": sum(1 for i in all_items if i.get("library_failed")),
         }
         for name in fields:
             if name.startswith(("baseline_", "loaded_")):
@@ -647,7 +654,7 @@ def run_interleave_matrix(
             [float(i["process_cpu_ns_per_qdisc_packet"]) for i in items if i.get("process_cpu_ns_per_qdisc_packet") is not None]
         )
         rows.append(row)
-    columns = ("implementation", "policy", "profile", "repeats", *fields, "bulk_completed_runs", "events_failed", "cpu_ns_per_qdisc_packet")
+    columns = ("implementation", "policy", "profile", "repeats", "connection_failed_runs", *fields, "bulk_completed_runs", "events_failed", "cpu_ns_per_qdisc_packet")
     with (il_dir / "interleave-summary.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=columns)
         writer.writeheader()
@@ -909,7 +916,7 @@ def main() -> int:
     failures: list[str] = []
     results_path = args.output / "results.jsonl"
     server_templates = {args.only: server_commands(args, args.output)[args.only]} if args.only in IMPLEMENTATIONS else {}
-    client = [str(args.msquic), "-target:localhost", "-ip:4", "-threads:1", "-cc:cubic"]
+    client = [str(args.msquic), "-target:127.0.0.1", "-ip:4", "-threads:1", "-cc:cubic"]
     repetitions = 1 if args.smoke else 3
     scenario_list = [] if args.only == "input" else scenarios(args.smoke)
 

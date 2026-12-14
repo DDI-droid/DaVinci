@@ -40,6 +40,7 @@
 #define PERF_SERVER_SCIDLEN 18
 #define PERF_RESPONSE_CHUNK_SIZE (16u * 1024u)
 #define PERF_MAX_WRITE_BURST 128
+#define PERF_MIN_SEND_QUANTUM (10u * 1200u)
 #define PERF_CONNECTION_IDLE_TIMEOUT (60 * NGTCP2_SECONDS)
 #define PERF_HANDSHAKE_TIMEOUT (10 * NGTCP2_SECONDS)
 #define PERF_INITIAL_STREAM_WINDOW (1u * 1024u * 1024u)
@@ -672,7 +673,7 @@ static int is_event_stream(const struct perf_stream *stream) {
 static int write_stream_packet(struct perf_server *server,
                                struct perf_connection *connection,
                                struct perf_stream *stream,
-                               ngtcp2_tstamp now) {
+                               ngtcp2_tstamp now, size_t *bytes_out) {
   uint8_t packet[NGTCP2_MAX_UDP_PAYLOAD_SIZE];
   ngtcp2_path_storage path_storage;
   ngtcp2_pkt_info pi;
@@ -739,18 +740,18 @@ static int write_stream_packet(struct perf_server *server,
     }
   }
 
-  ngtcp2_conn_update_pkt_tx_time(connection->conn, now);
   send_rv = send_datagram(server, &path_storage.path, packet,
                           (size_t)nwrite);
   if (send_rv < 0) {
     return NGTCP2_ERR_CALLBACK_FAILURE;
   }
+  *bytes_out += (size_t)nwrite;
   return send_rv == 0 ? 1 : 2;
 }
 
 static int write_control_packet(struct perf_server *server,
                                 struct perf_connection *connection,
-                                ngtcp2_tstamp now) {
+                                ngtcp2_tstamp now, size_t *bytes_out) {
   uint8_t packet[NGTCP2_MAX_UDP_PAYLOAD_SIZE];
   ngtcp2_path_storage path_storage;
   ngtcp2_pkt_info pi;
@@ -768,12 +769,12 @@ static int write_control_packet(struct perf_server *server,
     return 0;
   }
 
-  ngtcp2_conn_update_pkt_tx_time(connection->conn, now);
   send_rv = send_datagram(server, &path_storage.path, packet,
                           (size_t)nwrite);
   if (send_rv < 0) {
     return NGTCP2_ERR_CALLBACK_FAILURE;
   }
+  *bytes_out += (size_t)nwrite;
   return send_rv == 0 ? 1 : 2;
 }
 
@@ -781,10 +782,15 @@ static int write_connection(struct perf_server *server,
                             struct perf_connection *connection) {
   uint8_t attempted[PERF_MAX_STREAMS] = {0};
   size_t packet_count = 0;
+  size_t burst_bytes = 0;
+  size_t quantum = ngtcp2_conn_get_send_quantum2(connection->conn);
   ngtcp2_tstamp now = timestamp();
 
+  if (quantum < PERF_MIN_SEND_QUANTUM) {
+    quantum = PERF_MIN_SEND_QUANTUM;
+  }
   connection->write_pending = false;
-  while (packet_count < PERF_MAX_WRITE_BURST) {
+  while (packet_count < PERF_MAX_WRITE_BURST && burst_bytes < quantum) {
     struct perf_stream *stream = NULL;
     size_t stream_index = 0;
     size_t n;
@@ -809,7 +815,7 @@ static int write_connection(struct perf_server *server,
     }
 
     if (stream != NULL) {
-      rv = write_stream_packet(server, connection, stream, now);
+      rv = write_stream_packet(server, connection, stream, now, &burst_bytes);
       connection->next_stream = (stream_index + 1) % PERF_MAX_STREAMS;
       if (rv < 0) {
         return rv;
@@ -826,7 +832,7 @@ static int write_connection(struct perf_server *server,
       continue;
     }
 
-    rv = write_control_packet(server, connection, now);
+    rv = write_control_packet(server, connection, now, &burst_bytes);
     if (rv < 0) {
       return rv;
     }
@@ -839,7 +845,10 @@ static int write_connection(struct perf_server *server,
     ++packet_count;
   }
 
-  if (packet_count == PERF_MAX_WRITE_BURST) {
+  if (packet_count != 0) {
+    ngtcp2_conn_update_pkt_tx_time(connection->conn, now);
+  }
+  if (packet_count == PERF_MAX_WRITE_BURST || burst_bytes >= quantum) {
     connection->write_pending = true;
   }
   return 0;
