@@ -563,6 +563,31 @@ bool LinkSender::marker_delivered(std::size_t index, RecordId id) {
     return true;
 }
 
+bool LinkSender::progress(RecordId id, std::uint64_t bytes, bool last, bool marker) {
+    const std::size_t index = find(id);
+    if (index == kNone) return false;
+    if (marker) return marker_delivered(index, id);
+    const Slot& slot = slots_[index];
+    return delivered(index, id, slot.delivered, std::min(bytes, slot.size - slot.delivered), last);
+}
+
+void LinkSender::resume(ResumeQuery& query) {
+    std::size_t index = order_head_;
+    while (index != kNone) {
+        const std::size_t next = slots_[index].order_next;
+        Slot& slot = slots_[index];
+        const std::uint64_t handed = query.handed_up(slot.id, slot.event, slot.event ? 0 : static_cast<std::uint32_t>(slot.channel));
+        if (handed == ResumeQuery::kFinished) {
+            if (slot.voiding) marker_delivered(index, slot.id);
+            else delivered(index, slot.id, slot.delivered, slot.size - slot.delivered, true);
+        } else {
+            slot.delivered = std::min(handed, slot.size);
+        }
+        index = next;
+    }
+    link_lost(true);
+}
+
 void LinkSender::link_lost(bool keep_progress) {
     event_head_ = kNone;
     event_tail_ = kNone;

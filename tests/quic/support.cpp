@@ -1,0 +1,273 @@
+#include "support.hpp"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <cstring>
+#include <span>
+#include <stdexcept>
+
+namespace quic_test {
+
+const Profile& profile() {
+    static const Profile value = [] {
+        Profile result;
+        if (const char* tag = std::getenv("DV_QUIC_TAG")) result.tag = tag;
+        if (const char* rtt = std::getenv("DV_QUIC_RTT_MS")) result.rtt_ms = std::atoi(rtt);
+        result.lossy = result.tag == "lossy";
+        return result;
+    }();
+    return value;
+}
+
+Identity make_identity(const std::string& name) {
+    static const std::string directory = [] {
+        char pattern[] = "/tmp/dvquic.XXXXXX";
+        const char* made = ::mkdtemp(pattern);
+        return std::string(made != nullptr ? made : "/tmp");
+    }();
+    static std::map<std::string, Identity> made_already;
+    const auto known = made_already.find(name);
+    if (known != made_already.end()) return known->second;
+    Identity& identity = made_already[name];
+    identity.certificate = directory + "/" + name + ".crt";
+    identity.key = directory + "/" + name + ".key";
+    const std::string command = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 2 -subj /CN=" + name + " -keyout " +
+                                identity.key + " -out " + identity.certificate + " >/dev/null 2>&1";
+    REQUIRE(std::system(command.c_str()) == 0);
+    return identity;
+}
+
+std::string address_of(const QuicStack& stack) {
+    const std::vector<std::string> addresses = stack.local_addresses();
+    return addresses.empty() ? std::string() : addresses.front();
+}
+
+QueueLimits limits() {
+    QueueLimits q;
+    q.max_links = 4;
+    q.max_send_unit_bytes = kUnit;
+    q.min_unit_cost = 256;
+    q.max_events_per_round = 4;
+    q.max_status_events = 64;
+    q.data.records_per_link = 64;
+    q.data.records_total = 128;
+    q.data.records_per_channel = 32;
+    q.data.channels_per_kind = 8;
+    q.data.bytes_per_channel = kMiB;
+    q.data.bytes_per_link = 8 * kMiB;
+    q.data.bytes_total = 32 * kMiB;
+    q.data.chunks_per_link = 1024;
+    q.data.chunk_bytes_per_link = 32 * kMiB;
+    q.data.chunk_bytes_total = 128 * kMiB;
+    q.events.records_per_link = 4096;
+    q.events.records_total = 8192;
+    q.events.bytes_per_link = kMiB;
+    q.events.bytes_total = 8 * kMiB;
+    q.events.chunks_per_link = 1024;
+    q.events.chunk_bytes_per_link = 4 * kMiB;
+    q.events.chunk_bytes_total = 16 * kMiB;
+    return q;
+}
+
+QuicConfig make_config(const Identity& identity, std::vector<std::string> listen) {
+    QuicConfig config;
+    config.limits = limits();
+    config.identity.certificate_file = identity.certificate;
+    config.identity.key_file = identity.key;
+    config.accept_peer = [](std::span<const std::byte>) { return true; };
+    config.listen = std::move(listen);
+    config.reconnect_min_ms = 50;
+    config.reconnect_max_ms = 500;
+    config.handshake_timeout_ms = 3000;
+    config.idle_timeout_ms = 15000;
+    return config;
+}
+
+std::uint64_t now_ns() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+double quantile(std::vector<std::uint32_t> values, double q) {
+    if (values.empty()) return -1;
+    std::sort(values.begin(), values.end());
+    std::size_t index = static_cast<std::size_t>(q * double(values.size()));
+    if (index >= values.size()) index = values.size() - 1;
+    return double(values[index]);
+}
+
+std::byte pattern_byte(std::uint64_t channel, std::uint64_t offset) { return static_cast<std::byte>((offset * 131 + channel * 17 + 5) & 0xFF); }
+
+namespace {
+
+class PatternData final : public RecordSource {
+public:
+    PatternData(ChannelId channel, std::uint64_t size, std::uint64_t fail_at) : channel_(channel), size_(size), fail_at_(fail_at) {}
+
+    std::uint64_t size() const noexcept override { return size_; }
+
+    BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const override {
+        if (offset >= fail_at_) throw std::runtime_error("source failed");
+        if (offset >= size_ || max_bytes == 0) return {};
+        const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(size_ - offset, max_bytes));
+        auto storage = std::make_shared<std::vector<std::byte>>(amount);
+        for (std::size_t i = 0; i < amount; ++i) (*storage)[i] = pattern_byte(channel_, offset + i);
+        std::shared_ptr<const void> owner = storage;
+        return std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(storage->data(), amount));
+    }
+
+private:
+    ChannelId channel_;
+    std::uint64_t size_;
+    std::uint64_t fail_at_;
+};
+
+class EventData final : public RecordSource {
+public:
+    explicit EventData(std::uint8_t phase) : bytes_(std::make_shared<std::vector<std::byte>>(64)) {
+        const std::uint64_t now = now_ns();
+        std::memcpy(bytes_->data(), &now, sizeof(now));
+        (*bytes_)[8] = static_cast<std::byte>(phase);
+    }
+
+    std::uint64_t size() const noexcept override { return 64; }
+
+    BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const override {
+        if (offset >= 64 || max_bytes == 0) return {};
+        const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(64 - offset, max_bytes));
+        std::shared_ptr<const void> owner = bytes_;
+        return std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(bytes_->data() + offset, amount));
+    }
+
+private:
+    std::shared_ptr<std::vector<std::byte>> bytes_;
+};
+
+} // namespace
+
+Record data_record(ChannelId channel, ChannelWeight weight, std::uint64_t size, std::uint64_t fail_at) {
+    Record record;
+    record.traffic = TrafficKind::Stream;
+    record.delivery = DeliveryRule::Ordered;
+    record.channel = channel;
+    record.weight = weight;
+    record.source = std::make_shared<PatternData>(channel, size, fail_at);
+    return record;
+}
+
+Record latest_record(ChannelId channel, RecordKey key, std::uint64_t size) {
+    Record record = data_record(channel, 1, size);
+    record.traffic = TrafficKind::State;
+    record.delivery = DeliveryRule::LatestOnly;
+    record.key = key;
+    return record;
+}
+
+Record event_record(std::uint8_t phase) {
+    Record record;
+    record.traffic = TrafficKind::Event;
+    record.delivery = DeliveryRule::Ordered;
+    record.source = std::make_shared<EventData>(phase);
+    return record;
+}
+
+void Sink::chunk(const RecordFragment& fragment) {
+    const std::size_t size = fragment.payload ? fragment.payload->size() : 0;
+    const std::byte* bytes = fragment.payload ? fragment.payload->bytes().data() : nullptr;
+    if (fragment.traffic == TrafficKind::Event) {
+        if (fragment.record_offset == 0 && size >= 9) {
+            std::uint64_t sent = 0;
+            std::memcpy(&sent, bytes, sizeof(sent));
+            const std::uint64_t now = now_ns();
+            event_delay_us.push_back(static_cast<std::uint32_t>((now - sent) / 1000));
+            event_times.emplace_back(sent, now);
+        }
+        return;
+    }
+    for (std::size_t i = 0; i < size; ++i)
+        if (bytes[i] != pattern_byte(fragment.channel, fragment.record_offset + i)) ++corrupt;
+    channel_bytes[fragment.channel] += size;
+    if (fragment.standalone) {
+        ++standalone;
+        RecordId& newest = last_standalone[fragment.key];
+        if (fragment.id < newest) ++standalone_regressions;
+        newest = std::max(newest, fragment.id);
+    }
+}
+
+void Sink::completed(const RecordFragment& last, std::span<const BufferHandle>, bool) {
+    ++done[last.id];
+    done_ns[last.id] = now_ns();
+    if (!snapshot_taken && last.traffic != TrafficKind::Event && !last.standalone) {
+        snapshot = channel_bytes;
+        snapshot_taken = true;
+    }
+}
+
+void Sink::aborted(TrafficKind, ChannelId, RecordId id, AbortReason reason) { aborts.emplace_back(id, reason); }
+
+Side::Side(QuicStack& owner_stack, LinkId known_link)
+    : stack(owner_stack), link(known_link), reassembler(reassembly_limits_for(limits(), 4 * kMiB, 16 * kMiB)) {}
+
+void Side::pump() {
+    std::array<LinkStatus, 32> statuses;
+    for (;;) {
+        const std::size_t count = stack.poll_status(statuses);
+        for (std::size_t i = 0; i < count; ++i) {
+            switch (statuses[i].kind) {
+            case LinkStatusKind::Candidate:
+                if (link == 0) link = statuses[i].link;
+                peer_key = statuses[i].peer_key;
+                break;
+            case LinkStatusKind::Up: ++ups; break;
+            case LinkStatusKind::Down: ++downs; break;
+            case LinkStatusKind::Error:
+                ++errors;
+                last_error = statuses[i].error;
+                break;
+            case LinkStatusKind::RecordFailed: ++record_failures; break;
+            default: break;
+            }
+        }
+        if (count < statuses.size()) break;
+    }
+    if (link == 0) return;
+    std::array<RecordFragment, 64> scratch;
+    for (;;) {
+        const ReceiveResult result = receive_records(stack, link, scratch, reassembler, sink);
+        if (!result.fragments) break;
+    }
+}
+
+bool Side::has_aborted(RecordId id, AbortReason reason) const {
+    for (const auto& abort : sink.aborts)
+        if (abort.first == id && abort.second == reason) return true;
+    return false;
+}
+
+Pair::Pair(std::function<void(QuicConfig&)> tweak_server, std::function<void(QuicConfig&)> tweak_client, const std::string& listen) {
+    QuicConfig server_config = make_config(make_identity("server"), {listen});
+    QuicConfig client_config = make_config(make_identity("client"));
+    if (tweak_server) tweak_server(server_config);
+    if (tweak_client) tweak_client(client_config);
+    server = std::make_unique<QuicStack>(std::move(server_config));
+    client = std::make_unique<QuicStack>(std::move(client_config));
+    REQUIRE(server->error().empty());
+    REQUIRE(client->error().empty());
+    server_side = std::make_unique<Side>(*server);
+    client_side = std::make_unique<Side>(*client, kLink);
+}
+
+void Pair::connect() {
+    const std::vector<std::byte> endpoint = bytes_of(address_of(*server));
+    REQUIRE(client->apply(LinkIntent{LinkIntentKind::Open, kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    REQUIRE(wait([&] { return client_side->ups >= 1 && server_side->ups >= 1; }, 15000));
+}
+
+std::vector<std::byte> bytes_of(const std::string& text) {
+    const auto* begin = reinterpret_cast<const std::byte*>(text.data());
+    return std::vector<std::byte>(begin, begin + text.size());
+}
+
+} // namespace quic_test

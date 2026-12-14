@@ -1,0 +1,142 @@
+#pragma once
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/reassembly.hpp"
+
+namespace quic_test {
+
+using namespace dv::net;
+
+constexpr std::size_t kKiB = 1024;
+constexpr std::size_t kMiB = 1024 * kKiB;
+constexpr std::size_t kUnit = 1100;
+
+// The network the run sits behind: the name the runner gave it and its round trip, zero when there is no shaping.
+struct Profile {
+    std::string tag = "plain";
+    int rtt_ms = 0;
+    bool lossy = false;
+};
+
+const Profile& profile();
+
+struct Identity {
+    std::string certificate;
+    std::string key;
+};
+
+Identity make_identity(const std::string& name);
+// The first address a stack listens on, as "ip:port".
+std::string address_of(const QuicStack& stack);
+
+QueueLimits limits();
+QuicConfig make_config(const Identity& identity, std::vector<std::string> listen = {});
+
+std::uint64_t now_ns();
+
+template <typename Predicate>
+bool wait_until(Predicate&& predicate, int timeout_ms) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < end) {
+        if (predicate()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return predicate();
+}
+
+double quantile(std::vector<std::uint32_t> values, double q);
+
+std::byte pattern_byte(std::uint64_t channel, std::uint64_t offset);
+
+// A record of the given size whose bytes follow the channel's pattern, failing at fail_at when that is below the size.
+Record data_record(ChannelId channel, ChannelWeight weight, std::uint64_t size, std::uint64_t fail_at = UINT64_MAX);
+Record latest_record(ChannelId channel, RecordKey key, std::uint64_t size);
+// A 64-byte event that carries the time it was made and a phase number.
+Record event_record(std::uint8_t phase = 1);
+
+// Counts what the upper stack receives: completions and aborts per record, event delay, and bytes that break the pattern.
+class Sink final : public ReassemblySink {
+public:
+    void chunk(const RecordFragment& fragment) override;
+    void completed(const RecordFragment& last, std::span<const BufferHandle> pieces, bool streamed) override;
+    void aborted(TrafficKind traffic, ChannelId channel, RecordId id, AbortReason reason) override;
+
+    std::map<RecordId, int> done;
+    std::vector<std::pair<RecordId, AbortReason>> aborts;
+    std::map<ChannelId, std::uint64_t> channel_bytes;
+    std::map<ChannelId, std::uint64_t> snapshot;
+    bool snapshot_taken = false;
+    std::vector<std::uint32_t> event_delay_us;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> event_times;
+    std::map<RecordId, std::uint64_t> done_ns;
+    std::uint64_t corrupt = 0;
+    std::uint64_t standalone = 0;
+    std::map<RecordKey, RecordId> last_standalone;
+    std::uint64_t standalone_regressions = 0;
+};
+
+// The upper stack's end of one stack: it polls statuses, learns the link and feeds what arrives through a Reassembler.
+class Side {
+public:
+    explicit Side(QuicStack& owner_stack, LinkId known_link = 0);
+
+    void pump();
+    bool has_aborted(RecordId id, AbortReason reason) const;
+
+    QuicStack& stack;
+    LinkId link = 0;
+    Reassembler reassembler;
+    Sink sink;
+    int ups = 0;
+    int downs = 0;
+    int errors = 0;
+    int record_failures = 0;
+    LinkError last_error = LinkError::None;
+    std::vector<std::byte> peer_key;
+};
+
+std::vector<std::byte> bytes_of(const std::string& text);
+
+// A listening stack and a dialing one, each with its Side, joined by link one.
+struct Pair {
+    static constexpr LinkId kLink = 1;
+
+    explicit Pair(std::function<void(QuicConfig&)> tweak_server = {}, std::function<void(QuicConfig&)> tweak_client = {},
+                  const std::string& listen = "127.0.0.1:0");
+
+    void connect();
+    void pump() {
+        server_side->pump();
+        client_side->pump();
+    }
+    template <typename Predicate>
+    bool wait(Predicate&& predicate, int timeout_ms) {
+        return wait_until(
+            [&] {
+                pump();
+                return predicate();
+            },
+            timeout_ms);
+    }
+
+    std::unique_ptr<QuicStack> server;
+    std::unique_ptr<QuicStack> client;
+    std::unique_ptr<Side> server_side;
+    std::unique_ptr<Side> client_side;
+};
+
+} // namespace quic_test

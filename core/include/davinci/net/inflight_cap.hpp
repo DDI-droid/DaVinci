@@ -1,0 +1,88 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace dv::net {
+
+// Bounds the data in flight to about the bandwidth-delay product, from the delivery rate seen on the acknowledgement stream.
+class InflightCap {
+public:
+    struct Settings {
+        double factor = 1.25; // Cap as a multiple of the bandwidth-delay product.
+        std::uint64_t floor_bytes = 256 * 1024;
+        std::uint64_t sample_gap_us = 5000;
+        std::uint64_t window_floor_us = 500000; // Shorter windows jump when feedback arrives in bursts.
+        std::uint64_t settle_floor_us = 300000;
+        double growth = 1.25; // The rate counts as still growing while it rises past this multiple of the reference.
+    };
+
+    InflightCap() : InflightCap(Settings{}) {}
+    explicit InflightCap(Settings settings) : settings_(settings), times_(kHistory), delivered_(kHistory), rates_(kRates) {}
+
+    // delivered_bytes counts bytes acknowledged or given up on so far; rtt_us is the path's base round trip.
+    void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t rtt_us) {
+        if (samples_ > 0 && now_us - last_sample_us_ < settings_.sample_gap_us) return;
+        last_sample_us_ = now_us;
+        times_[samples_ % kHistory] = now_us;
+        delivered_[samples_ % kHistory] = delivered_bytes;
+        ++samples_;
+        rtt_us_ = rtt_us != 0 ? rtt_us : 100000;
+        const std::uint64_t window = std::max<std::uint64_t>(2 * rtt_us_, settings_.window_floor_us);
+
+        std::uint64_t rate = 0;
+        const std::size_t span = std::min<std::size_t>(samples_, kHistory);
+        for (std::size_t back = 1; back < span; ++back) {
+            const std::size_t index = (samples_ - 1 - back) % kHistory;
+            if (times_[index] + window <= now_us) {
+                rate = (delivered_bytes - delivered_[index]) * 1000000 / (now_us - times_[index]);
+                break;
+            }
+        }
+        rates_[rate_samples_ % kRates] = rate;
+        ++rate_samples_;
+        bandwidth_ = 0;
+        const std::size_t kept = std::min<std::size_t>(rate_samples_, kRates);
+        for (std::size_t i = 0; i < kept; ++i) bandwidth_ = std::max(bandwidth_, rates_[i]);
+
+        if (static_cast<double>(bandwidth_) > settings_.growth * static_cast<double>(reference_)) {
+            reference_ = bandwidth_;
+            last_growth_us_ = now_us;
+        }
+        if (!active_ && reference_ > 0 && now_us - last_growth_us_ >= std::max<std::uint64_t>(3 * window, settings_.settle_floor_us)) active_ = true;
+        const double cap = settings_.factor * static_cast<double>(bandwidth_) * static_cast<double>(rtt_us_) / 1e6;
+        cap_bytes_ = std::max<std::uint64_t>(settings_.floor_bytes, static_cast<std::uint64_t>(cap));
+    }
+
+    // Data may be sent while in flight is under the cap, and always before the rate has settled.
+    bool allows(std::uint64_t in_flight_bytes) const { return !active_ || in_flight_bytes < cap_bytes_; }
+    bool active() const { return active_; }
+    std::uint64_t cap_bytes() const { return cap_bytes_; }
+    std::uint64_t bandwidth() const { return bandwidth_; }
+    std::uint64_t base_rtt_us() const { return rtt_us_; }
+
+    // Forgets the path, for a new connection.
+    void reset() { *this = InflightCap(settings_); }
+
+private:
+    static constexpr std::size_t kHistory = 2048;
+    static constexpr std::size_t kRates = 600;
+
+    Settings settings_;
+    std::vector<std::uint64_t> times_;
+    std::vector<std::uint64_t> delivered_;
+    std::vector<std::uint64_t> rates_;
+    std::size_t samples_ = 0;
+    std::size_t rate_samples_ = 0;
+    std::uint64_t last_sample_us_ = 0;
+    std::uint64_t last_growth_us_ = 0;
+    std::uint64_t rtt_us_ = 100000;
+    std::uint64_t bandwidth_ = 0;
+    std::uint64_t reference_ = 0;
+    std::uint64_t cap_bytes_ = 0;
+    bool active_ = false;
+};
+
+} // namespace dv::net

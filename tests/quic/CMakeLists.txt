@@ -1,0 +1,10 @@
+add_executable(dv_quic_tests
+  main.cpp
+  support.cpp
+  basic_test.cpp
+  fit_test.cpp
+  reach_test.cpp
+)
+target_link_libraries(dv_quic_tests PRIVATE dv_quic dv_doctest dv_warnings)
+target_include_directories(dv_quic_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME dv_quic_tests COMMAND dv_quic_tests)

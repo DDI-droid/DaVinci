@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -92,6 +93,14 @@ struct SchedulerStats {
     std::uint64_t peak_record_bytes = 0;
 };
 
+// What the receiving side holds of each record when a connection resumes: bytes handed up, or kFinished when it took the whole record or its reset.
+class ResumeQuery {
+public:
+    static constexpr std::uint64_t kFinished = std::numeric_limits<std::uint64_t>::max();
+    virtual ~ResumeQuery() = default;
+    virtual std::uint64_t handed_up(RecordId id, bool event, std::uint32_t channel_slot) = 0;
+};
+
 // The send side of one link for any transport: admission, events first, deficit round robin, resume after loss.
 class LinkSender {
 public:
@@ -113,8 +122,12 @@ public:
     bool delivered(std::size_t slot, RecordId id, std::uint64_t offset, std::uint64_t bytes, bool last);
     // The receiving lower stack handed up the reset of a failed record.
     bool marker_delivered(std::size_t slot, RecordId id);
+    // The receiver handed up more of a record, which is the next bytes after what it handed up before, or its reset by id.
+    bool progress(RecordId id, std::uint64_t bytes, bool last, bool marker);
     // The connection dropped: records resume at the offset handed up, or at zero when none was.
     void link_lost(bool keep_progress);
+    // A new connection with the receiver's own account: sets every record's handed-up offset, finishes what it took, then resumes the rest.
+    void resume(ResumeQuery& query);
     // Frees every record and returns how many were cancelled, failed ones included.
     std::size_t cancel_all();
     bool pop_failure(RecordFailure& failure);

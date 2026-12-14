@@ -93,3 +93,39 @@ if(APPLE)
   target_compile_options(dv_render_metal PRIVATE -fobjc-arc)
   target_link_libraries(dv_render_metal PUBLIC dv_core "-framework Metal" "-framework Foundation" PRIVATE dv_warnings)
 endif()
+
+# The QUIC transport (picoquic over picotls and OpenSSL), built from the submodules; the iPad builds the same sources.
+option(DV_BUILD_QUIC "Build the QUIC transport (needs OpenSSL)" OFF)
+if(DV_BUILD_QUIC)
+  find_package(OpenSSL REQUIRED)
+  set(DV_PICOQUIC_DIR ${PROJECT_SOURCE_DIR}/third_party/picoquic)
+  set(DV_PICOTLS_DIR ${PROJECT_SOURCE_DIR}/third_party/picotls)
+  if(NOT EXISTS ${DV_PICOQUIC_DIR}/CMakeLists.txt OR NOT EXISTS ${DV_PICOTLS_DIR}/CMakeLists.txt)
+    message(FATAL_ERROR "third_party/picoquic or third_party/picotls is missing: run git submodule update --init --recursive")
+  endif()
+  set(PICOQUIC_FETCH_PTLS ON CACHE BOOL "" FORCE)
+  set(FETCHCONTENT_SOURCE_DIR_PICOTLS ${DV_PICOTLS_DIR} CACHE PATH "" FORCE)
+  set(DISABLE_DEBUG_PRINTF ON CACHE BOOL "" FORCE)
+  set(BUILD_DEMO OFF CACHE BOOL "" FORCE)
+  set(BUILD_HTTP OFF CACHE BOOL "" FORCE)
+  set(BUILD_PQBENCH OFF CACHE BOOL "" FORCE)
+  set(BUILD_LOGLIB OFF CACHE BOOL "" FORCE)
+  set(BUILD_LOGREADER OFF CACHE BOOL "" FORCE)
+  set(BUILD_PICO_SIM OFF CACHE BOOL "" FORCE)
+  set(picoquic_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  add_subdirectory(${DV_PICOQUIC_DIR} picoquic EXCLUDE_FROM_ALL)
+
+  add_library(dv_quic STATIC
+    src/net/quic/link.cpp
+    src/net/quic/loop.cpp
+    src/net/quic/port_mapping.cpp
+    src/net/quic/quic_stack.cpp
+    src/net/quic/receive.cpp
+    src/net/quic/tls.cpp
+    src/net/quic/transmit.cpp
+    src/net/quic/udp.cpp
+  )
+  target_include_directories(dv_quic PUBLIC include)
+  target_include_directories(dv_quic SYSTEM PRIVATE ${DV_PICOTLS_DIR}/include ${DV_PICOQUIC_DIR}/picoquic)
+  target_link_libraries(dv_quic PUBLIC dv_core picoquic-core OpenSSL::SSL OpenSSL::Crypto PRIVATE dv_warnings)
+endif()

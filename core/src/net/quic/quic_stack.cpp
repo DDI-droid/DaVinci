@@ -1,0 +1,380 @@
+#include "davinci/net/quic/quic_stack.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <random>
+
+#include "davinci/base.hpp"
+#include "quic_impl.hpp"
+
+namespace dv::net {
+
+namespace {
+
+const QueueLimits& checked(const QueueLimits& limits) {
+    const LimitProblem problem = check_limits(limits);
+    DV_CHECK(problem == LimitProblem::None, "invalid network queue limits: %s", limit_problem_name(problem));
+    return limits;
+}
+
+LinkStatus failure_status(LinkId link, const RecordFailure& failure) {
+    LinkStatus status;
+    status.kind = LinkStatusKind::RecordFailed;
+    status.link = link;
+    status.error = failure.error;
+    status.record = failure.id;
+    status.traffic = failure.traffic;
+    status.channel = failure.channel;
+    return status;
+}
+
+std::uint32_t room_ceiling(const QueueLimits& limits) {
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(2 * std::uint64_t(limits.max_send_unit_bytes), std::numeric_limits<std::uint32_t>::max()));
+}
+
+} // namespace
+
+QuicStack::QuicStack(QuicConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
+QuicStack::~QuicStack() = default;
+
+IntentResult QuicStack::apply(const LinkIntent& intent) { return impl_->apply(intent); }
+std::size_t QuicStack::poll_status(std::span<LinkStatus> into) { return impl_->poll_status(into); }
+SendResult QuicStack::send(LinkId link, std::span<const Record> records) { return impl_->send(link, records); }
+ReceiveResult QuicStack::receive(LinkId link, std::span<RecordFragment> into) { return impl_->receive(link, into); }
+std::vector<std::string> QuicStack::local_addresses() const { return impl_->local_addresses(); }
+std::optional<std::string> QuicStack::external_address() const { return impl_->external_address(); }
+std::optional<QuicLinkStats> QuicStack::link_stats(LinkId link) const { return impl_->link_stats(link); }
+QuicTotals QuicStack::totals() const { return impl_->totals(); }
+bool QuicStack::migrate(LinkId link, const std::string& local_ip) { return impl_->migrate(link, local_ip); }
+bool QuicStack::break_connection(LinkId link) { return impl_->break_connection(link); }
+void QuicStack::step(std::chrono::microseconds max_wait) { impl_->step(max_wait.count()); }
+const std::string& QuicStack::error() const { return impl_->failure; }
+bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> packet) { return impl_->send_probe(peer, packet); }
+bool QuicStack::send_stale_resume(LinkId link) { return impl_->send_stale_resume(link); }
+
+QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(config.limits)) {
+    DV_CHECK(config.accept_peer != nullptr, "the QUIC stack needs a peer key hook");
+    DV_CHECK(!config.identity.certificate_file.empty() && !config.identity.key_file.empty(), "the QUIC stack needs its certificate and key files");
+    default_binding.impl = this;
+    room_cap = room_ceiling(config.limits);
+    start();
+}
+
+QuicStack::Impl::Link::Link(Impl& stack, LinkId link_id, bool from_peer)
+    : owner(stack), id(link_id), inbound(from_peer), guard(std::max<std::size_t>(1024, 4 * stack.config.limits.data.records_per_link)) {
+    binding.impl = &stack;
+    binding.link = this;
+    sender = std::make_unique<LinkSender>(stack.config.limits, stack.pools);
+    std::random_device device;
+    do {
+        epoch = (std::uint64_t(device()) << 32) ^ device();
+    } while (epoch == 0);
+    channel_room.assign(sender->channel_slots(), stack.room_cap);
+    rx_slots.resize(sender_channel_slots(stack.config.limits));
+    inbound_rings[kEventLane].limit = stack.config.limits.events.chunk_bytes_per_link;
+    inbound_rings[kDataLane].limit = stack.config.limits.data.chunk_bytes_per_link;
+    backoff_ms = stack.config.reconnect_min_ms;
+}
+
+QuicStack::Impl::Link* QuicStack::Impl::make_link(LinkId id, bool inbound) {
+    auto link = std::make_unique<Link>(*this, id, inbound);
+    Link* raw = link.get();
+    links[id] = std::move(link);
+    return raw;
+}
+
+void QuicStack::Impl::push_status(Link& link, LinkStatus status) {
+    if (statuses.size() >= config.limits.max_status_events) {
+        link.status_resync = true;
+        return;
+    }
+    statuses.push_back(std::move(status));
+}
+
+void QuicStack::Impl::push_error(Link& link, LinkError error) {
+    LinkStatus status;
+    status.kind = LinkStatusKind::Error;
+    status.link = link.id;
+    status.error = error;
+    push_status(link, std::move(status));
+}
+
+IntentResult QuicStack::Impl::report_error(LinkId id, LinkError error) {
+    if (statuses.size() >= config.limits.max_status_events) return IntentResult::Backpressured;
+    LinkStatus status;
+    status.kind = LinkStatusKind::Error;
+    status.link = id;
+    status.error = error;
+    statuses.push_back(std::move(status));
+    return IntentResult::Rejected;
+}
+
+IntentResult QuicStack::Impl::apply(const LinkIntent& intent) {
+    Lock lock(mutex);
+    switch (intent.kind) {
+    case LinkIntentKind::Open: {
+        if (!intent.link || intent.endpoint.empty() || QuicStack::is_inbound(intent.link)) return report_error(intent.link, LinkError::InvalidIntent);
+        const std::string text(reinterpret_cast<const char*>(intent.endpoint.data()), intent.endpoint.size());
+        const std::size_t hash = text.find('#');
+        sockaddr_storage peer{};
+        if (!quic::parse_address(text.substr(0, hash), peer)) return report_error(intent.link, LinkError::InvalidIntent);
+        std::string pin = hash == std::string::npos ? std::string() : text.substr(hash + 1);
+        std::transform(pin.begin(), pin.end(), pin.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto found = links.find(intent.link);
+        if (found != links.end()) {
+            const auto& endpoint = found->second->endpoint;
+            if (endpoint.size() != intent.endpoint.size() || !std::equal(endpoint.begin(), endpoint.end(), intent.endpoint.begin()))
+                return report_error(intent.link, LinkError::EndpointChanged);
+            return IntentResult::Accepted;
+        }
+        if (links.size() >= config.limits.max_links) return IntentResult::Backpressured;
+        Link* link = make_link(intent.link, false);
+        link->endpoint.assign(intent.endpoint.begin(), intent.endpoint.end());
+        link->peer = peer;
+        link->pin = std::move(pin);
+        link->dial_at_us = 0;
+        wake();
+        return IntentResult::Accepted;
+    }
+    case LinkIntentKind::Close: {
+        const auto found = links.find(intent.link);
+        if (found == links.end()) return report_error(intent.link, LinkError::UnknownLink);
+        Link& link = *found->second;
+        if (link.sender->records() || link.inbound_rings[kEventLane].count() || link.inbound_rings[kDataLane].count()) return IntentResult::Backpressured;
+        if (link.up) {
+            LinkStatus down;
+            down.kind = LinkStatusKind::Down;
+            down.link = link.id;
+            push_status(link, std::move(down));
+        }
+        retire(found);
+        return IntentResult::Accepted;
+    }
+    case LinkIntentKind::Abandon: {
+        const auto found = links.find(intent.link);
+        if (found == links.end()) return report_error(intent.link, LinkError::UnknownLink);
+        Link& link = *found->second;
+        const std::size_t cancelled = link.sender->cancel_all();
+        for (auto& ring : link.inbound_rings) ring.clear();
+        if (link.up) {
+            LinkStatus down;
+            down.kind = LinkStatusKind::Down;
+            down.link = link.id;
+            push_status(link, std::move(down));
+        }
+        LinkStatus status;
+        status.kind = LinkStatusKind::Abandoned;
+        status.link = link.id;
+        status.cancelled_records = cancelled;
+        push_status(link, std::move(status));
+        retire(found);
+        return IntentResult::Accepted;
+    }
+    }
+    return report_error(intent.link, LinkError::InvalidIntent);
+}
+
+void QuicStack::Impl::retire(std::unordered_map<LinkId, std::unique_ptr<Link>>::iterator found) {
+    found->second->close_requested = true;
+    found->second->up = false;
+    retired.push_back(std::move(found->second));
+    links.erase(found);
+    wake();
+}
+
+std::size_t QuicStack::Impl::poll_status(std::span<LinkStatus> into) {
+    Lock lock(mutex);
+    std::size_t count = std::min(into.size(), statuses.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        into[i] = std::move(statuses.front());
+        statuses.pop_front();
+    }
+    RecordFailure failure;
+    for (auto& entry : links) {
+        while (count < into.size() && entry.second->sender->pop_failure(failure)) into[count++] = failure_status(entry.first, failure);
+        if (count == into.size()) return count;
+    }
+    for (auto& entry : links) {
+        Link& link = *entry.second;
+        if (!link.status_resync || count + 2 > into.size()) continue;
+        link.status_resync = false;
+        if (link.up) {
+            into[count].kind = LinkStatusKind::Candidate;
+            into[count].link = link.id;
+            into[count].peer_key = link.peer_key;
+            into[count].error = LinkError::None;
+            ++count;
+            into[count] = LinkStatus{};
+            into[count].kind = LinkStatusKind::Up;
+            into[count].link = link.id;
+            ++count;
+        } else {
+            into[count] = LinkStatus{};
+            into[count].kind = LinkStatusKind::Down;
+            into[count].link = link.id;
+            ++count;
+        }
+    }
+    return count;
+}
+
+SendResult QuicStack::Impl::send(LinkId id, std::span<const Record> records) {
+    Lock lock(mutex);
+    SendResult result;
+    const auto found = links.find(id);
+    if (found == links.end()) {
+        result.code = SendCode::UnknownLink;
+        return result;
+    }
+    Link& link = *found->second;
+    if (!link.up) {
+        result.code = SendCode::LinkDown;
+        return result;
+    }
+    const bool first_is_event = !records.empty() && records.front().traffic == TrafficKind::Event;
+    for (const Record& record : records) {
+        if ((record.traffic == TrafficKind::Event) != first_is_event) {
+            result.code = SendCode::InvalidRecord;
+            result.reason = RefusalReason::MixedBatch;
+            return result;
+        }
+    }
+    for (const Record& record : records) {
+        if (record.source && record.source->size() > wire::kMaxVarint) {
+            result.code = SendCode::InvalidRecord;
+            result.reason = RefusalReason::TooLarge;
+            return result;
+        }
+        const Admission admission = link.sender->admit(record);
+        if (admission.code != SendCode::Accepted) {
+            result.code = admission.code;
+            result.reason = admission.reason;
+            break;
+        }
+        if (result.accepted_records == 0) result.first_id = admission.id;
+        ++result.accepted_records;
+        if (admission.replaced) ++result.replaced_records;
+    }
+    if (result.accepted_records) wake();
+    return result;
+}
+
+ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into) {
+    Lock lock(mutex);
+    const auto found = links.find(id);
+    if (found == links.end()) return {ReceiveCode::UnknownLink, 0, 0};
+    Link& link = *found->second;
+    InboundRing& events = link.inbound_rings[kEventLane];
+    InboundRing& data = link.inbound_rings[kDataLane];
+    if (!events.count() && !data.count()) return {link.up ? ReceiveCode::Empty : ReceiveCode::LinkDown, 0, 0};
+    if (into.empty()) return {ReceiveCode::BufferTooSmall, 0, 0};
+    ReceiveResult result;
+    bool credit = false;
+    while (result.fragments < into.size() && (events.count() || data.count())) {
+        const bool events_turn = events.count() && (link.events_received < config.limits.max_events_per_round || !data.count());
+        Inbound item = (events_turn ? events : data).pop();
+        const std::size_t bytes = item.fragment.payload ? item.fragment.payload->size() : 0;
+        track_handed_up(link, item.fragment, bytes);
+        if (item.stream != kNoStream) {
+            const auto stream = link.rx_streams.find(item.stream);
+            if (stream != link.rx_streams.end()) {
+                stream->second->consumed += item.wire_bytes;
+                credit = true;
+            }
+        }
+        result.bytes += bytes;
+        into[result.fragments++] = std::move(item.fragment);
+        if (!events_turn) link.events_received = 0;
+        else if (data.count()) ++link.events_received;
+    }
+    result.code = result.fragments ? ReceiveCode::Data : ReceiveCode::Empty;
+    result.epoch = link.peer_epoch;
+    if (credit || !link.progress_out.empty()) {
+        link.credit_dirty = true;
+        wake();
+    }
+    return result;
+}
+
+std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
+    Lock lock(mutex);
+    const auto found = links.find(id);
+    if (found == links.end()) return std::nullopt;
+    QuicLinkStats copy = found->second->stats;
+    copy.own_epoch = found->second->epoch;
+    copy.peer_epoch = found->second->peer_epoch;
+    copy.held_records = found->second->sender->records();
+    return copy;
+}
+
+QuicTotals QuicStack::Impl::totals() const {
+    Lock lock(mutex);
+    QuicTotals copy = counters;
+    for (const auto& socket : sockets) {
+        const quic::UdpCounters& c = socket->counters();
+        copy.send_calls += c.send_calls;
+        copy.segments_sent += c.segments_sent;
+        copy.gso_calls += c.gso_calls;
+        copy.send_would_block += c.send_would_block;
+        copy.receive_calls += c.receive_calls;
+        copy.datagrams_received += c.datagrams_received;
+        copy.gro_buffers += c.gro_buffers;
+        copy.socket_receive_buffer = std::max<std::uint64_t>(copy.socket_receive_buffer, socket->receive_buffer_bytes());
+        copy.gso = copy.gso || socket->gso();
+        copy.gro = copy.gro || socket->gro();
+    }
+    return copy;
+}
+
+std::vector<std::string> QuicStack::Impl::local_addresses() const {
+    Lock lock(mutex);
+    std::vector<std::string> out;
+    for (int index : listening) out.push_back(quic::format_address(sockets[static_cast<std::size_t>(index)]->local()));
+    return out;
+}
+
+std::optional<std::string> QuicStack::Impl::external_address() const {
+    Lock lock(mutex);
+    if (!port_mapper) return std::nullopt;
+    const auto mapped = port_mapper->mapped();
+    if (!mapped) return std::nullopt;
+    return mapped->address + ":" + std::to_string(mapped->port);
+}
+
+bool QuicStack::Impl::migrate(LinkId id, const std::string& local_ip) {
+    Lock lock(mutex);
+    const auto found = links.find(id);
+    if (found == links.end() || found->second->inbound || !found->second->connection_ready) return false;
+    found->second->migrate_request = local_ip;
+    wake();
+    return true;
+}
+
+bool QuicStack::Impl::send_probe(const std::string& peer, std::span<const std::byte> packet) {
+    ProbeOut probe;
+    if (!quic::parse_address(peer, probe.peer)) return false;
+    probe.bytes.assign(packet.begin(), packet.end());
+    Lock lock(mutex);
+    probes.push_back(std::move(probe));
+    wake();
+    return true;
+}
+
+bool QuicStack::Impl::send_stale_resume(LinkId id) {
+    Lock lock(mutex);
+    const auto found = links.find(id);
+    if (found == links.end()) return false;
+    found->second->stale_resume_pending = true;
+    return true;
+}
+
+bool QuicStack::Impl::break_connection(LinkId id) {
+    Lock lock(mutex);
+    const auto found = links.find(id);
+    if (found == links.end() || !found->second->connection_ready) return false;
+    found->second->break_request = true;
+    wake();
+    return true;
+}
+
+} // namespace dv::net

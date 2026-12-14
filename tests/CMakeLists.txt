@@ -13,6 +13,7 @@ add_executable(dv_tests
   interact_test.cpp
   lib_test.cpp
   memory_test.cpp
+  net_cap_test.cpp
   net_contract_test.cpp
   net_reassembly_test.cpp
   net_test.cpp
@@ -69,6 +70,10 @@ if(TARGET dv_render_node)
   target_compile_definitions(dv_gpu_tests PRIVATE DV_SHADERS_DIR="${PROJECT_SOURCE_DIR}/shaders"
     DV_HARFBUZZ_DIR="${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src" DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
   add_test(NAME dv_gpu_tests COMMAND dv_gpu_tests)
+endif()
+
+if(TARGET dv_quic)
+  add_subdirectory(quic)
 endif()
 
 if(TARGET dv_process AND TARGET davinci-launch)

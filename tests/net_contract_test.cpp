@@ -142,3 +142,61 @@ TEST_CASE("net reassembly: a standalone record that is not whole is rejected") {
     CHECK(receiver.reassembler.stats().rejected == 2);
     CHECK(receiver.reassembler.open_records() == 0);
 }
+
+TEST_CASE("net contract: progress advances a record where the receiver left off and finishes it") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    const Admission data = sender.admit(ordered(TrafficKind::State, 1, 3 * kUnit));
+    SendUnit unit;
+    for (int i = 0; i < 3; ++i) REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    CHECK_FALSE(sender.progress(data.id + 50, kUnit, false, false));
+    CHECK(sender.progress(data.id, kUnit, false, false));
+    CHECK(sender.records() == 1);
+    CHECK(sender.progress(data.id, 2 * kUnit, true, false));
+    CHECK(sender.records() == 0);
+    CHECK_FALSE(sender.progress(data.id, kUnit, true, false));
+}
+
+namespace {
+
+class FixedQuery final : public ResumeQuery {
+public:
+    std::map<RecordId, std::uint64_t> handed;
+
+    std::uint64_t handed_up(RecordId id, bool, std::uint32_t) override {
+        const auto found = handed.find(id);
+        return found == handed.end() ? 0 : found->second;
+    }
+};
+
+} // namespace
+
+TEST_CASE("net contract: a resume sets each record's offset from the receiver's account and finishes what it took") {
+    const QueueLimits q = limits();
+    SendPools pools(q);
+    LinkSender sender(q, pools);
+    const Admission first = sender.admit(ordered(TrafficKind::State, 1, 3 * kUnit));
+    const Admission second = sender.admit(ordered(TrafficKind::State, 2, 2 * kUnit));
+    const Admission event = sender.admit(ordered(TrafficKind::Event, 0, 64));
+    SendUnit unit;
+    for (int i = 0; i < 6; ++i) REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Idle);
+
+    FixedQuery query;
+    query.handed[first.id] = 2 * kUnit;
+    query.handed[second.id] = ResumeQuery::kFinished;
+    sender.resume(query);
+    CHECK(sender.records() == 2);
+    CHECK(sender.find(second.id) == kNoSlot);
+
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    CHECK(unit.fragment.id == event.id);
+    CHECK(unit.fragment.record_offset == 0);
+    REQUIRE(sender.pick(open_rooms(), unit) == PickKind::Unit);
+    CHECK(unit.fragment.id == first.id);
+    CHECK(unit.fragment.record_offset == 2 * kUnit);
+    CHECK_FALSE(unit.fragment.first);
+    CHECK(unit.fragment.last);
+    CHECK(sender.pick(open_rooms(), unit) == PickKind::Idle);
+}

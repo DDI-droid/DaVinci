@@ -1,0 +1,338 @@
+#pragma once
+
+#include <picoquic.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "davinci/net/datagram_guard.hpp"
+#include "davinci/net/inflight_cap.hpp"
+#include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/quic/udp.hpp"
+#include "davinci/net/scheduler.hpp"
+#include "davinci/net/wire.hpp"
+#include "port_mapping.hpp"
+#include "tls.hpp"
+
+namespace dv::net {
+
+inline constexpr std::uint64_t kNoStream = std::numeric_limits<std::uint64_t>::max();
+inline constexpr std::size_t kPacketBytes = 1500;
+inline constexpr std::size_t kDatagramBudget = 1200;
+inline constexpr std::uint8_t kControlPriority = 0;
+inline constexpr std::uint8_t kEventPriority = 2;
+
+struct QuicStack::Impl {
+    using Lock = std::lock_guard<std::recursive_mutex>;
+
+    enum class Phase : std::uint8_t { Idle, Dialing, Connected, Failed };
+    enum class RxStage : std::uint8_t { Preface, Frames, Control, Dead };
+
+    // One unit staged for a stream: its framing bytes, then a view of the payload that is copied once, into the packet.
+    struct TxUnit {
+        std::array<std::byte, wire::kMaxFrameHeader + wire::kMaxPreface> head{};
+        std::uint8_t head_size = 0;
+        std::uint8_t head_sent = 0;
+        BufferHandle payload;
+        std::uint32_t payload_size = 0;
+        std::uint32_t payload_sent = 0;
+
+        std::size_t remaining() const { return head_size - head_sent + payload_size - payload_sent; }
+        bool done() const { return head_sent == head_size && payload_sent == payload_size; }
+        std::size_t copy_into(std::uint8_t* out, std::size_t room);
+    };
+
+    struct TxStream {
+        std::uint64_t id = kNoStream;
+        bool event = false;
+        std::uint32_t slot = 0;
+        std::deque<TxUnit> units;
+        std::uint64_t pending = 0;
+        bool active = false;
+        bool queued = false;
+        bool open_record = false; // The last frame left its record unfinished, so the next may continue it.
+        RecordId last_id = 0;
+        std::uint64_t next_offset = 0;
+    };
+
+    struct DatagramUnit {
+        std::array<std::byte, wire::kMaxDatagramHeader> head{};
+        std::uint8_t head_size = 0;
+        BufferHandle payload;
+        std::size_t size() const { return head_size + (payload ? payload->size() : 0); }
+    };
+
+    struct RxStream {
+        std::uint64_t id = kNoStream;
+        RxStage stage = RxStage::Preface;
+        wire::Preface preface;
+        std::vector<std::byte> carry;
+        wire::ControlReader control;
+        bool in_payload = false;
+        wire::FrameHeader frame;
+        std::uint64_t payload_left = 0;
+        std::uint64_t overhead = 0; // Wire bytes of framing not yet charged to a fragment.
+        bool context_open = false;
+        wire::FrameHeader context;
+        std::uint64_t next_offset = 0;
+        std::shared_ptr<std::vector<std::byte>> slab;
+        const std::uint8_t* slab_base = nullptr;
+        std::size_t slab_size = 0;
+        std::uint64_t received = 0;
+        std::uint64_t consumed = 0;
+        std::uint64_t granted = 0;
+        bool needs_app_flow = true;
+    };
+
+    struct Inbound {
+        RecordFragment fragment;
+        std::uint64_t stream = kNoStream;
+        std::uint64_t charge = 0;
+        std::uint64_t wire_bytes = 0;
+    };
+
+    // Fragments parsed off the wire and not yet taken by the upper stack, bounded in bytes.
+    struct InboundRing {
+        std::deque<Inbound> items;
+        std::uint64_t charged = 0;
+        std::uint64_t limit = 0;
+
+        std::size_t count() const { return items.size(); }
+        bool push(Inbound item) {
+            if (charged + item.charge > limit) return false;
+            charged += item.charge;
+            items.push_back(std::move(item));
+            return true;
+        }
+        Inbound pop() {
+            Inbound item = std::move(items.front());
+            items.pop_front();
+            charged -= item.charge;
+            return item;
+        }
+        void clear() {
+            items.clear();
+            charged = 0;
+        }
+    };
+
+    // What the receiving upper stack took of the peer's records, kept across the connections of one session.
+    struct RxSlot {
+        bool open = false;
+        RecordId id = 0;
+        std::uint64_t offset = 0;
+        RecordId last_done = 0;
+    };
+
+    struct Link;
+
+    struct Binding {
+        Impl* impl = nullptr;
+        Link* link = nullptr;
+    };
+
+    struct Link {
+        Link(Impl& stack, LinkId link_id, bool from_peer);
+
+        Impl& owner;
+        const LinkId id;
+        const bool inbound;
+        Binding binding;
+        std::vector<std::byte> endpoint;
+        sockaddr_storage peer{};
+        std::string pin;
+        std::unique_ptr<LinkSender> sender;
+        LinkEpoch epoch = 0;
+
+        Phase phase = Phase::Idle;
+        picoquic_cnx_t* cnx = nullptr;
+        picoquic_cnx_t* ended_cnx = nullptr;
+        bool connection_ended = false;
+        bool connection_ready = false;
+        bool needs_start = false;
+        bool up = false;
+        bool had_connection = false;
+        bool gate_open = false;
+        bool epoch_adopted = false;
+        bool resume_to_send = false;
+        bool close_requested = false;
+        bool close_sent = false;
+        bool status_resync = false;
+        bool hello_pending = false;
+        std::uint64_t dial_at_us = 0;
+        std::uint64_t retired_at_us = 0;
+        std::uint32_t backoff_ms = 0;
+        bool failure_reported = false;
+        bool handshake_rejected = false;
+        LinkError ended_error = LinkError::Unreachable;
+        std::vector<std::byte> peer_key;
+        std::string migrate_request;
+        bool break_request = false;
+        bool stale_resume_pending = false;
+
+        std::unordered_map<std::uint64_t, std::unique_ptr<TxStream>> tx_streams;
+        std::unordered_map<std::uint32_t, TxStream*> channel_streams;
+        TxStream* event_stream = nullptr;
+        std::vector<TxStream*> activation;
+        std::uint64_t control_stream = kNoStream;
+        std::deque<DatagramUnit> datagrams;
+        std::vector<std::uint32_t> channel_room;
+        std::uint64_t pending_bytes = 0;
+        std::uint64_t pending_data_bytes = 0;
+        InflightCap cap;
+        bool has_event_staged = false;
+        bool datagram_ok = false;
+
+        LinkEpoch peer_epoch = 0;
+        std::unordered_map<std::uint64_t, std::unique_ptr<RxStream>> rx_streams;
+        std::array<InboundRing, kLaneCount> inbound_rings;
+        std::size_t events_received = 0;
+        std::vector<RxSlot> rx_slots;
+        RxSlot rx_events;
+        std::vector<wire::ProgressEntry> progress_out;
+        DatagramGuard guard;
+        bool credit_dirty = false;
+        QuicLinkStats stats;
+    };
+
+    struct ProbeOut {
+        sockaddr_storage peer{};
+        std::vector<std::byte> bytes;
+    };
+
+    struct Stalled {
+        bool active = false;
+        std::vector<std::uint8_t> bytes;
+        std::size_t offset = 0;
+        std::size_t segment = 0;
+        sockaddr_storage peer{};
+        sockaddr_storage source{};
+        std::uint8_t tos = 0;
+        quic::UdpSocket* socket = nullptr;
+    };
+
+    explicit Impl(QuicConfig config);
+    ~Impl();
+
+    // The public operations, which the stack forwards to.
+    IntentResult apply(const LinkIntent& intent);
+    std::size_t poll_status(std::span<LinkStatus> into);
+    SendResult send(LinkId link, std::span<const Record> records);
+    ReceiveResult receive(LinkId link, std::span<RecordFragment> into);
+    std::optional<QuicLinkStats> link_stats(LinkId link) const;
+    QuicTotals totals() const;
+    std::vector<std::string> local_addresses() const;
+    std::optional<std::string> external_address() const;
+    bool migrate(LinkId link, const std::string& local_ip);
+    bool break_connection(LinkId link);
+    bool send_probe(const std::string& peer, std::span<const std::byte> packet);
+    bool send_stale_resume(LinkId link);
+
+    // Links and statuses.
+    Link* make_link(LinkId id, bool inbound);
+    void push_status(Link& link, LinkStatus status);
+    void push_error(Link& link, LinkError error);
+    IntentResult report_error(LinkId id, LinkError error);
+    void retire(std::unordered_map<LinkId, std::unique_ptr<Link>>::iterator found);
+
+    // The loop, its sockets and the connections, in loop.cpp.
+    void start();
+    void shutdown();
+    void run();
+    void step(std::int64_t max_wait_us);
+    void wake();
+    bool open_sockets();
+    quic::UdpSocket* socket_for(const sockaddr_storage& peer, const sockaddr_storage& source);
+    quic::UdpSocket* dial_socket(int family);
+    quic::UdpSocket* socket_on(const sockaddr_storage& local_ip);
+    void register_socket(quic::UdpSocket& socket);
+    void on_readable(quic::UdpSocket& socket);
+    void incoming(const quic::UdpDatagram& datagram);
+    bool send_pending();
+    bool transmit(quic::UdpSocket& socket, const std::uint8_t* data, std::size_t size, std::size_t segment, const sockaddr_storage& peer,
+                  const sockaddr_storage& source, std::uint8_t tos, std::size_t offset);
+    void flush_stalled();
+    void set_writable(quic::UdpSocket& socket, bool wanted);
+    void drive(std::uint64_t now_us);
+    void drive_link(Link& link, std::uint64_t now_us);
+    void start_dial(Link& link, std::uint64_t now_us);
+    Link* bind_inbound(picoquic_cnx_t* cnx);
+    void on_ready(Link& link);
+    void on_connection_end(Link& link, picoquic_cnx_t* cnx);
+    void end_connection(Link& link, std::uint64_t now_us);
+    void start_session(Link& link);
+    void do_migrate(Link& link, std::uint64_t now_us);
+    void teardown_retired(std::uint64_t now_us);
+    std::int64_t next_timer_delay(std::uint64_t now_us, std::int64_t max_wait_us);
+
+    // Transmit planning, in transmit.cpp.
+    void plan_all(std::uint64_t now_us);
+    void plan(Link& link, std::uint64_t now_us);
+    void stage(Link& link, SendUnit& unit);
+    void stage_datagram(Link& link, const RecordFragment& fragment);
+    bool reset_by_stream(Link& link, const RecordFragment& fragment);
+    TxStream& open_tx_stream(Link& link, bool event, std::uint32_t slot);
+    void activate(Link& link);
+    void refresh_room(Link& link, const TxStream& stream);
+    int on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length);
+    int on_prepare_datagram(Link& link, void* context, std::size_t length);
+    void on_datagram_done(Link& link, const std::uint8_t* bytes, std::size_t length, bool acked);
+    void reset_transmit_state(Link& link);
+
+    // Receiving, in receive.cpp.
+    void on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length);
+    void on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id);
+    void on_datagram(Link& link, const std::uint8_t* bytes, std::size_t length);
+    bool consume(Link& link, RxStream& stream, const std::uint8_t* data, std::size_t length);
+    bool handle_header(Link& link, RxStream& stream);
+    bool emit_piece(Link& link, RxStream& stream, const std::uint8_t* data, std::size_t length, bool frame_done);
+    bool adopt_epoch(Link& link, LinkEpoch epoch);
+    void violation(Link& link, const char* what);
+    void reset_receive_state(Link& link);
+    void track_handed_up(Link& link, const RecordFragment& fragment, std::size_t bytes);
+    void send_control(Link& link);
+    void grant_credit(Link& link);
+    void apply_resume(Link& link, const wire::Resume& resume);
+    void on_hello(Link& link, const wire::Hello& hello);
+    std::uint64_t window_for(bool event) const;
+
+    static int on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std::uint8_t* bytes, std::size_t length, picoquic_call_back_event_t event,
+                        void* callback_context, void* stream_context);
+
+    QuicConfig config;
+    SendPools pools;
+    std::uint32_t room_cap = 0;
+    mutable std::recursive_mutex mutex;
+    picoquic_quic_t* quic = nullptr;
+    std::unique_ptr<quic::PeerVerifier> verifier;
+    Binding default_binding;
+    std::vector<std::unique_ptr<quic::UdpSocket>> sockets;
+    std::vector<int> listening;
+    int epoll_fd = -1;
+    int timer_fd = -1;
+    int wake_fd = -1;
+    std::unordered_map<LinkId, std::unique_ptr<Link>> links;
+    std::vector<std::unique_ptr<Link>> retired;
+    std::deque<LinkStatus> statuses;
+    std::vector<ProbeOut> probes;
+    std::thread thread;
+    std::atomic<bool> stopping{false};
+    std::atomic<bool> idle{false};
+    std::atomic<bool> dirty{false};
+    QuicTotals counters;
+    Stalled stalled;
+    std::vector<std::uint8_t> send_buffer;
+    std::unique_ptr<quic::PortMapper> port_mapper;
+    std::string failure;
+};
+
+} // namespace dv::net
