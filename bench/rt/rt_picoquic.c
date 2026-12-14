@@ -146,7 +146,7 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt
         target = stream_id;
         if (!s->echo_tagged) {
             uint8_t tag = TAG_ECHO;
-            picoquic_add_to_stream(cnx, target, &tag, 1, 0);
+            picoquic_add_to_stream_with_ctx(cnx, target, &tag, 1, 0, s);
             s->echo_tagged = 1;
         }
     } else if (!c->e2_open) {
@@ -162,7 +162,7 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt
     put64(out + 48, cpu);
     {
         static int failures;
-        int rc = picoquic_add_to_stream(cnx, target, out, REC, 0);
+        int rc = picoquic_add_to_stream_with_ctx(cnx, target, out, REC, 0, bidi ? (void*)s : NULL);
         if (rc != 0 && failures < 10) {
             failures++;
             fprintf(stderr, "echo add_to_stream rc=%d stream=%llu\n", rc, (unsigned long long)target);

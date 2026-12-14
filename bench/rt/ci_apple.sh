@@ -137,7 +137,7 @@ run_pair() {
 
 native_matrix() {
     run_pair msquic-mac "$WORK/rt_msquic_mac" "$WORK/rt_msquic_mac" cubic,bbr
-    run_pair picoquic-mac "$WORK/rt_picoquic_mac" "$WORK/rt_picoquic_mac" cubic,bbr
+    run_pair picoquic-mac "$WORK/rt_picoquic_mac" "$WORK/rt_picoquic_mac" cubic,cubic-r,bbr
     run_pair nw-default-to-msquic "$WORK/rt_msquic_mac" "$WORK/nw_client_mac" cubic "" ""
     run_pair nw-relative-to-msquic "$WORK/rt_msquic_mac" "$WORK/nw_client_mac" cubic "--prio relative" ""
     run_pair nw-default-to-picoquic "$WORK/rt_picoquic_mac" "$WORK/nw_client_mac" cubic "" ""
@@ -230,7 +230,7 @@ ios_matrix() {
     [[ -n "$udid" ]] || { echo "no simulator, skipping runs" | tee -a "$STATUS"; return; }
     prefix="xcrun simctl spawn $udid"
     run_pair ios-msquic-to-msquic "$WORK/rt_msquic_mac" "$WORK/rt_msquic_ios_sim" cubic,bbr "" "$prefix"
-    run_pair ios-picoquic-to-picoquic "$WORK/rt_picoquic_mac" "$WORK/rt_picoquic_ios_sim" cubic,bbr "" "$prefix"
+    run_pair ios-picoquic-to-picoquic "$WORK/rt_picoquic_mac" "$WORK/rt_picoquic_ios_sim" cubic,cubic-r,bbr "" "$prefix"
     run_pair ios-nw-default-to-msquic "$WORK/rt_msquic_mac" "$WORK/nw_client_ios_sim" cubic "" "$prefix"
     run_pair ios-nw-relative-to-msquic "$WORK/rt_msquic_mac" "$WORK/nw_client_ios_sim" cubic "--prio relative" "$prefix"
     run_pair ios-nw-default-to-picoquic "$WORK/rt_picoquic_mac" "$WORK/nw_client_ios_sim" cubic "" "$prefix"
