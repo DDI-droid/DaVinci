@@ -105,6 +105,11 @@ def main() -> int:
         done = sum(1 for r in runs if r.get("completed"))
         return spread([r["goodput_mbit_s"] for r in runs if r.get("goodput_mbit_s") is not None], 1.0, 0) + f" [{done}/{len(runs)} done]"
 
+    def loaded_abs(runs):
+        a = spread([r["load_p50_us"] for r in runs if r.get("load_p50_us", -1) >= 0], 1000.0, 1)
+        b = spread([r["load_p99_us"] for r in runs if r.get("load_p99_us", -1) >= 0], 1000.0, 1)
+        return f"{a} / {b}"
+
     def base_delay(runs):
         return spread([r["base_p50_us"] for r in runs if r.get("base_p50_us", -1) >= 0], 1000.0, 1)
 
@@ -125,6 +130,7 @@ def main() -> int:
         out += table("Added event delay p99 in ms", arch, columns, groups, p99)
         out += table("Added event delay pooled over repeats, p50 / p99 in ms", arch, columns, groups, pooled)
         out += table("Baseline event round trip p50 in ms (no bulk running)", arch, columns, groups, base_delay)
+        out += table("Event round trip while bulk runs, p50 / p99 in ms (absolute)", arch, columns, groups, loaded_abs)
         out += table("Bulk goodput in Mbit/s (256 MiB transfer, capped by time on slow profiles)", arch, columns, groups, goodput)
         out += table("Receiver CPU in microseconds per KiB of bulk", arch, columns, groups, rx_cpu)
         out += table("Sender CPU in microseconds per KiB of bulk", arch, columns, groups, tx_cpu)

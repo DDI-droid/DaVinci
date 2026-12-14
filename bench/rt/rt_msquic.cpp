@@ -51,10 +51,13 @@ uint64_t CpuNs() {
 }
 
 void SleepUntil(uint64_t ns) {
+    const uint64_t now = NowNs();
+    if (ns <= now) return;
+    const uint64_t d = ns - now;
     timespec ts{};
-    ts.tv_sec = time_t(ns / 1000000000ull);
-    ts.tv_nsec = long(ns % 1000000000ull);
-    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+    ts.tv_sec = time_t(d / 1000000000ull);
+    ts.tv_nsec = long(d % 1000000000ull);
+    nanosleep(&ts, nullptr);
 }
 
 const QUIC_API_TABLE* g_api = nullptr;
