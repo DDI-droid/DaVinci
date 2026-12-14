@@ -1,6 +1,4 @@
-// Standalone, benchmark-only MsQuic application workloads for GitHub CI.
-// This deliberately uses only the public MsQuic C API. Input records and their
-// wire encoding come from core/include/davinci/input.hpp and core/src/input.cpp.
+// Benchmark-only MsQuic workloads for GitHub CI, using the public C API and the core input encoding.
 
 #include <algorithm>
 #include <array>
@@ -227,8 +225,7 @@ struct FrameView {
     std::span<const uint8_t> payload;
 };
 
-// Incremental parser. It never buffers more than one bounded frame and returns
-// at most one complete frame per call so callers can switch to raw stream data.
+// Incremental parser: one bounded frame buffered, at most one complete frame per call.
 class FrameDecoder {
 public:
     size_t Consume(const uint8_t* data, size_t length, FrameView& out, bool& complete) {
@@ -324,8 +321,7 @@ void SendOpComplete(QUIC_STREAM_EVENT* event) {
     delete op;
 }
 
-// A deterministic 64-KiB chunk, repeated exactly 4096 times. The receiver
-// computes CRC32C incrementally over the received stream, not over a full copy.
+// A deterministic 64-KiB chunk repeated 4096 times; the receiver runs CRC32C incrementally.
 void FillBulkChunk(std::array<uint8_t, kBulkChunkBytes>& chunk) {
     for (size_t i = 0; i < chunk.size(); ++i) chunk[i] = uint8_t((i * 131u + (i >> 8) * 17u + 29u) & 0xffu);
 }
@@ -888,8 +884,7 @@ QUIC_STATUS QUIC_API ServerConnectionCallback(HQUIC connection, void* context, Q
     return QUIC_STATUS_SUCCESS;
 }
 
-// ServerRuntime keeps the configuration separately from the listener callback's
-// user context without relying on any private MsQuic implementation details.
+// ServerRuntime keeps the configuration apart from the listener callback's user context.
 struct ServerRuntimeEx : ServerRuntime {
     HQUIC configuration = nullptr;
 };
@@ -1917,9 +1912,7 @@ void PushInput(dv::input::Stream& stream, const dv::input::Input& input, bool di
     if (distinct) stream.sent(seq); // Seal each sample; transport still flushes the collected run at 60 Hz.
 }
 
-// The caller holds the input-pipeline mutex: after() returns spans into each
-// Stream, and merge-mode sent() must seal this exact four-tick snapshot before
-// the producer can append the next group.
+// The caller holds the input-pipeline mutex so sent() seals this four-tick snapshot before the next group.
 bool BuildInputFlush(std::array<dv::input::Stream, 4>& streams, std::array<uint64_t, 4>& cursors, uint64_t batch,
                      bool distinct, InputClientStats& stats, std::vector<uint8_t>& frame, std::string& error) {
     std::array<dv::Writer, 4> encoded;
@@ -2014,8 +2007,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
     constexpr uint64_t kTicksPerBatch = kInputHz / kFlushHz;
     static_assert(kInputHz % kFlushHz == 0 && kTicksPerBatch == 4,
                   "input batches must contain exactly four 240-Hz ticks");
-    // Whole-second traces are exact multiples of four ticks. Do not silently
-    // send a partial batch: the wire protocol and server validation require four.
+    // Whole-second traces are multiples of four ticks; a partial batch is never sent.
     const uint64_t ticks = uint64_t(options.seconds) * kInputHz;
     if (ticks % kTicksPerBatch != 0) {
         error = "input trace ends with a partial four-tick flush batch";
@@ -2032,10 +2024,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
         return false;
     }
 
-    // The three independent 240-Hz source traces each use the real core Stream,
-    // keeping same-kind samples consecutive and eligible under its actual policy;
-    // a fourth core Stream carries lossless contact/key edge guards. One QUIC
-    // stream multiplexes the encoded flushes from all four lanes.
+    // Three 240-Hz traces and a fourth guard Stream each use the real core Stream; one QUIC stream carries all four.
     std::array<dv::input::Stream, 4> streams;
     std::array<uint64_t, 4> cursors{};
     const bool distinct = !merge;
@@ -2057,9 +2046,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
         c.cv.notify_all();
     };
 
-    // Sample generation is deliberately isolated from QUIC backpressure. The
-    // caller snapshots one four-tick batch at a time; a sender thread drains
-    // those immutable frames and may wait on MsQuic without stalling this thread.
+    // Sample generation is isolated from QUIC backpressure; a sender thread drains immutable frames.
     auto produce_samples = [&] {
         try {
             const auto start = Clock::now();
@@ -2078,9 +2065,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
                     return;
                 }
                 {
-                    // Stream and its counters have no internal synchronization.
-                    // Keep pushes, per-push sent() in distinct mode, and metrics
-                    // updates atomic with respect to the flush snapshot.
+                    // Stream and counters are unsynchronized, so pushes, sent() and metrics stay atomic with the flush snapshot.
                     std::lock_guard<std::mutex> lock(pipeline.mutex);
                     if (pipeline.cancelled.load(std::memory_order_acquire)) return;
                     stats.last_sample_ns = sample_ns;
@@ -2088,8 +2073,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
                         dv::input::Input input = ExpectedTraceInput(category, tick, sample_ns);
                         PushInput(streams[category], input, distinct, stats);
                     }
-                    // Five deliberate non-mergeable records verify that contact and key edges
-                    // remain lossless in both policies. They are included in all counts.
+                    // Five non-mergeable records check that contact and key edges stay lossless in both policies.
                     if (tick == 0) {
                         dv::input::Input contact{};
                         contact.kind = dv::input::Kind::Pointer;
@@ -2149,8 +2133,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
                 }
                 pipeline.cv.notify_all();
 
-                // Do not let tick N+1 merge into the batch ending at N before
-                // the flush thread has encoded it and called sent() in merge mode.
+                // Tick N+1 must not merge into the batch ending at N before the flush thread has sealed it.
                 if ((tick + 1) % kTicksPerBatch == 0) {
                     const uint64_t batch = (tick + 1) / kTicksPerBatch;
                     std::unique_lock<std::mutex> lock(pipeline.mutex);
@@ -2258,8 +2241,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
     }
     pipeline.cv.notify_all();
 
-    // On success, the producer finishes only after the last full batch is
-    // captured, and the sender drains every queued frame before returning.
+    // On success the producer ends after the last full batch and the sender drains every queued frame.
     if (producer.joinable()) producer.join();
     if (sender.joinable()) sender.join();
 
@@ -2310,8 +2292,7 @@ bool RunInput(Client& c, const ClientOptions& options, bool merge, InputClientSt
     }
     {
         std::lock_guard<std::mutex> lock(pipeline.mutex);
-        // The actual Stream ack follows receiver verification, mirroring the core
-        // outbox lifecycle and releasing its bounded retained records.
+        // The Stream ack follows receiver verification, as in the core outbox lifecycle.
         for (auto& stream : streams) stream.ack(stream.last());
     }
     return true;

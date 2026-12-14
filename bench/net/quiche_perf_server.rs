@@ -6,11 +6,13 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read};
 use std::net::{SocketAddr, UdpSocket};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:4433";
 const MAX_CONNECTIONS: usize = 32;
-const MAX_STREAMS_PER_CONNECTION: usize = 64;
+const MAX_STREAMS_PER_CONNECTION: usize = 256;
+const EVENT_MAX_RESPONSE: u64 = 4096;
 const MAX_TRACKED_CONNECTION_IDS: usize = 16;
 const MAX_DATAGRAM_SIZE: usize = 1350;
 const MAX_RECEIVE_BUFFER_SIZE: usize = 65_535;
@@ -25,6 +27,7 @@ const INITIAL_MAX_DATA: u64 = 4 * 1024 * 1024;
 const INITIAL_MAX_STREAM_DATA: u64 = 1024 * 1024;
 
 static RESPONSE_FILLER: [u8; RESPONSE_CHUNK_SIZE] = [b'Q'; RESPONSE_CHUNK_SIZE];
+static EVENTS_FIRST: AtomicBool = AtomicBool::new(false);
 
 type DynError = Box<dyn Error>;
 
@@ -32,6 +35,7 @@ struct Options {
     listen: SocketAddr,
     certificate: String,
     private_key: String,
+    events_first: bool,
 }
 
 struct PerfStream {
@@ -130,6 +134,7 @@ fn run() -> Result<(), DynError> {
     let Some(options) = parse_options()? else {
         return Ok(());
     };
+    EVENTS_FIRST.store(options.events_first, Ordering::Relaxed);
 
     let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION)?;
     config.load_cert_chain_from_pem_file(&options.certificate)?;
@@ -162,6 +167,7 @@ fn parse_options() -> Result<Option<Options>, DynError> {
     let mut listen = DEFAULT_LISTEN.parse::<SocketAddr>()?;
     let mut certificate = None;
     let mut private_key = None;
+    let mut events_first = false;
     let mut index = 0;
 
     while index < args.len() {
@@ -183,6 +189,17 @@ fn parse_options() -> Result<Option<Options>, DynError> {
             "--listen" => listen = value.parse::<SocketAddr>()?,
             "--certificate" | "--cert" => certificate = Some(value.clone()),
             "--private-key" | "--key" => private_key = Some(value.clone()),
+            "--policy" => match value.as_str() {
+                "events-first" => events_first = true,
+                "fair" => events_first = false,
+                other => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid policy {other}"),
+                    )
+                    .into());
+                }
+            },
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -205,6 +222,7 @@ fn parse_options() -> Result<Option<Options>, DynError> {
         listen,
         certificate,
         private_key,
+        events_first,
     }))
 }
 
@@ -215,6 +233,7 @@ fn print_usage() {
                      --listen ADDR       UDP address to bind (default {DEFAULT_LISTEN})\n\
                      --certificate FILE PEM certificate chain\n\
                      --private-key FILE PEM private key\n\
+                     --policy P          fair (default) or events-first\n\
                      -h, --help          Print this help"
     );
 }
@@ -479,6 +498,7 @@ fn receive_request_streams(client: &mut Client) {
                         break;
                     }
                     if response_ready {
+                        apply_priority(client, stream_id);
                         enqueue_response(client, stream_id);
                     }
                     if fin || read == 0 {
@@ -516,6 +536,20 @@ fn receive_request_streams(client: &mut Client) {
                 }
             }
         }
+    }
+}
+
+fn apply_priority(client: &mut Client, stream_id: u64) {
+    if !EVENTS_FIRST.load(Ordering::Relaxed) {
+        return;
+    }
+    let small = client
+        .streams
+        .get(&stream_id)
+        .and_then(|stream| stream.response_len)
+        .map_or(false, |len| len <= EVENT_MAX_RESPONSE);
+    if small {
+        let _ = client.conn.stream_priority(stream_id, 0, false);
     }
 }
 
@@ -718,6 +752,10 @@ fn send_connection_packets(socket: &UdpSocket, client: &mut Client) -> io::Resul
             }
         };
 
+        let now = Instant::now();
+        if send_info.at > now {
+            std::thread::sleep(send_info.at - now);
+        }
         send_udp_packet(socket, &packet[..written], send_info.to)?;
     }
 

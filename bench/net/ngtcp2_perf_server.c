@@ -1,10 +1,5 @@
-/* SPDX-License-Identifier: MIT
- *
- * A small QUICPerf server adapter for ngtcp2 v1.26.0.  It deliberately uses
- * the ngtcp2 BoringSSL crypto backend so the R11 runner can reuse the pinned
- * BoringSSL build used by LSQUIC.  This is a loopback benchmark server, not a
- * general-purpose QUIC endpoint.
- */
+/* SPDX-License-Identifier: MIT */
+/* QUICPerf server adapter for ngtcp2 v1.26.0 on the BoringSSL backend, for loopback benchmarks only. */
 #define _GNU_SOURCE
 
 #include <arpa/inet.h>
@@ -39,8 +34,10 @@
 
 #define PERF_DEFAULT_PORT 4433
 #define PERF_MAX_CONNECTIONS 32
-#define PERF_MAX_STREAMS 64
+#define PERF_MAX_STREAMS 256
+#define PERF_EVENT_MAX_RESPONSE 4096u
 #define PERF_MAX_CONNECTION_CIDS 64
+#define PERF_SERVER_SCIDLEN 18
 #define PERF_RESPONSE_CHUNK_SIZE (16u * 1024u)
 #define PERF_MAX_WRITE_BURST 128
 #define PERF_CONNECTION_IDLE_TIMEOUT (60 * NGTCP2_SECONDS)
@@ -88,6 +85,7 @@ struct perf_connection {
 
 struct perf_server {
   int fd;
+  bool events_first;
   SSL_CTX *ssl_ctx;
   struct sockaddr_storage local_addr;
   socklen_t local_addrlen;
@@ -99,6 +97,7 @@ struct server_options {
   const char *certificate;
   const char *private_key;
   int port;
+  bool events_first;
 };
 
 static volatile sig_atomic_t g_running = 1;
@@ -664,6 +663,11 @@ static int stream_can_write(const struct perf_stream *stream) {
          !stream->send_stopped && !stream->local_fin_sent;
 }
 
+static int is_event_stream(const struct perf_stream *stream) {
+  return !stream->response_is_infinite &&
+         stream->response_length <= PERF_EVENT_MAX_RESPONSE;
+}
+
 /* Return 1 after a packet, 0 if blocked/no output, or a negative ngtcp2 error. */
 static int write_stream_packet(struct perf_server *server,
                                struct perf_connection *connection,
@@ -784,11 +788,20 @@ static int write_connection(struct perf_server *server,
     struct perf_stream *stream = NULL;
     size_t stream_index = 0;
     size_t n;
+    int pass;
     int rv;
 
-    for (n = 0; n < PERF_MAX_STREAMS; ++n) {
-      size_t i = (connection->next_stream + n) % PERF_MAX_STREAMS;
-      if (!attempted[i] && stream_can_write(&connection->streams[i])) {
+    for (pass = 0; pass < (server->events_first ? 2 : 1) && stream == NULL;
+         ++pass) {
+      for (n = 0; n < PERF_MAX_STREAMS; ++n) {
+        size_t i = (connection->next_stream + n) % PERF_MAX_STREAMS;
+        if (attempted[i] || !stream_can_write(&connection->streams[i])) {
+          continue;
+        }
+        if (server->events_first && pass == 0 &&
+            !is_event_stream(&connection->streams[i])) {
+          continue;
+        }
         stream = &connection->streams[i];
         stream_index = i;
         break;
@@ -1161,7 +1174,8 @@ static void usage(FILE *out, const char *program) {
           "  -b, --bind IPv4       Bind address (default 127.0.0.1)\n"
           "  -p, --port PORT       UDP port (default 4433)\n"
           "  -c, --certificate F   PEM certificate chain\n"
-          "  -k, --private-key F   PEM private key\n",
+          "  -k, --private-key F   PEM private key\n"
+          "  -q, --policy P        fair (default) or events-first\n",
           program);
 }
 
@@ -1186,6 +1200,7 @@ static int parse_options(int argc, char **argv,
       {"port", required_argument, NULL, 'p'},
       {"certificate", required_argument, NULL, 'c'},
       {"private-key", required_argument, NULL, 'k'},
+      {"policy", required_argument, NULL, 'q'},
       {"help", no_argument, NULL, 'h'},
       {NULL, 0, NULL, 0},
   };
@@ -1195,8 +1210,9 @@ static int parse_options(int argc, char **argv,
   options->certificate = NULL;
   options->private_key = NULL;
   options->port = PERF_DEFAULT_PORT;
+  options->events_first = false;
 
-  while ((opt = getopt_long(argc, argv, "b:p:c:k:h", long_options, NULL)) !=
+  while ((opt = getopt_long(argc, argv, "b:p:c:k:q:h", long_options, NULL)) !=
          -1) {
     switch (opt) {
     case 'b':
@@ -1213,6 +1229,14 @@ static int parse_options(int argc, char **argv,
       break;
     case 'k':
       options->private_key = optarg;
+      break;
+    case 'q':
+      if (strcmp(optarg, "events-first") == 0) {
+        options->events_first = true;
+      } else if (strcmp(optarg, "fair") != 0) {
+        fprintf(stderr, "invalid policy: %s\n", optarg);
+        return -1;
+      }
       break;
     case 'h':
       usage(stdout, argv[0]);
@@ -1312,6 +1336,7 @@ int main(int argc, char **argv) {
 
   memset(&server, 0, sizeof(server));
   server.fd = -1;
+  server.events_first = options.events_first;
   server.ssl_ctx = create_tls_context(&options);
   if (server.ssl_ctx == NULL) {
     return 2;

@@ -50,8 +50,7 @@ _ETHERTYPE_IPV4 = 0x0800
 _ETHERTYPE_IPV6 = 0x86DD
 _VLAN_ETHERTYPES = {0x8100, 0x88A8, 0x9100}
 _UDP_PROTOCOL = 17
-# A regular QUIC UDP packet is far smaller than this. The limit avoids
-# allocating gigabytes if a corrupt record length is present in an input file.
+# Upper bound on one captured record, so a corrupt length cannot allocate gigabytes.
 _MAX_CAPTURED_RECORD_BYTES = 16 * 1024 * 1024
 
 DatagramKey = Tuple[int, bytes, int, bytes, int, bytes]
@@ -81,8 +80,7 @@ def _locate_network_layer(packet: bytes, linktype: int) -> Optional[Tuple[int, i
             return None
         ethertype = struct.unpack_from("!H", packet, 12)[0]
         offset = 14
-        # VLAN tags are common on Ethernet captures even though loopback
-        # normally has none. Bound nesting to avoid pathological input.
+        # VLAN tags may nest; the depth is bounded against pathological input.
         for _ in range(8):
             if ethertype not in _VLAN_ETHERTYPES:
                 break
@@ -216,8 +214,7 @@ def _parse_ipv6_udp(
 
     payload_length = struct.unpack_from("!H", packet, offset + 4)[0]
     if payload_length == 0:
-        # A non-empty IPv6 jumbogram uses a Jumbo Payload option and UDP length
-        # zero; it is not part of this probe's supported packet-size range.
+        # An IPv6 jumbogram is outside the supported packet-size range.
         return None
     ip_end = offset + 40 + payload_length
     if ip_end > original_length:
@@ -226,9 +223,7 @@ def _parse_ipv6_udp(
     next_header = packet[offset + 6]
     cursor = offset + 40
 
-    # Walk the common IPv6 extension headers to find the upper-layer protocol.
-    # Fragmented datagrams are skipped below; reassembly is intentionally not
-    # attempted because the requested identity is a complete UDP datagram.
+    # Walk the IPv6 extension headers to the upper-layer protocol; fragments are skipped.
     for _ in range(32):
         if next_header == _UDP_PROTOCOL:
             break
@@ -358,8 +353,7 @@ def _iter_udp_datagrams(path: PcapPath) -> Iterator[Tuple[DatagramKey, int]]:
         if snaplen == 0:
             raise PcapFormatError("{}: snaplen must be nonzero".format(display_path))
 
-        # The upper bits of the classic-PCAP LinkType word may carry link-layer
-        # metadata; the DLT/LINKTYPE value itself is in its low 16 bits.
+        # The LinkType value is the low 16 bits; the upper bits may carry metadata.
         linktype = network & 0xFFFF
         if linktype not in _SUPPORTED_LINKTYPES:
             raise PcapFormatError(

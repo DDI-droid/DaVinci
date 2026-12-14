@@ -24,6 +24,14 @@ THROUGHPUT_SECONDS = 3
 QUIC_PORT = 4433
 APPBENCH_PORT = 4444
 UDP_PORT = 54321
+UNSHAPED_QUEUE_PACKETS = 250000
+IMPLEMENTATIONS = ("msquic", "picoquic", "ngtcp2", "quiche")
+ADAPTER_POLICIES = {"msquic": ("stock",), "picoquic": ("stock",), "ngtcp2": ("fair", "events-first"), "quiche": ("fair", "events-first")}
+INTERLEAVE_PROFILES = (
+    {"name": "il_clean_150", "rtt_target_ms": 150, "jitter_ms": 0, "loss_percent": 0, "rate_kbit": None, "max_bulk_seconds": 120},
+    {"name": "il_loss_150", "rtt_target_ms": 150, "jitter_ms": 5, "loss_percent": 1, "rate_kbit": None, "max_bulk_seconds": 30},
+    {"name": "il_shaped_150", "rtt_target_ms": 150, "jitter_ms": 1, "loss_percent": 0.1, "rate_kbit": 50_000, "max_bulk_seconds": 120},
+)
 
 
 def child_cpu_ns() -> int:
@@ -103,7 +111,8 @@ def configure_netem(scenario: dict[str, Any], log_path: pathlib.Path) -> None:
     loss_percent = scenario["loss_percent"]
     rate_kbit = scenario["rate_kbit"]
     delay = "1us" if delay_ms == 0 and jitter_ms else ("0us" if delay_ms == 0 else f"{delay_ms:g}ms")
-    command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "delay", delay]
+    limit = scenario.get("limit") or (1000 if rate_kbit is not None else UNSHAPED_QUEUE_PACKETS)
+    command = ["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "limit", str(limit), "delay", delay]
     if jitter_ms:
         command.extend([f"{jitter_ms:g}ms", "distribution", "normal"])
     if loss_percent:
@@ -119,12 +128,15 @@ def configure_netem(scenario: dict[str, Any], log_path: pathlib.Path) -> None:
         raise RuntimeError(f"tc netem setup failed: {completed.stderr.strip()}")
 
 
-def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[str, tuple[list[str], int]]:
-    return {
-        "msquic": ([args.msquic, f"-port:{QUIC_PORT}", "-exec:lowlat", "-cc:cubic"], QUIC_PORT),
+def server_commands(
+    args: argparse.Namespace, output_dir: pathlib.Path, policy: str = "stock"
+) -> dict[str, tuple[list[str], int]]:
+    policy_args = ["--policy", policy] if policy in ("fair", "events-first") else []
+    commands = {
+        "msquic": ([str(args.msquic), f"-port:{QUIC_PORT}", "-exec:lowlat", "-cc:cubic"], QUIC_PORT),
         "picoquic": (
             [
-                args.picoquic,
+                str(args.picoquic),
                 "-p",
                 str(QUIC_PORT),
                 "-a",
@@ -151,6 +163,7 @@ def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[
                 str(args.certificate),
                 "--private-key",
                 str(args.private_key),
+                *policy_args,
             ],
             QUIC_PORT,
         ),
@@ -163,10 +176,12 @@ def server_commands(args: argparse.Namespace, output_dir: pathlib.Path) -> dict[
                 str(args.certificate),
                 "--private-key",
                 str(args.private_key),
+                *policy_args,
             ],
             QUIC_PORT,
         ),
     }
+    return {name: command for name, command in commands.items() if command[0][0] != "None"}
 
 
 def capture_tc_stats(path: pathlib.Path) -> None:
@@ -494,6 +509,7 @@ def run_appbench_matrix(
     certificate: pathlib.Path,
     private_key: pathlib.Path,
     output_dir: pathlib.Path,
+    smoke: bool = False,
 ) -> list[str]:
     output_dir.mkdir(parents=True, exist_ok=True)
     bulk_profile = {
@@ -514,7 +530,7 @@ def run_appbench_matrix(
     records: list[dict[str, Any]] = []
     failures: list[str] = []
     with results_path.open("w", encoding="utf-8") as results_file:
-        for repetition in range(1, 4):
+        for repetition in range(1, 2 if smoke else 4):
             baseline = run_appbench_trial(
                 executable, "event-baseline", bulk_profile, ["--duration-seconds", "10"],
                 output_dir, repetition, certificate, private_key,
@@ -575,17 +591,147 @@ def run_appbench_matrix(
     return failures
 
 
-def scenarios() -> list[dict[str, Any]]:
+def run_interleave_trial(
+    args: argparse.Namespace,
+    implementation: str,
+    policy: str,
+    profile: dict[str, Any],
+    repetition: int,
+    il_dir: pathlib.Path,
+    smoke: bool,
+) -> dict[str, Any]:
+    label = f"{implementation}-{policy}-{profile['name']}-r{repetition}"
+    record: dict[str, Any] = {
+        "implementation": implementation,
+        "workload": "interleave",
+        "policy": policy,
+        "scenario": profile,
+        "repetition": repetition,
+    }
+    server = None
+    server_file = None
+    child_cpu_before: int | None = None
+    packets_before: tuple[int, int] | None = None
+    try:
+        configure_netem(profile, il_dir / f"{label}-netem.txt")
+        command, port = server_commands(args, il_dir, policy)[implementation]
+        command = list(command)
+        if "-F" in command:
+            command[command.index("-F") + 1] = str(il_dir / f"{label}-server.csv")
+        server, server_file = start_server(command, il_dir / f"{label}-server.log")
+        packets_before = qdisc_packet_counts()
+        child_cpu_before = child_cpu_ns()
+        bulk_bytes = 16 << 20 if smoke else 256 << 20
+        max_bulk = min(profile["max_bulk_seconds"], 20) if smoke else profile["max_bulk_seconds"]
+        client_command = [
+            str(args.perf_interleave), "--host", "localhost", "--port", str(port),
+            "--bulk-bytes", str(bulk_bytes), "--max-bulk-seconds", str(max_bulk),
+            "--baseline-seconds", "4",
+        ]
+        completed = subprocess.run(
+            client_command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            check=False, timeout=max_bulk + 90,
+        )
+        (il_dir / f"{label}.log").write_text("$ " + " ".join(client_command) + "\n" + completed.stdout, encoding="utf-8")
+        metrics = None
+        for line in reversed(completed.stdout.splitlines()):
+            try:
+                candidate = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(candidate, dict) and "ok" in candidate:
+                metrics = candidate
+                break
+        if metrics is None:
+            record["error"] = f"{label}: perf_interleave emitted no result JSON (exit {completed.returncode})"
+        else:
+            record["metrics"] = metrics
+            if completed.returncode != 0 or not metrics.get("ok"):
+                record["error"] = f"{label}: {metrics.get('error', 'interleave run not ok')}"
+    except subprocess.TimeoutExpired:
+        record["error"] = f"{label}: perf_interleave timed out"
+    except Exception as error:
+        record["error"] = f"{label}: interleave setup/execution failed: {error}"
+    finally:
+        if server is not None and server_file is not None:
+            stop_server(server, server_file)
+        if child_cpu_before is not None and packets_before is not None:
+            attach_process_metrics(record, child_cpu_before, packets_before)
+        capture_tc_stats(il_dir / f"{label}-tc.txt")
+    return record
+
+
+def run_interleave_matrix(
+    args: argparse.Namespace, implementation: str, output_dir: pathlib.Path, smoke: bool
+) -> list[str]:
+    il_dir = output_dir / "interleave"
+    il_dir.mkdir(parents=True, exist_ok=True)
+    failures: list[str] = []
+    records: list[dict[str, Any]] = []
+    with (il_dir / "interleave-results.jsonl").open("w", encoding="utf-8") as results_file:
+        for policy in ADAPTER_POLICIES[implementation]:
+            for profile in INTERLEAVE_PROFILES:
+                for repetition in range(1, 2 if smoke else 4):
+                    record = run_interleave_trial(args, implementation, policy, profile, repetition, il_dir, smoke)
+                    records.append(record)
+                    results_file.write(json.dumps(record, sort_keys=True) + "\n")
+                    results_file.flush()
+                    if record.get("error"):
+                        failures.append(record["error"])
+
+    fields = (
+        "baseline_p50_us", "baseline_p99_us", "loaded_p50_us", "loaded_p99_us",
+        "added_p50_us", "added_p99_us", "bulk_goodput_mbit_s", "bulk_received_bytes",
+    )
+    rows = []
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for record in records:
+        if record.get("error") or "metrics" not in record:
+            continue
+        grouped.setdefault((record["policy"], record["scenario"]["name"]), []).append(record)
+    for (policy, profile_name), items in sorted(grouped.items()):
+        row: dict[str, Any] = {
+            "implementation": implementation, "policy": policy, "profile": profile_name, "repeats": len(items),
+        }
+        for name in fields:
+            if name.startswith(("baseline_", "loaded_")):
+                phase, metric = name.split("_", 1)[0], name.split("_", 1)[1]
+                values = [float(i["metrics"][phase][metric]) for i in items if phase in i["metrics"]]
+            else:
+                values = [float(i["metrics"][name]) for i in items if name in i["metrics"]]
+            row[name] = median(values)
+        row["bulk_completed_runs"] = sum(1 for i in items if i["metrics"].get("bulk_completed"))
+        row["events_failed"] = sum(
+            int(i["metrics"][p].get("failed", 0)) for i in items for p in ("baseline", "loaded") if p in i["metrics"]
+        )
+        row["cpu_ns_per_qdisc_packet"] = median(
+            [float(i["process_cpu_ns_per_qdisc_packet"]) for i in items if i.get("process_cpu_ns_per_qdisc_packet") is not None]
+        )
+        rows.append(row)
+    columns = ("implementation", "policy", "profile", "repeats", *fields, "bulk_completed_runs", "events_failed", "cpu_ns_per_qdisc_packet")
+    with (il_dir / "interleave-summary.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+    for row in rows:
+        print("interleave " + ",".join(f"{key}={row[key]}" for key in columns), flush=True)
+    return failures
+
+
+def scenarios(smoke: bool = False) -> list[dict[str, Any]]:
     profiles = (
         {"name": "clean", "jitter_ms": 0, "loss_percent": 0, "rate_kbit": None},
         {"name": "jitter_loss", "jitter_ms": 1, "loss_percent": 0.1, "rate_kbit": None},
         {"name": "far_loss", "jitter_ms": 5, "loss_percent": 1, "rate_kbit": None},
     )
-    return [
+    everything = [
         {"rtt_target_ms": rtt_ms, **profile}
         for rtt_ms in RTTS_MS
         for profile in profiles
     ]
+    if smoke:
+        return [s for s in everything if (s["rtt_target_ms"], s["name"]) in ((0, "clean"), (50, "far_loss"))]
+    return everything
 
 
 def median(values: list[float]) -> float | None:
@@ -811,25 +957,25 @@ def summarize(results_path: pathlib.Path, output_dir: pathlib.Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--msquic", type=pathlib.Path, required=True)
-    parser.add_argument("--picoquic", type=pathlib.Path, required=True)
-    parser.add_argument("--ngtcp2", type=pathlib.Path, required=True)
-    parser.add_argument("--quiche", type=pathlib.Path, required=True)
-    parser.add_argument("--appbench", type=pathlib.Path, required=True)
-    parser.add_argument("--udp", type=pathlib.Path, required=True)
-    parser.add_argument("--certificate", type=pathlib.Path, required=True)
-    parser.add_argument("--private-key", type=pathlib.Path, required=True)
+    parser.add_argument("--only", choices=(*IMPLEMENTATIONS, "udp", "appbench"), required=True)
+    parser.add_argument("--smoke", action="store_true")
+    for name in (*IMPLEMENTATIONS, "appbench", "udp", "perf-interleave"):
+        parser.add_argument(f"--{name}", type=pathlib.Path)
+    parser.add_argument("--certificate", type=pathlib.Path)
+    parser.add_argument("--private-key", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
     atexit.register(clear_netem, False)
     args.output.mkdir(parents=True, exist_ok=True)
     failures: list[str] = []
     results_path = args.output / "results.jsonl"
-    server_templates = server_commands(args, args.output)
+    server_templates = {args.only: server_commands(args, args.output)[args.only]} if args.only in IMPLEMENTATIONS else {}
     client = [str(args.msquic), "-target:localhost", "-ip:4", "-threads:1", "-cc:cubic"]
+    repetitions = 1 if args.smoke else 3
+    scenario_list = [] if args.only == "appbench" else scenarios(args.smoke)
 
     with results_path.open("w", encoding="utf-8") as results_file:
-        for scenario_index, scenario in enumerate(scenarios()):
+        for scenario_index, scenario in enumerate(scenario_list):
             scenario_dir = args.output / f"scenario-{scenario_index:02d}"
             scenario_dir.mkdir(exist_ok=True)
             print(
@@ -837,8 +983,8 @@ def main() -> int:
                 f"jitter={scenario['jitter_ms']}ms loss={scenario['loss_percent']}% rate={scenario['rate_kbit']}kbit",
                 flush=True,
             )
-            for repetition in range(1, 4):
-                for mode in ("latency", "throughput"):
+            for repetition in range(1, repetitions + 1):
+                for mode in (("latency", "throughput") if args.only == "udp" else ()):
                     label = f"udp-{mode}-{scenario['name']}-{scenario['rtt_target_ms']}ms-r{repetition}"
                     netem_log = scenario_dir / f"{label}-netem.txt"
                     stats_log = scenario_dir / f"{label}-tc.txt"
@@ -953,7 +1099,10 @@ def main() -> int:
                             failures.append(record["error"])
 
     summarize(results_path, args.output)
-    failures.extend(run_appbench_matrix(args.appbench, args.certificate, args.private_key, args.output))
+    if args.only == "appbench":
+        failures.extend(run_appbench_matrix(args.appbench, args.certificate, args.private_key, args.output, args.smoke))
+    if args.only in IMPLEMENTATIONS:
+        failures.extend(run_interleave_matrix(args, args.only, args.output, args.smoke))
     clear_netem()
     if failures:
         print("\nBenchmark failures:", file=sys.stderr)

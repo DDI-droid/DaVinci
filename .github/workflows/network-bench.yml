@@ -15,7 +15,13 @@ jobs:
   loopback:
     if: github.ref == 'refs/heads/pi/R11'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [udp, msquic, picoquic, ngtcp2, quiche, appbench]
+    env:
+      R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || 'smoke' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0
@@ -34,11 +40,11 @@ jobs:
           tc -V
           ip link show dev lo
       - name: Build transports and run loopback matrix
-        run: bash bench/net/ci.sh
+        run: bash bench/net/ci.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: r11-network-bench-${{ github.run_id }}
+          name: r11-network-bench-${{ matrix.target }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/r11-netbench/versions.txt
             ${{ runner.temp }}/r11-netbench/quiche-Cargo.lock
