@@ -76,21 +76,20 @@ struct MqSender final : SenderCore {
         }
     }
 
-    HQUIC OpenStream(bool event, uint32_t slot) {
+    HQUIC OpenStream(bool event, uint32_t slot, bool in_callback) {
         HQUIC s = nullptr;
         if (QUIC_FAILED(g_api->StreamOpen(conn, QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL, StreamCb, this, &s))) return nullptr;
-        uint16_t priority = event ? 0xFFFF : 0x7FFF;
-        g_api->SetParam(s, QUIC_PARAM_STREAM_PRIORITY, sizeof(priority), &priority);
-        if (QUIC_FAILED(g_api->StreamStart(s, QUIC_STREAM_START_FLAG_IMMEDIATE))) {
-            g_api->StreamClose(s);
-            return nullptr;
+        if (in_callback) {
+            uint16_t priority = event ? 0xFFFF : 0x7FFF;
+            g_api->SetParam(s, QUIC_PARAM_STREAM_PRIORITY, sizeof(priority), &priority);
+            g_api->StreamStart(s, QUIC_STREAM_START_FLAG_IMMEDIATE);
+            g_api->SetParam(s, QUIC_PARAM_STREAM_PRIORITY, sizeof(priority), &priority);
         }
-        g_api->SetParam(s, QUIC_PARAM_STREAM_PRIORITY, sizeof(priority), &priority);
         auto* op = new TxOp;
         op->gen = gen;
         op->pre = Preface{kMagicData, slot, uint8_t(event ? 1 : 0)};
         op->bufs[0] = {uint32_t(sizeof(Preface)), reinterpret_cast<uint8_t*>(&op->pre)};
-        if (QUIC_FAILED(g_api->StreamSend(s, op->bufs, 1, QUIC_SEND_FLAG_NONE, op))) delete op;
+        if (QUIC_FAILED(g_api->StreamSend(s, op->bufs, 1, in_callback ? QUIC_SEND_FLAG_NONE : QUIC_SEND_FLAG_START, op))) delete op;
         ++streams_opened;
         if (event) {
             event_stream = s;
@@ -139,7 +138,7 @@ struct MqSender final : SenderCore {
             }
         }
         HQUIC stream = event ? event_stream : (f.channel_slot < slot_stream.size() ? slot_stream[f.channel_slot] : nullptr);
-        if (stream == nullptr) stream = OpenStream(event, f.channel_slot);
+        if (stream == nullptr) stream = OpenStream(event, f.channel_slot, false);
         if (stream == nullptr) {
             ++send_failed;
             return;
@@ -226,6 +225,7 @@ QUIC_STATUS QUIC_API MqSender::ConnCb(HQUIC conn, void* ctx, QUIC_CONNECTION_EVE
     case QUIC_CONNECTION_EVENT_CONNECTED: {
         std::lock_guard<std::recursive_mutex> l(tx->mu);
         tx->OpenControl();
+        tx->OpenStream(true, 0, true);
         tx->connected = true;
         break;
     }
