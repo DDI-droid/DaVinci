@@ -243,3 +243,98 @@ TEST_CASE("quic reach: a dialer that restarts is a new session and the listener 
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 2; }, 15000));
     CHECK(pair.server->link_stats(pair.server_side->link)->peer_epoch != first_epoch);
 }
+
+namespace {
+
+// The upper stack of one node that has several links: a reassembler and a sink for each.
+struct Hub {
+    struct Port {
+        Port() : reassembler(reassembly_limits_for(limits(), 4 * kMiB, 16 * kMiB)) {}
+        Reassembler reassembler;
+        Sink sink;
+    };
+
+    explicit Hub(QuicStack& owner) : stack(owner) {}
+
+    void pump() {
+        std::array<LinkStatus, 32> statuses;
+        for (;;) {
+            const std::size_t count = stack.poll_status(statuses);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (statuses[i].kind == LinkStatusKind::Candidate && !ports.count(statuses[i].link)) ports[statuses[i].link] = std::make_unique<Port>();
+                if (statuses[i].kind == LinkStatusKind::Up) ++ups;
+            }
+            if (count < statuses.size()) break;
+        }
+        std::array<RecordFragment, 64> scratch;
+        for (auto& entry : ports)
+            for (;;) {
+                const ReceiveResult result = receive_records(stack, entry.first, scratch, entry.second->reassembler, entry.second->sink);
+                if (!result.fragments) break;
+            }
+    }
+
+    LinkId inbound_link() const {
+        for (const auto& entry : ports)
+            if (QuicStack::is_inbound(entry.first)) return entry.first;
+        return 0;
+    }
+
+    QuicStack& stack;
+    std::map<LinkId, std::unique_ptr<Port>> ports;
+    int ups = 0;
+};
+
+} // namespace
+
+TEST_CASE("quic reach: two nodes dial each other over the same stack and every connection carries both ways") {
+    QuicStack a(make_config(make_identity("node-a"), {"127.0.0.1:0"}));
+    QuicStack b(make_config(make_identity("node-b"), {"127.0.0.1:0"}));
+    REQUIRE(a.error().empty());
+    REQUIRE(b.error().empty());
+    Hub hub_a(a);
+    Hub hub_b(b);
+    const std::vector<std::byte> to_b = bytes_of(address_of(b));
+    const std::vector<std::byte> to_a = bytes_of(address_of(a));
+    REQUIRE(a.apply(LinkIntent{LinkIntentKind::Open, 1, std::span<const std::byte>(to_b)}) == IntentResult::Accepted);
+    REQUIRE(b.apply(LinkIntent{LinkIntentKind::Open, 2, std::span<const std::byte>(to_a)}) == IntentResult::Accepted);
+    const auto wait_both = [&](auto&& predicate, int timeout_ms) {
+        return wait_until(
+            [&] {
+                hub_a.pump();
+                hub_b.pump();
+                return predicate();
+            },
+            timeout_ms);
+    };
+    REQUIRE(wait_both([&] { return hub_a.ups >= 2 && hub_b.ups >= 2; }, 20000));
+
+    struct Flow {
+        QuicStack* from;
+        LinkId link;
+        Hub* to;
+        LinkId arrives_on;
+        RecordId record = 0;
+    };
+    std::vector<Flow> flows{{&a, 1, &hub_b, hub_b.inbound_link()}, {&b, hub_b.inbound_link(), &hub_a, 1}, {&b, 2, &hub_a, hub_a.inbound_link()},
+                            {&a, hub_a.inbound_link(), &hub_b, 2}};
+    for (Flow& flow : flows) {
+        Record record = data_record(7, 1, kMiB);
+        const SendResult sent = flow.from->send(flow.link, std::span<const Record>(&record, 1));
+        REQUIRE(sent.code == SendCode::Accepted);
+        flow.record = sent.first_id;
+        std::vector<Record> events;
+        for (int i = 0; i < 10; ++i) events.push_back(event_record());
+        REQUIRE(flow.from->send(flow.link, std::span<const Record>(events)).accepted_records == 10);
+    }
+    REQUIRE(wait_both(
+        [&] {
+            for (const Flow& flow : flows) {
+                const Sink& sink = flow.to->ports.at(flow.arrives_on)->sink;
+                if (sink.done.count(flow.record) == 0 || sink.event_delay_us.size() < 10) return false;
+            }
+            return true;
+        },
+        30000));
+    for (const Flow& flow : flows) CHECK(flow.to->ports.at(flow.arrives_on)->sink.corrupt == 0);
+}

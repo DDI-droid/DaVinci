@@ -304,26 +304,34 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     copy.own_epoch = found->second->epoch;
     copy.peer_epoch = found->second->peer_epoch;
     copy.held_records = found->second->sender->records();
+    copy.inbound_bytes = found->second->inbound_rings[kEventLane].charged + found->second->inbound_rings[kDataLane].charged;
     return copy;
 }
 
 QuicTotals QuicStack::Impl::totals() const {
     Lock lock(mutex);
-    QuicTotals copy = counters;
+    return counters;
+}
+
+void QuicStack::Impl::publish_counters() {
+    Lock lock(mutex);
+    QuicTotals fresh = counters;
+    fresh.send_calls = fresh.segments_sent = fresh.gso_calls = fresh.send_would_block = fresh.receive_calls = fresh.datagrams_received = fresh.gro_buffers = 0;
+    fresh.gso = fresh.gro = false;
     for (const auto& socket : sockets) {
         const quic::UdpCounters& c = socket->counters();
-        copy.send_calls += c.send_calls;
-        copy.segments_sent += c.segments_sent;
-        copy.gso_calls += c.gso_calls;
-        copy.send_would_block += c.send_would_block;
-        copy.receive_calls += c.receive_calls;
-        copy.datagrams_received += c.datagrams_received;
-        copy.gro_buffers += c.gro_buffers;
-        copy.socket_receive_buffer = std::max<std::uint64_t>(copy.socket_receive_buffer, socket->receive_buffer_bytes());
-        copy.gso = copy.gso || socket->gso();
-        copy.gro = copy.gro || socket->gro();
+        fresh.send_calls += c.send_calls;
+        fresh.segments_sent += c.segments_sent;
+        fresh.gso_calls += c.gso_calls;
+        fresh.send_would_block += c.send_would_block;
+        fresh.receive_calls += c.receive_calls;
+        fresh.datagrams_received += c.datagrams_received;
+        fresh.gro_buffers += c.gro_buffers;
+        fresh.socket_receive_buffer = std::max<std::uint64_t>(fresh.socket_receive_buffer, socket->receive_buffer_bytes());
+        fresh.gso = fresh.gso || socket->gso();
+        fresh.gro = fresh.gro || socket->gro();
     }
-    return copy;
+    counters = fresh;
 }
 
 std::vector<std::string> QuicStack::Impl::local_addresses() const {

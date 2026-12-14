@@ -49,6 +49,7 @@ jobs:
       - name: Build
         run: cmake --build build --target dv_quic_tests -- -k 0
       - name: Fit proofs plain and behind delay, loss and reordering
+        shell: bash
         run: |
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
           python3 tests/quic/profiles.py --binary ./build/tests/quic/dv_quic_tests --output profiles-out | tee profiles-out.txt
@@ -90,7 +91,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1
-          TSAN_OPTIONS: halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1 suppressions=${{ github.workspace }}/tests/quic/tsan.supp
         run: timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,udp:*" --duration=true
 
   bench:
@@ -120,6 +121,7 @@ jobs:
       - name: Build
         run: cmake --build build --target quic_bench -- -k 0
       - name: Benchmarks between two network namespaces
+        shell: bash
         run: python3 bench/quic/run.py --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -128,3 +130,26 @@ jobs:
           path: |
             bench-out/
             bench-out.txt
+
+  portable:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The transport's platform-neutral sources compile for the iPad's SDK and for macOS
+        run: |
+          brew install openssl@3
+          OPENSSL="$(brew --prefix openssl@3)/include"
+          for sdk in iphoneos macosx; do
+            target=arm64-apple-ios17.0
+            if [ "$sdk" = macosx ]; then target=arm64-apple-macos14.0; fi
+            for source in link quic_stack receive transmit tls; do
+              echo "== $sdk $source"
+              xcrun -sdk "$sdk" clang++ -std=c++20 -fsyntax-only -Wall -Wextra -Werror -target "$target" \
+                -I core/include -I core/src/net/quic \
+                -isystem third_party/picoquic/picoquic -isystem third_party/picotls/include -isystem "$OPENSSL" \
+                core/src/net/quic/$source.cpp
+            done
+          done

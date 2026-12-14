@@ -427,9 +427,18 @@ int run_client(const Args& args) {
     std::vector<Record> bulk{bulk_record(1, bulk_bytes, pattern)};
     send_records(stack, bulk, endpoint);
     double worst_in_flight_ratio = 0;
+    std::uint64_t next_trace = now_ns();
     while (double(now_ns() - bulk_start) / 1e9 < cap_s) {
         tick(1);
         const auto stats = stack.link_stats(kLink);
+        if (stats && now_ns() >= next_trace) {
+            next_trace += 250000000ull;
+            std::fprintf(stderr, "TRACE t=%.2f cap=%llu active=%llu bandwidth=%llu in_flight=%llu cwin=%llu rtt_us=%llu rtt_min_us=%llu pending=%llu held=%llu\n",
+                         double(now_ns() - bulk_start) / 1e9, (unsigned long long)stats->cap_bytes, (unsigned long long)stats->cap_active,
+                         (unsigned long long)stats->bandwidth_estimate, (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->cwin_bytes,
+                         (unsigned long long)stats->rtt_us, (unsigned long long)stats->rtt_min_us, (unsigned long long)stats->pending_peak_bytes,
+                         (unsigned long long)stats->held_records);
+        }
         if (stats) {
             if (stats->cap_active && stats->cap_bytes) worst_in_flight_ratio = std::max(worst_in_flight_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
             if (stats->held_records == 0) break;

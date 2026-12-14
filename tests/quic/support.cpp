@@ -176,18 +176,31 @@ void Sink::chunk(const RecordFragment& fragment) {
     const std::size_t size = fragment.payload ? fragment.payload->size() : 0;
     const std::byte* bytes = fragment.payload ? fragment.payload->bytes().data() : nullptr;
     if (fragment.traffic == TrafficKind::Event) {
-        if (fragment.record_offset == 0 && size >= 9) {
+        if (fragment.record_offset >= sizeof(std::uint64_t)) return;
+        std::vector<std::byte>& head = event_heads[fragment.id];
+        if (head.size() != fragment.record_offset) return;
+        head.insert(head.end(), bytes, bytes + std::min<std::size_t>(size, sizeof(std::uint64_t) - head.size()));
+        if (head.size() == sizeof(std::uint64_t)) {
             std::uint64_t sent = 0;
-            std::memcpy(&sent, bytes, sizeof(sent));
+            std::memcpy(&sent, head.data(), sizeof(sent));
             const std::uint64_t now = now_ns();
             event_delay_us.push_back(static_cast<std::uint32_t>((now - sent) / 1000));
             event_times.emplace_back(sent, now);
+            event_heads.erase(fragment.id);
         }
         return;
     }
     for (std::size_t i = 0; i < size; ++i)
         if (bytes[i] != pattern_byte(fragment.channel, fragment.record_offset + i)) ++corrupt;
     channel_bytes[fragment.channel] += size;
+    if (snapshot_total != 0 && !snapshot_taken) {
+        std::uint64_t total = 0;
+        for (const auto& entry : channel_bytes) total += entry.second;
+        if (total >= snapshot_total) {
+            snapshot = channel_bytes;
+            snapshot_taken = true;
+        }
+    }
     if (fragment.standalone) {
         ++standalone;
         RecordId& newest = last_standalone[fragment.key];
@@ -199,7 +212,7 @@ void Sink::chunk(const RecordFragment& fragment) {
 void Sink::completed(const RecordFragment& last, std::span<const BufferHandle>, bool) {
     ++done[last.id];
     done_ns[last.id] = now_ns();
-    if (!snapshot_taken && last.traffic != TrafficKind::Event && !last.standalone) {
+    if (!snapshot_taken && snapshot_total == 0 && last.traffic != TrafficKind::Event && !last.standalone) {
         snapshot = channel_bytes;
         snapshot_taken = true;
     }

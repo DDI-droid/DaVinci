@@ -7,8 +7,10 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import threading
 import time
 
 NS_CLIENT, NS_SERVER = "dvc", "dvs"
@@ -101,6 +103,29 @@ def backlog_samples() -> str:
     return sh(ns(NS_CLIENT) + ["tc", "-s", "qdisc", "show", "dev", IF_CLIENT]).stdout
 
 
+QUEUE: list[int] = []
+
+
+def sample_queue(stop: threading.Event) -> None:
+    while not stop.is_set():
+        QUEUE.append(sum(int(value) for value in re.findall(r"backlog (\d+)b", backlog_samples())))
+        stop.wait(0.2)
+
+
+def queue_summary(rate_kbit: int | None) -> dict:
+    values = sorted(QUEUE) or [0]
+
+    def pick(q: float) -> int:
+        return values[min(len(values) - 1, int(q * len(values)))]
+
+    summary = {"queue_bytes_p50": pick(0.5), "queue_bytes_p99": pick(0.99), "queue_bytes_max": values[-1]}
+    if rate_kbit:
+        summary["queue_delay_ms_p50"] = round(pick(0.5) * 8 / rate_kbit, 1)
+        summary["queue_delay_ms_p99"] = round(pick(0.99) * 8 / rate_kbit, 1)
+        summary["queue_delay_ms_max"] = round(values[-1] * 8 / rate_kbit, 1)
+    return summary
+
+
 def last_json(text: str) -> dict:
     for line in reversed(text.strip().splitlines()):
         line = line.strip()
@@ -117,6 +142,10 @@ def launch(name: str, cores: str, binary: str, args: list[str]) -> subprocess.Po
 def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list[str], timeout: int, out: pathlib.Path, label: str) -> tuple[dict, dict]:
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--listen", f"{IP_SERVER}:{PORT}", "--cert", certs["server_cert"], "--key", certs["server_key"]] + server_args)
     time.sleep(1.0)
+    QUEUE.clear()
+    stop = threading.Event()
+    sampler = threading.Thread(target=sample_queue, args=(stop,), daemon=True)
+    sampler.start()
     client = launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--host", IP_SERVER, "--port", str(PORT), "--cert", certs["client_cert"], "--key", certs["client_key"]] + client_args)
     try:
         client_out, client_err = client.communicate(timeout=timeout)
@@ -124,6 +153,8 @@ def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list
         client.kill()
         client_out, client_err = client.communicate()
         client_out += '\n{"timeout": true}'
+    stop.set()
+    sampler.join()
     time.sleep(0.5)
     server.terminate()
     try:
@@ -148,9 +179,10 @@ def make_certs(out: pathlib.Path) -> dict:
     return certs
 
 
-def record(results: list, name: str, server: dict, client: dict) -> None:
-    results.append({"name": name, "server": server, "client": client})
-    print(json.dumps({"name": name, "server": server, "client": client}), flush=True)
+def record(results: list, name: str, server: dict, client: dict, rate_kbit: int | None = None) -> None:
+    entry = {"name": name, "server": server, "client": client, "bottleneck": queue_summary(rate_kbit)}
+    results.append(entry)
+    print(json.dumps(entry), flush=True)
 
 
 def main() -> int:
@@ -179,7 +211,7 @@ def main() -> int:
                 common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75"]
                 marks = ["--events-dscp", "46"] if dscp else []
                 server, client = run_pair(args.binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
-                record(results, label, server, client)
+                record(results, label, server, client, PROFILES[profile_name]["rate"])
                 if not server or not client or server.get("corrupt", 1) != 0:
                     failures += 1
         if args.set in ("all", "extras"):

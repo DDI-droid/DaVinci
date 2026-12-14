@@ -47,22 +47,33 @@ TEST_CASE("quic fit: sched") {
     pair.connect();
     baseline_events(pair, 200);
     constexpr std::uint64_t kBytes = 48 * kMiB;
+    pair.server_side->sink.snapshot_total = 3 * kBytes / 2;
     const std::uint64_t t0 = now_ns();
     for (const Record& record : {data_record(1, 1, kBytes), data_record(2, 2, kBytes), data_record(3, 4, kBytes)})
         REQUIRE(send_one(*pair.client, Pair::kLink, record));
     int events_sent = 0;
     std::uint64_t next_event = now_ns();
     Sink& sink = pair.server_side->sink;
+    std::string trace;
+    std::uint64_t next_sample = now_ns();
     const bool done = pair.wait(
         [&] {
             if (now_ns() >= next_event) {
                 if (send_one(*pair.client, Pair::kLink, event_record(1))) ++events_sent;
                 next_event += 5000000;
             }
+            if (now_ns() >= next_sample && trace.size() < 900) {
+                next_sample += 100000000ull;
+                char line[96];
+                std::snprintf(line, sizeof(line), " %llu/%llu/%llu", static_cast<unsigned long long>(sink.channel_bytes[1] / kMiB),
+                              static_cast<unsigned long long>(sink.channel_bytes[2] / kMiB), static_cast<unsigned long long>(sink.channel_bytes[3] / kMiB));
+                trace += line;
+            }
             return sink.channel_bytes[1] + sink.channel_bytes[2] + sink.channel_bytes[3] >= 3 * kBytes;
         },
         kWaitMs);
     const double seconds = double(now_ns() - t0) / 1e9;
+    std::printf("FIT sched trace [%s] mib_a/b/c every 100ms:%s\n", profile().tag.c_str(), trace.c_str());
     pair.wait([] { return false; }, 400);
     const double a = double(sink.snapshot[1]);
     const double b = double(sink.snapshot[2]);
@@ -433,4 +444,69 @@ TEST_CASE("quic fit: batching never waits") {
     CHECK(trickle99 < limit);
     CHECK(packets_per_event < 0.15);
     CHECK(sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: credit follows what the receiver takes") {
+    Pair pair;
+    pair.connect();
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 256 * kMiB), &sent));
+    const std::uint64_t until = now_ns() + 2000000000ull;
+    while (now_ns() < until) {
+        pair.client_side->pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const auto receiver = pair.server->link_stats(pair.server_side->link);
+    const auto sender = pair.client->link_stats(Pair::kLink);
+    REQUIRE(receiver.has_value());
+    REQUIRE(sender.has_value());
+    std::printf("FIT credit [%s] receiver_holds_mib=%.1f sender_bytes_sent_mib=%.1f record_mib=256\n", profile().tag.c_str(),
+                double(receiver->inbound_bytes) / 1048576.0, double(sender->bytes_sent) / 1048576.0);
+    CHECK(receiver->inbound_bytes <= 10 * kMiB);
+    CHECK(sender->bytes_sent <= 20 * kMiB);
+    CHECK(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, kWaitMs));
+    CHECK(pair.server_side->sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: memory stays bounded while a record far larger than it streams through") {
+    auto resident_kib = [] {
+        long pages = 0;
+        long resident = 0;
+        if (FILE* statm = std::fopen("/proc/self/statm", "r")) {
+            if (std::fscanf(statm, "%ld %ld", &pages, &resident) != 2) resident = 0;
+            std::fclose(statm);
+        }
+        return resident * (::sysconf(_SC_PAGESIZE) / 1024);
+    };
+    Pair pair;
+    pair.connect();
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 512 * kMiB), &sent));
+    long peak = 0;
+    const long start = resident_kib();
+    const bool done = pair.wait(
+        [&] {
+            peak = std::max(peak, resident_kib());
+            return pair.server_side->sink.done.count(sent.first_id) != 0;
+        },
+        kWaitMs);
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    constexpr long kLimitKiB = 1024 * 1024;
+#else
+    constexpr long kLimitKiB = 192 * 1024;
+#endif
+    std::printf("FIT memory [%s] record_mib=512 peak_growth_mib=%.1f\n", profile().tag.c_str(), double(peak - start) / 1024.0);
+    CHECK(done);
+    CHECK(peak - start < kLimitKiB);
+    CHECK(pair.server_side->sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: cubic is selectable and carries the same traffic") {
+    const auto cubic = [](QuicConfig& config) { config.congestion = CongestionControl::Cubic; };
+    Pair pair(cubic, cubic);
+    pair.connect();
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 16 * kMiB), &sent));
+    CHECK(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, kWaitMs));
+    CHECK(pair.server_side->sink.corrupt == 0);
 }

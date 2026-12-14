@@ -238,6 +238,7 @@ struct QuicStack::Impl {
     std::vector<std::string> local_addresses() const;
     std::optional<std::string> external_address() const;
     bool migrate(LinkId link, const std::string& local_ip);
+    void publish_counters();
     bool break_connection(LinkId link);
     bool send_probe(const std::string& peer, std::span<const std::byte> packet);
     bool send_stale_resume(LinkId link);

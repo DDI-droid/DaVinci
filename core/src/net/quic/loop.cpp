@@ -206,6 +206,7 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
         ++counters.loop_iterations;
     }
     if (more) delay = 0;
+    if (delay > 0) publish_counters();
     idle.store(true);
     if (dirty.exchange(false)) delay = 0;
     if (delay > 0) {

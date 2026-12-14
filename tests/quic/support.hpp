@@ -80,8 +80,10 @@ public:
     std::map<ChannelId, std::uint64_t> channel_bytes;
     std::map<ChannelId, std::uint64_t> snapshot;
     bool snapshot_taken = false;
+    std::uint64_t snapshot_total = 0;
     std::vector<std::uint32_t> event_delay_us;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> event_times;
+    std::map<RecordId, std::vector<std::byte>> event_heads;
     std::map<RecordId, std::uint64_t> done_ns;
     std::uint64_t corrupt = 0;
     std::uint64_t standalone = 0;

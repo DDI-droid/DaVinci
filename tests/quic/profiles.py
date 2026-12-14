@@ -11,10 +11,12 @@ import subprocess
 import sys
 
 PROOFS = ("quic fit: sched", "quic fit: overtake", "quic fit: cap", "quic fit: reset in band", "quic fit: reset stream", "quic fit: max streams",
-          "quic fit: datagram", "quic fit: resume", "quic fit: socket", "quic fit: batching never waits")
+          "quic fit: datagram", "quic fit: resume", "quic fit: socket", "quic fit: batching never waits", "quic fit: credit follows what the receiver takes",
+          "quic fit: cubic is selectable and carries the same traffic")
+MEMORY = "quic fit: memory stays bounded while a record far larger than it streams through"
 PASSES = (
-    {"tag": "plain", "rtt_ms": 0, "netem": None, "loss": 0.0, "tests": PROOFS},
-    {"tag": "rtt20", "rtt_ms": 20, "netem": ["delay", "10ms"], "loss": 0.0, "tests": PROOFS},
+    {"tag": "plain", "rtt_ms": 0, "netem": None, "loss": 0.0, "tests": PROOFS + (MEMORY,)},
+    {"tag": "rtt20", "rtt_ms": 20, "netem": ["delay", "10ms"], "loss": 0.0, "tests": PROOFS + (MEMORY,)},
     {"tag": "lossy", "rtt_ms": 20, "netem": ["delay", "10ms", "slot", "1ms", "3ms"], "loss": 1.0, "tests": PROOFS},
     {"tag": "reorder", "rtt_ms": 20, "netem": ["delay", "10ms", "2ms", "distribution", "normal"], "loss": 0.0, "tests": ("quic fit: datagram",)},
 )
