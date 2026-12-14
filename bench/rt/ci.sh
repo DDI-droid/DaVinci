@@ -84,5 +84,11 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 \
 RUN_ARGS=(--lib "$LIB" --arch "$ARCH_NAME" --binary "$WORK/rt_bin" --certificate "$WORK/server.crt" --private-key "$WORK/server.key" --output "$WORK/results")
 if [[ "${R11_MODE:-smoke}" == smoke ]]; then
     RUN_ARGS+=(--smoke)
+elif [[ "$LIB" == picoquic ]]; then
+    RUN_ARGS+=(--ccs cubic,cubic-r,bbr)
+fi
+if [[ "${R11_TUNED:-0}" == 1 ]]; then
+    sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+    RUN_ARGS+=(--app-extra "--socket-buffer 8388608")
 fi
 python3 "$ROOT/bench/rt/rt_run.py" "${RUN_ARGS[@]}"

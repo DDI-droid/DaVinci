@@ -25,6 +25,7 @@ jobs:
           - {lib: picoquic, runner: ubuntu-24.04-arm, arch: arm64}
     env:
       R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || 'smoke' }}
+      R11_TUNED: ${{ contains(github.event.head_commit.message, '[tuned]') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install CI-only benchmark dependencies

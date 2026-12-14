@@ -11,7 +11,7 @@ import statistics
 from collections import defaultdict
 from typing import Any
 
-PROFILE_ORDER = ["rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
+PROFILE_ORDER = ["rtt10_loss0", "rtt10_loss1", "rtt50_loss0", "rtt50_loss1", "rtt150_loss0", "rtt150_loss1", "shaped50_rtt50", "shaped50_rtt150", "heavy_rtt150", "down_rtt150_loss0", "down_reorder_rtt50", "down_heavy_rtt150", "mac_open", "mac_rtt50_50mbit", "mac_rtt50_loss1"]
 
 
 def quantile(values: list[int], q: float) -> float:
@@ -119,6 +119,9 @@ def main() -> int:
     def tx_cpu(runs):
         return spread([r["sender_cpu_us_per_kib"] for r in runs if r.get("sender_cpu_us_per_kib") is not None], 1.0, 2)
 
+    def udp_drops(runs):
+        return spread([r.get("udp_rcvbuf_errors") for r in runs if r.get("udp_rcvbuf_errors") is not None], 1.0, 0)
+
     def errors(runs):
         closed = sum(1 for r in runs if r.get("connection_error"))
         internal = sum(1 for r in runs if r.get("internal_error"))
@@ -134,6 +137,7 @@ def main() -> int:
         out += table("Bulk goodput in Mbit/s (256 MiB transfer, capped by time on slow profiles)", arch, columns, groups, goodput)
         out += table("Receiver CPU in microseconds per KiB of bulk", arch, columns, groups, rx_cpu)
         out += table("Sender CPU in microseconds per KiB of bulk", arch, columns, groups, tx_cpu)
+        out += table("UDP receive-buffer drops during the run (packets, whole host)", arch, columns, groups, udp_drops)
         out += table("Connection closes before the end of the run", arch, columns, groups, errors)
     pathlib.Path(args.output).write_text("\n".join(out) + "\n", encoding="utf-8")
     return 0

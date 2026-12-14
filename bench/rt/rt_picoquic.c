@@ -367,7 +367,7 @@ static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, 
 int main(int argc, char** argv)
 {
     const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "cubic";
-    int port = 4455, i;
+    int port = 4455, i, sockbuf = 0;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
     uint32_t hz = 200;
     picoquic_quic_t* quic;
@@ -398,6 +398,7 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--baseline") == 0) G.baseline_s = atof(v);
         else if (strcmp(a, "--win-stream") == 0) win_stream = strtoull(v, NULL, 10);
         else if (strcmp(a, "--win-conn") == 0) win_conn = strtoull(v, NULL, 10);
+        else if (strcmp(a, "--socket-buffer") == 0) sockbuf = atoi(v);
         else return 2;
     }
     G.period_us = 1000000ull / hz;
@@ -407,7 +408,13 @@ int main(int argc, char** argv)
         NULL, NULL, NULL, 0);
     if (quic == NULL) return 10;
     picoquic_register_all_congestion_control_algorithms();
-    if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) return 11;
+    if (strncmp(cc, "cubic-", 6) == 0) {
+        picoquic_congestion_algorithm_t const* alg = picoquic_get_congestion_algorithm("cubic");
+        if (alg == NULL) return 11;
+        picoquic_set_default_congestion_algorithm_ex(quic, alg, cc + 6);
+    } else if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) {
+        return 11;
+    }
     if (G.is_client) picoquic_set_null_verifier(quic);
     d = picoquic_get_default_tp(quic);
     if (d != NULL) {
@@ -432,11 +439,11 @@ int main(int argc, char** argv)
         picoquic_set_callback(cnx, rt_callback, &G);
         G.cnx = cnx;
         if (picoquic_start_client_cnx(cnx) < 0) return 14;
-        ret = picoquic_packet_loop(quic, 0, addr.ss_family, 0, 0, 0, rt_loop_cb, &G);
+        ret = picoquic_packet_loop(quic, 0, addr.ss_family, 0, sockbuf, 0, rt_loop_cb, &G);
     } else {
         printf("LISTENING\n");
         fflush(stdout);
-        ret = picoquic_packet_loop(quic, port, AF_INET, 0, 0, 0, rt_loop_cb, &G);
+        ret = picoquic_packet_loop(quic, port, AF_INET, 0, sockbuf, 0, rt_loop_cb, &G);
     }
     if (G.sender && !G.printed) finalize_sender(&G, 0);
     (void)ret;

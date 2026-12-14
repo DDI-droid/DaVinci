@@ -451,6 +451,7 @@ int main(int argc, char** argv) {
         else if (a == "--baseline") g_cfg.baseline = std::atof(v);
         else if (a == "--win-stream") g_cfg.win_stream = std::strtoull(v, nullptr, 10);
         else if (a == "--win-conn") g_cfg.win_conn = std::strtoull(v, nullptr, 10);
+        else if (a == "--socket-buffer") continue;
         else return 2;
     }
     std::memset(g_pattern, 0x5a, sizeof(g_pattern));

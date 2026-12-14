@@ -35,8 +35,11 @@ PROFILES = (
     {"name": "shaped50_rtt50", "rtt_ms": 50, "jitter_ms": 2, "loss_pct": 0.1, "rate_kbit": 50000, "cap_s": 60},
     {"name": "shaped50_rtt150", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 0.1, "rate_kbit": 50000, "cap_s": 60},
     {"name": "heavy_rtt150", "rtt_ms": 150, "jitter_ms": 30, "loss_pct": 5.0, "rate_kbit": None, "cap_s": 40, "bulk_bytes": 64 * 1024 * 1024},
+    {"name": "down_rtt150_loss0", "rtt_ms": 150, "jitter_ms": 5, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30, "direction": "down"},
+    {"name": "down_reorder_rtt50", "rtt_ms": 50, "jitter_ms": 25, "loss_pct": 1.0, "rate_kbit": None, "cap_s": 30, "direction": "down"},
+    {"name": "down_heavy_rtt150", "rtt_ms": 150, "jitter_ms": 30, "loss_pct": 5.0, "rate_kbit": None, "cap_s": 40, "bulk_bytes": 64 * 1024 * 1024, "direction": "down"},
 )
-SMOKE_PROFILES = ("rtt10_loss0", "rtt150_loss1", "heavy_rtt150")
+SMOKE_PROFILES = ("rtt10_loss0", "rtt150_loss1", "heavy_rtt150", "down_reorder_rtt50")
 APPLE_PROFILES = (
     {"name": "mac_open", "rtt_ms": 0, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": None, "cap_s": 30},
     {"name": "mac_rtt50_50mbit", "rtt_ms": 50, "jitter_ms": 0, "loss_pct": 0.0, "rate_kbit": 50000, "cap_s": 40},
@@ -142,6 +145,16 @@ def loss_rule_packets() -> int:
     return -1
 
 
+def udp_counters() -> dict[str, int]:
+    path = pathlib.Path("/proc/net/snmp")
+    if not path.exists():
+        return {}
+    lines = [line.split() for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("Udp:")]
+    if len(lines) < 2:
+        return {}
+    return {name: int(value) for name, value in zip(lines[0][1:], lines[1][1:])}
+
+
 def quantile(values: list[int], q: float) -> float:
     if not values:
         return -1.0
@@ -195,11 +208,14 @@ def run_one(args: argparse.Namespace, cc: str, profile: dict[str, Any], rep: int
     bulk_bytes = args.bulk_bytes or profile.get("bulk_bytes", FULL_BULK_BYTES)
     cap_s = args.cap_s or profile["cap_s"]
     samples = out / f"{label}.csv"
-    common = ["--port", str(PORT), "--cc", cc]
+    down = profile.get("direction") == "down"
+    common = ["--port", str(PORT), "--cc", cc] + shlex.split(args.app_extra)
+    sender_args = ["--bulk-bytes", str(bulk_bytes), "--cap-seconds", str(cap_s), "--samples", str(samples), "--warmup", str(WARMUP_S), "--baseline", str(BASELINE_S)]
     server_bin = args.server_binary or args.binary
     client_bin = args.client_binary or args.binary
-    server_cmd = [str(server_bin), "--role", "server", "--duty", "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + common
-    client_cmd = shlex.split(args.client_prefix) + [str(client_bin), "--role", "client", "--duty", "sender", "--host", "127.0.0.1", "--bulk-bytes", str(bulk_bytes), "--cap-seconds", str(cap_s), "--samples", str(samples), "--warmup", str(WARMUP_S), "--baseline", str(BASELINE_S)] + common + shlex.split(args.client_extra)
+    server_cmd = [str(server_bin), "--role", "server", "--duty", "sender" if down else "receiver", "--cert", str(args.certificate), "--key", str(args.private_key)] + (sender_args if down else []) + common
+    client_cmd = shlex.split(args.client_prefix) + [str(client_bin), "--role", "client", "--duty", "receiver" if down else "sender", "--host", "127.0.0.1"] + ([] if down else sender_args) + common + shlex.split(args.client_extra)
+    udp_before = udp_counters()
     server_log = (out / f"{label}-server.log").open("w", encoding="utf-8")
     server = subprocess.Popen(server_cmd, text=True, stdout=server_log, stderr=subprocess.STDOUT, start_new_session=True)
     started = time.monotonic()
@@ -236,8 +252,13 @@ def run_one(args: argparse.Namespace, cc: str, profile: dict[str, Any], rep: int
         stop(server)
     server_log.close()
     server_text = (out / f"{label}-server.log").read_text(encoding="utf-8")
-    result = last_json(client_out, "RESULT") or {}
-    receiver = last_json(server_text, "RECEIVER") or {}
+    result = last_json(server_text if down else client_out, "RESULT") or {}
+    receiver = last_json(client_out if down else server_text, "RECEIVER") or {}
+    udp_after = udp_counters()
+    record["direction"] = "down" if down else "up"
+    record["udp_rcvbuf_errors"] = udp_after.get("RcvbufErrors", 0) - udp_before.get("RcvbufErrors", 0)
+    record["udp_in_errors"] = udp_after.get("InErrors", 0) - udp_before.get("InErrors", 0)
+    record["udp_sndbuf_errors"] = udp_after.get("SndbufErrors", 0) - udp_before.get("SndbufErrors", 0)
     base, load = read_samples(samples)
     base_p50, base_p99 = quantile(base, 0.5), quantile(base, 0.99)
     load_p50, load_p99 = quantile(load, 0.5), quantile(load, 0.99)
@@ -275,6 +296,7 @@ def main() -> int:
     parser.add_argument("--client-binary", default="")
     parser.add_argument("--client-prefix", default="")
     parser.add_argument("--client-extra", default="")
+    parser.add_argument("--app-extra", default="")
     parser.add_argument("--shape", default="linux", choices=("linux", "pf", "none"))
     parser.add_argument("--profile-set", default="linux", choices=("linux", "apple"))
     parser.add_argument("--ccs", default="")
