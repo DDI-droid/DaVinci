@@ -52,7 +52,7 @@ build_msquic() {
 }
 
 build_input() {
-    g++ -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wpedantic \
+    g++ -std=c++20 -O3 -g -DNDEBUG -Wall -Wextra -Wpedantic \
         -ffunction-sections -fdata-sections \
         -I"$ROOT/core/include" -I"$WORK/msquic/src/inc" \
         "$ROOT/bench/net/input_merge_bench.cpp" \
@@ -141,6 +141,7 @@ build_quiche() {
 }
 
 printf 'openssl=%s\n' "$(openssl version)" >> "$WORK/versions.txt"
+if [[ "$TARGET" == input ]]; then sudo apt-get install -y -qq --no-install-recommends gdb; fi
 
 case "$TARGET" in
     udp)

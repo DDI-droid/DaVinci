@@ -6,7 +6,14 @@ on:
     paths:
       - 'bench/net/**'
       - '.github/workflows/network-bench.yml'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'all or one of udp, msquic, picoquic, ngtcp2, quiche, input'
+        default: all
+      mode:
+        description: 'smoke or full'
+        default: smoke
 
 permissions:
   contents: read
@@ -31,7 +38,8 @@ jobs:
           - {target: ngtcp2, runner: ubuntu-24.04-arm, arch: arm64}
           - {target: quiche, runner: ubuntu-24.04-arm, arch: arm64}
     env:
-      R11_MODE: ${{ contains(github.event.head_commit.message, '[full]') && 'full' || 'smoke' }}
+      R11_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || (contains(github.event.head_commit.message, '[full]') && 'full' || 'smoke') }}
+      R11_WANTED: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0
@@ -50,6 +58,7 @@ jobs:
           tc -V
           ip link show dev lo
       - name: Build transports and run loopback matrix
+        if: ${{ env.R11_WANTED == 'all' || env.R11_WANTED == matrix.target }}
         run: bash bench/net/ci.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         if: always()

@@ -11,6 +11,7 @@ import os
 import pathlib
 import re
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -443,11 +444,12 @@ def run_input_trial(
             str(executable), "client", "--host", "127.0.0.1", "--port", str(INPUT_PORT),
             "--policy", policy, "--seconds", str(seconds),
         ]
+        traced = ["gdb", "-q", "-batch", "-ex", "run", "-ex", "bt 30", "--args", *command] if shutil.which("gdb") else command
         completed = subprocess.run(
-            command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            traced, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             check=False, timeout=seconds + 240,
         )
-        (output_dir / f"{label}.log").write_text("$ " + " ".join(command) + "\n" + completed.stdout, encoding="utf-8")
+        (output_dir / f"{label}.log").write_text("$ " + " ".join(traced) + "\n" + completed.stdout, encoding="utf-8")
         record["qdisc_sent_bytes"] = qdisc_sent_bytes() - bytes_before
         record["qdisc_out_packets"] = qdisc_packet_counts()[0] - packets_before[0]
         metrics = None
