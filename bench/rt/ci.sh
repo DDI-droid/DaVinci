@@ -15,7 +15,7 @@ mkdir -p "$WORK"
 MSQUIC_TAG=v2.6.5
 PICOQUIC_TAG=v2026.12.12.f6d1596
 PICOQUIC_PICOTLS_TAG=e446233b4100ebcdec60901c05bfb7f4cd369c5d
-MATRIX_PROFILES=rtt10_loss0,rtt10_loss1,rtt50_loss0,rtt50_loss1,rtt150_loss0,rtt150_loss1,shaped50_rtt50,shaped50_rtt150,heavy_rtt150
+MATRIX_PROFILES=rtt10_loss0,rtt10_loss1,rtt50_loss0,rtt50_loss1,rtt150_loss0,rtt150_loss1,shaped50_rtt50,shaped50_rtt150,heavy_rtt150,rtt10_j0,rtt150_loss1_j0
 
 printf 'lib=%s\narch=%s\nmode=%s\nmsquic=%s\npicoquic=%s\npicotls=%s\n' \
     "$LIB" "$ARCH_NAME" "${R11_MODE:-smoke}" "$MSQUIC_TAG" "$PICOQUIC_TAG" "$PICOQUIC_PICOTLS_TAG" > "$WORK/versions.txt"
@@ -127,7 +127,11 @@ else
     if [[ "$LIB" == picoquic ]]; then
         RUN_ARGS+=(--ccs cubic:off,cubic:bdp,cubic-r:off,cubic-r:bdp)
     else
-        RUN_ARGS+=(--ccs cubic:off,cubic:bdp,bbr:off,bbr:bdp)
+        if [[ "${R11_MODE:-smoke}" == gate ]]; then
+            RUN_ARGS+=(--ccs cubic:off,cubic:bdp,bbr:off,bbr:bdp)
+        else
+            RUN_ARGS+=(--ccs cubic:off,cubic:bdp,bbr:bdp)
+        fi
     fi
 fi
 python3 "$ROOT/bench/rt/rt_run.py" "${RUN_ARGS[@]}"
