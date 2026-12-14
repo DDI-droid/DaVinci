@@ -185,6 +185,82 @@ def record(results: list, name: str, server: dict, client: dict, profile: dict |
     print(json.dumps(entry), flush=True)
 
 
+def added_ms(entry: dict, kind: str, quantile: int) -> float:
+    server = entry["server"]
+    return (server.get(f"{kind}_p{quantile}_us", -1) - server.get(f"baseline_p{quantile}_us", -1)) / 1000.0
+
+
+# Events at the last seven tenths of the bulk, added over the same link idle: milliseconds at the median and the 99th percentile, and the bulk's least rate in Mbit/s.
+UNSHAPED_BUDGETS = {
+    "rtt10_loss0": (6, 25, 1500), "rtt10_loss1": (12, 30, 1000),
+    "rtt50_loss0": (9, 80, 800), "rtt50_loss1": (18, 60, 350),
+    "rtt150_loss0": (19, 60, 450), "rtt150_loss1": (60, 300, 300),
+}
+SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (16, 32, 40), "shaped50_rtt150": (45, 90, 40)}
+CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 3.0, "arm64": 2.5}, "shaped": {"x64": 16.0, "arm64": 9.0}}
+
+
+def check_budgets(results: list, arch: str) -> list[str]:
+    by_name = {entry["name"]: entry for entry in results}
+    problems: list[str] = []
+
+    def need(label: str, what: str, value: float, op: str, limit: float) -> None:
+        holds = value <= limit if op == "<=" else value >= limit
+        print(f"budget {label}: {what} = {value:.2f} {op} {limit} {'ok' if holds else 'OVER BUDGET'}", flush=True)
+        if not holds:
+            problems.append(f"{label}: {what} = {value:.2f}, needs {op} {limit}")
+
+    def present(label: str) -> dict | None:
+        entry = by_name.get(label)
+        if entry is None:
+            problems.append(f"{label}: no result")
+        return entry
+
+    for profile, (p50, p99, mbit) in {**UNSHAPED_BUDGETS, **SHAPED_BUDGETS}.items():
+        label = f"events_{profile}_bbr"
+        entry = present(label)
+        if entry is None:
+            continue
+        need(label, "events added at the median in the steady state, ms", added_ms(entry, "steady", 50), "<=", p50)
+        need(label, "events added at the 99th percentile in the steady state, ms", added_ms(entry, "steady", 99), "<=", p99)
+        need(label, "bulk rate, Mbit/s", entry["server"]["bulk_mbit"], ">=", mbit)
+        need(label, "bytes the sender had in flight over its cap, worst ratio", entry["client"]["worst_in_flight_over_cap"], "<=", 1.8)
+        if profile in SHAPED_BUDGETS:
+            need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
+    plain = present("throughput_plain")
+    if plain is not None:
+        need("throughput_plain", "client CPU, microseconds per KiB at line rate", plain["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
+        need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 2500 if arch == "x64" else 2000)
+    for rtt, least in ((50, 1.5), (150, 3.0)):
+        capped, uncapped = by_name.get(f"events_shaped50_rtt{rtt}_bbr"), by_name.get(f"events_shaped50_rtt{rtt}_bbr_capoff")
+        if capped and uncapped:
+            need(f"events_shaped50_rtt{rtt}", "events added at the 99th percentile without the cap over with it", added_ms(uncapped, "steady", 99) / max(added_ms(capped, "steady", 99), 1.0), ">=", least)
+    for rtt in (50, 150):
+        entry = by_name.get(f"events_shaped50_rtt{rtt}_dscp_bbr")
+        if entry:
+            need(f"events_shaped50_rtt{rtt}_dscp", "marked events added at the 99th percentile, ms", added_ms(entry, "steady", 99), "<=", 12)
+    batching = present("batching")
+    if batching is not None:
+        sent = batching["client"]
+        need("batching", "packets per event in a burst", sent["burst_packets"] / sent["burst_events"], "<=", 0.12)
+        need("batching", "packets per event trickled at 20 per second, acknowledgements included", sent["trickle_packets"] / sent["trickle_events"], "<=", 2.6)
+    resume = present("resume")
+    if resume is not None:
+        server = resume["server"]
+        need("resume", "records delivered more than once", server["records_twice"], "<=", 0)
+        need("resume", "records delivered", server["records_done"], ">=", 12)
+        need("resume", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
+        need("resume", "milliseconds from the forced break to bulk again, at 50 ms", server["resume_ms"], "<=", 600)
+        need("resume", "resumes the sender applied", resume["server"]["link"]["resumes_applied"], ">=", 1)
+    blocked = present("unreachable")
+    if blocked is not None:
+        client = blocked["client"]
+        need("unreachable", "connections made through a network that drops every packet", client["ups"], "<=", 0)
+        need("unreachable", "the error reported is Unreachable (6), as 1", float(client["error"] == 6), ">=", 1)
+        need("unreachable", "milliseconds until it said so, with a 3000 ms handshake", client["error_after_ms"], "<=", 4500)
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
@@ -202,7 +278,7 @@ def main() -> int:
                   ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
                   ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
                   ("shaped50_rtt50", "queues", "bbr", ""), ("shaped50_rtt150", "queues", "bbr", ""),
-                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "1.25"), ("shaped50_rtt150", False, "bbr", "1.25"),
+                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "1.1"), ("shaped50_rtt150", False, "bbr", "1.1"),
                   ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
         event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
@@ -235,7 +311,10 @@ def main() -> int:
     finally:
         teardown()
     (out / f"results-{args.arch}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
-    return 0 if failures == 0 else 1
+    problems = check_budgets(results, args.arch) if args.set == "all" else []
+    for problem in problems:
+        print("over budget: " + problem, flush=True)
+    return 0 if failures == 0 and not problems else 1
 
 
 if __name__ == "__main__":

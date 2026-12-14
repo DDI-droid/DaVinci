@@ -11,7 +11,7 @@ namespace dv::net {
 class InflightCap {
 public:
     struct Settings {
-        double factor = 1.1; // Cap as a multiple of the bandwidth-delay product, plus the slack below at the same rate.
+        double factor = 1.25; // Cap as a multiple of the bandwidth-delay product, plus the slack below at the same rate.
         std::uint64_t ack_slack_us = 3000; // Time the acknowledgements take to come back beyond the round trip, which a short path would otherwise starve on.
         std::uint64_t floor_bytes = 32 * 1024;
         std::uint64_t sample_gap_us = 5000;

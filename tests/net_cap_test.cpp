@@ -129,7 +129,7 @@ TEST_CASE("inflight cap: at a bottleneck the cap settles a little over the bandw
     REQUIRE(cap.active());
     const double pipe = kRate * double(kRttUs) / 1e6;
     CHECK(double(cap.cap_bytes()) >= pipe);
-    CHECK(double(cap.cap_bytes()) <= 1.3 * pipe);
+    CHECK(double(cap.cap_bytes()) <= 1.4 * pipe);
 }
 
 TEST_CASE("inflight cap: a cap latched on a slow rate grows while the path shows no queue") {
