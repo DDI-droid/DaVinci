@@ -86,6 +86,11 @@ bool WaitUntil(Pred pred, int timeout_ms) {
     return pred();
 }
 
+inline void Trace(const char* what) {
+    std::fprintf(stderr, "trace %.3f %s\n", double(NowNs() % 1000000000000ull) / 1e9, what);
+    std::fflush(stderr);
+}
+
 inline int g_fail = 0;
 inline std::string g_tag = "plain", g_lib = "lib";
 inline int g_rtt_ms = 0;
@@ -564,14 +569,17 @@ struct Rig {
 using RigFactory = std::function<std::unique_ptr<Rig>(uint16_t server_uni, bool datagram, uint64_t cap)>;
 
 inline void TestSched(const RigFactory& make) {
+    Trace("sched start");
     auto rig = make(20, false, g_cap);
     if (!rig->ok) return Report("sched", false, "setup failed");
     SenderCore& tx = *rig->tx;
     Receiver& rx = *rig->rx;
+    Trace("sched connected");
     for (int i = 0; i < 200; ++i) {
         tx.Admit(EventRecord(0));
         SleepMs(5);
     }
+    Trace("sched baseline done");
     constexpr uint64_t kBytes = 48ull << 20;
     const uint64_t t0 = NowNs();
     tx.Admit(DataRecord(1, 1, kBytes));
@@ -589,6 +597,7 @@ inline void TestSched(const RigFactory& make) {
         return rx.channel_bytes[1] + rx.channel_bytes[2] + rx.channel_bytes[3] >= 3 * kBytes;
     }, 180000);
     const double secs = double(NowNs() - t0) / 1e9;
+    Trace("sched data done");
     SleepMs(300);
     std::lock_guard<std::recursive_mutex> l(rx.mu);
     const double a = double(rx.snapshot[1]), b = double(rx.snapshot[2]), c = double(rx.snapshot[3]);
@@ -604,7 +613,9 @@ inline void TestSched(const RigFactory& make) {
            "event_units=%llu data_units=%llu corrupt=%llu",
            ea * 100, eb * 100, ec * 100, 3.0 * double(kBytes) * 8 / secs / 1e6, load50 - base50, load99 - base99, events_sent, rx.lat_load_us.size(),
            (unsigned long long)st.event_units, (unsigned long long)st.data_units, (unsigned long long)rx.corrupt);
+    Trace("sched reported");
     rig->Close();
+    Trace("sched closed");
 }
 
 inline void TestOvertake(const RigFactory& make) {
@@ -827,7 +838,11 @@ inline void TestPunch(const RigFactory& make) {
 }
 
 inline void RunTests(const std::string& tests, const RigFactory& make) {
-    auto wanted = [&](const char* name) { return tests.find(name) != std::string::npos; };
+    auto wanted = [&](const char* name) {
+        const bool yes = tests.find(name) != std::string::npos;
+        if (yes) std::fprintf(stderr, "start %s\n", name);
+        return yes;
+    };
     if (wanted("sched")) TestSched(make);
     if (wanted("overtake")) TestOvertake(make);
     if (wanted("reset")) TestReset(make);
