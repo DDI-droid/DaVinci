@@ -267,7 +267,7 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
         ++counters.loop_iterations;
     }
     if (more) delay = 0;
-    if (delay > kPublishEveryUs || (delay > 0 && picoquic_current_time() >= last_publish_us + kPublishEveryUs)) {
+    if (delay > static_cast<std::int64_t>(kPublishEveryUs) || (delay > 0 && picoquic_current_time() >= last_publish_us + kPublishEveryUs)) {
         publish_counters();
         last_publish_us = picoquic_current_time();
     }
