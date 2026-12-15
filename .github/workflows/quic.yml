@@ -26,7 +26,9 @@ jobs:
       - name: Build
         run: cmake --build build --target dv_quic_tests -- -k 0
       - name: Tests on loopback
-        run: ./build/tests/quic/dv_quic_tests --duration=true
+        run: |
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          ./build/tests/quic/dv_quic_tests --duration=true
 
   profiles:
     strategy:
@@ -77,8 +79,8 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build libssl-dev
-      - name: Address randomness the thread sanitizer supports
-        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Address randomness the thread sanitizer supports, and the socket buffers the stack asks for
+        run: sudo sysctl -w vm.mmap_rnd_bits=28 net.core.rmem_max=33554432 net.core.wmem_max=33554432
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON

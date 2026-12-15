@@ -800,6 +800,7 @@ TEST_CASE("quic fit: an event flood leaves the data its share of the link") {
         for (int i = 0; i < 256; ++i) batch.push_back(event_record(1));
         pair.client->send(Pair::kLink, std::span<const Record>(batch));
         pair.pump();
+        std::this_thread::sleep_for(std::chrono::microseconds(100)); // Still far over the link's 50,000 events a second, but the test thread does not hold the stack's lock without a break.
     }
     const double data_mbit = double(sink.channel_bytes[1] - data_before) * 8 / kSeconds / 1e6;
     const std::size_t events = sink.event_delay_us.size() - events_before;

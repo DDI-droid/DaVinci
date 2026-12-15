@@ -113,7 +113,7 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoqu
     const std::uint64_t event_target = std::max<std::uint64_t>(wanted, 2 * link.packet_capacity);
     const auto events_open = [&] { return link.events_since_data_taken < config.limits.max_events_per_round || link.pending_data_bytes <= link.blocked_bytes; };
     for (int guard = 0; guard < 4096 && link.sender->events_waiting() && events_open() && (link.event_stream == nullptr || link.event_stream->pending < event_target); ++guard) {
-        rooms[kDataLane] = LaneRoom{data_open(), kUnbounded};
+        rooms[kDataLane] = LaneRoom{link.pending_data_bytes <= link.blocked_bytes && data_open(), kUnbounded}; // Data already staged is the data's turn.
         SendUnit unit;
         const PickKind kind = timed_pick(link, rooms, unit);
         if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
