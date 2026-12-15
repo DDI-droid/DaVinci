@@ -683,7 +683,7 @@ TEST_CASE("quic reach: a socket buffer the kernel grants at less than half of wh
     if (granted < (std::uint64_t(1) << 29)) CHECK(stack.warning().find("receive buffer") != std::string::npos);
 }
 
-TEST_CASE("quic reach: eight links on one stack carry bulk on each, and events stay first on every one") {
+TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events stay first on every one") {
     constexpr int kPeers = 8;
     constexpr std::uint64_t kBulk = 16 * kMiB;
     QuicConfig hub_config = make_config(make_identity("hub"), {"127.0.0.1:0"});
@@ -719,52 +719,63 @@ TEST_CASE("quic reach: eight links on one stack carry bulk on each, and events s
     REQUIRE(wait_until(
         [&] {
             pump_all();
-            return hub.ups >= kPeers;
+            return hub.ups >= kPeers && hub.ports.size() == static_cast<std::size_t>(kPeers);
         },
         20000));
     const QuicTotals before = hub_stack.totals();
-    for (Peer& peer : peers) {
+    for (const auto& entry : hub.ports) {
         Record record = data_record(1, 1, kBulk);
-        REQUIRE(peer.stack->send(Pair::kLink, std::span<const Record>(&record, 1)).code == SendCode::Accepted);
+        REQUIRE(hub_stack.send(entry.first, std::span<const Record>(&record, 1)).code == SendCode::Accepted);
     }
+    std::vector<std::uint64_t> finished_ns(kPeers, 0);
     std::uint64_t next_event = now_ns();
     const std::uint64_t started = now_ns();
     const bool done = wait_until(
         [&] {
             pump_all();
             if (now_ns() >= next_event) {
-                for (Peer& peer : peers) {
+                for (const auto& entry : hub.ports) {
                     Record event = event_record(1);
-                    peer.stack->send(Pair::kLink, std::span<const Record>(&event, 1));
+                    hub_stack.send(entry.first, std::span<const Record>(&event, 1));
                 }
                 next_event += 5000000;
             }
-            for (const auto& entry : hub.ports)
-                if (entry.second->sink.channel_bytes[1] < kBulk) return false;
-            return hub.ports.size() == static_cast<std::size_t>(kPeers);
+            bool all = true;
+            for (int i = 0; i < kPeers; ++i) {
+                if (finished_ns[i] == 0 && peers[i].side->sink.channel_bytes[1] >= kBulk) finished_ns[i] = now_ns();
+                all = all && finished_ns[i] != 0;
+            }
+            return all;
         },
         120000);
     const double seconds = double(now_ns() - started) / 1e9;
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    pump_all();
     const QuicTotals after = hub_stack.totals();
     const double bytes = double(kBulk) * kPeers;
     const double stack_cpu_us_per_kib = double(after.loop_cpu_ns - before.loop_cpu_ns) / 1000.0 / (bytes / 1024.0);
     double worst_p99 = 0;
     std::size_t fewest_events = SIZE_MAX;
-    for (const auto& entry : hub.ports) {
-        worst_p99 = std::max(worst_p99, quantile(entry.second->sink.event_delay_us, 0.99));
-        fewest_events = std::min(fewest_events, entry.second->sink.event_delay_us.size());
+    int late = 0;
+    for (int i = 0; i < kPeers; ++i) {
+        const Sink& sink = peers[i].side->sink;
+        worst_p99 = std::max(worst_p99, quantile(sink.event_delay_us, 0.99));
+        std::size_t before_end = 0;
+        for (const auto& event : sink.event_times) {
+            if (event.first < started || event.first + static_cast<std::uint64_t>(50000000 * kSlowdown) > finished_ns[i]) continue;
+            ++before_end;
+            if (event.second > finished_ns[i]) ++late;
+        }
+        fewest_events = std::min(fewest_events, before_end);
     }
-    std::printf("FIT hub [%s] links=%d goodput_mbit=%.0f event_p99_worst_us=%.0f fewest_events=%zu hub_stack_cpu_us_per_kib=%.2f\n", profile().tag.c_str(), kPeers,
-                bytes * 8 / seconds / 1e6, worst_p99, fewest_events, stack_cpu_us_per_kib);
+    std::uint64_t most_data_ahead = 0;
+    for (const auto& entry : hub.ports) most_data_ahead = std::max(most_data_ahead, hub_stack.link_stats(entry.first)->data_ahead_of_event_max_bytes);
+    std::printf("FIT hub [%s] links=%d goodput_mbit=%.0f event_p99_worst_us=%.0f events_before_end_fewest=%zu late=%d data_ahead_of_event_max_bytes=%llu hub_stack_cpu_us_per_kib=%.2f\n",
+                profile().tag.c_str(), kPeers, bytes * 8 / seconds / 1e6, worst_p99, fewest_events, late, static_cast<unsigned long long>(most_data_ahead), stack_cpu_us_per_kib);
     CHECK(done);
-    CHECK(hub.ports.size() == static_cast<std::size_t>(kPeers));
-    CHECK(fewest_events >= 20);
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    constexpr double kSlowdown = 10; // Under a sanitizer every step takes several times as long.
-#else
-    constexpr double kSlowdown = 1;
-#endif
-    CHECK(worst_p99 < 200000 * kSlowdown);
-    for (const auto& entry : hub.ports) CHECK(entry.second->sink.corrupt == 0);
+    CHECK(fewest_events >= 10);
+    CHECK(late == 0);
+    CHECK(most_data_ahead <= 1500);
+    CHECK(worst_p99 < 50000 * kSlowdown);
+    for (const Peer& peer : peers) CHECK(peer.side->sink.corrupt == 0);
 }

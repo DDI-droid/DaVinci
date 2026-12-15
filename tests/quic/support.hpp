@@ -27,6 +27,11 @@ using namespace dv::net;
 constexpr std::size_t kKiB = 1024;
 constexpr std::size_t kMiB = 1024 * kKiB;
 constexpr std::size_t kUnit = 1100;
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr double kSlowdown = 10; // Under a sanitizer every step takes several times as long.
+#else
+constexpr double kSlowdown = 1;
+#endif
 
 // The network the run sits behind: the name the runner gave it and its round trip, zero when there is no shaping.
 struct Profile {

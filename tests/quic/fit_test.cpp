@@ -580,7 +580,7 @@ TEST_CASE("quic fit: events and another channel pass a channel that has no peer 
     SendResult second;
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 32 * kKiB), &second));
     const double second_ms = arrival_ms(stalled_level + 5 * 64 + 32 * kKiB);
-    const double limit_ms = profile().rtt_ms / 2.0 + (profile().lossy ? profile().rtt_ms + 10.0 : 10.0);
+    const double limit_ms = profile().rtt_ms / 2.0 + (profile().lossy ? profile().rtt_ms + 10.0 : 10.0) * kSlowdown;
     std::printf("FIT stalled [%s] bytes_held_while_stalled=%llu events_ms=%.1f second_channel_ms=%.1f limit_ms=%.1f\n", profile().tag.c_str(),
                 static_cast<unsigned long long>(stalled_level), events_ms, second_ms, limit_ms);
     CHECK(events_ms <= limit_ms);

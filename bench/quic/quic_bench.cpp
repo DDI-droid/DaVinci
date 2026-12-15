@@ -133,7 +133,7 @@ Record bulk_record(ChannelId channel, std::uint64_t size, const std::shared_ptr<
 
 QueueLimits bench_limits() {
     QueueLimits q;
-    q.max_links = 2;
+    q.max_links = 10;
     q.max_send_unit_bytes = kUnit;
     q.min_unit_cost = 256;
     q.max_events_per_round = 4;
@@ -539,6 +539,66 @@ int run_client(const Args& args) {
                     double(bytes_before) / 1048576.0);
         print_stats("link", stack.link_stats(kLink));
         std::printf("}\n");
+        return 0;
+    }
+
+    if (scenario == "hub") {
+        const int peers = static_cast<int>(args.number("peers", 8));
+        const int base_port = std::atoi(args.get("port", "4466").c_str());
+        std::vector<std::vector<std::byte>> endpoints;
+        endpoints.reserve(static_cast<std::size_t>(peers));
+        for (int i = 1; i < peers; ++i) {
+            const std::string text = args.get("host") + ":" + std::to_string(base_port + i);
+            endpoints.emplace_back(reinterpret_cast<const std::byte*>(text.data()), reinterpret_cast<const std::byte*>(text.data()) + text.size());
+            stack.apply(LinkIntent{LinkIntentKind::Open, kLink + LinkId(i), std::span<const std::byte>(endpoints.back())});
+        }
+        const std::uint64_t waited = now_ns();
+        while (endpoint.ups < peers && double(now_ns() - waited) / 1e9 < deadline_s) {
+            endpoint.pump();
+            sleep_us(500);
+        }
+        if (endpoint.ups < peers) {
+            std::printf("{\"role\":\"client\",\"failed\":\"only %d of %d links came up\",\"errors\":%d,\"error\":%d}\n", endpoint.ups, peers, endpoint.errors, int(endpoint.last_error));
+            return 1;
+        }
+        auto events_on_every_link = [&](std::uint8_t phase) {
+            endpoint.pump();
+            if (event_gap_ns && now_ns() >= next_event) {
+                for (int i = 0; i < peers; ++i) {
+                    Record record = event_record(phase);
+                    stack.send(kLink + LinkId(i), std::span<const Record>(&record, 1));
+                }
+                next_event += event_gap_ns;
+            }
+            sleep_us(1000);
+        };
+        const std::uint64_t baseline_until = now_ns() + static_cast<std::uint64_t>(baseline_s * 1e9);
+        while (now_ns() < baseline_until) events_on_every_link(0);
+        const std::uint64_t cpu_before = stack.totals().loop_cpu_ns;
+        const std::uint64_t started = now_ns();
+        const std::uint64_t each = bulk_bytes / static_cast<std::uint64_t>(peers);
+        for (int i = 0; i < peers; ++i) {
+            Record record = bulk_record(1, each, pattern);
+            stack.send(kLink + LinkId(i), std::span<const Record>(&record, 1));
+        }
+        bool done = false;
+        while (!done && double(now_ns() - started) / 1e9 < cap_s) {
+            events_on_every_link(1);
+            done = true;
+            for (int i = 0; i < peers && done; ++i) done = stack.link_stats(kLink + LinkId(i))->held_data_records == 0;
+        }
+        const double seconds = double(now_ns() - started) / 1e9;
+        const std::uint64_t stack_cpu = stack.totals().loop_cpu_ns - cpu_before;
+        const std::uint64_t settle = now_ns();
+        while (double(now_ns() - settle) / 1e9 < 1.0) events_on_every_link(2);
+        std::uint64_t most_ahead = 0;
+        for (int i = 0; i < peers; ++i) most_ahead = std::max(most_ahead, stack.link_stats(kLink + LinkId(i))->data_ahead_of_event_max_bytes);
+        const auto totals = stack.totals();
+        std::printf("{\"role\":\"client\",\"scenario\":\"hub\",\"links\":%d,\"bulk_done\":%d,\"bulk_mib\":%llu,\"seconds\":%.3f,\"stack_cpu_us_per_kib\":%.2f,\"data_ahead_of_event_max\":%llu,"
+                    "\"loop_iterations\":%llu,\"send_calls\":%llu,\"segments_sent\":%llu,\"receive_calls\":%llu}\n",
+                    peers, int(done), (unsigned long long)(bulk_bytes / kMiB), seconds, double(stack_cpu) / 1000.0 / (double(each * static_cast<std::uint64_t>(peers)) / 1024.0),
+                    (unsigned long long)most_ahead, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent,
+                    (unsigned long long)totals.receive_calls);
         return 0;
     }
 

@@ -175,6 +175,34 @@ def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list
     return last_json(server_out), last_json(client_out)
 
 
+def run_hub(binary: str, certs: dict, peers: int, client_args: list[str], timeout: int, out: pathlib.Path, label: str) -> tuple[list[dict], dict]:
+    """One client stack serves a server process on each of the given number of ports, through the same bottleneck."""
+    servers = [launch(NS_SERVER, "2,3", binary, ["--role", "server", "--listen", f"{IP_SERVER}:{PORT + i}", "--cert", certs["server_cert"], "--key", certs["server_key"]])
+               for i in range(peers)]
+    time.sleep(1.0)
+    client = launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--host", IP_SERVER, "--port", str(PORT), "--cert", certs["client_cert"], "--key", certs["client_key"],
+                                               "--scenario", "hub", "--peers", str(peers)] + client_args)
+    try:
+        client_out, client_err = client.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        client.kill()
+        client_out, client_err = client.communicate()
+        client_out += '\n{"timeout": true}'
+    time.sleep(0.5)
+    results = []
+    for i, server in enumerate(servers):
+        server.terminate()
+        try:
+            server_out, server_err = server.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server_out, server_err = server.communicate()
+        (out / f"{label}.server{i}.log").write_text(server_out + "\n--- stderr ---\n" + server_err, encoding="utf-8")
+        results.append(last_json(server_out))
+    (out / f"{label}.client.log").write_text(client_out + "\n--- stderr ---\n" + client_err, encoding="utf-8")
+    return results, last_json(client_out)
+
+
 def make_certs(out: pathlib.Path) -> dict:
     certs = {}
     for role in ("server", "client"):
@@ -314,6 +342,16 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("migrate", "the server sees the client on the new address", float(server["link"]["peer_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
         need("migrate", "the transfer finished", float(client["bulk_done"]), ">=", 1)
         need("migrate", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
+    hub = present("hub_shaped50_rtt50")
+    if hub is not None:
+        client, servers = hub["client"], hub["servers"]
+        need("hub_shaped50_rtt50", "every link's bulk finished", float(client.get("bulk_done", 0)), ">=", 1)
+        worst = max((added_ms({"server": s}, "steady", 99) for s in servers if s), default=1e9) if len(servers) == 8 and all(servers) else 1e9
+        need("hub_shaped50_rtt50", "events added at the 99th percentile in the steady state, worst of 8 links sharing the bottleneck, ms", worst, "<=", SHAPED_BUDGETS["shaped50_rtt50"][1])
+        need("hub_shaped50_rtt50", "the eight links' bulk together, Mbit/s", client.get("bulk_mib", 0) * 8 * 1.048576 / max(client.get("seconds", 1e9), 1e-3), ">=", 40)
+        need("hub_shaped50_rtt50", "data the transport took while an event waited, at most, bytes (one packet)", client.get("data_ahead_of_event_max", 1e9), "<=", 1500)
+        need("hub_shaped50_rtt50", "the client's network thread for eight links, microseconds per KiB at 50 Mbit/s", client.get("stack_cpu_us_per_kib", 1e9), "<=",
+             CLIENT_CPU_US_PER_KIB["shaped"][arch])
     blocked = present("unreachable")
     if blocked is not None:
         client = blocked["client"]
@@ -394,6 +432,11 @@ def main() -> int:
             server, client = run_pair(args.binary, certs, ["--verify", "on"], ["--scenario", "migrate", "--bulk-mib", "48", "--cap-s", "60", "--signal-dir", str(signals)], 150, out, "migrate",
                                       switch_watcher(signals))
             record(results, "migrate", server, client, PROFILES["shaped50_rtt10"])
+            setup(PROFILES["shaped50_rtt50"], False, out)
+            servers, client = run_hub(args.binary, certs, 8, ["--bulk-mib", "256", "--cap-s", "90"], 150, out, "hub_shaped50_rtt50")
+            entry = {"name": "hub_shaped50_rtt50", "servers": servers, "client": client, "bottleneck": queue_summary(PROFILES["shaped50_rtt50"]["rate"], 25.0)}
+            results.append(entry)
+            print(json.dumps(entry), flush=True)
             setup(PROFILES["rtt10_loss0"], False, out)
             sh(ns(NS_CLIENT) + ["iptables", "-A", "OUTPUT", "-p", "udp", "-j", "DROP"])
             server, client = run_pair(args.binary, certs, [], ["--scenario", "unreachable", "--handshake-ms", "3000", "--connect-s", "15"], 60, out, "unreachable")
