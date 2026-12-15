@@ -8,6 +8,8 @@
 
 #include "quic_impl.hpp"
 
+extern "C" void picoquic_reinsert_by_wake_time(picoquic_quic_t* quic, picoquic_cnx_t* cnx, uint64_t next_time); // Not in the public header; a probed path is sent on at the next wake, which an idle connection puts far off.
+
 namespace dv::net {
 
 namespace {
@@ -317,6 +319,7 @@ bool QuicStack::Impl::probe_from(Link& link, const sockaddr_storage& source, std
     const int result = picoquic_probe_new_path(link.cnx, peer, reinterpret_cast<const sockaddr*>(&local), now_us);
     link.stats.last_probe_result = result;
     if (result != 0) return false;
+    picoquic_reinsert_by_wake_time(quic, link.cnx, now_us);
     ++link.stats.migrations;
     return true;
 }
