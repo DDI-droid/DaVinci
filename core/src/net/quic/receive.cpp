@@ -598,6 +598,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
     const std::uint64_t slots = sender_channel_slots(config.limits);
     const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
     if (link.credit_level_stale) level_credit(link);
+    const std::uint64_t now = picoquic_current_time();
     const auto open = [&](RxStream& stream, std::uint64_t window, std::uint64_t limit) {
         if (limit <= stream.granted) return false;
         if (stream.granted > stream.received + window / 2 && limit - stream.granted < window / 4) return false; // Not worth a frame yet.
@@ -642,7 +643,15 @@ void QuicStack::Impl::grant_credit(Link& link) {
         const std::uint64_t free_credit = budget > reserve + link.channel_held + held ? budget - reserve - link.channel_held - held : 0;
         std::uint64_t limit = std::min(stream.consumed + target, stream.granted + free_credit);
         limit = std::max(limit, stream.consumed + initial); // Credit other streams hold never starves a stream below its first window.
-        if (open(stream, target, limit)) stream.hit_limit = false;
+        if (open(stream, target, limit)) {
+            stream.hit_limit = false;
+            // Credit raised again within two round trips, the reader's own interval included, means the window, not the reader, holds the peer (quiche's autotuning).
+            if (stream.sharing && stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us) && stream.window < ceiling) {
+                stream.window = std::min(2 * stream.window, ceiling);
+                link.credit_level_stale = true;
+            }
+            stream.raised_us = now;
+        }
         account(link, stream);
     }
     link.credit_scratch.clear();
