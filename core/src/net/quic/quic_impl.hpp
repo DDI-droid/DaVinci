@@ -113,7 +113,8 @@ struct QuicStack::Impl {
         std::uint64_t received = 0;
         std::uint64_t consumed = 0;
         std::uint64_t granted = 0;
-        std::uint64_t window = 0; // The credit kept open ahead of what the upper stack took, doubled whenever the peer used all of it.
+        std::uint64_t window = 0; // The credit kept open ahead of what the upper stack took.
+        bool grow = false; // The reader emptied the stream while the peer had used all its credit, so the window, not the reader, held the peer.
         bool ready = false; // On the link's list of streams the upper stack can read.
         bool dead = false; // Reset and fully handed up, to be erased.
     };

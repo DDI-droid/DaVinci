@@ -106,7 +106,8 @@ class Side {
 public:
     explicit Side(QuicStack& owner_stack, LinkId known_link = 0);
 
-    void pump();
+    // Reads statuses, then records until none are left or after the given number of receive calls.
+    void pump(std::size_t max_receives = SIZE_MAX);
     bool has_aborted(RecordId id, AbortReason reason) const;
 
     QuicStack& stack;

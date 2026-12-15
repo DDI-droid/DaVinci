@@ -542,8 +542,8 @@ void QuicStack::Impl::grant_credit(Link& link) {
         } else if (stream.stage == RxStage::Frames && stream.preface.kind == wire::StreamKind::Events) {
             window = events_window;
         } else if (stream.stage == RxStage::Frames) {
-            // A peer that used all its credit while the reader kept up was held by the window, not the reader, so the window doubles.
-            if (stream.received >= stream.granted && stream.received - stream.consumed <= stream.window / 4) stream.window = std::min(2 * stream.window, ceiling);
+            if (stream.grow) stream.window = std::min(2 * stream.window, ceiling);
+            stream.grow = false;
             window = stream.window;
             shared = true;
         } else {

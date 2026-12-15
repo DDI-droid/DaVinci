@@ -714,7 +714,7 @@ TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events s
     }
     const auto pump_all = [&] {
         hub.pump();
-        for (Peer& peer : peers) peer.side->pump();
+        for (Peer& peer : peers) peer.side->pump(4); // A few reads per peer per round, so one test thread reading eight links does not hold one link's events behind another's bulk.
     };
     REQUIRE(wait_until(
         [&] {

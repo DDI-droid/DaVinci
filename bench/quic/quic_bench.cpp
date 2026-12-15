@@ -28,6 +28,7 @@ constexpr std::size_t kMiB = 1024 * 1024;
 constexpr std::size_t kUnit = 1200;
 constexpr std::size_t kPeriod = 4 * kMiB;
 constexpr LinkId kLink = 1;
+constexpr std::uint64_t kLookEveryNs = 10000000; // The bench reads the link's counters at about an upper stack's frame rate, not at every tick.
 
 std::atomic<bool> g_stop{false};
 
@@ -582,8 +583,11 @@ int run_client(const Args& args) {
             stack.send(kLink + LinkId(i), std::span<const Record>(&record, 1));
         }
         bool done = false;
+        std::uint64_t next_look = now_ns();
         while (!done && double(now_ns() - started) / 1e9 < cap_s) {
             events_on_every_link(1);
+            if (now_ns() < next_look) continue;
+            next_look += kLookEveryNs;
             done = true;
             for (int i = 0; i < peers && done; ++i) done = stack.link_stats(kLink + LinkId(i))->held_data_records == 0;
         }
@@ -629,8 +633,11 @@ int run_client(const Args& args) {
     send_records(stack, bulk, endpoint);
     double worst_in_flight_ratio = 0;
     std::uint64_t next_trace = now_ns();
+    std::uint64_t next_look = now_ns();
     while (double(now_ns() - bulk_start) / 1e9 < cap_s) {
         tick(1);
+        if (now_ns() < next_look) continue;
+        next_look += kLookEveryNs;
         const auto stats = stack.link_stats(kLink);
         if (stats && now_ns() >= next_trace) {
             next_trace += 250000000ull;
@@ -658,8 +665,11 @@ int run_client(const Args& args) {
         std::vector<Record> again{bulk_record(1, second_mib * kMiB, pattern)};
         send_records(stack, again, endpoint);
         const std::uint64_t second_start = now_ns();
+        std::uint64_t next_second_look = now_ns();
         while (double(now_ns() - second_start) / 1e9 < cap_s) {
             tick(3);
+            if (now_ns() < next_second_look) continue;
+            next_second_look += kLookEveryNs;
             const auto stats = stack.link_stats(kLink);
             if (stats && stats->held_data_records == 0) break;
         }

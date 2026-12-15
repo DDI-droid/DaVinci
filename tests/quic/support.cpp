@@ -247,7 +247,7 @@ void Sink::aborted(TrafficKind, ChannelId, RecordId id, AbortReason reason) { ab
 Side::Side(QuicStack& owner_stack, LinkId known_link)
     : stack(owner_stack), link(known_link), reassembler(reassembly_limits_for(limits(), 4 * kMiB, 16 * kMiB)) {}
 
-void Side::pump() {
+void Side::pump(std::size_t max_receives) {
     std::array<LinkStatus, 32> statuses;
     for (;;) {
         const std::size_t count = stack.poll_status(statuses);
@@ -271,7 +271,7 @@ void Side::pump() {
     }
     if (link == 0) return;
     std::array<RecordFragment, 64> scratch;
-    for (;;) {
+    for (std::size_t calls = 0; calls < max_receives; ++calls) {
         const ReceiveResult result = receive_records(stack, link, scratch, reassembler, sink);
         if (!result.fragments) break;
     }
