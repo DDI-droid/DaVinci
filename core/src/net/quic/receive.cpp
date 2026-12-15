@@ -233,7 +233,10 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
     RxStream& stream = *found->second;
     unaccount(link, stream);
     stream.received += length;
-    if (stream.received >= stream.granted) stream.hit_limit = true;
+    if (stream.received >= stream.granted) {
+        stream.hit_limit = true;
+        stream.held_at = stream.granted;
+    }
     account(link, stream);
     if (length == 0) return;
     const std::uint8_t* data = bytes;
@@ -622,9 +625,12 @@ void QuicStack::Impl::grant_credit(Link& link) {
             continue;
         }
         unaccount(link, stream);
-        if (stream.hit_limit && stream.queued == 0 && stream.window < ceiling) { // The peer used all its credit and the reader took all of it: the window held the peer.
-            stream.window = std::min(2 * stream.window, ceiling);
-            link.credit_level_stale = true;
+        if (stream.held_at != 0 && stream.consumed >= stream.held_at) { // The peer used all its credit and the reader took all of it: the window held the peer.
+            stream.held_at = 0;
+            if (stream.window < ceiling) {
+                stream.window = std::min(2 * stream.window, ceiling);
+                link.credit_level_stale = true;
+            }
         }
         std::uint64_t target = initial;
         if (stream.sharing) {

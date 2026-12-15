@@ -117,6 +117,7 @@ struct QuicStack::Impl {
         std::uint64_t window = 0; // The credit kept open ahead of what the upper stack took.
         ChannelWeight weight = 1; // The sender's weight for the channel, from its frames.
         bool hit_limit = false; // The peer used all the credit it was given since the last raise.
+        std::uint64_t held_at = 0; // The limit the peer used all of, until the reader has taken it all, which shows the window held the peer.
         bool counted = false; // A channel stream, counted in the link's credit totals.
         bool sharing = false; // Carrying a record, so it shares the link's credit by weight.
         bool changed = false; // On the link's list of streams the next credit pass looks at.

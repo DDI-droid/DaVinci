@@ -247,8 +247,7 @@ UNSHAPED_BUDGETS = {
 }
 # Under loss the 99th percentile is the absolute delay of events in the steady state, in milliseconds, since the idle link's own 99th percentile is a retransmission tail and says nothing to subtract.
 LOSS_ROWS = {"rtt10_loss1", "rtt50_loss1", "rtt150_loss1"}
-# Shaped rows, with the cap at its factor F = 1.25: at the median BBR keeps the queue near empty (measured 0.4 to 1.7 ms), so all that may show is the emulated jitter, at most
-# 1.5 x J; at the 99th percentile the cap lets the queue reach (F - 1) x round trip plus the 3 ms it keeps for acknowledgements, plus that jitter.
+# Cap factor F = 1.25: BBR keeps the median queue near empty (0.4 to 1.7 ms measured), so the median may show only the emulated jitter, at most 1.5 x J; the 99th percentile may reach the cap's (F - 1) x round trip + 3 ms of acknowledgement slack, plus that jitter.
 CAP_FACTOR = 1.25
 ACK_SLACK_MS = 3.0
 
@@ -261,8 +260,7 @@ SHAPED_BUDGETS = {"shaped50_rtt10": shaped_budget(10, 1), "shaped50_rtt50": shap
 # Events added at the 99th percentile over a whole burst, from its first byte, in milliseconds; a second burst after a pause starts from what the first measured, so it may queue no more than the first.
 WHOLE_RUN_BUDGETS = {"shaped50_rtt10": 12, "shaped50_rtt50": 30, "shaped50_rtt150": 60}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 2.5, "arm64": 2.5}, "shaped": {"x64": 17.0, "arm64": 17.0}}
-# The network thread alone at 50 Mbit/s: R11c's select loop on the same rows (50 ms: 16.0 x64, 3.7 arm64; 150 ms: 16.4, 4.0), the arm64 yardstick 3.2 to 3.8 taken at its top;
-# R11c had no 10 ms row, which keeps the whole client's budget.
+# The network thread alone at 50 Mbit/s: R11c's select loop on the same rows (x64 16.0 and 16.4; arm64's yardstick 3.2 to 3.8 at its top); R11c had no 10 ms row, which keeps the client's budget.
 STACK_CPU_US_PER_KIB = {"shaped50_rtt50": {"x64": 16.0, "arm64": 3.8}, "shaped50_rtt150": {"x64": 16.4, "arm64": 3.8}}
 
 
@@ -313,9 +311,7 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("throughput_plain", "client CPU, microseconds per KiB at line rate", plain["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
         need("throughput_plain", "the client's network thread alone, microseconds per KiB at line rate", plain["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
         need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 3500 if arch == "x64" else 3000)
-    # The start of a transfer, where the cap earns its place since BBR alone keeps the steady queue low: at 150 ms BBR's start-up queues about 0.6 of a round trip (measured 88
-    # to 97 ms) while the cap holds it to its latch (a rise of 16 ms, seen a round trip later) and its own (F - 1) x round trip + 3 ms, about 56 ms, so at least 1.5 times less;
-    # at 50 ms BBR's own start (measured 17 to 39 ms) is about the cap's bound, so the cap may not make it worse, beyond the emulated jitter.
+    # The start of a transfer, where the cap earns its place: at 150 ms BBR's start-up queues about 0.6 round trip (88 to 97 ms measured), the cap its latch rise (16 ms) plus (F - 1) x round trip + 3 ms, about 56 ms, so 1.5 times less; at 50 ms BBR's own start (17 to 39 ms) is about the cap's bound, so the cap may only not make it worse, beyond the jitter.
     capped, uncapped = present("events_shaped50_rtt150_bbr"), present("events_shaped50_rtt150_bbr_capoff")
     if capped and uncapped:
         need("events_shaped50_rtt150", "events added at the 99th percentile over the whole first burst, without the cap over with it", added_ms(uncapped, "loaded", 99) /
