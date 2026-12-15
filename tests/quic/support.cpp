@@ -126,6 +126,21 @@ private:
     std::uint64_t fail_at_;
 };
 
+// A source that takes its time to read, as a disk or a network mount would.
+class SlowData final : public RecordSource {
+public:
+    SlowData(ChannelId channel, std::uint64_t size, int delay_ms) : inner_(channel, size, UINT64_MAX), delay_ms_(delay_ms) {}
+    std::uint64_t size() const noexcept override { return inner_.size(); }
+    BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const override {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_));
+        return inner_.read_chunk(offset, max_bytes);
+    }
+
+private:
+    PatternData inner_;
+    int delay_ms_;
+};
+
 class EventData final : public RecordSource {
 public:
     explicit EventData(std::uint8_t phase) : bytes_(std::make_shared<std::vector<std::byte>>(64)) {
@@ -156,6 +171,12 @@ Record data_record(ChannelId channel, ChannelWeight weight, std::uint64_t size, 
     record.channel = channel;
     record.weight = weight;
     record.source = std::make_shared<PatternData>(channel, size, fail_at);
+    return record;
+}
+
+Record slow_data_record(ChannelId channel, std::uint64_t size, int delay_ms) {
+    Record record = data_record(channel, 1, size);
+    record.source = std::make_shared<SlowData>(channel, size, delay_ms);
     return record;
 }
 

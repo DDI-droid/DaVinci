@@ -393,6 +393,8 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     copy.held_records = found->second->sender->records();
     copy.held_data_records = found->second->sender->records(kDataLane);
     copy.inbound_bytes = held_bytes(*found->second);
+    copy.tx_streams_open = found->second->tx_streams.size();
+    copy.rx_streams_open = found->second->rx_streams.size();
     return copy;
 }
 
@@ -436,6 +438,8 @@ void QuicStack::Impl::publish_counters() {
         fresh.gso = fresh.gso || socket->gso();
         fresh.gro = fresh.gro || socket->gro();
     }
+    if (verifier != nullptr && verifier->slow_hooks() != 0 && warning_text.empty())
+        warning_text = "the peer key hook took " + std::to_string(verifier->slowest_hook_us()) + " microseconds, which holds up every handshake and the whole loop; it must answer from memory";
     timespec cpu{};
     ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
     fresh.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec);

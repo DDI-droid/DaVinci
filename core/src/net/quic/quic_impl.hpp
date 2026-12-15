@@ -324,7 +324,8 @@ struct QuicStack::Impl {
     // Transmit planning, in transmit.cpp.
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
-    void stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t& quality);
+    void stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t* known);
+    PickKind timed_pick(Link& link, const LaneRooms& rooms, SendUnit& unit);
     void reassess_stalled(Link& link, std::uint64_t now_us);
     void sweep_datagram_watch(Link& link, std::uint64_t now_us);
     void stage(Link& link, SendUnit& unit);

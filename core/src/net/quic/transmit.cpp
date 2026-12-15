@@ -8,6 +8,7 @@ namespace dv::net {
 namespace {
 
 constexpr std::uint64_t kCapSettleUs = 1000000; // A cap counts as settled this long after it latched.
+constexpr std::uint64_t kSlowSourceUs = 1000; // A source read slower than this is counted, because it holds the stack's lock while it runs.
 
 } // namespace
 
@@ -58,12 +59,12 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
         link.stats.in_flight_over_cap_peak_bytes = std::max(link.stats.in_flight_over_cap_peak_bytes, link.stats.in_flight_over_cap_bytes);
     link.stats.bandwidth_estimate = link.cap.bandwidth();
     sweep_datagram_watch(link, now_us);
-    stage_until(link, link.packet_capacity + link.packet_capacity / 2, now_us, quality);
+    stage_until(link, link.packet_capacity + link.packet_capacity / 2, now_us, &quality);
     activate(link);
 }
 
 // Events are staged first and counted apart from the data behind them, so a channel the peer gives no credit cannot hold them back.
-void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t& quality) {
+void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t* known) {
     constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
     LaneRooms rooms;
     rooms[kDataLane] = LaneRoom{false, 0};
@@ -71,19 +72,25 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_
     const std::uint64_t event_target = std::max<std::uint64_t>(wanted, 2 * link.packet_capacity);
     for (int guard = 0; guard < 4096 && link.sender->events_waiting() && (link.event_stream == nullptr || link.event_stream->pending < event_target); ++guard) {
         SendUnit unit;
-        const PickKind kind = link.sender->pick(rooms, link.channel_room, unit);
+        const PickKind kind = timed_pick(link, rooms, unit);
         if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
         link.stats.data_ahead_of_event_max_bytes = std::max(link.stats.data_ahead_of_event_max_bytes, link.pending_data_bytes);
         stage(link, unit);
     }
     reassess_stalled(link, now_us);
     if (link.pending_data_bytes - link.blocked_bytes < wanted) {
+        picoquic_path_quality_t fetched;
+        if (known == nullptr) {
+            std::memset(&fetched, 0, sizeof(fetched));
+            picoquic_get_default_path_quality(link.cnx, &fetched);
+        }
+        const picoquic_path_quality_t& quality = known != nullptr ? *known : fetched;
         const auto data_open = [&] { return !config.inflight_cap || link.cap.allows(quality.bytes_in_transit + link.pending_data_bytes); };
         rooms[kEventLane].open = false;
         rooms[kDataLane] = LaneRoom{data_open(), kUnbounded};
         for (int guard = 0; guard < 4096 && rooms[kDataLane].open && link.pending_data_bytes - link.blocked_bytes < wanted; ++guard) {
             SendUnit unit;
-            const PickKind kind = link.sender->pick(rooms, link.channel_room, unit);
+            const PickKind kind = timed_pick(link, rooms, unit);
             if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
             stage(link, unit);
             rooms[kDataLane].open = data_open();
@@ -92,6 +99,18 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_
         link.recheck_us = now_us + 25000;
     }
     link.stats.pending_peak_bytes = std::max(link.stats.pending_peak_bytes, link.pending_bytes);
+}
+
+PickKind QuicStack::Impl::timed_pick(Link& link, const LaneRooms& rooms, SendUnit& unit) {
+    const std::uint64_t begun = picoquic_current_time();
+    const PickKind kind = link.sender->pick(rooms, link.channel_room, unit);
+    const std::uint64_t took = picoquic_current_time() - begun;
+    if (took > kSlowSourceUs) {
+        ++link.stats.slow_source_reads;
+        link.stats.slow_source_max_us = std::max(link.stats.slow_source_max_us, took);
+        if (warning_text.empty()) warning_text = "a record source took " + std::to_string(took) + " microseconds to read, which holds up every call into the stack; sources must not block";
+    }
+    return kind;
 }
 
 void QuicStack::Impl::reassess_stalled(Link& link, std::uint64_t now_us) {
@@ -264,7 +283,7 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
     link.packet_capacity = std::max<std::size_t>(link.packet_capacity, length);
     const std::uint64_t now_us = picoquic_current_time();
     if (link.gate_open) {
-        stage_until(link, length + link.packet_capacity / 2, now_us);
+        stage_until(link, length + link.packet_capacity / 2, now_us, nullptr);
         activate(link);
     }
     const auto found = link.tx_streams.find(stream_id);

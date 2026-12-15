@@ -6,6 +6,8 @@
 #include <picotls.h>
 #include <picotls/openssl.h>
 
+#include <atomic>
+#include <chrono>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -23,9 +25,13 @@ struct PeerVerifier::State {
     std::unordered_map<picoquic_cnx_t*, std::vector<std::byte>> keys;
     std::unordered_set<picoquic_cnx_t*> rejected;
     std::unordered_map<picoquic_cnx_t*, std::string> expected;
+    std::atomic<std::uint64_t> slow_hooks{0};
+    std::atomic<std::uint64_t> slowest_us{0};
 };
 
 namespace {
+
+constexpr std::uint64_t kSlowHookUs = 5000; // A key hook that takes longer holds up every connection's handshake and the whole loop.
 
 int judge(ptls_openssl_override_verify_certificate_t* self, ptls_t* tls, int ret, int, X509* cert, STACK_OF(X509) *) {
     PeerVerifier::State& state = *reinterpret_cast<PeerVerifier::State::Override*>(self)->state;
@@ -42,7 +48,12 @@ int judge(ptls_openssl_override_verify_certificate_t* self, ptls_t* tls, int ret
         state.rejected.insert(connection);
         return PTLS_ALERT_BAD_CERTIFICATE;
     }
-    if (!state.hook || !state.hook(std::span<const std::byte>(key))) {
+    const auto begun = std::chrono::steady_clock::now();
+    const bool accepted = state.hook && state.hook(std::span<const std::byte>(key));
+    const std::uint64_t took = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begun).count());
+    if (took > kSlowHookUs) state.slow_hooks.fetch_add(1);
+    if (took > state.slowest_us.load()) state.slowest_us.store(took);
+    if (!accepted) {
         state.rejected.insert(connection);
         return PTLS_ALERT_BAD_CERTIFICATE;
     }
@@ -75,6 +86,10 @@ bool PeerVerifier::take_key(picoquic_cnx_t* connection, std::vector<std::byte>& 
     state_->keys.erase(found);
     return true;
 }
+
+std::uint64_t PeerVerifier::slow_hooks() const { return state_->slow_hooks.load(); }
+
+std::uint64_t PeerVerifier::slowest_hook_us() const { return state_->slowest_us.load(); }
 
 bool PeerVerifier::take_rejection(picoquic_cnx_t* connection) { return state_->rejected.erase(connection) != 0; }
 

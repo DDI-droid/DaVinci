@@ -87,6 +87,8 @@ struct QuicLinkStats {
     std::uint64_t datagrams_refused = 0; // Arrived while the receiver held its limit of them; the sender sends them again.
     std::uint64_t datagrams_requeued = 0; // Sent again after the transport lost them or the receiver did not report them in time.
     std::uint64_t streams_opened = 0;
+    std::uint64_t tx_streams_open = 0; // Streams this side still holds to send on.
+    std::uint64_t rx_streams_open = 0; // Streams of the peer this side still holds, reset ones until they are handed up.
     std::uint64_t resets_in_band = 0;
     std::uint64_t resets_by_stream = 0;
     std::uint64_t resumes_applied = 0;
@@ -115,6 +117,8 @@ struct QuicLinkStats {
     std::uint64_t inbound_bytes = 0; // Bytes read off the wire that the upper stack has not yet taken.
     std::string last_violation; // What the peer did that closed its connection, as the receiver saw it.
     std::uint64_t network_errors = 0; // ICMP unreachable reports the network sent about this link's packets.
+    std::uint64_t slow_source_reads = 0; // Reads of a record's source that took over a millisecond, while the stack's lock was held.
+    std::uint64_t slow_source_max_us = 0;
     std::uint64_t network_changes = 0; // Times the connection moved to a new source address because the system's addresses or routes changed.
     std::int64_t last_probe_result = 0; // What the transport answered the last request to probe a new path: zero when it started one.
     std::uint64_t path_switches = 0; // Times the connection's path changed its local or peer address.

@@ -465,6 +465,17 @@ TEST_CASE("quic reach: a pinned key is checked") {
     CHECK(wrong_side.ups == 0);
 }
 
+TEST_CASE("quic reach: a key hook that is slow is counted and reported") {
+    Pair pair([](QuicConfig& config) {
+        config.accept_peer = [](std::span<const std::byte>) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return true;
+        };
+    });
+    pair.connect();
+    CHECK(wait_until([&] { return pair.server->warning().find("key hook") != std::string::npos; }, 3000));
+}
+
 TEST_CASE("quic reach: a listener's key hook decides who may connect") {
     Pair pair([](QuicConfig& config) { config.accept_peer = [](std::span<const std::byte>) { return false; }; });
     const std::vector<std::byte> endpoint = bytes_of(address_of(*pair.server));

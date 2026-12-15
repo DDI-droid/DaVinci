@@ -693,6 +693,23 @@ TEST_CASE("quic fit: latest-only values the receiver has no room for are refused
     CHECK(sink.standalone_regressions == 0);
 }
 
+TEST_CASE("quic fit: a source that reads slowly is counted and reported, and the stack carries on") {
+    Pair pair;
+    pair.connect();
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, slow_data_record(1, 192 * kKiB, 3), &sent));
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, 60000));
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    REQUIRE(stats.has_value());
+    std::printf("FIT slow_source [%s] slow_reads=%llu slowest_us=%llu
+", profile().tag.c_str(), static_cast<unsigned long long>(stats->slow_source_reads),
+                static_cast<unsigned long long>(stats->slow_source_max_us));
+    CHECK(stats->slow_source_reads > 20);
+    CHECK(stats->slow_source_max_us >= 2500);
+    CHECK(pair.client->warning().find("source") != std::string::npos);
+    CHECK(pair.server_side->sink.corrupt == 0);
+}
+
 TEST_CASE("quic fit: without segmentation offload the traffic is the same") {
     const auto plain = [](QuicConfig& config) {
         config.gso = false;
@@ -742,5 +759,30 @@ TEST_CASE("quic fit: a send buffer that fills stalls the sender until the device
     std::printf("FIT stalled_send [%s] send_would_block=%llu corrupt=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(totals.send_would_block),
                 static_cast<unsigned long long>(pair.server_side->sink.corrupt));
     CHECK(totals.send_would_block > 0);
+    CHECK(pair.server_side->sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: a source that fails again and again leaves no streams behind on either side") {
+    Pair pair;
+    pair.connect();
+    constexpr int kFailures = 60;
+    for (int i = 0; i < kFailures; ++i) {
+        SendResult failing;
+        REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 256 * kKiB, 8 * kKiB), &failing));
+        REQUIRE(pair.wait([&] { return pair.server_side->has_aborted(failing.first_id, AbortReason::Reset); }, 15000));
+    }
+    SendResult after;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, kMiB), &after));
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(after.first_id) != 0; }, 30000));
+    const auto sender = pair.client->link_stats(Pair::kLink);
+    const auto receiver = pair.server->link_stats(pair.server_side->link);
+    REQUIRE(sender.has_value());
+    REQUIRE(receiver.has_value());
+    std::printf("FIT stream_churn [%s] failures=%d sender_streams_open=%llu receiver_streams_open=%llu streams_opened=%llu\n", profile().tag.c_str(), kFailures,
+                static_cast<unsigned long long>(sender->tx_streams_open), static_cast<unsigned long long>(receiver->rx_streams_open),
+                static_cast<unsigned long long>(sender->streams_opened));
+    CHECK(sender->streams_opened >= static_cast<std::uint64_t>(kFailures));
+    CHECK(sender->tx_streams_open <= 6);
+    CHECK(receiver->rx_streams_open <= 6);
     CHECK(pair.server_side->sink.corrupt == 0);
 }

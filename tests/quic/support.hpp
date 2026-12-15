@@ -68,6 +68,8 @@ std::byte pattern_byte(std::uint64_t channel, std::uint64_t offset);
 // A record of the given size whose bytes follow the channel's pattern, failing at fail_at when that is below the size.
 Record data_record(ChannelId channel, ChannelWeight weight, std::uint64_t size, std::uint64_t fail_at = UINT64_MAX);
 Record latest_record(ChannelId channel, RecordKey key, std::uint64_t size);
+// A data record whose source sleeps for the given time on every read.
+Record slow_data_record(ChannelId channel, std::uint64_t size, int delay_ms);
 // A 64-byte event that carries the time it was made and a phase number.
 Record event_record(std::uint8_t phase = 1);
 

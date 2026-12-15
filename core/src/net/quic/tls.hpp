@@ -3,6 +3,7 @@
 #include <picoquic.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
@@ -28,6 +29,9 @@ public:
     // Whether the hook refused the connection's peer, once.
     bool take_rejection(picoquic_cnx_t* connection);
     void forget(picoquic_cnx_t* connection);
+    // How many times the hook took more than a few milliseconds, which holds up the network thread, and the longest it took.
+    std::uint64_t slow_hooks() const;
+    std::uint64_t slowest_hook_us() const;
 
     struct State;
 
