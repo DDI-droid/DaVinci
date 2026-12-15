@@ -1,0 +1,31 @@
+name: picoquic
+
+on:
+  push:
+    paths:
+      - .gitmodules
+      - third_party/picoquic
+      - third_party/picotls
+      - .github/workflows/picoquic.yml
+  workflow_dispatch: {}
+
+jobs:
+  picoquic-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - name: Configure picoquic on its own, with the pinned picotls
+        run: cmake -S third_party/picoquic -B build-picoquic -G Ninja -DPICOQUIC_FETCH_PTLS=ON "-DFETCHCONTENT_SOURCE_DIR_PICOTLS=$PWD/third_party/picotls"
+      - name: Build
+        run: cmake --build build-picoquic --target picoquic_ct
+      - name: picoquic's own test suite on the pinned picoquic, as picoquic's CI runs it
+        working-directory: build-picoquic
+        run: ./picoquic_ct -S ../third_party/picoquic -n -r
