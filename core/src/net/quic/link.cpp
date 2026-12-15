@@ -78,8 +78,8 @@ QuicStack::Impl::Link* QuicStack::Impl::bind_inbound(picoquic_cnx_t* cnx) {
         if (link->cnx != nullptr) {
             picoquic_set_callback(link->cnx, &Impl::on_event, &default_binding);
             on_connection_end(*link, link->cnx);
-            end_connection(*link, picoquic_current_time());
         }
+        if (link->connection_ended) end_connection(*link, picoquic_current_time());
     } else {
         if (links.size() >= config.limits.max_links) {
             picoquic_close(cnx, 3);
