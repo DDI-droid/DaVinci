@@ -62,13 +62,13 @@ struct LaggedBottleneck {
         const std::size_t lag = std::max<std::size_t>(1, rtt_us_ / kStepUs);
         double longest = 0;
         for (; now_us_ < until_us; now_us_ += kStepUs) {
-            const double in_flight = !busy ? 0.0 : cap.active() ? double(cap.cap_bytes()) : 3 * pipe;
-            delivered_ += static_cast<std::uint64_t>(std::min(rate_, in_flight / rtt_s) * double(kStepUs) / 1e6);
-            const double queue_s = std::max(0.0, in_flight - pipe) / rate_;
+            const double seen = history_.size() > lag ? history_[history_.size() - 1 - lag] : 0.0;
+            cap.update(now_us_ + kStepUs, delivered_, rtt_us_, busy, rtt_us_ + static_cast<std::uint64_t>(seen * 1e6), static_cast<std::uint64_t>(in_flight_));
+            in_flight_ = !busy ? 0.0 : cap.active() ? double(cap.cap_bytes()) : 3 * pipe;
+            delivered_ += static_cast<std::uint64_t>(std::min(rate_, in_flight_ / rtt_s) * double(kStepUs) / 1e6);
+            const double queue_s = std::max(0.0, in_flight_ - pipe) / rate_;
             longest = std::max(longest, queue_s * 1e6);
             history_.push_back(queue_s);
-            const double seen = history_.size() > lag ? history_[history_.size() - 1 - lag] : 0.0;
-            cap.update(now_us_ + kStepUs, delivered_, rtt_us_, busy, rtt_us_ + static_cast<std::uint64_t>(seen * 1e6), static_cast<std::uint64_t>(in_flight));
         }
         return longest;
     }
@@ -77,6 +77,7 @@ struct LaggedBottleneck {
     std::uint64_t rtt_us_;
     std::uint64_t now_us_ = 0;
     std::uint64_t delivered_ = 0;
+    double in_flight_ = 0;
     std::vector<double> history_;
 };
 
