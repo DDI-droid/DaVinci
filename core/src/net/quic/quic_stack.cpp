@@ -408,7 +408,12 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
         copy.state = "phase=" + std::to_string(static_cast<int>(link.phase)) + " connection=" + (link.cnx != nullptr ? "yes" : "no") + " ready=" + (link.connection_ready ? "yes" : "no") +
                      " verified=" + (link.peer_verified ? "yes" : "no") + " session=" + (link.session_confirmed ? "yes" : "no") + " needs_start=" + (link.needs_start ? "yes" : "no") +
                      " control_stream=" + (link.control_stream != kNoStream ? "open" : "none") + " epoch_adopted=" + (link.epoch_adopted ? "yes" : "no") +
-                     " gate=" + (link.gate_open ? "open" : "shut") + " closing=" + (link.closing ? "yes" : "no");
+                     " gate=" + (link.gate_open ? "open" : "shut") + " closing=" + (link.closing ? "yes" : "no") + " pending=" + std::to_string(link.pending_bytes) +
+                     " pending_data=" + std::to_string(link.pending_data_bytes) + " blocked=" + std::to_string(link.blocked_bytes) +
+                     " events_since_data=" + std::to_string(link.events_since_data_taken) + " events_staged=" +
+                     std::to_string(link.event_stream != nullptr ? link.event_stream->pending : 0) + " events_waiting=" + (link.sender->events_waiting() ? "yes" : "no") +
+                     " data_waiting=" + (link.sender->data_waiting() ? "yes" : "no") + " data_ready=" + (link.sender->data_ready(link.channel_room) ? "yes" : "no") +
+                     " staged_streams=" + std::to_string(link.staged.size());
     }
     copy.tx_streams_open = found->second->tx_streams.size();
     copy.rx_streams_open = found->second->rx_streams.size();

@@ -808,6 +808,7 @@ TEST_CASE("quic fit: an event flood leaves the data its share of the link") {
     std::printf("FIT event_flood [%s] events=%zu event_mbit=%.1f data_mbit=%.1f cap_active=%llu cap_bytes=%llu in_flight=%llu event_units=%llu data_units=%llu\n", profile().tag.c_str(),
                 events, double(events) * 64 * 8 / kSeconds / 1e6, data_mbit, static_cast<unsigned long long>(stats->cap_active), static_cast<unsigned long long>(stats->cap_bytes),
                 static_cast<unsigned long long>(stats->in_flight_bytes), static_cast<unsigned long long>(stats->event_units), static_cast<unsigned long long>(stats->data_units));
+    std::printf("FIT event_flood_state [%s] client: %s | server: %s\n", profile().tag.c_str(), stats->state.c_str(), pair.server->link_stats(pair.server_side->link)->state.c_str());
     CHECK(stats->held_records > 1000);
     CHECK(events > 10000);
     CHECK(data_mbit >= 10);
