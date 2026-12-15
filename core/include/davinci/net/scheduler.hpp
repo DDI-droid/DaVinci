@@ -101,6 +101,13 @@ public:
     virtual std::uint64_t handed_up(RecordId id, bool event, std::uint32_t channel_slot) = 0;
 };
 
+// How a transport reads a source; it may let other threads use the sender meanwhile, as the pick checks its record is unchanged afterwards.
+class SourceReader {
+public:
+    virtual ~SourceReader() = default;
+    virtual BufferHandle read(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) = 0;
+};
+
 // The send side of one link for any transport: admission, events first, deficit round robin, resume after loss.
 class LinkSender {
 public:
@@ -109,6 +116,7 @@ public:
     LinkSender(const LinkSender&) = delete;
     LinkSender& operator=(const LinkSender&) = delete;
 
+    void set_reader(SourceReader* reader) { reader_ = reader; }
     Admission admit(const Record& record);
     // Picks among lanes with room, events first within their budget, and turns a failed record into a reset.
     PickKind pick(const LaneRooms& rooms, SendUnit& unit) { return pick(rooms, {}, unit); }
@@ -211,6 +219,7 @@ private:
 
     QueueLimits limits_;
     SendPools& pools_;
+    SourceReader* reader_ = nullptr;
     KeyHasher hasher_;
     std::vector<Slot> slots_;
     std::vector<Channel> channels_;

@@ -9,7 +9,7 @@ namespace dv::net {
 namespace {
 
 constexpr std::uint64_t kCapSettleUs = 1000000; // A cap counts as settled this long after it latched.
-constexpr std::uint64_t kSlowSourceUs = 1000; // A source read slower than this is counted, because it holds the stack's lock while it runs.
+constexpr std::uint64_t kSlowSourceUs = 1000; // A source read slower than this is counted, because it holds up the network thread.
 
 } // namespace
 
@@ -31,7 +31,19 @@ std::size_t QuicStack::Impl::TxUnit::copy_into(std::uint8_t* out, std::size_t ro
 }
 
 void QuicStack::Impl::plan_all(std::uint64_t now_us) {
-    for (auto& entry : links) plan(*entry.second, now_us);
+    planning.clear();
+    for (auto& entry : links) planning.push_back(entry.second.get());
+    for (Link* link : planning) plan(*link, now_us);
+}
+
+BufferHandle QuicStack::Impl::UnlockedReader::read(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) {
+    const RecordSourceHandle held = source;
+    lock.unlock();
+    struct Relock {
+        std::recursive_mutex& mutex;
+        ~Relock() { mutex.lock(); }
+    } relock{lock};
+    return held->read_chunk(offset, bytes);
 }
 
 void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
@@ -118,7 +130,7 @@ PickKind QuicStack::Impl::timed_pick(Link& link, const LaneRooms& rooms, SendUni
     if (took > kSlowSourceUs) {
         ++link.stats.slow_source_reads;
         link.stats.slow_source_max_us = std::max(link.stats.slow_source_max_us, took);
-        add_warning("a record source took over a millisecond to read, which holds up every call into the stack; sources must not block");
+        add_warning("a record source took over a millisecond to read, which holds up the sending of every link; sources must not block");
     }
     return kind;
 }

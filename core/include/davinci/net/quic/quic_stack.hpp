@@ -117,7 +117,7 @@ struct QuicLinkStats {
     std::uint64_t inbound_bytes = 0; // Bytes read off the wire that the upper stack has not yet taken.
     std::string last_violation; // What the peer did that closed its connection, as the receiver saw it.
     std::uint64_t network_errors = 0; // ICMP unreachable reports the network sent about this link's packets.
-    std::uint64_t slow_source_reads = 0; // Reads of a record's source that took over a millisecond, while the stack's lock was held.
+    std::uint64_t slow_source_reads = 0; // Reads of a record's source that took over a millisecond on the network thread; the stack's lock is let go meanwhile.
     std::uint64_t slow_source_max_us = 0;
     std::uint64_t network_changes = 0; // Times the connection moved to a new source address because the system's addresses or routes changed.
     std::string last_probe_local; // The address the last probe of a new path was sent from.

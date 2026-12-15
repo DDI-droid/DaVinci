@@ -706,11 +706,21 @@ TEST_CASE("quic fit: a source that reads slowly is counted and reported and the 
     pair.connect();
     SendResult sent;
     REQUIRE(send_one(*pair.client, Pair::kLink, slow_data_record(1, 192 * kKiB, 3), &sent));
-    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, 60000));
+    std::vector<std::uint32_t> send_call_us;
+    REQUIRE(pair.wait(
+        [&] {
+            const std::uint64_t begun = now_ns();
+            send_one(*pair.client, Pair::kLink, event_record(1));
+            send_call_us.push_back(static_cast<std::uint32_t>((now_ns() - begun) / 1000));
+            return pair.server_side->sink.done.count(sent.first_id) != 0;
+        },
+        60000));
     const auto stats = pair.client->link_stats(Pair::kLink);
     REQUIRE(stats.has_value());
-    std::printf("FIT slow_source [%s] slow_reads=%llu slowest_us=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(stats->slow_source_reads),
-                static_cast<unsigned long long>(stats->slow_source_max_us));
+    const double send_p50_us = quantile(send_call_us, 0.5);
+    std::printf("FIT slow_source [%s] slow_reads=%llu slowest_us=%llu send_calls=%zu send_call_p50_us=%.0f\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(stats->slow_source_reads), static_cast<unsigned long long>(stats->slow_source_max_us), send_call_us.size(), send_p50_us);
+    CHECK(send_p50_us < 500 * kSlowdown);
     CHECK(stats->slow_source_reads > 20);
     CHECK(stats->slow_source_max_us >= 2500);
     CHECK(pair.client->warning().find("source") != std::string::npos);

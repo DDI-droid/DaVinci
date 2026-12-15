@@ -375,10 +375,19 @@ struct QuicStack::Impl {
     static int on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std::uint8_t* bytes, std::size_t length, picoquic_call_back_event_t event,
                         void* callback_context, void* stream_context);
 
+    // Reads a source with the stack's lock let go, so a slow source does not hold up the upper stack's calls.
+    struct UnlockedReader final : SourceReader {
+        explicit UnlockedReader(std::recursive_mutex& lock_ref) : lock(lock_ref) {}
+        BufferHandle read(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) override;
+        std::recursive_mutex& lock;
+    };
+
     QuicConfig config;
     SendPools pools;
     std::uint32_t room_cap = 0;
     mutable std::recursive_mutex mutex;
+    UnlockedReader reader{mutex};
+    std::vector<Link*> planning; // The links of one planning pass, since a source read lets the upper stack open and close links meanwhile.
     picoquic_quic_t* quic = nullptr;
     std::unique_ptr<quic::PeerVerifier> verifier;
     Binding default_binding;

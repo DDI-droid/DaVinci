@@ -474,7 +474,7 @@ Admission LinkSender::admit(const Record& record) {
 bool LinkSender::read_payload(const Slot& slot, std::size_t chunk, BufferHandle& payload) const {
     if (!chunk) return true;
     try {
-        payload = slot.record.source->read_chunk(slot.sent, chunk);
+        payload = reader_ != nullptr ? reader_->read(slot.record.source, slot.sent, chunk) : slot.record.source->read_chunk(slot.sent, chunk);
     } catch (...) {
         return false;
     }
@@ -501,7 +501,11 @@ PickKind LinkSender::pick(const LaneRooms& rooms, std::span<const std::uint32_t>
     std::size_t chunk = chunk_of(index);
     BufferHandle payload;
     bool source_failed = false;
-    if (!read_payload(slot, chunk, payload)) {
+    const RecordId picked = slot.id;
+    const std::uint64_t picked_at = slot.sent;
+    const bool read = read_payload(slot, chunk, payload);
+    if (slot.id != picked || slot.sent != picked_at || slot.state != SlotState::Pending) return PickKind::Blocked; // Changed while a reader let go of the transport's lock.
+    if (!read) {
         fail(index);
         source_failed = true;
         chunk = 0;

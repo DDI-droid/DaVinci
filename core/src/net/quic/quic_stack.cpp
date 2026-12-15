@@ -95,6 +95,7 @@ QuicStack::Impl::Link::Link(Impl& stack, LinkId link_id, bool from_peer)
     binding.impl = &stack;
     binding.link = this;
     sender = std::make_unique<LinkSender>(stack.config.limits, stack.pools);
+    sender->set_reader(&stack.reader);
     std::random_device device;
     do {
         epoch = (std::uint64_t(device()) << 32) ^ device();
