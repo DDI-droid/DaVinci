@@ -291,7 +291,8 @@ void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
                 "\"connections\":%llu,\"resumes_applied\":%llu,\"resumes_stale\":%llu,\"streams_opened\":%llu,\"cap_bytes\":%llu,\"cap_active\":%llu,"
                 "\"bandwidth\":%llu,\"in_flight\":%llu,\"rtt_min_us\":%llu,\"rtt_us\":%llu,\"cwin\":%llu,\"pending_peak\":%llu,\"held_records\":%llu,\"lost\":%llu,\"spurious\":%llu,"
                 "\"local_path\":\"%s\",\"peer_path\":\"%s\",\"path_switches\":%llu,\"network_changes\":%llu,\"migrations\":%llu,\"paths_deleted\":%llu,"
-                "\"last_failure\":\"%s\",\"last_close\":\"%s\",\"data_ahead_of_event_max\":%llu,\"in_flight_over_cap_peak\":%llu}",
+                "\"last_failure\":\"%s\",\"last_close\":\"%s\",\"data_ahead_of_event_max\":%llu,\"in_flight_over_cap_peak\":%llu,"
+                "\"cap_base_rtt_us\":%llu,\"path_history\":\"%s\"}",
                 name, (unsigned long long)stats->packets_sent, (unsigned long long)stats->packets_received, (unsigned long long)stats->bytes_sent,
                 (unsigned long long)stats->event_units, (unsigned long long)stats->data_units, (unsigned long long)stats->datagrams_sent,
                 (unsigned long long)stats->connections, (unsigned long long)stats->resumes_applied, (unsigned long long)stats->resumes_stale,
@@ -301,7 +302,7 @@ void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
                 (unsigned long long)stats->held_records, (unsigned long long)stats->lost_packets, (unsigned long long)stats->spurious_losses, stats->local_path.c_str(),
                 stats->peer_path.c_str(), (unsigned long long)stats->path_switches, (unsigned long long)stats->network_changes, (unsigned long long)stats->migrations,
                 (unsigned long long)stats->paths_deleted, stats->last_failure.c_str(), stats->last_close.c_str(), (unsigned long long)stats->data_ahead_of_event_max_bytes,
-                (unsigned long long)stats->in_flight_over_cap_peak_bytes);
+                (unsigned long long)stats->in_flight_over_cap_peak_bytes, (unsigned long long)stats->cap_base_rtt_us, stats->path_history.c_str());
 }
 
 int run_server(const Args& args) {

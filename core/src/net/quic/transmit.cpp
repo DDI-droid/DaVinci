@@ -87,6 +87,7 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     if (link.cap_latched_us != 0 && now_us - link.cap_latched_us >= kCapSettleUs)
         link.stats.in_flight_over_cap_peak_bytes = std::max(link.stats.in_flight_over_cap_peak_bytes, link.stats.in_flight_over_cap_bytes);
     link.stats.bandwidth_estimate = link.cap.bandwidth();
+    link.stats.cap_base_rtt_us = link.cap.base_rtt_us();
     sweep_datagram_watch(link, now_us);
     set_aside_blocked(link);
     stage_until(link, link.packet_capacity + link.packet_capacity / 2, &quality);
@@ -111,7 +112,12 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoqu
     LaneRooms rooms;
     rooms[kEventLane] = LaneRoom{true, kUnbounded};
     const std::uint64_t event_target = std::max<std::uint64_t>(wanted, 2 * link.packet_capacity);
-    const auto events_open = [&] { return link.events_since_data_taken < config.limits.max_events_per_round || link.pending_data_bytes <= link.blocked_bytes; };
+    // Data that could go: staged and not stalled, or held back only by the cap, whose path the events fill too, so a flood would keep it shut.
+    const auto data_could_go = [&] {
+        if (link.pending_data_bytes > link.blocked_bytes) return true;
+        return config.inflight_cap && link.sender->data_waiting() && !data_open() && link.sender->data_ready(link.channel_room);
+    };
+    const auto events_open = [&] { return link.events_since_data_taken < config.limits.max_events_per_round || !data_could_go(); };
     for (int guard = 0; guard < 4096 && link.sender->events_waiting() && events_open() && (link.event_stream == nullptr || link.event_stream->pending < event_target); ++guard) {
         rooms[kDataLane] = LaneRoom{link.pending_data_bytes <= link.blocked_bytes && data_open(), kUnbounded}; // Data already staged is the data's turn.
         SendUnit unit;
@@ -120,7 +126,7 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoqu
         const bool data_turn = unit.lane == kDataLane;
         stage(link, unit);
         if (data_turn) break;
-        if (link.pending_data_bytes > link.blocked_bytes) ++link.events_since_data_taken; // Only events that went while data could go count against the budget.
+        if (data_could_go()) ++link.events_since_data_taken; // Only events that went while data could go count against the budget.
         else link.events_since_data_taken = 0;
     }
     rooms[kEventLane].open = false;
@@ -307,6 +313,7 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
     header.id = fragment.id;
     header.channel = fragment.channel;
     header.key = fragment.key;
+    if (!event) header.weight = link.sender->channel_weight(fragment.channel_slot);
     header.record_size = fragment.record_size;
     header.record_offset = fragment.record_offset;
     header.length = payload;

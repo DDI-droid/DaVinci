@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -14,7 +15,7 @@ namespace dv::net {
 class InflightCap {
 public:
     struct Settings {
-        double factor = 1.1; // Cap as a multiple of the bandwidth-delay product, plus the slack below at the same rate.
+        double factor = 1.25; // Cap as a multiple of the bandwidth-delay product, plus the slack below at the same rate (R11c's figure; user decision 2026-12-15).
         std::uint64_t ack_slack_us = 3000; // Time the acknowledgements take to come back beyond the round trip, which a short path would otherwise starve on.
         std::uint64_t floor_bytes = 32 * 1024;
         std::uint64_t sample_gap_us = 5000;
@@ -41,12 +42,14 @@ public:
     void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t base_rtt_us, bool busy, std::uint64_t rtt_us, std::uint64_t in_flight_bytes, std::uint64_t rtt_sample_us = 0) {
         note_rtt(now_us, rtt_sample_us != 0 ? rtt_sample_us : rtt_us);
         if (busy) {
+            if (last_busy_us_ == 0) burst_started_us_ = now_us;
             last_busy_us_ = now_us;
         } else if (last_busy_us_ != 0 && now_us - last_busy_us_ >= settings_.idle_reset_us) {
             restart();
             return;
         }
         if (samples_ > 0 && now_us - last_sample_us_ < settings_.sample_gap_us) return;
+        const std::uint64_t since_sample_us = samples_ > 0 ? now_us - last_sample_us_ : 0;
         last_sample_us_ = now_us;
         times_[samples_ % kHistory] = now_us;
         delivered_[samples_ % kHistory] = delivered_bytes;
@@ -62,6 +65,7 @@ public:
         const std::size_t span = std::min<std::size_t>(samples_, kHistory);
         for (std::size_t back = 1; back < span; ++back) {
             const std::size_t index = (samples_ - 1 - back) % kHistory;
+            if (times_[index] < burst_started_us_) break; // A window that reaches back before the burst would count the pause as a slow path.
             if (times_[index] + window <= now_us) {
                 rate = (delivered_bytes - delivered_[index]) * 1000000 / (now_us - times_[index]);
                 break;
@@ -85,11 +89,17 @@ public:
         const bool delay_rising = rate_samples_ >= kRampSamples && recent_rtt() > rtt_us_ + rise;
         if (!active_ && reference_ > 0 && (delay_rising || now_us - last_growth_us_ >= std::max<std::uint64_t>(3 * window, settings_.settle_floor_us))) {
             active_ = true;
-            probe_after_us_ = now_us + rtt_us_;
+            probe_after_us_ = now_us + queue_shows_us();
         }
         if (active_) {
-            if (queueing) probe_bytes_ = 0;
-            else if (now_us >= probe_after_us_ && 4 * in_flight_bytes >= 3 * cap_bytes_) probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / 32;
+            if (queueing) {
+                probe_bytes_ = 0;
+            } else if (now_us >= probe_after_us_ && 4 * in_flight_bytes >= 3 * cap_bytes_) {
+                // At most the factor per round trip and the time a queue takes to show, so what the probe adds before its queue shows stays within the cap's own allowance.
+                const double growth = std::pow(settings_.factor, double(since_sample_us) / double(queue_shows_us()));
+                const std::uint64_t from = std::max(probe_bytes_, cap_bytes_);
+                probe_bytes_ = std::max<std::uint64_t>(from + 1, static_cast<std::uint64_t>(double(from) * growth));
+            }
             if (!seeded_only() && measured_ > 0) {
                 remembered_bandwidth_ = measured_;
                 remembered_rtt_us_ = rtt_us_;
@@ -125,6 +135,7 @@ public:
         peaks_.clear();
         last_sample_us_ = 0;
         last_busy_us_ = 0;
+        burst_started_us_ = 0;
         last_growth_us_ = 0;
         rtt_us_ = 100000;
         bandwidth_ = 0;
@@ -153,9 +164,12 @@ private:
         seeded_at_us_ = now_us;
         reference_ = seed_bandwidth_;
         last_growth_us_ = now_us;
-        probe_after_us_ = now_us + rtt_us_;
+        probe_after_us_ = now_us + queue_shows_us();
         active_ = true;
     }
+
+    // A queue shows a round trip after it starts, once the lowest of the recent samples has risen too.
+    std::uint64_t queue_shows_us() const { return rtt_us_ + recent_.size() * settings_.sample_gap_us; }
 
     bool seeded_only() const { return seed_bandwidth_ != 0 && measured_ < seed_bandwidth_ / 2; }
 
@@ -214,6 +228,7 @@ private:
     std::size_t rate_samples_ = 0;
     std::uint64_t last_sample_us_ = 0;
     std::uint64_t last_busy_us_ = 0;
+    std::uint64_t burst_started_us_ = 0; // The first busy sample since the link was last idle long enough to start again.
     std::uint64_t last_growth_us_ = 0;
     std::uint64_t rtt_us_ = 100000;
     std::uint64_t bandwidth_ = 0;

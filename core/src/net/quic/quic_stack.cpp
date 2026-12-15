@@ -87,6 +87,10 @@ QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(co
         failure = "max_send_unit_bytes must fit in one packet, at most " + std::to_string(kDatagramBudget) + " bytes";
         return;
     }
+    if (!(config.inflight_cap_factor >= 1.0 && config.inflight_cap_factor <= 4.0)) {
+        failure = "inflight_cap_factor must be from 1, under which the link never fills, to 4, over which BBR's own in-flight bound always comes first";
+        return;
+    }
     start();
 }
 
@@ -330,6 +334,7 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
         if (events_turn) {
             const std::size_t room = data_ready ? std::max<std::size_t>(round - link.events_received, 1) : into.size();
             pulled = true;
+            note_credit(link, *events);
             if (!pull(link, *events, into, produced, room)) {
                 request_violation(link, "the peer's events stream held bytes that are not records");
                 break;
@@ -353,17 +358,19 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
             stream->ready = false;
             if (link.slot_streams[stream->preface.slot] > 1 && has_older_stream(link, *stream)) continue;
             pulled = true;
-            if (!pull(link, *stream, into, produced, 16)) {
+            unaccount(link, *stream);
+            const bool parsed = pull(link, *stream, into, produced, 16);
+            account(link, *stream);
+            note_credit(link, *stream);
+            if (!parsed) {
                 request_violation(link, "the peer's channel stream held bytes that are not records");
                 break;
             }
-            if (stream->queued == 0) {
-                const std::uint64_t emptied = picoquic_current_time(); // How often the reader empties the stream, which the window must also cover.
-                if (stream->read_us != 0) stream->read_gap_us = stream->read_gap_us == 0 ? emptied - stream->read_us : (7 * stream->read_gap_us + (emptied - stream->read_us)) / 8;
-                stream->read_us = emptied;
-            }
             if (stream->dead) {
                 const std::uint32_t slot = stream->preface.slot;
+                unaccount(link, *stream);
+                stream->counted = false;
+                account(link, *stream);
                 link.rx_streams.erase(stream_id);
                 if (link.slot_streams[slot] > 0) --link.slot_streams[slot];
                 rearm_slot(link, slot);
@@ -382,10 +389,7 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
     result.fragments = produced;
     result.code = produced ? ReceiveCode::Data : ReceiveCode::Empty;
     result.epoch = link.peer_epoch;
-    if (pulled || !link.progress_out.empty()) {
-        link.credit_dirty = true;
-        wake();
-    }
+    if (pulled || !link.progress_out.empty()) wake();
     return result;
 }
 

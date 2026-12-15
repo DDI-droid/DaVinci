@@ -42,12 +42,13 @@ struct FrameHeader {
     RecordId id = 0;
     ChannelId channel = 0;
     RecordKey key = 0;
+    ChannelWeight weight = 1; // The channel's weight, on a channel's frames, so the receiver splits its credit as the sender's scheduler splits the link.
     std::uint64_t record_size = 0;
     std::uint64_t record_offset = 0;
     std::uint64_t length = 0;
 };
 
-inline constexpr std::size_t kMaxFrameHeader = 1 + 6 * 8;
+inline constexpr std::size_t kMaxFrameHeader = 2 + 6 * 8;
 std::size_t put_frame_header(std::byte* out, const FrameHeader& header);
 std::size_t get_frame_header(const std::byte* in, std::size_t size, FrameHeader& header);
 

@@ -85,6 +85,7 @@ struct LaggedBottleneck {
 
 TEST_CASE("inflight cap: a burst that starts from what the link measured does not grow past the path before a round trip shows the result") {
     constexpr double kRate = 6.25e6;
+    const InflightCap::Settings settings;
     for (const std::uint64_t rtt_us : {50000ull, 150000ull}) {
         InflightCap cap;
         LaggedBottleneck link(kRate, rtt_us);
@@ -92,7 +93,8 @@ TEST_CASE("inflight cap: a burst that starts from what the link measured does no
         REQUIRE(cap.active());
         link.run(cap, 14500000, false);
         const double second = link.run(cap, 20000000);
-        const double allowed = 0.25 * double(rtt_us);
+        // The cap's own standing queue: the factor's quarter round trip, and the slack it keeps for acknowledgements, which come back at once here; a microsecond for rounding.
+        const double allowed = (settings.factor - 1.0) * double(rtt_us) + double(settings.ack_slack_us) + 1.0;
         INFO("rtt_us=" << rtt_us << " longest_queue_us=" << second << " allowed_us=" << allowed);
         CHECK(second <= allowed);
     }

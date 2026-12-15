@@ -25,6 +25,8 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
         run: cmake --build build --target dv_quic_tests -- -k 0
+      - name: picoquic's internal state that the transport reads is as checked
+        run: python3 tests/quic/picoquic_internals.py third_party/picoquic/picoquic
       - name: Tests on loopback
         run: |
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432

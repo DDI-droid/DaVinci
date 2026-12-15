@@ -115,9 +115,11 @@ struct QuicStack::Impl {
         std::uint64_t consumed = 0;
         std::uint64_t granted = 0;
         std::uint64_t window = 0; // The credit kept open ahead of what the upper stack took.
-        std::uint64_t raised_us = 0; // When the credit was last raised.
-        std::uint64_t read_us = 0; // When the upper stack last read the stream, and the smoothed time between its reads.
-        std::uint64_t read_gap_us = 0;
+        ChannelWeight weight = 1; // The sender's weight for the channel, from its frames.
+        bool hit_limit = false; // The peer used all the credit it was given since the last raise.
+        bool counted = false; // A channel stream, counted in the link's credit totals.
+        bool sharing = false; // Carrying a record, so it shares the link's credit by weight.
+        bool changed = false; // On the link's list of streams the next credit pass looks at.
         bool ready = false; // On the link's list of streams the upper stack can read.
         bool dead = false; // Reset and fully handed up, to be erased.
     };
@@ -184,6 +186,7 @@ struct QuicStack::Impl {
         std::uint32_t backoff_ms = 0;
         bool failure_reported = false;
         bool handshake_rejected = false;
+        bool undecided = false; // The last handshake ended because a key hook had not answered yet.
         LinkError ended_error = LinkError::Unreachable;
         std::vector<std::byte> peer_key;
         std::string migrate_request;
@@ -229,7 +232,14 @@ struct QuicStack::Impl {
         RxSlot rx_events;
         std::vector<wire::ProgressEntry> progress_out;
         DatagramGuard guard;
-        bool credit_dirty = false;
+        std::vector<std::uint64_t> credit_changed; // Streams whose consumption or credit state changed since the last credit pass.
+        std::vector<std::uint64_t> credit_scratch;
+        std::vector<std::uint64_t> sharing_streams; // Channel streams carrying a record, which split the link's credit by weight.
+        std::uint64_t channel_held = 0; // Credit open on channel streams ahead of what the upper stack took, in all and on the sharing ones.
+        std::uint64_t sharing_held = 0;
+        std::size_t channel_streams = 0;
+        double credit_level = 0; // Credit per unit of weight a sharing stream may hold, when the budget is short.
+        bool credit_level_stale = false;
         bool violation_pending = false;
         std::string violation_text;
         QuicLinkStats stats;
@@ -325,6 +335,7 @@ struct QuicStack::Impl {
     bool probe_from(Link& link, const sockaddr_storage& source, std::uint64_t now_us);
     void follow_network(Link& link, std::uint64_t now_us);
     void track_path(Link& link);
+    void note_path(Link& link, const std::string& what);
     void reap_path_sockets(std::uint64_t now_us);
     quic::UdpSocket* socket_for_source(const sockaddr_storage& source);
     void teardown_retired(std::uint64_t now_us);
@@ -370,6 +381,10 @@ struct QuicStack::Impl {
     void track_handed_up(Link& link, const RecordFragment& fragment, std::size_t bytes);
     void send_control(Link& link);
     void grant_credit(Link& link);
+    void note_credit(Link& link, RxStream& stream);
+    void unaccount(Link& link, RxStream& stream);
+    void account(Link& link, RxStream& stream);
+    void level_credit(Link& link);
     void apply_resume(Link& link, const wire::Resume& resume);
     void on_hello(Link& link, const wire::Hello& hello);
     bool has_unread(const Link& link) const;

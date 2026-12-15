@@ -25,7 +25,7 @@ struct QuicIdentity {
     std::string key_file;
 };
 
-// Called on the network thread with the peer's public key (a DER SubjectPublicKeyInfo); false refuses the connection.
+// Called on the stack's key thread with the peer's public key (a DER SubjectPublicKeyInfo); false refuses the connection. A handshake waits for it at most a few milliseconds: a later answer is kept for the peer's next attempt, which the dialer makes by itself.
 using PeerKeyHook = std::function<bool(std::span<const std::byte> peer_public_key)>;
 
 // Called on the network thread with each packet that is not QUIC but arrived on its socket, such as a STUN reply or a hole-punching probe.
@@ -51,7 +51,7 @@ struct QuicConfig {
     std::vector<std::string> listen; // "ip:port" or "[ip6]:port"; empty means this machine only dials out.
     CongestionControl congestion = CongestionControl::Bbr;
     bool inflight_cap = true; // Data in flight stays near the bandwidth-delay product, so events do not queue behind it.
-    double inflight_cap_factor = 1.1; // The cap as a multiple of that product.
+    double inflight_cap_factor = 1.25; // The cap as a multiple of that product, at least 1 and at most 4 (R11c's 1.25; user decision 2026-12-15).
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;
@@ -102,6 +102,7 @@ struct QuicLinkStats {
     std::uint64_t in_flight_over_cap_peak_bytes = 0; // The most it did, from a second after the cap latched.
     std::uint64_t data_ahead_of_event_max_bytes = 0; // The most data the transport took while an event waited to be taken.
     std::uint64_t bandwidth_estimate = 0;
+    std::uint64_t cap_base_rtt_us = 0; // The base round trip the cap multiplies by its factor.
     std::uint64_t in_flight_bytes = 0;
     std::uint64_t rtt_min_us = 0;
     std::uint64_t rtt_us = 0;
@@ -126,6 +127,7 @@ struct QuicLinkStats {
     std::uint64_t paths_deleted = 0; // Paths the transport has dropped, such as the old one after a migration.
     std::string local_path; // The connection's current local and peer addresses.
     std::string peer_path;
+    std::string path_history; // The last path changes and dropped paths, each with the stack's clock in milliseconds.
     std::string last_failure; // Why the last connection attempt or connection failed, in words.
     std::string state; // Where the link's connection stands, in words.
     std::string last_close; // The close codes of the last connection that ended, as the transport reported them.

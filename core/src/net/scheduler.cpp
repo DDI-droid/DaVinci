@@ -349,6 +349,13 @@ std::size_t LinkSender::chunk_of(std::size_t index) const {
     return static_cast<std::size_t>(std::min<std::uint64_t>(slot.size - slot.sent, limits_.max_send_unit_bytes));
 }
 
+bool LinkSender::data_ready(std::span<const std::uint32_t> channel_room) const {
+    std::size_t channel = serving_;
+    for (std::size_t seen = 0; seen < active_count_ && channel != kNone; ++seen, channel = channels_[channel].ring_next)
+        if (channel_room.empty() || channel_room[channel] >= chunk_of(channels_[channel].head)) return true;
+    return false;
+}
+
 std::size_t LinkSender::data_candidate(std::span<const std::uint32_t> channel_room) {
     std::size_t blocked_run = 0;
     while (true) {

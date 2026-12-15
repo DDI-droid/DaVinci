@@ -27,6 +27,7 @@ PASSES = (
     {"tag": "rtt20", "rtt_ms": 20, "netem": ["delay", "10ms"], "loss": 0.0, "tests": PROOFS + (MEMORY,)},
     {"tag": "lossy", "rtt_ms": 20, "netem": ["delay", "10ms", "slot", "1ms", "3ms"], "loss": 1.0, "tests": PROOFS},
     {"tag": "reorder", "rtt_ms": 20, "netem": ["delay", "10ms", "2ms", "distribution", "normal"], "loss": 0.0, "tests": ("quic fit: datagram",)},
+    {"tag": "shaped", "rtt_ms": 20, "netem": ["delay", "10ms", "rate", "100mbit"], "loss": 0.0, "tests": ("quic fit: the cap factor the stack is given bounds the data in flight",)},
     {"tag": "squeezed", "rtt_ms": 0, "netem": None, "tbf": ["rate", "30mbit", "burst", "70000", "latency", "60ms"], "loss": 0.0,
      "tests": ("quic fit: a send buffer that fills stalls the sender until the device drains and no packet is lost for it",
                "quic fit: an event flood leaves the data its share of the link")},

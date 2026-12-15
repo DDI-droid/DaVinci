@@ -476,6 +476,43 @@ TEST_CASE("quic reach: a key hook that is slow is counted and reported") {
     CHECK(wait_until([&] { return pair.server->warning().find("key hook") != std::string::npos; }, 3000));
 }
 
+TEST_CASE("quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt") {
+    std::atomic<int> calls{0};
+    Pair pair([&calls](QuicConfig& config) {
+        config.accept_peer = [&calls](std::span<const std::byte>) {
+            if (calls.fetch_add(1) > 0) std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            return true;
+        };
+    });
+    pair.connect();
+    QuicStack second(make_config(make_identity("second")));
+    REQUIRE(second.error().empty());
+    Side second_side(second, Pair::kLink);
+    const std::vector<std::byte> endpoint = bytes_of(address_of(*pair.server));
+    REQUIRE(second.apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    Sink& sink = pair.server_side->sink;
+    const std::size_t before = sink.event_delay_us.size();
+    int sent = 0;
+    const bool second_up = wait_until(
+        [&] {
+            if (pair.client->send(Pair::kLink, std::span<const Record>(std::vector<Record>{event_record(1)})).accepted_records == 1) ++sent;
+            pair.pump();
+            second_side.pump();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return second_side.ups >= 1;
+        },
+        20000);
+    REQUIRE(pair.wait([&] { return sink.event_delay_us.size() >= before + static_cast<std::size_t>(sent); }, 10000));
+    const std::vector<std::uint32_t> during(sink.event_delay_us.begin() + static_cast<std::ptrdiff_t>(before), sink.event_delay_us.end());
+    const double worst_ms = quantile(during, 1.0) / 1000.0;
+    std::printf("REACH slow_hook events=%zu worst_event_ms=%.1f hook_calls=%d second_errors=%d\n", during.size(), worst_ms, calls.load(), second_side.errors);
+    CHECK(second_up);
+    CHECK(second_side.errors == 0);
+    CHECK(worst_ms < 100 * kSlowdown);
+    CHECK(calls.load() == 2);
+    CHECK(wait_until([&] { return pair.server->warning().find("key hook") != std::string::npos; }, 3000));
+}
+
 TEST_CASE("quic reach: a listener's key hook decides who may connect") {
     Pair pair([](QuicConfig& config) { config.accept_peer = [](std::span<const std::byte>) { return false; }; });
     const std::vector<std::byte> endpoint = bytes_of(address_of(*pair.server));

@@ -55,7 +55,10 @@ int QuicStack::Impl::on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std:
     case picoquic_callback_prepare_datagram: return stack.on_prepare_datagram(*link, bytes, length);
     case picoquic_callback_datagram_acked: stack.on_datagram_done(*link, bytes, length, true); break;
     case picoquic_callback_datagram_lost: stack.on_datagram_done(*link, bytes, length, false); break;
-    case picoquic_callback_path_deleted: ++link->stats.paths_deleted; break;
+    case picoquic_callback_path_deleted:
+        ++link->stats.paths_deleted;
+        stack.note_path(*link, "path dropped");
+        break;
     case picoquic_callback_close:
     case picoquic_callback_application_close:
     case picoquic_callback_stateless_reset: stack.on_connection_end(*link, cnx); break;
@@ -159,12 +162,15 @@ void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
     std::snprintf(reasons, sizeof(reasons), "transport local=0x%llx remote=0x%llx, application local=0x%llx remote=0x%llx", static_cast<unsigned long long>(local),
                   static_cast<unsigned long long>(remote), static_cast<unsigned long long>(local_application), static_cast<unsigned long long>(remote_application));
     link.stats.last_close = reasons;
+    link.undecided = false;
     if (!link.session_confirmed) {
         if (verifier->take_rejection(cnx)) link.handshake_rejected = true;
+        link.undecided = !link.handshake_rejected && (local == quic::kUndecidedClose || remote == quic::kUndecidedClose);
         link.ended_error = link.handshake_rejected || picoquic_is_handshake_error(local) || picoquic_is_handshake_error(remote) ? LinkError::KeyProofFailed
                                                                                                                                  : LinkError::Unreachable;
-        link.stats.last_failure = link.ended_error == LinkError::KeyProofFailed ? "the handshake was refused: the peer's key is not accepted"
-                                                                                : "no answer from the peer within the handshake time";
+        link.stats.last_failure = link.undecided                                   ? "a key hook had not answered yet; dialing again for its answer"
+                                  : link.ended_error == LinkError::KeyProofFailed ? "the handshake was refused: the peer's key is not accepted"
+                                                                                  : "no answer from the peer within the handshake time";
     }
 }
 
@@ -196,9 +202,9 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
     }
     link.phase = Phase::Idle;
     if (link.inbound) return;
-    if (established) {
-        link.backoff_ms = config.reconnect_min_ms;
-        link.failure_reported = false;
+    if (established || link.undecided) {
+        link.backoff_ms = config.reconnect_min_ms; // A key hook still deciding is no failure: the next attempt takes its answer.
+        if (established) link.failure_reported = false;
     } else {
         if (!link.failure_reported) push_error(link, link.ended_error);
         link.failure_reported = true;
@@ -364,6 +370,13 @@ void QuicStack::Impl::track_path(Link& link) {
     link.path_peer = peer_address;
     link.stats.local_path = quic::format_address(local_address);
     link.stats.peer_path = quic::format_address(peer_address);
+    note_path(link, link.stats.local_path + " > " + link.stats.peer_path);
+}
+
+void QuicStack::Impl::note_path(Link& link, const std::string& what) {
+    constexpr std::size_t kHistoryBytes = 600;
+    link.stats.path_history += std::to_string(picoquic_current_time() / 1000) + " " + what + "; ";
+    if (link.stats.path_history.size() > kHistoryBytes) link.stats.path_history.erase(0, link.stats.path_history.size() - kHistoryBytes);
 }
 
 void QuicStack::Impl::reap_path_sockets(std::uint64_t now_us) {

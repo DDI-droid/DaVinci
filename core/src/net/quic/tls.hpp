@@ -13,6 +13,8 @@
 
 namespace dv::net::quic {
 
+inline constexpr std::uint64_t kUndecidedClose = 0x100 | 90; // A handshake refused with TLS user_canceled: the key hook had not answered yet.
+
 // Hands the public key of a peer's certificate to the hook, which alone decides whether the peer is accepted.
 class PeerVerifier {
 public:
@@ -29,9 +31,10 @@ public:
     // Whether the hook refused the connection's peer, once.
     bool take_rejection(picoquic_cnx_t* connection);
     void forget(picoquic_cnx_t* connection);
-    // How many times the hook took more than a few milliseconds, which holds up the network thread, and the longest it took.
+    // How many times the hook took more than a few milliseconds, the longest it took, and the handshakes refused because it had not answered yet.
     std::uint64_t slow_hooks() const;
     std::uint64_t slowest_hook_us() const;
+    std::uint64_t undecided() const;
 
     struct State;
 

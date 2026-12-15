@@ -247,10 +247,23 @@ UNSHAPED_BUDGETS = {
 }
 # Under loss the 99th percentile is the absolute delay of events in the steady state, in milliseconds, since the idle link's own 99th percentile is a retransmission tail and says nothing to subtract.
 LOSS_ROWS = {"rtt10_loss1", "rtt50_loss1", "rtt150_loss1"}
-SHAPED_BUDGETS = {"shaped50_rtt10": (5, 20, 40), "shaped50_rtt50": (12, 25, 40), "shaped50_rtt150": (25, 80, 40)}
+# Shaped rows, with the cap at its factor F = 1.25: at the median BBR keeps the queue near empty (measured 0.4 to 1.7 ms), so all that may show is the emulated jitter, at most
+# 1.5 x J; at the 99th percentile the cap lets the queue reach (F - 1) x round trip plus the 3 ms it keeps for acknowledgements, plus that jitter.
+CAP_FACTOR = 1.25
+ACK_SLACK_MS = 3.0
+
+
+def shaped_budget(rtt: int, jitter: float) -> tuple[float, float, int]:
+    return (1.5 * jitter, (CAP_FACTOR - 1) * rtt + ACK_SLACK_MS + 1.5 * jitter, 40)
+
+
+SHAPED_BUDGETS = {"shaped50_rtt10": shaped_budget(10, 1), "shaped50_rtt50": shaped_budget(50, 2), "shaped50_rtt150": shaped_budget(150, 5)}
 # Events added at the 99th percentile over a whole burst, from its first byte, in milliseconds; a second burst after a pause starts from what the first measured, so it may queue no more than the first.
 WHOLE_RUN_BUDGETS = {"shaped50_rtt10": 12, "shaped50_rtt50": 30, "shaped50_rtt150": 60}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 2.5, "arm64": 2.5}, "shaped": {"x64": 17.0, "arm64": 17.0}}
+# The network thread alone at 50 Mbit/s: R11c's select loop on the same rows (50 ms: 16.0 x64, 3.7 arm64; 150 ms: 16.4, 4.0), the arm64 yardstick 3.2 to 3.8 taken at its top;
+# R11c had no 10 ms row, which keeps the whole client's budget.
+STACK_CPU_US_PER_KIB = {"shaped50_rtt50": {"x64": 16.0, "arm64": 3.8}, "shaped50_rtt150": {"x64": 16.4, "arm64": 3.8}}
 
 
 def check_budgets(results: list, arch: str) -> list[str]:
@@ -293,16 +306,24 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need(label, "data the transport took while an event waited, at most, bytes (one packet)", link["data_ahead_of_event_max"], "<=", 1500)
         if profile in SHAPED_BUDGETS:
             need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
-            need(label, "the client's network thread alone, microseconds per KiB at 50 Mbit/s", entry["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
+            need(label, "the client's network thread alone, microseconds per KiB at 50 Mbit/s", entry["client"]["stack_cpu_us_per_kib"], "<=",
+                 STACK_CPU_US_PER_KIB.get(profile, CLIENT_CPU_US_PER_KIB["shaped"])[arch])
     plain = present("throughput_plain")
     if plain is not None:
         need("throughput_plain", "client CPU, microseconds per KiB at line rate", plain["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
         need("throughput_plain", "the client's network thread alone, microseconds per KiB at line rate", plain["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
         need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 3500 if arch == "x64" else 3000)
-    for rtt, least in ((50, 3.0), (150, 5.0)):
-        capped, uncapped = by_name.get(f"events_shaped50_rtt{rtt}_bbr"), by_name.get(f"events_shaped50_rtt{rtt}_bbr_capoff")
-        if capped and uncapped:
-            need(f"events_shaped50_rtt{rtt}", "events added at the 99th percentile without the cap over with it", added_ms(uncapped, "steady", 99) / max(added_ms(capped, "steady", 99), 1.0), ">=", least)
+    # The start of a transfer, where the cap earns its place since BBR alone keeps the steady queue low: at 150 ms BBR's start-up queues about 0.6 of a round trip (measured 88
+    # to 97 ms) while the cap holds it to its latch (a rise of 16 ms, seen a round trip later) and its own (F - 1) x round trip + 3 ms, about 56 ms, so at least 1.5 times less;
+    # at 50 ms BBR's own start (measured 17 to 39 ms) is about the cap's bound, so the cap may not make it worse, beyond the emulated jitter.
+    capped, uncapped = present("events_shaped50_rtt150_bbr"), present("events_shaped50_rtt150_bbr_capoff")
+    if capped and uncapped:
+        need("events_shaped50_rtt150", "events added at the 99th percentile over the whole first burst, without the cap over with it", added_ms(uncapped, "loaded", 99) /
+             max(added_ms(capped, "loaded", 99), 1.0), ">=", 1.5)
+    capped, uncapped = present("events_shaped50_rtt50_bbr"), present("events_shaped50_rtt50_bbr_capoff")
+    if capped and uncapped:
+        need("events_shaped50_rtt50", "events added at the 99th percentile over the whole first burst, with the cap less without it, ms", added_ms(capped, "loaded", 99) -
+             added_ms(uncapped, "loaded", 99), "<=", 1.5 * PROFILES["shaped50_rtt50"]["jitter"])
     for rtt in (50, 150):
         entry = by_name.get(f"events_shaped50_rtt{rtt}_dscp_bbr")
         if entry:
@@ -380,7 +401,7 @@ def main() -> int:
                   ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
                   ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
                   ("shaped50_rtt50", "queues", "bbr", ""), ("shaped50_rtt150", "queues", "bbr", ""),
-                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "1.25"), ("shaped50_rtt150", False, "bbr", "1.25"),
+                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "2.0"), ("shaped50_rtt150", False, "bbr", "2.0"),
                   ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
         event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]

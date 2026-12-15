@@ -101,7 +101,12 @@ void QuicStack::Impl::reset_receive_state(Link& link) {
     link.event_rx = kNoStream;
     link.progress_out.clear();
     link.events_received = 0;
-    link.credit_dirty = false;
+    link.credit_changed.clear();
+    link.sharing_streams.clear();
+    link.channel_held = 0;
+    link.sharing_held = 0;
+    link.channel_streams = 0;
+    link.credit_level_stale = true;
 }
 
 bool QuicStack::Impl::adopt_epoch(Link& link, LinkEpoch epoch) {
@@ -204,6 +209,10 @@ bool QuicStack::Impl::read_preface(Link& link, RxStream& stream, const std::uint
         ++link.slot_streams[stream.preface.slot];
     }
     stream.stage = RxStage::Frames;
+    if (stream.preface.kind == wire::StreamKind::Channel) {
+        stream.counted = true;
+        account(link, stream);
+    }
     return true;
 }
 
@@ -222,12 +231,15 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
         found = link.rx_streams.emplace(stream_id, std::move(stream)).first;
     }
     RxStream& stream = *found->second;
+    unaccount(link, stream);
     stream.received += length;
+    if (stream.received >= stream.granted) stream.hit_limit = true;
+    account(link, stream);
     if (length == 0) return;
     const std::uint8_t* data = bytes;
     std::size_t remaining = length;
     if (stream.stage == RxStage::Preface && !read_preface(link, stream, data, remaining)) return;
-    link.credit_dirty = true;
+    note_credit(link, stream);
     if (stream.stage == RxStage::Control) {
         if (remaining > 0 && !stream.control.feed(reinterpret_cast<const std::byte*>(data), remaining)) {
             violation(link, "the control stream grew past its limit");
@@ -245,8 +257,10 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
     RxChunk chunk;
     chunk.slab = std::make_shared<std::vector<std::byte>>(reinterpret_cast<const std::byte*>(data), reinterpret_cast<const std::byte*>(data) + remaining);
     chunk.length = remaining;
+    unaccount(link, stream);
     stream.queue.push_back(std::move(chunk));
     stream.queued += remaining;
+    account(link, stream);
     make_ready(link, stream);
 }
 
@@ -264,6 +278,7 @@ bool QuicStack::Impl::handle_header(Link&, RxStream& stream) {
     } else {
         stream.context = frame;
         stream.next_offset = frame.record_offset;
+        stream.weight = frame.weight;
     }
     const bool event_stream = stream.preface.kind == wire::StreamKind::Events;
     if (event_stream != (frame.traffic == TrafficKind::Event)) return false;
@@ -382,6 +397,8 @@ void QuicStack::Impl::on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint
         stream.preface.slot = static_cast<std::uint32_t>(slot);
         stream.carry.clear();
         ++link.slot_streams[slot];
+        stream.counted = true;
+        account(link, stream);
     }
     if (stream.preface.kind != wire::StreamKind::Channel) {
         violation(link, "the peer reset a stream that is not a channel's");
@@ -505,78 +522,124 @@ void QuicStack::Impl::send_control(Link& link) {
     if (!out.empty()) picoquic_add_to_stream(link.cnx, link.control_stream, reinterpret_cast<const std::uint8_t*>(out.data()), out.size(), 0);
 }
 
-void QuicStack::Impl::grant_credit(Link& link) {
-    if (!link.credit_dirty || link.cnx == nullptr || !link.connection_ready) return;
-    link.credit_dirty = false;
-    const std::uint64_t now = picoquic_current_time();
-    const std::uint64_t ceiling = std::max<std::uint64_t>(config.stream_window_bytes, initial_window());
+void QuicStack::Impl::note_credit(Link& link, RxStream& stream) {
+    if (stream.changed) return;
+    stream.changed = true;
+    link.credit_changed.push_back(stream.id);
+}
+
+void QuicStack::Impl::unaccount(Link& link, RxStream& stream) {
+    if (!stream.counted) return;
+    const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
+    link.channel_held -= held;
+    --link.channel_streams;
+    if (stream.sharing) link.sharing_held -= held;
+}
+
+// Adds a channel stream back into the link's credit totals, and onto or off the list of streams that share the credit while they carry a record.
+void QuicStack::Impl::account(Link& link, RxStream& stream) {
+    const bool sharing = stream.counted && !stream.dead && (stream.queued > 0 || stream.in_payload || stream.context_open || stream.hit_limit);
+    if (sharing != stream.sharing) {
+        stream.sharing = sharing;
+        if (sharing) link.sharing_streams.push_back(stream.id);
+        else link.sharing_streams.erase(std::find(link.sharing_streams.begin(), link.sharing_streams.end(), stream.id));
+        link.credit_level_stale = true;
+    }
+    if (!stream.counted) return;
+    const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
+    link.channel_held += held;
+    ++link.channel_streams;
+    if (sharing) link.sharing_held += held;
+}
+
+// The credit per unit of weight that fills the channels' budget when the sharing streams' windows ask for more than it holds: a stream that asks for less keeps what it asks for, and the rest is split by weight.
+void QuicStack::Impl::level_credit(Link& link) {
+    link.credit_level_stale = false;
     const std::uint64_t initial = initial_window();
-    const std::uint64_t data_budget = config.limits.data.chunk_bytes_per_link / 2;
-    const std::uint64_t events_window = std::min<std::uint64_t>(config.stream_window_bytes, config.limits.events.chunk_bytes_per_link / 2);
-
-    std::uint64_t outstanding = 0;
-    std::size_t channel_streams = 0;
-    for (const auto& entry : link.rx_streams) {
-        const RxStream& stream = *entry.second;
-        if (stream.stage != RxStage::Frames || stream.preface.kind != wire::StreamKind::Channel) continue;
-        ++channel_streams;
-        outstanding += stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
-    }
     const std::uint64_t slots = sender_channel_slots(config.limits);
-    const std::uint64_t reserve = slots > channel_streams ? (slots - channel_streams) * initial : 0;
-    const std::uint64_t free_credit = data_budget > reserve + outstanding ? data_budget - reserve - outstanding : 0;
-
-    struct Raise {
-        RxStream* stream;
-        std::uint64_t window;
-        std::uint64_t wanted;
-        bool shared;
+    const std::uint64_t reserve = slots > link.channel_streams ? (slots - link.channel_streams) * initial : 0;
+    const std::uint64_t idle_held = link.channel_held - link.sharing_held;
+    const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
+    double room = budget > reserve + idle_held ? double(budget - reserve - idle_held) : 0.0;
+    struct Ask {
+        double per_weight;
+        double bytes;
+        double weight;
     };
-    std::vector<Raise> raises;
-    std::uint64_t total_wanted = 0;
-    for (auto& entry : link.rx_streams) {
-        RxStream& stream = *entry.second;
-        std::uint64_t window = 0;
-        bool shared = false;
-        if (stream.stage == RxStage::Control) {
-            window = std::max<std::uint64_t>(initial, 64 * 1024);
-        } else if (stream.stage == RxStage::Frames && stream.preface.kind == wire::StreamKind::Events) {
-            window = events_window;
-        } else if (stream.stage == RxStage::Frames) {
-            window = stream.window;
-            shared = true;
-        } else {
-            continue;
-        }
-        const std::uint64_t limit = stream.consumed + window;
-        if (limit <= stream.granted) continue;
-        const std::uint64_t wanted = limit - stream.granted;
-        if (stream.granted > stream.received + window / 2 && wanted < window / 4) continue;
-        raises.push_back({&stream, window, wanted, shared});
-        if (shared) total_wanted += wanted;
+    std::vector<Ask> asks;
+    double weights = 0;
+    for (const std::uint64_t id : link.sharing_streams) {
+        const RxStream& stream = *link.rx_streams.at(id);
+        const double bytes = double(std::max(stream.window, initial));
+        asks.push_back({bytes / double(stream.weight), bytes, double(stream.weight)});
+        weights += double(stream.weight);
     }
-    const std::uint64_t available = data_budget > reserve ? data_budget - reserve : 0;
-    for (const Raise& raise : raises) {
-        RxStream& stream = *raise.stream;
-        std::uint64_t give = raise.wanted;
-        if (raise.shared && total_wanted > free_credit) {
-            give = static_cast<std::uint64_t>(double(raise.wanted) * double(free_credit) / double(total_wanted));
-            const std::uint64_t first_window = stream.consumed + initial; // Credit idle streams hold cannot starve a stream below its first window.
-            if (first_window > stream.granted) give = std::max(give, first_window - stream.granted);
+    std::sort(asks.begin(), asks.end(), [](const Ask& a, const Ask& b) { return a.per_weight < b.per_weight; });
+    link.credit_level = std::numeric_limits<double>::infinity();
+    for (const Ask& ask : asks) {
+        if (ask.per_weight * weights > room) {
+            link.credit_level = weights > 0 ? room / weights : 0.0;
+            break;
         }
-        if (give == 0) continue;
-        const std::uint64_t limit = stream.granted + give;
+        room -= ask.bytes;
+        weights -= ask.weight;
+    }
+}
+
+// Credit follows what the upper stack took, from one budget per link; a channel's window doubles when its peer used all of it, and when the windows ask for more than the budget holds, the channels split it by the sender's weights, so the shares stay the scheduler's.
+void QuicStack::Impl::grant_credit(Link& link) {
+    if (link.credit_changed.empty() || link.cnx == nullptr || !link.connection_ready) return;
+    const std::uint64_t initial = initial_window();
+    const std::uint64_t ceiling = std::max<std::uint64_t>(config.stream_window_bytes, initial);
+    const std::uint64_t events_window = std::min<std::uint64_t>(config.stream_window_bytes, config.limits.events.chunk_bytes_per_link / 2);
+    const std::uint64_t slots = sender_channel_slots(config.limits);
+    const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
+    if (link.credit_level_stale) level_credit(link);
+    const auto open = [&](RxStream& stream, std::uint64_t window, std::uint64_t limit) {
+        if (limit <= stream.granted) return false;
+        if (stream.granted > stream.received + window / 2 && limit - stream.granted < window / 4) return false; // Not worth a frame yet.
         if (picoquic_open_flow_control(link.cnx, stream.id, limit > stream.received ? limit - stream.received : 0) != 0) {
-            link.credit_dirty = true;
-            continue;
+            note_credit(link, stream);
+            return false;
         }
         stream.granted = limit;
-        if (!raise.shared) continue;
-        // Credit raised again within two round trips, the reader's own interval included, means the window, not the reader, holds the peer (quiche's autotuning).
-        const std::uint64_t share = std::max<std::uint64_t>(initial, 2 * available / std::max<std::size_t>(channel_streams, 1)); // Up to twice an equal share, so a channel that moves more can have more.
-        if (stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us)) stream.window = std::max(stream.window, std::min({2 * stream.window, ceiling, share}));
-        stream.raised_us = now;
+        return true;
+    };
+    link.credit_scratch.swap(link.credit_changed);
+    for (const std::uint64_t id : link.credit_scratch) {
+        const auto found = link.rx_streams.find(id);
+        if (found == link.rx_streams.end()) continue;
+        RxStream& stream = *found->second;
+        stream.changed = false;
+        if (stream.stage == RxStage::Control) {
+            const std::uint64_t window = std::max<std::uint64_t>(initial, 64 * 1024);
+            open(stream, window, stream.consumed + window);
+            continue;
+        }
+        if (stream.stage != RxStage::Frames) continue;
+        if (!stream.counted) {
+            open(stream, events_window, stream.consumed + events_window);
+            continue;
+        }
+        unaccount(link, stream);
+        if (stream.hit_limit && stream.queued == 0 && stream.window < ceiling) { // The peer used all its credit and the reader took all of it: the window held the peer.
+            stream.window = std::min(2 * stream.window, ceiling);
+            link.credit_level_stale = true;
+        }
+        std::uint64_t target = initial;
+        if (stream.sharing) {
+            const double share = link.credit_level * double(stream.weight);
+            target = std::max<std::uint64_t>(initial, share < double(stream.window) ? static_cast<std::uint64_t>(share) : stream.window);
+        }
+        const std::uint64_t reserve = slots > link.channel_streams + 1 ? (slots - link.channel_streams - 1) * initial : 0;
+        const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
+        const std::uint64_t free_credit = budget > reserve + link.channel_held + held ? budget - reserve - link.channel_held - held : 0;
+        std::uint64_t limit = std::min(stream.consumed + target, stream.granted + free_credit);
+        limit = std::max(limit, stream.consumed + initial); // Credit other streams hold never starves a stream below its first window.
+        if (open(stream, target, limit)) stream.hit_limit = false;
+        account(link, stream);
     }
+    link.credit_scratch.clear();
 }
 
 } // namespace dv::net
