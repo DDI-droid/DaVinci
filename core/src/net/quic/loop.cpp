@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/syscall.h>
@@ -183,7 +184,10 @@ void QuicStack::Impl::start() {
     send_buffer.resize(std::max<std::size_t>(kPacketBytes, std::size_t(config.max_train_packets) * kPacketBytes));
     if (config.port_mapping.enabled && !listening.empty())
         port_mapper = std::make_unique<quic::PortMapper>(config.port_mapping, sockets[static_cast<std::size_t>(listening.front())]->port());
-    if (config.own_thread) thread = std::thread([this] { run(); });
+    if (config.own_thread) {
+        thread = std::thread([this] { run(); });
+        ::pthread_setname_np(thread.native_handle(), "dv-net");
+    }
 }
 
 QuicStack::Impl::~Impl() { shutdown(); }

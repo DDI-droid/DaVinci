@@ -134,12 +134,13 @@ def last_json(text: str) -> dict:
     return {}
 
 
-def launch(name: str, cores: str, binary: str, args: list[str]) -> subprocess.Popen[str]:
-    command = ns(name) + ["taskset", "-c", cores, binary] + args
+def launch(name: str, cores: str, binary: str, args: list[str], wrapper: list[str] | None = None) -> subprocess.Popen[str]:
+    command = ns(name) + ["taskset", "-c", cores] + (wrapper or []) + [binary] + args
     return subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
 
-def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list[str], timeout: int, out: pathlib.Path, label: str, watcher=None) -> tuple[dict, dict]:
+def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list[str], timeout: int, out: pathlib.Path, label: str, watcher=None,
+             client_wrapper: list[str] | None = None) -> tuple[dict, dict]:
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--listen", f"{IP_SERVER}:{PORT}", "--cert", certs["server_cert"], "--key", certs["server_key"]] + server_args)
     time.sleep(1.0)
     QUEUE.clear()
@@ -149,7 +150,8 @@ def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list
     watching = threading.Thread(target=watcher, args=(stop,), daemon=True) if watcher else None
     if watching:
         watching.start()
-    client = launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--host", IP_SERVER, "--port", str(PORT), "--cert", certs["client_cert"], "--key", certs["client_key"]] + client_args)
+    client = launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--host", IP_SERVER, "--port", str(PORT), "--cert", certs["client_cert"], "--key", certs["client_key"]] + client_args,
+                    client_wrapper)
     try:
         client_out, client_err = client.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -325,9 +327,10 @@ def main() -> int:
     parser.add_argument("--binary", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--arch", default="x64")
-    parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke"))
+    parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke", "profile"))
     parser.add_argument("--bulk-mib", type=int, default=256)
     parser.add_argument("--second-mib", type=int, default=32)
+    parser.add_argument("--perf", default="perf")
     args = parser.parse_args()
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -343,6 +346,18 @@ def main() -> int:
     if args.set == "smoke":
         event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
     try:
+        if args.set == "profile":
+            for profile_name in ("shaped50_rtt10", "shaped50_rtt50"):
+                label = f"profile_{profile_name}_bbr"
+                setup(PROFILES[profile_name], False, out)
+                data = out / f"{label}.perf.data"
+                wrapper = [args.perf, "record", "-F", "1999", "-g", "-o", str(data), "--"]
+                server, client = run_pair(args.binary, certs, ["--cc", "bbr"], ["--scenario", "events_behind_bulk", "--cc", "bbr", "--bulk-mib", "128", "--cap-s", "75"], 150, out,
+                                          label, client_wrapper=wrapper)
+                record(results, label, server, client, PROFILES[profile_name])
+                for sort in ("comm", "comm,dso,sym"):
+                    report = sh(["sudo", args.perf, "report", "-f", "-i", str(data), "--stdio", "--no-children", "-g", "none", "--sort", sort, "--percent-limit", "0.3"])
+                    print(f"== perf {label} by {sort}\n" + report.stdout[:30000] + report.stderr[-2000:], flush=True)
         if args.set in ("all", "events", "smoke"):
             for profile_name, dscp, cc, cap in event_runs:
                 label = f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"

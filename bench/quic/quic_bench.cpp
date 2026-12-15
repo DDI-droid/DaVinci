@@ -609,11 +609,12 @@ int run_client(const Args& args) {
     const auto totals = stack.totals();
     std::printf("{\"role\":\"client\",\"scenario\":\"%s\",\"connect_errors\":%d,\"bulk_mib\":%llu,\"seconds\":%.3f,\"cpu_seconds\":%.3f,\"cpu_us_per_kib\":%.2f,\"sys_us_per_kib\":%.2f,\"stack_cpu_us_per_kib\":%.2f,"
                 "\"worst_in_flight_over_cap\":%.2f,\"gso\":%d,\"gro\":%d,\"send_calls\":%llu,\"segments_sent\":%llu,\"gso_calls\":%llu,"
-                "\"send_would_block\":%llu,\"loop_iterations\":%llu,\"wakeups\":%llu,",
+                "\"send_would_block\":%llu,\"loop_iterations\":%llu,\"wakeups\":%llu,\"receive_calls\":%llu,\"datagrams_received\":%llu,",
                 scenario.c_str(), connect_errors, (unsigned long long)(bulk_bytes / kMiB), seconds, cpu_used, cpu_used * 1e6 / (double(bulk_bytes) / 1024.0),
                 system_used * 1e6 / (double(bulk_bytes) / 1024.0), double(stack_cpu) / 1000.0 / (double(bulk_bytes) / 1024.0), worst_in_flight_ratio,
                 int(totals.gso), int(totals.gro), (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent, (unsigned long long)totals.gso_calls,
-                (unsigned long long)totals.send_would_block, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.wakeups);
+                (unsigned long long)totals.send_would_block, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.wakeups,
+                (unsigned long long)totals.receive_calls, (unsigned long long)totals.datagrams_received);
     print_stats("link", stack.link_stats(kLink));
     std::printf("}\n");
     return 0;
