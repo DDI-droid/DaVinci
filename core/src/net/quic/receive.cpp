@@ -223,7 +223,6 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
     }
     RxStream& stream = *found->second;
     stream.received += length;
-    if (stream.received >= stream.granted) stream.exhausted = true;
     if (length == 0) return;
     const std::uint8_t* data = bytes;
     std::size_t remaining = length;
@@ -509,6 +508,7 @@ void QuicStack::Impl::send_control(Link& link) {
 void QuicStack::Impl::grant_credit(Link& link) {
     if (!link.credit_dirty || link.cnx == nullptr || !link.connection_ready) return;
     link.credit_dirty = false;
+    const std::uint64_t now = picoquic_current_time();
     const std::uint64_t ceiling = std::max<std::uint64_t>(config.stream_window_bytes, initial_window());
     const std::uint64_t initial = initial_window();
     const std::uint64_t data_budget = config.limits.data.chunk_bytes_per_link / 2;
@@ -543,8 +543,6 @@ void QuicStack::Impl::grant_credit(Link& link) {
         } else if (stream.stage == RxStage::Frames && stream.preface.kind == wire::StreamKind::Events) {
             window = events_window;
         } else if (stream.stage == RxStage::Frames) {
-            if (stream.grow) stream.window = std::min(2 * stream.window, ceiling);
-            stream.grow = false;
             window = stream.window;
             shared = true;
         } else {
@@ -563,8 +561,15 @@ void QuicStack::Impl::grant_credit(Link& link) {
         if (raise.shared && total_wanted > free_credit) give = total_wanted == 0 ? 0 : static_cast<std::uint64_t>(double(raise.wanted) * double(free_credit) / double(total_wanted));
         if (give == 0) continue;
         const std::uint64_t limit = stream.granted + give;
-        if (picoquic_open_flow_control(link.cnx, stream.id, limit > stream.received ? limit - stream.received : 0) == 0) stream.granted = limit;
-        else link.credit_dirty = true;
+        if (picoquic_open_flow_control(link.cnx, stream.id, limit > stream.received ? limit - stream.received : 0) != 0) {
+            link.credit_dirty = true;
+            continue;
+        }
+        stream.granted = limit;
+        if (!raise.shared) continue;
+        // Credit raised again within two round trips, the reader's own interval included, means the window, not the reader, holds the peer (quiche's autotuning).
+        if (stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us)) stream.window = std::min(2 * stream.window, ceiling);
+        stream.raised_us = now;
     }
 }
 

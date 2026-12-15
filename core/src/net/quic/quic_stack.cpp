@@ -357,9 +357,10 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
                 request_violation(link, "the peer's channel stream held bytes that are not records");
                 break;
             }
-            if (stream->queued == 0 && stream->exhausted) {
-                stream->grow = true;
-                stream->exhausted = false;
+            if (stream->queued == 0) {
+                const std::uint64_t emptied = picoquic_current_time(); // How often the reader empties the stream, which the window must also cover.
+                if (stream->read_us != 0) stream->read_gap_us = stream->read_gap_us == 0 ? emptied - stream->read_us : (7 * stream->read_gap_us + (emptied - stream->read_us)) / 8;
+                stream->read_us = emptied;
             }
             if (stream->dead) {
                 const std::uint32_t slot = stream->preface.slot;

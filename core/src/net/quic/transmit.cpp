@@ -120,7 +120,8 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoqu
         const bool data_turn = unit.lane == kDataLane;
         stage(link, unit);
         if (data_turn) break;
-        ++link.events_since_data_taken;
+        if (link.pending_data_bytes > link.blocked_bytes) ++link.events_since_data_taken; // Only events that went while data could go count against the budget.
+        else link.events_since_data_taken = 0;
     }
     rooms[kEventLane].open = false;
     for (int guard = 0; guard < 4096 && link.pending_data_bytes - link.blocked_bytes < wanted; ++guard) {
