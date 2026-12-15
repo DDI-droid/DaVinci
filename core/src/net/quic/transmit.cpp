@@ -365,6 +365,10 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
     }
     stream.active = more;
     refresh_room(link, stream);
+    if (!stream.event && link.gate_open && link.sender->events_waiting()) {
+        stage_until(link, 0, nullptr); // The event budget reopened with this data, so the next packet carries the waiting events.
+        activate(link);
+    }
     return 0;
 }
 

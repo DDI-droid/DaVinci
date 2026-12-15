@@ -28,7 +28,6 @@ public:
         std::uint64_t queue_slack_us = 1000; // Round trips this far past the base, plus a twentieth of it, show a queue.
         std::uint64_t delay_rise_min_us = 4000; // A round trip this far past the base, or an eighth of it, up to the maximum, latches the cap in the ramp.
         std::uint64_t delay_rise_max_us = 16000;
-        std::uint64_t probe_divisor = 16; // While the path shows no queue the cap grows by this fraction of itself, once a round trip has shown the last step's effect.
     };
 
     InflightCap() : InflightCap(Settings{}) {}
@@ -89,13 +88,8 @@ public:
             probe_after_us_ = now_us + rtt_us_;
         }
         if (active_) {
-            if (queueing) {
-                probe_bytes_ = 0;
-                probe_after_us_ = now_us + rtt_us_;
-            } else if (now_us >= probe_after_us_ && 4 * in_flight_bytes >= 3 * cap_bytes_) {
-                probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / settings_.probe_divisor;
-                probe_after_us_ = now_us + rtt_us_;
-            }
+            if (queueing) probe_bytes_ = 0;
+            else if (now_us >= probe_after_us_ && 4 * in_flight_bytes >= 3 * cap_bytes_) probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / 32;
             if (!seeded_only() && measured_ > 0) {
                 remembered_bandwidth_ = measured_;
                 remembered_rtt_us_ = rtt_us_;
@@ -227,7 +221,7 @@ private:
     std::uint64_t reference_ = 0;
     std::uint64_t cap_bytes_ = 0;
     std::uint64_t probe_bytes_ = 0; // The cap while the path shows no queue and the sender is held at the cap, growing until a queue shows.
-    std::uint64_t probe_after_us_ = 0; // The probe grows no sooner, so the queue its last step made has had a round trip to show.
+    std::uint64_t probe_after_us_ = 0; // A cap just seeded or latched does not probe until a round trip has shown the queue it makes.
     std::uint64_t remembered_bandwidth_ = 0;
     std::uint64_t remembered_rtt_us_ = 0;
     std::uint64_t remembered_at_us_ = 0;

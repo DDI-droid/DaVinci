@@ -92,8 +92,7 @@ TEST_CASE("inflight cap: a burst that starts from what the link measured does no
         REQUIRE(cap.active());
         link.run(cap, 14500000, false);
         const double second = link.run(cap, 20000000);
-        const InflightCap::Settings settings;
-        const double allowed = (settings.factor - 1 + 1.0 / double(settings.probe_divisor)) * double(rtt_us) + double(settings.ack_slack_us);
+        const double allowed = 0.25 * double(rtt_us);
         INFO("rtt_us=" << rtt_us << " longest_queue_us=" << second << " allowed_us=" << allowed);
         CHECK(second <= allowed);
     }
