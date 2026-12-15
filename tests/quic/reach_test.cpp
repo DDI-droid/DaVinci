@@ -376,6 +376,26 @@ TEST_CASE("quic reach: a peer with nothing on its port is reported refused at on
     CHECK(stats->last_failure.find("refused") != std::string::npos);
 }
 
+TEST_CASE("quic reach: a first dial whose listener's first datagram is lost comes up after one retransmit, with no error") {
+    constexpr double kFirstRetransmitMs = 250; // picoquic's handshake retransmit before any round trip was measured
+    constexpr double kConnectSlackMs = 250;    // the handshake's own round trips, the key thread and the runner
+    Pair pair;
+    UdpRelay relay(address_of(*pair.server));
+    relay.drop_next(UdpRelay::From::Server);
+    pair.dial_address = relay.address();
+    const auto started = std::chrono::steady_clock::now();
+    pair.connect();
+    const double connect_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    const auto link = pair.client->link_stats(Pair::kLink);
+    REQUIRE(link.has_value());
+    std::printf("REACH first_answer_lost [%s] connect_ms=%.0f dropped=%d client_errors=%d last_error=%d last_failure='%s' last_close='%s'\n", profile().tag.c_str(),
+                connect_ms, relay.dropped(), pair.client_side->errors, int(pair.client_side->last_error), link->last_failure.c_str(), link->last_close.c_str());
+    CHECK(relay.dropped() == 1);
+    CHECK(pair.client_side->errors == 0);
+    CHECK(pair.server_side->errors == 0);
+    CHECK(connect_ms < (kFirstRetransmitMs + kConnectSlackMs) * kSlowdown);
+}
+
 TEST_CASE("quic reach: a host name is resolved off the loop and again before every dial") {
     std::atomic<int> lookups{0};
     Pair pair({}, [&lookups](QuicConfig& config) {

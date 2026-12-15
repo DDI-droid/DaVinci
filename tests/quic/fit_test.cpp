@@ -648,7 +648,7 @@ TEST_CASE("quic fit: the newest value of a latest-only key survives a lost datag
     pair.dial_address = relay.address();
     pair.connect();
     pair.wait([] { return false; }, 300);
-    relay.drop_next_from_client(150, 600);
+    relay.drop_next(UdpRelay::From::Client, 150, 600);
     SendResult sent;
     REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(3, 9, 200), &sent));
     Sink& sink = pair.server_side->sink;

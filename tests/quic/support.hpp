@@ -128,26 +128,33 @@ std::vector<std::byte> bytes_of(const std::string& text);
 // Forwards UDP between a client and a server on loopback and drops the one datagram it is told to, so a loss lands where a test wants it.
 class UdpRelay {
 public:
+    enum class From { Client, Server };
+
     explicit UdpRelay(const std::string& target);
     ~UdpRelay();
     UdpRelay(const UdpRelay&) = delete;
     UdpRelay& operator=(const UdpRelay&) = delete;
 
     std::string address() const { return address_; }
-    // Drops the next datagram from the client whose size is within the range.
-    void drop_next_from_client(std::size_t at_least, std::size_t at_most);
+    // Drops the next datagram from that side whose size is within the range.
+    void drop_next(From from, std::size_t at_least = 0, std::size_t at_most = SIZE_MAX);
     int dropped() const { return dropped_.load(); }
 
 private:
+    struct Drop {
+        std::atomic<bool> armed{false};
+        std::atomic<std::size_t> at_least{0};
+        std::atomic<std::size_t> at_most{0};
+    };
+
     void run();
+    bool drops(From from, std::size_t bytes);
 
     int front_ = -1;
     int back_ = -1;
     std::string address_;
     std::atomic<bool> stop_{false};
-    std::atomic<bool> armed_{false};
-    std::atomic<std::size_t> at_least_{0};
-    std::atomic<std::size_t> at_most_{0};
+    std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
     sockaddr_in target_{};
     std::thread thread_;

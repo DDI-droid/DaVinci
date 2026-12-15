@@ -322,10 +322,19 @@ UdpRelay::~UdpRelay() {
     ::close(back_);
 }
 
-void UdpRelay::drop_next_from_client(std::size_t at_least, std::size_t at_most) {
-    at_least_.store(at_least);
-    at_most_.store(at_most);
-    armed_.store(true);
+void UdpRelay::drop_next(From from, std::size_t at_least, std::size_t at_most) {
+    Drop& drop = drops_[static_cast<std::size_t>(from)];
+    drop.at_least.store(at_least);
+    drop.at_most.store(at_most);
+    drop.armed.store(true);
+}
+
+bool UdpRelay::drops(From from, std::size_t bytes) {
+    Drop& drop = drops_[static_cast<std::size_t>(from)];
+    if (!drop.armed.load() || bytes < drop.at_least.load() || bytes > drop.at_most.load()) return false;
+    drop.armed.store(false);
+    ++dropped_;
+    return true;
 }
 
 void UdpRelay::run() {
@@ -343,17 +352,15 @@ void UdpRelay::run() {
                 client = from;
                 client_known = true;
                 const std::size_t bytes = static_cast<std::size_t>(size);
-                if (armed_.load() && bytes >= at_least_.load() && bytes <= at_most_.load()) {
-                    armed_.store(false);
-                    ++dropped_;
-                } else {
-                    ::sendto(back_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_));
-                }
+                if (!drops(From::Client, bytes)) ::sendto(back_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_));
             }
         }
         if (fds[1].revents & POLLIN) {
             const ssize_t size = ::recv(back_, buffer.data(), buffer.size(), 0);
-            if (size > 0 && client_known) ::sendto(front_, buffer.data(), static_cast<std::size_t>(size), 0, reinterpret_cast<const sockaddr*>(&client), sizeof(client));
+            if (size > 0 && client_known) {
+                const std::size_t bytes = static_cast<std::size_t>(size);
+                if (!drops(From::Server, bytes)) ::sendto(front_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&client), sizeof(client));
+            }
         }
     }
 }
