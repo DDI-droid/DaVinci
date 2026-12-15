@@ -619,9 +619,18 @@ TEST_CASE("quic fit: a slow reader on six channels is held back and the connecti
             return true;
         },
         kWaitMs));
+    const auto client_link = pair.client->link_stats(Pair::kLink);
+    const auto server_link = pair.server->link_stats(back);
+    std::printf("FIT slow_reader_errors [%s] client errors=%d last_error=%d ups_before_error=%d ups=%d downs=%d connections=%llu last_failure='%s' last_close='%s' "
+                "last_violation='%s' warning='%s' | server errors=%d last_error=%d ups_before_error=%d connections=%llu last_close='%s' last_violation='%s' warning='%s'\n",
+                profile().tag.c_str(), pair.client_side->errors, int(pair.client_side->last_error), pair.client_side->ups_before_error, pair.client_side->ups,
+                pair.client_side->downs, static_cast<unsigned long long>(client_link->connections), client_link->last_failure.c_str(), client_link->last_close.c_str(),
+                client_link->last_violation.c_str(), pair.client->warning().c_str(), pair.server_side->errors, int(pair.server_side->last_error),
+                pair.server_side->ups_before_error, static_cast<unsigned long long>(server_link->connections), server_link->last_close.c_str(),
+                server_link->last_violation.c_str(), pair.server->warning().c_str());
     CHECK(pair.server_side->errors == 0);
     CHECK(pair.client_side->errors == 0);
-    CHECK(pair.client->link_stats(Pair::kLink)->connections == 1);
+    CHECK(client_link->connections == 1);
     CHECK(sink.corrupt == 0);
 }
 

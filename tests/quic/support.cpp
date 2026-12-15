@@ -262,6 +262,7 @@ void Side::pump(std::size_t max_receives) {
             case LinkStatusKind::Error:
                 ++errors;
                 last_error = statuses[i].error;
+                ups_before_error = ups;
                 break;
             case LinkStatusKind::RecordFailed: ++record_failures; break;
             default: break;

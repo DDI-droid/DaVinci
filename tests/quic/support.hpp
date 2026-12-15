@@ -119,6 +119,7 @@ public:
     int errors = 0;
     int record_failures = 0;
     LinkError last_error = LinkError::None;
+    int ups_before_error = -1; // Ups seen when the last Error came: zero means it came before the link was ever up.
     std::vector<std::byte> peer_key;
 };
 
