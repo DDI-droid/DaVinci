@@ -98,8 +98,8 @@ struct QuicLinkStats {
     std::uint64_t pending_peak_bytes = 0;
     std::uint64_t cap_bytes = 0;
     std::uint64_t cap_active = 0;
-    std::uint64_t in_flight_over_cap_bytes = 0; // What the data in flight exceeded the cap by when the sender last looked.
-    std::uint64_t in_flight_over_cap_peak_bytes = 0; // The most it did, since the link began.
+    std::uint64_t in_flight_over_cap_bytes = 0; // What the data in flight exceeded the highest cap since it latched by, when the sender last looked.
+    std::uint64_t in_flight_over_cap_peak_bytes = 0; // The most it did, from a second after the cap latched.
     std::uint64_t data_ahead_of_event_max_bytes = 0; // The most data staged and not yet taken by the transport when an event was staged behind it.
     std::uint64_t bandwidth_estimate = 0;
     std::uint64_t in_flight_bytes = 0;

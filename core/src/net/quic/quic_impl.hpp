@@ -202,6 +202,7 @@ struct QuicStack::Impl {
         std::size_t packet_capacity = 1100;
         std::uint64_t reassess_at_us = 0;
         std::uint64_t cap_latched_us = 0;
+        std::uint64_t cap_highest_bytes = 0; // The highest the cap has been since it latched; a cap that falls leaves the data already in flight above it for a while.
         std::uint64_t track_at_us = 0;
         std::uint64_t recheck_us = 0; // When to look again at data held back by bytes picoquic has not taken, if nothing else wakes the loop first.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;

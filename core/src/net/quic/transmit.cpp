@@ -52,9 +52,14 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     link.stats.in_flight_bytes = quality.bytes_in_transit;
     link.stats.cap_bytes = link.cap.cap_bytes();
     link.stats.cap_active = link.cap.active() ? 1 : 0;
-    if (!link.cap.active()) link.cap_latched_us = 0;
-    else if (link.cap_latched_us == 0) link.cap_latched_us = now_us;
-    link.stats.in_flight_over_cap_bytes = link.cap.active() && quality.bytes_in_transit > link.cap.cap_bytes() ? quality.bytes_in_transit - link.cap.cap_bytes() : 0;
+    if (!link.cap.active()) {
+        link.cap_latched_us = 0;
+        link.cap_highest_bytes = 0;
+    } else if (link.cap_latched_us == 0) {
+        link.cap_latched_us = now_us;
+    }
+    link.cap_highest_bytes = std::max(link.cap_highest_bytes, link.cap.cap_bytes());
+    link.stats.in_flight_over_cap_bytes = link.cap.active() && quality.bytes_in_transit > link.cap_highest_bytes ? quality.bytes_in_transit - link.cap_highest_bytes : 0;
     if (link.cap_latched_us != 0 && now_us - link.cap_latched_us >= kCapSettleUs)
         link.stats.in_flight_over_cap_peak_bytes = std::max(link.stats.in_flight_over_cap_peak_bytes, link.stats.in_flight_over_cap_bytes);
     link.stats.bandwidth_estimate = link.cap.bandwidth();

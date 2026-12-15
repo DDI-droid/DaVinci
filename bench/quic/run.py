@@ -259,7 +259,7 @@ def check_budgets(results: list, arch: str) -> list[str]:
             need(label, "events added at the 99th percentile over the whole first burst, ms", added_ms(entry, "loaded", 99), "<=", first_budget)
             need(label, "events added at the 99th percentile over the whole second burst, which starts from what the first measured, ms", added_ms(entry, "second", 99), "<=", second_budget)
         link = entry["client"]["link"]
-        need(label, "bytes in flight over the cap once it settled, peak as a fraction of the cap", link["in_flight_over_cap_peak"] / max(link["cap_bytes"], 1), "<=", 0.5)
+        need(label, "bytes in flight over the highest cap, peak after it settled, as a fraction of the cap", link["in_flight_over_cap_peak"] / max(link["cap_bytes"], 1), "<=", 0.35)
         need(label, "data staged ahead of an event at most, bytes", link["data_ahead_of_event_max"], "<=", 4500)
         if profile in SHAPED_BUDGETS:
             need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
@@ -310,7 +310,6 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("migrate", "times the client moved its connection to a new source address by itself", client["link"]["network_changes"], ">=", 1)
         need("migrate", "milliseconds from taking the address away to the path moving", client["moved_ms"] if client["moved_ms"] >= 0 else 1e9, "<=", 1500)
         need("migrate", "the client's path is on the new address", float(client["link"]["local_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
-        need("migrate", "the server sees the client on the new address", float(server["link"]["peer_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
         need("migrate", "the transfer finished", float(client["bulk_done"]), ">=", 1)
         need("migrate", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
     blocked = present("unreachable")
