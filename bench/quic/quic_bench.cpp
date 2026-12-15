@@ -496,8 +496,7 @@ int run_client(const Args& args) {
             previous = id;
         }
         std::printf("{\"role\":\"client\",\"scenario\":\"handshakes\",\"attempts\":%d,\"errored_first\":%d,\"never_up\":%d,\"p50_ms\":%.1f,\"p99_ms\":%.1f,\"max_ms\":%.1f,"
-                    "\"first_failure\":\"%s\",\"first_close\":\"%s\"}
-",
+                    "\"first_failure\":\"%s\",\"first_close\":\"%s\"}\n",
                     attempts, errored_first, never_up, quantile(times_us, 0.5) / 1000.0, quantile(times_us, 0.99) / 1000.0, quantile(times_us, 1.0) / 1000.0, first_failure.c_str(),
                     first_close.c_str());
         return 0;
@@ -529,8 +528,7 @@ int run_client(const Args& args) {
                     path_before.c_str(), moved_ms, int(stack.link_stats(kLink)->held_data_records == 0), (unsigned long long)(static_cast<std::uint64_t>(endpoint.downs) - first_downs),
                     double(bytes_before) / 1048576.0);
         print_stats("link", stack.link_stats(kLink));
-        std::printf("}
-");
+        std::printf("}\n");
         return 0;
     }
 

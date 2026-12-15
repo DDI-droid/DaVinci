@@ -701,8 +701,7 @@ TEST_CASE("quic fit: a source that reads slowly is counted and reported, and the
     REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, 60000));
     const auto stats = pair.client->link_stats(Pair::kLink);
     REQUIRE(stats.has_value());
-    std::printf("FIT slow_source [%s] slow_reads=%llu slowest_us=%llu
-", profile().tag.c_str(), static_cast<unsigned long long>(stats->slow_source_reads),
+    std::printf("FIT slow_source [%s] slow_reads=%llu slowest_us=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(stats->slow_source_reads),
                 static_cast<unsigned long long>(stats->slow_source_max_us));
     CHECK(stats->slow_source_reads > 20);
     CHECK(stats->slow_source_max_us >= 2500);
