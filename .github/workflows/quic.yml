@@ -1,7 +1,8 @@
 name: quic
 
 on:
-  push: {}
+  push:
+    branches-ignore: [pi/N1-measure]
   workflow_dispatch: {}
 
 jobs:

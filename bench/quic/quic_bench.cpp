@@ -170,9 +170,11 @@ QuicConfig make_config(const Args& args) {
     config.handshake_timeout_ms = static_cast<std::uint32_t>(args.number("handshake-ms", 4000));
     config.reconnect_min_ms = 50;
     config.reconnect_max_ms = 500;
-    config.congestion = args.get("cc", "bbr") == "cubic" ? CongestionControl::Cubic : CongestionControl::Bbr;
+    const std::string cc = args.get("cc", "bbr");
+    config.congestion = cc == "cubic" ? CongestionControl::Cubic : cc == "c4" ? CongestionControl::C4 : CongestionControl::Bbr;
     config.inflight_cap = args.get("cap", "on") != "off";
     config.inflight_cap_factor = args.number("cap-factor", config.inflight_cap_factor);
+    config.bypass_priority_limit = static_cast<std::uint8_t>(args.number("bypass", 0));
     config.events_dscp = static_cast<std::uint8_t>(args.number("events-dscp", 0));
     config.data_dscp = static_cast<std::uint8_t>(args.number("data-dscp", 0));
     config.gso = args.get("gso", "on") != "off";
@@ -229,12 +231,22 @@ public:
             }
             return;
         }
+        const std::uint64_t arrived = now_ns();
         if (bulk_first_ns == 0) {
-            bulk_first_ns = now_ns();
+            bulk_first_ns = arrived;
             cpu_first = cpu_seconds();
+            first_record = fragment.id;
+        }
+        if (fragment.id == first_record) {
+            first_record_bytes += size;
+            first_record_last_ns = arrived;
+            add_to_bin(first_bins, arrived - bulk_first_ns, size);
+        } else {
+            if (later_first_ns == 0) later_first_ns = arrived;
+            add_to_bin(later_bins, arrived - later_first_ns, size);
         }
         bulk_bytes += size;
-        bulk_last_ns = now_ns();
+        bulk_last_ns = arrived;
         if (verify) {
             const std::byte* bytes = fragment.payload->bytes().data();
             for (std::size_t i = 0; i < size; ++i)
@@ -252,6 +264,16 @@ public:
     }
 
     void aborted(TrafficKind, ChannelId, RecordId, AbortReason) override { ++aborts; }
+
+    // Bulk bytes received per 10 ms from a burst's first byte, for the first 15 s, so the ramp to the path's rate can be read off.
+    static constexpr std::uint64_t kBinNs = 10000000;
+    static constexpr std::size_t kBins = 1500;
+    static void add_to_bin(std::vector<std::uint32_t>& bins, std::uint64_t since_ns, std::size_t size) {
+        const std::size_t index = static_cast<std::size_t>(since_ns / kBinNs);
+        if (index >= kBins) return;
+        if (bins.size() <= index) bins.resize(index + 1, 0);
+        bins[index] += static_cast<std::uint32_t>(size);
+    }
 
     QuicStack& stack;
     bool verify;
@@ -278,7 +300,19 @@ public:
     double cpu_done = 0;
     std::uint64_t corrupt = 0;
     std::uint64_t aborts = 0;
+    RecordId first_record = 0;
+    std::uint64_t first_record_bytes = 0;
+    std::uint64_t first_record_last_ns = 0;
+    std::uint64_t later_first_ns = 0;
+    std::vector<std::uint32_t> first_bins;
+    std::vector<std::uint32_t> later_bins;
 };
+
+std::string bins_json(const std::vector<std::uint32_t>& bins) {
+    std::string text = "[";
+    for (std::size_t i = 0; i < bins.size(); ++i) text += (i ? "," : "") + std::to_string(bins[i]);
+    return text + "]";
+}
 
 void sleep_us(int microseconds) { std::this_thread::sleep_for(std::chrono::microseconds(microseconds)); }
 
@@ -347,11 +381,16 @@ int run_server(const Args& args) {
     const double stack_cpu_per_kib = endpoint.bulk_bytes ? double(server_totals.loop_cpu_ns) / 1000.0 / (double(endpoint.bulk_bytes) / 1024.0) : 0.0;
     std::vector<std::uint32_t> during;
     std::vector<std::uint32_t> steady;
-    const std::uint64_t steady_from = endpoint.bulk_first_ns + (bulk_end_ns - endpoint.bulk_first_ns) * 3 / 10;
-    for (std::size_t i = 0; i < endpoint.loaded_us.size() && bulk_end_ns > endpoint.bulk_first_ns; ++i) {
-        if (endpoint.loaded_sent_ns[i] > bulk_end_ns) continue;
+    std::vector<std::uint32_t> start;
+    // A first burst that never finished ends its windows where the client stopped sending its events.
+    const std::uint64_t loaded_until = endpoint.loaded_sent_ns.empty() ? 0 : *std::max_element(endpoint.loaded_sent_ns.begin(), endpoint.loaded_sent_ns.end());
+    const std::uint64_t window_end = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? bulk_end_ns : std::min(bulk_end_ns, std::max(loaded_until, endpoint.bulk_first_ns));
+    const std::uint64_t steady_from = endpoint.bulk_first_ns + (window_end - endpoint.bulk_first_ns) * 3 / 10;
+    for (std::size_t i = 0; i < endpoint.loaded_us.size() && window_end > endpoint.bulk_first_ns; ++i) {
+        if (endpoint.loaded_sent_ns[i] > window_end) continue;
         during.push_back(endpoint.loaded_us[i]);
         if (endpoint.loaded_sent_ns[i] >= steady_from) steady.push_back(endpoint.loaded_us[i]);
+        else start.push_back(endpoint.loaded_us[i]);
     }
     if (bulk_end_ns <= endpoint.bulk_first_ns) during = endpoint.loaded_us;
     std::printf("{\"role\":\"server\",\"bulk_cpu_us_per_kib\":%.2f,\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,\"corrupt\":%llu,\"aborts\":%llu,"
@@ -369,6 +408,12 @@ int run_server(const Args& args) {
                     return twice;
                 }(),
                 first_after_break_ns ? double(first_after_break_ns - break_ns) / 1e6 : -1.0, (unsigned long long)bytes_at_break, endpoint.ups, endpoint.downs);
+    const double first_record_s = endpoint.first_record_last_ns > endpoint.bulk_first_ns ? double(endpoint.first_record_last_ns - endpoint.bulk_first_ns) / 1e9 : 0;
+    std::printf("\"first_done\":%d,\"start_events\":%zu,\"start_p50_us\":%.0f,\"start_p99_us\":%.0f,\"first_record_bytes\":%llu,\"first_record_seconds\":%.3f,"
+                "\"first_record_mbit\":%.2f,\"first_bins_10ms\":%s,\"later_bins_10ms\":%s,",
+                int(endpoint.bulk_done_ns != 0), start.size(), quantile(start, 0.5), quantile(start, 0.99), (unsigned long long)endpoint.first_record_bytes, first_record_s,
+                first_record_s > 0 ? double(endpoint.first_record_bytes) * 8 / first_record_s / 1e6 : 0.0, bins_json(endpoint.first_bins).c_str(),
+                bins_json(endpoint.later_bins).c_str());
     print_stats("link", stats);
     std::printf("}\n");
     return 0;
@@ -633,6 +678,7 @@ int run_client(const Args& args) {
     std::vector<Record> bulk{bulk_record(1, bulk_bytes, pattern)};
     send_records(stack, bulk, endpoint);
     double worst_in_flight_ratio = 0;
+    bool first_done = false;
     std::uint64_t next_trace = now_ns();
     std::uint64_t next_look = now_ns();
     while (double(now_ns() - bulk_start) / 1e9 < cap_s) {
@@ -650,7 +696,10 @@ int run_client(const Args& args) {
         }
         if (stats) {
             if (stats->cap_active && stats->cap_bytes) worst_in_flight_ratio = std::max(worst_in_flight_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
-            if (stats->held_data_records == 0) break;
+            if (stats->held_data_records == 0) {
+                first_done = true;
+                break;
+            }
         }
     }
     const double cpu_used = cpu_seconds() - cpu_before;
@@ -686,6 +735,8 @@ int run_client(const Args& args) {
                 int(totals.gso), int(totals.gro), (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent, (unsigned long long)totals.gso_calls,
                 (unsigned long long)totals.send_would_block, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.wakeups,
                 (unsigned long long)totals.receive_calls, (unsigned long long)totals.datagrams_received);
+    std::printf("\"cc\":\"%s\",\"bypass\":%d,\"first_done\":%d,\"stack_cpu_ns\":%llu,\"downs\":%d,\"errors\":%d,", args.get("cc", "bbr").c_str(),
+                int(args.number("bypass", 0)), int(first_done), (unsigned long long)stack_cpu, endpoint.downs, endpoint.errors);
     print_stats("link", stack.link_stats(kLink));
     std::printf("}\n");
     return 0;

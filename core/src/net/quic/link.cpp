@@ -96,6 +96,7 @@ QuicStack::Impl::Link* QuicStack::Impl::bind_inbound(picoquic_cnx_t* cnx) {
     link->peer_verified = false;
     link->phase = Phase::Dialing;
     picoquic_set_callback(cnx, &Impl::on_event, &link->binding);
+    if (config.bypass_priority_limit) picoquic_set_priority_limit_for_bypass(cnx, config.bypass_priority_limit);
     return link;
 }
 
@@ -292,6 +293,7 @@ void QuicStack::Impl::start_dial(Link& link, std::uint64_t now_us) {
         return;
     }
     picoquic_set_callback(cnx, &Impl::on_event, &link.binding);
+    if (config.bypass_priority_limit) picoquic_set_priority_limit_for_bypass(cnx, config.bypass_priority_limit);
     if (!link.pin.empty()) verifier->expect(cnx, link.pin);
     link.cnx = cnx;
     link.phase = Phase::Dialing;

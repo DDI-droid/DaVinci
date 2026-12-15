@@ -14,7 +14,7 @@
 
 namespace dv::net {
 
-enum class CongestionControl : std::uint8_t { Bbr, Cubic };
+enum class CongestionControl : std::uint8_t { Bbr, Cubic, C4 };
 
 // The SHA-256 of a peer's public key as lowercase hex, which is what an endpoint's "#" pin carries.
 std::string key_fingerprint(std::span<const std::byte> key);
@@ -52,6 +52,7 @@ struct QuicConfig {
     CongestionControl congestion = CongestionControl::Bbr;
     bool inflight_cap = true; // Data in flight stays near the bandwidth-delay product, so events do not queue behind it.
     double inflight_cap_factor = 1.25; // The cap as a multiple of that product, at least 1 and at most 4 (R11c's 1.25; user decision 2026-12-15).
+    std::uint8_t bypass_priority_limit = 0; // Streams of a priority under this skip picoquic's congestion window and pacer (its experimental bypass); zero is off.
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;
