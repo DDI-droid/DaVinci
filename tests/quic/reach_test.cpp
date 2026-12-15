@@ -522,7 +522,7 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
     };
     const auto seen = pair.client->link_stats(Pair::kLink);
     INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_from=" << seen->last_probe_local << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations << " switches="
-                         << seen->path_switches << " deleted=" << seen->paths_deleted << " socket_trace:" << socket_trace << " sockets_closed=" << pair.client->totals().sockets_closed << " reaped_at_age_us=" << pair.client->totals().last_reaped_age_us << " client " << describe(*pair.client, seen->peer_path) << " server "
+                         << seen->path_switches << " deleted=" << seen->paths_deleted << " socket_trace:" << socket_trace << " sockets_closed=" << pair.client->totals().sockets_closed << " reaped_at_age_us=" << pair.client->totals().last_reaped_age_us << " reaped_sent=" << pair.client->totals().last_reaped_sent << " reaped_received=" << pair.client->totals().last_reaped_received << " client " << describe(*pair.client, seen->peer_path) << " server "
                          << describe(*pair.server, path_the_server_sees()));
     moved = moved || pair.wait(moved_to, 8800);
     REQUIRE(moved);

@@ -384,6 +384,8 @@ void QuicStack::Impl::reap_path_sockets(std::uint64_t now_us) {
             continue;
         }
         counters.last_reaped_age_us = now_us > it->created_us ? now_us - it->created_us : 0;
+        counters.last_reaped_sent = it->socket->counters().segments_sent;
+        counters.last_reaped_received = it->socket->counters().datagrams_received;
         const quic::UdpSocket* gone = it->socket;
         it = path_sockets.erase(it);
         sockets.erase(std::remove_if(sockets.begin(), sockets.end(), [gone](const std::unique_ptr<quic::UdpSocket>& s) { return s.get() == gone; }), sockets.end());
