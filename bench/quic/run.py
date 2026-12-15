@@ -291,14 +291,17 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("resume", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
         need("resume", "milliseconds from the forced break to a quarter MiB of bulk again, at 50 ms", server["resume_ms"], "<=", 600)
         need("resume", "resumes the sender applied", resume["server"]["link"]["resumes_applied"], ">=", 1)
-    shakes = present("handshakes")
-    if shakes is not None:
+    for profile_name, p99_limit in (("rtt10_loss1", 1500), ("rtt50_loss1", 2500)):
+        label = f"handshakes_{profile_name}"
+        shakes = present(label)
+        if shakes is None:
+            continue
         client = shakes["client"]
-        need("handshakes", "connections of 300 that never came up under 1% loss", client["never_up"], "<=", 0)
-        need("handshakes", "connections of 300 whose first attempt failed under 1% loss", client["errored_first"], "<=", 0)
-        need("handshakes", "99th percentile milliseconds to a connection", client["p99_ms"], "<=", 1500)
+        need(label, "connections that never came up under 1% loss", client["never_up"], "<=", 0)
+        need(label, "connections whose first attempt failed under 1% loss", client["errored_first"], "<=", 0)
+        need(label, "99th percentile milliseconds to a connection", client["p99_ms"], "<=", p99_limit)
         if client["errored_first"] or client["never_up"]:
-            print("handshakes: first failure: " + client.get("first_failure", "") + " | " + client.get("first_close", "") + " | " + client.get("never_up_detail", ""), flush=True)
+            print(label + ": first failure: " + client.get("first_failure", "") + " | " + client.get("first_close", "") + " | " + client.get("never_up_detail", ""), flush=True)
     moved = present("migrate")
     if moved is not None:
         client, server = moved["client"], moved["server"]
@@ -363,9 +366,10 @@ def main() -> int:
             server, client = run_pair(args.binary, certs, ["--verify", "on", "--break-at", "0.4", "--total-bytes", str(192 * 1024 * 1024)],
                                       ["--scenario", "resume", "--bulk-mib", "192", "--cap-s", "90"], 150, out, "resume")
             record(results, "resume", server, client)
-            setup(PROFILES["rtt10_loss1"], False, out)
-            server, client = run_pair(args.binary, certs, [], ["--scenario", "handshakes", "--attempts", "300", "--handshake-ms", "4000"], 300, out, "handshakes")
-            record(results, "handshakes", server, client, PROFILES["rtt10_loss1"])
+            for profile_name, attempts in (("rtt10_loss1", 600), ("rtt50_loss1", 300)):
+                setup(PROFILES[profile_name], False, out)
+                server, client = run_pair(args.binary, certs, [], ["--scenario", "handshakes", "--attempts", str(attempts), "--handshake-ms", "4000"], 600, out, f"handshakes_{profile_name}")
+                record(results, f"handshakes_{profile_name}", server, client, PROFILES[profile_name])
             setup(PROFILES["shaped50_rtt10"], False, out)
             sh(ns(NS_CLIENT) + ["ip", "addr", "add", f"{IP_CLIENT_SECOND}/24", "dev", IF_CLIENT])
             sh(ns(NS_CLIENT) + ["sysctl", "-w", "net.ipv4.conf.all.promote_secondaries=1", f"net.ipv4.conf.{IF_CLIENT}.promote_secondaries=1"])

@@ -16,7 +16,7 @@ public:
         std::uint64_t ack_slack_us = 3000; // Time the acknowledgements take to come back beyond the round trip, which a short path would otherwise starve on.
         std::uint64_t floor_bytes = 32 * 1024;
         std::uint64_t sample_gap_us = 5000;
-        std::uint64_t window_floor_us = 100000; // Shorter windows jump when feedback arrives in bursts.
+        std::uint64_t window_floor_us = 300000; // Shorter windows jump when feedback arrives in bursts, and the highest of many such samples reads the rate several percent too high.
         std::uint64_t settle_floor_us = 1000000;
         std::uint64_t idle_reset_us = 2000000; // A link that carried no data this long starts its next burst again.
         std::uint64_t memory_us = 60000000; // How long what a link last measured seeds its next burst.

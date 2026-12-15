@@ -18,6 +18,7 @@ namespace {
 constexpr std::size_t kMinConnectionTable = 256; // Above the 128 half-open connections after which the transport demands a retry token, so spoofed Initials cannot fill it.
 constexpr std::uint64_t kNetworkSettleUs = 150000; // A change in addresses or routes is acted on after it has been quiet this long.
 constexpr std::uint64_t kPublishEveryUs = 2000; // The counters are published when the loop is about to sleep for long, or at most this often.
+constexpr std::int64_t kStalledWaitUs = 1000; // While a send waits for room, the loop sleeps at least this long, so a full socket buffer is waited out and not spun on.
 constexpr std::uint64_t kSendSliceUs = 200; // Sending stops after this long so what the peer sent is read between slices.
 
 std::once_flag algorithms_registered;
@@ -267,6 +268,7 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
         ++counters.loop_iterations;
     }
     if (more) delay = 0;
+    if (stalled.active && delay < kStalledWaitUs) delay = kStalledWaitUs;
     if (delay > static_cast<std::int64_t>(kPublishEveryUs) || (delay > 0 && picoquic_current_time() >= last_publish_us + kPublishEveryUs)) {
         publish_counters();
         last_publish_us = picoquic_current_time();

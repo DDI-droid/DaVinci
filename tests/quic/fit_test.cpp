@@ -758,6 +758,7 @@ TEST_CASE("quic fit: a send buffer that fills stalls the sender until the device
     std::printf("FIT stalled_send [%s] send_would_block=%llu corrupt=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(totals.send_would_block),
                 static_cast<unsigned long long>(pair.server_side->sink.corrupt));
     CHECK(totals.send_would_block > 0);
+    CHECK(totals.send_would_block < 60000);
     CHECK(pair.server_side->sink.corrupt == 0);
 }
 

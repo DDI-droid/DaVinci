@@ -127,6 +127,7 @@ struct QuicLinkStats {
     std::string local_path; // The connection's current local and peer addresses.
     std::string peer_path;
     std::string last_failure; // Why the last connection attempt or connection failed, in words.
+    std::string state; // Where the link's connection stands, in words.
     std::string last_close; // The close codes of the last connection that ended, as the transport reported them.
 };
 

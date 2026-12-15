@@ -393,6 +393,13 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     copy.held_records = found->second->sender->records();
     copy.held_data_records = found->second->sender->records(kDataLane);
     copy.inbound_bytes = held_bytes(*found->second);
+    {
+        const Link& link = *found->second;
+        copy.state = "phase=" + std::to_string(static_cast<int>(link.phase)) + " connection=" + (link.cnx != nullptr ? "yes" : "no") + " ready=" + (link.connection_ready ? "yes" : "no") +
+                     " verified=" + (link.peer_verified ? "yes" : "no") + " session=" + (link.session_confirmed ? "yes" : "no") + " needs_start=" + (link.needs_start ? "yes" : "no") +
+                     " control_stream=" + (link.control_stream != kNoStream ? "open" : "none") + " epoch_adopted=" + (link.epoch_adopted ? "yes" : "no") +
+                     " gate=" + (link.gate_open ? "open" : "shut") + " closing=" + (link.closing ? "yes" : "no");
+    }
     copy.tx_streams_open = found->second->tx_streams.size();
     copy.rx_streams_open = found->second->rx_streams.size();
     return copy;

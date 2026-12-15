@@ -494,9 +494,11 @@ int run_client(const Args& args) {
             if (errored) ++errored_first;
             if (!up && never_up_detail.empty()) {
                 const auto stats = stack.link_stats(id);
-                char text[480];
-                std::snprintf(text, sizeof(text), "attempt=%d open=%d close=%d exists=%d connections=%llu last_failure=%s last_close=%s", i, int(open_result), int(close_result), int(stats.has_value()),
-                              static_cast<unsigned long long>(stats ? stats->connections : 0), stats ? stats->last_failure.c_str() : "", stats ? stats->last_close.c_str() : "");
+                char text[900];
+                std::snprintf(text, sizeof(text), "attempt=%d open=%d close=%d exists=%d connections=%llu packets_sent=%llu packets_received=%llu last_failure=%s last_close=%s state=[%s]", i,
+                              int(open_result), int(close_result), int(stats.has_value()), static_cast<unsigned long long>(stats ? stats->connections : 0),
+                              static_cast<unsigned long long>(stats ? stats->packets_sent : 0), static_cast<unsigned long long>(stats ? stats->packets_received : 0),
+                              stats ? stats->last_failure.c_str() : "", stats ? stats->last_close.c_str() : "", stats ? stats->state.c_str() : "");
                 never_up_detail = text;
             }
             if (!up) ++never_up;
