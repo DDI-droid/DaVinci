@@ -6,7 +6,7 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: quic-controllers-${{ github.ref }}
+  group: quic-controllers-tbf-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -28,11 +28,11 @@ jobs:
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
       - name: One round of every controller on one path
         shell: bash
-        run: python3 bench/quic/run.py --set controllers --path shaped50_rtt50 --repeats 1 --bulk-mib 64 --binary "$PWD/build/bench/quic_bench" --output smoke-out --arch x64 --reference "$PWD/build/bench/rt_picoquic_select" | tee smoke-out.txt
+        run: python3 bench/quic/run.py --set controllers --path shaped50_rtt50 --repeats 1 --bulk-mib 64 --bottleneck tbf --binary "$PWD/build/bench/quic_bench" --output smoke-out --arch x64 --reference "$PWD/build/bench/rt_picoquic_select" | tee smoke-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: controllers-smoke
+          name: controllers-tbf-smoke
           path: |
             smoke-out/
             smoke-out.txt
@@ -64,11 +64,11 @@ jobs:
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
       - name: Every controller and raw picoquic, five rounds, between two network namespaces
         shell: bash
-        run: python3 bench/quic/run.py --set controllers --path ${{ matrix.path }} --repeats 5 --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} --reference "$PWD/build/bench/rt_picoquic_select" | tee bench-out.txt
+        run: python3 bench/quic/run.py --set controllers --path ${{ matrix.path }} --repeats 5 --bottleneck tbf --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} --reference "$PWD/build/bench/rt_picoquic_select" | tee bench-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: controllers-${{ matrix.arch }}-${{ matrix.path }}
+          name: controllers-tbf-${{ matrix.arch }}-${{ matrix.path }}
           path: |
             bench-out/
             bench-out.txt

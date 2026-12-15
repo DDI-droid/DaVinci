@@ -20,6 +20,11 @@ IP_CLIENT_SECOND = "10.77.0.3"
 PORT = 4466
 UNSHAPED_QUEUE = 250000
 SHAPED_QUEUE = 1000
+# netem counts a UDP GSO train as one packet, so its 1000-packet limit holds up to 1000 trains; "tbf" delays in netem and shapes in a token bucket that splits trains
+# and holds at most 1000 full-size frames in bytes, about 240 ms at 50 Mbit/s, whatever train sizes the sender uses.
+BOTTLENECK = {"kind": "netem"}
+TBF_LIMIT_BYTES = 1000 * 1514
+TBF_BURST_BYTES = 2 * 1514
 
 PROFILES = {
     "plain": {"rtt": 0, "jitter": 0, "loss": 0.0, "rate": None},
@@ -76,6 +81,10 @@ def shape(name: str, iface: str, profile: dict, honour_dscp: bool, log: list[str
         for parent, handle in (("1:10", "10:"), ("1:20", "20:")):
             run(["tc", "qdisc", "add", "dev", iface, "parent", parent, "handle", handle, "netem", "limit", str(limit)] + delay_args(profile))
         run(["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "ip", "prio", "1", "u32", "match", "ip", "dsfield", "0xb8", "0xfc", "flowid", "1:10"])
+    elif profile["rate"] and BOTTLENECK["kind"] == "tbf":
+        run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "netem", "limit", str(UNSHAPED_QUEUE)] + delay_args(profile))
+        run(["tc", "qdisc", "add", "dev", iface, "parent", "1:1", "handle", "10:", "tbf", "rate", f"{profile['rate']}kbit", "burst", str(TBF_BURST_BYTES),
+             "limit", str(TBF_LIMIT_BYTES)])
     elif profile["rtt"] or profile["rate"]:
         netem = ["tc", "qdisc", "add", "dev", iface, "root", "netem", "limit", str(limit)] + delay_args(profile)
         if profile["rate"]:
@@ -112,7 +121,8 @@ QUEUE: list[int] = []
 
 def sample_queue(stop: threading.Event) -> None:
     while not stop.is_set():
-        QUEUE.append(sum(int(value) for value in re.findall(r"backlog (\d+)b", backlog_samples())))
+        values = [int(value) for value in re.findall(r"backlog (\d+)b", backlog_samples())]
+        QUEUE.append(max(values, default=0) if BOTTLENECK["kind"] == "tbf" else sum(values))  # netem's backlog already counts its token-bucket child's
         stop.wait(0.2)
 
 
@@ -515,9 +525,10 @@ def run_controllers(args, certs: dict, out: pathlib.Path) -> list[dict]:
                 summary = summarize(path, name, repeat, server, client)
             summary["arch"] = args.arch
             summary["cpu_model"] = model
+            summary["bottleneck"] = args.bottleneck
             summaries.append(summary)
             print("SUMMARY " + json.dumps(summary), flush=True)
-    (out / f"summary-{args.arch}-{path}.json").write_text(json.dumps(summaries, indent=1), encoding="utf-8")
+    (out / f"summary-{args.arch}-{path}-{args.bottleneck}.json").write_text(json.dumps(summaries, indent=1), encoding="utf-8")
     return summaries
 
 
@@ -529,6 +540,7 @@ def main() -> int:
     parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke", "profile", "controllers"))
     parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(PROFILES), help="the one path the controllers set runs on")
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--bottleneck", default="netem", choices=("netem", "tbf"), help="how a shaped path queues: netem's own rate, or a token bucket that holds frames in bytes")
     parser.add_argument("--bulk-mib", type=int, default=256)
     parser.add_argument("--second-mib", type=int, default=32)
     parser.add_argument("--perf", default="perf")
@@ -547,6 +559,7 @@ def main() -> int:
                   ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
         event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
+    BOTTLENECK["kind"] = args.bottleneck
     if args.set == "controllers":
         try:
             run_controllers(args, certs, out)
