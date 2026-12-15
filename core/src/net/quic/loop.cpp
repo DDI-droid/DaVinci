@@ -381,13 +381,19 @@ void QuicStack::Impl::incoming(const quic::UdpDatagram& datagram) {
         return;
     }
     picoquic_cnx_t* first = no_connection();
-    picoquic_incoming_packet_ex(quic, datagram.data, datagram.size, const_cast<sockaddr*>(reinterpret_cast<const sockaddr*>(&datagram.peer)),
-                                const_cast<sockaddr*>(reinterpret_cast<const sockaddr*>(&datagram.local)), 0, 0, &first, picoquic_current_time());
+    const int result = picoquic_incoming_packet_ex(quic, datagram.data, datagram.size, const_cast<sockaddr*>(reinterpret_cast<const sockaddr*>(&datagram.peer)),
+                                                   const_cast<sockaddr*>(reinterpret_cast<const sockaddr*>(&datagram.local)), 0, 0, &first, picoquic_current_time());
     if (first != nullptr) {
         auto* binding = static_cast<Binding*>(picoquic_get_callback_context(first));
         if (binding != nullptr && binding->link != nullptr) {
             Lock lock(mutex);
-            ++binding->link->stats.packets_received;
+            Link& link = *binding->link;
+            ++link.stats.packets_received;
+            link.furthest_state = std::max(link.furthest_state, static_cast<int>(picoquic_get_cnx_state(first)));
+            if (result != 0) {
+                ++link.incoming_errors;
+                link.last_incoming_error = result;
+            }
         }
     }
 }

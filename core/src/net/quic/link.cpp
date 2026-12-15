@@ -171,6 +171,19 @@ void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
         link.stats.last_failure = link.undecided                                   ? "a key hook had not answered yet; dialing again for its answer"
                                   : link.ended_error == LinkError::KeyProofFailed ? "the handshake was refused: the peer's key is not accepted"
                                                                                   : "no answer from the peer within the handshake time";
+        picoquic_path_quality_t path{};
+        picoquic_get_path_quality(cnx, 0, &path);
+        char handshake[512];
+        std::snprintf(handshake, sizeof(handshake),
+                      "; before the session: state=%d after_ms=%llu path_sent=%llu lost=%llu timer_losses=%llu bytes_sent=%llu bytes_received=%llu rtt_us=%llu; "
+                      "the link's datagrams sent=%llu received=%llu furthest_state=%d incoming_errors=%d last_incoming_error=0x%x; keys the key thread had not answered "
+                      "within its wait, stack-wide=%llu",
+                      int(picoquic_get_cnx_state(cnx)), static_cast<unsigned long long>((picoquic_current_time() - picoquic_get_cnx_start_time(cnx)) / 1000),
+                      static_cast<unsigned long long>(path.sent), static_cast<unsigned long long>(path.lost), static_cast<unsigned long long>(path.timer_losses),
+                      static_cast<unsigned long long>(path.bytes_sent), static_cast<unsigned long long>(path.bytes_received), static_cast<unsigned long long>(path.rtt),
+                      static_cast<unsigned long long>(link.stats.packets_sent), static_cast<unsigned long long>(link.stats.packets_received), link.furthest_state,
+                      link.incoming_errors, static_cast<unsigned>(link.last_incoming_error), static_cast<unsigned long long>(verifier->undecided()));
+        link.stats.last_close += handshake;
     }
 }
 

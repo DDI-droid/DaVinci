@@ -191,6 +191,9 @@ struct QuicStack::Impl {
         bool failure_reported = false;
         bool handshake_rejected = false;
         bool undecided = false; // The last handshake ended because a key hook had not answered yet.
+        int furthest_state = 0; // Diagnosis: the furthest transport state the link's connections reached after a received datagram.
+        int incoming_errors = 0; // Diagnosis: received datagrams of this link the transport returned an error for, and the last error.
+        int last_incoming_error = 0;
         LinkError ended_error = LinkError::Unreachable;
         std::vector<std::byte> peer_key;
         std::string migrate_request;

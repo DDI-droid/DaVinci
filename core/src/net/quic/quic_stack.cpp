@@ -471,6 +471,7 @@ void QuicStack::Impl::publish_counters() {
         fresh.gso = fresh.gso || socket->gso();
         fresh.gro = fresh.gro || socket->gro();
     }
+    fresh.keys_undecided = verifier != nullptr ? verifier->undecided() : 0;
     if (verifier != nullptr && verifier->slow_hooks() != 0)
         add_warning("the peer key hook took over five milliseconds, which holds up every handshake and the whole loop; it must answer from memory");
     socket_snapshot.clear();

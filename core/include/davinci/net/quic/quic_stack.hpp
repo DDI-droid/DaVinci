@@ -152,6 +152,7 @@ struct QuicTotals {
     std::uint64_t sockets_closed = 0; // Sockets made for a new path and closed again when no path used them.
     std::uint64_t socket_errors = 0; // Reports taken from the sockets' error queues.
     std::uint64_t socket_receive_buffer = 0; // Bytes the kernel granted.
+    std::uint64_t keys_undecided = 0; // Peer keys refused for now because the key thread had not answered within its wait.
     bool gso = false;
     bool gro = false;
 };

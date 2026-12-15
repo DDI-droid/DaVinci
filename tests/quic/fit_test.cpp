@@ -628,6 +628,14 @@ TEST_CASE("quic fit: a slow reader on six channels is held back and the connecti
                 client_link->last_violation.c_str(), pair.client->warning().c_str(), pair.server_side->errors, int(pair.server_side->last_error),
                 pair.server_side->ups_before_error, static_cast<unsigned long long>(server_link->connections), server_link->last_close.c_str(),
                 server_link->last_violation.c_str(), pair.server->warning().c_str());
+    const QuicTotals client_totals = pair.client->totals();
+    const QuicTotals server_totals = pair.server->totals();
+    std::printf("FIT slow_reader_totals [%s] client segments_sent=%llu datagrams_received=%llu socket_errors=%llu keys_undecided=%llu | server segments_sent=%llu "
+                "datagrams_received=%llu socket_errors=%llu keys_undecided=%llu\n",
+                profile().tag.c_str(), static_cast<unsigned long long>(client_totals.segments_sent), static_cast<unsigned long long>(client_totals.datagrams_received),
+                static_cast<unsigned long long>(client_totals.socket_errors), static_cast<unsigned long long>(client_totals.keys_undecided),
+                static_cast<unsigned long long>(server_totals.segments_sent), static_cast<unsigned long long>(server_totals.datagrams_received),
+                static_cast<unsigned long long>(server_totals.socket_errors), static_cast<unsigned long long>(server_totals.keys_undecided));
     CHECK(pair.server_side->errors == 0);
     CHECK(pair.client_side->errors == 0);
     CHECK(client_link->connections == 1);
