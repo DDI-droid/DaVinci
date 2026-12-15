@@ -501,7 +501,17 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
 
     REQUIRE(pair.client->migrate(Pair::kLink, "127.0.0.2"));
     const auto moved_to = [&] { return starts_with(local_path(), "127.0.0.2:") && starts_with(path_the_server_sees(), "127.0.0.2:"); };
-    bool moved = pair.wait(moved_to, 1200);
+    std::string socket_trace;
+    std::size_t last_count = 0;
+    const std::uint64_t asked_ns = now_ns();
+    bool moved = pair.wait(
+        [&] {
+            const std::size_t count = pair.client->socket_stats().size();
+            if (count != last_count) socket_trace += " " + std::to_string((now_ns() - asked_ns) / 1000000) + "ms:" + std::to_string(count) + "sockets";
+            last_count = count;
+            return moved_to();
+        },
+        1200);
     const auto describe = [&](QuicStack& stack, const std::string& peer_view) {
         std::string sockets;
         for (const QuicSocketStats& stats : stack.socket_stats())
@@ -510,8 +520,8 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
         return "sees " + peer_view + " sockets:" + sockets;
     };
     const auto seen = pair.client->link_stats(Pair::kLink);
-    INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations << " switches="
-                         << seen->path_switches << " deleted=" << seen->paths_deleted << " client " << describe(*pair.client, seen->peer_path) << " server "
+    INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_from=" << seen->last_probe_local << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations << " switches="
+                         << seen->path_switches << " deleted=" << seen->paths_deleted << " socket_trace:" << socket_trace << " client " << describe(*pair.client, seen->peer_path) << " server "
                          << describe(*pair.server, path_the_server_sees()));
     moved = moved || pair.wait(moved_to, 8800);
     REQUIRE(moved);
@@ -749,6 +759,11 @@ TEST_CASE("quic reach: eight links on one stack carry bulk on each, and events s
     CHECK(done);
     CHECK(hub.ports.size() == static_cast<std::size_t>(kPeers));
     CHECK(fewest_events >= 20);
-    CHECK(worst_p99 < 50000);
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    constexpr double kSlowdown = 10; // Under a sanitizer every step takes several times as long.
+#else
+    constexpr double kSlowdown = 1;
+#endif
+    CHECK(worst_p99 < 50000 * kSlowdown);
     for (const auto& entry : hub.ports) CHECK(entry.second->sink.corrupt == 0);
 }

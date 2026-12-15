@@ -465,12 +465,13 @@ int run_client(const Args& args) {
         int never_up = 0;
         std::string first_failure;
         std::string first_close;
+        std::string never_up_detail;
         LinkId previous = kLink;
         for (int i = 0; i < attempts && !g_stop.load(); ++i) {
             const LinkId id = 100 + static_cast<LinkId>(i);
-            stack.apply(LinkIntent{LinkIntentKind::Close, previous, {}});
+            const IntentResult close_result = stack.apply(LinkIntent{LinkIntentKind::Close, previous, {}});
             const std::uint64_t begun = now_ns();
-            stack.apply(LinkIntent{LinkIntentKind::Open, id, std::span<const std::byte>(bytes)});
+            const IntentResult open_result = stack.apply(LinkIntent{LinkIntentKind::Open, id, std::span<const std::byte>(bytes)});
             bool up = false;
             bool errored = false;
             while (!up && double(now_ns() - begun) / 1e9 < attempt_s) {
@@ -491,14 +492,21 @@ int run_client(const Args& args) {
                 if (!up) sleep_us(300);
             }
             if (errored) ++errored_first;
+            if (!up && never_up_detail.empty()) {
+                const auto stats = stack.link_stats(id);
+                char text[480];
+                std::snprintf(text, sizeof(text), "attempt=%d open=%d close=%d exists=%d connections=%llu last_failure=%s last_close=%s", i, int(open_result), int(close_result), int(stats.has_value()),
+                              static_cast<unsigned long long>(stats ? stats->connections : 0), stats ? stats->last_failure.c_str() : "", stats ? stats->last_close.c_str() : "");
+                never_up_detail = text;
+            }
             if (!up) ++never_up;
             else times_us.push_back(static_cast<std::uint32_t>((now_ns() - begun) / 1000));
             previous = id;
         }
         std::printf("{\"role\":\"client\",\"scenario\":\"handshakes\",\"attempts\":%d,\"errored_first\":%d,\"never_up\":%d,\"p50_ms\":%.1f,\"p99_ms\":%.1f,\"max_ms\":%.1f,"
-                    "\"first_failure\":\"%s\",\"first_close\":\"%s\"}\n",
+                    "\"first_failure\":\"%s\",\"first_close\":\"%s\",\"never_up_detail\":\"%s\"}\n",
                     attempts, errored_first, never_up, quantile(times_us, 0.5) / 1000.0, quantile(times_us, 0.99) / 1000.0, quantile(times_us, 1.0) / 1000.0, first_failure.c_str(),
-                    first_close.c_str());
+                    first_close.c_str(), never_up_detail.c_str());
         return 0;
     }
 

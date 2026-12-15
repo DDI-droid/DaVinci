@@ -14,6 +14,7 @@ namespace {
 
 constexpr char kServerName[] = "davinci";
 constexpr std::uint64_t kRetireGraceUs = 3000000;
+constexpr std::uint64_t kTrackPathEveryUs = 20000; // The connection's addresses are looked at this often, not at every pass of the loop.
 constexpr std::uint64_t kPathSocketGraceUs = 3000000; // A socket made for a new path is kept this long before it can be closed as unused.
 
 LinkId inbound_link_id(const std::vector<std::byte>& key) {
@@ -306,9 +307,13 @@ bool QuicStack::Impl::probe_from(Link& link, const sockaddr_storage& source, std
     picoquic_get_peer_addr(link.cnx, &peer);
     if (peer == nullptr || peer->sa_family != source.ss_family) return false;
     quic::UdpSocket* socket = socket_for_source(source);
-    if (socket == nullptr) return false;
+    if (socket == nullptr) {
+        link.stats.last_probe_result = -1;
+        return false;
+    }
     sockaddr_storage local = source;
     quic::set_port(local, socket->port());
+    link.stats.last_probe_local = quic::format_address(local);
     const int result = picoquic_probe_new_path(link.cnx, peer, reinterpret_cast<const sockaddr*>(&local), now_us);
     link.stats.last_probe_result = result;
     if (result != 0) return false;
@@ -405,7 +410,10 @@ void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
     if (link.closing) return;
     if (!link.migrate_request.empty() && link.connection_ready) do_migrate(link, now_us);
     if (network_changed) follow_network(link, now_us);
-    if (link.connection_ready) track_path(link);
+    if (link.connection_ready && now_us >= link.track_at_us) {
+        link.track_at_us = now_us + kTrackPathEveryUs;
+        track_path(link);
+    }
     if (link.needs_start) start_session(link);
     if (link.control_stream != kNoStream) {
         send_control(link);

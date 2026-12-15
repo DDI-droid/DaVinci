@@ -41,7 +41,7 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     if (config.inflight_cap) {
         const std::uint64_t base_rtt = quality.rtt_min > 5000000 ? 0 : quality.rtt_min;
         const std::uint64_t delivered = quality.bytes_sent > quality.bytes_in_transit ? quality.bytes_sent - quality.bytes_in_transit : 0;
-        link.cap.update(now_us, delivered, base_rtt, link.sender->records(kDataLane) > 0, quality.rtt_sample != 0 ? quality.rtt_sample : quality.rtt, quality.bytes_in_transit);
+        link.cap.update(now_us, delivered, base_rtt, link.sender->records(kDataLane) > 0, quality.rtt, quality.bytes_in_transit, quality.rtt_sample);
     }
     link.stats.rtt_us = quality.rtt;
     link.stats.rtt_min_us = quality.rtt_min;

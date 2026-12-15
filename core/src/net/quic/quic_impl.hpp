@@ -202,6 +202,7 @@ struct QuicStack::Impl {
         std::size_t packet_capacity = 1100;
         std::uint64_t reassess_at_us = 0;
         std::uint64_t cap_latched_us = 0;
+        std::uint64_t track_at_us = 0;
         std::uint64_t recheck_us = 0; // When to look again at data held back by bytes picoquic has not taken, if nothing else wakes the loop first.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;
         std::uint64_t watch_swept_us = 0;
@@ -407,6 +408,7 @@ struct QuicStack::Impl {
     };
     std::vector<PathSocket> path_sockets; // Sockets made for a connection's new path, closed when no path uses them.
     std::uint64_t reaped_at_us = 0;
+    std::uint64_t last_publish_us = 0;
     std::string failure;
 };
 

@@ -211,14 +211,16 @@ def switch_watcher(signals: pathlib.Path):
 
 # Events at the last seven tenths of the bulk, added over the same link idle: milliseconds at the median and the 99th percentile, and the bulk's least rate in Mbit/s; the unshaped runs are bound by the receiver's CPU, so their limits are wide.
 UNSHAPED_BUDGETS = {
-    "rtt10_loss0": (40, 70, 1500), "rtt10_loss1": (40, 70, 1000),
-    "rtt50_loss0": (40, 120, 800), "rtt50_loss1": (40, 120, 350),
-    "rtt150_loss0": (40, 150, 450), "rtt150_loss1": (80, 450, 300),
+    "rtt10_loss0": (15, 40, 2000), "rtt10_loss1": (10, 60, 1500),
+    "rtt50_loss0": (10, 70, 1400), "rtt50_loss1": (10, 200, 450),
+    "rtt150_loss0": (10, 60, 650), "rtt150_loss1": (15, 500, 400),
 }
-SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (12, 25, 40), "shaped50_rtt150": (35, 80, 40)}
+# Under loss the 99th percentile is the absolute delay of events in the steady state, in milliseconds, since the idle link's own 99th percentile is a retransmission tail and says nothing to subtract.
+LOSS_ROWS = {"rtt10_loss1", "rtt50_loss1", "rtt150_loss1"}
+SHAPED_BUDGETS = {"shaped50_rtt10": (5, 20, 40), "shaped50_rtt50": (12, 30, 40), "shaped50_rtt150": (25, 80, 40)}
 # Events added at the 99th percentile over a whole burst, from its first byte: the first burst of a link, then the second after a pause, in milliseconds.
-WHOLE_RUN_BUDGETS = {"shaped50_rtt10": (60, 25), "shaped50_rtt50": (110, 40), "shaped50_rtt150": (200, 80)}
-CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 4.0, "arm64": 4.0}, "shaped": {"x64": 25.0, "arm64": 20.0}}
+WHOLE_RUN_BUDGETS = {"shaped50_rtt10": (12, 10), "shaped50_rtt50": (50, 50), "shaped50_rtt150": (90, 85)}
+CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 2.5, "arm64": 2.5}, "shaped": {"x64": 17.0, "arm64": 17.0}}
 
 
 def check_budgets(results: list, arch: str) -> list[str]:
@@ -246,7 +248,10 @@ def check_budgets(results: list, arch: str) -> list[str]:
             problems.append(f"{label}: the client did not connect, error {entry['client'].get('error')}")
             continue
         need(label, "events added at the median in the steady state, ms", added_ms(entry, "steady", 50), "<=", p50)
-        need(label, "events added at the 99th percentile in the steady state, ms", added_ms(entry, "steady", 99), "<=", p99)
+        if profile in LOSS_ROWS:
+            need(label, "events' delay at the 99th percentile in the steady state, ms", entry["server"]["steady_p99_us"] / 1000.0, "<=", p99)
+        else:
+            need(label, "events added at the 99th percentile in the steady state, ms", added_ms(entry, "steady", 99), "<=", p99)
         need(label, "bulk rate, Mbit/s", entry["server"]["bulk_mbit"], ">=", mbit)
         need(label, "connections that failed before the first one held", entry["client"]["connect_errors"], "<=", 0)
         if profile in WHOLE_RUN_BUDGETS:
@@ -258,13 +263,16 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need(label, "data staged ahead of an event at most, bytes", link["data_ahead_of_event_max"], "<=", 4500)
         if profile in SHAPED_BUDGETS:
             need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
+            need(label, "the client's network thread alone, microseconds per KiB at 50 Mbit/s", entry["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
     plain = present("throughput_plain")
     if plain is not None:
         need("throughput_plain", "client CPU, microseconds per KiB at line rate", plain["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
-        need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 2500 if arch == "x64" else 2000)
-    for rtt, least in ((50, 3.0), (150, 5.0)):
+        need("throughput_plain", "the client's network thread alone, microseconds per KiB at line rate", plain["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
+        need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 3500 if arch == "x64" else 3000)
+    for rtt, least in ((50, 2.0), (150, 3.0)):
         capped, uncapped = by_name.get(f"events_shaped50_rtt{rtt}_bbr"), by_name.get(f"events_shaped50_rtt{rtt}_bbr_capoff")
         if capped and uncapped:
+            need(f"events_shaped50_rtt{rtt}", "events added at the median without the cap over with it", added_ms(uncapped, "steady", 50) / max(added_ms(capped, "steady", 50), 1.0), ">=", least)
             need(f"events_shaped50_rtt{rtt}", "events added at the 99th percentile without the cap over with it", added_ms(uncapped, "steady", 99) / max(added_ms(capped, "steady", 99), 1.0), ">=", least)
     for rtt in (50, 150):
         entry = by_name.get(f"events_shaped50_rtt{rtt}_dscp_bbr")
@@ -290,7 +298,7 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("handshakes", "connections of 300 whose first attempt failed under 1% loss", client["errored_first"], "<=", 0)
         need("handshakes", "99th percentile milliseconds to a connection", client["p99_ms"], "<=", 1500)
         if client["errored_first"] or client["never_up"]:
-            print("handshakes: first failure: " + client.get("first_failure", "") + " | " + client.get("first_close", ""), flush=True)
+            print("handshakes: first failure: " + client.get("first_failure", "") + " | " + client.get("first_close", "") + " | " + client.get("never_up_detail", ""), flush=True)
     moved = present("migrate")
     if moved is not None:
         client, server = moved["client"], moved["server"]
@@ -358,16 +366,16 @@ def main() -> int:
             setup(PROFILES["rtt10_loss1"], False, out)
             server, client = run_pair(args.binary, certs, [], ["--scenario", "handshakes", "--attempts", "300", "--handshake-ms", "4000"], 300, out, "handshakes")
             record(results, "handshakes", server, client, PROFILES["rtt10_loss1"])
-            setup(PROFILES["rtt10_loss0"], False, out)
+            setup(PROFILES["shaped50_rtt10"], False, out)
             sh(ns(NS_CLIENT) + ["ip", "addr", "add", f"{IP_CLIENT_SECOND}/24", "dev", IF_CLIENT])
             sh(ns(NS_CLIENT) + ["sysctl", "-w", "net.ipv4.conf.all.promote_secondaries=1", f"net.ipv4.conf.{IF_CLIENT}.promote_secondaries=1"])
             signals = out / "signals"
             signals.mkdir(exist_ok=True)
             for stale in signals.iterdir():
                 stale.unlink()
-            server, client = run_pair(args.binary, certs, ["--verify", "on"], ["--scenario", "migrate", "--bulk-mib", "96", "--cap-s", "60", "--signal-dir", str(signals)], 150, out, "migrate",
+            server, client = run_pair(args.binary, certs, ["--verify", "on"], ["--scenario", "migrate", "--bulk-mib", "48", "--cap-s", "60", "--signal-dir", str(signals)], 150, out, "migrate",
                                       switch_watcher(signals))
-            record(results, "migrate", server, client, PROFILES["rtt10_loss0"])
+            record(results, "migrate", server, client, PROFILES["shaped50_rtt10"])
             setup(PROFILES["rtt10_loss0"], False, out)
             sh(ns(NS_CLIENT) + ["iptables", "-A", "OUTPUT", "-p", "udp", "-j", "DROP"])
             server, client = run_pair(args.binary, certs, [], ["--scenario", "unreachable", "--handshake-ms", "3000", "--connect-s", "15"], 60, out, "unreachable")

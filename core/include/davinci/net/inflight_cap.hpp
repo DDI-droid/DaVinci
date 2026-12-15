@@ -35,9 +35,9 @@ public:
         recent_.fill(0);
     }
 
-    // delivered_bytes counts bytes acknowledged or given up on so far; base_rtt_us is the transport's own quietest round trip, which counts only at first, and rtt_us is the latest sample.
-    void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t base_rtt_us, bool busy, std::uint64_t rtt_us, std::uint64_t in_flight_bytes) {
-        note_rtt(now_us, rtt_us);
+    // Bytes delivered so far; the transport's own base round trip (it counts only at first); its smoothed round trip, which shows a queue; bytes in flight; the latest single sample the base is the quietest of.
+    void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t base_rtt_us, bool busy, std::uint64_t rtt_us, std::uint64_t in_flight_bytes, std::uint64_t rtt_sample_us = 0) {
+        note_rtt(now_us, rtt_sample_us != 0 ? rtt_sample_us : rtt_us);
         if (!born_) {
             born_ = true;
             born_us_ = now_us;

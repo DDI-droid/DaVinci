@@ -120,6 +120,7 @@ struct QuicLinkStats {
     std::uint64_t slow_source_reads = 0; // Reads of a record's source that took over a millisecond, while the stack's lock was held.
     std::uint64_t slow_source_max_us = 0;
     std::uint64_t network_changes = 0; // Times the connection moved to a new source address because the system's addresses or routes changed.
+    std::string last_probe_local; // The address the last probe of a new path was sent from.
     std::int64_t last_probe_result = 0; // What the transport answered the last request to probe a new path: zero when it started one.
     std::uint64_t path_switches = 0; // Times the connection's path changed its local or peer address.
     std::uint64_t paths_deleted = 0; // Paths the transport has dropped, such as the old one after a migration.
