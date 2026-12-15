@@ -148,6 +148,7 @@ std::unique_ptr<UdpSocket> UdpSocket::open(const sockaddr_storage& bind_to, cons
     ::getsockname(fd, reinterpret_cast<sockaddr*>(&socket->local_), &name_length);
     socket->port_ = ntohs(family == AF_INET ? reinterpret_cast<sockaddr_in*>(&socket->local_)->sin_port
                                             : reinterpret_cast<sockaddr_in6*>(&socket->local_)->sin6_port);
+    socket->local_text_ = format_address(socket->local_);
     socket->receive_storage_.resize(kBatch * (socket->gro_ ? kGroBuffer : kPlainBuffer));
     return socket;
 }

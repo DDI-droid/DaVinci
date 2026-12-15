@@ -65,6 +65,7 @@ public:
     int family() const { return family_; }
     std::uint16_t port() const { return port_; }
     const sockaddr_storage& local() const { return local_; }
+    const std::string& local_text() const { return local_text_; }
     bool gso() const { return gso_; }
     bool gro() const { return gro_; }
     std::size_t receive_buffer_bytes() const { return receive_buffer_bytes_; }
@@ -89,6 +90,7 @@ private:
     int family_ = AF_INET;
     std::uint16_t port_ = 0;
     sockaddr_storage local_{};
+    std::string local_text_;
     bool gso_ = false;
     bool gro_ = false;
     std::size_t receive_buffer_bytes_ = 0;

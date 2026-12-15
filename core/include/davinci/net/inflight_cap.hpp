@@ -4,6 +4,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <utility>
 #include <vector>
 
 namespace dv::net {
@@ -30,7 +32,7 @@ public:
     };
 
     InflightCap() : InflightCap(Settings{}) {}
-    explicit InflightCap(Settings settings) : settings_(settings), times_(kHistory), delivered_(kHistory), rates_(kRates) {
+    explicit InflightCap(Settings settings) : settings_(settings), times_(kHistory), delivered_(kHistory) {
         bucket_second_.fill(kNever);
         bucket_min_.fill(0);
         recent_.fill(0);
@@ -66,11 +68,11 @@ public:
                 break;
             }
         }
-        rates_[rate_samples_ % kRates] = rate;
+        while (!peaks_.empty() && peaks_.back().second <= rate) peaks_.pop_back();
+        peaks_.emplace_back(rate_samples_, rate);
         ++rate_samples_;
-        measured_ = 0;
-        const std::size_t kept = std::min<std::size_t>(rate_samples_, kRates);
-        for (std::size_t i = 0; i < kept; ++i) measured_ = std::max(measured_, rates_[i]);
+        while (peaks_.front().first + kRates < rate_samples_) peaks_.pop_front();
+        measured_ = peaks_.front().second;
 
         const bool queueing = recent_rtt() > rtt_us_ + rtt_us_ / 20 + settings_.queue_slack_us;
         if (seed_bandwidth_ != 0 && (queueing || now_us - seeded_at_us_ >= settings_.seed_hold_us)) seed_bandwidth_ = 0;
@@ -126,6 +128,7 @@ public:
     void restart() {
         samples_ = 0;
         rate_samples_ = 0;
+        peaks_.clear();
         last_sample_us_ = 0;
         last_busy_us_ = 0;
         last_growth_us_ = 0;
@@ -209,7 +212,7 @@ private:
     Settings settings_;
     std::vector<std::uint64_t> times_;
     std::vector<std::uint64_t> delivered_;
-    std::vector<std::uint64_t> rates_;
+    std::deque<std::pair<std::size_t, std::uint64_t>> peaks_; // The delivery-rate samples that can still be the window's highest, with their numbers.
     std::array<std::uint64_t, kBuckets> bucket_second_{};
     std::array<std::uint64_t, kBuckets> bucket_min_{};
     std::array<std::uint64_t, 4> recent_{};

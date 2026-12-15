@@ -436,6 +436,7 @@ bool QuicStack::Impl::send_pending() {
             if (config.events_dscp != config.data_dscp)
                 for (const auto& entry : links) marked_packet = marked_packet || entry.second->has_event_staged;
         }
+        if (trains > 0 && picoquic_get_next_wake_time(quic, now) > now) return false;
         std::size_t send_length = 0;
         std::size_t segment = 0;
         sockaddr_storage peer{};

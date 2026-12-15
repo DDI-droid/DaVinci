@@ -445,7 +445,7 @@ void QuicStack::Impl::publish_counters() {
     for (std::size_t i = 0; i < sockets.size(); ++i) {
         const quic::UdpCounters& c = sockets[i]->counters();
         QuicSocketStats stats;
-        stats.local = quic::format_address(sockets[i]->local());
+        stats.local = sockets[i]->local_text();
         stats.listening = std::find(listening.begin(), listening.end(), static_cast<int>(i)) != listening.end();
         stats.datagrams_received = c.datagrams_received;
         stats.segments_sent = c.segments_sent;
