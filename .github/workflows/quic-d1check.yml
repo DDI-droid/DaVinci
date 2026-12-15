@@ -1,0 +1,115 @@
+name: quic-d1check
+
+on:
+  push:
+    branches: [pi/N1-d1check]
+  workflow_dispatch: {}
+
+concurrency:
+  group: quic-d1check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target d1_streams rt_picoquic_select -- -k 0
+      - name: One round of every row of both sets, the loss rows shortened
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 bench/quic/d1check.py --set rate --repeats 1 --strict --binary "$PWD/build/bench/d1_streams" --reference "$PWD/build/bench/rt_picoquic_select" --output smoke-out --arch x64 | tee smoke-rate.txt
+          python3 bench/quic/d1check.py --set loss --path shaped50_rtt50 --repeats 1 --bulk-s 5 --strict --binary "$PWD/build/bench/d1_streams" --output smoke-out --arch x64 | tee smoke-loss.txt
+          python3 bench/quic/d1check.py --set loss --path shaped50_rtt50_loss1 --repeats 1 --bulk-s 5 --strict --binary "$PWD/build/bench/d1_streams" --output smoke-out --arch x64 | tee -a smoke-loss.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d1check-smoke
+          path: |
+            smoke-out/
+            smoke-rate.txt
+            smoke-loss.txt
+            !smoke-out/*.key
+
+  rate:
+    needs: smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Machine
+        run: uname -a && lscpu && free -g
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target d1_streams rt_picoquic_select -- -k 0
+      - name: CPU and bytes per record on the unshaped pair, both modes and raw picoquic, five rounds
+        shell: bash
+        run: python3 bench/quic/d1check.py --set rate --repeats 5 --binary "$PWD/build/bench/d1_streams" --reference "$PWD/build/bench/rt_picoquic_select" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d1check-rate-${{ matrix.arch }}
+          path: |
+            bench-out/
+            bench-out.txt
+            !bench-out/*.key
+
+  loss:
+    needs: smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        path: [shaped50_rtt50, shaped50_rtt50_loss1, shaped50_rtt150, shaped50_rtt150_loss1]
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Machine
+        run: uname -a && lscpu && free -g
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target d1_streams rt_picoquic_select -- -k 0
+      - name: A channel's records behind a bulk channel, both modes and raw picoquic, five rounds behind the byte-limited bottleneck
+        shell: bash
+        run: python3 bench/quic/d1check.py --set loss --path ${{ matrix.path }} --repeats 5 --binary "$PWD/build/bench/d1_streams" --reference "$PWD/build/bench/rt_picoquic_select" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d1check-loss-${{ matrix.arch }}-${{ matrix.path }}
+          path: |
+            bench-out/
+            bench-out.txt
+            !bench-out/*.key

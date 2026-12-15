@@ -20,6 +20,11 @@ IP_CLIENT_SECOND = "10.77.0.3"
 PORT = 4466
 UNSHAPED_QUEUE = 250000
 SHAPED_QUEUE = 1000
+# netem counts a UDP GSO train as one packet, so its 1000-packet limit holds up to 1000 trains; "tbf" delays in netem and shapes in a token bucket that splits trains
+# and holds at most 1000 full-size frames in bytes, about 240 ms at 50 Mbit/s, whatever train sizes the sender uses.
+BOTTLENECK = {"kind": "netem"}
+TBF_LIMIT_BYTES = 1000 * 1514
+TBF_BURST_BYTES = 2 * 1514
 
 PROFILES = {
     "plain": {"rtt": 0, "jitter": 0, "loss": 0.0, "rate": None},
@@ -32,6 +37,9 @@ PROFILES = {
     "shaped50_rtt10": {"rtt": 10, "jitter": 1, "loss": 0.0, "rate": 50000},
     "shaped50_rtt50": {"rtt": 50, "jitter": 2, "loss": 0.0, "rate": 50000},
     "shaped50_rtt150": {"rtt": 150, "jitter": 5, "loss": 0.0, "rate": 50000},
+    "shaped50_rtt10_loss1": {"rtt": 10, "jitter": 1, "loss": 1.0, "rate": 50000},
+    "shaped50_rtt50_loss1": {"rtt": 50, "jitter": 2, "loss": 1.0, "rate": 50000},
+    "shaped50_rtt150_loss1": {"rtt": 150, "jitter": 5, "loss": 1.0, "rate": 50000},
 }
 
 
@@ -73,6 +81,10 @@ def shape(name: str, iface: str, profile: dict, honour_dscp: bool, log: list[str
         for parent, handle in (("1:10", "10:"), ("1:20", "20:")):
             run(["tc", "qdisc", "add", "dev", iface, "parent", parent, "handle", handle, "netem", "limit", str(limit)] + delay_args(profile))
         run(["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "ip", "prio", "1", "u32", "match", "ip", "dsfield", "0xb8", "0xfc", "flowid", "1:10"])
+    elif profile["rate"] and BOTTLENECK["kind"] == "tbf":
+        run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "netem", "limit", str(UNSHAPED_QUEUE)] + delay_args(profile))
+        run(["tc", "qdisc", "add", "dev", iface, "parent", "1:1", "handle", "10:", "tbf", "rate", f"{profile['rate']}kbit", "burst", str(TBF_BURST_BYTES),
+             "limit", str(TBF_LIMIT_BYTES)])
     elif profile["rtt"] or profile["rate"]:
         netem = ["tc", "qdisc", "add", "dev", iface, "root", "netem", "limit", str(limit)] + delay_args(profile)
         if profile["rate"]:
@@ -109,7 +121,8 @@ QUEUE: list[int] = []
 
 def sample_queue(stop: threading.Event) -> None:
     while not stop.is_set():
-        QUEUE.append(sum(int(value) for value in re.findall(r"backlog (\d+)b", backlog_samples())))
+        values = [int(value) for value in re.findall(r"backlog (\d+)b", backlog_samples())]
+        QUEUE.append(max(values, default=0) if BOTTLENECK["kind"] == "tbf" else sum(values))  # netem's backlog already counts its token-bucket child's
         stop.wait(0.2)
 
 
@@ -203,9 +216,9 @@ def run_hub(binary: str, certs: dict, peers: int, client_args: list[str], timeou
     return results, last_json(client_out)
 
 
-def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None) -> dict:
-    """R11c's raw picoquic sender on its select loop, BBR with R11c's cap at 1.25, on the path set up now: the CPU yardstick measured on this runner."""
-    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", "bdp", "--chunk", "16384"]
+def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None, cap: str = "bdp") -> dict:
+    """R11c's raw picoquic sender on its select loop, BBR with R11c's cap at 1.25 unless the cap is off, on the path set up now: the CPU yardstick measured on this runner."""
+    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", cap, "--chunk", "16384"]
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--duty", "receiver", "--cert", certs["server_cert"], "--key", certs["server_key"]] + common)
     time.sleep(1.0)
     samples = out / f"{label}.samples.csv"

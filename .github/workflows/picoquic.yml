@@ -2,6 +2,7 @@ name: picoquic
 
 on:
   push:
+    branches-ignore: [pi/N1-d1check]
     paths:
       - .gitmodules
       - third_party/picoquic
