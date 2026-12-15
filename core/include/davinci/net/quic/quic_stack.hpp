@@ -184,7 +184,7 @@ public:
     std::optional<std::string> external_address() const;
     std::optional<QuicLinkStats> link_stats(LinkId link) const;
     QuicTotals totals() const;
-    // The stack's sockets, each with its address and counters, for finding where a path's packets went.
+    // The stack's sockets, each with its address and counters as the loop last published them, for finding where a path's packets went.
     std::vector<QuicSocketStats> socket_stats() const;
     // Moves the link's connection to a socket bound to the local address, keeping the session; false if it cannot start.
     bool migrate(LinkId link, const std::string& local_ip);

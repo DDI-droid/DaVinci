@@ -406,19 +406,7 @@ void QuicStack::Impl::add_warning(const std::string& text) {
 
 std::vector<QuicSocketStats> QuicStack::Impl::socket_stats() const {
     Lock lock(mutex);
-    std::vector<QuicSocketStats> out;
-    for (std::size_t i = 0; i < sockets.size(); ++i) {
-        const quic::UdpCounters& c = sockets[i]->counters();
-        QuicSocketStats stats;
-        stats.local = quic::format_address(sockets[i]->local());
-        stats.listening = std::find(listening.begin(), listening.end(), static_cast<int>(i)) != listening.end();
-        stats.datagrams_received = c.datagrams_received;
-        stats.segments_sent = c.segments_sent;
-        stats.send_errors = c.send_errors;
-        stats.errors_received = c.errors_received;
-        out.push_back(std::move(stats));
-    }
-    return out;
+    return socket_snapshot;
 }
 
 QuicTotals QuicStack::Impl::totals() const {
@@ -446,6 +434,18 @@ void QuicStack::Impl::publish_counters() {
     }
     if (verifier != nullptr && verifier->slow_hooks() != 0)
         add_warning("the peer key hook took over five milliseconds, which holds up every handshake and the whole loop; it must answer from memory");
+    socket_snapshot.clear();
+    for (std::size_t i = 0; i < sockets.size(); ++i) {
+        const quic::UdpCounters& c = sockets[i]->counters();
+        QuicSocketStats stats;
+        stats.local = quic::format_address(sockets[i]->local());
+        stats.listening = std::find(listening.begin(), listening.end(), static_cast<int>(i)) != listening.end();
+        stats.datagrams_received = c.datagrams_received;
+        stats.segments_sent = c.segments_sent;
+        stats.send_errors = c.send_errors;
+        stats.errors_received = c.errors_received;
+        socket_snapshot.push_back(std::move(stats));
+    }
     timespec cpu{};
     ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
     fresh.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec);

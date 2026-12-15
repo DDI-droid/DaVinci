@@ -397,6 +397,7 @@ struct QuicStack::Impl {
     std::vector<std::uint8_t> send_buffer;
     std::unique_ptr<quic::PortMapper> port_mapper;
     std::string warning_text;
+    std::vector<QuicSocketStats> socket_snapshot; // The sockets' counters as the loop last published them.
     std::unique_ptr<quic::Resolver> resolver;
     std::uint64_t resolve_tickets = 0;
     std::unique_ptr<quic::NetWatch> net_watch;
