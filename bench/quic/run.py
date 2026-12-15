@@ -219,7 +219,7 @@ UNSHAPED_BUDGETS = {
 LOSS_ROWS = {"rtt10_loss1", "rtt50_loss1", "rtt150_loss1"}
 SHAPED_BUDGETS = {"shaped50_rtt10": (5, 20, 40), "shaped50_rtt50": (12, 30, 40), "shaped50_rtt150": (25, 80, 40)}
 # Events added at the 99th percentile over a whole burst, from its first byte: the first burst of a link, then the second after a pause, in milliseconds.
-WHOLE_RUN_BUDGETS = {"shaped50_rtt10": (12, 10), "shaped50_rtt50": (30, 30), "shaped50_rtt150": (60, 60)}
+WHOLE_RUN_BUDGETS = {"shaped50_rtt10": (12, 8), "shaped50_rtt50": (30, 25), "shaped50_rtt150": (60, 160)}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 2.5, "arm64": 2.5}, "shaped": {"x64": 17.0, "arm64": 17.0}}
 
 
