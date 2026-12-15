@@ -355,12 +355,12 @@ int run_server(const Args& args) {
     std::printf("{\"role\":\"server\",\"bulk_cpu_us_per_kib\":%.2f,\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,\"corrupt\":%llu,\"aborts\":%llu,"
                 "\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,\"loaded_events\":%zu,\"loaded_p50_us\":%.0f,\"loaded_p99_us\":%.0f,"
                 "\"loaded_max_us\":%.0f,\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,"
-                "\"second_events\":%zu,\"second_p50_us\":%.0f,\"second_p99_us\":%.0f,\"second_max_us\":%.0f,\"stack_cpu_us_per_kib\":%.2f,"
+                "\"second_events\":%zu,\"second_p50_us\":%.0f,\"second_p95_us\":%.0f,\"baseline_p95_us\":%.0f,\"second_p99_us\":%.0f,\"second_max_us\":%.0f,\"stack_cpu_us_per_kib\":%.2f,"
                 "\"records_done\":%zu,\"records_twice\":%d,\"resume_ms\":%.1f,\"bytes_at_break\":%llu,\"ups\":%d,\"downs\":%d,",
                 bulk_cpu_per_kib, (unsigned long long)endpoint.bulk_bytes, bulk_s, bulk_s > 0 ? double(rate_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
                 (unsigned long long)endpoint.corrupt, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(), quantile(endpoint.baseline_us, 0.5),
                 quantile(endpoint.baseline_us, 0.99), during.size(), quantile(during, 0.5), quantile(during, 0.99), quantile(during, 1.0), steady.size(),
-                quantile(steady, 0.5), quantile(steady, 0.99), endpoint.second_us.size(), quantile(endpoint.second_us, 0.5), quantile(endpoint.second_us, 0.99),
+                quantile(steady, 0.5), quantile(steady, 0.99), endpoint.second_us.size(), quantile(endpoint.second_us, 0.5), quantile(endpoint.second_us, 0.95), quantile(endpoint.baseline_us, 0.95), quantile(endpoint.second_us, 0.99),
                 quantile(endpoint.second_us, 1.0), stack_cpu_per_kib, endpoint.done.size(), [&] {
                     int twice = 0;
                     for (const auto& entry : endpoint.done) twice += entry.second > 1 ? 1 : 0;
