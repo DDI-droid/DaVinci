@@ -175,6 +175,7 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
     }
     const bool established = link.session_confirmed;
     link.connection_ready = false;
+    link.closing = false;
     link.session_confirmed = false;
     link.peer_verified = false;
     link.gate_open = false;
@@ -397,9 +398,11 @@ void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
     }
     if (link.break_request) {
         link.break_request = false;
+        link.closing = true;
         picoquic_close(link.cnx, 77);
         return;
     }
+    if (link.closing) return;
     if (!link.migrate_request.empty() && link.connection_ready) do_migrate(link, now_us);
     if (network_changed) follow_network(link, now_us);
     if (link.connection_ready) track_path(link);

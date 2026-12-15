@@ -50,9 +50,9 @@ bool QuicStack::Impl::open_sockets() {
 }
 
 void QuicStack::Impl::register_socket(quic::UdpSocket& socket) {
-    if (socket.receive_buffer_bytes() < config.socket_buffer_bytes / 2 && warning_text.empty())
-        warning_text = "the kernel granted a receive buffer of " + std::to_string(socket.receive_buffer_bytes()) + " bytes, less than half of the " +
-                       std::to_string(config.socket_buffer_bytes) + " requested: raise net.core.rmem_max, or run with CAP_NET_ADMIN";
+    if (socket.receive_buffer_bytes() < config.socket_buffer_bytes / 2)
+        add_warning("the kernel granted a receive buffer of " + std::to_string(socket.receive_buffer_bytes()) + " bytes, less than half of the " +
+                    std::to_string(config.socket_buffer_bytes) + " requested: raise net.core.rmem_max, or run with CAP_NET_ADMIN");
     epoll_event event{};
     event.events = EPOLLIN;
     event.data.fd = socket.fd();

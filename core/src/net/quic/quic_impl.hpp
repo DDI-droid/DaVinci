@@ -186,6 +186,7 @@ struct QuicStack::Impl {
         sockaddr_storage path_local{}; // The addresses of the connection's current path, as last seen.
         sockaddr_storage path_peer{};
         bool break_request = false;
+        bool closing = false; // This side has asked the connection to close; nothing more is sent on it.
         std::vector<std::byte> injected_control; // Control bytes a test asked to be sent ahead of the next message.
 
         std::unordered_map<std::uint64_t, std::unique_ptr<TxStream>> tx_streams;
@@ -264,6 +265,7 @@ struct QuicStack::Impl {
     std::optional<QuicLinkStats> link_stats(LinkId link) const;
     QuicTotals totals() const;
     std::vector<QuicSocketStats> socket_stats() const;
+    void add_warning(const std::string& text);
     std::vector<std::string> local_addresses() const;
     std::optional<std::string> external_address() const;
     bool migrate(LinkId link, const std::string& local_ip);

@@ -108,7 +108,7 @@ PickKind QuicStack::Impl::timed_pick(Link& link, const LaneRooms& rooms, SendUni
     if (took > kSlowSourceUs) {
         ++link.stats.slow_source_reads;
         link.stats.slow_source_max_us = std::max(link.stats.slow_source_max_us, took);
-        if (warning_text.empty()) warning_text = "a record source took " + std::to_string(took) + " microseconds to read, which holds up every call into the stack; sources must not block";
+        add_warning("a record source took over a millisecond to read, which holds up every call into the stack; sources must not block");
     }
     return kind;
 }

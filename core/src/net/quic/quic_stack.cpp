@@ -398,6 +398,12 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     return copy;
 }
 
+void QuicStack::Impl::add_warning(const std::string& text) {
+    if (warning_text.find(text) != std::string::npos) return;
+    if (!warning_text.empty()) warning_text += "; ";
+    warning_text += text;
+}
+
 std::vector<QuicSocketStats> QuicStack::Impl::socket_stats() const {
     Lock lock(mutex);
     std::vector<QuicSocketStats> out;
@@ -438,8 +444,8 @@ void QuicStack::Impl::publish_counters() {
         fresh.gso = fresh.gso || socket->gso();
         fresh.gro = fresh.gro || socket->gro();
     }
-    if (verifier != nullptr && verifier->slow_hooks() != 0 && warning_text.empty())
-        warning_text = "the peer key hook took " + std::to_string(verifier->slowest_hook_us()) + " microseconds, which holds up every handshake and the whole loop; it must answer from memory";
+    if (verifier != nullptr && verifier->slow_hooks() != 0)
+        add_warning("the peer key hook took over five milliseconds, which holds up every handshake and the whole loop; it must answer from memory");
     timespec cpu{};
     ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
     fresh.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec);

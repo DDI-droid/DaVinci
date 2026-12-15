@@ -500,14 +500,20 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
     REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent_first.first_id) != 0; }, 30000));
 
     REQUIRE(pair.client->migrate(Pair::kLink, "127.0.0.2"));
-    const bool moved = pair.wait([&] { return starts_with(local_path(), "127.0.0.2:") && starts_with(path_the_server_sees(), "127.0.0.2:"); }, 10000);
+    const auto moved_to = [&] { return starts_with(local_path(), "127.0.0.2:") && starts_with(path_the_server_sees(), "127.0.0.2:"); };
+    bool moved = pair.wait(moved_to, 1200);
+    const auto describe = [&](QuicStack& stack, const std::string& peer_view) {
+        std::string sockets;
+        for (const QuicSocketStats& stats : stack.socket_stats())
+            sockets += " [" + stats.local + (stats.listening ? " listening" : "") + " received=" + std::to_string(stats.datagrams_received) + " sent=" + std::to_string(stats.segments_sent) +
+                       " send_errors=" + std::to_string(stats.send_errors) + "]";
+        return "sees " + peer_view + " sockets:" + sockets;
+    };
     const auto seen = pair.client->link_stats(Pair::kLink);
-    std::string sockets;
-    for (const QuicSocketStats& stats : pair.client->socket_stats())
-        sockets += " [" + stats.local + (stats.listening ? " listening" : "") + " received=" + std::to_string(stats.datagrams_received) + " sent=" + std::to_string(stats.segments_sent) +
-                   " send_errors=" + std::to_string(stats.send_errors) + "]";
-    INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations
-                        << " switches=" << seen->path_switches << " deleted=" << seen->paths_deleted << " server sees=" << path_the_server_sees() << " sockets:" << sockets);
+    INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations << " switches="
+                         << seen->path_switches << " deleted=" << seen->paths_deleted << " client " << describe(*pair.client, seen->peer_path) << " server "
+                         << describe(*pair.server, path_the_server_sees()));
+    moved = moved || pair.wait(moved_to, 8800);
     REQUIRE(moved);
     const std::string new_path = local_path();
     Record second = data_record(1, 1, 4 * kMiB);
