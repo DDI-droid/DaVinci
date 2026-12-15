@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -17,20 +18,34 @@ public:
         std::uint64_t sample_gap_us = 5000;
         std::uint64_t window_floor_us = 100000; // Shorter windows jump when feedback arrives in bursts.
         std::uint64_t settle_floor_us = 1000000;
-        std::uint64_t idle_reset_us = 2000000; // A link that carried no data this long starts again, uncapped.
+        std::uint64_t idle_reset_us = 2000000; // A link that carried no data this long starts its next burst again.
+        std::uint64_t memory_us = 60000000; // How long what a link last measured seeds its next burst.
+        std::uint64_t seed_hold_us = 5000000; // A seed holds this long unless a queue shows first, by which time the burst has measured the path itself.
+        std::uint64_t base_window_us = 10000000; // The base round trip is the quietest sample of this long, so a path that got longer for good is followed.
         double growth = 1.25; // The rate counts as still growing while it rises past this multiple of the reference.
         std::uint64_t queue_slack_us = 1000; // Round trips this far past the base, plus a twentieth of it, show a queue.
+        std::uint64_t delay_rise_min_us = 4000; // A round trip this far past the base, or an eighth of it, up to the maximum, latches the cap in the ramp.
+        std::uint64_t delay_rise_max_us = 16000;
     };
 
     InflightCap() : InflightCap(Settings{}) {}
-    explicit InflightCap(Settings settings) : settings_(settings), times_(kHistory), delivered_(kHistory), rates_(kRates) {}
+    explicit InflightCap(Settings settings) : settings_(settings), times_(kHistory), delivered_(kHistory), rates_(kRates) {
+        bucket_second_.fill(kNever);
+        bucket_min_.fill(0);
+        recent_.fill(0);
+    }
 
-    // delivered_bytes counts bytes acknowledged or given up on so far; base_rtt_us is the path's quietest round trip and rtt_us its current one.
+    // delivered_bytes counts bytes acknowledged or given up on so far; base_rtt_us is the transport's own quietest round trip, which counts only at first, and rtt_us is the latest sample.
     void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t base_rtt_us, bool busy, std::uint64_t rtt_us, std::uint64_t in_flight_bytes) {
+        note_rtt(now_us, rtt_us);
+        if (!born_) {
+            born_ = true;
+            born_us_ = now_us;
+        }
         if (busy) {
             last_busy_us_ = now_us;
         } else if (last_busy_us_ != 0 && now_us - last_busy_us_ >= settings_.idle_reset_us) {
-            reset();
+            restart();
             return;
         }
         if (samples_ > 0 && now_us - last_sample_us_ < settings_.sample_gap_us) return;
@@ -38,8 +53,12 @@ public:
         times_[samples_ % kHistory] = now_us;
         delivered_[samples_ % kHistory] = delivered_bytes;
         ++samples_;
-        rtt_us_ = base_rtt_us != 0 ? base_rtt_us : 100000;
+        std::uint64_t quietest = quietest_rtt(now_us);
+        if (base_rtt_us != 0 && now_us - born_us_ < settings_.base_window_us) quietest = quietest == 0 ? base_rtt_us : std::min(quietest, base_rtt_us);
+        rtt_us_ = quietest != 0 ? quietest : (seed_rtt_us_ != 0 ? seed_rtt_us_ : 100000);
+        recent_[samples_ % recent_.size()] = rtt_us;
         if (!busy) return;
+        if (!active_ && seed_bandwidth_ == 0 && remembered_bandwidth_ > 0 && now_us - remembered_at_us_ <= settings_.memory_us) seed(now_us);
         const std::uint64_t window = std::max<std::uint64_t>(2 * rtt_us_, settings_.window_floor_us);
 
         std::uint64_t rate = 0;
@@ -53,19 +72,29 @@ public:
         }
         rates_[rate_samples_ % kRates] = rate;
         ++rate_samples_;
-        bandwidth_ = 0;
+        measured_ = 0;
         const std::size_t kept = std::min<std::size_t>(rate_samples_, kRates);
-        for (std::size_t i = 0; i < kept; ++i) bandwidth_ = std::max(bandwidth_, rates_[i]);
+        for (std::size_t i = 0; i < kept; ++i) measured_ = std::max(measured_, rates_[i]);
+
+        const bool queueing = recent_rtt() > rtt_us_ + rtt_us_ / 20 + settings_.queue_slack_us;
+        if (seed_bandwidth_ != 0 && (queueing || now_us - seeded_at_us_ >= settings_.seed_hold_us)) seed_bandwidth_ = 0;
+        bandwidth_ = std::max(measured_, seed_bandwidth_);
 
         if (static_cast<double>(bandwidth_) > settings_.growth * static_cast<double>(reference_)) {
             reference_ = bandwidth_;
             last_growth_us_ = now_us;
         }
-        if (!active_ && reference_ > 0 && now_us - last_growth_us_ >= std::max<std::uint64_t>(3 * window, settings_.settle_floor_us)) active_ = true;
+        const std::uint64_t rise = std::clamp<std::uint64_t>(rtt_us_ / 8, settings_.delay_rise_min_us, settings_.delay_rise_max_us);
+        const bool delay_rising = rate_samples_ >= kRampSamples && recent_rtt() > rtt_us_ + rise;
+        if (!active_ && reference_ > 0 && (delay_rising || now_us - last_growth_us_ >= std::max<std::uint64_t>(3 * window, settings_.settle_floor_us))) active_ = true;
         if (active_) {
-            const bool queueing = rtt_us > rtt_us_ + rtt_us_ / 20 + settings_.queue_slack_us;
             if (queueing) probe_bytes_ = 0;
             else if (4 * in_flight_bytes >= 3 * cap_bytes_) probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / 32;
+            if (!seeded_only() && measured_ > 0) {
+                remembered_bandwidth_ = measured_;
+                remembered_rtt_us_ = rtt_us_;
+                remembered_at_us_ = now_us;
+            }
         }
         const double formula = static_cast<double>(bandwidth_) * (settings_.factor * static_cast<double>(rtt_us_) + static_cast<double>(settings_.ack_slack_us)) / 1e6;
         cap_bytes_ = std::max({settings_.floor_bytes, static_cast<std::uint64_t>(formula), probe_bytes_});
@@ -74,12 +103,23 @@ public:
     // Data may be sent while in flight is under the cap, and always before the rate has settled.
     bool allows(std::uint64_t in_flight_bytes) const { return !active_ || in_flight_bytes < cap_bytes_; }
     bool active() const { return active_; }
+    bool seeded() const { return seed_bandwidth_ != 0; }
     std::uint64_t cap_bytes() const { return cap_bytes_; }
     std::uint64_t bandwidth() const { return bandwidth_; }
     std::uint64_t base_rtt_us() const { return rtt_us_; }
 
-    // Forgets the path, for a new connection or after the link went quiet.
+    // Forgets the path, for a connection that may be on another one.
     void reset() {
+        restart();
+        remembered_bandwidth_ = 0;
+        remembered_rtt_us_ = 0;
+        remembered_at_us_ = 0;
+        bucket_second_.fill(kNever);
+        born_ = false;
+    }
+
+    // Starts again for a new burst or a new connection to the same peer, keeping what was measured so the start is capped at it.
+    void restart() {
         samples_ = 0;
         rate_samples_ = 0;
         last_sample_us_ = 0;
@@ -87,20 +127,73 @@ public:
         last_growth_us_ = 0;
         rtt_us_ = 100000;
         bandwidth_ = 0;
+        measured_ = 0;
         reference_ = 0;
         cap_bytes_ = 0;
         probe_bytes_ = 0;
+        seed_bandwidth_ = 0;
+        seed_rtt_us_ = 0;
+        recent_.fill(0);
         active_ = false;
     }
 
 private:
     static constexpr std::size_t kHistory = 2048;
     static constexpr std::size_t kRates = 1000;
+    static constexpr std::size_t kRampSamples = 8;
+    static constexpr std::size_t kBuckets = 10;
+    static constexpr std::uint64_t kNever = ~std::uint64_t(0);
+
+    // Starts the burst capped at what the link measured last, until the burst has measured the path itself.
+    void seed(std::uint64_t now_us) {
+        seed_bandwidth_ = remembered_bandwidth_;
+        seed_rtt_us_ = remembered_rtt_us_;
+        seeded_at_us_ = now_us;
+        reference_ = seed_bandwidth_;
+        last_growth_us_ = now_us;
+        active_ = true;
+    }
+
+    bool seeded_only() const { return seed_bandwidth_ != 0 && measured_ < seed_bandwidth_ / 2; }
+
+    void note_rtt(std::uint64_t now_us, std::uint64_t rtt_us) {
+        if (rtt_us == 0) return;
+        const std::uint64_t second = now_us / 1000000;
+        const std::size_t index = second % kBuckets;
+        if (bucket_second_[index] != second) {
+            bucket_second_[index] = second;
+            bucket_min_[index] = rtt_us;
+        } else {
+            bucket_min_[index] = std::min(bucket_min_[index], rtt_us);
+        }
+    }
+
+    std::uint64_t quietest_rtt(std::uint64_t now_us) const {
+        const std::uint64_t second = now_us / 1000000;
+        const std::uint64_t seconds = std::min<std::uint64_t>(kBuckets, settings_.base_window_us / 1000000);
+        std::uint64_t quietest = 0;
+        for (std::size_t i = 0; i < kBuckets; ++i) {
+            if (bucket_second_[i] == kNever || bucket_second_[i] > second || second - bucket_second_[i] >= seconds) continue;
+            quietest = quietest == 0 ? bucket_min_[i] : std::min(quietest, bucket_min_[i]);
+        }
+        return quietest;
+    }
+
+    // The lowest of the latest samples, so one slow acknowledgement does not show as a queue.
+    std::uint64_t recent_rtt() const {
+        std::uint64_t lowest = 0;
+        for (const std::uint64_t value : recent_)
+            if (value != 0) lowest = lowest == 0 ? value : std::min(lowest, value);
+        return lowest;
+    }
 
     Settings settings_;
     std::vector<std::uint64_t> times_;
     std::vector<std::uint64_t> delivered_;
     std::vector<std::uint64_t> rates_;
+    std::array<std::uint64_t, kBuckets> bucket_second_{};
+    std::array<std::uint64_t, kBuckets> bucket_min_{};
+    std::array<std::uint64_t, 4> recent_{};
     std::size_t samples_ = 0;
     std::size_t rate_samples_ = 0;
     std::uint64_t last_sample_us_ = 0;
@@ -108,9 +201,18 @@ private:
     std::uint64_t last_growth_us_ = 0;
     std::uint64_t rtt_us_ = 100000;
     std::uint64_t bandwidth_ = 0;
+    std::uint64_t measured_ = 0;
     std::uint64_t reference_ = 0;
     std::uint64_t cap_bytes_ = 0;
     std::uint64_t probe_bytes_ = 0; // The cap while the path shows no queue and the sender is held at the cap, growing until a queue shows.
+    std::uint64_t remembered_bandwidth_ = 0;
+    std::uint64_t remembered_rtt_us_ = 0;
+    std::uint64_t remembered_at_us_ = 0;
+    std::uint64_t seed_bandwidth_ = 0;
+    std::uint64_t seed_rtt_us_ = 0;
+    std::uint64_t seeded_at_us_ = 0;
+    std::uint64_t born_us_ = 0; // The transport's own base round trip counts only in the first window of a link's life, before this has samples that cover it.
+    bool born_ = false;
     bool active_ = false;
 };
 

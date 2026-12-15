@@ -148,8 +148,7 @@ public:
     QuicStack(const QuicStack&) = delete;
     QuicStack& operator=(const QuicStack&) = delete;
 
-    // Open's endpoint is "host:port", "ip:port" or "[ip6]:port", optionally followed by "#" and the peer's hex SHA-256 public-key hash to pin;
-    // a host name is resolved again before every dial.
+    // Open's endpoint is "host:port", "ip:port" or "[ip6]:port" (a host name is resolved before every dial), then optionally "#" and the peer's hex SHA-256 key hash.
     IntentResult apply(const LinkIntent& intent) override;
     std::size_t poll_status(std::span<LinkStatus> into) override;
     SendResult send(LinkId link, std::span<const Record> records) override;

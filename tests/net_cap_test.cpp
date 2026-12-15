@@ -107,17 +107,95 @@ TEST_CASE("inflight cap: a trickle while no data waits never latches a cap") {
     CHECK(cap.allows(std::uint64_t(1) << 40));
 }
 
-TEST_CASE("inflight cap: a link that went quiet starts the next burst uncapped") {
+TEST_CASE("inflight cap: a link that went quiet starts its next burst capped at what it measured, and forgets that after a minute") {
     InflightCap cap;
     Link link(12.5e6);
     link.run(cap, 8000000, 50000);
     REQUIRE(cap.active());
+    const std::uint64_t measured = cap.cap_bytes();
     link.run(cap, 9000000, 50000, false);
     CHECK(cap.active());
     link.run(cap, 12000000, 50000, false);
     CHECK_FALSE(cap.active());
     CHECK(cap.bandwidth() == 0);
-    CHECK(cap.allows(std::uint64_t(1) << 40));
+
+    link.run(cap, 12100000, 50000);
+    CHECK(cap.active());
+    CHECK(cap.seeded());
+    CHECK(double(cap.cap_bytes()) == doctest::Approx(double(measured)).epsilon(0.08));
+    CHECK_FALSE(cap.allows(cap.cap_bytes()));
+
+    InflightCap forgetful;
+    Link long_quiet(12.5e6);
+    long_quiet.run(forgetful, 8000000, 50000);
+    REQUIRE(forgetful.active());
+    long_quiet.run(forgetful, 11000000, 50000, false);
+    long_quiet.now_us_ = 80000000;
+    long_quiet.run(forgetful, 80100000, 50000);
+    CHECK_FALSE(forgetful.seeded());
+    CHECK_FALSE(forgetful.active());
+}
+
+TEST_CASE("inflight cap: a seed from the last burst is dropped as soon as a queue shows, and the burst measures the path itself") {
+    constexpr double kFirst = 25e6;
+    constexpr double kSecond = 3.125e6;
+    constexpr std::uint64_t kRttUs = 50000;
+    InflightCap cap;
+    Bottleneck wide(kFirst, kRttUs);
+    wide.run(cap, 10000000);
+    REQUIRE(cap.active());
+    REQUIRE(double(cap.bandwidth()) > 0.8 * kFirst);
+    cap.restart();
+
+    cap.update(10000000, wide.delivered_, kRttUs, true, kRttUs, 0);
+    REQUIRE(cap.seeded());
+    CHECK(double(cap.cap_bytes()) > 0.8 * kFirst * double(kRttUs) / 1e6);
+
+    Bottleneck narrow(kSecond, kRttUs);
+    narrow.now_us_ = 10000000 + kStepUs;
+    narrow.delivered_ = wide.delivered_;
+    narrow.run(cap, 16000000);
+    CHECK_FALSE(cap.seeded());
+    CHECK(double(cap.bandwidth()) <= 1.3 * kSecond);
+    CHECK(double(cap.cap_bytes()) <= 1.5 * kSecond * double(kRttUs) / 1e6);
+}
+
+TEST_CASE("inflight cap: the base round trip follows a path that got longer for good, instead of ratcheting the cap down") {
+    constexpr double kRate = 6.25e6;
+    constexpr std::uint64_t kTransportBaseUs = 20000;
+    InflightCap cap;
+    std::uint64_t now = 0;
+    std::uint64_t delivered = 0;
+    const auto run = [&](std::uint64_t until, std::uint64_t rtt) {
+        for (; now < until; now += kStepUs) {
+            delivered += static_cast<std::uint64_t>(kRate * double(kStepUs) / 1e6);
+            cap.update(now + kStepUs, delivered, kTransportBaseUs, true, rtt, 0);
+        }
+    };
+    run(12000000, 20000);
+    REQUIRE(cap.active());
+    CHECK(cap.base_rtt_us() == 20000);
+    run(14000000, 80000);
+    CHECK(cap.base_rtt_us() == 20000);
+    run(30000000, 80000);
+    CHECK(cap.base_rtt_us() == 80000);
+    const InflightCap::Settings settings;
+    CHECK(double(cap.cap_bytes()) == doctest::Approx(kRate * (settings.factor * 0.08 + double(settings.ack_slack_us) / 1e6)).epsilon(0.1));
+    CHECK(cap.cap_bytes() > 4 * settings.floor_bytes);
+}
+
+TEST_CASE("inflight cap: a queue that starts to build while the rate ramps latches the cap before the rate has settled") {
+    constexpr double kRate = 6.25e6;
+    constexpr std::uint64_t kRttUs = 150000;
+    InflightCap cap;
+    Bottleneck link(kRate, kRttUs);
+    std::uint64_t latched_us = 0;
+    while (link.now_us_ < 6000000 && latched_us == 0) {
+        link.run(cap, link.now_us_ + 20000);
+        if (cap.active()) latched_us = link.now_us_;
+    }
+    REQUIRE(latched_us != 0);
+    CHECK(latched_us < 1500000);
 }
 
 TEST_CASE("inflight cap: at a bottleneck the cap settles a little over the bandwidth-delay product") {

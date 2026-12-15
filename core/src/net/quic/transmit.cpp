@@ -31,10 +31,10 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     picoquic_path_quality_t quality;
     std::memset(&quality, 0, sizeof(quality));
     picoquic_get_default_path_quality(link.cnx, &quality);
-    const std::uint64_t base_rtt = quality.rtt_min == 0 || quality.rtt_min > 5000000 ? 100000 : quality.rtt_min;
     if (config.inflight_cap) {
+        const std::uint64_t base_rtt = quality.rtt_min > 5000000 ? 0 : quality.rtt_min;
         const std::uint64_t delivered = quality.bytes_sent > quality.bytes_in_transit ? quality.bytes_sent - quality.bytes_in_transit : 0;
-        link.cap.update(now_us, delivered, base_rtt, link.sender->records(kDataLane) > 0, quality.rtt, quality.bytes_in_transit);
+        link.cap.update(now_us, delivered, base_rtt, link.sender->records(kDataLane) > 0, quality.rtt_sample != 0 ? quality.rtt_sample : quality.rtt, quality.bytes_in_transit);
     }
     link.stats.rtt_us = quality.rtt;
     link.stats.rtt_min_us = quality.rtt_min;
