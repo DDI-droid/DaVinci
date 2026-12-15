@@ -32,6 +32,9 @@ PROFILES = {
     "shaped50_rtt10": {"rtt": 10, "jitter": 1, "loss": 0.0, "rate": 50000},
     "shaped50_rtt50": {"rtt": 50, "jitter": 2, "loss": 0.0, "rate": 50000},
     "shaped50_rtt150": {"rtt": 150, "jitter": 5, "loss": 0.0, "rate": 50000},
+    "shaped50_rtt10_loss1": {"rtt": 10, "jitter": 1, "loss": 1.0, "rate": 50000},
+    "shaped50_rtt50_loss1": {"rtt": 50, "jitter": 2, "loss": 1.0, "rate": 50000},
+    "shaped50_rtt150_loss1": {"rtt": 150, "jitter": 5, "loss": 1.0, "rate": 50000},
 }
 
 
@@ -203,9 +206,9 @@ def run_hub(binary: str, certs: dict, peers: int, client_args: list[str], timeou
     return results, last_json(client_out)
 
 
-def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None) -> dict:
-    """R11c's raw picoquic sender on its select loop, BBR with R11c's cap at 1.25, on the path set up now: the CPU yardstick measured on this runner."""
-    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", "bdp", "--chunk", "16384"]
+def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None, cap: str = "bdp") -> dict:
+    """R11c's raw picoquic sender on its select loop, BBR with R11c's cap at 1.25 unless the cap is off, on the path set up now: the CPU yardstick measured on this runner."""
+    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", cap, "--chunk", "16384"]
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--duty", "receiver", "--cert", certs["server_cert"], "--key", certs["server_key"]] + common)
     time.sleep(1.0)
     samples = out / f"{label}.samples.csv"
@@ -417,12 +420,115 @@ def check_budgets(results: list, arch: str) -> list[str]:
     return problems
 
 
+# The queue controllers measured against one another on one path: picoquic's CUBIC, BBR alone, BBR with the stack's in-flight cap, picoquic's delay-based C4, and BBR with
+# picoquic's experimental bypass of the congestion window and pacer for priorities under 3 (the control stream and the events stream).
+CONTROLLERS = {
+    "cubic": ["--cc", "cubic", "--cap", "off"],
+    "bbr": ["--cc", "bbr", "--cap", "off"],
+    "bbr_cap1.25": ["--cc", "bbr", "--cap-factor", "1.25"],
+    "c4": ["--cc", "c4", "--cap", "off"],
+    "bbr_bypass": ["--cc", "bbr", "--cap", "off", "--bypass", "3"],
+}
+REFERENCE = "picoquic_raw_bbr"
+# Payload rate counted as 90% of the 50 Mbit/s path: 0.9 x 46.7 Mbit/s, the most payload a 50 Mbit/s row carried in N1's bench (`9284f50`).
+RATE_90_MBIT = 42.0
+
+
+def time_to_rate(bins: list[int], mbit: float, window_ms: int) -> float | None:
+    """Milliseconds from a burst's first byte until the payload over the trailing window first reached the rate, from 10 ms bins."""
+    width = max(1, window_ms // 10)
+    need = mbit * 1e6 / 8 * width * 10 / 1000
+    total = 0
+    for index, value in enumerate(bins):
+        total += value
+        if index >= width:
+            total -= bins[index - width]
+        if total >= need:
+            return float((index + 1) * 10)
+    return None
+
+
+def summarize(path: str, controller: str, repeat: int, server: dict, client: dict) -> dict:
+    """The fields the controller comparison reads, from one run of the events-behind-bulk scenario."""
+    rtt = PROFILES[path]["rtt"]
+    failed = (not server) or (not client) or ("failed" in client) or bool(client.get("timeout"))
+    summary = {"path": path, "controller": controller, "repeat": repeat, "failed_run": failed}
+    if failed:
+        summary["failures"] = 1
+        summary["why"] = client.get("failed", "timeout" if client.get("timeout") else "no result")
+        return summary
+
+    def added(kind: str, q: int) -> float:
+        return (server.get(f"{kind}_p{q}_us", -1) - server.get(f"baseline_p{q}_us", -1)) / 1000.0
+
+    for kind, name in (("steady", "steady"), ("loaded", "first"), ("start", "start"), ("second", "second")):
+        for q in (50, 99):
+            summary[f"{name}_p{q}_added_ms"] = round(added(kind, q), 2)
+        summary[f"{name}_events"] = server.get(f"{kind}_events", 0)
+    summary["baseline_p50_ms"] = server.get("baseline_p50_us", -1) / 1000.0
+    summary["baseline_p99_ms"] = server.get("baseline_p99_us", -1) / 1000.0
+    summary["steady_p99_abs_ms"] = server.get("steady_p99_us", -1) / 1000.0
+    summary["first_done"] = bool(client.get("first_done")) and bool(server.get("first_done"))
+    summary["bulk_mbit"] = server.get("first_record_mbit", 0.0)
+    window = max(100, rtt)
+    summary["t90_first_ms"] = time_to_rate(server.get("first_bins_10ms", []), RATE_90_MBIT, window)
+    summary["t90_second_ms"] = time_to_rate(server.get("later_bins_10ms", []), RATE_90_MBIT, window) if summary["first_done"] else None
+    summary["stack_cpu_us_per_kib"] = client.get("stack_cpu_us_per_kib") if summary["first_done"] else None
+    summary["client_cpu_us_per_kib"] = client.get("cpu_us_per_kib") if summary["first_done"] else None
+    link = client.get("link", {})
+    summary["connections"] = link.get("connections", 0)
+    summary["failures"] = int(client.get("connect_errors", 0)) + max(0, int(link.get("connections", 1)) - 1) + int(client.get("downs", 0)) + int(server.get("downs", 0))
+    summary["corrupt"] = server.get("corrupt", 0)
+    summary["lost_packets"] = link.get("lost", 0)
+    summary["data_ahead_of_event_max"] = link.get("data_ahead_of_event_max", 0)
+    return summary
+
+
+def run_controllers(args, certs: dict, out: pathlib.Path) -> list[dict]:
+    """Every controller and the raw picoquic reference on one path, round after round, so drift on the runner spreads over all of them alike."""
+    path = args.path
+    profile = PROFILES[path]
+    names = list(CONTROLLERS) + ([REFERENCE] if args.reference else [])
+    summaries: list[dict] = []
+    machine = sh(["lscpu"]).stdout
+    model = next((line.split(":", 1)[1].strip() for line in machine.splitlines() if line.startswith("Model name")), "unknown")
+    for repeat in range(args.repeats):
+        order = names[repeat % len(names):] + names[:repeat % len(names)]
+        for name in order:
+            setup(profile, False, out)
+            label = f"{path}_{name}_r{repeat}"
+            if name == REFERENCE:
+                reference = run_reference(args.reference, certs, out, label, args.bulk_mib, cap="off")
+                summary = {"path": path, "controller": name, "repeat": repeat, "failed_run": not reference.get("bulk_bytes"),
+                           "completed": reference.get("completed"), "bulk_mbit": reference.get("goodput_mbit_s"),
+                           "process_cpu_us_per_kib": round(reference.get("cpu_us_per_kib", -1.0), 3),
+                           "rtt_baseline_p50_ms": reference.get("baseline_p50_us", -1) / 1000.0, "rtt_loaded_p50_ms": reference.get("loaded_p50_us", -1) / 1000.0,
+                           "rtt_baseline_p99_ms": reference.get("baseline_p99_us", -1) / 1000.0, "rtt_loaded_p99_ms": reference.get("loaded_p99_us", -1) / 1000.0,
+                           "failures": int(bool(reference.get("closed_early"))) + int(not reference.get("bulk_bytes"))}
+                (out / f"{label}.json").write_text(json.dumps(reference), encoding="utf-8")
+            else:
+                controller = CONTROLLERS[name]
+                common = ["--bulk-mib", str(args.bulk_mib), "--cap-s", "75", "--second-mib", str(args.second_mib)]
+                server, client = run_pair(args.binary, certs, controller, ["--scenario", "events_behind_bulk"] + controller + common, 200, out, label)
+                (out / f"{label}.json").write_text(json.dumps({"server": server, "client": client, "bottleneck": queue_summary(profile["rate"], profile["rtt"] / 2)}),
+                                                   encoding="utf-8")
+                summary = summarize(path, name, repeat, server, client)
+            summary["arch"] = args.arch
+            summary["cpu_model"] = model
+            summaries.append(summary)
+            print("SUMMARY " + json.dumps(summary), flush=True)
+    (out / f"summary-{args.arch}-{path}.json").write_text(json.dumps(summaries, indent=1), encoding="utf-8")
+    return summaries
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--arch", default="x64")
-    parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke", "profile"))
+    parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke", "profile", "controllers"))
+    parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(PROFILES), help="the one path the controllers set runs on")
+    parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--bulk-mib", type=int, default=256)
     parser.add_argument("--second-mib", type=int, default=32)
     parser.add_argument("--perf", default="perf")
@@ -441,6 +547,12 @@ def main() -> int:
                   ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
     if args.set == "smoke":
         event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
+    if args.set == "controllers":
+        try:
+            run_controllers(args, certs, out)
+        finally:
+            teardown()
+        return 0
     try:
         if args.set == "profile":
             for profile_name in ("shaped50_rtt10", "shaped50_rtt50"):

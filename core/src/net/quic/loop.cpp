@@ -163,7 +163,11 @@ void QuicStack::Impl::start() {
     picoquic_set_verify_certificate_callback(quic, verifier->verifier(), nullptr);
     picoquic_set_client_authentication(quic, 1);
     if (config.listen.empty()) picoquic_enforce_client_only(quic, 1);
-    picoquic_set_default_congestion_algorithm_by_name(quic, config.congestion == CongestionControl::Bbr ? "bbr" : "cubic");
+    const char* algorithm = config.congestion == CongestionControl::Cubic ? "cubic" : config.congestion == CongestionControl::C4 ? "c4" : "bbr";
+    if (picoquic_set_default_congestion_algorithm_by_name(quic, algorithm) != 0) {
+        failure = std::string("picoquic has no congestion control named ") + algorithm;
+        return;
+    }
     picoquic_set_cookie_mode(quic, 2);
     picoquic_set_packet_train_mode(quic, 1);
     picoquic_set_default_idle_timeout(quic, config.idle_timeout_ms);
