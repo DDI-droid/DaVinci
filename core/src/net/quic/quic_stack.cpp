@@ -443,6 +443,7 @@ void QuicStack::Impl::publish_counters() {
         stats.datagrams_received = c.datagrams_received;
         stats.segments_sent = c.segments_sent;
         stats.send_errors = c.send_errors;
+        stats.last_send_errno = c.last_send_errno;
         stats.errors_received = c.errors_received;
         socket_snapshot.push_back(std::move(stats));
     }

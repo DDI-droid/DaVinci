@@ -516,12 +516,13 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
         std::string sockets;
         for (const QuicSocketStats& stats : stack.socket_stats())
             sockets += " [" + stats.local + (stats.listening ? " listening" : "") + " received=" + std::to_string(stats.datagrams_received) + " sent=" + std::to_string(stats.segments_sent) +
-                       " send_errors=" + std::to_string(stats.send_errors) + "]";
+                       " send_errors=" + std::to_string(stats.send_errors) + " errno=" + std::to_string(stats.last_send_errno) + " icmp_reports=" +
+                       std::to_string(stats.errors_received) + "]";
         return "sees " + peer_view + " sockets:" + sockets;
     };
     const auto seen = pair.client->link_stats(Pair::kLink);
     INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_from=" << seen->last_probe_local << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations << " switches="
-                         << seen->path_switches << " deleted=" << seen->paths_deleted << " socket_trace:" << socket_trace << " client " << describe(*pair.client, seen->peer_path) << " server "
+                         << seen->path_switches << " deleted=" << seen->paths_deleted << " socket_trace:" << socket_trace << " sockets_closed=" << pair.client->totals().sockets_closed << " reaped_at_age_us=" << pair.client->totals().last_reaped_age_us << " client " << describe(*pair.client, seen->peer_path) << " server "
                          << describe(*pair.server, path_the_server_sees()));
     moved = moved || pair.wait(moved_to, 8800);
     REQUIRE(moved);

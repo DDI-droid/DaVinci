@@ -748,7 +748,7 @@ TEST_CASE("quic fit: a send buffer that fills stalls the sender until the device
         MESSAGE("this proof needs the squeezed device queue the profile runner sets up");
         return;
     }
-    const auto small_buffers = [](QuicConfig& config) { config.socket_buffer_bytes = 256 * kKiB; };
+    const auto small_buffers = [](QuicConfig& config) { config.socket_buffer_bytes = 16 * kKiB; };
     Pair pair(small_buffers, small_buffers);
     pair.connect();
     Record record = data_record(1, 1, 8 * kMiB);

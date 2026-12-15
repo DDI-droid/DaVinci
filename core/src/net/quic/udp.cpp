@@ -317,6 +317,7 @@ UdpSend UdpSocket::send(const std::uint8_t* data, std::size_t size, std::size_t 
                 continue;
             }
             ++counters_.send_errors;
+            counters_.last_send_errno = errno;
             return UdpSend::Failed;
         }
         if (train && gso_) {

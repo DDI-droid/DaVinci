@@ -41,6 +41,7 @@ struct UdpCounters {
     std::uint64_t gso_calls = 0;
     std::uint64_t send_would_block = 0;
     std::uint64_t send_errors = 0;
+    int last_send_errno = 0; // The system's reason for the last send that failed outright.
     std::uint64_t send_dropped = 0; // Packets the device queue refused; the transport sees them as lost.
     std::uint64_t receive_calls = 0;
     std::uint64_t datagrams_received = 0;
