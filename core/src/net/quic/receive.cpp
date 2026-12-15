@@ -40,22 +40,21 @@ private:
     std::unordered_map<std::uint32_t, RecordId> last_done_;
 };
 
-struct ControlSink final : wire::ControlHandler {
-    ControlSink(QuicStack::Impl& stack_ref, QuicStack::Impl::Link& link_ref) : stack(stack_ref), link(link_ref) {}
-    void hello(const wire::Hello& value) override { stack.on_hello(link, value); }
-    void progress(const wire::ProgressEntry& entry) override { link.sender->progress(entry.id, entry.bytes, entry.last, entry.marker); }
-    void resume(const wire::Resume& value) override { stack.apply_resume(link, value); }
-    QuicStack::Impl& stack;
-    QuicStack::Impl::Link& link;
-};
-
 std::size_t control_limit(const QueueLimits& limits) {
     const std::size_t records = limits.data.records_per_link + limits.events.records_per_link;
     return std::max<std::size_t>(wire::ControlReader::kDefaultLimit, 32 * records + 16 * sender_channel_slots(limits) + 4096);
 }
 
-void copy_front(const QuicStack::Impl::RxStream& stream, std::byte* out, std::size_t bytes) {
-    for (const QuicStack::Impl::RxChunk& chunk : stream.queue) {
+} // namespace
+
+void QuicStack::Impl::ControlSink::hello(const wire::Hello& value) { stack.on_hello(link, value); }
+
+void QuicStack::Impl::ControlSink::progress(const wire::ProgressEntry& entry) { link.sender->progress(entry.id, entry.bytes, entry.last, entry.marker); }
+
+void QuicStack::Impl::ControlSink::resume(const wire::Resume& value) { stack.apply_resume(link, value); }
+
+void QuicStack::Impl::copy_front(const RxStream& stream, std::byte* out, std::size_t bytes) {
+    for (const RxChunk& chunk : stream.queue) {
         if (bytes == 0) break;
         const std::size_t take = std::min(bytes, chunk.length);
         std::memcpy(out, chunk.slab->data() + chunk.offset, take);
@@ -63,8 +62,6 @@ void copy_front(const QuicStack::Impl::RxStream& stream, std::byte* out, std::si
         bytes -= take;
     }
 }
-
-} // namespace
 
 std::uint64_t QuicStack::Impl::initial_window() const {
     const std::uint64_t slots = std::max<std::uint64_t>(sender_channel_slots(config.limits), 1);

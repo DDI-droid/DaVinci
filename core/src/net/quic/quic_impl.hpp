@@ -215,6 +215,16 @@ struct QuicStack::Impl {
         QuicLinkStats stats;
     };
 
+    // Hands the messages of a peer's control stream to the link they belong to.
+    struct ControlSink final : wire::ControlHandler {
+        ControlSink(Impl& stack_ref, Link& link_ref) : stack(stack_ref), link(link_ref) {}
+        void hello(const wire::Hello& value) override;
+        void progress(const wire::ProgressEntry& entry) override;
+        void resume(const wire::Resume& value) override;
+        Impl& stack;
+        Link& link;
+    };
+
     struct ProbeOut {
         sockaddr_storage peer{};
         std::vector<std::byte> bytes;
@@ -309,6 +319,7 @@ struct QuicStack::Impl {
     void on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length);
     void on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id);
     void on_datagram(Link& link, const std::uint8_t* bytes, std::size_t length);
+    static void copy_front(const RxStream& stream, std::byte* out, std::size_t bytes);
     bool read_preface(Link& link, RxStream& stream, const std::uint8_t*& data, std::size_t& length);
     bool pull(Link& link, RxStream& stream, std::span<RecordFragment> into, std::size_t& produced, std::size_t limit);
     bool handle_header(Link& link, RxStream& stream);
