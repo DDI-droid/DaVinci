@@ -133,6 +133,7 @@ if(DV_BUILD_QUIC)
   add_subdirectory(${DV_PCPNATPMP_DIR} pcpnatpmp EXCLUDE_FROM_ALL)
 
   add_library(dv_quic STATIC
+    src/net/quic/credit.c
     src/net/quic/link.cpp
     src/net/quic/loop.cpp
     src/net/quic/netwatch.cpp

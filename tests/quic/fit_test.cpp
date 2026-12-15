@@ -134,7 +134,7 @@ TEST_CASE("quic fit: overtake") {
     CHECK(done);
     CHECK(must >= 20);
     CHECK(late == 0);
-    CHECK(sender->data_ahead_of_event_max_bytes <= 3 * 1500);
+    CHECK(sender->data_ahead_of_event_max_bytes <= 1500);
     CHECK(sink.corrupt == 0);
 }
 
@@ -563,20 +563,28 @@ TEST_CASE("quic fit: events and another channel pass a channel that has no peer 
         },
         30000));
 
+    const auto arrival_ms = [&](std::uint64_t target) {
+        const std::uint64_t begun = now_ns();
+        const bool arrived = wait_until(
+            [&] {
+                pair.client_side->pump();
+                return level() >= target;
+            },
+            8000);
+        return arrived ? double(now_ns() - begun) / 1e6 : 1e9;
+    };
     std::vector<Record> events;
     for (int i = 0; i < 5; ++i) events.push_back(event_record(1));
     REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(events)).accepted_records == 5);
+    const double events_ms = arrival_ms(stalled_level + 5 * 64);
     SendResult second;
-    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 128 * kKiB), &second));
-    const bool passed = wait_until(
-        [&] {
-            pair.client_side->pump();
-            return level() >= stalled_level + 128 * kKiB;
-        },
-        8000);
-    std::printf("FIT stalled [%s] bytes_held_while_stalled=%llu passed_the_stalled_channel=%d\n", profile().tag.c_str(), static_cast<unsigned long long>(stalled_level),
-                int(passed));
-    CHECK(passed);
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 32 * kKiB), &second));
+    const double second_ms = arrival_ms(stalled_level + 5 * 64 + 32 * kKiB);
+    const double limit_ms = profile().rtt_ms / 2.0 + (profile().lossy ? profile().rtt_ms + 10.0 : 10.0);
+    std::printf("FIT stalled [%s] bytes_held_while_stalled=%llu events_ms=%.1f second_channel_ms=%.1f limit_ms=%.1f\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(stalled_level), events_ms, second_ms, limit_ms);
+    CHECK(events_ms <= limit_ms);
+    CHECK(second_ms <= limit_ms);
 
     CHECK(pair.wait([&] { return sink.done.count(stuck.first_id) != 0 && sink.done.count(second.first_id) != 0 && sink.event_delay_us.size() >= 5; }, kWaitMs));
     CHECK(sink.corrupt == 0);
@@ -760,6 +768,37 @@ TEST_CASE("quic fit: a send buffer that fills stalls the sender until the device
     CHECK(totals.send_would_block > 0);
     CHECK(totals.send_would_block < 60000);
     CHECK(pair.server_side->sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: an event flood leaves the data its share of the link") {
+    if (profile().tag != "squeezed") {
+        MESSAGE("this proof needs the rate-limited device queue the profile runner sets up");
+        return;
+    }
+    Pair pair;
+    pair.connect();
+    Sink& sink = pair.server_side->sink;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 256 * kMiB)));
+    pair.wait([] { return false; }, 1000);
+    const std::uint64_t data_before = sink.channel_bytes[1];
+    const std::size_t events_before = sink.event_delay_us.size();
+    constexpr double kSeconds = 3.0;
+    const std::uint64_t started = now_ns();
+    std::vector<Record> batch;
+    while (double(now_ns() - started) / 1e9 < kSeconds) {
+        batch.clear();
+        for (int i = 0; i < 256; ++i) batch.push_back(event_record(1));
+        pair.client->send(Pair::kLink, std::span<const Record>(batch));
+        pair.pump();
+    }
+    const double data_mbit = double(sink.channel_bytes[1] - data_before) * 8 / kSeconds / 1e6;
+    const std::size_t events = sink.event_delay_us.size() - events_before;
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    std::printf("FIT event_flood [%s] events=%zu event_mbit=%.1f data_mbit=%.1f\n", profile().tag.c_str(), events, double(events) * 64 * 8 / kSeconds / 1e6, data_mbit);
+    CHECK(stats->held_records > 1000);
+    CHECK(events > 10000);
+    CHECK(data_mbit >= 10);
+    CHECK(sink.corrupt == 0);
 }
 
 TEST_CASE("quic fit: a source that fails again and again leaves no streams behind on either side") {

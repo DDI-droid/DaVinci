@@ -230,7 +230,6 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
         const Link& link = *entry.second;
         if (!link.inbound && link.cnx == nullptr && link.phase == Phase::Idle && !link.close_requested)
             delay = std::min<std::int64_t>(delay, link.dial_at_us > now_us ? static_cast<std::int64_t>(link.dial_at_us - now_us) : 0);
-        if (link.recheck_us > now_us) delay = std::min<std::int64_t>(delay, static_cast<std::int64_t>(link.recheck_us - now_us));
     }
     if (net_change_at_us != 0) delay = std::min<std::int64_t>(delay, net_change_at_us > now_us ? static_cast<std::int64_t>(net_change_at_us - now_us) : 0);
     if (!path_sockets.empty()) delay = std::min<std::int64_t>(delay, 1000000);

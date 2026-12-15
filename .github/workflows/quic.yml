@@ -196,4 +196,8 @@ jobs:
                 -isystem third_party/picoquic/picoquic -isystem third_party/picotls/include -isystem "$OPENSSL" \
                 core/src/net/quic/$source.cpp
             done
+            echo "== $sdk credit"
+            xcrun -sdk "$sdk" clang -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -target "$target" \
+              -I core/src/net/quic -isystem third_party/picoquic/picoquic -isystem third_party/picotls/include -isystem "$OPENSSL" \
+              core/src/net/quic/credit.c
           done

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "credit.h"
 #include "quic_impl.hpp"
 
 namespace dv::net {
@@ -64,44 +65,46 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
         link.stats.in_flight_over_cap_peak_bytes = std::max(link.stats.in_flight_over_cap_peak_bytes, link.stats.in_flight_over_cap_bytes);
     link.stats.bandwidth_estimate = link.cap.bandwidth();
     sweep_datagram_watch(link, now_us);
-    stage_until(link, link.packet_capacity + link.packet_capacity / 2, now_us, &quality);
+    set_aside_blocked(link);
+    stage_until(link, link.packet_capacity + link.packet_capacity / 2, &quality);
     activate(link);
 }
 
-// Events are staged first and counted apart from the data behind them, so a channel the peer gives no credit cannot hold them back.
-void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t* known) {
+// Events are staged first, up to the scheduler's budget while data can go, and apart from the data target, so data never holds them back.
+void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoquic_path_quality_t* known) {
     constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
+    picoquic_path_quality_t fetched;
+    const picoquic_path_quality_t* quality = known;
+    const auto data_open = [&] {
+        if (!link.sender->data_waiting()) return false;
+        if (!config.inflight_cap) return true;
+        if (quality == nullptr) {
+            std::memset(&fetched, 0, sizeof(fetched));
+            picoquic_get_default_path_quality(link.cnx, &fetched);
+            quality = &fetched;
+        }
+        return link.cap.allows(quality->bytes_in_transit + link.pending_data_bytes);
+    };
     LaneRooms rooms;
-    rooms[kDataLane] = LaneRoom{false, 0};
     rooms[kEventLane] = LaneRoom{true, kUnbounded};
     const std::uint64_t event_target = std::max<std::uint64_t>(wanted, 2 * link.packet_capacity);
     for (int guard = 0; guard < 4096 && link.sender->events_waiting() && (link.event_stream == nullptr || link.event_stream->pending < event_target); ++guard) {
+        rooms[kDataLane] = LaneRoom{data_open(), kUnbounded};
         SendUnit unit;
         const PickKind kind = timed_pick(link, rooms, unit);
         if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
-        link.stats.data_ahead_of_event_max_bytes = std::max(link.stats.data_ahead_of_event_max_bytes, link.pending_data_bytes);
+        const bool data_turn = unit.lane == kDataLane;
         stage(link, unit);
+        if (data_turn) break;
     }
-    reassess_stalled(link, now_us);
-    if (link.pending_data_bytes - link.blocked_bytes < wanted) {
-        picoquic_path_quality_t fetched;
-        if (known == nullptr) {
-            std::memset(&fetched, 0, sizeof(fetched));
-            picoquic_get_default_path_quality(link.cnx, &fetched);
-        }
-        const picoquic_path_quality_t& quality = known != nullptr ? *known : fetched;
-        const auto data_open = [&] { return !config.inflight_cap || link.cap.allows(quality.bytes_in_transit + link.pending_data_bytes); };
-        rooms[kEventLane].open = false;
+    rooms[kEventLane].open = false;
+    for (int guard = 0; guard < 4096 && link.pending_data_bytes - link.blocked_bytes < wanted; ++guard) {
         rooms[kDataLane] = LaneRoom{data_open(), kUnbounded};
-        for (int guard = 0; guard < 4096 && rooms[kDataLane].open && link.pending_data_bytes - link.blocked_bytes < wanted; ++guard) {
-            SendUnit unit;
-            const PickKind kind = timed_pick(link, rooms, unit);
-            if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
-            stage(link, unit);
-            rooms[kDataLane].open = data_open();
-        }
-    } else if (link.sender->data_waiting()) {
-        link.recheck_us = now_us + 25000;
+        if (!rooms[kDataLane].open) break;
+        SendUnit unit;
+        const PickKind kind = timed_pick(link, rooms, unit);
+        if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
+        stage(link, unit);
     }
     link.stats.pending_peak_bytes = std::max(link.stats.pending_peak_bytes, link.pending_bytes);
 }
@@ -118,17 +121,43 @@ PickKind QuicStack::Impl::timed_pick(Link& link, const LaneRooms& rooms, SendUni
     return kind;
 }
 
-void QuicStack::Impl::reassess_stalled(Link& link, std::uint64_t now_us) {
-    if (now_us < link.reassess_at_us) return;
-    link.reassess_at_us = now_us + 5000;
-    const std::uint64_t patience = std::max<std::uint64_t>(20000, 2 * link.stats.rtt_us);
-    for (auto& entry : link.channel_streams) {
-        TxStream& stream = *entry.second;
-        const bool stalled = stream.pending > 0 && now_us > stream.served_at_us && now_us - stream.served_at_us > patience;
-        if (stalled == stream.stalled) continue;
-        stream.stalled = stalled;
+// A staged channel stream the peer gives no more credit is set aside, from the transport's own flow-control state.
+void QuicStack::Impl::set_aside_blocked(Link& link) {
+    for (std::size_t i = 0; i < link.staged.size();) {
+        TxStream& stream = *link.staged[i];
+        if (dv_quic_stream_has_credit(link.cnx, stream.id)) {
+            ++i;
+            continue;
+        }
+        stream.stalled = true;
+        stream.listed = false;
+        link.staged[i] = link.staged.back();
+        link.staged.pop_back();
         refresh_room(link, stream);
     }
+}
+
+void QuicStack::Impl::list_staged(Link& link, TxStream& stream) {
+    if (stream.event || stream.listed || stream.stalled || stream.pending == 0) return;
+    stream.listed = true;
+    link.staged.push_back(&stream);
+}
+
+void QuicStack::Impl::unlist_staged(Link& link, TxStream& stream) {
+    if (!stream.listed) return;
+    stream.listed = false;
+    link.staged.erase(std::find(link.staged.begin(), link.staged.end(), &stream));
+}
+
+// Counts the data the transport takes while an event waits, which the per-packet pick keeps to at most the packet being built.
+void QuicStack::Impl::note_data_taken(Link& link, std::size_t bytes) {
+    const bool event_waits = link.sender->events_waiting() || (link.event_stream != nullptr && link.event_stream->pending > 0);
+    if (!event_waits) {
+        link.data_taken_while_event_waits = 0;
+        return;
+    }
+    link.data_taken_while_event_waits += bytes;
+    link.stats.data_ahead_of_event_max_bytes = std::max(link.stats.data_ahead_of_event_max_bytes, link.data_taken_while_event_waits);
 }
 
 // A latest-only record sent as a datagram stays held until the receiver reports it handed up; one it has not reported in time is sent again.
@@ -155,7 +184,6 @@ QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool even
     ref.id = id;
     ref.event = event;
     ref.slot = slot;
-    ref.served_at_us = picoquic_current_time();
     link.tx_streams[id] = std::move(stream);
     if (event) link.event_stream = &ref;
     else link.channel_streams[slot] = &ref;
@@ -172,6 +200,7 @@ QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool even
     link.pending_bytes += unit.head_size;
     if (!event) link.pending_data_bytes += unit.head_size;
     ref.units.push_back(std::move(unit));
+    list_staged(link, ref);
     ++link.stats.streams_opened;
     return ref;
 }
@@ -211,6 +240,7 @@ bool QuicStack::Impl::reset_by_stream(Link& link, const RecordFragment& fragment
     link.pending_data_bytes -= stream->pending;
     link.blocked_bytes -= stream->blocked_bytes;
     picoquic_reset_stream(link.cnx, stream->id, (std::uint64_t(fragment.channel_slot) << 38) | fragment.id);
+    unlist_staged(link, *stream);
     link.activation.erase(std::remove(link.activation.begin(), link.activation.end(), stream), link.activation.end());
     link.channel_streams.erase(found);
     link.tx_streams.erase(stream->id);
@@ -258,11 +288,11 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
     staged.payload = fragment.payload;
     staged.payload_size = static_cast<std::uint32_t>(payload);
     const std::size_t bytes = staged.remaining();
-    if (stream->pending == 0) stream->served_at_us = picoquic_current_time();
     stream->units.push_back(std::move(staged));
     stream->pending += bytes;
     link.pending_bytes += bytes;
     if (!event) link.pending_data_bytes += bytes;
+    list_staged(link, *stream);
     stream->open_record = !fragment.last && !fragment.reset;
     stream->last_id = fragment.id;
     stream->next_offset = fragment.record_offset + payload;
@@ -286,9 +316,8 @@ void QuicStack::Impl::activate(Link& link) {
 
 int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length) {
     link.packet_capacity = std::max<std::size_t>(link.packet_capacity, length);
-    const std::uint64_t now_us = picoquic_current_time();
     if (link.gate_open) {
-        stage_until(link, length + link.packet_capacity / 2, now_us, nullptr);
+        stage_until(link, length + link.packet_capacity / 2, nullptr);
         activate(link);
     }
     const auto found = link.tx_streams.find(stream_id);
@@ -310,10 +339,16 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
     }
     stream.pending -= take;
     link.pending_bytes -= take;
-    if (!stream.event) link.pending_data_bytes -= take;
+    if (stream.event) {
+        link.data_taken_while_event_waits = 0;
+    } else {
+        link.pending_data_bytes -= take;
+        note_data_taken(link, take);
+        stream.stalled = false;
+        if (stream.pending == 0) unlist_staged(link, stream);
+        else list_staged(link, stream);
+    }
     stream.active = more;
-    stream.served_at_us = now_us;
-    stream.stalled = false;
     refresh_room(link, stream);
     return 0;
 }
@@ -335,6 +370,7 @@ int QuicStack::Impl::on_prepare_datagram(Link& link, void* context, std::size_t 
     if (unit.payload) std::memcpy(out + unit.head_size, unit.payload->bytes().data(), unit.payload->size());
     link.pending_bytes -= size;
     link.pending_data_bytes -= size;
+    note_data_taken(link, size);
     ++link.stats.datagrams_sent;
     DatagramWatch& watch = link.datagram_watch[unit.id];
     const std::uint64_t wait_us = std::max<std::uint64_t>(250000, 4 * link.stats.rtt_us);
@@ -364,6 +400,8 @@ void QuicStack::Impl::reset_transmit_state(Link& link) {
     link.datagrams.clear();
     link.datagram_watch.clear();
     link.activation.clear();
+    link.staged.clear();
+    link.data_taken_while_event_waits = 0;
     link.pending_bytes = 0;
     link.pending_data_bytes = 0;
     link.blocked_bytes = 0;

@@ -66,8 +66,8 @@ struct QuicStack::Impl {
         bool open_record = false; // The last frame left its record unfinished, so the next may continue it.
         RecordId last_id = 0;
         std::uint64_t next_offset = 0;
-        std::uint64_t served_at_us = 0; // When picoquic last took bytes from this stream, or when it first had some.
-        bool stalled = false; // Staged bytes that picoquic has not taken for a while, as when the peer has given no credit.
+        bool stalled = false; // The peer has given no more credit, so the staged bytes wait for it and hold nothing else back.
+        bool listed = false; // On the link's list of channel streams with staged bytes that are not stalled.
     };
 
     struct DatagramUnit {
@@ -200,11 +200,11 @@ struct QuicStack::Impl {
         std::uint64_t pending_data_bytes = 0;
         std::uint64_t blocked_bytes = 0;
         std::size_t packet_capacity = 1100;
-        std::uint64_t reassess_at_us = 0;
         std::uint64_t cap_latched_us = 0;
         std::uint64_t cap_highest_bytes = 0; // The highest the cap has been since it latched; a cap that falls leaves the data already in flight above it for a while.
         std::uint64_t track_at_us = 0;
-        std::uint64_t recheck_us = 0; // When to look again at data held back by bytes picoquic has not taken, if nothing else wakes the loop first.
+        std::vector<TxStream*> staged; // Channel streams with staged bytes that are not stalled.
+        std::uint64_t data_taken_while_event_waits = 0; // Data bytes the transport took since an event began to wait.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;
         std::uint64_t watch_swept_us = 0;
         InflightCap cap;
@@ -328,9 +328,12 @@ struct QuicStack::Impl {
     // Transmit planning, in transmit.cpp.
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
-    void stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t* known);
+    void stage_until(Link& link, std::uint64_t wanted, const picoquic_path_quality_t* known);
     PickKind timed_pick(Link& link, const LaneRooms& rooms, SendUnit& unit);
-    void reassess_stalled(Link& link, std::uint64_t now_us);
+    void set_aside_blocked(Link& link);
+    void list_staged(Link& link, TxStream& stream);
+    void unlist_staged(Link& link, TxStream& stream);
+    void note_data_taken(Link& link, std::size_t bytes);
     void sweep_datagram_watch(Link& link, std::uint64_t now_us);
     void stage(Link& link, SendUnit& unit);
     void stage_datagram(Link& link, const RecordFragment& fragment);
