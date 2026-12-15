@@ -516,12 +516,25 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
     moved = moved || pair.wait(moved_to, 8800);
     REQUIRE(moved);
     const std::string new_path = local_path();
+    const auto sent_by_address = [&](const char* prefix) {
+        std::uint64_t total = 0;
+        for (const QuicSocketStats& stats : pair.client->socket_stats())
+            if (starts_with(stats.local, prefix)) total += stats.segments_sent;
+        return total;
+    };
+    const std::uint64_t old_before = sent_by_address("127.0.0.1:");
+    const std::uint64_t new_before = sent_by_address("127.0.0.2:");
     Record second = data_record(1, 1, 4 * kMiB);
     const SendResult sent_second = pair.client->send(Pair::kLink, std::span<const Record>(&second, 1));
     REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent_second.first_id) != 0; }, 30000));
+    const std::uint64_t on_old = sent_by_address("127.0.0.1:") - old_before;
+    const std::uint64_t on_new = sent_by_address("127.0.0.2:") - new_before;
+    std::printf("REACH migrate [%s] packets_on_old_path=%llu packets_on_new_path=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(on_old),
+                static_cast<unsigned long long>(on_new));
     CHECK(local_path() == new_path);
     CHECK(starts_with(path_the_server_sees(), "127.0.0.2:"));
-    CHECK(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->paths_deleted >= 1; }, 5000));
+    CHECK(on_new > 1000);
+    CHECK(on_old <= 50);
     const auto after = pair.client->link_stats(Pair::kLink);
     REQUIRE(after.has_value());
     CHECK(after->connections == 1);

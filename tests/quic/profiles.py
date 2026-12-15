@@ -18,6 +18,7 @@ PROOFS = ("quic fit: sched", "quic fit: overtake", "quic fit: cap", "quic fit: r
           "quic fit: latest-only values the receiver has no room for are refused and arrive once it reads",
           "quic fit: a source that reads slowly is counted and reported, and the stack carries on",
           "quic fit: a source that fails again and again leaves no streams behind on either side",
+          "quic fit: a stream's credit grows with the path's bandwidth-delay product",
           "quic fit: without segmentation offload the traffic is the same", "quic fit: a loop that times its waits through a timer descriptor carries the same traffic")
 MEMORY = "quic fit: memory stays bounded while a record far larger than it streams through"
 PASSES = (

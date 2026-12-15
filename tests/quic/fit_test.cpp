@@ -785,3 +785,26 @@ TEST_CASE("quic fit: a source that fails again and again leaves no streams behin
     CHECK(receiver->rx_streams_open <= 6);
     CHECK(pair.server_side->sink.corrupt == 0);
 }
+
+TEST_CASE("quic fit: a stream's credit grows with the path's bandwidth-delay product") {
+    if (profile().rtt_ms == 0) {
+        MESSAGE("this proof needs a path with a round trip, which the profile runner sets up");
+        return;
+    }
+    Pair pair;
+    pair.connect();
+    constexpr std::uint64_t kBytes = 64 * kMiB;
+    const std::uint64_t t0 = now_ns();
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kBytes), &sent));
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, kWaitMs));
+    const double seconds = double(now_ns() - t0) / 1e9;
+    const double goodput = double(kBytes) * 8 / seconds / 1e6;
+    const double slots = double(sender_channel_slots(limits()));
+    const double initial = std::min<double>(double(kMiB), double(limits().data.chunk_bytes_per_link) / 2.0 / (4.0 * slots));
+    const double fixed_window_mbit = initial * 8 / (double(profile().rtt_ms) / 1000.0) / 1e6;
+    std::printf("FIT window_growth [%s] goodput_mbit=%.0f initial_window_kib=%.0f rate_a_fixed_window_would_allow_mbit=%.0f\n", profile().tag.c_str(), goodput, initial / 1024.0,
+                fixed_window_mbit);
+    CHECK(goodput > (profile().lossy ? 1.5 : 3.0) * fixed_window_mbit);
+    CHECK(pair.server_side->sink.corrupt == 0);
+}

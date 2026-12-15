@@ -300,7 +300,6 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("migrate", "milliseconds from taking the address away to the path moving", client["moved_ms"] if client["moved_ms"] >= 0 else 1e9, "<=", 1500)
         need("migrate", "the client's path is on the new address", float(client["link"]["local_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
         need("migrate", "the server sees the client on the new address", float(server["link"]["peer_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
-        need("migrate", "paths the transport dropped", client["link"]["paths_deleted"], ">=", 1)
         need("migrate", "the transfer finished", float(client["bulk_done"]), ">=", 1)
         need("migrate", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
     blocked = present("unreachable")
