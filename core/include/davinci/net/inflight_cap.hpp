@@ -35,13 +35,9 @@ public:
         recent_.fill(0);
     }
 
-    // Bytes delivered so far; the transport's own base round trip (it counts only at first); its smoothed round trip, which shows a queue; bytes in flight; the latest single sample the base is the quietest of.
+    // Bytes delivered so far; the transport's own base round trip; its smoothed round trip, which shows a queue; bytes in flight; the latest single sample, of which the quietest in ten seconds is the base's other source.
     void update(std::uint64_t now_us, std::uint64_t delivered_bytes, std::uint64_t base_rtt_us, bool busy, std::uint64_t rtt_us, std::uint64_t in_flight_bytes, std::uint64_t rtt_sample_us = 0) {
         note_rtt(now_us, rtt_sample_us != 0 ? rtt_sample_us : rtt_us);
-        if (!born_) {
-            born_ = true;
-            born_us_ = now_us;
-        }
         if (busy) {
             last_busy_us_ = now_us;
         } else if (last_busy_us_ != 0 && now_us - last_busy_us_ >= settings_.idle_reset_us) {
@@ -53,9 +49,8 @@ public:
         times_[samples_ % kHistory] = now_us;
         delivered_[samples_ % kHistory] = delivered_bytes;
         ++samples_;
-        std::uint64_t quietest = quietest_rtt(now_us);
-        if (base_rtt_us != 0 && now_us - born_us_ < settings_.base_window_us) quietest = quietest == 0 ? base_rtt_us : std::min(quietest, base_rtt_us);
-        rtt_us_ = quietest != 0 ? quietest : (seed_rtt_us_ != 0 ? seed_rtt_us_ : 100000);
+        const std::uint64_t quietest = quietest_rtt(now_us);
+        rtt_us_ = base_rtt(now_us, quietest, base_rtt_us);
         recent_[samples_ % recent_.size()] = rtt_us;
         if (!busy) return;
         if (!active_ && seed_bandwidth_ == 0 && remembered_bandwidth_ > 0 && now_us - remembered_at_us_ <= settings_.memory_us) seed(now_us);
@@ -115,7 +110,7 @@ public:
         remembered_rtt_us_ = 0;
         remembered_at_us_ = 0;
         bucket_second_.fill(kNever);
-        born_ = false;
+        window_started_ = false;
     }
 
     // Starts again for a new burst or a new connection to the same peer, keeping what was measured so the start is capped at it.
@@ -156,8 +151,21 @@ private:
 
     bool seeded_only() const { return seed_bandwidth_ != 0 && measured_ < seed_bandwidth_ / 2; }
 
+    // The quietest round trip: the lower of the transport's and this window's, unless every sample of a whole window has stayed far above the transport's, which means the path got longer for good.
+    std::uint64_t base_rtt(std::uint64_t now_us, std::uint64_t window_min, std::uint64_t transport_min) const {
+        if (transport_min == 0) return window_min != 0 ? window_min : (seed_rtt_us_ != 0 ? seed_rtt_us_ : 100000);
+        if (window_min == 0) return transport_min;
+        const bool window_full = window_started_ && now_us - window_started_us_ >= settings_.base_window_us;
+        const bool outdated = window_full && window_min > transport_min + std::max<std::uint64_t>(transport_min / 2, 5000);
+        return outdated ? window_min : std::min(window_min, transport_min);
+    }
+
     void note_rtt(std::uint64_t now_us, std::uint64_t rtt_us) {
         if (rtt_us == 0) return;
+        if (!window_started_) {
+            window_started_ = true;
+            window_started_us_ = now_us;
+        }
         const std::uint64_t second = now_us / 1000000;
         const std::size_t index = second % kBuckets;
         if (bucket_second_[index] != second) {
@@ -211,8 +219,8 @@ private:
     std::uint64_t seed_bandwidth_ = 0;
     std::uint64_t seed_rtt_us_ = 0;
     std::uint64_t seeded_at_us_ = 0;
-    std::uint64_t born_us_ = 0; // The transport's own base round trip counts only in the first window of a link's life, before this has samples that cover it.
-    bool born_ = false;
+    std::uint64_t window_started_us_ = 0; // When the first round trip sample of the window was taken.
+    bool window_started_ = false;
     bool active_ = false;
 };
 
