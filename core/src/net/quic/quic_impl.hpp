@@ -113,7 +113,7 @@ struct QuicStack::Impl {
         std::uint64_t received = 0;
         std::uint64_t consumed = 0;
         std::uint64_t granted = 0;
-        std::uint64_t active_us = 0;
+        std::uint64_t window = 0; // The credit kept open ahead of what the upper stack took, doubled whenever the peer used all of it.
         bool ready = false; // On the link's list of streams the upper stack can read.
         bool dead = false; // Reset and fully handed up, to be erased.
     };
@@ -205,6 +205,7 @@ struct QuicStack::Impl {
         std::uint64_t track_at_us = 0;
         std::vector<TxStream*> staged; // Channel streams with staged bytes that are not stalled.
         std::uint64_t data_taken_while_event_waits = 0; // Data bytes the transport took since an event began to wait.
+        std::size_t events_since_data_taken = 0; // Event units staged since the transport last took data, which the event budget bounds while data can go.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;
         std::uint64_t watch_swept_us = 0;
         InflightCap cap;

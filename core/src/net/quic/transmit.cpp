@@ -88,7 +88,8 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoqu
     LaneRooms rooms;
     rooms[kEventLane] = LaneRoom{true, kUnbounded};
     const std::uint64_t event_target = std::max<std::uint64_t>(wanted, 2 * link.packet_capacity);
-    for (int guard = 0; guard < 4096 && link.sender->events_waiting() && (link.event_stream == nullptr || link.event_stream->pending < event_target); ++guard) {
+    const auto events_open = [&] { return link.events_since_data_taken < config.limits.max_events_per_round || link.pending_data_bytes <= link.blocked_bytes; };
+    for (int guard = 0; guard < 4096 && link.sender->events_waiting() && events_open() && (link.event_stream == nullptr || link.event_stream->pending < event_target); ++guard) {
         rooms[kDataLane] = LaneRoom{data_open(), kUnbounded};
         SendUnit unit;
         const PickKind kind = timed_pick(link, rooms, unit);
@@ -96,6 +97,7 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoqu
         const bool data_turn = unit.lane == kDataLane;
         stage(link, unit);
         if (data_turn) break;
+        ++link.events_since_data_taken;
     }
     rooms[kEventLane].open = false;
     for (int guard = 0; guard < 4096 && link.pending_data_bytes - link.blocked_bytes < wanted; ++guard) {
@@ -151,6 +153,7 @@ void QuicStack::Impl::unlist_staged(Link& link, TxStream& stream) {
 
 // Counts the data the transport takes while an event waits, which the per-packet pick keeps to at most the packet being built.
 void QuicStack::Impl::note_data_taken(Link& link, std::size_t bytes) {
+    link.events_since_data_taken = 0;
     const bool event_waits = link.sender->events_waiting() || (link.event_stream != nullptr && link.event_stream->pending > 0);
     if (!event_waits) {
         link.data_taken_while_event_waits = 0;
@@ -402,6 +405,7 @@ void QuicStack::Impl::reset_transmit_state(Link& link) {
     link.activation.clear();
     link.staged.clear();
     link.data_taken_while_event_waits = 0;
+    link.events_since_data_taken = 0;
     link.pending_bytes = 0;
     link.pending_data_bytes = 0;
     link.blocked_bytes = 0;

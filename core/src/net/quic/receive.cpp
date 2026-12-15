@@ -12,7 +12,6 @@ constexpr std::uint64_t kResetIdBits = 38;
 constexpr std::uint64_t kResetIdMask = (std::uint64_t(1) << kResetIdBits) - 1;
 constexpr std::uint64_t kDatagramEntryCharge = 128;
 constexpr std::size_t kProgressPerMessage = 4096;
-constexpr std::uint64_t kActiveWindowUs = 250000;
 constexpr std::uint64_t kMinimumWindow = std::uint64_t(1) << 20;
 
 // The receiver's account of a resume, as the sender asks for it record by record.
@@ -218,12 +217,12 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
         auto stream = std::make_unique<RxStream>(control_limit(config.limits));
         stream->id = stream_id;
         stream->granted = initial_window();
+        stream->window = stream->granted;
         picoquic_set_app_flow_control(cnx, stream_id, 1);
         found = link.rx_streams.emplace(stream_id, std::move(stream)).first;
     }
     RxStream& stream = *found->second;
     stream.received += length;
-    stream.active_us = picoquic_current_time();
     if (length == 0) return;
     const std::uint8_t* data = bytes;
     std::size_t remaining = length;
@@ -373,6 +372,7 @@ void QuicStack::Impl::on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint
         auto stream = std::make_unique<RxStream>(control_limit(config.limits));
         stream->id = stream_id;
         stream->granted = initial_window();
+        stream->window = stream->granted;
         found = link.rx_streams.emplace(stream_id, std::move(stream)).first;
     }
     RxStream& stream = *found->second;
@@ -508,30 +508,22 @@ void QuicStack::Impl::send_control(Link& link) {
 void QuicStack::Impl::grant_credit(Link& link) {
     if (!link.credit_dirty || link.cnx == nullptr || !link.connection_ready) return;
     link.credit_dirty = false;
-    picoquic_path_quality_t quality;
-    std::memset(&quality, 0, sizeof(quality));
-    picoquic_get_default_path_quality(link.cnx, &quality);
-    const std::uint64_t now = picoquic_current_time();
-    const std::uint64_t ceiling = config.stream_window_bytes;
+    const std::uint64_t ceiling = std::max<std::uint64_t>(config.stream_window_bytes, initial_window());
     const std::uint64_t initial = initial_window();
-    const std::uint64_t pipe = quality.receive_rate_estimate * std::max<std::uint64_t>(quality.rtt_min, 1000) / 1000000;
     const std::uint64_t data_budget = config.limits.data.chunk_bytes_per_link / 2;
-    const std::uint64_t events_window = std::min<std::uint64_t>(ceiling, config.limits.events.chunk_bytes_per_link / 2);
+    const std::uint64_t events_window = std::min<std::uint64_t>(config.stream_window_bytes, config.limits.events.chunk_bytes_per_link / 2);
 
     std::uint64_t outstanding = 0;
     std::size_t channel_streams = 0;
-    std::size_t active = 0;
     for (const auto& entry : link.rx_streams) {
         const RxStream& stream = *entry.second;
         if (stream.stage != RxStage::Frames || stream.preface.kind != wire::StreamKind::Channel) continue;
         ++channel_streams;
         outstanding += stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
-        if (stream.queued > 0 || now - stream.active_us < kActiveWindowUs) ++active;
     }
     const std::uint64_t slots = sender_channel_slots(config.limits);
     const std::uint64_t reserve = slots > channel_streams ? (slots - channel_streams) * initial : 0;
     const std::uint64_t free_credit = data_budget > reserve + outstanding ? data_budget - reserve - outstanding : 0;
-    const std::uint64_t each = std::clamp<std::uint64_t>(4 * (active > 1 ? pipe / active : pipe), std::min(ceiling, kMinimumWindow), std::max(ceiling, initial));
 
     struct Raise {
         RxStream* stream;
@@ -550,7 +542,9 @@ void QuicStack::Impl::grant_credit(Link& link) {
         } else if (stream.stage == RxStage::Frames && stream.preface.kind == wire::StreamKind::Events) {
             window = events_window;
         } else if (stream.stage == RxStage::Frames) {
-            window = each;
+            // A peer that used all its credit was held by the window, not the reader, so the window doubles.
+            if (stream.received >= stream.granted) stream.window = std::min(2 * stream.window, ceiling);
+            window = stream.window;
             shared = true;
         } else {
             continue;
