@@ -5,6 +5,12 @@
 
 namespace dv::net {
 
+namespace {
+
+constexpr std::uint64_t kCapSettleUs = 1000000; // A cap counts as settled this long after it latched.
+
+} // namespace
+
 std::size_t QuicStack::Impl::TxUnit::copy_into(std::uint8_t* out, std::size_t room) {
     std::size_t copied = 0;
     if (head_sent < head_size) {
@@ -45,6 +51,11 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     link.stats.in_flight_bytes = quality.bytes_in_transit;
     link.stats.cap_bytes = link.cap.cap_bytes();
     link.stats.cap_active = link.cap.active() ? 1 : 0;
+    if (!link.cap.active()) link.cap_latched_us = 0;
+    else if (link.cap_latched_us == 0) link.cap_latched_us = now_us;
+    link.stats.in_flight_over_cap_bytes = link.cap.active() && quality.bytes_in_transit > link.cap.cap_bytes() ? quality.bytes_in_transit - link.cap.cap_bytes() : 0;
+    if (link.cap_latched_us != 0 && now_us - link.cap_latched_us >= kCapSettleUs)
+        link.stats.in_flight_over_cap_peak_bytes = std::max(link.stats.in_flight_over_cap_peak_bytes, link.stats.in_flight_over_cap_bytes);
     link.stats.bandwidth_estimate = link.cap.bandwidth();
     sweep_datagram_watch(link, now_us);
     stage_until(link, link.packet_capacity + link.packet_capacity / 2, now_us);
@@ -62,6 +73,7 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_
         SendUnit unit;
         const PickKind kind = link.sender->pick(rooms, link.channel_room, unit);
         if (kind == PickKind::Idle || kind == PickKind::Blocked) break;
+        link.stats.data_ahead_of_event_max_bytes = std::max(link.stats.data_ahead_of_event_max_bytes, link.pending_data_bytes);
         stage(link, unit);
     }
     reassess_stalled(link, now_us);

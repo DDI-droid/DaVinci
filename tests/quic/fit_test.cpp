@@ -126,11 +126,15 @@ TEST_CASE("quic fit: overtake") {
             if (event.second > done_at) ++late;
         }
     }
-    std::printf("FIT overtake [%s] events_before_end=%d late=%d event_p50_us=%.0f event_p99_us=%.0f events_sent=%d\n", profile().tag.c_str(), must, late,
-                quantile(loaded_delays(sink, 200), 0.5), quantile(loaded_delays(sink, 200), 0.99), events_sent);
+    const auto sender = pair.client->link_stats(Pair::kLink);
+    REQUIRE(sender.has_value());
+    std::printf("FIT overtake [%s] events_before_end=%d late=%d event_p50_us=%.0f event_p99_us=%.0f events_sent=%d data_ahead_of_event_max_bytes=%llu\n",
+                profile().tag.c_str(), must, late, quantile(loaded_delays(sink, 200), 0.5), quantile(loaded_delays(sink, 200), 0.99), events_sent,
+                static_cast<unsigned long long>(sender->data_ahead_of_event_max_bytes));
     CHECK(done);
     CHECK(must >= 20);
     CHECK(late == 0);
+    CHECK(sender->data_ahead_of_event_max_bytes <= 3 * 1500);
     CHECK(sink.corrupt == 0);
 }
 
@@ -176,9 +180,13 @@ TEST_CASE("quic fit: cap") {
     std::printf("FIT cap [%s] latched=%d records=%d in_flight_over_cap_p99=%.2f worst=%.2f cap_bytes=%llu rtt_min_us=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f\n",
                 profile().tag.c_str(), int(latched_ns != 0), records, p99_ratio, worst_ratio, static_cast<unsigned long long>(last_cap),
                 static_cast<unsigned long long>(last_rtt), goodput, bound);
+    const auto sender = pair.client->link_stats(Pair::kLink);
+    REQUIRE(sender.has_value());
+    std::printf("FIT cap_peak [%s] in_flight_over_cap_peak_bytes=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(sender->in_flight_over_cap_peak_bytes));
     CHECK(done);
     CHECK(sink.corrupt == 0);
     CHECK(p99_ratio <= 1.6);
+    if (!profile().lossy) CHECK(sender->in_flight_over_cap_peak_bytes <= 32 * kKiB);
     if (!profile().lossy) CHECK(latched_ns != 0);
     if (latched_ns != 0 && profile().rtt_ms > 0) {
         CHECK(goodput <= 1.2 * bound);
@@ -432,14 +440,23 @@ TEST_CASE("quic fit: batching never waits") {
     Pair pair;
     pair.connect();
     Sink& sink = pair.server_side->sink;
+    std::atomic<bool> reading{true};
+    std::thread reader([&] {
+        while (reading.load()) {
+            pair.server_side->pump();
+            std::this_thread::sleep_for(std::chrono::microseconds(20));
+        }
+    });
     for (int i = 0; i < 40; ++i) {
         REQUIRE(send_one(*pair.client, Pair::kLink, event_record(0)));
-        pair.pump();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    REQUIRE(pair.wait([&] { return sink.event_delay_us.size() >= 40; }, 10000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(profile().rtt_ms * 4 + 200));
+    reading = false;
+    reader.join();
+    REQUIRE(sink.event_delay_us.size() >= 40);
     const double trickle99 = quantile(sink.event_delay_us, profile().lossy ? 0.5 : 0.99);
-    const double limit = double(profile().rtt_ms) * 500 + 20000;
+    const double limit = double(profile().rtt_ms) * 500 + (profile().lossy ? 6000 : 3000);
 
     pair.wait([] { return false; }, 300);
     const auto before = pair.client->link_stats(Pair::kLink);

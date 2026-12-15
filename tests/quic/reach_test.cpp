@@ -489,7 +489,11 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
     REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent_first.first_id) != 0; }, 30000));
 
     REQUIRE(pair.client->migrate(Pair::kLink, "127.0.0.2"));
-    REQUIRE(pair.wait([&] { return starts_with(local_path(), "127.0.0.2:") && starts_with(path_the_server_sees(), "127.0.0.2:"); }, 10000));
+    const bool moved = pair.wait([&] { return starts_with(local_path(), "127.0.0.2:") && starts_with(path_the_server_sees(), "127.0.0.2:"); }, 10000);
+    const auto seen = pair.client->link_stats(Pair::kLink);
+    INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations
+                        << " switches=" << seen->path_switches << " deleted=" << seen->paths_deleted << " server sees=" << path_the_server_sees());
+    REQUIRE(moved);
     const std::string new_path = local_path();
     Record second = data_record(1, 1, 4 * kMiB);
     const SendResult sent_second = pair.client->send(Pair::kLink, std::span<const Record>(&second, 1));
@@ -632,4 +636,85 @@ TEST_CASE("quic reach: a socket buffer the kernel grants at less than half of wh
     const std::uint64_t granted = stack.totals().socket_receive_buffer;
     CHECK(stack.warning().empty() == (granted >= (std::uint64_t(1) << 29)));
     if (granted < (std::uint64_t(1) << 29)) CHECK(stack.warning().find("receive buffer") != std::string::npos);
+}
+
+TEST_CASE("quic reach: eight links on one stack carry bulk on each, and events stay first on every one") {
+    constexpr int kPeers = 8;
+    constexpr std::uint64_t kBulk = 16 * kMiB;
+    QuicConfig hub_config = make_config(make_identity("hub"), {"127.0.0.1:0"});
+    hub_config.limits.max_links = kPeers + 2;
+    hub_config.limits.data.records_total = 512;
+    hub_config.limits.data.bytes_total = 256 * kMiB;
+    hub_config.limits.data.chunk_bytes_total = 512 * kMiB;
+    hub_config.limits.events.records_total = 32768;
+    hub_config.limits.events.bytes_total = 32 * kMiB;
+    hub_config.limits.events.chunk_bytes_total = 64 * kMiB;
+    QuicStack hub_stack(std::move(hub_config));
+    REQUIRE(hub_stack.error().empty());
+    Hub hub(hub_stack);
+
+    struct Peer {
+        std::unique_ptr<QuicStack> stack;
+        std::unique_ptr<Side> side;
+    };
+    std::vector<Peer> peers;
+    const std::vector<std::byte> endpoint = bytes_of(address_of(hub_stack));
+    for (int i = 0; i < kPeers; ++i) {
+        Peer peer;
+        peer.stack = std::make_unique<QuicStack>(make_config(make_identity("peer-" + std::to_string(i))));
+        REQUIRE(peer.stack->error().empty());
+        peer.side = std::make_unique<Side>(*peer.stack, Pair::kLink);
+        REQUIRE(peer.stack->apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+        peers.push_back(std::move(peer));
+    }
+    const auto pump_all = [&] {
+        hub.pump();
+        for (Peer& peer : peers) peer.side->pump();
+    };
+    REQUIRE(wait_until(
+        [&] {
+            pump_all();
+            return hub.ups >= kPeers;
+        },
+        20000));
+    const QuicTotals before = hub_stack.totals();
+    for (Peer& peer : peers) {
+        Record record = data_record(1, 1, kBulk);
+        REQUIRE(peer.stack->send(Pair::kLink, std::span<const Record>(&record, 1)).code == SendCode::Accepted);
+    }
+    std::uint64_t next_event = now_ns();
+    const std::uint64_t started = now_ns();
+    const bool done = wait_until(
+        [&] {
+            pump_all();
+            if (now_ns() >= next_event) {
+                for (Peer& peer : peers) {
+                    Record event = event_record(1);
+                    peer.stack->send(Pair::kLink, std::span<const Record>(&event, 1));
+                }
+                next_event += 5000000;
+            }
+            for (const auto& entry : hub.ports)
+                if (entry.second->sink.channel_bytes[1] < kBulk) return false;
+            return hub.ports.size() == static_cast<std::size_t>(kPeers);
+        },
+        120000);
+    const double seconds = double(now_ns() - started) / 1e9;
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const QuicTotals after = hub_stack.totals();
+    const double bytes = double(kBulk) * kPeers;
+    const double stack_cpu_us_per_kib = double(after.loop_cpu_ns - before.loop_cpu_ns) / 1000.0 / (bytes / 1024.0);
+    double worst_p99 = 0;
+    std::size_t fewest_events = SIZE_MAX;
+    for (const auto& entry : hub.ports) {
+        worst_p99 = std::max(worst_p99, quantile(entry.second->sink.event_delay_us, 0.99));
+        fewest_events = std::min(fewest_events, entry.second->sink.event_delay_us.size());
+    }
+    std::printf("FIT hub [%s] links=%d goodput_mbit=%.0f event_p99_worst_us=%.0f fewest_events=%zu hub_stack_cpu_us_per_kib=%.2f\n", profile().tag.c_str(), kPeers,
+                bytes * 8 / seconds / 1e6, worst_p99, fewest_events, stack_cpu_us_per_kib);
+    CHECK(done);
+    CHECK(hub.ports.size() == static_cast<std::size_t>(kPeers));
+    CHECK(fewest_events >= 20);
+    CHECK(worst_p99 < 50000);
+    for (const auto& entry : hub.ports) CHECK(entry.second->sink.corrupt == 0);
 }

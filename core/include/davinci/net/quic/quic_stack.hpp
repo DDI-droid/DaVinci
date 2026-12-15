@@ -96,6 +96,9 @@ struct QuicLinkStats {
     std::uint64_t pending_peak_bytes = 0;
     std::uint64_t cap_bytes = 0;
     std::uint64_t cap_active = 0;
+    std::uint64_t in_flight_over_cap_bytes = 0; // What the data in flight exceeded the cap by when the sender last looked.
+    std::uint64_t in_flight_over_cap_peak_bytes = 0; // The most it did, since the link began.
+    std::uint64_t data_ahead_of_event_max_bytes = 0; // The most data staged and not yet taken by the transport when an event was staged behind it.
     std::uint64_t bandwidth_estimate = 0;
     std::uint64_t in_flight_bytes = 0;
     std::uint64_t rtt_min_us = 0;
@@ -113,6 +116,7 @@ struct QuicLinkStats {
     std::string last_violation; // What the peer did that closed its connection, as the receiver saw it.
     std::uint64_t network_errors = 0; // ICMP unreachable reports the network sent about this link's packets.
     std::uint64_t network_changes = 0; // Times the connection moved to a new source address because the system's addresses or routes changed.
+    std::int64_t last_probe_result = 0; // What the transport answered the last request to probe a new path: zero when it started one.
     std::uint64_t path_switches = 0; // Times the connection's path changed its local or peer address.
     std::uint64_t paths_deleted = 0; // Paths the transport has dropped, such as the old one after a migration.
     std::string local_path; // The connection's current local and peer addresses.
@@ -133,6 +137,7 @@ struct QuicTotals {
     std::uint64_t datagrams_received = 0;
     std::uint64_t gro_buffers = 0;
     std::uint64_t probe_packets = 0; // Packets that were not QUIC, handed to the probe hook.
+    std::uint64_t loop_cpu_ns = 0; // The network thread's own CPU time, as of the last time the loop went idle.
     std::uint64_t sockets_closed = 0; // Sockets made for a new path and closed again when no path used them.
     std::uint64_t socket_errors = 0; // Reports taken from the sockets' error queues.
     std::uint64_t socket_receive_buffer = 0; // Bytes the kernel granted.

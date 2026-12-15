@@ -200,6 +200,7 @@ struct QuicStack::Impl {
         std::uint64_t blocked_bytes = 0;
         std::size_t packet_capacity = 1100;
         std::uint64_t reassess_at_us = 0;
+        std::uint64_t cap_latched_us = 0;
         std::uint64_t recheck_us = 0; // When to look again at data held back by bytes picoquic has not taken, if nothing else wakes the loop first.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;
         std::uint64_t watch_swept_us = 0;

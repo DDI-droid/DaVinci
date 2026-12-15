@@ -22,6 +22,7 @@ struct PeerVerifier::State {
     PeerKeyHook hook;
     std::unordered_map<picoquic_cnx_t*, std::vector<std::byte>> keys;
     std::unordered_set<picoquic_cnx_t*> rejected;
+    std::unordered_map<picoquic_cnx_t*, std::string> expected;
 };
 
 namespace {
@@ -36,6 +37,11 @@ int judge(ptls_openssl_override_verify_certificate_t* self, ptls_t* tls, int ret
     std::vector<std::byte> key(begin, begin + length);
     OPENSSL_free(der);
     auto* connection = static_cast<picoquic_cnx_t*>(*ptls_get_data_ptr(tls));
+    const auto pinned = state.expected.find(connection);
+    if (pinned != state.expected.end() && dv::net::key_fingerprint(std::span<const std::byte>(key)) != pinned->second) {
+        state.rejected.insert(connection);
+        return PTLS_ALERT_BAD_CERTIFICATE;
+    }
     if (!state.hook || !state.hook(std::span<const std::byte>(key))) {
         state.rejected.insert(connection);
         return PTLS_ALERT_BAD_CERTIFICATE;
@@ -60,6 +66,8 @@ PeerVerifier::~PeerVerifier() { ptls_openssl_dispose_verify_certificate(&state_-
 
 ptls_verify_certificate_t* PeerVerifier::verifier() { return &state_->base.super; }
 
+void PeerVerifier::expect(picoquic_cnx_t* connection, const std::string& fingerprint) { state_->expected[connection] = fingerprint; }
+
 bool PeerVerifier::take_key(picoquic_cnx_t* connection, std::vector<std::byte>& key) {
     const auto found = state_->keys.find(connection);
     if (found == state_->keys.end()) return false;
@@ -73,6 +81,7 @@ bool PeerVerifier::take_rejection(picoquic_cnx_t* connection) { return state_->r
 void PeerVerifier::forget(picoquic_cnx_t* connection) {
     state_->keys.erase(connection);
     state_->rejected.erase(connection);
+    state_->expected.erase(connection);
 }
 
 } // namespace dv::net::quic

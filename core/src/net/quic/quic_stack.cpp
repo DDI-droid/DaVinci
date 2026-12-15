@@ -1,5 +1,7 @@
 #include "davinci/net/quic/quic_stack.hpp"
 
+#include <time.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -404,6 +406,9 @@ void QuicStack::Impl::publish_counters() {
         fresh.gso = fresh.gso || socket->gso();
         fresh.gro = fresh.gro || socket->gro();
     }
+    timespec cpu{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
+    fresh.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec);
     counters = fresh;
 }
 

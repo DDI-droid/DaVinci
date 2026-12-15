@@ -269,6 +269,7 @@ void QuicStack::Impl::start_dial(Link& link, std::uint64_t now_us) {
         return;
     }
     picoquic_set_callback(cnx, &Impl::on_event, &link.binding);
+    if (!link.pin.empty()) verifier->expect(cnx, link.pin);
     link.cnx = cnx;
     link.phase = Phase::Dialing;
     link.connection_ready = false;
@@ -307,7 +308,9 @@ bool QuicStack::Impl::probe_from(Link& link, const sockaddr_storage& source, std
     if (socket == nullptr) return false;
     sockaddr_storage local = source;
     quic::set_port(local, socket->port());
-    if (picoquic_probe_new_path(link.cnx, peer, reinterpret_cast<const sockaddr*>(&local), now_us) != 0) return false;
+    const int result = picoquic_probe_new_path(link.cnx, peer, reinterpret_cast<const sockaddr*>(&local), now_us);
+    link.stats.last_probe_result = result;
+    if (result != 0) return false;
     ++link.stats.migrations;
     return true;
 }

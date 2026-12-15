@@ -21,6 +21,8 @@ public:
     PeerVerifier& operator=(const PeerVerifier&) = delete;
 
     ptls_verify_certificate_t* verifier();
+    // The hex SHA-256 of the key a connection's peer must have; a peer with another key is refused before this side shows its own certificate.
+    void expect(picoquic_cnx_t* connection, const std::string& fingerprint);
     // The key the hook accepted for a connection, once.
     bool take_key(picoquic_cnx_t* connection, std::vector<std::byte>& key);
     // Whether the hook refused the connection's peer, once.

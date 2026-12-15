@@ -15,6 +15,7 @@ namespace dv::net {
 
 namespace {
 
+constexpr std::size_t kMinConnectionTable = 256; // Above the 128 half-open connections after which the transport demands a retry token, so spoofed Initials cannot fill it.
 constexpr std::uint64_t kNetworkSettleUs = 150000; // A change in addresses or routes is acted on after it has been quiet this long.
 constexpr std::uint64_t kSendSliceUs = 200; // Sending stops after this long so what the peer sent is read between slices.
 
@@ -147,7 +148,7 @@ void QuicStack::Impl::start() {
     }
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
-    quic = picoquic_create(static_cast<std::uint32_t>(2 * config.limits.max_links + 8), config.identity.certificate_file.c_str(),
+    quic = picoquic_create(static_cast<std::uint32_t>(std::max<std::size_t>(2 * config.limits.max_links + 8, kMinConnectionTable)), config.identity.certificate_file.c_str(),
                            config.identity.key_file.c_str(), nullptr, config.alpn.c_str(), &Impl::on_event, &default_binding, nullptr, nullptr, nullptr,
                            picoquic_current_time(), nullptr, nullptr, nullptr, 0);
     if (quic == nullptr) {
@@ -160,6 +161,7 @@ void QuicStack::Impl::start() {
     picoquic_set_client_authentication(quic, 1);
     if (config.listen.empty()) picoquic_enforce_client_only(quic, 1);
     picoquic_set_default_congestion_algorithm_by_name(quic, config.congestion == CongestionControl::Bbr ? "bbr" : "cubic");
+    picoquic_set_cookie_mode(quic, 2);
     picoquic_set_default_idle_timeout(quic, config.idle_timeout_ms);
     picoquic_set_default_handshake_timeout(quic, std::uint64_t(config.handshake_timeout_ms) * 1000);
     picoquic_set_max_data_control(quic, config.connection_window_bytes);
