@@ -555,10 +555,15 @@ void QuicStack::Impl::grant_credit(Link& link) {
         raises.push_back({&stream, window, wanted, shared});
         if (shared) total_wanted += wanted;
     }
+    const std::uint64_t share = std::max<std::uint64_t>(initial, (data_budget > reserve ? data_budget - reserve : 0) / std::max<std::size_t>(channel_streams, 1));
     for (const Raise& raise : raises) {
         RxStream& stream = *raise.stream;
         std::uint64_t give = raise.wanted;
-        if (raise.shared && total_wanted > free_credit) give = total_wanted == 0 ? 0 : static_cast<std::uint64_t>(double(raise.wanted) * double(free_credit) / double(total_wanted));
+        if (raise.shared && total_wanted > free_credit) {
+            give = static_cast<std::uint64_t>(double(raise.wanted) * double(free_credit) / double(total_wanted));
+            const std::uint64_t first_window = stream.consumed + initial; // Credit idle streams hold cannot starve a stream below its first window.
+            if (first_window > stream.granted) give = std::max(give, first_window - stream.granted);
+        }
         if (give == 0) continue;
         const std::uint64_t limit = stream.granted + give;
         if (picoquic_open_flow_control(link.cnx, stream.id, limit > stream.received ? limit - stream.received : 0) != 0) {
@@ -568,7 +573,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
         stream.granted = limit;
         if (!raise.shared) continue;
         // Credit raised again within two round trips, the reader's own interval included, means the window, not the reader, holds the peer (quiche's autotuning).
-        if (stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us)) stream.window = std::min(2 * stream.window, ceiling);
+        if (stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us)) stream.window = std::max(stream.window, std::min({2 * stream.window, ceiling, share}));
         stream.raised_us = now;
     }
 }
