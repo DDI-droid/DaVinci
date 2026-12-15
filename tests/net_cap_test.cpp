@@ -51,7 +51,52 @@ struct Bottleneck {
     std::uint64_t delivered_ = 0;
 };
 
+// A bottleneck whose round trip shows a queue only when the acknowledgements of the bytes that met it come back, a round trip later.
+struct LaggedBottleneck {
+    LaggedBottleneck(double rate, std::uint64_t rtt_us) : rate_(rate), rtt_us_(rtt_us) {}
+
+    // Returns the longest queue the cap let build, in microseconds.
+    double run(InflightCap& cap, std::uint64_t until_us, bool busy = true) {
+        const double rtt_s = double(rtt_us_) / 1e6;
+        const double pipe = rate_ * rtt_s;
+        const std::size_t lag = std::max<std::size_t>(1, rtt_us_ / kStepUs);
+        double longest = 0;
+        for (; now_us_ < until_us; now_us_ += kStepUs) {
+            const double in_flight = !busy ? 0.0 : cap.active() ? double(cap.cap_bytes()) : 3 * pipe;
+            delivered_ += static_cast<std::uint64_t>(std::min(rate_, in_flight / rtt_s) * double(kStepUs) / 1e6);
+            const double queue_s = std::max(0.0, in_flight - pipe) / rate_;
+            longest = std::max(longest, queue_s * 1e6);
+            history_.push_back(queue_s);
+            const double seen = history_.size() > lag ? history_[history_.size() - 1 - lag] : 0.0;
+            cap.update(now_us_ + kStepUs, delivered_, rtt_us_, busy, rtt_us_ + static_cast<std::uint64_t>(seen * 1e6), static_cast<std::uint64_t>(in_flight));
+        }
+        return longest;
+    }
+
+    double rate_;
+    std::uint64_t rtt_us_;
+    std::uint64_t now_us_ = 0;
+    std::uint64_t delivered_ = 0;
+    std::vector<double> history_;
+};
+
 } // namespace
+
+TEST_CASE("inflight cap: a burst that starts from what the link measured does not grow past the path before a round trip shows the result") {
+    constexpr double kRate = 6.25e6;
+    for (const std::uint64_t rtt_us : {50000ull, 150000ull}) {
+        InflightCap cap;
+        LaggedBottleneck link(kRate, rtt_us);
+        link.run(cap, 12000000);
+        REQUIRE(cap.active());
+        link.run(cap, 14500000, false);
+        const double second = link.run(cap, 20000000);
+        const InflightCap::Settings settings;
+        const double allowed = (settings.factor - 1 + 1.0 / double(settings.probe_divisor)) * double(rtt_us) + double(settings.ack_slack_us);
+        INFO("rtt_us=" << rtt_us << " longest_queue_us=" << second << " allowed_us=" << allowed);
+        CHECK(second <= allowed);
+    }
+}
 
 TEST_CASE("inflight cap: nothing is capped while the rate still grows") {
     InflightCap cap;

@@ -26,6 +26,7 @@ public:
         std::uint64_t queue_slack_us = 1000; // Round trips this far past the base, plus a twentieth of it, show a queue.
         std::uint64_t delay_rise_min_us = 4000; // A round trip this far past the base, or an eighth of it, up to the maximum, latches the cap in the ramp.
         std::uint64_t delay_rise_max_us = 16000;
+        std::uint64_t probe_divisor = 16; // While the path shows no queue the cap grows by this fraction of itself, once a round trip has shown the last step's effect.
     };
 
     InflightCap() : InflightCap(Settings{}) {}
@@ -81,10 +82,18 @@ public:
         }
         const std::uint64_t rise = std::clamp<std::uint64_t>(rtt_us_ / 8, settings_.delay_rise_min_us, settings_.delay_rise_max_us);
         const bool delay_rising = rate_samples_ >= kRampSamples && recent_rtt() > rtt_us_ + rise;
-        if (!active_ && reference_ > 0 && (delay_rising || now_us - last_growth_us_ >= std::max<std::uint64_t>(3 * window, settings_.settle_floor_us))) active_ = true;
+        if (!active_ && reference_ > 0 && (delay_rising || now_us - last_growth_us_ >= std::max<std::uint64_t>(3 * window, settings_.settle_floor_us))) {
+            active_ = true;
+            probe_after_us_ = now_us + rtt_us_;
+        }
         if (active_) {
-            if (queueing) probe_bytes_ = 0;
-            else if (4 * in_flight_bytes >= 3 * cap_bytes_) probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / 32;
+            if (queueing) {
+                probe_bytes_ = 0;
+                probe_after_us_ = now_us + rtt_us_;
+            } else if (now_us >= probe_after_us_ && 4 * in_flight_bytes >= 3 * cap_bytes_) {
+                probe_bytes_ = std::max(probe_bytes_, cap_bytes_) + std::max(probe_bytes_, cap_bytes_) / settings_.probe_divisor;
+                probe_after_us_ = now_us + rtt_us_;
+            }
             if (!seeded_only() && measured_ > 0) {
                 remembered_bandwidth_ = measured_;
                 remembered_rtt_us_ = rtt_us_;
@@ -128,6 +137,7 @@ public:
         probe_bytes_ = 0;
         seed_bandwidth_ = 0;
         seed_rtt_us_ = 0;
+        probe_after_us_ = 0;
         recent_.fill(0);
         active_ = false;
     }
@@ -146,6 +156,7 @@ private:
         seeded_at_us_ = now_us;
         reference_ = seed_bandwidth_;
         last_growth_us_ = now_us;
+        probe_after_us_ = now_us + rtt_us_;
         active_ = true;
     }
 
@@ -213,6 +224,7 @@ private:
     std::uint64_t reference_ = 0;
     std::uint64_t cap_bytes_ = 0;
     std::uint64_t probe_bytes_ = 0; // The cap while the path shows no queue and the sender is held at the cap, growing until a queue shows.
+    std::uint64_t probe_after_us_ = 0; // The probe grows no sooner, so the queue its last step made has had a round trip to show.
     std::uint64_t remembered_bandwidth_ = 0;
     std::uint64_t remembered_rtt_us_ = 0;
     std::uint64_t remembered_at_us_ = 0;
