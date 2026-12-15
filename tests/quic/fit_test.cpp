@@ -693,7 +693,7 @@ TEST_CASE("quic fit: latest-only values the receiver has no room for are refused
     CHECK(sink.standalone_regressions == 0);
 }
 
-TEST_CASE("quic fit: a source that reads slowly is counted and reported, and the stack carries on") {
+TEST_CASE("quic fit: a source that reads slowly is counted and reported and the stack carries on") {
     Pair pair;
     pair.connect();
     SendResult sent;
@@ -743,7 +743,7 @@ TEST_CASE("quic fit: a loop that times its waits through a timer descriptor carr
     CHECK(pair.client->totals().loop_iterations > 10);
 }
 
-TEST_CASE("quic fit: a send buffer that fills stalls the sender until the device drains, and no packet is lost for it") {
+TEST_CASE("quic fit: a send buffer that fills stalls the sender until the device drains and no packet is lost for it") {
     if (profile().tag != "squeezed") {
         MESSAGE("this proof needs the squeezed device queue the profile runner sets up");
         return;

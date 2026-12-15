@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -16,7 +17,7 @@ PROOFS = ("quic fit: sched", "quic fit: overtake", "quic fit: cap", "quic fit: r
           "quic fit: a slow reader on six channels is held back and the connection stays up", "quic fit: the newest value of a latest-only key survives a lost datagram",
           "quic fit: a latest-only value that arrived is not lost when the connection ends before it was read",
           "quic fit: latest-only values the receiver has no room for are refused and arrive once it reads",
-          "quic fit: a source that reads slowly is counted and reported, and the stack carries on",
+          "quic fit: a source that reads slowly is counted and reported and the stack carries on",
           "quic fit: a source that fails again and again leaves no streams behind on either side",
           "quic fit: a stream's credit grows with the path's bandwidth-delay product",
           "quic fit: without segmentation offload the traffic is the same", "quic fit: a loop that times its waits through a timer descriptor carries the same traffic")
@@ -27,7 +28,7 @@ PASSES = (
     {"tag": "lossy", "rtt_ms": 20, "netem": ["delay", "10ms", "slot", "1ms", "3ms"], "loss": 1.0, "tests": PROOFS},
     {"tag": "reorder", "rtt_ms": 20, "netem": ["delay", "10ms", "2ms", "distribution", "normal"], "loss": 0.0, "tests": ("quic fit: datagram",)},
     {"tag": "squeezed", "rtt_ms": 0, "netem": None, "tbf": ["rate", "30mbit", "burst", "70000", "latency", "60ms"], "loss": 0.0,
-     "tests": ("quic fit: a send buffer that fills stalls the sender until the device drains, and no packet is lost for it",)},
+     "tests": ("quic fit: a send buffer that fills stalls the sender until the device drains and no packet is lost for it",)},
 )
 TIMEOUT_S = 300
 
@@ -74,7 +75,7 @@ def run_one(binary: str, test: str, step: dict, log: pathlib.Path) -> bool:
     for line in output.splitlines():
         if line.startswith("FIT "):
             print(line, flush=True)
-    passed = process.returncode == 0
+    passed = process.returncode == 0 and re.search(r"test cases:\s+0\s+\|", output) is None
     print(f"{'PASS' if passed else 'FAIL'} [{step['tag']}] {test}", flush=True)
     if not passed:
         print(output[-3000:], flush=True)
