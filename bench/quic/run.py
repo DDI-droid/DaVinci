@@ -219,9 +219,9 @@ UNSHAPED_BUDGETS = {
 }
 # Under loss the 99th percentile is the absolute delay of events in the steady state, in milliseconds, since the idle link's own 99th percentile is a retransmission tail and says nothing to subtract.
 LOSS_ROWS = {"rtt10_loss1", "rtt50_loss1", "rtt150_loss1"}
-SHAPED_BUDGETS = {"shaped50_rtt10": (5, 20, 40), "shaped50_rtt50": (12, 30, 40), "shaped50_rtt150": (25, 80, 40)}
-# Events added at the 99th percentile over a whole burst, from its first byte: the first burst of a link, then the second after a pause, in milliseconds.
-WHOLE_RUN_BUDGETS = {"shaped50_rtt10": (12, 8), "shaped50_rtt50": (30, 25), "shaped50_rtt150": (60, 160)}
+SHAPED_BUDGETS = {"shaped50_rtt10": (5, 20, 40), "shaped50_rtt50": (12, 25, 40), "shaped50_rtt150": (25, 80, 40)}
+# Events added at the 99th percentile over a whole burst, from its first byte, in milliseconds; a second burst after a pause starts from what the first measured, so it may queue no more than the first.
+WHOLE_RUN_BUDGETS = {"shaped50_rtt10": 12, "shaped50_rtt50": 30, "shaped50_rtt150": 60}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 2.5, "arm64": 2.5}, "shaped": {"x64": 17.0, "arm64": 17.0}}
 
 
@@ -257,12 +257,12 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need(label, "bulk rate, Mbit/s", entry["server"]["bulk_mbit"], ">=", mbit)
         need(label, "connections that failed before the first one held", entry["client"]["connect_errors"], "<=", 0)
         if profile in WHOLE_RUN_BUDGETS:
-            first_budget, second_budget = WHOLE_RUN_BUDGETS[profile]
-            need(label, "events added at the 99th percentile over the whole first burst, ms", added_ms(entry, "loaded", 99), "<=", first_budget)
-            need(label, "events added at the 95th percentile over the whole second burst, which starts from what the first measured, ms", added_ms(entry, "second", 95), "<=", second_budget)
+            need(label, "events added at the 99th percentile over the whole first burst, ms", added_ms(entry, "loaded", 99), "<=", WHOLE_RUN_BUDGETS[profile])
+            need(label, "events added at the 99th percentile over the whole second burst, which starts from what the first measured, ms", added_ms(entry, "second", 99), "<=",
+                 WHOLE_RUN_BUDGETS[profile])
         link = entry["client"]["link"]
         need(label, "bytes in flight over the highest cap, peak after it settled, as a fraction of the cap", link["in_flight_over_cap_peak"] / max(link["cap_bytes"], 1), "<=", 0.35)
-        need(label, "data staged ahead of an event at most, bytes", link["data_ahead_of_event_max"], "<=", 4500)
+        need(label, "data the transport took while an event waited, at most, bytes (one packet)", link["data_ahead_of_event_max"], "<=", 1500)
         if profile in SHAPED_BUDGETS:
             need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
             need(label, "the client's network thread alone, microseconds per KiB at 50 Mbit/s", entry["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
@@ -271,10 +271,10 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("throughput_plain", "client CPU, microseconds per KiB at line rate", plain["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
         need("throughput_plain", "the client's network thread alone, microseconds per KiB at line rate", plain["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
         need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 3500 if arch == "x64" else 3000)
-    for rtt, least in ((50, 1.2), (150, 1.5)):
+    for rtt, least in ((50, 3.0), (150, 5.0)):
         capped, uncapped = by_name.get(f"events_shaped50_rtt{rtt}_bbr"), by_name.get(f"events_shaped50_rtt{rtt}_bbr_capoff")
         if capped and uncapped:
-            need(f"events_shaped50_rtt{rtt}", "events added at the 99th percentile without the cap over with it", added_ms(uncapped, "steady", 99) / max(added_ms(capped, "steady", 99), 1.0), ">=", 2.0 * least)
+            need(f"events_shaped50_rtt{rtt}", "events added at the 99th percentile without the cap over with it", added_ms(uncapped, "steady", 99) / max(added_ms(capped, "steady", 99), 1.0), ">=", least)
     for rtt in (50, 150):
         entry = by_name.get(f"events_shaped50_rtt{rtt}_dscp_bbr")
         if entry:
@@ -311,6 +311,7 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("migrate", "times the client moved its connection to a new source address by itself", client["link"]["network_changes"], ">=", 1)
         need("migrate", "milliseconds from taking the address away to the path moving", client["moved_ms"] if client["moved_ms"] >= 0 else 1e9, "<=", 1500)
         need("migrate", "the client's path is on the new address", float(client["link"]["local_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
+        need("migrate", "the server sees the client on the new address", float(server["link"]["peer_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
         need("migrate", "the transfer finished", float(client["bulk_done"]), ">=", 1)
         need("migrate", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
     blocked = present("unreachable")
