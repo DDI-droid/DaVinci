@@ -573,8 +573,8 @@ void QuicStack::Impl::grant_credit(Link& link) {
         stream.granted = limit;
         if (!raise.shared) continue;
         // Credit raised again within two round trips, the reader's own interval included, means the window, not the reader, holds the peer (quiche's autotuning).
-        const bool fits = outstanding + stream.window <= available; // A window grows only while the link's budget can take the growth, so the windows follow need.
-        if (fits && stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us)) stream.window = std::min(2 * stream.window, ceiling);
+        const std::uint64_t share = std::max<std::uint64_t>(initial, 2 * available / std::max<std::size_t>(channel_streams, 1)); // Up to twice an equal share, so a channel that moves more can have more.
+        if (stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us)) stream.window = std::max(stream.window, std::min({2 * stream.window, ceiling, share}));
         stream.raised_us = now;
     }
 }

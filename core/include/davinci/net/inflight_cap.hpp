@@ -74,7 +74,7 @@ public:
         measured_ = peaks_.front().second;
 
         const bool queueing = recent_rtt() > rtt_us_ + rtt_us_ / 20 + settings_.queue_slack_us;
-        if (seed_bandwidth_ != 0 && (queueing || now_us - seeded_at_us_ >= settings_.seed_hold_us)) seed_bandwidth_ = 0;
+        if (seed_bandwidth_ != 0 && ((queueing && measured_ > 0) || now_us - seeded_at_us_ >= settings_.seed_hold_us)) seed_bandwidth_ = 0; // Kept until the burst has a rate of its own to fall back to.
         bandwidth_ = std::max(measured_, seed_bandwidth_);
 
         if (static_cast<double>(bandwidth_) > settings_.growth * static_cast<double>(reference_)) {
