@@ -165,6 +165,7 @@ void QuicStack::Impl::start() {
     if (config.listen.empty()) picoquic_enforce_client_only(quic, 1);
     picoquic_set_default_congestion_algorithm_by_name(quic, config.congestion == CongestionControl::Bbr ? "bbr" : "cubic");
     picoquic_set_cookie_mode(quic, 2);
+    picoquic_set_packet_train_mode(quic, 1);
     picoquic_set_default_idle_timeout(quic, config.idle_timeout_ms);
     picoquic_set_default_handshake_timeout(quic, std::uint64_t(config.handshake_timeout_ms) * 1000);
     picoquic_set_max_data_control(quic, config.connection_window_bytes);
