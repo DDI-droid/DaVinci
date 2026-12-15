@@ -105,7 +105,7 @@ void QuicStack::Impl::reset_receive_state(Link& link) {
     link.sharing_streams.clear();
     link.channel_held = 0;
     link.sharing_held = 0;
-    link.channel_streams = 0;
+    link.rx_channel_streams = 0;
     link.credit_level_stale = true;
 }
 
@@ -532,7 +532,7 @@ void QuicStack::Impl::unaccount(Link& link, RxStream& stream) {
     if (!stream.counted) return;
     const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
     link.channel_held -= held;
-    --link.channel_streams;
+    --link.rx_channel_streams;
     if (stream.sharing) link.sharing_held -= held;
 }
 
@@ -548,7 +548,7 @@ void QuicStack::Impl::account(Link& link, RxStream& stream) {
     if (!stream.counted) return;
     const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
     link.channel_held += held;
-    ++link.channel_streams;
+    ++link.rx_channel_streams;
     if (sharing) link.sharing_held += held;
 }
 
@@ -557,7 +557,7 @@ void QuicStack::Impl::level_credit(Link& link) {
     link.credit_level_stale = false;
     const std::uint64_t initial = initial_window();
     const std::uint64_t slots = sender_channel_slots(config.limits);
-    const std::uint64_t reserve = slots > link.channel_streams ? (slots - link.channel_streams) * initial : 0;
+    const std::uint64_t reserve = slots > link.rx_channel_streams ? (slots - link.rx_channel_streams) * initial : 0;
     const std::uint64_t idle_held = link.channel_held - link.sharing_held;
     const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
     double room = budget > reserve + idle_held ? double(budget - reserve - idle_held) : 0.0;
@@ -631,7 +631,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
             const double share = link.credit_level * double(stream.weight);
             target = std::max<std::uint64_t>(initial, share < double(stream.window) ? static_cast<std::uint64_t>(share) : stream.window);
         }
-        const std::uint64_t reserve = slots > link.channel_streams + 1 ? (slots - link.channel_streams - 1) * initial : 0;
+        const std::uint64_t reserve = slots > link.rx_channel_streams + 1 ? (slots - link.rx_channel_streams - 1) * initial : 0;
         const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
         const std::uint64_t free_credit = budget > reserve + link.channel_held + held ? budget - reserve - link.channel_held - held : 0;
         std::uint64_t limit = std::min(stream.consumed + target, stream.granted + free_credit);

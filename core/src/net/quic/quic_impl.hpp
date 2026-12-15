@@ -237,9 +237,9 @@ struct QuicStack::Impl {
         std::vector<std::uint64_t> sharing_streams; // Channel streams carrying a record, which split the link's credit by weight.
         std::uint64_t channel_held = 0; // Credit open on channel streams ahead of what the upper stack took, in all and on the sharing ones.
         std::uint64_t sharing_held = 0;
-        std::size_t channel_streams = 0;
+        std::size_t rx_channel_streams = 0;
         double credit_level = 0; // Credit per unit of weight a sharing stream may hold, when the budget is short.
-        bool credit_level_stale = false;
+        bool credit_level_stale = true;
         bool violation_pending = false;
         std::string violation_text;
         QuicLinkStats stats;
