@@ -22,3 +22,9 @@
 [submodule "third_party/picotls"]
 	path = third_party/picotls
 	url = https://github.com/h2o/picotls.git
+[submodule "third_party/miniupnp"]
+	path = third_party/miniupnp
+	url = https://github.com/miniupnp/miniupnp.git
+[submodule "third_party/libpcpnatpmp"]
+	path = third_party/libpcpnatpmp
+	url = https://github.com/libpcpnatpmp/libpcpnatpmp.git

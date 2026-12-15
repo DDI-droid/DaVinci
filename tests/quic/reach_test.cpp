@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 
@@ -36,6 +37,8 @@ public:
 
     std::uint16_t port() const { return port_; }
     std::uint16_t shift() const { return speaks_pcp_ ? 1000 : 2000; }
+    // Requests that asked for a mapping to end.
+    int released() const { return released_.load(); }
 
 private:
     void run() {
@@ -49,6 +52,7 @@ private:
             std::uint8_t reply[64] = {};
             std::size_t reply_size = 0;
             if (size == 60 && request[0] == 2 && request[1] == 1) {
+                if (speaks_pcp_ && request[4] == 0 && request[5] == 0 && request[6] == 0 && request[7] == 0) ++released_;
                 if (speaks_pcp_) {
                     std::memcpy(reply, request, 60);
                     reply[1] = 0x81;
@@ -77,7 +81,9 @@ private:
                 reply_size = 12;
             } else if (size == 12 && request[0] == 0 && request[1] == 1) {
                 const std::uint16_t assigned = static_cast<std::uint16_t>(((request[4] << 8) | request[5]) + shift());
+                if (request[8] == 0 && request[9] == 0 && request[10] == 0 && request[11] == 0) ++released_;
                 reply[1] = 129;
+                std::memcpy(reply + 8, request + 4, 2);
                 reply[10] = static_cast<std::uint8_t>(assigned >> 8);
                 reply[11] = static_cast<std::uint8_t>(assigned & 0xFF);
                 std::memcpy(reply + 12, request + 8, 4);
@@ -90,9 +96,163 @@ private:
     bool speaks_pcp_;
     int fd_ = -1;
     std::uint16_t port_ = 0;
+    std::atomic<int> released_{0};
     std::atomic<bool> stopping_{false};
     std::thread thread_;
 };
+
+// A router that speaks UPnP IGD over HTTP on loopback: its description, and the SOAP calls for the external address and port mappings.
+class FakeIgd {
+public:
+    FakeIgd() {
+        listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        const int enable = 1;
+        ::setsockopt(listener_, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        ::listen(listener_, 8);
+        socklen_t length = sizeof(address);
+        ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length);
+        port_ = ntohs(address.sin_port);
+        thread_ = std::thread([this] { run(); });
+    }
+
+    ~FakeIgd() {
+        stopping_ = true;
+        thread_.join();
+        ::close(listener_);
+    }
+
+    std::string root_url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/rootDesc.xml"; }
+    std::string external_ip() const { return "203.0.113.9"; }
+    std::string added_port() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return added_port_;
+    }
+    std::string added_protocol() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return added_protocol_;
+    }
+    int adds() const { return adds_.load(); }
+    int deletes() const { return deletes_.load(); }
+
+private:
+    static std::string between(const std::string& text, const std::string& open, const std::string& close) {
+        const std::size_t begin = text.find(open);
+        if (begin == std::string::npos) return {};
+        const std::size_t end = text.find(close, begin + open.size());
+        return end == std::string::npos ? std::string() : text.substr(begin + open.size(), end - begin - open.size());
+    }
+
+    static std::string description() {
+        return "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><specVersion><major>1</major><minor>0</minor></specVersion>"
+               "<device><deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType><friendlyName>fake</friendlyName><deviceList>"
+               "<device><deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType><deviceList>"
+               "<device><deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType><serviceList><service>"
+               "<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId>"
+               "<controlURL>/ctl/IPConn</controlURL><eventSubURL>/evt/IPConn</eventSubURL><SCPDURL>/WANIPCn.xml</SCPDURL>"
+               "</service></serviceList></device></deviceList></device></deviceList></device></root>";
+    }
+
+    static std::string soap(const std::string& action, const std::string& fields) {
+        return "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+               "<s:Body><u:" + action + "Response xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">" + fields + "</u:" + action +
+               "Response></s:Body></s:Envelope>";
+    }
+
+    void serve(int client) {
+        std::string request;
+        char buffer[2048];
+        std::size_t body_at = std::string::npos;
+        std::size_t body_length = 0;
+        while (body_at == std::string::npos || request.size() < body_at + body_length) {
+            pollfd poller{client, POLLIN, 0};
+            if (::poll(&poller, 1, 2000) <= 0) break;
+            const ssize_t got = ::recv(client, buffer, sizeof(buffer), 0);
+            if (got <= 0) break;
+            request.append(buffer, static_cast<std::size_t>(got));
+            const std::size_t end = request.find("\r\n\r\n");
+            if (end != std::string::npos && body_at == std::string::npos) {
+                body_at = end + 4;
+                const std::string length = between(request, "Content-Length: ", "\r\n");
+                const std::string lower = between(request, "CONTENT-LENGTH: ", "\r\n");
+                body_length = length.empty() ? (lower.empty() ? 0 : std::stoul(lower)) : std::stoul(length);
+            }
+        }
+        std::string body;
+        if (request.rfind("GET ", 0) == 0) {
+            body = description();
+        } else {
+            const std::string action = between(request, "#", "\"");
+            const std::string payload = body_at == std::string::npos ? std::string() : request.substr(body_at);
+            if (action == "GetExternalIPAddress") {
+                body = soap(action, "<NewExternalIPAddress>" + external_ip() + "</NewExternalIPAddress>");
+            } else if (action == "AddPortMapping") {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    added_port_ = between(payload, "<NewExternalPort>", "</NewExternalPort>");
+                    added_protocol_ = between(payload, "<NewProtocol>", "</NewProtocol>");
+                }
+                ++adds_;
+                body = soap(action, "");
+            } else if (action == "DeletePortMapping") {
+                ++deletes_;
+                body = soap(action, "");
+            }
+        }
+        const std::string response = "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        ::send(client, response.data(), response.size(), MSG_NOSIGNAL);
+        ::close(client);
+    }
+
+    void run() {
+        while (!stopping_) {
+            pollfd poller{listener_, POLLIN, 0};
+            if (::poll(&poller, 1, 50) <= 0) continue;
+            const int client = ::accept(listener_, nullptr, nullptr);
+            if (client >= 0) serve(client);
+        }
+    }
+
+    int listener_ = -1;
+    std::uint16_t port_ = 0;
+    mutable std::mutex mutex_;
+    std::string added_port_;
+    std::string added_protocol_;
+    std::atomic<int> adds_{0};
+    std::atomic<int> deletes_{0};
+    std::atomic<bool> stopping_{false};
+    std::thread thread_;
+};
+
+// A UDP port nothing answers on: it takes what is sent and says nothing, so no ICMP error comes back.
+class Blackhole {
+public:
+    Blackhole() {
+        fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        socklen_t length = sizeof(address);
+        ::getsockname(fd_, reinterpret_cast<sockaddr*>(&address), &length);
+        port_ = ntohs(address.sin_port);
+    }
+    ~Blackhole() { ::close(fd_); }
+    std::string address() const { return "127.0.0.1:" + std::to_string(port_); }
+
+private:
+    int fd_ = -1;
+    std::uint16_t port_ = 0;
+};
+
+// A loopback UDP port with nothing bound to it, for as long as no one else takes it.
+std::string closed_port_address() {
+    Blackhole hole;
+    return hole.address();
+}
 
 bool has_ipv6_loopback() {
     const int fd = ::socket(AF_INET6, SOCK_DGRAM, 0);
@@ -119,29 +279,56 @@ TEST_CASE("quic reach: the same stack connects over IPv6") {
     CHECK(pair.wait([&] { return pair.server_side->sink.event_delay_us.size() == 1; }, 10000));
 }
 
-TEST_CASE("quic reach: a port mapping the router grants is reported, with PCP and with NAT-PMP") {
+TEST_CASE("quic reach: a port mapping the router grants is reported, with PCP and with NAT-PMP, and ended with the stack") {
     for (const bool speaks_pcp : {true, false}) {
         Gateway gateway(speaks_pcp);
-        Pair pair([&](QuicConfig& config) {
-            config.port_mapping.enabled = true;
-            config.port_mapping.gateway = "127.0.0.1";
-            config.port_mapping.gateway_port = gateway.port();
-            config.port_mapping.lifetime_seconds = 60;
-        });
-        const std::string address = address_of(*pair.server);
-        const int port = std::stoi(address.substr(address.rfind(':') + 1));
-        REQUIRE(wait_until([&] { return pair.server->external_address().has_value(); }, 8000));
-        CHECK(*pair.server->external_address() == "203.0.113.7:" + std::to_string(port + gateway.shift()));
+        {
+            Pair pair([&](QuicConfig& config) {
+                config.port_mapping.enabled = true;
+                config.port_mapping.gateway = "127.0.0.1";
+                config.port_mapping.gateway_port = gateway.port();
+                config.port_mapping.lifetime_seconds = 60;
+                config.port_mapping.upnp = false;
+            });
+            const std::string address = address_of(*pair.server);
+            const int port = std::stoi(address.substr(address.rfind(':') + 1));
+            REQUIRE(wait_until([&] { return pair.server->external_address().has_value(); }, 8000));
+            CHECK(*pair.server->external_address() == "203.0.113.7:" + std::to_string(port + gateway.shift()));
+        }
+        CHECK(wait_until([&] { return gateway.released() >= 1; }, 3000));
     }
 }
 
+TEST_CASE("quic reach: a router that speaks only UPnP IGD gets the port mapping too, and loses it when the stack ends") {
+    FakeIgd igd;
+    std::string listening_port;
+    {
+        Pair pair([&](QuicConfig& config) {
+            config.port_mapping.enabled = true;
+            config.port_mapping.gateway = "127.0.0.1";
+            config.port_mapping.gateway_port = 9;
+            config.port_mapping.upnp_root_url = igd.root_url();
+            config.port_mapping.lifetime_seconds = 60;
+        });
+        const std::string address = address_of(*pair.server);
+        listening_port = address.substr(address.rfind(':') + 1);
+        REQUIRE(wait_until([&] { return pair.server->external_address().has_value(); }, 15000));
+        CHECK(*pair.server->external_address() == igd.external_ip() + ":" + listening_port);
+        CHECK(igd.added_port() == listening_port);
+        CHECK(igd.added_protocol() == "UDP");
+        CHECK(igd.adds() >= 1);
+    }
+    CHECK(igd.deletes() == 1);
+}
+
 TEST_CASE("quic reach: a network that answers nothing fails clearly and keeps trying quietly") {
+    Blackhole hole;
     QuicConfig config = make_config(make_identity("client"));
     config.handshake_timeout_ms = 1000;
     QuicStack stack(std::move(config));
     REQUIRE(stack.error().empty());
     Side side(stack, 1);
-    const std::vector<std::byte> endpoint = bytes_of("127.0.0.1:41999");
+    const std::vector<std::byte> endpoint = bytes_of(hole.address());
     REQUIRE(stack.apply(LinkIntent{LinkIntentKind::Open, 1, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
     REQUIRE(wait_until(
         [&] {
@@ -150,6 +337,7 @@ TEST_CASE("quic reach: a network that answers nothing fails clearly and keeps tr
         },
         15000));
     CHECK(side.last_error == LinkError::Unreachable);
+    CHECK(stack.link_stats(1)->last_failure.find("no answer") != std::string::npos);
     CHECK(side.ups == 0);
     wait_until(
         [&] {
@@ -161,6 +349,87 @@ TEST_CASE("quic reach: a network that answers nothing fails clearly and keeps tr
     CHECK(side.ups == 0);
     Record record = data_record(1, 1, 100);
     CHECK(stack.send(1, std::span<const Record>(&record, 1)).code == SendCode::LinkDown);
+}
+
+TEST_CASE("quic reach: a peer with nothing on its port is reported refused at once, long before the handshake time") {
+    QuicConfig config = make_config(make_identity("client"));
+    config.handshake_timeout_ms = 20000;
+    QuicStack stack(std::move(config));
+    REQUIRE(stack.error().empty());
+    Side side(stack, 1);
+    const std::vector<std::byte> endpoint = bytes_of(closed_port_address());
+    const auto started = std::chrono::steady_clock::now();
+    REQUIRE(stack.apply(LinkIntent{LinkIntentKind::Open, 1, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    REQUIRE(wait_until(
+        [&] {
+            side.pump();
+            return side.errors >= 1;
+        },
+        4000));
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    std::printf("REACH refused [%s] reported_after_ms=%lld\n", profile().tag.c_str(), static_cast<long long>(elapsed_ms));
+    CHECK(elapsed_ms < 2000);
+    CHECK(side.last_error == LinkError::Unreachable);
+    const auto stats = stack.link_stats(1);
+    REQUIRE(stats.has_value());
+    CHECK(stats->network_errors >= 1);
+    CHECK(stats->last_failure.find("refused") != std::string::npos);
+}
+
+TEST_CASE("quic reach: a host name is resolved off the loop and again before every dial") {
+    std::atomic<int> lookups{0};
+    Pair pair({}, [&lookups](QuicConfig& config) {
+        config.resolve = [&lookups](const std::string& host) {
+            ++lookups;
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            return host == "node.example.test" ? std::vector<std::string>{"127.0.0.1"} : std::vector<std::string>{};
+        };
+    });
+    QuicStack other(make_config(make_identity("other"), {"127.0.0.1:0"}));
+    Side other_side(other);
+    const std::string address = address_of(*pair.server);
+    const std::vector<std::byte> named = bytes_of("node.example.test:" + address.substr(address.rfind(':') + 1));
+    const std::vector<std::byte> numeric = bytes_of(address_of(other));
+    REQUIRE(pair.client->apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(named)}) == IntentResult::Accepted);
+    REQUIRE(pair.client->apply(LinkIntent{LinkIntentKind::Open, 2, std::span<const std::byte>(numeric)}) == IntentResult::Accepted);
+    REQUIRE(wait_until(
+        [&] {
+            pair.pump();
+            other_side.pump();
+            return other_side.ups >= 1;
+        },
+        600));
+    CHECK(pair.server_side->ups == 0);
+    REQUIRE(pair.wait([&] { return pair.server_side->ups >= 1; }, 10000));
+    CHECK(lookups.load() == 1);
+    REQUIRE(pair.client->break_connection(Pair::kLink));
+    REQUIRE(pair.wait([&] { return pair.server_side->ups >= 2; }, 15000));
+    CHECK(lookups.load() == 2);
+}
+
+TEST_CASE("quic reach: a host name that does not resolve fails clearly and keeps trying quietly") {
+    QuicConfig config = make_config(make_identity("client"));
+    config.resolve = [](const std::string&) { return std::vector<std::string>{}; };
+    QuicStack stack(std::move(config));
+    REQUIRE(stack.error().empty());
+    Side side(stack, 1);
+    const std::vector<std::byte> endpoint = bytes_of("nowhere.example.test:4433");
+    REQUIRE(stack.apply(LinkIntent{LinkIntentKind::Open, 1, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    REQUIRE(wait_until(
+        [&] {
+            side.pump();
+            return side.errors >= 1;
+        },
+        5000));
+    CHECK(side.last_error == LinkError::Unreachable);
+    CHECK(stack.link_stats(1)->last_failure.find("resolve") != std::string::npos);
+    wait_until(
+        [&] {
+            side.pump();
+            return false;
+        },
+        1500);
+    CHECK(side.errors == 1);
 }
 
 TEST_CASE("quic reach: a pinned key is checked") {
@@ -206,27 +475,42 @@ TEST_CASE("quic reach: a listener's key hook decides who may connect") {
     CHECK(pair.server_side->ups == 0);
 }
 
-TEST_CASE("quic reach: a connection migrates to a new local address and keeps its session") {
-    Pair pair;
+TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leaves the old path, and the sockets the paths leave are closed") {
+    Pair pair({}, [](QuicConfig& config) { config.listen = {"127.0.0.1:0"}; });
     pair.connect();
     const auto before = pair.client->link_stats(Pair::kLink);
     REQUIRE(before.has_value());
+    const auto local_path = [&] { return pair.client->link_stats(Pair::kLink)->local_path; };
+    const auto path_the_server_sees = [&] { return pair.server->link_stats(pair.server_side->link)->peer_path; };
+    const auto starts_with = [](const std::string& text, const char* prefix) { return text.rfind(prefix, 0) == 0; };
+    REQUIRE(pair.wait([&] { return starts_with(local_path(), "127.0.0.1:"); }, 5000));
     Record first = data_record(1, 1, 2 * kMiB);
     const SendResult sent_first = pair.client->send(Pair::kLink, std::span<const Record>(&first, 1));
     REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent_first.first_id) != 0; }, 30000));
+
     REQUIRE(pair.client->migrate(Pair::kLink, "127.0.0.2"));
-    REQUIRE(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->migrations == 1; }, 5000));
+    REQUIRE(pair.wait([&] { return starts_with(local_path(), "127.0.0.2:") && starts_with(path_the_server_sees(), "127.0.0.2:"); }, 10000));
+    const std::string new_path = local_path();
     Record second = data_record(1, 1, 4 * kMiB);
     const SendResult sent_second = pair.client->send(Pair::kLink, std::span<const Record>(&second, 1));
     REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent_second.first_id) != 0; }, 30000));
+    CHECK(local_path() == new_path);
+    CHECK(starts_with(path_the_server_sees(), "127.0.0.2:"));
+    CHECK(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->paths_deleted >= 1; }, 5000));
     const auto after = pair.client->link_stats(Pair::kLink);
     REQUIRE(after.has_value());
     CHECK(after->connections == 1);
     CHECK(after->resumes_applied == 0);
     CHECK(after->own_epoch == before->own_epoch);
+    CHECK(after->path_switches >= 1);
     CHECK(pair.client_side->downs == 0);
     CHECK(pair.server_side->downs == 0);
     CHECK(pair.server_side->sink.corrupt == 0);
+
+    REQUIRE(pair.client->migrate(Pair::kLink, "127.0.0.3"));
+    REQUIRE(pair.wait([&] { return starts_with(local_path(), "127.0.0.3:"); }, 10000));
+    CHECK(pair.wait([&] { return pair.client->totals().sockets_closed >= 1; }, 15000));
+    CHECK(pair.client_side->downs == 0);
 }
 
 TEST_CASE("quic reach: a dialer that restarts is a new session and the listener says so") {
@@ -337,4 +621,15 @@ TEST_CASE("quic reach: two nodes dial each other over the same stack and every c
         },
         30000));
     for (const Flow& flow : flows) CHECK(flow.to->ports.at(flow.arrives_on)->sink.corrupt == 0);
+}
+
+TEST_CASE("quic reach: a socket buffer the kernel grants at less than half of what was asked is reported as a warning") {
+    QuicConfig config = make_config(make_identity("big-buffer"), {"127.0.0.1:0"});
+    config.socket_buffer_bytes = std::size_t(1) << 30;
+    QuicStack stack(std::move(config));
+    REQUIRE(stack.error().empty());
+    REQUIRE(wait_until([&] { return stack.totals().socket_receive_buffer > 0; }, 3000));
+    const std::uint64_t granted = stack.totals().socket_receive_buffer;
+    CHECK(stack.warning().empty() == (granted >= (std::uint64_t(1) << 29)));
+    if (granted < (std::uint64_t(1) << 29)) CHECK(stack.warning().find("receive buffer") != std::string::npos);
 }

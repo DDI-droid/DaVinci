@@ -18,7 +18,7 @@ struct MappedAddress {
     std::uint32_t lifetime_seconds = 0;
 };
 
-// Asks the router for a UDP port mapping with PCP, and with NAT-PMP when the router only knows that, in a thread of its own.
+// Keeps a UDP port mapping in the router, in a thread of its own: PCP or NAT-PMP through libpcpnatpmp, else UPnP IGD through miniupnpc; removes it when it ends.
 class PortMapper {
 public:
     PortMapper(const PortMappingConfig& config, std::uint16_t local_port);
@@ -28,14 +28,13 @@ public:
 
     std::optional<MappedAddress> mapped() const;
 
-    // One blocking exchange with a gateway, for the thread and for tests; false when the router does not answer or refuses.
-    static bool request(const std::string& gateway, std::uint16_t gateway_port, std::uint16_t local_port, std::uint32_t lifetime_seconds,
-                        std::uint32_t timeout_ms, MappedAddress& out);
     // The default route's gateway as text, or empty when there is none.
     static std::string default_gateway();
 
 private:
     void run();
+    void publish(std::optional<MappedAddress> value);
+    void rest(std::uint32_t milliseconds) const;
 
     PortMappingConfig config_;
     std::uint16_t local_port_;

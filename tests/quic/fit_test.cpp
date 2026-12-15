@@ -657,7 +657,7 @@ TEST_CASE("quic fit: latest-only values the receiver has no room for are refused
     const LinkId back = pair.server_side->link;
     Sink& sink = pair.server_side->sink;
     std::vector<Record> values;
-    for (RecordKey key = 1; key <= 64; ++key) values.push_back(latest_record(3, key, 1000));
+    for (RecordKey key = 1; key <= 64; ++key) values.push_back(latest_record(1 + (key - 1) / 16, key, 1000));
     REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(values)).accepted_records == 64);
     REQUIRE(wait_until(
         [&] {
@@ -674,4 +674,56 @@ TEST_CASE("quic fit: latest-only values the receiver has no room for are refused
     CHECK(all);
     CHECK(pair.wait([&] { return pair.client->link_stats(Pair::kLink)->held_records == 0; }, 10000));
     CHECK(sink.standalone_regressions == 0);
+}
+
+TEST_CASE("quic fit: without segmentation offload the traffic is the same") {
+    const auto plain = [](QuicConfig& config) {
+        config.gso = false;
+        config.gro = false;
+    };
+    Pair pair(plain, plain);
+    pair.connect();
+    Record record = data_record(1, 1, 8 * kMiB);
+    const SendResult sent = pair.client->send(Pair::kLink, std::span<const Record>(&record, 1));
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, 60000));
+    const QuicTotals totals = pair.client->totals();
+    std::printf("FIT gso_off [%s] gso_calls=%llu segments=%llu send_calls=%llu corrupt=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(totals.gso_calls),
+                static_cast<unsigned long long>(totals.segments_sent), static_cast<unsigned long long>(totals.send_calls),
+                static_cast<unsigned long long>(pair.server_side->sink.corrupt));
+    CHECK(totals.gso_calls == 0);
+    CHECK_FALSE(totals.gso);
+    CHECK(totals.segments_sent > 1000);
+    CHECK(pair.server_side->sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: a loop that times its waits through a timer descriptor carries the same traffic") {
+    const auto timer = [](QuicConfig& config) { config.epoll_pwait2 = false; };
+    Pair pair(timer, timer);
+    pair.connect();
+    Record record = data_record(1, 1, 4 * kMiB);
+    const SendResult sent = pair.client->send(Pair::kLink, std::span<const Record>(&record, 1));
+    std::vector<Record> events;
+    for (int i = 0; i < 20; ++i) events.push_back(event_record());
+    REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(events)).accepted_records == 20);
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0 && pair.server_side->sink.event_delay_us.size() == 20; }, 60000));
+    CHECK(pair.server_side->sink.corrupt == 0);
+    CHECK(pair.client->totals().loop_iterations > 10);
+}
+
+TEST_CASE("quic fit: a send buffer that fills stalls the sender until the device drains, and no packet is lost for it") {
+    if (profile().tag != "squeezed") {
+        MESSAGE("this proof needs the squeezed device queue the profile runner sets up");
+        return;
+    }
+    const auto small_buffers = [](QuicConfig& config) { config.socket_buffer_bytes = 256 * kKiB; };
+    Pair pair(small_buffers, small_buffers);
+    pair.connect();
+    Record record = data_record(1, 1, 8 * kMiB);
+    const SendResult sent = pair.client->send(Pair::kLink, std::span<const Record>(&record, 1));
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, 120000));
+    const QuicTotals totals = pair.client->totals();
+    std::printf("FIT stalled_send [%s] send_would_block=%llu corrupt=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(totals.send_would_block),
+                static_cast<unsigned long long>(pair.server_side->sink.corrupt));
+    CHECK(totals.send_would_block > 0);
+    CHECK(pair.server_side->sink.corrupt == 0);
 }

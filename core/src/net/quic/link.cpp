@@ -1,6 +1,9 @@
 #include <picoquic_utils.h>
 
+#include <arpa/inet.h>
+
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include "quic_impl.hpp"
@@ -11,6 +14,7 @@ namespace {
 
 constexpr char kServerName[] = "davinci";
 constexpr std::uint64_t kRetireGraceUs = 3000000;
+constexpr std::uint64_t kPathSocketGraceUs = 3000000; // A socket made for a new path is kept this long before it can be closed as unused.
 
 LinkId inbound_link_id(const std::vector<std::byte>& key) {
     const std::string fingerprint = key_fingerprint(key);
@@ -48,6 +52,7 @@ int QuicStack::Impl::on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std:
     case picoquic_callback_prepare_datagram: return stack.on_prepare_datagram(*link, bytes, length);
     case picoquic_callback_datagram_acked: stack.on_datagram_done(*link, bytes, length, true); break;
     case picoquic_callback_datagram_lost: stack.on_datagram_done(*link, bytes, length, false); break;
+    case picoquic_callback_path_deleted: ++link->stats.paths_deleted; break;
     case picoquic_callback_close:
     case picoquic_callback_application_close:
     case picoquic_callback_stateless_reset: stack.on_connection_end(*link, cnx); break;
@@ -142,15 +147,21 @@ void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
     link.ended_cnx = cnx;
     link.cnx = nullptr;
     link.connection_ended = true;
+    std::uint64_t local = 0;
+    std::uint64_t remote = 0;
+    std::uint64_t local_application = 0;
+    std::uint64_t remote_application = 0;
+    picoquic_get_close_reasons(cnx, &local, &remote, &local_application, &remote_application);
+    char reasons[160];
+    std::snprintf(reasons, sizeof(reasons), "transport local=0x%llx remote=0x%llx, application local=0x%llx remote=0x%llx", static_cast<unsigned long long>(local),
+                  static_cast<unsigned long long>(remote), static_cast<unsigned long long>(local_application), static_cast<unsigned long long>(remote_application));
+    link.stats.last_close = reasons;
     if (!link.session_confirmed) {
-        std::uint64_t local = 0;
-        std::uint64_t remote = 0;
-        std::uint64_t local_application = 0;
-        std::uint64_t remote_application = 0;
-        picoquic_get_close_reasons(cnx, &local, &remote, &local_application, &remote_application);
         if (verifier->take_rejection(cnx)) link.handshake_rejected = true;
         link.ended_error = link.handshake_rejected || picoquic_is_handshake_error(local) || picoquic_is_handshake_error(remote) ? LinkError::KeyProofFailed
                                                                                                                                  : LinkError::Unreachable;
+        link.stats.last_failure = link.ended_error == LinkError::KeyProofFailed ? "the handshake was refused: the peer's key is not accepted"
+                                                                                : "no answer from the peer within the handshake time";
     }
 }
 
@@ -193,17 +204,68 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
     link.dial_at_us = now_us + std::uint64_t(link.backoff_ms) * 1000;
 }
 
+void QuicStack::Impl::dial_failed(Link& link, std::uint64_t now_us, const char* why) {
+    link.stats.last_failure = why;
+    if (!link.failure_reported) push_error(link, LinkError::Unreachable);
+    link.failure_reported = true;
+    link.backoff_ms = std::min<std::uint32_t>(std::max<std::uint32_t>(link.backoff_ms, 1) * 2, config.reconnect_max_ms);
+    link.dial_at_us = now_us + std::uint64_t(link.backoff_ms) * 1000;
+}
+
+// A host name is resolved again before every dial, off the loop; false until the answer is in.
+bool QuicStack::Impl::resolve_peer(Link& link, std::uint64_t now_us) {
+    if (link.host.empty()) return true;
+    if (link.resolution == Resolution::Idle) {
+        link.resolution = Resolution::Pending;
+        link.resolve_ticket = ++resolve_tickets;
+        if (!resolver)
+            resolver = std::make_unique<quic::Resolver>(config.resolve, [this](std::uint64_t id, std::uint64_t ticket, std::vector<std::string> addresses) {
+                on_resolved(id, ticket, std::move(addresses));
+            });
+        resolver->submit(link.id, link.resolve_ticket, link.host);
+    }
+    if (link.resolution == Resolution::Pending) {
+        link.dial_at_us = now_us + 50000;
+        return false;
+    }
+    const bool failed = link.resolution == Resolution::Failed;
+    link.resolution = Resolution::Idle;
+    if (failed) {
+        dial_failed(link, now_us, "the host name does not resolve");
+        return false;
+    }
+    const std::string& text = link.resolved[link.resolved_next++ % link.resolved.size()];
+    const std::string address = (text.find(':') != std::string::npos ? "[" + text + "]" : text) + ":" + std::to_string(link.port);
+    if (!quic::parse_address(address, link.peer)) {
+        dial_failed(link, now_us, "the resolver returned something that is not an address");
+        return false;
+    }
+    return true;
+}
+
+void QuicStack::Impl::on_resolved(std::uint64_t id, std::uint64_t ticket, std::vector<std::string> addresses) {
+    {
+        Lock lock(mutex);
+        const auto found = links.find(id);
+        if (found == links.end()) return;
+        Link& link = *found->second;
+        if (link.resolve_ticket != ticket || link.resolution != Resolution::Pending) return;
+        link.resolved = std::move(addresses);
+        link.resolution = link.resolved.empty() ? Resolution::Failed : Resolution::Ready;
+        link.dial_at_us = 0;
+    }
+    wake();
+}
+
 void QuicStack::Impl::start_dial(Link& link, std::uint64_t now_us) {
+    if (!resolve_peer(link, now_us)) return;
     quic::UdpSocket* socket = dial_socket(link.peer.ss_family);
     picoquic_cnx_t* cnx = nullptr;
     if (socket != nullptr)
         cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id, reinterpret_cast<sockaddr*>(&link.peer), now_us, 0,
                                   kServerName, config.alpn.c_str(), 1);
     if (cnx == nullptr) {
-        if (!link.failure_reported) push_error(link, LinkError::Unreachable);
-        link.failure_reported = true;
-        link.backoff_ms = std::min<std::uint32_t>(std::max<std::uint32_t>(link.backoff_ms, 1) * 2, config.reconnect_max_ms);
-        link.dial_at_us = now_us + std::uint64_t(link.backoff_ms) * 1000;
+        dial_failed(link, now_us, "the connection could not be created");
         return;
     }
     picoquic_set_callback(cnx, &Impl::on_event, &link.binding);
@@ -236,15 +298,87 @@ void QuicStack::Impl::start_session(Link& link) {
     picoquic_set_stream_priority(link.cnx, link.control_stream, kControlPriority);
 }
 
+// Probes the connection's peer from another source address; the new path replaces the old one when the peer has answered on it.
+bool QuicStack::Impl::probe_from(Link& link, const sockaddr_storage& source, std::uint64_t now_us) {
+    sockaddr* peer = nullptr;
+    picoquic_get_peer_addr(link.cnx, &peer);
+    if (peer == nullptr || peer->sa_family != source.ss_family) return false;
+    quic::UdpSocket* socket = socket_for_source(source);
+    if (socket == nullptr) return false;
+    sockaddr_storage local = source;
+    quic::set_port(local, socket->port());
+    if (picoquic_probe_new_path(link.cnx, peer, reinterpret_cast<const sockaddr*>(&local), now_us) != 0) return false;
+    ++link.stats.migrations;
+    return true;
+}
+
 void QuicStack::Impl::do_migrate(Link& link, std::uint64_t now_us) {
     const std::string address = link.migrate_request.find(':') == std::string::npos ? link.migrate_request + ":0" : "[" + link.migrate_request + "]:0";
     link.migrate_request.clear();
     sockaddr_storage local{};
-    if (!quic::parse_address(address, local) || local.ss_family != link.peer.ss_family) return;
-    quic::UdpSocket* socket = socket_on(local);
-    if (socket == nullptr) return;
-    if (picoquic_probe_new_path(link.cnx, reinterpret_cast<sockaddr*>(&link.peer), reinterpret_cast<const sockaddr*>(&socket->local()), now_us) == 0)
-        ++link.stats.migrations;
+    if (quic::parse_address(address, local)) probe_from(link, local, now_us);
+}
+
+// After the system's addresses or routes changed: if the source address now used to reach the peer is not the connection's, move the connection to it.
+void QuicStack::Impl::follow_network(Link& link, std::uint64_t now_us) {
+    if (link.inbound || link.cnx == nullptr || !link.connection_ready) return;
+    sockaddr* peer = nullptr;
+    sockaddr* current = nullptr;
+    picoquic_get_peer_addr(link.cnx, &peer);
+    picoquic_get_local_addr(link.cnx, &current);
+    if (peer == nullptr || current == nullptr) return;
+    sockaddr_storage peer_address{};
+    sockaddr_storage current_address{};
+    std::memcpy(&peer_address, peer, peer->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
+    std::memcpy(&current_address, current, current->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
+    sockaddr_storage source{};
+    if (!quic::NetWatch::source_for(peer_address, source) || quic::is_wildcard(current_address) || quic::same_ip(source, current_address)) return;
+    if (probe_from(link, source, now_us)) ++link.stats.network_changes;
+}
+
+void QuicStack::Impl::track_path(Link& link) {
+    sockaddr* local = nullptr;
+    sockaddr* peer = nullptr;
+    picoquic_get_local_addr(link.cnx, &local);
+    picoquic_get_peer_addr(link.cnx, &peer);
+    if (local == nullptr || peer == nullptr) return;
+    sockaddr_storage local_address{};
+    sockaddr_storage peer_address{};
+    std::memcpy(&local_address, local, local->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
+    std::memcpy(&peer_address, peer, peer->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
+    if (quic::same_address(local_address, link.path_local) && quic::same_address(peer_address, link.path_peer)) return;
+    if (link.path_local.ss_family != AF_UNSPEC && !quic::is_wildcard(link.path_local)) ++link.stats.path_switches;
+    link.path_local = local_address;
+    link.path_peer = peer_address;
+    link.stats.local_path = quic::format_address(local_address);
+    link.stats.peer_path = quic::format_address(peer_address);
+}
+
+void QuicStack::Impl::reap_path_sockets(std::uint64_t now_us) {
+    if (path_sockets.empty() || now_us < reaped_at_us + 1000000) return;
+    reaped_at_us = now_us;
+    for (auto it = path_sockets.begin(); it != path_sockets.end();) {
+        bool used = now_us - it->created_us < kPathSocketGraceUs || (stalled.active && stalled.socket == it->socket);
+        for (const auto& entry : links) {
+            sockaddr* local = nullptr;
+            if (used || entry.second->cnx == nullptr) continue;
+            picoquic_get_local_addr(entry.second->cnx, &local);
+            if (local == nullptr) continue;
+            sockaddr_storage address{};
+            std::memcpy(&address, local, local->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
+            used = quic::same_ip(address, it->socket->local()) && address.ss_family == it->socket->family() &&
+                   (it->socket->port() == ntohs(address.ss_family == AF_INET ? reinterpret_cast<sockaddr_in*>(&address)->sin_port
+                                                                              : reinterpret_cast<sockaddr_in6*>(&address)->sin6_port));
+        }
+        if (used) {
+            ++it;
+            continue;
+        }
+        const quic::UdpSocket* gone = it->socket;
+        it = path_sockets.erase(it);
+        sockets.erase(std::remove_if(sockets.begin(), sockets.end(), [gone](const std::unique_ptr<quic::UdpSocket>& s) { return s.get() == gone; }), sockets.end());
+        ++counters.sockets_closed;
+    }
 }
 
 void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
@@ -264,6 +398,8 @@ void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
         return;
     }
     if (!link.migrate_request.empty() && link.connection_ready) do_migrate(link, now_us);
+    if (network_changed) follow_network(link, now_us);
+    if (link.connection_ready) track_path(link);
     if (link.needs_start) start_session(link);
     if (link.control_stream != kNoStream) {
         send_control(link);
@@ -280,7 +416,11 @@ void QuicStack::Impl::drive(std::uint64_t now_us) {
             socket->send(reinterpret_cast<const std::uint8_t*>(probe.bytes.data()), probe.bytes.size(), 0, probe.peer, sockaddr_storage{}, 0, offset);
     }
     probes.clear();
+    network_changed = net_change_at_us != 0 && now_us >= net_change_at_us;
+    if (network_changed) net_change_at_us = 0;
     for (auto& entry : links) drive_link(*entry.second, now_us);
+    network_changed = false;
+    reap_path_sockets(now_us);
     teardown_retired(now_us);
 }
 

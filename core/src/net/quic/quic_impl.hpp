@@ -20,7 +20,9 @@
 #include "davinci/net/quic/udp.hpp"
 #include "davinci/net/scheduler.hpp"
 #include "davinci/net/wire.hpp"
+#include "netwatch.hpp"
 #include "port_mapping.hpp"
+#include "resolver.hpp"
 #include "tls.hpp"
 
 namespace dv::net {
@@ -36,6 +38,7 @@ struct QuicStack::Impl {
 
     enum class Phase : std::uint8_t { Idle, Dialing, Connected, Failed };
     enum class RxStage : std::uint8_t { Preface, Frames, Control };
+    enum class Resolution : std::uint8_t { Idle, Pending, Ready, Failed };
 
     // One unit staged for a stream: its framing bytes, then a view of the payload that is copied once, into the packet.
     struct TxUnit {
@@ -145,6 +148,12 @@ struct QuicStack::Impl {
         Binding binding;
         std::vector<std::byte> endpoint;
         sockaddr_storage peer{};
+        std::string host; // The endpoint's host name when it is not an address; resolved again before every dial.
+        std::uint16_t port = 0;
+        Resolution resolution = Resolution::Idle;
+        std::uint64_t resolve_ticket = 0;
+        std::vector<std::string> resolved;
+        std::size_t resolved_next = 0;
         std::string pin;
         std::unique_ptr<LinkSender> sender;
         LinkEpoch epoch = 0;
@@ -174,6 +183,8 @@ struct QuicStack::Impl {
         LinkError ended_error = LinkError::Unreachable;
         std::vector<std::byte> peer_key;
         std::string migrate_request;
+        sockaddr_storage path_local{}; // The addresses of the connection's current path, as last seen.
+        sockaddr_storage path_peer{};
         bool break_request = false;
         bool stale_resume_pending = false;
 
@@ -278,6 +289,8 @@ struct QuicStack::Impl {
     quic::UdpSocket* socket_on(const sockaddr_storage& local_ip);
     void register_socket(quic::UdpSocket& socket);
     void on_readable(quic::UdpSocket& socket);
+    void on_socket_errors(quic::UdpSocket& socket);
+    void on_network_error(const quic::UdpError& error);
     void incoming(const quic::UdpDatagram& datagram);
     bool send_pending();
     bool transmit(quic::UdpSocket& socket, const std::uint8_t* data, std::size_t size, std::size_t segment, const sockaddr_storage& peer,
@@ -287,6 +300,9 @@ struct QuicStack::Impl {
     void drive(std::uint64_t now_us);
     void drive_link(Link& link, std::uint64_t now_us);
     void start_dial(Link& link, std::uint64_t now_us);
+    bool resolve_peer(Link& link, std::uint64_t now_us);
+    void dial_failed(Link& link, std::uint64_t now_us, const char* why);
+    void on_resolved(std::uint64_t link, std::uint64_t ticket, std::vector<std::string> addresses);
     Link* bind_inbound(picoquic_cnx_t* cnx);
     bool verify_peer(Link& link);
     void on_ready(Link& link);
@@ -295,6 +311,11 @@ struct QuicStack::Impl {
     void end_connection(Link& link, std::uint64_t now_us);
     void start_session(Link& link);
     void do_migrate(Link& link, std::uint64_t now_us);
+    bool probe_from(Link& link, const sockaddr_storage& source, std::uint64_t now_us);
+    void follow_network(Link& link, std::uint64_t now_us);
+    void track_path(Link& link);
+    void reap_path_sockets(std::uint64_t now_us);
+    quic::UdpSocket* socket_for_source(const sockaddr_storage& source);
     void teardown_retired(std::uint64_t now_us);
     std::int64_t next_timer_delay(std::uint64_t now_us, std::int64_t max_wait_us);
 
@@ -368,6 +389,18 @@ struct QuicStack::Impl {
     Stalled stalled;
     std::vector<std::uint8_t> send_buffer;
     std::unique_ptr<quic::PortMapper> port_mapper;
+    std::string warning_text;
+    std::unique_ptr<quic::Resolver> resolver;
+    std::uint64_t resolve_tickets = 0;
+    std::unique_ptr<quic::NetWatch> net_watch;
+    std::uint64_t net_change_at_us = 0; // When the system's last address or route change has settled, so the links look at their paths.
+    bool network_changed = false;
+    struct PathSocket {
+        quic::UdpSocket* socket = nullptr;
+        std::uint64_t created_us = 0;
+    };
+    std::vector<PathSocket> path_sockets; // Sockets made for a connection's new path, closed when no path uses them.
+    std::uint64_t reaped_at_us = 0;
     std::string failure;
 };
 

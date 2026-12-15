@@ -15,13 +15,16 @@ PROOFS = ("quic fit: sched", "quic fit: overtake", "quic fit: cap", "quic fit: r
           "quic fit: cubic is selectable and carries the same traffic", "quic fit: events and another channel pass a channel that has no peer credit",
           "quic fit: a slow reader on six channels is held back and the connection stays up", "quic fit: the newest value of a latest-only key survives a lost datagram",
           "quic fit: a latest-only value that arrived is not lost when the connection ends before it was read",
-          "quic fit: latest-only values the receiver has no room for are refused and arrive once it reads")
+          "quic fit: latest-only values the receiver has no room for are refused and arrive once it reads",
+          "quic fit: without segmentation offload the traffic is the same", "quic fit: a loop that times its waits through a timer descriptor carries the same traffic")
 MEMORY = "quic fit: memory stays bounded while a record far larger than it streams through"
 PASSES = (
     {"tag": "plain", "rtt_ms": 0, "netem": None, "loss": 0.0, "tests": PROOFS + (MEMORY,)},
     {"tag": "rtt20", "rtt_ms": 20, "netem": ["delay", "10ms"], "loss": 0.0, "tests": PROOFS + (MEMORY,)},
     {"tag": "lossy", "rtt_ms": 20, "netem": ["delay", "10ms", "slot", "1ms", "3ms"], "loss": 1.0, "tests": PROOFS},
     {"tag": "reorder", "rtt_ms": 20, "netem": ["delay", "10ms", "2ms", "distribution", "normal"], "loss": 0.0, "tests": ("quic fit: datagram",)},
+    {"tag": "squeezed", "rtt_ms": 0, "netem": None, "tbf": ["rate", "30mbit", "burst", "70000", "latency", "60ms"], "loss": 0.0,
+     "tests": ("quic fit: a send buffer that fills stalls the sender until the device drains, and no packet is lost for it",)},
 )
 TIMEOUT_S = 300
 
@@ -44,6 +47,10 @@ def shape(step: dict) -> None:
         done = sh(["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "netem", "limit", "250000"] + step["netem"])
         if done.returncode != 0:
             raise RuntimeError("tc netem failed: " + done.stderr)
+    if step.get("tbf"):
+        done = sh(["sudo", "tc", "qdisc", "replace", "dev", "lo", "root", "tbf"] + step["tbf"])
+        if done.returncode != 0:
+            raise RuntimeError("tc tbf failed: " + done.stderr)
     if step["loss"] > 0:
         done = sh(["sudo", "iptables", "-I", "INPUT", "1", "-i", "lo", "-p", "udp", "-m", "statistic", "--mode", "random", "--probability", f"{step['loss'] / 100:.6f}", "-j", "DROP"])
         if done.returncode != 0:

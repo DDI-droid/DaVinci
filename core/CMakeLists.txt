@@ -115,17 +115,36 @@ if(DV_BUILD_QUIC)
   set(picoquic_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory(${DV_PICOQUIC_DIR} picoquic EXCLUDE_FROM_ALL)
 
+  # Port mapping: UPnP IGD through miniupnpc, PCP and NAT-PMP through libpcpnatpmp.
+  set(DV_MINIUPNPC_DIR ${PROJECT_SOURCE_DIR}/third_party/miniupnp/miniupnpc)
+  set(DV_PCPNATPMP_DIR ${PROJECT_SOURCE_DIR}/third_party/libpcpnatpmp)
+  if(NOT EXISTS ${DV_MINIUPNPC_DIR}/CMakeLists.txt OR NOT EXISTS ${DV_PCPNATPMP_DIR}/CMakeLists.txt)
+    message(FATAL_ERROR "third_party/miniupnp or third_party/libpcpnatpmp is missing: run git submodule update --init --recursive")
+  endif()
+  set(UPNPC_BUILD_STATIC ON CACHE BOOL "" FORCE)
+  set(UPNPC_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(UPNPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(UPNPC_BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
+  set(UPNPC_NO_INSTALL ON CACHE BOOL "" FORCE)
+  add_subdirectory(${DV_MINIUPNPC_DIR} miniupnpc EXCLUDE_FROM_ALL)
+  set(BUILD_CLI_CLIENT OFF CACHE BOOL "" FORCE)
+  set(BUILD_SERVER OFF CACHE BOOL "" FORCE)
+  set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  add_subdirectory(${DV_PCPNATPMP_DIR} pcpnatpmp EXCLUDE_FROM_ALL)
+
   add_library(dv_quic STATIC
     src/net/quic/link.cpp
     src/net/quic/loop.cpp
+    src/net/quic/netwatch.cpp
     src/net/quic/port_mapping.cpp
     src/net/quic/quic_stack.cpp
     src/net/quic/receive.cpp
+    src/net/quic/resolver.cpp
     src/net/quic/tls.cpp
     src/net/quic/transmit.cpp
     src/net/quic/udp.cpp
   )
   target_include_directories(dv_quic PUBLIC include)
-  target_include_directories(dv_quic SYSTEM PRIVATE ${DV_PICOTLS_DIR}/include ${DV_PICOQUIC_DIR}/picoquic)
-  target_link_libraries(dv_quic PUBLIC dv_core picoquic-core OpenSSL::SSL OpenSSL::Crypto PRIVATE dv_warnings)
+  target_include_directories(dv_quic SYSTEM PRIVATE ${DV_PICOTLS_DIR}/include ${DV_PICOQUIC_DIR}/picoquic ${DV_MINIUPNPC_DIR}/include ${DV_PCPNATPMP_DIR}/lib/include)
+  target_link_libraries(dv_quic PUBLIC dv_core picoquic-core OpenSSL::SSL OpenSSL::Crypto PRIVATE libminiupnpc-static pcpnatpmp dv_warnings)
 endif()

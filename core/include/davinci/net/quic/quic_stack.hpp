@@ -31,11 +31,16 @@ using PeerKeyHook = std::function<bool(std::span<const std::byte> peer_public_ke
 // Called on the network thread with each packet that is not QUIC but arrived on its socket, such as a STUN reply or a hole-punching probe.
 using ProbeHook = std::function<void(const std::string& from, std::span<const std::byte> packet)>;
 
+// Turns a host name into numeric addresses, in the order to try them; called on a thread of its own, never the network loop.
+using HostResolver = std::function<std::vector<std::string>(const std::string& host)>;
+
 struct PortMappingConfig {
     bool enabled = false;
     std::string gateway; // The router's address, or empty to read the default route.
     std::uint16_t gateway_port = 5351; // PCP and NAT-PMP's port.
     std::uint32_t lifetime_seconds = 3600;
+    bool upnp = true; // Ask an Internet Gateway Device found by discovery, when the router speaks neither PCP nor NAT-PMP.
+    std::string upnp_root_url; // The device description of a known router, which skips discovery.
 };
 
 struct QuicConfig {
@@ -59,7 +64,10 @@ struct QuicConfig {
     std::uint32_t max_train_packets = 32;
     bool gso = true;
     bool gro = true;
+    bool epoll_pwait2 = true; // False times the loop's waits through a timer descriptor, as on a kernel without epoll_pwait2.
     bool own_thread = true; // False leaves the network loop to the caller, one step() at a time.
+    bool watch_network = true; // Moves connections to a new source address when the system's addresses or routes change.
+    HostResolver resolve; // Empty uses the system's resolver.
     PortMappingConfig port_mapping;
     std::string alpn = "davinci/1";
 };
@@ -103,6 +111,14 @@ struct QuicLinkStats {
     std::uint64_t held_data_records = 0; // The same, events excluded.
     std::uint64_t inbound_bytes = 0; // Bytes read off the wire that the upper stack has not yet taken.
     std::string last_violation; // What the peer did that closed its connection, as the receiver saw it.
+    std::uint64_t network_errors = 0; // ICMP unreachable reports the network sent about this link's packets.
+    std::uint64_t network_changes = 0; // Times the connection moved to a new source address because the system's addresses or routes changed.
+    std::uint64_t path_switches = 0; // Times the connection's path changed its local or peer address.
+    std::uint64_t paths_deleted = 0; // Paths the transport has dropped, such as the old one after a migration.
+    std::string local_path; // The connection's current local and peer addresses.
+    std::string peer_path;
+    std::string last_failure; // Why the last connection attempt or connection failed, in words.
+    std::string last_close; // The close codes of the last connection that ended, as the transport reported them.
 };
 
 // Counters of the whole loop and its sockets.
@@ -117,6 +133,8 @@ struct QuicTotals {
     std::uint64_t datagrams_received = 0;
     std::uint64_t gro_buffers = 0;
     std::uint64_t probe_packets = 0; // Packets that were not QUIC, handed to the probe hook.
+    std::uint64_t sockets_closed = 0; // Sockets made for a new path and closed again when no path used them.
+    std::uint64_t socket_errors = 0; // Reports taken from the sockets' error queues.
     std::uint64_t socket_receive_buffer = 0; // Bytes the kernel granted.
     bool gso = false;
     bool gro = false;
@@ -130,7 +148,8 @@ public:
     QuicStack(const QuicStack&) = delete;
     QuicStack& operator=(const QuicStack&) = delete;
 
-    // Open's endpoint is "ip:port" or "[ip6]:port", optionally followed by "#" and the peer's hex SHA-256 public-key hash to pin.
+    // Open's endpoint is "host:port", "ip:port" or "[ip6]:port", optionally followed by "#" and the peer's hex SHA-256 public-key hash to pin;
+    // a host name is resolved again before every dial.
     IntentResult apply(const LinkIntent& intent) override;
     std::size_t poll_status(std::span<LinkStatus> into) override;
     SendResult send(LinkId link, std::span<const Record> records) override;
@@ -138,6 +157,8 @@ public:
 
     // Empty when the stack started; otherwise why it could not, in which case every call does nothing.
     const std::string& error() const;
+    // Empty unless the stack runs with less than it asked for, such as a socket buffer the kernel clipped; the stack works, slower.
+    std::string warning() const;
     // The addresses the stack listens on, with the ports the system chose.
     std::vector<std::string> local_addresses() const;
     // The address a router's port mapping made reachable from outside, once it has answered.

@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <linux/errqueue.h>
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <unistd.h>
@@ -91,6 +92,22 @@ bool same_address(const sockaddr_storage& a, const sockaddr_storage& b) {
     return x->sin6_port == y->sin6_port && std::memcmp(&x->sin6_addr, &y->sin6_addr, sizeof(in6_addr)) == 0;
 }
 
+bool same_ip(const sockaddr_storage& a, const sockaddr_storage& b) {
+    if (a.ss_family != b.ss_family) return false;
+    if (a.ss_family == AF_INET) return reinterpret_cast<const sockaddr_in*>(&a)->sin_addr.s_addr == reinterpret_cast<const sockaddr_in*>(&b)->sin_addr.s_addr;
+    return std::memcmp(&reinterpret_cast<const sockaddr_in6*>(&a)->sin6_addr, &reinterpret_cast<const sockaddr_in6*>(&b)->sin6_addr, sizeof(in6_addr)) == 0;
+}
+
+bool is_wildcard(const sockaddr_storage& address) {
+    if (address.ss_family == AF_INET) return reinterpret_cast<const sockaddr_in*>(&address)->sin_addr.s_addr == 0;
+    return IN6_IS_ADDR_UNSPECIFIED(&reinterpret_cast<const sockaddr_in6*>(&address)->sin6_addr);
+}
+
+void set_port(sockaddr_storage& address, std::uint16_t port) {
+    if (address.ss_family == AF_INET) reinterpret_cast<sockaddr_in*>(&address)->sin_port = htons(port);
+    else reinterpret_cast<sockaddr_in6*>(&address)->sin6_port = htons(port);
+}
+
 std::unique_ptr<UdpSocket> UdpSocket::open(const sockaddr_storage& bind_to, const UdpOptions& options, std::string* error) {
     const int family = bind_to.ss_family;
     const int fd = ::socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -105,9 +122,11 @@ std::unique_ptr<UdpSocket> UdpSocket::open(const sockaddr_storage& bind_to, cons
         set_option(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
         set_option(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1);
         set_option(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, IPV6_PMTUDISC_PROBE);
+        set_option(fd, IPPROTO_IPV6, IPV6_RECVERR, 1);
     } else {
         set_option(fd, IPPROTO_IP, IP_PKTINFO, 1);
         set_option(fd, IPPROTO_IP, IP_MTU_DISCOVER, IP_PMTUDISC_PROBE);
+        set_option(fd, IPPROTO_IP, IP_RECVERR, 1);
     }
     const int receive_bytes = static_cast<int>(std::min<std::size_t>(options.receive_buffer_bytes, 1u << 30));
     const int send_bytes = static_cast<int>(std::min<std::size_t>(options.send_buffer_bytes, 1u << 30));
@@ -205,6 +224,41 @@ std::size_t UdpSocket::receive(Handler handler, void* context, std::size_t max_c
     return total;
 }
 
+std::size_t UdpSocket::receive_errors(ErrorHandler handler, void* context) {
+    std::size_t total = 0;
+    for (std::size_t round = 0; round < 64; ++round) {
+        std::uint8_t quoted[256];
+        iovec vector{quoted, sizeof(quoted)};
+        sockaddr_storage name{};
+        alignas(cmsghdr) char control[kControlBytes];
+        msghdr header{};
+        header.msg_name = &name;
+        header.msg_namelen = sizeof(name);
+        header.msg_iov = &vector;
+        header.msg_iovlen = 1;
+        header.msg_control = control;
+        header.msg_controllen = sizeof(control);
+        if (::recvmsg(fd_, &header, MSG_ERRQUEUE | MSG_DONTWAIT) < 0) break;
+        ++counters_.errors_received;
+        for (cmsghdr* c = CMSG_FIRSTHDR(&header); c != nullptr; c = CMSG_NXTHDR(&header, c)) {
+            const bool v4 = c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_RECVERR;
+            const bool v6 = c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_RECVERR;
+            if (!v4 && !v6) continue;
+            sock_extended_err extended;
+            std::memcpy(&extended, CMSG_DATA(c), sizeof(extended));
+            UdpError error;
+            error.peer = name;
+            error.error = static_cast<int>(extended.ee_errno);
+            error.icmp = extended.ee_origin == SO_EE_ORIGIN_ICMP || extended.ee_origin == SO_EE_ORIGIN_ICMP6;
+            error.type = extended.ee_type;
+            error.code = extended.ee_code;
+            ++total;
+            handler(context, error);
+        }
+    }
+    return total;
+}
+
 UdpSend UdpSocket::send(const std::uint8_t* data, std::size_t size, std::size_t segment, const sockaddr_storage& peer, const sockaddr_storage& source,
                         std::uint8_t tos, std::size_t& offset) {
     const bool train = segment != 0 && size > segment;
@@ -249,9 +303,14 @@ UdpSend UdpSocket::send(const std::uint8_t* data, std::size_t size, std::size_t 
         const ssize_t sent = ::sendmsg(fd_, &header, 0);
         ++counters_.send_calls;
         if (sent < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 ++counters_.send_would_block;
                 return UdpSend::WouldBlock;
+            }
+            if (errno == ENOBUFS) {
+                ++counters_.send_dropped;
+                offset += amount;
+                continue;
             }
             if (train && gso_ && (errno == EINVAL || errno == EIO || errno == EOPNOTSUPP)) {
                 gso_ = false;

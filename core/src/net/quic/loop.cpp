@@ -15,6 +15,9 @@ namespace dv::net {
 
 namespace {
 
+constexpr std::uint64_t kNetworkSettleUs = 150000; // A change in addresses or routes is acted on after it has been quiet this long.
+constexpr std::uint64_t kSendSliceUs = 200; // Sending stops after this long so what the peer sent is read between slices.
+
 std::once_flag algorithms_registered;
 
 picoquic_cnx_t* no_connection() { return nullptr; }
@@ -46,6 +49,9 @@ bool QuicStack::Impl::open_sockets() {
 }
 
 void QuicStack::Impl::register_socket(quic::UdpSocket& socket) {
+    if (socket.receive_buffer_bytes() < config.socket_buffer_bytes / 2 && warning_text.empty())
+        warning_text = "the kernel granted a receive buffer of " + std::to_string(socket.receive_buffer_bytes()) + " bytes, less than half of the " +
+                       std::to_string(config.socket_buffer_bytes) + " requested: raise net.core.rmem_max, or run with CAP_NET_ADMIN";
     epoll_event event{};
     event.events = EPOLLIN;
     event.data.fd = socket.fd();
@@ -89,6 +95,17 @@ quic::UdpSocket* QuicStack::Impl::socket_on(const sockaddr_storage& local) {
     return sockets.back().get();
 }
 
+// The socket that receives on the source address: one that listens on every address, one bound to it, or a new one that is closed when no path uses it.
+quic::UdpSocket* QuicStack::Impl::socket_for_source(const sockaddr_storage& source) {
+    for (const auto& socket : sockets)
+        if (socket->family() == source.ss_family && (quic::is_wildcard(socket->local()) || quic::same_ip(socket->local(), source))) return socket.get();
+    sockaddr_storage bind_to = source;
+    quic::set_port(bind_to, 0);
+    quic::UdpSocket* created = socket_on(bind_to);
+    if (created != nullptr) path_sockets.push_back(PathSocket{created, picoquic_current_time()});
+    return created;
+}
+
 quic::UdpSocket* QuicStack::Impl::socket_for(const sockaddr_storage& peer, const sockaddr_storage& source) {
     std::uint16_t port = 0;
     if (source.ss_family == AF_INET) port = ntohs(reinterpret_cast<const sockaddr_in*>(&source)->sin_port);
@@ -104,6 +121,7 @@ quic::UdpSocket* QuicStack::Impl::socket_for(const sockaddr_storage& peer, const
 
 void QuicStack::Impl::start() {
     if (!config.listen.empty() && !open_sockets()) return;
+    timed_wait = config.epoll_pwait2;
     epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
     timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     wake_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -118,6 +136,15 @@ void QuicStack::Impl::start() {
         ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event);
     }
     for (const auto& socket : sockets) register_socket(*socket);
+    if (config.watch_network) {
+        net_watch = quic::NetWatch::open();
+        if (net_watch != nullptr) {
+            epoll_event event{};
+            event.events = EPOLLIN;
+            event.data.fd = net_watch->fd();
+            ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, net_watch->fd(), &event);
+        }
+    }
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
     quic = picoquic_create(static_cast<std::uint32_t>(2 * config.limits.max_links + 8), config.identity.certificate_file.c_str(),
@@ -127,6 +154,7 @@ void QuicStack::Impl::start() {
         failure = "cannot create the QUIC context: the certificate or key file is unreadable";
         return;
     }
+    picoquic_enable_path_callbacks_default(quic, 1);
     verifier = std::make_unique<quic::PeerVerifier>(config.accept_peer);
     picoquic_set_verify_certificate_callback(quic, verifier->verifier(), nullptr);
     picoquic_set_client_authentication(quic, 1);
@@ -161,6 +189,7 @@ void QuicStack::Impl::shutdown() {
     wake();
     if (thread.joinable()) thread.join();
     port_mapper.reset();
+    resolver.reset();
     if (quic != nullptr) {
         picoquic_free(quic);
         quic = nullptr;
@@ -194,6 +223,8 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
             delay = std::min<std::int64_t>(delay, link.dial_at_us > now_us ? static_cast<std::int64_t>(link.dial_at_us - now_us) : 0);
         if (link.recheck_us > now_us) delay = std::min<std::int64_t>(delay, static_cast<std::int64_t>(link.recheck_us - now_us));
     }
+    if (net_change_at_us != 0) delay = std::min<std::int64_t>(delay, net_change_at_us > now_us ? static_cast<std::int64_t>(net_change_at_us - now_us) : 0);
+    if (!path_sockets.empty()) delay = std::min<std::int64_t>(delay, 1000000);
     if (!retired.empty()) delay = std::min<std::int64_t>(delay, 20000);
     return std::max<std::int64_t>(delay, 0);
 }
@@ -251,12 +282,73 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
             }
             continue;
         }
+        if (net_watch != nullptr && fd == net_watch->fd()) {
+            if (net_watch->drain()) {
+                Lock lock(mutex);
+                net_change_at_us = picoquic_current_time() + kNetworkSettleUs;
+            }
+            continue;
+        }
         quic::UdpSocket* socket = nullptr;
         for (const auto& candidate : sockets)
             if (candidate->fd() == fd) socket = candidate.get();
         if (socket == nullptr) continue;
+        if (events[i].events & EPOLLERR) on_socket_errors(*socket);
         if (events[i].events & EPOLLOUT) flush_stalled();
         if (events[i].events & EPOLLIN) on_readable(*socket);
+    }
+}
+
+void QuicStack::Impl::on_socket_errors(quic::UdpSocket& socket) {
+    socket.receive_errors([](void* context, const quic::UdpError& error) { static_cast<Impl*>(context)->on_network_error(error); }, this);
+}
+
+namespace {
+
+const char* describe_unreachable(int error) {
+    switch (error) {
+    case ECONNREFUSED: return "refused: nothing listens at that port";
+    case EHOSTUNREACH: return "unreachable: no route to the host";
+    case ENETUNREACH: return "unreachable: no route to the network";
+    case EHOSTDOWN: return "unreachable: the host is down";
+    case ENETDOWN: return "unreachable: the network is down";
+    case EACCES:
+    case EPERM: return "unreachable: the network refuses the traffic";
+    default: return nullptr;
+    }
+}
+
+} // namespace
+
+void QuicStack::Impl::on_network_error(const quic::UdpError& error) {
+    Lock lock(mutex);
+    ++counters.socket_errors;
+    const char* reason = describe_unreachable(error.error);
+    if (reason == nullptr) return;
+    const std::uint64_t now = picoquic_current_time();
+    for (auto& entry : links) {
+        Link& link = *entry.second;
+        sockaddr* peer = nullptr;
+        if (link.cnx == nullptr) continue;
+        picoquic_get_peer_addr(link.cnx, &peer);
+        if (peer == nullptr || peer->sa_family != error.peer.ss_family) continue;
+        sockaddr_storage current{};
+        std::memcpy(&current, peer, peer->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
+        if (!quic::same_address(current, error.peer)) continue;
+        ++link.stats.network_errors;
+        const std::string text = std::string(reason) + " (" + quic::format_address(error.peer) + ")";
+        if (link.session_confirmed || link.inbound) {
+            link.stats.last_failure = text;
+            sockaddr* local = nullptr;
+            picoquic_get_local_addr(link.cnx, &local);
+            picoquic_notify_destination_unreachable(link.cnx, now, peer, local, 0, error.error);
+            continue;
+        }
+        picoquic_cnx_t* cnx = link.cnx;
+        picoquic_set_callback(cnx, &Impl::on_event, &default_binding);
+        on_connection_end(link, cnx);
+        link.stats.last_failure = text;
+        end_connection(link, now);
     }
 }
 
@@ -321,8 +413,10 @@ bool QuicStack::Impl::send_pending() {
     }
     const bool train = config.gso && !sockets.empty();
     const std::size_t buffer_size = train ? send_buffer.size() : kPacketBytes;
+    const std::uint64_t started = picoquic_current_time();
     for (int trains = 0; trains < 256; ++trains) {
         const std::uint64_t now = picoquic_current_time();
+        if (now - started > kSendSliceUs) return true;
         bool marked_packet = false;
         {
             Lock lock(mutex);

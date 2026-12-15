@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <random>
 
 #include "davinci/base.hpp"
@@ -28,6 +29,22 @@ LinkStatus failure_status(LinkId link, const RecordFailure& failure) {
     return status;
 }
 
+// An address, or else a host name and a port that a resolver turns into addresses at dial time.
+bool parse_endpoint(const std::string& text, sockaddr_storage& address, std::string& host, std::uint16_t& port) {
+    if (quic::parse_address(text, address)) return true;
+    const std::size_t colon = text.rfind(':');
+    if (colon == std::string::npos || colon == 0 || colon + 1 >= text.size()) return false;
+    const std::string name = text.substr(0, colon);
+    for (const unsigned char c : name)
+        if (!std::isalnum(c) && c != '-' && c != '.' && c != '_') return false;
+    char* end = nullptr;
+    const unsigned long value = std::strtoul(text.c_str() + colon + 1, &end, 10);
+    if (*end != '\0' || value == 0 || value > 65535) return false;
+    host = name;
+    port = static_cast<std::uint16_t>(value);
+    return true;
+}
+
 std::uint32_t room_ceiling(const QueueLimits& limits) {
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(4 * std::uint64_t(limits.max_send_unit_bytes), std::numeric_limits<std::uint32_t>::max()));
 }
@@ -49,6 +66,10 @@ bool QuicStack::migrate(LinkId link, const std::string& local_ip) { return impl_
 bool QuicStack::break_connection(LinkId link) { return impl_->break_connection(link); }
 void QuicStack::step(std::chrono::microseconds max_wait) { impl_->step(max_wait.count()); }
 const std::string& QuicStack::error() const { return impl_->failure; }
+std::string QuicStack::warning() const {
+    QuicStack::Impl::Lock lock(impl_->mutex);
+    return impl_->warning_text;
+}
 bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> packet) { return impl_->send_probe(peer, packet); }
 bool QuicStack::send_stale_resume(LinkId link) { return impl_->send_stale_resume(link); }
 
@@ -119,7 +140,9 @@ IntentResult QuicStack::Impl::apply(const LinkIntent& intent) {
         const std::string text(reinterpret_cast<const char*>(intent.endpoint.data()), intent.endpoint.size());
         const std::size_t hash = text.find('#');
         sockaddr_storage peer{};
-        if (!quic::parse_address(text.substr(0, hash), peer)) return report_error(intent.link, LinkError::InvalidIntent);
+        std::string host;
+        std::uint16_t port = 0;
+        if (!parse_endpoint(text.substr(0, hash), peer, host, port)) return report_error(intent.link, LinkError::InvalidIntent);
         std::string pin = hash == std::string::npos ? std::string() : text.substr(hash + 1);
         std::transform(pin.begin(), pin.end(), pin.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         const auto found = links.find(intent.link);
@@ -133,6 +156,8 @@ IntentResult QuicStack::Impl::apply(const LinkIntent& intent) {
         Link* link = make_link(intent.link, false);
         link->endpoint.assign(intent.endpoint.begin(), intent.endpoint.end());
         link->peer = peer;
+        link->host = std::move(host);
+        link->port = port;
         link->pin = std::move(pin);
         link->dial_at_us = 0;
         wake();
