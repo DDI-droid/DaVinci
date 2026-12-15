@@ -203,6 +203,45 @@ def run_hub(binary: str, certs: dict, peers: int, client_args: list[str], timeou
     return results, last_json(client_out)
 
 
+def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None) -> dict:
+    """R11c's raw picoquic sender on its select loop, BBR with R11c's cap at 1.25, on the path set up now: the CPU yardstick measured on this runner."""
+    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", "bdp", "--chunk", "16384"]
+    server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--duty", "receiver", "--cert", certs["server_cert"], "--key", certs["server_key"]] + common)
+    time.sleep(1.0)
+    samples = out / f"{label}.samples.csv"
+    client = launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--duty", "sender", "--host", IP_SERVER, "--bulk-bytes", str(bulk_mib * 1024 * 1024), "--cap-seconds", "75",
+                                               "--samples", str(samples), "--warmup", "0.5", "--baseline", "3"] + common, client_wrapper)
+    try:
+        client_out, client_err = client.communicate(timeout=150)
+    except subprocess.TimeoutExpired:
+        client.kill()
+        client_out, client_err = client.communicate()
+    server.terminate()
+    try:
+        server_out, server_err = server.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server_out, server_err = server.communicate()
+    (out / f"{label}.client.log").write_text(client_out + "\n--- stderr ---\n" + client_err[-20000:], encoding="utf-8")
+    (out / f"{label}.server.log").write_text(server_out + "\n--- stderr ---\n" + server_err[-20000:], encoding="utf-8")
+    result: dict = {}
+    for line in client_out.splitlines():
+        if line.startswith("RESULT {"):
+            result = json.loads(line[len("RESULT "):])
+    kib = result.get("bulk_bytes", 0) / 1024.0
+    result["cpu_us_per_kib"] = result.get("sender_cpu_ns", 0) / 1000.0 / kib if kib else -1.0
+    phases: dict[str, list[int]] = {"0": [], "1": []}
+    if samples.exists():
+        for line in samples.read_text(encoding="utf-8").splitlines():
+            phase, _, rtt = line.partition(",")
+            if phase in phases and rtt:
+                phases[phase].append(int(rtt))
+    for name, values in (("baseline", sorted(phases["0"])), ("loaded", sorted(phases["1"]))):
+        for q in (50, 99):
+            result[f"{name}_p{q}_us"] = values[min(len(values) - 1, len(values) * q // 100)] if values else -1
+    return result
+
+
 def make_certs(out: pathlib.Path) -> dict:
     certs = {}
     for role in ("server", "client"):
@@ -387,6 +426,7 @@ def main() -> int:
     parser.add_argument("--bulk-mib", type=int, default=256)
     parser.add_argument("--second-mib", type=int, default=32)
     parser.add_argument("--perf", default="perf")
+    parser.add_argument("--reference", default="", help="R11c's raw picoquic harness, run on the same paths as the CPU yardstick")
     args = parser.parse_args()
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -425,6 +465,18 @@ def main() -> int:
                 record(results, label, server, client, PROFILES[profile_name])
                 if not server or not client or server.get("corrupt", 1) != 0:
                     failures += 1
+            if args.reference:
+                for profile_name in ("shaped50_rtt10", "shaped50_rtt50", "shaped50_rtt150"):
+                    setup(PROFILES[profile_name], False, out)
+                    label = f"reference_{profile_name}"
+                    reference = run_reference(args.reference, certs, out, label, args.bulk_mib)
+                    results.append({"name": label, "client": reference})
+                    print(json.dumps({"name": label, "client": reference}), flush=True)
+                    ours = next((entry["client"] for entry in results if entry["name"] == f"events_{profile_name}_bbr"), {})
+                    raw = reference.get("cpu_us_per_kib", -1.0)
+                    print(f"reference {profile_name}: raw picoquic sender process {raw:.2f} us/KiB at {reference.get('goodput_mbit_s', 0):.1f} Mbit/s; ours on this runner: network thread "
+                          f"{ours.get('stack_cpu_us_per_kib', -1):.2f} ({ours.get('stack_cpu_us_per_kib', -1) / raw if raw > 0 else -1:.2f}x), client process "
+                          f"{ours.get('cpu_us_per_kib', -1):.2f} ({ours.get('cpu_us_per_kib', -1) / raw if raw > 0 else -1:.2f}x)", flush=True)
         if args.set in ("all", "extras"):
             setup(PROFILES["plain"], False, out)
             server, client = run_pair(args.binary, certs, [], ["--scenario", "events_behind_bulk", "--event-hz", "0", "--baseline-s", "0.2", "--bulk-mib", "1024", "--cap-s", "60"], 120, out, "throughput_plain")

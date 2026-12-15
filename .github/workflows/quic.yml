@@ -124,10 +124,10 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
-        run: cmake --build build --target quic_bench -- -k 0
+        run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
       - name: Benchmarks between two network namespaces
         shell: bash
-        run: python3 bench/quic/run.py --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+        run: python3 bench/quic/run.py --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} --reference "$PWD/build/bench/rt_picoquic_select" | tee bench-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
