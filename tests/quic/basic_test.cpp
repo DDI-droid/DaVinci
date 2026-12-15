@@ -1,6 +1,3 @@
-#include <cstring>
-
-#include "davinci/net/wire.hpp"
 #include "support.hpp"
 
 using namespace quic_test;
@@ -92,28 +89,4 @@ TEST_CASE("quic: a close waits for the records and then ends the link") {
     REQUIRE(pair.wait([&] { return pair.client->apply(LinkIntent{LinkIntentKind::Close, Pair::kLink, {}}) == IntentResult::Accepted; }, 10000));
     REQUIRE(pair.wait([&] { return pair.client_side->downs >= 1 && pair.server_side->downs >= 1; }, 10000));
     CHECK(pair.client->send(Pair::kLink, std::span<const Record>(&record, 1)).code == SendCode::UnknownLink);
-}
-
-extern "C" {
-std::size_t picoquic_varint_encode(std::uint8_t* bytes, std::size_t max_bytes, std::uint64_t n64);
-std::size_t picoquic_varint_decode(const std::uint8_t* bytes, std::size_t max_bytes, std::uint64_t* n64);
-}
-
-TEST_CASE("quic: the core's variable-length integers are the transport's, byte for byte, at every boundary") {
-    const std::uint64_t values[] = {0, 1, 62, 63, 64, 65, 16382, 16383, 16384, 16385, (1ull << 30) - 1, 1ull << 30, (1ull << 30) + 1, (1ull << 62) - 1};
-    for (const std::uint64_t value : values) {
-        std::array<std::byte, 8> ours{};
-        std::array<std::uint8_t, 8> theirs{};
-        const std::size_t ours_size = dv::net::wire::put_varint(ours.data(), value);
-        const std::size_t theirs_size = picoquic_varint_encode(theirs.data(), theirs.size(), value);
-        REQUIRE(ours_size == theirs_size);
-        CHECK(dv::net::wire::varint_size(value) == ours_size);
-        CHECK(std::memcmp(ours.data(), theirs.data(), ours_size) == 0);
-        std::uint64_t read_ours = 0;
-        std::uint64_t read_theirs = 0;
-        CHECK(dv::net::wire::get_varint(ours.data(), ours_size, read_ours) == ours_size);
-        CHECK(picoquic_varint_decode(theirs.data(), theirs_size, &read_theirs) == theirs_size);
-        CHECK(read_ours == value);
-        CHECK(read_theirs == value);
-    }
 }

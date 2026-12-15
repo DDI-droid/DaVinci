@@ -39,7 +39,6 @@ add_library(dv_core STATIC
   src/net/loopback.cpp
   src/net/reassembly.cpp
   src/net/scheduler.cpp
-  src/net/wire.cpp
   src/packed.cpp
   src/packs.cpp
   src/payloads.cpp
@@ -144,6 +143,7 @@ if(DV_BUILD_QUIC)
     src/net/quic/tls.cpp
     src/net/quic/transmit.cpp
     src/net/quic/udp.cpp
+    src/net/quic/wire.cpp
   )
   target_include_directories(dv_quic PUBLIC include)
   target_include_directories(dv_quic SYSTEM PRIVATE ${DV_PICOTLS_DIR}/include ${DV_PICOQUIC_DIR}/picoquic ${DV_MINIUPNPC_DIR}/include ${DV_PCPNATPMP_DIR}/lib/include)

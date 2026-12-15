@@ -1,6 +1,10 @@
 #include "davinci/net/wire.hpp"
 
+#include <picoquic_utils.h>
+
 #include <cstring>
+
+#include "davinci/base.hpp"
 
 namespace dv::net::wire {
 
@@ -86,29 +90,19 @@ void append_le64(std::vector<std::byte>& out, std::uint64_t value) {
 
 } // namespace
 
-std::size_t varint_size(std::uint64_t value) {
-    if (value < (std::uint64_t(1) << 6)) return 1;
-    if (value < (std::uint64_t(1) << 14)) return 2;
-    if (value < (std::uint64_t(1) << 30)) return 4;
-    return 8;
-}
+std::size_t varint_size(std::uint64_t value) { return picoquic_frames_varint_encode_length(value); }
 
 std::size_t put_varint(std::byte* out, std::uint64_t value) {
-    const std::size_t size = varint_size(value);
-    const std::uint8_t tag = size == 1 ? 0x00 : size == 2 ? 0x40 : size == 4 ? 0x80 : 0xC0;
-    for (std::size_t i = 0; i < size; ++i) out[i] = static_cast<std::byte>((value >> (8 * (size - 1 - i))) & 0xFF);
-    out[0] = static_cast<std::byte>(static_cast<std::uint8_t>(out[0]) | tag);
-    return size;
+    auto* begin = reinterpret_cast<std::uint8_t*>(out);
+    const std::uint8_t* end = picoquic_frames_varint_encode(begin, begin + 8, value);
+    DV_CHECK(end != nullptr, "a value past the largest variable-length integer reached the wire");
+    return static_cast<std::size_t>(end - begin);
 }
 
 std::size_t get_varint(const std::byte* in, std::size_t size, std::uint64_t& value) {
-    if (size == 0) return kIncomplete;
-    const std::uint8_t first = static_cast<std::uint8_t>(in[0]);
-    const std::size_t length = std::size_t(1) << (first >> 6);
-    if (size < length) return kIncomplete;
-    value = first & 0x3F;
-    for (std::size_t i = 1; i < length; ++i) value = (value << 8) | static_cast<std::uint8_t>(in[i]);
-    return length;
+    const auto* begin = reinterpret_cast<const std::uint8_t*>(in);
+    const std::uint8_t* end = picoquic_frames_varint_decode(begin, begin + size, &value);
+    return end == nullptr ? kIncomplete : static_cast<std::size_t>(end - begin);
 }
 
 std::size_t put_preface(std::byte* out, const Preface& preface) {

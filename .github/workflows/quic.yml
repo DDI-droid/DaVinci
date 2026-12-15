@@ -93,7 +93,7 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1 suppressions=${{ github.workspace }}/tests/quic/tsan.supp
         run: >
-          timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,udp:*,quic fit: reset*,quic fit: resume,quic fit: credit*,quic fit: datagram,quic fit: max streams,quic fit: events and another*,quic fit: a slow reader*,quic fit: the newest*,quic fit: a latest-only*,quic fit: latest-only*,quic fit: without*,quic fit: a loop that times*" --duration=true
+          timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,udp:*,wire:*,datagram guard:*,quic fit: a source*,quic fit: reset*,quic fit: resume,quic fit: credit*,quic fit: datagram,quic fit: max streams,quic fit: events and another*,quic fit: a slow reader*,quic fit: the newest*,quic fit: a latest-only*,quic fit: latest-only*,quic fit: without*,quic fit: a loop that times*" --duration=true
 
   bench:
     strategy:
@@ -189,7 +189,7 @@ jobs:
           for sdk in iphoneos macosx; do
             target=arm64-apple-ios17.0
             if [ "$sdk" = macosx ]; then target=arm64-apple-macos14.0; fi
-            for source in link quic_stack receive resolver transmit tls; do
+            for source in link quic_stack receive resolver transmit tls wire; do
               echo "== $sdk $source"
               xcrun -sdk "$sdk" clang++ -std=c++20 -fsyntax-only -Wall -Wextra -Werror -target "$target" \
                 -I core/include -I core/src/net/quic \
