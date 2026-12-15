@@ -55,6 +55,7 @@ TEST_CASE("quic fit: sched") {
     std::uint64_t next_event = now_ns();
     Sink& sink = pair.server_side->sink;
     std::string trace;
+    std::string credit;
     std::uint64_t next_sample = now_ns();
     const bool done = pair.wait(
         [&] {
@@ -68,12 +69,14 @@ TEST_CASE("quic fit: sched") {
                 std::snprintf(line, sizeof(line), " %llu/%llu/%llu", static_cast<unsigned long long>(sink.channel_bytes[1] / kMiB),
                               static_cast<unsigned long long>(sink.channel_bytes[2] / kMiB), static_cast<unsigned long long>(sink.channel_bytes[3] / kMiB));
                 trace += line;
+                if (credit.size() < 20000) credit += "\nFIT sched credit sample: receiver " + pair.server->link_stats(pair.server_side->link)->state + " | sender " + pair.client->link_stats(Pair::kLink)->state;
             }
             return sink.channel_bytes[1] + sink.channel_bytes[2] + sink.channel_bytes[3] >= 3 * kBytes;
         },
         kWaitMs);
     const double seconds = double(now_ns() - t0) / 1e9;
     std::printf("FIT sched trace [%s] mib_a/b/c every 100ms:%s\n", profile().tag.c_str(), trace.c_str());
+    std::printf("FIT sched credit [%s]:%s\n", profile().tag.c_str(), credit.c_str());
     pair.wait([] { return false; }, 400);
     const double a = double(sink.snapshot[1]);
     const double b = double(sink.snapshot[2]);

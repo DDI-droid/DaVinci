@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <random>
 
@@ -413,7 +414,18 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
                      " events_since_data=" + std::to_string(link.events_since_data_taken) + " events_staged=" +
                      std::to_string(link.event_stream != nullptr ? link.event_stream->pending : 0) + " events_waiting=" + (link.sender->events_waiting() ? "yes" : "no") +
                      " data_waiting=" + (link.sender->data_waiting() ? "yes" : "no") + " data_ready=" + (link.sender->data_ready(link.channel_room) ? "yes" : "no") +
-                     " staged_streams=" + std::to_string(link.staged.size());
+                     " staged_streams=" + std::to_string(link.staged.size()) + " credit_level_kib=" +
+                     (std::isinf(link.credit_level) ? std::string("inf") : std::to_string(static_cast<long long>(link.credit_level / 1024))) + " channel_held_kib=" +
+                     std::to_string(link.channel_held / 1024) + " sharing_held_kib=" + std::to_string(link.sharing_held / 1024) + " changed=" +
+                     std::to_string(link.credit_changed.size());
+        for (const auto& entry : link.rx_streams) {
+            const RxStream& stream = *entry.second;
+            if (!stream.counted) continue;
+            copy.state += " [slot " + std::to_string(stream.preface.slot) + " w=" + std::to_string(stream.weight) + " win=" + std::to_string(stream.window / 1024) +
+                          " held=" + std::to_string((stream.granted - std::min(stream.granted, stream.consumed)) / 1024) + " q=" + std::to_string(stream.queued / 1024) +
+                          " ahead=" + std::to_string((stream.granted - std::min(stream.granted, stream.received)) / 1024) + (stream.sharing ? " s" : "") +
+                          (stream.hit_limit ? " hit" : "") + (stream.changed ? " c" : "") + (stream.ready ? " r" : "") + "]";
+        }
     }
     copy.tx_streams_open = found->second->tx_streams.size();
     copy.rx_streams_open = found->second->rx_streams.size();
