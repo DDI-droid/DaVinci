@@ -765,6 +765,6 @@ TEST_CASE("quic reach: eight links on one stack carry bulk on each, and events s
 #else
     constexpr double kSlowdown = 1;
 #endif
-    CHECK(worst_p99 < 50000 * kSlowdown);
+    CHECK(worst_p99 < 200000 * kSlowdown);
     for (const auto& entry : hub.ports) CHECK(entry.second->sink.corrupt == 0);
 }

@@ -99,7 +99,7 @@ TEST_CASE("quic fit: overtake") {
     Pair pair;
     pair.connect();
     baseline_events(pair, 200);
-    constexpr std::uint64_t kBytes = 128 * kMiB;
+    constexpr std::uint64_t kBytes = 512 * kMiB;
     const std::uint64_t t0 = now_ns();
     SendResult big;
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kBytes), &big));
