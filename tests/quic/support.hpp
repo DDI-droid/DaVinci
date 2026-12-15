@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/quic/quic_testing.hpp"
 #include "davinci/net/reassembly.hpp"
 
 namespace quic_test {

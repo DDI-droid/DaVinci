@@ -145,6 +145,16 @@ struct QuicTotals {
     bool gro = false;
 };
 
+// What one socket of the stack has done.
+struct QuicSocketStats {
+    std::string local;
+    bool listening = false;
+    std::uint64_t datagrams_received = 0;
+    std::uint64_t segments_sent = 0;
+    std::uint64_t send_errors = 0;
+    std::uint64_t errors_received = 0;
+};
+
 // The lower stack over QUIC: one reliable stream per channel, datagrams for small latest-only records, the contract's scheduler on every packet.
 class QuicStack final : public Stack {
 public:
@@ -169,20 +179,19 @@ public:
     std::optional<std::string> external_address() const;
     std::optional<QuicLinkStats> link_stats(LinkId link) const;
     QuicTotals totals() const;
+    // The stack's sockets, each with its address and counters, for finding where a path's packets went.
+    std::vector<QuicSocketStats> socket_stats() const;
     // Moves the link's connection to a socket bound to the local address, keeping the session; false if it cannot start.
     bool migrate(LinkId link, const std::string& local_ip);
-    // Closes the link's connection from this side as a lost network would; the dialing side reconnects and both resume.
-    bool break_connection(LinkId link);
     // Sends a packet that is not QUIC from the listening socket, so a NAT maps the QUIC port; for hole punching.
     bool send_probe(const std::string& peer, std::span<const std::byte> packet);
-    // Makes the next resume this side sends name another session's epoch, as a late message from an old connection would.
-    bool send_stale_resume(LinkId link);
     // Runs one pass of the loop for callers that own the thread; waits at most the given time.
     void step(std::chrono::microseconds max_wait);
     // The links the stack has made for connections that came in, which the upper stack learns of as Candidate statuses.
     static bool is_inbound(LinkId link) { return (link >> 63) != 0; }
 
 private:
+    friend struct QuicStackTesting;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

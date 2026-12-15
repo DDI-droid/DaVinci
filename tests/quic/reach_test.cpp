@@ -402,7 +402,7 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
     CHECK(pair.server_side->ups == 0);
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 1; }, 10000));
     CHECK(lookups.load() == 1);
-    REQUIRE(pair.client->break_connection(Pair::kLink));
+    REQUIRE(QuicStackTesting::break_connection(*pair.client, Pair::kLink));
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 2; }, 15000));
     CHECK(lookups.load() == 2);
 }
@@ -491,8 +491,12 @@ TEST_CASE("quic reach: a connection moves to a new path, keeps its session, leav
     REQUIRE(pair.client->migrate(Pair::kLink, "127.0.0.2"));
     const bool moved = pair.wait([&] { return starts_with(local_path(), "127.0.0.2:") && starts_with(path_the_server_sees(), "127.0.0.2:"); }, 10000);
     const auto seen = pair.client->link_stats(Pair::kLink);
+    std::string sockets;
+    for (const QuicSocketStats& stats : pair.client->socket_stats())
+        sockets += " [" + stats.local + (stats.listening ? " listening" : "") + " received=" + std::to_string(stats.datagrams_received) + " sent=" + std::to_string(stats.segments_sent) +
+                   " send_errors=" + std::to_string(stats.send_errors) + "]";
     INFO("client local=" << seen->local_path << " peer=" << seen->peer_path << " probe_result=" << seen->last_probe_result << " migrations=" << seen->migrations
-                        << " switches=" << seen->path_switches << " deleted=" << seen->paths_deleted << " server sees=" << path_the_server_sees());
+                        << " switches=" << seen->path_switches << " deleted=" << seen->paths_deleted << " server sees=" << path_the_server_sees() << " sockets:" << sockets);
     REQUIRE(moved);
     const std::string new_path = local_path();
     Record second = data_record(1, 1, 4 * kMiB);

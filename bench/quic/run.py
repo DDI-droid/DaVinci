@@ -16,6 +16,7 @@ import time
 NS_CLIENT, NS_SERVER = "dvc", "dvs"
 IF_CLIENT, IF_SERVER = "vc", "vs"
 IP_CLIENT, IP_SERVER = "10.77.0.1", "10.77.0.2"
+IP_CLIENT_SECOND = "10.77.0.3"
 PORT = 4466
 UNSHAPED_QUEUE = 250000
 SHAPED_QUEUE = 1000
@@ -138,13 +139,16 @@ def launch(name: str, cores: str, binary: str, args: list[str]) -> subprocess.Po
     return subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
 
-def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list[str], timeout: int, out: pathlib.Path, label: str) -> tuple[dict, dict]:
+def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list[str], timeout: int, out: pathlib.Path, label: str, watcher=None) -> tuple[dict, dict]:
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--listen", f"{IP_SERVER}:{PORT}", "--cert", certs["server_cert"], "--key", certs["server_key"]] + server_args)
     time.sleep(1.0)
     QUEUE.clear()
     stop = threading.Event()
     sampler = threading.Thread(target=sample_queue, args=(stop,), daemon=True)
     sampler.start()
+    watching = threading.Thread(target=watcher, args=(stop,), daemon=True) if watcher else None
+    if watching:
+        watching.start()
     client = launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--host", IP_SERVER, "--port", str(PORT), "--cert", certs["client_cert"], "--key", certs["client_key"]] + client_args)
     try:
         client_out, client_err = client.communicate(timeout=timeout)
@@ -154,6 +158,8 @@ def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list
         client_out += '\n{"timeout": true}'
     stop.set()
     sampler.join()
+    if watching:
+        watching.join()
     time.sleep(0.5)
     server.terminate()
     try:
@@ -190,6 +196,19 @@ def added_ms(entry: dict, kind: str, quantile: int) -> float:
     return (server.get(f"{kind}_p{quantile}_us", -1) - server.get(f"baseline_p{quantile}_us", -1)) / 1000.0
 
 
+def switch_watcher(signals: pathlib.Path):
+    """Takes the client's primary address away when it asks, so the system's source address for the server changes under a running transfer."""
+    def watch(stop: threading.Event) -> None:
+        request = signals / "switch.request"
+        while not stop.is_set():
+            if request.exists():
+                sh(ns(NS_CLIENT) + ["ip", "addr", "del", f"{IP_CLIENT}/24", "dev", IF_CLIENT])
+                (signals / "switch.done").write_text("done", encoding="utf-8")
+                return
+            stop.wait(0.02)
+    return watch
+
+
 # Events at the last seven tenths of the bulk, added over the same link idle: milliseconds at the median and the 99th percentile, and the bulk's least rate in Mbit/s; the unshaped runs are bound by the receiver's CPU, so their limits are wide.
 UNSHAPED_BUDGETS = {
     "rtt10_loss0": (40, 70, 1500), "rtt10_loss1": (40, 70, 1000),
@@ -197,6 +216,8 @@ UNSHAPED_BUDGETS = {
     "rtt150_loss0": (40, 150, 450), "rtt150_loss1": (80, 450, 300),
 }
 SHAPED_BUDGETS = {"shaped50_rtt10": (8, 20, 40), "shaped50_rtt50": (12, 25, 40), "shaped50_rtt150": (35, 80, 40)}
+# Events added at the 99th percentile over a whole burst, from its first byte: the first burst of a link, then the second after a pause, in milliseconds.
+WHOLE_RUN_BUDGETS = {"shaped50_rtt10": (60, 25), "shaped50_rtt50": (110, 40), "shaped50_rtt150": (200, 80)}
 CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 4.0, "arm64": 4.0}, "shaped": {"x64": 25.0, "arm64": 20.0}}
 
 
@@ -227,6 +248,11 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need(label, "events added at the median in the steady state, ms", added_ms(entry, "steady", 50), "<=", p50)
         need(label, "events added at the 99th percentile in the steady state, ms", added_ms(entry, "steady", 99), "<=", p99)
         need(label, "bulk rate, Mbit/s", entry["server"]["bulk_mbit"], ">=", mbit)
+        need(label, "connections that failed before the first one held", entry["client"]["connect_errors"], "<=", 0)
+        if profile in WHOLE_RUN_BUDGETS:
+            first_budget, second_budget = WHOLE_RUN_BUDGETS[profile]
+            need(label, "events added at the 99th percentile over the whole first burst, ms", added_ms(entry, "loaded", 99), "<=", first_budget)
+            need(label, "events added at the 99th percentile over the whole second burst, which starts from what the first measured, ms", added_ms(entry, "second", 99), "<=", second_budget)
         need(label, "bytes the sender had in flight over its cap, worst ratio", entry["client"]["worst_in_flight_over_cap"], "<=", 2.2)
         if profile in SHAPED_BUDGETS:
             need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
@@ -255,6 +281,26 @@ def check_budgets(results: list, arch: str) -> list[str]:
         need("resume", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
         need("resume", "milliseconds from the forced break to a quarter MiB of bulk again, at 50 ms", server["resume_ms"], "<=", 600)
         need("resume", "resumes the sender applied", resume["server"]["link"]["resumes_applied"], ">=", 1)
+    shakes = present("handshakes")
+    if shakes is not None:
+        client = shakes["client"]
+        need("handshakes", "connections of 300 that never came up under 1% loss", client["never_up"], "<=", 0)
+        need("handshakes", "connections of 300 whose first attempt failed under 1% loss", client["errored_first"], "<=", 0)
+        need("handshakes", "99th percentile milliseconds to a connection", client["p99_ms"], "<=", 1500)
+        if client["errored_first"] or client["never_up"]:
+            print("handshakes: first failure: " + client.get("first_failure", "") + " | " + client.get("first_close", ""), flush=True)
+    moved = present("migrate")
+    if moved is not None:
+        client, server = moved["client"], moved["server"]
+        need("migrate", "connections the client made, with the primary address taken away under a transfer", client["link"]["connections"], "<=", 1)
+        need("migrate", "times the link went down", client["downs"], "<=", 0)
+        need("migrate", "times the client moved its connection to a new source address by itself", client["link"]["network_changes"], ">=", 1)
+        need("migrate", "milliseconds from taking the address away to the path moving", client["moved_ms"] if client["moved_ms"] >= 0 else 1e9, "<=", 1500)
+        need("migrate", "the client's path is on the new address", float(client["link"]["local_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
+        need("migrate", "the server sees the client on the new address", float(server["link"]["peer_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
+        need("migrate", "paths the transport dropped", client["link"]["paths_deleted"], ">=", 1)
+        need("migrate", "the transfer finished", float(client["bulk_done"]), ">=", 1)
+        need("migrate", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
     blocked = present("unreachable")
     if blocked is not None:
         client = blocked["client"]
@@ -271,6 +317,7 @@ def main() -> int:
     parser.add_argument("--arch", default="x64")
     parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke"))
     parser.add_argument("--bulk-mib", type=int, default=256)
+    parser.add_argument("--second-mib", type=int, default=32)
     args = parser.parse_args()
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -291,7 +338,7 @@ def main() -> int:
                 label = f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"
                 setup(PROFILES[profile_name], bool(dscp), out)
                 cap_args = ["--cap", "off"] if cap == "off" else (["--cap-factor", cap] if cap else [])
-                common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75"] + cap_args
+                common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75", "--second-mib", str(args.second_mib)] + cap_args
                 marks = ["--events-dscp", "46"] if dscp is True else []
                 server, client = run_pair(args.binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
                 record(results, label, server, client, PROFILES[profile_name])
@@ -307,6 +354,19 @@ def main() -> int:
             server, client = run_pair(args.binary, certs, ["--verify", "on", "--break-at", "0.4", "--total-bytes", str(192 * 1024 * 1024)],
                                       ["--scenario", "resume", "--bulk-mib", "192", "--cap-s", "90"], 150, out, "resume")
             record(results, "resume", server, client)
+            setup(PROFILES["rtt10_loss1"], False, out)
+            server, client = run_pair(args.binary, certs, [], ["--scenario", "handshakes", "--attempts", "300", "--handshake-ms", "4000"], 300, out, "handshakes")
+            record(results, "handshakes", server, client, PROFILES["rtt10_loss1"])
+            setup(PROFILES["rtt10_loss0"], False, out)
+            sh(ns(NS_CLIENT) + ["ip", "addr", "add", f"{IP_CLIENT_SECOND}/24", "dev", IF_CLIENT])
+            sh(ns(NS_CLIENT) + ["sysctl", "-w", "net.ipv4.conf.all.promote_secondaries=1", f"net.ipv4.conf.{IF_CLIENT}.promote_secondaries=1"])
+            signals = out / "signals"
+            signals.mkdir(exist_ok=True)
+            for stale in signals.iterdir():
+                stale.unlink()
+            server, client = run_pair(args.binary, certs, ["--verify", "on"], ["--scenario", "migrate", "--bulk-mib", "96", "--cap-s", "60", "--signal-dir", str(signals)], 150, out, "migrate",
+                                      switch_watcher(signals))
+            record(results, "migrate", server, client, PROFILES["rtt10_loss0"])
             setup(PROFILES["rtt10_loss0"], False, out)
             sh(ns(NS_CLIENT) + ["iptables", "-A", "OUTPUT", "-p", "udp", "-j", "DROP"])
             server, client = run_pair(args.binary, certs, [], ["--scenario", "unreachable", "--handshake-ms", "3000", "--connect-s", "15"], 60, out, "unreachable")

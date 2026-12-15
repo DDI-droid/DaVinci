@@ -58,12 +58,12 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
         link.stats.in_flight_over_cap_peak_bytes = std::max(link.stats.in_flight_over_cap_peak_bytes, link.stats.in_flight_over_cap_bytes);
     link.stats.bandwidth_estimate = link.cap.bandwidth();
     sweep_datagram_watch(link, now_us);
-    stage_until(link, link.packet_capacity + link.packet_capacity / 2, now_us);
+    stage_until(link, link.packet_capacity + link.packet_capacity / 2, now_us, quality);
     activate(link);
 }
 
 // Events are staged first and counted apart from the data behind them, so a channel the peer gives no credit cannot hold them back.
-void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us) {
+void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t& quality) {
     constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
     LaneRooms rooms;
     rooms[kDataLane] = LaneRoom{false, 0};
@@ -78,9 +78,6 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, std::uint64_
     }
     reassess_stalled(link, now_us);
     if (link.pending_data_bytes - link.blocked_bytes < wanted) {
-        picoquic_path_quality_t quality;
-        std::memset(&quality, 0, sizeof(quality));
-        picoquic_get_default_path_quality(link.cnx, &quality);
         const auto data_open = [&] { return !config.inflight_cap || link.cap.allows(quality.bytes_in_transit + link.pending_data_bytes); };
         rooms[kEventLane].open = false;
         rooms[kDataLane] = LaneRoom{data_open(), kUnbounded};

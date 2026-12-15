@@ -1,4 +1,5 @@
 #include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/quic/quic_testing.hpp"
 
 #include <time.h>
 
@@ -64,8 +65,8 @@ std::vector<std::string> QuicStack::local_addresses() const { return impl_->loca
 std::optional<std::string> QuicStack::external_address() const { return impl_->external_address(); }
 std::optional<QuicLinkStats> QuicStack::link_stats(LinkId link) const { return impl_->link_stats(link); }
 QuicTotals QuicStack::totals() const { return impl_->totals(); }
+std::vector<QuicSocketStats> QuicStack::socket_stats() const { return impl_->socket_stats(); }
 bool QuicStack::migrate(LinkId link, const std::string& local_ip) { return impl_->migrate(link, local_ip); }
-bool QuicStack::break_connection(LinkId link) { return impl_->break_connection(link); }
 void QuicStack::step(std::chrono::microseconds max_wait) { impl_->step(max_wait.count()); }
 const std::string& QuicStack::error() const { return impl_->failure; }
 std::string QuicStack::warning() const {
@@ -73,13 +74,19 @@ std::string QuicStack::warning() const {
     return impl_->warning_text;
 }
 bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> packet) { return impl_->send_probe(peer, packet); }
-bool QuicStack::send_stale_resume(LinkId link) { return impl_->send_stale_resume(link); }
+
+bool QuicStackTesting::break_connection(QuicStack& stack, LinkId link) { return stack.impl_->break_connection(link); }
+bool QuicStackTesting::send_stale_resume(QuicStack& stack, LinkId link) { return stack.impl_->send_stale_resume(link); }
 
 QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(config.limits)) {
     DV_CHECK(config.accept_peer != nullptr, "the QUIC stack needs a peer key hook");
     DV_CHECK(!config.identity.certificate_file.empty() && !config.identity.key_file.empty(), "the QUIC stack needs its certificate and key files");
     default_binding.impl = this;
     room_cap = room_ceiling(config.limits);
+    if (config.limits.max_send_unit_bytes > kDatagramBudget) {
+        failure = "max_send_unit_bytes must fit in one packet, at most " + std::to_string(kDatagramBudget) + " bytes";
+        return;
+    }
     start();
 }
 
@@ -111,6 +118,7 @@ QuicStack::Impl::Link* QuicStack::Impl::make_link(LinkId id, bool inbound) {
 void QuicStack::Impl::push_status(Link& link, LinkStatus status) {
     if (statuses.size() >= config.limits.max_status_events) {
         link.status_resync = true;
+        if (status.kind == LinkStatusKind::Abandoned) abandoned_overflow.push_back(std::move(status));
         return;
     }
     statuses.push_back(std::move(status));
@@ -136,6 +144,7 @@ IntentResult QuicStack::Impl::report_error(LinkId id, LinkError error) {
 
 IntentResult QuicStack::Impl::apply(const LinkIntent& intent) {
     Lock lock(mutex);
+    if (!failure.empty() && intent.kind == LinkIntentKind::Open) return report_error(intent.link, LinkError::Unreachable);
     switch (intent.kind) {
     case LinkIntentKind::Open: {
         if (!intent.link || intent.endpoint.empty() || QuicStack::is_inbound(intent.link)) return report_error(intent.link, LinkError::InvalidIntent);
@@ -219,6 +228,10 @@ std::size_t QuicStack::Impl::poll_status(std::span<LinkStatus> into) {
     for (std::size_t i = 0; i < count; ++i) {
         into[i] = std::move(statuses.front());
         statuses.pop_front();
+    }
+    while (count < into.size() && !abandoned_overflow.empty()) {
+        into[count++] = std::move(abandoned_overflow.front());
+        abandoned_overflow.pop_front();
     }
     RecordFailure failure;
     for (auto& entry : links) {
@@ -383,6 +396,23 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     return copy;
 }
 
+std::vector<QuicSocketStats> QuicStack::Impl::socket_stats() const {
+    Lock lock(mutex);
+    std::vector<QuicSocketStats> out;
+    for (std::size_t i = 0; i < sockets.size(); ++i) {
+        const quic::UdpCounters& c = sockets[i]->counters();
+        QuicSocketStats stats;
+        stats.local = quic::format_address(sockets[i]->local());
+        stats.listening = std::find(listening.begin(), listening.end(), static_cast<int>(i)) != listening.end();
+        stats.datagrams_received = c.datagrams_received;
+        stats.segments_sent = c.segments_sent;
+        stats.send_errors = c.send_errors;
+        stats.errors_received = c.errors_received;
+        out.push_back(std::move(stats));
+    }
+    return out;
+}
+
 QuicTotals QuicStack::Impl::totals() const {
     Lock lock(mutex);
     return counters;
@@ -450,7 +480,9 @@ bool QuicStack::Impl::send_stale_resume(LinkId id) {
     Lock lock(mutex);
     const auto found = links.find(id);
     if (found == links.end()) return false;
-    found->second->stale_resume_pending = true;
+    wire::Resume stale;
+    stale.epoch = found->second->peer_epoch ^ 0xA5A5A5A5A5A5A5A5ull;
+    wire::append_resume(found->second->injected_control, stale);
     return true;
 }
 

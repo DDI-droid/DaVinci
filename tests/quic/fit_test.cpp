@@ -345,8 +345,8 @@ TEST_CASE("quic fit: resume") {
     const std::uint64_t at_kill = handed();
     const auto before = pair.client->link_stats(Pair::kLink);
     REQUIRE(before.has_value());
-    REQUIRE(pair.server->break_connection(pair.server_side->link));
-    REQUIRE(pair.server->send_stale_resume(pair.server_side->link));
+    REQUIRE(QuicStackTesting::break_connection(*pair.server, pair.server_side->link));
+    REQUIRE(QuicStackTesting::send_stale_resume(*pair.server, pair.server_side->link));
     const bool lost = pair.wait(
         [&] {
             tick_events();
@@ -654,7 +654,7 @@ TEST_CASE("quic fit: a latest-only value that arrived is not lost when the conne
             return false;
         },
         300);
-    REQUIRE(pair.server->break_connection(back));
+    REQUIRE(QuicStackTesting::break_connection(*pair.server, back));
     REQUIRE(wait_until(
         [&] {
             pair.client_side->pump();

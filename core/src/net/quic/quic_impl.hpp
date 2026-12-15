@@ -186,7 +186,7 @@ struct QuicStack::Impl {
         sockaddr_storage path_local{}; // The addresses of the connection's current path, as last seen.
         sockaddr_storage path_peer{};
         bool break_request = false;
-        bool stale_resume_pending = false;
+        std::vector<std::byte> injected_control; // Control bytes a test asked to be sent ahead of the next message.
 
         std::unordered_map<std::uint64_t, std::unique_ptr<TxStream>> tx_streams;
         std::unordered_map<std::uint32_t, TxStream*> channel_streams;
@@ -263,6 +263,7 @@ struct QuicStack::Impl {
     ReceiveResult receive(LinkId link, std::span<RecordFragment> into);
     std::optional<QuicLinkStats> link_stats(LinkId link) const;
     QuicTotals totals() const;
+    std::vector<QuicSocketStats> socket_stats() const;
     std::vector<std::string> local_addresses() const;
     std::optional<std::string> external_address() const;
     bool migrate(LinkId link, const std::string& local_ip);
@@ -323,7 +324,7 @@ struct QuicStack::Impl {
     // Transmit planning, in transmit.cpp.
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
-    void stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us);
+    void stage_until(Link& link, std::uint64_t wanted, std::uint64_t now_us, const picoquic_path_quality_t& quality);
     void reassess_stalled(Link& link, std::uint64_t now_us);
     void sweep_datagram_watch(Link& link, std::uint64_t now_us);
     void stage(Link& link, SendUnit& unit);
@@ -381,6 +382,7 @@ struct QuicStack::Impl {
     std::unordered_map<LinkId, std::unique_ptr<Link>> links;
     std::vector<std::unique_ptr<Link>> retired;
     std::deque<LinkStatus> statuses;
+    std::deque<LinkStatus> abandoned_overflow; // Abandoned statuses that found the queue full, which a resync of live links cannot restore.
     std::vector<ProbeOut> probes;
     std::thread thread;
     std::atomic<bool> stopping{false};

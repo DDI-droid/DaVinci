@@ -483,13 +483,8 @@ void QuicStack::Impl::track_handed_up(Link& link, const RecordFragment& fragment
 
 void QuicStack::Impl::send_control(Link& link) {
     std::vector<std::byte> out;
+    out.swap(link.injected_control);
     if (link.resume_to_send && link.peer_epoch != 0) {
-        if (link.stale_resume_pending) {
-            wire::Resume stale;
-            stale.epoch = link.peer_epoch ^ 0xA5A5A5A5A5A5A5A5ull;
-            wire::append_resume(out, stale);
-            link.stale_resume_pending = false;
-        }
         wire::Resume resume;
         resume.epoch = link.peer_epoch;
         resume.events_last = link.rx_events.last_done;
