@@ -780,7 +780,7 @@ TEST_CASE("quic fit: a source that fails again and again leaves no streams behin
     std::printf("FIT stream_churn [%s] failures=%d sender_streams_open=%llu receiver_streams_open=%llu streams_opened=%llu\n", profile().tag.c_str(), kFailures,
                 static_cast<unsigned long long>(sender->tx_streams_open), static_cast<unsigned long long>(receiver->rx_streams_open),
                 static_cast<unsigned long long>(sender->streams_opened));
-    CHECK(sender->streams_opened >= static_cast<std::uint64_t>(kFailures));
+    CHECK(sender->resets_in_band + sender->resets_by_stream >= static_cast<std::uint64_t>(kFailures));
     CHECK(sender->tx_streams_open <= 6);
     CHECK(receiver->rx_streams_open <= 6);
     CHECK(pair.server_side->sink.corrupt == 0);

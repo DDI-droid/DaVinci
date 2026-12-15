@@ -253,7 +253,9 @@ def check_budgets(results: list, arch: str) -> list[str]:
             first_budget, second_budget = WHOLE_RUN_BUDGETS[profile]
             need(label, "events added at the 99th percentile over the whole first burst, ms", added_ms(entry, "loaded", 99), "<=", first_budget)
             need(label, "events added at the 99th percentile over the whole second burst, which starts from what the first measured, ms", added_ms(entry, "second", 99), "<=", second_budget)
-        need(label, "bytes the sender had in flight over its cap, worst ratio", entry["client"]["worst_in_flight_over_cap"], "<=", 2.2)
+        link = entry["client"]["link"]
+        need(label, "bytes in flight over the cap once it settled, peak as a fraction of the cap", link["in_flight_over_cap_peak"] / max(link["cap_bytes"], 1), "<=", 0.5)
+        need(label, "data staged ahead of an event at most, bytes", link["data_ahead_of_event_max"], "<=", 4500)
         if profile in SHAPED_BUDGETS:
             need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
     plain = present("throughput_plain")

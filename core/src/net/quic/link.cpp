@@ -362,7 +362,7 @@ void QuicStack::Impl::reap_path_sockets(std::uint64_t now_us) {
     if (path_sockets.empty() || now_us < reaped_at_us + 1000000) return;
     reaped_at_us = now_us;
     for (auto it = path_sockets.begin(); it != path_sockets.end();) {
-        bool used = now_us - it->created_us < kPathSocketGraceUs || (stalled.active && stalled.socket == it->socket);
+        bool used = it->created_us + kPathSocketGraceUs > now_us || (stalled.active && stalled.socket == it->socket);
         for (const auto& entry : links) {
             sockaddr* local = nullptr;
             if (used || entry.second->cnx == nullptr) continue;
