@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "davinci/net/datagram_guard.hpp"
@@ -114,7 +115,8 @@ struct QuicStack::Impl {
         std::uint64_t consumed = 0;
         std::uint64_t granted = 0;
         std::uint64_t window = 0; // The credit kept open ahead of what the upper stack took.
-        bool grow = false; // The reader emptied the stream while the peer had used all its credit, so the window, not the reader, held the peer.
+        bool exhausted = false; // The peer used all the credit it had since the reader last emptied the stream.
+        bool grow = false; // The reader emptied the stream after the peer had used all its credit, so the window, not the reader, held the peer.
         bool ready = false; // On the link's list of streams the upper stack can read.
         bool dead = false; // Reset and fully handed up, to be erased.
     };
@@ -376,11 +378,12 @@ struct QuicStack::Impl {
     static int on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std::uint8_t* bytes, std::size_t length, picoquic_call_back_event_t event,
                         void* callback_context, void* stream_context);
 
-    // Reads a source with the stack's lock let go, so a slow source does not hold up the upper stack's calls.
+    // Reads a source that has been slow with the stack's lock let go, so it does not hold up the upper stack's calls; quick sources keep the lock.
     struct UnlockedReader final : SourceReader {
         explicit UnlockedReader(std::recursive_mutex& lock_ref) : lock(lock_ref) {}
         BufferHandle read(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) override;
         std::recursive_mutex& lock;
+        std::unordered_set<const RecordSource*> slow;
     };
 
     QuicConfig config;

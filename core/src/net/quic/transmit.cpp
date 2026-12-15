@@ -10,6 +10,8 @@ namespace {
 
 constexpr std::uint64_t kCapSettleUs = 1000000; // A cap counts as settled this long after it latched.
 constexpr std::uint64_t kSlowSourceUs = 1000; // A source read slower than this is counted, because it holds up the network thread.
+constexpr std::uint64_t kUnlockAfterUs = 200; // A source that once read slower than this is read with the lock let go from then on.
+constexpr std::size_t kSlowSourcesKept = 1024;
 
 } // namespace
 
@@ -37,6 +39,15 @@ void QuicStack::Impl::plan_all(std::uint64_t now_us) {
 }
 
 BufferHandle QuicStack::Impl::UnlockedReader::read(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) {
+    if (!slow.contains(source.get())) {
+        const std::uint64_t begun = picoquic_current_time();
+        BufferHandle payload = source->read_chunk(offset, bytes);
+        if (picoquic_current_time() - begun > kUnlockAfterUs) {
+            if (slow.size() >= kSlowSourcesKept) slow.clear();
+            slow.insert(source.get());
+        }
+        return payload;
+    }
     const RecordSourceHandle held = source;
     lock.unlock();
     struct Relock {

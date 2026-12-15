@@ -223,6 +223,7 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
     }
     RxStream& stream = *found->second;
     stream.received += length;
+    if (stream.received >= stream.granted) stream.exhausted = true;
     if (length == 0) return;
     const std::uint8_t* data = bytes;
     std::size_t remaining = length;

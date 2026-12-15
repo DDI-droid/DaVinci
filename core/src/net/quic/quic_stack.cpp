@@ -357,7 +357,10 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
                 request_violation(link, "the peer's channel stream held bytes that are not records");
                 break;
             }
-            if (stream->queued == 0 && stream->received >= stream->granted) stream->grow = true;
+            if (stream->queued == 0 && stream->exhausted) {
+                stream->grow = true;
+                stream->exhausted = false;
+            }
             if (stream->dead) {
                 const std::uint32_t slot = stream->preface.slot;
                 link.rx_streams.erase(stream_id);
