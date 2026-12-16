@@ -65,6 +65,7 @@ struct QuicConfig {
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;
+    std::size_t send_buffer_bytes = 0; // Settings audit only: the send buffer asked for; zero asks for a quarter of socket_buffer_bytes.
     std::size_t stream_window_bytes = 64u << 20; // The most credit one channel's stream is given; it grows toward this with the path's bandwidth-delay product.
     std::size_t connection_window_bytes = 128u << 20;
     std::uint32_t handshake_timeout_ms = 5000;

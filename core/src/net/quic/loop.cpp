@@ -32,7 +32,7 @@ picoquic_cnx_t* no_connection() { return nullptr; }
 bool QuicStack::Impl::open_sockets() {
     quic::UdpOptions options;
     options.receive_buffer_bytes = config.socket_buffer_bytes;
-    options.send_buffer_bytes = config.socket_buffer_bytes / 4;
+    options.send_buffer_bytes = config.send_buffer_bytes ? config.send_buffer_bytes : config.socket_buffer_bytes / 4;
     options.gso = config.gso;
     options.gro = config.gro;
     for (const std::string& text : config.listen) {
@@ -77,7 +77,7 @@ quic::UdpSocket* QuicStack::Impl::dial_socket(int family) {
     any.ss_family = static_cast<sa_family_t>(family);
     quic::UdpOptions options;
     options.receive_buffer_bytes = config.socket_buffer_bytes;
-    options.send_buffer_bytes = config.socket_buffer_bytes / 4;
+    options.send_buffer_bytes = config.send_buffer_bytes ? config.send_buffer_bytes : config.socket_buffer_bytes / 4;
     options.gso = config.gso;
     options.gro = config.gro;
     std::unique_ptr<quic::UdpSocket> socket = quic::UdpSocket::open(any, options, nullptr);
@@ -90,7 +90,7 @@ quic::UdpSocket* QuicStack::Impl::dial_socket(int family) {
 quic::UdpSocket* QuicStack::Impl::socket_on(const sockaddr_storage& local) {
     quic::UdpOptions options;
     options.receive_buffer_bytes = config.socket_buffer_bytes;
-    options.send_buffer_bytes = config.socket_buffer_bytes / 4;
+    options.send_buffer_bytes = config.send_buffer_bytes ? config.send_buffer_bytes : config.socket_buffer_bytes / 4;
     options.gso = config.gso;
     options.gro = config.gro;
     std::unique_ptr<quic::UdpSocket> socket = quic::UdpSocket::open(local, options, nullptr);

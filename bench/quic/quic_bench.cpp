@@ -171,6 +171,7 @@ QuicConfig make_config(const Args& args) {
     config.stream_window_bytes = static_cast<std::size_t>(args.number("stream-window-mib", 64) * double(kMiB));
     config.connection_window_bytes = static_cast<std::size_t>(args.number("connection-window-mib", 128) * double(kMiB));
     config.socket_buffer_bytes = static_cast<std::size_t>(args.number("socket-buffer-mib", 32) * double(kMiB));
+    config.send_buffer_bytes = static_cast<std::size_t>(args.number("send-buffer-mib", 0) * double(kMiB));
     config.max_train_packets = static_cast<std::uint32_t>(args.number("max-train", 32));
     config.mtu_max = static_cast<std::uint32_t>(args.number("mtu-max", 1500));
     config.pmtud_policy = static_cast<int>(args.number("pmtud", -1));
