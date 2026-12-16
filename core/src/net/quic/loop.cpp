@@ -449,8 +449,9 @@ bool QuicStack::Impl::send_pending() {
     const bool train = config.gso && !sockets.empty();
     const std::size_t buffer_size = train ? send_buffer.size() : kPacketBytes;
     const std::uint64_t started = picoquic_current_time();
+    std::size_t pass_packets = 0;
     for (int trains = 0; trains < 256; ++trains) {
-        const std::uint64_t now = picoquic_current_time();
+        const std::uint64_t now = config.send_pass_one_time ? started : picoquic_current_time();
         if (now - started > kSendSliceUs) return true;
         bool marked_packet = false;
         {
@@ -471,12 +472,12 @@ bool QuicStack::Impl::send_pending() {
                                                            &interface_index, &connection_id, &last, train ? &segment : nullptr);
         if (result != 0 || send_length == 0) return false;
         std::uint8_t tos = static_cast<std::uint8_t>(((marked_packet ? config.events_dscp : config.data_dscp) << 2) | (config.ecn ? 0x02 : 0));
+        const std::size_t packets = segment ? (send_length + segment - 1) / segment : 1;
         if (last != nullptr) {
             auto* binding = static_cast<Binding*>(picoquic_get_callback_context(last));
             if (binding != nullptr && binding->link != nullptr) {
                 Lock lock(mutex);
                 Link& link = *binding->link;
-                const std::size_t packets = segment ? (send_length + segment - 1) / segment : 1;
                 link.stats.packets_sent += packets;
                 link.stats.bytes_sent += send_length;
                 link.has_event_staged = false;
@@ -485,6 +486,8 @@ bool QuicStack::Impl::send_pending() {
         quic::UdpSocket* socket = socket_for(peer, source);
         if (socket == nullptr) continue;
         if (!transmit(*socket, send_buffer.data(), send_length, segment, peer, source, tos, 0)) return false;
+        pass_packets += packets;
+        if (config.send_pass_packets != 0 && pass_packets >= config.send_pass_packets) return true;
     }
     return true;
 }

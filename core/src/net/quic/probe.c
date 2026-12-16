@@ -3,7 +3,7 @@
 #include <picoquic_internal.h>
 #include <string.h>
 
-#define DV_PROBE_CONNECTIONS 16
+#define DV_PROBE_CONNECTIONS 64
 
 static picoquic_congestion_algorithm_t counting;
 static picoquic_congestion_algorithm_t const* wrapped;

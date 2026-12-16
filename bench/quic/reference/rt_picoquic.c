@@ -13,6 +13,7 @@
 #include <picosocks.h>
 #include <picoquic_utils.h>
 #include <picoquic_packet_loop.h>
+#include <picoquic_internal.h>
 #if defined(__has_include)
 #if __has_include(<picoquic_qlog.h>)
 #include <picoquic_qlog.h>
@@ -80,6 +81,33 @@ static const char* g_inflight_path;
 static uint64_t g_if_t[INFLIGHT_MAX], g_if_b[INFLIGHT_MAX], g_if_c[INFLIGHT_MAX], g_if_next_ns;
 static uint32_t g_if_a[INFLIGHT_MAX];
 static size_t g_if_n;
+/* Settings audit, eighth wave: each connection's BBR bandwidth, pacing rate, window and bytes in flight every 10 ms, and the send watch (sendwatch.c). */
+static const char* g_ls_path;
+static uint64_t* g_ls_rows;
+static size_t g_ls_n, g_ls_cap;
+void dv_sendwatch_dump(void);
+
+static void link_row(uint64_t t, int k, picoquic_cnx_t* cnx, const picoquic_path_quality_t* q)
+{
+    uint64_t state = 0, bw = 0;
+    if (g_ls_n + 7 > g_ls_cap) {
+        size_t nc = g_ls_cap ? g_ls_cap * 2 : (size_t)1 << 16;
+        uint64_t* r = (uint64_t*)realloc(g_ls_rows, nc * sizeof(uint64_t));
+        if (r == NULL) return;
+        g_ls_rows = r;
+        g_ls_cap = nc;
+    }
+    if (cnx->congestion_alg != NULL && cnx->congestion_alg->alg_observe != NULL && cnx->path != NULL && cnx->path[0] != NULL &&
+        cnx->path[0]->congestion_alg_state != NULL)
+        cnx->congestion_alg->alg_observe(cnx->path[0], &state, &bw);
+    g_ls_rows[g_ls_n++] = t;
+    g_ls_rows[g_ls_n++] = (uint64_t)k;
+    g_ls_rows[g_ls_n++] = bw;
+    g_ls_rows[g_ls_n++] = q->pacing_rate;
+    g_ls_rows[g_ls_n++] = q->cwin;
+    g_ls_rows[g_ls_n++] = q->bytes_in_transit;
+    g_ls_rows[g_ls_n++] = state & 0xff;
+}
 
 static uint64_t now_ns(void)
 {
@@ -149,12 +177,16 @@ static void finalize_sender(rt_ctx_t* c, int completed)
     printf("RESULT {\"lib\":\"picoquic\",\"duty\":\"sender\",\"peer\":%d,\"bulk_first_ns\":%llu,\"bulk_end_ns\":%llu,\"completed\":%s,\"bulk_bytes\":%llu,\"bulk_s\":%.4f,"
            "\"goodput_mbit_s\":%.2f,\"sender_cpu_ns\":%llu,\"receiver_cpu_ns\":%llu,\"events_baseline\":%zu,"
            "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\","
-           "\"packets\":%llu,\"lost\":%llu,\"timer_losses\":%llu,\"spurious\":%llu}\n",
+           "\"packets\":%llu,\"lost\":%llu,\"timer_losses\":%llu,\"spurious\":%llu,\"trains\":%llu,\"trains_short\":%llu,\"trains_cwin\":%llu,"
+           "\"trains_pacing\":%llu,\"trains_other\":%llu,\"cnx_packets\":%llu}\n",
            c->peer, (unsigned long long)c->p_first_ns, (unsigned long long)c->p_now_ns, completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
            (unsigned long long)(cpu_ns() - c->cpu0_ns), (unsigned long long)c->p_cpu_ns, nb, nl,
            (c->closed && !completed) ? 1 : 0, (unsigned long long)c->local_err, (unsigned long long)c->remote_err,
            (c->closed && !completed) ? "connection closed before completion" : "",
-           (unsigned long long)q.sent, (unsigned long long)q.lost, (unsigned long long)q.timer_losses, (unsigned long long)q.spurious_losses);
+           (unsigned long long)q.sent, (unsigned long long)q.lost, (unsigned long long)q.timer_losses, (unsigned long long)q.spurious_losses,
+           (unsigned long long)(c->cnx ? c->cnx->nb_trains_sent : 0), (unsigned long long)(c->cnx ? c->cnx->nb_trains_short : 0),
+           (unsigned long long)(c->cnx ? c->cnx->nb_trains_blocked_cwin : 0), (unsigned long long)(c->cnx ? c->cnx->nb_trains_blocked_pacing : 0),
+           (unsigned long long)(c->cnx ? c->cnx->nb_trains_blocked_others : 0), (unsigned long long)(c->cnx ? c->cnx->nb_packets_sent : 0));
     fflush(stdout);
     c->printed_us = picoquic_current_time();
 }
@@ -457,6 +489,9 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
     if (c->sender) {
         finalize_sender(c, 0);
     } else if (!c->printed) {
+        picoquic_path_quality_t q;
+        memset(&q, 0, sizeof(q));
+        picoquic_get_default_path_quality(cnx, &q);
         c->printed = 1;
         if (c->samples_path != NULL) {
             /* one-way event delays at the receiver: phase, microseconds, send time */
@@ -470,10 +505,12 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
                 fclose(f);
             }
         }
-        printf("RECEIVER {\"lib\":\"picoquic\",\"conn\":%d,\"bulk_bytes\":%llu,\"done\":%s,\"rx_first_ns\":%llu,\"rx_last_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu}\n",
+        printf("RECEIVER {\"lib\":\"picoquic\",\"conn\":%d,\"bulk_bytes\":%llu,\"done\":%s,\"rx_first_ns\":%llu,\"rx_last_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu,"
+               "\"packets_sent\":%llu}\n",
                c->peer, (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->rx_first_ns, (unsigned long long)c->rx_last_ns, c->n,
-               (unsigned long long)c->local_err, (unsigned long long)c->remote_err);
+               (unsigned long long)c->local_err, (unsigned long long)c->remote_err, (unsigned long long)q.sent);
         fflush(stdout);
+        dv_sendwatch_dump();
     }
     c->finished = 1;
 }
@@ -541,10 +578,10 @@ static int multi_loop_cb(picoquic_packet_loop_cb_enum mode)
 {
     int k, all_finished = g_nconns >= g_expect, all_printed = g_nconns >= g_expect;
     uint64_t last_printed = 0;
-    if (g_inflight_path != NULL && G.sender && g_if_n < INFLIGHT_MAX && now_ns() >= g_if_next_ns) {
-        uint64_t flight = 0, cwin = 0;
+    if ((g_inflight_path != NULL || g_ls_path != NULL) && G.sender && g_if_n < INFLIGHT_MAX && now_ns() >= g_if_next_ns) {
+        uint64_t flight = 0, cwin = 0, t = now_ns();
         uint32_t sending = 0;
-        g_if_next_ns = now_ns() + 10000000ull;
+        g_if_next_ns = t + 10000000ull;
         for (k = 0; k < g_nconns; k++) {
             picoquic_path_quality_t q;
             if (g_conns[k]->cnx == NULL || g_conns[k]->finished) continue;
@@ -552,9 +589,10 @@ static int multi_loop_cb(picoquic_packet_loop_cb_enum mode)
             picoquic_get_default_path_quality(g_conns[k]->cnx, &q);
             flight += q.bytes_in_transit;
             cwin += q.cwin;
+            if (g_ls_path != NULL) link_row(t, k, g_conns[k]->cnx, &q);
             if (g_conns[k]->state == 3 && !g_conns[k]->printed) sending++;
         }
-        g_if_t[g_if_n] = now_ns();
+        g_if_t[g_if_n] = t;
         g_if_b[g_if_n] = flight;
         g_if_c[g_if_n] = cwin;
         g_if_a[g_if_n] = sending;
@@ -629,6 +667,7 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--event-hz") == 0) hz = (uint32_t)atoi(v);
         else if (strcmp(a, "--multi") == 0) force_multi = atoi(v);
         else if (strcmp(a, "--inflight-series") == 0) g_inflight_path = v;
+        else if (strcmp(a, "--link-series") == 0) g_ls_path = v;
         else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }
@@ -725,6 +764,18 @@ int main(int argc, char** argv)
             fclose(f);
         }
     }
+    if (g_ls_path != NULL && G.sender) {
+        FILE* f = fopen(g_ls_path, "w");
+        size_t k;
+        if (f != NULL) {
+            for (k = 0; k + 7 <= g_ls_n; k += 7)
+                fprintf(f, "%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", (unsigned long long)g_ls_rows[k], (unsigned long long)g_ls_rows[k + 1],
+                    (unsigned long long)g_ls_rows[k + 2], (unsigned long long)g_ls_rows[k + 3], (unsigned long long)g_ls_rows[k + 4],
+                    (unsigned long long)g_ls_rows[k + 5], (unsigned long long)g_ls_rows[k + 6]);
+            fclose(f);
+        }
+    }
+    dv_sendwatch_dump();
     (void)ret;
     fflush(stdout);
     _exit(0);

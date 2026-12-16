@@ -173,6 +173,8 @@ QuicConfig make_config(const Args& args) {
     config.socket_buffer_bytes = static_cast<std::size_t>(args.number("socket-buffer-mib", 32) * double(kMiB));
     config.send_buffer_bytes = static_cast<std::size_t>(args.number("send-buffer-mib", 0) * double(kMiB));
     config.max_train_packets = static_cast<std::uint32_t>(args.number("max-train", 32));
+    config.send_pass_packets = static_cast<std::uint32_t>(args.number("send-pass", 0));
+    config.send_pass_one_time = args.get("send-time", "train") == "pass";
     config.mtu_max = static_cast<std::uint32_t>(args.number("mtu-max", 1500));
     config.pmtud_policy = static_cast<int>(args.number("pmtud", -1));
     config.padding_multiple = static_cast<std::uint32_t>(args.number("padding-multiple", 0));
@@ -830,7 +832,10 @@ int run_client(const Args& args) {
         bool done = false;
         std::uint64_t next_look = now_ns();
         const std::string inflight_path = args.get("inflight-series");
+        const std::string link_series_path = args.get("link-series");
+        const bool sampling = !inflight_path.empty() || !link_series_path.empty();
         std::vector<std::array<std::uint64_t, 4>> inflight; // when, summed bytes in flight, summed windows, links still sending
+        std::vector<std::array<std::uint64_t, 7>> link_rows; // when, link, BBR's bandwidth, pacing rate, window, bytes in flight, BBR's state
         while (!done && double(now_ns() - started) / 1e9 < cap_s) {
             events_on_every_link(1);
             if (now_ns() < next_look) continue;
@@ -843,12 +848,15 @@ int run_client(const Args& args) {
                     done = false;
                     ++sample[3];
                 }
-                if (inflight_path.empty()) {
+                if (!sampling) {
                     if (!done) break;
                     continue;
                 }
                 sample[1] += link_stats->in_flight_bytes;
                 sample[2] += link_stats->cwin_bytes;
+                if (link_series_path.empty()) continue;
+                if (const auto probe = QuicStackTesting::probe(stack, kLink + LinkId(i)))
+                    link_rows.push_back({sample[0], std::uint64_t(i), probe->cc_bw, probe->pacing_rate, probe->cwin, probe->in_transit, probe->cc_state & 0xff});
             }
             if (!inflight_path.empty()) inflight.push_back(sample);
         }
@@ -858,6 +866,15 @@ int run_client(const Args& args) {
             if (std::FILE* file = std::fopen(inflight_path.c_str(), "w")) {
                 for (const auto& row : inflight)
                     std::fprintf(file, "%llu,%llu,%llu,%llu\n", (unsigned long long)row[0], (unsigned long long)row[1], (unsigned long long)row[2], (unsigned long long)row[3]);
+                std::fclose(file);
+            }
+        }
+        if (!link_series_path.empty()) {
+            if (std::FILE* file = std::fopen(link_series_path.c_str(), "w")) {
+                for (const auto& row : link_rows) {
+                    for (std::size_t k = 0; k < row.size(); ++k) std::fprintf(file, k ? ",%llu" : "%llu", (unsigned long long)row[k]);
+                    std::fprintf(file, "\n");
+                }
                 std::fclose(file);
             }
         }
@@ -872,15 +889,27 @@ int run_client(const Args& args) {
             links_bytes += link_stats->bytes_sent;
             links_lost += link_stats->lost_packets;
             links_spurious += link_stats->spurious_losses;
+            if (link_series_path.empty()) continue;
+            if (const auto probe = QuicStackTesting::probe(stack, kLink + LinkId(i)))
+                std::printf("LINKPROBE {\"link\":%d,\"trains\":%llu,\"trains_short\":%llu,\"trains_cwin\":%llu,\"trains_pacing\":%llu,\"trains_other\":%llu,"
+                            "\"packets_sent\":%llu,\"acks\":%llu,\"acks_app_limited\":%llu,\"acked_bytes\":%llu,\"cwin_us\":%llu,\"open_us\":%llu,\"credit_us\":%llu,"
+                            "\"connection_credit_us\":%llu,\"idle_us\":%llu,\"ack_gap\":%llu,\"ack_delay_us\":%llu}\n",
+                            i, (unsigned long long)probe->trains, (unsigned long long)probe->trains_short, (unsigned long long)probe->trains_cwin,
+                            (unsigned long long)probe->trains_pacing, (unsigned long long)probe->trains_other, (unsigned long long)probe->packets_sent,
+                            (unsigned long long)probe->acks, (unsigned long long)probe->acks_app_limited, (unsigned long long)probe->acked_bytes,
+                            (unsigned long long)probe->cwin_us, (unsigned long long)probe->open_us, (unsigned long long)probe->credit_us,
+                            (unsigned long long)probe->connection_credit_us, (unsigned long long)probe->idle_us, (unsigned long long)probe->ack_gap,
+                            (unsigned long long)probe->ack_delay_us);
         }
         const auto totals = stack.totals();
         std::printf("{\"role\":\"client\",\"scenario\":\"hub\",\"links\":%d,\"bulk_done\":%d,\"bulk_mib\":%llu,\"seconds\":%.3f,\"stack_cpu_us_per_kib\":%.2f,\"data_ahead_of_event_max\":%llu,"
                     "\"loop_iterations\":%llu,\"send_calls\":%llu,\"segments_sent\":%llu,\"receive_calls\":%llu,\"links_packets_sent\":%llu,\"links_bytes_sent\":%llu,"
-                    "\"links_lost\":%llu,\"links_spurious\":%llu}\n",
+                    "\"links_lost\":%llu,\"links_spurious\":%llu,\"send_would_block\":%llu,\"gso_calls\":%llu,\"datagrams_received\":%llu,\"wakeups\":%llu}\n",
                     peers, int(done), (unsigned long long)(bulk_bytes / kMiB), seconds, double(stack_cpu) / 1000.0 / (double(each * static_cast<std::uint64_t>(peers)) / 1024.0),
                     (unsigned long long)most_ahead, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent,
                     (unsigned long long)totals.receive_calls, (unsigned long long)links_packets, (unsigned long long)links_bytes, (unsigned long long)links_lost,
-                    (unsigned long long)links_spurious);
+                    (unsigned long long)links_spurious, (unsigned long long)totals.send_would_block, (unsigned long long)totals.gso_calls,
+                    (unsigned long long)totals.datagrams_received, (unsigned long long)totals.wakeups);
         return 0;
     }
 

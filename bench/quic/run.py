@@ -27,6 +27,7 @@ SHAPED_QUEUE = 1000
 BOTTLENECK = {"kind": "tbf"}
 TBF_LIMIT_BYTES = 1000 * 1514
 TBF_BURST_BYTES = 2 * 1514
+TBF_SPLIT_BYTES = 1514  # one full frame: the largest packet passes whole, a train of two or more is split
 
 PROFILES = {
     "plain": {"rtt": 0, "jitter": 0, "loss": 0.0, "rate": None},
@@ -88,8 +89,10 @@ def shape(name: str, iface: str, profile: dict, honour_dscp: bool, log: list[str
         run(["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "ip", "prio", "1", "u32", "match", "ip", "dsfield", "0xb8", "0xfc", "flowid", "1:10"])
     elif profile["rate"]:
         run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "netem", "limit", str(UNSHAPED_QUEUE)] + delay_args(profile))
+        # settings audit only: a peak bucket one frame deep, so the bucket splits every GSO train before its queue, as a router sees single packets
+        split = ["peakrate", "10gbit", "mtu", str(TBF_SPLIT_BYTES)] if profile.get("split_gso") else []
         run(["tc", "qdisc", "add", "dev", iface, "parent", "1:1", "handle", "10:", "tbf", "rate", f"{profile['rate']}kbit", "burst",
-             str(profile.get("tbf_burst", TBF_BURST_BYTES)), "limit", str(profile.get("tbf_limit", TBF_LIMIT_BYTES))])
+             str(profile.get("tbf_burst", TBF_BURST_BYTES)), "limit", str(profile.get("tbf_limit", TBF_LIMIT_BYTES))] + split)
         if profile.get("aqm"):  # settings audit only: a router's queue discipline in place of the bucket's byte FIFO
             run(["tc", "qdisc", "add", "dev", iface, "parent", "10:1", "handle", "20:"] + profile["aqm"])
     elif profile["rtt"]:
