@@ -195,7 +195,15 @@ QuicConfig make_config(const Args& args) {
     config.packet_train_mode = args.get("train", "on") != "off";
     config.congestion_options = args.get("cc-options", "");
     config.first_window_bytes = static_cast<std::size_t>(args.number("first-window-mib", 0) * double(kMiB));
-    if (args.values.count("listen")) config.listen = {args.get("listen")};
+    config.ecn = args.get("ecn", "off") == "on";
+    if (args.values.count("listen")) {
+        const std::string text = args.get("listen");
+        for (std::size_t from = 0; from <= text.size();) {
+            const std::size_t comma = std::min(text.find(',', from), text.size());
+            if (comma > from) config.listen.push_back(text.substr(from, comma - from));
+            from = comma + 1;
+        }
+    }
     return config;
 }
 
@@ -453,6 +461,80 @@ void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
                 (unsigned long long)stats->in_flight_over_cap_peak_bytes, (unsigned long long)stats->cap_base_rtt_us, stats->path_history.c_str());
 }
 
+// Settings audit only: one receiver process holding a link per listening port, each link measured as run_server measures its one.
+int run_receivers(const Args& args, QuicStack& stack) {
+    std::map<LinkId, std::unique_ptr<Endpoint>> links;
+    const double cpu_start = cpu_seconds();
+    const std::uint64_t wall_start = now_ns();
+    const double run_s = args.number("run-s", 600);
+    std::fprintf(stderr, "listening on %zu ports\n", stack.local_addresses().size());
+    std::fflush(stderr);
+    std::array<LinkStatus, 16> statuses;
+    while (!g_stop.load() && double(now_ns() - wall_start) / 1e9 < run_s) {
+        bool progressed = false;
+        for (;;) {
+            const std::size_t count = stack.poll_status(statuses);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (statuses[i].link == 0) continue;
+                std::unique_ptr<Endpoint>& endpoint = links[statuses[i].link];
+                if (!endpoint) {
+                    endpoint = std::make_unique<Endpoint>(stack, false);
+                    endpoint->link = statuses[i].link;
+                }
+                if (statuses[i].kind == LinkStatusKind::Up) ++endpoint->ups;
+                if (statuses[i].kind == LinkStatusKind::Down) ++endpoint->downs;
+                if (statuses[i].kind == LinkStatusKind::Error) ++endpoint->errors;
+            }
+            if (count < statuses.size()) break;
+        }
+        for (auto& entry : links) {
+            Endpoint& endpoint = *entry.second;
+            for (int round = 0; round < 8; ++round) {
+                const ReceiveResult result = receive_records(stack, endpoint.link, endpoint.scratch, endpoint.reassembler, endpoint);
+                if (!result.fragments) break;
+                progressed = true;
+            }
+        }
+        if (!progressed) sleep_us(200);
+    }
+    const double cpu = cpu_seconds() - cpu_start;
+    const QuicTotals totals = stack.totals();
+    std::uint64_t all_bytes = 0;
+    std::uint64_t rate_bytes_all = 0;
+    double cpu_first = 0;
+    double cpu_done = 0;
+    for (const auto& entry : links) {
+        const Endpoint& e = *entry.second;
+        all_bytes += e.bulk_bytes;
+        if (e.bulk_first_ns == 0) continue;
+        rate_bytes_all += e.bulk_done_ns ? e.bulk_bytes_first : e.bulk_bytes;
+        if (cpu_first == 0 || e.cpu_first < cpu_first) cpu_first = e.cpu_first;
+        if (e.bulk_done_ns) cpu_done = std::max(cpu_done, e.cpu_done);
+    }
+    const double process_bulk_cpu = rate_bytes_all && cpu_done > cpu_first ? (cpu_done - cpu_first) * 1e6 / (double(rate_bytes_all) / 1024.0) : 0.0;
+    const double stack_cpu = all_bytes ? double(totals.loop_cpu_ns) / 1000.0 / (double(all_bytes) / 1024.0) : 0.0;
+    for (const auto& entry : links) {
+        const Endpoint& e = *entry.second;
+        const std::uint64_t bulk_end_ns = e.bulk_done_ns > e.bulk_first_ns ? e.bulk_done_ns : e.bulk_last_ns;
+        const double bulk_s = bulk_end_ns > e.bulk_first_ns ? double(bulk_end_ns - e.bulk_first_ns) / 1e9 : 0;
+        const std::uint64_t rate_bytes = e.bulk_done_ns ? e.bulk_bytes_first : e.bulk_bytes;
+        const std::uint64_t loaded_until = e.loaded_sent_ns.empty() ? 0 : *std::max_element(e.loaded_sent_ns.begin(), e.loaded_sent_ns.end());
+        const std::uint64_t window_end = e.bulk_done_ns > e.bulk_first_ns ? bulk_end_ns : std::min(bulk_end_ns, std::max(loaded_until, e.bulk_first_ns));
+        const std::uint64_t steady_from = e.bulk_first_ns + (window_end - e.bulk_first_ns) * 3 / 10;
+        std::vector<std::uint32_t> steady;
+        for (std::size_t i = 0; i < e.loaded_us.size() && window_end > e.bulk_first_ns; ++i)
+            if (e.loaded_sent_ns[i] <= window_end && e.loaded_sent_ns[i] >= steady_from) steady.push_back(e.loaded_us[i]);
+        std::printf("{\"role\":\"server\",\"link\":%llu,\"links_in_process\":%zu,\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,"
+                    "\"process_bulk_cpu_us_per_kib\":%.2f,\"stack_cpu_us_per_kib\":%.2f,\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,"
+                    "\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,\"bulk_first_ns\":%llu,\"bulk_done_ns\":%llu,\"bulk_last_ns\":%llu,\"ups\":%d,\"downs\":%d}\n",
+                    (unsigned long long)entry.first, links.size(), (unsigned long long)e.bulk_bytes, bulk_s, bulk_s > 0 ? double(rate_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
+                    process_bulk_cpu, stack_cpu, e.baseline_us.size(), quantile(e.baseline_us, 0.5), quantile(e.baseline_us, 0.99), steady.size(), quantile(steady, 0.5),
+                    quantile(steady, 0.99), (unsigned long long)e.bulk_first_ns, (unsigned long long)e.bulk_done_ns, (unsigned long long)e.bulk_last_ns, e.ups, e.downs);
+    }
+    std::fflush(stdout);
+    return 0;
+}
+
 int run_server(const Args& args) {
     QuicConfig config = make_config(args);
     QuicStack stack(std::move(config));
@@ -460,6 +542,7 @@ int run_server(const Args& args) {
         std::fprintf(stderr, "server cannot start: %s\n", stack.error().c_str());
         return 2;
     }
+    if (stack.local_addresses().size() > 1) return run_receivers(args, stack);
     Endpoint endpoint(stack, args.get("verify", "off") == "on");
     const double break_at = args.number("break-at", 0);
     const double total_bytes = args.number("total-bytes", 0);

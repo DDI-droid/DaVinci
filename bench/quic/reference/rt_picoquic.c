@@ -1,4 +1,5 @@
-// R11c harness for picoquic (pi/R11 bench/rt/rt_picoquic.c at 7369478), unchanged: one end sends a bulk stream and events, the other echoes events.
+// R11c harness for picoquic (pi/R11 bench/rt/rt_picoquic.c at 7369478): one end sends a bulk stream and events, the other echoes events.
+// Settings audit additions: --peers N connections in one process (to --ports K server ports), --event-hz, and congestion options as name-options.
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
@@ -46,7 +47,9 @@ typedef struct rt_ctx_s {
     uint64_t bulk_sent, bulk_t0_ns, cpu0_ns;
     uint32_t* rtt;
     uint8_t* phase;
+    uint64_t* sent;
     size_t n, cap;
+    int peer;
     uint64_t p_bytes, p_first_ns, p_now_ns, p_cpu_ns;
     int p_done;
     uint64_t rx_bytes, rx_first_ns, rx_last_ns, rx_cpu0_ns, rx_cpu_end_ns;
@@ -67,6 +70,10 @@ static size_t g_hist_n, g_rates_n;
 
 static rt_ctx_t G;
 static uint8_t g_pattern[65536];
+/* Settings audit only: several connections in one process, each with its own context. */
+#define MAX_CONNS 256
+static rt_ctx_t* g_conns[MAX_CONNS];
+static int g_nconns, g_multi, g_expect = 1;
 
 static uint64_t now_ns(void)
 {
@@ -83,19 +90,22 @@ static uint64_t cpu_ns(void)
            ((uint64_t)r.ru_utime.tv_usec + (uint64_t)r.ru_stime.tv_usec) * 1000ull;
 }
 
-static void add_sample(rt_ctx_t* c, uint8_t phase, uint32_t rtt_us)
+static void add_sample(rt_ctx_t* c, uint8_t phase, uint32_t rtt_us, uint64_t sent_ns)
 {
     if (c->n == c->cap) {
         size_t nc = c->cap ? c->cap * 2 : 4096;
         uint32_t* r = (uint32_t*)realloc(c->rtt, nc * sizeof(uint32_t));
         uint8_t* p = (uint8_t*)realloc(c->phase, nc);
-        if (r == NULL || p == NULL) return;
-        c->rtt = r;
-        c->phase = p;
+        uint64_t* s = (uint64_t*)realloc(c->sent, nc * sizeof(uint64_t));
+        if (r != NULL) c->rtt = r;
+        if (p != NULL) c->phase = p;
+        if (s != NULL) c->sent = s;
+        if (r == NULL || p == NULL || s == NULL) return;
         c->cap = nc;
     }
     c->rtt[c->n] = rtt_us;
     c->phase[c->n] = phase;
+    c->sent[c->n] = sent_ns;
     c->n++;
 }
 
@@ -111,17 +121,26 @@ static void finalize_sender(rt_ctx_t* c, int completed)
         if (c->phase[i] == 0) nb++;
         else nl++;
     }
-    if (c->samples_path != NULL) {
+    if (c->samples_path != NULL && !g_multi) {
         FILE* f = fopen(c->samples_path, "w");
         if (f != NULL) {
             for (i = 0; i < c->n; i++) fprintf(f, "%u,%u\n", (unsigned)c->phase[i], (unsigned)c->rtt[i]);
             fclose(f);
         }
+    } else if (c->samples_path != NULL) {
+        char name[1024];
+        FILE* f;
+        snprintf(name, sizeof(name), "%s.%d", c->samples_path, c->peer);
+        f = fopen(name, "w");
+        if (f != NULL) {
+            for (i = 0; i < c->n; i++) fprintf(f, "%u,%u,%llu\n", (unsigned)c->phase[i], (unsigned)c->rtt[i], (unsigned long long)c->sent[i]);
+            fclose(f);
+        }
     }
-    printf("RESULT {\"lib\":\"picoquic\",\"duty\":\"sender\",\"completed\":%s,\"bulk_bytes\":%llu,\"bulk_s\":%.4f,"
+    printf("RESULT {\"lib\":\"picoquic\",\"duty\":\"sender\",\"peer\":%d,\"bulk_first_ns\":%llu,\"bulk_end_ns\":%llu,\"completed\":%s,\"bulk_bytes\":%llu,\"bulk_s\":%.4f,"
            "\"goodput_mbit_s\":%.2f,\"sender_cpu_ns\":%llu,\"receiver_cpu_ns\":%llu,\"events_baseline\":%zu,"
            "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\"}\n",
-           completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
+           c->peer, (unsigned long long)c->p_first_ns, (unsigned long long)c->p_now_ns, completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
            (unsigned long long)(cpu_ns() - c->cpu0_ns), (unsigned long long)c->p_cpu_ns, nb, nl,
            (c->closed && !completed) ? 1 : 0, (unsigned long long)c->local_err, (unsigned long long)c->remote_err,
            (c->closed && !completed) ? "connection closed before completion" : "");
@@ -229,7 +248,7 @@ static void sender_echo(rt_ctx_t* c, const uint8_t* rec)
     memcpy(&phase, rec + 16, 4);
     memcpy(&flags, rec + 20, 4);
     if (now > t_send && now - t_send < c->rtt_min_ns) c->rtt_min_ns = now - t_send;
-    if (phase < 2 && now > t_send) add_sample(c, (uint8_t)phase, (uint32_t)((now - t_send) / 1000));
+    if (phase < 2 && now > t_send) add_sample(c, (uint8_t)phase, (uint32_t)((now - t_send) / 1000), t_send);
     if (bytes >= c->p_bytes) {
         c->p_bytes = bytes;
         c->p_first_ns = get64(rec + 32);
@@ -433,12 +452,14 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
     c->finished = 1;
 }
 
+static rt_ctx_t* adopt(picoquic_cnx_t* cnx);
+
 static int rt_callback(picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* bytes, size_t length,
     picoquic_call_back_event_t ev, void* callback_ctx, void* v_stream_ctx)
 {
-    rt_ctx_t* c = &G;
+    rt_ctx_t* c = (callback_ctx != NULL && callback_ctx != (void*)&G) ? (rt_ctx_t*)callback_ctx : (g_multi ? adopt(cnx) : &G);
     static int traced;
-    (void)callback_ctx;
+    if (c == NULL) return -1;
     if (traced < 400 && (ev != picoquic_callback_stream_data || traced < 20) && getenv("RT_TRACE") != NULL) {
         traced++;
         fprintf(stderr, "cb ev=%d stream=%llu len=%zu\n", (int)ev, (unsigned long long)stream_id, length);
@@ -475,11 +496,42 @@ static int rt_callback(picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t* bytes, 
     return 0;
 }
 
+/* A server connection gets its own context, a copy of the settings in G. */
+static rt_ctx_t* adopt(picoquic_cnx_t* cnx)
+{
+    rt_ctx_t* c;
+    if (g_nconns >= MAX_CONNS) return NULL;
+    c = (rt_ctx_t*)malloc(sizeof(rt_ctx_t));
+    if (c == NULL) return NULL;
+    *c = G;
+    c->peer = g_nconns;
+    c->cnx = cnx;
+    g_conns[g_nconns++] = c;
+    picoquic_set_callback(cnx, rt_callback, c);
+    return c;
+}
+
+static int multi_loop_cb(picoquic_packet_loop_cb_enum mode)
+{
+    int k, all_finished = g_nconns >= g_expect, all_printed = g_nconns >= g_expect;
+    uint64_t last_printed = 0;
+    if (mode != picoquic_packet_loop_after_send) return 0;
+    for (k = 0; k < g_nconns; k++) {
+        if (!g_conns[k]->finished) all_finished = 0;
+        if (!g_conns[k]->printed) all_printed = 0;
+        else if (g_conns[k]->printed_us > last_printed) last_printed = g_conns[k]->printed_us;
+    }
+    if (all_finished) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
+    if (G.sender && all_printed && picoquic_current_time() > last_printed + 1500000) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
+    return 0;
+}
+
 static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, void* ctx, void* arg)
 {
     rt_ctx_t* c = (rt_ctx_t*)ctx;
     (void)quic;
     (void)arg;
+    if (g_multi) return multi_loop_cb(mode);
     if (mode == picoquic_packet_loop_after_receive && c->cap_on && c->sender && c->paused && c->cnx != NULL) cap_resume(c, c->cnx);
     if (mode == picoquic_packet_loop_after_send) {
         if (c->finished) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
@@ -491,7 +543,7 @@ static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, 
 int main(int argc, char** argv)
 {
     const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "cubic";
-    int port = 4455, i, sockbuf = 0, no_gso = 0;
+    int port = 4455, i, sockbuf = 0, no_gso = 0, ports = 1;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
     uint32_t hz = 200;
     picoquic_quic_t* quic;
@@ -527,23 +579,35 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--cap-factor") == 0) G.cap_factor = atof(v);
         else if (strcmp(a, "--cap-check") == 0 || strcmp(a, "--poll-us") == 0) continue;
         else if (strcmp(a, "--no-gso") == 0) no_gso = atoi(v);
+        else if (strcmp(a, "--peers") == 0) g_expect = atoi(v);
+        else if (strcmp(a, "--ports") == 0) ports = atoi(v);
+        else if (strcmp(a, "--event-hz") == 0) hz = (uint32_t)atoi(v);
         else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }
+    if (g_expect < 1 || g_expect > MAX_CONNS || ports < 1 || hz < 1) return 2;
+    g_multi = g_expect > 1;
     G.period_us = 1000000ull / hz;
     G.rtt_min_ns = UINT64_MAX;
     G.cap_bytes = CAP_FLOOR;
     if (G.cap_factor <= 0) G.cap_factor = 1.25;
     memset(g_pattern, 0x5a, sizeof(g_pattern));
 
-    quic = picoquic_create(8, G.is_client ? NULL : cert, G.is_client ? NULL : key, NULL, ALPN, rt_callback, &G, NULL, NULL, NULL, t,
+    quic = picoquic_create(g_multi ? (uint32_t)(2 * g_expect + 8) : 8, G.is_client ? NULL : cert, G.is_client ? NULL : key, NULL, ALPN, rt_callback, &G, NULL, NULL, NULL, t,
         NULL, NULL, NULL, 0);
     if (quic == NULL) return 10;
     picoquic_register_all_congestion_control_algorithms();
-    if (strncmp(cc, "cubic-", 6) == 0) {
-        picoquic_congestion_algorithm_t const* alg = picoquic_get_congestion_algorithm("cubic");
+    if (strchr(cc, '-') != NULL) {
+        /* name-options, such as bbr-R for BBR without its quick probes after startup */
+        char name[32];
+        size_t len = (size_t)(strchr(cc, '-') - cc);
+        picoquic_congestion_algorithm_t const* alg;
+        if (len >= sizeof(name)) return 11;
+        memcpy(name, cc, len);
+        name[len] = 0;
+        alg = picoquic_get_congestion_algorithm(name);
         if (alg == NULL) return 11;
-        picoquic_set_default_congestion_algorithm_ex(quic, alg, cc + 6);
+        picoquic_set_default_congestion_algorithm_ex(quic, alg, cc + len + 1);
     } else if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) {
         return 11;
     }
@@ -567,7 +631,28 @@ int main(int argc, char** argv)
         picoquic_set_default_tp(quic, &tp);
     }
 
-    if (G.is_client) {
+    if (G.is_client && g_multi) {
+        struct sockaddr_storage addr;
+        int is_name = 0, k;
+        for (k = 0; k < g_expect; k++) {
+            rt_ctx_t* nc = (rt_ctx_t*)malloc(sizeof(rt_ctx_t));
+            if (nc == NULL) return 13;
+            *nc = G;
+            nc->peer = k;
+            if (picoquic_get_server_address(host, port + k % ports, &addr, &is_name) != 0) return 12;
+            cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id, (struct sockaddr*)&addr, t, 0,
+                "localhost", ALPN, 1);
+            if (cnx == NULL) return 13;
+            picoquic_set_callback(cnx, rt_callback, nc);
+            nc->cnx = cnx;
+            g_conns[g_nconns++] = nc;
+            if (picoquic_start_client_cnx(cnx) < 0) return 14;
+        }
+        ret = picoquic_packet_loop(quic, 0, addr.ss_family, 0, sockbuf, no_gso, rt_loop_cb, &G);
+        for (k = 0; k < g_nconns; k++) {
+            if (G.sender && !g_conns[k]->printed) finalize_sender(g_conns[k], 0);
+        }
+    } else if (G.is_client) {
         struct sockaddr_storage addr;
         int is_name = 0;
         if (picoquic_get_server_address(host, port, &addr, &is_name) != 0) return 12;
@@ -583,7 +668,7 @@ int main(int argc, char** argv)
         fflush(stdout);
         ret = picoquic_packet_loop(quic, port, AF_INET, 0, sockbuf, no_gso, rt_loop_cb, &G);
     }
-    if (G.sender && !G.printed) finalize_sender(&G, 0);
+    if (G.sender && !G.printed && !g_multi) finalize_sender(&G, 0);
     (void)ret;
     fflush(stdout);
     _exit(0);

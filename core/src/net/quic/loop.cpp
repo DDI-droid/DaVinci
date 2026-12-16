@@ -35,6 +35,7 @@ bool QuicStack::Impl::open_sockets() {
     options.send_buffer_bytes = config.send_buffer_bytes ? config.send_buffer_bytes : config.socket_buffer_bytes / 4;
     options.gso = config.gso;
     options.gro = config.gro;
+    options.ecn = config.ecn;
     for (const std::string& text : config.listen) {
         sockaddr_storage address{};
         if (!quic::parse_address(text, address)) {
@@ -80,6 +81,7 @@ quic::UdpSocket* QuicStack::Impl::dial_socket(int family) {
     options.send_buffer_bytes = config.send_buffer_bytes ? config.send_buffer_bytes : config.socket_buffer_bytes / 4;
     options.gso = config.gso;
     options.gro = config.gro;
+    options.ecn = config.ecn;
     std::unique_ptr<quic::UdpSocket> socket = quic::UdpSocket::open(any, options, nullptr);
     if (!socket) return nullptr;
     register_socket(*socket);
@@ -93,6 +95,7 @@ quic::UdpSocket* QuicStack::Impl::socket_on(const sockaddr_storage& local) {
     options.send_buffer_bytes = config.send_buffer_bytes ? config.send_buffer_bytes : config.socket_buffer_bytes / 4;
     options.gso = config.gso;
     options.gro = config.gro;
+    options.ecn = config.ecn;
     std::unique_ptr<quic::UdpSocket> socket = quic::UdpSocket::open(local, options, nullptr);
     if (!socket) return nullptr;
     register_socket(*socket);
@@ -396,7 +399,7 @@ void QuicStack::Impl::incoming(const quic::UdpDatagram& datagram) {
     }
     picoquic_cnx_t* first = no_connection();
     const int result = picoquic_incoming_packet_ex(quic, datagram.data, datagram.size, const_cast<sockaddr*>(reinterpret_cast<const sockaddr*>(&datagram.peer)),
-                                                   const_cast<sockaddr*>(reinterpret_cast<const sockaddr*>(&datagram.local)), 0, 0, &first, picoquic_current_time());
+                                                   const_cast<sockaddr*>(reinterpret_cast<const sockaddr*>(&datagram.local)), 0, datagram.ecn, &first, picoquic_current_time());
     if (first != nullptr) {
         auto* binding = static_cast<Binding*>(picoquic_get_callback_context(first));
         if (binding != nullptr && binding->link != nullptr) {
@@ -467,7 +470,7 @@ bool QuicStack::Impl::send_pending() {
         const int result = picoquic_prepare_next_packet_ex(quic, now, send_buffer.data(), marked_packet ? kPacketBytes : buffer_size, &send_length, &peer, &source,
                                                            &interface_index, &connection_id, &last, train ? &segment : nullptr);
         if (result != 0 || send_length == 0) return false;
-        std::uint8_t tos = static_cast<std::uint8_t>((marked_packet ? config.events_dscp : config.data_dscp) << 2);
+        std::uint8_t tos = static_cast<std::uint8_t>(((marked_packet ? config.events_dscp : config.data_dscp) << 2) | (config.ecn ? 0x02 : 0));
         if (last != nullptr) {
             auto* binding = static_cast<Binding*>(picoquic_get_callback_context(last));
             if (binding != nullptr && binding->link != nullptr) {

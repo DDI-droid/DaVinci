@@ -63,6 +63,7 @@ struct QuicConfig {
     bool preemptive_repeat = false; // Settings audit only: picoquic resends data still in flight when the congestion window has room and nothing else waits.
     std::int64_t min_ack_delay_us = -1; // Settings audit only: the min_ack_delay transport parameter; zero turns ACK-frequency negotiation off, below zero keeps picoquic's.
     std::int64_t max_ack_delay_us = -1; // Settings audit only: the max_ack_delay transport parameter; below zero keeps picoquic's 10 ms.
+    bool ecn = false; // Settings audit only: sends ECT(0) and hands the ECN bits of each received packet to picoquic.
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;

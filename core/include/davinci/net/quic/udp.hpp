@@ -15,6 +15,7 @@ struct UdpOptions {
     std::size_t send_buffer_bytes = 8u << 20;
     bool gso = true;
     bool gro = true;
+    bool ecn = false; // Settings audit only: report each received packet's ECN bits.
 };
 
 // One received datagram, or one segment of a coalesced receive, with the address it came from and the one it was sent to.
@@ -23,6 +24,7 @@ struct UdpDatagram {
     std::size_t size = 0;
     sockaddr_storage peer{};
     sockaddr_storage local{};
+    std::uint8_t ecn = 0;
 };
 
 // A report from the network about a packet this socket sent: an ICMP unreachable or a local failure, with the address the packet was for.

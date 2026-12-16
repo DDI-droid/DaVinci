@@ -123,10 +123,12 @@ std::unique_ptr<UdpSocket> UdpSocket::open(const sockaddr_storage& bind_to, cons
         set_option(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1);
         set_option(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, IPV6_PMTUDISC_PROBE);
         set_option(fd, IPPROTO_IPV6, IPV6_RECVERR, 1);
+        if (options.ecn) set_option(fd, IPPROTO_IPV6, IPV6_RECVTCLASS, 1);
     } else {
         set_option(fd, IPPROTO_IP, IP_PKTINFO, 1);
         set_option(fd, IPPROTO_IP, IP_MTU_DISCOVER, IP_PMTUDISC_PROBE);
         set_option(fd, IPPROTO_IP, IP_RECVERR, 1);
+        if (options.ecn) set_option(fd, IPPROTO_IP, IP_RECVTOS, 1);
     }
     const int receive_bytes = static_cast<int>(std::min<std::size_t>(options.receive_buffer_bytes, 1u << 30));
     const int send_bytes = static_cast<int>(std::min<std::size_t>(options.send_buffer_bytes, 1u << 30));
@@ -194,6 +196,12 @@ std::size_t UdpSocket::receive(Handler handler, void* context, std::size_t max_c
                     in6_pktinfo info;
                     std::memcpy(&info, CMSG_DATA(c), sizeof(info));
                     reinterpret_cast<sockaddr_in6*>(&datagram.local)->sin6_addr = info.ipi6_addr;
+                } else if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_TOS && c->cmsg_len >= CMSG_LEN(1)) {
+                    datagram.ecn = static_cast<std::uint8_t>(*reinterpret_cast<const std::uint8_t*>(CMSG_DATA(c)) & 0x03);
+                } else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_TCLASS && c->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                    int traffic_class = 0;
+                    std::memcpy(&traffic_class, CMSG_DATA(c), sizeof(traffic_class));
+                    datagram.ecn = static_cast<std::uint8_t>(traffic_class & 0x03);
                 } else if (c->cmsg_level == SOL_UDP && c->cmsg_type == UDP_GRO) {
                     const std::size_t bytes = c->cmsg_len - CMSG_LEN(0);
                     if (bytes >= sizeof(int)) {
