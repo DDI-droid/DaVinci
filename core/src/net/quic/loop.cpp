@@ -179,6 +179,7 @@ void QuicStack::Impl::start() {
     picoquic_set_default_handshake_timeout(quic, std::uint64_t(config.handshake_timeout_ms) * 1000);
     picoquic_set_max_data_control(quic, config.connection_window_bytes);
     picoquic_set_mtu_max(quic, config.mtu_max);
+    if (config.padding_multiple) picoquic_set_default_padding(quic, config.padding_multiple, PICOQUIC_RESET_PACKET_MIN_SIZE);
     if (config.pmtud_policy >= 0) picoquic_set_default_pmtud_policy(quic, static_cast<picoquic_pmtud_policy_enum>(config.pmtud_policy));
     const picoquic_tp_t* defaults = picoquic_get_default_tp(quic);
     if (defaults != nullptr) {

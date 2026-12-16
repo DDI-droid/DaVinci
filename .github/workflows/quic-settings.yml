@@ -33,7 +33,7 @@ jobs:
         run: |
           set -o pipefail
           B="$PWD/build/bench"
-          python3 bench/quic/settings.py --group lanmax --repeats 1 --bulk-mib 256 --rows d3,train44,mtu1280,pmtud_req,slack1,sock208k --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee smoke.txt
+          python3 bench/quic/settings.py --group lanmax --repeats 1 --bulk-mib 256 --rows d3,train44,mtu1280,pmtud_req,slack1,sock208k,pad --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee smoke.txt
           python3 bench/quic/settings.py --group wifi600 --repeats 1 --bulk-mib 64 --rows noackfreq,wifi_t,picoquic_raw_bbr --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee -a smoke.txt
           python3 bench/quic/settings.py --group hub32 --repeats 1 --bulk-mib 64 --rows d3 --binary "$B/quic_bench" --output smoke-out --arch x64 | tee -a smoke.txt
           python3 bench/quic/settings.py --group long500 --repeats 1 --bulk-mib 64 --rows win256 --binary "$B/quic_bench" --output smoke-out --arch x64 | tee -a smoke.txt

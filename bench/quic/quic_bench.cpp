@@ -174,6 +174,7 @@ QuicConfig make_config(const Args& args) {
     config.max_train_packets = static_cast<std::uint32_t>(args.number("max-train", 32));
     config.mtu_max = static_cast<std::uint32_t>(args.number("mtu-max", 1500));
     config.pmtud_policy = static_cast<int>(args.number("pmtud", -1));
+    config.padding_multiple = static_cast<std::uint32_t>(args.number("padding-multiple", 0));
     config.min_ack_delay_us = static_cast<std::int64_t>(args.number("min-ack-delay-us", -1));
     config.handshake_timeout_ms = static_cast<std::uint32_t>(args.number("handshake-ms", 4000));
     config.reconnect_min_ms = 50;
