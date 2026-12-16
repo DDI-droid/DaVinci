@@ -14,7 +14,16 @@ jobs:
       - name: The budget table is whole and the proofs' marked checks are the table's
         run: python3 bench/quic/budgets.py --check
       - name: The table
-        run: python3 bench/quic/budgets.py --render >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python3 bench/quic/budgets.py --render > budgets.md
+          cat budgets.md >> "$GITHUB_STEP_SUMMARY"
+          python3 bench/quic/budgets.py --changes | tee budget-changes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quic-budgets
+          path: |
+            budgets.md
+            budget-changes.md
 
   tests:
     strategy:

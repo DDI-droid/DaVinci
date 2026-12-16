@@ -21,14 +21,19 @@ bool send_one(QuicStack& stack, LinkId link, Record record, SendResult* result =
     return sent.accepted_records == 1;
 }
 
-// Sends events alone, every few milliseconds, so the path's own delay is on record before any load.
+// Sends events alone every 5 ms from the same polling loop that sends them under load, so the path's own delay is on record before any load, stamped alike.
 void baseline_events(Pair& pair, int count) {
-    for (int i = 0; i < count; ++i) {
-        send_one(*pair.client, Pair::kLink, event_record(0));
-        pair.pump();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    REQUIRE(pair.wait([&] { return pair.server_side->sink.event_delay_us.size() >= static_cast<std::size_t>(count); }, 30000));
+    int sent = 0;
+    std::uint64_t next_event = now_ns();
+    REQUIRE(pair.wait(
+        [&] {
+            if (sent < count && now_ns() >= next_event) {
+                if (send_one(*pair.client, Pair::kLink, event_record(0))) ++sent;
+                next_event += 5000000;
+            }
+            return pair.server_side->sink.event_delay_us.size() >= static_cast<std::size_t>(count);
+        },
+        30000));
 }
 
 std::vector<std::uint32_t> loaded_delays(const Sink& sink, std::size_t baseline) {
@@ -403,14 +408,14 @@ TEST_CASE("quic fit: socket") {
     REQUIRE(mock >= 0);
     sockaddr_in mock_address{};
     mock_address.sin_family = AF_INET;
-    mock_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::inet_pton(AF_INET, profile().client_host.c_str(), &mock_address.sin_addr);
     REQUIRE(::bind(mock, reinterpret_cast<sockaddr*>(&mock_address), sizeof(mock_address)) == 0);
     socklen_t length = sizeof(mock_address);
     ::getsockname(mock, reinterpret_cast<sockaddr*>(&mock_address), &length);
     timeval timeout{1, 0};
     ::setsockopt(mock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-    const std::string mock_text = "127.0.0.1:" + std::to_string(ntohs(mock_address.sin_port));
+    const std::string mock_text = profile().client_host + ":" + std::to_string(ntohs(mock_address.sin_port));
     const std::vector<std::byte> probe = bytes_of("dv-probe");
     REQUIRE(pair.server->send_probe(mock_text, probe));
     char buffer[64];
@@ -421,7 +426,7 @@ TEST_CASE("quic fit: socket") {
 
     sockaddr_in server_address_in{};
     server_address_in.sin_family = AF_INET;
-    server_address_in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::inet_pton(AF_INET, profile().server_host.c_str(), &server_address_in.sin_addr);
     server_address_in.sin_port = htons(server_port);
     std::uint8_t stun[32] = {0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xA4, 0x42};
     constexpr int kReplies = 200;

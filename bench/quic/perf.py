@@ -94,8 +94,9 @@ def table(verdicts: list[dict]) -> str:
     for verdict in verdicts:
         row = budgets.by_id(verdict["id"])
         values = ", ".join(show(value) for value in verdict["values"])
+        result = ("tracked, within" if verdict["holds"] else "tracked, past") if row.tier == "tracked" else ("pass" if verdict["holds"] else "FAIL")
         lines.append(f"| `{row.id}` | {row.op} {show(verdict['bound'])} | {row.aggregate} | {values} | {show(verdict.get('figure'))} | {show(verdict.get('spread'))} | "
-                     f"{show(verdict.get('margin'))} | {'yes' if verdict.get('decisive') else 'no'} | {'pass' if verdict['holds'] else 'FAIL'} | "
+                     f"{show(verdict.get('margin'))} | {'yes' if verdict.get('decisive') else 'no'} | {result} | "
                      f"{budgets.escape(row.derivation)} |")
     return "\n".join(lines)
 
@@ -132,8 +133,9 @@ def main() -> int:
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
             handle.write(report + "\n")
-    failed = [verdict["id"] for verdict in verdicts if not verdict["holds"]]
-    print(f"performance gates: {len(verdicts) - len(failed)} of {len(verdicts)} hold" + (f"; failing: {', '.join(failed)}" if failed else ""), flush=True)
+    gates = [verdict for verdict in verdicts if verdict["tier"] == "performance"]
+    failed = [verdict["id"] for verdict in gates if not verdict["holds"]]
+    print(f"performance gates: {len(gates) - len(failed)} of {len(gates)} hold" + (f"; failing: {', '.join(failed)}" if failed else ""), flush=True)
     return 1 if failed else 0
 
 
