@@ -87,6 +87,46 @@ static uint64_t* g_ls_rows;
 static size_t g_ls_n, g_ls_cap;
 void dv_sendwatch_dump(void);
 
+/* ACK frames that acknowledged new packets, per connection, as the congestion controller hears them (core/src/net/quic/probe.c counts ours the same way) */
+static picoquic_congestion_algorithm_t const* g_cc_inner;
+static picoquic_congestion_algorithm_t g_cc_counting;
+static struct {
+    picoquic_cnx_t* cnx;
+    uint64_t acks;
+} g_acks[256];
+
+static uint64_t* acks_of(picoquic_cnx_t* cnx, int create)
+{
+    int i;
+    for (i = 0; i < 256; i++) {
+        if (g_acks[i].cnx == cnx) return &g_acks[i].acks;
+    }
+    if (!create) return NULL;
+    for (i = 0; i < 256; i++) {
+        if (g_acks[i].cnx == NULL) {
+            g_acks[i].cnx = cnx;
+            return &g_acks[i].acks;
+        }
+    }
+    return NULL;
+}
+
+static void counting_notify(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_congestion_notification_t notification, picoquic_per_ack_state_t* ack_state,
+    uint64_t current_time)
+{
+    if (notification == picoquic_congestion_notification_acknowledgement && ack_state != NULL) {
+        uint64_t* acks = acks_of(cnx, 1);
+        if (acks != NULL) (*acks)++;
+    }
+    g_cc_inner->alg_notify(cnx, path_x, notification, ack_state, current_time);
+}
+
+static uint64_t acks_heard(picoquic_cnx_t* cnx)
+{
+    uint64_t* acks = cnx == NULL ? NULL : acks_of(cnx, 0);
+    return acks == NULL ? 0 : *acks;
+}
+
 static void link_row(uint64_t t, int k, picoquic_cnx_t* cnx, const picoquic_path_quality_t* q)
 {
     uint64_t state = 0, bw = 0;
@@ -178,7 +218,7 @@ static void finalize_sender(rt_ctx_t* c, int completed)
            "\"goodput_mbit_s\":%.2f,\"sender_cpu_ns\":%llu,\"receiver_cpu_ns\":%llu,\"events_baseline\":%zu,"
            "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\","
            "\"packets\":%llu,\"lost\":%llu,\"timer_losses\":%llu,\"spurious\":%llu,\"trains\":%llu,\"trains_short\":%llu,\"trains_cwin\":%llu,"
-           "\"trains_pacing\":%llu,\"trains_other\":%llu,\"cnx_packets\":%llu}\n",
+           "\"trains_pacing\":%llu,\"trains_other\":%llu,\"cnx_packets\":%llu,\"acks\":%llu}\n",
            c->peer, (unsigned long long)c->p_first_ns, (unsigned long long)c->p_now_ns, completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
            (unsigned long long)(cpu_ns() - c->cpu0_ns), (unsigned long long)c->p_cpu_ns, nb, nl,
            (c->closed && !completed) ? 1 : 0, (unsigned long long)c->local_err, (unsigned long long)c->remote_err,
@@ -186,7 +226,8 @@ static void finalize_sender(rt_ctx_t* c, int completed)
            (unsigned long long)q.sent, (unsigned long long)q.lost, (unsigned long long)q.timer_losses, (unsigned long long)q.spurious_losses,
            (unsigned long long)(c->cnx ? c->cnx->nb_trains_sent : 0), (unsigned long long)(c->cnx ? c->cnx->nb_trains_short : 0),
            (unsigned long long)(c->cnx ? c->cnx->nb_trains_blocked_cwin : 0), (unsigned long long)(c->cnx ? c->cnx->nb_trains_blocked_pacing : 0),
-           (unsigned long long)(c->cnx ? c->cnx->nb_trains_blocked_others : 0), (unsigned long long)(c->cnx ? c->cnx->nb_packets_sent : 0));
+           (unsigned long long)(c->cnx ? c->cnx->nb_trains_blocked_others : 0), (unsigned long long)(c->cnx ? c->cnx->nb_packets_sent : 0),
+           (unsigned long long)acks_heard(c->cnx));
     fflush(stdout);
     c->printed_us = picoquic_current_time();
 }
@@ -506,9 +547,10 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
             }
         }
         printf("RECEIVER {\"lib\":\"picoquic\",\"conn\":%d,\"bulk_bytes\":%llu,\"done\":%s,\"rx_first_ns\":%llu,\"rx_last_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu,"
-               "\"packets_sent\":%llu}\n",
+               "\"packets_sent\":%llu,\"ack_gap\":%llu,\"ack_delay_us\":%llu,\"ack_frequency\":%d}\n",
                c->peer, (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->rx_first_ns, (unsigned long long)c->rx_last_ns, c->n,
-               (unsigned long long)c->local_err, (unsigned long long)c->remote_err, (unsigned long long)q.sent);
+               (unsigned long long)c->local_err, (unsigned long long)c->remote_err, (unsigned long long)q.sent, (unsigned long long)cnx->ack_gap_remote,
+               (unsigned long long)cnx->ack_delay_remote, cnx->is_ack_frequency_negotiated ? 1 : 0);
         fflush(stdout);
         dv_sendwatch_dump();
     }
@@ -693,7 +735,10 @@ int main(int argc, char** argv)
         name[len] = 0;
         alg = picoquic_get_congestion_algorithm(name);
         if (alg == NULL) return 11;
-        picoquic_set_default_congestion_algorithm_ex(quic, alg, cc + len + 1);
+        g_cc_inner = alg;
+        memcpy(&g_cc_counting, alg, sizeof(g_cc_counting));
+        g_cc_counting.alg_notify = counting_notify;
+        picoquic_set_default_congestion_algorithm_ex(quic, &g_cc_counting, cc + len + 1);
     } else if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) {
         return 11;
     }

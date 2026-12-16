@@ -79,6 +79,11 @@ bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> p
 bool QuicStackTesting::break_connection(QuicStack& stack, LinkId link) { return stack.impl_->break_connection(link); }
 bool QuicStackTesting::send_stale_resume(QuicStack& stack, LinkId link) { return stack.impl_->send_stale_resume(link); }
 std::optional<QuicProbe> QuicStackTesting::probe(QuicStack& stack, LinkId link) { return stack.impl_->take_probe(link); }
+int QuicStackTesting::wait_fd(QuicStack& stack) { return stack.impl_->epoll_fd; }
+std::int64_t QuicStackTesting::next_wait_us(QuicStack& stack, std::int64_t max_wait_us) {
+    QuicStack::Impl::Lock lock(stack.impl_->mutex);
+    return stack.impl_->next_timer_delay(picoquic_current_time(), max_wait_us);
+}
 
 std::optional<QuicProbe> QuicStack::Impl::take_probe(LinkId id) {
     Lock lock(mutex);

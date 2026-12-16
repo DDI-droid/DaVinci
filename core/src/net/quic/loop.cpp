@@ -249,6 +249,12 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
             delay = std::min<std::int64_t>(delay, link.dial_at_us > now_us ? static_cast<std::int64_t>(link.dial_at_us - now_us) : 0);
     }
     if (net_change_at_us != 0) delay = std::min<std::int64_t>(delay, net_change_at_us > now_us ? static_cast<std::int64_t>(net_change_at_us - now_us) : 0);
+    if (config.progress_paced)
+        for (const auto& entry : links)
+            if (!entry.second->progress_out.empty() && entry.second->cnx != nullptr && !entry.second->closing && entry.second->control_stream != kNoStream) {
+                const std::uint64_t due = progress_due_us(*entry.second);
+                delay = std::min<std::int64_t>(delay, due > now_us ? static_cast<std::int64_t>(due - now_us) : 0);
+            }
     if (!path_sockets.empty()) delay = std::min<std::int64_t>(delay, 1000000);
     if (!retired.empty()) delay = std::min<std::int64_t>(delay, 20000);
     return std::max<std::int64_t>(delay, 0);

@@ -1,5 +1,8 @@
+#include <sys/epoll.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -175,6 +178,7 @@ QuicConfig make_config(const Args& args) {
     config.max_train_packets = static_cast<std::uint32_t>(args.number("max-train", 32));
     config.send_pass_packets = static_cast<std::uint32_t>(args.number("send-pass", 0));
     config.send_pass_one_time = args.get("send-time", "train") == "pass";
+    config.progress_paced = args.get("progress", "each") == "paced";
     config.mtu_max = static_cast<std::uint32_t>(args.number("mtu-max", 1500));
     config.pmtud_policy = static_cast<int>(args.number("pmtud", -1));
     config.padding_multiple = static_cast<std::uint32_t>(args.number("padding-multiple", 0));
@@ -463,14 +467,52 @@ void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
                 (unsigned long long)stats->in_flight_over_cap_peak_bytes, (unsigned long long)stats->cap_base_rtt_us, stats->path_history.c_str());
 }
 
+// Sleeps until any of many stacks has a packet, a wake or a due timer, for a thread that runs all their loops.
+class StacksWaiter {
+public:
+    StacksWaiter() : epoll_fd(::epoll_create1(EPOLL_CLOEXEC)), timer_fd(::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC)) { add(timer_fd); }
+    ~StacksWaiter() {
+        ::close(timer_fd);
+        ::close(epoll_fd);
+    }
+    StacksWaiter(const StacksWaiter&) = delete;
+    StacksWaiter& operator=(const StacksWaiter&) = delete;
+
+    void add(int fd) {
+        epoll_event event{};
+        event.events = EPOLLIN;
+        event.data.fd = fd;
+        ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event);
+    }
+
+    void wait(std::int64_t delay_us) {
+        itimerspec timer{};
+        timer.it_value.tv_sec = delay_us / 1000000;
+        timer.it_value.tv_nsec = (delay_us % 1000000) * 1000;
+        ::timerfd_settime(timer_fd, 0, &timer, nullptr);
+        epoll_event ready[64];
+        ::epoll_wait(epoll_fd, ready, 64, -1);
+        std::uint64_t expirations = 0;
+        const ssize_t ignored = ::read(timer_fd, &expirations, sizeof(expirations));
+        (void)ignored;
+    }
+
+private:
+    int epoll_fd;
+    int timer_fd;
+};
+
 // Settings audit only: one receiver process with a stack per listening port, each link measured as run_server measures its one.
 // A stack holds one link per peer identity, so the hub sender's links to one process need a stack each.
 int run_receivers(const Args& args, const QuicConfig& config) {
     std::vector<std::unique_ptr<QuicStack>> stacks;
     std::vector<std::unique_ptr<Endpoint>> endpoints;
+    const bool one_thread = args.get("rx-thread", "own") == "one"; // Settings audit only: this thread runs every stack's loop, one thread for all peers as plain picoquic's receiver.
+    StacksWaiter waiter;
     for (const std::string& address : config.listen) {
         QuicConfig one = config;
         one.listen = {address};
+        one.own_thread = !one_thread;
         stacks.push_back(std::make_unique<QuicStack>(std::move(one)));
         if (!stacks.back()->error().empty()) {
             std::fprintf(stderr, "server cannot start on %s: %s\n", address.c_str(), stacks.back()->error().c_str());
@@ -483,15 +525,28 @@ int run_receivers(const Args& args, const QuicConfig& config) {
     const double run_s = args.number("run-s", 600);
     std::fprintf(stderr, "listening on %zu ports\n", stacks.size());
     std::fflush(stderr);
+    if (one_thread)
+        for (auto& stack : stacks) waiter.add(QuicStackTesting::wait_fd(*stack));
     while (!g_stop.load() && double(now_ns() - wall_start) / 1e9 < run_s) {
         bool progressed = false;
+        if (one_thread)
+            for (auto& stack : stacks) stack->step(std::chrono::microseconds(0));
         for (auto& endpoint : endpoints) {
             endpoint->progressed = false;
             endpoint->pump();
             progressed = progressed || endpoint->progressed;
         }
-        if (!progressed) sleep_us(200);
+        if (progressed) continue;
+        if (!one_thread) {
+            sleep_us(200);
+            continue;
+        }
+        std::int64_t delay = 100000;
+        for (auto& stack : stacks) delay = std::min(delay, QuicStackTesting::next_wait_us(*stack, delay));
+        if (delay > 0) waiter.wait(delay);
     }
+    if (one_thread)
+        for (auto& stack : stacks) stack->step(std::chrono::microseconds(3000)); // publishes the counters the report reads
     const double cpu = cpu_seconds() - cpu_start;
     std::uint64_t rate_bytes_all = 0;
     double cpu_first = 0;
@@ -515,16 +570,20 @@ int run_receivers(const Args& args, const QuicConfig& config) {
         const std::uint64_t loaded_until = e.loaded_sent_ns.empty() ? 0 : *std::max_element(e.loaded_sent_ns.begin(), e.loaded_sent_ns.end());
         const std::uint64_t window_end = e.bulk_done_ns > e.bulk_first_ns ? bulk_end_ns : std::min(bulk_end_ns, std::max(loaded_until, e.bulk_first_ns));
         const std::uint64_t steady_from = e.bulk_first_ns + (window_end - e.bulk_first_ns) * 3 / 10;
+        const auto probe = e.link ? QuicStackTesting::probe(*stacks[k], e.link) : std::nullopt;
         std::vector<std::uint32_t> steady;
         for (std::size_t i = 0; i < e.loaded_us.size() && window_end > e.bulk_first_ns; ++i)
             if (e.loaded_sent_ns[i] <= window_end && e.loaded_sent_ns[i] >= steady_from) steady.push_back(e.loaded_us[i]);
         std::printf("{\"role\":\"server\",\"link_id\":%llu,\"links_in_process\":%zu,\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,"
                     "\"process_bulk_cpu_us_per_kib\":%.2f,\"stack_cpu_us_per_kib\":%.2f,\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,"
-                    "\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,\"bulk_first_ns\":%llu,\"bulk_done_ns\":%llu,\"bulk_last_ns\":%llu,\"ups\":%d,\"downs\":%d,\"ect_received\":%llu,\"ce_received\":%llu,\"link\":{\"packets_sent\":%llu}}\n",
+                    "\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,\"bulk_first_ns\":%llu,\"bulk_done_ns\":%llu,\"bulk_last_ns\":%llu,\"ups\":%d,\"downs\":%d,\"ect_received\":%llu,\"ce_received\":%llu,\"link\":{\"packets_sent\":%llu},"
+                    "\"ack_gap\":%llu,\"ack_delay_us\":%llu,\"ack_frequency\":%d,\"control_writes\":%llu}\n",
                     (unsigned long long)e.link, endpoints.size(), (unsigned long long)e.bulk_bytes, bulk_s, bulk_s > 0 ? double(rate_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
                     process_bulk_cpu, stack_cpu, e.baseline_us.size(), quantile(e.baseline_us, 0.5), quantile(e.baseline_us, 0.99), steady.size(), quantile(steady, 0.5),
                     quantile(steady, 0.99), (unsigned long long)e.bulk_first_ns, (unsigned long long)e.bulk_done_ns, (unsigned long long)e.bulk_last_ns, e.ups, e.downs, (unsigned long long)totals.ect_received,
-                    (unsigned long long)totals.ce_received, (unsigned long long)(link_stats ? link_stats->packets_sent : 0));
+                    (unsigned long long)totals.ce_received, (unsigned long long)(link_stats ? link_stats->packets_sent : 0),
+                    (unsigned long long)(probe ? probe->ack_gap : 0), (unsigned long long)(probe ? probe->ack_delay_us : 0), probe && probe->ack_frequency ? 1 : 0,
+                    (unsigned long long)(probe ? probe->control_writes : 0));
     }
     std::fflush(stdout);
     return 0;
@@ -613,6 +672,9 @@ int run_server(const Args& args) {
     series.print_last();
     series.write();
     std::printf("\"ect_received\":%llu,\"ce_received\":%llu,", (unsigned long long)server_totals.ect_received, (unsigned long long)server_totals.ce_received);
+    const auto probe = endpoint.link ? QuicStackTesting::probe(stack, endpoint.link) : std::nullopt;
+    std::printf("\"ack_gap\":%llu,\"ack_delay_us\":%llu,\"ack_frequency\":%d,\"control_writes\":%llu,", (unsigned long long)(probe ? probe->ack_gap : 0),
+                (unsigned long long)(probe ? probe->ack_delay_us : 0), probe && probe->ack_frequency ? 1 : 0, (unsigned long long)(probe ? probe->control_writes : 0));
     print_stats("link", stats);
     std::printf("}\n");
     return 0;

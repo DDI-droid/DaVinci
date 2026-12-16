@@ -502,7 +502,13 @@ void QuicStack::Impl::track_handed_up(Link& link, const RecordFragment& fragment
     link.progress_out.push_back(entry);
 }
 
+std::uint64_t QuicStack::Impl::progress_due_us(const Link& link) const {
+    return link.progress_sent_us + std::min<std::uint64_t>(link.stats.rtt_us / 4, 10000);
+}
+
 void QuicStack::Impl::send_control(Link& link) {
+    if (config.progress_paced && link.injected_control.empty() && !(link.resume_to_send && link.peer_epoch != 0) && picoquic_current_time() < progress_due_us(link))
+        return;
     std::vector<std::byte> out;
     out.swap(link.injected_control);
     if (link.resume_to_send && link.peer_epoch != 0) {
@@ -523,7 +529,10 @@ void QuicStack::Impl::send_control(Link& link) {
         wire::append_progress(out, std::span<const wire::ProgressEntry>(link.progress_out.data() + offset, count));
     }
     link.progress_out.clear();
-    if (!out.empty()) picoquic_add_to_stream(link.cnx, link.control_stream, reinterpret_cast<const std::uint8_t*>(out.data()), out.size(), 0);
+    if (out.empty()) return;
+    picoquic_add_to_stream(link.cnx, link.control_stream, reinterpret_cast<const std::uint8_t*>(out.data()), out.size(), 0);
+    link.progress_sent_us = picoquic_current_time();
+    ++link.probe.control_writes;
 }
 
 void QuicStack::Impl::note_credit(Link& link, RxStream& stream) {

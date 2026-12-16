@@ -1,0 +1,52 @@
+name: quic-settings-9
+
+# The N1 settings audit, ninth wave (our receivers at many peers: one receiver thread for all peers as plain picoquic's, progress paced to picoquic's ACK delay, backlog every 5 ms); its own concurrency group.
+on:
+  push:
+    branches: [pi/N1-settings]
+    paths: ['.github/workflows/quic-settings-9.yml', 'bench/quic/settings9.py', 'bench/quic/backlog_nl.py']
+  workflow_dispatch: {}
+
+concurrency:
+  group: quic-settings-9-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        group: [w9_fifo32, w9_fifo16, w9_fqe32, w9_fqe16, w9_lanmax, w9_net50]
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Machine
+        run: uname -a && lscpu && free -g && head -4 /proc/schedstat
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
+      - name: Five rotating rounds
+        shell: bash
+        run: |
+          set -o pipefail
+          B="$PWD/build/bench"
+          python3 bench/quic/settings9.py --group ${{ matrix.group }} --repeats 5 --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings9-${{ matrix.group }}-${{ matrix.arch }}
+          path: |
+            bench-out/
+            bench-out.txt
+            !bench-out/*.key
+            !bench-out/*_r[1-4].*.csv

@@ -76,6 +76,7 @@ struct QuicConfig {
     std::uint32_t reconnect_max_ms = 5000;
     std::uint32_t max_train_packets = 32;
     std::uint32_t send_pass_packets = 0; // Settings audit only: a send pass ends after this many packets, so what arrived is read between passes as plain picoquic's loop does; zero keeps the time slice.
+    bool progress_paced = false; // Settings audit only: progress waits min(rtt/4, 10 ms) after the last, the delay picoquic asks of a peer's ACKs (frames.c compute_ack_delay_max).
     bool send_pass_one_time = false; // Settings audit only: a send pass gives picoquic one time for all its sends, as plain picoquic's loop does, so pacing refills only between passes.
     bool gso = true;
     bool gro = true;

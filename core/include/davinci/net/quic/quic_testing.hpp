@@ -45,6 +45,7 @@ struct QuicProbe {
     std::uint64_t rx_granted = 0;
     std::uint64_t rx_window = 0;
     bool rx_sharing = false;
+    std::uint64_t control_writes = 0; // Writes on the control stream (progress, resume), each an ACK-eliciting packet.
     std::uint64_t grants = 0; // Credit raises on channel streams, and the window doublings by their two rules.
     std::uint64_t doublings_held = 0;
     std::uint64_t doublings_quick = 0;
@@ -58,6 +59,9 @@ struct QuicStackTesting {
     static bool send_stale_resume(QuicStack& stack, LinkId link);
     // The link's probe as of now; reading starts the headroom minimum over.
     static std::optional<QuicProbe> probe(QuicStack& stack, LinkId link);
+    // For a bench that runs many stacks' loops on one thread: the descriptor each loop waits on, and how long it may wait now.
+    static int wait_fd(QuicStack& stack);
+    static std::int64_t next_wait_us(QuicStack& stack, std::int64_t max_wait_us);
 };
 
 } // namespace dv::net

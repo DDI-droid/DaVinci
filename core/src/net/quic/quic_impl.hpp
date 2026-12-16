@@ -239,6 +239,7 @@ struct QuicStack::Impl {
         std::vector<RxSlot> rx_slots;
         RxSlot rx_events;
         std::vector<wire::ProgressEntry> progress_out;
+        std::uint64_t progress_sent_us = 0;
         DatagramGuard guard;
         std::vector<std::uint64_t> credit_changed; // Streams whose consumption or credit state changed since the last credit pass.
         std::vector<std::uint64_t> credit_scratch;
@@ -395,6 +396,7 @@ struct QuicStack::Impl {
     void reset_receive_state(Link& link);
     void track_handed_up(Link& link, const RecordFragment& fragment, std::size_t bytes);
     void send_control(Link& link);
+    std::uint64_t progress_due_us(const Link& link) const;
     void grant_credit(Link& link);
     void note_credit(Link& link, RxStream& stream);
     void unaccount(Link& link, RxStream& stream);
