@@ -1045,11 +1045,12 @@ static int alloc_channels(void)
 
 int main(int argc, char** argv)
 {
-    const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "bbr";
+    const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "bbr", *cc_options = NULL;
     int port = 4455, i, sockbuf = 8388608, ret;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20, t = picoquic_current_time();
     double x_period_ms = 10;
     long long rx_min_ack_delay = -1;
+    int train = 0;
     uint32_t size = 64, x_size = 4096, y_size = 65536;
     picoquic_quic_t* quic;
     const picoquic_tp_t* d;
@@ -1095,6 +1096,8 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--rx-min-ack-delay") == 0) rx_min_ack_delay = strtoll(v, NULL, 10);
         else if (strcmp(a, "--rx-ack-gap") == 0) G.rx_ack_gap = strtoull(v, NULL, 10);
         else if (strcmp(a, "--series-prefix") == 0) G.series_prefix = v;
+        else if (strcmp(a, "--train") == 0) train = atoi(v);
+        else if (strcmp(a, "--cc-options") == 0) cc_options = v;
         else return 2;
     }
     if (size < REC_HDR || x_size < REC_HDR || y_size < REC_HDR) return 3;
@@ -1113,8 +1116,9 @@ int main(int argc, char** argv)
     if (quic == NULL) return 10;
     picoquic_register_all_congestion_control_algorithms();
     if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) return 11;
-    picoquic_set_default_congestion_algorithm(quic, counting_algorithm(picoquic_get_congestion_algorithm(cc)));
+    picoquic_set_default_congestion_algorithm_ex(quic, counting_algorithm(picoquic_get_congestion_algorithm(cc)), cc_options);
     picoquic_set_default_priority(quic, G.rr ? PRIORITY_RR : PRIORITY_FIFO);
+    picoquic_set_packet_train_mode(quic, train);
     if (G.is_client) picoquic_set_null_verifier(quic);
     d = picoquic_get_default_tp(quic);
     if (d != NULL) {

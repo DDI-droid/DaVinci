@@ -31,9 +31,8 @@ jobs:
         run: |
           set -o pipefail
           B="$PWD/build/bench"
-          python3 bench/quic/queue.py --set ours --path shaped50_rtt50 --repeats 1 --bulk-mib 32 --second-mib 8 --rows bbr_probe,bbr_open --binary "$B/quic_bench" --output smoke-out --arch x64 | tee smoke.txt
-          python3 bench/quic/queue.py --set plain --path shaped50_rtt50 --repeats 1 --bulk-s 5 --rows A,A_fixed_ack2 --d1 "$B/d1_streams" --output smoke-out --arch x64 | tee -a smoke.txt
-          python3 bench/quic/queue.py --set fast --path fast500_rtt50 --repeats 1 --bulk-mib 256 --rows bbr_probe,picoquic_raw_bbr --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee -a smoke.txt
+          python3 bench/quic/queue.py --set ours --path shaped50_rtt50 --repeats 1 --bulk-mib 32 --second-mib 8 --rows bbr_notrain,bbr_norapid --binary "$B/quic_bench" --output smoke-out --arch x64 | tee smoke.txt
+          python3 bench/quic/queue.py --set plain --path shaped50_rtt50 --repeats 1 --bulk-s 5 --rows A_train,A_norapid --d1 "$B/d1_streams" --output smoke-out --arch x64 | tee -a smoke.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -50,12 +49,12 @@ jobs:
       matrix:
         arch: [x64, arm64]
         job:
-          - {set: ours, path: shaped50_rtt150, args: "--bulk-mib 256 --second-mib 32"}
-          - {set: ours, path: shaped50_rtt50, args: "--bulk-mib 256 --second-mib 32"}
-          - {set: plain, path: shaped50_rtt150, args: "--bulk-s 20 --fixed-window 1048576"}
-          - {set: plain, path: shaped50_rtt50, args: "--bulk-s 20 --fixed-window 1048576"}
-          - {set: fast, path: fast200_rtt150, args: "--bulk-mib 1024 --second-mib 0 --cap-s 90"}
-          - {set: fast, path: fast500_rtt50, args: "--bulk-mib 1024 --second-mib 0 --cap-s 90"}
+          - {set: ours, path: shaped50_rtt150, args: "--bulk-mib 256 --second-mib 32 --rows bbr_probe,bbr_notrain,bbr_norapid"}
+          - {set: ours, path: shaped50_rtt50, args: "--bulk-mib 256 --second-mib 32 --rows bbr_probe,bbr_notrain,bbr_norapid"}
+          - {set: plain, path: shaped50_rtt150, args: "--bulk-s 20 --rows A,A_train,A_norapid"}
+          - {set: plain, path: shaped50_rtt50, args: "--bulk-s 20 --rows A,A_train,A_norapid"}
+          - {set: fast, path: fast200_rtt150, args: "--bulk-mib 1024 --second-mib 0 --cap-s 90 --rows bbr_probe,bbr_notrain,bbr_norapid"}
+          - {set: fast, path: fast500_rtt50, args: "--bulk-mib 1024 --second-mib 0 --cap-s 90 --rows bbr_probe,bbr_norapid"}
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 120
     steps:

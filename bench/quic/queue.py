@@ -21,8 +21,11 @@ OURS = {
     "bbr": ["--cc", "bbr", "--cap", "off"],
     "bbr_probe": ["--cc", "bbr", "--cap", "off", "--probe", "on"],
     "bbr_open": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--first-window-mib", str(FIRST_WINDOW_MIB)],
+    # H3: picoquic paces packet by packet, as the plain harnesses do; or BBR without its quick probes after startup.
+    "bbr_notrain": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--train", "off"],
+    "bbr_norapid": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--cc-options", "R"],
 }
-FAST = ("bbr_probe", "bbr_open")
+FAST = ("bbr_probe", "bbr_open", "bbr_notrain", "bbr_norapid")
 REFERENCE = "picoquic_raw_bbr"
 # E3: the D1 harness's mode A on the loss scenario's clean path, the receiver changed one way at a time.
 PLAIN = {
@@ -32,6 +35,9 @@ PLAIN = {
     "A_fixed_noackfreq": ["fixed", "--rx-min-ack-delay", "0"],
     "A_ack2": ["--rx-ack-gap", "2"],
     "A_fixed_ack2": ["fixed", "--rx-ack-gap", "2"],
+    # H3: packet trains as our stack paces, or BBR without its quick probes after startup.
+    "A_train": ["--train", "1"],
+    "A_norapid": ["--cc-options", "R"],
 }
 HELD = ("credit_us", "connection_credit_us", "cwin_us", "open_us", "idle_us")
 

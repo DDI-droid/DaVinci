@@ -181,6 +181,8 @@ QuicConfig make_config(const Args& args) {
     config.gso = args.get("gso", "on") != "off";
     config.gro = args.get("gro", "on") != "off";
     config.probe = args.get("probe", "off") == "on";
+    config.packet_train_mode = args.get("train", "on") != "off";
+    config.congestion_options = args.get("cc-options", "");
     config.first_window_bytes = static_cast<std::size_t>(args.number("first-window-mib", 0) * double(kMiB));
     if (args.values.count("listen")) config.listen = {args.get("listen")};
     return config;

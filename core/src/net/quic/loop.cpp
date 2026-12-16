@@ -169,9 +169,12 @@ void QuicStack::Impl::start() {
         failure = std::string("picoquic has no congestion control named ") + algorithm;
         return;
     }
-    if (config.probe) picoquic_set_default_congestion_algorithm(quic, dv_probe_wrap(picoquic_get_congestion_algorithm(algorithm)));
+    const char* options = config.congestion_options.empty() ? nullptr : config.congestion_options.c_str();
+    picoquic_congestion_algorithm_t const* chosen = picoquic_get_congestion_algorithm(algorithm);
+    if (config.probe) chosen = dv_probe_wrap(chosen);
+    if (config.probe || options != nullptr) picoquic_set_default_congestion_algorithm_ex(quic, chosen, options);
     picoquic_set_cookie_mode(quic, 2);
-    picoquic_set_packet_train_mode(quic, 1);
+    picoquic_set_packet_train_mode(quic, config.packet_train_mode ? 1 : 0);
     picoquic_set_default_idle_timeout(quic, config.idle_timeout_ms);
     picoquic_set_default_handshake_timeout(quic, std::uint64_t(config.handshake_timeout_ms) * 1000);
     picoquic_set_max_data_control(quic, config.connection_window_bytes);
