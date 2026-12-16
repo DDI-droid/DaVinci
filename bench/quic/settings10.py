@@ -23,10 +23,11 @@ bench.PROFILES[F64K] = dict(bench.PROFILES["fast500_rtt50_fqce_s"], aqm=["fq_cod
 
 
 def buckets(peers: int) -> dict:
-    """The fair receiver layout, paced progress and plain picoquic, on fq_codel+ECN with 1024 flow buckets and with 65536.
+    """The fair receiver layout, paced progress and plain picoquic, on fq_codel+ECN with 1024 flow buckets and with 65536; and ours without ECN, so CoDel drops.
     Plain picoquic's receiver serves every peer on one port, so all its links are one 5-tuple and one bucket; raw_pp gives it a port (and process) per peer, as ours has."""
     base = D3 + ECN
-    return {"one": ours(peers, base, rx=ONE), "one_paced": ours(peers, base, rx=ONE + PACED), "raw": raw(peers), "raw_pp": raw(peers, procs=peers),
+    return {"one": ours(peers, base, rx=ONE), "one_paced": ours(peers, base, rx=ONE + PACED), "one_paced_noecn": ours(peers, D3, rx=ONE + PACED),
+            "raw": raw(peers), "raw_pp": raw(peers, procs=peers),
             "one_f64k": ours(peers, base, rx=ONE, path=F64K), "one_paced_f64k": ours(peers, base, rx=ONE + PACED, path=F64K), "raw_pp_f64k": raw(peers, procs=peers, path=F64K)}
 
 
