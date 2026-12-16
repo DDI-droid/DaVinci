@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import statistics
 import subprocess
 import sys
 
@@ -85,6 +86,17 @@ class QdiscSampler(w9.FastSampler):
         return out
 
 
+def events(rows: list[dict]) -> dict:
+    """Wave 9's event figures, plus the absolute one-way delays behind them (the added p99 subtracts each stack's own baseline p99)."""
+    out = w9.events(rows)
+    if rows:
+        out["ev_base_p50_ms"] = round(statistics.median(row["baseline_p50_us"] for row in rows) / 1000, 2)
+        out["ev_base_p99_ms"] = round(max(row["baseline_p99_us"] for row in rows) / 1000, 2)
+        out["ev_steady_p50_ms"] = round(statistics.median(row["steady_p50_us"] for row in rows) / 1000, 2)
+        out["ev_steady_p99_ms"] = round(max(row["steady_p99_us"] for row in rows) / 1000, 2)
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--output", required=True)
@@ -94,7 +106,7 @@ def main() -> int:
     w8.GROUPS.clear()
     w8.GROUPS.update(GROUPS)
     w5.Sampler = QdiscSampler
-    w5.events = w9.events
+    w5.events = events
     w8.finish = w9.finish
     return w8.main()
 
