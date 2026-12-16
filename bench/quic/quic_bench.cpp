@@ -829,15 +829,38 @@ int run_client(const Args& args) {
         }
         bool done = false;
         std::uint64_t next_look = now_ns();
+        const std::string inflight_path = args.get("inflight-series");
+        std::vector<std::array<std::uint64_t, 4>> inflight; // when, summed bytes in flight, summed windows, links still sending
         while (!done && double(now_ns() - started) / 1e9 < cap_s) {
             events_on_every_link(1);
             if (now_ns() < next_look) continue;
             next_look += kLookEveryNs;
             done = true;
-            for (int i = 0; i < peers && done; ++i) done = stack.link_stats(kLink + LinkId(i))->held_data_records == 0;
+            std::array<std::uint64_t, 4> sample{now_ns(), 0, 0, 0};
+            for (int i = 0; i < peers; ++i) {
+                const auto link_stats = stack.link_stats(kLink + LinkId(i));
+                if (link_stats->held_data_records != 0) {
+                    done = false;
+                    ++sample[3];
+                }
+                if (inflight_path.empty()) {
+                    if (!done) break;
+                    continue;
+                }
+                sample[1] += link_stats->in_flight_bytes;
+                sample[2] += link_stats->cwin_bytes;
+            }
+            if (!inflight_path.empty()) inflight.push_back(sample);
         }
         const double seconds = double(now_ns() - started) / 1e9;
         const std::uint64_t stack_cpu = stack.totals().loop_cpu_ns - cpu_before;
+        if (!inflight_path.empty()) {
+            if (std::FILE* file = std::fopen(inflight_path.c_str(), "w")) {
+                for (const auto& row : inflight)
+                    std::fprintf(file, "%llu,%llu,%llu,%llu\n", (unsigned long long)row[0], (unsigned long long)row[1], (unsigned long long)row[2], (unsigned long long)row[3]);
+                std::fclose(file);
+            }
+        }
         const std::uint64_t settle = now_ns();
         while (double(now_ns() - settle) / 1e9 < 1.0) events_on_every_link(2);
         std::uint64_t most_ahead = 0;

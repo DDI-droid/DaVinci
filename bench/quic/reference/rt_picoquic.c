@@ -74,6 +74,12 @@ static uint8_t g_pattern[65536];
 #define MAX_CONNS 256
 static rt_ctx_t* g_conns[MAX_CONNS];
 static int g_nconns, g_multi, g_expect = 1;
+/* Settings audit, seventh wave: the sender's summed bytes in flight and congestion windows every 10 ms. */
+#define INFLIGHT_MAX 40000
+static const char* g_inflight_path;
+static uint64_t g_if_t[INFLIGHT_MAX], g_if_b[INFLIGHT_MAX], g_if_c[INFLIGHT_MAX], g_if_next_ns;
+static uint32_t g_if_a[INFLIGHT_MAX];
+static size_t g_if_n;
 
 static uint64_t now_ns(void)
 {
@@ -113,8 +119,11 @@ static void finalize_sender(rt_ctx_t* c, int completed)
 {
     size_t i, nb = 0, nl = 0;
     double secs, mbit;
+    picoquic_path_quality_t q;
     if (c->printed) return;
     c->printed = 1;
+    memset(&q, 0, sizeof(q));
+    if (c->cnx != NULL) picoquic_get_default_path_quality(c->cnx, &q);
     secs = (c->p_first_ns && c->p_now_ns > c->p_first_ns) ? (double)(c->p_now_ns - c->p_first_ns) / 1e9 : 0.0;
     mbit = secs > 0 ? (double)c->p_bytes * 8.0 / secs / 1e6 : 0.0;
     for (i = 0; i < c->n; i++) {
@@ -139,11 +148,13 @@ static void finalize_sender(rt_ctx_t* c, int completed)
     }
     printf("RESULT {\"lib\":\"picoquic\",\"duty\":\"sender\",\"peer\":%d,\"bulk_first_ns\":%llu,\"bulk_end_ns\":%llu,\"completed\":%s,\"bulk_bytes\":%llu,\"bulk_s\":%.4f,"
            "\"goodput_mbit_s\":%.2f,\"sender_cpu_ns\":%llu,\"receiver_cpu_ns\":%llu,\"events_baseline\":%zu,"
-           "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\"}\n",
+           "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\","
+           "\"packets\":%llu,\"lost\":%llu,\"timer_losses\":%llu,\"spurious\":%llu}\n",
            c->peer, (unsigned long long)c->p_first_ns, (unsigned long long)c->p_now_ns, completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
            (unsigned long long)(cpu_ns() - c->cpu0_ns), (unsigned long long)c->p_cpu_ns, nb, nl,
            (c->closed && !completed) ? 1 : 0, (unsigned long long)c->local_err, (unsigned long long)c->remote_err,
-           (c->closed && !completed) ? "connection closed before completion" : "");
+           (c->closed && !completed) ? "connection closed before completion" : "",
+           (unsigned long long)q.sent, (unsigned long long)q.lost, (unsigned long long)q.timer_losses, (unsigned long long)q.spurious_losses);
     fflush(stdout);
     c->printed_us = picoquic_current_time();
 }
@@ -169,8 +180,11 @@ static void echo_record(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, rt
 {
     uint8_t out[REC];
     uint32_t flags = c->rx_done ? 1u : 0u;
-    uint64_t nowv, cpu, target = c->e2_id;
+    uint64_t nowv, cpu, target = c->e2_id, t_send = get64(rec + 8), arrived = now_ns();
+    uint32_t phase;
     int bidi = (stream_id & 2) == 0;
+    memcpy(&phase, rec + 16, 4);
+    if (phase < 2 && arrived > t_send) add_sample(c, (uint8_t)phase, (uint32_t)((arrived - t_send) / 1000), t_send);
     if (bidi) {
         target = stream_id;
         if (!s->echo_tagged) {
@@ -444,9 +458,21 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
         finalize_sender(c, 0);
     } else if (!c->printed) {
         c->printed = 1;
-        printf("RECEIVER {\"lib\":\"picoquic\",\"bulk_bytes\":%llu,\"done\":%s,\"local_error\":%llu,\"remote_error\":%llu}\n",
-               (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->local_err,
-               (unsigned long long)c->remote_err);
+        if (c->samples_path != NULL) {
+            /* one-way event delays at the receiver: phase, microseconds, send time */
+            char name[1024];
+            FILE* f;
+            size_t i;
+            snprintf(name, sizeof(name), "%s.%d", c->samples_path, c->peer);
+            f = fopen(name, "w");
+            if (f != NULL) {
+                for (i = 0; i < c->n; i++) fprintf(f, "%u,%u,%llu\n", (unsigned)c->phase[i], (unsigned)c->rtt[i], (unsigned long long)c->sent[i]);
+                fclose(f);
+            }
+        }
+        printf("RECEIVER {\"lib\":\"picoquic\",\"conn\":%d,\"bulk_bytes\":%llu,\"done\":%s,\"rx_first_ns\":%llu,\"rx_last_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu}\n",
+               c->peer, (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->rx_first_ns, (unsigned long long)c->rx_last_ns, c->n,
+               (unsigned long long)c->local_err, (unsigned long long)c->remote_err);
         fflush(stdout);
     }
     c->finished = 1;
@@ -515,6 +541,25 @@ static int multi_loop_cb(picoquic_packet_loop_cb_enum mode)
 {
     int k, all_finished = g_nconns >= g_expect, all_printed = g_nconns >= g_expect;
     uint64_t last_printed = 0;
+    if (g_inflight_path != NULL && G.sender && g_if_n < INFLIGHT_MAX && now_ns() >= g_if_next_ns) {
+        uint64_t flight = 0, cwin = 0;
+        uint32_t sending = 0;
+        g_if_next_ns = now_ns() + 10000000ull;
+        for (k = 0; k < g_nconns; k++) {
+            picoquic_path_quality_t q;
+            if (g_conns[k]->cnx == NULL || g_conns[k]->finished) continue;
+            memset(&q, 0, sizeof(q));
+            picoquic_get_default_path_quality(g_conns[k]->cnx, &q);
+            flight += q.bytes_in_transit;
+            cwin += q.cwin;
+            if (g_conns[k]->state == 3 && !g_conns[k]->printed) sending++;
+        }
+        g_if_t[g_if_n] = now_ns();
+        g_if_b[g_if_n] = flight;
+        g_if_c[g_if_n] = cwin;
+        g_if_a[g_if_n] = sending;
+        g_if_n++;
+    }
     if (mode != picoquic_packet_loop_after_send) return 0;
     for (k = 0; k < g_nconns; k++) {
         if (!g_conns[k]->finished) all_finished = 0;
@@ -543,7 +588,7 @@ static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, 
 int main(int argc, char** argv)
 {
     const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "cubic";
-    int port = 4455, i, sockbuf = 0, no_gso = 0, ports = 1;
+    int port = 4455, i, sockbuf = 0, no_gso = 0, ports = 1, force_multi = 0;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
     uint32_t hz = 200;
     picoquic_quic_t* quic;
@@ -582,11 +627,13 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--peers") == 0) g_expect = atoi(v);
         else if (strcmp(a, "--ports") == 0) ports = atoi(v);
         else if (strcmp(a, "--event-hz") == 0) hz = (uint32_t)atoi(v);
+        else if (strcmp(a, "--multi") == 0) force_multi = atoi(v);
+        else if (strcmp(a, "--inflight-series") == 0) g_inflight_path = v;
         else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }
     if (g_expect < 1 || g_expect > MAX_CONNS || ports < 1 || hz < 1) return 2;
-    g_multi = g_expect > 1;
+    g_multi = g_expect > 1 || force_multi;
     G.period_us = 1000000ull / hz;
     G.rtt_min_ns = UINT64_MAX;
     G.cap_bytes = CAP_FLOOR;
@@ -669,6 +716,15 @@ int main(int argc, char** argv)
         ret = picoquic_packet_loop(quic, port, AF_INET, 0, sockbuf, no_gso, rt_loop_cb, &G);
     }
     if (G.sender && !G.printed && !g_multi) finalize_sender(&G, 0);
+    if (g_inflight_path != NULL && G.sender) {
+        FILE* f = fopen(g_inflight_path, "w");
+        size_t k;
+        if (f != NULL) {
+            for (k = 0; k < g_if_n; k++)
+                fprintf(f, "%llu,%llu,%llu,%u\n", (unsigned long long)g_if_t[k], (unsigned long long)g_if_b[k], (unsigned long long)g_if_c[k], (unsigned)g_if_a[k]);
+            fclose(f);
+        }
+    }
     (void)ret;
     fflush(stdout);
     _exit(0);
