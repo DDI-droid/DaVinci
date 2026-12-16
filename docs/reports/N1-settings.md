@@ -7,6 +7,9 @@
   - Wave 2: `9174551`.
   - Wave 3: `ade7c31`.
   - Wave 4: `58effa5`.
+  - Report: `7421279`.
+  - Wave 5: `a7fdddb` (smoke), `b6a5b49`, `fbb2600`.
+  - Wave 6: `b6a5b49`.
 - **Runs:** all green, 5 repeats per row on x64 and arm64.
 
 | Name used below | Run | Jobs |
@@ -15,8 +18,10 @@
 | **R2** | 49746541584 | 20 |
 | **R3** | 49747923583 | 10 |
 | **R4** | 49760227241 | 10 |
+| **R5** | 49769474346 | 10 |
+| **R6** | 49769312531 | 46 |
 
-The runs 49745189980, 49745427748 and 49745589245 were cancelled on purpose when rows were added.
+The runs 49745189980, 49745427748 and 49745589245 were cancelled on purpose when rows were added. Run 49769312461 (wave 5 at `b6a5b49`) was cancelled on purpose when a counter was added; R5 replaced it. The wave 5 smoke run 49767047696 (one run per case) is not used for any verdict.
 
 A job is named by its group and runner; for example "R2 w2_lanmax" is the artifact `settings2-w2_lanmax-<arch>`.
 
@@ -29,13 +34,19 @@ A job is named by its group and runner; for example "R2 w2_lanmax" is the artifa
 
 ## The answer
 
-Eight settings limit the design somewhere in the range, by the flip rule. Two of them (train mode and our in-flight cap) are trade-offs, so turning them the other way costs something measurable too. Rapid start (`R`), already decided in D3, was confirmed. Every other setting in the inventory either never binds in the range or was measured and did not limit.
+Nine settings limit the design somewhere in the range, by the flip rule. Two of them (train mode and our in-flight cap) are trade-offs, so turning them the other way costs something measurable too. Rapid start (`R`), already decided in D3, was confirmed. Every other setting in the inventory either never binds in the range or was measured and did not limit.
+
+Two later sections add to this. "Many peers: cause" (R5) finds where the 32-peer delay comes from. "Full impact of proposed changes" (R6) measures four proposed changes on every link type.
 
 **Limiting, proven by a flip** (x64 / arm64 medians):
 
-1. **Our in-flight cap being off (D3) when many peers share one bottleneck** (E2).
+1. **Our in-flight cap being off (D3) when many peers share one FIFO bottleneck** (E2).
    - **32 peers, 500 Mbit/s × 50 ms:** events wait +55 to +80 ms at the median in all four runs. With the cap on, the median falls to +19 to +22 ms: R3 56.6 → 22.4 / 79.7 → 19.6, R4 75.9 → 22.3 / 75.0 → 19.3. The worst link's p99 goes from 85–126 to 22–24 ms. Goodput does not move.
    - **32 peers on a 1 Gbit/s LAN:** bucket drops go from 3,033 / 767 to 0, the worst p99 from 271 / 135 to 15 / 12 ms, and goodput rises 3.9% / 2.2%.
+     - That gain is likely the test's receivers instead: with 2 receiver processes and no cap there were 0 drops and a worst p99 of 7.7 / 6.5 ms (R5).
+   - **Where the delay comes from (R5):** queue in the deep FIFO bucket.
+     - picoquic's BBR builds it without our stack, and our stack builds more.
+     - Behind fq_codel the median is +1.5 ms without the cap. There the cap adds queue and drops, and it stalled one link in 5 of 20 runs.
    - **The cap's own cost:**
      - one link at 50 Mbit/s × 150 ms: ev p99 +7.6 / +9.8 ms, and x64 ev p50 4.1 → 35.2 ms;
      - 8 peers: arm64 ev p50 1.8 → 12.2 ms;
@@ -44,8 +55,9 @@ Eight settings limit the design somewhere in the range, by the flip rule. Two of
    - On an unshaped LAN at 4–7 Gbit/s, goodput fell 10.6% / 15.7% (R2) and 13.0% / 9.9% (R3), with 229–653 receive drops per run.
    - Nothing moved at 1 Gbit/s or at 500 Mbit/s.
 3. **The 64 KiB cap on BBR's send quantum** on one link at 4–7 Gbit/s (C8).
-   - 256 KiB gave +11.5% / +5.9% goodput.
-   - Cost on arm64: +1.0 ms p50 and +1.8 ms p99 event delay.
+   - 256 KiB gave +11.5% / +5.9% goodput (R1), and +2.0% / +7.6% in R6.
+   - Cost: +1.3 / +1.3 ms event p50 on a 1 Gbit/s LAN (R6, moved on both), and +1.0 ms p50 and +1.8 ms p99 on arm64 in R1.
+   - No effect with 8 or 32 peers, or on any shaped link (R6).
 4. **BBR's 1 ms send quantum with 32 peers** (C8). The sender's one thread is CPU-bound there.
    - 4 ms raised unshaped-LAN goodput 19% / 62% (R3) and 18% / 55% (R4).
    - Together with the cap: events +18 ms instead of +76 at 500 Mbit/s, CPU −15% / −21%, and arm64 unshaped-LAN goodput +39%.
@@ -53,13 +65,19 @@ Eight settings limit the design somewhere in the range, by the flip rule. Two of
 5. **The path MTU reset with picoquic's default PMTUD policy `basic`** (B4, A5, B3).
    - After burst drops, packets stay at 1,252–1,330 B for the rest of the connection.
    - `required` restores 1,471 B: goodput +9.2% / +4.6% and CPU −9% / −5%.
-   - 3% random loss also resets the size (1,143–1,290 B); that case was not re-tested with `required`.
+   - At 3% random loss on a LAN, `required` raises packets from 1,181 / 1,153 to 1,274 / 1,274 B, with no goodput move (R6).
+   - R6 found no cost on any of 14 link types.
 6. **picoquic's 10 ms `max_ack_delay` inside the loss timers** (B11).
    - A lone lost event on a 0.5 ms LAN waits 11.2 / 11.9 ms at p99; with 1 ms, 2.25 / 2.23 ms.
    - On 10 ms Wi-Fi the gain is only 2.4 / 2.9 ms.
    - Cost: 128–132 spurious retransmissions per run on the LAN; goodput and CPU unchanged.
+   - R6 repeated it (11.3 → 2.35 / 11.9 → 2.22 ms) and found no other move on 14 link types.
 7. **Train mode** (A1, a known cost). It costs 3.8–4.5% goodput at 50 Mbit/s, but turning it off made event delay and CPU worse everywhere at ≤150 ms. **Keep it.**
 8. **Initial cwnd of 10 packets** (B7). Small: t90 1,510 → 1,210 ms on arm64 at 50 Mbit/s × 300 ms; x64's ranges touch, and 500 Mbit/s × 300 ms did not move.
+9. **Our stack's ECN being off** (F30). It sends Not-ECT and hands picoquic no ECN bits, so BBR's reaction to CE never fires.
+   - Behind an ECN-marking fq_codel at 500 Mbit/s × 300 ms, turning it on cut the event p99 from 297 / 291 to 67 / 67 ms and the losses from 2,995 / 2,937 to 1 / 1 (R6, moved).
+   - Nothing moved against it on any row.
+   - This setting was missing from the first inventory; the many-peer follow-up found it.
 
 **Confirmed, already decided:** without `R` (rapid start on), events wait +57 to +59 ms at 200 Mbit/s × 150 ms and +133 to +145 ms at 500 Mbit/s × 300 ms (R1).
 
@@ -85,11 +103,12 @@ Eight settings limit the design somewhere in the range, by the flip rule. Two of
 
 **1. 32 peers at 500 Mbit/s × 50 ms, events +72–75 ms: stack, picoquic or test?**
 
-- **Most of it is bottleneck queue built by picoquic's BBR, and our cap removes it.** Turning our cap on (`d3cap`, a stack setting) moved the event median from +55–80 to +19–22 ms and the bottleneck queue p99 from 82–93 to 23–30 ms, on both runners in R3 and R4, with goodput unchanged.
-  - So the delay is in-flight data above the path's BDP, sitting in the bucket.
-  - The in-flight per link is set by picoquic's BBR. With 32 flows and no loss or ECN (the 240 ms bucket never dropped), nothing else bounds their sum.
-  - The 8-peer links show only a +1.7–16 ms median, so the effect grows with the number of flows.
-- **The test's share is unattributed.** All 32 receivers run as 32 processes on 2 cores (25 µs/KiB each). The data cannot say whether their bunched ACKs inflate BBR's estimates, or whether they cause any of the +18–22 ms left with the cap on.
+- **Answered by R5; see "Many peers: cause".** It is queue in the deep FIFO bucket:
+  - picoquic's BBR builds it without our stack: plain picoquic's events wait +57–62 ms, and its bucket p99 reaches 70–79 ms;
+  - our stack builds more: +78–90 against +22–47 ms with equal receivers (moved on both runners in one job, on x64 in the other);
+  - fq_codel removes it: +81 → +1.5 ms, with goodput unchanged (moved).
+- **The test is not the cause at 500 Mbit/s × 50 ms.** Two receiver processes cut the receivers' run-queue wait 4–9× and left the delay as it was. On the 1 Gbit/s LAN, though, the receivers do cause the tail and the drops.
+- **Our cap removes it on the FIFO bucket** (R3, R4: +55–80 → +19–22 ms, bucket p99 82–93 → 23–30 ms). Behind fq_codel the cap is not needed; there it adds queue and drops, and it stalled one link in 5 of 20 runs.
 - **Not the per-link send unit:** `q4` alone moved the median only on arm64 (79.7 → 57.8 ms).
 
 **2. PMTUD `required`: does it restore the packet size, and at what cost?**
@@ -97,6 +116,7 @@ Eight settings limit the design somewhere in the range, by the flip rule. Two of
 - **Yes.** With both buffers clipped, packets went from 1,252 / 1,330 B (basic) to 1,471 / 1,471 B (required), and goodput 4,783 → 5,223 / 3,702 → 3,874 Mbit/s (R3 w3_lanmax, moved).
 - **Cost: none measured.** On 7 groups without a reset, `pmtud_req` moved no goodput, event delay or CPU on either runner. The only move was one job's bucket drops (long500 arm64, 251 → 420).
 - The drops themselves remain, so required recovers about half of the clip's loss.
+- **R6, on 14 link types:** no cost moved on both runners. At 3% loss on a LAN it raised packets from 1,181 / 1,153 to 1,274 / 1,274 B (moved), with no goodput move.
 
 **3. The socket-buffer clip on arm64.** It limits on arm64 as on x64:
 
@@ -122,6 +142,7 @@ All three moved. At 1 Gbit/s (R1 lan1g, R2 w2_lan1g) and with 8 or 32 peers at 5
 - **Measured** (R4, 3% loss so the p99 falls among lost events):
   - LAN: 11.2 / 11.9 → 2.25 / 2.23 ms with 1 ms;
   - Wi-Fi: 32.8 / 33.1 → 30.4 / 30.2 ms.
+- **R6 repeated it** on 14 link types: 11.3 → 2.35 / 11.9 → 2.22 ms on the LAN, with no other move.
 
 **6. BBR's send unit at ≥5 Gbit/s.** Limiting, as items 3 and 4 above.
 
@@ -172,7 +193,7 @@ A row that only points to another row carries that row's verdict, named.
 | A2 | `picoquic_set_default_congestion_algorithm(_by_name/_ex)`, options | BBR, "" (D3: "R") / newreno | Start-up, re-probing, queue | Rapid start's quick re-probe after start-up | loop.cpp:167–175; bbr.c:493–610 | **L, known; already removed by D3's `R`.** Without R (row `rapid`, R1): trains200 ev p50 8.7 → 65.5 / 8.8 → 67.4 and goodput 186 → 182 / 186 → 181; long500 ev p50 3.7 → 149 / 3.8 → 137 (all moved). Not moved at 50 Mbit/s (trains50, trains150, long50, trains10). Earlier run: N1-queue 49718763938. X |
 | A3 | `picoquic_set_max_data_control` | 128 MiB / 0 | Connection credit, sliding (re-granted at 3/4 used) | 128 MiB < 2–4 × BDP | loop.cpp:180; sender.c:3076–3082 | **N:** 134 MB / 18.75 MB = 7.2 × the largest BDP. **NM:** 512 MiB (`win256`, R1 long500, long500loss) moved no goodput: 443 → 444 / 447 → 446 and 385 → 395 / 397 → 393. |
 | A4 | `picoquic_set_mtu_max` | 1500 / 0 (probe to 1440) | Largest packet 1472 B; no jumbo frames (B1) | A 9000-byte LAN | loop.cpp:181; sender.c:1270–1309 | **NM for 1500 itself:** path MTU discovery reaches 1,472 B on every clean row. **Packet-size slope**, from `mtu1280` (1,252 B) in R1: lanmax goodput 7,211 → 6,439 / 4,066 → 3,672 (−10.7%, not beyond the spread / −9.7%, moved); lan1g x64 945 → 936 (moved). Jumbo frames: U (B1), likely a gain at ≥4 Gbit/s. |
-| A5 | `picoquic_set_default_pmtud_policy` | not called / basic | Whether 1472 B is re-reached after a reset (B4). Under basic, our callback streams leave `nb_bytes_queued` at 0, so a probe goes only when nothing waits | A transfer that loses its MTU | sender.c:1312–1352, 2711–2722; streams.c:412 | **L after a reset.** With clipped buffers (R3 w3_lanmax), basic leaves 1,252 / 1,330 B per packet. `required` restores 1,471 / 1,471 B and goodput 4,783 → 5,223 (+9.2%) / 3,702 → 3,874 (+4.6%), both moved. **Without a reset:** `pmtud_req` moved no goodput or event delay in R1 lan1g, lanmax, trains150, trains200, long500, long500loss or loss50. The only move was long500 arm64 bucket drops, 251 → 420. |
+| A5 | `picoquic_set_default_pmtud_policy` | not called / basic | Whether 1472 B is re-reached after a reset (B4). Under basic, our callback streams leave `nb_bytes_queued` at 0, so a probe goes only when nothing waits | A transfer that loses its MTU | sender.c:1312–1352, 2711–2722; streams.c:412 | **L after a reset.** With clipped buffers (R3 w3_lanmax), basic leaves 1,252 / 1,330 B per packet. `required` restores 1,471 / 1,471 B and goodput 4,783 → 5,223 (+9.2%) / 3,702 → 3,874 (+4.6%), both moved. **Without a reset:** `pmtud_req` moved no goodput or event delay in R1 lan1g, lanmax, trains150, trains200, long500, long500loss or loss50. The only move was long500 arm64 bucket drops, 251 → 420. **R6, against D3 on 14 link types:** no cost moved on both runners; at 3% loss on a LAN, 1,181 → 1,274 / 1,153 → 1,274 B per packet and 8% / 11% fewer packets (moved). |
 | A6 | `picoquic_set_default_padding` / `picoquic_set_padding_policy` | not called / multiple 0, minimum 39 | A short packet ends a GSO train | Short packets in a burst | quicctx.c:699; sender.c:179–199, 3845–3858 | **NM:** `pad` (R1 lan1g, lanmax) moved no goodput, delay or CPU on either runner. |
 | A7 | `picoquic_set_cwin_max` | not called / UINT64_MAX | — | — | quicctx.c:1001–1005 | **N** |
 | A8 | `picoquic_set_priority_limit_for_bypass` | 0 (off) / off | Streams below the limit skip cwnd and pacer | When set | link.cpp:99, 296 | **K:** +105 ms median at 50 ms, −20 to −33% goodput (N1-controllers 49524113351). X |
@@ -226,14 +247,14 @@ A41 covers these 36 entry points:
 | B1 | `PICOQUIC_MAX_PACKET_SIZE` | 1536 | No jumbo frames | A 9000-byte LAN | picoquic_internal.h:36 | **U:** a compile-time buffer size used everywhere. The slope (A4: 15% smaller packets cost ~10% at 4–7 Gbit/s) makes a jumbo gain likely on a jumbo LAN. |
 | B2 | `PICOQUIC_PRACTICAL_MAX_MTU` | 1440 | Default TP and probe | — | picoquic_internal.h:42 | **N:** overridden by mtu_max 1500. |
 | B3 | `PICOQUIC_INITIAL_MTU_IPV4/IPV6` | 1252 / 1232 | Packet size until PMTUD succeeds, and after a reset | After B4 | picoquic.h:152–153 | **L, with B4 and A5:** the size kept after a reset (R3 w3_lanmax: 1,252 / 1,330 B, against 1,471 with `required`). |
-| B4 | `PICOQUIC_MTU_LOSS_THRESHOLD` and the timer reset | 10 | Path MTU back to 1252 after >10 full-size losses with no full-size ACK between, or after any PTO | Burst drops | loss_recovery.c:874–893; frames.c:3964–3969 | **L (seen directly):** in R2 w2_lanmax `sock208k_both`, repeat 0, payload per packet was 1,434 B until the receive drops, then 1,210 B to the end. Medians: R2 1,279 / 1,263 B; R3 1,252 / 1,330 B. Start-up overflow at 150 ms (`d3`, 271–806 drops) did not trigger it: 1,462 / 1,470 B. **Random loss of 3% does trigger it:** every row in R4 w4_lanloss and w4_wifiloss averaged 1,143–1,290 B per packet, against 1,449–1,459 B at 1% (R1, R2). Whether `required` restores that was not measured (likely; see A5). |
+| B4 | `PICOQUIC_MTU_LOSS_THRESHOLD` and the timer reset | 10 | Path MTU back to 1252 after >10 full-size losses with no full-size ACK between, or after any PTO | Burst drops | loss_recovery.c:874–893; frames.c:3964–3969 | **L (seen directly):** in R2 w2_lanmax `sock208k_both`, repeat 0, payload per packet was 1,434 B until the receive drops, then 1,210 B to the end. Medians: R2 1,279 / 1,263 B; R3 1,252 / 1,330 B. Start-up overflow at 150 ms (`d3`, 271–806 drops) did not trigger it: 1,462 / 1,470 B. **Random loss of 3% does trigger it:** every row in R4 w4_lanloss and w4_wifiloss averaged 1,143–1,290 B per packet, against 1,449–1,459 B at 1% (R1, R2). **R6:** `required` raised the LAN rows to 1,274 / 1,274 B (from 1,181 / 1,153, moved), with 8% / 11% fewer packets and no goodput or delay move. The Wi-Fi rows stayed at 1,290 B with either policy. |
 | B5 | `PICOQUIC_ENFORCED_INITIAL_MTU` | 1200 | Handshake padding | — | picoquic_internal.h:39 | **N** |
 | B6 | `PICOQUIC_MIN_STREAM_DATA_FRAGMENT` | 512 | Smallest tail fragment | — | frames.c:2325 | **N:** at most 512 of 1,472 B, and only at a stream's end. |
 | B7 | `PICOQUIC_CWIN_INITIAL` | 10 × 1536 | Start-up from 15 KB | Long paths | picoquic_internal.h:92 | **L on one runner, small.** `cwin32` (R1 long50, 50 Mbit/s × 300 ms): t90 1,500 → 1,210 ms (ranges touch) / 1,510 → 1,210 ms (moved). At 500 Mbit/s × 300 ms (long500): 2,460 → 2,060 / 2,100 → 1,720, not beyond the spread. Event delay and goodput did not move. |
 | B8 | `PICOQUIC_CWIN_MINIMUM` | 2 × 1536 | Floor | — | picoquic_internal.h:93 | **N** |
 | B9 | `PICOQUIC_INITIAL_RTT`, `INITIAL_RETRANSMIT_TIMER` | 250 ms | PTO before the first RTT sample | A lost Initial | picoquic_internal.h:55, 58 | **N** (handshake only) |
 | B10 | `INITIAL_MAX_`, `LARGE_` and `MIN_RETRANSMIT_TIMER` | 1 s, 2 s, 50 ms | `MIN_` is never used | — | picoquic_internal.h:59–61 | **N** |
-| B11 | PTO and RACK include the peer's `max_ack_delay` | TP 10 ms (`PICOQUIC_ACK_DELAY_MAX`) | A lone lost packet waits for a timer that includes +10 ms | A loss with nothing behind it (events between bursts) | timing.c:282–283; loss_recovery.c:575–590 | **L on a LAN; small on Wi-Fi.** In R4 (3% loss, 3,600 lone events, `--max-ack-delay-us 1000` against `tl_d3`): on a 1 Gbit/s × 0.5 ms LAN (w4_lanloss), a lost event's p99 delay fell from 11.2 / 11.9 to 2.25 / 2.23 ms (moved). On Wi-Fi at 100 Mbit/s × 10 ms (w4_wifiloss) it fell from 32.8 / 33.1 to 30.4 / 30.2 ms (moved); there the jitter term dominates (likely). Goodput and CPU did not move. Cost on the LAN: spurious retransmissions rose from 0–1 to 128–132 per run. |
+| B11 | PTO and RACK include the peer's `max_ack_delay` | TP 10 ms (`PICOQUIC_ACK_DELAY_MAX`) | A lone lost packet waits for a timer that includes +10 ms | A loss with nothing behind it (events between bursts) | timing.c:282–283; loss_recovery.c:575–590 | **L on a LAN; small on Wi-Fi.** In R4 (3% loss, 3,600 lone events, `--max-ack-delay-us 1000` against `tl_d3`): on a 1 Gbit/s × 0.5 ms LAN (w4_lanloss), a lost event's p99 delay fell from 11.2 / 11.9 to 2.25 / 2.23 ms (moved). On Wi-Fi at 100 Mbit/s × 10 ms (w4_wifiloss) it fell from 32.8 / 33.1 to 30.4 / 30.2 ms (moved); there the jitter term dominates (likely). Goodput and CPU did not move. Cost on the LAN: spurious retransmissions rose from 0–1 to 128–132 per run. **R6 repeated it on 14 link types:** 11.3 → 2.35 / 11.9 → 2.22 ms on the LAN and 32.8 → 30.5 / 33.2 → 30.2 ms on Wi-Fi (moved). Spurious retransmissions rose 0 → 126 / 140 at 3% loss on the LAN, and nothing else moved. |
 | B12 | `PICOQUIC_ACK_DELAY_MAX` (local ACK delay) | 10 ms | ACK delay = min(RTT/4, 10 ms) | RTT > 40 ms | frames.c:3065–3082; timing.c:199 | **N** for rate: 10 ms ≪ the RTT where it caps. Its effect on the timers is B11. |
 | B13 | ACK gap (frames.c) | packets in window / 4, … ≤ 64 | Fewer ACKs | Wi-Fi aggregation | frames.c:2992–3063 | **NM:** `noackfreq` (R1 wifi600, wifi100) moved no goodput or delay; the gap went from 135–142 to 64. |
 | B14 | TP `min_ack_delay` | 1 ms | Turns ACK-frequency negotiation on | Always | quicctx.c:1456 | **NM:** as B13. |
@@ -279,14 +300,14 @@ A41 covers these 36 entry points:
 | C5 | `D` `do_exit_probeBW_up_on_delay` | on | Probe-up ends on a delay rise | Delay noise | bbr.c:1938 | **NM: keep it on.** With D off, events got much worse (moved): w2_trains150 ev p50 3.9 → 188 / 4.0 → 193; w2_wifi100 4.3 → 21.3 / 3.7 → 21.8; w2_wifi600 7.8 → 11.7 / 7.4 → 11.7; w2_lan1g 1.0 → 1.7 / 1.2 → 1.7. X |
 | C6 | `A` `do_enter_probeBW_after_limited` | on | Straight to probe-bandwidth after app-limited | Second bursts | bbr.c:1814 | **NM:** `bbr_A` (R2 w2_trains150, w2_long500, w2_wifi600, w2_wifi100) moved nothing. X |
 | C7 | `T<µs>` `wifi_shadow_rtt` | 0 | In-flight × shadow/min_rtt | Wi-Fi aggregation | bbr.c:995–997 | **NM:** T = 10 ms made events worse at 600 Mbit/s × 4 ms: ev p99 8.0 → 19.2 / 8.6 → 19.0 (moved). Nothing moved at 100 Mbit/s (R1 wifi600, wifi100). |
-| C8 | `Q<ratio>` `quantum_ratio` (0.001), and the 64 KiB cap on `send_quantum` | 1 ms of rate; cap 0x10000 | Burst per pacing release (≥2 MTU); bucket depth quantum/rate | Cap: >524 Mbit/s. Ratio: low per-link rates (many peers) | bbr.c:644, 1035–1051 | **L, two ways.** **(1) The 64 KiB cap at 4–7 Gbit/s on one link** (`q256k`, R1 lanmax): goodput 7,211 → 8,037 (+11.5%) / 4,066 → 4,304 (+5.9%), both moved. Cost on arm64: ev p50 0.46 → 1.44 and ev p99 1.10 → 2.94 ms (moved); x64 not moved. **(2) The 1 ms ratio with 32 peers** (`q4` = 4 ms, R3): unshaped LAN goodput 2,921 → 3,484 (+19%) / 2,038 → 3,304 (+62%) and CPU 2.73 → 2.31 / 4.00 → 2.47 µs/KiB; at 500 Mbit/s, arm64 363 → 401 (+10%, moved), x64 not moved. Cost at 8 peers, 500 Mbit/s: ev p50 16.1 → 73.3 / 1.8 → 72.1 (moved). **With the cap on as well** (`capq4`, R4), the 8-peer cost mostly goes: ev p50 13.5 → 15.5 / 1.9 → 16.3 ms (arm64 moved), against +57 / +70 without the cap. At 32 peers and 500 Mbit/s, ev p50 was 75.9 → 18.4 / 75.0 → 18.2 ms and CPU −15% / −21% (moved). On the unshaped LAN with 32 peers, goodput was 3,375 → 3,029 / 1,970 → 2,731 (x64 −10%, arm64 +39%, both moved) and worst p99 325 → 7.5 / 214 → 4.8 ms. |
+| C8 | `Q<ratio>` `quantum_ratio` (0.001), and the 64 KiB cap on `send_quantum` | 1 ms of rate; cap 0x10000 | Burst per pacing release (≥2 MTU); bucket depth quantum/rate | Cap: >524 Mbit/s. Ratio: low per-link rates (many peers) | bbr.c:644, 1035–1051 | **L, two ways.** **(1) The 64 KiB cap at 4–7 Gbit/s on one link** (`q256k`, R1 lanmax): goodput 7,211 → 8,037 (+11.5%) / 4,066 → 4,304 (+5.9%), both moved. Cost on arm64: ev p50 0.46 → 1.44 and ev p99 1.10 → 2.94 ms (moved); x64 not moved. **(2) The 1 ms ratio with 32 peers** (`q4` = 4 ms, R3): unshaped LAN goodput 2,921 → 3,484 (+19%) / 2,038 → 3,304 (+62%) and CPU 2.73 → 2.31 / 4.00 → 2.47 µs/KiB; at 500 Mbit/s, arm64 363 → 401 (+10%, moved), x64 not moved. Cost at 8 peers, 500 Mbit/s: ev p50 16.1 → 73.3 / 1.8 → 72.1 (moved). **With the cap on as well** (`capq4`, R4), the 8-peer cost mostly goes: ev p50 13.5 → 15.5 / 1.9 → 16.3 ms (arm64 moved), against +57 / +70 without the cap. At 32 peers and 500 Mbit/s, ev p50 was 75.9 → 18.4 / 75.0 → 18.2 ms and CPU −15% / −21% (moved). On the unshaped LAN with 32 peers, goodput was 3,375 → 3,029 / 1,970 → 2,731 (x64 −10%, arm64 +39%, both moved) and worst p99 325 → 7.5 / 214 → 4.8 ms. **R6, 256 KiB against D3 on 14 link types:** unshaped LAN goodput +2.0% / +7.6% and CPU −6% / −8% (moved). Cost: event p50 on a 1 Gbit/s LAN 0.99 → 2.25 / 1.10 → 2.38 ms (moved on both). No move with 8 or 32 peers or on any shaped link. |
 | C9 | Start-up pacing and cwnd gains | 2.77 / 2.0 | Start-up overshoot | Buffer < ~1.77 × BDP | bbr.c:114–115 | **K:** start-up drops of 93–552 per run (N1-queue), and here 271–806 at 150 ms (R1 trains150, trains200). They do not trigger B4 (packets stay 1,462–1,470 B). |
 | C10 | ProbeBW gains | 0.9 / 1.0 / 1.25 pacing, 2.25 cwnd | Probe-up queue | Each probe-up | bbr.c:122–129 | **N** on one link (the design target). Many flows: see E2. |
 | C11 | `BBRRenoProbeRoundLimit` | 63 | Probe-up interval | Short RTT | bbr.c:130 | **N:** every ~21 ms at 1 Gbit/s × 0.5 ms; LAN ev p99 stayed 1.4–1.6 ms (R1 lan1g). |
 | C12 | `BBRLongRttThreshold` | 250 ms | Above it, start-up is Hystart from 10 × 1536 × rtt/100 ms, exiting on RTT > min + min/4; ProbeRTT interval 100 × min_rtt; probe wait 8–12 × min_rtt | min_rtt > 250 ms | bbr.c:135, 1386, 1695, 2131–2228 | **NM: Hystart is the better choice here.** `longrtt` (BBR start-up at 300 ms, R1) was worse (moved): long50 t90 1,500 → 2,340 / 1,510 → 2,340 ms and goodput 44.3 → 43.5 / 44.4 → 43.7; long500 t90 2,460 → 3,410 / 2,100 → 3,400 and goodput 443 → 433 / 447 → 433; long500loss goodput 385 → 365 / 397 → 350. Its only gain was fewer bucket drops (long50 1,388 → 336 / 1,131 → 384). |
 | C13 | `BBRMinRTTFilterLen`, ProbeRTT interval, duration, gain | 10 s, 5 s, 200 ms, 0.5 | ~2% of time at half in-flight | — | bbr.c:107–111 | **K/N:** a ProbeRTT share of 0 at 150 ms (N1-queue). |
 | C14 | `BBRLossThresh` / `Beta` / `Headroom` / `StartupFullLossCnt` | 2% / 0.7 / 0.15 / 6 | Loss response | Loss > 2% per round | bbr.c:98–101 | **K:** at 1% our goodput is within 2–15% of raw picoquic's (R1 long500loss 385–397 against 404–412; loss50 24 against 27–28). `bbr_L` moved nothing (C4). |
-| C15 | Floors, margins, ECN threshold, filter lengths, resume gains | 4 MSS, 1%, 5%, 0.2, … | — | — | bbr.c:96–137 | **N:** no ECN on our paths; resume unused (A21). |
+| C15 | Floors, margins, ECN threshold, filter lengths, resume gains | 4 MSS, 1%, 5%, 0.2, … | — | — | bbr.c:96–137 | **N** for the floors and resume (A21). The ECN threshold acts once our stack sends ECT (F30); see "Many peers: cause", Q3. |
 | C16 | `S<seed>` | random | Test determinism | — | bbr.c:546–566 | **N** |
 
 ### D. Pacing (`pacing.c`)
@@ -304,7 +325,7 @@ A41 covers these 36 entry points:
 | # | Setting | Default | What it limits | Binds when | Source | Final verdict and proof |
 |---|---|---|---|---|---|---|
 | E1 | `congestion`, `congestion_options` | Bbr, "" | (A2, C1) | | quic_stack.hpp | Points to A2: **L, known** (R in D3) |
-| E2 | `inflight_cap`, `inflight_cap_factor` | true, 1.25 (D3: off) | In flight ≤ 1.25 × BDP | Many flows on one bottleneck; long RTT | transmit.cpp:12 | **L either way: a design decision.** **With many peers, cap off (D3) is limiting.** Cap on (`d3cap`, R3) at 32 peers, 500 Mbit/s × 50 ms: ev p50 56.6 → 22.4 / 79.7 → 19.6, worst p99 100 → 23.9 / 101 → 23.5, queue p99 87.5 → 29.6 / 92.8 → 29.4 ms; goodput not moved. At 32 peers on a 1 Gbit/s LAN: bucket drops 3,033 → 0 / 767 → 0, worst p99 271 → 14.9 / 135 → 12.2 ms, goodput 883 → 917 / 917 → 937 (all moved). At 8 peers: worst p99 39.9 → 13.7 / 20.4 → 12.9 (moved), but arm64 ev p50 1.8 → 12.2 (moved worse). **On one link at 150 ms, cap on costs** ev p99 33.5 → 41.1 / 33.8 → 43.6 (R1 trains150 `today`, moved). The ~36 ms allowance is also in N1-step1 49737317240. **R4 repeats it:** at 32 peers ev p50 75.9 → 22.3 / 75.0 → 19.3 ms and worst p99 126 → 24.2 / 85.2 → 22.1 ms. At 8 peers only the queue moved (p99 71.9 → 16.4 / 71.7 → 14.8 ms). On the unshaped LAN with 32 peers, the cap cost x64 goodput 3,375 → 2,816 (−17%, moved); arm64 1,970 → 1,650 did not move. |
+| E2 | `inflight_cap`, `inflight_cap_factor` | true, 1.25 (D3: off) | In flight ≤ 1.25 × BDP | Many flows on one bottleneck; long RTT | transmit.cpp:12 | **L either way: a design decision.** **With many peers, cap off (D3) is limiting.** Cap on (`d3cap`, R3) at 32 peers, 500 Mbit/s × 50 ms: ev p50 56.6 → 22.4 / 79.7 → 19.6, worst p99 100 → 23.9 / 101 → 23.5, queue p99 87.5 → 29.6 / 92.8 → 29.4 ms; goodput not moved. At 32 peers on a 1 Gbit/s LAN: bucket drops 3,033 → 0 / 767 → 0, worst p99 271 → 14.9 / 135 → 12.2 ms, goodput 883 → 917 / 917 → 937 (all moved). At 8 peers: worst p99 39.9 → 13.7 / 20.4 → 12.9 (moved), but arm64 ev p50 1.8 → 12.2 (moved worse). **On one link at 150 ms, cap on costs** ev p99 33.5 → 41.1 / 33.8 → 43.6 (R1 trains150 `today`, moved). The ~36 ms allowance is also in N1-step1 49737317240. **R4 repeats it:** at 32 peers ev p50 75.9 → 22.3 / 75.0 → 19.3 ms and worst p99 126 → 24.2 / 85.2 → 22.1 ms. At 8 peers only the queue moved (p99 71.9 → 16.4 / 71.7 → 14.8 ms). On the unshaped LAN with 32 peers, the cap cost x64 goodput 3,375 → 2,816 (−17%, moved); arm64 1,970 → 1,650 did not move. **R5, behind fq_codel:** the median is +1.5 ms without the cap. With it, the queue median rose from 1.2 / 1.4 to 4.3 / 4.0 ms and CoDel's drops from 245 / 209 to 1,953 / 785 (moved), and one link stalled in 5 of 20 runs, against 0 of 20 without the cap and 0 of 90 on the FIFO in R3–R4. The R3 LAN gain is likely the test's receivers: with 2 receiver processes and no cap, R5 saw 0 drops and a worst p99 of 7.7 / 6.5 ms. |
 | E3 | `bypass_priority_limit` | 0 | (A8) | | | Points to A8: **K** |
 | E4 | `probe`, `first_window_bytes` | false, 0 | First credit (F21) | | | **N** / points to F21: **NM** |
 | E5 | `packet_train_mode` | true | (A1) | | | Points to A1: **L, a trade-off** |
@@ -353,6 +374,7 @@ A41 covers these 36 entry points:
 | F27 | tls.cpp hook limits | 5 ms, 30 s, 256 | (A34) | | tls.cpp:58–61 | **N** |
 | F28 | port_mapping and netwatch timeouts | 2 s, 3.5 s, 30 s; 8 KiB | — | — | port_mapping.cpp:27–30 | **N** |
 | F29 | quic_stack.cpp checks | unit ≤1200, factor in [1, 4], datagram guard | — | — | quic_stack.cpp:52, 95, 108 | **N** |
+| F30 | ECN codepoint sent, and ECN bits handed to picoquic | Not-ECT (TOS = DSCP << 2); `received_ecn` 0 | BBR's CE reaction (C15) never fires; an ECN-marking router drops our packets instead of marking them | An ECN-marking AQM on the path | loop.cpp:465, 393–394 | **L behind an ECN-marking AQM.** `--ecn on` (R6, behind fq_codel with ECN): at 500 Mbit/s × 300 ms, event p99 297 → 67 / 291 → 67 ms and first-burst p99 413 → 232 / 386 → 290 ms; drops fell to 0, and losses to 0–1, on every row where the bottleneck dropped (all moved); no cost moved. At 32 peers (R5), marks replaced drops one for one and nothing else moved. This row was missing from the first inventory; the many-peer follow-up found it. |
 
 ### G. Scheduler and queue limits (`stack.hpp`, `scheduler.cpp`; caller-set)
 
@@ -380,7 +402,7 @@ A41 covers these 36 entry points:
 
 ### Counts
 
-The inventory has 164 rows (E16, the audit-only fields, is not counted):
+The inventory has 165 rows (E16, the audit-only fields, is not counted):
 
 | Section | Rows |
 |---|---|
@@ -389,21 +411,21 @@ The inventory has 164 rows (E16, the audit-only fields, is not counted):
 | C, BBR | 16 |
 | D, pacing | 5 |
 | E, `QuicConfig` | 15 |
-| F, stack constants | 29 |
+| F, stack constants | 30 |
 | G, scheduler limits | 8 |
 | H, OS | 6 |
 
-17 rows point to another row and carry its verdict: A31, A36, B16, B25, B36, B40, D1, D2, E1, E3, E5, E9, F6, F8, F15, H3, H6. The other 147 rows have these final verdicts, counted by their first verdict:
+17 rows point to another row and carry its verdict: A31, A36, B16, B25, B36, B40, D1, D2, E1, E3, E5, E9, F6, F8, F15, H3, H6. The other 148 rows have these final verdicts, counted by their first verdict:
 
 | Verdict | Rows | Which |
 |---|---|---|
-| **L**, limiting by a flip | 13 | A1, A2, A5, B3, B4, B7, B11, C1, C8, E2, E7, H1, H4 |
+| **L**, limiting by a flip | 14 | A1, A2, A5, B3, B4, B7, B11, C1, C8, E2, E7, F30, H1, H4 |
 | **NM**, measured, not limiting | 18 | A4, A6, A11, B13, B14, C2–C7, C12, E8, E12, F4, F13, F21, H5 |
 | **N**, never binds in the range | 106 | the rest |
 | **K**, a known cost from an earlier run | 7 | A8, A10, B41, C9, C13, C14, F22 |
 | **U**, not measured, likely only | 3 | B1, B27, F19 |
 
-The 13 L rows are nine distinct settings: the eight in the answer, plus rapid start, which D3 already removed. They are:
+The 14 L rows are ten distinct settings: the nine in the answer, plus rapid start, which D3 already removed. They are:
 
 - our in-flight cap;
 - the socket buffers under the stock kernel limit;
@@ -413,6 +435,7 @@ The 13 L rows are nine distinct settings: the eight in the answer, plus rapid st
 - `max_ack_delay`;
 - train mode;
 - the initial cwnd;
+- our ECN codepoint and received ECN bits;
 - rapid start.
 
 8 rows are also experiment flags (X): A2, A8, C1–C6.
@@ -791,6 +814,440 @@ Raw picoquic on the same link: x64 566 Mbit/s, events +9.71 ms p50, 3.85 µs/KiB
 **Smoke job (R1, one run per row; not used for any verdict):** every switch ran and produced output, including 32 of 32 hub receivers reporting.
 
 
+## Many peers: cause
+
+Wave 5 (R5) asks where the 32-peer delay at 500 Mbit/s × 50 ms comes from, before anyone decides on the cap. Each question is a flip on both runners, with 5 rotating rounds per case. The bottleneck in Q1 and Q2 is the same 240 ms FIFO bucket as in R3 and R4.
+
+### How it was measured
+
+- **Our stack** is the hub, as before:
+  - one sender process on cores 0,1 with D3 (BBR, rapid start off, cap off);
+  - receivers on cores 2,3;
+  - 8 MiB of bulk per link (256 MiB in all) and events at 120 Hz on every link.
+- **Receiver layouts:**
+  - **One process per peer** (`rx32`, `rx16`, `rx8`) is the layout of every earlier wave.
+  - **Two receiver processes** (`rx2`): each listens on half the ports. Each port gets its own stack in that process, so there are still 32 stack threads but only 2 app threads instead of 32.
+  - A stack holds one link per peer identity, and the hub sender has only one identity. So one stack cannot hold several of its links. The smoke run showed this: 9 ups and 9 downs on a single link.
+- **Plain picoquic** is the raw harness `rt_picoquic_select`, extended on this branch only:
+  - one sender process with N connections in one picoquic context, as ours has N links in one stack;
+  - BBR with option R (rapid start off), as in D3;
+  - the same 8 MiB per connection;
+  - events at 120 Hz per connection, at stream priority 0 ahead of bulk at 9.
+  - Its receivers are either one process per peer, or 2 processes holding 16 connections each on one port.
+- **Event delay is measured differently for the two stacks:**
+  - **Ours is one-way:** the receiver's app reads the send time inside the event.
+  - **Raw is the round trip at the sender:** the receiver echoes each event back.
+  - Both report the steady window (from 30% of the bulk to its end) minus the same link's 3 s baseline. The return path carries no bulk, so the added parts compare; the raw figure also holds the echo's own handling.
+  - "ev p50" is the median over links of each link's added p50; "worst p99" is the worst link's added p99.
+- **Goodput is timed differently:**
+  - Ours uses the sender's clock, from handing over the bulk until every link holds nothing.
+  - Raw uses the receivers' clocks, from the first byte to the last over all connections.
+- **Queue:** the bucket's backlog, sampled every 200 ms during the bulk window, in ms at the link rate.
+  - Raw's flows finish unevenly: 4.1 to 7.8 s for the same 8 MiB. Its window therefore runs on to the last flow, and its queue median includes a nearly empty tail. Compare queue p99 between the stacks, not p50.
+- **CPU**, from /proc/stat and /proc/schedstat every 100 ms over the bulk window:
+  - **rx busy %:** cores 2,3 busy, averaged;
+  - **rx runq:** ms per second that runnable threads waited for cores 2,3, summed over both; 1,000 means one thread always waiting;
+  - **rx µs/KiB:** the receiver processes' own CPU per KiB received (ours only);
+  - **tx µs/KiB:** for ours, the stack thread's CPU per KiB; for raw, the sender process's.
+- **Drops** are the bucket's; behind fq_codel these are CoDel's.
+- **CE** is fq_codel's `ecn_mark` count. "CE seen" is the number of CE packets our receivers counted.
+
+### Q1. picoquic's BBR or our stack?
+
+FIFO bucket, 500 Mbit/s × 50 ms (R5 w5_q1fifo), 32 peers:
+
+| Case | ev p50 ms | worst p99 ms | queue p50 ms | queue p99 ms | Goodput Mbit/s | Drops | rx busy % | rx runq ms/s | rx µs/KiB | tx µs/KiB |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ours, 32 receiver processes | 80.8 / 82.3 | 114 / 114 | 42.8 / 56.4 | 97.3 / 107 | 375 / 375 | 0 / 0 | 76.5 / 71.4 | 5,172 / 4,147 | 30.0 / 27.5 | 9.7 / 5.7 |
+| ours, 2 receiver processes | 89.5 / 77.7 | 131 / 111 | 53.0 / 40.8 | 114 / 101 | 344 / 379 | 0 / 0 | 37.8 / 28.5 **↓** | 642 / 461 **↓** | 17.7 / 13.1 **↓** | 8.4 / 5.7 |
+| plain picoquic, 32 processes | 61.5 / 56.7 | 75.8 / 75.2 **↓** | 5.1 / 4.2 | 78.8 / 70.1 | 276 / 288 | 0 / 0 | 24.5 / 18.7 **↓** | 95 / 35 **↓** | – | 7.0 / 3.7 **↓** |
+| plain picoquic, 2 processes | 22.1 / 46.7 **↓** | 48.3 / 78.3 **↓** | 3.1 / 4.6 **↓** | 60.9 / 76.5 **↓** | 316 / 340 | 0 / 0 | 14.9 / 10.0 **↓** | 10 / 3.6 **↓** | – | 5.8 / 3.6 **↓** |
+
+↑/↓: moved on both runners against the first row.
+
+1 Gbit/s LAN, 0.5 ms (R5 w5_q1lan), 32 peers, 32 MiB per link:
+
+| Case | ev p50 ms | worst p99 ms | queue p50 ms | queue p99 ms | Goodput Mbit/s | Drops | rx busy % | rx runq ms/s | rx µs/KiB | tx µs/KiB |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ours, 32 receiver processes | 2.9 / 3.0 | 9.2 / 120 | 1.3 / 2.1 | 6.8 / 11.6 | 939 / 921 | 0 / 467 | 96.1 / 99.0 | 20,101 / 31,067 | 14.9 / 15.0 | 8.2 / 8.6 |
+| ours, 2 receiver processes | 2.3 / 2.2 **↓** | 7.7 / 6.5 **↓** | 1.6 / 1.7 | 6.1 / 7.9 | 942 / 936 | 0 / 0 | 70.3 / 90.5 **↓** | 2,422 / 7,460 **↓** | 11.4 / 15.8 | 8.1 / 8.6 |
+| plain picoquic, 32 processes | 2.5 / 3.2 | 5.4 / 7.3 **↓** | 2.0 / 2.5 | 3.5 / 4.3 | 945 / 945 **↑** | 0 / 0 | 61.5 / 89.4 **↓** | 870 / 4,238 **↓** | – | 7.8 / 8.2 **↓** |
+| plain picoquic, 2 processes | 3.0 / 2.8 | 7.4 / 6.7 | 2.8 / 2.7 **↑** | 5.2 / 4.9 | 946 / 945 **↑** | 17 / 0 | 32.2 / 35.7 **↓** | 40 / 45 **↓** | – | 6.7 / 7.5 **↓** |
+
+↑/↓: moved on both runners against the first row.
+
+**Answer: both.** picoquic's BBR builds the queue, and our stack builds more of it.
+
+- **Plain picoquic builds the queue too.** With one process per peer:
+  - its events wait +61.5 / +56.7 ms (round trip), against ours +80.8 / +82.3 ms (one-way);
+  - the bucket's p99 is 79 / 70 ms, against 97 / 107 ms.
+  - The event medians did not move (the x64 ranges overlap). Our worst link's p99 is higher: 114 / 114 against 76 / 75 ms (moved).
+- **With the receivers made equal (2 processes each), our stack waits longer than plain picoquic:**
+  - ev p50 89.5 / 77.7 against 22.1 / 46.7 ms (moved on both);
+  - worst p99 131 / 111 against 48 / 78 ms (moved on both);
+  - queue p99 114 / 101 against 61 / 77 ms (x64 moved).
+  - In Q2's job the same pair moved on x64 only: ev p50 78.9 against 17.2 ms. On arm64 the ranges overlap.
+  - Our stack also delivered more: 344 / 379 against 316 / 340 Mbit/s (not moved).
+  - Which part of our stack adds the queue was not isolated by this wave.
+- **On the LAN there is no bucket delay for either stack** (event medians 2.2–3.2 ms). The arm64 tail with 32 processes is the test's; see Q2.
+
+### Q2. Is it the test?
+
+All three peer counts ran in one job per runner (R5 w5_q2growth, FIFO, 500 Mbit/s × 50 ms):
+
+Moves between rows are given below the table.
+
+| Peers | Case | ev p50 ms | worst p99 ms | queue p50 ms | queue p99 ms | Goodput Mbit/s | Drops | rx busy % | rx runq ms/s | rx µs/KiB |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 8 | ours, 8 processes | 18.1 / 3.3 | 37.8 / 19.9 | 13.3 / 5.0 | 61.5 / 71.0 | 404 / 412 | 0 / 0 | 37.8 / 60.5 | 517 / 1,048 | 14.9 / 22.2 |
+| 8 | ours, 2 processes | 23.1 / 1.7 | 46.5 / 16.6 | 17.8 / 2.0 | 61.3 / 66.2 | 404 / 397 | 0 / 0 | 28.7 / 45.9 | 211 / 411 | 12.0 / 17.9 |
+| 8 | plain picoquic, 2 processes | 25.9 / 40.3 | 55.2 / 73.9 | 0.8 / 1.2 | 65.8 / 68.6 | 300 / 335 | 0 / 0 | 12.6 / 14.0 | 6.8 / 6.6 | – |
+| 16 | ours, 16 processes | 81.3 / 71.2 | 106 / 83.5 | 54.8 / 41.6 | 92.6 / 84.3 | 368 / 387 | 0 / 0 | 52.3 / 84.3 | 1,475 / 4,340 | 22.0 / 33.4 |
+| 16 | ours, 2 processes | 79.2 / 52.0 | 108 / 86.0 | 50.3 / 30.4 | 93.2 / 77.2 | 364 / 383 | 0 / 0 | 31.2 / 59.1 | 376 / 1,010 | 14.3 / 24.3 |
+| 16 | plain picoquic, 2 processes | 28.6 / 2.2 | 66.6 / 76.8 | 13.5 / 0.7 | 73.5 / 70.3 | 396 / 334 | 0 / 0 | 17.4 / 14.5 | 9.1 / 7.7 | – |
+| 32 | ours, 32 processes | 80.3 / 67.7 | 119 / 97.2 | 42.4 / 26.1 | 105 / 84.0 | 365 / 354 | 0 / 0 | 75.8 / 93.9 | 5,268 / 24,030 | 30.2 / 39.0 |
+| 32 | ours, 2 processes | 78.9 / 52.1 | 124 / 80.5 | 44.9 / 18.9 | 107 / 69.6 | 346 / 357 | 0 / 0 | 37.6 / 74.3 | 654 / 2,816 | 17.7 / 32.3 |
+| 32 | plain picoquic, 2 processes | 17.2 / 25.3 | 52.4 / 69.4 | 6.7 / 0.8 | 62.1 / 66.0 | 325 / 349 | 0 / 0 | 15.2 / 16.7 | 10.5 / 11.6 | – |
+
+**Answer: not on this link.** On the 1 Gbit/s LAN, though, the test causes the tail.
+
+- **At 500 Mbit/s × 50 ms, the receivers are not the cause.** Two receiver processes cut the receivers' run-queue wait by 4–9×, moved on both at every peer count:
+  - Q1 job: 5,172 → 642 / 4,147 → 461 ms/s;
+  - here at 32 peers: 5,268 → 654 / 24,030 → 2,816 ms/s.
+  - Event delay did not move at 8, 16 or 32 peers.
+  - At equal receiver load the step remains: 16 peers on 2 processes (runq 376 / 1,010) wait 79.2 / 52.0 ms, while 8 peers on 8 processes (runq 517 / 1,048) wait 18.1 / 3.3 ms.
+- **On the 1 Gbit/s LAN, the receivers cause the tail.** With 32 processes the arm64 worst p99 was 120 ms with 467 bucket drops. With 2 processes it was 6.5 ms with 0 drops; x64 went 9.2 → 7.7 ms (moved on both).
+  - R3's LAN drops and tails (3,033 / 767 drops, 271 / 135 ms), which R3 credited to the cap, are likely this same receiver starvation.
+- **Growth:** the median steps up between 8 and 16 peers and stops there.
+  - 8 → 16 peers: 18.1 → 81.3 / 3.3 → 71.2 ms; worst p99 and queue p99 moved too, on both runners.
+  - 16 → 32 peers: 81.3 → 80.3 / 71.2 → 67.7 ms (not moved).
+  - Plain picoquic stays at 17–29 / 2–40 ms at all three counts, with wide ranges.
+
+### Q3. Does it exist with a normal router?
+
+fq_codel replaces the FIFO under the same tbf rate (child `20:` of `10:1`), with its defaults: target 5 ms, interval 100 ms, 10,240 packets, 1,024 flows. It ran first with `noecn` (R5 w5_q3fq), then with `ecn` marking (R5 w5_q3fqe). 32 peers:
+
+| Bottleneck | Case | ev p50 ms | worst p99 ms | queue p50 ms | queue p99 ms | Goodput Mbit/s | Drops | CE marks | rx busy % | rx runq ms/s | rx µs/KiB | tx µs/KiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| FIFO (Q1 above) | ours, 32 processes | 80.8 / 82.3 | 114 / 114 | 42.8 / 56.4 | 97.3 / 107 | 375 / 375 | 0 / 0 | – | 76.5 / 71.4 | 5,172 / 4,147 | 30.0 / 27.5 | 9.7 / 5.7 |
+| fq_codel | ours, 32 processes | 1.5 / 1.6 | 155 / 97.6 | 1.2 / 1.4 | 56.4 / 36.4 | 370 / 362 | 245 / 209 | 0 / 0 | 89.8 / 96.5 | 13,112 / 28,052 | 37.5 / 40.3 | 7.1 / 15.7 |
+| fq_codel | ours, 2 processes | 1.5 / 1.5 | 92.8 / 152 | 1.3 / 0.8 | 67.7 / 48.9 | 364 / 351 | 236 / 201 | 0 / 0 | 39.6 / 76.9 **↓** | 791 / 3,208 **↓** | 17.5 / 34.6 **↓** | 7.2 / 16.4 |
+| fq_codel | plain picoquic, 32 processes | 1.9 / 1.8 | 43.4 / 43.5 | 1.4 / 1.2 | 58.4 / 61.4 | 383 / 380 | 161 / 160 | 0 / 0 | 31.6 / 44.5 **↓** | 126 / 237 **↓** | – | 5.7 / 10.3 **↓** |
+| fq_codel + ECN | ours, Not-ECT (as shipped) | 2.1 / 1.8 | 72.5 / 142 | 1.6 / 1.1 | 54.6 / 42.0 | 360 / 365 | 185 / 214 | 0 / 0 | 97.8 / 95.8 | 34,426 / 27,381 | 41.7 / 40.6 | 13.3 / 14.4 |
+| fq_codel + ECN | ours, `--ecn on` | 2.0 / 1.7 | 57.0 / 77.4 | 1.4 / 1.2 | 56.6 / 54.5 | 356 / 351 | 0 / 0 **↓** | 243 / 256 **↑** | 97.7 / 95.9 | 35,265 / 28,181 | 42.0 / 41.5 | 13.2 / 14.9 |
+| fq_codel + ECN | plain picoquic (sends ECT(0) itself) | 1.8 / 1.9 | 8.1 / 10.9 | 1.4 / 1.2 | 64.9 / 64.4 **↑** | 386 / 384 | 0 / 0 **↓** | 162 / 160 **↑** | 55.9 / 44.4 **↓** | 513 / 239 **↓** | – | 13.1 / 10.0 |
+
+↑/↓: moved on both runners against ours with 32 processes on the same bottleneck. The FIFO row is from another job on the same runner types.
+
+**Answer: no.** The median delay is gone behind fq_codel; a tail on the worst link remains.
+
+- **The median delay is gone.**
+  - Our event median fell from +80.8 / +82.3 ms (FIFO) to +1.5 / +1.6 ms, and the bucket's p99 from 97 / 107 to 56 / 36 ms. Both moved on both runners, across two jobs on the same runner types.
+  - Goodput did not move: 375 / 375 → 370 / 362 Mbit/s.
+  - CoDel drops 245 / 209 packets per run to get there.
+  - The receivers' load rose (runq 5,172 → 13,112 / 4,147 → 28,052 ms/s): fq_codel interleaves the 32 flows, so all receivers are busy at once.
+- **A tail remains on the worst link:**
+  - ours 155 / 98 ms, ranging 60–400 ms across runs;
+  - plain picoquic 43 / 44 ms, ranging 35–734 ms.
+  - Events share their link's 5-tuple with bulk, so fq_codel queues them in the bulk's flow, and an event packet that CoDel drops waits for loss recovery. That is likely the tail; it was not tested.
+- **ECN marking replaces the drops:**
+  - with `--ecn on`, CoDel's drops went 185 / 214 → 0 and its marks 0 → 243 / 256 (moved), and our receivers counted 307 / 312 CE packets;
+  - event median, queue p99, goodput and the worst p99 (72.5 / 142 → 57.0 / 77.4 ms) did not move.
+  - Plain picoquic marks its packets ECT(0) without being asked, so on this row it was marked (162 / 160 CE) instead of dropped.
+
+**Does picoquic's BBR react to CE marks?** Yes, in the same way it reacts to loss. From `bbr.c` in the submodule (DDI-droid/picoquic `davinci/pad-initial`, bf761e1):
+
+- BBR asks for ECT(0) on its packets (bbr.c:2592). picoquic's own socket loop applies that mark and reads the received one (sockloop.c:2938; picosocks.c:202–232).
+- The receiving end counts the ECN bits it is handed and returns them in ACK_ECN frames (packet.c:1908–1921). The sending end adds them to the path's totals (frames.c:4196–4208).
+- BBR reads those totals on every ACK (`BBRComputeEcnFrac`, bbr.c:2299–2326, called at 2439). It keeps three values: the CE share since the last round, a moving average of it (`ecn_alpha`, gain 1/16), and the newly marked count. The separate CE notification is a no-op (bbr.c:2497–2498).
+- **Any CE mark in a round** sets `loss_in_round` (bbr.c:1139–1141). At the round's end, unless BBR is probing for bandwidth, `bw_lo` and `inflight_lo` drop to 0.7× (bbr.c:1120–1133 and 1105–1117; `BBRBeta` 0.7 at line 101). They never drop below the latest delivery sample.
+- **Many CE marks:** `IsInflightTooHigh` (bbr.c:1221–1238) fires in either of two cases:
+  - `ecn_alpha` > 0.2 (`BBRExcessiveEcnCE`, line 137);
+  - CE × MTU plus lost bytes is over 2% of in-flight (`BBRLossThresh`, line 99) and over 3 MTU.
+  - It then caps `inflight_hi` (bbr.c:1241–1250; called while probing at 1255–1264 and 2287–2289).
+- **Start-up** ends at a CE share of 0.2 or more (bbr.c:2078–2085). CE also counts as a loss range there (2048–2060). Long-RTT start-up ends when `ecn_alpha` > 0.2 (2194–2205).
+- **Measured:**
+  - at 32 peers, BBR held the queue with marks where it otherwise held it with drops: same queue p99 and goodput, no losses;
+  - on one link (R6 B4, below), the same reaction removed every loss and cut the event p99 at 500 Mbit/s × 300 ms from 297 to 67 ms.
+
+**Our stack, as it ships, never gets that signal:**
+
+- It sends ECN bits 00, because the TOS byte is only the DSCP (pi/N1 loop.cpp:465).
+- It hands picoquic `received_ecn = 0` for every packet (pi/N1 loop.cpp:393–394).
+- So on an ECN-marking router its packets are Not-ECT: fq_codel drops them instead of marking them, and BBR sees loss, never CE.
+- The audit switch `--ecn on` sends ECT(0) and passes the received bits through. It is off by default, and pi/N1 is unchanged. This setting was missing from the inventory; it is now F30.
+
+### Q4. The cap and Q 0.004 behind fq_codel
+
+The median delay did not survive fq_codel, so neither change is needed for it. They ran on those rows anyway, to measure the tail and the costs:
+
+| Bottleneck | Case | Runs done | ev p50 ms | worst p99 ms | queue p50 ms | queue p99 ms | Goodput Mbit/s | Drops | CE marks | rx runq ms/s | tx µs/KiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| fq_codel | ours (D3) | 5 / 5 | 1.5 / 1.6 | 155 / 97.6 | 1.2 / 1.4 | 56.4 / 36.4 | 370 / 362 | 245 / 209 | – | 13,112 / 28,052 | 7.1 / 15.7 |
+| fq_codel | cap on | **3 / 5** | 2.3 / 1.9 | 112 / 96.1 | 4.3 / 4.0 **↑** | 31.5 / 25.6 | 322 / 378 | 1,953 / 785 **↑** | – | 11,832 / 29,118 | 8.1 / 15.9 |
+| fq_codel | Q 0.004 | 5 / 5 | 1.7 / 2.2 | 57.2 / 516 | 1.1 / 1.2 | 81.3 / 41.7 **↑** | 370 / 322 | 240 / 281 | – | 20,724 / 26,825 | 6.2 / 12.7 **↓** |
+| fq_codel + ECN | ours, Not-ECT | 5 / 5 | 2.1 / 1.8 | 72.5 / 142 | 1.6 / 1.1 | 54.6 / 42.0 | 360 / 365 | 185 / 214 | 0 / 0 | 34,426 / 27,381 | 13.3 / 14.4 |
+| fq_codel + ECN | `--ecn on` | 5 / 5 | 2.0 / 1.7 | 57.0 / 77.4 | 1.4 / 1.2 | 56.6 / 54.5 | 356 / 351 | 0 / 0 **↓** | 243 / 256 **↑** | 35,265 / 28,181 | 13.2 / 14.9 |
+| fq_codel + ECN | `--ecn on`, cap on | **3 / 4** | 2.9 / 2.1 **↑** | 23.6 / 30.4 **↓** | 4.1 / 3.3 **↑** | 13.1 / 43.4 | 388 / 380 | 0 / 0 **↓** | 417 / 429 **↑** | 37,419 / 30,655 | 13.9 / 14.3 |
+| fq_codel + ECN | `--ecn on`, Q 0.004 | 5 / 5 | 2.3 / 1.8 | 98.2 / 116 | 1.7 / 1.4 | 65.7 / 49.1 | 364 / 373 | 0 / 0 **↓** | 262 / 433 **↑** | 35,785 / 31,272 | 11.4 / 11.7 **↓** |
+
+↑/↓: moved on both runners against the first row of the same bottleneck. Medians are over the runs that finished.
+
+- **Neither change helped the event median.** Its only move was worse: ECN with the cap, +0.8 / +0.3 ms.
+- **The cap costs there:**
+  - the bucket's median queue 1.2 / 1.4 → 4.3 / 4.0 ms (moved);
+  - CoDel drops 245 / 209 → 1,953 / 785 per run (moved);
+  - goodput did not move.
+- **With the cap on, one link stalled in 5 of 20 fq_codel runs:**
+  - cap on: 2 of 5 on x64; ECN with the cap: 2 of 5 on x64 and 1 of 5 on arm64.
+  - In each, 31 links finished and one never completed its 8 MiB in 90 s. That link's events kept arriving (worst p99 111–159 ms), so the link stayed up.
+  - The sender counted no loss on the ECN runs.
+  - Without the cap, the same rows finished all 20 runs. With the cap on the FIFO bucket and the unshaped LAN, all 90 runs in R3 and R4 finished.
+  - So the stall needs the cap and fq_codel together. Its mechanism was not found: only two receivers' logs are kept per run, so the stalled link could not be named.
+- **ECN with the cap, in the runs that finished,** cut the worst link's p99 from 72.5 / 142 to 23.6 / 30.4 ms (moved against Not-ECT). Against ECN without the cap (57.0 / 77.4 ms, ranging 20–419) the ranges overlap.
+- **Q 0.004** raised the bucket's p99 (56 / 36 → 81 / 42 ms, moved) and cut the stack's CPU (7.1 → 6.2 / 15.7 → 12.7 µs/KiB, moved). It did not move event delay.
+
+### Verdict: where the many-peer delay comes from
+
+1. **It is queue in a deep FIFO bottleneck.** The 240 ms bucket has no AQM, so nothing bounds the sum of 32 BBR flows' in-flight data. A fair-queuing AQM removes it: fq_codel took the median from +81 to +1.5 ms with goodput unchanged (Q3, moved on both runners).
+2. **picoquic's BBR builds that queue without our stack** (Q1): plain picoquic's events wait +57–62 ms, and its bucket p99 reaches 70–79 ms.
+3. **Our stack builds more of it than plain picoquic.** With equal receivers its median is +78–90 ms against +22–47 ms: moved on both runners in Q1's job, on x64 only in Q2's. Which part of our stack does this was not isolated.
+4. **The test's receivers are not the cause at 500 Mbit/s × 50 ms:** removing their starvation left the delay where it was (Q2). They do cause the 1 Gbit/s LAN tail and drops (moved).
+5. **It starts between 8 and 16 peers on this link** and does not grow from 16 to 32.
+
+**For the cap decision** (the user's to make):
+
+- The cap fixes the FIFO case (R3, R4: +55–80 → +19–22 ms).
+- Behind fq_codel the median is already +1.5 ms without it. There the cap adds about 3 ms of standing queue and 3–8× the drops, and it stalled one link in 5 of 20 runs.
+- Its LAN gain in R3 is likely the test's receivers, not the cap.
+
+## Full impact of proposed changes
+
+Wave 6 (R6) measures every impact of four proposed changes before any decision.
+
+- **One change at a time** against the current setup, D3 (rapid start off, cap off).
+- **5 rotating rounds per row**, on both runners.
+- **Link types:** every one in the audit's range:
+  - LAN at 1 Gbit/s and unshaped;
+  - Wi-Fi 100 Mbit/s × 10 ms, clean and at 1% loss;
+  - internet links at 50 Mbit/s × 50 ms, 200 Mbit/s × 150 ms and 500 Mbit/s × 300 ms, each clean and at 1% loss;
+  - 8 and 32 peers at 500 Mbit/s × 50 ms;
+  - LAN and Wi-Fi at 3% random loss.
+- **The changes:**
+  - **B1:** PMTUD `required` against `basic` (`--pmtud 1`).
+  - **B2:** `max_ack_delay` 1 ms against 10 ms (`--max-ack-delay-us 1000`).
+  - **B3:** BBR's send-quantum cap 256 KiB against 64 KiB. This is a second build with the bbr.c constant patched on this branch only (`build-q256k`); its diff is checked non-empty in every job.
+  - **B4:** ECN on (`--ecn on`) against off, on the single-link rows behind fq_codel with ECN marking (`<path>_fqe`). The switch worked in the smoke run and in R5.
+
+**Reading the tables:**
+
+- Each cell is "x64 D3→change / arm64 D3→change", medians of 5.
+- ↑/↓ marks a move on that runner by the flip rule: the 5-run ranges do not overlap. A **bold** cell moved the same way on both runners.
+- **ev p50 / ev p99** are added event delay in the steady window, against that link's own baseline.
+  - For the hub rows they are the median link's p50 and the worst link's p99.
+  - **ev p99 absolute** is the p99 without subtracting the baseline. It matters on the 3% rows, where a change can move the baseline itself.
+- **first-burst p99** is the added p99 while the first record is in flight; on the hub rows, the worst link's.
+- **lone lost ev p99** is the baseline p99 on the 3% loss rows, where it falls among lost events. These rows run a 30 s events-only baseline (`tl_` rows).
+- **Mbit/s** is goodput; **CPU** is the stack thread's µs per KiB.
+- **packets sent** counts the sender's packets; **ACK packets** counts the receiver's.
+- **lost** and **spurious** are picoquic's counts at the sender. Its loss count can exceed the bucket's drops (12,263 against 525 at 500 Mbit/s × 300 ms); that gap was not examined.
+- **drops** are the bucket's plus the UDP receive-buffer drops. Behind fq_codel, the bucket's count already includes CoDel's.
+- **CE marks** are fq_codel's.
+- **B4 skips the unshaped LAN** (no bottleneck to mark) and the 3% rows.
+- **The 8- and 32-peer rows** are the FIFO bucket of R3–R5; B4's 32-peer case is in "Many peers: cause", Q3.
+
+### B1. PMTUD `required` against `basic`
+
+Delay:
+
+| Link | ev p50 ms | ev p99 ms | ev p99 absolute ms | first-burst p99 ms | lone lost ev p99 ms |
+|---|---|---|---|---|---|
+| LAN 1 Gbit/s | 0.99→1.01 / 1.10→1.19 | 1.52→1.44 / 1.34→1.57 | 2.32→2.25 / 1.97→2.19 | 1.84→1.69 / 1.65→1.65 | – |
+| LAN unshaped | 0.34→0.24 / 0.51→0.49 | 1.10→0.82 / 1.18→1.35 | 1.70→1.41 / 1.86→1.98 | 1.26→1.06 / 1.35→1.29 | – |
+| Wi-Fi 100 Mbit/s × 10 ms | 2.39→2.71 / 2.76→3.07 | 16.0→15.7 / 15.4→16.5 | 24.2→24.0 / 23.6→24.7 | 16.1→15.8 / 16.5→16.4 | – |
+| Wi-Fi, 1% loss | 0.45→0.49 / 0.53→0.55 | -5.16→-6.39 / -11.3→-10.6 | 19.4→18.4 / 15.8→14.8 | -4.52→-4.81 / -10.5→-11.6 | – |
+| 50 Mbit/s × 50 ms | 0.85→0.87 / 0.90→0.92 | 11.5→11.6 / 11.7→11.5 | 39.7→39.9 / 39.8→39.7 | 51.7→52.2 / 53.0→53.5 | – |
+| 50 × 50, 1% loss | 0.23→0.22 / 0.10→0.25 | -0.31→-3.68 / -9.98→0.19 | 84.3→85.0 / 82.8→85.1 | 0.87→-3.23 / -7.50→2.56 | – |
+| 200 Mbit/s × 150 ms | 7.95→10.7 / 8.70→7.89 | 57.8→67.5 / 54.6→48.0 | 140→150 / 137→130 | 93.0→97.1 / 63.8→93.8 | – |
+| 200 × 150, 1% loss | 3.35→3.92 / 3.92→3.45 | 12.6→23.4 / 9.38→0.45 | 257→245 / 246→245 | 26.7→61.7 / 42.3→14.4 | – |
+| 500 Mbit/s × 300 ms | 3.85→3.76 / 3.83→3.91 | 66.7→66.3 / 66.7→67.0 | 224→224 / 224→224 | 337→330 / 350→286 | – |
+| 500 × 300, 1% loss | 2.98→-11.5 / 0.94→2.40 | 4.10→38.1 / 124→52.1 | 484→511 / 605→520 | 157→379↑ / 146→88.4 | – |
+| 8 peers, 500 × 50 | 1.64→1.71 / 1.63→1.78 | 18.7→14.4 / 15.0→20.1 | – / – | 67.8→67.0 / 69.5→68.6 | – |
+| 32 peers, 500 × 50 | 80.1→82.1 / 71.9→68.2 | 113→115 / 93.6→90.4 | – / – | 113→115 / 91.8→89.0 | – |
+| LAN, 3% loss | 0.06→0.14 / 0.12→0.16 | -8.82→-8.30 / -9.19→-8.63 | 2.45→2.99 / 2.47→2.67 | -7.73→-8.23 / -8.29→-8.53 | 11.3→11.3 / 11.9→11.2 |
+| Wi-Fi, 3% loss | 0.19→0.22 / 0.21→0.18 | -9.91→-10.3 / -9.83→-10.1 | 23.0→22.8 / 23.3→22.5 | -9.31→-10.3 / -9.88→-10.1 | 32.8→33.3 / 33.2→32.5 |
+
+Cost:
+
+| Link | Mbit/s | CPU µs/KiB | packets sent | ACK packets | B/packet | lost | spurious | drops | CE marks |
+|---|---|---|---|---|---|---|---|---|---|
+| LAN 1 Gbit/s | 946→946 / 946→931 | 1.76→1.75 / 2.67→2.69 | 752,510→752,447 / 752,945→753,439 | 49,067→49,153 / 47,775→47,288 | 1,465→1,465 / 1,464→1,463 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| LAN unshaped | 5,398→5,431 / 4,061→4,116 | 1.44→1.44 / 1.81→1.82 | 3.00M→3.00M / 3.00M→3.00M | 24,262→27,221↑ / 21,125→20,782 | 1,472→1,472 / 1,472→1,472 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi 100 Mbit/s × 10 ms | 94.1→94.1 / 94.2→94.1 | 3.55→3.51 / 5.60→5.98 | 399,985→399,985 / 399,993→399,991 | 165,411→166,581 / 171,633→172,212 | 1,466→1,466 / 1,466→1,466 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi, 1% loss | 57.0→57.8 / 56.7→57.2 | 4.07→4.26 / 6.80→6.80 | 215,053→215,045 / 215,041→215,036 | 65,383→65,684 / 67,487→67,795 | 1,459→1,459 / 1,459→1,459 | 2,150→2,123 / 2,133→2,147 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 50 Mbit/s × 50 ms | 44.4→44.6 / 45.1→45.0 | 9.17→9.08 / 3.16→3.16 | 106,967→106,976 / 106,977→106,974 | 28,145→30,389 / 30,208→31,547 | 1,453→1,453 / 1,453→1,453 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 50 × 50, 1% loss | 24.4→23.6 / 24.6→22.9 | 5.31→5.24 / 10.8→11.1 | 108,475→108,586 / 108,488→108,577 | 29,418→34,690 / 28,111→27,175 | 1,449→1,449 / 1,449→1,448 | 1,076→1,135 / 1,061→1,078 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 200 Mbit/s × 150 ms | 185→185 / 186→186 | 2.19→2.21 / 4.05→4.05 | 750,489→750,300 / 750,687→750,460 | 33,653→32,891 / 34,930→36,199 | 1,470→1,470 / 1,470→1,470 | 673→516 / 811→631 | 1.00→1.00 / 1.00→1.00 | 672→516 / 810→631 | – / – |
+| 200 × 150, 1% loss | 164→163 / 162→162 | 2.13→2.06 / 1.85→1.87 | 379,377→379,290 / 379,665→379,510 | 7,660→7,231 / 7,426→9,397 | 1,469→1,468 / 1,468→1,468 | 4,031→3,904 / 4,223→4,056 | 1.00→1.00 / 1.00→1.00 | 263→110 / 381→206 | – / – |
+| 500 Mbit/s × 300 ms | 447→445 / 446→447 | 1.95→1.94 / 1.61→1.62 | 1.51M→1.51M / 1.51M→1.51M | 33,706→36,113 / 30,675→36,075 | 1,471→1,471 / 1,471→1,471 | 10,998→10,029 / 9,058→8,027 | 1.00→1.00 / 1.00→1.00 | 434→320 / 290→260 | – / – |
+| 500 × 300, 1% loss | 390→379 / 384→378 | 3.13→3.17 / 3.41→3.37 | 770,665→773,735 / 770,699→770,924 | 10,811→11,660 / 10,783→11,047 | 1,454→1,454 / 1,454→1,455 | 11,739→14,393 / 10,133→10,916 | 1.00→1.00 / 1.00→1.00 | 206→265 / 90.0→198 | – / – |
+| 8 peers, 500 × 50 | 390→397 / 405→407 | 7.89→7.85 / 6.84→6.53 | 194,818→194,658 / 194,482→194,437 | 44,942→45,115 / 45,249→45,765 | 1,420→1,421 / 1,422→1,422 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 32 peers, 500 × 50 | 355→352 / 353→365 | 9.79→9.95 / 14.8→15.2 | 220,513→221,132 / 220,486→219,333 | 106,227→107,791 / 90,994→90,172 | 1,271→1,267 / 1,270→1,277 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| LAN, 3% loss | 849→863 / 838→853 | 2.33→2.21 / 3.26→3.20 | **61,092→56,330↓ / 62,540→56,188↓** | 10,706→10,603↓ / 10,667→10,457 | **1,181→1,274↑ / 1,153→1,274↑** | 1,746→1,592 / 1,778→1,514 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi, 3% loss | 36.7→38.8 / 36.3→37.2 | 4.52→4.37 / 8.55→8.64 | 55,749→55,619 / 55,691→55,659 | 20,340→19,962 / 20,736→20,395 | 1,290→1,290 / 1,290→1,289 | 1,635→1,548 / 1,563→1,553 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+
+### B2. `max_ack_delay` 1 ms against 10 ms
+
+Delay:
+
+| Link | ev p50 ms | ev p99 ms | ev p99 absolute ms | first-burst p99 ms | lone lost ev p99 ms |
+|---|---|---|---|---|---|
+| LAN 1 Gbit/s | 0.99→1.04 / 1.10→1.13 | 1.52→1.45 / 1.34→1.51 | 2.32→2.25 / 1.97→2.12 | 1.84→1.80 / 1.65→1.82 | – |
+| LAN unshaped | 0.34→0.30 / 0.51→0.51 | 1.10→1.26 / 1.18→1.41 | 1.70→1.86 / 1.86→2.03 | 1.26→1.49 / 1.35→1.44 | – |
+| Wi-Fi 100 Mbit/s × 10 ms | 2.39→3.17 / 2.76→3.53 | 16.0→18.1 / 15.4→17.7 | 24.2→26.3 / 23.6→25.8 | 16.1→18.2 / 16.5→18.2 | – |
+| Wi-Fi, 1% loss | 0.45→0.55 / 0.53→0.52 | -5.16→-2.86 / -11.3→-4.77 | 19.4→18.7 / 15.8→15.1 | -4.52→-2.97 / -10.5→-0.72 | – |
+| 50 Mbit/s × 50 ms | 0.85→0.87 / 0.90→0.89 | 11.5→11.5 / 11.7→11.0 | 39.7→39.7 / 39.8→39.1 | 51.7→52.2 / 53.0→51.7 | – |
+| 50 × 50, 1% loss | 0.23→0.22 / 0.10→0.22 | -0.31→5.45 / -9.98→0.28 | 84.3→84.6 / 82.8→84.2 | 0.87→6.31 / -7.50→-0.14 | – |
+| 200 Mbit/s × 150 ms | 7.95→7.24 / 8.70→8.35 | 57.8→67.3 / 54.6→50.9 | 140→150 / 137→133 | 93.0→96.8 / 63.8→99.1 | – |
+| 200 × 150, 1% loss | 3.35→3.91 / 3.92→3.78 | 12.6→16.8 / 9.38→1.19 | 257→266 / 246→242 | 26.7→79.4 / 42.3→67.9 | – |
+| 500 Mbit/s × 300 ms | 3.85→3.73 / 3.83→3.85 | 66.7→67.0 / 66.7→67.0 | 224→224 / 224→224 | 337→363 / 350→371 | – |
+| 500 × 300, 1% loss | 2.98→10.4 / 0.94→5.25 | 4.10→32.6 / 124→27.6 | 484→522 / 605→499 | 157→172 / 146→216 | – |
+| 8 peers, 500 × 50 | 1.64→1.88 / 1.63→1.88 | 18.7→12.8 / 15.0→14.7 | – / – | 67.8→70.1 / 69.5→68.0 | – |
+| 32 peers, 500 × 50 | 80.1→81.6 / 71.9→79.4 | 113→119 / 93.6→92.7 | – / – | 113→118 / 91.8→91.5 | – |
+| LAN, 3% loss | 0.06→0.10 / 0.12→0.14 | -8.82→-0.22 / -9.19→0.48↑ | 2.45→2.21 / 2.47→2.69 | **-7.73→0.76↑ / -8.29→1.06↑** | **11.3→2.35↓ / 11.9→2.22↓** |
+| Wi-Fi, 3% loss | 0.19→0.24 / 0.21→0.21 | -9.91→-7.67 / -9.83→-6.49↑ | 23.0→22.6 / 23.3→23.4 | **-9.31→-7.11↑ / -9.88→-6.50↑** | **32.8→30.5↓ / 33.2→30.2↓** |
+
+Cost:
+
+| Link | Mbit/s | CPU µs/KiB | packets sent | ACK packets | B/packet | lost | spurious | drops | CE marks |
+|---|---|---|---|---|---|---|---|---|---|
+| LAN 1 Gbit/s | 946→946 / 946→932 | 1.76→1.74 / 2.67→2.65 | 752,510→752,582 / 752,945→753,418 | 49,067→49,125 / 47,775→46,818 | 1,465→1,465 / 1,464→1,463 | 0.00→3.00 / 0.00→3.00↑ | 0.00→3.00 / 0.00→3.00↑ | 0.00→0.00 / 0.00→0.00 | – / – |
+| LAN unshaped | 5,398→5,352 / 4,061→4,079 | 1.44→1.44 / 1.81→1.79 | 3.00M→3.00M / 3.00M→3.00M↑ | 24,262→27,515 / 21,125→20,936 | 1,472→1,472 / 1,472→1,471↓ | 0.00→1.00 / 0.00→108↑ | 0.00→1.00 / 0.00→107↑ | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi 100 Mbit/s × 10 ms | 94.1→94.2 / 94.2→94.2 | 3.55→3.52 / 5.60→5.80 | 399,985→399,980 / 399,993→400,001 | 165,411→163,036 / 171,633→170,503 | 1,466→1,466 / 1,466→1,466 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi, 1% loss | 57.0→57.9 / 56.7→57.4 | 4.07→4.16 / 6.80→6.81 | 215,053→215,060 / 215,041→215,093 | 65,383→48,829 / 67,487→66,227 | 1,459→1,459 / 1,459→1,459 | 2,150→2,147 / 2,133→2,160 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 50 Mbit/s × 50 ms | 44.4→44.5 / 45.1→45.0 | 9.17→9.27 / 3.16→3.32 | 106,967→106,974 / 106,977→106,996 | 28,145→30,248 / 30,208→53,749 | 1,453→1,453 / 1,453→1,453 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 50 × 50, 1% loss | 24.4→24.4 / 24.6→24.8 | 5.31→5.09 / 10.8→10.6 | 108,475→108,467 / 108,488→108,442 | 29,418→26,969 / 28,111→27,267 | 1,449→1,449 / 1,449→1,450 | 1,076→1,060 / 1,061→1,070 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 200 Mbit/s × 150 ms | 185→185 / 186→186 | 2.19→2.19 / 4.05→4.02 | 750,489→750,575 / 750,687→750,611 | 33,653→33,584 / 34,930→35,552 | 1,470→1,470 / 1,470→1,470 | 673→721 / 811→781 | 1.00→1.00 / 1.00→1.00 | 672→720 / 810→780 | – / – |
+| 200 × 150, 1% loss | 164→164 / 162→162 | 2.13→2.10 / 1.85→1.84 | 379,377→379,907 / 379,665→380,267 | 7,660→7,774 / 7,426→7,695 | 1,469→1,469 / 1,468→1,468 | 4,031→4,457 / 4,223→4,792 | 1.00→1.00 / 1.00→1.00 | 263→561 / 381→940 | – / – |
+| 500 Mbit/s × 300 ms | 447→450 / 446→445 | 1.95→1.97 / 1.61→1.62 | 1.51M→1.51M / 1.51M→1.51M | 33,706→28,672 / 30,675→33,430 | 1,471→1,471 / 1,471→1,471 | 10,998→8,844 / 9,058→10,897 | 1.00→1.00 / 1.00→1.00 | 434→302 / 290→365 | – / – |
+| 500 × 300, 1% loss | 390→386 / 384→394 | 3.13→3.13 / 3.41→3.23 | 770,665→773,238 / 770,699→770,352 | 10,811→11,143 / 10,783→10,867 | 1,454→1,454 / 1,454→1,454 | 11,739→14,477 / 10,133→12,370 | 1.00→1.00 / 1.00→1.00 | 206→230 / 90.0→158 | – / – |
+| 8 peers, 500 × 50 | 390→389 / 405→404 | 7.89→7.83 / 6.84→6.44 | 194,818→194,815 / 194,482→194,561 | 44,942→44,652 / 45,249→45,521 | 1,420→1,420 / 1,422→1,421 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 32 peers, 500 × 50 | 355→354 / 353→360 | 9.79→9.84 / 14.8→14.8 | 220,513→220,974 / 220,486→220,256 | 106,227→107,570 / 90,994→89,426 | 1,271→1,268 / 1,270→1,271 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| LAN, 3% loss | 849→848 / 838→859 | 2.33→2.35 / 3.26→3.35 | 61,092→61,376 / 62,540→63,049 | **10,706→11,404↑ / 10,667→11,290↑** | 1,181→1,178 / 1,153→1,145 | 1,746→1,958 / 1,778→1,828 | **0.00→126↑ / 0.00→140↑** | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi, 3% loss | 36.7→36.7 / 36.3→36.6 | 4.52→4.47 / 8.55→8.66 | 55,749→55,743 / 55,691→55,755↑ | 20,340→20,352 / 20,736→20,643 | 1,290→1,288 / 1,290→1,288↓ | 1,635→1,587 / 1,563→1,574 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+
+### B3. BBR's send-quantum cap 256 KiB against 64 KiB
+
+Delay:
+
+| Link | ev p50 ms | ev p99 ms | ev p99 absolute ms | first-burst p99 ms | lone lost ev p99 ms |
+|---|---|---|---|---|---|
+| LAN 1 Gbit/s | **0.99→2.25↑ / 1.10→2.38↑** | **1.52→2.57↑ / 1.34→2.62↑** | **2.32→3.36↑ / 1.97→3.25↑** | **1.84→4.00↑ / 1.65→2.78↑** | – |
+| LAN unshaped | **0.34→0.69↑ / 0.51→1.46↑** | 1.10→2.77 / 1.18→2.96↑ | 1.70→3.37 / 1.86→3.57↑ | **1.26→2.85↑ / 1.35→2.95↑** | – |
+| Wi-Fi 100 Mbit/s × 10 ms | 2.39→2.39 / 2.76→2.32 | 16.0→15.5 / 15.4→16.4 | 24.2→23.8 / 23.6→24.5 | 16.1→15.6 / 16.5→16.7 | – |
+| Wi-Fi, 1% loss | 0.45→0.49 / 0.53→0.50 | -5.16→-7.19 / -11.3→-8.12 | 19.4→15.0 / 15.8→17.4 | -4.52→-5.08 / -10.5→-3.33 | – |
+| 50 Mbit/s × 50 ms | 0.85→0.93 / 0.90→0.89 | 11.5→11.3 / 11.7→11.2 | 39.7→39.5 / 39.8→39.4 | 51.7→50.8 / 53.0→55.0 | – |
+| 50 × 50, 1% loss | 0.23→0.21 / 0.10→0.19 | -0.31→-7.65 / -9.98→-5.70 | 84.3→83.7 / 82.8→85.9 | 0.87→-7.30 / -7.50→-0.93 | – |
+| 200 Mbit/s × 150 ms | 7.95→10.3 / 8.70→8.92 | 57.8→58.9 / 54.6→50.7 | 140→141 / 137→133 | 93.0→96.1 / 63.8→65.2 | – |
+| 200 × 150, 1% loss | 3.35→3.77 / 3.92→3.99 | 12.6→-3.72 / 9.38→7.92 | 257→242↓ / 246→250 | 26.7→18.9 / 42.3→29.0 | – |
+| 500 Mbit/s × 300 ms | 3.85→3.82 / 3.83→3.75 | 66.7→66.5 / 66.7→66.8 | 224→224 / 224→224 | 337→363 / 350→346 | – |
+| 500 × 300, 1% loss | 2.98→4.18 / 0.94→1.79 | 4.10→17.4 / 124→29.9 | 484→489 / 605→503 | 157→160 / 146→108 | – |
+| 8 peers, 500 × 50 | 1.64→1.87 / 1.63→1.72 | 18.7→15.1 / 15.0→15.7 | – / – | 67.8→66.8 / 69.5→69.6 | – |
+| 32 peers, 500 × 50 | 80.1→81.7 / 71.9→76.7 | 113→119 / 93.6→90.3 | – / – | 113→118 / 91.8→89.0 | – |
+| LAN, 3% loss | **0.06→0.63↑ / 0.12→0.42↑** | -8.82→-5.96 / -9.19→-5.00↑ | 2.45→5.36 / 2.47→6.56↑ | -7.73→-4.68 / -8.29→-4.23↑ | 11.3→11.3 / 11.9→11.2 |
+| Wi-Fi, 3% loss | 0.19→0.28 / 0.21→0.23 | -9.91→-9.73 / -9.83→-10.8 | 23.0→22.7 / 23.3→22.6 | -9.31→-9.69 / -9.88→-9.79 | 32.8→32.8 / 33.2→33.1 |
+
+Cost:
+
+| Link | Mbit/s | CPU µs/KiB | packets sent | ACK packets | B/packet | lost | spurious | drops | CE marks |
+|---|---|---|---|---|---|---|---|---|---|
+| LAN 1 Gbit/s | 946→931 / 946→931 | 1.76→1.76 / 2.67→2.57↓ | **752,510→753,399↑ / 752,945→754,685↑** | 49,067→48,534 / 47,775→46,924 | **1,465→1,463↓ / 1,464→1,461↓** | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| LAN unshaped | **5,398→5,504↑ / 4,061→4,370↑** | **1.44→1.36↓ / 1.81→1.66↓** | 3.00M→3.00M / 3.00M→3.00M↓ | **24,262→14,064↓ / 21,125→6,110↓** | 1,472→1,472 / 1,472→1,472 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi 100 Mbit/s × 10 ms | 94.1→94.0 / 94.2→94.2 | 3.55→3.55 / 5.60→5.77 | 399,985→399,989 / 399,993→400,010 | 165,411→163,170 / 171,633→171,022 | 1,466→1,466 / 1,466→1,465 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi, 1% loss | 57.0→58.0 / 56.7→58.1 | 4.07→4.19 / 6.80→6.78 | 215,053→214,995 / 215,041→215,043 | 65,383→64,399 / 67,487→51,501 | 1,459→1,459 / 1,459→1,459 | 2,150→2,138 / 2,133→2,129 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 50 Mbit/s × 50 ms | 44.4→44.6 / 45.1→44.9 | 9.17→9.16 / 3.16→3.16 | 106,967→106,969 / 106,977→106,975 | 28,145→29,021 / 30,208→31,391 | 1,453→1,453 / 1,453→1,453 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 50 × 50, 1% loss | 24.4→23.5 / 24.6→25.3 | 5.31→5.29 / 10.8→10.6 | 108,475→108,533 / 108,488→108,374 | 29,418→26,357 / 28,111→33,288 | 1,449→1,449 / 1,449→1,450 | 1,076→1,076 / 1,061→1,023 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 200 Mbit/s × 150 ms | 185→185 / 186→186 | 2.19→2.20 / 4.05→4.14 | 750,489→750,509 / 750,687→750,508 | 33,653→34,331 / 34,930→33,742 | 1,470→1,470 / 1,470→1,470 | 673→667 / 811→674 | 1.00→1.00 / 1.00→1.00 | 672→666 / 810→673 | – / – |
+| 200 × 150, 1% loss | 164→164 / 162→163 | 2.13→2.02 / 1.85→1.84 | 379,377→379,407 / 379,665→379,506 | 7,660→7,621 / 7,426→7,772 | 1,469→1,469 / 1,468→1,468 | 4,031→4,022 / 4,223→4,035 | 1.00→1.00 / 1.00→1.00 | 263→312 / 381→272 | – / – |
+| 500 Mbit/s × 300 ms | 447→447 / 446→449 | 1.95→1.95 / 1.61→1.62 | 1.51M→1.51M / 1.51M→1.51M | 33,706→33,338 / 30,675→30,473 | 1,471→1,471 / 1,471→1,471 | 10,998→10,948 / 9,058→10,966 | 1.00→1.00 / 1.00→1.00 | 434→460 / 290→427 | – / – |
+| 500 × 300, 1% loss | 390→391 / 384→395 | 3.13→3.14 / 3.41→3.23 | 770,665→772,269 / 770,699→769,564 | 10,811→11,447 / 10,783→11,147 | 1,454→1,454 / 1,454→1,454 | 11,739→12,958 / 10,133→11,317 | 1.00→1.00 / 1.00→1.00 | 206→178 / 90.0→118 | – / – |
+| 8 peers, 500 × 50 | 390→379 / 405→398 | 7.89→7.92 / 6.84→6.72 | 194,818→194,907 / 194,482→194,668 | 44,942→44,855 / 45,249→45,056 | 1,420→1,419 / 1,422→1,421 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| 32 peers, 500 × 50 | 355→351 / 353→364 | 9.79→9.94 / 14.8→14.8 | 220,513→221,089 / 220,486→221,617 | 106,227→105,206 / 90,994→91,256 | 1,271→1,267 / 1,270→1,264 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| LAN, 3% loss | 849→874↑ / 838→826 | 2.33→2.20 / 3.26→3.19 | 61,092→60,719 / 62,540→64,203 | 10,706→10,586 / 10,667→10,570 | 1,181→1,178 / 1,153→1,124 | 1,746→1,543 / 1,778→1,941 | 0.00→0.00 / 0.00→1.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+| Wi-Fi, 3% loss | 36.7→38.1 / 36.3→36.3 | 4.52→4.19 / 8.55→8.62 | 55,749→55,677 / 55,691→55,743 | 20,340→19,342 / 20,736→20,459 | 1,290→1,289 / 1,290→1,289 | 1,635→1,592 / 1,563→1,588 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | – / – |
+
+### B4. ECN on against off, behind fq_codel with ECN marking
+
+Delay:
+
+| Link | ev p50 ms | ev p99 ms | ev p99 absolute ms | first-burst p99 ms | lone lost ev p99 ms |
+|---|---|---|---|---|---|
+| LAN 1 Gbit/s, fq_codel+ECN | 0.93→0.90 / 1.12→1.11 | 1.58→1.61 / 1.56→1.47 | 2.14→2.20 / 2.18→2.09 | 1.77→1.90 / 1.83→1.83 | – |
+| Wi-Fi 100 Mbit/s × 10 ms, fq_codel+ECN | 2.06→1.95 / 2.23→2.10 | 8.62→8.57 / 9.67→8.68 | 16.7→16.8 / 17.7→16.9 | 9.26→9.08 / 9.08→8.98 | – |
+| Wi-Fi, 1% loss, fq_codel+ECN | 0.58→0.52 / 0.54→0.56 | -2.44→-11.0 / -7.69→-5.05 | 19.5→19.8 / 16.7→17.1 | -3.04→-9.32 / -4.46→-4.21 | – |
+| 50 Mbit/s × 50 ms, fq_codel+ECN | 0.81→0.81 / 0.86→0.81 | 10.9→11.0 / 11.8→10.8 | 39.2→39.4 / 39.9→39.0 | 44.0→51.3 / 47.0→50.2 | – |
+| 50 × 50, 1% loss, fq_codel+ECN | 0.22→0.21 / 0.20→0.24 | -7.75→-6.75 / -0.72→-1.52 | 84.4→83.9 / 84.3→83.4 | -3.98→-3.67 / 0.05→1.26 | – |
+| 200 Mbit/s × 150 ms, fq_codel+ECN | 4.18→4.08 / 4.13→4.07 | 38.1→37.2 / 37.3→37.0 | 120→119 / 120→119 | 94.8→70.0 / 69.1→65.4 | – |
+| 200 × 150, 1% loss, fq_codel+ECN | 3.97→3.40↓ / 3.37→3.36 | 20.0→-1.43 / -1.86→-1.44 | 257→243 / 243→249 | 61.4→14.2 / 23.8→45.7 | – |
+| 500 Mbit/s × 300 ms, fq_codel+ECN | 3.40→3.58 / 3.62→3.55 | **297→67.0↓ / 291→67.1↓** | **458→226↓ / 448→224↓** | **413→232↓ / 386→290↓** | – |
+| 500 × 300, 1% loss, fq_codel+ECN | 3.61→3.36 / 3.59→2.64 | 59.7→185 / 49.1→16.2 | 520→499 / 512→491 | 148→211 / 173→180 | – |
+
+Cost:
+
+| Link | Mbit/s | CPU µs/KiB | packets sent | ACK packets | B/packet | lost | spurious | drops | CE marks |
+|---|---|---|---|---|---|---|---|---|---|
+| LAN 1 Gbit/s, fq_codel+ECN | 947→946 / 931→932 | 1.67→1.68 / 2.86→2.87 | 751,785→751,888 / 753,126→753,201 | 49,053→48,988 / 46,269→46,623 | 1,466→1,466 / 1,464→1,463 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 |
+| Wi-Fi 100 Mbit/s × 10 ms, fq_codel+ECN | 93.0→92.8 / 93.0→93.0 | 5.99→6.15 / 6.11→6.33 | **399,992→400,069↑ / 400,008→400,068↑** | 166,289→165,636 / 179,774→180,075 | 1,466→1,466 / 1,466→1,466 | **35.0→0.00↓ / 42.0→0.00↓** | 0.00→0.00 / 0.00→0.00 | **34.0→0.00↓ / 42.0→0.00↓** | **0.00→25.0↑ / 0.00→41.0↑** |
+| Wi-Fi, 1% loss, fq_codel+ECN | 56.8→56.5 / 57.6→57.4 | 7.39→7.43 / 6.83→7.03 | 215,089→215,048 / 215,022→215,035 | 53,385→64,941 / 48,472→66,497 | 1,459→1,459 / 1,459→1,459 | 2,169→2,129 / 2,147→2,130 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 | 0.00→0.00 / 0.00→0.00 |
+| 50 Mbit/s × 50 ms, fq_codel+ECN | 43.0→43.2 / 43.9→43.1 | 5.86→5.49 / 3.60→3.28↓ | 107,032→106,988 / 107,042→107,006↓ | **83,152→28,751↓ / 87,219→32,446↓** | 1,453→1,453 / 1,453→1,453↑ | **13.0→0.00↓ / 18.0→0.00↓** | 0.00→0.00 / 0.00→0.00 | **11.0→0.00↓ / 15.0→0.00↓** | **0.00→13.0↑ / 0.00→12.0↑** |
+| 50 × 50, 1% loss, fq_codel+ECN | 24.8→24.6 / 24.4→24.9 | 6.12→5.98 / 3.98→3.92 | 108,491→108,568 / 108,573→108,527 | 32,659→34,409 / 30,906→28,673 | 1,449→1,449 / 1,449→1,449 | 1,111→1,104 / 1,094→1,076 | 0.00→0.00 / 0.00→0.00 | **7.00→0.00↓ / 6.00→0.00↓** | **0.00→7.00↑ / 0.00→9.00↑** |
+| 200 Mbit/s × 150 ms, fq_codel+ECN | 174→174 / 174→173 | 2.76→2.69 / 1.88→1.87 | **749,934→749,785↓ / 749,919→749,781↓** | 58,535→39,933↓ / 53,288→40,379 | 1,470→1,470 / 1,470→1,470 | **139→1.00↓ / 141→1.00↓** | 1.00→1.00 / 1.00→1.00 | **138→0.00↓ / 140→0.00↓** | **0.00→151↑ / 0.00→147↑** |
+| 200 × 150, 1% loss, fq_codel+ECN | 166→164 / 164→165 | 4.46→4.58 / 1.88→1.89 | 379,223→379,169 / 379,183→379,187 | 7,840→8,206 / 7,977→8,064 | 1,469→1,469 / 1,469→1,469 | 3,842→3,761 / 3,766→3,756 | 1.00→1.00 / 1.00→1.00 | **66.0→0.00↓ / 59.0→0.00↓** | **0.00→60.0↑ / 0.00→67.0↑** |
+| 500 Mbit/s × 300 ms, fq_codel+ECN | 430→429 / 431→431 | 3.25→3.32 / 3.03→2.98 | **1.51M→1.50M↓ / 1.51M→1.50M↓** | 28,217→23,381 / 33,637→21,007 | **1,469→1,471↑ / 1,469→1,471↑** | **2,995→1.00↓ / 2,937→1.00↓** | 1.00→1.00 / 1.00→1.00 | **226→0.00↓ / 221→0.00↓** | **0.00→258↑ / 0.00→253↑** |
+| 500 × 300, 1% loss, fq_codel+ECN | 393→396 / 388→401 | 2.17→2.15 / 2.97→3.05 | 767,732→765,755 / 768,739→765,833 | 11,169→10,297 / 10,567→10,996 | 1,453→1,454 / 1,453→1,453 | **8,890→7,367↓ / 9,570→7,509↓** | 1.00→1.00 / 1.00→1.00 | **102→0.00↓ / 115→0.00↓** | **0.00→101↑ / 0.00→106↑** |
+
+### Verdict per change
+
+- **B1, PMTUD `required`:**
+  - **Helps** only where the packet size resets.
+    - At 3% random loss on the LAN, packets carry 1,181 → 1,274 / 1,153 → 1,274 B, and the sender sends 8% / 11% fewer of them (both moved). Goodput rose 1.6% / 1.8% (not moved).
+    - After burst drops, goodput rose 9.2% / 4.6% (R3).
+    - At 3% loss on Wi-Fi the size did not change, and nothing moved.
+  - **Costs:** nothing moved on both runners on any of the 14 link types, in delay, goodput, CPU, packets, ACKs, losses or drops.
+- **B2, `max_ack_delay` 1 ms:**
+  - **Helps** a lone lost event (moved on both):
+    - LAN: p99 11.3 → 2.35 / 11.9 → 2.22 ms;
+    - Wi-Fi: 32.8 → 30.5 / 33.2 → 30.2 ms.
+  - **Costs:**
+    - spurious retransmissions at 3% loss on the LAN went from 0 to 126 / 140 per run (moved);
+    - they also rose at 1 Gbit/s (0 → 3 on both runners) and unshaped (0 → 1 / 0 → 107), moving on arm64 only;
+    - ACK packets rose 6% / 6% at 3% loss on the LAN (10,706 → 11,404 / 10,667 → 11,290, moved).
+  - Nothing else moved on any link type, including 8 and 32 peers: goodput, CPU, packets and event delay.
+  - The first-burst p99 "added" rises on the 3% rows only because its baseline fell. In absolute terms it held or fell: about 3.6 → 3.1–3.3 ms on the LAN and about 23.5 ms on Wi-Fi.
+- **B3, send-quantum cap 256 KiB:**
+  - **Helps** only on the unshaped LAN (all moved):
+    - goodput +2.0% / +7.6% (5,398 → 5,504 / 4,061 → 4,370);
+    - CPU −6% / −8%;
+    - ACK packets −42% / −71%.
+    - R1 had measured +11.5% / +5.9% on other runners.
+  - **Costs:** event delay on every LAN row (all moved):
+    - at 1 Gbit/s: p50 +1.3 / +1.3 ms (0.99 → 2.25 / 1.10 → 2.38), p99 +1.0 / +1.3 ms (absolute 2.32 → 3.36 / 1.97 → 3.25), first-burst p99 +2.2 / +1.1 ms;
+    - unshaped: p50 +0.35 / +0.95 ms, first-burst p99 +1.6 / +1.6 ms;
+    - at 3% loss: p50 +0.57 / +0.30 ms; on arm64 also the absolute p99 (2.47 → 6.56 ms) and the first-burst p99.
+    - At 1 Gbit/s, packets got slightly smaller (1,465 → 1,463 / 1,464 → 1,461 B, moved) and goodput fell 946 → 931 on both runners (−1.6%, not moved).
+  - Nothing moved on Wi-Fi, on the internet rows, or with 8 or 32 peers.
+- **B4, ECN on** (behind an ECN-marking fq_codel):
+  - **Helps** wherever the bottleneck drops (all moved):
+    - at 500 Mbit/s × 300 ms, event p99 297 → 67 / 291 → 67 ms and first-burst p99 413 → 232 / 386 → 290 ms;
+    - CoDel's drops fell to 0 on every row where it dropped;
+    - the sender's losses fell to 0–1 on the clean rows (2,995 → 1 at 500 Mbit/s × 300 ms);
+    - ACK packets fell 65% / 63% at 50 Mbit/s × 50 ms.
+    - At 32 peers (R5 Q3) it replaced CoDel's drops one for one and moved nothing else.
+  - **Costs:** nothing moved on both runners, on any row.
+  - **Not measured:**
+    - a path that clears or drops ECT(0) packets;
+    - a router that does not mark, where nothing would change, since nothing marks.
+
 ## Proposed default changes (for the user to decide; none applied to `pi/N1`)
 
 One change per item. Gains and costs are medians, x64 / arm64, from the runs named.
@@ -798,11 +1255,12 @@ One change per item. Gains and costs are medians, x64 / arm64, from the runs nam
 | # | Setting | Current | Proposed | Measured gain | Measured cost | Source |
 |---|---|---|---|---|---|---|
 | 1 | Socket buffers on a node without CAP_NET_ADMIN (E7, H1) | Requests of 32 MiB receive and 8 MiB send, silently clipped to the stock `rmem_max`/`wmem_max` (212,992; 416 KiB granted) | Run the node with CAP_NET_ADMIN, so `SO_*BUFFORCE` works, or set `net.core.rmem_max` ≥ 32 MiB and `wmem_max` ≥ 8 MiB. Log a warning when the kernel grants less than asked; that warning is a new idea, because the clip is silent today | Unshaped LAN at 4–7 Gbit/s: +11.8% / +18.6% (R2 w2_lanmax, 5,123 → 5,730 / 4,443 → 5,268) and +14.9% / +10.9% (R3 w3_lanmax). No receive drops and no MTU reset | 40 MiB of socket memory per stack; nothing measured at 1 Gbit/s or below | The measurement |
-| 2 | Path MTU discovery policy, `picoquic_set_default_pmtud_policy` (A5) | not called (`basic`) | `picoquic_pmtud_required` | After a reset: packets 1,252 / 1,330 → 1,471 B, goodput +9.2% / +4.6%, CPU −9% / −5% (R3 w3_lanmax) | None that moved goodput or event delay in 7 groups × 2 runners (R1). The only move was more bucket drops in one job (long500 arm64, 251 → 420) | picoquic's own setting; the measurement |
-| 3 | `QuicConfig::inflight_cap` with many peers (E2) | off (D3) | On (factor 1.25) when the node has many links. This is a design decision: the same switch costs a single long link (see cost) | 32 peers, 500 Mbit/s × 50 ms: ev p50 75.9 → 22.3 / 75.0 → 19.3 and worst p99 126 → 24.2 / 85.2 → 22.1 ms (R4; R3 the same). 32 peers on a 1 Gbit/s LAN: bucket drops 3,033 / 767 → 0, worst p99 271 / 135 → 15 / 12 ms, goodput +3.9% / +2.2% (R3) | One link at 50 Mbit/s × 150 ms: ev p99 +7.6 / +9.8 ms and x64 ev p50 4.1 → 35.2 ms (R1 trains150 `today`). 8 peers: arm64 ev p50 1.8 → 12.2 ms (R3). 32 peers on an unshaped LAN: x64 goodput −17% (R4 w4_hub32max) | Our own setting; the measurement |
-| 4 | BBR `quantum_ratio` (option `Q`), set with item 3 (C8) | 0.001 (1 ms of rate) | 0.004 (`RQ0.004:`), with the cap on | 32 peers: CPU −15% / −21% and ev p50 75.9 → 18.4 / 75.0 → 18.2 ms (R4 w4_hub32 `capq4`). Unshaped LAN, 32 peers: arm64 goodput +39% (1,970 → 2,731), x64 +7.5% against the cap alone (2,816 → 3,029), worst p99 325 / 214 → 7.5 / 4.8 ms | 8 peers: arm64 ev p50 1.9 → 16.3 ms (R4 w4_hub8). Without the cap it is much worse: +57 / +70 ms at 8 peers (R3 `q4`). Its effect on one link below 524 Mbit/s was not measured, so one more run is needed before it can be a default | picoquic's own option; the measurement |
-| 5 | BBR send-quantum cap 0x10000 in bbr.c (C8), a one-line change in our picoquic fork | 64 KiB | 256 KiB | One link, unshaped LAN at 4–7 Gbit/s: +11.5% / +5.9% goodput (R1 lanmax `q256k`, 7,211 → 8,037 / 4,066 → 4,304), arm64 CPU −8% | arm64 events +1.0 ms p50 and +1.8 ms p99 on the LAN (0.46 → 1.44, 1.10 → 2.94); x64 events not moved. Not measured with many peers | The measurement; it needs a fork patch |
-| 6 | TP `max_ack_delay`, set through `picoquic_set_default_tp` (B11) | 10 ms (`PICOQUIC_ACK_DELAY_MAX`) | 1 ms. It must stay ≥ `min_ack_delay` (1 ms) | A lone lost event on a 0.5 ms LAN: p99 11.2 / 11.9 → 2.25 / 2.23 ms. On Wi-Fi at 10 ms: 32.8 / 33.1 → 30.4 / 30.2 ms (R4) | LAN spurious retransmissions 0–1 → 128–132 per run (of about 1,800 losses). Goodput and CPU did not move. Only 1 ms was measured | picoquic's own transport parameter; the measurement |
+| 2 | Path MTU discovery policy, `picoquic_set_default_pmtud_policy` (A5) | not called (`basic`) | `picoquic_pmtud_required` | After a reset: packets 1,252 / 1,330 → 1,471 B, goodput +9.2% / +4.6%, CPU −9% / −5% (R3 w3_lanmax). At 3% loss on a LAN: packets 1,181 / 1,153 → 1,274 B, 8% / 11% fewer (R6) | None that moved on both runners on 14 link types (R6), nor goodput or event delay in 7 groups (R1). The only move was more bucket drops in one job (long500 arm64, 251 → 420) | picoquic's own setting; the measurement |
+| 3 | `QuicConfig::inflight_cap` with many peers (E2) | off (D3) | On (factor 1.25) when the node has many links. This is a design decision: the same switch costs a single long link (see cost) | 32 peers, 500 Mbit/s × 50 ms: ev p50 75.9 → 22.3 / 75.0 → 19.3 and worst p99 126 → 24.2 / 85.2 → 22.1 ms (R4; R3 the same). 32 peers on a 1 Gbit/s LAN: bucket drops 3,033 / 767 → 0, worst p99 271 / 135 → 15 / 12 ms, goodput +3.9% / +2.2% (R3) | One link at 50 Mbit/s × 150 ms: ev p99 +7.6 / +9.8 ms and x64 ev p50 4.1 → 35.2 ms (R1 trains150 `today`). 8 peers: arm64 ev p50 1.8 → 12.2 ms (R3). 32 peers on an unshaped LAN: x64 goodput −17% (R4 w4_hub32max). Behind fq_codel (R5) the median it fixes is not there (+1.5 ms without it); it adds 3 ms of queue and 3–8× the drops, and one link stalled in 5 of 20 runs | Our own setting; the measurement |
+| 4 | BBR `quantum_ratio` (option `Q`), set with item 3 (C8) | 0.001 (1 ms of rate) | 0.004 (`RQ0.004:`), with the cap on | 32 peers: CPU −15% / −21% and ev p50 75.9 → 18.4 / 75.0 → 18.2 ms (R4 w4_hub32 `capq4`). Unshaped LAN, 32 peers: arm64 goodput +39% (1,970 → 2,731), x64 +7.5% against the cap alone (2,816 → 3,029), worst p99 325 / 214 → 7.5 / 4.8 ms | 8 peers: arm64 ev p50 1.9 → 16.3 ms (R4 w4_hub8). Without the cap it is much worse: +57 / +70 ms at 8 peers (R3 `q4`). Its effect on one link below 524 Mbit/s was not measured, so one more run is needed before it can be a default. Behind fq_codel (R5) it raised the bucket's p99 and moved no delay | picoquic's own option; the measurement |
+| 5 | BBR send-quantum cap 0x10000 in bbr.c (C8), a one-line change in our picoquic fork | 64 KiB | 256 KiB | One link, unshaped LAN at 4–7 Gbit/s: +11.5% / +5.9% goodput (R1 lanmax `q256k`, 7,211 → 8,037 / 4,066 → 4,304), arm64 CPU −8%. R6: +2.0% / +7.6% goodput, CPU −6% / −8% | Event delay on every LAN row (R6, moved on both): +1.3 / +1.3 ms p50 and +2.2 / +1.1 ms first-burst p99 at 1 Gbit/s. No move with 8 or 32 peers or on any shaped link (R6) | The measurement; it needs a fork patch |
+| 6 | TP `max_ack_delay`, set through `picoquic_set_default_tp` (B11) | 10 ms (`PICOQUIC_ACK_DELAY_MAX`) | 1 ms. It must stay ≥ `min_ack_delay` (1 ms) | A lone lost event on a 0.5 ms LAN: p99 11.2 / 11.9 → 2.25 / 2.23 ms. On Wi-Fi at 10 ms: 32.8 / 33.1 → 30.4 / 30.2 ms (R4) | LAN spurious retransmissions 0–1 → 128–132 per run (of about 1,800 losses). Goodput and CPU did not move. R6 repeated both on 14 link types and found no other move. Only 1 ms was measured | picoquic's own transport parameter; the measurement |
+| 7 | ECN on our packets, and the received ECN bits handed to picoquic (F30) | Not-ECT; received bits not passed | Send ECT(0) and pass the received bits through (the audit's `--ecn on`) | Behind an ECN-marking fq_codel: event p99 at 500 Mbit/s × 300 ms 297 → 67 / 291 → 67 ms; drops and losses to 0 on every bottlenecked row (R6). At 32 peers, marks replace drops (R5) | None moved on any row (R5, R6). A path that clears or drops ECT(0) was not measured; RFC 9000 §13.4.2 asks endpoints to validate ECN and stop using it on such a path | picoquic's own ECN support (bbr.c, sockloop.c); RFC 9000 §13.4; the measurement |
 
 **Kept as they are, because measured changes did not help:**
 
@@ -830,8 +1288,12 @@ One change per item. Gains and costs are medians, x64 / arm64, from the runs nam
 - **Inbound many-to-one:** only the hub's outbound direction was run.
 - **4 KiB and 64 KiB records:** analytic only (G3, G6). Events (64 B) and bulk records were measured.
 - **Careful resume and the BDP frame (A21):** they need session tickets, which we don't store.
-- **PMTUD `required` after a random-loss reset at 3%:** the reset was seen (B4), but `required` was not run there.
 - **`Q 0.004` on one link below 524 Mbit/s:** only the hub rows ran it, so it is not yet a default candidate (item 4).
-- **The hub's receivers:** all 32 run as processes on 2 cores. Their share of the 32-peer delay is unattributed (open item 1).
-- **Smoke-job singles:** not used for any verdict.
+- **The cap's stall behind fq_codel:** one link never finished in 5 of 20 runs. Only two receivers' logs are kept per run, so the stalled link and its state were not captured.
+- **Which part of our stack adds queue over plain picoquic at 32 peers** (R5 Q1): not isolated.
+- **The event tail behind fq_codel** (worst link 60–400 ms at 32 peers): likely events dropped by CoDel inside the bulk's flow; not tested.
+- **fq_codel at other rates and peer counts:** only 32 peers at 500 Mbit/s × 50 ms (R5) and the single-link rows (R6 B4) ran.
+- **ECN on a path that clears or drops ECT(0):** not run. The switch does no RFC 9000 §13.4.2 validation.
+- **picoquic's loss count against the bucket's drops:** the sender counts more losses than the bucket drops (12,263 against 525 at 500 Mbit/s × 300 ms, R6). Not examined.
+- **Smoke-job singles** (R1's smoke job and 49767047696): not used for any verdict.
 
