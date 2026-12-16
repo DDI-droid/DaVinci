@@ -55,6 +55,7 @@ ROWS: dict[str, dict] = {
     "mtu1280": {"args": D3 + ["--mtu-max", "1280"]},
     "pad": {"args": D3 + ["--padding-multiple", "1500"]},  # every packet padded to the path MTU, so no short packet ends a GSO train
     "noackfreq": {"args": D3 + ["--min-ack-delay-us", "0"]},
+    "repeat": {"args": D3 + ["--preemptive-repeat", "on"]},
     "wifi_t": {"args": ["--cc", "bbr", "--cap", "off", "--cc-options", "RT10000:", "--probe", "on"]},
     "open": {"args": D3 + ["--first-window-mib", "64"]},
     "win256": {"args": D3 + ["--stream-window-mib", "256", "--connection-window-mib", "512"]},
@@ -64,8 +65,8 @@ ROWS: dict[str, dict] = {
     "q256k": {"args": D3, "build": "q256k"},
 }
 GROUPS: dict[str, dict] = {
-    "trains150": {"path": "shaped50_rtt150", "rows": ["today", "rapid", "d3", "d3_notrain"], "bulk": 256, "second": 32, "cap": 75},
-    "trains200": {"path": "fast200_rtt150", "rows": ["rapid", "d3", "d3_notrain"], "bulk": 1024, "second": 0, "cap": 90},
+    "trains150": {"path": "shaped50_rtt150", "rows": ["today", "rapid", "d3", "d3_notrain", "pmtud_req"], "bulk": 256, "second": 32, "cap": 75},
+    "trains200": {"path": "fast200_rtt150", "rows": ["rapid", "d3", "d3_notrain", "pmtud_req"], "bulk": 1024, "second": 0, "cap": 90},
     "trains50": {"path": "shaped50_rtt50", "rows": ["rapid", "d3", "d3_notrain"], "bulk": 256, "second": 32, "cap": 75},
     "trains10": {"path": "net10_rtt50", "rows": ["rapid", "d3", "d3_notrain"], "bulk": 48, "second": 8, "cap": 75},
     "wifi600": {"path": "wifi600_rtt4", "rows": ["rapid", "d3", "d3_notrain", "noackfreq", "wifi_t"], "bulk": 1024, "second": 0, "cap": 60},
@@ -74,8 +75,9 @@ GROUPS: dict[str, dict] = {
               "cap": 60},
     "lanmax": {"path": "lanmax_rtt0.5", "rows": ["d3", "d3_notrain", "sock208k", "sock4", "sock128", "train8", "train44", "slack1", "pmtud_req", "mtu1280", "pad", "q256k"],
                "bulk": 4096, "second": 0, "cap": 60},
-    "long500": {"path": "net500_rtt300", "rows": ["rapid", "d3", "open", "win256", "longrtt", "cwin32"], "bulk": 2048, "second": 0, "cap": 120},
-    "long500loss": {"path": "net500_rtt300_loss1", "rows": ["d3", "open", "win256", "longrtt"], "bulk": 1024, "second": 0, "cap": 120},
+    "long500": {"path": "net500_rtt300", "rows": ["rapid", "d3", "open", "win256", "pmtud_req", "longrtt", "cwin32"], "bulk": 2048, "second": 0, "cap": 120},
+    "long500loss": {"path": "net500_rtt300_loss1", "rows": ["d3", "open", "win256", "pmtud_req", "repeat", "longrtt"], "bulk": 1024, "second": 0, "cap": 120},
+    "loss50": {"path": "shaped50_rtt50_loss1", "rows": ["d3", "pmtud_req", "repeat"], "bulk": 128, "second": 16, "cap": 90},
     "long50": {"path": "net50_rtt300", "rows": ["rapid", "d3", "d3_notrain", "longrtt", "cwin32"], "bulk": 256, "second": 32, "cap": 90},
     "hub8": {"path": "fast500_rtt50", "hub": 8, "rows": ["d3", "d3_notrain", "slack1", "sock128", "sock208k"], "bulk": 256, "cap": 90},
     "hub32": {"path": "fast500_rtt50", "hub": 32, "rows": ["d3", "d3_notrain", "slack1", "sock128", "sock208k"], "bulk": 256, "cap": 90},

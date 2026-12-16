@@ -60,6 +60,7 @@ struct QuicConfig {
     std::uint32_t mtu_max = 1500; // Settings audit only: the largest IP packet path MTU discovery may try.
     int pmtud_policy = -1; // Settings audit only: picoquic's path MTU discovery policy; below zero keeps picoquic's default.
     std::uint32_t padding_multiple = 0; // Settings audit only: picoquic pads each packet up to a multiple of this; zero keeps picoquic's no padding.
+    bool preemptive_repeat = false; // Settings audit only: picoquic resends data still in flight when the congestion window has room and nothing else waits.
     std::int64_t min_ack_delay_us = -1; // Settings audit only: the min_ack_delay transport parameter; zero turns ACK-frequency negotiation off, below zero keeps picoquic's.
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;

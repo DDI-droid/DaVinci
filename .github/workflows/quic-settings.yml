@@ -36,7 +36,7 @@ jobs:
           python3 bench/quic/settings.py --group lanmax --repeats 1 --bulk-mib 256 --rows d3,train44,mtu1280,pmtud_req,slack1,sock208k,pad --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee smoke.txt
           python3 bench/quic/settings.py --group wifi600 --repeats 1 --bulk-mib 64 --rows noackfreq,wifi_t,picoquic_raw_bbr --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee -a smoke.txt
           python3 bench/quic/settings.py --group hub32 --repeats 1 --bulk-mib 64 --rows d3 --binary "$B/quic_bench" --output smoke-out --arch x64 | tee -a smoke.txt
-          python3 bench/quic/settings.py --group long500 --repeats 1 --bulk-mib 64 --rows win256 --binary "$B/quic_bench" --output smoke-out --arch x64 | tee -a smoke.txt
+          python3 bench/quic/settings.py --group long500loss --repeats 1 --bulk-mib 32 --rows win256,repeat --binary "$B/quic_bench" --output smoke-out --arch x64 | tee -a smoke.txt
           ! grep -q "^failed run" smoke.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -65,6 +65,7 @@ jobs:
           - {group: long500, builds: "longrtt cwin32"}
           - {group: long500loss, builds: "longrtt"}
           - {group: long50, builds: "longrtt cwin32"}
+          - {group: loss50, builds: ""}
           - {group: hub8, builds: ""}
           - {group: hub32, builds: ""}
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
