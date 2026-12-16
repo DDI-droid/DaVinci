@@ -178,6 +178,7 @@ QuicConfig make_config(const Args& args) {
     config.padding_multiple = static_cast<std::uint32_t>(args.number("padding-multiple", 0));
     config.preemptive_repeat = args.get("preemptive-repeat", "off") == "on";
     config.min_ack_delay_us = static_cast<std::int64_t>(args.number("min-ack-delay-us", -1));
+    config.max_ack_delay_us = static_cast<std::int64_t>(args.number("max-ack-delay-us", -1));
     config.handshake_timeout_ms = static_cast<std::uint32_t>(args.number("handshake-ms", 4000));
     config.reconnect_min_ms = 50;
     config.reconnect_max_ms = 500;

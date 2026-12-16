@@ -193,6 +193,7 @@ void QuicStack::Impl::start() {
         parameters.max_idle_timeout = config.idle_timeout_ms;
         parameters.max_datagram_frame_size = 1500;
         if (config.min_ack_delay_us >= 0) parameters.min_ack_delay = static_cast<std::uint64_t>(config.min_ack_delay_us);
+        if (config.max_ack_delay_us >= 0) parameters.max_ack_delay = static_cast<std::uint32_t>(config.max_ack_delay_us);
         picoquic_set_default_tp(quic, &parameters);
     }
     send_buffer.resize(std::max<std::size_t>(kPacketBytes, std::size_t(config.max_train_packets) * kPacketBytes));
