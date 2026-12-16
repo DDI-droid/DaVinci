@@ -47,6 +47,7 @@ ROWS: dict[str, dict] = {
     "d3_notrain": {"args": D3 + ["--train", "off"]},
     "sock4": {"args": D3 + ["--socket-buffer-mib", "4"]},
     "sock128": {"args": D3 + ["--socket-buffer-mib", "128"]},
+    "sock208k": {"args": D3 + ["--socket-buffer-mib", "0.203125"]},  # what a process without CAP_NET_ADMIN gets under the stock rmem_max of 212992
     "train8": {"args": D3 + ["--max-train", "8"]},
     "train44": {"args": D3 + ["--max-train", "44"]},  # the most 1472-byte segments one 64 KB GSO send holds
     "slack1": {"args": D3 + ["--timer-slack-ns", "1"]},
@@ -68,15 +69,15 @@ GROUPS: dict[str, dict] = {
     "trains10": {"path": "net10_rtt50", "rows": ["rapid", "d3", "d3_notrain"], "bulk": 48, "second": 8, "cap": 75},
     "wifi600": {"path": "wifi600_rtt4", "rows": ["rapid", "d3", "d3_notrain", "noackfreq", "wifi_t"], "bulk": 1024, "second": 0, "cap": 60},
     "wifi100": {"path": "wifi100_rtt10", "rows": ["rapid", "d3", "d3_notrain", "noackfreq", "wifi_t"], "bulk": 512, "second": 32, "cap": 75},
-    "lan1g": {"path": "lan1g_rtt0.5", "rows": ["d3", "d3_notrain", "sock4", "train8", "train44", "slack1", "pmtud_req", "mtu1280"], "bulk": 2048, "second": 0,
+    "lan1g": {"path": "lan1g_rtt0.5", "rows": ["d3", "d3_notrain", "sock208k", "sock4", "train8", "train44", "slack1", "pmtud_req", "mtu1280"], "bulk": 2048, "second": 0,
               "cap": 60},
-    "lanmax": {"path": "lanmax_rtt0.5", "rows": ["d3", "d3_notrain", "sock4", "sock128", "train8", "train44", "slack1", "pmtud_req", "mtu1280", "q256k"],
+    "lanmax": {"path": "lanmax_rtt0.5", "rows": ["d3", "d3_notrain", "sock208k", "sock4", "sock128", "train8", "train44", "slack1", "pmtud_req", "mtu1280", "q256k"],
                "bulk": 4096, "second": 0, "cap": 60},
     "long500": {"path": "net500_rtt300", "rows": ["rapid", "d3", "open", "win256", "longrtt", "cwin32"], "bulk": 2048, "second": 0, "cap": 120},
     "long500loss": {"path": "net500_rtt300_loss1", "rows": ["d3", "open", "win256", "longrtt"], "bulk": 1024, "second": 0, "cap": 120},
     "long50": {"path": "net50_rtt300", "rows": ["rapid", "d3", "d3_notrain", "longrtt", "cwin32"], "bulk": 256, "second": 32, "cap": 90},
-    "hub8": {"path": "fast500_rtt50", "hub": 8, "rows": ["d3", "d3_notrain", "slack1", "sock128"], "bulk": 256, "cap": 90},
-    "hub32": {"path": "fast500_rtt50", "hub": 32, "rows": ["d3", "d3_notrain", "slack1", "sock128"], "bulk": 256, "cap": 90},
+    "hub8": {"path": "fast500_rtt50", "hub": 8, "rows": ["d3", "d3_notrain", "slack1", "sock128", "sock208k"], "bulk": 256, "cap": 90},
+    "hub32": {"path": "fast500_rtt50", "hub": 32, "rows": ["d3", "d3_notrain", "slack1", "sock128", "sock208k"], "bulk": 256, "cap": 90},
 }
 REFERENCE = "picoquic_raw_bbr"
 HUB_LINKS = "40"
