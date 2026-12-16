@@ -214,6 +214,7 @@ def run_ours(certs: dict, out: pathlib.Path, group: dict, name: str, case: dict,
     complete = [row for row in links if row.get("steady_events")]
     seconds = result.get("seconds") or 0
     summary = {"stack": "ours", "failed_run": not result.get("bulk_done"), "why": result.get("failed", ""), "links_reporting": len(complete),
+               "links_done": sum(1 for row in links if row.get("bulk_done_ns")),
                "goodput_mbit": round(result.get("bulk_mib", 0) * 8 * 1.048576 / seconds, 1) if seconds else None,
                "tx_stack_cpu_us_per_kib": result.get("stack_cpu_us_per_kib"), "tx_packets": result.get("links_packets_sent"),
                "bytes_per_packet": s.q.ratio(result.get("links_bytes_sent"), result.get("links_packets_sent")), "lost_packets": result.get("links_lost"),
