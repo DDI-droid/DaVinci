@@ -10,6 +10,7 @@
   - Report: `7421279`.
   - Wave 5: `a7fdddb` (smoke), `b6a5b49`, `fbb2600`.
   - Wave 6: `b6a5b49`.
+  - Wave 7: `c2d6dc7`.
 - **Runs:** all green, 5 repeats per row on x64 and arm64.
 
 | Name used below | Run | Jobs |
@@ -20,6 +21,7 @@
 | **R4** | 49760227241 | 10 |
 | **R5** | 49769474346 | 10 |
 | **R6** | 49769312531 | 46 |
+| **R7** | 49781299959 | 16 |
 
 The runs 49745189980, 49745427748 and 49745589245 were cancelled on purpose when rows were added. Run 49769312461 (wave 5 at `b6a5b49`) was cancelled on purpose when a counter was added; R5 replaced it. The wave 5 smoke run 49767047696 (one run per case) is not used for any verdict.
 
@@ -34,9 +36,9 @@ A job is named by its group and runner; for example "R2 w2_lanmax" is the artifa
 
 ## The answer
 
-Nine settings limit the design somewhere in the range, by the flip rule. Two of them (train mode and our in-flight cap) are trade-offs, so turning them the other way costs something measurable too. Rapid start (`R`), already decided in D3, was confirmed. Every other setting in the inventory either never binds in the range or was measured and did not limit.
+Ten settings limit the design somewhere in the range, by the flip rule. Three of them (train mode, GSO and our in-flight cap) are trade-offs, so turning them the other way costs something measurable too. Rapid start (`R`), already decided in D3, was confirmed. Every other setting in the inventory either never binds in the range or was measured and did not limit.
 
-Two later sections add to this. "Many peers: cause" (R5) finds where the 32-peer delay comes from. "Full impact of proposed changes" (R6) measures four proposed changes on every link type.
+Three later sections add to this. "Many peers: cause" (R5) finds where the 32-peer delay comes from. "Many peers: our stack vs plain picoquic" (R7) finds which of our settings adds to it and what the excess losses are. "Full impact of proposed changes" (R6) measures four proposed changes on every link type.
 
 **Limiting, proven by a flip** (x64 / arm64 medians):
 
@@ -73,11 +75,16 @@ Two later sections add to this. "Many peers: cause" (R5) finds where the 32-peer
    - Cost: 128–132 spurious retransmissions per run on the LAN; goodput and CPU unchanged.
    - R6 repeated it (11.3 → 2.35 / 11.9 → 2.22 ms) and found no other move on 14 link types.
 7. **Train mode** (A1, a known cost). It costs 3.8–4.5% goodput at 50 Mbit/s, but turning it off made event delay and CPU worse everywhere at ≤150 ms. **Keep it.**
+   - With 32 peers on a FIFO bottleneck it makes most of our extra queue over plain picoquic (R7): off, ev p50 86.3 → 67.1 / 67.1 → 36.0 ms and goodput +9% / +12% (moved), at +74% / +33% stack CPU.
 8. **Initial cwnd of 10 packets** (B7). Small: t90 1,510 → 1,210 ms on arm64 at 50 Mbit/s × 300 ms; x64's ranges touch, and 500 Mbit/s × 300 ms did not move.
 9. **Our stack's ECN being off** (F30). It sends Not-ECT and hands picoquic no ECN bits, so BBR's reaction to CE never fires.
    - Behind an ECN-marking fq_codel at 500 Mbit/s × 300 ms, turning it on cut the event p99 from 297 / 291 to 67 / 67 ms and the losses from 2,995 / 2,937 to 1 / 1 (R6, moved).
+   - That 500 Mbit/s × 300 ms gain is likely mostly a bench artifact (R7 Q3). The bench's CoDel drops a whole GSO train of up to 33 packets at once; with single-packet drops (GSO off) the same link gives 66.8 / 66.6 ms without ECN. Drops → 0 on every row still stands.
    - Nothing moved against it on any row.
    - This setting was missing from the first inventory; the many-peer follow-up found it.
+10. **GSO** (E13), with 32 peers on a FIFO bottleneck. Off, the extra queue is gone: ev p50 86.3 → 2.8 / 67.1 → 1.4 ms (R7, moved).
+    - Likely because the sender becomes CPU-bound: the stack thread goes from 0.38 to 0.71 and from 0.67 to 0.92 of a core.
+    - Plain picoquic keeps GSO and a small queue, so this is a trade-off, not a candidate. **Keep it.**
 
 **Confirmed, already decided:** without `R` (rapid start on), events wait +57 to +59 ms at 200 Mbit/s × 150 ms and +133 to +145 ms at 500 Mbit/s × 300 ms (R1).
 
@@ -110,6 +117,9 @@ Two later sections add to this. "Many peers: cause" (R5) finds where the 32-peer
 - **The test is not the cause at 500 Mbit/s × 50 ms.** Two receiver processes cut the receivers' run-queue wait 4–9× and left the delay as it was. On the 1 Gbit/s LAN, though, the receivers do cause the tail and the drops.
 - **Our cap removes it on the FIFO bucket** (R3, R4: +55–80 → +19–22 ms, bucket p99 82–93 → 23–30 ms). Behind fq_codel the cap is not needed; there it adds queue and drops, and it stalled one link in 5 of 20 runs.
 - **Not the per-link send unit:** `q4` alone moved the median only on arm64 (79.7 → 57.8 ms).
+- **R7, with the same measure and the same receivers for both stacks:** our stack still builds more queue at 16 and 32 peers on the FIFO (moved).
+  - Train mode makes most of it; with plain picoquic's values the gap is no longer measurable by the flip rule.
+  - What remains is likely our receive path or our sender's per-send work. See "Many peers: our stack vs plain picoquic".
 
 **2. PMTUD `required`: does it restore the packet size, and at what cost?**
 
@@ -189,7 +199,7 @@ A row that only points to another row carries that row's verdict, named.
 
 | # | Setting | Ours / pq default | What it limits | Binds when | Source | Final verdict and proof |
 |---|---|---|---|---|---|---|
-| A1 | `picoquic_set_packet_train_mode` | on / off | The pacer releases a train only once the bucket holds min(bucket_max, 10 packet-times) | Always | picoquic.h:658; pacing.c:80–88; loop.cpp:177 | **L, a trade-off: keep it on.** With trains off, goodput at 50 Mbit/s rose 3.8–4.5% (moved). R1 figures: trains50 44.9 → 46.9 / 45.0 → 46.9; trains150 44.8 → 46.8 / 45.1 → 46.8; long50 44.3 → 46.2 / 44.4 → 46.1. **Turning trains off made events worse** (moved): trains150 ev p99 33.5 → 55.9 / 33.8 → 58.2; trains50 11.7 → 26.1 / 10.9 → 37.2; wifi100 ev p50 3.0 → 11.5 / 2.5 → 14.1; hub8 ev p50 2.5 → 48.9 / 1.7 → 47.4. CPU rose ×1.2–2.7 everywhere. At 200 Mbit/s × 150 ms it went the other way: trains cost events (arm64 ev p50 8.8 → 4.7 with trains off, moved; x64 not moved) and gained goodput (186 → 180 / 186 → 183 off, moved). |
+| A1 | `picoquic_set_packet_train_mode` | on / off | The pacer releases a train only once the bucket holds min(bucket_max, 10 packet-times) | Always | picoquic.h:658; pacing.c:80–88; loop.cpp:177 | **L, a trade-off: keep it on.** With trains off, goodput at 50 Mbit/s rose 3.8–4.5% (moved). R1 figures: trains50 44.9 → 46.9 / 45.0 → 46.9; trains150 44.8 → 46.8 / 45.1 → 46.8; long50 44.3 → 46.2 / 44.4 → 46.1. **Turning trains off made events worse** (moved): trains150 ev p99 33.5 → 55.9 / 33.8 → 58.2; trains50 11.7 → 26.1 / 10.9 → 37.2; wifi100 ev p50 3.0 → 11.5 / 2.5 → 14.1; hub8 ev p50 2.5 → 48.9 / 1.7 → 47.4. CPU rose ×1.2–2.7 everywhere. At 200 Mbit/s × 150 ms it went the other way: trains cost events (arm64 ev p50 8.8 → 4.7 with trains off, moved; x64 not moved) and gained goodput (186 → 180 / 186 → 183 off, moved). **R7:** with 32 peers on a FIFO bottleneck, off cut ev p50 86.3 → 67.1 / 67.1 → 36.0 ms, the worst p99 123 → 79.3 / 87.2 → 69.8 ms, and raised goodput 371 → 404 / 354 → 397 Mbit/s (all moved), at 0.38 → 0.66 / 0.67 → 0.89 cores of stack CPU. It is most of our extra queue over plain picoquic. |
 | A2 | `picoquic_set_default_congestion_algorithm(_by_name/_ex)`, options | BBR, "" (D3: "R") / newreno | Start-up, re-probing, queue | Rapid start's quick re-probe after start-up | loop.cpp:167–175; bbr.c:493–610 | **L, known; already removed by D3's `R`.** Without R (row `rapid`, R1): trains200 ev p50 8.7 → 65.5 / 8.8 → 67.4 and goodput 186 → 182 / 186 → 181; long500 ev p50 3.7 → 149 / 3.8 → 137 (all moved). Not moved at 50 Mbit/s (trains50, trains150, long50, trains10). Earlier run: N1-queue 49718763938. X |
 | A3 | `picoquic_set_max_data_control` | 128 MiB / 0 | Connection credit, sliding (re-granted at 3/4 used) | 128 MiB < 2–4 × BDP | loop.cpp:180; sender.c:3076–3082 | **N:** 134 MB / 18.75 MB = 7.2 × the largest BDP. **NM:** 512 MiB (`win256`, R1 long500, long500loss) moved no goodput: 443 → 444 / 447 → 446 and 385 → 395 / 397 → 393. |
 | A4 | `picoquic_set_mtu_max` | 1500 / 0 (probe to 1440) | Largest packet 1472 B; no jumbo frames (B1) | A 9000-byte LAN | loop.cpp:181; sender.c:1270–1309 | **NM for 1500 itself:** path MTU discovery reaches 1,472 B on every clean row. **Packet-size slope**, from `mtu1280` (1,252 B) in R1: lanmax goodput 7,211 → 6,439 / 4,066 → 3,672 (−10.7%, not beyond the spread / −9.7%, moved); lan1g x64 945 → 936 (moved). Jumbo frames: U (B1), likely a gain at ≥4 Gbit/s. |
@@ -336,7 +346,7 @@ A41 covers these 36 entry points:
 | E10 | `handshake_timeout_ms`, `idle_timeout_ms` | 5000, 30000 | (A15, A13) | | | **N** |
 | E11 | `reconnect_min_ms` / `reconnect_max_ms` | 250 / 5000 | First redial after a drop | Every reconnect | link.cpp:228–252 | **N** for rate; +250 ms to each resume, by design. |
 | E12 | `max_train_packets` | 32 | GSO segments per send (44 fit in 64 KB) | CPU at ≥1 Gbit/s | loop.cpp:198 | **NM: 32 is right.** 44 (`train44`) moved nothing. 8 (`train8`) cut goodput at 4–7 Gbit/s, 7,211 → 4,797 / 4,066 → 3,421, and raised CPU (moved). It cut 1 Gbit/s event delay by only ~0.3 ms: ev p50 1.01 → 0.81 / 1.24 → 0.87 (R1 lan1g, lanmax). |
-| E13 | `gso`, `gro` | on, on | — | — | udp.cpp | **N** |
+| E13 | `gso`, `gro` | on, on | GSO sends a train of packets in one system call | 32 peers on a FIFO bottleneck | udp.cpp | **L, a trade-off: keep it on.** R7, 32 peers at 500 Mbit/s × 50 ms on the FIFO bucket: GSO off cut ev p50 86.3 → 2.8 / 67.1 → 1.4 ms and the all-sending queue 77.6 → 4.4 / 62.5 → 0.9 ms (moved). That is likely the sender becoming CPU-bound: the stack thread went from 0.38 to 0.71 and from 0.67 to 0.92 of a core. Plain picoquic keeps GSO with a 31–35 ms queue at a third of a core. Behind fq_codel with ECN no median moved. At 500 Mbit/s × 300 ms it changes the loss count (R7 Q3). |
 | E14 | `epoll_pwait2` | true | — | — | loop.cpp:254–272 | **N** |
 | E15 | `own_thread`, `watch_network`, `port_mapping`, `alpn` | | — | — | | **N** |
 | E16 | Audit-only fields on this branch: `mtu_max`, `pmtud_policy`, `padding_multiple`, `preemptive_repeat`, `min_ack_delay_us`, `max_ack_delay_us`, `send_buffer_bytes` | defaults = today | The switches | | pi/N1-settings | Not counted |
@@ -374,7 +384,7 @@ A41 covers these 36 entry points:
 | F27 | tls.cpp hook limits | 5 ms, 30 s, 256 | (A34) | | tls.cpp:58–61 | **N** |
 | F28 | port_mapping and netwatch timeouts | 2 s, 3.5 s, 30 s; 8 KiB | — | — | port_mapping.cpp:27–30 | **N** |
 | F29 | quic_stack.cpp checks | unit ≤1200, factor in [1, 4], datagram guard | — | — | quic_stack.cpp:52, 95, 108 | **N** |
-| F30 | ECN codepoint sent, and ECN bits handed to picoquic | Not-ECT (TOS = DSCP << 2); `received_ecn` 0 | BBR's CE reaction (C15) never fires; an ECN-marking router drops our packets instead of marking them | An ECN-marking AQM on the path | loop.cpp:465, 393–394 | **L behind an ECN-marking AQM.** `--ecn on` (R6, behind fq_codel with ECN): at 500 Mbit/s × 300 ms, event p99 297 → 67 / 291 → 67 ms and first-burst p99 413 → 232 / 386 → 290 ms; drops fell to 0, and losses to 0–1, on every row where the bottleneck dropped (all moved); no cost moved. At 32 peers (R5), marks replaced drops one for one and nothing else moved. This row was missing from the first inventory; the many-peer follow-up found it. |
+| F30 | ECN codepoint sent, and ECN bits handed to picoquic | Not-ECT (TOS = DSCP << 2); `received_ecn` 0 | BBR's CE reaction (C15) never fires; an ECN-marking router drops our packets instead of marking them | An ECN-marking AQM on the path | loop.cpp:465, 393–394 | **L behind an ECN-marking AQM.** `--ecn on` (R6, behind fq_codel with ECN): at 500 Mbit/s × 300 ms, event p99 297 → 67 / 291 → 67 ms and first-burst p99 413 → 232 / 386 → 290 ms; drops fell to 0, and losses to 0–1, on every row where the bottleneck dropped (all moved); no cost moved. At 32 peers (R5), marks replaced drops one for one and nothing else moved. This row was missing from the first inventory; the many-peer follow-up found it. **R7:** the 500 Mbit/s × 300 ms delay gain is likely mostly the bench's whole-train CoDel drops; with GSO off, the same link gives 66.8 / 66.6 ms without ECN. |
 
 ### G. Scheduler and queue limits (`stack.hpp`, `scheduler.cpp`; caller-set)
 
@@ -394,7 +404,7 @@ A41 covers these 36 entry points:
 | # | Setting | Value | What it limits | Binds when | Source | Final verdict and proof |
 |---|---|---|---|---|---|---|
 | H1 | `net.core.rmem_max` / `wmem_max` | stock 212,992; the bench sets 128 MiB and uses `SO_*BUFFORCE` | Clips E7 without CAP_NET_ADMIN | (E7) | udp.cpp; run.py:111 | **L, the same as E7:** −9.9% to −15.7% at 4–7 Gbit/s. |
-| H2 | GSO/GRO on the device | off on the bench veths, so the bucket sees real packets | — | — | run.py:79 | **N** (bench construction) |
+| H2 | GSO/GRO on the device | off on the bench veths; the kernel splits a GSO send only after the queue, so the bucket sees each send as one packet | — | — | run.py:79 | **N** (bench construction). R7 Q3: where the tbf burst exceeds a train (500 Mbit/s × 300 ms), one drop or CE mark takes the whole train. |
 | H3 | MTU 1500 vs jumbo | 1500 | (A4, B1) | | | Points to B1: **U** |
 | H4 | UDP receive drops | counted in every run | Drops look like loss to BBR and trigger B4 | (E7) | settings.py | **L where E7 is clipped** (229–653 per run); **0 in every other run.** |
 | H5 | Timer slack | 50 µs per thread | `epoll_pwait2` lateness | Bucket depth < slack | prctl(2) | **NM:** 1 ns (`slack1`, R1 lanmax, lan1g, hub8, hub32) moved no goodput or delay on arm64. x64 lanmax 7,211 → 7,578 moved, but `d3` sat below every other row on that runner: likely noise. x64 lan1g CPU rose 1.69 → 1.89. |
@@ -419,13 +429,13 @@ The inventory has 165 rows (E16, the audit-only fields, is not counted):
 
 | Verdict | Rows | Which |
 |---|---|---|
-| **L**, limiting by a flip | 14 | A1, A2, A5, B3, B4, B7, B11, C1, C8, E2, E7, F30, H1, H4 |
+| **L**, limiting by a flip | 15 | A1, A2, A5, B3, B4, B7, B11, C1, C8, E2, E7, E13, F30, H1, H4 |
 | **NM**, measured, not limiting | 18 | A4, A6, A11, B13, B14, C2–C7, C12, E8, E12, F4, F13, F21, H5 |
-| **N**, never binds in the range | 106 | the rest |
+| **N**, never binds in the range | 105 | the rest |
 | **K**, a known cost from an earlier run | 7 | A8, A10, B41, C9, C13, C14, F22 |
 | **U**, not measured, likely only | 3 | B1, B27, F19 |
 
-The 14 L rows are ten distinct settings: the nine in the answer, plus rapid start, which D3 already removed. They are:
+The 15 L rows are eleven distinct settings: the ten in the answer, plus rapid start, which D3 already removed. They are:
 
 - our in-flight cap;
 - the socket buffers under the stock kernel limit;
@@ -434,6 +444,7 @@ The 14 L rows are ten distinct settings: the nine in the answer, plus rapid star
 - the PMTUD policy with the MTU reset;
 - `max_ack_delay`;
 - train mode;
+- GSO;
 - the initial cwnd;
 - our ECN codepoint and received ECN bits;
 - rapid start.
@@ -449,7 +460,7 @@ The 14 L rows are ten distinct settings: the nine in the answer, plus rapid star
 
 - The link is shaped by netem (delay and jitter) with a token bucket below it (the rate).
 - Loss, where used, is a random iptables drop.
-- veth GSO/GRO is off, so the bucket sees real packets.
+- veth GSO/GRO is off. The bucket still sees each GSO send as one kernel packet, because the kernel splits it only after the queue. Where the tbf burst exceeds a train (500 Mbit/s × 300 ms), one drop or CE mark takes the whole train (R7 Q3).
 - The bucket's backlog is sampled every 200 ms.
 - The sender's UDP counters (`/proc/net/snmp`) are read in both namespaces.
 
@@ -888,7 +899,7 @@ FIFO bucket, 500 Mbit/s × 50 ms (R5 w5_q1fifo), 32 peers:
   - queue p99 114 / 101 against 61 / 77 ms (x64 moved).
   - In Q2's job the same pair moved on x64 only: ev p50 78.9 against 17.2 ms. On arm64 the ranges overlap.
   - Our stack also delivered more: 344 / 379 against 316 / 340 Mbit/s (not moved).
-  - Which part of our stack adds the queue was not isolated by this wave.
+  - Which part of our stack adds the queue was not isolated by this wave; R7 did ("Many peers: our stack vs plain picoquic").
 - **On the LAN there is no bucket delay for either stack** (event medians 2.2–3.2 ms). The arm64 tail with 32 processes is the test's; see Q2.
 
 ### Q2. Is it the test?
@@ -1011,7 +1022,7 @@ The median delay did not survive fq_codel, so neither change is needed for it. T
 
 1. **It is queue in a deep FIFO bottleneck.** The 240 ms bucket has no AQM, so nothing bounds the sum of 32 BBR flows' in-flight data. A fair-queuing AQM removes it: fq_codel took the median from +81 to +1.5 ms with goodput unchanged (Q3, moved on both runners).
 2. **picoquic's BBR builds that queue without our stack** (Q1): plain picoquic's events wait +57–62 ms, and its bucket p99 reaches 70–79 ms.
-3. **Our stack builds more of it than plain picoquic.** With equal receivers its median is +78–90 ms against +22–47 ms: moved on both runners in Q1's job, on x64 only in Q2's. Which part of our stack does this was not isolated.
+3. **Our stack builds more of it than plain picoquic.** With equal receivers its median is +78–90 ms against +22–47 ms: moved on both runners in Q1's job, on x64 only in Q2's. Which part of our stack does this was not isolated here; R7 finds train mode makes most of it.
 4. **The test's receivers are not the cause at 500 Mbit/s × 50 ms:** removing their starvation left the delay where it was (Q2). They do cause the 1 Gbit/s LAN tail and drops (moved).
 5. **It starts between 8 and 16 peers on this link** and does not grow from 16 to 32.
 
@@ -1020,6 +1031,208 @@ The median delay did not survive fq_codel, so neither change is needed for it. T
 - The cap fixes the FIFO case (R3, R4: +55–80 → +19–22 ms).
 - Behind fq_codel the median is already +1.5 ms without it. There the cap adds about 3 ms of standing queue and 3–8× the drops, and it stalled one link in 5 of 20 runs.
 - Its LAN gain in R3 is likely the test's receivers, not the cap.
+
+## Many peers: our stack vs plain picoquic
+
+Wave 7 (R7, commit `c2d6dc7`) follows up R5's finding that our stack builds more queue than plain picoquic. It asks three questions:
+
+1. Does the gap survive when both stacks are measured the same way, with the same receivers?
+2. If so, which of our settings makes it?
+3. Why does picoquic count far more lost packets than the bottleneck drops?
+
+All 16 jobs were green, with 5 rotating rounds per case on x64 and arm64 and no failed runs. Links are the 500 Mbit/s × 50 ms hub link (240 ms FIFO bucket, or fq_codel with ECN marking under the same rate) and one 500 Mbit/s × 300 ms link.
+
+### What changed in the method
+
+- **One measure for both stacks.** Plain picoquic's receiver now records each event's one-way delay, as ours does. Both use the same window: from 30% of the link's own bulk to its end, minus that link's baseline. Raw's round trip is still recorded ("rt").
+- **The same receivers for both.** Every peer count ran with 2 receiver processes, and again with one process per peer, for both stacks.
+- **Queue over the "all sending" window.** "q p50 all" covers only the time when every link is still sending, from the last link's first byte to the first link's last. This removes the nearly empty tail that raw's uneven finishes added in R5.
+- **Sums over the sender's links, every 10 ms**, in ms of the link rate (the base RTT is 50 ms):
+  - bytes in flight;
+  - congestion windows (cwnd).
+  - When the link is busy, in-flight ≈ 50 ms + queue.
+- **Stack thread, in cores:** the sender's stack-thread CPU per KiB × goodput. For raw it is the whole sender process.
+- ↑/↓ after a value means its 5-run range clears the base case's range on that runner. Bold means it does so on both runners.
+
+### Q1. Measured the same way, with the same receivers, is our stack still worse?
+
+FIFO bucket, 500 Mbit/s × 50 ms. Base for the raw rows: ours at the same peer count and layout.
+
+| Receivers | Peers | Stack | ev p50 ms | worst p99 ms | q p50 all ms | q p99 ms | in-flight p50 ms | cwnd p50 ms | Goodput Mbit/s | rx runq ms/s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2 processes | 8 | ours | 10.3 / 1.6 | 25.8 / 18.4 | 10.4 / 2.2 | 68.5 / 63.5 | 65.7 / 57.1 | 119 / 118 | 399 / 410 | 214 / 445 |
+| 2 processes | 8 | plain picoquic | 36.3 / 27.0 | **68.0↑ / 63.6↑** | 32.4 / 38.5↑ | 68.3 / 66.2 | **93.5↑ / 93.1↑** | **134↑ / 132↑** | **325↓ / 348↓** | **10.6↓ / 8.8↓** |
+| 2 processes | 16 | ours | 75.6 / 55.7 | 106 / 83.1 | 73.0 / 49.5 | 92.8 / 74.6 | 117 / 97.1 | 126 / 128 | 366 / 378 | 375 / 1,109 |
+| 2 processes | 16 | plain picoquic | 6.2↓ / 37.7 | **66.3↓ / 71.8↓** | 36.9↓ / 38.9 | **66.2↓ / 68.0↓** | 91.4↓ / 95.9 | **134↑ / 138↑** | 311 / 329 | **10.9↓ / 8.0↓** |
+| 2 processes | 32 | ours | 83.9 / 33.5 | 120 / 62.1 | 75.2 / 26.9 | 103 / 67.8 | 122 / 84.1 | 130 / 125 | 356 / 349 | 700 / 2,932 |
+| 2 processes | 32 | plain picoquic | 8.9↓ / 18.1 | 56.3↓ / 56.4 | 35.7↓ / 31.5 | 65.0↓ / 65.7 | 87.5↓ / 88.4 | **137↑ / 141↑** | 385 / 328 | **12.9↓ / 11.0↓** |
+| one per peer | 8 | ours | 9.0 / 39.1 | 17.5 / 67.1 | 9.3 / 27.5 | 71.0 / 64.0 | 64.1 / 87.9 | 118 / 122 | 398 / 415 | 544 / 405 |
+| one per peer | 8 | plain picoquic | 1.8 / 49.1 | 61.9↑ / 67.6 | 23.7↑ / 43.9 | 64.3 / 75.7↑ | **80.4↑ / 98.6↑** | **129↑ / 133↑** | 385 / 300↓ | **31.5↓ / 5.9↓** |
+| one per peer | 16 | ours | 61.7 / 73.0 | 101 / 86.1 | 61.3 / 61.5 | 88.1 / 86.8 | 114 / 119 | 127 / 129 | 361 / 388 | 1,522 / 1,213 |
+| one per peer | 16 | plain picoquic | 36.9 / 44.1 | **66.7↓ / 72.8↓** | **36.2↓ / 37.0↓** | 67.5↓ / 72.7 | **90.4↓ / 96.3↓** | 133↑ / 133 | 280↓ / 301 | **51.7↓ / 13.7↓** |
+| one per peer | 32 | ours | 72.1 / 80.7 | 101 / 110 | 69.8 / 75.1 | 84.2 / 102 | 118 / 128 | 131 / 134 | 353 / 370 | 5,421 / 4,074 |
+| one per peer | 32 | plain picoquic | **47.4↓ / 56.6↓** | **71.2↓ / 73.5↓** | **43.8↓ / 46.2↓** | 68.0 / 71.5↓ | **97.8↓ / 105↓** | 131 / 133 | 375 / 288↓ | **140↓ / 36.0↓** |
+
+Behind fq_codel with ECN marking (ours with `--ecn on`; plain picoquic marks ECT(0) itself):
+
+| Receivers | Peers | Stack | ev p50 ms | worst p99 ms | q p99 ms | Goodput Mbit/s | CE marks |
+|---|---|---|---|---|---|---|---|
+| 2 processes | 8 | ours | 0.9 / 0.9 | 11.9 / 14.7 | 73.9 / 55.0 | 360 / 370 | 52 / 55 |
+| 2 processes | 8 | plain picoquic | 0.7 / 0.5 | 15.1 / 13.6 | 66.8 / 68.0 | 333 / 314↓ | 17 / 15↓ |
+| 2 processes | 16 | ours | 1.1 / 1.3 | 24.6 / 145 | 101 / 47.3 | 341 / 350 | 161 / 136 |
+| 2 processes | 16 | plain picoquic | **−0.5↓ / −0.3↓** | 17.6 / 20.3 | 60.3↓ / 70.8↑ | 346 / 318 | **22↓ / 25↓** |
+| 2 processes | 32 | ours | 1.5 / 1.6 | 75.3 / 35.4 | 65.8 / 70.2 | 350 / 359 | 271 / 249 |
+| 2 processes | 32 | plain picoquic | −0.6 / 0.0 | 10.7↓ / 15.8 | 62.8 / 65.5 | 365 / 345 | 120↓ / 132 |
+| one per peer | 8 | ours | 1.1 / 1.0 | 12.5 / 14.9 | 84.2 / 74.9 | 365 / 360 | 56 / 51 |
+| one per peer | 8 | plain picoquic | **1.7↑ / 1.8↑** | 45.6 / 14.3 | **60.8↓ / 51.0↓** | 390 / 390↑ | 52 / 41↓ |
+| one per peer | 16 | ours | 1.2 / 1.2 | 29.4 / 68.1 | 98.1 / 89.0 | 339 / 352 | 160 / 129 |
+| one per peer | 16 | plain picoquic | 1.7↑ / 1.6 | 17.9 / 13.9 | 63.1 / 60.9 | **384↑ / 373↑** | 109↓ / 95 |
+| one per peer | 32 | ours | 1.4 / 1.8 | 227 / 61.8 | 85.8 / 35.9 | 352 / 347 | 309 / 240 |
+| one per peer | 32 | plain picoquic | 1.8↑ / 1.9 | 28.2 / 11.0↓ | 63.4 / 62.3 | 360 / 388↑ | 244 / 164↓ |
+
+**Answer: yes on the FIFO at 16 and 32 peers (measured). No median gap behind fq_codel.**
+
+- **The measure was not the cause.** Raw's round-trip median is within 2 ms of its one-way median in 10 of 12 cells. At 32 peers, for example: 9.8 against 8.9 ms with 2 processes, and 47.3 against 47.4 ms with one per peer. The other two cells (x64, 3.6 and 8.7 ms apart) have runs that range from 1 to 47 ms.
+- **On the FIFO, with the same receivers, our stack builds more queue at 16 and 32 peers:**
+  - The worst link's p99 moved on both runners at 16 peers in both layouts, and at 32 peers with one process per peer. It is 11–40 ms worse; at 32 peers with one process per peer, 101 / 110 against 71 / 74 ms.
+  - The queue while all links send moved on both at 16 and 32 peers with one process per peer: 61–75 against 36–46 ms.
+  - The event median moved on both at 32 peers with one process per peer (72.1 / 80.7 against 47.4 / 56.6 ms). With 2 processes it moved on x64 only (83.9 against 8.9 ms); our arm64 runs range 1.8–75.6 ms.
+- **At 8 peers ours is the better one:** plain picoquic's worst p99 is 68.0 / 63.6 against 25.8 / 18.4 ms (moved on both, 2 processes).
+- **How the gap shows in the sender (measured):**
+  - Our flows sit at their window: summed in-flight 117–130 ms against summed cwnd 126–137 ms.
+  - Plain picoquic's do not: 88–98 ms in flight against 131–141 ms of cwnd. Its windows are as large as ours or larger (moved up on both runners at all three peer counts with 2 processes).
+  - So plain picoquic's flows are held by their pacing rate, while ours fill the window: together our 32 flows send faster than the link.
+  - That our flows' bandwidth estimates or pacing rates are higher is likely, not measured.
+- **Behind fq_codel with ECN the median is +1–2 ms for both.** Our worst link's tail is larger in median (75 / 35 against 11 / 16 ms; 227 / 62 against 28 / 11 ms) but moved on one runner only, so that is likely, not measured. Our runs range up to 416 ms.
+
+### Q2. Which of our settings makes it?
+
+32 peers, 2 receiver processes, FIFO bucket. Each row changes one of our settings to plain picoquic's value. Base: d3.
+
+| Case | ev p50 ms | worst p99 ms | q p50 all ms | q p99 ms | in-flight p50 ms | Goodput Mbit/s | Stack thread, cores | rx runq ms/s |
+|---|---|---|---|---|---|---|---|---|
+| d3 (as measured so far) | 86.3 / 67.1 | 123 / 87.2 | 77.6 / 62.5 | 112 / 74.2 | 130 / 110 | 371 / 354 | 0.38 / 0.67 | 1,257 / 2,503 |
+| train mode off | **67.1↓ / 36.0↓** | **79.3↓ / 69.8↓** | **58.3↓ / 33.8↓** | 80.9 / 69.6 | 113 / 87.3↓ | **404↑ / 397↑** | 0.66 / 0.89 | **3,194↑ / 6,318↑** |
+| max 10 packets per send | 82.8 / 57.5 | 123 / 86.7 | 76.1 / 67.5 | 110 / 77.9 | 127 / 115 | 369 / 345 | 0.38 / 0.65 | 1,285 / 2,622 |
+| whole 64 MiB window at once | 71.5 / 51.2 | 114 / 76.7 | 69.0 / 41.9 | 104 / 71.6 | 118 / 95.4 | 368 / 370 | 0.39 / 0.69 | 1,342 / 3,506 |
+| 1440-byte packets | 80.0 / 41.8↓ | 114 / 80.3 | 70.8 / 37.1↓ | 107 / 76.1 | 121 / 91.4↓ | 373 / 366 | 0.40 / 0.73 | 1,399 / 3,022 |
+| the four above together | **55.4↓ / 24.6↓** | **76.8↓ / 50.9↓** | **52.0↓ / 25.0↓** | 68.3 / 66.0 | 106 / 77.4↓ | 403↑ / 392 | 0.67 / 0.89 | **3,380↑ / 6,468↑** |
+| GSO off | **2.8↓ / 1.4↓** | **24.3↓ / 2.0↓** | **4.4↓ / 0.9↓** | 68.8 / 2.4↓ | **59.6↓ / 49.1↓** | 415↑ / 375 | 0.71 / 0.92 | **3,593↑ / 9,812↑** |
+| plain picoquic | **20.9↓ / 27.6↓** | 55.1↓ / 64.6 | **34.7↓ / 31.2↓** | 66.3↓ / 68.8 | **88.7↓ / 86.5↓** | 364 / 343 | 0.33 / 0.38 (process) | **13.0↓ / 12.0↓** |
+
+- **One correction to the setup.** The "max 10 packets per send" row was meant to match plain picoquic, but picoquic's own loop sends up to 64 KiB per send when GSO is on (sockloop.c:3054–3056). That is 44 packets, and 42-packet sends (62,244 B) were seen at fq_codel in Q3. Its constant 10 (`PICOQUIC_PACKET_LOOP_SEND_MAX`) counts packets per loop pass, not per send (sockloop.c:3280, 3294). So that row moved away from plain picoquic, not toward it. It moved nothing either way.
+- Behind fq_codel with ECN (R7 w7_q2fqe), no flip moved the event median: every case was +1.1–1.5 ms, and plain picoquic −0.3 / −0.1 ms.
+
+**Answer:**
+
+- **Train mode is the setting that makes most of the gap (measured).** Turning it off:
+  - cut ev p50 by 19 / 31 ms, the worst p99 by 44 / 17 ms, and the all-sending queue by 19 / 29 ms;
+  - raised goodput 9% / 12%. All moved on both runners.
+  - Against plain picoquic, the event medians can no longer be told apart on arm64 (ranges 18.8–39.9 against 13.9–36.9 ms). On x64 the gap remains: 51.8–67.9 against 14.6–36.2 ms.
+  - **The cost:** the stack thread goes from 0.38 to 0.66 of a core on x64 (+74%) and from 0.67 to 0.89 on arm64 (+33%). The receivers' run-queue wait rises 2.5×. This is the cost A1 already records: on single links at ≤150 ms, turning trains off made event delay and CPU worse.
+- **With all four of plain picoquic's values** (train mode off, 10 packets per send, the whole window, 1440-byte packets), our stack can no longer be told apart from plain picoquic on either runner by the flip rule:
+  - ev p50 ranges 25.5–65.5 against 14.6–36.2 ms on x64, and 2.6–37.9 against 13.9–36.9 ms on arm64;
+  - the worst p99 and the queue overlap too.
+  - The x64 median is still 2.6× plain picoquic's (55 against 21 ms), so a remaining x64 gap is likely.
+  - The other three settings moved nothing alone, so this result is train mode's.
+- **The window and the packet size do not limit here.** The whole 64 MiB window at once and 1440-byte packets moved no event delay on both runners.
+- **GSO off removed the queue entirely (measured), to below plain picoquic.** On arm64 all 5 runs sat at +1.2–1.4 ms; on x64, 4 of 5 runs were at +1.9–9.0 ms and one at +45 ms.
+  - It is likely not a fix. It puts the stack thread at 0.71 / 0.92 of a core, so on arm64 the sender is about CPU-bound and can no longer overfill the link.
+  - Plain picoquic keeps GSO on and keeps its queue at 31–35 ms with a third of a core.
+  - It is listed as limiting by the flip rule (E13, a trade-off), not as a candidate default.
+- **What is left: the differences that have no switch.** Train mode is our default, not a plain-picoquic difference that remains once it is matched. Our flows fill their window and plain picoquic's do not (Q1), even with train mode off: in-flight 113 / 87 against cwnd 130 / 127 ms. Ranked by the evidence so far:
+  1. **Our receive path (likely the first suspect).**
+     - Our receivers use 3–4× the CPU of plain picoquic's: busy 57 / 71% against 19 / 17%, and run-queue wait 1,257 / 2,503 against 13 / 12 ms/s, at 32 peers on 2 processes.
+     - A loaded receiver delays ACKs and sends them in bunches. Bunched ACKs make BBR's delivery-rate samples too high, and its max filter keeps them, which would hold the flows at their window.
+     - Against it: train mode off raised the receivers' wait 2.5× and still cut the queue; and in R5, cutting the wait 4–9× did not move the delay.
+  2. **The sender's per-send work.** That is `plan_all` over every link before each train, the events-first scheduler, and staging (`room_ceiling`).
+     - Per KiB, our stack thread alone spends 1.1–1.7× plain picoquic's whole sender process, and 1.8–2.0× with train mode off. A slower loop sends after longer gaps and in bigger bursts.
+     - No direct evidence either way.
+  3. **The stack and app threads.** Events cross a queue from the app thread; that is unlikely to change the queue's size.
+- **How to tell them apart** (proposed, not run):
+  1. Sample each link's BBR bandwidth estimate, pacing rate and cwnd every 10 ms in both stacks. Our probe already has the estimate and the pacing rate; plain picoquic gets them from `picoquic_get_default_path_quality`. If our pacing rates sum above 500 Mbit/s and plain picoquic's do not, the overestimate is confirmed.
+  2. Count ACKs per received batch and the gaps between ACKs at the sender, for both. This tests the receive path directly.
+  3. Give our receivers more cores, for example 4 receiver cores on a larger runner. If the queue falls to plain picoquic's, it is the receive path.
+  4. Run both stacks with events off (`--event-hz 0`). If the gap remains, the events-first scheduler and event staging are not it.
+
+### Q3. The excess losses
+
+500 Mbit/s × 300 ms, one link, 1 GiB, with GSO on and off in both stacks:
+
+- "Excess" is lost − spurious − bucket drops.
+- "Missing" is packets our stack handed to the kernel that the bottleneck counted neither as sent nor as dropped.
+- "Largest send" is fq_codel's `maxpacket`.
+- Base for each row: ours; for plain picoquic without GSO, plain picoquic.
+
+| Bottleneck | Case | Drops | Lost | Spurious | Excess | Missing | Largest send, B | worst p99 ms | q p99 ms | Goodput Mbit/s | tx µs/KiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| FIFO | ours, GSO | 414 / 361 | 10,653 / 10,400 | 1 / 1 | 10,298 / 10,025 | 10,282 / 10,009 | – | 66.2 / 66.6 | 236 / 238 | 419 / 413 | 3.2 / 2.9 |
+| FIFO | ours, no GSO | **3,226↑ / 4,852↑** | **3,227↓ / 4,853↓** | 1 / 1 | **0↓ / 0↓** | **−16↓ / −16↓** | – | 63.5↓ / 67.1 | 232 / 239 | 414 / 422 | **10.5↑ / 9.6↑** |
+| FIFO | plain picoquic, GSO | **2,500↑ / 4,497↑** | 3,846↓ / 4,912 | **345↑ / 34↑** | **936↓ / 691↓** | – | – | **63.5↓ / 63.1↓** | 235 / 237 | 434 / 443 | 6.8 / 6.1 |
+| FIFO | plain picoquic, no GSO | 6,612 / 10,711 | 7,542 / 10,721 | 688 / 6 | **0↓ / 0↓** | – | – | 60.3↓ / 62.7 | 235 / 238 | 422 / 429 | **11.9↑ / 9.2↑** |
+| fq_codel | ours, GSO | 112 / 113 | 1,672 / 1,717 | 1 / 1 | 1,557 / 1,603 | 1,541 / 1,586 | 49,172 / 49,172 | 284 / 336 | 379 / 240 | 410 / 401 | 2.0 / 2.9 |
+| fq_codel | ours, no GSO | **10,235↑ / 5,327↑** | 10,455↑ / 5,328 | 40 / 1 | **0↓ / 0↓** | **−16↓ / −17↓** | **1,514↓ / 1,514↓** | 66.8 / 66.6 | 243↓ / 206 | 411 / 407 | **5.0↑ / 9.2↑** |
+| fq_codel | plain picoquic, GSO | 5,492↑ / 5,238 | 10,200↑ / 10,004 | 33 / 48↑ | 4,521↑ / 3,379 | – | **62,244↑ / 62,244↑** | 176 / 202 | 259 / 277 | 420↑ / 418 | **3.4↑ / 6.0↑** |
+| fq_codel | plain picoquic, no GSO | 4,735 / 4,988 | 4,885 / 5,312 | 99 / 324↑ | **0↓ / 0↓** | – | **1,482↓ / 1,482↓** | 63.1 / 62.7 | **236↓ / 239↓** | 416 / 414 | **4.6↑ / 8.2↑** |
+
+**Answer (measured): they are real lost packets, which the bottleneck counts once per GSO send instead of once per packet. Both stacks show it.**
+
+- **The flip.** With GSO off, lost equals drops exactly in both stacks: excess 0 on every row (moved on both runners). With GSO on, ours shows 10,025–10,298 excess on the FIFO and 1,557–1,603 behind fq_codel. In each case that equals "missing" plus a constant 16–17, as on every 500 Mbit/s × 300 ms row of R6.
+- **Plain picoquic too.** It sends up to 42 packets in one GSO send here (62,244 B at fq_codel), so it shows the same effect: excess 936 / 691 on the FIFO and 4,521 / 3,379 behind fq_codel.
+- **Why, in the runners' kernel** (7.0.0-1020-azure and 7.0.0-1018-aws, cited from v7.0):
+  1. A GSO send reaches the bottleneck's queue as one kernel packet. The kernel splits it only after the queue, when the device lacks GSO (dev.c:4019, 4036–4039), and the bench turns GSO off on the veths (run.py:79).
+  2. The queues' "Sent … pkt" counts its segments (dev.c:4106–4117; sch_generic.h:890–897, 937–941).
+  3. A drop counts once per kernel packet:
+     - `qdisc_drop` (sch_generic.h:1342–1349);
+     - bfifo drops the whole packet (sch_fifo.c:19–26);
+     - tbf hands packets up to its burst size whole to its child (sch_tbf.c:253–263; max_size is the burst, :400) and counts the child's refusal once. Only larger packets are split, and then each segment's drop counts (205–244, :228);
+     - netem counts it once more (sch_netem.c:749–753);
+     - CoDel drops a whole packet at dequeue and counts one (sch_fq_codel.c:274–280);
+     - parents add one per packet (sch_api.c:776, 810).
+  4. picoquic counts each packet:
+     - a packet is lost when one 3 numbers later is acked (loss_recovery.c:570), or when its RACK timer expires (578–592);
+     - each lost packet adds 1 to `nb_losses_found` (loss_recovery.c:897–923, at :911), through `picoquic_process_lost_packet` (791–870, counted at :810);
+     - its frames are queued to be sent again (:849);
+     - `quality.lost` reports that count (quicctx.c:2912–2914), and our stack copies it (transmit.cpp:75–76);
+     - a loss that turns out spurious (acked later) adds to `nb_spurious` (frames.c:2746, 2792): 1 per run for ours.
+- **Real resends, not just counting.** Every excess packet did not arrive and was sent again.
+  - On the FIFO, our sender lost 10,400–10,650 packets with GSO on, about 1.5% of the bytes, against 3,227–4,853 with GSO off (moved down on both). A drop takes a whole train, so fewer drops lose more packets.
+  - Goodput did not move.
+- **Which links show it.** It depends on whether a train passes the bucket whole:
+
+  | Link | tbf burst | Train at the queue |
+  |---|---|---|
+  | 500 Mbit/s × 300 ms | 62,500 B | 33 packets, whole |
+  | 200 Mbit/s × 150 ms | 25,000 B | largest seen at fq_codel: 2 packets |
+  | hub, 500 Mbit/s × 50 ms | 3,028 B | split into single packets |
+
+  The hub rows of R5 and R7 are therefore unaffected (largest send 3,028 B).
+
+**This is a bench artifact behind fq_codel, and it changes one earlier headline.**
+
+- **Why.** The bench puts the bottleneck on the sender's own veth, before the kernel splits the train, so one CoDel drop or mark takes a whole train of up to 33 (ours) or 42 (plain picoquic) packets. A router sees single packets, and CoDel drops or marks one at a time.
+  - In R6, 226 CoDel drops cost 2,995 lost packets.
+  - 258 marks turned into 3,429 CE packets at the receiver: 13 per mark.
+- **What it changes.** Behind fq_codel at 500 Mbit/s × 300 ms, our worst link's p99 was 284 / 336 ms with GSO on and 66.8 / 66.6 ms with it off. Plain picoquic went from 176 / 202 to 63.1 / 62.7 ms. The ranges overlap, so this is likely, not measured; plain picoquic's queue p99 did move down on both.
+  - R6 B4's headline gain for ECN (event p99 297 → 67 ms at that link) is therefore likely mostly this artifact: without ECN, but with single-packet drops, the same link gives about 67 ms.
+  - ECN's other results stand: drops → 0 on every row, and marks for drops at 32 peers.
+- **On the FIFO** a train that meets a full queue loses most of its packets on a real router too, so there the effect is likely close to real.
+- **Bench fix (proposed, not made):** shape where packets are already split. For example, put netem, tbf and fq_codel on an ifb at the receiving veth's ingress, so the queue sees single packets while the sender keeps GSO.
+
+### Verdict
+
+1. **Yes, our stack still does worse than plain picoquic at 16–32 peers on a FIFO bottleneck**, with the same measure and the same receivers (measured).
+   - Worst link: +11 to +40 ms.
+   - Queue while all links send: about +25–30 ms.
+   - Event median at 32 peers with one receiver per peer: +25 ms.
+   - At 8 peers ours is better. Behind fq_codel with ECN there is no median gap.
+2. **Train mode makes most of the gap (measured).**
+   - Off: −19 / −31 ms event median, and +9% / +12% goodput.
+   - It costs +74% / +33% stack CPU.
+   - With plain picoquic's four values, the gap is no longer measurable by the flip rule; a remaining x64 gap (55 against 21 ms) is likely.
+   - GSO off removes the queue, likely by making the sender CPU-bound; it is not a candidate.
+3. **What remains is in our stack's structure**, not in a picoquic setting. Our flows fill their window and plain picoquic's do not. Our receive path is the likely first suspect; the four tests above would separate it from the sender's per-send work.
+4. **The excess losses are real lost packets** that the bottleneck counts per GSO send (measured by the GSO flip, in both stacks). They are a bench artifact behind fq_codel, where they make R6's ECN gain at 500 Mbit/s × 300 ms likely mostly the bench's.
 
 ## Full impact of proposed changes
 
@@ -1244,6 +1457,7 @@ Cost:
     - ACK packets fell 65% / 63% at 50 Mbit/s × 50 ms.
     - At 32 peers (R5 Q3) it replaced CoDel's drops one for one and moved nothing else.
   - **Costs:** nothing moved on both runners, on any row.
+  - **Caveat (R7 Q3):** the 500 Mbit/s × 300 ms gain is likely mostly the bench's. There the bench's CoDel drops or marks a whole GSO train of up to 33 packets at once (226 drops → 2,995 lost packets; 258 marks → 3,429 CE packets). With single-packet drops (GSO off) the same link gives 66.8 / 66.6 ms without ECN.
   - **Not measured:**
     - a path that clears or drops ECT(0) packets;
     - a router that does not mark, where nothing would change, since nothing marks.
@@ -1260,11 +1474,12 @@ One change per item. Gains and costs are medians, x64 / arm64, from the runs nam
 | 4 | BBR `quantum_ratio` (option `Q`), set with item 3 (C8) | 0.001 (1 ms of rate) | 0.004 (`RQ0.004:`), with the cap on | 32 peers: CPU −15% / −21% and ev p50 75.9 → 18.4 / 75.0 → 18.2 ms (R4 w4_hub32 `capq4`). Unshaped LAN, 32 peers: arm64 goodput +39% (1,970 → 2,731), x64 +7.5% against the cap alone (2,816 → 3,029), worst p99 325 / 214 → 7.5 / 4.8 ms | 8 peers: arm64 ev p50 1.9 → 16.3 ms (R4 w4_hub8). Without the cap it is much worse: +57 / +70 ms at 8 peers (R3 `q4`). Its effect on one link below 524 Mbit/s was not measured, so one more run is needed before it can be a default. Behind fq_codel (R5) it raised the bucket's p99 and moved no delay | picoquic's own option; the measurement |
 | 5 | BBR send-quantum cap 0x10000 in bbr.c (C8), a one-line change in our picoquic fork | 64 KiB | 256 KiB | One link, unshaped LAN at 4–7 Gbit/s: +11.5% / +5.9% goodput (R1 lanmax `q256k`, 7,211 → 8,037 / 4,066 → 4,304), arm64 CPU −8%. R6: +2.0% / +7.6% goodput, CPU −6% / −8% | Event delay on every LAN row (R6, moved on both): +1.3 / +1.3 ms p50 and +2.2 / +1.1 ms first-burst p99 at 1 Gbit/s. No move with 8 or 32 peers or on any shaped link (R6) | The measurement; it needs a fork patch |
 | 6 | TP `max_ack_delay`, set through `picoquic_set_default_tp` (B11) | 10 ms (`PICOQUIC_ACK_DELAY_MAX`) | 1 ms. It must stay ≥ `min_ack_delay` (1 ms) | A lone lost event on a 0.5 ms LAN: p99 11.2 / 11.9 → 2.25 / 2.23 ms. On Wi-Fi at 10 ms: 32.8 / 33.1 → 30.4 / 30.2 ms (R4) | LAN spurious retransmissions 0–1 → 128–132 per run (of about 1,800 losses). Goodput and CPU did not move. R6 repeated both on 14 link types and found no other move. Only 1 ms was measured | picoquic's own transport parameter; the measurement |
-| 7 | ECN on our packets, and the received ECN bits handed to picoquic (F30) | Not-ECT; received bits not passed | Send ECT(0) and pass the received bits through (the audit's `--ecn on`) | Behind an ECN-marking fq_codel: event p99 at 500 Mbit/s × 300 ms 297 → 67 / 291 → 67 ms; drops and losses to 0 on every bottlenecked row (R6). At 32 peers, marks replace drops (R5) | None moved on any row (R5, R6). A path that clears or drops ECT(0) was not measured; RFC 9000 §13.4.2 asks endpoints to validate ECN and stop using it on such a path | picoquic's own ECN support (bbr.c, sockloop.c); RFC 9000 §13.4; the measurement |
+| 7 | ECN on our packets, and the received ECN bits handed to picoquic (F30) | Not-ECT; received bits not passed | Send ECT(0) and pass the received bits through (the audit's `--ecn on`) | Behind an ECN-marking fq_codel: drops and losses to 0 on every bottlenecked row (R6). The event p99 gain at 500 Mbit/s × 300 ms (297 → 67 / 291 → 67 ms) is likely mostly the bench's whole-train drops (R7 Q3). At 32 peers, marks replace drops (R5) | None moved on any row (R5, R6). A path that clears or drops ECT(0) was not measured; RFC 9000 §13.4.2 asks endpoints to validate ECN and stop using it on such a path | picoquic's own ECN support (bbr.c, sockloop.c); RFC 9000 §13.4; the measurement |
 
 **Kept as they are, because measured changes did not help:**
 
-- train mode on (A1);
+- train mode on (A1). R7: off cuts the 32-peer FIFO queue (ev p50 86.3 → 67.1 / 67.1 → 36.0 ms) at +74% / +33% stack CPU, and single links at ≤150 ms get worse;
+- GSO on (E13). R7: off removes the 32-peer FIFO queue, likely by making the sender CPU-bound;
 - `max_train_packets` 32;
 - `stream_window_bytes` 64 MiB and `connection_window_bytes` 128 MiB;
 - the 1 MiB first window;
@@ -1290,10 +1505,13 @@ One change per item. Gains and costs are medians, x64 / arm64, from the runs nam
 - **Careful resume and the BDP frame (A21):** they need session tickets, which we don't store.
 - **`Q 0.004` on one link below 524 Mbit/s:** only the hub rows ran it, so it is not yet a default candidate (item 4).
 - **The cap's stall behind fq_codel:** one link never finished in 5 of 20 runs. Only two receivers' logs are kept per run, so the stalled link and its state were not captured.
-- **Which part of our stack adds queue over plain picoquic at 32 peers** (R5 Q1): not isolated.
+- **What remains of our extra queue once train mode matches plain picoquic** (R7 Q2): likely our receive path (3–4× the receivers' CPU) or our sender's per-send work (`plan_all`, the scheduler, staging); there is no switch for either. Four tests are proposed in R7 Q2: per-link BBR estimates and pacing, ACK bunching, more receiver cores, and events off.
+- **Why GSO off removes the 32-peer queue** (R7 Q2): likely the sender's CPU limit (0.92 of a core on arm64); not isolated.
 - **The event tail behind fq_codel** (worst link 60–400 ms at 32 peers): likely events dropped by CoDel inside the bulk's flow; not tested.
 - **fq_codel at other rates and peer counts:** only 32 peers at 500 Mbit/s × 50 ms (R5) and the single-link rows (R6 B4) ran.
 - **ECN on a path that clears or drops ECT(0):** not run. The switch does no RFC 9000 §13.4.2 validation.
-- **picoquic's loss count against the bucket's drops:** the sender counts more losses than the bucket drops (12,263 against 525 at 500 Mbit/s × 300 ms, R6). Not examined.
+- **picoquic's loss count against the bucket's drops:** answered in R7 Q3. They are real lost packets, which the bottleneck counts once per GSO send.
+- **A bench that splits GSO trains before the bottleneck** (for example an ifb at the receiving veth): proposed, not built. Until then, the single-link rows at 500 Mbit/s × 300 ms behind fq_codel overstate the loss per CoDel drop about 13×.
+- **Plain picoquic's 345 spurious losses per run on x64** at 500 Mbit/s × 300 ms on the FIFO (34 on arm64; ours 1): not examined.
 - **Smoke-job singles** (R1's smoke job and 49767047696): not used for any verdict.
 
