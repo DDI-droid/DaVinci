@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "davinci/net/quic/quic_stack.hpp"
@@ -179,6 +180,8 @@ QuicConfig make_config(const Args& args) {
     config.data_dscp = static_cast<std::uint8_t>(args.number("data-dscp", 0));
     config.gso = args.get("gso", "on") != "off";
     config.gro = args.get("gro", "on") != "off";
+    config.probe = args.get("probe", "off") == "on";
+    config.first_window_bytes = static_cast<std::size_t>(args.number("first-window-mib", 0) * double(kMiB));
     if (args.values.count("listen")) config.listen = {args.get("listen")};
     return config;
 }
@@ -316,6 +319,104 @@ std::string bins_json(const std::vector<std::uint32_t>& bins) {
 
 void sleep_us(int microseconds) { std::this_thread::sleep_for(std::chrono::microseconds(microseconds)); }
 
+// Bench only: the link's probe every 50 ms, kept in memory and written out as CSV when the run ends.
+class ProbeSeries {
+public:
+    static constexpr std::uint64_t kEveryNs = 50000000;
+
+    ProbeSeries(QuicStack& owner, std::string file) : stack_(owner), file_(std::move(file)) {}
+
+    void sample(LinkId link) {
+        if (file_.empty() || link == 0) return;
+        const std::uint64_t now = now_ns();
+        if (now < next_ns_) return;
+        next_ns_ = next_ns_ == 0 || now >= next_ns_ + kEveryNs ? now + kEveryNs : next_ns_ + kEveryNs;
+        const auto probe = QuicStackTesting::probe(stack_, link);
+        if (probe) rows_.push_back({now, *probe});
+    }
+
+    void write() const {
+        if (file_.empty()) return;
+        std::FILE* out = std::fopen(file_.c_str(), "w");
+        if (out == nullptr) return;
+        std::fprintf(out, "t_ns");
+        for (const auto& field : fields(QuicProbe{})) std::fprintf(out, ",%s", field.first);
+        for (const Row& row : rows_) {
+            std::fprintf(out, "\n%llu", (unsigned long long)row.t_ns);
+            for (const auto& field : fields(row.probe)) std::fprintf(out, ",%llu", (unsigned long long)field.second);
+        }
+        std::fprintf(out, "\n");
+        std::fclose(out);
+    }
+
+    void print_last() const {
+        std::printf("\"probe\":{");
+        if (!rows_.empty()) {
+            bool first = true;
+            for (const auto& field : fields(rows_.back().probe)) {
+                std::printf("%s\"%s\":%llu", first ? "" : ",", field.first, (unsigned long long)field.second);
+                first = false;
+            }
+        }
+        std::printf("},");
+    }
+
+private:
+    struct Row {
+        std::uint64_t t_ns;
+        QuicProbe probe;
+    };
+
+    static std::vector<std::pair<const char*, std::uint64_t>> fields(const QuicProbe& probe) {
+        return {
+            {"at_us", std::uint64_t(probe.at_us)},
+            {"in_transit", std::uint64_t(probe.in_transit)},
+            {"cwin", std::uint64_t(probe.cwin)},
+            {"pacing_rate", std::uint64_t(probe.pacing_rate)},
+            {"rtt_us", std::uint64_t(probe.rtt_us)},
+            {"cc_state", std::uint64_t(probe.cc_state)},
+            {"cc_bw", std::uint64_t(probe.cc_bw)},
+            {"stream_sent", std::uint64_t(probe.stream_sent)},
+            {"stream_limit", std::uint64_t(probe.stream_limit)},
+            {"stream_headroom_min", std::uint64_t(probe.stream_headroom_min)},
+            {"connection_sent", std::uint64_t(probe.connection_sent)},
+            {"connection_limit", std::uint64_t(probe.connection_limit)},
+            {"credit_us", std::uint64_t(probe.credit_us)},
+            {"connection_credit_us", std::uint64_t(probe.connection_credit_us)},
+            {"cwin_us", std::uint64_t(probe.cwin_us)},
+            {"open_us", std::uint64_t(probe.open_us)},
+            {"idle_us", std::uint64_t(probe.idle_us)},
+            {"stalled_us", std::uint64_t(probe.stalled_us)},
+            {"acks", std::uint64_t(probe.acks)},
+            {"acks_app_limited", std::uint64_t(probe.acks_app_limited)},
+            {"acked_bytes", std::uint64_t(probe.acked_bytes)},
+            {"packets_sent", std::uint64_t(probe.packets_sent)},
+            {"packets_received", std::uint64_t(probe.packets_received)},
+            {"trains", std::uint64_t(probe.trains)},
+            {"trains_short", std::uint64_t(probe.trains_short)},
+            {"trains_cwin", std::uint64_t(probe.trains_cwin)},
+            {"trains_pacing", std::uint64_t(probe.trains_pacing)},
+            {"trains_other", std::uint64_t(probe.trains_other)},
+            {"ack_gap", std::uint64_t(probe.ack_gap)},
+            {"ack_delay_us", std::uint64_t(probe.ack_delay_us)},
+            {"ack_frequency", std::uint64_t(probe.ack_frequency)},
+            {"rx_received", std::uint64_t(probe.rx_received)},
+            {"rx_consumed", std::uint64_t(probe.rx_consumed)},
+            {"rx_granted", std::uint64_t(probe.rx_granted)},
+            {"rx_window", std::uint64_t(probe.rx_window)},
+            {"rx_sharing", std::uint64_t(probe.rx_sharing)},
+            {"grants", std::uint64_t(probe.grants)},
+            {"doublings_held", std::uint64_t(probe.doublings_held)},
+            {"doublings_quick", std::uint64_t(probe.doublings_quick)},
+        };
+    }
+
+    QuicStack& stack_;
+    std::string file_;
+    std::uint64_t next_ns_ = 0;
+    std::vector<Row> rows_;
+};
+
 void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
     if (!stats) {
         std::printf("\"%s\":{}", name);
@@ -358,9 +459,11 @@ int run_server(const Args& args) {
     const double run_s = args.number("run-s", 600);
     std::fprintf(stderr, "listening %s\n", stack.local_addresses().front().c_str());
     std::fflush(stderr);
+    ProbeSeries series(stack, args.get("series"));
     while (!g_stop.load() && double(now_ns() - wall_start) / 1e9 < run_s) {
         endpoint.progressed = false;
         endpoint.pump();
+        series.sample(endpoint.link);
         if (break_at > 0 && !broken && endpoint.link != 0 && double(endpoint.bulk_bytes) >= break_at * total_bytes) {
             if (QuicStackTesting::break_connection(stack, endpoint.link)) {
                 broken = true;
@@ -414,6 +517,10 @@ int run_server(const Args& args) {
                 int(endpoint.bulk_done_ns != 0), start.size(), quantile(start, 0.5), quantile(start, 0.99), (unsigned long long)endpoint.first_record_bytes, first_record_s,
                 first_record_s > 0 ? double(endpoint.first_record_bytes) * 8 / first_record_s / 1e6 : 0.0, bins_json(endpoint.first_bins).c_str(),
                 bins_json(endpoint.later_bins).c_str());
+    std::printf("\"bulk_first_ns\":%llu,\"bulk_done_ns\":%llu,\"bulk_last_ns\":%llu,\"steady_from_ns\":%llu,\"window_end_ns\":%llu,", (unsigned long long)endpoint.bulk_first_ns,
+                (unsigned long long)endpoint.bulk_done_ns, (unsigned long long)endpoint.bulk_last_ns, (unsigned long long)steady_from, (unsigned long long)window_end);
+    series.print_last();
+    series.write();
     print_stats("link", stats);
     std::printf("}\n");
     return 0;
@@ -468,8 +575,10 @@ int run_client(const Args& args) {
     const double cap_s = args.number("cap-s", 60);
     const std::uint64_t bulk_bytes = static_cast<std::uint64_t>(args.number("bulk-mib", 256)) * kMiB;
     std::uint64_t next_event = now_ns();
+    ProbeSeries series(stack, args.get("series"));
     auto tick = [&](std::uint8_t phase) {
         endpoint.pump();
+        series.sample(kLink);
         if (event_gap_ns && now_ns() >= next_event) {
             Record record = event_record(phase);
             stack.send(kLink, std::span<const Record>(&record, 1));
@@ -704,7 +813,8 @@ int run_client(const Args& args) {
     }
     const double cpu_used = cpu_seconds() - cpu_before;
     const double system_used = system_seconds() - system_before;
-    const double seconds = double(now_ns() - bulk_start) / 1e9;
+    const std::uint64_t bulk_end = now_ns();
+    const double seconds = double(bulk_end - bulk_start) / 1e9;
     const std::uint64_t settle = now_ns();
     while (double(now_ns() - settle) / 1e9 < 1.0) tick(2);
     const std::uint64_t stack_cpu = stack.totals().loop_cpu_ns - stack_cpu_before;
@@ -737,6 +847,9 @@ int run_client(const Args& args) {
                 (unsigned long long)totals.receive_calls, (unsigned long long)totals.datagrams_received);
     std::printf("\"cc\":\"%s\",\"bypass\":%d,\"first_done\":%d,\"stack_cpu_ns\":%llu,\"downs\":%d,\"errors\":%d,", args.get("cc", "bbr").c_str(),
                 int(args.number("bypass", 0)), int(first_done), (unsigned long long)stack_cpu, endpoint.downs, endpoint.errors);
+    std::printf("\"bulk_start_ns\":%llu,\"bulk_end_ns\":%llu,", (unsigned long long)bulk_start, (unsigned long long)bulk_end);
+    series.print_last();
+    series.write();
     print_stats("link", stack.link_stats(kLink));
     std::printf("}\n");
     return 0;

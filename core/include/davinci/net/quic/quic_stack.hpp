@@ -53,6 +53,8 @@ struct QuicConfig {
     bool inflight_cap = true; // Data in flight stays near the bandwidth-delay product, so events do not queue behind it.
     double inflight_cap_factor = 1.25; // The cap as a multiple of that product, at least 1 and at most 4 (R11c's 1.25; user decision 2026-12-15).
     std::uint8_t bypass_priority_limit = 0; // Streams of a priority under this skip picoquic's congestion window and pacer (its experimental bypass); zero is off.
+    bool probe = false; // Bench only: keeps the transport's and the credit's counters for QuicStackTesting::probe.
+    std::size_t first_window_bytes = 0; // Bench only: every channel stream's first credit window; zero leaves it to the stack.
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;

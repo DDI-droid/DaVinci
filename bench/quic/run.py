@@ -40,6 +40,9 @@ PROFILES = {
     "shaped50_rtt10_loss1": {"rtt": 10, "jitter": 1, "loss": 1.0, "rate": 50000},
     "shaped50_rtt50_loss1": {"rtt": 50, "jitter": 2, "loss": 1.0, "rate": 50000},
     "shaped50_rtt150_loss1": {"rtt": 150, "jitter": 5, "loss": 1.0, "rate": 50000},
+    # Paths whose bandwidth-delay product is well over 1 MiB, each behind a token bucket holding 240 ms of bytes at its rate (tbf only).
+    "fast200_rtt150": {"rtt": 150, "jitter": 5, "loss": 0.0, "rate": 200000, "tbf_limit": 6000000},
+    "fast500_rtt50": {"rtt": 50, "jitter": 2, "loss": 0.0, "rate": 500000, "tbf_limit": 15000000},
 }
 
 
@@ -83,8 +86,8 @@ def shape(name: str, iface: str, profile: dict, honour_dscp: bool, log: list[str
         run(["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "ip", "prio", "1", "u32", "match", "ip", "dsfield", "0xb8", "0xfc", "flowid", "1:10"])
     elif profile["rate"] and BOTTLENECK["kind"] == "tbf":
         run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "netem", "limit", str(UNSHAPED_QUEUE)] + delay_args(profile))
-        run(["tc", "qdisc", "add", "dev", iface, "parent", "1:1", "handle", "10:", "tbf", "rate", f"{profile['rate']}kbit", "burst", str(TBF_BURST_BYTES),
-             "limit", str(TBF_LIMIT_BYTES)])
+        run(["tc", "qdisc", "add", "dev", iface, "parent", "1:1", "handle", "10:", "tbf", "rate", f"{profile['rate']}kbit", "burst",
+             str(profile.get("tbf_burst", TBF_BURST_BYTES)), "limit", str(profile.get("tbf_limit", TBF_LIMIT_BYTES))])
     elif profile["rtt"] or profile["rate"]:
         netem = ["tc", "qdisc", "add", "dev", iface, "root", "netem", "limit", str(limit)] + delay_args(profile)
         if profile["rate"]:
@@ -117,12 +120,40 @@ def backlog_samples() -> str:
 
 
 QUEUE: list[int] = []
+TBF_QUEUE: list[int] = []
+
+
+def qdisc_blocks(text: str) -> dict[str, str]:
+    """Each qdisc's statistics from `tc -s qdisc show`, by its kind."""
+    blocks: dict[str, str] = {}
+    kind = ""
+    for line in text.splitlines():
+        if line.startswith("qdisc "):
+            kind = line.split()[1]
+            blocks[kind] = line + "\n"
+        elif kind:
+            blocks[kind] += line + "\n"
+    return blocks
+
+
+def qdisc_counts(text: str) -> dict:
+    """The token bucket's bytes and packets sent, its drops and its backlog, from one `tc -s qdisc show`."""
+    block = qdisc_blocks(text).get("tbf", "")
+    sent = re.search(r"Sent (\d+) bytes (\d+) pkt \(dropped (\d+), overlimits (\d+)", block)
+    backlog = re.search(r"backlog (\d+)b", block)
+    if not sent:
+        return {}
+    return {"tbf_sent_bytes": int(sent.group(1)), "tbf_sent_packets": int(sent.group(2)), "tbf_dropped": int(sent.group(3)), "tbf_overlimits": int(sent.group(4)),
+            "tbf_backlog_bytes": int(backlog.group(1)) if backlog else 0}
 
 
 def sample_queue(stop: threading.Event) -> None:
     while not stop.is_set():
-        values = [int(value) for value in re.findall(r"backlog (\d+)b", backlog_samples())]
+        text = backlog_samples()
+        values = [int(value) for value in re.findall(r"backlog (\d+)b", text)]
         QUEUE.append(max(values, default=0) if BOTTLENECK["kind"] == "tbf" else sum(values))  # netem's backlog already counts its token-bucket child's
+        if BOTTLENECK["kind"] == "tbf":
+            TBF_QUEUE.append(qdisc_counts(text).get("tbf_backlog_bytes", 0))
         stop.wait(0.2)
 
 
@@ -136,6 +167,14 @@ def queue_summary(rate_kbit: int | None, one_way_ms: float) -> dict:
     if rate_kbit:
         for name, q in (("p50", 0.5), ("p99", 0.99), ("max", 1.0)):
             summary[f"standing_queue_ms_{name}"] = round(max(0.0, pick(q) * 8 / rate_kbit - one_way_ms), 1)
+    if TBF_QUEUE:
+        bucket = sorted(TBF_QUEUE)
+        summary["tbf_samples"] = len(bucket)
+        for name, q in (("p50", 0.5), ("p99", 0.99), ("max", 1.0)):
+            value = bucket[min(len(bucket) - 1, int(q * len(bucket)))]
+            summary[f"tbf_queue_bytes_{name}"] = value
+            if rate_kbit:
+                summary[f"tbf_queue_ms_{name}"] = round(value * 8 / rate_kbit, 2)
     return summary
 
 
@@ -157,6 +196,7 @@ def run_pair(binary: str, certs: dict, server_args: list[str], client_args: list
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--listen", f"{IP_SERVER}:{PORT}", "--cert", certs["server_cert"], "--key", certs["server_key"]] + server_args)
     time.sleep(1.0)
     QUEUE.clear()
+    TBF_QUEUE.clear()
     stop = threading.Event()
     sampler = threading.Thread(target=sample_queue, args=(stop,), daemon=True)
     sampler.start()

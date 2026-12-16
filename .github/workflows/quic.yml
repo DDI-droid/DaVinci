@@ -2,7 +2,7 @@ name: quic
 
 on:
   push:
-    branches-ignore: [pi/N1-measure]
+    branches-ignore: [pi/N1-measure, pi/N1-queue]
   workflow_dispatch: {}
 
 jobs:

@@ -30,6 +30,9 @@
 #define LINGER_US 1500000
 #define PATTERN_BYTES 65536
 #define BULK_START_SHARE 0.3
+#define SERIES_EVERY_NS 50000000ull
+#define SERIES_MAX 8192
+#define PACKET_BYTES 1500
 
 typedef struct {
     uint64_t seq, t_release;
@@ -80,6 +83,17 @@ typedef struct {
     uint64_t records, payload;
 } window_t;
 
+// The queue measurements: one row every 50 ms on each end, and what held the sender between ticks.
+typedef struct {
+    uint64_t t_ns, in_transit, cwin, pacing_rate, rtt_us, cc_state, cc_bw, stream_sent, stream_limit, data_sent, data_limit;
+    uint64_t acks, acks_app_limited, acked_bytes, packets_sent, packets_received, credit_us, cwin_us, open_us;
+    uint64_t rx_consumed, rx_limit, grants, ack_gap, ack_delay_us, ack_frequency;
+} series_row_t;
+
+typedef struct {
+    uint64_t acks, acks_app_limited, acked_bytes;
+} ack_count_t;
+
 typedef struct {
     int is_client, per_record, loss, rr, nch;
     uint64_t max_streams_uni, default_max_streams_uni;
@@ -103,9 +117,43 @@ typedef struct {
     uint64_t rx_errors, rx_overflow, rx_streams;
     const char* samples_path;
     uint64_t local_err, remote_err;
+    uint64_t rx_fixed_window, rx_ack_gap, rx_granted, rx_consumed, rx_grants, rx_sid;
+    int rx_flow_set, rx_sid_set;
+    const char* series_prefix;
+    series_row_t* series;
+    size_t series_n;
+    uint64_t series_next_ns, held_at_ns, credit_us, cwin_us, open_us;
+    int held;
 } ctx_t;
 
 static ctx_t G;
+static ack_count_t g_acks;
+static picoquic_congestion_algorithm_t g_counting;
+static picoquic_congestion_algorithm_t const* g_wrapped;
+
+// Every acknowledgement the congestion controller hears of, counted before it does.
+static void counting_notify(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_congestion_notification_t notification, picoquic_per_ack_state_t* ack_state,
+    uint64_t current_time)
+{
+    if (notification == picoquic_congestion_notification_acknowledgement && ack_state != NULL) {
+        g_acks.acks++;
+        g_acks.acks_app_limited += ack_state->is_app_limited;
+        g_acks.acked_bytes += ack_state->nb_bytes_acknowledged;
+    }
+    g_wrapped->alg_notify(cnx, path_x, notification, ack_state, current_time);
+}
+
+static picoquic_congestion_algorithm_t const* counting_algorithm(picoquic_congestion_algorithm_t const* inner)
+{
+    g_wrapped = inner;
+    memcpy(&g_counting, inner, sizeof(g_counting));
+    g_counting.alg_notify = counting_notify;
+    return &g_counting;
+}
+
+static void print_queue_counts(void);
+static void write_series(void);
+static void series_push(uint64_t t);
 static uint8_t g_pattern[PATTERN_BYTES];
 
 static uint64_t now_ns(void)
@@ -449,11 +497,14 @@ static void finalize_sender(void)
     printf(",");
     print_quality("path", &q);
     printf(",\"streams_opened\":%llu,\"streams_blocked_signals\":%llu,\"blocked_episodes\":%llu,\"blocked_ms\":%.3f,\"max_streams_unidir_remote\":%llu,\"stream_errors\":%llu,"
-           "\"drained\":%d,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu}\n",
+           "\"drained\":%d,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu",
         (unsigned long long)G.streams_opened, (unsigned long long)G.sb_signals, (unsigned long long)G.blocked_episodes, (double)G.blocked_ns / 1e6,
         (unsigned long long)G.cnx->max_streams_unidir_remote, (unsigned long long)G.stream_errors, G.drained, G.closed,
         (unsigned long long)G.local_err, (unsigned long long)G.remote_err);
+    print_queue_counts();
+    printf("}\n");
     fflush(stdout);
+    write_series();
     G.printed_us = picoquic_current_time();
 }
 
@@ -479,9 +530,123 @@ static void check_drain(uint64_t t)
     }
 }
 
+enum { HELD_IDLE, HELD_CWIN, HELD_CREDIT, HELD_OPEN };
+
+static int stream_credit(uint64_t* sent, uint64_t* limit)
+{
+    picoquic_stream_head_t* stream = G.per_record ? NULL : picoquic_find_stream(G.cnx, G.shared_id);
+    *sent = stream == NULL ? 0 : stream->sent_offset;
+    *limit = stream == NULL ? 0 : stream->maxdata_remote;
+    return stream != NULL;
+}
+
+static void series_push(uint64_t t)
+{
+    series_row_t* row;
+    picoquic_path_t* path = G.cnx->path[0];
+    picoquic_path_quality_t q;
+    if (G.series == NULL || G.series_n >= SERIES_MAX || t < G.series_next_ns) return;
+    G.series_next_ns = t + SERIES_EVERY_NS;
+    row = &G.series[G.series_n++];
+    memset(row, 0, sizeof(*row));
+    memset(&q, 0, sizeof(q));
+    picoquic_get_default_path_quality(G.cnx, &q);
+    row->t_ns = t;
+    row->in_transit = q.bytes_in_transit;
+    row->cwin = q.cwin;
+    row->pacing_rate = q.pacing_rate;
+    row->rtt_us = q.rtt;
+    if (G.cnx->congestion_alg != NULL && G.cnx->congestion_alg->alg_observe != NULL && path->congestion_alg_state != NULL) {
+        G.cnx->congestion_alg->alg_observe(path, &row->cc_state, &row->cc_bw);
+    }
+    if (G.is_client) {
+        stream_credit(&row->stream_sent, &row->stream_limit);
+    } else if (G.rx_sid_set) {
+        picoquic_stream_head_t* stream = picoquic_find_stream(G.cnx, G.rx_sid);
+        if (stream != NULL) {
+            row->rx_consumed = stream->consumed_offset;
+            row->rx_limit = stream->maxdata_local;
+        }
+    }
+    row->data_sent = G.cnx->data_sent;
+    row->data_limit = G.cnx->maxdata_remote;
+    row->acks = g_acks.acks;
+    row->acks_app_limited = g_acks.acks_app_limited;
+    row->acked_bytes = g_acks.acked_bytes;
+    row->packets_sent = G.cnx->nb_packets_sent;
+    row->packets_received = G.cnx->nb_packets_received;
+    row->credit_us = G.credit_us;
+    row->cwin_us = G.cwin_us;
+    row->open_us = G.open_us;
+    row->grants = G.rx_grants;
+    row->ack_gap = G.cnx->ack_gap_remote;
+    row->ack_delay_us = G.cnx->ack_delay_remote;
+    row->ack_frequency = G.cnx->is_ack_frequency_negotiated;
+}
+
+static void track_held(uint64_t t)
+{
+    picoquic_path_quality_t q;
+    uint64_t sent, limit, elapsed;
+    int known;
+    if (G.held_at_ns != 0 && t > G.held_at_ns) {
+        elapsed = (t - G.held_at_ns) / 1000;
+        if (G.held == HELD_CWIN) G.cwin_us += elapsed;
+        else if (G.held == HELD_CREDIT) G.credit_us += elapsed;
+        else if (G.held == HELD_OPEN) G.open_us += elapsed;
+    }
+    G.held_at_ns = t;
+    memset(&q, 0, sizeof(q));
+    picoquic_get_default_path_quality(G.cnx, &q);
+    known = stream_credit(&sent, &limit);
+    if (!G.producing || G.per_record || !known) G.held = HELD_IDLE;
+    else if (q.cwin <= q.bytes_in_transit + PACKET_BYTES) G.held = HELD_CWIN;
+    else if (limit < sent + PACKET_BYTES || G.cnx->maxdata_remote < G.cnx->data_sent + PACKET_BYTES) G.held = HELD_CREDIT;
+    else G.held = HELD_OPEN;
+}
+
+static void write_series(void)
+{
+    char name[512];
+    FILE* f;
+    size_t i;
+    if (G.series_prefix == NULL || G.series == NULL) return;
+    snprintf(name, sizeof(name), "%s.%s.csv", G.series_prefix, G.is_client ? "sender" : "receiver");
+    f = fopen(name, "w");
+    if (f == NULL) return;
+    fprintf(f, "t_ns,in_transit,cwin,pacing_rate,rtt_us,cc_state,cc_bw,stream_sent,stream_limit,data_sent,data_limit,acks,acks_app_limited,acked_bytes,packets_sent,"
+               "packets_received,credit_us,cwin_us,open_us,rx_consumed,rx_limit,grants,ack_gap,ack_delay_us,ack_frequency\n");
+    for (i = 0; i < G.series_n; i++) {
+        const series_row_t* r = &G.series[i];
+        fprintf(f, "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+            (unsigned long long)r->t_ns, (unsigned long long)r->in_transit, (unsigned long long)r->cwin, (unsigned long long)r->pacing_rate,
+            (unsigned long long)r->rtt_us, (unsigned long long)r->cc_state, (unsigned long long)r->cc_bw, (unsigned long long)r->stream_sent,
+            (unsigned long long)r->stream_limit, (unsigned long long)r->data_sent, (unsigned long long)r->data_limit, (unsigned long long)r->acks,
+            (unsigned long long)r->acks_app_limited, (unsigned long long)r->acked_bytes, (unsigned long long)r->packets_sent, (unsigned long long)r->packets_received,
+            (unsigned long long)r->credit_us, (unsigned long long)r->cwin_us, (unsigned long long)r->open_us, (unsigned long long)r->rx_consumed,
+            (unsigned long long)r->rx_limit, (unsigned long long)r->grants, (unsigned long long)r->ack_gap, (unsigned long long)r->ack_delay_us,
+            (unsigned long long)r->ack_frequency);
+    }
+    fclose(f);
+}
+
+static void print_queue_counts(void)
+{
+    printf(",\"acks\":%llu,\"acks_app_limited\":%llu,\"acked_bytes\":%llu,\"packets_sent_total\":%llu,\"packets_received_total\":%llu,\"credit_us\":%llu,"
+           "\"cwin_us\":%llu,\"open_us\":%llu,\"rx_grants\":%llu,\"rx_fixed_window\":%llu,\"rx_ack_gap\":%llu,\"ack_gap\":%llu,\"ack_delay_us\":%llu,"
+           "\"ack_frequency\":%d,\"t0_ns\":%llu",
+        (unsigned long long)g_acks.acks, (unsigned long long)g_acks.acks_app_limited, (unsigned long long)g_acks.acked_bytes,
+        (unsigned long long)(G.cnx ? G.cnx->nb_packets_sent : 0), (unsigned long long)(G.cnx ? G.cnx->nb_packets_received : 0), (unsigned long long)G.credit_us,
+        (unsigned long long)G.cwin_us, (unsigned long long)G.open_us, (unsigned long long)G.rx_grants, (unsigned long long)G.rx_fixed_window,
+        (unsigned long long)G.rx_ack_gap, (unsigned long long)(G.cnx ? G.cnx->ack_gap_remote : 0), (unsigned long long)(G.cnx ? G.cnx->ack_delay_remote : 0),
+        G.cnx ? (int)G.cnx->is_ack_frequency_negotiated : 0, (unsigned long long)G.t0_ns);
+}
+
 static void sender_tick(void)
 {
     uint64_t t = now_ns();
+    track_held(t);
+    series_push(t);
     double el = (double)(t - G.t0_ns) / 1e9;
     int phase = sender_phase(el);
     if (phase >= 0) G.phase = phase;
@@ -652,12 +817,36 @@ static void parse_shared(const uint8_t* p, size_t n, uint64_t t)
     }
 }
 
+// Our stack's rule: credit stays a fixed window ahead of what was read, raised once the raise is worth a quarter window, or the peer is within half a window of the limit.
+static void fixed_window(picoquic_cnx_t* cnx, uint64_t sid, size_t length)
+{
+    picoquic_stream_head_t* stream;
+    uint64_t limit;
+    if (G.rx_fixed_window == 0) return;
+    if (!G.rx_flow_set) {
+        G.rx_flow_set = 1;
+        G.rx_granted = G.rx_fixed_window;
+        picoquic_set_app_flow_control(cnx, sid, 1);
+    }
+    G.rx_consumed += length;
+    limit = G.rx_consumed + G.rx_fixed_window;
+    if (limit <= G.rx_granted) return;
+    if (G.rx_granted > G.rx_consumed + G.rx_fixed_window / 2 && limit - G.rx_granted < G.rx_fixed_window / 4) return;
+    stream = picoquic_find_stream(cnx, sid);
+    if (stream == NULL || picoquic_open_flow_control(cnx, sid, limit - stream->consumed_offset) != 0) return;
+    G.rx_granted = limit;
+    G.rx_grants++;
+}
+
 static int receive(picoquic_cnx_t* cnx, uint64_t sid, const uint8_t* bytes, size_t length, int fin, void* v)
 {
     uint64_t t = now_ns();
     rxstream_t* s = (rxstream_t*)v;
     if (!G.per_record) {
+        G.rx_sid = sid;
+        G.rx_sid_set = 1;
         parse_shared(bytes, length, t);
+        fixed_window(cnx, sid, length);
         return 0;
     }
     if (s == NULL) {
@@ -762,9 +951,12 @@ static void finalize_receiver(picoquic_cnx_t* cnx)
         print_percentiles("completion_bulk", &r->completion[1], &r->completion[2]);
         printf("}");
     }
-    printf("],\"local_error\":%llu,\"remote_error\":%llu}\n", (unsigned long long)G.local_err, (unsigned long long)G.remote_err);
+    printf("],\"local_error\":%llu,\"remote_error\":%llu", (unsigned long long)G.local_err, (unsigned long long)G.remote_err);
+    print_queue_counts();
+    printf("}\n");
     fflush(stdout);
     write_samples();
+    write_series();
 }
 
 static void on_close(picoquic_cnx_t* cnx)
@@ -821,6 +1013,13 @@ static int loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, voi
     (void)arg;
     if (mode != picoquic_packet_loop_after_receive && mode != picoquic_packet_loop_after_send) return 0;
     if (G.finished) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
+    if (!G.is_client && G.cnx != NULL && !G.closed) {
+        if (G.rx_ack_gap > 0 && mode == picoquic_packet_loop_after_receive) {
+            G.cnx->ack_gap_remote = G.rx_ack_gap;
+            G.cnx->ack_delay_remote = PICOQUIC_ACK_DELAY_MIN;
+        }
+        if (G.ready) series_push(now_ns());
+    }
     if (G.is_client && G.printed && picoquic_current_time() > G.printed_us + LINGER_US) return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
     if (G.is_client && G.per_record && G.ready && !G.printed && G.cnx != NULL) {
         track_streams_blocked_signal();
@@ -850,6 +1049,7 @@ int main(int argc, char** argv)
     int port = 4455, i, sockbuf = 8388608, ret;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20, t = picoquic_current_time();
     double x_period_ms = 10;
+    long long rx_min_ack_delay = -1;
     uint32_t size = 64, x_size = 4096, y_size = 65536;
     picoquic_quic_t* quic;
     const picoquic_tp_t* d;
@@ -891,6 +1091,10 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--win-stream") == 0) win_stream = strtoull(v, NULL, 10);
         else if (strcmp(a, "--win-conn") == 0) win_conn = strtoull(v, NULL, 10);
         else if (strcmp(a, "--socket-buffer") == 0) sockbuf = atoi(v);
+        else if (strcmp(a, "--rx-fixed-window") == 0) G.rx_fixed_window = strtoull(v, NULL, 10);
+        else if (strcmp(a, "--rx-min-ack-delay") == 0) rx_min_ack_delay = strtoll(v, NULL, 10);
+        else if (strcmp(a, "--rx-ack-gap") == 0) G.rx_ack_gap = strtoull(v, NULL, 10);
+        else if (strcmp(a, "--series-prefix") == 0) G.series_prefix = v;
         else return 2;
     }
     if (size < REC_HDR || x_size < REC_HDR || y_size < REC_HDR) return 3;
@@ -900,11 +1104,16 @@ int main(int argc, char** argv)
     G.x_period_ns = (uint64_t)(x_period_ms * 1e6);
     memset(g_pattern, 0x5a, sizeof(g_pattern));
     if (alloc_channels() != 0) return 4;
+    if (G.series_prefix != NULL) {
+        G.series = (series_row_t*)calloc(SERIES_MAX, sizeof(series_row_t));
+        if (G.series == NULL) return 4;
+    }
 
     quic = picoquic_create(8, G.is_client ? NULL : cert, G.is_client ? NULL : key, NULL, ALPN, callback, &G, NULL, NULL, NULL, t, NULL, NULL, NULL, 0);
     if (quic == NULL) return 10;
     picoquic_register_all_congestion_control_algorithms();
     if (picoquic_set_default_congestion_algorithm_by_name(quic, cc) != 0) return 11;
+    picoquic_set_default_congestion_algorithm(quic, counting_algorithm(picoquic_get_congestion_algorithm(cc)));
     picoquic_set_default_priority(quic, G.rr ? PRIORITY_RR : PRIORITY_FIFO);
     if (G.is_client) picoquic_set_null_verifier(quic);
     d = picoquic_get_default_tp(quic);
@@ -917,6 +1126,8 @@ int main(int argc, char** argv)
         tp.initial_max_stream_data_bidi_local = win_stream;
         tp.initial_max_stream_data_bidi_remote = win_stream;
         if (G.max_streams_uni > 0) tp.initial_max_streams_uni = G.max_streams_uni;
+        if (!G.is_client && G.rx_fixed_window > 0) tp.initial_max_stream_data_uni = G.rx_fixed_window;
+        if (!G.is_client && rx_min_ack_delay >= 0) tp.min_ack_delay = (uint64_t)rx_min_ack_delay;
         tp.max_idle_timeout = 120000;
         picoquic_set_default_tp(quic, &tp);
     }

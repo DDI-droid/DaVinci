@@ -81,6 +81,7 @@ def run_pair(binary: str, certs: dict, args: list[str], timeout: int, out: pathl
     server = bench.launch(bench.NS_SERVER, "2,3", binary, ["--role", "server", "--port", str(bench.PORT), "--cert", certs["server_cert"], "--key", certs["server_key"]] + args)
     time.sleep(1.0)
     bench.QUEUE.clear()
+    bench.TBF_QUEUE.clear()
     stop = threading.Event()
     sampler = threading.Thread(target=bench.sample_queue, args=(stop,), daemon=True)
     sampler.start()
@@ -104,6 +105,7 @@ def run_pair(binary: str, certs: dict, args: list[str], timeout: int, out: pathl
             server_out, server_err = server.communicate()
     (out / f"{label}.client.log").write_text(client_out + "\n--- stderr ---\n" + client_err[-20000:], encoding="utf-8")
     (out / f"{label}.server.log").write_text(server_out + "\n--- stderr ---\n" + server_err[-20000:], encoding="utf-8")
+    (out / f"{label}.qdisc.txt").write_text(bench.backlog_samples(), encoding="utf-8")
     return last_prefixed(client_out, "SENDER"), last_prefixed(server_out, "RECEIVER")
 
 

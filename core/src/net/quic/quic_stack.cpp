@@ -78,6 +78,15 @@ bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> p
 
 bool QuicStackTesting::break_connection(QuicStack& stack, LinkId link) { return stack.impl_->break_connection(link); }
 bool QuicStackTesting::send_stale_resume(QuicStack& stack, LinkId link) { return stack.impl_->send_stale_resume(link); }
+std::optional<QuicProbe> QuicStackTesting::probe(QuicStack& stack, LinkId link) { return stack.impl_->take_probe(link); }
+
+std::optional<QuicProbe> QuicStack::Impl::take_probe(LinkId id) {
+    Lock lock(mutex);
+    const auto found = links.find(id);
+    if (found == links.end()) return std::nullopt;
+    found->second->probe_min_fresh = true;
+    return found->second->probe;
+}
 
 QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(config.limits)) {
     DV_CHECK(config.accept_peer != nullptr, "the QUIC stack needs a peer key hook");

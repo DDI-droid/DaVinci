@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "probe.h"
 #include "quic_impl.hpp"
 
 namespace dv::net {
@@ -168,6 +169,7 @@ void QuicStack::Impl::start() {
         failure = std::string("picoquic has no congestion control named ") + algorithm;
         return;
     }
+    if (config.probe) picoquic_set_default_congestion_algorithm(quic, dv_probe_wrap(picoquic_get_congestion_algorithm(algorithm)));
     picoquic_set_cookie_mode(quic, 2);
     picoquic_set_packet_train_mode(quic, 1);
     picoquic_set_default_idle_timeout(quic, config.idle_timeout_ms);

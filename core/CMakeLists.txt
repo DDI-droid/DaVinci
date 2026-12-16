@@ -137,6 +137,7 @@ if(DV_BUILD_QUIC)
     src/net/quic/loop.cpp
     src/net/quic/netwatch.cpp
     src/net/quic/port_mapping.cpp
+    src/net/quic/probe.c
     src/net/quic/quic_stack.cpp
     src/net/quic/receive.cpp
     src/net/quic/resolver.cpp

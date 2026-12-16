@@ -63,6 +63,7 @@ void QuicStack::Impl::copy_front(const RxStream& stream, std::byte* out, std::si
 }
 
 std::uint64_t QuicStack::Impl::initial_window() const {
+    if (config.first_window_bytes != 0) return config.first_window_bytes;
     const std::uint64_t slots = std::max<std::uint64_t>(sender_channel_slots(config.limits), 1);
     const std::uint64_t share = config.limits.data.chunk_bytes_per_link / 2 / (4 * slots);
     const std::uint64_t ceiling = std::min<std::uint64_t>(std::min<std::uint64_t>(config.stream_window_bytes, kMinimumWindow), config.limits.events.chunk_bytes_per_link / 2);
@@ -631,6 +632,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
             if (stream.window < ceiling) {
                 stream.window = std::min(2 * stream.window, ceiling);
                 link.credit_level_stale = true;
+                ++link.probe.doublings_held;
             }
         }
         std::uint64_t target = initial;
@@ -644,11 +646,13 @@ void QuicStack::Impl::grant_credit(Link& link) {
         std::uint64_t limit = std::min(stream.consumed + target, stream.granted + free_credit);
         limit = std::max(limit, stream.consumed + initial); // Credit other streams hold never starves a stream below its first window.
         if (open(stream, target, limit)) {
+            ++link.probe.grants;
             stream.hit_limit = false;
             // Credit raised again within two round trips, the reader's own interval included, means the window, not the reader, holds the peer (quiche's autotuning).
             if (stream.sharing && stream.raised_us != 0 && now - stream.raised_us < 2 * (link.stats.rtt_us + stream.read_gap_us) && stream.window < ceiling) {
                 stream.window = std::min(2 * stream.window, ceiling);
                 link.credit_level_stale = true;
+                ++link.probe.doublings_quick;
             }
             stream.raised_us = now;
         }

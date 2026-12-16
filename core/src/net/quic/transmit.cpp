@@ -2,6 +2,7 @@
 #include <cstring>
 
 #include "credit.h"
+#include "probe.h"
 #include "quic_impl.hpp"
 
 namespace dv::net {
@@ -90,8 +91,91 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     link.stats.cap_base_rtt_us = link.cap.base_rtt_us();
     sweep_datagram_watch(link, now_us);
     set_aside_blocked(link);
+    if (config.probe) probe_link(link, now_us, quality);
     stage_until(link, link.packet_capacity + link.packet_capacity / 2, &quality);
     activate(link);
+}
+
+namespace {
+
+enum ProbeHeld : std::uint8_t { kHeldIdle, kHeldCwin, kHeldCredit, kHeldConnectionCredit, kHeldOpen };
+
+} // namespace
+
+// Bench only: what held sending since the last plan, charged to the state the last plan saw, and the receiver's credit as it stands.
+void QuicStack::Impl::probe_link(Link& link, std::uint64_t now_us, const picoquic_path_quality_t& quality) {
+    QuicProbe& probe = link.probe;
+    if (link.probe_at_us != 0 && now_us > link.probe_at_us) {
+        const std::uint64_t elapsed = now_us - link.probe_at_us;
+        switch (link.probe_held) {
+        case kHeldIdle: probe.idle_us += elapsed; break;
+        case kHeldCwin: probe.cwin_us += elapsed; break;
+        case kHeldCredit: probe.credit_us += elapsed; break;
+        case kHeldConnectionCredit: probe.connection_credit_us += elapsed; break;
+        default: probe.open_us += elapsed; break;
+        }
+        if (link.probe_stalled) probe.stalled_us += elapsed;
+    }
+    link.probe_at_us = now_us;
+    probe.at_us = now_us;
+    probe.in_transit = quality.bytes_in_transit;
+    probe.cwin = quality.cwin;
+    probe.pacing_rate = quality.pacing_rate;
+    probe.rtt_us = quality.rtt;
+    dv_probe_connection_t connection;
+    dv_probe_connection(link.cnx, &connection);
+    probe.cc_state = connection.cc_state;
+    probe.cc_bw = connection.cc_bw;
+    probe.connection_sent = connection.data_sent;
+    probe.connection_limit = connection.maxdata_remote;
+    probe.packets_sent = connection.packets_sent;
+    probe.packets_received = connection.packets_received;
+    probe.trains = connection.trains;
+    probe.trains_short = connection.trains_short;
+    probe.trains_cwin = connection.trains_cwin;
+    probe.trains_pacing = connection.trains_pacing;
+    probe.trains_other = connection.trains_other;
+    probe.ack_gap = connection.ack_gap;
+    probe.ack_delay_us = connection.ack_delay_us;
+    probe.ack_frequency = connection.ack_frequency != 0;
+    const dv_probe_acks_t acks = dv_probe_acks(link.cnx);
+    probe.acks = acks.acks;
+    probe.acks_app_limited = acks.acks_app_limited;
+    probe.acked_bytes = acks.acked_bytes;
+
+    bool found = false;
+    bool stalled = false;
+    for (const auto& entry : link.channel_streams) {
+        std::uint64_t sent = 0;
+        std::uint64_t limit = 0;
+        stalled = stalled || entry.second->stalled;
+        if (!dv_probe_stream(link.cnx, entry.second->id, &sent, &limit) || (found && sent <= probe.stream_sent)) continue;
+        found = true;
+        probe.stream_sent = sent;
+        probe.stream_limit = limit;
+    }
+    const std::uint64_t headroom = probe.stream_limit > probe.stream_sent ? probe.stream_limit - probe.stream_sent : 0;
+    if (found) {
+        probe.stream_headroom_min = link.probe_min_fresh ? headroom : std::min(probe.stream_headroom_min, headroom);
+        link.probe_min_fresh = false;
+    }
+    const std::uint64_t connection_headroom = connection.maxdata_remote > connection.data_sent ? connection.maxdata_remote - connection.data_sent : 0;
+    const bool waiting = link.sender->data_waiting() || link.pending_data_bytes > 0;
+    const bool window_room = quality.cwin > quality.bytes_in_transit + kPacketBytes;
+    link.probe_stalled = stalled;
+    link.probe_held = !waiting ? kHeldIdle : !window_room ? kHeldCwin : (found && headroom < kPacketBytes) ? kHeldCredit
+                                                                                       : connection_headroom < kPacketBytes ? kHeldConnectionCredit : kHeldOpen;
+
+    const RxStream* most = nullptr;
+    for (const auto& entry : link.rx_streams)
+        if (entry.second->counted && (most == nullptr || entry.second->received > most->received)) most = entry.second.get();
+    if (most != nullptr) {
+        probe.rx_received = most->received;
+        probe.rx_consumed = most->consumed;
+        probe.rx_granted = most->granted;
+        probe.rx_window = most->window;
+        probe.rx_sharing = most->sharing;
+    }
 }
 
 // Events are staged first, up to the scheduler's budget while data can go, and apart from the data target, so data never holds them back.

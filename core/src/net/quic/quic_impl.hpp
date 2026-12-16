@@ -18,6 +18,7 @@
 #include "davinci/net/datagram_guard.hpp"
 #include "davinci/net/inflight_cap.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/quic/quic_testing.hpp"
 #include "davinci/net/quic/udp.hpp"
 #include "davinci/net/scheduler.hpp"
 #include "davinci/net/wire.hpp"
@@ -250,6 +251,11 @@ struct QuicStack::Impl {
         bool violation_pending = false;
         std::string violation_text;
         QuicLinkStats stats;
+        QuicProbe probe; // Bench only, kept with config.probe.
+        std::uint64_t probe_at_us = 0;
+        std::uint8_t probe_held = 0;
+        bool probe_stalled = false;
+        bool probe_min_fresh = true;
     };
 
     // Hands the messages of a peer's control stream to the link they belong to.
@@ -297,6 +303,7 @@ struct QuicStack::Impl {
     bool break_connection(LinkId link);
     bool send_probe(const std::string& peer, std::span<const std::byte> packet);
     bool send_stale_resume(LinkId link);
+    std::optional<QuicProbe> take_probe(LinkId link);
 
     // Links and statuses.
     Link* make_link(LinkId id, bool inbound);
@@ -351,6 +358,7 @@ struct QuicStack::Impl {
     // Transmit planning, in transmit.cpp.
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
+    void probe_link(Link& link, std::uint64_t now_us, const picoquic_path_quality_t& quality);
     void stage_until(Link& link, std::uint64_t wanted, const picoquic_path_quality_t* known);
     PickKind timed_pick(Link& link, const LaneRooms& rooms, SendUnit& unit);
     void set_aside_blocked(Link& link);
