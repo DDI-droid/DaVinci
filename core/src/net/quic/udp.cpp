@@ -224,6 +224,8 @@ std::size_t UdpSocket::receive(Handler handler, void* context, std::size_t max_c
                 datagram.data = base + offset;
                 datagram.size = std::min(step, length - offset);
                 ++counters_.datagrams_received;
+                if (datagram.ecn == 0x03) ++counters_.ce_received;
+                else if (datagram.ecn != 0) ++counters_.ect_received;
                 ++total;
                 handler(context, datagram);
             }

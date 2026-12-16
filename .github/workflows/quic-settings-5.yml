@@ -35,12 +35,12 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
-      - name: Rotating rounds
+      - name: Five rotating rounds
         shell: bash
         run: |
           set -o pipefail
           B="$PWD/build/bench"
-          python3 bench/quic/settings5.py --group ${{ matrix.group }} --repeats 1 --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+          python3 bench/quic/settings5.py --group ${{ matrix.group }} --repeats 5 --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

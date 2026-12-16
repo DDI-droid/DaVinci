@@ -215,7 +215,10 @@ def run_ours(certs: dict, out: pathlib.Path, group: dict, name: str, case: dict,
     seconds = result.get("seconds") or 0
     summary = {"stack": "ours", "failed_run": not result.get("bulk_done"), "why": result.get("failed", ""), "links_reporting": len(complete),
                "goodput_mbit": round(result.get("bulk_mib", 0) * 8 * 1.048576 / seconds, 1) if seconds else None,
-               "tx_stack_cpu_us_per_kib": result.get("stack_cpu_us_per_kib")}
+               "tx_stack_cpu_us_per_kib": result.get("stack_cpu_us_per_kib"), "tx_packets": result.get("links_packets_sent"),
+               "bytes_per_packet": s.q.ratio(result.get("links_bytes_sent"), result.get("links_packets_sent")), "lost_packets": result.get("links_lost"),
+               "spurious": result.get("links_spurious"), "ack_packets": sum(row.get("link", {}).get("packets_sent", 0) for row in links),
+               "rx_ce_received": sum(row.get("ce_received", 0) for row in links), "rx_ect_received": sum(row.get("ect_received", 0) for row in links)}
     summary.update(events(complete))
     total = sum(bytes_ for _, bytes_ in per_process)
     summary["rx_cpu_us_per_kib"] = round(sum(cpu * bytes_ for cpu, bytes_ in per_process) / total, 2) if total else None
@@ -346,6 +349,9 @@ def main() -> int:
                                 "rx": case["rx"], "repeat": repeat, "args": " ".join(case["args"]) or RAW_CC})
                 summaries.append(summary)
                 print("SUMMARY " + json.dumps(summary), flush=True)
+                if repeat == 0 and summary.get("failed_run") and case["stack"] == "ours" and case["rx"] < case["peers"]:
+                    print(f"abort: {name} failed on its first round, so the receivers that hold several links do not work", flush=True)
+                    return 3
     finally:
         bench.teardown()
     (out / f"summary-{args.group}-{args.arch}.json").write_text(json.dumps(summaries, indent=1), encoding="utf-8")

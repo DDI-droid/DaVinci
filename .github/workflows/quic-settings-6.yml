@@ -1,0 +1,95 @@
+name: quic-settings-6
+
+# The N1 settings audit, sixth wave (full impact of PMTUD required, max_ack_delay 1 ms, the 256 KiB send quantum cap and ECN); its own concurrency group.
+on:
+  push:
+    branches: [pi/N1-settings]
+    paths: ['.github/workflows/quic-settings-6.yml', 'bench/quic/settings6.py']
+  workflow_dispatch: {}
+
+concurrency:
+  group: quic-settings-6-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        job:
+          - {group: w6_lan1g, builds: "q256k"}
+          - {group: w6_lanmax, builds: "q256k"}
+          - {group: w6_wifi, builds: "q256k"}
+          - {group: w6_wifiloss, builds: "q256k"}
+          - {group: w6_net50, builds: "q256k"}
+          - {group: w6_net50loss, builds: "q256k"}
+          - {group: w6_f200, builds: "q256k"}
+          - {group: w6_f200loss, builds: "q256k"}
+          - {group: w6_n500, builds: "q256k"}
+          - {group: w6_n500loss, builds: "q256k"}
+          - {group: w6_lanloss3, builds: "q256k"}
+          - {group: w6_wifiloss3, builds: "q256k"}
+          - {group: w6_hub8, builds: "q256k"}
+          - {group: w6_hub32, builds: "q256k"}
+          - {group: w6e_lan1g, builds: ""}
+          - {group: w6e_wifi, builds: ""}
+          - {group: w6e_wifiloss, builds: ""}
+          - {group: w6e_net50, builds: ""}
+          - {group: w6e_net50loss, builds: ""}
+          - {group: w6e_f200, builds: ""}
+          - {group: w6e_f200loss, builds: ""}
+          - {group: w6e_n500, builds: ""}
+          - {group: w6e_n500loss, builds: ""}
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Machine
+        run: uname -a && lscpu && free -g
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench -- -k 0
+      - name: Builds on a patched picoquic (one constant each)
+        if: matrix.job.builds != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=third_party/picoquic/picoquic
+          mkdir -p bench-out
+          for v in ${{ matrix.job.builds }}; do
+            git -C third_party/picoquic checkout -- .
+            case "$v" in
+              q256k) sed -i '/bbr_state->send_quantum/s/0x10000/0x40000/' "$P/bbr.c" ;;
+            esac
+            git -C third_party/picoquic diff | tee "bench-out/patch-$v.diff"
+            test -s "bench-out/patch-$v.diff"
+            cmake -S . -B "build-$v" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON > /dev/null
+            cmake --build "build-$v" --target quic_bench -- -k 0 > /dev/null
+          done
+          git -C third_party/picoquic checkout -- .
+      - name: Five rotating rounds
+        shell: bash
+        run: |
+          set -o pipefail
+          B="$PWD/build/bench"
+          ALT=""
+          for v in ${{ matrix.job.builds }}; do ALT="$ALT --alt $v=$PWD/build-$v/bench/quic_bench"; done
+          python3 bench/quic/settings6.py --group ${{ matrix.job.group }} --repeats 5 --binary "$B/quic_bench" $ALT --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings6-${{ matrix.job.group }}-${{ matrix.arch }}
+          path: |
+            bench-out/
+            bench-out.txt
+            !bench-out/*.key
+            !bench-out/*_r[1-4].*.csv

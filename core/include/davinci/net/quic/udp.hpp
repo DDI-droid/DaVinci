@@ -47,6 +47,8 @@ struct UdpCounters {
     std::uint64_t send_dropped = 0; // Packets the device queue refused; the transport sees them as lost.
     std::uint64_t receive_calls = 0;
     std::uint64_t datagrams_received = 0;
+    std::uint64_t ect_received = 0; // Settings audit only: datagrams that arrived marked ECT, and marked CE.
+    std::uint64_t ce_received = 0;
     std::uint64_t gro_buffers = 0;
     std::uint64_t bytes_sent = 0;
     std::uint64_t bytes_received = 0;

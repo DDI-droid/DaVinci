@@ -465,7 +465,7 @@ QuicTotals QuicStack::Impl::totals() const {
 void QuicStack::Impl::publish_counters() {
     Lock lock(mutex);
     QuicTotals fresh = counters;
-    fresh.send_calls = fresh.segments_sent = fresh.gso_calls = fresh.send_would_block = fresh.receive_calls = fresh.datagrams_received = fresh.gro_buffers = 0;
+    fresh.send_calls = fresh.segments_sent = fresh.gso_calls = fresh.send_would_block = fresh.receive_calls = fresh.datagrams_received = fresh.gro_buffers = fresh.ect_received = fresh.ce_received = 0;
     fresh.gso = fresh.gro = false;
     for (const auto& socket : sockets) {
         const quic::UdpCounters& c = socket->counters();
@@ -475,6 +475,8 @@ void QuicStack::Impl::publish_counters() {
         fresh.send_would_block += c.send_would_block;
         fresh.receive_calls += c.receive_calls;
         fresh.datagrams_received += c.datagrams_received;
+        fresh.ect_received += c.ect_received;
+        fresh.ce_received += c.ce_received;
         fresh.gro_buffers += c.gro_buffers;
         fresh.socket_receive_buffer = std::max<std::uint64_t>(fresh.socket_receive_buffer, socket->receive_buffer_bytes());
         fresh.gso = fresh.gso || socket->gso();
