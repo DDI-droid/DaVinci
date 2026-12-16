@@ -1,7 +1,8 @@
 name: ci
 
 on:
-  push: {}
+  push:
+    branches-ignore: [pi/N1-settings]  # the settings audit's measurement branch runs only quic-settings
   workflow_dispatch: {}
 
 jobs:

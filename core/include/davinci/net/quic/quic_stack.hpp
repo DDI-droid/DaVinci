@@ -57,6 +57,9 @@ struct QuicConfig {
     std::size_t first_window_bytes = 0; // Bench only: every channel stream's first credit window; zero leaves it to the stack.
     bool packet_train_mode = true; // Bench only when false: picoquic paces packet by packet instead of in trains.
     std::string congestion_options; // Bench only: picoquic's option letters for the congestion control; "R" stops BBR's quick probes after startup.
+    std::uint32_t mtu_max = 1500; // Settings audit only: the largest IP packet path MTU discovery may try.
+    int pmtud_policy = -1; // Settings audit only: picoquic's path MTU discovery policy; below zero keeps picoquic's default.
+    std::int64_t min_ack_delay_us = -1; // Settings audit only: the min_ack_delay transport parameter; zero turns ACK-frequency negotiation off, below zero keeps picoquic's.
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20;

@@ -1,3 +1,4 @@
+#include <sys/prctl.h>
 #include <sys/resource.h>
 
 #include <algorithm>
@@ -163,11 +164,17 @@ QueueLimits bench_limits() {
 QuicConfig make_config(const Args& args) {
     QuicConfig config;
     config.limits = bench_limits();
+    config.limits.max_links = static_cast<std::size_t>(args.number("max-links", double(config.limits.max_links)));
     config.identity.certificate_file = args.get("cert");
     config.identity.key_file = args.get("key");
     config.accept_peer = [](std::span<const std::byte>) { return true; };
-    config.stream_window_bytes = 64 * kMiB;
-    config.connection_window_bytes = 128 * kMiB;
+    config.stream_window_bytes = static_cast<std::size_t>(args.number("stream-window-mib", 64) * double(kMiB));
+    config.connection_window_bytes = static_cast<std::size_t>(args.number("connection-window-mib", 128) * double(kMiB));
+    config.socket_buffer_bytes = static_cast<std::size_t>(args.number("socket-buffer-mib", 32) * double(kMiB));
+    config.max_train_packets = static_cast<std::uint32_t>(args.number("max-train", 32));
+    config.mtu_max = static_cast<std::uint32_t>(args.number("mtu-max", 1500));
+    config.pmtud_policy = static_cast<int>(args.number("pmtud", -1));
+    config.min_ack_delay_us = static_cast<std::int64_t>(args.number("min-ack-delay-us", -1));
     config.handshake_timeout_ms = static_cast<std::uint32_t>(args.number("handshake-ms", 4000));
     config.reconnect_min_ms = 50;
     config.reconnect_max_ms = 500;
@@ -861,6 +868,8 @@ int run_client(const Args& args) {
 
 int main(int argc, char** argv) {
     const Args args = parse(argc, argv);
+    // Set before the stack's thread starts, which inherits it.
+    if (args.values.count("timer-slack-ns")) ::prctl(PR_SET_TIMERSLACK, static_cast<unsigned long>(args.number("timer-slack-ns", 50000)), 0, 0, 0);
     std::signal(SIGTERM, [](int) { g_stop = true; });
     std::signal(SIGINT, [](int) { g_stop = true; });
     const std::string role = args.get("role");

@@ -178,7 +178,8 @@ void QuicStack::Impl::start() {
     picoquic_set_default_idle_timeout(quic, config.idle_timeout_ms);
     picoquic_set_default_handshake_timeout(quic, std::uint64_t(config.handshake_timeout_ms) * 1000);
     picoquic_set_max_data_control(quic, config.connection_window_bytes);
-    picoquic_set_mtu_max(quic, 1500);
+    picoquic_set_mtu_max(quic, config.mtu_max);
+    if (config.pmtud_policy >= 0) picoquic_set_default_pmtud_policy(quic, static_cast<picoquic_pmtud_policy_enum>(config.pmtud_policy));
     const picoquic_tp_t* defaults = picoquic_get_default_tp(quic);
     if (defaults != nullptr) {
         picoquic_tp_t parameters;
@@ -189,6 +190,7 @@ void QuicStack::Impl::start() {
         parameters.initial_max_streams_bidi = 0;
         parameters.max_idle_timeout = config.idle_timeout_ms;
         parameters.max_datagram_frame_size = 1500;
+        if (config.min_ack_delay_us >= 0) parameters.min_ack_delay = static_cast<std::uint64_t>(config.min_ack_delay_us);
         picoquic_set_default_tp(quic, &parameters);
     }
     send_buffer.resize(std::max<std::size_t>(kPacketBytes, std::size_t(config.max_train_packets) * kPacketBytes));

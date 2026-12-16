@@ -2,7 +2,8 @@ name: quic
 
 # The correctness tier: structural and deterministic checks on every push; quic-perf gates the timing on ready heads, quic-tracked records the rest.
 on:
-  push: {}
+  push:
+    branches-ignore: [pi/N1-settings]  # the settings audit's measurement branch runs only quic-settings
   workflow_dispatch: {}
 
 jobs:

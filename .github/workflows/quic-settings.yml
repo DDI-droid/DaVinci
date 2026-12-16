@@ -1,0 +1,123 @@
+name: quic-settings
+
+# The N1 settings audit: measurement only, on its own branch.
+on:
+  push:
+    branches: [pi/N1-settings]
+    paths: ['.github/workflows/quic-settings.yml', 'bench/quic/settings.py']
+  workflow_dispatch: {}
+
+concurrency:
+  group: quic-settings-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
+      - name: One short round of the new switches and paths
+        shell: bash
+        run: |
+          set -o pipefail
+          B="$PWD/build/bench"
+          python3 bench/quic/settings.py --group lanmax --repeats 1 --bulk-mib 256 --rows d3,train44,mtu1280,pmtud_req,slack1,sock4 --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee smoke.txt
+          python3 bench/quic/settings.py --group wifi600 --repeats 1 --bulk-mib 64 --rows noackfreq,wifi_t,picoquic_raw_bbr --binary "$B/quic_bench" --reference "$B/rt_picoquic_select" --output smoke-out --arch x64 | tee -a smoke.txt
+          python3 bench/quic/settings.py --group hub32 --repeats 1 --bulk-mib 64 --rows d3 --binary "$B/quic_bench" --output smoke-out --arch x64 | tee -a smoke.txt
+          python3 bench/quic/settings.py --group long500 --repeats 1 --bulk-mib 64 --rows win256 --binary "$B/quic_bench" --output smoke-out --arch x64 | tee -a smoke.txt
+          ! grep -q "^failed run" smoke.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings-smoke
+          path: |
+            smoke-out/
+            smoke.txt
+            !smoke-out/*.key
+
+  measure:
+    needs: smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        job:
+          - {group: trains150, builds: ""}
+          - {group: trains200, builds: ""}
+          - {group: trains50, builds: ""}
+          - {group: trains10, builds: ""}
+          - {group: wifi600, builds: ""}
+          - {group: wifi100, builds: ""}
+          - {group: lan1g, builds: ""}
+          - {group: lanmax, builds: "q256k"}
+          - {group: long500, builds: "longrtt cwin32"}
+          - {group: long500loss, builds: "longrtt"}
+          - {group: long50, builds: "longrtt cwin32"}
+          - {group: hub8, builds: ""}
+          - {group: hub32, builds: ""}
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Machine
+        run: uname -a && lscpu && free -g && cat /proc/sys/kernel/timer_migration 2>/dev/null; cat /proc/sys/net/core/rmem_max /proc/sys/net/core/wmem_max
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
+      - name: Builds on a patched picoquic (one constant each)
+        if: matrix.job.builds != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          P=third_party/picoquic/picoquic
+          mkdir -p bench-out
+          for v in ${{ matrix.job.builds }}; do
+            git -C third_party/picoquic checkout -- .
+            case "$v" in
+              longrtt) sed -i 's/path_x->rtt_min > BBRLongRttThreshold) {/path_x->rtt_min > 2000000) {/' "$P/bbr.c" ;;
+              cwin32) sed -i 's/#define PICOQUIC_CWIN_INITIAL (10 \* PICOQUIC_MAX_PACKET_SIZE)/#define PICOQUIC_CWIN_INITIAL (32 * PICOQUIC_MAX_PACKET_SIZE)/' "$P/picoquic_internal.h" ;;
+              q256k) sed -i '/bbr_state->send_quantum/s/0x10000/0x40000/' "$P/bbr.c" ;;
+            esac
+            git -C third_party/picoquic diff | tee "bench-out/patch-$v.diff"
+            test -s "bench-out/patch-$v.diff"
+            cmake -S . -B "build-$v" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON > /dev/null
+            cmake --build "build-$v" --target quic_bench -- -k 0 > /dev/null
+          done
+          git -C third_party/picoquic checkout -- .
+      - name: Five rotating rounds
+        shell: bash
+        run: |
+          set -o pipefail
+          B="$PWD/build/bench"
+          ALT=""
+          for v in ${{ matrix.job.builds }}; do ALT="$ALT --alt $v=$PWD/build-$v/bench/quic_bench"; done
+          python3 bench/quic/settings.py --group ${{ matrix.job.group }} --repeats 5 --binary "$B/quic_bench" $ALT --reference "$B/rt_picoquic_select" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings-${{ matrix.job.group }}-${{ matrix.arch }}
+          path: |
+            bench-out/
+            bench-out.txt
+            !bench-out/*.key
+            !bench-out/*_r[1-4].*.csv
