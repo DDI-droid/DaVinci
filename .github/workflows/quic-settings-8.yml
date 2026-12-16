@@ -1,6 +1,6 @@
 name: quic-settings-8
 
-# The N1 settings audit, eighth wave (a bottleneck that splits GSO trains; why our sends overfill a link shared by many peers, and the fixes); its own concurrency group.
+# The N1 settings audit, eighth wave (a bottleneck that splits GSO trains; many peers and single links: today, plain picoquic's send rules, and plain picoquic); its own concurrency group.
 on:
   push:
     branches: [pi/N1-settings]
@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-        group: [w8_fixfifo, w8_fixfqc, w8_mfifo, w8_mfqe]
+        group: [w8b_fifo, w8b_fqe, w8b_control, w8b_lanmax, w8b_lan1g, w8b_wifi, w8b_net50, w8b_f200, w8b_n500]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 150
     steps:

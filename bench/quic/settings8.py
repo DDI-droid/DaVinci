@@ -35,12 +35,12 @@ PASSTIME = ["--send-time", "pass"]  # one time for every send of a pass, as plai
 BBR_STATES = ["startup", "drain", "down", "cruise", "refill", "up", "probe_rtt", "startup_long_rtt", "startup_resume"]
 
 
-def ours(peers: int, args: list[str], tx: list[str] | None = None, rx: list[str] | None = None) -> dict:
-    return {"stack": "ours", "peers": peers, "rx": 1, "args": args, "tx": tx or [], "rxonly": rx or []}
+def ours(peers: int, args: list[str], tx: list[str] | None = None, rx: list[str] | None = None, procs: int = 1, path: str | None = None) -> dict:
+    return {"stack": "ours", "peers": peers, "rx": procs, "args": args, "tx": tx or [], "rxonly": rx or [], "path": path}
 
 
-def raw(peers: int, tx: list[str] | None = None, rx: list[str] | None = None) -> dict:
-    return {"stack": "raw", "peers": peers, "rx": 1, "args": [], "tx": tx or [], "rxonly": rx or []}
+def raw(peers: int, tx: list[str] | None = None, rx: list[str] | None = None, procs: int = 1, path: str | None = None) -> dict:
+    return {"stack": "raw", "peers": peers, "rx": procs, "args": [], "tx": tx or [], "rxonly": rx or [], "path": path}
 
 
 def mechanism(ecn: bool) -> dict:
@@ -51,12 +51,35 @@ def mechanism(ecn: bool) -> dict:
             "raw_nogso_tx": raw(32, tx=["--no-gso", "1"])}
 
 
+def fixes(ecn: bool) -> dict:
+    """Today, the candidate send rules from plain picoquic's loop, and plain picoquic, at 8, 16 and 32 peers."""
+    base = D3 + (ECN if ecn else [])
+    cases = {}
+    for n in (8, 16, 32):
+        cases.update({f"d3_{n}": ours(n, base), f"passtime_{n}": ours(n, base, tx=PASSTIME), f"sockloop_{n}": ours(n, base, tx=PASS10 + PASSTIME),
+                      f"raw_{n}": raw(n)})
+    return cases
+
+
+SINGLE = {"d3": ours(1, D3), "passtime": ours(1, D3, tx=PASSTIME), "sockloop": ours(1, D3, tx=PASS10 + PASSTIME), "raw": raw(1)}
+# R7's gap at 32 peers: the bottleneck splitting GSO trains or not, with one receiver process, and R7's own two.
+CONTROL = {"d3_split": ours(32, D3), "d3_whole": ours(32, D3, path="fast500_rtt50"), "d3_whole_rx2": ours(32, D3, procs=2, path="fast500_rtt50"),
+           "raw_split": raw(32), "raw_whole": raw(32, path="fast500_rtt50")}
 LOSSES = {"ours": ours(1, D3), "ours_nogso": ours(1, D3 + NOGSO), "raw": raw(1), "raw_nogso": raw(1, tx=["--no-gso", "1"], rx=["--no-gso", "1"])}
 GROUPS = {
     "w8_fixfifo": {"path": "net500_rtt300_s", "bulk": 1024, "cap": 120, "cases": LOSSES},
     "w8_fixfqc": {"path": "net500_rtt300_fqc_s", "bulk": 1024, "cap": 120, "cases": LOSSES},
     "w8_mfifo": {"path": "fast500_rtt50_s", "bulk": 256, "cap": 90, "cases": mechanism(False)},
     "w8_mfqe": {"path": "fast500_rtt50_fqce_s", "bulk": 256, "cap": 90, "cases": mechanism(True)},
+    "w8b_fifo": {"path": "fast500_rtt50_s", "bulk": 256, "cap": 90, "cases": fixes(False)},
+    "w8b_fqe": {"path": "fast500_rtt50_fqce_s", "bulk": 256, "cap": 90, "cases": fixes(True)},
+    "w8b_control": {"path": "fast500_rtt50_s", "bulk": 256, "cap": 90, "cases": CONTROL},
+    "w8b_lanmax": {"path": "lanmax_rtt0.5", "bulk": 4096, "cap": 60, "cases": SINGLE},
+    "w8b_lan1g": {"path": "lan1g_rtt0.5_s", "bulk": 1024, "cap": 90, "cases": SINGLE},
+    "w8b_wifi": {"path": "wifi100_rtt10_s", "bulk": 512, "cap": 75, "cases": SINGLE},
+    "w8b_net50": {"path": "shaped50_rtt50_s", "bulk": 128, "cap": 90, "cases": SINGLE},
+    "w8b_f200": {"path": "fast200_rtt150_s", "bulk": 1024, "cap": 90, "cases": SINGLE},
+    "w8b_n500": {"path": "net500_rtt300_s", "bulk": 2048, "cap": 120, "cases": SINGLE},
 }
 _ARGS: dict = {}
 
@@ -144,7 +167,7 @@ def link_figures(path: pathlib.Path, window: tuple[int, int] | None, rate_kbit: 
         with gzip.open(str(path) + ".gz", "wt", encoding="utf-8") as handle:
             handle.write(text)
     path.unlink()
-    if window is None:
+    if window is None or not rate_kbit:
         return out
     start, end = window
     by_time: dict[int, list[tuple[int, ...]]] = {}
@@ -217,24 +240,34 @@ def run_ours(certs: dict, out: pathlib.Path, group: dict, name: str, case: dict,
     peers = case["peers"]
     label = f"{name}_r{repeat}"
     common = case["args"] + ["--max-links", s.HUB_LINKS]
-    listen = ",".join(f"{bench.IP_SERVER}:{bench.PORT + i}" for i in range(peers))
-    server = bench.launch(bench.NS_SERVER, "2,3", _ARGS["binary"], ["--role", "server", "--listen", listen, "--cert", certs["server_cert"], "--key", certs["server_key"]]
-                          + common + case["rxonly"], wrapper=watch_env(out, label, "rx"))
+    servers = []
+    for ports in w5.assignment(peers, case["rx"]):
+        listen = ",".join(f"{bench.IP_SERVER}:{bench.PORT + i}" for i in ports)
+        servers.append(bench.launch(bench.NS_SERVER, "2,3", _ARGS["binary"], ["--role", "server", "--listen", listen, "--cert", certs["server_cert"],
+                                                                               "--key", certs["server_key"]] + common + case["rxonly"], wrapper=watch_env(out, label, "rx")))
     time.sleep(1.5)
     inflight, series = out / f"{label}.inflight.txt", out / f"{label}.links.txt"
+    shaped = ["--inflight-series", str(inflight), "--link-series", str(series)] if bench.PROFILES[group["path"]]["rate"] else []
     client = bench.launch(bench.NS_CLIENT, "0,1", _ARGS["binary"], ["--role", "client", "--host", bench.IP_SERVER, "--port", str(bench.PORT), "--cert", certs["client_cert"],
                                                                   "--key", certs["client_key"], "--scenario", "hub", "--peers", str(peers), "--bulk-mib", str(group["bulk"]),
-                                                                  "--cap-s", str(group["cap"]), "--connect-s", "40", "--inflight-series", str(inflight),
-                                                                  "--link-series", str(series)] + common + case["tx"], wrapper=watch_env(out, label, "tx"))
+                                                                  "--cap-s", str(group["cap"]), "--connect-s", "40"] + shaped + common + case["tx"],
+                          wrapper=watch_env(out, label, "tx"))
     try:
         client_out, client_err = client.communicate(timeout=int(group["cap"]) + 120)
     except subprocess.TimeoutExpired:
         client.kill()
         client_out, client_err = client.communicate()
     time.sleep(0.5)
-    server_out, server_err = w5.stop(server)
-    (out / f"{label}.server0.log").write_text(server_out + "\n--- stderr ---\n" + server_err[-5000:], encoding="utf-8")
-    links = [row for row in w5.json_lines(server_out) if row.get("role") == "server"]
+    links: list[dict] = []
+    per_process: list[tuple[float, float]] = []
+    for j, server in enumerate(servers):
+        server_out, server_err = w5.stop(server)
+        (out / f"{label}.server{j}.log").write_text(server_out + "\n--- stderr ---\n" + server_err[-5000:], encoding="utf-8")
+        rows = [row for row in w5.json_lines(server_out) if row.get("role") == "server"]
+        links += rows
+        if rows:
+            cpu = rows[0].get("process_bulk_cpu_us_per_kib", rows[0].get("bulk_cpu_us_per_kib"))
+            per_process.append((cpu or 0.0, sum(row.get("bulk_bytes", 0) for row in rows)))
     (out / f"{label}.client.log").write_text(client_out + "\n--- stderr ---\n" + client_err[-20000:], encoding="utf-8")
     result = bench.last_json(client_out)
     timed = [row for row in links if row.get("bulk_first_ns")]
@@ -253,8 +286,8 @@ def run_ours(certs: dict, out: pathlib.Path, group: dict, name: str, case: dict,
                "ack_packets": sum(row.get("link", {}).get("packets_sent", 0) for row in links),
                "rx_ce_received": sum(row.get("ce_received", 0) for row in links), "rx_ect_received": sum(row.get("ect_received", 0) for row in links)}
     summary.update(w5.events(complete))
-    cpu = [row.get("process_bulk_cpu_us_per_kib", row.get("bulk_cpu_us_per_kib")) for row in links[:1]]
-    summary["rx_cpu_us_per_kib"] = cpu[0] if cpu else None
+    total = sum(bytes_ for _, bytes_ in per_process)
+    summary["rx_cpu_us_per_kib"] = round(sum(cpu * bytes_ for cpu, bytes_ in per_process) / total, 2) if total else None
     summary.update(probe_figures(w5.json_lines(client_out, "LINKPROBE {")))
     summary = w7.close(summary, out, label, group, sampler, firsts, ends, inflight)
     return finish(summary, out, label, group, peers, window_of(firsts, ends), series, repeat)
@@ -265,28 +298,35 @@ def run_raw(certs: dict, out: pathlib.Path, group: dict, name: str, case: dict, 
     label = f"{name}_r{repeat}"
     common = ["--cc", RAW_CC, "--socket-buffer", str(32 * MIB), "--cap", "off", "--win-stream", str(64 * MIB), "--win-conn", str(128 * MIB), "--event-hz", "120",
               "--multi", "1"]
-    prefix = out / f"{label}.rx0.oneway"
-    server = bench.launch(bench.NS_SERVER, "2,3", _ARGS["reference"], ["--role", "server", "--duty", "receiver", "--port", str(bench.PORT), "--peers", str(peers),
-                                                                       "--samples", str(prefix), "--cert", certs["server_cert"], "--key", certs["server_key"]]
-                          + common + case["rxonly"], wrapper=watch_env(out, label, "rx"))
+    servers, prefixes = [], []
+    for j, ports in enumerate(w5.assignment(peers, case["rx"])):
+        prefix = out / f"{label}.rx{j}.oneway"
+        prefixes.append(prefix)
+        servers.append(bench.launch(bench.NS_SERVER, "2,3", _ARGS["reference"], ["--role", "server", "--duty", "receiver", "--port", str(bench.PORT + j), "--peers",
+                                                                                 str(len(ports)), "--samples", str(prefix), "--cert", certs["server_cert"],
+                                                                                 "--key", certs["server_key"]] + common + case["rxonly"], wrapper=watch_env(out, label, "rx")))
     time.sleep(1.5)
     samples, inflight, series = out / f"{label}.samples.csv", out / f"{label}.inflight.txt", out / f"{label}.links.txt"
+    shaped = ["--inflight-series", str(inflight), "--link-series", str(series)] if bench.PROFILES[group["path"]]["rate"] else []
     client = bench.launch(bench.NS_CLIENT, "0,1", _ARGS["reference"], ["--role", "client", "--duty", "sender", "--host", bench.IP_SERVER, "--port", str(bench.PORT),
-                                                                     "--peers", str(peers), "--ports", "1", "--bulk-bytes", str(group["bulk"] * MIB // peers),
-                                                                     "--cap-seconds", str(group["cap"]), "--samples", str(samples), "--warmup", "0.5", "--baseline", "3",
-                                                                     "--inflight-series", str(inflight), "--link-series", str(series)] + common + case["tx"],
-                          wrapper=watch_env(out, label, "tx"))
+                                                                     "--peers", str(peers), "--ports", str(case["rx"]), "--bulk-bytes", str(group["bulk"] * MIB // peers),
+                                                                     "--cap-seconds", str(group["cap"]), "--samples", str(samples), "--warmup", "0.5", "--baseline", "3"]
+                          + shaped + common + case["tx"], wrapper=watch_env(out, label, "tx"))
     try:
         client_out, client_err = client.communicate(timeout=int(group["cap"]) * 2 + 60)
     except subprocess.TimeoutExpired:
         client.kill()
         client_out, client_err = client.communicate()
     time.sleep(0.5)
-    server_out, server_err = w5.stop(server)
-    (out / f"{label}.server0.log").write_text(server_out + "\n--- stderr ---\n" + server_err[-5000:], encoding="utf-8")
-    receivers = w5.json_lines(server_out, "RECEIVER {")
-    oneway = [row for row in (w7.window_rows(pathlib.Path(f"{prefix}.{receiver.get('conn')}"), receiver.get("rx_first_ns", 0), receiver.get("rx_last_ns", 0))
-                              for receiver in receivers) if row]
+    receivers, oneway = [], []
+    for j, server in enumerate(servers):
+        server_out, server_err = w5.stop(server)
+        (out / f"{label}.server{j}.log").write_text(server_out + "\n--- stderr ---\n" + server_err[-5000:], encoding="utf-8")
+        for receiver in w5.json_lines(server_out, "RECEIVER {"):
+            receivers.append(receiver)
+            row = w7.window_rows(pathlib.Path(f"{prefixes[j]}.{receiver.get('conn')}"), receiver.get("rx_first_ns", 0), receiver.get("rx_last_ns", 0))
+            if row:
+                oneway.append(row)
     (out / f"{label}.client.log").write_text(client_out + "\n--- stderr ---\n" + client_err[-20000:], encoding="utf-8")
     results = w5.json_lines(client_out, "RESULT {")
     round_trip = [row for row in (w7.window_rows(pathlib.Path(f"{samples}.{result.get('peer')}"), result.get("bulk_first_ns", 0), result.get("bulk_end_ns", 0))
@@ -350,11 +390,12 @@ def main() -> int:
             order = names[repeat % len(names):] + names[:repeat % len(names)]
             for name in order:
                 case = group["cases"][name]
-                bench.setup(bench.PROFILES[group["path"]], False, out)
+                run_group = dict(group, path=case.get("path") or group["path"])
+                bench.setup(bench.PROFILES[run_group["path"]], False, out)
                 with w5.Sampler() as sampler:
                     runner = run_raw if case["stack"] == "raw" else run_ours
-                    summary = runner(certs, out, group, name, case, repeat, sampler)
-                summary.update({"group": args.group, "arch": args.arch, "cpu_model": model, "case": name, "path": group["path"], "peers": case["peers"],
+                    summary = runner(certs, out, run_group, name, case, repeat, sampler)
+                summary.update({"group": args.group, "arch": args.arch, "cpu_model": model, "case": name, "path": run_group["path"], "peers": case["peers"],
                                 "rx": case["rx"], "repeat": repeat, "args": " ".join(case["args"]) or RAW_CC, "tx_args": " ".join(case["tx"]),
                                 "rx_args": " ".join(case["rxonly"])})
                 summaries.append(summary)
