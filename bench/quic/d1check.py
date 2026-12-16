@@ -14,8 +14,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run as bench  # noqa: E402
 
-# B's raised limit: 50k records/s, the highest rate here, over a credit loop of up to 650 ms (the 150 ms path, its 240 ms bottleneck queue and loss recovery),
-# since picoquic grants another full window only once half of the current one has closed.
+# B's raised limit: 50k records/s, the highest rate here, over a credit loop of up to 650 ms (the 150 ms path, its 240 ms bottleneck queue and loss recovery), since picoquic grants another full window only once half of the current one has closed.
 RAISED_STREAMS = 65536
 MAX_OFFERED_MBIT = 400
 SIZES = (64, 512, 4096, 65536)
@@ -273,7 +272,7 @@ def main() -> int:
     parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(bench.PROFILES))
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--bulk-s", type=float, default=BULK_S)
-    parser.add_argument("--bottleneck", default="tbf", choices=("netem", "tbf"))
+    parser.add_argument("--bottleneck", default="tbf", choices=("tbf",))
     parser.add_argument("--strict", action="store_true", help="exit non-zero when any run failed")
     args = parser.parse_args()
     out = pathlib.Path(args.output)

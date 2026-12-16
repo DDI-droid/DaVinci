@@ -1,8 +1,6 @@
 name: quic-controllers
 
 on:
-  push:
-    branches: [pi/N1-measure]
   workflow_dispatch: {}
 
 concurrency:

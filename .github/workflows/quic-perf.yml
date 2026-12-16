@@ -1,0 +1,140 @@
+name: quic-perf
+
+# The performance tier, on ready heads: a pull request labelled "ready" (again on each push while it is), a manual dispatch, or a change to this file.
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+  push:
+    paths: [.github/workflows/quic-perf.yml]
+  workflow_dispatch: {}
+
+concurrency:
+  group: quic-perf-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shaped:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        path: [shaped50_rtt10, shaped50_rtt50, shaped50_rtt150]
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Machine
+        run: uname -a && lscpu && free -g
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
+      - name: Our stack and raw picoquic in turn behind the 50 Mbit/s token bucket, five rounds
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 bench/quic/perf.py --set shaped --path ${{ matrix.path }} --repeats 5 --binary "$PWD/build/bench/quic_bench" \
+            --reference "$PWD/build/bench/rt_picoquic_select" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-perf-${{ matrix.arch }}-${{ matrix.path }}
+          path: |
+            perf-out/*.json
+            perf-out/*.log
+            perf-out/*.qdisc.txt
+            perf-out.txt
+
+  extras:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench -- -k 0
+      - name: Resume, unreachable, migration and handshakes under loss, five rounds
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 bench/quic/perf.py --set extras --repeats 5 --binary "$PWD/build/bench/quic_bench" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-perf-${{ matrix.arch }}-extras
+          path: |
+            perf-out/*.json
+            perf-out/*.log
+            perf-out.txt
+
+  timed-proofs:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target dv_quic_tests -- -k 0
+      - name: The proofs' timing between the namespaces, five rounds
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          python3 tests/quic/profiles.py --tier performance --repeats 5 --binary ./build/tests/quic/dv_quic_tests --output timed-out --arch ${{ matrix.arch }} | tee timed-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-perf-${{ matrix.arch }}-timed
+          path: |
+            timed-out/
+            timed-out.txt

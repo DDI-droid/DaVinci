@@ -1,8 +1,7 @@
 name: ci
 
 on:
-  push:
-    branches-ignore: [pi/N1-measure, pi/N1-queue]
+  push: {}
   workflow_dispatch: {}
 
 jobs:

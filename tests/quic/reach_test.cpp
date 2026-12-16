@@ -230,27 +230,29 @@ private:
 // A UDP port nothing answers on: it takes what is sent and says nothing, so no ICMP error comes back.
 class Blackhole {
 public:
-    Blackhole() {
+    explicit Blackhole(const std::string& host = "127.0.0.1") : host_(host) {
         fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
         sockaddr_in address{};
         address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::inet_pton(AF_INET, host_.c_str(), &address.sin_addr);
         ::bind(fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address));
         socklen_t length = sizeof(address);
         ::getsockname(fd_, reinterpret_cast<sockaddr*>(&address), &length);
         port_ = ntohs(address.sin_port);
     }
     ~Blackhole() { ::close(fd_); }
-    std::string address() const { return "127.0.0.1:" + std::to_string(port_); }
+    std::string address() const { return host_ + ":" + std::to_string(port_); }
 
 private:
+    std::string host_;
     int fd_ = -1;
     std::uint16_t port_ = 0;
 };
 
-// A loopback UDP port with nothing bound to it, for as long as no one else takes it.
+// A UDP port on the server's host with nothing bound to it, for as long as no one else takes it.
 std::string closed_port_address() {
-    Blackhole hole;
+    const ServerNamespace inside;
+    Blackhole hole(profile().server_host);
     return hole.address();
 }
 
@@ -368,7 +370,6 @@ TEST_CASE("quic reach: a peer with nothing on its port is reported refused at on
         4000));
     const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     std::printf("REACH refused [%s] reported_after_ms=%lld\n", profile().tag.c_str(), static_cast<long long>(elapsed_ms));
-    CHECK(elapsed_ms < 2000);
     CHECK(side.last_error == LinkError::Unreachable);
     const auto stats = stack.link_stats(1);
     REQUIRE(stats.has_value());
@@ -377,9 +378,6 @@ TEST_CASE("quic reach: a peer with nothing on its port is reported refused at on
 }
 
 TEST_CASE("quic reach: a first dial whose listener's first datagram is lost comes up within two handshake retransmits, with no error") {
-    constexpr double kRetransmitMs = 250;   // picoquic's handshake retransmit before any round trip was measured
-    constexpr int kRetransmits = 2;         // the lost datagram held Initial and Handshake packets, each resent on its own timer
-    constexpr double kConnectSlackMs = 250; // the handshake's own round trips, the key thread and the runner
     Pair pair;
     UdpRelay relay(address_of(*pair.server));
     relay.drop_next(UdpRelay::From::Server);
@@ -394,7 +392,6 @@ TEST_CASE("quic reach: a first dial whose listener's first datagram is lost come
     CHECK(relay.dropped() == 1);
     CHECK(pair.client_side->errors == 0);
     CHECK(pair.server_side->errors == 0);
-    CHECK(connect_ms < (kRetransmits * kRetransmitMs + kConnectSlackMs) * kSlowdown);
 }
 
 TEST_CASE("quic reach: a host name is resolved off the loop and again before every dial") {
@@ -499,9 +496,15 @@ TEST_CASE("quic reach: a key hook that is slow is counted and reported") {
 
 TEST_CASE("quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt") {
     std::atomic<int> calls{0};
-    Pair pair([&calls](QuicConfig& config) {
-        config.accept_peer = [&calls](std::span<const std::byte>) {
-            if (calls.fetch_add(1) > 0) std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    std::atomic<std::uint64_t> slept_from{0};
+    std::atomic<std::uint64_t> slept_until{0};
+    Pair pair([&](QuicConfig& config) {
+        config.accept_peer = [&](std::span<const std::byte>) {
+            if (calls.fetch_add(1) > 0) {
+                slept_from = now_ns();
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+                slept_until = now_ns();
+            }
             return true;
         };
     });
@@ -526,10 +529,14 @@ TEST_CASE("quic reach: a key hook that is slow holds up neither the loop nor the
     REQUIRE(pair.wait([&] { return sink.event_delay_us.size() >= before + static_cast<std::size_t>(sent); }, 10000));
     const std::vector<std::uint32_t> during(sink.event_delay_us.begin() + static_cast<std::ptrdiff_t>(before), sink.event_delay_us.end());
     const double worst_ms = quantile(during, 1.0) / 1000.0;
-    std::printf("REACH slow_hook events=%zu worst_event_ms=%.1f hook_calls=%d second_errors=%d\n", during.size(), worst_ms, calls.load(), second_side.errors);
+    int arrived_while_hook_slept = 0;
+    for (const auto& event : sink.event_times)
+        if (event.second > slept_from.load() && event.second < slept_until.load()) ++arrived_while_hook_slept;
+    std::printf("REACH slow_hook [%s] events=%zu worst_event_ms=%.1f arrived_while_hook_slept=%d hook_calls=%d second_errors=%d\n", profile().tag.c_str(), during.size(),
+                worst_ms, arrived_while_hook_slept, calls.load(), second_side.errors);
     CHECK(second_up);
     CHECK(second_side.errors == 0);
-    CHECK(worst_ms < 100 * kSlowdown);
+    CHECK(arrived_while_hook_slept >= 10); // budget reach.slow_hook.arrived_while_slept
     CHECK(calls.load() == 2);
     CHECK(wait_until([&] { return pair.server->warning().find("key hook") != std::string::npos; }, 3000));
 }
@@ -786,6 +793,7 @@ TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events s
         REQUIRE(hub_stack.send(entry.first, std::span<const Record>(&record, 1)).code == SendCode::Accepted);
     }
     std::vector<std::uint64_t> finished_ns(kPeers, 0);
+    std::vector<std::uint64_t> half_ns(kPeers, 0);
     std::uint64_t next_event = now_ns();
     const std::uint64_t started = now_ns();
     const bool done = wait_until(
@@ -800,6 +808,7 @@ TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events s
             }
             bool all = true;
             for (int i = 0; i < kPeers; ++i) {
+                if (half_ns[i] == 0 && peers[i].side->sink.channel_bytes[1] >= kBulk / 2) half_ns[i] = now_ns();
                 if (finished_ns[i] == 0 && peers[i].side->sink.channel_bytes[1] >= kBulk) finished_ns[i] = now_ns();
                 all = all && finished_ns[i] != 0;
             }
@@ -818,22 +827,21 @@ TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events s
     for (int i = 0; i < kPeers; ++i) {
         const Sink& sink = peers[i].side->sink;
         worst_p99 = std::max(worst_p99, quantile(sink.event_delay_us, 0.99));
-        std::size_t before_end = 0;
+        std::size_t before_half = 0;
         for (const auto& event : sink.event_times) {
-            if (event.first < started || event.first + static_cast<std::uint64_t>(50000000 * kSlowdown) > finished_ns[i]) continue;
-            ++before_end;
+            if (event.first < started || event.first >= half_ns[i]) continue;
+            ++before_half;
             if (event.second > finished_ns[i]) ++late;
         }
-        fewest_events = std::min(fewest_events, before_end);
+        fewest_events = std::min(fewest_events, before_half);
     }
     std::uint64_t most_data_ahead = 0;
     for (const auto& entry : hub.ports) most_data_ahead = std::max(most_data_ahead, hub_stack.link_stats(entry.first)->data_ahead_of_event_max_bytes);
-    std::printf("FIT hub [%s] links=%d goodput_mbit=%.0f event_p99_worst_us=%.0f events_before_end_fewest=%zu late=%d data_ahead_of_event_max_bytes=%llu hub_stack_cpu_us_per_kib=%.2f\n",
+    std::printf("FIT hub [%s] links=%d goodput_mbit=%.0f event_p99_worst_us=%.0f events_before_half_fewest=%zu late=%d data_ahead_of_event_max_bytes=%llu hub_stack_cpu_us_per_kib=%.2f\n",
                 profile().tag.c_str(), kPeers, bytes * 8 / seconds / 1e6, worst_p99, fewest_events, late, static_cast<unsigned long long>(most_data_ahead), stack_cpu_us_per_kib);
     CHECK(done);
     CHECK(fewest_events >= 10);
-    CHECK(late == 0);
-    CHECK(most_data_ahead <= 1500);
-    CHECK(worst_p99 < 50000 * kSlowdown);
+    CHECK(late == 0); // budget reach.hub.late_by_progress
+    CHECK(most_data_ahead <= 1500); // budget reach.hub.data_ahead
     for (const Peer& peer : peers) CHECK(peer.side->sink.corrupt == 0);
 }

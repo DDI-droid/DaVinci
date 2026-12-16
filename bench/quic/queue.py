@@ -18,6 +18,7 @@ PACKET = 1500
 FIRST_WINDOW_MIB = 64
 # E1 and E2: BBR alone as in pass 2 of the controllers, then with the probe, then with every channel stream's credit open from the first byte.
 OURS = {
+    "today": ["--cc", "bbr"],  # the stack as it ships: BBR with the in-flight cap at 1.25
     "bbr": ["--cc", "bbr", "--cap", "off"],
     "bbr_probe": ["--cc", "bbr", "--cap", "off", "--probe", "on"],
     "bbr_open": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--first-window-mib", str(FIRST_WINDOW_MIB)],
@@ -25,7 +26,7 @@ OURS = {
     "bbr_notrain": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--train", "off"],
     "bbr_norapid": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--cc-options", "R"],
 }
-FAST = ("bbr_probe", "bbr_open", "bbr_notrain", "bbr_norapid")
+FAST = ("today", "bbr_probe", "bbr_open", "bbr_notrain", "bbr_norapid")
 REFERENCE = "picoquic_raw_bbr"
 # E3: the D1 harness's mode A on the loss scenario's clean path, the receiver changed one way at a time.
 PLAIN = {

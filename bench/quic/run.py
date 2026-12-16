@@ -13,6 +13,9 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import budgets  # noqa: E402
+
 NS_CLIENT, NS_SERVER = "dvc", "dvs"
 IF_CLIENT, IF_SERVER = "vc", "vs"
 IP_CLIENT, IP_SERVER = "10.77.0.1", "10.77.0.2"
@@ -20,9 +23,8 @@ IP_CLIENT_SECOND = "10.77.0.3"
 PORT = 4466
 UNSHAPED_QUEUE = 250000
 SHAPED_QUEUE = 1000
-# netem counts a UDP GSO train as one packet, so its 1000-packet limit holds up to 1000 trains; "tbf" delays in netem and shapes in a token bucket that splits trains
-# and holds at most 1000 full-size frames in bytes, about 240 ms at 50 Mbit/s, whatever train sizes the sender uses.
-BOTTLENECK = {"kind": "netem"}
+# netem only delays and its loss rule drops; a shaped path's rate is a token bucket that splits GSO trains and holds 1000 full-size frames in bytes (240 ms at 50 Mbit/s).
+BOTTLENECK = {"kind": "tbf"}
 TBF_LIMIT_BYTES = 1000 * 1514
 TBF_BURST_BYTES = 2 * 1514
 
@@ -84,15 +86,12 @@ def shape(name: str, iface: str, profile: dict, honour_dscp: bool, log: list[str
         for parent, handle in (("1:10", "10:"), ("1:20", "20:")):
             run(["tc", "qdisc", "add", "dev", iface, "parent", parent, "handle", handle, "netem", "limit", str(limit)] + delay_args(profile))
         run(["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "ip", "prio", "1", "u32", "match", "ip", "dsfield", "0xb8", "0xfc", "flowid", "1:10"])
-    elif profile["rate"] and BOTTLENECK["kind"] == "tbf":
+    elif profile["rate"]:
         run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "netem", "limit", str(UNSHAPED_QUEUE)] + delay_args(profile))
         run(["tc", "qdisc", "add", "dev", iface, "parent", "1:1", "handle", "10:", "tbf", "rate", f"{profile['rate']}kbit", "burst",
              str(profile.get("tbf_burst", TBF_BURST_BYTES)), "limit", str(profile.get("tbf_limit", TBF_LIMIT_BYTES))])
-    elif profile["rtt"] or profile["rate"]:
-        netem = ["tc", "qdisc", "add", "dev", iface, "root", "netem", "limit", str(limit)] + delay_args(profile)
-        if profile["rate"]:
-            netem += ["rate", f"{profile['rate']}kbit"]
-        run(netem)
+    elif profile["rtt"]:
+        run(["tc", "qdisc", "add", "dev", iface, "root", "netem", "limit", str(limit)] + delay_args(profile))
     if profile["loss"] > 0:
         run(["iptables", "-I", "INPUT", "1", "-i", iface, "-p", "udp", "-m", "statistic", "--mode", "random", "--probability", f"{profile['loss'] / 100:.6f}", "-j", "DROP"])
 
@@ -151,9 +150,10 @@ def sample_queue(stop: threading.Event) -> None:
     while not stop.is_set():
         text = backlog_samples()
         values = [int(value) for value in re.findall(r"backlog (\d+)b", text)]
-        QUEUE.append(max(values, default=0) if BOTTLENECK["kind"] == "tbf" else sum(values))  # netem's backlog already counts its token-bucket child's
-        if BOTTLENECK["kind"] == "tbf":
-            TBF_QUEUE.append(qdisc_counts(text).get("tbf_backlog_bytes", 0))
+        QUEUE.append(max(values, default=0))  # a parent's backlog already counts its children's
+        counts = qdisc_counts(text)
+        if counts:
+            TBF_QUEUE.append(counts.get("tbf_backlog_bytes", 0))
         stop.wait(0.2)
 
 
@@ -306,11 +306,12 @@ def make_certs(out: pathlib.Path) -> dict:
     return certs
 
 
-def record(results: list, name: str, server: dict, client: dict, profile: dict | None = None) -> None:
+def record(results: list, name: str, server: dict, client: dict, profile: dict | None = None) -> dict:
     shaped = profile or {"rate": None, "rtt": 0}
     entry = {"name": name, "server": server, "client": client, "bottleneck": queue_summary(shaped["rate"], shaped["rtt"] / 2)}
     results.append(entry)
     print(json.dumps(entry), flush=True)
+    return entry
 
 
 def added_ms(entry: dict, kind: str, quantile: int) -> float:
@@ -331,147 +332,226 @@ def switch_watcher(signals: pathlib.Path):
     return watch
 
 
-# Events at the last seven tenths of the bulk, added over the same link idle: milliseconds at the median and the 99th percentile, and the bulk's least rate in Mbit/s; the unshaped runs are bound by the receiver's CPU, so their limits are wide.
-UNSHAPED_BUDGETS = {
-    "rtt10_loss0": (15, 40, 2000), "rtt10_loss1": (10, 60, 1500),
-    "rtt50_loss0": (10, 70, 1400), "rtt50_loss1": (10, 200, 450),
-    "rtt150_loss0": (10, 60, 650), "rtt150_loss1": (15, 500, 400),
-}
-# Under loss the 99th percentile is the absolute delay of events in the steady state, in milliseconds, since the idle link's own 99th percentile is a retransmission tail and says nothing to subtract.
-LOSS_ROWS = {"rtt10_loss1", "rtt50_loss1", "rtt150_loss1"}
-# Cap factor F = 1.25: BBR keeps the median queue near empty (0.4 to 1.7 ms measured), so the median may show only the emulated jitter, at most 1.5 x J; the 99th percentile may reach the cap's (F - 1) x round trip + 3 ms of acknowledgement slack, plus that jitter.
-CAP_FACTOR = 1.25
-ACK_SLACK_MS = 3.0
+def sampled(fn):
+    """Runs fn with the bottleneck sampler going, as run_pair does for our stack's rows."""
+    QUEUE.clear()
+    TBF_QUEUE.clear()
+    stop = threading.Event()
+    sampler = threading.Thread(target=sample_queue, args=(stop,), daemon=True)
+    sampler.start()
+    try:
+        return fn()
+    finally:
+        stop.set()
+        sampler.join()
 
 
-def shaped_budget(rtt: int, jitter: float) -> tuple[float, float, int]:
-    return (1.5 * jitter, (CAP_FACTOR - 1) * rtt + ACK_SLACK_MS + 1.5 * jitter, 40)
+def events_row(binary: str, certs: dict, out: pathlib.Path, results: list, profile_name: str, dscp, cc: str, cap: str, bulk_mib: int, second_mib: int,
+               label: str = "") -> dict:
+    """One events-behind-bulk run: events every few milliseconds behind a bulk record on the path, then a second burst after a pause."""
+    label = label or f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"
+    setup(PROFILES[profile_name], bool(dscp), out)
+    cap_args = ["--cap", "off"] if cap == "off" else (["--cap-factor", cap] if cap else [])
+    common = ["--cc", cc, "--bulk-mib", str(bulk_mib), "--cap-s", "75", "--second-mib", str(second_mib)] + cap_args
+    marks = ["--events-dscp", "46"] if dscp is True else []
+    server, client = run_pair(binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
+    return record(results, label, server, client, PROFILES[profile_name])
 
 
-SHAPED_BUDGETS = {"shaped50_rtt10": shaped_budget(10, 1), "shaped50_rtt50": shaped_budget(50, 2), "shaped50_rtt150": shaped_budget(150, 5)}
-# Events added at the 99th percentile over a whole burst, from its first byte, in milliseconds; a second burst after a pause starts from what the first measured, so it may queue no more than the first.
-WHOLE_RUN_BUDGETS = {"shaped50_rtt10": 12, "shaped50_rtt50": 30, "shaped50_rtt150": 60}
-CLIENT_CPU_US_PER_KIB = {"plain": {"x64": 2.5, "arm64": 2.5}, "shaped": {"x64": 17.0, "arm64": 17.0}}
-# The network thread alone at 50 Mbit/s: R11c's select loop on the same rows (x64 16.0 and 16.4; arm64's yardstick 3.2 to 3.8 at its top); R11c had no 10 ms row, which keeps the client's budget.
-STACK_CPU_US_PER_KIB = {"shaped50_rtt50": {"x64": 16.0, "arm64": 3.8}, "shaped50_rtt150": {"x64": 16.4, "arm64": 3.8}}
+def reference_row(binary: str, certs: dict, out: pathlib.Path, results: list, profile_name: str, bulk_mib: int, label: str = "") -> dict:
+    """Raw picoquic on its select loop with BBR and no cap, on the same path: the denominator of D4 and of the latency ratios."""
+    label = label or f"reference_{profile_name}"
+    setup(PROFILES[profile_name], False, out)
+    reference = sampled(lambda: run_reference(binary, certs, out, label, bulk_mib, cap="off"))
+    profile = PROFILES[profile_name]
+    entry = {"name": label, "client": reference, "bottleneck": queue_summary(profile["rate"], profile["rtt"] / 2)}
+    entry["bottleneck"].update(qdisc_counts(backlog_samples()))
+    results.append(entry)
+    print(json.dumps(entry), flush=True)
+    return entry
 
 
-def check_budgets(results: list, arch: str) -> list[str]:
+def throughput_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str = "throughput_plain") -> dict:
+    setup(PROFILES["plain"], False, out)
+    server, client = run_pair(binary, certs, [], ["--scenario", "events_behind_bulk", "--event-hz", "0", "--baseline-s", "0.2", "--bulk-mib", "1024", "--cap-s", "60"], 120, out,
+                              label)
+    return record(results, label, server, client)
+
+
+def batching_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str = "batching") -> dict:
+    setup(PROFILES["rtt50_loss0"], False, out)
+    server, client = run_pair(binary, certs, [], ["--scenario", "batching"], 120, out, label)
+    return record(results, label, server, client)
+
+
+def resume_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str = "resume") -> dict:
+    setup(PROFILES["rtt50_loss0"], False, out)
+    server, client = run_pair(binary, certs, ["--verify", "on", "--break-at", "0.4", "--total-bytes", str(192 * 1024 * 1024)],
+                              ["--scenario", "resume", "--bulk-mib", "192", "--cap-s", "90"], 150, out, label)
+    return record(results, label, server, client)
+
+
+def handshakes_row(binary: str, certs: dict, out: pathlib.Path, results: list, profile_name: str, attempts: int, label: str = "") -> dict:
+    label = label or f"handshakes_{profile_name}"
+    setup(PROFILES[profile_name], False, out)
+    server, client = run_pair(binary, certs, [], ["--scenario", "handshakes", "--attempts", str(attempts), "--handshake-ms", "4000"], 600, out, label)
+    entry = record(results, label, server, client, PROFILES[profile_name])
+    if client.get("errored_first") or client.get("never_up"):
+        print(label + ": first failure: " + client.get("first_failure", "") + " | " + client.get("first_close", "") + " | " + client.get("never_up_detail", ""), flush=True)
+    return entry
+
+
+def migrate_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str = "migrate") -> dict:
+    setup(PROFILES["shaped50_rtt10"], False, out)
+    sh(ns(NS_CLIENT) + ["ip", "addr", "add", f"{IP_CLIENT_SECOND}/24", "dev", IF_CLIENT])
+    sh(ns(NS_CLIENT) + ["sysctl", "-w", "net.ipv4.conf.all.promote_secondaries=1", f"net.ipv4.conf.{IF_CLIENT}.promote_secondaries=1"])
+    signals = out / "signals"
+    signals.mkdir(exist_ok=True)
+    for stale in signals.iterdir():
+        stale.unlink()
+    server, client = run_pair(binary, certs, ["--verify", "on"], ["--scenario", "migrate", "--bulk-mib", "48", "--cap-s", "60", "--signal-dir", str(signals)], 150, out, label,
+                              switch_watcher(signals))
+    return record(results, label, server, client, PROFILES["shaped50_rtt10"])
+
+
+def hub_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str = "hub_shaped50_rtt50") -> dict:
+    setup(PROFILES["shaped50_rtt50"], False, out)
+    servers, client = run_hub(binary, certs, 8, ["--bulk-mib", "256", "--cap-s", "90"], 150, out, label)
+    entry = {"name": label, "servers": servers, "client": client, "bottleneck": queue_summary(PROFILES["shaped50_rtt50"]["rate"], 25.0)}
+    results.append(entry)
+    print(json.dumps(entry), flush=True)
+    return entry
+
+
+def unreachable_row(binary: str, certs: dict, out: pathlib.Path, results: list, label: str = "unreachable") -> dict:
+    setup(PROFILES["rtt10_loss0"], False, out)
+    sh(ns(NS_CLIENT) + ["iptables", "-A", "OUTPUT", "-p", "udp", "-j", "DROP"])
+    server, client = run_pair(binary, certs, [], ["--scenario", "unreachable", "--handshake-ms", "3000", "--connect-s", "15"], 60, out, label)
+    return record(results, label, server, client)
+
+
+def event_metrics(entry: dict | None) -> dict:
+    """The figures of one events-behind-bulk run that the budgets name; empty when the run failed."""
+    if not entry:
+        return {}
+    server, client = entry.get("server") or {}, entry.get("client") or {}
+    if not server or not client or "failed" in client or client.get("timeout"):
+        return {}
+    link = client.get("link", {})
+    neck = entry.get("bottleneck", {})
+    return {"steady_p50_added_ms": added_ms(entry, "steady", 50), "steady_p99_added_ms": added_ms(entry, "steady", 99),
+            "steady_p99_abs_ms": server.get("steady_p99_us", -1) / 1000.0, "first_p99_added_ms": added_ms(entry, "loaded", 99),
+            "second_p99_added_ms": added_ms(entry, "second", 99), "bulk_mbit": server.get("bulk_mbit"), "connect_errors": client.get("connect_errors"),
+            "in_flight_over_cap_frac": link.get("in_flight_over_cap_peak", 0) / max(link.get("cap_bytes", 0), 1), "data_ahead_bytes": link.get("data_ahead_of_event_max"),
+            "client_cpu_us_per_kib": client.get("cpu_us_per_kib"), "stack_cpu_us_per_kib": client.get("stack_cpu_us_per_kib"), "corrupt": server.get("corrupt"),
+            "tbf_queue_ms_p50": neck.get("tbf_queue_ms_p50"), "tbf_queue_ms_p99": neck.get("tbf_queue_ms_p99")}
+
+
+def reference_metrics(entry: dict | None) -> dict:
+    reference = (entry or {}).get("client") or {}
+    if not reference.get("bulk_bytes"):
+        return {}
+    neck = (entry or {}).get("bottleneck", {})
+    return {"cpu_us_per_kib": reference.get("cpu_us_per_kib"), "bulk_mbit": reference.get("goodput_mbit_s"),
+            "rtt_added_p50_ms": (reference.get("loaded_p50_us", -1) - reference.get("baseline_p50_us", -1)) / 1000.0,
+            "rtt_added_p99_ms": (reference.get("loaded_p99_us", -1) - reference.get("baseline_p99_us", -1)) / 1000.0,
+            "tbf_queue_ms_p50": neck.get("tbf_queue_ms_p50"), "tbf_queue_ms_p99": neck.get("tbf_queue_ms_p99")}
+
+
+def extra_metrics(entry: dict | None) -> dict:
+    """The figures of the bench's other rows that the budgets name, by the row's kind."""
+    if not entry:
+        return {}
+    name = entry["name"]
+    server, client = entry.get("server") or {}, entry.get("client") or {}
+    if name.startswith("throughput"):
+        return {"client_cpu_us_per_kib": client.get("cpu_us_per_kib"), "stack_cpu_us_per_kib": client.get("stack_cpu_us_per_kib"), "bulk_mbit": server.get("bulk_mbit")}
+    if name.startswith("batching") and client.get("burst_events") and client.get("trickle_events"):
+        return {"burst_packets_per_event": client["burst_packets"] / client["burst_events"], "trickle_packets_per_event": client["trickle_packets"] / client["trickle_events"]}
+    if name.startswith("resume") and server:
+        return {"records_twice": server.get("records_twice"), "records_done": server.get("records_done"), "corrupt": server.get("corrupt"),
+                "resume_ms": server.get("resume_ms"), "resumes_applied": server.get("link", {}).get("resumes_applied")}
+    if name.startswith("handshakes") and client:
+        return {"never_up": client.get("never_up"), "errored_first": client.get("errored_first"), "p99_ms": client.get("p99_ms")}
+    if name.startswith("migrate") and client and server:
+        link = client.get("link", {})
+        return {"connections": link.get("connections"), "downs": client.get("downs"), "network_changes": link.get("network_changes"),
+                "moved_ms": client["moved_ms"] if client.get("moved_ms", -1) >= 0 else 1e9, "local_new": float(link.get("local_path", "").startswith(IP_CLIENT_SECOND + ":")),
+                "server_new": float(server.get("link", {}).get("peer_path", "").startswith(IP_CLIENT_SECOND + ":")), "bulk_done": float(bool(client.get("bulk_done"))),
+                "corrupt": server.get("corrupt")}
+    if name.startswith("hub"):
+        servers = entry.get("servers") or []
+        complete = len(servers) == 8 and all(servers)
+        return {"bulk_done": float(bool(client.get("bulk_done"))),
+                "worst_p99_added_ms": max(added_ms({"server": s}, "steady", 99) for s in servers) if complete else None,
+                "bulk_mbit": client.get("bulk_mib", 0) * 8 * 1.048576 / max(client.get("seconds", 1e9), 1e-3) if client else None,
+                "data_ahead_bytes": client.get("data_ahead_of_event_max"), "stack_cpu_us_per_kib": client.get("stack_cpu_us_per_kib")}
+    if name.startswith("unreachable") and client:
+        return {"ups": client.get("ups"), "error_is_unreachable": float(client.get("error") == 6), "error_after_ms": client.get("error_after_ms")}
+    return {}
+
+
+def scoped_metrics(results: list) -> dict[str, dict]:
+    """Every row's figures under the scope names the budget table uses."""
     by_name = {entry["name"]: entry for entry in results}
-    problems: list[str] = []
-
-    def need(label: str, what: str, value: float, op: str, limit: float) -> None:
-        holds = value <= limit if op == "<=" else value >= limit
-        print(f"budget {label}: {what} = {value:.2f} {op} {limit} {'ok' if holds else 'OVER BUDGET'}", flush=True)
-        if not holds:
-            problems.append(f"{label}: {what} = {value:.2f}, needs {op} {limit}")
-
-    def present(label: str) -> dict | None:
-        entry = by_name.get(label)
-        if entry is None:
-            problems.append(f"{label}: no result")
-        return entry
-
-    for profile, (p50, p99, mbit) in {**UNSHAPED_BUDGETS, **SHAPED_BUDGETS}.items():
-        label = f"events_{profile}_bbr"
-        entry = present(label)
-        if entry is None:
-            continue
-        if "failed" in entry["client"]:
-            problems.append(f"{label}: the client did not connect, error {entry['client'].get('error')}")
-            continue
-        need(label, "events added at the median in the steady state, ms", added_ms(entry, "steady", 50), "<=", p50)
-        if profile in LOSS_ROWS:
-            need(label, "events' delay at the 99th percentile in the steady state, ms", entry["server"]["steady_p99_us"] / 1000.0, "<=", p99)
+    scopes: dict[str, dict] = {}
+    for name, entry in by_name.items():
+        if name.startswith("events_") and name.endswith("_bbr"):
+            scope = name[len("events_"):-len("_bbr")]
+            scopes[scope] = event_metrics(entry)
+            if scope.endswith("_dscp") and "steady_p99_added_ms" in scopes[scope]:
+                scopes[scope]["marked_p99_added_ms"] = scopes[scope]["steady_p99_added_ms"]
+        elif name.startswith("reference_"):
+            scopes[name] = reference_metrics(entry)
         else:
-            need(label, "events added at the 99th percentile in the steady state, ms", added_ms(entry, "steady", 99), "<=", p99)
-        need(label, "bulk rate, Mbit/s", entry["server"]["bulk_mbit"], ">=", mbit)
-        need(label, "connections that failed before the first one held", entry["client"]["connect_errors"], "<=", 0)
-        if profile in WHOLE_RUN_BUDGETS:
-            need(label, "events added at the 99th percentile over the whole first burst, ms", added_ms(entry, "loaded", 99), "<=", WHOLE_RUN_BUDGETS[profile])
-            need(label, "events added at the 99th percentile over the whole second burst, which starts from what the first measured, ms", added_ms(entry, "second", 99), "<=",
-                 WHOLE_RUN_BUDGETS[profile])
-        link = entry["client"]["link"]
-        need(label, "bytes in flight over the highest cap, peak after it settled, as a fraction of the cap", link["in_flight_over_cap_peak"] / max(link["cap_bytes"], 1), "<=", 0.35)
-        need(label, "data the transport took while an event waited, at most, bytes (one packet)", link["data_ahead_of_event_max"], "<=", 1500)
-        if profile in SHAPED_BUDGETS:
-            need(label, "client CPU, microseconds per KiB at 50 Mbit/s", entry["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["shaped"][arch])
-            need(label, "the client's network thread alone, microseconds per KiB at 50 Mbit/s", entry["client"]["stack_cpu_us_per_kib"], "<=",
-                 STACK_CPU_US_PER_KIB.get(profile, CLIENT_CPU_US_PER_KIB["shaped"])[arch])
-    plain = present("throughput_plain")
-    if plain is not None:
-        need("throughput_plain", "client CPU, microseconds per KiB at line rate", plain["client"]["cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
-        need("throughput_plain", "the client's network thread alone, microseconds per KiB at line rate", plain["client"]["stack_cpu_us_per_kib"], "<=", CLIENT_CPU_US_PER_KIB["plain"][arch])
-        need("throughput_plain", "bulk rate, Mbit/s", plain["server"]["bulk_mbit"], ">=", 3500 if arch == "x64" else 3000)
-    # The start of a transfer, where the cap earns its place: at 150 ms BBR's start-up queues about 0.6 round trip (88 to 97 ms measured), the cap its latch rise (16 ms) plus (F - 1) x round trip + 3 ms, about 56 ms, so 1.5 times less; at 50 ms BBR's own start (17 to 39 ms) is about the cap's bound, so the cap may only not make it worse, beyond the jitter.
-    capped, uncapped = present("events_shaped50_rtt150_bbr"), present("events_shaped50_rtt150_bbr_capoff")
+            scopes[name] = extra_metrics(entry)
+    cap: dict = {}
+    capped, uncapped = event_metrics(by_name.get("events_shaped50_rtt150_bbr")), event_metrics(by_name.get("events_shaped50_rtt150_bbr_capoff"))
     if capped and uncapped:
-        need("events_shaped50_rtt150", "events added at the 99th percentile over the whole first burst, without the cap over with it", added_ms(uncapped, "loaded", 99) /
-             max(added_ms(capped, "loaded", 99), 1.0), ">=", 1.5)
-    capped, uncapped = present("events_shaped50_rtt50_bbr"), present("events_shaped50_rtt50_bbr_capoff")
+        cap["uncapped_over_capped_first_p99_rtt150"] = uncapped["first_p99_added_ms"] / max(capped["first_p99_added_ms"], 1.0)
+    capped, uncapped = event_metrics(by_name.get("events_shaped50_rtt50_bbr")), event_metrics(by_name.get("events_shaped50_rtt50_bbr_capoff"))
     if capped and uncapped:
-        need("events_shaped50_rtt50", "events added at the 99th percentile over the whole first burst, with the cap less without it, ms", added_ms(capped, "loaded", 99) -
-             added_ms(uncapped, "loaded", 99), "<=", 1.5 * PROFILES["shaped50_rtt50"]["jitter"])
-    for rtt in (50, 150):
-        entry = by_name.get(f"events_shaped50_rtt{rtt}_dscp_bbr")
-        if entry:
-            need(f"events_shaped50_rtt{rtt}_dscp", "marked events added at the 99th percentile, ms", added_ms(entry, "steady", 99), "<=", 12)
-    batching = present("batching")
-    if batching is not None:
-        sent = batching["client"]
-        need("batching", "packets per event in a burst", sent["burst_packets"] / sent["burst_events"], "<=", 0.12)
-        need("batching", "packets per event trickled at 20 per second, acknowledgements included", sent["trickle_packets"] / sent["trickle_events"], "<=", 2.6)
-    resume = present("resume")
-    if resume is not None:
-        server = resume["server"]
-        need("resume", "records delivered more than once", server["records_twice"], "<=", 0)
-        need("resume", "records delivered", server["records_done"], ">=", 12)
-        need("resume", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
-        need("resume", "milliseconds from the forced break to a quarter MiB of bulk again, at 50 ms", server["resume_ms"], "<=", 600)
-        need("resume", "resumes the sender applied", resume["server"]["link"]["resumes_applied"], ">=", 1)
-    for profile_name, p99_limit in (("rtt10_loss1", 1500), ("rtt50_loss1", 2500)):
-        label = f"handshakes_{profile_name}"
-        shakes = present(label)
-        if shakes is None:
+        cap["capped_minus_uncapped_first_p99_rtt50"] = capped["first_p99_added_ms"] - uncapped["first_p99_added_ms"]
+    scopes["cap"] = cap
+    for profile_name in ("shaped50_rtt10", "shaped50_rtt50", "shaped50_rtt150"):
+        ours, raw = scopes.get(profile_name, {}), scopes.get(f"reference_{profile_name}", {})
+        if ours.get("stack_cpu_us_per_kib") and raw.get("cpu_us_per_kib", -1) > 0:
+            ours["cpu_ratio"] = ours["stack_cpu_us_per_kib"] / raw["cpu_us_per_kib"]
+    return scopes
+
+
+def evaluate(results: list, arch: str, tier: str) -> list[str]:
+    """Judges every bench row of the table in the given tier on this run; a tracked figure prints beside its old bound and never fails."""
+    scopes = scoped_metrics(results)
+    problems: list[str] = []
+    for row in budgets.rows_for("bench", tier):
+        if row.scope not in scopes:
+            print(f"budget {row.id}: not run here", flush=True)
             continue
-        client = shakes["client"]
-        need(label, "connections that never came up under 1% loss", client["never_up"], "<=", 0)
-        need(label, "connections whose first attempt failed under 1% loss", client["errored_first"], "<=", 0)
-        need(label, "99th percentile milliseconds to a connection", client["p99_ms"], "<=", p99_limit)
-        if client["errored_first"] or client["never_up"]:
-            print(label + ": first failure: " + client.get("first_failure", "") + " | " + client.get("first_close", "") + " | " + client.get("never_up_detail", ""), flush=True)
-    moved = present("migrate")
-    if moved is not None:
-        client, server = moved["client"], moved["server"]
-        need("migrate", "connections the client made, with the primary address taken away under a transfer", client["link"]["connections"], "<=", 1)
-        need("migrate", "times the link went down", client["downs"], "<=", 0)
-        need("migrate", "times the client moved its connection to a new source address by itself", client["link"]["network_changes"], ">=", 1)
-        need("migrate", "milliseconds from taking the address away to the path moving", client["moved_ms"] if client["moved_ms"] >= 0 else 1e9, "<=", 1500)
-        need("migrate", "the client's path is on the new address", float(client["link"]["local_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
-        need("migrate", "the server sees the client on the new address", float(server["link"]["peer_path"].startswith(IP_CLIENT_SECOND + ":")), ">=", 1)
-        need("migrate", "the transfer finished", float(client["bulk_done"]), ">=", 1)
-        need("migrate", "bytes that did not match the pattern", server["corrupt"], "<=", 0)
-    hub = present("hub_shaped50_rtt50")
-    if hub is not None:
-        client, servers = hub["client"], hub["servers"]
-        need("hub_shaped50_rtt50", "every link's bulk finished", float(client.get("bulk_done", 0)), ">=", 1)
-        worst = max((added_ms({"server": s}, "steady", 99) for s in servers if s), default=1e9) if len(servers) == 8 and all(servers) else 1e9
-        need("hub_shaped50_rtt50", "events added at the 99th percentile in the steady state, worst of 8 links sharing the bottleneck, ms", worst, "<=", SHAPED_BUDGETS["shaped50_rtt50"][1])
-        need("hub_shaped50_rtt50", "the eight links' bulk together, Mbit/s", client.get("bulk_mib", 0) * 8 * 1.048576 / max(client.get("seconds", 1e9), 1e-3), ">=", 40)
-        need("hub_shaped50_rtt50", "data the transport took while an event waited, at most, bytes (one packet)", client.get("data_ahead_of_event_max", 1e9), "<=", 1500)
-        need("hub_shaped50_rtt50", "the client's network thread for eight links, microseconds per KiB at 50 Mbit/s", client.get("stack_cpu_us_per_kib", 1e9), "<=",
-             CLIENT_CPU_US_PER_KIB["shaped"][arch])
-    blocked = present("unreachable")
-    if blocked is not None:
-        client = blocked["client"]
-        need("unreachable", "connections made through a network that drops every packet", client["ups"], "<=", 0)
-        need("unreachable", "the error reported is Unreachable (6), as 1", float(client["error"] == 6), ">=", 1)
-        need("unreachable", "milliseconds until it said so, with a 3000 ms handshake", client["error_after_ms"], "<=", 4500)
+        verdict = budgets.judge(row, [scopes[row.scope].get(row.metric)], arch)
+        value = verdict.get("median")
+        shown = "missing" if value is None else f"{value:.2f}"
+        state = ("ok" if verdict["holds"] else "OVER BUDGET") if tier != "tracked" else ("within the old bound" if verdict["holds"] else "past the old bound")
+        print(f"budget {row.id}: {row.metric} = {shown} {row.op} {verdict['bound']} {state}", flush=True)
+        if tier != "tracked" and not verdict["holds"]:
+            problems.append(f"{row.id}: {row.metric} = {shown}, needs {row.op} {verdict['bound']}")
     return problems
 
 
-# The queue controllers measured against one another on one path: picoquic's CUBIC, BBR alone, BBR with the stack's in-flight cap, picoquic's delay-based C4, and BBR with
-# picoquic's experimental bypass of the congestion window and pacer for priorities under 3 (the control stream and the events stream).
+def cpu_model() -> str:
+    machine = sh(["lscpu"]).stdout
+    return next((line.split(":", 1)[1].strip() for line in machine.splitlines() if line.startswith("Model name")), "unknown")
+
+
+EVENT_RUNS = [("rtt10_loss0", False, "bbr", ""), ("rtt10_loss1", False, "bbr", ""), ("rtt50_loss0", False, "bbr", ""), ("rtt50_loss1", False, "bbr", ""),
+              ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
+              ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
+              ("shaped50_rtt50", "queues", "bbr", ""), ("shaped50_rtt150", "queues", "bbr", ""),
+              ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "2.0"), ("shaped50_rtt150", False, "bbr", "2.0"),
+              ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
+
+
+# The queue controllers measured against one another on one path: picoquic's CUBIC, BBR alone, BBR with the stack's in-flight cap, picoquic's delay-based C4, and BBR with picoquic's experimental bypass of the congestion window and pacer for priorities under 3 (the control stream and the events stream).
 CONTROLLERS = {
     "cubic": ["--cc", "cubic", "--cap", "off"],
     "bbr": ["--cc", "bbr", "--cap", "off"],
@@ -577,36 +657,33 @@ def main() -> int:
     parser.add_argument("--binary", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--arch", default="x64")
-    parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke", "profile", "controllers"))
+    parser.add_argument("--set", default="all", choices=("all", "events", "extras", "smoke", "profile", "controllers", "correctness"),
+                        help="correctness: the structural rows every push gates on; the rest are the tracked matrix and never fail")
     parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(PROFILES), help="the one path the controllers set runs on")
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--bottleneck", default="netem", choices=("netem", "tbf"), help="how a shaped path queues: netem's own rate, or a token bucket that holds frames in bytes")
+    parser.add_argument("--bottleneck", default="tbf", choices=("tbf",), help="a shaped path's rate is a token bucket that holds frames in bytes")
     parser.add_argument("--bulk-mib", type=int, default=256)
     parser.add_argument("--second-mib", type=int, default=32)
     parser.add_argument("--perf", default="perf")
-    parser.add_argument("--reference", default="", help="R11c's raw picoquic harness, run on the same paths as the CPU yardstick")
+    parser.add_argument("--reference", default="", help="raw picoquic (rt_picoquic_select), run on the shaped paths as the yardstick")
     args = parser.parse_args()
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     certs = make_certs(out)
     results: list = []
     failures = 0
-    event_runs = [("rtt10_loss0", False, "bbr", ""), ("rtt10_loss1", False, "bbr", ""), ("rtt50_loss0", False, "bbr", ""), ("rtt50_loss1", False, "bbr", ""),
-                  ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
-                  ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
-                  ("shaped50_rtt50", "queues", "bbr", ""), ("shaped50_rtt150", "queues", "bbr", ""),
-                  ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "2.0"), ("shaped50_rtt150", False, "bbr", "2.0"),
-                  ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
-    if args.set == "smoke":
-        event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")]
-    BOTTLENECK["kind"] = args.bottleneck
     if args.set == "controllers":
         try:
             run_controllers(args, certs, out)
         finally:
             teardown()
         return 0
+    event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")] if args.set == "smoke" else EVENT_RUNS
     try:
+        if args.set == "correctness":
+            batching_row(args.binary, certs, out, results)
+            resume_row(args.binary, certs, out, results)
+            unreachable_row(args.binary, certs, out, results)
         if args.set == "profile":
             for profile_name in ("shaped50_rtt10", "shaped50_rtt50"):
                 label = f"profile_{profile_name}_bbr"
@@ -621,67 +698,35 @@ def main() -> int:
                     print(f"== perf {label} by {sort}\n" + report.stdout[:30000] + report.stderr[-2000:], flush=True)
         if args.set in ("all", "events", "smoke"):
             for profile_name, dscp, cc, cap in event_runs:
-                label = f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"
-                setup(PROFILES[profile_name], bool(dscp), out)
-                cap_args = ["--cap", "off"] if cap == "off" else (["--cap-factor", cap] if cap else [])
-                common = ["--cc", cc, "--bulk-mib", str(args.bulk_mib), "--cap-s", "75", "--second-mib", str(args.second_mib)] + cap_args
-                marks = ["--events-dscp", "46"] if dscp is True else []
-                server, client = run_pair(args.binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
-                record(results, label, server, client, PROFILES[profile_name])
-                if not server or not client or server.get("corrupt", 1) != 0:
+                entry = events_row(args.binary, certs, out, results, profile_name, dscp, cc, cap, args.bulk_mib, args.second_mib)
+                if not entry["server"] or not entry["client"] or entry["server"].get("corrupt", 1) != 0:
                     failures += 1
             if args.reference:
                 for profile_name in ("shaped50_rtt10", "shaped50_rtt50", "shaped50_rtt150"):
-                    setup(PROFILES[profile_name], False, out)
-                    label = f"reference_{profile_name}"
-                    reference = run_reference(args.reference, certs, out, label, args.bulk_mib)
-                    results.append({"name": label, "client": reference})
-                    print(json.dumps({"name": label, "client": reference}), flush=True)
-                    ours = next((entry["client"] for entry in results if entry["name"] == f"events_{profile_name}_bbr"), {})
-                    raw = reference.get("cpu_us_per_kib", -1.0)
-                    print(f"reference {profile_name}: raw picoquic sender process {raw:.2f} us/KiB at {reference.get('goodput_mbit_s', 0):.1f} Mbit/s; ours on this runner: network thread "
-                          f"{ours.get('stack_cpu_us_per_kib', -1):.2f} ({ours.get('stack_cpu_us_per_kib', -1) / raw if raw > 0 else -1:.2f}x), client process "
-                          f"{ours.get('cpu_us_per_kib', -1):.2f} ({ours.get('cpu_us_per_kib', -1) / raw if raw > 0 else -1:.2f}x)", flush=True)
+                    reference_row(args.reference, certs, out, results, profile_name, args.bulk_mib)
         if args.set in ("all", "extras"):
-            setup(PROFILES["plain"], False, out)
-            server, client = run_pair(args.binary, certs, [], ["--scenario", "events_behind_bulk", "--event-hz", "0", "--baseline-s", "0.2", "--bulk-mib", "1024", "--cap-s", "60"], 120, out, "throughput_plain")
-            record(results, "throughput_plain", server, client)
-            setup(PROFILES["rtt50_loss0"], False, out)
-            server, client = run_pair(args.binary, certs, [], ["--scenario", "batching"], 120, out, "batching")
-            record(results, "batching", server, client)
-            server, client = run_pair(args.binary, certs, ["--verify", "on", "--break-at", "0.4", "--total-bytes", str(192 * 1024 * 1024)],
-                                      ["--scenario", "resume", "--bulk-mib", "192", "--cap-s", "90"], 150, out, "resume")
-            record(results, "resume", server, client)
+            throughput_row(args.binary, certs, out, results)
+            batching_row(args.binary, certs, out, results)
+            resume_row(args.binary, certs, out, results)
             for profile_name, attempts in (("rtt10_loss1", 600), ("rtt50_loss1", 300)):
-                setup(PROFILES[profile_name], False, out)
-                server, client = run_pair(args.binary, certs, [], ["--scenario", "handshakes", "--attempts", str(attempts), "--handshake-ms", "4000"], 600, out, f"handshakes_{profile_name}")
-                record(results, f"handshakes_{profile_name}", server, client, PROFILES[profile_name])
-            setup(PROFILES["shaped50_rtt10"], False, out)
-            sh(ns(NS_CLIENT) + ["ip", "addr", "add", f"{IP_CLIENT_SECOND}/24", "dev", IF_CLIENT])
-            sh(ns(NS_CLIENT) + ["sysctl", "-w", "net.ipv4.conf.all.promote_secondaries=1", f"net.ipv4.conf.{IF_CLIENT}.promote_secondaries=1"])
-            signals = out / "signals"
-            signals.mkdir(exist_ok=True)
-            for stale in signals.iterdir():
-                stale.unlink()
-            server, client = run_pair(args.binary, certs, ["--verify", "on"], ["--scenario", "migrate", "--bulk-mib", "48", "--cap-s", "60", "--signal-dir", str(signals)], 150, out, "migrate",
-                                      switch_watcher(signals))
-            record(results, "migrate", server, client, PROFILES["shaped50_rtt10"])
-            setup(PROFILES["shaped50_rtt50"], False, out)
-            servers, client = run_hub(args.binary, certs, 8, ["--bulk-mib", "256", "--cap-s", "90"], 150, out, "hub_shaped50_rtt50")
-            entry = {"name": "hub_shaped50_rtt50", "servers": servers, "client": client, "bottleneck": queue_summary(PROFILES["shaped50_rtt50"]["rate"], 25.0)}
-            results.append(entry)
-            print(json.dumps(entry), flush=True)
-            setup(PROFILES["rtt10_loss0"], False, out)
-            sh(ns(NS_CLIENT) + ["iptables", "-A", "OUTPUT", "-p", "udp", "-j", "DROP"])
-            server, client = run_pair(args.binary, certs, [], ["--scenario", "unreachable", "--handshake-ms", "3000", "--connect-s", "15"], 60, out, "unreachable")
-            record(results, "unreachable", server, client)
+                handshakes_row(args.binary, certs, out, results, profile_name, attempts)
+            migrate_row(args.binary, certs, out, results)
+            hub_row(args.binary, certs, out, results)
+            unreachable_row(args.binary, certs, out, results)
     finally:
         teardown()
-    (out / f"results-{args.arch}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
-    problems = check_budgets(results, args.arch) if args.set == "all" else []
-    for problem in problems:
-        print("over budget: " + problem, flush=True)
-    return 0 if failures == 0 and not problems else 1
+    (out / f"results-{args.arch}.json").write_text(json.dumps({"arch": args.arch, "cpu_model": cpu_model(), "set": args.set, "results": results}, indent=1),
+                                                  encoding="utf-8")
+    if args.set == "correctness":
+        problems = evaluate(results, args.arch, "correctness")
+        for problem in problems:
+            print("over budget: " + problem, flush=True)
+        return 0 if not problems else 1
+    if args.set in ("all", "events", "extras"):
+        evaluate(results, args.arch, "tracked")
+    if failures:
+        print(f"{failures} runs gave no result or corrupt bytes; tracked, not failing", flush=True)
+    return 0
 
 
 if __name__ == "__main__":

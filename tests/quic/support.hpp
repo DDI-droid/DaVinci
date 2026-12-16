@@ -38,6 +38,9 @@ struct Profile {
     std::string tag = "plain";
     int rtt_ms = 0;
     bool lossy = false;
+    std::string server_netns; // The network namespace a Pair's server stack runs in; empty keeps it in the test's own.
+    std::string server_host = "127.0.0.1";
+    std::string client_host = "127.0.0.1";
 };
 
 const Profile& profile();
@@ -45,6 +48,18 @@ const Profile& profile();
 struct Identity {
     std::string certificate;
     std::string key;
+};
+
+// Moves the calling thread into the profile's server namespace while it lives, when the profile names one, so sockets and threads made meanwhile are there.
+class ServerNamespace {
+public:
+    ServerNamespace();
+    ~ServerNamespace();
+    ServerNamespace(const ServerNamespace&) = delete;
+    ServerNamespace& operator=(const ServerNamespace&) = delete;
+
+private:
+    int home_ = -1;
 };
 
 Identity make_identity(const std::string& name);
@@ -125,7 +140,7 @@ public:
 
 std::vector<std::byte> bytes_of(const std::string& text);
 
-// Forwards UDP between a client and a server on loopback and drops the one datagram it is told to, so a loss lands where a test wants it.
+// Forwards UDP between a client and a server from the client's host and drops the one datagram it is told to, so a loss lands where a test wants it.
 class UdpRelay {
 public:
     enum class From { Client, Server };
@@ -164,8 +179,8 @@ private:
 struct Pair {
     static constexpr LinkId kLink = 1;
 
-    explicit Pair(std::function<void(QuicConfig&)> tweak_server = {}, std::function<void(QuicConfig&)> tweak_client = {},
-                  const std::string& listen = "127.0.0.1:0");
+    // An empty listen address is the profile's server host on any port.
+    explicit Pair(std::function<void(QuicConfig&)> tweak_server = {}, std::function<void(QuicConfig&)> tweak_client = {}, const std::string& listen = "");
 
     void connect();
     void pump() {

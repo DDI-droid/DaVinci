@@ -1,11 +1,21 @@
 name: quic
 
+# The correctness tier: structural and deterministic checks on every push; quic-perf gates the timing on ready heads, quic-tracked records the rest.
 on:
-  push:
-    branches-ignore: [pi/N1-measure, pi/N1-queue]
+  push: {}
   workflow_dispatch: {}
 
 jobs:
+  budgets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: The budget table is whole and the proofs' marked checks are the table's
+        run: python3 bench/quic/budgets.py --check
+      - name: The table
+        run: python3 bench/quic/budgets.py --render >> "$GITHUB_STEP_SUMMARY"
+
   tests:
     strategy:
       fail-fast: false
@@ -28,16 +38,20 @@ jobs:
         run: cmake --build build --target dv_quic_tests -- -k 0
       - name: picoquic's internal state that the transport reads is as checked
         run: python3 tests/quic/picoquic_internals.py third_party/picoquic/picoquic
-      - name: Tests on loopback
+      - name: Tests in one process on loopback, counters and ordering only
         run: |
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
           ./build/tests/quic/dv_quic_tests --duration=true
 
-  profiles:
+  between-namespaces:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
@@ -48,23 +62,33 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=ON -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
-        run: cmake --build build --target dv_quic_tests -- -k 0
-      - name: Fit proofs plain and behind delay, loss and reordering
+        run: cmake --build build --target dv_quic_tests quic_bench -- -k 0
+      - name: The proofs with the server in one namespace and the client in the other, plain and behind delay, loss, reordering and a token bucket
         shell: bash
         run: |
+          set -o pipefail
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
-          python3 tests/quic/profiles.py --binary ./build/tests/quic/dv_quic_tests --output profiles-out | tee profiles-out.txt
+          python3 tests/quic/profiles.py --tier correctness --binary ./build/tests/quic/dv_quic_tests --output profiles-out --arch ${{ matrix.arch }} | tee profiles-out.txt
+      - name: The bench's structural rows between the namespaces
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 bench/quic/run.py --set correctness --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: quic-profiles-${{ matrix.runner }}
+          name: quic-correctness-${{ matrix.arch }}
           path: |
             profiles-out/
             profiles-out.txt
+            bench-out/*.json
+            bench-out/*.log
+            bench-out.txt
 
   sanitizers:
     runs-on: ubuntu-24.04
@@ -99,86 +123,6 @@ jobs:
           TSAN_OPTIONS: halt_on_error=1 suppressions=${{ github.workspace }}/tests/quic/tsan.supp
         run: >
           timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,udp:*,wire:*,datagram guard:*,quic fit: a source*,quic fit: reset*,quic fit: resume,quic fit: credit*,quic fit: datagram,quic fit: max streams,quic fit: events and another*,quic fit: a slow reader*,quic fit: the newest*,quic fit: a latest-only*,quic fit: latest-only*,quic fit: without*,quic fit: a loop that times*" --duration=true
-
-  bench:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Toolchain
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool
-      - name: Machine
-        run: uname -a && lscpu && free -g
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
-      - name: Build
-        run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
-      - name: Benchmarks between two network namespaces
-        shell: bash
-        run: python3 bench/quic/run.py --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} --reference "$PWD/build/bench/rt_picoquic_select" | tee bench-out.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: quic-bench-${{ matrix.arch }}
-          path: |
-            bench-out/
-            bench-out.txt
-
-  profile:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Toolchain and perf
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool linux-tools-common
-          sudo apt-get install -y -qq "linux-tools-$(uname -r)" || sudo apt-get install -y -qq linux-tools-azure || sudo apt-get install -y -qq linux-tools-generic
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-      - name: Configure
-        run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
-          "-DCMAKE_C_FLAGS=-fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-fno-omit-frame-pointer"
-      - name: Build
-        run: cmake --build build --target quic_bench -- -k 0
-      - name: Where the client's CPU goes at 50 Mbit/s
-        shell: bash
-        run: |
-          PERF="$(ls /usr/lib/linux-tools/*/perf 2>/dev/null | head -1 || true)"
-          [ -n "$PERF" ] || PERF=perf
-          python3 bench/quic/run.py --binary "$PWD/build/bench/quic_bench" --output profile-out --arch ${{ matrix.arch }} --set profile --perf "$PERF" | tee profile-out.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: quic-profile-${{ matrix.arch }}
-          path: |
-            profile-out/*.json
-            profile-out/*.log
-            profile-out.txt
 
   portable:
     runs-on: macos-latest

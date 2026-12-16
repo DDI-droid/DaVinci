@@ -1,7 +1,9 @@
 #include "support.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -18,10 +20,30 @@ const Profile& profile() {
         Profile result;
         if (const char* tag = std::getenv("DV_QUIC_TAG")) result.tag = tag;
         if (const char* rtt = std::getenv("DV_QUIC_RTT_MS")) result.rtt_ms = std::atoi(rtt);
+        if (const char* netns = std::getenv("DV_QUIC_SERVER_NETNS")) result.server_netns = netns;
+        if (const char* host = std::getenv("DV_QUIC_SERVER_HOST")) result.server_host = host;
+        if (const char* host = std::getenv("DV_QUIC_CLIENT_HOST")) result.client_host = host;
         result.lossy = result.tag == "lossy";
         return result;
     }();
     return value;
+}
+
+ServerNamespace::ServerNamespace() {
+    const std::string& name = profile().server_netns;
+    if (name.empty()) return;
+    home_ = ::open("/proc/thread-self/ns/net", O_RDONLY | O_CLOEXEC);
+    const int target = ::open(("/run/netns/" + name).c_str(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(home_ >= 0);
+    REQUIRE(target >= 0);
+    REQUIRE(::setns(target, CLONE_NEWNET) == 0);
+    ::close(target);
+}
+
+ServerNamespace::~ServerNamespace() {
+    if (home_ < 0) return;
+    ::setns(home_, CLONE_NEWNET);
+    ::close(home_);
 }
 
 Identity make_identity(const std::string& name) {
@@ -285,11 +307,14 @@ bool Side::has_aborted(RecordId id, AbortReason reason) const {
 }
 
 Pair::Pair(std::function<void(QuicConfig&)> tweak_server, std::function<void(QuicConfig&)> tweak_client, const std::string& listen) {
-    QuicConfig server_config = make_config(make_identity("server"), {listen});
+    QuicConfig server_config = make_config(make_identity("server"), {listen.empty() ? profile().server_host + ":0" : listen});
     QuicConfig client_config = make_config(make_identity("client"));
     if (tweak_server) tweak_server(server_config);
     if (tweak_client) tweak_client(client_config);
-    server = std::make_unique<QuicStack>(std::move(server_config));
+    {
+        const ServerNamespace inside;
+        server = std::make_unique<QuicStack>(std::move(server_config));
+    }
     client = std::make_unique<QuicStack>(std::move(client_config));
     REQUIRE(server->error().empty());
     REQUIRE(client->error().empty());
@@ -306,12 +331,12 @@ UdpRelay::UdpRelay(const std::string& target) {
     back_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     sockaddr_in local{};
     local.sin_family = AF_INET;
-    ::inet_pton(AF_INET, "127.0.0.1", &local.sin_addr);
+    ::inet_pton(AF_INET, profile().client_host.c_str(), &local.sin_addr);
     REQUIRE(::bind(front_, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0);
     REQUIRE(::bind(back_, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0);
     socklen_t length = sizeof(local);
     ::getsockname(front_, reinterpret_cast<sockaddr*>(&local), &length);
-    address_ = "127.0.0.1:" + std::to_string(ntohs(local.sin_port));
+    address_ = profile().client_host + ":" + std::to_string(ntohs(local.sin_port));
     thread_ = std::thread([this] { run(); });
 }
 
