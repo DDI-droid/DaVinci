@@ -89,6 +89,13 @@ static uint64_t cpu_ns(void)
            ((uint64_t)r.ru_utime.tv_usec + (uint64_t)r.ru_stime.tv_usec) * 1000ull;
 }
 
+static long involuntary_switches(void)
+{
+    struct rusage r;
+    getrusage(RUSAGE_SELF, &r);
+    return r.ru_nivcsw;
+}
+
 static void add_sample(rt_ctx_t* c, uint8_t phase, uint32_t rtt_us, uint64_t sent_ns)
 {
     if (c->n == c->cap) {
@@ -450,9 +457,9 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
             }
         }
         printf("RECEIVER {\"lib\":\"picoquic\",\"conn\":%d,\"bulk_bytes\":%llu,\"done\":%s,\"rx_first_ns\":%llu,\"rx_last_ns\":%llu,\"rx_cpu0_ns\":%llu,"
-               "\"rx_cpu_end_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu}\n",
+               "\"rx_cpu_end_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu,\"involuntary_switches\":%ld}\n",
                c->peer, (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->rx_first_ns, (unsigned long long)c->rx_last_ns,
-               (unsigned long long)c->rx_cpu0_ns, (unsigned long long)c->rx_cpu_end_ns, c->n, (unsigned long long)c->local_err, (unsigned long long)c->remote_err);
+               (unsigned long long)c->rx_cpu0_ns, (unsigned long long)c->rx_cpu_end_ns, c->n, (unsigned long long)c->local_err, (unsigned long long)c->remote_err, involuntary_switches());
         fflush(stdout);
     }
     c->finished = 1;

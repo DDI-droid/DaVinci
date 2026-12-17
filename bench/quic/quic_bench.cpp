@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -39,6 +40,13 @@ double cpu_seconds() {
     rusage usage{};
     ::getrusage(RUSAGE_SELF, &usage);
     return double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
+}
+
+// Times the process was made to wait for a CPU, a sign the runner is short of them.
+long involuntary_switches() {
+    rusage usage{};
+    ::getrusage(RUSAGE_SELF, &usage);
+    return usage.ru_nivcsw;
 }
 
 double system_seconds() {
@@ -605,6 +613,9 @@ int run_receiver(const Args& args) {
         if (!progressed) sleep_us(50);
     }
     std::uint64_t bytes = 0;
+    std::uint64_t first_ns = 0;
+    for (const auto& entry : endpoints)
+        if (entry.second->bulk_first_ns != 0 && (first_ns == 0 || entry.second->bulk_first_ns < first_ns)) first_ns = entry.second->bulk_first_ns;
     for (const auto& entry : endpoints) {
         const Endpoint& endpoint = *entry.second;
         const EventWindows windows = event_windows(endpoint);
@@ -616,11 +627,21 @@ int run_receiver(const Args& args) {
                     (unsigned long long)endpoint.bulk_done_ns, (unsigned long long)endpoint.bulk_last_ns, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(),
                     quantile(endpoint.baseline_us, 0.5), quantile(endpoint.baseline_us, 0.99), windows.steady.size(), quantile(windows.steady, 0.5),
                     quantile(windows.steady, 0.99), endpoint.ups, endpoint.downs, endpoint.errors);
+        // The link's five slowest steady events, as [sent, delay] in ms from the first bulk byte of any link.
+        std::vector<std::pair<std::uint32_t, std::uint64_t>> slowest;
+        for (std::size_t i = 0; i < endpoint.loaded_us.size(); ++i)
+            if (endpoint.loaded_sent_ns[i] >= windows.steady_from && endpoint.loaded_sent_ns[i] <= windows.window_end) slowest.emplace_back(endpoint.loaded_us[i], endpoint.loaded_sent_ns[i]);
+        std::sort(slowest.begin(), slowest.end(), std::greater<>());
+        const auto offset_ms = [&](std::uint64_t ns) { return ns > first_ns ? double(ns - first_ns) / 1e6 : 0.0; };
+        std::printf("\"first_ms\":%.1f,\"done_ms\":%.1f,\"slowest\":[", offset_ms(endpoint.bulk_first_ns), offset_ms(endpoint.bulk_done_ns));
+        for (std::size_t i = 0; i < std::min<std::size_t>(5, slowest.size()); ++i)
+            std::printf("%s[%.1f,%.2f]", i ? "," : "", offset_ms(slowest[i].second), double(slowest[i].first) / 1000.0);
+        std::printf("],");
         print_stats("link", stack.link_stats(endpoint.link));
         std::printf("}\n");
     }
     const double kib = double(bytes) / 1024.0;
-    std::printf("{\"role\":\"receiver_totals\",\"links\":%zu,\"bulk_bytes\":%llu,\"stack_cpu_ns\":%llu,\"stack_cpu_us_per_kib\":%.3f}\n", endpoints.size(),
+    std::printf("{\"role\":\"receiver_totals\",\"involuntary_switches\":%ld,\"links\":%zu,\"bulk_bytes\":%llu,\"stack_cpu_ns\":%llu,\"stack_cpu_us_per_kib\":%.3f}\n", involuntary_switches(), endpoints.size(),
                 (unsigned long long)bytes, (unsigned long long)(cpu_done_ns > cpu_first_ns ? cpu_done_ns - cpu_first_ns : 0),
                 kib > 0 && cpu_done_ns > cpu_first_ns ? double(cpu_done_ns - cpu_first_ns) / 1000.0 / kib : -1.0);
     std::fflush(stdout);
@@ -941,7 +962,7 @@ int run_client(const Args& args) {
                 (unsigned long long)totals.receive_calls, (unsigned long long)totals.datagrams_received);
     std::printf("\"cc\":\"%s\",\"bypass\":%d,\"first_done\":%d,\"stack_cpu_ns\":%llu,\"downs\":%d,\"errors\":%d,", args.get("cc", "bbr").c_str(),
                 int(args.number("bypass", 0)), int(first_done), (unsigned long long)stack_cpu, endpoint.downs, endpoint.errors);
-    std::printf("\"bulk_start_ns\":%llu,\"bulk_end_ns\":%llu,", (unsigned long long)bulk_start, (unsigned long long)bulk_end);
+    std::printf("\"bulk_start_ns\":%llu,\"bulk_end_ns\":%llu,\"involuntary_switches\":%ld,", (unsigned long long)bulk_start, (unsigned long long)bulk_end, involuntary_switches());
     series.print_last();
     series.write();
     print_stats("link", stack.link_stats(kLink));
