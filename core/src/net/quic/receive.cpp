@@ -302,6 +302,7 @@ bool QuicStack::Impl::handle_header(Link&, RxStream& stream) {
     } else {
         stream.context = frame;
         stream.next_offset = frame.record_offset;
+        stream.weight = frame.weight;
     }
     const bool event_stream = stream.preface.kind == wire::StreamKind::Events;
     if (event_stream != (frame.traffic == TrafficKind::Event)) return false;
@@ -579,7 +580,7 @@ void QuicStack::Impl::account(Link& link, RxStream& stream) {
     if (sharing) link.sharing_held += held;
 }
 
-// The credit each sharing stream may hold when their windows ask for more than the budget holds: a stream that asks for less keeps what it asks for, and the rest is split evenly.
+// The credit per unit of weight that fills the channels' budget when the sharing streams' windows ask for more than it holds: a stream that asks for less keeps what it asks for, and the rest is split by weight.
 void QuicStack::Impl::level_credit(Link& link) {
     link.credit_level_stale = false;
     const std::uint64_t initial = initial_window();
@@ -588,22 +589,32 @@ void QuicStack::Impl::level_credit(Link& link) {
     const std::uint64_t idle_held = link.channel_held - link.sharing_held;
     const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
     double room = budget > reserve + idle_held ? double(budget - reserve - idle_held) : 0.0;
-    std::vector<double> asks;
-    for (const std::uint64_t id : link.sharing_streams) asks.push_back(double(std::max(link.rx_streams.at(id)->window, initial)));
-    std::sort(asks.begin(), asks.end());
+    struct Ask {
+        double per_weight;
+        double bytes;
+        double weight;
+    };
+    std::vector<Ask> asks;
+    double weights = 0;
+    for (const std::uint64_t id : link.sharing_streams) {
+        const RxStream& stream = *link.rx_streams.at(id);
+        const double bytes = double(std::max(stream.window, initial));
+        asks.push_back({bytes / double(stream.weight), bytes, double(stream.weight)});
+        weights += double(stream.weight);
+    }
+    std::sort(asks.begin(), asks.end(), [](const Ask& a, const Ask& b) { return a.per_weight < b.per_weight; });
     link.credit_level = std::numeric_limits<double>::infinity();
-    double left = double(asks.size());
-    for (const double ask : asks) {
-        if (ask * left > room) {
-            link.credit_level = room / left;
+    for (const Ask& ask : asks) {
+        if (ask.per_weight * weights > room) {
+            link.credit_level = weights > 0 ? room / weights : 0.0;
             break;
         }
-        room -= ask;
-        left -= 1;
+        room -= ask.bytes;
+        weights -= ask.weight;
     }
 }
 
-// Credit follows what the upper stack took, from one budget per link; a channel's window doubles when its peer used all of it, and when the windows ask for more than the budget holds, the channels reading a record split it evenly, leaving the shares to the sender's scheduler.
+// Credit follows what the upper stack took, from one budget per link; a channel's window doubles when its peer used all of it, and when the windows ask for more than the budget holds, the channels split it by the sender's weights, so the shares stay the scheduler's.
 void QuicStack::Impl::grant_credit(Link& link) {
     if (link.credit_changed.empty() || link.cnx == nullptr || !link.connection_ready) return;
     const std::uint64_t initial = initial_window();
@@ -651,7 +662,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
         }
         std::uint64_t target = initial;
         if (stream.sharing) {
-            const double share = link.credit_level;
+            const double share = link.credit_level * double(stream.weight);
             target = std::max<std::uint64_t>(initial, share < double(stream.window) ? static_cast<std::uint64_t>(share) : stream.window);
         }
         const std::uint64_t reserve = slots > link.rx_channel_streams + 1 ? (slots - link.rx_channel_streams - 1) * initial : 0;

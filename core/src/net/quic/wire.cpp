@@ -162,6 +162,7 @@ std::size_t put_frame_header(std::byte* out, const FrameHeader& header) {
             p += put_varint(p, header.channel);
             if (header.delivery == DeliveryRule::LatestOnly) p += put_varint(p, header.key);
         }
+        if (header.traffic != TrafficKind::Event) *p++ = static_cast<std::byte>(header.weight);
         p += put_varint(p, header.record_size);
         if (header.record_offset != 0) p += put_varint(p, header.record_offset);
     }
@@ -193,6 +194,10 @@ std::size_t get_frame_header(const std::byte* in, std::size_t size, FrameHeader&
     } else {
         header.channel = cursor.varint();
         if (header.delivery == DeliveryRule::LatestOnly) header.key = cursor.varint();
+    }
+    if (header.traffic != TrafficKind::Event) {
+        header.weight = cursor.u8();
+        if (!cursor.incomplete && header.weight == 0) return kInvalid;
     }
     header.record_size = cursor.varint();
     if (flags & kHasOffset) {

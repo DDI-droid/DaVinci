@@ -24,7 +24,7 @@ struct Collected final : ControlHandler {
 
 bool same(const FrameHeader& a, const FrameHeader& b) {
     return a.continued == b.continued && a.last == b.last && a.reset == b.reset && a.traffic == b.traffic && a.delivery == b.delivery && a.id == b.id &&
-           a.channel == b.channel && a.key == b.key && a.record_size == b.record_size && a.record_offset == b.record_offset && a.length == b.length;
+           a.channel == b.channel && a.key == b.key && a.weight == b.weight && a.record_size == b.record_size && a.record_offset == b.record_offset && a.length == b.length;
 }
 
 void check_frame_round_trip(const FrameHeader& header) {
@@ -94,6 +94,7 @@ TEST_CASE("wire: a frame header round-trips for new, resumed, latest-only, reset
     resumed.traffic = TrafficKind::Stream;
     resumed.id = 1ull << 40;
     resumed.channel = 9;
+    resumed.weight = 4;
     resumed.record_size = 5ull << 30;
     resumed.record_offset = 3ull << 30;
     resumed.length = 1100;
@@ -105,6 +106,7 @@ TEST_CASE("wire: a frame header round-trips for new, resumed, latest-only, reset
     latest.id = 5;
     latest.channel = 3;
     latest.key = 999;
+    latest.weight = 255;
     latest.record_size = 300;
     latest.length = 300;
     latest.last = true;
@@ -139,8 +141,10 @@ TEST_CASE("wire: a frame header with impossible flags is invalid") {
     CHECK(get_frame_header(wrong_traffic, 3, parsed) == kInvalid);
     const std::byte continued_with_traffic[2] = {std::byte{0x11}, std::byte{4}};
     CHECK(get_frame_header(continued_with_traffic, 2, parsed) == kInvalid);
-    const std::byte zero_offset[6] = {std::byte{0x08}, std::byte{1}, std::byte{1}, std::byte{9}, std::byte{0}, std::byte{4}};
-    CHECK(get_frame_header(zero_offset, 6, parsed) == kInvalid);
+    const std::byte zero_offset[7] = {std::byte{0x08}, std::byte{1}, std::byte{1}, std::byte{1}, std::byte{9}, std::byte{0}, std::byte{4}};
+    CHECK(get_frame_header(zero_offset, 7, parsed) == kInvalid);
+    const std::byte zero_weight[5] = {std::byte{0x00}, std::byte{1}, std::byte{1}, std::byte{0}, std::byte{9}};
+    CHECK(get_frame_header(zero_weight, 5, parsed) == kInvalid);
 }
 
 TEST_CASE("wire: a small event costs eight header bytes and a continued fragment three") {

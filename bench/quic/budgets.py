@@ -206,9 +206,8 @@ for row in ("handshakes_rtt10_loss1", "handshakes_rtt50_loss1"):
 TIMED_PASSES = ("plain", "rtt20", "lossy")
 for name in ("plain", "rtt20"):
     add(f"fit.{name}.sched.share_error_max_pct", "performance", "fit", name, "sched.share_error_max_pct", "<=", 15,
-        "Bytes split by the weights 1 : 2 : 4 at the snapshot, within 15% of each share: the scheduler's quantum (one unit) is far below the 7 MiB snapshot, and "
-        "the receiver splits its credit evenly among the records it reads, so the shares are the sender's scheduler's. Unchanged in value.", aggregate="median",
-        was="every channel within 15% in one run on every push (loopback)")
+        "Bytes split by the weights 1 : 2 : 4 at the snapshot, within 15% of each share: the scheduler's quantum (one unit) is far below the 7 MiB snapshot. Unchanged "
+        "in value; rebuild step 3 makes it structural.", aggregate="median", was="every channel within 15% in one run on every push (loopback)")
 add("fit.lossy.sched.share_error_max_pct", "tracked", "fit", "lossy", "sched.share_error_max_pct", "<=", 15,
     "Under loss a stream's credit is held by bytes behind a hole, so the shares measure picoquic's recovery, not the scheduler (N1-stepback section 5: wrong "
     "premise). Tracked until rebuild step 3.", aggregate="tracked", was="gate, every push (loopback)")
