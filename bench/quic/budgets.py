@@ -139,9 +139,10 @@ add("fit.progress.paced", "correctness", "test",
     "progress messages while 2,000 records arrive four a millisecond", "<=", "span / (0.8 x max(min(RTT / 4, 10 ms), 1 ms)) + 2",
     "User decision 2026-12-17: progress follows picoquic's own acknowledgement timing, the only rule. picoquic times acknowledgements at RTT / 4, at most 10 ms "
     "and at least the min_ack_delay a connection announces, 1 ms by default (frames.c picoquic_compute_ack_delay_max). The path's round trip is at least the "
-    "profile's delay, so the spacing is at least that; 0.8 of it and 2 messages spare the first message and the resume. Records arrive every 0.25 ms, so on a "
-    "short path the 1 ms floor binds: progress per read, or without the floor, would send about one per record, 2,000 here. New; the floor added after quic-perf "
-    "50115141228 showed progress every 0.13 ms on the LAN.", check="CHECK(messages <= paced_bound);", file=FIT)
+    "profile's delay, so the spacing is at least that; 0.8 of it and 2 messages spare the first message and the resume. Records arrive every 0.25 ms and the "
+    "reader takes about every 0.1 ms, so on a short path the 1 ms floor binds: progress per read, or without the floor, would send about one per record, 2,000 "
+    "against a bound near 650. New; the floor added after quic-perf 50115141228 showed progress every 0.13 ms on the LAN, and the proof's reader made faster "
+    "after quic 50121307159, where its 1 ms polling sent one record a millisecond and the proof could not have failed without the floor.", check="CHECK(messages <= paced_bound);", file=FIT)
 add("reach.slow_hook.arrived_while_slept", "correctness", "test",
     "quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt",
     "events delivered on the first link while the hook slept 400 ms", ">=", 10,

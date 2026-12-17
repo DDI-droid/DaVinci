@@ -857,15 +857,16 @@ TEST_CASE("quic fit: progress goes at most once per picoquic acknowledgement del
     const std::uint64_t t0 = now_ns();
     std::uint64_t next_send = t0;
     int sent = 0;
-    REQUIRE(pair.wait(
-        [&] {
-            if (sent < kRecords && now_ns() >= next_send) {
-                if (send_one(*pair.client, Pair::kLink, data_record(1 + sent % 4, 1, 256))) ++sent;
-                next_send += 250000; // Four records a millisecond, so on a short path the 1 ms floor is what binds.
-            }
-            return sink.done.size() >= static_cast<std::size_t>(kRecords);
-        },
-        kWaitMs));
+    const std::uint64_t deadline = t0 + std::uint64_t(kWaitMs) * 1000000;
+    while (sink.done.size() < static_cast<std::size_t>(kRecords) && now_ns() < deadline) {
+        while (sent < kRecords && now_ns() >= next_send && send_one(*pair.client, Pair::kLink, data_record(1 + sent % 4, 1, 256))) {
+            ++sent;
+            next_send += 250000; // Four records a millisecond, so on a short path the 1 ms floor is what binds.
+        }
+        pair.pump();
+        std::this_thread::sleep_for(std::chrono::microseconds(100)); // The reader takes many times a millisecond, as a busy one does.
+    }
+    REQUIRE(sink.done.size() >= static_cast<std::size_t>(kRecords));
     const double span_ms = double(now_ns() - t0) / 1e6;
     const auto receiver = pair.server->link_stats(pair.server_side->link);
     REQUIRE(receiver.has_value());
