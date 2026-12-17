@@ -15,13 +15,24 @@ TEST_FILES = ("tests/quic/fit_test.cpp", "tests/quic/reach_test.cpp")
 # Tiers: correctness on every push, performance on ready heads (median of 5 repeats), tracked never fails.
 TIERS = ("correctness", "performance", "tracked")
 
-# How the repeats of one gate are combined: one run, the median of the repeats, or every repeat must hold.
-AGGREGATES = ("single", "median", "every", "tracked")
+# How the repeats of one gate are combined: one run, the median of the repeats, every repeat must hold, or ours against plain picoquic by their 5-run ranges.
+AGGREGATES = ("single", "median", "every", "tracked", "ranges")
 
 F = 1.25  # the in-flight cap's factor, removed by D3; kept only to show the old bounds
 ACK_SLACK_MS = 3.0
 JITTER_MS = {10: 1, 50: 2, 150: 5}
 SHAPED = {"shaped50_rtt10": 10, "shaped50_rtt50": 50, "shaped50_rtt150": 150}
+# The perf gate's normal-use links (brief step 6): an iPad on Wi-Fi, nodes on a wired LAN, a far node over the internet; the bulk is split among the peers.
+GATE_CASES = {
+    "wifi": {"path": "wifi100_rtt10_s", "peers": 1, "bulk_mib": 512, "cap_s": 90},
+    "lan1g": {"path": "lan1g_rtt0.5_s", "peers": 1, "bulk_mib": 1024, "cap_s": 60},
+    "lan1g_8peers": {"path": "lan1g_rtt0.5_s", "peers": 8, "bulk_mib": 1024, "cap_s": 60},
+    "net50": {"path": "shaped50_rtt50_s", "peers": 1, "bulk_mib": 128, "cap_s": 90},
+    "far200": {"path": "fast200_rtt150_s", "peers": 1, "bulk_mib": 1024, "cap_s": 120},
+}
+GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline"),
+                ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk"),
+                ("goodput_mbit", ">=", "every link's bulk bytes over the span from the first byte to the last"))
 
 
 @dataclass(frozen=True)
@@ -267,6 +278,22 @@ for metric, op, bound in (("bulk_done", ">=", 1), ("worst_p99_added_ms", "<=", s
         "Eight links through one bottleneck: design open (D2), the per-link controllers cannot see each other (N1-stepback section 5).", aggregate="tracked",
         was="gate every push")
 
+# Performance: the perf gate, our product layout against plain picoquic on the normal-use links, five rotating rounds in one job (brief step 6).
+for case, setup in GATE_CASES.items():
+    where = f"{setup['peers']} peer{'s' if setup['peers'] > 1 else ''} into one receiving stack on {setup['path']}"
+    for metric, op, measure in GATE_METRICS:
+        add(f"perf.gate.{case}.{metric}", "performance", "gate", case, metric, op, "plain picoquic",
+            f"New (brief step 6): {measure}, {where}. Fails only when ours is worse and the two 5-run [min, max] ranges do not overlap, so runner noise cannot "
+            "fail it and a real step back always does.", aggregate="ranges")
+    add(f"perf.gate.{case}.links_done", "performance", "gate", case, "links_done", ">=", setup["peers"],
+        f"Every link finished its bulk with its events measured, in each of the 5 rounds ({where}).", aggregate="every")
+    add(f"perf.gate.{case}.connect_errors", "performance", "gate", case, "connect_errors", "<=", 0,
+        "A peer whose connection failed before it held is a failure, in each of the 5 rounds.", aggregate="every")
+    for side in ("rx", "tx"):
+        add(f"perf.gate.{case}.{side}_cpu_ratio", "tracked", "gate", case, f"{side}_cpu_ratio", "<=", 1.0,
+            f"The {'receiving stack' if side == 'rx' else 'senders'}' network thread CPU per KiB over plain picoquic's process CPU per KiB, median of the 5 "
+            "rounds; recorded beside D4 (perf.<row>.cpu_ratio), never failing.", aggregate="tracked")
+
 
 # The N1 rebuild's budget changes, old to new, each with its reason.
 CAP_GONE = "D3 (user decision 2026-12-16) removed the in-flight cap, so a bound on the cap's own figures has nothing left to measure."
@@ -282,11 +309,11 @@ REBUILD: list[tuple[str, str, str, str]] = [
     ("bench.cap.shaped50_rtt150.uncapped_over_capped", "tracked, >= 1.5", "removed", CAP_GONE),
     ("bench.cap.shaped50_rtt50.capped_minus_uncapped", "tracked, <= 3.0", "removed", CAP_GONE),
 ] + [
-    (f"perf.{path}.{metric}", old, f"tracked (bench.{path}.{metric}); judged by perf.gate.<case>.{new} against plain picoquic",
+    (f"perf.{path}.{metric}", old, f"tracked (bench.{path}.{metric}); event delay judged by perf.gate.<case>.{new} against plain picoquic on the normal-use links",
      "The bound was the cap's queue allowance ((F - 1) x RTT + 3 ms, and the latch at a transfer's start); without the cap only the comparison with plain picoquic "
      "on the same path and job has a source (brief step 6).")
     for path, rtt in SHAPED.items()
-    for metric, old, new in (("steady_p50_added_ms", f"performance, <= {1.5 * JITTER_MS[rtt]:g} ms, median" if rtt != 10 else "tracked", "event_p50_ms"),
+    for metric, old, new in (("steady_p50_added_ms", f"performance, <= {1.5 * JITTER_MS[rtt]:g} ms, median" if rtt != 10 else "tracked", "event_p50_added_ms"),
                              ("steady_p99_added_ms", f"performance, <= {shaped_p99(rtt):g} ms, median", "steady_p99_ms"),
                              ("first_p99_added_ms", f"performance, <= {({10: 12, 50: 30, 150: 60})[rtt]} ms, median", "steady_p99_ms"))
 ]
@@ -332,6 +359,23 @@ def judge(row: Budget, values: list[float | None], arch: str) -> dict:
     margin = (bound - figure) if row.op in ("<=", "<") else (figure - bound) if row.op in (">=", ">") else 0.0
     verdict.update({"median": round(centre, 4), "figure": round(figure, 4), "spread": round(spread, 4), "margin": round(margin, 4), "holds": ok,
                     "decisive": len(present) < 2 or margin >= 3 * spread})
+    return verdict
+
+
+def judge_against(row: Budget, ours: list[float | None], raw: list[float | None]) -> dict:
+    """Ours against plain picoquic over the same rounds: worse only when ours is on the wrong side and the two [min, max] ranges do not overlap."""
+    verdict = {"id": row.id, "tier": row.tier, "op": row.op, "bound": row.bound, "aggregate": row.aggregate,
+               "values": [None if v is None else round(float(v), 4) for v in ours], "against": [None if v is None else round(float(v), 4) for v in raw]}
+    mine = [float(v) for v in ours if v is not None]
+    theirs = [float(v) for v in raw if v is not None]
+    if len(mine) < len(ours) or len(theirs) < len(raw) or not mine or not theirs:
+        verdict.update({"holds": False, "why": "missing value"})
+        return verdict
+    lower_better = row.op in ("<=", "<")
+    apart = min(mine) > max(theirs) if lower_better else max(mine) < min(theirs)
+    better = max(mine) < min(theirs) if lower_better else min(mine) > max(theirs)
+    verdict.update({"median": round(median(mine), 4), "figure": round(median(mine), 4), "raw_median": round(median(theirs), 4), "ours_range": [min(mine), max(mine)],
+                    "raw_range": [min(theirs), max(theirs)], "holds": not apart, "comparison": "worse" if apart else "better" if better else "overlap"})
     return verdict
 
 

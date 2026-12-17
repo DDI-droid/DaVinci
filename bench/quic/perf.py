@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Performance gates on a ready head: our stack and raw picoquic on one shaped path in rotating rounds, or the bench's other rows repeated, judged by the budget table."""
+"""Performance gates on a ready head: our stack and raw picoquic on one shaped path in rotating rounds, the perf gate's normal-use links against plain picoquic, or
+the bench's other rows repeated, judged by the budget table."""
 
 from __future__ import annotations
 
@@ -67,6 +68,48 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     return verdicts, {"recorded": recorded, "ours_rounds": ours, "raw_rounds": raw, "results": results}
 
 
+def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
+    """The perf gate: our product layout and plain picoquic's on one normal-use link, in turn, the order flipped each round."""
+    case = budgets.GATE_CASES[args.case]
+    ours: list[dict] = []
+    raw: list[dict] = []
+    for repeat in range(args.repeats):
+        for name in rotated(["ours", "raw"], repeat):
+            bench.setup(bench.PROFILES[case["path"]], False, out)
+            label = f"gate_{args.case}_{name}_r{repeat}"
+            figures = bench.gate_ours(args.binary, certs, out, case, label) if name == "ours" else bench.gate_raw(args.reference, certs, out, case, label)
+            print(name.upper() + " " + json.dumps(figures), flush=True)
+            (ours if name == "ours" else raw).append(figures)
+    for side in ("rx", "tx"):
+        for mine, theirs in zip(ours, raw):
+            key = f"{side}_cpu_us_per_kib"
+            mine[f"{side}_cpu_ratio"] = round(mine[key] / theirs[key], 4) if mine.get(key) and theirs.get(key) else None
+    verdicts = []
+    for row in budgets.rows_for("gate"):
+        if row.scope != args.case:
+            continue
+        if row.aggregate == "ranges":
+            verdicts.append(budgets.judge_against(row, [entry.get(row.metric) for entry in ours], [entry.get(row.metric) for entry in raw]))
+        else:
+            verdicts.append(budgets.judge(row, [entry.get(row.metric) for entry in ours], args.arch))
+    return verdicts, {"case": args.case, "setup": case, "ours_rounds": ours, "raw_rounds": raw}
+
+
+def gate_table(verdicts: list[dict]) -> str:
+    def span(values: list) -> str:
+        present = [value for value in values if value is not None]
+        return f"{budgets.median(present):g} [{min(present):g}–{max(present):g}]" if present else "missing"
+
+    lines = ["| Gate | Ours, median [min–max] | Plain picoquic, median [min–max] | Ranges | Result |", "|---|---|---|---|---|"]
+    for verdict in verdicts:
+        row = budgets.by_id(verdict["id"])
+        if row.aggregate != "ranges":
+            continue
+        result = "FAIL" if not verdict["holds"] else "pass"
+        lines.append(f"| `{row.id}` ({row.op}) | {span(verdict['values'])} | {span(verdict.get('against', []))} | {verdict.get('comparison', verdict.get('why', ''))} | {result} |")
+    return "\n".join(lines)
+
+
 def extras(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     """The bench's other rows the table gates on ready heads, each repeated in rotation."""
     rows = {"resume": lambda results, label: bench.resume_row(args.binary, certs, out, results, label),
@@ -107,7 +150,8 @@ def main() -> int:
     parser.add_argument("--reference", default="", help="raw picoquic (rt_picoquic_select), the denominator of D4")
     parser.add_argument("--output", required=True)
     parser.add_argument("--arch", default="x64")
-    parser.add_argument("--set", required=True, choices=("shaped", "extras"))
+    parser.add_argument("--set", required=True, choices=("shaped", "extras", "gate"))
+    parser.add_argument("--case", default="net50", choices=tuple(budgets.GATE_CASES))
     parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(budgets.SHAPED))
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--bulk-mib", type=int, default=256)
@@ -115,18 +159,19 @@ def main() -> int:
     args = parser.parse_args()
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    if args.set == "shaped" and not args.reference:
-        parser.error("the shaped set needs --reference: every performance job runs raw picoquic beside our stack")
+    if args.set in ("shaped", "gate") and not args.reference:
+        parser.error("the shaped and gate sets need --reference: every performance job runs raw picoquic beside our stack")
     certs = bench.make_certs(out)
+    runner = {"shaped": shaped, "extras": extras, "gate": gate}[args.set]
     try:
-        verdicts, detail = shaped(args, certs, out) if args.set == "shaped" else extras(args, certs, out)
+        verdicts, detail = runner(args, certs, out)
     finally:
         bench.teardown()
-    name = f"perf-{args.arch}-{args.path if args.set == 'shaped' else 'extras'}"
-    (out / f"{name}.json").write_text(json.dumps({"arch": args.arch, "cpu_model": bench.cpu_model(), "set": args.set, "path": args.path, "verdicts": verdicts, **detail},
-                                                 indent=1), encoding="utf-8")
-    title = f"## Performance gates, {args.arch}, {args.path if args.set == 'shaped' else 'other rows'} ({bench.cpu_model()})"
-    report = title + "\n\n" + table(verdicts) + "\n"
+    scope = {"shaped": args.path, "extras": "extras", "gate": f"gate-{args.case}"}[args.set]
+    (out / f"perf-{args.arch}-{scope}.json").write_text(json.dumps({"arch": args.arch, "cpu_model": bench.cpu_model(), "set": args.set, "path": args.path,
+                                                                     "verdicts": verdicts, **detail}, indent=1), encoding="utf-8")
+    title = f"## Performance gates, {args.arch}, {scope if args.set != 'shaped' else args.path} ({bench.cpu_model()})"
+    report = title + "\n\n" + (gate_table(verdicts) + "\n\n" if args.set == "gate" else "") + table(verdicts) + "\n"
     if args.set == "shaped":
         report += "\nRecorded beside the gates (never failing): " + json.dumps(detail["recorded"]) + "\n"
     print(report, flush=True)

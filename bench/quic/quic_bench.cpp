@@ -195,18 +195,24 @@ public:
         std::array<LinkStatus, 16> statuses;
         for (;;) {
             const std::size_t count = stack.poll_status(statuses);
-            for (std::size_t i = 0; i < count; ++i) {
-                if (statuses[i].kind == LinkStatusKind::Candidate && link == 0) link = statuses[i].link;
-                if (statuses[i].kind == LinkStatusKind::Up) ++ups;
-                if (statuses[i].kind == LinkStatusKind::Down) ++downs;
-                if (statuses[i].kind == LinkStatusKind::Error) {
-                    ++errors;
-                    last_error = statuses[i].error;
-                    if (error_ns == 0) error_ns = now_ns();
-                }
-            }
+            for (std::size_t i = 0; i < count; ++i) status(statuses[i]);
             if (count < statuses.size()) break;
         }
+        read();
+    }
+
+    void status(const LinkStatus& update) {
+        if (update.kind == LinkStatusKind::Candidate && link == 0) link = update.link;
+        if (update.kind == LinkStatusKind::Up) ++ups;
+        if (update.kind == LinkStatusKind::Down) ++downs;
+        if (update.kind == LinkStatusKind::Error) {
+            ++errors;
+            last_error = update.error;
+            if (error_ns == 0) error_ns = now_ns();
+        }
+    }
+
+    void read() {
         if (link == 0) return;
         for (int round = 0; round < 8; ++round) {
             const ReceiveResult result = receive_records(stack, link, scratch, reassembler, *this);
@@ -417,6 +423,32 @@ private:
     std::vector<Row> rows_;
 };
 
+// A link's events while its bulk ran, by send time: the first 30% of the bulk's span is the start, the rest is steady.
+struct EventWindows {
+    std::vector<std::uint32_t> during;
+    std::vector<std::uint32_t> steady;
+    std::vector<std::uint32_t> start;
+    std::uint64_t steady_from = 0;
+    std::uint64_t window_end = 0;
+};
+
+EventWindows event_windows(const Endpoint& endpoint) {
+    EventWindows windows;
+    const std::uint64_t bulk_end_ns = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? endpoint.bulk_done_ns : endpoint.bulk_last_ns;
+    // A first burst that never finished ends its windows where the client stopped sending its events.
+    const std::uint64_t loaded_until = endpoint.loaded_sent_ns.empty() ? 0 : *std::max_element(endpoint.loaded_sent_ns.begin(), endpoint.loaded_sent_ns.end());
+    windows.window_end = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? bulk_end_ns : std::min(bulk_end_ns, std::max(loaded_until, endpoint.bulk_first_ns));
+    windows.steady_from = endpoint.bulk_first_ns + (windows.window_end - endpoint.bulk_first_ns) * 3 / 10;
+    for (std::size_t i = 0; i < endpoint.loaded_us.size() && windows.window_end > endpoint.bulk_first_ns; ++i) {
+        if (endpoint.loaded_sent_ns[i] > windows.window_end) continue;
+        windows.during.push_back(endpoint.loaded_us[i]);
+        if (endpoint.loaded_sent_ns[i] >= windows.steady_from) windows.steady.push_back(endpoint.loaded_us[i]);
+        else windows.start.push_back(endpoint.loaded_us[i]);
+    }
+    if (bulk_end_ns <= endpoint.bulk_first_ns) windows.during = endpoint.loaded_us;
+    return windows;
+}
+
 void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
     if (!stats) {
         std::printf("\"%s\":{}", name);
@@ -488,20 +520,12 @@ int run_server(const Args& args) {
     const double bulk_cpu_per_kib = rate_bytes && endpoint.cpu_done > endpoint.cpu_first ? (endpoint.cpu_done - endpoint.cpu_first) * 1e6 / (double(rate_bytes) / 1024.0) : 0.0;
     const QuicTotals server_totals = stack.totals();
     const double stack_cpu_per_kib = endpoint.bulk_bytes ? double(server_totals.loop_cpu_ns) / 1000.0 / (double(endpoint.bulk_bytes) / 1024.0) : 0.0;
-    std::vector<std::uint32_t> during;
-    std::vector<std::uint32_t> steady;
-    std::vector<std::uint32_t> start;
-    // A first burst that never finished ends its windows where the client stopped sending its events.
-    const std::uint64_t loaded_until = endpoint.loaded_sent_ns.empty() ? 0 : *std::max_element(endpoint.loaded_sent_ns.begin(), endpoint.loaded_sent_ns.end());
-    const std::uint64_t window_end = endpoint.bulk_done_ns > endpoint.bulk_first_ns ? bulk_end_ns : std::min(bulk_end_ns, std::max(loaded_until, endpoint.bulk_first_ns));
-    const std::uint64_t steady_from = endpoint.bulk_first_ns + (window_end - endpoint.bulk_first_ns) * 3 / 10;
-    for (std::size_t i = 0; i < endpoint.loaded_us.size() && window_end > endpoint.bulk_first_ns; ++i) {
-        if (endpoint.loaded_sent_ns[i] > window_end) continue;
-        during.push_back(endpoint.loaded_us[i]);
-        if (endpoint.loaded_sent_ns[i] >= steady_from) steady.push_back(endpoint.loaded_us[i]);
-        else start.push_back(endpoint.loaded_us[i]);
-    }
-    if (bulk_end_ns <= endpoint.bulk_first_ns) during = endpoint.loaded_us;
+    const EventWindows windows = event_windows(endpoint);
+    const std::vector<std::uint32_t>& during = windows.during;
+    const std::vector<std::uint32_t>& steady = windows.steady;
+    const std::vector<std::uint32_t>& start = windows.start;
+    const std::uint64_t steady_from = windows.steady_from;
+    const std::uint64_t window_end = windows.window_end;
     std::printf("{\"role\":\"server\",\"bulk_cpu_us_per_kib\":%.2f,\"bulk_bytes\":%llu,\"bulk_seconds\":%.3f,\"bulk_mbit\":%.1f,\"cpu_seconds\":%.3f,\"corrupt\":%llu,\"aborts\":%llu,"
                 "\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,\"loaded_events\":%zu,\"loaded_p50_us\":%.0f,\"loaded_p99_us\":%.0f,"
                 "\"loaded_max_us\":%.0f,\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,"
@@ -532,6 +556,74 @@ int run_server(const Args& args) {
     series.write();
     print_stats("link", stats);
     std::printf("}\n");
+    return 0;
+}
+
+// One stack holding every peer's link, as the node holds its iPads' and nodes': each link measured as run_server measures its one.
+int run_receiver(const Args& args) {
+    QuicStack stack(make_config(args));
+    if (!stack.error().empty()) {
+        std::fprintf(stderr, "receiver cannot start: %s\n", stack.error().c_str());
+        return 2;
+    }
+    const std::size_t peers = static_cast<std::size_t>(args.number("peers", 1));
+    const std::uint64_t wall_start = now_ns();
+    const double run_s = args.number("run-s", 600);
+    std::map<LinkId, std::unique_ptr<Endpoint>> endpoints;
+    std::array<LinkStatus, 16> statuses;
+    std::uint64_t cpu_first_ns = 0;
+    std::uint64_t cpu_done_ns = 0;
+    std::fprintf(stderr, "listening %s\n", stack.local_addresses().front().c_str());
+    std::fflush(stderr);
+    while (!g_stop.load() && double(now_ns() - wall_start) / 1e9 < run_s) {
+        for (;;) {
+            const std::size_t count = stack.poll_status(statuses);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (statuses[i].link == 0) continue;
+                std::unique_ptr<Endpoint>& endpoint = endpoints[statuses[i].link];
+                if (!endpoint) {
+                    endpoint = std::make_unique<Endpoint>(stack, false);
+                    endpoint->link = statuses[i].link;
+                }
+                endpoint->status(statuses[i]);
+            }
+            if (count < statuses.size()) break;
+        }
+        bool progressed = false;
+        std::size_t started = 0;
+        std::size_t done = 0;
+        for (auto& entry : endpoints) {
+            Endpoint& endpoint = *entry.second;
+            endpoint.progressed = false;
+            endpoint.read();
+            progressed = progressed || endpoint.progressed;
+            started += endpoint.bulk_first_ns != 0 ? 1 : 0;
+            done += endpoint.bulk_done_ns != 0 ? 1 : 0;
+        }
+        if (started > 0 && cpu_first_ns == 0) cpu_first_ns = stack.totals().loop_cpu_ns;
+        if (done >= peers && cpu_done_ns == 0) cpu_done_ns = stack.totals().loop_cpu_ns;
+        if (!progressed) sleep_us(50);
+    }
+    std::uint64_t bytes = 0;
+    for (const auto& entry : endpoints) {
+        const Endpoint& endpoint = *entry.second;
+        const EventWindows windows = event_windows(endpoint);
+        bytes += endpoint.bulk_bytes;
+        std::printf("{\"role\":\"receiver\",\"link_id\":%llu,\"bulk_bytes\":%llu,\"bulk_first_ns\":%llu,\"bulk_done_ns\":%llu,\"bulk_last_ns\":%llu,\"aborts\":%llu,"
+                    "\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,"
+                    "\"ups\":%d,\"downs\":%d,\"errors\":%d,",
+                    (unsigned long long)endpoint.link, (unsigned long long)endpoint.bulk_bytes, (unsigned long long)endpoint.bulk_first_ns,
+                    (unsigned long long)endpoint.bulk_done_ns, (unsigned long long)endpoint.bulk_last_ns, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(),
+                    quantile(endpoint.baseline_us, 0.5), quantile(endpoint.baseline_us, 0.99), windows.steady.size(), quantile(windows.steady, 0.5),
+                    quantile(windows.steady, 0.99), endpoint.ups, endpoint.downs, endpoint.errors);
+        print_stats("link", stack.link_stats(endpoint.link));
+        std::printf("}\n");
+    }
+    const double kib = double(bytes) / 1024.0;
+    std::printf("{\"role\":\"receiver_totals\",\"links\":%zu,\"bulk_bytes\":%llu,\"stack_cpu_ns\":%llu,\"stack_cpu_us_per_kib\":%.3f}\n", endpoints.size(),
+                (unsigned long long)bytes, (unsigned long long)(cpu_done_ns > cpu_first_ns ? cpu_done_ns - cpu_first_ns : 0),
+                kib > 0 && cpu_done_ns > cpu_first_ns ? double(cpu_done_ns - cpu_first_ns) / 1000.0 / kib : -1.0);
+    std::fflush(stdout);
     return 0;
 }
 
@@ -865,6 +957,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, [](int) { g_stop = true; });
     const std::string role = args.get("role");
     if (role == "server") return run_server(args);
+    if (role == "receiver") return run_receiver(args);
     if (role == "client") return run_client(args);
     std::fprintf(stderr, "usage: quic_bench --role server|client --cert file --key file ...\n");
     return 2;

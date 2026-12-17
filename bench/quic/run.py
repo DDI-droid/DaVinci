@@ -310,6 +310,146 @@ def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_
     return result
 
 
+def json_lines(text: str, prefix: str = "{") -> list[dict]:
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(prefix) and line.endswith("}"):
+            try:
+                rows.append(json.loads(line[line.index("{"):]))
+            except ValueError:
+                pass
+    return rows
+
+
+def stop(process: subprocess.Popen[str], timeout: int = 30) -> tuple[str, str]:
+    process.terminate()
+    try:
+        return process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return process.communicate()
+
+
+def wait_all(processes: list[subprocess.Popen[str]], timeout: int) -> list[tuple[str, str]]:
+    deadline = time.time() + timeout
+    outputs = []
+    for process in processes:
+        try:
+            outputs.append(process.communicate(timeout=max(1.0, deadline - time.time())))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            outputs.append(process.communicate())
+    return outputs
+
+
+def peer_certs(out: pathlib.Path, peers: int) -> list[dict]:
+    """A key and certificate per peer: a stack holds one link per peer identity, as the node holds one per iPad or node."""
+    certs = []
+    for k in range(peers):
+        key, cert = out / f"peer{k}.key", out / f"peer{k}.crt"
+        if not cert.exists():
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256", "-days", "2", "-subj",
+                            f"/CN=peer{k}", "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+            os.chmod(key, 0o644)
+        certs.append({"cert": str(cert), "key": str(key)})
+    return certs
+
+
+def gate_figures(links: list[dict], peers: int) -> dict:
+    """One run of the perf gate, from the receiver: the links' median added event p50, the worst link's absolute steady p99, and goodput over the whole span."""
+    done = [link for link in links if link["done"] and link["steady"] and link["baseline"]]
+    if len(done) < peers:
+        return {"links_done": len(done), "why": f"{len(done)} of {peers} links finished with events measured"}
+    added = sorted((link["steady_p50_us"] - link["baseline_p50_us"]) / 1000.0 for link in done)
+    middle = len(added) // 2
+    span = (max(link["end"] for link in done) - min(link["first"] for link in done)) / 1e9
+    total = sum(link["bytes"] for link in done)
+    return {"links_done": len(done), "event_p50_added_ms": round(added[middle] if len(added) % 2 else (added[middle - 1] + added[middle]) / 2, 3),
+            "steady_p99_ms": round(max(link["steady_p99_us"] for link in done) / 1000.0, 3), "goodput_mbit": round(total * 8 / span / 1e6, 2) if span > 0 else None,
+            "bytes": total}
+
+
+def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: str) -> dict:
+    """The product layout: each peer its own process and stack, into one receiving stack that holds every link."""
+    peers = case["peers"]
+    receiver = launch(NS_SERVER, "2,3", binary, ["--role", "receiver", "--listen", f"{IP_SERVER}:{PORT}", "--peers", str(peers), "--cert", certs["server_cert"],
+                                                 "--key", certs["server_key"]])
+    time.sleep(1.0)
+    clients = [launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--host", IP_SERVER, "--port", str(PORT), "--cert", peer["cert"], "--key", peer["key"],
+                                                 "--scenario", "events_behind_bulk", "--bulk-mib", str(case["bulk_mib"] // peers), "--cap-s", str(case["cap_s"]),
+                                                 "--second-mib", "0", "--event-hz", "120", "--baseline-s", "3", "--connect-s", "40"])
+               for peer in peer_certs(out, peers)]
+    outputs = wait_all(clients, case["cap_s"] + 120)
+    time.sleep(0.5)
+    receiver_out, receiver_err = stop(receiver)
+    (out / f"{label}.receiver.log").write_text(receiver_out + "\n--- stderr ---\n" + receiver_err[-20000:], encoding="utf-8")
+    for k, (client_out, client_err) in enumerate(outputs[:2]):
+        (out / f"{label}.client{k}.log").write_text(client_out + "\n--- stderr ---\n" + client_err[-20000:], encoding="utf-8")
+    rows = json_lines(receiver_out)
+    links = [{"first": row.get("bulk_first_ns", 0), "end": row.get("bulk_done_ns", 0), "bytes": row.get("bulk_bytes", 0), "done": bool(row.get("bulk_done_ns")),
+              "baseline": row.get("baseline_events", 0), "steady": row.get("steady_events", 0), "baseline_p50_us": row.get("baseline_p50_us", 0),
+              "steady_p50_us": row.get("steady_p50_us", 0), "steady_p99_us": row.get("steady_p99_us", 0)} for row in rows if row.get("role") == "receiver"]
+    figures = gate_figures(links, peers)
+    totals = next((row for row in rows if row.get("role") == "receiver_totals"), {})
+    sent = [last_json(client_out) for client_out, _ in outputs]
+    tx_ns = sum(client.get("stack_cpu_ns", 0) for client in sent)
+    kib = figures.get("bytes", 0) / 1024.0
+    figures.update({"rx_cpu_us_per_kib": totals.get("stack_cpu_us_per_kib"), "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None,
+                    "connect_errors": sum(client.get("connect_errors", 0) for client in sent)})
+    return figures
+
+
+def gate_raw(reference: str, certs: dict, out: pathlib.Path, case: dict, label: str) -> dict:
+    """Plain picoquic in the same layout: a sender process per peer, one receiver process holding every connection, BBR without its quick probes (as D3)."""
+    peers = case["peers"]
+    common = ["--port", str(PORT), "--cc", "bbr-R", "--socket-buffer", str(32 * 1024 * 1024), "--cap", "off", "--win-stream", str(64 * 1024 * 1024),
+              "--win-conn", str(128 * 1024 * 1024), "--event-hz", "120"]
+    samples = out / f"{label}.samples"
+    receiver = launch(NS_SERVER, "2,3", reference, ["--role", "server", "--duty", "receiver", "--peers", str(peers), "--samples", str(samples), "--cert", certs["server_cert"],
+                                                    "--key", certs["server_key"]] + common)
+    time.sleep(1.0)
+    senders = [launch(NS_CLIENT, "0,1", reference, ["--role", "client", "--duty", "sender", "--host", IP_SERVER, "--bulk-bytes", str(case["bulk_mib"] // peers * 1024 * 1024),
+                                                    "--cap-seconds", str(case["cap_s"]), "--warmup", "0.5", "--baseline", "3"] + common) for _ in range(peers)]
+    outputs = wait_all(senders, case["cap_s"] + 120)
+    try:
+        receiver_out, receiver_err = receiver.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        receiver_out, receiver_err = stop(receiver)
+    (out / f"{label}.receiver.log").write_text(receiver_out + "\n--- stderr ---\n" + receiver_err[-20000:], encoding="utf-8")
+    for k, (sender_out, sender_err) in enumerate(outputs[:2]):
+        (out / f"{label}.client{k}.log").write_text(sender_out + "\n--- stderr ---\n" + sender_err[-20000:], encoding="utf-8")
+    links = []
+    rows = json_lines(receiver_out, "RECEIVER {")
+    for row in rows:
+        path = pathlib.Path(f"{samples}.{row.get('conn')}")
+        first, end = row.get("rx_first_ns", 0), row.get("rx_last_ns", 0)
+        baseline, steady = [], []
+        if path.exists() and first and end > first:
+            steady_from = first + (end - first) * 3 // 10
+            for line in path.read_text(encoding="utf-8").splitlines():
+                phase, delay, sent = (int(value) for value in line.split(","))
+                if phase == 0:
+                    baseline.append(delay)
+                elif phase == 1 and steady_from <= sent <= end:
+                    steady.append(delay)
+            path.unlink()
+        baseline.sort()
+        steady.sort()
+        links.append({"first": first, "end": end, "bytes": row.get("bulk_bytes", 0), "done": row.get("done") is True, "baseline": len(baseline), "steady": len(steady),
+                      "baseline_p50_us": baseline[len(baseline) // 2] if baseline else 0, "steady_p50_us": steady[len(steady) // 2] if steady else 0,
+                      "steady_p99_us": steady[min(len(steady) - 1, len(steady) * 99 // 100)] if steady else 0})
+    figures = gate_figures(links, peers)
+    kib = figures.get("bytes", 0) / 1024.0
+    started = [row["rx_cpu0_ns"] for row in rows if row.get("rx_cpu0_ns")]
+    ended = [row["rx_cpu_end_ns"] for row in rows if row.get("rx_cpu_end_ns")]
+    results = [json.loads(line[len("RESULT "):]) for sender_out, _ in outputs for line in sender_out.splitlines() if line.startswith("RESULT {")]
+    tx_ns = sum(result.get("sender_cpu_ns", 0) for result in results)
+    figures.update({"rx_cpu_us_per_kib": round((max(ended) - min(started)) / 1000.0 / kib, 3) if kib and started and ended else None,
+                    "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None})
+    return figures
+
+
 def make_certs(out: pathlib.Path) -> dict:
     certs = {}
     for role in ("server", "client"):
