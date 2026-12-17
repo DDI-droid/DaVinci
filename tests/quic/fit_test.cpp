@@ -215,6 +215,31 @@ TEST_CASE("quic fit: reset stream") {
     CHECK(stats->streams_opened >= 2);
 }
 
+// An empty record has no bytes to wait for room with, yet it waits for the record before it to leave the channel, like any other.
+TEST_CASE("quic fit: an empty record goes on a stream of its own, not on the stream of the record before it") {
+    Pair pair;
+    pair.connect();
+    SendResult before;
+    SendResult empty;
+    SendResult after;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kMiB), &before));
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 0), &empty));
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kMiB), &after));
+    Sink& sink = pair.server_side->sink;
+    const bool done = pair.wait([&] { return sink.done.count(after.first_id) != 0 && pair.client->link_stats(Pair::kLink)->held_records == 0; }, 30000);
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    REQUIRE(stats.has_value());
+    std::printf("FIT empty_record [%s] streams_opened=%llu before=%d empty=%d after=%d\n", profile().tag.c_str(), static_cast<unsigned long long>(stats->streams_opened),
+                sink.done.count(before.first_id) ? sink.done[before.first_id] : 0, sink.done.count(empty.first_id) ? sink.done[empty.first_id] : 0,
+                sink.done.count(after.first_id) ? sink.done[after.first_id] : 0);
+    CHECK(done);
+    CHECK(sink.done[before.first_id] == 1);
+    CHECK(sink.done[empty.first_id] == 1);
+    CHECK(sink.done[after.first_id] == 1);
+    CHECK(stats->streams_opened == 3); // One per record.
+    CHECK(sink.corrupt == 0);
+}
+
 TEST_CASE("quic fit: max streams") {
     const auto narrow = [](QuicConfig& config) { config.limits.data.channels_per_kind = 1; };
     Pair pair(narrow, narrow);
@@ -550,6 +575,51 @@ TEST_CASE("quic fit: credit follows what the receiver takes") {
     CHECK(receiver->inbound_bytes <= 10 * kMiB); // budget fit.credit.receiver_holds
     CHECK(sender->bytes_sent <= 20 * kMiB); // budget fit.credit.sender_sent
     CHECK(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, kWaitMs));
+    CHECK(pair.server_side->sink.corrupt == 0);
+}
+
+// Each record the sender holds may fill its stream's first window before the reader takes anything, so a record stream's first window is the budget over records_per_link.
+TEST_CASE("quic fit: a stopped reader holds at most the link's credit budget whatever records_per_link is") {
+    constexpr std::size_t kRecords = 256;
+    constexpr ChannelId kChannels = 8;
+    const auto deep = [](QuicConfig& config) {
+        config.limits.data.records_per_link = kRecords;
+        config.limits.data.records_total = 2 * kRecords;
+        config.limits.data.records_per_channel = kRecords / kChannels;
+    };
+    const std::uint64_t budget = limits().data.chunk_bytes_per_link / 2;
+    std::uint64_t record_size = 0;
+    SUBCASE("records just under the window an even share of the slots gives") { record_size = budget / (4 * sender_channel_slots(limits())) - 6 * kKiB; }
+    SUBCASE("records just under the budget over records_per_link") { record_size = budget / kRecords - 2 * kKiB; }
+    Pair pair(deep, deep);
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    std::vector<Record> batch;
+    for (std::size_t i = 0; i < kRecords; ++i) batch.push_back(data_record(1 + i % kChannels, 1, record_size));
+    REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(batch)).accepted_records == kRecords);
+    std::uint64_t peak = 0;
+    std::uint64_t last = 0;
+    std::uint64_t still_since = now_ns();
+    const bool settled = wait_until(
+        [&] {
+            pair.client_side->pump();
+            const std::uint64_t held = pair.server->link_stats(back)->inbound_bytes;
+            peak = std::max(peak, held);
+            if (held != last) {
+                last = held;
+                still_since = now_ns();
+            }
+            return held > 0 && now_ns() - still_since > 1000000000ull;
+        },
+        60000);
+    const auto receiver = pair.server->link_stats(back);
+    REQUIRE(receiver.has_value());
+    std::printf("FIT stopped_reader [%s] record_kib=%llu records=%zu peak_held_mib=%.2f budget_mib=%.0f streams_open=%llu\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(record_size / kKiB), kRecords, double(peak) / double(kMiB), double(budget) / double(kMiB),
+                static_cast<unsigned long long>(receiver->rx_streams_open));
+    CHECK(settled);
+    CHECK(peak <= budget); // budget fit.stopped_reader.held
+    CHECK(pair.wait([&] { return pair.server_side->sink.done.size() >= kRecords; }, kWaitMs));
     CHECK(pair.server_side->sink.corrupt == 0);
 }
 

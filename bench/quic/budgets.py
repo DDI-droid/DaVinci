@@ -102,6 +102,12 @@ add("fit.credit.receiver_holds", "correctness", "test", "quic fit: credit follow
 add("fit.credit.sender_sent", "correctness", "test", "quic fit: credit follows what the receiver takes", "bytes the sender sent with the reader stopped", "<=",
     "20 MiB", "What the receiver holds plus what may be lost and resent; twice the receiver's ceiling. Unchanged.",
     check="CHECK(sender->bytes_sent <= 20 * kMiB);", file=FIT)
+add("fit.stopped_reader.held", "correctness", "test", "quic fit: a stopped reader holds at most the link's credit budget whatever records_per_link is",
+    "bytes the receiver holds when 256 records of 250 KiB, or of 62 KiB, wait for a reader stopped from the start", "<=", "chunk_bytes_per_link / 2 (16 MiB)",
+    "With the reader stopped from the start no stream is given credit past its first window, and the sender holds at most records_per_link records, each on a "
+    "stream of its own; the first window is at most chunk_bytes_per_link / 2 / records_per_link, so their sum is at most the budget. Before the fix the first "
+    "window was the budget over four per channel slot (256 KiB here), and 256 records of 250 KiB held 62.5 MiB. New (N1 review F4).",
+    check="CHECK(peak <= budget);", file=FIT)
 add("fit.memory.peak_growth", "correctness", "test", "quic fit: memory stays bounded while a record far larger than it streams through",
     "resident growth while a 512 MiB record streams", "<", "192 MiB (1 GiB under a sanitizer)",
     "Both stacks' rings (32 MiB each) and their staging, far under the 512 MiB record that would show if it were buffered whole. Unchanged.",

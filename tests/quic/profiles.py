@@ -27,10 +27,12 @@ FLOOD = "quic fit: an event flood leaves the data its share of the link"
 REFUSED = "quic reach: a peer with nothing on its port is reported refused at once, long before the handshake time"
 FIRST_LOST = "quic reach: a first dial whose listener's first datagram is lost comes up within two handshake retransmits, with no error"
 SLOW_HOOK = "quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt"
-PROOFS = (SCHED, OVERTAKE, "quic fit: reset in band", "quic fit: reset stream", "quic fit: max streams",
+PROOFS = (SCHED, OVERTAKE, "quic fit: reset in band", "quic fit: reset stream",
+          "quic fit: an empty record goes on a stream of its own, not on the stream of the record before it", "quic fit: max streams",
           "quic fit: a latest-only value replaced in flight has its stream cancelled and only the newer one arrives", "quic fit: datagram",
           "quic fit: small latest-only values at 60 Hz pass a bulk record on the same link, and a replaced one is never sent", "quic fit: resume",
           "quic fit: socket", BATCHING, "quic fit: credit follows what the receiver takes",
+          "quic fit: a stopped reader holds at most the link's credit budget whatever records_per_link is",
           "quic fit: a finished record's stream gives its credit back, so an idle channel holds none",
           "quic fit: progress goes at most once per quarter round trip, and at most 10 ms apart", "quic fit: cubic is selectable and carries the same traffic", STALLED,
           "quic fit: a slow reader on six channels is held back and the connection stays up", "quic fit: the newest value of a latest-only key survives a lost datagram",
