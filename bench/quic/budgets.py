@@ -331,6 +331,10 @@ REBUILD: list[tuple[str, str, str, str]] = [
     ("bench.<shaped and unshaped rows>.in_flight_over_cap_frac", "tracked, <= 0.35", "removed", CAP_GONE),
     ("bench.cap.shaped50_rtt150.uncapped_over_capped", "tracked, >= 1.5", "removed", CAP_GONE),
     ("bench.cap.shaped50_rtt50.capped_minus_uncapped", "tracked, <= 3.0", "removed", CAP_GONE),
+    ("fit.small_values.data_ahead", "none", "correctness, <= 1500 bytes", "New with the N1 review's F2: small latest-only values never wait behind bulk."),
+    ("fit.small_values.sent_after_replaced", "none", "correctness, == 0", "New with F2: a value a newer one replaced is never sent."),
+    ("fit.small_values.handed_up", "none", "correctness, >= 90% of 120", "New with F2: the values sent at 60 Hz beside bulk arrive."),
+    ("fit.stopped_reader.held", "none", "correctness, <= chunk_bytes_per_link / 2", "New with F4: the bound holds in bytes whatever records_per_link is."),
 ] + [
     (f"perf.{path}.{metric}", old, f"tracked (bench.{path}.{metric}); event delay judged by perf.gate.<case>.{new} against plain picoquic on the normal-use links",
      "The bound was the cap's queue allowance ((F - 1) x RTT + 3 ms, and the latch at a transfer's start); without the cap only the comparison with plain picoquic "
