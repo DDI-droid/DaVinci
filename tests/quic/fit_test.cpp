@@ -399,11 +399,17 @@ TEST_CASE("quic fit: socket") {
 
     const std::string mock_text = profile().client_host + ":" + std::to_string(ntohs(mock_address.sin_port));
     const std::vector<std::byte> probe = bytes_of("dv-probe");
-    REQUIRE(pair.server->send_probe(mock_text, probe));
     char buffer[64];
     sockaddr_in from{};
     socklen_t from_length = sizeof(from);
-    const ssize_t received = ::recvfrom(mock, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &from_length);
+    ssize_t received = -1;
+    int attempts = 0;
+    while (received <= 0 && attempts < (profile().lossy ? 5 : 1)) { // The lossy path drops 1% of packets, the probe among them.
+        REQUIRE(pair.server->send_probe(mock_text, probe));
+        ++attempts;
+        from_length = sizeof(from);
+        received = ::recvfrom(mock, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &from_length);
+    }
     const bool from_quic_port = received > 0 && ntohs(from.sin_port) == server_port;
 
     sockaddr_in server_address_in{};
@@ -419,8 +425,8 @@ TEST_CASE("quic fit: socket") {
 
     REQUIRE(send_one(*pair.client, Pair::kLink, event_record(1)));
     const bool healthy = pair.wait([&] { return pair.server_side->sink.event_delay_us.size() == 1; }, 10000);
-    std::printf("FIT socket [%s] probe_sent_from_quic_port=%d stun_style_packets_received_on_quic_port=%d/%d quic_connection_healthy=%d\n", profile().tag.c_str(),
-                int(from_quic_port), seen.load(), kReplies, int(healthy));
+    std::printf("FIT socket [%s] probe_sent_from_quic_port=%d probe_attempts=%d stun_style_packets_received_on_quic_port=%d/%d quic_connection_healthy=%d\n",
+                profile().tag.c_str(), int(from_quic_port), attempts, seen.load(), kReplies, int(healthy));
     CHECK(from_quic_port);
     CHECK(all_seen);
     CHECK(healthy);
