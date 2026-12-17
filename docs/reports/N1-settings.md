@@ -13,8 +13,9 @@
   - Wave 7: `c2d6dc7`.
   - Report updates: `22186c5`, `161ddea`.
   - Round 8: wave 8 `23f9d4f`, step 4 `d424dde`, wave 9 `e496b01`.
-  - Wave 10: `064032b`, `60463ea`, `ca24282`, `7ce3816`.
-- **Runs:** all green, 5 repeats per row on x64 and arm64. R10 is still running.
+  - Wave 10: `064032b`, `60463ea`, `ca24282`, `7ce3816`; report `4107af7`.
+  - Wave 11: `ba9033e`.
+- **Runs:** all green, 5 repeats per row on x64 and arm64. R11 is still running.
 
 | Name used below | Run | Jobs |
 |---|---|---|
@@ -28,9 +29,10 @@
 | **R8** (wave 8) | 49791255328 | 8 |
 | **R8b** (step 4) | 49803650453 | 18 |
 | **R9** | 49808153173 | 12 |
-| **R10** | 49867019933 | 16, running |
+| **R10** | 49867019933 | 16 |
+| **R11** | 49981541419 | 18, running |
 
-The runs 49745189980, 49745427748 and 49745589245 were cancelled on purpose when rows were added. Run 49769312461 (wave 5 at `b6a5b49`) was cancelled on purpose when a counter was added; R5 replaced it. The wave 5 smoke run 49767047696 (one run per case) is not used for any verdict.
+The runs 49745189980, 49745427748 and 49745589245 were cancelled on purpose when rows were added, and so were 49864946793, 49865856873 and 49866193678 (earlier pushes of wave 10). Run 49769312461 (wave 5 at `b6a5b49`) was cancelled on purpose when a counter was added; R5 replaced it. The wave 5 smoke run 49767047696 (one run per case) is not used for any verdict.
 
 A job is named by its group and runner; for example "R2 w2_lanmax" is the artifact `settings2-w2_lanmax-<arch>`.
 
@@ -45,7 +47,16 @@ A job is named by its group and runner; for example "R2 w2_lanmax" is the artifa
 
 Ten settings limit the design somewhere in the range, by the flip rule. Three of them (train mode, GSO and our in-flight cap) are trade-offs, so turning them the other way costs something measurable too. Rapid start (`R`), already decided in D3, was confirmed. Every other setting in the inventory either never binds in the range or was measured and did not limit.
 
-Three later sections add to this. "Many peers: cause" (R5) finds where the 32-peer delay comes from. "Many peers: our stack vs plain picoquic" (R7) finds which of our settings adds to it and what the excess losses are. "Full impact of proposed changes" (R6) measures four proposed changes on every link type. "Many peers: status" (R8–R10) finds that our receivers' per-read progress writes raise our sender's bandwidth estimate and overfill a shared FIFO. It tests paced progress as the fix, which is not closed yet.
+Three later sections add to this. "Many peers: cause" (R5) finds where the 32-peer delay comes from. "Many peers: our stack vs plain picoquic" (R7) finds which of our settings adds to it and what the excess losses are. "Full impact of proposed changes" (R6) measures four proposed changes on every link type. "Many peers: status" (R8–R11) finds that our receivers' per-read progress writes raise our sender's bandwidth estimate and overfill a shared FIFO. It tests paced progress as the fix. With paced progress, ours is no worse than plain picoquic or d3 in these cases:
+- on the FIFO at 8–32 peers;
+- behind fq_codel at 8 peers;
+- on Wi-Fi, on absolute delays.
+
+Two gaps remain against plain picoquic, measured fairly:
+- behind fq_codel at 16–32 peers, ours' worst link waits longer, and ours has lone stalls that plain picoquic does not;
+- ours' goodput is 0.5–5% lower on every shaped single link, where ours leaves the link idle more often (likely the cause).
+
+Plain picoquic stalls behind fq_codel too, so stalls are not ours alone. Wave 11 (R11) turns train mode off with paced progress.
 
 **Limiting, proven by a flip** (x64 / arm64 medians):
 
@@ -1244,19 +1255,26 @@ Behind fq_codel with ECN marking (ours with `--ecn on`; plain picoquic marks ECT
 
 ## Many peers: status
 
-Round 8 asked two things: why our stack builds more queue than plain picoquic with many peers, and for a fix that leaves single links no worse. It ran in three waves:
+Round 8 asked two things: why our stack builds more queue than plain picoquic with many peers, and for a fix that leaves single links no worse. It ran in five waves:
 
 | Wave | Commit | Run | What it measured |
 |---|---|---|---|
 | 8 | `23f9d4f` | 49791255328 | The bench fix, and the mechanism at 32 peers |
 | 8b (step 4) | `d424dde` | 49803650453 | Plain picoquic's send rules (`passtime`, `sockloop`) at 8/16/32 peers; six single links; the R7 control |
 | 9 | `e496b01` | 49808153173 | The fair receiver layout and paced progress, at 16/32 peers and on two single links |
+| 10 | `7ce3816` | 49867019933 | fq_codel buckets (65,536 buckets, plain picoquic with a port per peer, no ECN), 8 peers, four more single links, absolute delays |
+| 11 | `ba9033e` | 49981541419 | Paced progress with train mode off (running) |
 
-All 12 wave 9 jobs were green, with no failed runs and no sampler errors.
+All 12 wave 9 jobs and all 16 wave 10 jobs were green, with no failed runs and no sampler errors.
 
-Wave 10 is running: commits `064032b`, `60463ea`, `ca24282` and `7ce3816`, run 49867019933. Three earlier pushes of it were cancelled on purpose as cases were added: 49864946793, 49865856873 and 49866193678.
+**Status: paced progress meets the bar on the FIFO and at 8 peers, not yet everywhere.**
+- **No worse than plain picoquic and d3:** the FIFO at 8–32 peers, fq_codel at 8 peers, Wi-Fi on absolute delays.
+- **Not yet:**
+  - behind fq_codel at 16–32 peers, ours' worst-link tail and lone stalls;
+  - single-link goodput;
+  - a small event p50 cost on near-empty queues.
 
-**Status: no candidate closes every gap yet.** Paced progress closes the FIFO gap at 16 and 32 peers. Five gaps remain open, listed under "The candidate"; wave 10 measures the first four. Nothing is proposed as a default yet.
+Wave 11 flips train mode with it. Nothing is proposed as a default yet.
 
 ### What changed in the bench
 
@@ -1570,7 +1588,7 @@ FIFO, medians over the bulk:
 **Where and how often.**
 - Only behind fq_codel+ECN.
 - Ours stalls in 0–4 of 5 repeats per case: 42 of its 120 repeats.
-- Plain picoquic: 0 of 5 in three jobs, and 2 of 5 on the EPYC 9V74, where 6 and 10 links stalled at once.
+- **Plain picoquic stalls too.** On the EPYC 9V74 it stalled in 2 of 5 repeats, 6 links at once in one and 10 in the other. In the other three jobs it did not stall. So the wave 9 shorthand "plain picoquic does not stall" was wrong.
 
 **Their shape.**
 - **At 32 peers they come in pairs.** In 17 of the 26 stalled repeats, exactly two links stalled, with p99 within 10% of each other: for example 627 / 627, 342 / 341, 210 / 210 and 158 / 158 ms. The median link was at 10–16 ms in those repeats (43–53 ms in two `one_paced` repeats on the EPYC 9V74).
@@ -1587,7 +1605,7 @@ FIFO, medians over the bulk:
 - Ours listens on a port per peer, so its links spread over the buckets.
 - The fq_codel comparisons in waves 8–9 all have this asymmetry. R5–R7 used 2 receiver processes or one per peer, so 2 or N buckets.
 
-**What wave 10 flips** (fq_codel+ECN at 16 and 32 peers):
+**What wave 10 flipped** (fq_codel+ECN at 16 and 32 peers; results under "Wave 10: what it showed"):
 
 | Case | What it tests |
 |---|---|
@@ -1596,43 +1614,380 @@ FIFO, medians over the bulk:
 | `one_paced_noecn` | Ours without ECN, so CoDel drops instead of marking. Tests whether the lone stalls come from the response to CE marks |
 | Active buckets every 5 ms | Read beside the backlog |
 
-### The candidate
+### Wave 10: what it showed
 
-**Best candidate: paced progress.**
-- What it is: the receiver writes progress at most once per min(rtt/4, 10 ms).
-- Source: picoquic's own ACK delay rule (`frames.c:3065–3082`). The code is on this branch in `receive.cpp` `send_control` and `progress_due_us`, with a loop timer in `loop.cpp`.
-- The bench uses the fair layout with it (`one_paced`). The layout is a bench change, not a stack change.
+All 16 jobs were green, with no failed runs (run 49867019933, commit `7ce3816`). Every comparison is inside one job.
 
-**It does not yet meet the bar.** The bar: ours no worse than plain picoquic on event p50, worst p99, stalls, queue and goodput at 8/16/32 peers, and single links no worse than today. Five gaps remain:
+| Group | arm64 | x64 |
+|---|---|---|
+| fq_codel+ECN, 32 peers | Neoverse-N2 | Xeon 6973P |
+| fq_codel+ECN, 16 peers | Neoverse-N2 | EPYC 9V45 |
+| FIFO, 8 peers | Neoverse-N2 | Xeon 6975P |
+| fq_codel+ECN, 8 peers | Neoverse-N2 | Xeon 6975P |
+| Wi-Fi | Neoverse-N2 | EPYC 9V74 |
+| 1 Gbit/s LAN | Neoverse-N2 | EPYC 7763 |
+| 200 Mbit/s × 150 ms | Neoverse-N2 | EPYC 7763 |
+| 500 Mbit/s × 300 ms | Neoverse-N2 | Xeon 6975P |
 
-1. **The fq_codel stalls.** Likely shared buckets at 32 peers; the lone stalls at 16 peers are not explained. Wave 10: `flows 65536`, `raw_pp`, `one_paced_noecn`.
-2. **8 peers** were not run with paced progress. Wave 10: FIFO and fq_codel+ECN, d3 / one / one_paced / plain picoquic, and `raw_pp` behind fq_codel.
-3. **Single links.**
-   - Paced progress costs +0.15 / +0.21 ms of event p50 at 50 Mbit/s.
-   - Wi-Fi, 1 Gbit/s LAN, 200 Mbit/s × 150 ms and 500 Mbit/s × 300 ms have not been run with it. Wave 10 runs all four with d3 / paced / plain picoquic; Wi-Fi also with `sockloop` and `paced_sockloop`.
-4. **The Wi-Fi worst p99 from step 4** (16.3–16.7 against 10.6–11.1 ms).
-   - The figure subtracts each stack's own baseline p99. Plain picoquic's added p50 (13.9–14.6 ms) is larger than its added p99, so its baseline p99 must be well above ours, and the two figures are not comparable.
-   - Wave 10 records the absolute baseline and steady delays for both stacks.
-5. **Single-link goodput at 50 Mbit/s**, 44.4–44.9 against 46.7–46.8 Mbit/s, for every candidate. No flip yet.
-   - The same bytes cross the bucket (142.0–142.1 MB ours, 141.8 MB plain picoquic).
-   - Ours takes longer: a bulk window of 23.8–24.1 s against 22.95–23.0 s.
-   - Ours keeps the bucket near empty (q p50 1.21 ms against 2.9–13.8 ms), so the link likely idles at moments; not isolated.
-   - On the unshaped LAN, plain picoquic is ahead on the Neoverse-N2 (4,158 against 3,995–4,061 Mbit/s) and behind on the Xeon 8370C (4,190 against 4,908–5,016).
+**New in wave 10:**
+
+- **`raw_pp`** is plain picoquic with a port and a receiver process per peer, so its links meet fq_codel's buckets as ours do. The active-bucket count confirms it: plain picoquic's links occupy 1 bucket; `raw_pp`'s and ours occupy one per peer.
+- **`f64k`** is fq_codel with 65,536 flow buckets instead of 1,024.
+- **`noecn`** is ours without ECN, so CoDel drops instead of marking.
+- **Absolute one-way delays.** "base" is the baseline before the bulk, and "steady" is during it. The "added" figures used so far (ev p50, worst p99) subtract each stack's own baseline, and plain picoquic's baseline is higher on most links:
+  - p99: 16.3 against 8.1–8.2 ms on Wi-Fi, 164 against 157 ms at 500 Mbit/s × 300 ms, and 32–36 against 28 ms with 8–32 peers;
+  - p50: 1.3–1.9 ms higher with many peers.
+
+  So the added figures flatter plain picoquic. The absolute ones are what an event actually waits.
+
+**Plain picoquic stalls too.** In one bucket it stalled 6 and 10 links at once on the EPYC 9V74 (wave 9) and 12 links at once on the Neoverse-N2 (16 peers, wave 10). With a port per peer, it had one paired stall on the Xeon 6973P (32 peers).
+
+#### (a) The fq_codel stalls
+
+Stalls in wave 10, as repeats of 10 (both runners):
+
+| Case | Peers | Paired stalls | Lone stalls |
+|---|---|---|---|
+| ours (`one`, `one_paced`), 1,024 buckets | 32 | 6 of 20, and 1 with two unequal links | 1 of 20 |
+| ours (`one_f64k`, `one_paced_f64k`), 65,536 buckets | 32 | 0 of 20 | 3 of 20 |
+| ours, ECN, 1,024 buckets | 16 | 0 of 20 | 4 of 20 |
+| ours, 65,536 buckets | 16 | 0 of 20 | 1 of 20 |
+| ours without ECN (`one_paced_noecn`) | 16 + 32 | 0 of 20, and 1 with two unequal links | 6 of 20 |
+| `raw_pp`, 1,024 buckets | 32 | 1 of 10 | 0 of 10 |
+| `raw_pp`, all cases | 8–32 | 1 of 50 | 0 of 50 |
+
+- **Does `raw_pp` stall like ours? Paired stalls, yes; lone stalls, no.**
+  - With a port per peer, plain picoquic had one paired stall (1 of 10 repeats at 32 peers, 1,024 buckets).
+  - It had no lone stall in 50 repeats.
+- **Do 65,536 buckets remove the paired stalls? Yes, likely (strong).**
+  - Ours: 6 of 20 → 0 of 20 repeats at 32 peers. `raw_pp`: 1 of 10 → 0 of 10.
+  - A stall count's 5-run range includes 0 on both sides, so the range rule cannot call it moved. Fisher's exact test on ours gives p ≈ 0.02.
+  - So the pairs are two links hashed into one bucket. That is a property of fq_codel's hashing, and it hits plain picoquic too.
+- **Does no-ECN remove the lone stalls? No, proven.**
+  - Without ECN, lone stalls occurred in 6 of 20 repeats, against 3 of 20 for the same case with ECN.
+  - CoDel dropped 75–162 packets per run instead of marking them. Nothing else moved.
+- **Is any stall ours alone once the comparison is fair? Yes: the lone stalls.**
+  - Ours: 18 of 130 repeats across all our fq_codel cases, including 4 of 40 with 65,536 buckets.
+  - `raw_pp`: 0 of 50.
+  - With ECN, nothing is lost (lost 0, fq drops 0), so a lone stall is not loss recovery. Its cause is not isolated.
+- **Even without any stall, ours' worst link waits longer than `raw_pp`'s behind fq_codel.** Ranges apart, 65,536 buckets, Neoverse-N2:
+
+  | Peers | Measure | `one_f64k` | `raw_pp_f64k` |
+  |---|---|---|---|
+  | 32 | Worst p99, added | 19.3 ms | 9.3 ms |
+  | 32 | Steady p99, absolute | 47.7 ms | 44.8 ms |
+  | 16 | Worst p99, added | 36.7 ms | 14.9 ms |
+  | 16 | Steady p99, absolute | 64.9 ms | 50.0 ms |
+
+  - Ours' goodput is also lower in both Neoverse-N2 jobs: 356–368 against 373–398 Mbit/s.
+  - Ours is better on event p50 in most cells, and with paced progress on the bucket's p99 and max (59–61 against 64–67 ms).
+- **The active-bucket count cannot tell a shared bucket from an idle flow.** It read below the peer count in 4 of 5 `one_f64k` repeats at 32 peers, where sharing has a 0.8% chance. So it decides nothing here.
+
+#### (b) 8 peers
+
+**`one_paced` is no worse than plain picoquic and no worse than d3, on the FIFO and behind fq_codel+ECN, on both runners. Proven: no range is apart against it.**
+
+- **FIFO, better than plain picoquic:**
+  - worst p99 30.7 against 71.5 and 20.8 against 70.2 ms;
+  - absolute steady p99 58.9 against 101 and 48.9 against 99.9 ms;
+  - queue p50 2.2 against 38.5 and 2.4 against 36.4 ms.
+- **The fair layout alone (`one`) overfills even at 8 peers.**
+  - On the Xeon 6975P it is worse than d3: ev p50 43.0 against 1.79 ms, q p99 80.9 against 64.6.
+  - Paced progress removes it: `one_paced` against `one`, q p99 62.9 against 80.3 and 62.3 against 80.9 ms (moved on both).
+- **fq_codel+ECN:**
+  - `one_paced` is better than `raw_pp` on q p99 and q max in both jobs, and on ev p50 on the Neoverse-N2.
+  - It is better than d3 on q p99 and q max.
+  - Against plain picoquic in one bucket, its added ev p50 is worse on the Xeon 6975P (1.23 against −0.11 ms). The absolute steady p50 is the same (27.7 against 27.8 ms): plain picoquic's baseline is 1.6 ms higher.
+
+#### (c) Wi-Fi
+
+**On absolute one-way delays, ours is not worse than plain picoquic at the worst p99. Proven.**
+
+| Runner | d3 steady p99 | Plain picoquic steady p99 |
+|---|---|---|
+| Neoverse-N2 | 24.6 ms (23.0–25.1) | 26.8 ms (24.9–28.0), overlapping |
+| EPYC 9V74 | 24.2 ms (23.8–25.6) | 27.6 ms (25.8–28.1), ours better, moved |
+
+- Step 4's "worse" came from the metric. Plain picoquic's baseline p99 is 16.3 ms against our 8.1–8.2 (moved on both), so its added p99 is small.
+- At the median, ours is far better: steady p50 9.4–11.0 against 20.3–20.6 ms (moved on both).
+- **Paced progress is no worse than plain picoquic either:** steady p99 25.6 / 26.4 ms, overlapping with plain picoquic and with d3. The median is +1.0 / +2.2 ms against d3, not moved.
+- **Goodput:** every case of ours is 0.5% below plain picoquic (94.0–94.3 against 94.6 Mbit/s, moved on both). See (e).
+
+#### (d) Paced progress on the other single links, and its event p50 cost
+
+| Link | Paced against d3 |
+|---|---|
+| 1 Gbit/s LAN | Nothing moved |
+| 500 Mbit/s × 300 ms | Nothing moved |
+| Wi-Fi | Nothing moved |
+| 200 Mbit/s × 150 ms | ev p50 7.53 against 5.32 and 8.54 against 5.37 ms (ranges overlap). Bucket p99 76.2 against 59.6 ms on the EPYC 7763 (moved, worse) |
+
+**The cost is real where it moved:**
+- 50 Mbit/s, +0.15 / +0.21 ms ev p50 on both runners (wave 9);
+- the bucket p99 at 200 Mbit/s × 150 ms on one runner;
+- fq_codel at 16 and 32 peers, +0.15 / +0.27 ms ev p50 against `one`, in two of four jobs.
+
+It did not move at 8 peers, on the LAN, at 500 Mbit/s × 300 ms, or on Wi-Fi.
+
+**Cause: likely a coarser ACK clock.**
+- At 200 Mbit/s × 150 ms, paced progress halves the ACK frames the sender hears: one per 73.6 → 151 and 74.9 → 112 data packets. The bucket's p50 grows by 1.9 / 2.1 ms.
+- With progress per read, the receivers send more packets, and picoquic puts an ACK into some of them. Paced, the sender gets ACKs only on picoquic's own rule, so it sends in larger bursts.
+- At 50 Mbit/s the ACK count did not fall (one per 37.3 → 35.8 data packets), so the 0.15–0.21 ms there is not explained. Not isolated.
+
+#### (e) The 50 Mbit/s goodput gap
+
+**Real, not the measurement.**
+
+- **The link sits idle.**
+  - The same bytes cross the bucket: 142.0–142.1 MB ours, 141.8 MB plain picoquic.
+  - In the middle 80% of the bulk window, the bucket is empty in 11–13% of the 5 ms samples with ours, against 0.9–1.3% with plain picoquic.
+- **Our sender keeps less in flight.** It holds 1.09–1.10 BDP at the median, and less than 1 BDP in 4–10% of 10 ms samples. Plain picoquic holds 1.22–1.24 BDP and is never under 1. Both have the same bandwidth estimate (0.97–0.98 of the link) and pacing (0.96–0.97).
+- **The same gap, smaller, on every other shaped link:**
+
+  | Link | Ours | Plain picoquic | Gap | Moved |
+  |---|---|---|---|---|
+  | Wi-Fi | 94.0–94.3 | 94.6 | −0.5% | both runners |
+  | 200 Mbit/s × 150 ms | 185 | 186 | −0.5% | EPYC 7763 |
+  | 500 Mbit/s × 300 ms | 440–446 | 450–456 | −1% to −2% | for paced |
+
+  On the 1 Gbit/s LAN, ours is equal or better.
+- **Likely train mode.**
+  - In train mode, a link that has emptied its pacing bucket waits until up to 10 packet times have built up, then sends them together (`pacing.c:80–86`).
+  - R1 measured train mode at −3.8% to −4.5% goodput at 50 Mbit/s (`d3_notrain`), the size of this gap.
+  - Wave 11 flips it.
+
+**One more small gap, ours alone:** on the 1 Gbit/s LAN, ours adds about 0.2 ms one-way, idle and loaded. Baseline p50 0.47–0.49 against 0.29–0.30 ms, and steady p50 1.22 against 1.00 and 1.76 against 1.58 ms (moved on both runners). It is not flipped.
+
+### Wave 10 tables
+
+The columns are as in the wave 9 tables, plus:
+- the absolute one-way delays: median baseline and steady p50, and the largest baseline and steady p99 over the links;
+- the fq_codel figures: active buckets, CE marks, drops and lost packets.
+
+↑/↓ marks a range apart from the job's base case: d3, or `one` where d3 did not run.
+
+#### w10_fifo8, arm64 (Neoverse-N2; fast500_rtt50_s, 8 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 1.69 [1.55-1.99] | 20.4 [12.5-26.6] | 0,0,0,0,0 | 26.7 | 28.4 | 28.3 | 48.7 [40.7-54.8] | 406 | 23.0 | 36.2 | 286 | 4.1 | 31.0 | 1.34 | 2.11 | 65.7 | 72.8 | 57.4 | 1.02 | 0 |
+| one | 2.13 [1.96-31.2] | 23.6 [14.2-69.0] | 0,0,0,0,0 | 26.5 ↓ | 28.5 | 28.1 ↓ | 51.8 [42.4-97.1] | 409 | 20.5 | 38.6 | 5.3 ↓ | 2.75 ↓ | 31.8 | 2.49 ↑ | 2.28 | 80.3 ↑ | 85.8 ↑ | 58.2 | 1.04 | 0 |
+| one_paced | 1.92 [1.73-3.08] | 30.7 [12.2-33.9] | 0,0,0,0,0 | 26.4 ↓ | 28.3 | 28.1 ↓ | 58.9 [40.4-62.0] | 422 | 18.0 ↓ | 37.6 | 3.2 ↓ | 14.4 ↑ | 31.1 | 0.54 ↓ | 2.18 | 62.9 | 69.3 | 57.2 | 1 ↓ | 0 |
+| raw | 28.9 [0.96-60.2] | 71.5 [65.2-77.2] ↑ | 0,0,0,0,0 | 28.2 ↑ | 55.2 | 32.3 ↑ | 101 [97.3-109] ↑ | 364 | 16.1 ↓ | 15.2 ↓ | 4.1 ↓ | 16.4 ↑ | 34.4 ↑ | - | 38.5 ↑ | 73.1 | 79.0 | 97.0 ↑ | 1.02 | 0 |
+
+#### w10_fifo8, x64 (Intel(R) Xeon(R) 6975P-C; fast500_rtt50_s, 8 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 1.79 [1.52-2.08] | 12.6 [11.2-28.2] | 0,0,0,0,0 | 26.8 | 28.5 | 28.3 | 41.0 [39.5-56.5] | 402 | 25.1 | 28.5 | 194 | 4.03 | 31.0 | 1.33 | 2.23 | 64.6 | 70.0 | 57.6 | 1.01 | 0 |
+| one | 43.0 [2.28-59.5] ↑ | 73.6 [19.1-79.9] | 0,0,0,0,0 | 26.6 | 68.8 ↑ | 28.2 | 102 [47.3-108] | 400 | 22.8 ↓ | 33.1 ↑ | 5.1 ↓ | 2.78 | 31.9 ↑ | 2.39 ↑ | 34.1 ↑ | 80.9 ↑ | 88.9 ↑ | 88.6 ↑ | 1.04 ↑ | 0 |
+| one_paced | 2.25 [1.83-5.17] | 20.8 [12.4-27.1] | 0,0,0,0,0 | 26.5 ↓ | 28.6 | 28.1 ↓ | 48.9 [40.5-55.2] | 417 | 23.1 | 32.1 ↑ | 2.7 ↓ | 14.3 ↑ | 31.0 | 0.54 ↓ | 2.42 | 62.3 | 69.6 | 57.9 | 1 | 0 |
+| raw | 22.9 [-1.73-42.8] | 70.2 [48.3-72.1] ↑ | 0,0,0,0,0 | 28.1 ↑ | 44.9 | 32.6 ↑ | 99.9 [79.4-104] ↑ | 384 | 22.9 ↓ | 14.0 ↓ | 2.6 ↓ | 16.5 ↑ | 34.8 ↑ | - | 36.4 ↑ | 73.2 ↑ | 74.1 | 93.9 ↑ | 1.01 | 0 |
+
+#### w10_fqe8, arm64 (Neoverse-N2; fast500_rtt50_fqce_s, 8 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | fq buckets p50 | fq buckets max | CE marks | fq drops | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 0.86 [0.68-1.14] | 16.2 [10.2-197] | 0,0,0,1,1 | 26.7 | 27.6 | 28.3 | 44.4 [38.5-225] | 358 | 22.6 | 42.8 | 714 | 2.71 | 28.9 | 1.77 | 1.07 | 79.4 | 87.5 | 45.9 | 0.81 | 8 | 8 | 49.0 | 0 | 0 |
+| one | 1.29 [0.88-1.34] | 13.9 [13.1-21.1] | 0,0,0,0,0 | 26.5 ↓ | 27.7 | 28.1 ↓ | 41.9 [41.2-49.2] | 369 | 19.6 | 38.0 ↓ | 6.2 ↓ | 1.7 ↓ | 29.3 | 1.64 | 1.14 | 73.8 ↓ | 79.2 ↓ | 51.6 | 0.92 | 8 | 8 | 42.0 ↓ | 0 | 0 |
+| one_paced | 1.26 [0.94-1.36] | 14.4 [11.6-134] | 0,1,0,0,0 | 26.4 ↓ | 27.7 | 28.1 ↓ | 42.5 [39.7-162] | 366 | 16.5 ↓ | 34.3 ↓ | 3.1 ↓ | 13.2 ↑ | 28.5 | 0.53 ↓ | 1.16 | 59.1 ↓ | 62.4 ↓ | 47.4 | 0.8 | 8 | 8 | 33.0 | 0 | 0 |
+| raw | -0.07 [-1.02-1.57] | 14.8 [14.2-27.0] | 0,0,0,0,0 | 28.1 ↑ | 28.0 | 31.9 ↑ | 45.7 [43.6-58.9] | 312 | 15.6 ↓ | 12.8 ↓ | 5 ↓ | 15.6 ↑ | 33.1 ↑ | - | 2.63 ↑ | 67.8 ↓ | 72.1 ↓ | 60.2 ↑ | 0.96 ↑ | 1 ↓ | 1 ↓ | 39.0 | 0 | 0 |
+| raw_pp | 1.61 [1.46-1.85] ↑ | 13.5 [9.69-72.6] | 0,0,0,0,0 | 26.1 ↓ | 27.7 | 35.5 ↑ | 48.2 [44.4-107] | 371 ↑ | 20.2 | 30.8 ↓ | 24.4 ↓ | 15.4 ↑ | 32.8 ↑ | - | 1.35 | 65.3 ↓ | 67.1 ↓ | 53.5 ↑ | 0.88 | 8 | 8 | 45.0 | 0 | 0 |
+
+#### w10_fqe8, x64 (Intel(R) Xeon(R) 6975P-C; fast500_rtt50_fqce_s, 8 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | fq buckets p50 | fq buckets max | CE marks | fq drops | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 0.94 [0.73-1.3] | 14.9 [7.79-109] | 0,0,0,0,2 | 26.8 | 27.7 | 28.3 | 43.2 [36.0-137] | 372 | 22.6 | 32.8 | 463 | 3.06 | 29.4 | 2.06 | 1.21 | 79.0 | 88.4 | 47.0 | 0.8 | 8 | 8 | 48.0 | 0 | 0 |
+| one | 1.05 [1.02-1.23] | 15.5 [10.3-33.1] | 0,0,0,0,0 | 26.5 ↓ | 27.6 | 28.2 ↓ | 43.6 [38.5-61.3] | 358 | 21.7 | 31.9 | 7.4 ↓ | 1.56 ↓ | 28.8 | 1.52 ↓ | 1.14 | 74.1 ↓ | 81.4 ↓ | 47.6 | 0.81 | 8 | 8 | 41.0 | 0 | 0 |
+| one_paced | 1.23 [1.08-1.37] | 21.3 [12.3-31.4] | 0,0,0,0,0 | 26.5 ↓ | 27.7 | 28.1 ↓ | 49.4 [40.4-59.5] | 366 | 20.0 | 28.4 | 2.2 ↓ | 13.3 ↑ | 28.7 | 0.53 ↓ | 1.31 | 60.2 ↓ | 61.8 ↓ | 50.0 | 0.85 | 8 | 8 | 36.0 | 0 | 0 |
+| raw | -0.11 [-1.11-0.59] ↓ | 13.7 [0.24-74.5] | 0,0,0,0,0 | 28.1 ↑ | 27.8 | 32.3 ↑ | 45.3 [29.9-104] | 368 | 20.9 | 12.2 ↓ | 2.5 ↓ | 15.9 ↑ | 33.4 ↑ | - | 2.23 ↑ | 67.7 ↓ | 71.6 ↓ | 58.4 ↑ | 0.95 ↑ | 1 ↓ | 1 ↓ | 37.0 | 0 | 0 |
+| raw_pp | 1.64 [0.97-1.9] | 30.7 [22.4-58.6] | 0,0,0,0,0 | 26.1 ↓ | 27.8 | 35.6 ↑ | 65.9 [57.2-92.0] | 385 | 24.1 | 21.7 ↓ | 12.5 ↓ | 15.8 ↑ | 33.5 ↑ | - | 1.59 | 69.7 ↓ | 72.3 ↓ | 56.7 | 0.94 | 8 | 8 | 46.0 | 0 | 0 |
+
+#### w10_fqe32, arm64 (Neoverse-N2; fast500_rtt50_fqce_s, 32 peers; base one; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | fq buckets p50 | fq buckets max | CE marks | fq drops | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| one | 1.68 [1.57-1.79] | 21.1 [20.2-559] | 2,0,2,0,0 | 26.5 | 28.2 | 28.6 | 49.5 [48.6-587] | 358 | 39.8 | 45.2 | 4.6 | 1.34 | 8.32 | 1.22 | 1.11 | 71.7 | 77.5 | 46.8 | 0.89 | 31.0 | 32.0 | 221 | 0 | 0 |
+| one_paced | 1.6 [1.43-1.63] | 81.2 [39.6-224] | 2,0,0,0,1 | 26.5 | 28.1 | 28.4 | 110 [67.8-252] | 368 | 38.1 | 43.3 | 3.1 | 3.83 ↑ | 8.31 | 0.55 ↓ | 1.38 | 60.6 | 62.4 | 51.6 | 0.93 | 32.0 | 32.0 | 162 | 0 | 0 |
+| one_paced_noecn | 1.54 [1.4-1.55] ↓ | 59.6 [58.2-131] | 0,0,1,0,1 | 26.5 | 28.1 | 28.5 | 88.1 [86.7-159] | 369 | 39.3 | 43.5 | 2.6 | 3.83 ↑ | 8.24 | 0.55 ↓ | 1.28 | 59.7 | 61.2 ↓ | 49.6 | 0.88 | 31.0 | 32.0 | 0 ↓ | 162 ↑ | 161 ↑ |
+| one_f64k | 1.73 [1.57-1.84] | 19.3 [18.6-43.3] | 0,0,0,0,0 | 26.6 | 28.4 | 28.5 | 47.7 [46.8-71.9] | 368 | 42.6 | 46.1 ↑ | 5.1 | 1.36 | 8.44 | 1.26 | 1.31 | 72.3 | 78.0 | 47.7 | 0.88 | 31.0 | 32.0 | 217 | 0 | 0 |
+| one_paced_f64k | 1.62 [1.54-1.76] | 68.8 [39.7-140] | 0,0,0,0,1 | 26.5 | 28.1 | 28.4 | 97.2 [68.2-169] | 366 | 37.8 | 43.3 | 2.5 | 3.84 ↑ | 8.33 | 0.55 ↓ | 1.38 | 60.8 | 62.3 | 52.4 | 0.95 | 32.0 | 32.0 | 163 | 0 | 0 |
+| raw | 9.71 [5.29-11.8] ↑ | 19.9 [17.9-23.9] | 0,0,0,0,0 | 27.9 ↑ | 37.1 ↑ | 32.1 ↑ | 52.0 [47.7-54.2] | 398 ↑ | 25.3 ↓ | 19.9 ↓ | 10.8 ↑ | 4.53 ↑ | 9.79 ↑ | - | 16.2 ↑ | 73.7 | 75.7 | 73.9 ↑ | 0.98 ↑ | 1 ↓ | 1 ↓ | 151 | 0 | 0 |
+| raw_pp | 1.96 [1.78-2] | 8.3 [7.24-8.87] ↓ | 0,0,0,0,0 | 26.2 ↓ | 28.2 | 35.9 ↑ | 43.8 [42.7-44.4] ↓ | 394 ↑ | 25.4 ↓ | 46.5 | 243 ↑ | 4.44 ↑ | 9.52 ↑ | - | 1.64 ↑ | 64.4 | 66.9 | 56.7 ↑ | 0.92 | 32.0 ↑ | 33.0 | 160 | 0 | 0 |
+| raw_pp_f64k | 1.91 [1.71-1.93] | 9.34 [8.16-10.5] ↓ | 0,0,0,0,0 | 26.3 ↓ | 28.2 | 36.0 ↑ | 44.8 [44.0-45.8] ↓ | 398 ↑ | 27.2 ↓ | 47.1 ↑ | 242 ↑ | 4.49 ↑ | 9.65 ↑ | - | 1.68 ↑ | 64.6 | 66.5 | 57.6 ↑ | 0.94 | 32.0 ↑ | 32.0 | 160 | 0 | 0 |
+
+#### w10_fqe32, x64 (Intel(R) Xeon(R) 6973P-C; fast500_rtt50_fqce_s, 32 peers; base one; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | fq buckets p50 | fq buckets max | CE marks | fq drops | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| one | 1.5 [1.38-1.53] | 98.5 [14.7-365] | 0,2,2,0,0 | 26.4 | 27.9 | 28.2 | 127 [42.9-394] | 363 | 24.9 | 42.4 | 4.7 | 1.29 | 8.47 | 1.19 | 1.26 | 86.2 | 94.4 | 47.5 | 0.8 | 31.0 | 32.0 | 215 | 0 | 0 |
+| one_paced | 1.77 [1.72-1.88] ↑ | 33.3 [20.2-211] | 0,0,2,0,2 | 26.4 | 28.1 ↑ | 28.2 | 61.4 [48.4-239] | 376 | 21.3 | 41.3 | 1.7 | 3.84 ↑ | 8.39 | 0.54 ↓ | 1.62 | 59.0 ↓ | 60.5 ↓ | 54.2 ↑ | 0.94 ↑ | 32.0 | 32.0 | 156 ↓ | 0 | 0 |
+| one_paced_noecn | 1.69 [1.66-1.73] ↑ | 40.7 [28.8-146] | 2,0,0,0,0 | 26.4 | 28.1 ↑ | 28.3 | 68.9 [57.0-174] | 372 | 21.5 ↓ | 40.8 | 2.1 | 3.82 ↑ | 8.31 | 0.55 ↓ | 1.38 | 58.6 ↓ | 60.9 ↓ | 51.9 | 0.9 | 32.0 | 32.0 | 0 ↓ | 159 ↑ | 159 ↑ |
+| one_f64k | 1.49 [1.47-1.66] | 37.5 [12.5-178] | 0,0,0,1,0 | 26.4 | 27.9 | 28.2 | 65.7 [40.6-206] | 365 | 24.3 | 43.3 | 4.6 | 1.28 | 8.38 | 1.2 | 1.16 | 83.6 | 97.1 | 46.6 | 0.8 | 32.0 | 32.0 | 238 | 0 | 0 |
+| one_paced_f64k | 1.82 [1.67-1.92] ↑ | 54.4 [16.5-144] | 1,0,0,0,0 | 26.3 ↓ | 28.1 ↑ | 28.2 | 82.5 [44.5-172] | 385 | 22.3 | 42.3 | 1.8 | 3.87 ↑ | 8.45 | 0.54 ↓ | 1.5 | 58.7 ↓ | 61.0 ↓ | 53.4 | 0.93 | 32.0 | 33.0 | 159 ↓ | 0 | 0 |
+| raw | 7.77 [-0.17-8.55] | 19.7 [15.8-21.1] | 0,0,0,0,0 | 28.1 ↑ | 35.7 | 32.5 ↑ | 52.2 [48.2-53.0] | 393 | 17.2 ↓ | 13.9 ↓ | 7.1 | 4.46 ↑ | 9.68 ↑ | - | 13.2 ↑ | 73.9 ↓ | 76.5 ↓ | 70.7 ↑ | 0.98 ↑ | 1 ↓ | 1 ↓ | 137 ↓ | 0 | 0 |
+| raw_pp | 1.83 [1.79-1.98] ↑ | 9.47 [8.2-200] | 2,0,0,0,0 | 26.3 ↓ | 28.1 ↑ | 35.8 ↑ | 45.0 [43.5-235] | 384 | 18.1 ↓ | 30.6 ↓ | 95.1 | 4.4 ↑ | 9.47 ↑ | - | 1.52 | 64.7 ↓ | 66.1 ↓ | 55.8 ↑ | 0.9 | 32.0 | 32.0 | 161 ↓ | 0 | 0 |
+| raw_pp_f64k | 1.82 [1.64-1.94] ↑ | 9.81 [8.73-14.3] ↓ | 0,0,0,0,0 | 26.3 ↓ | 28.1 | 36.0 ↑ | 45.4 [44.1-49.6] | 389 | 18.2 ↓ | 30.6 ↓ | 113 | 4.41 ↑ | 9.51 ↑ | - | 1.54 | 65.1 ↓ | 67.3 ↓ | 56.7 | 0.92 | 32.0 | 32.0 | 162 ↓ | 0 | 0 |
+
+#### w10_fqe16, arm64 (Neoverse-N2; fast500_rtt50_fqce_s, 16 peers; base one; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | fq buckets p50 | fq buckets max | CE marks | fq drops | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| one | 1.24 [1.1-1.3] | 70.0 [28.0-85.0] | 0,0,0,0,0 | 26.4 | 27.7 | 28.2 | 98.3 [56.2-113] | 360 | 28.4 | 42.2 | 4.7 | 1.8 | 15.4 | 1.68 | 0.99 | 90.6 | 96.2 | 48.8 | 0.91 | 16.0 | 16.0 | 115 | 0 | 0 |
+| one_paced | 1.39 [1.31-1.46] ↑ | 53.1 [36.5-197] | 0,0,1,0,1 | 26.3 | 27.7 | 28.2 | 81.3 [64.8-225] | 362 | 25.3 | 40.3 ↓ | 2.4 | 6.93 ↑ | 15.0 | 0.54 ↓ | 1.26 | 60.9 ↓ | 63.1 ↓ | 49.7 | 0.88 | 16.0 | 16.0 | 76.0 | 0 | 0 |
+| one_paced_noecn | 1.29 [1.23-1.53] | 121 [15.0-234] | 0,0,1,1,1 | 26.4 | 27.7 | 28.2 | 149 [43.1-262] | 357 | 26.2 ↓ | 39.4 ↓ | 1.8 ↓ | 6.89 ↑ | 14.9 | 0.54 ↓ | 1.11 | 59.0 ↓ | 60.4 ↓ | 46.4 | 0.82 | 16.0 | 16.0 | 0 ↓ | 75.0 ↑ | 74.0 ↑ |
+| one_f64k | 1.2 [1.09-1.33] | 36.7 [24.4-82.9] | 0,0,0,0,0 | 26.4 | 27.7 | 28.2 | 64.9 [52.6-111] | 358 | 28.2 | 42.1 | 5.4 | 1.85 | 15.3 | 1.72 | 0.97 | 89.8 | 96.9 | 44.7 | 0.79 | 16.0 | 16.0 | 114 | 0 | 0 |
+| one_paced_f64k | 1.44 [1.34-1.53] ↑ | 29.1 [13.1-76.0] | 0,0,0,0,0 | 26.3 ↓ | 27.7 | 28.2 | 57.2 [41.1-104] | 356 | 25.8 | 38.9 ↓ | 2.3 ↓ | 6.93 ↑ | 15.0 ↓ | 0.54 ↓ | 1.14 ↑ | 59.5 ↓ | 61.2 ↓ | 49.2 | 0.88 | 16.0 | 16.0 | 78.0 ↓ | 0 | 0 |
+| raw | 0.09 [-0.5-2.29] | 16.7 [15.0-108] | 0,0,0,12,0 | 28.2 ↑ | 28.2 ↑ | 32.9 ↑ | 46.5 [45.5-141] | 381 | 20.8 ↓ | 14.8 ↓ | 7.1 | 8.25 ↑ | 17.6 ↑ | - | 4.93 ↑ | 71.7 ↓ | 75.2 | 62.8 ↑ | 0.96 ↑ | 1 ↓ | 1 ↓ | 68.0 | 0 | 0 |
+| raw_pp | 1.83 [1.74-1.93] ↑ | 10.1 [8.93-23.2] ↓ | 0,0,0,0,0 | 26.1 ↓ | 27.9 ↑ | 35.6 ↑ | 44.8 [44.1-57.7] | 383 ↑ | 22.3 | 39.4 ↓ | 94.4 ↑ | 8.18 ↑ | 17.4 ↑ | - | 1.52 ↑ | 65.4 ↓ | 66.8 ↓ | 55.4 ↑ | 0.9 | 16.0 | 16.0 | 80.0 ↓ | 0 | 0 |
+| raw_pp_f64k | 1.84 [1.55-1.86] ↑ | 14.9 [7.71-17.0] ↓ | 0,0,0,0,0 | 26.1 ↓ | 27.9 ↑ | 35.5 ↑ | 50.0 [42.6-52.4] ↓ | 373 ↑ | 23.4 | 38.7 ↓ | 91.1 ↑ | 8.24 ↑ | 17.6 ↑ | - | 1.47 ↑ | 65.7 ↓ | 67.9 ↓ | 55.8 ↑ | 0.92 | 16.0 | 16.0 | 84.0 ↓ | 0 | 0 |
+
+#### w10_fqe16, x64 (AMD EPYC 9V45 96-Core Processor; fast500_rtt50_fqce_s, 16 peers; base one; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | fq buckets p50 | fq buckets max | CE marks | fq drops | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| one | 1.23 [1.18-1.41] | 34.7 [17.2-141] | 0,1,1,0,0 | 26.4 | 27.6 | 28.1 | 62.8 [45.3-169] | 357 | 20.4 | 39.7 | 4.8 | 1.87 | 15.2 | 1.77 | 1.02 | 87.8 | 98.2 | 45.8 | 0.78 | 16.0 | 16.0 | 116 | 0 | 0 |
+| one_paced | 1.36 [1.24-1.75] | 47.9 [24.6-84.5] | 0,0,0,0,0 | 26.4 | 27.8 | 28.1 | 76.0 [52.7-113] | 338 | 17.3 ↓ | 34.5 ↓ | 2.4 ↓ | 6.73 ↑ | 14.8 | 0.54 ↓ | 1.33 | 59.7 ↓ | 62.7 ↓ | 47.9 | 0.84 | 15.0 | 15.0 | 79.0 | 0 | 0 |
+| one_paced_noecn | 1.34 [1.27-1.44] | 67.3 [29.4-264] | 0,0,0,0,1 | 26.3 ↓ | 27.6 | 28.1 ↓ | 95.4 [57.3-292] | 330 | 20.5 | 34.1 ↓ | 1.9 ↓ | 6.68 ↑ | 14.4 ↓ | 0.54 ↓ | 1.16 | 63.7 ↓ | 67.9 ↓ | 44.9 | 0.78 | 15.0 | 16.0 | 0 ↓ | 76.0 ↑ | 76.0 ↑ |
+| one_f64k | 1.27 [1.02-1.4] | 17.8 [13.0-56.5] | 0,0,0,0,0 | 26.4 | 27.6 | 28.1 | 45.8 [41.1-84.6] | 361 | 20.7 | 39.4 | 6.7 | 1.71 | 15.3 | 1.62 | 1.11 | 90.7 | 100 | 46.1 | 0.8 | 16.0 | 16.0 | 113 | 0 | 0 |
+| one_paced_f64k | 1.38 [1.25-1.44] | 37.0 [14.8-125] | 0,0,0,0,1 | 26.2 ↓ | 27.6 | 28.1 | 65.1 [42.9-153] | 352 | 18.0 | 36.7 ↓ | 2.9 | 6.79 ↑ | 14.8 | 0.54 ↓ | 1.09 | 58.8 ↓ | 60.9 ↓ | 47.0 | 0.82 | 16.0 | 16.0 | 80.0 ↓ | 0 | 0 |
+| raw | 2.69 [-0.8-11.4] | 26.3 [6.61-40.5] | 0,0,0,0,0 | 28.3 ↑ | 30.6 | 32.5 ↑ | 59.4 [36.3-69.8] | 376 | 17.2 ↓ | 13.2 ↓ | 4.9 | 8.46 ↑ | 18.1 ↑ | - | 7.37 ↑ | 70.2 ↓ | 72.6 ↓ | 65.0 ↑ | 0.97 ↑ | 1 ↓ | 1 ↓ | 90.0 | 0 | 0 |
+| raw_pp | 1.61 [1.28-1.77] | 20.3 [6.33-82.9] | 0,0,0,0,0 | 26.1 | 27.8 | 35.5 ↑ | 55.6 [42.1-118] | 374 | 16.6 | 21.5 ↓ | 29.8 ↑ | 8.1 ↑ | 17.4 ↑ | - | 1.47 | 67.2 ↓ | 69.7 ↓ | 54.8 ↑ | 0.91 | 16.0 | 16.0 | 101 | 0 | 0 |
+| raw_pp_f64k | 1.6 [1.47-1.73] ↑ | 10.6 [6.46-26.6] | 0,0,0,0,0 | 26.1 ↓ | 27.7 | 35.3 ↑ | 45.9 [41.8-62.0] | 379 | 17.5 ↓ | 21.9 ↓ | 39.9 ↑ | 7.92 ↑ | 16.9 ↑ | - | 1.33 | 66.3 ↓ | 68.2 ↓ | 52.9 | 0.87 | 16.0 | 16.0 | 135 | 0 | 0 |
+
+#### w10_wifi, arm64 (Neoverse-N2; wifi100_rtt10_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 4.54 [1.91-5.43] | 16.4 [14.8-16.9] | 0,0,0,0,0 | 6.54 | 11.0 | 8.19 | 24.6 [23.0-25.1] | 94.1 | 6.3 | 6.7 | 3.3 | 2.35 | 22.8 | 1.14 | 3.88 | 18.6 | 22.9 | 17.3 | 1.03 | 0 |
+| paced | 3.7 [2.08-4.43] | 17.4 [16.5-19.1] | 0,0,0,0,0 | 6.51 | 10.1 | 8.16 | 25.6 [24.7-27.2] | 94.1 | 5.8 | 5.4 ↓ | 2.4 ↓ | 13.7 ↑ | 22.2 | 0.41 ↓ | 3.63 | 20.0 | 22.5 | 16.8 | 1.03 | 0 |
+| sockloop | 4.25 [2.84-5.96] | 16.6 [16.4-18.4] | 0,0,0,0,0 | 6.45 | 10.6 | 8.13 | 24.8 [24.5-26.5] | 94.0 | 6.4 | 7.1 | 3.4 | 2.35 | 24.0 | 1.14 | 4 | 18.6 | 23.1 | 17.4 | 1.03 | 0 |
+| paced_sockloop | 3.93 [2.73-4.55] | 18.1 [16.2-18.4] | 0,0,0,0,0 | 6.52 | 10.4 | 8.19 | 26.2 [24.4-26.6] | 94.3 | 5.9 | 5.6 ↓ | 2.5 | 14.1 ↑ | 23.1 | 0.41 ↓ | 3.88 | 20.4 | 24.1 | 17.0 | 1.03 | 0 |
+| raw | 13.0 [11.0-13.5] ↑ | 10.5 [8.63-11.7] ↓ | 0,0,0,0,0 | 7.57 ↑ | 20.6 ↑ | 16.3 ↑ | 26.8 [24.9-28.0] | 94.6 ↑ | 6.7 | 4.9 ↓ | 1.3 ↓ | 17.1 ↑ | 22.6 | - | 14.9 ↑ | 21.5 ↑ | 24.8 | 27.6 ↑ | 1.01 ↓ | 0 |
+
+#### w10_wifi, x64 (AMD EPYC 9V74 80-Core Processor; wifi100_rtt10_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 2.94 [2.29-4.94] | 16.1 [15.7-17.5] | 0,0,0,0,0 | 6.44 | 9.38 | 8.11 | 24.2 [23.8-25.6] | 94.0 | 5 | 8.9 | 3.8 | 2.44 | 23.0 | 1.12 | 3.27 | 18.5 | 21.7 | 16.8 | 1.03 | 0 |
+| paced | 3.17 [2.02-4.78] | 18.3 [16.8-19.3] | 0,0,0,0,0 | 6.44 | 9.61 | 8.15 | 26.4 [24.9-27.5] | 94.1 | 4.7 ↓ | 9 | 3 ↓ | 14.0 ↑ | 23.1 | 0.42 ↓ | 3.51 | 20.4 | 23.6 | 16.8 | 1.03 | 0 |
+| sockloop | 2.62 [2.21-5.73] | 15.5 [14.5-17.8] | 0,0,0,0,0 | 6.42 | 9.02 | 8.13 | 23.5 [22.7-25.9] | 94.1 | 5 | 9 | 4 | 2.49 | 22.7 | 1.14 | 3.03 | 17.8 | 20.5 | 16.6 | 1.02 | 0 |
+| paced_sockloop | 3.48 [2.26-6.18] | 18.3 [17.1-19.2] | 0,0,0,0,0 | 6.41 | 9.88 | 8.13 | 26.5 [25.2-27.4] | 94.1 | 4.8 | 8.6 | 3.1 ↓ | 13.9 ↑ | 23.1 | 0.41 ↓ | 3.15 | 20.5 | 23.5 ↑ | 16.6 | 1.03 | 0 |
+| raw | 12.9 [11.8-15.5] ↑ | 11.3 [9.42-11.8] ↓ | 0,0,0,0,0 | 7.55 ↑ | 20.3 ↑ | 16.3 ↑ | 27.6 [25.8-28.1] ↑ | 94.6 ↑ | 5.7 ↑ | 4.1 ↓ | 1.4 ↓ | 17.1 ↑ | 22.5 | - | 14.6 ↑ | 21.7 ↑ | 25.2 ↑ | 27.5 ↑ | 1.01 ↓ | 0 |
+
+#### w10_lan1g, arm64 (Neoverse-N2; lan1g_rtt0.5_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 0.75 [0.73-0.85] | 1.03 [0.9-1.18] | 0,0,0,0,0 | 0.47 | 1.22 | 0.6 | 1.63 [1.49-1.78] | 930 | 35.2 | 37.6 | 22.7 | 11.4 | 31.7 | 0.69 | 0.74 | 1.19 | 2.39 | 1.58 | 0.98 | 0 |
+| paced | 0.73 [0.72-0.75] | 1.05 [0.92-1.2] | 0,0,0,0,0 | 0.47 | 1.2 | 0.6 | 1.65 [1.53-1.79] | 930 | 34.5 | 36.5 | 24.4 ↑ | 15.3 ↑ | 31.5 ↓ | 0.53 ↓ | 0.72 | 1.27 | 2.25 | 1.58 | 0.98 | 0 |
+| raw | 0.69 [0.65-0.75] | 1.1 [0.89-1.15] | 0,0,0,0,0 | 0.29 ↓ | 1 ↓ | 0.34 ↓ | 1.42 [1.27-1.49] | 931 | 38.0 | 30.1 ↓ | 15.3 ↓ | 30.0 ↑ | 31.9 ↑ | - | 0.69 | 1.52 | 2.53 | 1.31 ↓ | 0.98 ↓ | 0 |
+
+#### w10_lan1g, x64 (AMD EPYC 7763 64-Core Processor; lan1g_rtt0.5_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 1.3 [1.21-1.38] | 1.84 [1.64-2.01] | 0,0,0,0,0 | 0.49 | 1.76 | 0.59 | 2.43 [2.25-2.59] | 936 | 50.8 | 40.9 | 37.1 | 13.2 | 32.5 | 0.66 | 0.78 | 1.82 | 2.19 | 1.57 | 1.06 | 0 |
+| paced | 1.25 [1-1.33] | 1.83 [1.75-2.3] | 0,0,0,0,0 | 0.49 | 1.75 | 0.59 | 2.43 [2.33-2.89] | 936 | 50.6 | 40.4 | 30.2 | 17.2 ↑ | 32.4 | 0.5 ↓ | 0.76 | 1.78 | 2.19 | 1.62 | 1.05 | 0 |
+| raw | 1.28 [1.21-1.32] | 2.38 [2.18-2.45] ↑ | 0,0,0,0,0 | 0.3 ↓ | 1.58 ↓ | 0.32 ↓ | 2.7 [2.5-2.78] | 930 ↓ | 47.4 ↓ | 34.4 ↓ | 18.7 ↓ | 30.2 ↑ | 32.1 ↓ | - | 1 ↑ | 2.11 ↑ | 2.69 ↑ | 1.8 ↑ | 1.02 ↓ | 36.0 |
+
+#### w10_f200, arm64 (Neoverse-N2; fast200_rtt150_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 5.32 [5.07-8.36] | 37.8 [36.8-61.7] | 0,0,0,0,0 | 77.5 | 82.7 | 82.3 | 120 [119-144] | 185 | 9.5 | 10.7 | 2.8 | 21.5 | 73.6 | 5.2 | 5.27 | 56.0 | 239 | 158 | 0.98 | 824 |
+| paced | 7.53 [5.98-10.1] | 49.6 [41.9-53.4] | 0,0,0,0,0 | 77.5 | 85.0 | 82.3 | 132 [124-136] | 186 | 9.1 | 10.1 | 2.3 | 75.3 ↑ | 151 | 0.5 ↓ | 7.15 | 67.1 | 239 | 163 | 0.98 | 747 |
+| raw | 11.8 [10.5-15.6] ↑ | 62.3 [50.7-105] | 0,0,1,0,0 | 78.0 ↑ | 89.7 ↑ | 90.0 ↑ | 152 [141-195] | 186 | 9.8 | 7.4 ↓ | 1.7 | 65.8 ↑ | 118 | - | 11.4 ↑ | 88.3 | 240 | 167 ↑ | 0.99 ↑ | 1060 |
+
+#### w10_f200, x64 (AMD EPYC 7763 64-Core Processor; fast200_rtt150_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 5.37 [5.12-10.3] | 38.5 [36.5-55.9] | 0,0,0,0,0 | 77.4 | 82.7 | 82.0 | 120 [119-138] | 185 | 10.9 | 11.1 | 4.8 | 21.6 | 74.9 | 4.86 | 5.45 | 59.6 | 240 | 158 | 0.98 | 822 |
+| paced | 8.54 [8.04-10.9] | 55.0 [51.8-63.1] | 0,0,0,0,0 | 77.6 | 86.2 | 82.2 | 137 [134-145] | 185 | 10.6 | 10.5 ↓ | 4.3 | 65.1 ↑ | 112 | 0.43 ↓ | 7.51 | 76.2 ↑ | 240 | 163 | 0.98 | 763 |
+| raw | 13.8 [10.4-16.9] ↑ | 59.3 [53.9-60.8] | 0,0,0,0,0 | 78.0 ↑ | 91.8 ↑ | 90.0 ↑ | 149 [144-151] ↑ | 186 ↑ | 13.8 ↑ | 9.9 ↓ | 2.6 | 56.1 ↑ | 95.5 | - | 13.2 ↑ | 78.0 ↑ | 239 | 168 ↑ | 0.99 | 1000 |
+
+#### w10_n500, arm64 (Neoverse-N2; net500_rtt300_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 3.87 [3.69-3.98] | 67.4 [66.7-68.6] | 0,0,0,0,0 | 153 | 156 | 157 | 225 [224-226] | 443 | 19.8 | 22.9 | 5.7 | 52.4 | 90.2 | 4.85 | 4.05 | 174 | 240 | 297 | 0.97 | 10660 |
+| paced | 3.93 [3.91-4.13] | 67.3 [66.3-67.9] | 0,0,0,0,0 | 152 | 156 | 157 | 225 [224-225] | 440 | 20.6 | 22.4 | 5.5 | 63.6 ↑ | 75.6 ↓ | 0.18 ↓ | 4 | 167 | 240 | 297 | 0.97 | 10777 |
+| raw | 3.52 [3.18-3.68] ↓ | 63.8 [62.9-65.0] ↓ | 0,0,0,0,0 | 153 ↑ | 156 | 164 ↑ | 228 [227-229] ↑ | 450 | 20.1 | 16.9 ↓ | 3.4 ↓ | 72.2 ↑ | 89.1 | - | 4.27 ↑ | 180 | 240 | 302 ↑ | 0.97 ↑ | 4024 |
+
+#### w10_n500, x64 (Intel(R) Xeon(R) 6975P-C; net500_rtt300_s, 1 peers; base d3; failed runs 0)
+
+| case | ev p50 | worst p99 | stalled | base p50 | steady p50 | base p99 max | steady p99 max | goodput | tx busy% | rx busy% | rx runq ms/s | data/rx pkt | data/ACK heard | ctl/rx pkt | q p50 | q p99 | q max | flight sum | bw sum x | lost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d3 | 3.9 [3.69-4.14] | 67.5 [66.9-68.0] | 0,0,0,0,0 | 152 | 156 | 157 | 225 [224-225] | 442 | 22.2 | 17.0 | 2.7 | 53.5 | 94.4 | 5.44 | 3.92 | 164 | 240 | 297 | 0.97 | 10654 |
+| paced | 3.93 [3.66-4] | 67.2 [66.6-67.6] | 0,0,0,0,0 | 152 | 156 | 157 | 224 [224-225] | 446 | 22.5 | 16.7 | 2.7 | 65.0 ↑ | 71.9 ↓ | 0.18 ↓ | 4 | 163 | 240 | 297 | 0.97 | 10140 |
+| raw | 3.44 [3.13-3.61] ↓ | 63.7 [62.9-64.0] ↓ | 0,0,0,0,0 | 153 ↑ | 156 | 164 ↑ | 228 [227-229] ↑ | 456 | 26.0 ↑ | 14.9 ↓ | 1.8 ↓ | 72.6 ↑ | 89.6 | - | 4.36 ↑ | 183 | 240 | 303 ↑ | 0.97 ↑ | 4448 |
+
+### The candidate, after wave 10
+
+**Paced progress**: the receiver writes progress at most once per min(rtt/4, 10 ms).
+- Source: picoquic's own ACK delay rule (`frames.c:3065–3082`).
+- On this branch: `receive.cpp` `send_control` and `progress_due_us`, with a loop timer in `loop.cpp`.
+- The bench pairs it with the fair receiver layout (`one_paced`). The layout is a bench change, not a stack change.
+
+**Where it now meets the bar** (no worse than plain picoquic and no worse than d3):
+- the FIFO at 8, 16 and 32 peers;
+- fq_codel+ECN at 8 peers;
+- Wi-Fi on absolute delays;
+- the 1 Gbit/s LAN and 500 Mbit/s × 300 ms against d3.
+
+**Where it does not, yet.**
+
+Against plain picoquic, measured fairly:
+1. **fq_codel+ECN at 16 and 32 peers.**
+   - Ours' worst link waits longer than `raw_pp`'s, even with 65,536 buckets and no stall.
+   - Ours has lone stalls (18 of 130 repeats; `raw_pp` 0 of 50).
+   - Goodput is lower on the Neoverse-N2 (356–368 against 373–398 Mbit/s).
+2. **Goodput on every shaped single link:** −0.5% to −5%. Today's stack has it too, so it is not caused by paced progress.
+3. **The 1 Gbit/s LAN:** about +0.2 ms one-way, idle and loaded. Today's stack has it too.
+
+Against d3:
+
+4. **Event p50 +0.15 to +0.27 ms** where the queue was near empty: 50 Mbit/s, and two of four fq_codel jobs.
+5. **Bucket p99 +17 ms** at 200 Mbit/s × 150 ms on one runner.
+
+**The next flip: packet trains off, with paced progress** (wave 11, run 49981541419, commit `ba9033e`). The data points to train mode for gaps 1, 2 and 5:
+- **How it works:** a link in train mode waits up to 10 packet times and sends them together (`pacing.c:80–86`).
+  - At 32 peers behind fq_codel, a link's share is about 15 Mbit/s, so that wait and burst are about 8 ms on the link's own events.
+  - On a shaped link it leaves the gaps measured in (e).
+- **Already measured:** R1 put train mode at −3.8% to −4.5% goodput at 50 Mbit/s.
+- **Not yet measured:** R1 and R7 tested trains off with progress per read and on the unsplit bench. Paced progress and the split bench have not been tried with trains off.
+
+**Wave 11 groups:**
+
+| Groups | Cases |
+|---|---|
+| fq_codel+ECN at 16 and 32 peers, 65,536 buckets | `one_paced`, `one_paced_notrain`, `raw_pp` |
+| FIFO at 8 and 32 peers | d3, `one_paced`, `one_paced_notrain`, plain picoquic |
+| 50 Mbit/s, Wi-Fi, 200 Mbit/s × 150 ms, 500 Mbit/s × 300 ms, the 1 Gbit/s LAN | d3, `paced`, `paced_notrain`, plain picoquic |
+
+Gap 3 is not in this flip. Gap 4 may be the ACK clock and is not isolated.
 
 ### What this changes in earlier sections
 
-- **Earlier many-peer FIFO results ran on the unsplit bench, with a receiver thread per peer.** That covers R3, R4 and R7. Step 4 shows the unsplit bench raises our 32-peer queue (moved on both runners) and leaves plain picoquic's unchanged. So these gains are likely partly the bench's (none re-measured on the split bench):
+- **Earlier many-peer FIFO results ran on the unsplit bench, with a receiver thread per peer** (R3, R4 and R7). Step 4 shows the unsplit bench raises our 32-peer queue (moved on both runners) and leaves plain picoquic's unchanged. So these are likely partly the bench's (none re-measured on the split bench):
   - the in-flight cap's gain at 32 peers (answer item 1);
   - turning train mode or GSO off with 32 peers (items 7 and 10).
-- **Behind fq_codel, waves 8–9 compared ours with plain picoquic in a single bucket.** See "The fq_codel stalls".
-- **Per-read progress is a code behaviour, not a setting.** So the inventory counts stay as they are: 165 rows, eleven distinct limiting settings. By the flip rule it limits with many peers: paced progress moved the summed bandwidth estimate and the bucket's p99 down in every many-peer job. Counted as a behaviour, it would be the twelfth limit, and a trade-off like train mode (see its cost above).
+- **Behind fq_codel, waves 8–9 compared ours with plain picoquic in a single bucket.** Wave 10 adds the fair comparison (`raw_pp`).
+- **"Added" event delays favour plain picoquic wherever its baseline is higher.** That is Wi-Fi, 500 Mbit/s × 300 ms and every many-peer row. Step 4's Wi-Fi and 500 Mbit/s × 300 ms "worse" results do not hold on absolute delays:
+  - 500 Mbit/s × 300 ms: steady p50 156 against 156 ms, steady p99 225 against 228 ms, ours better.
+- **Per-read progress is a code behaviour, not a setting.** So the inventory counts stay as they are: 165 rows, eleven distinct limiting settings. By the flip rule it limits with many peers: paced progress moved the summed bandwidth estimate and the bucket's p99 down in every many-peer job. Counted as a behaviour, it would be the twelfth limit, and a trade-off (see its cost above).
 
 ### Not measured in round 8, and why
 
 - **picoquic's per-ACK rate samples and extra_acked:** not logged. The chain from bunched ACKs to the estimate is inferred, so it is "likely".
-- **A real receiver:** an iPad runs one stack on its own CPU. The bench's `one` layout runs 16–32 stacks on one thread over two cores (39–45% busy), so its receivers are still slower than real ones.
-- **Not isolated:** the cause of paced progress's event p50 cost, and of the 50 Mbit/s goodput gap.
-- **Pending in wave 10 (run 49867019933):** paced progress at 8 peers, on Wi-Fi, a 1 Gbit/s LAN, 200 Mbit/s × 150 ms and 500 Mbit/s × 300 ms, and the stall flips.
+- **A real receiver:** an iPad runs one stack on its own CPU. The bench's `one` layout runs 8–32 stacks on one thread over two cores (34–45% busy), so its receivers are still slower than real ones.
+- **Not isolated:**
+  - the cause of the lone fq_codel stalls;
+  - paced progress's event p50 cost at 50 Mbit/s;
+  - the LAN's +0.2 ms.
+- **Pending in wave 11 (run 49981541419):** whether train mode makes the fq_codel tail and the shaped-link goodput gap, and what turning it off costs with paced progress.
 
 ## Full impact of proposed changes
 
@@ -1864,21 +2219,27 @@ Cost:
 
 ## Proposed default changes (for the user to decide; none applied to `pi/N1`)
 
-One change per item. Gains and costs are medians, x64 / arm64, from the runs named.
+Gains and costs are medians, x64 / arm64, from the runs named. Since R7 the table has changed:
+- **Removed:**
+  - the in-flight cap (removed from the stack in D3, a user decision);
+  - `Q 0.004` (dropped after wave 6).
+- **Not recommended:** the 256 KiB send quantum.
+- **On hold, awaiting the user's decision:** PMTUD `required`, `max_ack_delay` 1 ms and ECN on.
 
-| # | Setting | Current | Proposed | Measured gain | Measured cost | Source |
-|---|---|---|---|---|---|---|
-| 1 | Socket buffers on a node without CAP_NET_ADMIN (E7, H1) | Requests of 32 MiB receive and 8 MiB send, silently clipped to the stock `rmem_max`/`wmem_max` (212,992; 416 KiB granted) | Run the node with CAP_NET_ADMIN, so `SO_*BUFFORCE` works, or set `net.core.rmem_max` ≥ 32 MiB and `wmem_max` ≥ 8 MiB. Log a warning when the kernel grants less than asked; that warning is a new idea, because the clip is silent today | Unshaped LAN at 4–7 Gbit/s: +11.8% / +18.6% (R2 w2_lanmax, 5,123 → 5,730 / 4,443 → 5,268) and +14.9% / +10.9% (R3 w3_lanmax). No receive drops and no MTU reset | 40 MiB of socket memory per stack; nothing measured at 1 Gbit/s or below | The measurement |
-| 2 | Path MTU discovery policy, `picoquic_set_default_pmtud_policy` (A5) | not called (`basic`) | `picoquic_pmtud_required` | After a reset: packets 1,252 / 1,330 → 1,471 B, goodput +9.2% / +4.6%, CPU −9% / −5% (R3 w3_lanmax). At 3% loss on a LAN: packets 1,181 / 1,153 → 1,274 B, 8% / 11% fewer (R6) | None that moved on both runners on 14 link types (R6), nor goodput or event delay in 7 groups (R1). The only move was more bucket drops in one job (long500 arm64, 251 → 420) | picoquic's own setting; the measurement |
-| 3 | `QuicConfig::inflight_cap` with many peers (E2) | off (D3) | On (factor 1.25) when the node has many links. This is a design decision: the same switch costs a single long link (see cost) | 32 peers, 500 Mbit/s × 50 ms: ev p50 75.9 → 22.3 / 75.0 → 19.3 and worst p99 126 → 24.2 / 85.2 → 22.1 ms (R4; R3 the same). 32 peers on a 1 Gbit/s LAN: bucket drops 3,033 / 767 → 0, worst p99 271 / 135 → 15 / 12 ms, goodput +3.9% / +2.2% (R3) | One link at 50 Mbit/s × 150 ms: ev p99 +7.6 / +9.8 ms and x64 ev p50 4.1 → 35.2 ms (R1 trains150 `today`). 8 peers: arm64 ev p50 1.8 → 12.2 ms (R3). 32 peers on an unshaped LAN: x64 goodput −17% (R4 w4_hub32max). Behind fq_codel (R5) the median it fixes is not there (+1.5 ms without it); it adds 3 ms of queue and 3–8× the drops, and one link stalled in 5 of 20 runs | Our own setting; the measurement |
-| 4 | BBR `quantum_ratio` (option `Q`), set with item 3 (C8) | 0.001 (1 ms of rate) | 0.004 (`RQ0.004:`), with the cap on | 32 peers: CPU −15% / −21% and ev p50 75.9 → 18.4 / 75.0 → 18.2 ms (R4 w4_hub32 `capq4`). Unshaped LAN, 32 peers: arm64 goodput +39% (1,970 → 2,731), x64 +7.5% against the cap alone (2,816 → 3,029), worst p99 325 / 214 → 7.5 / 4.8 ms | 8 peers: arm64 ev p50 1.9 → 16.3 ms (R4 w4_hub8). Without the cap it is much worse: +57 / +70 ms at 8 peers (R3 `q4`). Its effect on one link below 524 Mbit/s was not measured, so one more run is needed before it can be a default. Behind fq_codel (R5) it raised the bucket's p99 and moved no delay | picoquic's own option; the measurement |
-| 5 | BBR send-quantum cap 0x10000 in bbr.c (C8), a one-line change in our picoquic fork | 64 KiB | 256 KiB | One link, unshaped LAN at 4–7 Gbit/s: +11.5% / +5.9% goodput (R1 lanmax `q256k`, 7,211 → 8,037 / 4,066 → 4,304), arm64 CPU −8%. R6: +2.0% / +7.6% goodput, CPU −6% / −8% | Event delay on every LAN row (R6, moved on both): +1.3 / +1.3 ms p50 and +2.2 / +1.1 ms first-burst p99 at 1 Gbit/s. No move with 8 or 32 peers or on any shaped link (R6) | The measurement; it needs a fork patch |
-| 6 | TP `max_ack_delay`, set through `picoquic_set_default_tp` (B11) | 10 ms (`PICOQUIC_ACK_DELAY_MAX`) | 1 ms. It must stay ≥ `min_ack_delay` (1 ms) | A lone lost event on a 0.5 ms LAN: p99 11.2 / 11.9 → 2.25 / 2.23 ms. On Wi-Fi at 10 ms: 32.8 / 33.1 → 30.4 / 30.2 ms (R4) | LAN spurious retransmissions 0–1 → 128–132 per run (of about 1,800 losses). Goodput and CPU did not move. R6 repeated both on 14 link types and found no other move. Only 1 ms was measured | picoquic's own transport parameter; the measurement |
-| 7 | ECN on our packets, and the received ECN bits handed to picoquic (F30) | Not-ECT; received bits not passed | Send ECT(0) and pass the received bits through (the audit's `--ecn on`) | Behind an ECN-marking fq_codel: drops and losses to 0 on every bottlenecked row (R6). The event p99 gain at 500 Mbit/s × 300 ms (297 → 67 / 291 → 67 ms) is likely mostly the bench's whole-train drops (R7 Q3). At 32 peers, marks replace drops (R5) | None moved on any row (R5, R6). A path that clears or drops ECT(0) was not measured; RFC 9000 §13.4.2 asks endpoints to validate ECN and stop using it on such a path | picoquic's own ECN support (bbr.c, sockloop.c); RFC 9000 §13.4; the measurement |
+Only item 1 is proposed as it stands.
+
+| # | Setting | Status | Current | Proposed | Measured gain | Measured cost | Source |
+|---|---|---|---|---|---|---|---|
+
+| 1 | Socket buffers on a node without CAP_NET_ADMIN (E7, H1) | Proposed | Requests of 32 MiB receive and 8 MiB send, silently clipped to the stock `rmem_max`/`wmem_max` (212,992; 416 KiB granted) | Run the node with CAP_NET_ADMIN, so `SO_*BUFFORCE` works, or set `net.core.rmem_max` ≥ 32 MiB and `wmem_max` ≥ 8 MiB. Log a warning when the kernel grants less than asked; that warning is a new idea, because the clip is silent today | Unshaped LAN at 4–7 Gbit/s: +11.8% / +18.6% (R2 w2_lanmax, 5,123 → 5,730 / 4,443 → 5,268) and +14.9% / +10.9% (R3 w3_lanmax). No receive drops and no MTU reset | 40 MiB of socket memory per stack; nothing measured at 1 Gbit/s or below | The measurement |
+| 2 | Path MTU discovery policy, `picoquic_set_default_pmtud_policy` (A5) | On hold: awaiting the user | not called (`basic`) | `picoquic_pmtud_required` | After a reset: packets 1,252 / 1,330 → 1,471 B, goodput +9.2% / +4.6%, CPU −9% / −5% (R3 w3_lanmax). At 3% loss on a LAN: packets 1,181 / 1,153 → 1,274 B, 8% / 11% fewer (R6) | None that moved on both runners on 14 link types (R6), nor goodput or event delay in 7 groups (R1). The only move was more bucket drops in one job (long500 arm64, 251 → 420) | picoquic's own setting; the measurement |
+| 3 | BBR send-quantum cap 0x10000 in bbr.c (C8), a one-line change in our picoquic fork | Not recommended: +2–8% on unshaped LANs only, +1.3 ms events on every LAN (R6) | 64 KiB | 256 KiB | One link, unshaped LAN at 4–7 Gbit/s: +11.5% / +5.9% goodput (R1 lanmax `q256k`, 7,211 → 8,037 / 4,066 → 4,304), arm64 CPU −8%. R6: +2.0% / +7.6% goodput, CPU −6% / −8% | Event delay on every LAN row (R6, moved on both): +1.3 / +1.3 ms p50 and +2.2 / +1.1 ms first-burst p99 at 1 Gbit/s. No move with 8 or 32 peers or on any shaped link (R6) | The measurement; it needs a fork patch |
+| 4 | TP `max_ack_delay`, set through `picoquic_set_default_tp` (B11) | On hold: awaiting the user | 10 ms (`PICOQUIC_ACK_DELAY_MAX`) | 1 ms. It must stay ≥ `min_ack_delay` (1 ms) | A lone lost event on a 0.5 ms LAN: p99 11.2 / 11.9 → 2.25 / 2.23 ms. On Wi-Fi at 10 ms: 32.8 / 33.1 → 30.4 / 30.2 ms (R4) | LAN spurious retransmissions 0–1 → 128–132 per run (of about 1,800 losses). Goodput and CPU did not move. R6 repeated both on 14 link types and found no other move. Only 1 ms was measured | picoquic's own transport parameter; the measurement |
+| 5 | ECN on our packets, and the received ECN bits handed to picoquic (F30) | On hold: awaiting the user | Not-ECT; received bits not passed | Send ECT(0) and pass the received bits through (the audit's `--ecn on`) | Behind an ECN-marking fq_codel: drops and losses to 0 on every bottlenecked row (R6). The event p99 gain at 500 Mbit/s × 300 ms (297 → 67 / 291 → 67 ms) is likely mostly the bench's whole-train drops (R7 Q3). At 32 peers, marks replace drops (R5) | None moved on any row (R5, R6). A path that clears or drops ECT(0) was not measured; RFC 9000 §13.4.2 asks endpoints to validate ECN and stop using it on such a path | picoquic's own ECN support (bbr.c, sockloop.c); RFC 9000 §13.4; the measurement |
 
 **Kept as they are, because measured changes did not help:**
 
-- train mode on (A1). R7: off cuts the 32-peer FIFO queue (ev p50 86.3 → 67.1 / 67.1 → 36.0 ms) at +74% / +33% stack CPU, and single links at ≤150 ms get worse;
+- train mode on (A1). R7: off cuts the 32-peer FIFO queue (ev p50 86.3 → 67.1 / 67.1 → 36.0 ms) at +74% / +33% stack CPU, and single links at ≤150 ms get worse. Wave 11 tests it again with paced progress;
 - GSO on (E13). R7: off removes the 32-peer FIFO queue, likely by making the sender CPU-bound;
 - `max_train_packets` 32;
 - `stream_window_bytes` 64 MiB and `connection_window_bytes` 128 MiB;
@@ -1903,7 +2264,7 @@ One change per item. Gains and costs are medians, x64 / arm64, from the runs nam
 - **Inbound many-to-one:** only the hub's outbound direction was run.
 - **4 KiB and 64 KiB records:** analytic only (G3, G6). Events (64 B) and bulk records were measured.
 - **Careful resume and the BDP frame (A21):** they need session tickets, which we don't store.
-- **`Q 0.004` on one link below 524 Mbit/s:** only the hub rows ran it, so it is not yet a default candidate (item 4).
+- **`Q 0.004` on one link below 524 Mbit/s:** not run; `Q 0.004` was dropped after wave 6.
 - **The cap's stall behind fq_codel:** one link never finished in 5 of 20 runs. Only two receivers' logs are kept per run, so the stalled link and its state were not captured.
 - **What remains of our extra queue once train mode matches plain picoquic** (R7 Q2): likely our receive path (3–4× the receivers' CPU) or our sender's per-send work (`plan_all`, the scheduler, staging); there is no switch for either. Four tests are proposed in R7 Q2: per-link BBR estimates and pacing, ACK bunching, more receiver cores, and events off.
 - **Why GSO off removes the 32-peer queue** (R7 Q2): likely the sender's CPU limit (0.92 of a core on arm64); not isolated.
