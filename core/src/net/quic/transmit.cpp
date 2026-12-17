@@ -118,6 +118,14 @@ void QuicStack::Impl::probe_link(Link& link, std::uint64_t now_us, const picoqui
     probe.ack_gap = connection.ack_gap;
     probe.ack_delay_us = connection.ack_delay_us;
     probe.ack_frequency = connection.ack_frequency != 0;
+    probe.congestion = connection.congestion;
+    probe.congestion_options = connection.congestion_options;
+    probe.max_ack_delay_us = connection.local_max_ack_delay_us;
+    probe.peer_max_ack_delay_us = connection.peer_max_ack_delay_us;
+    probe.max_streams_uni = connection.local_max_streams_uni;
+    probe.reset_stream_at = connection.reset_stream_at != 0;
+    probe.pmtud_required = connection.pmtud_required != 0;
+    probe.packet_train_mode = connection.packet_train_mode != 0;
     const dv_probe_acks_t acks = dv_probe_acks(link.cnx);
     probe.acks = acks.acks;
     probe.acks_app_limited = acks.acks_app_limited;

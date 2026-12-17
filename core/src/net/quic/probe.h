@@ -23,6 +23,14 @@ typedef struct {
     uint64_t ack_gap;
     uint64_t ack_delay_us;
     int ack_frequency;
+    uint64_t local_max_ack_delay_us;
+    uint64_t peer_max_ack_delay_us;
+    uint64_t local_max_streams_uni;
+    int reset_stream_at;
+    int pmtud_required;
+    int packet_train_mode;
+    char congestion[16];
+    char congestion_options[16];
 } dv_probe_connection_t;
 
 typedef struct {

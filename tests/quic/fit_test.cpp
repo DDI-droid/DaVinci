@@ -612,6 +612,32 @@ TEST_CASE("quic fit: 65,536 records wait on streams of their own for a reader th
     CHECK(sink.corrupt == 0);
 }
 
+TEST_CASE("quic fit: a connection runs with the agreed transport settings") {
+    const auto probed = [](QuicConfig& config) { config.probe = true; };
+    Pair pair(probed, probed);
+    pair.connect();
+    SendResult sent;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, kMiB), &sent));
+    REQUIRE(pair.wait([&] { return pair.server_side->sink.done.count(sent.first_id) != 0; }, kWaitMs));
+    const auto probe = QuicStackTesting::probe(*pair.client, Pair::kLink);
+    REQUIRE(probe.has_value());
+    std::printf("FIT settings [%s] congestion=%s options=%s max_ack_delay_us=%llu peer_max_ack_delay_us=%llu max_streams_uni=%llu reset_stream_at=%d pmtud_required=%d "
+                "train=%d events_dscp=%d data_dscp=%d\n",
+                profile().tag.c_str(), probe->congestion.c_str(), probe->congestion_options.c_str(), static_cast<unsigned long long>(probe->max_ack_delay_us),
+                static_cast<unsigned long long>(probe->peer_max_ack_delay_us), static_cast<unsigned long long>(probe->max_streams_uni), int(probe->reset_stream_at),
+                int(probe->pmtud_required), int(probe->packet_train_mode), int(QuicConfig{}.events_dscp), int(QuicConfig{}.data_dscp));
+    CHECK(probe->congestion == "bbr"); // D3
+    CHECK(probe->congestion_options == "R");
+    CHECK(probe->max_ack_delay_us == 1000);
+    CHECK(probe->peer_max_ack_delay_us == 1000);
+    CHECK(probe->max_streams_uni == 65536); // D1
+    CHECK(probe->reset_stream_at);
+    CHECK(probe->pmtud_required);
+    CHECK(probe->packet_train_mode);
+    CHECK(QuicConfig{}.events_dscp == 46); // D2
+    CHECK(QuicConfig{}.data_dscp == 0);
+}
+
 TEST_CASE("quic fit: cubic is selectable and carries the same traffic") {
     const auto cubic = [](QuicConfig& config) { config.congestion = CongestionControl::Cubic; };
     Pair pair(cubic, cubic);

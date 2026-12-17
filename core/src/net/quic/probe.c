@@ -74,6 +74,15 @@ void dv_probe_connection(picoquic_cnx_t* cnx, dv_probe_connection_t* out)
     out->ack_gap = cnx->ack_gap_remote;
     out->ack_delay_us = cnx->ack_delay_remote;
     out->ack_frequency = cnx->is_ack_frequency_negotiated;
+    out->local_max_ack_delay_us = cnx->local_parameters.max_ack_delay;
+    out->peer_max_ack_delay_us = cnx->remote_parameters.max_ack_delay;
+    out->local_max_streams_uni = cnx->local_parameters.initial_max_streams_uni;
+    out->reset_stream_at = cnx->is_reset_stream_at_enabled;
+    out->pmtud_required = cnx->pmtud_policy == picoquic_pmtud_required;
+    out->packet_train_mode = cnx->quic->packet_train_mode;
+    if (cnx->congestion_alg != NULL && cnx->congestion_alg->congestion_algorithm_id != NULL)
+        strncpy(out->congestion, cnx->congestion_alg->congestion_algorithm_id, sizeof(out->congestion) - 1);
+    if (cnx->congestion_alg_option_string != NULL) strncpy(out->congestion_options, cnx->congestion_alg_option_string, sizeof(out->congestion_options) - 1);
     if (cnx->congestion_alg != NULL && cnx->congestion_alg->alg_observe != NULL && cnx->path != NULL && cnx->path[0] != NULL &&
         cnx->path[0]->congestion_alg_state != NULL) {
         cnx->congestion_alg->alg_observe(cnx->path[0], &out->cc_state, &out->cc_bw);
