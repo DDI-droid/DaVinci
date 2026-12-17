@@ -506,7 +506,7 @@ def events_row(binary: str, certs: dict, out: pathlib.Path, results: list, profi
     label = label or f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}"
     setup(PROFILES[profile_name], bool(dscp), out)
     common = ["--cc", cc, "--bulk-mib", str(bulk_mib), "--cap-s", "75", "--second-mib", str(second_mib)]
-    marks = ["--events-dscp", "46"] if dscp is True else []
+    marks = ["--events-dscp", "46" if dscp is True else "0"] if dscp else []  # the queues row stays unmarked, as the control
     server, client = run_pair(binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
     return record(results, label, server, client, PROFILES[profile_name])
 

@@ -1,5 +1,4 @@
-// R11c harness for picoquic (pi/R11 bench/rt/rt_picoquic.c at 7369478): one end sends a bulk stream and events, the other echoes events.
-// The perf gate adds a receiver holding --peers connections, its one-way event delays, --event-hz, and congestion options as name-options (N1-settings).
+// R11c's picoquic harness (pi/R11 7369478); the perf gate adds --peers into one receiver, its one-way event delays, --event-hz and name-options.
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
