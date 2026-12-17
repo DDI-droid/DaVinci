@@ -407,7 +407,6 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
     header.id = fragment.id;
     header.channel = fragment.channel;
     header.key = fragment.key;
-    if (!event) header.weight = link.sender->channel_weight(fragment.channel_slot);
     header.record_size = fragment.record_size;
     header.record_offset = fragment.record_offset;
     header.length = payload;

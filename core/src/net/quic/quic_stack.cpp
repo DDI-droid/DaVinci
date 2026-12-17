@@ -409,6 +409,7 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
     copy.held_records = found->second->sender->records();
     copy.held_data_records = found->second->sender->records(kDataLane);
     copy.inbound_bytes = held_bytes(*found->second);
+    copy.credit_held_bytes = found->second->channel_held;
     {
         const Link& link = *found->second;
         copy.state = "phase=" + std::to_string(static_cast<int>(link.phase)) + " connection=" + (link.cnx != nullptr ? "yes" : "no") + " ready=" + (link.connection_ready ? "yes" : "no") +
@@ -426,7 +427,7 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
         for (const auto& entry : link.rx_streams) {
             const RxStream& stream = *entry.second;
             if (!stream.counted || !stream.current) continue;
-            copy.state += " [slot " + std::to_string(stream.preface.slot) + " w=" + std::to_string(stream.weight) + " win=" + std::to_string(stream.window / 1024) +
+            copy.state += " [slot " + std::to_string(stream.preface.slot) + " win=" + std::to_string(stream.window / 1024) +
                           " held=" + std::to_string((stream.granted - std::min(stream.granted, stream.consumed)) / 1024) + " q=" + std::to_string(stream.queued / 1024) +
                           " ahead=" + std::to_string((stream.granted - std::min(stream.granted, stream.received)) / 1024) + (stream.sharing ? " s" : "") +
                           (stream.hit_limit ? " hit" : "") + (stream.changed ? " c" : "") + (stream.ready ? " r" : "") + "]";

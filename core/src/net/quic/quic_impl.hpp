@@ -126,14 +126,13 @@ struct QuicStack::Impl {
         std::uint64_t consumed = 0;
         std::uint64_t granted = 0;
         std::uint64_t window = 0; // The credit kept open ahead of what the upper stack took.
-        ChannelWeight weight = 1; // The sender's weight for the channel, from its frames.
         bool hit_limit = false; // The peer used all the credit it was given since the last raise.
         std::uint64_t held_at = 0; // The limit the peer used all of, until the reader has taken it all, which shows the window held the peer.
         std::uint64_t raised_us = 0; // When the credit was last raised.
         std::uint64_t read_us = 0; // When the upper stack last emptied the stream, and the smoothed time between those reads.
         std::uint64_t read_gap_us = 0;
         bool counted = false; // A channel stream, counted in the link's credit totals.
-        bool sharing = false; // Carrying a record, so it shares the link's credit by weight.
+        bool sharing = false; // Carrying a record, so it shares the link's credit.
         bool changed = false; // On the link's list of streams the next credit pass looks at.
         bool ready = false; // On the link's list of streams the upper stack can read.
         bool dead = false; // Reset and fully handed up, to be erased.
@@ -257,11 +256,11 @@ struct QuicStack::Impl {
         DatagramGuard guard;
         std::vector<std::uint64_t> credit_changed; // Streams whose consumption or credit state changed since the last credit pass.
         std::vector<std::uint64_t> credit_scratch;
-        std::vector<std::uint64_t> sharing_streams; // Channel streams carrying a record, which split the link's credit by weight.
+        std::vector<std::uint64_t> sharing_streams; // Channel streams carrying a record, which split the link's credit.
         std::uint64_t channel_held = 0; // Credit open on channel streams ahead of what the upper stack took, in all and on the sharing ones.
         std::uint64_t sharing_held = 0;
         std::size_t rx_channel_streams = 0;
-        double credit_level = 0; // Credit per unit of weight a sharing stream may hold, when the budget is short.
+        double credit_level = 0; // Credit a sharing stream may hold, when the budget is short.
         bool credit_level_stale = true;
         bool violation_pending = false;
         std::string violation_text;

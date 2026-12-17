@@ -129,7 +129,6 @@ public:
     bool data_waiting() const { return active_head_ != kNone; }
     std::size_t channel_records(std::size_t channel_slot) const { return channels_[channel_slot].records; }
     std::size_t channel_slots() const { return channels_.size(); }
-    ChannelWeight channel_weight(std::size_t channel_slot) const { return channels_[channel_slot].weight; }
     // Whether a data unit could go if the data lane were open: some channel with unsent records has room for its next chunk.
     bool data_ready(std::span<const std::uint32_t> channel_room) const;
     // The receiving lower stack handed these bytes to its upper stack in order, which is not a transport ack.

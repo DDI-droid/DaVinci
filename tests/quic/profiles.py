@@ -29,7 +29,8 @@ FIRST_LOST = "quic reach: a first dial whose listener's first datagram is lost c
 SLOW_HOOK = "quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt"
 PROOFS = (SCHED, OVERTAKE, "quic fit: reset in band", "quic fit: reset stream", "quic fit: max streams",
           "quic fit: a latest-only value replaced in flight has its stream cancelled and only the newer one arrives", "quic fit: datagram", "quic fit: resume",
-          "quic fit: socket", BATCHING, "quic fit: credit follows what the receiver takes", "quic fit: cubic is selectable and carries the same traffic", STALLED,
+          "quic fit: socket", BATCHING, "quic fit: credit follows what the receiver takes",
+          "quic fit: a finished record's stream gives its credit back, so an idle channel holds none", "quic fit: cubic is selectable and carries the same traffic", STALLED,
           "quic fit: a slow reader on six channels is held back and the connection stays up", "quic fit: the newest value of a latest-only key survives a lost datagram",
           "quic fit: a latest-only value that arrived is not lost when the connection ends before it was read",
           "quic fit: latest-only values the receiver has no room for are refused and arrive once it reads", SLOW_SOURCE,

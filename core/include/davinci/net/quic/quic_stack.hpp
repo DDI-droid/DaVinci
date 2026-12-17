@@ -114,6 +114,7 @@ struct QuicLinkStats {
     std::uint64_t held_records = 0; // Records the sender still holds, delivered ones excluded.
     std::uint64_t held_data_records = 0; // The same, events excluded.
     std::uint64_t inbound_bytes = 0; // Bytes read off the wire that the upper stack has not yet taken.
+    std::uint64_t credit_held_bytes = 0; // Credit the peer holds on record streams beyond what the upper stack took.
     std::string last_violation; // What the peer did that closed its connection, as the receiver saw it.
     std::uint64_t network_errors = 0; // ICMP unreachable reports the network sent about this link's packets.
     std::uint64_t slow_source_reads = 0; // Reads of a record's source that took over a millisecond on the network thread; the stack's lock is let go meanwhile.

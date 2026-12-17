@@ -488,6 +488,38 @@ TEST_CASE("quic fit: credit follows what the receiver takes") {
     CHECK(pair.server_side->sink.corrupt == 0);
 }
 
+TEST_CASE("quic fit: a finished record's stream gives its credit back, so an idle channel holds none") {
+    Pair pair;
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    Sink& sink = pair.server_side->sink;
+    SendResult first;
+    SendResult second;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 4 * kMiB), &first));
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 4 * kMiB), &second));
+    std::uint64_t busy_held = 0;
+    REQUIRE(pair.wait(
+        [&] {
+            if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
+            return sink.done.count(first.first_id) != 0 && sink.done.count(second.first_id) != 0;
+        },
+        kWaitMs));
+    const bool returned = pair.wait(
+        [&] {
+            const auto receiver = pair.server->link_stats(back);
+            return receiver && receiver->credit_held_bytes == 0 && receiver->rx_streams_open <= 2;
+        },
+        5000);
+    const auto receiver = pair.server->link_stats(back);
+    REQUIRE(receiver.has_value());
+    std::printf("FIT idle_credit [%s] held_while_busy_kib=%llu held_idle=%llu rx_streams_open=%llu\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(busy_held / 1024), static_cast<unsigned long long>(receiver->credit_held_bytes),
+                static_cast<unsigned long long>(receiver->rx_streams_open));
+    CHECK(busy_held > 0);
+    CHECK(returned);
+    CHECK(sink.corrupt == 0);
+}
+
 TEST_CASE("quic fit: memory stays bounded while a record far larger than it streams through") {
     auto resident_kib = [] {
         long pages = 0;
