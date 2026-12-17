@@ -203,7 +203,7 @@ def run_ours(args, certs: dict, out: pathlib.Path, path: str, name: str, repeat:
 def run_reference(args, certs: dict, out: pathlib.Path, path: str, repeat: int) -> dict:
     profile = bench.PROFILES[path]
     label = f"{path}_{REFERENCE}_r{repeat}"
-    reference = sampled(lambda: bench.run_reference(args.reference, certs, out, label, args.bulk_mib, cap="off"))
+    reference = sampled(lambda: bench.run_reference(args.reference, certs, out, label, args.bulk_mib))
     neck = bottleneck(profile, out, label)
     (out / f"{label}.json").write_text(json.dumps({"reference": reference, "bottleneck": neck}), encoding="utf-8")
     summary = {"path": path, "controller": REFERENCE, "repeat": repeat, "failed_run": not reference.get("bulk_bytes"), "completed": reference.get("completed"),

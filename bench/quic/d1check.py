@@ -209,7 +209,7 @@ def rate_args(size: int, rate: int) -> list[str]:
 
 
 def run_reference_row(args, certs: dict, out: pathlib.Path, label: str, which: str) -> dict:
-    reference = bench.run_reference(args.reference, certs, out, label, REFERENCE_MIB[which], cap="off")
+    reference = bench.run_reference(args.reference, certs, out, label, REFERENCE_MIB[which])
     (out / f"{label}.json").write_text(json.dumps(reference), encoding="utf-8")
     return {"name": REFERENCE, "mode": REFERENCE, "failed_run": not reference.get("completed"), "completed": reference.get("completed"),
             "bulk_mbit": reference.get("goodput_mbit_s"), "process_cpu_us_per_kib": reference.get("cpu_us_per_kib"),
