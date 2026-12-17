@@ -54,6 +54,7 @@ struct QuicProbe {
     bool reset_stream_at = false;
     bool pmtud_required = false;
     bool packet_train_mode = false;
+    std::uint64_t datagram_priority = 0;
     std::uint64_t grants = 0; // Credit raises on channel streams, and the window doublings by their two rules.
     std::uint64_t doublings_held = 0;
     std::uint64_t doublings_quick = 0;

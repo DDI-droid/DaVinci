@@ -29,6 +29,7 @@ typedef struct {
     int reset_stream_at;
     int pmtud_required;
     int packet_train_mode;
+    int datagram_priority;
     char congestion[16];
     char congestion_options[16];
 } dv_probe_connection_t;

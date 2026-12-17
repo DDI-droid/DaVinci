@@ -112,6 +112,7 @@ public:
     std::map<RecordId, std::uint64_t> done_ns;
     std::uint64_t corrupt = 0;
     std::uint64_t standalone = 0;
+    std::vector<RecordId> standalone_ids; // In the order they were handed up.
     std::map<RecordKey, RecordId> last_standalone;
     std::uint64_t standalone_regressions = 0;
 };

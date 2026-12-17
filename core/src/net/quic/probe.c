@@ -80,6 +80,7 @@ void dv_probe_connection(picoquic_cnx_t* cnx, dv_probe_connection_t* out)
     out->reset_stream_at = cnx->is_reset_stream_at_enabled;
     out->pmtud_required = cnx->pmtud_policy == picoquic_pmtud_required;
     out->packet_train_mode = cnx->quic->packet_train_mode;
+    out->datagram_priority = cnx->datagram_priority;
     if (cnx->congestion_alg != NULL && cnx->congestion_alg->congestion_algorithm_id != NULL)
         strncpy(out->congestion, cnx->congestion_alg->congestion_algorithm_id, sizeof(out->congestion) - 1);
     if (cnx->congestion_alg_option_string != NULL) strncpy(out->congestion_options, cnx->congestion_alg_option_string, sizeof(out->congestion_options) - 1);

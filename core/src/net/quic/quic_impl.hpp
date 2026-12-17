@@ -33,6 +33,7 @@ inline constexpr std::size_t kPacketBytes = 1500;
 inline constexpr std::size_t kDatagramBudget = 1200;
 inline constexpr std::uint8_t kControlPriority = 0;
 inline constexpr std::uint8_t kEventPriority = 2;
+inline constexpr std::uint8_t kDatagramPriority = 7; // Small latest-only values go before the records' streams, after events.
 inline constexpr std::uint8_t kChannelPriority = 8; // Even, so picoquic takes the records' streams in turns.
 
 struct QuicStack::Impl {
@@ -81,6 +82,7 @@ struct QuicStack::Impl {
         std::uint8_t head_size = 0;
         RecordId id = 0;
         BufferHandle payload;
+        std::uint64_t channel_bytes_at_staging = 0;
         std::size_t size() const { return head_size + (payload ? payload->size() : 0); }
     };
 
@@ -233,6 +235,7 @@ struct QuicStack::Impl {
         std::uint64_t track_at_us = 0;
         std::vector<TxStream*> staged; // Channel streams with staged bytes that are not stalled.
         std::uint64_t data_taken_while_event_waits = 0; // Data bytes the transport took since an event began to wait.
+        std::uint64_t channel_bytes_taken = 0; // Every channel stream byte the transport has taken on this link.
         std::size_t events_since_data_taken = 0; // Event units staged since the transport last took data, which the event budget bounds while data can go.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;
         std::uint64_t watch_swept_us = 0;
@@ -391,6 +394,7 @@ struct QuicStack::Impl {
     void refresh_room(Link& link, TxStream& stream);
     int on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length);
     int on_prepare_datagram(Link& link, void* context, std::size_t length);
+    void drop_released_datagrams(Link& link);
     void on_datagram_done(Link& link, const std::uint8_t* bytes, std::size_t length, bool acked);
     void reset_transmit_state(Link& link);
 

@@ -249,6 +249,7 @@ void Sink::chunk(const RecordFragment& fragment) {
     }
     if (fragment.standalone) {
         ++standalone;
+        standalone_ids.push_back(fragment.id);
         RecordId& newest = last_standalone[fragment.key];
         if (fragment.id < newest) ++standalone_regressions;
         newest = std::max(newest, fragment.id);

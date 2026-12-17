@@ -303,6 +303,65 @@ TEST_CASE("quic fit: datagram") {
     if (profile().tag == "plain" || profile().tag == "rtt20") CHECK(before->datagrams_lost <= before->spurious_losses); // Only spurious losses, which a 1 ms acknowledgement delay allows.
 }
 
+// A small latest-only value outranks the records' streams in every packet, so beside a bulk record it waits at most for the packet being built.
+TEST_CASE("quic fit: small latest-only values at 60 Hz pass a bulk record on the same link, and a replaced one is never sent") {
+    Pair pair;
+    pair.connect();
+    Sink& sink = pair.server_side->sink;
+    SendResult bulk;
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 16ull * 1024 * kMiB), &bulk));
+    REQUIRE(pair.wait([&] { return sink.channel_bytes[1] >= 8 * kMiB; }, kWaitMs));
+    constexpr std::size_t kValues = 120;
+    std::vector<RecordId> ids;
+    std::vector<std::uint64_t> sent_ns;
+    std::vector<std::uint64_t> datagrams_when_replaced; // The sender's datagram count just after the value's successor was accepted.
+    std::uint64_t next = now_ns();
+    pair.wait(
+        [&] {
+            if (ids.size() < kValues && now_ns() >= next) {
+                const std::uint64_t at = now_ns();
+                next = at + 16666667; // From the send itself, so a slow pump never sends two at once.
+                SendResult result;
+                if (send_one(*pair.client, Pair::kLink, latest_record(2, 1, 96), &result)) {
+                    if (!ids.empty()) datagrams_when_replaced.push_back(pair.client->link_stats(Pair::kLink)->datagrams_sent);
+                    ids.push_back(result.first_id);
+                    sent_ns.push_back(at);
+                }
+            }
+            return ids.size() >= kValues;
+        },
+        kWaitMs);
+    const bool bulk_in_flight = sink.done.count(bulk.first_id) == 0;
+    pair.wait([] { return false; }, 200 + 4 * profile().rtt_ms);
+    std::map<RecordId, std::size_t> place; // Among the values handed up, from one.
+    for (std::size_t i = 0; i < sink.standalone_ids.size(); ++i) place[sink.standalone_ids[i]] = i + 1;
+    std::size_t handed = 0;
+    std::size_t stale = 0;
+    std::vector<std::uint32_t> delays_us;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto found = place.find(ids[i]);
+        if (found == place.end()) continue;
+        ++handed;
+        const auto done = sink.done_ns.find(ids[i]);
+        if (done != sink.done_ns.end()) delays_us.push_back(static_cast<std::uint32_t>((done->second - sent_ns[i]) / 1000));
+        if (i < datagrams_when_replaced.size() && found->second > datagrams_when_replaced[i]) ++stale; // Handed up as the k-th, so at least the k-th datagram sent.
+    }
+    const auto sender = pair.client->link_stats(Pair::kLink);
+    REQUIRE(sender.has_value());
+    std::printf("FIT small_values [%s] values=%zu handed_up=%zu sent_after_replaced=%zu delay_p50_us=%.0f delay_p99_us=%.0f delay_max_us=%.0f "
+                "data_ahead_of_datagram_max_bytes=%llu datagrams_sent=%llu datagrams_dropped=%llu bulk_mib=%llu\n",
+                profile().tag.c_str(), ids.size(), handed, stale, quantile(delays_us, 0.5), quantile(delays_us, 0.99), quantile(delays_us, 1.0),
+                static_cast<unsigned long long>(sender->data_ahead_of_datagram_max_bytes), static_cast<unsigned long long>(sender->datagrams_sent),
+                static_cast<unsigned long long>(sender->datagrams_dropped), static_cast<unsigned long long>(sink.channel_bytes[1] / kMiB));
+    CHECK(ids.size() == kValues);
+    CHECK(bulk_in_flight);
+    CHECK(sender->data_ahead_of_datagram_max_bytes <= 1500); // budget fit.small_values.data_ahead
+    CHECK(stale == 0); // budget fit.small_values.sent_after_replaced
+    CHECK(handed * 10 >= kValues * 9); // budget fit.small_values.handed_up
+    CHECK(sink.standalone_regressions == 0);
+    CHECK(sink.corrupt == 0);
+}
+
 TEST_CASE("quic fit: resume") {
     Pair pair;
     pair.connect();
@@ -628,10 +687,11 @@ TEST_CASE("quic fit: a connection runs with the agreed transport settings") {
     const auto probe = QuicStackTesting::probe(*pair.client, Pair::kLink);
     REQUIRE(probe.has_value());
     std::printf("FIT settings [%s] congestion=%s options=%s max_ack_delay_us=%llu peer_max_ack_delay_us=%llu max_streams_uni=%llu reset_stream_at=%d pmtud_required=%d "
-                "train=%d events_dscp=%d data_dscp=%d\n",
+                "train=%d datagram_priority=%llu events_dscp=%d data_dscp=%d\n",
                 profile().tag.c_str(), probe->congestion.c_str(), probe->congestion_options.c_str(), static_cast<unsigned long long>(probe->max_ack_delay_us),
                 static_cast<unsigned long long>(probe->peer_max_ack_delay_us), static_cast<unsigned long long>(probe->max_streams_uni), int(probe->reset_stream_at),
-                int(probe->pmtud_required), int(probe->packet_train_mode), int(QuicConfig{}.events_dscp), int(QuicConfig{}.data_dscp));
+                int(probe->pmtud_required), int(probe->packet_train_mode), static_cast<unsigned long long>(probe->datagram_priority), int(QuicConfig{}.events_dscp),
+                int(QuicConfig{}.data_dscp));
     CHECK(probe->congestion == "bbr"); // D3
     CHECK(probe->congestion_options == "R");
     CHECK(probe->max_ack_delay_us == 1000);
@@ -640,6 +700,7 @@ TEST_CASE("quic fit: a connection runs with the agreed transport settings") {
     CHECK(probe->reset_stream_at);
     CHECK(probe->pmtud_required);
     CHECK(probe->packet_train_mode);
+    CHECK(probe->datagram_priority == 7); // Between events (2) and the records' streams (8).
     CHECK(QuicConfig{}.events_dscp == 46); // D2
     CHECK(QuicConfig{}.data_dscp == 0);
 }

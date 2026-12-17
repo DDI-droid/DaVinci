@@ -126,6 +126,7 @@ void QuicStack::Impl::probe_link(Link& link, std::uint64_t now_us, const picoqui
     probe.reset_stream_at = connection.reset_stream_at != 0;
     probe.pmtud_required = connection.pmtud_required != 0;
     probe.packet_train_mode = connection.packet_train_mode != 0;
+    probe.datagram_priority = connection.datagram_priority;
     const dv_probe_acks_t acks = dv_probe_acks(link.cnx);
     probe.acks = acks.acks;
     probe.acks_app_limited = acks.acks_app_limited;
@@ -324,6 +325,7 @@ void QuicStack::Impl::stage_datagram(Link& link, const RecordFragment& fragment)
     header.key = fragment.key;
     unit.head_size = static_cast<std::uint8_t>(wire::put_datagram_header(unit.head.data(), header));
     unit.payload = fragment.payload;
+    unit.channel_bytes_at_staging = link.channel_bytes_taken;
     const std::size_t size = unit.size();
     link.datagrams.push_back(std::move(unit));
     link.pending_bytes += size;
@@ -483,6 +485,7 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
         link.data_taken_while_event_waits = 0;
     } else {
         link.pending_data_bytes -= take;
+        link.channel_bytes_taken += take;
         note_data_taken(link, take);
         stream.stalled = false;
         if (stream.pending == 0) unlist_staged(link, stream);
@@ -496,6 +499,17 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
         activate(link);
     }
     return 0;
+}
+
+// A value the sender no longer holds was replaced by a newer one or already handed up, so it is not sent.
+void QuicStack::Impl::drop_released_datagrams(Link& link) {
+    while (!link.datagrams.empty() && link.sender->find(link.datagrams.front().id) == kNoSlot) {
+        const std::size_t size = link.datagrams.front().size();
+        link.pending_bytes -= size;
+        link.pending_data_bytes -= size;
+        ++link.stats.datagrams_dropped;
+        link.datagrams.pop_front();
+    }
 }
 
 int QuicStack::Impl::on_prepare_datagram(Link& link, void* context, std::size_t length) {
@@ -517,6 +531,7 @@ int QuicStack::Impl::on_prepare_datagram(Link& link, void* context, std::size_t 
     link.pending_data_bytes -= size;
     note_data_taken(link, size);
     ++link.stats.datagrams_sent;
+    link.stats.data_ahead_of_datagram_max_bytes = std::max(link.stats.data_ahead_of_datagram_max_bytes, link.channel_bytes_taken - unit.channel_bytes_at_staging);
     DatagramWatch& watch = link.datagram_watch[unit.id];
     const std::uint64_t wait_us = std::max<std::uint64_t>(250000, 4 * link.stats.rtt_us);
     watch.deadline_us = picoquic_current_time() + (wait_us << std::min<std::uint32_t>(watch.attempts, 4));

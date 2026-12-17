@@ -89,6 +89,8 @@ struct QuicLinkStats {
     std::uint64_t datagrams_stale = 0;
     std::uint64_t datagrams_refused = 0; // Arrived while the receiver held its limit of them; the sender sends them again.
     std::uint64_t datagrams_requeued = 0; // Sent again after the transport lost them or the receiver did not report them in time.
+    std::uint64_t datagrams_dropped = 0; // Staged values a newer one replaced, or the receiver handed up, before the transport took them; they are not sent.
+    std::uint64_t data_ahead_of_datagram_max_bytes = 0; // The most channel stream data the transport took while a staged value waited.
     std::uint64_t streams_opened = 0;
     std::uint64_t tx_streams_open = 0; // Streams this side still holds to send on.
     std::uint64_t rx_streams_open = 0; // Streams of the peer this side still holds, reset ones until they are handed up.

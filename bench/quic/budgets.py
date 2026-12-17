@@ -77,6 +77,19 @@ add("fit.overtake.late_by_progress", "correctness", "test", "quic fit: overtake"
 add("fit.overtake.data_ahead", "correctness", "test", "quic fit: overtake", "data the transport took while an event waited, bytes", "<=", 1500,
     "One packet: the event waits at most for the packet being built (TASKS, review S6). Unchanged.", check="CHECK(sender->data_ahead_of_event_max_bytes <= 1500);",
     file=FIT)
+SMALL_VALUES = "quic fit: small latest-only values at 60 Hz pass a bulk record on the same link, and a replaced one is never sent"
+add("fit.small_values.data_ahead", "correctness", "test", SMALL_VALUES, "channel stream data the transport took while a staged value waited, bytes", "<=", 1500,
+    "One packet: values go at datagram priority 7, above the records' streams at 8, and picoquic fills each packet from the highest priority that has something "
+    "ready, so a staged value goes in the next packet; only the rest of the packet being built can go first, under the 1,500-byte MTU. As for events "
+    "(fit.overtake.data_ahead). New (N1 review F2).", check="CHECK(sender->data_ahead_of_datagram_max_bytes <= 1500);", file=FIT)
+add("fit.small_values.sent_after_replaced", "correctness", "test", SMALL_VALUES, "values handed up that were sent after a newer value replaced them", "==", 0,
+    "Ordering, not time: the transport sends a link's values in the order they were staged and the receiver hands up only newer ones, so the k-th value handed "
+    "up was at least the k-th datagram sent; k above the sender's datagram count read just after its successor was accepted means it went out replaced. Loss only "
+    "hides a case, never makes one. New (N1 review F2).", check="CHECK(stale == 0);", file=FIT)
+add("fit.small_values.handed_up", "correctness", "test", SMALL_VALUES, "values handed up out of 120 sent one per 16.7 ms", ">=", "90%",
+    "Each value goes in the packet after it is staged, long before the next one 16.7 ms later replaces it, so only lost datagrams are missing; the lossy pass "
+    "drops 1% of packets and 90% allows ten times that. Behind bulk at the old datagram priority 9 none would go while the bulk had credit. New (N1 review F2).",
+    check="CHECK(handed * 10 >= kValues * 9);", file=FIT)
 add("fit.resume.resent", "correctness", "test", "quic fit: resume", "bytes sent after the forced break", "<=", "1.1 x remaining + 8 MiB",
     "A resume resends only what the receiver had not handed up: the remaining bytes plus up to the 8 MiB the link may have had in flight or staged, and 10% for "
     "retransmission. Unchanged.", check="CHECK(resent <= (total - at_kill) * 11 / 10 + 8 * kMiB);", file=FIT)
