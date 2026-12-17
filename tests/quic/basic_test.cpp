@@ -12,6 +12,17 @@ std::vector<Record> events(std::size_t count) {
 
 SendResult send_all(QuicStack& stack, LinkId link, const std::vector<Record>& records) { return stack.send(link, std::span<const Record>(records)); }
 
+void no_redial(QuicConfig& config) { config.reconnect_min_ms = config.reconnect_max_ms = 60000; }
+
+bool server_holds(Pair& pair, std::uint64_t connections) {
+    return pair.wait(
+        [&] {
+            const QuicTotals totals = pair.server->totals();
+            return totals.connections == connections && totals.retired_links == 0;
+        },
+        int(10000 * kSlowdown));
+}
+
 } // namespace
 
 TEST_CASE("quic: a dialer and a listener connect and each learns the other's key") {
@@ -89,4 +100,48 @@ TEST_CASE("quic: a close waits for the records and then ends the link") {
     REQUIRE(pair.wait([&] { return pair.client->apply(LinkIntent{LinkIntentKind::Close, Pair::kLink, {}}) == IntentResult::Accepted; }, 10000));
     REQUIRE(pair.wait([&] { return pair.client_side->downs >= 1 && pair.server_side->downs >= 1; }, 10000));
     CHECK(pair.client->send(Pair::kLink, std::span<const Record>(&record, 1)).code == SendCode::UnknownLink);
+}
+
+// picoquic deletes a listener's connection itself, after the link is freed; under the address sanitizer a report it then makes about the link aborts the run.
+TEST_CASE("quic: an inbound link the upper stack ends is freed safely before picoquic deletes its connection") {
+    LinkIntentKind how = LinkIntentKind::Close;
+    SUBCASE("closed") { how = LinkIntentKind::Close; }
+    SUBCASE("abandoned") { how = LinkIntentKind::Abandon; }
+    Pair pair({}, no_redial);
+    pair.connect();
+    const LinkId inbound = pair.server_side->link;
+    REQUIRE(server_holds(pair, 1));
+    REQUIRE(pair.wait([&] { return pair.server->apply(LinkIntent{how, inbound, {}}) == IntentResult::Accepted; }, 5000));
+    REQUIRE(pair.wait([&] { return pair.client_side->downs >= 1; }, int(10000 * kSlowdown)));
+    CHECK(server_holds(pair, 0));
+    CHECK_FALSE(pair.server->link_stats(inbound).has_value());
+}
+
+TEST_CASE("quic: a peer that dials again with the same key replaces its inbound connection, and the old one is closed") {
+    Pair pair({}, no_redial);
+    pair.connect();
+    REQUIRE(server_holds(pair, 1));
+    QuicStack again(make_config(make_identity("client")));
+    REQUIRE(again.error().empty());
+    Side again_side(again, Pair::kLink);
+    const std::vector<std::byte> endpoint = bytes_of(address_of(*pair.server));
+    REQUIRE(again.apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    // Keep-alives hold an unclosed connection up for good; 10 s is under the 15 s idle timeout, so only a close ends it.
+    REQUIRE(pair.wait(
+        [&] {
+            again_side.pump();
+            return again_side.ups >= 1 && pair.client_side->downs >= 1;
+        },
+        10000));
+    CHECK(server_holds(pair, 1));
+    CHECK(pair.server_side->ups >= 2);
+    Record record = data_record(2, 1, 64 * kKiB);
+    const SendResult sent = again.send(Pair::kLink, std::span<const Record>(&record, 1));
+    REQUIRE(sent.code == SendCode::Accepted);
+    CHECK(pair.wait(
+        [&] {
+            again_side.pump();
+            return pair.server_side->sink.done.count(sent.first_id) != 0;
+        },
+        10000));
 }

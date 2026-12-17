@@ -153,6 +153,8 @@ struct QuicTotals {
     std::uint64_t socket_receive_buffer = 0; // Bytes the kernel granted, to receive and to send.
     std::uint64_t socket_send_buffer = 0;
     std::uint64_t keys_undecided = 0; // Peer keys refused for now because the key thread had not answered within its wait.
+    std::uint64_t connections = 0; // Connections the transport still holds, closing ones included.
+    std::uint64_t retired_links = 0; // Closed or abandoned links still waiting for their connection to end.
     bool gso = false;
     bool gro = false;
 };

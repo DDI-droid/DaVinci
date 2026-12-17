@@ -474,6 +474,8 @@ void QuicStack::Impl::publish_counters() {
         fresh.gro = fresh.gro || socket->gro();
     }
     fresh.keys_undecided = verifier != nullptr ? verifier->undecided() : 0;
+    fresh.connections = quic != nullptr ? picoquic_current_number_connections(quic) : 0;
+    fresh.retired_links = retired.size();
     if (verifier != nullptr && verifier->slow_hooks() != 0)
         add_warning("the peer key hook took over five milliseconds, which holds up every handshake and the whole loop; it must answer from memory");
     socket_snapshot.clear();
