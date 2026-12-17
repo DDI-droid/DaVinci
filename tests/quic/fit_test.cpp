@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "davinci/net/wire.hpp"
 #include "support.hpp"
 
 using namespace quic_test;
@@ -229,14 +230,17 @@ TEST_CASE("quic fit: an empty record goes on a stream of its own, not on the str
     const bool done = pair.wait([&] { return sink.done.count(after.first_id) != 0 && pair.client->link_stats(Pair::kLink)->held_records == 0; }, 30000);
     const auto stats = pair.client->link_stats(Pair::kLink);
     REQUIRE(stats.has_value());
-    std::printf("FIT empty_record [%s] streams_opened=%llu before=%d empty=%d after=%d\n", profile().tag.c_str(), static_cast<unsigned long long>(stats->streams_opened),
-                sink.done.count(before.first_id) ? sink.done[before.first_id] : 0, sink.done.count(empty.first_id) ? sink.done[empty.first_id] : 0,
-                sink.done.count(after.first_id) ? sink.done[after.first_id] : 0);
+    const std::uint64_t framing = stats->record_stream_bytes - 2 * kMiB;
+    std::printf("FIT empty_record [%s] streams_opened=%llu before=%d empty=%d after=%d framing_bytes=%llu\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(stats->streams_opened), sink.done.count(before.first_id) ? sink.done[before.first_id] : 0,
+                sink.done.count(empty.first_id) ? sink.done[empty.first_id] : 0, sink.done.count(after.first_id) ? sink.done[after.first_id] : 0,
+                static_cast<unsigned long long>(framing));
     CHECK(done);
     CHECK(sink.done[before.first_id] == 1);
     CHECK(sink.done[empty.first_id] == 1);
     CHECK(sink.done[after.first_id] == 1);
     CHECK(stats->streams_opened == 3); // One per record.
+    CHECK(framing <= 3 * (wire::kMaxPreface + wire::kMaxFrameHeader)); // A preface and one header per record's stream, none per unit.
     CHECK(sink.corrupt == 0);
 }
 
@@ -771,8 +775,78 @@ TEST_CASE("quic fit: a connection runs with the agreed transport settings") {
     CHECK(probe->pmtud_required);
     CHECK(probe->packet_train_mode);
     CHECK(probe->datagram_priority == 7); // Between events (2) and the records' streams (8).
-    CHECK(QuicConfig{}.events_dscp == 46); // D2
+    CHECK(QuicConfig{}.events_dscp == 0); // D2 off: events go unmarked like everything else.
     CHECK(QuicConfig{}.data_dscp == 0);
+}
+
+TEST_CASE("quic fit: with event marking turned on, only the connection that has an event staged is marked, and the others keep their trains") {
+    constexpr LinkId kBulk = 1;
+    constexpr LinkId kEvents = 2;
+    QuicStack bulk_server(make_config(make_identity("bulk"), {"127.0.0.1:0"}));
+    QuicStack event_server(make_config(make_identity("events"), {"127.0.0.1:0"}));
+    QuicConfig config = make_config(make_identity("client"));
+    config.events_dscp = 46;
+    QuicStack client(std::move(config));
+    REQUIRE(bulk_server.error().empty());
+    REQUIRE(event_server.error().empty());
+    REQUIRE(client.error().empty());
+    Side bulk_side(bulk_server);
+    Side event_side(event_server);
+    Side client_side(client, kBulk);
+    const std::vector<std::byte> bulk_endpoint = bytes_of(address_of(bulk_server));
+    const std::vector<std::byte> event_endpoint = bytes_of(address_of(event_server));
+    REQUIRE(client.apply(LinkIntent{LinkIntentKind::Open, kBulk, std::span<const std::byte>(bulk_endpoint)}) == IntentResult::Accepted);
+    REQUIRE(client.apply(LinkIntent{LinkIntentKind::Open, kEvents, std::span<const std::byte>(event_endpoint)}) == IntentResult::Accepted);
+    const auto pump_all = [&] {
+        bulk_side.pump();
+        event_side.pump();
+        client_side.pump();
+    };
+    REQUIRE(wait_until(
+        [&] {
+            pump_all();
+            return bulk_side.ups >= 1 && event_side.ups >= 1;
+        },
+        kWaitMs));
+    SendResult bulk;
+    REQUIRE(send_one(client, kBulk, data_record(1, 1, 16ull * 1024 * kMiB), &bulk));
+    REQUIRE(wait_until(
+        [&] {
+            pump_all();
+            return bulk_side.sink.channel_bytes[1] >= 8 * kMiB;
+        },
+        kWaitMs));
+    constexpr std::size_t kEventsSent = 400;
+    std::size_t sent = 0;
+    std::uint64_t next = now_ns();
+    wait_until(
+        [&] {
+            pump_all();
+            if (sent < kEventsSent && now_ns() >= next) {
+                Record event = event_record(1);
+                if (client.send(kEvents, std::span<const Record>(&event, 1)).code == SendCode::Accepted) ++sent;
+                next = now_ns() + 2500000;
+            }
+            return sent >= kEventsSent && event_side.sink.event_delay_us.size() >= kEventsSent;
+        },
+        kWaitMs);
+    const auto bulk_stats = client.link_stats(kBulk);
+    const auto event_stats = client.link_stats(kEvents);
+    REQUIRE(bulk_stats.has_value());
+    REQUIRE(event_stats.has_value());
+    const bool gso = client.totals().gso;
+    std::printf("FIT marking [%s] events=%zu/%zu bulk_mib=%llu bulk_packets=%llu bulk_sends=%llu bulk_marked=%llu event_packets=%llu event_marked=%llu gso=%d\n",
+                profile().tag.c_str(), event_side.sink.event_delay_us.size(), sent, static_cast<unsigned long long>(bulk_side.sink.channel_bytes[1] / kMiB),
+                static_cast<unsigned long long>(bulk_stats->packets_sent), static_cast<unsigned long long>(bulk_stats->sends),
+                static_cast<unsigned long long>(bulk_stats->marked_packets), static_cast<unsigned long long>(event_stats->packets_sent),
+                static_cast<unsigned long long>(event_stats->marked_packets), int(gso));
+    CHECK(sent == kEventsSent);
+    CHECK(event_side.sink.event_delay_us.size() == kEventsSent);
+    CHECK(bulk_side.sink.done.count(bulk.first_id) == 0); // The bulk was still in flight throughout.
+    CHECK(bulk_stats->marked_packets == 0);
+    CHECK(event_stats->marked_packets > 0);
+    if (gso) CHECK(bulk_stats->packets_sent > bulk_stats->sends); // Trains: more than one packet a send.
+    CHECK(bulk_side.sink.corrupt == 0);
 }
 
 TEST_CASE("quic fit: progress goes at most once per quarter round trip, and at most 10 ms apart") {

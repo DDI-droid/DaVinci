@@ -82,6 +82,19 @@ bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> p
 bool QuicStackTesting::break_connection(QuicStack& stack, LinkId link) { return stack.impl_->break_connection(link); }
 bool QuicStackTesting::send_stale_resume(QuicStack& stack, LinkId link) { return stack.impl_->send_stale_resume(link); }
 std::optional<QuicProbe> QuicStackTesting::probe(QuicStack& stack, LinkId link) { return stack.impl_->take_probe(link); }
+std::vector<EventStamp> QuicStackTesting::stamps(QuicStack& stack, LinkId link) { return stack.impl_->take_stamps(link); }
+
+LoopBusy QuicStackTesting::loop_busy(QuicStack& stack) {
+    QuicStack::Impl::Lock lock(stack.impl_->mutex);
+    return stack.impl_->busy;
+}
+
+std::vector<EventStamp> QuicStack::Impl::take_stamps(LinkId id) {
+    Lock lock(mutex);
+    const auto found = links.find(id);
+    if (found == links.end()) return {};
+    return std::move(found->second->event_stamps);
+}
 
 std::optional<QuicProbe> QuicStack::Impl::take_probe(LinkId id) {
     Lock lock(mutex);
@@ -381,7 +394,12 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
                 if (stream->read_us != 0) stream->read_gap_us = stream->read_gap_us == 0 ? emptied - stream->read_us : (7 * stream->read_gap_us + (emptied - stream->read_us)) / 8;
                 stream->read_us = emptied;
             }
-            if (stream->dead || (stream->fin && stream->queued == 0 && !stream->reset_pending)) {
+            const bool ended = stream->fin && stream->queued == 0 && !stream->reset_pending;
+            if (ended && (stream->in_payload || !stream->carry.empty())) {
+                request_violation(link, "a record's stream ended before its record did");
+                break;
+            }
+            if (stream->dead || ended) {
                 finish_rx_stream(link, stream_id);
             } else if (stream->queued > 0 || stream->reset_pending) {
                 stream->ready = true;

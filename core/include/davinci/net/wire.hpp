@@ -34,7 +34,8 @@ inline constexpr std::size_t kMaxPreface = 1 + 8 + 4 + 8;
 std::size_t put_preface(std::byte* out, const Preface& preface);
 std::size_t get_preface(const std::byte* in, std::size_t size, Preface& preface);
 
-// One fragment of a record on an ordered stream; a continued frame carries only its length and takes the rest from the previous frame.
+// One fragment of an event on the events stream; a continued frame carries only its length and takes the rest from the previous frame.
+// A record's own stream carries one header, the first frame's without its length, and the record's bytes follow it raw to the stream's end.
 struct FrameHeader {
     bool continued = false;
     bool last = false;
@@ -53,6 +54,9 @@ struct FrameHeader {
 inline constexpr std::size_t kMaxFrameHeader = 2 + 6 * 8;
 std::size_t put_frame_header(std::byte* out, const FrameHeader& header);
 std::size_t get_frame_header(const std::byte* in, std::size_t size, FrameHeader& header);
+std::size_t put_record_header(std::byte* out, const FrameHeader& header);
+// The parsed header's length is what is left of the record, and it is the last of it.
+std::size_t get_record_header(const std::byte* in, std::size_t size, FrameHeader& header);
 
 // A whole latest-only record in one datagram, whose payload follows the header.
 struct DatagramHeader {

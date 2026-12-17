@@ -52,10 +52,11 @@ struct QuicConfig {
     CongestionControl congestion = CongestionControl::Bbr;
     std::uint8_t bypass_priority_limit = 0; // Streams of a priority under this skip picoquic's congestion window and pacer (its experimental bypass); zero is off.
     bool probe = false; // Bench only: keeps the transport's and the credit's counters for QuicStackTesting::probe.
+    bool stamp_events = false; // Bench only: keeps when the network thread took each event from picoquic, and its longest busy pass, for QuicStackTesting::stamps.
     std::size_t first_window_bytes = 0; // Bench only: every channel stream's first credit window; zero leaves it to the stack.
     bool packet_train_mode = true; // Bench only when false: picoquic paces packet by packet instead of in trains.
     std::string congestion_options; // Bench only: picoquic's option letters for the congestion control; empty gives BBR "R", its quick re-probing off (D3).
-    std::uint8_t events_dscp = 46; // Expedited Forwarding on packets that carry events (D2); zero leaves them unmarked.
+    std::uint8_t events_dscp = 0; // Unmarked by default (D2 off); 46 marks Expedited Forwarding on the packets of a connection that has an event staged.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20; // Each socket's receive and send buffer; less granted gives one warning.
     std::size_t stream_window_bytes = 64u << 20; // The most credit one channel's stream is given; it grows toward this with the path's bandwidth-delay product.
@@ -80,6 +81,9 @@ struct QuicLinkStats {
     std::uint64_t packets_sent = 0;
     std::uint64_t packets_received = 0;
     std::uint64_t bytes_sent = 0;
+    std::uint64_t sends = 0; // Packets or trains of them handed to the socket in one call.
+    std::uint64_t marked_packets = 0; // Packets sent with events_dscp.
+    std::uint64_t record_stream_bytes = 0; // Bytes the records' streams gave the transport: prefaces, one header each, and the records.
     std::uint64_t event_units = 0;
     std::uint64_t data_units = 0;
     std::uint64_t datagrams_sent = 0;

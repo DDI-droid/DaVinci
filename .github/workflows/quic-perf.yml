@@ -89,12 +89,12 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
       - name: Build
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
-      - name: The perf gate, our product layout against plain picoquic on one normal-use link, five rounds
+      - name: The perf gate, our product layout against plain picoquic with our picoquic settings on one normal-use link, seven rounds a side
         shell: bash
         run: |
           set -o pipefail
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
-          python3 bench/quic/perf.py --set gate --case ${{ matrix.case }} --repeats 5 --binary "$PWD/build/bench/quic_bench" \
+          python3 bench/quic/perf.py --set gate --case ${{ matrix.case }} --binary "$PWD/build/bench/quic_bench" \
             --reference "$PWD/build/bench/rt_picoquic_select" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -104,6 +104,57 @@ jobs:
             perf-out/*.json
             perf-out/*.log
             perf-out.txt
+
+  # Where each side's CPU goes on the LAN, ours beside plain picoquic's (D4); a profile, never a verdict.
+  gate-profile:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        case: [lan1g, lan1g_8peers]
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: Toolchain and perf
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev iproute2 iptables ethtool linux-tools-common
+          sudo apt-get install -y -qq "linux-tools-$(uname -r)" || sudo apt-get install -y -qq linux-tools-azure || sudo apt-get install -y -qq linux-tools-generic
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
+      - name: One gate round a side with the receiver's and the senders' CPUs sampled mid-bulk
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          PERF="$(ls /usr/lib/linux-tools/*/perf 2>/dev/null | head -1 || true)"
+          [ -n "$PERF" ] || PERF=perf
+          python3 bench/quic/perf.py --set gate-profile --case ${{ matrix.case }} --perf "$PERF" --binary "$PWD/build/bench/quic_bench" \
+            --reference "$PWD/build/bench/rt_picoquic_select" --output profile-out --arch ${{ matrix.arch }} | tee profile-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-profile-${{ matrix.arch }}-${{ matrix.case }}
+          path: |
+            profile-out/*.json
+            profile-out/*.txt
+            profile-out/*.log
+            profile-out.txt
 
   extras:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')

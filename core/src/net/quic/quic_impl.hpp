@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <limits>
@@ -37,6 +38,11 @@ inline constexpr std::uint8_t kEventPriority = 2;
 inline constexpr std::uint8_t kDatagramPriority = 7; // Small latest-only values go before the records' streams, after events.
 inline constexpr std::uint8_t kChannelPriority = 8; // Even, so picoquic takes the records' streams in turns.
 
+// The bench stamps' clock, the bench's own.
+inline std::uint64_t steady_ns() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
 struct QuicStack::Impl {
     using Lock = std::lock_guard<std::recursive_mutex>;
 
@@ -68,6 +74,7 @@ struct QuicStack::Impl {
         std::uint64_t provided = 0; // Bytes handed to the transport.
         std::uint8_t preface_size = 0;
         bool fin = false; // The record's last frame is staged; the stream ends after it.
+        bool headed = false; // The record's one header is staged, so the rest of a record's stream is its bytes.
         bool active = false;
         bool queued = false;
         std::uint64_t blocked_bytes = 0; // The staged bytes, counted while the stream has no room for more.
@@ -104,6 +111,7 @@ struct QuicStack::Impl {
         std::shared_ptr<std::vector<std::byte>> slab;
         std::size_t offset = 0;
         std::size_t length = 0;
+        std::uint64_t taken_ns = 0; // Bench only (stamp_events): when the network thread took these bytes from picoquic, on the events stream.
     };
 
     // One stream of the peer: its preface is read at once, its frames only when the upper stack reads, so what a stream holds is exactly the credit it was given.
@@ -118,6 +126,7 @@ struct QuicStack::Impl {
         std::deque<RxChunk> queue;
         std::uint64_t queued = 0;
         bool in_payload = false;
+        bool headed = false; // A record's stream has given its one header; every later byte is the record's.
         wire::FrameHeader frame;
         std::uint64_t payload_left = 0;
         bool context_open = false;
@@ -236,7 +245,6 @@ struct QuicStack::Impl {
         std::uint64_t track_at_us = 0;
         std::vector<TxStream*> staged; // Channel streams with staged bytes that are not stalled.
         std::uint64_t data_taken_while_event_waits = 0; // Data bytes the transport took since an event began to wait.
-        std::uint64_t channel_bytes_taken = 0; // Every channel stream byte the transport has taken on this link.
         std::size_t events_since_data_taken = 0; // Event units staged since the transport last took data, which the event budget bounds while data can go.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;
         std::uint64_t watch_swept_us = 0;
@@ -254,6 +262,7 @@ struct QuicStack::Impl {
         std::uint64_t datagram_bytes = 0;
         bool datagram_turn = false;
         std::size_t events_received = 0;
+        std::vector<EventStamp> event_stamps; // Bench only (stamp_events).
         std::vector<RxSlot> rx_slots;
         RxSlot rx_events;
         std::vector<wire::ProgressEntry> progress_out;
@@ -323,6 +332,7 @@ struct QuicStack::Impl {
     bool send_probe(const std::string& peer, std::span<const std::byte> packet);
     bool send_stale_resume(LinkId link);
     std::optional<QuicProbe> take_probe(LinkId link);
+    std::vector<EventStamp> take_stamps(LinkId link);
 
     // Links and statuses.
     Link* make_link(LinkId id, bool inbound);
@@ -336,6 +346,7 @@ struct QuicStack::Impl {
     void shutdown();
     void run();
     void step(std::int64_t max_wait_us);
+    void note_busy();
     void wake();
     bool open_sockets();
     quic::UdpSocket* socket_for(const sockaddr_storage& peer, const sockaddr_storage& source);
@@ -378,6 +389,7 @@ struct QuicStack::Impl {
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
     void probe_link(Link& link, std::uint64_t now_us, const picoquic_path_quality_t& quality);
+    void read_settings(Link& link);
     void stage_until(Link& link, std::uint64_t wanted);
     PickKind timed_pick(Link& link, const LaneRooms& rooms, SendUnit& unit);
     void set_aside_blocked(Link& link);
@@ -391,6 +403,7 @@ struct QuicStack::Impl {
     void drop_tx_stream(Link& link, TxStream& stream);
     void reset_record_stream(Link& link, TxStream& stream, RecordId id);
     void cancel_record(Link& link, RecordId id);
+    void keep_preface_only(Link& link, TxStream& stream);
     void activate(Link& link);
     void refresh_room(Link& link, TxStream& stream);
     int on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length);
@@ -483,6 +496,8 @@ struct QuicStack::Impl {
     std::vector<PathSocket> path_sockets; // Sockets made for a connection's new path, closed when no path uses them.
     std::uint64_t reaped_at_us = 0;
     std::uint64_t last_publish_us = 0;
+    std::uint64_t woke_ns = 0; // Bench only (stamp_events): when the loop last came out of its wait.
+    LoopBusy busy;
     std::string failure;
 };
 

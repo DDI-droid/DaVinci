@@ -41,6 +41,23 @@ void check_frame_round_trip(const FrameHeader& header) {
     }
 }
 
+// A record header parses as the last frame of the record, as long as what is left of it.
+void check_record_round_trip(FrameHeader header) {
+    std::array<std::byte, kMaxFrameHeader> bytes{};
+    const std::size_t written = put_record_header(bytes.data(), header);
+    REQUIRE(written > 0);
+    REQUIRE(written <= kMaxFrameHeader);
+    FrameHeader parsed;
+    REQUIRE(get_record_header(bytes.data(), written, parsed) == written);
+    header.last = true;
+    header.length = header.reset ? 0 : header.record_size - header.record_offset;
+    CHECK(same(parsed, header));
+    for (std::size_t cut = 0; cut < written; ++cut) {
+        FrameHeader partial;
+        CHECK(get_record_header(bytes.data(), cut, partial) == kIncomplete);
+    }
+}
+
 } // namespace
 
 TEST_CASE("wire: a varint round-trips at every size boundary") {
@@ -145,6 +162,67 @@ TEST_CASE("wire: a frame header with impossible flags is invalid") {
     CHECK(get_frame_header(zero_offset, 7, parsed) == kInvalid);
     const std::byte zero_weight[5] = {std::byte{0x00}, std::byte{1}, std::byte{1}, std::byte{0}, std::byte{9}};
     CHECK(get_frame_header(zero_weight, 5, parsed) == kInvalid);
+}
+
+TEST_CASE("wire: a record's stream carries one header, which names the record and what is left of it") {
+    FrameHeader fresh;
+    fresh.traffic = TrafficKind::Stream;
+    fresh.id = 1000;
+    fresh.channel = 1;
+    fresh.weight = 2;
+    fresh.record_size = 1ull << 20;
+    check_record_round_trip(fresh);
+
+    FrameHeader resumed = fresh;
+    resumed.id = 1ull << 40;
+    resumed.record_size = 5ull << 30;
+    resumed.record_offset = 3ull << 30;
+    check_record_round_trip(resumed);
+
+    FrameHeader latest;
+    latest.traffic = TrafficKind::State;
+    latest.delivery = DeliveryRule::LatestOnly;
+    latest.id = 5;
+    latest.channel = 3;
+    latest.key = 999;
+    latest.weight = 255;
+    latest.record_size = 3000;
+    check_record_round_trip(latest);
+
+    FrameHeader wide = latest;
+    wide.channel = ~std::uint64_t(0);
+    wide.key = ~std::uint64_t(0) - 7;
+    check_record_round_trip(wide);
+
+    FrameHeader empty = fresh;
+    empty.record_size = 0;
+    check_record_round_trip(empty);
+
+    FrameHeader reset = fresh;
+    reset.reset = true;
+    reset.record_size = 9000;
+    reset.record_offset = 4000;
+    check_record_round_trip(reset);
+
+    std::array<std::byte, kMaxFrameHeader> bytes{};
+    CHECK(put_record_header(bytes.data(), fresh) == 9); // Flags, id, channel, weight and size: the record's only framing, however many units it goes in.
+}
+
+TEST_CASE("wire: a record header with a frame's flags, or an offset past its record, is invalid") {
+    FrameHeader parsed;
+    const std::byte continued[2] = {std::byte{0x01}, std::byte{4}};
+    CHECK(get_record_header(continued, 2, parsed) == kInvalid);
+    const std::byte last[6] = {std::byte{0x02}, std::byte{1}, std::byte{1}, std::byte{1}, std::byte{9}, std::byte{4}};
+    CHECK(get_record_header(last, 6, parsed) == kInvalid);
+    FrameHeader past;
+    past.traffic = TrafficKind::Stream;
+    past.id = 1;
+    past.channel = 1;
+    past.record_size = 100;
+    past.record_offset = 101;
+    std::array<std::byte, kMaxFrameHeader> bytes{};
+    const std::size_t written = put_record_header(bytes.data(), past);
+    CHECK(get_record_header(bytes.data(), written, parsed) == kInvalid);
 }
 
 TEST_CASE("wire: a small event costs eight header bytes and a continued fragment three") {

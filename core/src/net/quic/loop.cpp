@@ -282,6 +282,18 @@ int wait_for_events(int epoll_fd, int timer_fd, bool& timed_wait, epoll_event* e
 
 } // namespace
 
+void QuicStack::Impl::note_busy() {
+    constexpr std::uint64_t kLongPassNs = 5000000;
+    const std::uint64_t now = steady_ns();
+    const std::uint64_t pass = woke_ns == 0 ? 0 : now - woke_ns;
+    if (pass < kLongPassNs && pass <= busy.longest_ns) return;
+    Lock lock(mutex);
+    if (pass >= kLongPassNs) ++busy.over_5ms;
+    if (pass <= busy.longest_ns) return;
+    busy.longest_ns = pass;
+    busy.ended_ns = now;
+}
+
 void QuicStack::Impl::step(std::int64_t max_wait_us) {
     if (quic == nullptr) return;
     drive(picoquic_current_time());
@@ -298,11 +310,13 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
         publish_counters();
         last_publish_us = picoquic_current_time();
     }
+    if (config.stamp_events) note_busy();
     idle.store(true);
     if (dirty.exchange(false)) delay = 0;
     epoll_event events[16];
     const int count = wait_for_events(epoll_fd, timer_fd, timed_wait, events, delay);
     idle.store(false);
+    if (config.stamp_events) woke_ns = steady_ns();
     for (int i = 0; i < count; ++i) {
         const int fd = events[i].data.fd;
         if (fd == wake_fd || fd == timer_fd) {
@@ -454,12 +468,15 @@ bool QuicStack::Impl::send_pending() {
     for (int trains = 0; trains < 256; ++trains) {
         const std::uint64_t now = picoquic_current_time();
         if (now - started > kSendSliceUs) return true;
-        bool marked_packet = false;
+        picoquic_cnx_t* marked = nullptr; // The connection picoquic serves next, when it has an event staged: its next packet goes alone and marked.
         {
             Lock lock(mutex);
             plan_all(now);
-            if (config.events_dscp != config.data_dscp)
-                for (const auto& entry : links) marked_packet = marked_packet || entry.second->has_event_staged;
+            if (config.events_dscp != config.data_dscp) {
+                picoquic_cnx_t* next = picoquic_get_earliest_cnx_to_wake(quic, now);
+                const auto* binding = next != nullptr ? static_cast<const Binding*>(picoquic_get_callback_context(next)) : nullptr;
+                if (binding != nullptr && binding->link != nullptr && binding->link->has_event_staged) marked = next;
+            }
         }
         if (trains > 0 && picoquic_get_next_wake_time(quic, now) > now) return false;
         std::size_t send_length = 0;
@@ -469,10 +486,11 @@ bool QuicStack::Impl::send_pending() {
         int interface_index = 0;
         picoquic_connection_id_t connection_id;
         picoquic_cnx_t* last = no_connection();
-        const int result = picoquic_prepare_next_packet_ex(quic, now, send_buffer.data(), marked_packet ? kPacketBytes : buffer_size, &send_length, &peer, &source,
+        const int result = picoquic_prepare_next_packet_ex(quic, now, send_buffer.data(), marked != nullptr ? kPacketBytes : buffer_size, &send_length, &peer, &source,
                                                            &interface_index, &connection_id, &last, train ? &segment : nullptr);
         if (result != 0 || send_length == 0) return false;
-        std::uint8_t tos = static_cast<std::uint8_t>((marked_packet ? config.events_dscp : config.data_dscp) << 2);
+        const bool marked_packet = marked != nullptr && last == marked;
+        const std::uint8_t tos = static_cast<std::uint8_t>((marked_packet ? config.events_dscp : config.data_dscp) << 2);
         if (last != nullptr) {
             auto* binding = static_cast<Binding*>(picoquic_get_callback_context(last));
             if (binding != nullptr && binding->link != nullptr) {
@@ -481,6 +499,8 @@ bool QuicStack::Impl::send_pending() {
                 const std::size_t packets = segment ? (send_length + segment - 1) / segment : 1;
                 link.stats.packets_sent += packets;
                 link.stats.bytes_sent += send_length;
+                ++link.stats.sends;
+                if (marked_packet) link.stats.marked_packets += packets;
                 link.has_event_staged = false;
             }
         }

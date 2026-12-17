@@ -15,7 +15,7 @@ TEST_FILES = ("tests/quic/fit_test.cpp", "tests/quic/reach_test.cpp")
 # Tiers: correctness on every push, performance on ready heads (median of 5 repeats), tracked never fails.
 TIERS = ("correctness", "performance", "tracked")
 
-# How the repeats of one gate are combined: one run, the median of the repeats, every repeat must hold, or ours against plain picoquic by their 5-run ranges.
+# How the repeats of one gate are combined: one run, the median of the repeats, every repeat must hold, or ours against plain picoquic by their ranges.
 AGGREGATES = ("single", "median", "every", "tracked", "ranges")
 
 F = 1.25  # the in-flight cap's factor, removed by D3; kept only to show the old bounds
@@ -30,9 +30,13 @@ GATE_CASES = {
     "net50": {"path": "shaped50_rtt50_s", "peers": 1, "bulk_mib": 128, "cap_s": 90},
     "far200": {"path": "fast200_rtt150_s", "peers": 1, "bulk_mib": 1024, "cap_s": 120},
 }
-GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline"),
-                ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk"),
-                ("goodput_mbit", ">=", "every link's bulk bytes over the span from the first byte to the last"))
+# Rounds a side in the perf gate: two equal stacks then fail one check 1 time in 3,432 (user, 2026-12-17).
+GATE_ROUNDS = 7
+GATE_TOLERANCE_REASON = ("our layer does real work per record that the plain test program skips; a gap this size cannot be felt (user, 2026-12-17)")
+# Each check, and how far ours may trail plain picoquic on it: milliseconds on a delay, a fraction of plain picoquic's goodput.
+GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline", {"tolerance_ms": 0.1}),
+                ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk", {"tolerance_ms": 0.1}),
+                ("goodput_mbit", ">=", "every link's bulk bytes over the span from the first byte to the last", {"tolerance_fraction": 0.01}))
 
 
 @dataclass(frozen=True)
@@ -167,8 +171,9 @@ add("bench.unreachable.error_is_unreachable", "correctness", "bench", "unreachab
 for path, rtt in SHAPED.items():
     jitter = JITTER_MS[rtt]
     add(f"perf.{path}.cpu_ratio", "performance", "perf", path, "cpu_ratio", "<=", 1.0,
-        "D4 (user decision 2026-12-16): the network thread's CPU per KiB, median of 5, over raw picoquic's sender (rt_picoquic_select, BBR, no cap) on the same "
-        "256 MiB transfer, path and job, median of 5. The absolute figure is tracked per CPU model.",
+        "D4 (user decision 2026-12-16): the network thread's CPU per KiB, median of 5, over raw picoquic's sender (rt_picoquic_select, no cap) with our picoquic "
+        "settings (BBR R, trains, 1 ms ack delay, PMTUD required, 32 MiB buffers; user, 2026-12-17) on the same 256 MiB transfer, path and job, median of 5. "
+        "The absolute figure is tracked per CPU model.",
         aggregate="median", was="absolute: thread at most 16.0 / 16.4 us/KiB (x64) and 3.8 (arm64) at 50 / 150 ms, 17 at 10 ms, from R11c's harness on other "
         "machines; now tracked (bench.<row>.stack_cpu_us_per_kib)")
     moved = "Its bound held only while the in-flight cap kept the queue at (F - 1) x RTT; D3 removed the cap, so the relative gate (perf.gate.*) now judges event delay against plain picoquic. Recorded here, never failing."
@@ -301,21 +306,27 @@ for metric, op, bound in (("bulk_done", ">=", 1), ("worst_p99_added_ms", "<=", s
         "Eight links through one bottleneck: design open (D2), the per-link controllers cannot see each other (N1-stepback section 5).", aggregate="tracked",
         was="gate every push")
 
-# Performance: the perf gate, our product layout against plain picoquic on the normal-use links, five rotating rounds in one job (brief step 6).
+def tolerance_text(extra: dict) -> str:
+    return f"{extra['tolerance_ms']:g} ms" if "tolerance_ms" in extra else f"{100 * extra['tolerance_fraction']:g}% of plain picoquic's figure"
+
+
+# Performance: the perf gate, our product layout against plain picoquic with our picoquic settings on the normal-use links, rotating rounds in one job (brief step 6).
 for case, setup in GATE_CASES.items():
     where = f"{setup['peers']} peer{'s' if setup['peers'] > 1 else ''} into one receiving stack on {setup['path']}"
-    for metric, op, measure in GATE_METRICS:
+    for metric, op, measure, tolerance in GATE_METRICS:
         add(f"perf.gate.{case}.{metric}", "performance", "gate", case, metric, op, "plain picoquic",
-            f"New (brief step 6): {measure}, {where}. Fails only when ours is worse and the two 5-run [min, max] ranges do not overlap, so runner noise cannot "
-            "fail it and a real step back always does.", aggregate="ranges")
+            f"New (brief step 6): {measure}, {where}. Ours may trail plain picoquic by {tolerance_text(tolerance)}: {GATE_TOLERANCE_REASON}. Fails only when "
+            f"ours is worse beyond that with the two {GATE_ROUNDS}-round [min, max] ranges apart, so runner noise cannot fail it and a real step back always does.",
+            aggregate="ranges", extra=tolerance)
     add(f"perf.gate.{case}.links_done", "performance", "gate", case, "links_done", ">=", setup["peers"],
-        f"Every link finished its bulk with its events measured, in each of the 5 rounds ({where}).", aggregate="every")
+        f"Every link finished its bulk with its events measured, in each of the {GATE_ROUNDS} rounds ({where}).", aggregate="every")
     add(f"perf.gate.{case}.connect_errors", "performance", "gate", case, "connect_errors", "<=", 0,
-        "A peer whose connection failed before it held is a failure, in each of the 5 rounds.", aggregate="every")
+        f"A peer whose connection failed before it held is a failure, in each of the {GATE_ROUNDS} rounds.", aggregate="every")
     for side in ("rx", "tx"):
-        add(f"perf.gate.{case}.{side}_cpu_ratio", "tracked", "gate", case, f"{side}_cpu_ratio", "<=", 1.0,
-            f"The {'receiving stack' if side == 'rx' else 'senders'}' network thread CPU per KiB over plain picoquic's process CPU per KiB, median of the 5 "
-            "rounds; recorded beside D4 (perf.<row>.cpu_ratio), never failing.", aggregate="tracked")
+        add(f"perf.gate.{case}.{side}_cpu_ratio", "performance", "gate", case, f"{side}_cpu_ratio", "<=", 1.0,
+            f"D4 on both ends (user, 2026-12-17): our {'receiving stack' if side == 'rx' else 'senders'}' network thread CPU per KiB over plain picoquic's "
+            f"{'receiver' if side == 'rx' else 'senders'}' process CPU per KiB, the same job with our picoquic settings on both, as the ratio of the two "
+            f"medians of {GATE_ROUNDS} rounds.", aggregate="median")
 
 
 # The N1 rebuild's budget changes, old to new, each with its reason.
@@ -335,6 +346,17 @@ REBUILD: list[tuple[str, str, str, str]] = [
     ("fit.small_values.sent_after_replaced", "none", "correctness, == 0", "New with F2: a value a newer one replaced is never sent."),
     ("fit.small_values.handed_up", "none", "correctness, >= 90% of 120", "New with F2: the values sent at 60 Hz beside bulk arrive."),
     ("fit.stopped_reader.held", "none", "correctness, <= chunk_bytes_per_link / 2", "New with F4: the bound holds in bytes whatever records_per_link is."),
+    ("perf.gate.<case>.event_p50_added_ms, steady_p99_ms", "performance, fails when the two 5-round ranges are apart",
+     f"performance, fails when ours's {GATE_ROUNDS}-round range lies more than 0.1 ms past plain picoquic's",
+     f"{GATE_TOLERANCE_REASON}. With {GATE_ROUNDS} rounds two equal stacks fail one check 1 time in 3,432, against 1 in 252 with 5."),
+    ("perf.gate.<case>.goodput_mbit", "performance, fails when the two 5-round ranges are apart",
+     f"performance, fails when ours's {GATE_ROUNDS}-round range lies more than 1% under plain picoquic's", f"{GATE_TOLERANCE_REASON}. {GATE_ROUNDS} rounds as above."),
+    ("perf.gate.<case>.links_done, connect_errors", "performance, each of 5 rounds", f"performance, each of {GATE_ROUNDS} rounds", f"The gate runs {GATE_ROUNDS} rounds a side (user, 2026-12-17)."),
+    ("perf.gate.<case>.rx_cpu_ratio, tx_cpu_ratio", "tracked, <= 1.0", f"performance, <= 1.0, the ratio of the medians of {GATE_ROUNDS} rounds",
+     "D4 covers both ends (user, 2026-12-17): the receiving and the sending network thread each against plain picoquic's same side, LAN line rate included."),
+    ("perf.<shaped row>.cpu_ratio", "performance, <= 1.0 over raw picoquic with BBR and picoquic's other defaults",
+     "performance, <= 1.0 over raw picoquic with our picoquic settings", "Like with like (user, 2026-12-17): BBR R, trains, 1 ms ack delay, PMTUD required and "
+     "32 MiB buffers on both sides, in the perf gate, D4 and the tracked reference rows alike."),
 ] + [
     (f"perf.{path}.{metric}", old, f"tracked (bench.{path}.{metric}); event delay judged by perf.gate.<case>.{new} against plain picoquic on the normal-use links",
      "The bound was the cap's queue allowance ((F - 1) x RTT + 3 ms, and the latch at a transfer's start); without the cap only the comparison with plain picoquic "
@@ -390,7 +412,7 @@ def judge(row: Budget, values: list[float | None], arch: str) -> dict:
 
 
 def judge_against(row: Budget, ours: list[float | None], raw: list[float | None]) -> dict:
-    """Ours against plain picoquic over the same rounds: worse only when ours is on the wrong side and the two [min, max] ranges do not overlap."""
+    """Ours against plain picoquic over the same rounds: worse only when ours's whole range lies past plain picoquic's, moved by the tolerance on ours's side."""
     verdict = {"id": row.id, "tier": row.tier, "op": row.op, "bound": row.bound, "aggregate": row.aggregate,
                "values": [None if v is None else round(float(v), 4) for v in ours], "against": [None if v is None else round(float(v), 4) for v in raw]}
     mine = [float(v) for v in ours if v is not None]
@@ -399,10 +421,17 @@ def judge_against(row: Budget, ours: list[float | None], raw: list[float | None]
         verdict.update({"holds": False, "why": "missing value"})
         return verdict
     lower_better = row.op in ("<=", "<")
-    apart = min(mine) > max(theirs) if lower_better else max(mine) < min(theirs)
-    better = max(mine) < min(theirs) if lower_better else min(mine) > max(theirs)
+    if lower_better:
+        allowed = max(theirs) + row.extra.get("tolerance_ms", 0.0)
+        apart, beyond = min(mine) > max(theirs), min(mine) > allowed
+        better = max(mine) < min(theirs)
+    else:
+        allowed = min(theirs) * (1.0 - row.extra.get("tolerance_fraction", 0.0))
+        apart, beyond = max(mine) < min(theirs), max(mine) < allowed
+        better = min(mine) > max(theirs)
+    comparison = "worse" if beyond else "worse, within tolerance" if apart else "better" if better else "overlap"
     verdict.update({"median": round(median(mine), 4), "figure": round(median(mine), 4), "raw_median": round(median(theirs), 4), "ours_range": [min(mine), max(mine)],
-                    "raw_range": [min(theirs), max(theirs)], "holds": not apart, "comparison": "worse" if apart else "better" if better else "overlap"})
+                    "raw_range": [min(theirs), max(theirs)], "allowed": round(allowed, 4), "holds": not beyond, "comparison": comparison})
     return verdict
 
 
@@ -443,7 +472,7 @@ def render() -> str:
         if row.was:
             new = f"{row.tier}, {row.op} {show_bound(row)}, {row.aggregate}"
             lines.append(f"| `{row.id}` | {escape(row.was)} | {escape(new)} | {escape(row.derivation)} |")
-    lines += ["", "## Budget changes in the rebuild", "", "| Id | Old | New | Reason |", "|---|---|---|---|"]
+    lines += ["", "## Budget changes in the rebuild", "", "Approved by the user as listed (2026-12-17).", "", "| Id | Old | New | Reason |", "|---|---|---|---|"]
     for identifier, old, new, reason in REBUILD:
         lines.append(f"| `{identifier}` | {escape(old)} | {escape(new)} | {escape(reason)} |")
     return "\n".join(lines) + "\n"

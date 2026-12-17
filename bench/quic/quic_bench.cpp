@@ -187,6 +187,7 @@ QuicConfig make_config(const Args& args) {
     config.gso = args.get("gso", "on") != "off";
     config.gro = args.get("gro", "on") != "off";
     config.probe = args.get("probe", "off") == "on";
+    config.stamp_events = args.get("stamp-events", "off") == "on";
     config.packet_train_mode = args.get("train", "on") != "off";
     config.congestion_options = args.get("cc-options", "");
     config.first_window_bytes = static_cast<std::size_t>(args.number("first-window-mib", 0) * double(kMiB));
@@ -242,6 +243,7 @@ public:
                 } else if (phase == 1) {
                     loaded_us.push_back(delay);
                     loaded_sent_ns.push_back(sent);
+                    loaded_ids.push_back(fragment.id);
                 } else if (phase == 3) {
                     second_us.push_back(delay);
                 }
@@ -308,6 +310,7 @@ public:
     std::vector<std::uint32_t> second_us;
     std::uint64_t bulk_bytes_first = 0;
     std::vector<std::uint64_t> loaded_sent_ns;
+    std::vector<RecordId> loaded_ids;
     std::map<RecordId, int> done;
     std::uint64_t bulk_bytes = 0;
     std::uint64_t bulk_first_ns = 0;
@@ -457,6 +460,46 @@ EventWindows event_windows(const Endpoint& endpoint) {
     return windows;
 }
 
+// The steady events' delays split at the stamp the receiving network thread put on each: before it (sender, network, picoquic) and after it (handing up).
+struct DelaySplit {
+    std::vector<std::uint32_t> before_us;
+    std::vector<std::uint32_t> after_us;
+    std::map<std::uint64_t, std::uint32_t> before_by_sent; // Microseconds before the stamp, by send time.
+    double tail_before_us = -1; // Means over the events at or past the steady p99.
+    double tail_after_us = -1;
+};
+
+DelaySplit split_at_stamps(const Endpoint& endpoint, const EventWindows& windows, const std::vector<EventStamp>& stamps) {
+    std::map<RecordId, std::uint64_t> taken;
+    for (const EventStamp& stamp : stamps) taken.emplace(stamp.id, stamp.taken_ns);
+    DelaySplit split;
+    const double p99 = quantile(windows.steady, 0.99);
+    double tail_before = 0;
+    double tail_after = 0;
+    std::size_t tail = 0;
+    for (std::size_t i = 0; i < endpoint.loaded_us.size(); ++i) {
+        const std::uint64_t sent = endpoint.loaded_sent_ns[i];
+        if (sent < windows.steady_from || sent > windows.window_end) continue;
+        const auto found = taken.find(endpoint.loaded_ids[i]);
+        if (found == taken.end() || found->second < sent) continue;
+        const std::uint32_t before = std::min(static_cast<std::uint32_t>((found->second - sent) / 1000), endpoint.loaded_us[i]);
+        const std::uint32_t after = endpoint.loaded_us[i] - before;
+        split.before_us.push_back(before);
+        split.after_us.push_back(after);
+        split.before_by_sent[sent] = before;
+        if (double(endpoint.loaded_us[i]) >= p99) {
+            tail_before += before;
+            tail_after += after;
+            ++tail;
+        }
+    }
+    if (tail > 0) {
+        split.tail_before_us = tail_before / double(tail);
+        split.tail_after_us = tail_after / double(tail);
+    }
+    return split;
+}
+
 void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
     if (!stats) {
         std::printf("\"%s\":{}", name);
@@ -476,6 +519,21 @@ void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
                 stats->peer_path.c_str(), (unsigned long long)stats->path_switches, (unsigned long long)stats->network_changes, (unsigned long long)stats->migrations,
                 (unsigned long long)stats->paths_deleted, stats->last_failure.c_str(), stats->last_close.c_str(), (unsigned long long)stats->data_ahead_of_event_max_bytes,
                 (unsigned long long)stats->progress_messages, stats->path_history.c_str());
+}
+
+// The picoquic settings the link's connection ran with, as the transport read them, and the socket buffers the kernel granted.
+void print_settings(QuicStack& stack, LinkId link) {
+    const auto probe = QuicStackTesting::probe(stack, link);
+    const auto totals = stack.totals();
+    if (!probe) {
+        std::printf("\"settings\":{},");
+        return;
+    }
+    std::printf("\"settings\":{\"cc\":\"%s\",\"cc_options\":\"%s\",\"train\":%d,\"max_ack_delay_us\":%llu,\"pmtud\":\"%s\",\"socket_receive_buffer\":%llu,"
+                "\"socket_send_buffer\":%llu,\"gso\":%d},",
+                probe->congestion.c_str(), probe->congestion_options.c_str(), int(probe->packet_train_mode), (unsigned long long)probe->max_ack_delay_us,
+                probe->pmtud_required ? "required" : "default", (unsigned long long)totals.socket_receive_buffer, (unsigned long long)totals.socket_send_buffer,
+                int(totals.gso));
 }
 
 int run_server(const Args& args) {
@@ -562,6 +620,7 @@ int run_server(const Args& args) {
                 (unsigned long long)endpoint.bulk_done_ns, (unsigned long long)endpoint.bulk_last_ns, (unsigned long long)steady_from, (unsigned long long)window_end);
     series.print_last();
     series.write();
+    print_settings(stack, endpoint.link);
     print_stats("link", stats);
     std::printf("}\n");
     return 0;
@@ -616,6 +675,7 @@ int run_receiver(const Args& args) {
     std::uint64_t first_ns = 0;
     for (const auto& entry : endpoints)
         if (entry.second->bulk_first_ns != 0 && (first_ns == 0 || entry.second->bulk_first_ns < first_ns)) first_ns = entry.second->bulk_first_ns;
+    const auto offset_ms = [&](std::uint64_t ns) { return ns > first_ns ? double(ns - first_ns) / 1e6 : 0.0; };
     for (const auto& entry : endpoints) {
         const Endpoint& endpoint = *entry.second;
         const EventWindows windows = event_windows(endpoint);
@@ -627,23 +687,33 @@ int run_receiver(const Args& args) {
                     (unsigned long long)endpoint.bulk_done_ns, (unsigned long long)endpoint.bulk_last_ns, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(),
                     quantile(endpoint.baseline_us, 0.5), quantile(endpoint.baseline_us, 0.99), windows.steady.size(), quantile(windows.steady, 0.5),
                     quantile(windows.steady, 0.99), endpoint.ups, endpoint.downs, endpoint.errors);
-        // The link's five slowest steady events, as [sent, delay] in ms from the first bulk byte of any link.
+        const DelaySplit split = split_at_stamps(endpoint, windows, QuicStackTesting::stamps(stack, endpoint.link));
+        std::printf("\"stamped\":%zu,\"before_p50_us\":%.0f,\"before_p99_us\":%.0f,\"after_p50_us\":%.0f,\"after_p99_us\":%.0f,\"tail_before_us\":%.0f,\"tail_after_us\":%.0f,",
+                    split.before_us.size(), quantile(split.before_us, 0.5), quantile(split.before_us, 0.99), quantile(split.after_us, 0.5), quantile(split.after_us, 0.99),
+                    split.tail_before_us, split.tail_after_us);
+        // The link's five slowest steady events, as [sent, delay, before the stamp] in ms, sent from the first bulk byte of any link.
         std::vector<std::pair<std::uint32_t, std::uint64_t>> slowest;
         for (std::size_t i = 0; i < endpoint.loaded_us.size(); ++i)
             if (endpoint.loaded_sent_ns[i] >= windows.steady_from && endpoint.loaded_sent_ns[i] <= windows.window_end) slowest.emplace_back(endpoint.loaded_us[i], endpoint.loaded_sent_ns[i]);
         std::sort(slowest.begin(), slowest.end(), std::greater<>());
-        const auto offset_ms = [&](std::uint64_t ns) { return ns > first_ns ? double(ns - first_ns) / 1e6 : 0.0; };
         std::printf("\"first_ms\":%.1f,\"done_ms\":%.1f,\"slowest\":[", offset_ms(endpoint.bulk_first_ns), offset_ms(endpoint.bulk_done_ns));
-        for (std::size_t i = 0; i < std::min<std::size_t>(5, slowest.size()); ++i)
-            std::printf("%s[%.1f,%.2f]", i ? "," : "", offset_ms(slowest[i].second), double(slowest[i].first) / 1000.0);
+        for (std::size_t i = 0; i < std::min<std::size_t>(5, slowest.size()); ++i) {
+            const auto before = split.before_by_sent.find(slowest[i].second);
+            std::printf("%s[%.1f,%.2f,%.2f]", i ? "," : "", offset_ms(slowest[i].second), double(slowest[i].first) / 1000.0,
+                        before == split.before_by_sent.end() ? -1.0 : double(before->second) / 1000.0);
+        }
         std::printf("],");
+        print_settings(stack, endpoint.link);
         print_stats("link", stack.link_stats(endpoint.link));
         std::printf("}\n");
     }
     const double kib = double(bytes) / 1024.0;
-    std::printf("{\"role\":\"receiver_totals\",\"involuntary_switches\":%ld,\"links\":%zu,\"bulk_bytes\":%llu,\"stack_cpu_ns\":%llu,\"stack_cpu_us_per_kib\":%.3f}\n", involuntary_switches(), endpoints.size(),
+    const LoopBusy busy = QuicStackTesting::loop_busy(stack);
+    std::printf("{\"role\":\"receiver_totals\",\"involuntary_switches\":%ld,\"links\":%zu,\"bulk_bytes\":%llu,\"stack_cpu_ns\":%llu,\"stack_cpu_us_per_kib\":%.3f,"
+                "\"loop_busy_longest_us\":%.0f,\"loop_busy_ended_ms\":%.1f,\"loop_passes_over_5ms\":%llu}\n", involuntary_switches(), endpoints.size(),
                 (unsigned long long)bytes, (unsigned long long)(cpu_done_ns > cpu_first_ns ? cpu_done_ns - cpu_first_ns : 0),
-                kib > 0 && cpu_done_ns > cpu_first_ns ? double(cpu_done_ns - cpu_first_ns) / 1000.0 / kib : -1.0);
+                kib > 0 && cpu_done_ns > cpu_first_ns ? double(cpu_done_ns - cpu_first_ns) / 1000.0 / kib : -1.0, double(busy.longest_ns) / 1000.0,
+                offset_ms(busy.ended_ns), (unsigned long long)busy.over_5ms);
     std::fflush(stdout);
     return 0;
 }
@@ -965,6 +1035,7 @@ int run_client(const Args& args) {
     std::printf("\"bulk_start_ns\":%llu,\"bulk_end_ns\":%llu,\"involuntary_switches\":%ld,", (unsigned long long)bulk_start, (unsigned long long)bulk_end, involuntary_switches());
     series.print_last();
     series.write();
+    print_settings(stack, kLink);
     print_stats("link", stack.link_stats(kLink));
     std::printf("}\n");
     return 0;

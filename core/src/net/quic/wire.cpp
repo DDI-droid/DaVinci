@@ -138,34 +138,67 @@ std::size_t get_preface(const std::byte* in, std::size_t size, Preface& preface)
     return 9 + used + seq_used;
 }
 
-std::size_t put_frame_header(std::byte* out, const FrameHeader& header) {
-    std::uint8_t flags = (header.continued ? kContinued : 0) | (header.last ? kLast : 0) | (header.reset ? kReset : 0);
-    const bool wide = !header.continued && (header.channel > kMaxVarint || header.key > kMaxVarint);
-    if (!header.continued) {
-        if (header.record_offset != 0) flags |= kHasOffset;
-        flags |= static_cast<std::uint8_t>(static_cast<std::uint8_t>(header.traffic) << kTrafficShift);
-        if (header.delivery == DeliveryRule::LatestOnly) flags |= kLatest;
-        if (wide) flags |= kWide;
-    }
-    std::byte* p = out;
+namespace {
+
+// The flags byte and the fields that name a record, which an event's first frame and a record stream's one header share.
+std::byte* put_record_fields(std::byte* p, const FrameHeader& header, std::uint8_t flags) {
+    const bool wide = header.channel > kMaxVarint || header.key > kMaxVarint;
+    if (header.record_offset != 0) flags |= kHasOffset;
+    flags |= static_cast<std::uint8_t>(static_cast<std::uint8_t>(header.traffic) << kTrafficShift);
+    if (header.delivery == DeliveryRule::LatestOnly) flags |= kLatest;
+    if (wide) flags |= kWide;
     *p++ = static_cast<std::byte>(flags);
-    if (!header.continued) {
-        p += put_varint(p, header.id);
-        if (wide) {
-            put_le64(p, header.channel);
+    p += put_varint(p, header.id);
+    if (wide) {
+        put_le64(p, header.channel);
+        p += 8;
+        if (header.delivery == DeliveryRule::LatestOnly) {
+            put_le64(p, header.key);
             p += 8;
-            if (header.delivery == DeliveryRule::LatestOnly) {
-                put_le64(p, header.key);
-                p += 8;
-            }
-        } else {
-            p += put_varint(p, header.channel);
-            if (header.delivery == DeliveryRule::LatestOnly) p += put_varint(p, header.key);
         }
-        if (header.traffic != TrafficKind::Event) *p++ = static_cast<std::byte>(header.weight);
-        p += put_varint(p, header.record_size);
-        if (header.record_offset != 0) p += put_varint(p, header.record_offset);
+    } else {
+        p += put_varint(p, header.channel);
+        if (header.delivery == DeliveryRule::LatestOnly) p += put_varint(p, header.key);
     }
+    if (header.traffic != TrafficKind::Event) *p++ = static_cast<std::byte>(header.weight);
+    p += put_varint(p, header.record_size);
+    if (header.record_offset != 0) p += put_varint(p, header.record_offset);
+    return p;
+}
+
+// False when the fields can never be valid.
+bool get_record_fields(Cursor& cursor, std::uint8_t flags, FrameHeader& header) {
+    const std::uint8_t traffic = static_cast<std::uint8_t>((flags & kTrafficMask) >> kTrafficShift);
+    if (traffic > 2) return false;
+    header.traffic = static_cast<TrafficKind>(traffic);
+    header.delivery = (flags & kLatest) ? DeliveryRule::LatestOnly : DeliveryRule::Ordered;
+    header.id = cursor.varint();
+    if (flags & kWide) {
+        header.channel = cursor.le64();
+        if (header.delivery == DeliveryRule::LatestOnly) header.key = cursor.le64();
+    } else {
+        header.channel = cursor.varint();
+        if (header.delivery == DeliveryRule::LatestOnly) header.key = cursor.varint();
+    }
+    if (header.traffic != TrafficKind::Event) {
+        header.weight = cursor.u8();
+        if (!cursor.incomplete && header.weight == 0) return false;
+    }
+    header.record_size = cursor.varint();
+    if (flags & kHasOffset) {
+        header.record_offset = cursor.varint();
+        if (!cursor.incomplete && header.record_offset == 0) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::size_t put_frame_header(std::byte* out, const FrameHeader& header) {
+    const std::uint8_t flags = (header.last ? kLast : 0) | (header.reset ? kReset : 0);
+    std::byte* p = out;
+    if (header.continued) *p++ = static_cast<std::byte>(flags | kContinued);
+    else p = put_record_fields(p, header, flags);
     p += put_varint(p, header.length);
     return static_cast<std::size_t>(p - out);
 }
@@ -180,32 +213,30 @@ std::size_t get_frame_header(const std::byte* in, std::size_t size, FrameHeader&
     Cursor cursor{in, size, 1, false};
     if (header.continued) {
         if (flags & ~(kContinued | kLast | kReset)) return kInvalid;
-        header.length = cursor.varint();
-        return cursor.incomplete ? kIncomplete : cursor.position;
-    }
-    const std::uint8_t traffic = static_cast<std::uint8_t>((flags & kTrafficMask) >> kTrafficShift);
-    if (traffic > 2) return kInvalid;
-    header.traffic = static_cast<TrafficKind>(traffic);
-    header.delivery = (flags & kLatest) ? DeliveryRule::LatestOnly : DeliveryRule::Ordered;
-    header.id = cursor.varint();
-    if (flags & kWide) {
-        header.channel = cursor.le64();
-        if (header.delivery == DeliveryRule::LatestOnly) header.key = cursor.le64();
-    } else {
-        header.channel = cursor.varint();
-        if (header.delivery == DeliveryRule::LatestOnly) header.key = cursor.varint();
-    }
-    if (header.traffic != TrafficKind::Event) {
-        header.weight = cursor.u8();
-        if (!cursor.incomplete && header.weight == 0) return kInvalid;
-    }
-    header.record_size = cursor.varint();
-    if (flags & kHasOffset) {
-        header.record_offset = cursor.varint();
-        if (!cursor.incomplete && header.record_offset == 0) return kInvalid;
+    } else if (!get_record_fields(cursor, flags, header)) {
+        return kInvalid;
     }
     header.length = cursor.varint();
     return cursor.incomplete ? kIncomplete : cursor.position;
+}
+
+std::size_t put_record_header(std::byte* out, const FrameHeader& header) {
+    return static_cast<std::size_t>(put_record_fields(out, header, header.reset ? kReset : 0) - out);
+}
+
+std::size_t get_record_header(const std::byte* in, std::size_t size, FrameHeader& header) {
+    if (size == 0) return kIncomplete;
+    const std::uint8_t flags = static_cast<std::uint8_t>(in[0]);
+    if (flags & (kContinued | kLast)) return kInvalid;
+    header = FrameHeader{};
+    header.reset = (flags & kReset) != 0;
+    header.last = true;
+    Cursor cursor{in, size, 1, false};
+    if (!get_record_fields(cursor, flags, header)) return kInvalid;
+    if (cursor.incomplete) return kIncomplete;
+    if (header.record_offset > header.record_size) return kInvalid;
+    header.length = header.reset ? 0 : header.record_size - header.record_offset;
+    return cursor.position;
 }
 
 std::size_t put_datagram_header(std::byte* out, const DatagramHeader& header) {

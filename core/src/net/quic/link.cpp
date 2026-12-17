@@ -128,6 +128,7 @@ void QuicStack::Impl::on_ready(Link& link) {
     link.datagram_ok = remote != nullptr && remote->max_datagram_frame_size >= kDatagramBudget;
     link.stats.datagram_max_bytes = link.datagram_ok ? kDatagramBudget : 0;
     picoquic_enable_keep_alive(link.cnx, std::uint64_t(config.idle_timeout_ms) * 1000 / 3);
+    read_settings(link);
     link.needs_start = true;
     ++link.stats.connections;
 }

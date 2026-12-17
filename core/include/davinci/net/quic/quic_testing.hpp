@@ -3,12 +3,13 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "davinci/net/quic/quic_stack.hpp"
 
 namespace dv::net {
 
-// What one link's transport and credit did, for the queue measurements; kept only with QuicConfig::probe. Times are cumulative microseconds.
+// What one link's transport and credit did, for the queue measurements; kept only with QuicConfig::probe, except the settings, read when a connection comes up. Times are cumulative microseconds.
 struct QuicProbe {
     std::uint64_t at_us = 0; // When the network thread last planned the link, in picoquic's clock.
     std::uint64_t in_transit = 0;
@@ -60,6 +61,19 @@ struct QuicProbe {
     std::uint64_t doublings_quick = 0;
 };
 
+// When the receiving network thread took one event from picoquic, on the clock of std::chrono::steady_clock.
+struct EventStamp {
+    RecordId id = 0;
+    std::uint64_t taken_ns = 0;
+};
+
+// The network thread's longest pass between two waits, when it ended, and how many passes took 5 ms or more.
+struct LoopBusy {
+    std::uint64_t longest_ns = 0;
+    std::uint64_t ended_ns = 0;
+    std::uint64_t over_5ms = 0;
+};
+
 // What tests and benchmarks do to a running stack that production code never does.
 struct QuicStackTesting {
     // Closes the link's connection from this side as a lost network would; the dialing side reconnects and both resume.
@@ -68,6 +82,9 @@ struct QuicStackTesting {
     static bool send_stale_resume(QuicStack& stack, LinkId link);
     // The link's probe as of now; reading starts the headroom minimum over.
     static std::optional<QuicProbe> probe(QuicStack& stack, LinkId link);
+    // With QuicConfig::stamp_events: the link's events as the network thread took them, handed over once, and the loop's longest busy pass.
+    static std::vector<EventStamp> stamps(QuicStack& stack, LinkId link);
+    static LoopBusy loop_busy(QuicStack& stack);
 };
 
 } // namespace dv::net

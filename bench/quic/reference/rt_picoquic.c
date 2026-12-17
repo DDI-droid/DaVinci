@@ -69,6 +69,8 @@ static size_t g_hist_n, g_rates_n;
 
 static rt_ctx_t G;
 static uint8_t g_pattern[65536];
+/* The picoquic settings this run used, printed in every result */
+static char g_settings[512] = "{}";
 /* A receiver with a context per connection, until all the expected peers have closed */
 #define MAX_CONNS 64
 static rt_ctx_t* g_conns[MAX_CONNS];
@@ -136,11 +138,11 @@ static void finalize_sender(rt_ctx_t* c, int completed)
     }
     printf("RESULT {\"lib\":\"picoquic\",\"duty\":\"sender\",\"completed\":%s,\"bulk_bytes\":%llu,\"bulk_s\":%.4f,"
            "\"goodput_mbit_s\":%.2f,\"sender_cpu_ns\":%llu,\"receiver_cpu_ns\":%llu,\"events_baseline\":%zu,"
-           "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\"}\n",
+           "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\",\"settings\":%s}\n",
            completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
            (unsigned long long)(cpu_ns() - c->cpu0_ns), (unsigned long long)c->p_cpu_ns, nb, nl,
            (c->closed && !completed) ? 1 : 0, (unsigned long long)c->local_err, (unsigned long long)c->remote_err,
-           (c->closed && !completed) ? "connection closed before completion" : "");
+           (c->closed && !completed) ? "connection closed before completion" : "", g_settings);
     fflush(stdout);
     c->printed_us = picoquic_current_time();
 }
@@ -457,9 +459,10 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
             }
         }
         printf("RECEIVER {\"lib\":\"picoquic\",\"conn\":%d,\"bulk_bytes\":%llu,\"done\":%s,\"rx_first_ns\":%llu,\"rx_last_ns\":%llu,\"rx_cpu0_ns\":%llu,"
-               "\"rx_cpu_end_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu,\"involuntary_switches\":%ld}\n",
+               "\"rx_cpu_end_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu,\"involuntary_switches\":%ld,\"settings\":%s}\n",
                c->peer, (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->rx_first_ns, (unsigned long long)c->rx_last_ns,
-               (unsigned long long)c->rx_cpu0_ns, (unsigned long long)c->rx_cpu_end_ns, c->n, (unsigned long long)c->local_err, (unsigned long long)c->remote_err, involuntary_switches());
+               (unsigned long long)c->rx_cpu0_ns, (unsigned long long)c->rx_cpu_end_ns, c->n, (unsigned long long)c->local_err, (unsigned long long)c->remote_err, involuntary_switches(),
+               g_settings);
         fflush(stdout);
     }
     c->finished = 1;
@@ -548,7 +551,9 @@ static int rt_loop_cb(picoquic_quic_t* quic, picoquic_packet_loop_cb_enum mode, 
 int main(int argc, char** argv)
 {
     const char *host = "127.0.0.1", *cert = NULL, *key = NULL, *cc = "cubic";
-    int port = 4455, i, sockbuf = 0, no_gso = 0;
+    const char* pmtud = "default";
+    int port = 4455, i, sockbuf = 0, no_gso = 0, train = 0;
+    uint32_t max_ack_delay_us = 0;
     uint64_t win_stream = 8ull << 20, win_conn = 16ull << 20;
     uint32_t hz = 200;
     picoquic_quic_t* quic;
@@ -586,10 +591,14 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--no-gso") == 0) no_gso = atoi(v);
         else if (strcmp(a, "--peers") == 0) g_expect = atoi(v);
         else if (strcmp(a, "--event-hz") == 0) hz = (uint32_t)atoi(v);
+        else if (strcmp(a, "--train") == 0) train = atoi(v);
+        else if (strcmp(a, "--max-ack-delay-us") == 0) max_ack_delay_us = (uint32_t)strtoul(v, NULL, 10);
+        else if (strcmp(a, "--pmtud") == 0) pmtud = v;
         else if (strcmp(a, "--chunk") == 0 || strcmp(a, "--exec") == 0 || strcmp(a, "--send-buffering") == 0 || strcmp(a, "--ideal-mult") == 0) continue;
         else return 2;
     }
     if (g_expect < 1 || g_expect > MAX_CONNS || hz < 1) return 2;
+    if (strcmp(pmtud, "default") != 0 && strcmp(pmtud, "required") != 0) return 2;
     g_multi = !G.is_client && (g_expect > 1 || G.samples_path != NULL);
     G.period_us = 1000000ull / hz;
     G.rtt_min_ns = UINT64_MAX;
@@ -616,6 +625,12 @@ int main(int argc, char** argv)
         return 11;
     }
     if (G.is_client) picoquic_set_null_verifier(quic);
+    picoquic_set_packet_train_mode(quic, train);
+    if (strcmp(pmtud, "required") == 0) {
+        /* as our stack: full-size packets, found again at once after losses */
+        picoquic_set_mtu_max(quic, 1500);
+        picoquic_set_default_pmtud_policy(quic, picoquic_pmtud_required);
+    }
 #ifdef RT_HAVE_QLOG
     if (getenv("RT_QLOG") != NULL) {
         picoquic_set_qlog(quic, getenv("RT_QLOG"));
@@ -632,8 +647,13 @@ int main(int argc, char** argv)
         tp.initial_max_streams_bidi = 16;
         tp.initial_max_stream_data_bidi_remote = win_stream;
         tp.max_idle_timeout = 120000;
+        if (max_ack_delay_us > 0) tp.max_ack_delay = max_ack_delay_us;
         picoquic_set_default_tp(quic, &tp);
+        max_ack_delay_us = tp.max_ack_delay;
     }
+    snprintf(g_settings, sizeof(g_settings),
+        "{\"cc\":\"%s\",\"train\":%d,\"max_ack_delay_us\":%u,\"pmtud\":\"%s\",\"socket_buffer\":%d,\"win_stream\":%llu,\"win_conn\":%llu,\"gso\":%d}", cc, train,
+        (unsigned)max_ack_delay_us, pmtud, sockbuf, (unsigned long long)win_stream, (unsigned long long)win_conn, !no_gso);
 
     if (G.is_client) {
         struct sockaddr_storage addr;

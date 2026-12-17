@@ -80,7 +80,26 @@ namespace {
 
 enum ProbeHeld : std::uint8_t { kHeldIdle, kHeldCwin, kHeldCredit, kHeldConnectionCredit, kHeldOpen };
 
+void copy_settings(QuicProbe& probe, const dv_probe_connection_t& connection) {
+    probe.congestion = connection.congestion;
+    probe.congestion_options = connection.congestion_options;
+    probe.max_ack_delay_us = connection.local_max_ack_delay_us;
+    probe.peer_max_ack_delay_us = connection.peer_max_ack_delay_us;
+    probe.max_streams_uni = connection.local_max_streams_uni;
+    probe.reset_stream_at = connection.reset_stream_at != 0;
+    probe.pmtud_required = connection.pmtud_required != 0;
+    probe.packet_train_mode = connection.packet_train_mode != 0;
+    probe.datagram_priority = connection.datagram_priority;
+}
+
 } // namespace
+
+// The settings the connection runs with, read once when it comes up, so a result can name them without the probe.
+void QuicStack::Impl::read_settings(Link& link) {
+    dv_probe_connection_t connection;
+    dv_probe_connection(link.cnx, &connection);
+    copy_settings(link.probe, connection);
+}
 
 // Bench only: what held sending since the last plan, charged to the state the last plan saw, and the receiver's credit as it stands.
 void QuicStack::Impl::probe_link(Link& link, std::uint64_t now_us, const picoquic_path_quality_t& quality) {
@@ -118,15 +137,7 @@ void QuicStack::Impl::probe_link(Link& link, std::uint64_t now_us, const picoqui
     probe.ack_gap = connection.ack_gap;
     probe.ack_delay_us = connection.ack_delay_us;
     probe.ack_frequency = connection.ack_frequency != 0;
-    probe.congestion = connection.congestion;
-    probe.congestion_options = connection.congestion_options;
-    probe.max_ack_delay_us = connection.local_max_ack_delay_us;
-    probe.peer_max_ack_delay_us = connection.peer_max_ack_delay_us;
-    probe.max_streams_uni = connection.local_max_streams_uni;
-    probe.reset_stream_at = connection.reset_stream_at != 0;
-    probe.pmtud_required = connection.pmtud_required != 0;
-    probe.packet_train_mode = connection.packet_train_mode != 0;
-    probe.datagram_priority = connection.datagram_priority;
+    copy_settings(probe, connection);
     const dv_probe_acks_t acks = dv_probe_acks(link.cnx);
     probe.acks = acks.acks;
     probe.acks_app_limited = acks.acks_app_limited;
@@ -325,7 +336,7 @@ void QuicStack::Impl::stage_datagram(Link& link, const RecordFragment& fragment)
     header.key = fragment.key;
     unit.head_size = static_cast<std::uint8_t>(wire::put_datagram_header(unit.head.data(), header));
     unit.payload = fragment.payload;
-    unit.channel_bytes_at_staging = link.channel_bytes_taken;
+    unit.channel_bytes_at_staging = link.stats.record_stream_bytes;
     const std::size_t size = unit.size();
     link.datagrams.push_back(std::move(unit));
     link.pending_bytes += size;
@@ -354,6 +365,21 @@ void QuicStack::Impl::reset_record_stream(Link& link, TxStream& stream, RecordId
     ++link.stats.resets_by_stream;
 }
 
+// Drops what is staged of a record whose stream has given the transport nothing past its preface.
+void QuicStack::Impl::keep_preface_only(Link& link, TxStream& stream) {
+    std::uint64_t dropped = 0;
+    while (stream.units.size() > 1) {
+        dropped += stream.units.back().remaining();
+        stream.units.pop_back();
+    }
+    stream.pending -= dropped;
+    link.pending_bytes -= dropped;
+    link.pending_data_bytes -= dropped;
+    stream.open_record = false;
+    stream.headed = false;
+    stream.fin = false;
+}
+
 // A latest-only record a newer value replaced: its stream is reset, or ends after its preface when nothing else of it went out.
 void QuicStack::Impl::cancel_record(Link& link, RecordId id) {
     const auto found = link.latest_streams.find(id);
@@ -370,15 +396,7 @@ void QuicStack::Impl::cancel_record(Link& link, RecordId id) {
         reset_record_stream(link, stream, id);
         return;
     }
-    std::uint64_t dropped = 0;
-    while (stream.units.size() > 1) {
-        dropped += stream.units.back().remaining();
-        stream.units.pop_back();
-    }
-    stream.pending -= dropped;
-    link.pending_bytes -= dropped;
-    link.pending_data_bytes -= dropped;
-    stream.open_record = false;
+    keep_preface_only(link, stream);
     stream.fin = true;
     refresh_room(link, stream);
 }
@@ -397,14 +415,17 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
     TxStream* stream = event ? link.event_stream : nullptr;
     if (!event) {
         const auto found = link.channel_streams.find(fragment.channel_slot);
-        if (found != link.channel_streams.end()) stream = found->second;
+        if (found != link.channel_streams.end() && found->second->record == fragment.id) stream = found->second; // Every record on a stream of its own.
     }
     if (fragment.reset) {
-        if (!event && stream != nullptr && stream->record == fragment.id && stream->provided >= stream->preface_size) {
-            reset_record_stream(link, *stream, fragment.id);
-            return;
+        if (!event && stream != nullptr) {
+            if (stream->provided >= stream->preface_size) {
+                reset_record_stream(link, *stream, fragment.id);
+                return;
+            }
+            keep_preface_only(link, *stream);
         }
-        ++link.stats.resets_in_band; // Nothing of the record went out past its preface, so a reset frame ends its stream.
+        ++link.stats.resets_in_band; // Nothing of the record went out past its preface, so a reset header ends its stream.
     }
     if (stream == nullptr) stream = &open_tx_stream(link, event, fragment);
 
@@ -422,7 +443,12 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
     header.record_offset = fragment.record_offset;
     header.length = payload;
     TxUnit staged;
-    staged.head_size = static_cast<std::uint8_t>(wire::put_frame_header(staged.head.data(), header));
+    if (event) {
+        staged.head_size = static_cast<std::uint8_t>(wire::put_frame_header(staged.head.data(), header));
+    } else if (!stream->headed) {
+        staged.head_size = static_cast<std::uint8_t>(wire::put_record_header(staged.head.data(), header));
+        stream->headed = true;
+    }
     staged.payload = fragment.payload;
     staged.payload_size = static_cast<std::uint32_t>(payload);
     const std::size_t bytes = staged.remaining();
@@ -485,7 +511,7 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
         link.data_taken_while_event_waits = 0;
     } else {
         link.pending_data_bytes -= take;
-        link.channel_bytes_taken += take;
+        link.stats.record_stream_bytes += take;
         note_data_taken(link, take);
         stream.stalled = false;
         if (stream.pending == 0) unlist_staged(link, stream);
@@ -532,7 +558,7 @@ int QuicStack::Impl::on_prepare_datagram(Link& link, void* context, std::size_t 
     link.pending_data_bytes -= size;
     note_data_taken(link, size);
     ++link.stats.datagrams_sent;
-    link.stats.data_ahead_of_datagram_max_bytes = std::max(link.stats.data_ahead_of_datagram_max_bytes, link.channel_bytes_taken - unit.channel_bytes_at_staging);
+    link.stats.data_ahead_of_datagram_max_bytes = std::max(link.stats.data_ahead_of_datagram_max_bytes, link.stats.record_stream_bytes - unit.channel_bytes_at_staging);
     DatagramWatch& watch = link.datagram_watch[unit.id];
     const std::uint64_t wait_us = std::max<std::uint64_t>(250000, 4 * link.stats.rtt_us);
     watch.deadline_us = picoquic_current_time() + (wait_us << std::min<std::uint32_t>(watch.attempts, 4));

@@ -26,6 +26,19 @@ def median_of(rounds: list[dict], key: str) -> float | None:
     return round(budgets.median(values), 4) if values else None
 
 
+def cpu_verdict(row, mine: list, theirs: list, arch: str) -> dict:
+    """D4: our network thread's CPU per KiB over plain picoquic's, as the ratio of the two medians; the spread from the rounds' own ratios."""
+    per_round = [m / t if m is not None and t else None for m, t in zip(mine, theirs)]
+    verdict = budgets.judge(row, per_round, arch)
+    if "why" not in verdict:
+        ratio = budgets.median(mine) / budgets.median(theirs)
+        verdict.update({"median": round(ratio, 4), "figure": round(ratio, 4), "holds": budgets.holds(row.op, ratio, verdict["bound"]),
+                        "margin": round(verdict["bound"] - ratio, 4),
+                        "ours_median_us_per_kib": round(budgets.median(mine), 3), "raw_median_us_per_kib": round(budgets.median(theirs), 3)})
+        verdict["decisive"] = verdict["margin"] >= 3 * verdict["spread"]
+    return verdict
+
+
 def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     """Our stack and raw picoquic in turn on one path, the order flipped each round so drift on the runner falls on both alike."""
     path = args.path
@@ -47,17 +60,7 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
         if row.metric != "cpu_ratio":
             verdicts.append(budgets.judge(row, [entry.get(row.metric) for entry in ours], args.arch))
             continue
-        mine = [entry.get("stack_cpu_us_per_kib") for entry in ours]
-        theirs = [entry.get("cpu_us_per_kib") for entry in raw]
-        per_round = [m / t if m is not None and t else None for m, t in zip(mine, theirs)]
-        verdict = budgets.judge(row, per_round, args.arch)
-        if "why" not in verdict:
-            ratio = budgets.median(mine) / budgets.median(theirs)
-            verdict.update({"median": round(ratio, 4), "figure": round(ratio, 4), "holds": budgets.holds(row.op, ratio, verdict["bound"]),
-                            "margin": round(verdict["bound"] - ratio, 4),
-                            "ours_median_us_per_kib": round(budgets.median(mine), 3), "raw_median_us_per_kib": round(budgets.median(theirs), 3)})
-            verdict["decisive"] = verdict["margin"] >= 3 * verdict["spread"]
-        verdicts.append(verdict)
+        verdicts.append(cpu_verdict(row, [entry.get("stack_cpu_us_per_kib") for entry in ours], [entry.get("cpu_us_per_kib") for entry in raw], args.arch))
     recorded = {"ours": {key: median_of(ours, key) for key in ("stack_cpu_us_per_kib", "client_cpu_us_per_kib", "steady_p50_added_ms", "steady_p99_added_ms",
                                                                 "first_p99_added_ms", "second_p99_added_ms", "bulk_mbit", "tbf_queue_ms_p50", "tbf_queue_ms_p99")},
                 "raw": {key: median_of(raw, key) for key in ("cpu_us_per_kib", "bulk_mbit", "rtt_added_p50_ms", "rtt_added_p99_ms", "tbf_queue_ms_p50", "tbf_queue_ms_p99")}}
@@ -90,9 +93,35 @@ def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
             continue
         if row.aggregate == "ranges":
             verdicts.append(budgets.judge_against(row, [entry.get(row.metric) for entry in ours], [entry.get(row.metric) for entry in raw]))
+        elif row.metric.endswith("_cpu_ratio"):
+            key = row.metric.replace("_ratio", "_us_per_kib")
+            verdicts.append(cpu_verdict(row, [entry.get(key) for entry in ours], [entry.get(key) for entry in raw], args.arch))
         else:
             verdicts.append(budgets.judge(row, [entry.get(row.metric) for entry in ours], args.arch))
     return verdicts, {"case": args.case, "setup": case, "ours_rounds": ours, "raw_rounds": raw}
+
+
+def gate_profile(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
+    """One gate round a side with perf sampling the receiver's and the senders' CPUs mid-bulk: where each side's time goes, ours beside plain picoquic's (D4)."""
+    case = budgets.GATE_CASES[args.case]
+    rounds = {}
+    for name in ("ours", "raw"):
+        bench.setup(bench.PROFILES[case["path"]], False, out)
+        label = f"profile_{args.case}_{name}"
+        sides = {"rx": "2,3", "tx": "0,1"}
+        recorders = [bench.sample_cpus(args.perf, out / f"{label}.{side}.perf.data", cpus, args.profile_at_s, args.profile_s) for side, cpus in sides.items()]
+        rounds[name] = bench.gate_ours(args.binary, certs, out, case, label) if name == "ours" else bench.gate_raw(args.reference, certs, out, case, label)
+        for recorder in recorders:
+            recorder.join()
+        print(name.upper() + " " + json.dumps(rounds[name]), flush=True)
+        for side in sides:
+            for sort in ("comm,dso", "comm,dso,sym"):
+                report = bench.sh(["sudo", args.perf, "report", "-f", "-i", str(out / f"{label}.{side}.perf.data"), "--stdio", "--no-children", "--sort", sort,
+                                   "--percent-limit", "0.4"])
+                text = f"== perf {label} {side} by {sort}\n" + report.stdout[:24000] + report.stderr[-1000:]
+                (out / f"{label}.{side}.{sort.replace(',', '_')}.txt").write_text(text, encoding="utf-8")
+                print(text, flush=True)
+    return [], {"case": args.case, "setup": case, "rounds": rounds}
 
 
 def gate_table(verdicts: list[dict]) -> str:
@@ -150,24 +179,29 @@ def main() -> int:
     parser.add_argument("--reference", default="", help="raw picoquic (rt_picoquic_select), the denominator of D4")
     parser.add_argument("--output", required=True)
     parser.add_argument("--arch", default="x64")
-    parser.add_argument("--set", required=True, choices=("shaped", "extras", "gate"))
+    parser.add_argument("--set", required=True, choices=("shaped", "extras", "gate", "gate-profile"))
+    parser.add_argument("--perf", default="perf")
+    parser.add_argument("--profile-at-s", type=float, default=6.0, help="seconds from a round's start to the sampling window, inside the LAN cases' bulk")
+    parser.add_argument("--profile-s", type=float, default=5.0)
     parser.add_argument("--case", default="net50", choices=tuple(budgets.GATE_CASES))
     parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(budgets.SHAPED))
-    parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--repeats", type=int, default=None, help="rounds a side; the gate's own count (budgets.GATE_ROUNDS) for the gate, else 5")
     parser.add_argument("--bulk-mib", type=int, default=256)
     parser.add_argument("--second-mib", type=int, default=32)
     args = parser.parse_args()
+    if args.repeats is None:
+        args.repeats = budgets.GATE_ROUNDS if args.set == "gate" else 5
     out = pathlib.Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    if args.set in ("shaped", "gate") and not args.reference:
+    if args.set in ("shaped", "gate", "gate-profile") and not args.reference:
         parser.error("the shaped and gate sets need --reference: every performance job runs raw picoquic beside our stack")
     certs = bench.make_certs(out)
-    runner = {"shaped": shaped, "extras": extras, "gate": gate}[args.set]
+    runner = {"shaped": shaped, "extras": extras, "gate": gate, "gate-profile": gate_profile}[args.set]
     try:
         verdicts, detail = runner(args, certs, out)
     finally:
         bench.teardown()
-    scope = {"shaped": args.path, "extras": "extras", "gate": f"gate-{args.case}"}[args.set]
+    scope = {"shaped": args.path, "extras": "extras", "gate": f"gate-{args.case}", "gate-profile": f"profile-{args.case}"}[args.set]
     (out / f"perf-{args.arch}-{scope}.json").write_text(json.dumps({"arch": args.arch, "cpu_model": bench.cpu_model(), "set": args.set, "path": args.path,
                                                                      "verdicts": verdicts, **detail}, indent=1), encoding="utf-8")
     title = f"## Performance gates, {args.arch}, {scope if args.set != 'shaped' else args.path} ({bench.cpu_model()})"

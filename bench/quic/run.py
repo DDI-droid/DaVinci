@@ -21,6 +21,9 @@ IF_CLIENT, IF_SERVER = "vc", "vs"
 IP_CLIENT, IP_SERVER = "10.77.0.1", "10.77.0.2"
 IP_CLIENT_SECOND = "10.77.0.3"
 PORT = 4466
+# Plain picoquic with our stack's picoquic settings (loop.cpp start() and quic_bench's windows), so every comparison is like with like.
+PICOQUIC_AS_OURS = ["--cc", "bbr-R", "--train", "1", "--max-ack-delay-us", "1000", "--pmtud", "required", "--socket-buffer", str(32 * 1024 * 1024),
+                    "--win-stream", str(64 * 1024 * 1024), "--win-conn", str(128 * 1024 * 1024)]
 UNSHAPED_QUEUE = 250000
 SHAPED_QUEUE = 1000
 # netem only delays and its loss rule drops; a shaped path's rate is a token bucket that splits GSO trains and holds 1000 full-size frames in bytes (240 ms at 50 Mbit/s).
@@ -272,8 +275,8 @@ def run_hub(binary: str, certs: dict, peers: int, client_args: list[str], timeou
 
 
 def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None) -> dict:
-    """Raw picoquic's sender on its select loop, BBR, on the path set up now: the CPU yardstick measured on this runner."""
-    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", "off", "--chunk", "16384"]
+    """Raw picoquic's sender on its select loop with our picoquic settings, on the path set up now: the CPU yardstick measured on this runner."""
+    common = ["--port", str(PORT)] + PICOQUIC_AS_OURS + ["--cap", "off", "--chunk", "16384"]
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--duty", "receiver", "--cert", certs["server_cert"], "--key", certs["server_key"]] + common)
     time.sleep(1.0)
     samples = out / f"{label}.samples.csv"
@@ -374,7 +377,7 @@ def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: st
     """The product layout: each peer its own process and stack, into one receiving stack that holds every link."""
     peers = case["peers"]
     receiver = launch(NS_SERVER, "2,3", binary, ["--role", "receiver", "--listen", f"{IP_SERVER}:{PORT}", "--peers", str(peers), "--cert", certs["server_cert"],
-                                                 "--key", certs["server_key"]])
+                                                 "--key", certs["server_key"], "--stamp-events", "on"])
     time.sleep(1.0)
     clients = [launch(NS_CLIENT, "0,1", binary, ["--role", "client", "--host", IP_SERVER, "--port", str(PORT), "--cert", peer["cert"], "--key", peer["key"],
                                                  "--scenario", "events_behind_bulk", "--bulk-mib", str(case["bulk_mib"] // peers), "--cap-s", str(case["cap_s"]),
@@ -395,16 +398,24 @@ def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: st
     sent = [last_json(client_out) for client_out, _ in outputs]
     tx_ns = sum(client.get("stack_cpu_ns", 0) for client in sent)
     kib = figures.get("bytes", 0) / 1024.0
+    receivers = [row for row in rows if row.get("role") == "receiver"]
+    worst = max(receivers, key=lambda row: row.get("steady_p99_us", 0), default={})
+    figures["p99_split"] = {"link_p99_ms": worst.get("steady_p99_us", 0) / 1000.0, "before_p99_ms": worst.get("before_p99_us", -1) / 1000.0,
+                            "after_p99_ms": worst.get("after_p99_us", -1) / 1000.0, "tail_before_ms": round(worst.get("tail_before_us", -1) / 1000.0, 3),
+                            "tail_after_ms": round(worst.get("tail_after_us", -1) / 1000.0, 3), "stamped": worst.get("stamped", 0), "slowest": worst.get("slowest", []),
+                            "loop_busy_longest_ms": totals.get("loop_busy_longest_us", -1) / 1000.0, "loop_busy_ended_ms": totals.get("loop_busy_ended_ms"),
+                            "loop_passes_over_5ms": totals.get("loop_passes_over_5ms")}
     figures.update({"rx_cpu_us_per_kib": totals.get("stack_cpu_us_per_kib"), "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None,
-                    "connect_errors": sum(client.get("connect_errors", 0) for client in sent)})
+                    "connect_errors": sum(client.get("connect_errors", 0) for client in sent),
+                    "settings": {"receiver": next((row.get("settings") for row in rows if row.get("role") == "receiver"), None),
+                                 "sender": sent[0].get("settings") if sent else None}})
     return figures
 
 
 def gate_raw(reference: str, certs: dict, out: pathlib.Path, case: dict, label: str) -> dict:
-    """Plain picoquic in the same layout: a sender process per peer, one receiver process holding every connection, BBR without its quick probes (as D3)."""
+    """Plain picoquic in the same layout: a sender process per peer, one receiver process holding every connection, with our picoquic settings."""
     peers = case["peers"]
-    common = ["--port", str(PORT), "--cc", "bbr-R", "--socket-buffer", str(32 * 1024 * 1024), "--cap", "off", "--win-stream", str(64 * 1024 * 1024),
-              "--win-conn", str(128 * 1024 * 1024), "--event-hz", "120"]
+    common = ["--port", str(PORT)] + PICOQUIC_AS_OURS + ["--cap", "off", "--event-hz", "120"]
     samples = out / f"{label}.samples"
     receiver = launch(NS_SERVER, "2,3", reference, ["--role", "server", "--duty", "receiver", "--peers", str(peers), "--samples", str(samples), "--cert", certs["server_cert"],
                                                     "--key", certs["server_key"]] + common)
@@ -446,7 +457,8 @@ def gate_raw(reference: str, certs: dict, out: pathlib.Path, case: dict, label: 
     results = [json.loads(line[len("RESULT "):]) for sender_out, _ in outputs for line in sender_out.splitlines() if line.startswith("RESULT {")]
     tx_ns = sum(result.get("sender_cpu_ns", 0) for result in results)
     figures.update({"rx_cpu_us_per_kib": round((max(ended) - min(started)) / 1000.0 / kib, 3) if kib and started and ended else None,
-                    "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None})
+                    "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None,
+                    "settings": {"receiver": rows[0].get("settings") if rows else None, "sender": results[0].get("settings") if results else None}})
     return figures
 
 
@@ -485,6 +497,16 @@ def switch_watcher(signals: pathlib.Path):
                 return
             stop.wait(0.02)
     return watch
+
+
+def sample_cpus(perf: str, data: pathlib.Path, cpus: str, after_s: float, seconds: float) -> threading.Thread:
+    """perf samples the given CPUs for a window from after_s on: the processes pinned there and the kernel work they cause, whatever their namespace."""
+    def record() -> None:
+        time.sleep(after_s)
+        sh(["sudo", perf, "record", "-F", "1999", "-a", "-C", cpus, "-o", str(data), "--", "sleep", str(seconds)])
+    thread = threading.Thread(target=record, daemon=True)
+    thread.start()
+    return thread
 
 
 def sampled(fn):

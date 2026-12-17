@@ -282,6 +282,7 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
     RxChunk chunk;
     chunk.slab = std::make_shared<std::vector<std::byte>>(reinterpret_cast<const std::byte*>(data), reinterpret_cast<const std::byte*>(data) + remaining);
     chunk.length = remaining;
+    if (config.stamp_events && stream.preface.kind == wire::StreamKind::Events) chunk.taken_ns = steady_ns();
     unaccount(link, stream);
     stream.queue.push_back(std::move(chunk));
     stream.queued += remaining;
@@ -352,15 +353,17 @@ bool QuicStack::Impl::pull(Link& link, RxStream& stream, std::span<RecordFragmen
         if (frame_done) stream.context_open = !frame.last && !frame.reset;
         ++made;
     };
+    const bool record_stream = stream.preface.kind == wire::StreamKind::Channel;
     while (made < limit && produced < into.size() && stream.queued > 0) {
         if (!stream.in_payload) {
+            if (record_stream && stream.headed) return false; // Bytes past the end of the stream's one record.
             std::array<std::byte, wire::kMaxFrameHeader> candidate;
             const std::size_t have = stream.carry.size();
             if (have > 0) std::memcpy(candidate.data(), stream.carry.data(), have);
             const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(wire::kMaxFrameHeader - have, stream.queued));
             copy_front(stream, candidate.data() + have, want);
             const std::size_t total = have + want;
-            const std::size_t used = wire::get_frame_header(candidate.data(), total, stream.frame);
+            const std::size_t used = record_stream ? wire::get_record_header(candidate.data(), total, stream.frame) : wire::get_frame_header(candidate.data(), total, stream.frame);
             if (used == wire::kInvalid || (used == wire::kIncomplete && total >= wire::kMaxFrameHeader) || (used != wire::kIncomplete && used <= have)) return false;
             if (used == wire::kIncomplete) {
                 stream.carry.assign(candidate.begin(), candidate.begin() + static_cast<std::ptrdiff_t>(total));
@@ -369,6 +372,7 @@ bool QuicStack::Impl::pull(Link& link, RxStream& stream, std::span<RecordFragmen
             }
             drop_front(stream, used - have);
             stream.carry.clear();
+            stream.headed = record_stream;
             if (!handle_header(link, stream)) return false;
             if (stream.payload_left == 0) {
                 emit(BufferHandle{}, 0, true);
@@ -378,11 +382,13 @@ bool QuicStack::Impl::pull(Link& link, RxStream& stream, std::span<RecordFragmen
         }
         RxChunk& chunk = stream.queue.front();
         const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(stream.payload_left, chunk.length));
+        const std::uint64_t taken_ns = chunk.taken_ns;
         std::shared_ptr<const void> owner = chunk.slab;
         BufferHandle payload = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(chunk.slab->data() + chunk.offset, amount));
         drop_front(stream, amount);
         stream.payload_left -= amount;
         const bool done = stream.payload_left == 0;
+        if (done && taken_ns != 0) link.event_stamps.push_back({stream.frame.id, taken_ns});
         emit(std::move(payload), amount, done);
         if (done) stream.in_payload = false;
     }
