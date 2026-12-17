@@ -513,6 +513,7 @@ void QuicStack::Impl::drop_released_datagrams(Link& link) {
 }
 
 int QuicStack::Impl::on_prepare_datagram(Link& link, void* context, std::size_t length) {
+    drop_released_datagrams(link);
     if (link.datagrams.empty()) {
         picoquic_provide_datagram_buffer_ex(context, 0, picoquic_datagram_not_active);
         return 0;

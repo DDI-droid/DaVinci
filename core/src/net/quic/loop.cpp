@@ -182,6 +182,7 @@ void QuicStack::Impl::start() {
     picoquic_set_max_data_control(quic, config.connection_window_bytes);
     picoquic_set_mtu_max(quic, 1500);
     picoquic_set_default_pmtud_policy(quic, picoquic_pmtud_required); // Packets return to full size after losses.
+    picoquic_set_default_datagram_priority(quic, kDatagramPriority);
     const picoquic_tp_t* defaults = picoquic_get_default_tp(quic);
     if (defaults != nullptr) {
         picoquic_tp_t parameters;
