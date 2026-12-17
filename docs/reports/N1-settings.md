@@ -130,12 +130,15 @@ What the pick still leaves worse than plain picoquic, and why another round is n
    - **On the Neoverse-N2 at 32 peers, paced progress makes it worse than per-read progress:** 88.8 against 20.0 ms, moved (R12). Wave 10 shows the same direction with ranges overlapping (97.2 against 47.7 ms absolute). On the other three R12 jobs the ranges overlap; on the Xeon 6975P the median favours paced progress (50.0 against 84.9 ms absolute).
    - **Does it close with 65,536 buckets? No.** All the figures above already use 65,536 buckets.
    - **Does it close with train off? No.** Train off alone gave 25.2 against `one`'s 20.0 ms, ranges overlap. Paced progress plus train off gave 99.5 against paced progress's 88.8 ms (R12, Neoverse-N2, 32 peers).
-   - **Where it sits:** at the highest link indexes, in every case. On the Neoverse-N2 at 32 peers with paced progress, the first 8 links' p99 is 13.8 ms and the last 8 links' is 66.3 ms. Plain picoquic shows a gradient too: 3.8 → 7.8 ms.
-   - **Likely the bench's single receiver thread.** It serves all 32 receiver stacks in index order and runs at 44–47% of two cores, close to one full core. A real iPad runs one stack. How paced progress makes the gradient steeper is not isolated.
+   - **Cause: unknown.**
+   - **The receiver layouts, as facts, not as the cause:**
+     - `one` runs 32 separate receiver stacks on one thread;
+     - `raw_pp` runs 32 receiver processes;
+     - neither is the product layout, which is one stack holding every connection.
    - **Why not chased:**
      - no setting tried closes it (65,536 buckets, train off, no ECN in R10);
-     - the likely cause is the bench's receiver layout, not a stack setting;
-     - the router queue it sits behind is lower with the pick than with plain picoquic.
+     - the router queue it sits behind is lower with the pick than with plain picoquic;
+     - the measurement that would settle it is listed under "Not measured".
 
 2. **fq_codel+ECN: lone stalls** (one link over 100 ms).
 
@@ -148,7 +151,8 @@ What the pick still leaves worse than plain picoquic, and why another round is n
 
    - Ours also had one paired stall with train off, and plain picoquic had none.
    - **65,536 buckets** remove the paired stalls (R10: 6 of 20 → 0 of 20), not the lone ones. **Train off** does not remove them either.
-   - **Why not chased:** no setting tried changes them, and their cause is not isolated. Like (1), they sit with the links the bench's single receiver thread serves last, so they are likely partly the bench's.
+   - **Cause: unknown.** The receiver layouts are as in (1), and neither is the product layout.
+   - **Why not chased:** no setting tried changes them. The measurement that would settle it is listed under "Not measured".
 
 3. **Goodput on shaped single links**, from leaving the link idle more often:
 
@@ -2355,6 +2359,7 @@ Gap 3 is not in this flip. Gap 4 may be the ACK clock and is not isolated.
   - paced progress's event p50 cost at 50 Mbit/s;
   - the LAN's +0.2 ms.
 - **Answered by wave 11 and the side run** ("The final pick"): train mode makes the shaped-link goodput gap, not the fq_codel tail; turning it off costs event delay and CPU.
+- **The product receiver layout behind fq_codel+ECN:** one receiver stack holding every connection, at 16 and 32 peers, against `raw_pp`. This is the measurement that would settle the cause of the fq_codel worst-link tail and the lone stalls. The bench ran only `one` (32 separate receiver stacks on one thread), a thread per peer, and `raw_pp` (32 receiver processes).
 
 ## Full impact of proposed changes
 
@@ -2642,5 +2647,5 @@ Item 1 is proposed as it stands, and so is paced progress ("The final pick").
 - **A bench that splits GSO trains before the bottleneck** (for example an ifb at the receiving veth): proposed, not built. Until then, the single-link rows at 500 Mbit/s × 300 ms behind fq_codel overstate the loss per CoDel drop about 13×.
 - **Plain picoquic's 345 spurious losses per run on x64** at 500 Mbit/s × 300 ms on the FIFO (34 on arm64; ours 1): not examined.
 - **Smoke-job singles** (R1's smoke job and 49767047696): not used for any verdict.
-- **Round 8's open items:** see "Not measured in round 8, and why" in "Many peers: status".
+- **Round 8's open items:** see "Not measured in round 8, and why" in "Many peers: status". Among them: the product receiver layout (one stack holding every connection) behind fq_codel+ECN at 16 and 32 peers, against `raw_pp`, which would settle the cause of the fq_codel worst-link tail and the lone stalls.
 
