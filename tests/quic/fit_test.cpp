@@ -638,6 +638,36 @@ TEST_CASE("quic fit: a connection runs with the agreed transport settings") {
     CHECK(QuicConfig{}.data_dscp == 0);
 }
 
+TEST_CASE("quic fit: progress goes at most once per quarter round trip, and at most 10 ms apart") {
+    Pair pair;
+    pair.connect();
+    constexpr int kRecords = 2000;
+    Sink& sink = pair.server_side->sink;
+    const std::uint64_t t0 = now_ns();
+    std::uint64_t next_send = t0;
+    int sent = 0;
+    REQUIRE(pair.wait(
+        [&] {
+            if (sent < kRecords && now_ns() >= next_send) {
+                if (send_one(*pair.client, Pair::kLink, data_record(1 + sent % 4, 1, 256))) ++sent;
+                next_send += 1000000;
+            }
+            return sink.done.size() >= static_cast<std::size_t>(kRecords);
+        },
+        kWaitMs));
+    const double span_ms = double(now_ns() - t0) / 1e6;
+    const auto receiver = pair.server->link_stats(pair.server_side->link);
+    REQUIRE(receiver.has_value());
+    const std::uint64_t messages = receiver->progress_messages;
+    const double paced_ms = std::min(profile().rtt_ms / 4.0, 10.0); // The path's round trip is at least the profile's delay.
+    const double paced_bound = paced_ms > 0 ? span_ms / (0.8 * paced_ms) + 2 : double(kRecords);
+    std::printf("FIT progress_paced [%s] records=%d span_ms=%.0f progress_messages=%llu rtt_us=%llu paced_ms=%.2f bound=%.0f\n", profile().tag.c_str(), kRecords,
+                span_ms, static_cast<unsigned long long>(messages), static_cast<unsigned long long>(receiver->rtt_us), paced_ms, paced_bound);
+    CHECK(messages >= 1);
+    CHECK(messages <= paced_bound); // budget fit.progress.paced
+    CHECK(sink.corrupt == 0);
+}
+
 TEST_CASE("quic fit: cubic is selectable and carries the same traffic") {
     const auto cubic = [](QuicConfig& config) { config.congestion = CongestionControl::Cubic; };
     Pair pair(cubic, cubic);
