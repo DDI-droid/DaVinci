@@ -349,10 +349,18 @@ std::size_t LinkSender::chunk_of(std::size_t index) const {
     return static_cast<std::size_t>(std::min<std::uint64_t>(slot.size - slot.sent, limits_.max_send_unit_bytes));
 }
 
+// A record that has not started waits for room even when it is empty or only a reset, so it never rides the stream of the record before it.
+bool LinkSender::head_fits(std::span<const std::uint32_t> channel_room, std::size_t channel) const {
+    if (channel_room.empty()) return true;
+    const std::size_t head = channels_[channel].head;
+    const std::uint32_t room = channel_room[channel];
+    return room >= chunk_of(head) && (room > 0 || slots_[head].sent > 0);
+}
+
 bool LinkSender::data_ready(std::span<const std::uint32_t> channel_room) const {
     std::size_t channel = serving_;
     for (std::size_t seen = 0; seen < active_count_ && channel != kNone; ++seen, channel = channels_[channel].ring_next)
-        if (channel_room.empty() || channel_room[channel] >= chunk_of(channels_[channel].head)) return true;
+        if (head_fits(channel_room, channel)) return true;
     return false;
 }
 
@@ -361,7 +369,7 @@ std::size_t LinkSender::data_candidate(std::span<const std::uint32_t> channel_ro
     while (true) {
         const Channel& channel = channels_[serving_];
         const std::size_t chunk = chunk_of(channel.head);
-        if (!channel_room.empty() && channel_room[serving_] < chunk) {
+        if (!head_fits(channel_room, serving_)) {
             if (++blocked_run >= active_count_) return kNone;
             advance();
             continue;

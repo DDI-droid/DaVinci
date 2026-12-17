@@ -219,6 +219,7 @@ private:
     void advance();
     std::size_t data_candidate(std::span<const std::uint32_t> channel_room);
     std::size_t chunk_of(std::size_t slot) const;
+    bool head_fits(std::span<const std::uint32_t> channel_room, std::size_t channel) const;
     bool read_payload(const Slot& slot, std::size_t chunk, BufferHandle& payload) const;
 
     QueueLimits limits_;
