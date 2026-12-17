@@ -151,6 +151,7 @@ TEST_CASE("quic fit: overtake") {
     CHECK(sink.corrupt == 0);
 }
 
+// A record whose source fails before any of it went out ends its own stream with a reset frame, between intact records of its channel.
 TEST_CASE("quic fit: reset in band") {
     Pair pair;
     pair.connect();
@@ -158,7 +159,7 @@ TEST_CASE("quic fit: reset in band") {
     SendResult failing;
     SendResult after;
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 2 * kMiB), &first));
-    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 6 * kMiB, 2 * kMiB), &failing));
+    REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 6 * kMiB, 0), &failing));
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 2 * kMiB), &after));
     Sink& sink = pair.server_side->sink;
     const bool done = pair.wait(
@@ -169,16 +170,18 @@ TEST_CASE("quic fit: reset in band") {
         60000);
     const auto stats = pair.client->link_stats(Pair::kLink);
     REQUIRE(stats.has_value());
-    std::printf("FIT reset_inband [%s] record_before_complete=%d reset_reported=%d record_after_intact=%d resets_in_band=%llu\n", profile().tag.c_str(),
-                int(sink.done[first.first_id] == 1), int(pair.server_side->has_aborted(failing.first_id, AbortReason::Reset)), int(sink.done[after.first_id] == 1),
-                static_cast<unsigned long long>(stats->resets_in_band));
+    std::printf("FIT reset_inband [%s] record_before_complete=%d resets_handed_up=%llu record_after_intact=%d resets_in_band=%llu streams_opened=%llu\n",
+                profile().tag.c_str(), int(sink.done[first.first_id] == 1), static_cast<unsigned long long>(pair.server_side->reassembler.stats().resets),
+                int(sink.done[after.first_id] == 1), static_cast<unsigned long long>(stats->resets_in_band), static_cast<unsigned long long>(stats->streams_opened));
     CHECK(done);
     CHECK(sink.done[first.first_id] == 1);
     CHECK(sink.done[after.first_id] == 1);
-    CHECK(pair.server_side->has_aborted(failing.first_id, AbortReason::Reset));
+    CHECK(sink.done.count(failing.first_id) == 0);
+    CHECK(pair.server_side->reassembler.stats().resets >= 1);
     CHECK(sink.corrupt == 0);
     CHECK(stats->resets_in_band >= 1);
     CHECK(stats->resets_by_stream == 0);
+    CHECK(stats->streams_opened >= 3);
     CHECK(pair.client_side->record_failures >= 1);
 }
 
@@ -229,11 +232,40 @@ TEST_CASE("quic fit: max streams") {
     }
     const auto stats = pair.client->link_stats(Pair::kLink);
     REQUIRE(stats.has_value());
-    std::printf("FIT max_streams [%s] stream_limit_granted=10 sequential_streams_opened=%llu cycles_completed=%d elapsed_ms=%.0f\n", profile().tag.c_str(),
+    std::printf("FIT max_streams [%s] sequential_streams_opened=%llu cycles_completed=%d elapsed_ms=%.0f\n", profile().tag.c_str(),
                 static_cast<unsigned long long>(stats->streams_opened), cycles, double(now_ns() - t0) / 1e6);
     CHECK(cycles == 80);
     CHECK(stats->streams_opened >= 80);
     CHECK(pair.client_side->record_failures >= 80);
+}
+
+TEST_CASE("quic fit: a latest-only value replaced in flight has its stream cancelled and only the newer one arrives") {
+    Pair pair;
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    Sink& sink = pair.server_side->sink;
+    SendResult older;
+    REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(1, 5, 4 * kMiB), &older));
+    REQUIRE(wait_until(
+        [&] {
+            pair.client_side->pump();
+            return pair.server->link_stats(back)->inbound_bytes > 0;
+        },
+        10000));
+    SendResult newer;
+    REQUIRE(send_one(*pair.client, Pair::kLink, latest_record(1, 5, 4 * kMiB), &newer));
+    const bool done = pair.wait([&] { return sink.done.count(newer.first_id) != 0 && pair.client->link_stats(Pair::kLink)->held_records == 0; }, 60000);
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    REQUIRE(stats.has_value());
+    std::printf("FIT latest_cancel [%s] replaced=%llu resets_by_stream=%llu older_delivered=%d newer_delivered=%d\n", profile().tag.c_str(),
+                static_cast<unsigned long long>(newer.replaced_records), static_cast<unsigned long long>(stats->resets_by_stream), int(sink.done.count(older.first_id)),
+                int(sink.done.count(newer.first_id) ? sink.done[newer.first_id] : 0));
+    CHECK(done);
+    CHECK(newer.replaced_records == 1);
+    CHECK(stats->resets_by_stream >= 1);
+    CHECK(sink.done.count(older.first_id) == 0);
+    CHECK(sink.done[newer.first_id] == 1);
+    CHECK(sink.corrupt == 0);
 }
 
 TEST_CASE("quic fit: datagram") {
@@ -257,16 +289,17 @@ TEST_CASE("quic fit: datagram") {
     const bool stream_path = pair.wait([&] { return sink.done.count(oversize.first_id) != 0; }, 30000);
     const auto after = pair.client->link_stats(Pair::kLink);
     REQUIRE(after.has_value());
-    std::printf("FIT datagram [%s] sent=%llu applied=%llu datagrams_sent=%llu acked=%llu lost=%llu oversize_by_stream=%d\n", profile().tag.c_str(),
-                static_cast<unsigned long long>(sent), static_cast<unsigned long long>(sink.standalone), static_cast<unsigned long long>(before->datagrams_sent),
-                static_cast<unsigned long long>(before->datagrams_acked), static_cast<unsigned long long>(before->datagrams_lost), int(stream_path));
+    std::printf("FIT datagram [%s] sent=%llu applied=%llu datagrams_sent=%llu acked=%llu lost=%llu spurious_packet_losses=%llu oversize_by_stream=%d\n",
+                profile().tag.c_str(), static_cast<unsigned long long>(sent), static_cast<unsigned long long>(sink.standalone),
+                static_cast<unsigned long long>(before->datagrams_sent), static_cast<unsigned long long>(before->datagrams_acked),
+                static_cast<unsigned long long>(before->datagrams_lost), static_cast<unsigned long long>(before->spurious_losses), int(stream_path));
     CHECK(before->datagrams_sent > 0);
     CHECK(sink.standalone > 0);
     CHECK(sink.standalone_regressions == 0);
     CHECK(sink.corrupt == 0);
     CHECK(stream_path);
     CHECK(after->datagrams_sent == before->datagrams_sent);
-    if (profile().tag == "plain" || profile().tag == "rtt20") CHECK(before->datagrams_lost == 0);
+    if (profile().tag == "plain" || profile().tag == "rtt20") CHECK(before->datagrams_lost <= before->spurious_losses); // Only spurious losses, which a 1 ms acknowledgement delay allows.
 }
 
 TEST_CASE("quic fit: resume") {
@@ -485,6 +518,65 @@ TEST_CASE("quic fit: memory stays bounded while a record far larger than it stre
     CHECK(done);
     CHECK(peak - start < kLimitKiB); // budget fit.memory.peak_growth
     CHECK(pair.server_side->sink.corrupt == 0);
+}
+
+TEST_CASE("quic fit: 65,536 records wait on streams of their own for a reader that has stopped, and memory stays bounded") {
+    constexpr std::size_t kStreams = 65536;
+    constexpr ChannelId kChannels = 8;
+    auto resident_kib = [] {
+        long pages = 0;
+        long resident = 0;
+        if (FILE* statm = std::fopen("/proc/self/statm", "r")) {
+            if (std::fscanf(statm, "%ld %ld", &pages, &resident) != 2) resident = 0;
+            std::fclose(statm);
+        }
+        return resident * (::sysconf(_SC_PAGESIZE) / 1024);
+    };
+    const auto many = [](QuicConfig& config) {
+        config.limits.data.records_per_link = kStreams + 64;
+        config.limits.data.records_total = 2 * (kStreams + 64);
+        config.limits.data.records_per_channel = kStreams + 64;
+        config.limits.data.bytes_per_channel = 8 * kMiB;
+    };
+    Pair pair(many, many);
+    pair.connect();
+    const LinkId back = pair.server_side->link;
+    Sink& sink = pair.server_side->sink;
+    const long start = resident_kib();
+    const std::uint64_t t0 = now_ns();
+    std::vector<RecordId> ids;
+    std::vector<Record> batch;
+    while (ids.size() < kStreams) {
+        batch.clear();
+        for (std::size_t i = 0; i < 256 && ids.size() + batch.size() < kStreams; ++i) batch.push_back(data_record(1 + (ids.size() + i) % kChannels, 1, 64));
+        const SendResult sent = pair.client->send(Pair::kLink, std::span<const Record>(batch));
+        REQUIRE(sent.accepted_records == batch.size());
+        for (std::size_t i = 0; i < sent.accepted_records; ++i) ids.push_back(sent.first_id + i);
+        pair.client_side->pump();
+    }
+    long peak = start;
+    std::uint64_t open = 0;
+    const bool arrived = wait_until(
+        [&] {
+            pair.client_side->pump();
+            open = pair.server->link_stats(back)->rx_streams_open;
+            peak = std::max(peak, resident_kib());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return open >= kStreams;
+        },
+        120000);
+    const double arrive_s = double(now_ns() - t0) / 1e9;
+    const auto held = pair.server->link_stats(back);
+    const bool read = pair.wait([&] { return sink.done.size() >= kStreams; }, 120000);
+    const auto after = pair.server->link_stats(back);
+    std::printf("FIT streams_memory [%s] streams_open=%llu growth_mib=%.1f bytes_per_stream=%.0f receiver_held_kib=%.0f arrive_s=%.1f all_read=%d open_after=%llu\n",
+                profile().tag.c_str(), static_cast<unsigned long long>(open), double(peak - start) / 1024.0, double(peak - start) * 1024.0 / double(kStreams),
+                double(held->inbound_bytes) / 1024.0, arrive_s, int(read), static_cast<unsigned long long>(after->rx_streams_open));
+    CHECK(arrived);
+    CHECK(read);
+    CHECK(peak - start < 256 * 1024); // budget fit.streams.memory_growth
+    CHECK(after->rx_streams_open <= 2);
+    CHECK(sink.corrupt == 0);
 }
 
 TEST_CASE("quic fit: cubic is selectable and carries the same traffic") {

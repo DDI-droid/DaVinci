@@ -8,8 +8,6 @@ namespace dv::net {
 
 namespace {
 
-constexpr std::uint64_t kResetIdBits = 38;
-constexpr std::uint64_t kResetIdMask = (std::uint64_t(1) << kResetIdBits) - 1;
 constexpr std::uint64_t kDatagramEntryCharge = 128;
 constexpr std::size_t kProgressPerMessage = 4096;
 constexpr std::uint64_t kMinimumWindow = std::uint64_t(1) << 20;
@@ -48,7 +46,10 @@ std::size_t control_limit(const QueueLimits& limits) {
 
 void QuicStack::Impl::ControlSink::hello(const wire::Hello& value) { stack.on_hello(link, value); }
 
-void QuicStack::Impl::ControlSink::progress(const wire::ProgressEntry& entry) { link.sender->progress(entry.id, entry.bytes, entry.last, entry.marker); }
+void QuicStack::Impl::ControlSink::progress(const wire::ProgressEntry& entry) {
+    if (entry.last || entry.marker) link.latest_streams.erase(entry.id);
+    link.sender->progress(entry.id, entry.bytes, entry.last, entry.marker);
+}
 
 void QuicStack::Impl::ControlSink::resume(const wire::Resume& value) { stack.apply_resume(link, value); }
 
@@ -98,7 +99,9 @@ void QuicStack::Impl::request_violation(Link& link, const char* what) {
 void QuicStack::Impl::reset_receive_state(Link& link) {
     link.rx_streams.clear();
     link.ready_streams.clear();
-    std::fill(link.slot_streams.begin(), link.slot_streams.end(), 0u);
+    link.parked.clear();
+    std::fill(link.next_seq.begin(), link.next_seq.end(), 0);
+    std::fill(link.slot_window.begin(), link.slot_window.end(), 0);
     link.event_rx = kNoStream;
     link.progress_out.clear();
     link.events_received = 0;
@@ -147,26 +150,37 @@ void QuicStack::Impl::apply_resume(Link& link, const wire::Resume& resume) {
 }
 
 void QuicStack::Impl::make_ready(Link& link, RxStream& stream) {
-    if (stream.ready || stream.stage != RxStage::Frames) return;
+    if (stream.ready || stream.stage != RxStage::Frames || stream.preface.kind == wire::StreamKind::Events || !stream.current) return;
     stream.ready = true;
-    if (stream.preface.kind != wire::StreamKind::Events) link.ready_streams.push_back(stream.id);
+    link.ready_streams.push_back(stream.id);
 }
 
-// A reset stream is read to its end, reset included, before the stream that replaced it, so a channel's records keep their order.
-bool QuicStack::Impl::has_older_stream(const Link& link, const RxStream& stream) const {
-    for (const auto& entry : link.rx_streams) {
-        const RxStream& other = *entry.second;
-        if (other.id < stream.id && other.stage == RxStage::Frames && other.preface.kind == wire::StreamKind::Channel && other.preface.slot == stream.preface.slot) return true;
-    }
-    return false;
+// A channel's oldest stream is read, sharing the link's credit, from the window its channel's last stream grew to.
+void QuicStack::Impl::make_current(Link& link, RxStream& stream) {
+    unaccount(link, stream);
+    stream.current = true;
+    stream.window = std::max(stream.window, link.slot_window[stream.preface.slot]);
+    account(link, stream);
+    note_credit(link, stream);
+    if (stream.queued > 0 || stream.reset_pending || stream.fin) make_ready(link, stream);
 }
 
-void QuicStack::Impl::rearm_slot(Link& link, std::uint32_t slot) {
-    for (auto& entry : link.rx_streams) {
-        RxStream& other = *entry.second;
-        if (other.stage == RxStage::Frames && other.preface.kind == wire::StreamKind::Channel && other.preface.slot == slot && (other.queued > 0 || other.reset_pending))
-            make_ready(link, other);
-    }
+// A record's stream read to its end, or to its reset, hands its channel to the stream of the next record.
+void QuicStack::Impl::finish_rx_stream(Link& link, std::uint64_t stream_id) {
+    const auto found = link.rx_streams.find(stream_id);
+    if (found == link.rx_streams.end()) return;
+    RxStream& stream = *found->second;
+    const std::uint32_t slot = stream.preface.slot;
+    unaccount(link, stream);
+    stream.counted = false;
+    account(link, stream);
+    if (stream.window > link.slot_window[slot]) link.slot_window[slot] = stream.window;
+    link.rx_streams.erase(found);
+    const auto next = link.parked.find((std::uint64_t(slot) << 40) | ++link.next_seq[slot]);
+    if (next == link.parked.end()) return;
+    const std::uint64_t next_id = next->second;
+    link.parked.erase(next);
+    make_current(link, *link.rx_streams.at(next_id));
 }
 
 bool QuicStack::Impl::read_preface(Link& link, RxStream& stream, const std::uint8_t*& data, std::size_t& length) {
@@ -206,18 +220,22 @@ bool QuicStack::Impl::read_preface(Link& link, RxStream& stream, const std::uint
             return false;
         }
         link.event_rx = stream.id;
-    } else {
-        ++link.slot_streams[stream.preface.slot];
+        stream.stage = RxStage::Frames;
+        return true;
+    }
+    const std::uint32_t slot = stream.preface.slot;
+    if (stream.preface.seq < link.next_seq[slot] || (stream.preface.seq > link.next_seq[slot] && !link.parked.emplace((std::uint64_t(slot) << 40) | stream.preface.seq, stream.id).second)) {
+        violation(link, "the peer opened a record's stream at a place its channel already has");
+        return false;
     }
     stream.stage = RxStage::Frames;
-    if (stream.preface.kind == wire::StreamKind::Channel) {
-        stream.counted = true;
-        account(link, stream);
-    }
+    stream.counted = true;
+    account(link, stream);
+    if (stream.preface.seq == link.next_seq[slot]) make_current(link, stream);
     return true;
 }
 
-void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length) {
+void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length, bool fin) {
     if ((stream_id & 3) != (link.inbound ? 2u : 3u)) {
         violation(link, "the peer opened a stream it may not");
         return;
@@ -234,11 +252,13 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
     RxStream& stream = *found->second;
     unaccount(link, stream);
     stream.received += length;
-    if (stream.received >= stream.granted) {
+    stream.fin = stream.fin || fin;
+    if (stream.received >= stream.granted && !stream.fin) {
         stream.hit_limit = true;
         stream.held_at = stream.granted;
     }
     account(link, stream);
+    if (fin) make_ready(link, stream);
     if (length == 0) return;
     const std::uint8_t* data = bytes;
     std::size_t remaining = length;
@@ -370,46 +390,33 @@ bool QuicStack::Impl::pull(Link& link, RxStream& stream, std::span<RecordFragmen
         fragment = RecordFragment{};
         fragment.reset = true;
         fragment.last = true;
-        fragment.id = stream.reset_code & kResetIdMask;
+        fragment.id = stream.reset_code;
         fragment.traffic = TrafficKind::Stream;
-        fragment.channel_slot = static_cast<std::uint32_t>(stream.reset_code >> kResetIdBits);
+        fragment.channel_slot = stream.preface.slot;
         stream.reset_pending = false;
         stream.dead = true;
     }
     return true;
 }
 
+// A reset record's stream keeps only its preface, which the transport delivers first; its other bytes are dropped and the reset is handed up in the channel's order.
 void QuicStack::Impl::on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id) {
-    const std::uint64_t code = picoquic_get_remote_stream_error(cnx, stream_id);
-    const std::uint64_t slot = code >> kResetIdBits;
-    if (slot >= link.rx_slots.size()) {
-        violation(link, "the peer reset a stream for a channel it does not have");
+    const auto found = link.rx_streams.find(stream_id);
+    if (found == link.rx_streams.end() || found->second->stage != RxStage::Frames || found->second->preface.kind != wire::StreamKind::Channel) {
+        violation(link, "the peer reset a stream that is not a record's");
         return;
-    }
-    auto found = link.rx_streams.find(stream_id);
-    if (found == link.rx_streams.end()) {
-        auto stream = std::make_unique<RxStream>(control_limit(config.limits));
-        stream->id = stream_id;
-        stream->granted = initial_window();
-        stream->window = stream->granted;
-        found = link.rx_streams.emplace(stream_id, std::move(stream)).first;
     }
     RxStream& stream = *found->second;
-    if (stream.stage == RxStage::Preface) {
-        stream.stage = RxStage::Frames;
-        stream.preface.kind = wire::StreamKind::Channel;
-        stream.preface.slot = static_cast<std::uint32_t>(slot);
-        stream.carry.clear();
-        ++link.slot_streams[slot];
-        stream.counted = true;
-        account(link, stream);
-    }
-    if (stream.preface.kind != wire::StreamKind::Channel) {
-        violation(link, "the peer reset a stream that is not a channel's");
-        return;
-    }
+    unaccount(link, stream);
+    stream.consumed += stream.queued;
+    stream.queue.clear();
+    stream.queued = 0;
+    stream.carry.clear();
+    stream.in_payload = false;
     stream.reset_pending = true;
-    stream.reset_code = code;
+    stream.reset_code = picoquic_get_remote_stream_error(cnx, stream_id);
+    stream.fin = true;
+    account(link, stream);
     make_ready(link, stream);
 }
 
@@ -543,9 +550,15 @@ void QuicStack::Impl::note_credit(Link& link, RxStream& stream) {
     link.credit_changed.push_back(stream.id);
 }
 
+// Credit a stream holds ahead of what was read; an ended stream holds only what it received.
+std::uint64_t QuicStack::Impl::credit_held(const RxStream& stream) {
+    const std::uint64_t limit = stream.fin ? stream.received : stream.granted;
+    return limit > stream.consumed ? limit - stream.consumed : 0;
+}
+
 void QuicStack::Impl::unaccount(Link& link, RxStream& stream) {
     if (!stream.counted) return;
-    const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
+    const std::uint64_t held = credit_held(stream);
     link.channel_held -= held;
     --link.rx_channel_streams;
     if (stream.sharing) link.sharing_held -= held;
@@ -553,7 +566,7 @@ void QuicStack::Impl::unaccount(Link& link, RxStream& stream) {
 
 // Adds a channel stream back into the link's credit totals, and onto or off the list of streams that share the credit while they carry a record.
 void QuicStack::Impl::account(Link& link, RxStream& stream) {
-    const bool sharing = stream.counted && !stream.dead && (stream.queued > 0 || stream.in_payload || stream.context_open || stream.hit_limit);
+    const bool sharing = stream.counted && stream.current && !stream.dead && (stream.queued > 0 || stream.in_payload || stream.context_open || stream.hit_limit);
     if (sharing != stream.sharing) {
         stream.sharing = sharing;
         if (sharing) link.sharing_streams.push_back(stream.id);
@@ -561,7 +574,7 @@ void QuicStack::Impl::account(Link& link, RxStream& stream) {
         link.credit_level_stale = true;
     }
     if (!stream.counted) return;
-    const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
+    const std::uint64_t held = credit_held(stream);
     link.channel_held += held;
     ++link.rx_channel_streams;
     if (sharing) link.sharing_held += held;
@@ -637,6 +650,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
             open(stream, events_window, stream.consumed + events_window);
             continue;
         }
+        if (stream.fin) continue; // The stream has all its bytes; no credit can help it.
         unaccount(link, stream);
         if (stream.held_at != 0 && stream.consumed >= stream.held_at) { // The peer used all its credit and the reader took all of it: the window held the peer.
             stream.held_at = 0;
@@ -652,7 +666,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
             target = std::max<std::uint64_t>(initial, share < double(stream.window) ? static_cast<std::uint64_t>(share) : stream.window);
         }
         const std::uint64_t reserve = slots > link.rx_channel_streams + 1 ? (slots - link.rx_channel_streams - 1) * initial : 0;
-        const std::uint64_t held = stream.granted > stream.consumed ? stream.granted - stream.consumed : 0;
+        const std::uint64_t held = credit_held(stream);
         const std::uint64_t free_credit = budget > reserve + link.channel_held + held ? budget - reserve - link.channel_held - held : 0;
         std::uint64_t limit = std::min(stream.consumed + target, stream.granted + free_credit);
         limit = std::max(limit, stream.consumed + initial); // Credit other streams hold never starves a stream below its first window.

@@ -62,6 +62,7 @@ struct Admission {
     SendCode code = SendCode::Accepted;
     RefusalReason reason = RefusalReason::None;
     bool replaced = false;
+    RecordId replaced_id = 0;
     RecordId id = 0;
 };
 

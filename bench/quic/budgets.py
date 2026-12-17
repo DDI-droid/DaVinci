@@ -92,10 +92,14 @@ add("fit.stalled_send.would_block", "correctness", "test", "quic fit: a send buf
     "sends that found the socket full", "<", 60000, "The loop waits at least a millisecond after a full socket, so an 8 MiB record at 30 Mbit/s (2.2 s) "
     "cannot see more than a few thousand; 60,000 would mean a busy loop. Unchanged.", check="CHECK(totals.send_would_block < 60000);", file=FIT)
 add("fit.stream_churn.sender_open", "correctness", "test", "quic fit: a source that fails again and again leaves no streams behind on either side",
-    "streams the sender keeps open after 60 failures", "<=", 6, "The control stream, the events stream and a stream per channel in use; a leak would show 60. "
-    "Unchanged.", check="CHECK(sender->tx_streams_open <= 6);", file=FIT)
+    "streams the sender keeps open after 60 failures", "<=", 6, "The control stream, the events stream and the stream of each record in progress; a leak would "
+    "show 60. Unchanged.", check="CHECK(sender->tx_streams_open <= 6);", file=FIT)
 add("fit.stream_churn.receiver_open", "correctness", "test", "quic fit: a source that fails again and again leaves no streams behind on either side",
     "streams the receiver keeps open after 60 failures", "<=", 6, "As on the sender. Unchanged.", check="CHECK(receiver->rx_streams_open <= 6);", file=FIT)
+add("fit.streams.memory_growth", "correctness", "test", "quic fit: 65,536 records wait on streams of their own for a reader that has stopped, and memory stays bounded",
+    "resident growth with 65,536 records' streams held for a stopped reader", "<", "256 MiB",
+    "New with a stream per record (D1): each held stream keeps its state and bytes, about 1.5 KiB for a 64-byte record on both sides together; 256 MiB is "
+    "twice that for 65,536 streams, far under what one stream's credit per stream (256 KiB) would be.", check="CHECK(peak - start < 256 * 1024);", file=FIT)
 add("reach.slow_hook.arrived_while_slept", "correctness", "test",
     "quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt",
     "events delivered on the first link while the hook slept 400 ms", ">=", 10,

@@ -443,6 +443,7 @@ Admission LinkSender::admit(const Record& record) {
 
     Admission admitted;
     if (old != kNone) {
+        admitted.replaced_id = slots_[old].id;
         release_slot(old);
         admitted.replaced = true;
         ++stats_.latest_replacements;

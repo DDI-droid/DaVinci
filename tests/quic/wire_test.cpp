@@ -60,21 +60,25 @@ TEST_CASE("wire: a varint round-trips at every size boundary") {
     CHECK(varint_size(std::uint64_t(1) << 30) == 8);
 }
 
-TEST_CASE("wire: a stream preface carries its kind, the sender's epoch and the channel slot") {
+TEST_CASE("wire: a stream preface carries its kind, the sender's epoch, the channel slot and the record's place") {
     std::array<std::byte, kMaxPreface> bytes{};
-    for (const Preface& preface : {Preface{StreamKind::Control, 0, 0}, Preface{StreamKind::Events, 0x1122334455667788ull, 0},
-                                   Preface{StreamKind::Channel, 0xFEDCBA9876543210ull, 4321}}) {
+    for (const Preface& preface : {Preface{StreamKind::Control, 0, 0, 0}, Preface{StreamKind::Events, 0x1122334455667788ull, 0, 0},
+                                   Preface{StreamKind::Channel, 0xFEDCBA9876543210ull, 4321, 0}, Preface{StreamKind::Channel, 7, kMaxChannelSlots - 1, kMaxStreamSeq - 1}}) {
         const std::size_t written = put_preface(bytes.data(), preface);
+        REQUIRE(written <= kMaxPreface);
         Preface parsed;
         REQUIRE(get_preface(bytes.data(), written, parsed) == written);
         CHECK(parsed.kind == preface.kind);
         CHECK(parsed.epoch == preface.epoch);
         CHECK(parsed.slot == preface.slot);
+        CHECK(parsed.seq == preface.seq);
         for (std::size_t cut = 0; cut < written; ++cut) CHECK(get_preface(bytes.data(), cut, parsed) == kIncomplete);
     }
     const std::byte bad[1] = {std::byte{9}};
     Preface parsed;
     CHECK(get_preface(bad, 1, parsed) == kInvalid);
+    const std::size_t written = put_preface(bytes.data(), Preface{StreamKind::Channel, 7, 1, kMaxStreamSeq});
+    CHECK(get_preface(bytes.data(), written, parsed) == kInvalid);
 }
 
 TEST_CASE("wire: a frame header round-trips for new, resumed, latest-only, reset and continued frames") {

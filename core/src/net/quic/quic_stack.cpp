@@ -111,8 +111,10 @@ QuicStack::Impl::Link::Link(Impl& stack, LinkId link_id, bool from_peer)
         epoch = (std::uint64_t(device()) << 32) ^ device();
     } while (epoch == 0);
     channel_room.assign(sender->channel_slots(), stack.room_cap);
+    tx_seq.assign(sender->channel_slots(), 0);
     rx_slots.resize(sender_channel_slots(stack.config.limits));
-    slot_streams.assign(rx_slots.size(), 0);
+    next_seq.assign(rx_slots.size(), 0);
+    slot_window.assign(rx_slots.size(), 0);
     backoff_ms = stack.config.reconnect_min_ms;
 }
 
@@ -305,7 +307,10 @@ SendResult QuicStack::Impl::send(LinkId id, std::span<const Record> records) {
         }
         if (result.accepted_records == 0) result.first_id = admission.id;
         ++result.accepted_records;
-        if (admission.replaced) ++result.replaced_records;
+        if (admission.replaced) {
+            ++result.replaced_records;
+            if (link.latest_streams.count(admission.replaced_id) != 0) link.cancels.push_back(admission.replaced_id); // Cancelled on the network thread, before anything more is staged.
+        }
     }
     if (result.accepted_records) wake();
     return result;
@@ -359,7 +364,6 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
             RxStream* stream = stream_of(stream_id);
             if (stream == nullptr) continue;
             stream->ready = false;
-            if (link.slot_streams[stream->preface.slot] > 1 && has_older_stream(link, *stream)) continue;
             pulled = true;
             unaccount(link, *stream);
             const bool parsed = pull(link, *stream, into, produced, 16);
@@ -374,14 +378,8 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
                 if (stream->read_us != 0) stream->read_gap_us = stream->read_gap_us == 0 ? emptied - stream->read_us : (7 * stream->read_gap_us + (emptied - stream->read_us)) / 8;
                 stream->read_us = emptied;
             }
-            if (stream->dead) {
-                const std::uint32_t slot = stream->preface.slot;
-                unaccount(link, *stream);
-                stream->counted = false;
-                account(link, *stream);
-                link.rx_streams.erase(stream_id);
-                if (link.slot_streams[slot] > 0) --link.slot_streams[slot];
-                rearm_slot(link, slot);
+            if (stream->dead || (stream->fin && stream->queued == 0 && !stream->reset_pending)) {
+                finish_rx_stream(link, stream_id);
             } else if (stream->queued > 0 || stream->reset_pending) {
                 stream->ready = true;
                 link.ready_streams.push_back(stream_id);
@@ -427,7 +425,7 @@ std::optional<QuicLinkStats> QuicStack::Impl::link_stats(LinkId id) const {
                      std::to_string(link.credit_changed.size());
         for (const auto& entry : link.rx_streams) {
             const RxStream& stream = *entry.second;
-            if (!stream.counted) continue;
+            if (!stream.counted || !stream.current) continue;
             copy.state += " [slot " + std::to_string(stream.preface.slot) + " w=" + std::to_string(stream.weight) + " win=" + std::to_string(stream.window / 1024) +
                           " held=" + std::to_string((stream.granted - std::min(stream.granted, stream.consumed)) / 1024) + " q=" + std::to_string(stream.queued / 1024) +
                           " ahead=" + std::to_string((stream.granted - std::min(stream.granted, stream.received)) / 1024) + (stream.sharing ? " s" : "") +

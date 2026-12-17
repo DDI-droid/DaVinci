@@ -48,7 +48,7 @@ int QuicStack::Impl::on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std:
     switch (event) {
     case picoquic_callback_ready: stack.on_ready(*link); break;
     case picoquic_callback_stream_data:
-    case picoquic_callback_stream_fin: stack.on_stream_data(*link, cnx, stream_id, bytes, length); break;
+    case picoquic_callback_stream_fin: stack.on_stream_data(*link, cnx, stream_id, bytes, length, event == picoquic_callback_stream_fin); break;
     case picoquic_callback_stream_reset: stack.on_stream_reset(*link, cnx, stream_id); break;
     case picoquic_callback_prepare_to_send: return stack.on_prepare(*link, stream_id, bytes, length);
     case picoquic_callback_datagram: stack.on_datagram(*link, bytes, length); break;

@@ -170,7 +170,7 @@ void QuicStack::Impl::start() {
         failure = std::string("picoquic has no congestion control named ") + algorithm;
         return;
     }
-    std::string options = config.congestion_options;
+    std::string& options = config.congestion_options; // picoquic keeps the pointer, so the text lives in the config.
     if (options.empty() && config.congestion == CongestionControl::Bbr) options = "R"; // BBR's quick re-probing off (D3).
     picoquic_congestion_algorithm_t const* chosen = picoquic_get_congestion_algorithm(algorithm);
     if (config.probe) chosen = dv_probe_wrap(chosen);
@@ -188,7 +188,8 @@ void QuicStack::Impl::start() {
         std::memcpy(&parameters, defaults, sizeof(parameters));
         parameters.initial_max_data = config.connection_window_bytes;
         parameters.initial_max_stream_data_uni = initial_window();
-        parameters.initial_max_streams_uni = sender_channel_slots(config.limits) + 8;
+        parameters.initial_max_streams_uni = 65536; // A stream per record (D1).
+        parameters.is_reset_stream_at_enabled = 1; // A cancelled record's stream keeps its preface.
         parameters.initial_max_streams_bidi = 0;
         parameters.max_idle_timeout = config.idle_timeout_ms;
         parameters.max_datagram_frame_size = 1500;

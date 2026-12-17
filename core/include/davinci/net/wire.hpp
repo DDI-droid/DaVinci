@@ -19,16 +19,18 @@ std::size_t varint_size(std::uint64_t value);
 std::size_t put_varint(std::byte* out, std::uint64_t value);
 std::size_t get_varint(const std::byte* in, std::size_t size, std::uint64_t& value);
 
-// The first bytes of every stream a link opens: control streams carry only the kind, the others also the sender's epoch.
+// The first bytes of every stream a link opens: control streams carry only the kind, the others also the sender's epoch, and a record's stream its channel slot and place.
 enum class StreamKind : std::uint8_t { Control = 1, Events = 2, Channel = 3 };
 
 struct Preface {
     StreamKind kind = StreamKind::Control;
     LinkEpoch epoch = 0;
     std::uint32_t slot = 0; // The sender's channel slot, for channel streams.
+    std::uint64_t seq = 0; // The record's place among its channel's streams on this connection.
 };
 
-inline constexpr std::size_t kMaxPreface = 1 + 8 + 4;
+inline constexpr std::uint64_t kMaxStreamSeq = std::uint64_t(1) << 40;
+inline constexpr std::size_t kMaxPreface = 1 + 8 + 4 + 8;
 std::size_t put_preface(std::byte* out, const Preface& preface);
 std::size_t get_preface(const std::byte* in, std::size_t size, Preface& preface);
 

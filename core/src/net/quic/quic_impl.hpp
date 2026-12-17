@@ -33,6 +33,7 @@ inline constexpr std::size_t kPacketBytes = 1500;
 inline constexpr std::size_t kDatagramBudget = 1200;
 inline constexpr std::uint8_t kControlPriority = 0;
 inline constexpr std::uint8_t kEventPriority = 2;
+inline constexpr std::uint8_t kChannelPriority = 8; // Even, so picoquic takes the records' streams in turns.
 
 struct QuicStack::Impl {
     using Lock = std::lock_guard<std::recursive_mutex>;
@@ -59,8 +60,12 @@ struct QuicStack::Impl {
         std::uint64_t id = kNoStream;
         bool event = false;
         std::uint32_t slot = 0;
+        RecordId record = 0; // The record a channel's stream carries.
         std::deque<TxUnit> units;
         std::uint64_t pending = 0;
+        std::uint64_t provided = 0; // Bytes handed to the transport.
+        std::uint8_t preface_size = 0;
+        bool fin = false; // The record's last frame is staged; the stream ends after it.
         bool active = false;
         bool queued = false;
         std::uint64_t blocked_bytes = 0; // The staged bytes, counted while the stream has no room for more.
@@ -77,6 +82,12 @@ struct QuicStack::Impl {
         RecordId id = 0;
         BufferHandle payload;
         std::size_t size() const { return head_size + (payload ? payload->size() : 0); }
+    };
+
+    // The stream of a latest-only record, kept so a newer value can cancel it.
+    struct LatestStream {
+        std::uint64_t stream = kNoStream;
+        std::uint8_t preface_size = 0;
     };
 
     // A latest-only record sent as a datagram, kept under watch until the receiver reports it handed up.
@@ -126,6 +137,8 @@ struct QuicStack::Impl {
         bool changed = false; // On the link's list of streams the next credit pass looks at.
         bool ready = false; // On the link's list of streams the upper stack can read.
         bool dead = false; // Reset and fully handed up, to be erased.
+        bool fin = false; // The peer ended the stream.
+        bool current = false; // The oldest stream of its channel, the only one the upper stack reads.
     };
 
     // A latest-only record that arrived whole, held until the upper stack reads it.
@@ -210,6 +223,9 @@ struct QuicStack::Impl {
         std::uint64_t control_stream = kNoStream;
         std::deque<DatagramUnit> datagrams;
         std::vector<std::uint32_t> channel_room;
+        std::vector<std::uint64_t> tx_seq; // The next record stream's place, per channel slot.
+        std::unordered_map<RecordId, LatestStream> latest_streams;
+        std::vector<RecordId> cancels; // Replaced latest-only records whose streams are still to be cancelled.
         std::uint64_t pending_bytes = 0;
         std::uint64_t pending_data_bytes = 0;
         std::uint64_t blocked_bytes = 0;
@@ -227,7 +243,9 @@ struct QuicStack::Impl {
         std::unordered_map<std::uint64_t, std::unique_ptr<RxStream>> rx_streams;
         std::uint64_t event_rx = kNoStream; // The peer's events stream, once it has opened one.
         std::deque<std::uint64_t> ready_streams; // Channel streams holding bytes, in the order the upper stack reads them.
-        std::vector<std::uint32_t> slot_streams; // Live streams of the peer for each channel slot: more than one while a reset stream is being handed up.
+        std::vector<std::uint64_t> next_seq; // The place of the stream each channel slot reads next.
+        std::unordered_map<std::uint64_t, std::uint64_t> parked; // Streams that wait for an older one of their channel, by slot and place.
+        std::vector<std::uint64_t> slot_window; // The credit window a channel's last stream grew to, which its next one starts from.
         std::deque<HeldDatagram> datagram_ring;
         std::uint64_t datagram_bytes = 0;
         bool datagram_turn = false;
@@ -365,8 +383,10 @@ struct QuicStack::Impl {
     void sweep_datagram_watch(Link& link, std::uint64_t now_us);
     void stage(Link& link, SendUnit& unit);
     void stage_datagram(Link& link, const RecordFragment& fragment);
-    bool reset_by_stream(Link& link, const RecordFragment& fragment);
-    TxStream& open_tx_stream(Link& link, bool event, std::uint32_t slot);
+    TxStream& open_tx_stream(Link& link, bool event, const RecordFragment& fragment);
+    void drop_tx_stream(Link& link, TxStream& stream);
+    void reset_record_stream(Link& link, TxStream& stream, RecordId id);
+    void cancel_record(Link& link, RecordId id);
     void activate(Link& link);
     void refresh_room(Link& link, TxStream& stream);
     int on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length);
@@ -375,7 +395,7 @@ struct QuicStack::Impl {
     void reset_transmit_state(Link& link);
 
     // Receiving, in receive.cpp.
-    void on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length);
+    void on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id, const std::uint8_t* bytes, std::size_t length, bool fin);
     void on_stream_reset(Link& link, picoquic_cnx_t* cnx, std::uint64_t stream_id);
     void on_datagram(Link& link, const std::uint8_t* bytes, std::size_t length);
     static void copy_front(const RxStream& stream, std::byte* out, std::size_t bytes);
@@ -384,8 +404,8 @@ struct QuicStack::Impl {
     bool handle_header(Link& link, RxStream& stream);
     void drop_front(RxStream& stream, std::size_t bytes);
     void make_ready(Link& link, RxStream& stream);
-    bool has_older_stream(const Link& link, const RxStream& stream) const;
-    void rearm_slot(Link& link, std::uint32_t slot);
+    void make_current(Link& link, RxStream& stream);
+    void finish_rx_stream(Link& link, std::uint64_t stream_id);
     bool adopt_epoch(Link& link, LinkEpoch epoch);
     void violation(Link& link, const char* what);
     void request_violation(Link& link, const char* what);
@@ -395,6 +415,7 @@ struct QuicStack::Impl {
     std::uint64_t progress_due_us(const Link& link) const;
     void grant_credit(Link& link);
     void note_credit(Link& link, RxStream& stream);
+    static std::uint64_t credit_held(const RxStream& stream);
     void unaccount(Link& link, RxStream& stream);
     void account(Link& link, RxStream& stream);
     void level_credit(Link& link);

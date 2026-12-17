@@ -110,7 +110,8 @@ std::size_t put_preface(std::byte* out, const Preface& preface) {
     if (preface.kind == StreamKind::Control) return 1;
     put_le64(out + 1, preface.epoch);
     if (preface.kind == StreamKind::Events) return 9;
-    return 9 + put_varint(out + 9, preface.slot);
+    const std::size_t slot = put_varint(out + 9, preface.slot);
+    return 9 + slot + put_varint(out + 9 + slot, preface.seq);
 }
 
 std::size_t get_preface(const std::byte* in, std::size_t size, Preface& preface) {
@@ -122,13 +123,19 @@ std::size_t get_preface(const std::byte* in, std::size_t size, Preface& preface)
     if (size < 9) return kIncomplete;
     preface.epoch = get_le64(in + 1);
     preface.slot = 0;
+    preface.seq = 0;
     if (preface.kind == StreamKind::Events) return 9;
     std::uint64_t slot = 0;
     const std::size_t used = get_varint(in + 9, size - 9, slot);
     if (used == kIncomplete) return kIncomplete;
     if (slot >= kMaxChannelSlots) return kInvalid;
+    std::uint64_t seq = 0;
+    const std::size_t seq_used = get_varint(in + 9 + used, size - 9 - used, seq);
+    if (seq_used == kIncomplete) return kIncomplete;
+    if (seq >= kMaxStreamSeq) return kInvalid;
     preface.slot = static_cast<std::uint32_t>(slot);
-    return 9 + used;
+    preface.seq = seq;
+    return 9 + used + seq_used;
 }
 
 std::size_t put_frame_header(std::byte* out, const FrameHeader& header) {

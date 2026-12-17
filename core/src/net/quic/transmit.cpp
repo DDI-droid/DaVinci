@@ -160,6 +160,8 @@ void QuicStack::Impl::probe_link(Link& link, std::uint64_t now_us, const picoqui
 
 // Events are staged first, up to the scheduler's budget while data can go, and apart from the data target, so data never holds them back.
 void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted) {
+    for (const RecordId id : link.cancels) cancel_record(link, id);
+    link.cancels.clear();
     constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
     const auto data_open = [&] { return link.sender->data_waiting(); };
     LaneRooms rooms;
@@ -259,25 +261,31 @@ void QuicStack::Impl::sweep_datagram_watch(Link& link, std::uint64_t now_us) {
     }
 }
 
-QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool event, std::uint32_t slot) {
+// Events have one stream for the connection; every other record opens a stream of its own.
+QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool event, const RecordFragment& fragment) {
     const std::uint64_t id = picoquic_get_next_local_stream_id(link.cnx, 1);
+    const std::uint32_t slot = event ? 0 : fragment.channel_slot;
     auto stream = std::make_unique<TxStream>();
     TxStream& ref = *stream;
     ref.id = id;
     ref.event = event;
     ref.slot = slot;
+    ref.record = fragment.id;
     link.tx_streams[id] = std::move(stream);
     if (event) link.event_stream = &ref;
     else link.channel_streams[slot] = &ref;
     if (picoquic_mark_active_stream(link.cnx, id, 1, nullptr) != 0) violation(link, "a stream could not be opened");
     ref.active = true;
-    picoquic_set_stream_priority(link.cnx, id, event ? kEventPriority : PICOQUIC_DEFAULT_STREAM_PRIORITY);
+    picoquic_set_stream_priority(link.cnx, id, event ? kEventPriority : kChannelPriority);
     TxUnit unit;
     wire::Preface preface;
     preface.kind = event ? wire::StreamKind::Events : wire::StreamKind::Channel;
     preface.epoch = link.epoch;
     preface.slot = slot;
+    if (!event) preface.seq = link.tx_seq[slot]++;
     unit.head_size = static_cast<std::uint8_t>(wire::put_preface(unit.head.data(), preface));
+    ref.preface_size = unit.head_size;
+    if (!event && fragment.delivery == DeliveryRule::LatestOnly) link.latest_streams[fragment.id] = LatestStream{id, unit.head_size};
     ref.pending += unit.head_size;
     link.pending_bytes += unit.head_size;
     if (!event) link.pending_data_bytes += unit.head_size;
@@ -287,10 +295,11 @@ QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool even
     return ref;
 }
 
+// A channel whose record is fully staged has no room until its stream ends, so it has one record in progress.
 void QuicStack::Impl::refresh_room(Link& link, TxStream& stream) {
     if (stream.event) return;
     const std::uint32_t ceiling = room_cap;
-    const bool blocked = stream.stalled || stream.pending >= ceiling;
+    const bool blocked = stream.stalled || stream.fin || stream.pending >= ceiling;
     link.channel_room[stream.slot] = blocked ? 0 : static_cast<std::uint32_t>(ceiling - stream.pending);
     link.blocked_bytes -= stream.blocked_bytes;
     stream.blocked_bytes = blocked ? stream.pending : 0;
@@ -313,22 +322,55 @@ void QuicStack::Impl::stage_datagram(Link& link, const RecordFragment& fragment)
     link.pending_data_bytes += size;
 }
 
-bool QuicStack::Impl::reset_by_stream(Link& link, const RecordFragment& fragment) {
-    if (fragment.traffic == TrafficKind::Event || fragment.id >= (std::uint64_t(1) << 38)) return false;
-    const auto found = link.channel_streams.find(fragment.channel_slot);
-    if (found == link.channel_streams.end() || link.sender->channel_records(fragment.channel_slot) != 1) return false;
-    TxStream* stream = found->second;
-    link.pending_bytes -= stream->pending;
-    link.pending_data_bytes -= stream->pending;
-    link.blocked_bytes -= stream->blocked_bytes;
-    picoquic_reset_stream(link.cnx, stream->id, (std::uint64_t(fragment.channel_slot) << 38) | fragment.id);
-    unlist_staged(link, *stream);
-    link.activation.erase(std::remove(link.activation.begin(), link.activation.end(), stream), link.activation.end());
-    link.channel_streams.erase(found);
-    link.tx_streams.erase(stream->id);
-    link.channel_room[fragment.channel_slot] = room_cap;
+void QuicStack::Impl::drop_tx_stream(Link& link, TxStream& stream) {
+    link.pending_bytes -= stream.pending;
+    link.pending_data_bytes -= stream.pending;
+    link.blocked_bytes -= stream.blocked_bytes;
+    unlist_staged(link, stream);
+    if (stream.queued) link.activation.erase(std::remove(link.activation.begin(), link.activation.end(), &stream), link.activation.end());
+    const auto slot = link.channel_streams.find(stream.slot);
+    if (slot != link.channel_streams.end() && slot->second == &stream) {
+        link.channel_streams.erase(slot);
+        link.channel_room[stream.slot] = room_cap;
+    }
+    link.tx_streams.erase(stream.id);
+}
+
+// The record's stream is reset with its preface kept, so the receiver hands up the reset in the channel's order.
+void QuicStack::Impl::reset_record_stream(Link& link, TxStream& stream, RecordId id) {
+    if (picoquic_reset_stream_at(link.cnx, stream.id, id, stream.preface_size) != 0) violation(link, "a record's stream could not be reset");
+    link.latest_streams.erase(id);
+    drop_tx_stream(link, stream);
     ++link.stats.resets_by_stream;
-    return true;
+}
+
+// A latest-only record a newer value replaced: its stream is reset, or ends after its preface when nothing else of it went out.
+void QuicStack::Impl::cancel_record(Link& link, RecordId id) {
+    const auto found = link.latest_streams.find(id);
+    if (found == link.latest_streams.end() || link.cnx == nullptr) return;
+    const LatestStream latest = found->second;
+    link.latest_streams.erase(found);
+    const auto open = link.tx_streams.find(latest.stream);
+    if (open == link.tx_streams.end()) {
+        if (picoquic_reset_stream_at(link.cnx, latest.stream, id, latest.preface_size) == 0) ++link.stats.resets_by_stream;
+        return;
+    }
+    TxStream& stream = *open->second;
+    if (stream.provided >= stream.preface_size) {
+        reset_record_stream(link, stream, id);
+        return;
+    }
+    std::uint64_t dropped = 0;
+    while (stream.units.size() > 1) {
+        dropped += stream.units.back().remaining();
+        stream.units.pop_back();
+    }
+    stream.pending -= dropped;
+    link.pending_bytes -= dropped;
+    link.pending_data_bytes -= dropped;
+    stream.open_record = false;
+    stream.fin = true;
+    refresh_room(link, stream);
 }
 
 void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
@@ -342,16 +384,19 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
         stage_datagram(link, fragment);
         return;
     }
-    if (fragment.reset) {
-        if (reset_by_stream(link, fragment)) return;
-        ++link.stats.resets_in_band;
-    }
     TxStream* stream = event ? link.event_stream : nullptr;
     if (!event) {
         const auto found = link.channel_streams.find(fragment.channel_slot);
         if (found != link.channel_streams.end()) stream = found->second;
     }
-    if (stream == nullptr) stream = &open_tx_stream(link, event, event ? 0 : fragment.channel_slot);
+    if (fragment.reset) {
+        if (!event && stream != nullptr && stream->record == fragment.id && stream->provided >= stream->preface_size) {
+            reset_record_stream(link, *stream, fragment.id);
+            return;
+        }
+        ++link.stats.resets_in_band; // Nothing of the record went out past its preface, so a reset frame ends its stream.
+    }
+    if (stream == nullptr) stream = &open_tx_stream(link, event, fragment);
 
     wire::FrameHeader header;
     header.continued = stream->open_record && !fragment.first && !fragment.reset && fragment.id == stream->last_id && fragment.record_offset == stream->next_offset;
@@ -379,6 +424,7 @@ void QuicStack::Impl::stage(Link& link, SendUnit& unit) {
     stream->open_record = !fragment.last && !fragment.reset;
     stream->last_id = fragment.id;
     stream->next_offset = fragment.record_offset + payload;
+    if (!event && fragment.last) stream->fin = true;
     if (event) link.has_event_staged = true;
     if (!stream->active && !stream->queued) {
         stream->queued = true;
@@ -407,12 +453,13 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
     if (found == link.tx_streams.end()) return 0;
     TxStream& stream = *found->second;
     const std::size_t take = std::min<std::uint64_t>(length, stream.pending);
-    if (take == 0) {
+    const bool more = take < stream.pending;
+    const bool fin = stream.fin && !more;
+    if (take == 0 && !fin) {
         stream.active = false;
         return 0;
     }
-    const bool more = take < stream.pending;
-    std::uint8_t* out = picoquic_provide_stream_data_buffer(context, take, 0, more ? 1 : 0);
+    std::uint8_t* out = picoquic_provide_stream_data_buffer(context, take, fin ? 1 : 0, more ? 1 : 0);
     if (out == nullptr) return -1;
     std::size_t written = 0;
     while (written < take) {
@@ -421,8 +468,10 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
         if (unit.done()) stream.units.pop_front();
     }
     stream.pending -= take;
+    stream.provided += take;
     link.pending_bytes -= take;
-    if (stream.event) {
+    const bool event = stream.event;
+    if (event) {
         link.data_taken_while_event_waits = 0;
     } else {
         link.pending_data_bytes -= take;
@@ -432,8 +481,9 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
         else list_staged(link, stream);
     }
     stream.active = more;
-    refresh_room(link, stream);
-    if (!stream.event && link.gate_open && link.sender->events_waiting()) {
+    if (fin) drop_tx_stream(link, stream); // The transport has all of the record; it resends what is lost.
+    else refresh_room(link, stream);
+    if (!event && link.gate_open && link.sender->events_waiting()) {
         stage_until(link, 0); // The event budget reopened with this data, so the next packet carries the waiting events.
         activate(link);
     }
@@ -482,6 +532,9 @@ void QuicStack::Impl::on_datagram_done(Link& link, const std::uint8_t* bytes, st
 void QuicStack::Impl::reset_transmit_state(Link& link) {
     link.tx_streams.clear();
     link.channel_streams.clear();
+    link.latest_streams.clear();
+    link.cancels.clear();
+    std::fill(link.tx_seq.begin(), link.tx_seq.end(), 0);
     link.event_stream = nullptr;
     link.control_stream = kNoStream;
     link.datagrams.clear();
