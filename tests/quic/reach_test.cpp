@@ -737,15 +737,22 @@ TEST_CASE("quic reach: two nodes dial each other over the same stack and every c
     for (const Flow& flow : flows) CHECK(flow.to->ports.at(flow.arrives_on)->sink.corrupt == 0);
 }
 
-TEST_CASE("quic reach: a socket buffer the kernel grants at less than half of what was asked is reported as a warning") {
+TEST_CASE("quic reach: socket buffers the system grants at less than asked are reported in one warning with both sizes") {
+    constexpr std::uint64_t kAsked = 32u << 20;
     QuicConfig config = make_config(make_identity("big-buffer"), {"127.0.0.1:0"});
-    config.socket_buffer_bytes = std::size_t(1) << 30;
+    config.socket_buffer_bytes = kAsked;
     QuicStack stack(std::move(config));
     REQUIRE(stack.error().empty());
-    REQUIRE(wait_until([&] { return stack.totals().socket_receive_buffer > 0; }, 3000));
-    const std::uint64_t granted = stack.totals().socket_receive_buffer;
-    CHECK(stack.warning().empty() == (granted >= (std::uint64_t(1) << 29)));
-    if (granted < (std::uint64_t(1) << 29)) CHECK(stack.warning().find("receive buffer") != std::string::npos);
+    REQUIRE(wait_until([&] { return stack.totals().socket_receive_buffer > 0 && stack.totals().socket_send_buffer > 0; }, 3000));
+    const std::uint64_t receive = stack.totals().socket_receive_buffer;
+    const std::uint64_t send = stack.totals().socket_send_buffer;
+    const bool short_of_asked = receive < kAsked || send < kAsked;
+    CHECK(stack.warning().empty() == !short_of_asked);
+    if (short_of_asked) {
+        CHECK(stack.warning().find(std::to_string(kAsked) + " bytes asked for") != std::string::npos);
+        CHECK(stack.warning().find(std::to_string(receive) + " granted to receive") != std::string::npos);
+        CHECK(stack.warning().find(std::to_string(send) + " to send") != std::string::npos);
+    }
 }
 
 TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events stay first on every one") {

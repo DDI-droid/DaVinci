@@ -97,10 +97,6 @@ QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(co
         failure = "max_send_unit_bytes must fit in one packet, at most " + std::to_string(kDatagramBudget) + " bytes";
         return;
     }
-    if (!(config.inflight_cap_factor >= 1.0 && config.inflight_cap_factor <= 4.0)) {
-        failure = "inflight_cap_factor must be from 1, under which the link never fills, to 4, over which BBR's own in-flight bound always comes first";
-        return;
-    }
     start();
 }
 
@@ -118,9 +114,6 @@ QuicStack::Impl::Link::Link(Impl& stack, LinkId link_id, bool from_peer)
     rx_slots.resize(sender_channel_slots(stack.config.limits));
     slot_streams.assign(rx_slots.size(), 0);
     backoff_ms = stack.config.reconnect_min_ms;
-    InflightCap::Settings cap_settings;
-    cap_settings.factor = stack.config.inflight_cap_factor;
-    cap = InflightCap(cap_settings);
 }
 
 QuicStack::Impl::Link* QuicStack::Impl::make_link(LinkId id, bool inbound) {
@@ -477,6 +470,7 @@ void QuicStack::Impl::publish_counters() {
         fresh.datagrams_received += c.datagrams_received;
         fresh.gro_buffers += c.gro_buffers;
         fresh.socket_receive_buffer = std::max<std::uint64_t>(fresh.socket_receive_buffer, socket->receive_buffer_bytes());
+        fresh.socket_send_buffer = std::max<std::uint64_t>(fresh.socket_send_buffer, socket->send_buffer_bytes());
         fresh.gso = fresh.gso || socket->gso();
         fresh.gro = fresh.gro || socket->gro();
     }

@@ -34,13 +34,13 @@ def shaped(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     for repeat in range(args.repeats):
         for name in rotated(["ours", "raw"], repeat):
             if name == "ours":
-                entry = bench.events_row(args.binary, certs, out, results, path, False, "bbr", "", args.bulk_mib, args.second_mib, label=f"events_{path}_bbr_r{repeat}")
+                entry = bench.events_row(args.binary, certs, out, results, path, False, "bbr", args.bulk_mib, args.second_mib, label=f"events_{path}_bbr_r{repeat}")
                 ours.append(bench.event_metrics(entry))
             else:
                 entry = bench.reference_row(args.reference, certs, out, results, path, args.bulk_mib, label=f"reference_{path}_r{repeat}")
                 raw.append(bench.reference_metrics(entry))
     verdicts = []
-    for row in budgets.rows_for("perf", "performance"):
+    for row in budgets.rows_for("perf"):
         if row.scope != path:
             continue
         if row.metric != "cpu_ratio":

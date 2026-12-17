@@ -9,7 +9,6 @@ namespace dv::net {
 
 namespace {
 
-constexpr std::uint64_t kCapSettleUs = 1000000; // A cap counts as settled this long after it latched.
 constexpr std::uint64_t kSlowSourceUs = 1000; // A source read slower than this is counted, because it holds up the network thread.
 constexpr std::uint64_t kUnlockAfterUs = 200; // A source that once read slower than this is read with the lock let go from then on.
 constexpr std::size_t kSlowSourcesKept = 1024;
@@ -63,11 +62,6 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     picoquic_path_quality_t quality;
     std::memset(&quality, 0, sizeof(quality));
     picoquic_get_default_path_quality(link.cnx, &quality);
-    if (config.inflight_cap) {
-        const std::uint64_t base_rtt = quality.rtt_min > 5000000 ? 0 : quality.rtt_min;
-        const std::uint64_t delivered = quality.bytes_sent > quality.bytes_in_transit ? quality.bytes_sent - quality.bytes_in_transit : 0;
-        link.cap.update(now_us, delivered, base_rtt, link.sender->records(kDataLane) > 0, quality.rtt, quality.bytes_in_transit, quality.rtt_sample);
-    }
     link.stats.rtt_us = quality.rtt;
     link.stats.rtt_min_us = quality.rtt_min;
     link.stats.cwin_bytes = quality.cwin;
@@ -75,24 +69,10 @@ void QuicStack::Impl::plan(Link& link, std::uint64_t now_us) {
     link.stats.lost_packets = quality.lost;
     link.stats.spurious_losses = quality.spurious_losses;
     link.stats.in_flight_bytes = quality.bytes_in_transit;
-    link.stats.cap_bytes = link.cap.cap_bytes();
-    link.stats.cap_active = link.cap.active() ? 1 : 0;
-    if (!link.cap.active()) {
-        link.cap_latched_us = 0;
-        link.cap_highest_bytes = 0;
-    } else if (link.cap_latched_us == 0) {
-        link.cap_latched_us = now_us;
-    }
-    link.cap_highest_bytes = std::max(link.cap_highest_bytes, link.cap.cap_bytes());
-    link.stats.in_flight_over_cap_bytes = link.cap.active() && quality.bytes_in_transit > link.cap_highest_bytes ? quality.bytes_in_transit - link.cap_highest_bytes : 0;
-    if (link.cap_latched_us != 0 && now_us - link.cap_latched_us >= kCapSettleUs)
-        link.stats.in_flight_over_cap_peak_bytes = std::max(link.stats.in_flight_over_cap_peak_bytes, link.stats.in_flight_over_cap_bytes);
-    link.stats.bandwidth_estimate = link.cap.bandwidth();
-    link.stats.cap_base_rtt_us = link.cap.base_rtt_us();
     sweep_datagram_watch(link, now_us);
     set_aside_blocked(link);
     if (config.probe) probe_link(link, now_us, quality);
-    stage_until(link, link.packet_capacity + link.packet_capacity / 2, &quality);
+    stage_until(link, link.packet_capacity + link.packet_capacity / 2);
     activate(link);
 }
 
@@ -179,28 +159,13 @@ void QuicStack::Impl::probe_link(Link& link, std::uint64_t now_us, const picoqui
 }
 
 // Events are staged first, up to the scheduler's budget while data can go, and apart from the data target, so data never holds them back.
-void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted, const picoquic_path_quality_t* known) {
+void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted) {
     constexpr std::size_t kUnbounded = std::numeric_limits<std::size_t>::max();
-    picoquic_path_quality_t fetched;
-    const picoquic_path_quality_t* quality = known;
-    const auto data_open = [&] {
-        if (!link.sender->data_waiting()) return false;
-        if (!config.inflight_cap) return true;
-        if (quality == nullptr) {
-            std::memset(&fetched, 0, sizeof(fetched));
-            picoquic_get_default_path_quality(link.cnx, &fetched);
-            quality = &fetched;
-        }
-        return link.cap.allows(quality->bytes_in_transit + link.pending_data_bytes);
-    };
+    const auto data_open = [&] { return link.sender->data_waiting(); };
     LaneRooms rooms;
     rooms[kEventLane] = LaneRoom{true, kUnbounded};
     const std::uint64_t event_target = std::max<std::uint64_t>(wanted, 2 * link.packet_capacity);
-    // Data that could go: staged and not stalled, or held back only by the cap, whose path the events fill too, so a flood would keep it shut.
-    const auto data_could_go = [&] {
-        if (link.pending_data_bytes > link.blocked_bytes) return true;
-        return config.inflight_cap && link.sender->data_waiting() && !data_open() && link.sender->data_ready(link.channel_room);
-    };
+    const auto data_could_go = [&] { return link.pending_data_bytes > link.blocked_bytes; }; // Staged and not stalled.
     const auto events_open = [&] { return link.events_since_data_taken < config.limits.max_events_per_round || !data_could_go(); };
     for (int guard = 0; guard < 4096 && link.sender->events_waiting() && events_open() && (link.event_stream == nullptr || link.event_stream->pending < event_target); ++guard) {
         rooms[kDataLane] = LaneRoom{link.pending_data_bytes <= link.blocked_bytes && data_open(), kUnbounded}; // Data already staged is the data's turn.
@@ -435,7 +400,7 @@ void QuicStack::Impl::activate(Link& link) {
 int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* context, std::size_t length) {
     link.packet_capacity = std::max<std::size_t>(link.packet_capacity, length);
     if (link.gate_open) {
-        stage_until(link, length + link.packet_capacity / 2, nullptr);
+        stage_until(link, length + link.packet_capacity / 2);
         activate(link);
     }
     const auto found = link.tx_streams.find(stream_id);
@@ -469,7 +434,7 @@ int QuicStack::Impl::on_prepare(Link& link, std::uint64_t stream_id, void* conte
     stream.active = more;
     refresh_room(link, stream);
     if (!stream.event && link.gate_open && link.sender->events_waiting()) {
-        stage_until(link, 0, nullptr); // The event budget reopened with this data, so the next packet carries the waiting events.
+        stage_until(link, 0); // The event budget reopened with this data, so the next packet carries the waiting events.
         activate(link);
     }
     return 0;

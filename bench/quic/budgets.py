@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The QUIC transport's budgets: every bound the gates use, with its derivation, its tier and what it was before step 1 of the N1 rebuild."""
+"""The QUIC transport's budgets: every bound the gates use, with its derivation, its tier, what it was before step 1 of the N1 rebuild, and what the rebuild changed."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ TIERS = ("correctness", "performance", "tracked")
 # How the repeats of one gate are combined: one run, the median of the repeats, or every repeat must hold.
 AGGREGATES = ("single", "median", "every", "tracked")
 
-F = 1.25
+F = 1.25  # the in-flight cap's factor, removed by D3; kept only to show the old bounds
 ACK_SLACK_MS = 3.0
 JITTER_MS = {10: 1, 50: 2, 150: 5}
 SHAPED = {"shaped50_rtt10": 10, "shaped50_rtt50": 50, "shaped50_rtt150": 150}
@@ -66,12 +66,6 @@ add("fit.overtake.late_by_progress", "correctness", "test", "quic fit: overtake"
 add("fit.overtake.data_ahead", "correctness", "test", "quic fit: overtake", "data the transport took while an event waited, bytes", "<=", 1500,
     "One packet: the event waits at most for the packet being built (TASKS, review S6). Unchanged.", check="CHECK(sender->data_ahead_of_event_max_bytes <= 1500);",
     file=FIT)
-add("fit.cap.in_flight_over_cap_p99", "correctness", "test", "quic fit: cap", "data in flight over the cap, 99th percentile, ratio", "<=", 1.6,
-    "The cap is a send-side check, so in flight can pass it only by the packets of one train and the staging; a ratio of the stack's own figures. Unchanged.",
-    check="CHECK(p99_ratio <= 1.6);", file=FIT)
-add("fit.cap.in_flight_over_cap_peak", "correctness", "test", "quic fit: cap", "peak bytes in flight over the cap after it latched", "<=", "32 KiB",
-    "One packet train (picoquic's train is at most 1 ms of the rate, under 32 KiB here) plus the staging past the check. Unchanged.",
-    check="if (!profile().lossy) CHECK(sender->in_flight_over_cap_peak_bytes <= 32 * kKiB);", file=FIT)
 add("fit.resume.resent", "correctness", "test", "quic fit: resume", "bytes sent after the forced break", "<=", "1.1 x remaining + 8 MiB",
     "A resume resends only what the receiver had not handed up: the remaining bytes plus up to the 8 MiB the link may have had in flight or staged, and 10% for "
     "retransmission. Unchanged.", check="CHECK(resent <= (total - at_kill) * 11 / 10 + 8 * kMiB);", file=FIT)
@@ -102,12 +96,6 @@ add("fit.stream_churn.sender_open", "correctness", "test", "quic fit: a source t
     "Unchanged.", check="CHECK(sender->tx_streams_open <= 6);", file=FIT)
 add("fit.stream_churn.receiver_open", "correctness", "test", "quic fit: a source that fails again and again leaves no streams behind on either side",
     "streams the receiver keeps open after 60 failures", "<=", 6, "As on the sender. Unchanged.", check="CHECK(receiver->rx_streams_open <= 6);", file=FIT)
-add("fit.cap_factor.cap_over_bound", "correctness", "test", "quic fit: the cap factor the stack is given bounds the data in flight",
-    "the cap over factor x rate x base RTT + 3 ms, median", "==", "1.00 +- 0.05", "The cap is that formula of the stack's own estimates; a ratio of its own "
-    "figures. Unchanged.", check="CHECK(cap_p50 == doctest::Approx(1.0).epsilon(0.05));", file=FIT)
-add("fit.cap_factor.in_flight_over_bound", "correctness", "test", "quic fit: the cap factor the stack is given bounds the data in flight",
-    "data in flight over the same formula, 99th percentile", "<=", "1 + 32 KiB / bound", "The cap plus one packet train and the staging past the check. Unchanged.",
-    check="CHECK(in_flight_p99 <= 1.0 + slack);", file=FIT)
 add("reach.slow_hook.arrived_while_slept", "correctness", "test",
     "quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt",
     "events delivered on the first link while the hook slept 400 ms", ">=", 10,
@@ -144,22 +132,12 @@ for path, rtt in SHAPED.items():
         "256 MiB transfer, path and job, median of 5. The absolute figure is tracked per CPU model.",
         aggregate="median", was="absolute: thread at most 16.0 / 16.4 us/KiB (x64) and 3.8 (arm64) at 50 / 150 ms, 17 at 10 ms, from R11c's harness on other "
         "machines; now tracked (bench.<row>.stack_cpu_us_per_kib)")
-    if rtt == 10:
-        add(f"bench.{path}.steady_p50_added_ms", "tracked", "bench", path, "steady_p50_added_ms", "<=", 1.5 * jitter,
-            "At 10 ms the cap binds and its 3 ms acknowledgement slack is 30% of the round trip, so the median queue can sit up to 3 ms; 1.5 J assumed no standing "
-            "queue (BBR alone). Tracked until D3 removes the cap (N1-stepback section 6, step 1); with the cap the physical bound is 1.5 J + 3 ms.",
-            aggregate="tracked", was=f"gate, at most {1.5 * jitter:g} ms, every push")
-    else:
-        add(f"perf.{path}.steady_p50_added_ms", "performance", "perf", path, "steady_p50_added_ms", "<=", 1.5 * jitter,
-            f"Without a standing queue BBR keeps the median queue empty; only netem's slots show, 0.5 J to 1.5 J apart, so at most 1.5 J = {1.5 * jitter:g} ms.",
-            aggregate="median", was=f"at most {1.5 * jitter:g} ms in one run on every push; now the median of 5 on ready heads")
-    add(f"perf.{path}.steady_p99_added_ms", "performance", "perf", path, "steady_p99_added_ms", "<=", shaped_p99(rtt),
-        f"The cap holds data in flight to F x rate x base RTT plus 3 ms of acknowledgement slack, so the bottleneck queue is at most (F - 1) x RTT + 3 ms, plus "
-        f"the jitter's 1.5 J: 0.25 x {rtt} + 3 + {1.5 * jitter:g} = {shaped_p99(rtt):g} ms.", aggregate="median",
+    moved = "Its bound held only while the in-flight cap kept the queue at (F - 1) x RTT; D3 removed the cap, so the relative gate (perf.gate.*) now judges event delay against plain picoquic. Recorded here, never failing."
+    add(f"bench.{path}.steady_p50_added_ms", "tracked", "perf", path, "steady_p50_added_ms", "<=", 1.5 * jitter, moved, aggregate="tracked",
+        was=f"at most {1.5 * jitter:g} ms in one run on every push; now the median of 5 on ready heads" if rtt != 10 else f"gate, at most {1.5 * jitter:g} ms, every push")
+    add(f"bench.{path}.steady_p99_added_ms", "tracked", "perf", path, "steady_p99_added_ms", "<=", shaped_p99(rtt), moved, aggregate="tracked",
         was=f"at most {shaped_p99(rtt):g} ms in one run on every push; now the median of 5 on ready heads")
-    add(f"perf.{path}.first_p99_added_ms", "performance", "perf", path, "first_p99_added_ms", "<=", {10: 12, 50: 30, 150: 60}[rtt],
-        "Carried, not yet derived: the start of a transfer queues by BBR's startup and the cap's latch (16 ms rise plus (F - 1) x RTT + 3 ms, about 56 ms at 150 ms); "
-        "rebuild step 2 re-derives the transfer-start bounds with D3 and shows them to the user before they move.", aggregate="median",
+    add(f"bench.{path}.first_p99_added_ms", "tracked", "perf", path, "first_p99_added_ms", "<=", {10: 12, 50: 30, 150: 60}[rtt], moved, aggregate="tracked",
         was=f"at most {({10: 12, 50: 30, 150: 60})[rtt]} ms in one run on every push; now the median of 5 on ready heads")
     add(f"perf.{path}.bulk_mbit", "performance", "perf", path, "bulk_mbit", ">=", 40,
         "80% of the 50 Mbit/s bottleneck: headers take about 5% of a 1,252-byte frame, ProbeRTT about 2% (200 ms in 10 s) and ProbeBW's drain about 3%; the rest "
@@ -172,9 +150,6 @@ for path, rtt in SHAPED.items():
     add(f"bench.{path}.second_p99_added_ms", "tracked", "bench", path, "second_p99_added_ms", "<=", {10: 12, 50: 30, 150: 60}[rtt],
         "The second burst's 99th of one run (N1-stepback section 5: noise); it starts from what the first measured, a cap behaviour that D3 removes.",
         aggregate="tracked", was=f"gate, at most {({10: 12, 50: 30, 150: 60})[rtt]} ms, every push")
-    add(f"bench.{path}.in_flight_over_cap_frac", "tracked", "bench", path, "in_flight_over_cap_frac", "<=", 0.35,
-        "The in-flight-over-cap peak (N1-stepback section 5: noise); the correctness tier keeps the cap's own ratios (fit.cap).", aggregate="tracked",
-        was="gate, at most 0.35, every push")
     add(f"bench.{path}.client_cpu_us_per_kib", "tracked", "bench", path, "client_cpu_us_per_kib", "<=", 17.0,
         "Absolute CPU is a figure of the runner's CPU model: recorded per model, never failing (D4).", aggregate="tracked", was="gate, at most 17 us/KiB, every push")
     add(f"bench.{path}.stack_cpu_us_per_kib", "tracked", "bench", path, "stack_cpu_us_per_kib", "<=",
@@ -240,13 +215,7 @@ for name in TIMED_PASSES:
     add(f"fit.{name}.slow_source.send_p50_us", "performance", "fit", name, "slow_source.send_p50_us", "<", 500,
         "send() must not wait for a source that takes 3 ms a read: its median under a sixth of that. Unchanged in value.", aggregate="median",
         was="one run on every push (loopback; ten times under a sanitizer)")
-for name, low in (("rtt20", 0.3), ("lossy", None)):
-    add(f"fit.{name}.cap.goodput_over_cap_rate", "performance", "fit", name, "cap.goodput_over_cap_rate", "<=", 1.2,
-        "The cap bounds in flight to cap bytes, so goodput cannot pass cap / base RTT beyond the estimate's error. Unchanged in value.", aggregate="median",
-        was="one run on every push (loopback)")
-    if low:
-        add(f"fit.{name}.cap.goodput_over_cap_rate_low", "performance", "fit", name, "cap.goodput_over_cap_rate", ">=", low,
-            "The cap must not starve the link: goodput at least 0.3 of cap / base RTT. Unchanged in value.", aggregate="median", was="one run on every push (loopback)")
+for name in ("rtt20", "lossy"):
     add(f"fit.{name}.window_growth.over_fixed_window", "performance", "fit", name, "window_growth.over_fixed_window", ">", 1.5 if name == "lossy" else 3.0,
         "Credit autotuning doubles a stream's window while the reader keeps up, so a 64 MiB record runs at several times the first window over the round trip "
         "(half that under loss). Unchanged in value.", aggregate="median", was="one run on every push (loopback)")
@@ -277,13 +246,9 @@ WHY_UNSHAPED = ("Unshaped paths are bound by the receiver's CPU, not by a networ
 for row, (p50, p99, mbit) in UNSHAPED.items():
     tail = "steady_p99_abs_ms" if row.endswith("loss1") else "steady_p99_added_ms"
     for metric, op, bound in (("steady_p50_added_ms", "<=", p50), (tail, "<=", p99), ("bulk_mbit", ">=", mbit), ("connect_errors", "<=", 0),
-                              ("in_flight_over_cap_frac", "<=", 0.35), ("data_ahead_bytes", "<=", 1500)):
+                              ("data_ahead_bytes", "<=", 1500)):
         add(f"bench.{row}.{metric}", "tracked", "bench", row, metric, op, bound, WHY_UNSHAPED + (" The correctness tier keeps the one-packet rule in fit.overtake and "
             "the performance tier on every shaped row." if metric == "data_ahead_bytes" else ""), aggregate="tracked", was="gate every push")
-add("bench.cap.shaped50_rtt150.uncapped_over_capped", "tracked", "bench", "cap", "uncapped_over_capped_first_p99_rtt150", ">=", 1.5,
-    "Cap against no cap from two single runs (N1-stepback section 5: noise); D3 removes the cap.", aggregate="tracked", was="gate every push")
-add("bench.cap.shaped50_rtt50.capped_minus_uncapped", "tracked", "bench", "cap", "capped_minus_uncapped_first_p99_rtt50", "<=", 3.0,
-    "Cap against no cap from two single runs (N1-stepback section 5: noise); D3 removes the cap.", aggregate="tracked", was="gate every push")
 for rtt in (50, 150):
     add(f"bench.shaped50_rtt{rtt}_dscp.marked_p99_added_ms", "tracked", "bench", f"shaped50_rtt{rtt}_dscp", "marked_p99_added_ms", "<=", 12,
         "DSCP rows (N1-stepback section 5: noise; D2 decides whether marks are honoured).", aggregate="tracked", was="gate every push")
@@ -295,6 +260,30 @@ for metric, op, bound in (("bulk_done", ">=", 1), ("worst_p99_added_ms", "<=", s
     add(f"bench.hub.{metric}", "tracked", "bench", "hub_shaped50_rtt50", metric, op, bound,
         "Eight links through one bottleneck: design open (D2), the per-link controllers cannot see each other (N1-stepback section 5).", aggregate="tracked",
         was="gate every push")
+
+
+# The N1 rebuild's budget changes, old to new, each with its reason.
+CAP_GONE = "D3 (user decision 2026-12-16) removed the in-flight cap, so a bound on the cap's own figures has nothing left to measure."
+REBUILD: list[tuple[str, str, str, str]] = [
+    ("fit.cap.in_flight_over_cap_p99", "correctness, <= 1.6", "removed", CAP_GONE),
+    ("fit.cap.in_flight_over_cap_peak", "correctness, <= 32 KiB", "removed", CAP_GONE),
+    ("fit.cap_factor.cap_over_bound", "correctness, 1.00 +- 0.05", "removed", CAP_GONE),
+    ("fit.cap_factor.in_flight_over_bound", "correctness, <= 1 + 32 KiB / bound", "removed", CAP_GONE),
+    ("fit.rtt20.cap.goodput_over_cap_rate", "performance, <= 1.2, median", "removed", CAP_GONE),
+    ("fit.rtt20.cap.goodput_over_cap_rate_low", "performance, >= 0.3, median", "removed", CAP_GONE),
+    ("fit.lossy.cap.goodput_over_cap_rate", "performance, <= 1.2, median", "removed", CAP_GONE),
+    ("bench.<shaped and unshaped rows>.in_flight_over_cap_frac", "tracked, <= 0.35", "removed", CAP_GONE),
+    ("bench.cap.shaped50_rtt150.uncapped_over_capped", "tracked, >= 1.5", "removed", CAP_GONE),
+    ("bench.cap.shaped50_rtt50.capped_minus_uncapped", "tracked, <= 3.0", "removed", CAP_GONE),
+] + [
+    (f"perf.{path}.{metric}", old, f"tracked (bench.{path}.{metric}); judged by perf.gate.<case>.{new} against plain picoquic",
+     "The bound was the cap's queue allowance ((F - 1) x RTT + 3 ms, and the latch at a transfer's start); without the cap only the comparison with plain picoquic "
+     "on the same path and job has a source (brief step 6).")
+    for path, rtt in SHAPED.items()
+    for metric, old, new in (("steady_p50_added_ms", f"performance, <= {1.5 * JITTER_MS[rtt]:g} ms, median" if rtt != 10 else "tracked", "event_p50_ms"),
+                             ("steady_p99_added_ms", f"performance, <= {shaped_p99(rtt):g} ms, median", "steady_p99_ms"),
+                             ("first_p99_added_ms", f"performance, <= {({10: 12, 50: 30, 150: 60})[rtt]} ms, median", "steady_p99_ms"))
+]
 
 
 def bound_of(row: Budget, arch: str):
@@ -377,6 +366,9 @@ def render() -> str:
         if row.was:
             new = f"{row.tier}, {row.op} {show_bound(row)}, {row.aggregate}"
             lines.append(f"| `{row.id}` | {escape(row.was)} | {escape(new)} | {escape(row.derivation)} |")
+    lines += ["", "## Budget changes in the rebuild", "", "| Id | Old | New | Reason |", "|---|---|---|---|"]
+    for identifier, old, new, reason in REBUILD:
+        lines.append(f"| `{identifier}` | {escape(old)} | {escape(new)} | {escape(reason)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -421,7 +413,7 @@ def main() -> int:
     if args.render:
         print(render())
     if args.changes:
-        print(render().split("## Budget changes in step 1", 1)[1])
+        print("## Budget changes in step 1" + render().split("## Budget changes in step 1", 1)[1])
     if args.check:
         problems = check()
         print("\n".join(problems) or f"{len(ROWS)} budgets, every marked CHECK matched")

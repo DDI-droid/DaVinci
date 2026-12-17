@@ -68,7 +68,8 @@ public:
     const std::string& local_text() const { return local_text_; }
     bool gso() const { return gso_; }
     bool gro() const { return gro_; }
-    std::size_t receive_buffer_bytes() const { return receive_buffer_bytes_; }
+    std::size_t receive_buffer_bytes() const { return receive_buffer_bytes_; } // What the system granted.
+    std::size_t send_buffer_bytes() const { return send_buffer_bytes_; }
     const UdpCounters& counters() const { return counters_; }
 
     using Handler = void (*)(void* context, const UdpDatagram& datagram);
@@ -94,9 +95,13 @@ private:
     bool gso_ = false;
     bool gro_ = false;
     std::size_t receive_buffer_bytes_ = 0;
+    std::size_t send_buffer_bytes_ = 0;
     std::vector<std::uint8_t> receive_storage_;
     UdpCounters counters_;
 };
+
+// A socket buffer size as asked of the system, within the most it takes in one call.
+inline std::size_t asked_buffer_bytes(std::size_t bytes) { return bytes < (std::size_t(1) << 30) - 1 ? bytes : (std::size_t(1) << 30) - 1; }
 
 // Parses "ip:port" or "[ip6]:port" into an address, with a numeric host only.
 bool parse_address(const std::string& text, sockaddr_storage& out);

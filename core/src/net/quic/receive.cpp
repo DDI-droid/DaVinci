@@ -502,10 +502,17 @@ void QuicStack::Impl::track_handed_up(Link& link, const RecordFragment& fragment
     link.progress_out.push_back(entry);
 }
 
+// Progress goes at most once per min(RTT / 4, 10 ms), the delay picoquic asks of a peer's acknowledgements (frames.c compute_ack_delay_max).
+std::uint64_t QuicStack::Impl::progress_due_us(const Link& link) const {
+    return link.progress_sent_us + std::min<std::uint64_t>(link.stats.rtt_us / 4, 10000);
+}
+
 void QuicStack::Impl::send_control(Link& link) {
+    const bool resume_due = link.resume_to_send && link.peer_epoch != 0;
+    if (link.injected_control.empty() && !resume_due && (link.progress_out.empty() || picoquic_current_time() < progress_due_us(link))) return;
     std::vector<std::byte> out;
     out.swap(link.injected_control);
-    if (link.resume_to_send && link.peer_epoch != 0) {
+    if (resume_due) {
         wire::Resume resume;
         resume.epoch = link.peer_epoch;
         resume.events_last = link.rx_events.last_done;
@@ -521,6 +528,10 @@ void QuicStack::Impl::send_control(Link& link) {
     for (std::size_t offset = 0; offset < link.progress_out.size(); offset += kProgressPerMessage) {
         const std::size_t count = std::min(kProgressPerMessage, link.progress_out.size() - offset);
         wire::append_progress(out, std::span<const wire::ProgressEntry>(link.progress_out.data() + offset, count));
+    }
+    if (!link.progress_out.empty()) {
+        link.progress_sent_us = picoquic_current_time();
+        ++link.stats.progress_messages;
     }
     link.progress_out.clear();
     if (!out.empty()) picoquic_add_to_stream(link.cnx, link.control_stream, reinterpret_cast<const std::uint8_t*>(out.data()), out.size(), 0);

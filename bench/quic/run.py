@@ -27,6 +27,7 @@ SHAPED_QUEUE = 1000
 BOTTLENECK = {"kind": "tbf"}
 TBF_LIMIT_BYTES = 1000 * 1514
 TBF_BURST_BYTES = 2 * 1514
+TBF_SPLIT_BYTES = 1514  # one full frame: the largest packet passes whole, a train of two or more is split
 
 PROFILES = {
     "plain": {"rtt": 0, "jitter": 0, "loss": 0.0, "rate": None},
@@ -46,6 +47,19 @@ PROFILES = {
     "fast200_rtt150": {"rtt": 150, "jitter": 5, "loss": 0.0, "rate": 200000, "tbf_limit": 6000000},
     "fast500_rtt50": {"rtt": 50, "jitter": 2, "loss": 0.0, "rate": 500000, "tbf_limit": 15000000},
 }
+
+
+def tbf_burst(rate_kbit: int) -> int:
+    return max(TBF_BURST_BYTES, rate_kbit * 1000 // 8 // 1000)  # a millisecond of bytes at rate
+
+
+# Normal use, each bucket splitting GSO trains before its queue as a switch or an access point does (N1-settings, wave 8).
+PROFILES.update({
+    "wifi100_rtt10_s": {"rtt": 10, "jitter": 2, "loss": 0.0, "rate": 100000, "tbf_limit": 3000000, "split_gso": True},
+    "lan1g_rtt0.5_s": {"rtt": 0.5, "jitter": 0, "loss": 0.0, "rate": 1000000, "tbf_limit": 1500000, "tbf_burst": tbf_burst(1000000), "split_gso": True},
+    "shaped50_rtt50_s": dict(PROFILES["shaped50_rtt50"], split_gso=True),
+    "fast200_rtt150_s": dict(PROFILES["fast200_rtt150"], split_gso=True),
+})
 
 
 def sh(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -88,8 +102,9 @@ def shape(name: str, iface: str, profile: dict, honour_dscp: bool, log: list[str
         run(["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "ip", "prio", "1", "u32", "match", "ip", "dsfield", "0xb8", "0xfc", "flowid", "1:10"])
     elif profile["rate"]:
         run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "netem", "limit", str(UNSHAPED_QUEUE)] + delay_args(profile))
+        split = ["peakrate", "10gbit", "mtu", str(TBF_SPLIT_BYTES)] if profile.get("split_gso") else []
         run(["tc", "qdisc", "add", "dev", iface, "parent", "1:1", "handle", "10:", "tbf", "rate", f"{profile['rate']}kbit", "burst",
-             str(profile.get("tbf_burst", TBF_BURST_BYTES)), "limit", str(profile.get("tbf_limit", TBF_LIMIT_BYTES))])
+             str(profile.get("tbf_burst", TBF_BURST_BYTES)), "limit", str(profile.get("tbf_limit", TBF_LIMIT_BYTES))] + split)
     elif profile["rtt"]:
         run(["tc", "qdisc", "add", "dev", iface, "root", "netem", "limit", str(limit)] + delay_args(profile))
     if profile["loss"] > 0:
@@ -256,9 +271,9 @@ def run_hub(binary: str, certs: dict, peers: int, client_args: list[str], timeou
     return results, last_json(client_out)
 
 
-def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None, cap: str = "bdp") -> dict:
-    """R11c's raw picoquic sender on its select loop, BBR with R11c's cap at 1.25 unless the cap is off, on the path set up now: the CPU yardstick measured on this runner."""
-    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", cap, "--chunk", "16384"]
+def run_reference(binary: str, certs: dict, out: pathlib.Path, label: str, bulk_mib: int, client_wrapper: list[str] | None = None) -> dict:
+    """Raw picoquic's sender on its select loop, BBR, on the path set up now: the CPU yardstick measured on this runner."""
+    common = ["--port", str(PORT), "--cc", "bbr", "--socket-buffer", "8388608", "--cap", "off", "--chunk", "16384"]
     server = launch(NS_SERVER, "2,3", binary, ["--role", "server", "--duty", "receiver", "--cert", certs["server_cert"], "--key", certs["server_key"]] + common)
     time.sleep(1.0)
     samples = out / f"{label}.samples.csv"
@@ -346,13 +361,11 @@ def sampled(fn):
         sampler.join()
 
 
-def events_row(binary: str, certs: dict, out: pathlib.Path, results: list, profile_name: str, dscp, cc: str, cap: str, bulk_mib: int, second_mib: int,
-               label: str = "") -> dict:
+def events_row(binary: str, certs: dict, out: pathlib.Path, results: list, profile_name: str, dscp, cc: str, bulk_mib: int, second_mib: int, label: str = "") -> dict:
     """One events-behind-bulk run: events every few milliseconds behind a bulk record on the path, then a second burst after a pause."""
-    label = label or f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}{'_cap' + cap if cap else ''}"
+    label = label or f"events_{profile_name}{'_dscp' if dscp is True else '_queues' if dscp else ''}_{cc}"
     setup(PROFILES[profile_name], bool(dscp), out)
-    cap_args = ["--cap", "off"] if cap == "off" else (["--cap-factor", cap] if cap else [])
-    common = ["--cc", cc, "--bulk-mib", str(bulk_mib), "--cap-s", "75", "--second-mib", str(second_mib)] + cap_args
+    common = ["--cc", cc, "--bulk-mib", str(bulk_mib), "--cap-s", "75", "--second-mib", str(second_mib)]
     marks = ["--events-dscp", "46"] if dscp is True else []
     server, client = run_pair(binary, certs, ["--cc", cc] + marks, ["--scenario", "events_behind_bulk"] + common + marks, 150, out, label)
     return record(results, label, server, client, PROFILES[profile_name])
@@ -362,7 +375,7 @@ def reference_row(binary: str, certs: dict, out: pathlib.Path, results: list, pr
     """Raw picoquic on its select loop with BBR and no cap, on the same path: the denominator of D4 and of the latency ratios."""
     label = label or f"reference_{profile_name}"
     setup(PROFILES[profile_name], False, out)
-    reference = sampled(lambda: run_reference(binary, certs, out, label, bulk_mib, cap="off"))
+    reference = sampled(lambda: run_reference(binary, certs, out, label, bulk_mib))
     profile = PROFILES[profile_name]
     entry = {"name": label, "client": reference, "bottleneck": queue_summary(profile["rate"], profile["rtt"] / 2)}
     entry["bottleneck"].update(qdisc_counts(backlog_samples()))
@@ -442,7 +455,7 @@ def event_metrics(entry: dict | None) -> dict:
     return {"steady_p50_added_ms": added_ms(entry, "steady", 50), "steady_p99_added_ms": added_ms(entry, "steady", 99),
             "steady_p99_abs_ms": server.get("steady_p99_us", -1) / 1000.0, "first_p99_added_ms": added_ms(entry, "loaded", 99),
             "second_p99_added_ms": added_ms(entry, "second", 99), "bulk_mbit": server.get("bulk_mbit"), "connect_errors": client.get("connect_errors"),
-            "in_flight_over_cap_frac": link.get("in_flight_over_cap_peak", 0) / max(link.get("cap_bytes", 0), 1), "data_ahead_bytes": link.get("data_ahead_of_event_max"),
+            "data_ahead_bytes": link.get("data_ahead_of_event_max"),
             "client_cpu_us_per_kib": client.get("cpu_us_per_kib"), "stack_cpu_us_per_kib": client.get("stack_cpu_us_per_kib"), "corrupt": server.get("corrupt"),
             "tbf_queue_ms_p50": neck.get("tbf_queue_ms_p50"), "tbf_queue_ms_p99": neck.get("tbf_queue_ms_p99")}
 
@@ -505,14 +518,6 @@ def scoped_metrics(results: list) -> dict[str, dict]:
             scopes[name] = reference_metrics(entry)
         else:
             scopes[name] = extra_metrics(entry)
-    cap: dict = {}
-    capped, uncapped = event_metrics(by_name.get("events_shaped50_rtt150_bbr")), event_metrics(by_name.get("events_shaped50_rtt150_bbr_capoff"))
-    if capped and uncapped:
-        cap["uncapped_over_capped_first_p99_rtt150"] = uncapped["first_p99_added_ms"] / max(capped["first_p99_added_ms"], 1.0)
-    capped, uncapped = event_metrics(by_name.get("events_shaped50_rtt50_bbr")), event_metrics(by_name.get("events_shaped50_rtt50_bbr_capoff"))
-    if capped and uncapped:
-        cap["capped_minus_uncapped_first_p99_rtt50"] = capped["first_p99_added_ms"] - uncapped["first_p99_added_ms"]
-    scopes["cap"] = cap
     for profile_name in ("shaped50_rtt10", "shaped50_rtt50", "shaped50_rtt150"):
         ours, raw = scopes.get(profile_name, {}), scopes.get(f"reference_{profile_name}", {})
         if ours.get("stack_cpu_us_per_kib") and raw.get("cpu_us_per_kib", -1) > 0:
@@ -543,21 +548,18 @@ def cpu_model() -> str:
     return next((line.split(":", 1)[1].strip() for line in machine.splitlines() if line.startswith("Model name")), "unknown")
 
 
-EVENT_RUNS = [("rtt10_loss0", False, "bbr", ""), ("rtt10_loss1", False, "bbr", ""), ("rtt50_loss0", False, "bbr", ""), ("rtt50_loss1", False, "bbr", ""),
-              ("rtt150_loss0", False, "bbr", ""), ("rtt150_loss1", False, "bbr", ""), ("shaped50_rtt10", False, "bbr", ""), ("shaped50_rtt50", False, "bbr", ""),
-              ("shaped50_rtt150", False, "bbr", ""), ("shaped50_rtt150", False, "cubic", ""), ("shaped50_rtt50", True, "bbr", ""), ("shaped50_rtt150", True, "bbr", ""),
-              ("shaped50_rtt50", "queues", "bbr", ""), ("shaped50_rtt150", "queues", "bbr", ""),
-              ("rtt50_loss1", False, "cubic", ""), ("shaped50_rtt50", False, "bbr", "2.0"), ("shaped50_rtt150", False, "bbr", "2.0"),
-              ("shaped50_rtt50", False, "bbr", "off"), ("shaped50_rtt150", False, "bbr", "off")]
+EVENT_RUNS = [("rtt10_loss0", False, "bbr"), ("rtt10_loss1", False, "bbr"), ("rtt50_loss0", False, "bbr"), ("rtt50_loss1", False, "bbr"),
+              ("rtt150_loss0", False, "bbr"), ("rtt150_loss1", False, "bbr"), ("shaped50_rtt10", False, "bbr"), ("shaped50_rtt50", False, "bbr"),
+              ("shaped50_rtt150", False, "bbr"), ("shaped50_rtt150", False, "cubic"), ("shaped50_rtt50", True, "bbr"), ("shaped50_rtt150", True, "bbr"),
+              ("shaped50_rtt50", "queues", "bbr"), ("shaped50_rtt150", "queues", "bbr"), ("rtt50_loss1", False, "cubic")]
 
 
-# The queue controllers measured against one another on one path: picoquic's CUBIC, BBR alone, BBR with the stack's in-flight cap, picoquic's delay-based C4, and BBR with picoquic's experimental bypass of the congestion window and pacer for priorities under 3 (the control stream and the events stream).
+# The queue controllers measured against one another on one path: picoquic's CUBIC, BBR, picoquic's delay-based C4, and BBR with picoquic's experimental bypass of the congestion window and pacer for priorities under 3 (the control stream and the events stream).
 CONTROLLERS = {
-    "cubic": ["--cc", "cubic", "--cap", "off"],
-    "bbr": ["--cc", "bbr", "--cap", "off"],
-    "bbr_cap1.25": ["--cc", "bbr", "--cap-factor", "1.25"],
-    "c4": ["--cc", "c4", "--cap", "off"],
-    "bbr_bypass": ["--cc", "bbr", "--cap", "off", "--bypass", "3"],
+    "cubic": ["--cc", "cubic"],
+    "bbr": ["--cc", "bbr"],
+    "c4": ["--cc", "c4"],
+    "bbr_bypass": ["--cc", "bbr", "--bypass", "3"],
 }
 REFERENCE = "picoquic_raw_bbr"
 # Payload rate counted as 90% of the 50 Mbit/s path: 0.9 x 46.7 Mbit/s, the most payload a 50 Mbit/s row carried in N1's bench (`9284f50`).
@@ -628,7 +630,7 @@ def run_controllers(args, certs: dict, out: pathlib.Path) -> list[dict]:
             setup(profile, False, out)
             label = f"{path}_{name}_r{repeat}"
             if name == REFERENCE:
-                reference = run_reference(args.reference, certs, out, label, args.bulk_mib, cap="off")
+                reference = run_reference(args.reference, certs, out, label, args.bulk_mib)
                 summary = {"path": path, "controller": name, "repeat": repeat, "failed_run": not reference.get("bulk_bytes"),
                            "completed": reference.get("completed"), "bulk_mbit": reference.get("goodput_mbit_s"),
                            "process_cpu_us_per_kib": round(reference.get("cpu_us_per_kib", -1.0), 3),
@@ -678,7 +680,7 @@ def main() -> int:
         finally:
             teardown()
         return 0
-    event_runs = [("rtt50_loss0", False, "bbr", ""), ("shaped50_rtt150", False, "bbr", "")] if args.set == "smoke" else EVENT_RUNS
+    event_runs = [("rtt50_loss0", False, "bbr"), ("shaped50_rtt150", False, "bbr")] if args.set == "smoke" else EVENT_RUNS
     try:
         if args.set == "correctness":
             batching_row(args.binary, certs, out, results)
@@ -697,8 +699,8 @@ def main() -> int:
                     report = sh(["sudo", args.perf, "report", "-f", "-i", str(data), "--stdio", "--no-children", "-g", "none", "--sort", sort, "--percent-limit", "0.3"])
                     print(f"== perf {label} by {sort}\n" + report.stdout[:30000] + report.stderr[-2000:], flush=True)
         if args.set in ("all", "events", "smoke"):
-            for profile_name, dscp, cc, cap in event_runs:
-                entry = events_row(args.binary, certs, out, results, profile_name, dscp, cc, cap, args.bulk_mib, args.second_mib)
+            for profile_name, dscp, cc in event_runs:
+                entry = events_row(args.binary, certs, out, results, profile_name, dscp, cc, args.bulk_mib, args.second_mib)
                 if not entry["server"] or not entry["client"] or entry["server"].get("corrupt", 1) != 0:
                     failures += 1
             if args.reference:

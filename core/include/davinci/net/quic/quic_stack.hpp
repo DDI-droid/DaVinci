@@ -50,16 +50,14 @@ struct QuicConfig {
     ProbeHook on_probe_packet;
     std::vector<std::string> listen; // "ip:port" or "[ip6]:port"; empty means this machine only dials out.
     CongestionControl congestion = CongestionControl::Bbr;
-    bool inflight_cap = true; // Data in flight stays near the bandwidth-delay product, so events do not queue behind it.
-    double inflight_cap_factor = 1.25; // The cap as a multiple of that product, at least 1 and at most 4 (R11c's 1.25; user decision 2026-12-15).
     std::uint8_t bypass_priority_limit = 0; // Streams of a priority under this skip picoquic's congestion window and pacer (its experimental bypass); zero is off.
     bool probe = false; // Bench only: keeps the transport's and the credit's counters for QuicStackTesting::probe.
     std::size_t first_window_bytes = 0; // Bench only: every channel stream's first credit window; zero leaves it to the stack.
     bool packet_train_mode = true; // Bench only when false: picoquic paces packet by packet instead of in trains.
-    std::string congestion_options; // Bench only: picoquic's option letters for the congestion control; "R" stops BBR's quick probes after startup.
+    std::string congestion_options; // Bench only: picoquic's option letters for the congestion control; empty gives BBR "R", its quick re-probing off (D3).
     std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
     std::uint8_t data_dscp = 0;
-    std::size_t socket_buffer_bytes = 32u << 20;
+    std::size_t socket_buffer_bytes = 32u << 20; // Each socket's receive and send buffer; less granted gives one warning.
     std::size_t stream_window_bytes = 64u << 20; // The most credit one channel's stream is given; it grows toward this with the path's bandwidth-delay product.
     std::size_t connection_window_bytes = 128u << 20;
     std::uint32_t handshake_timeout_ms = 5000;
@@ -101,13 +99,8 @@ struct QuicLinkStats {
     std::uint64_t connections = 0;
     std::uint64_t migrations = 0;
     std::uint64_t pending_peak_bytes = 0;
-    std::uint64_t cap_bytes = 0;
-    std::uint64_t cap_active = 0;
-    std::uint64_t in_flight_over_cap_bytes = 0; // What the data in flight exceeded the highest cap since it latched by, when the sender last looked.
-    std::uint64_t in_flight_over_cap_peak_bytes = 0; // The most it did, from a second after the cap latched.
     std::uint64_t data_ahead_of_event_max_bytes = 0; // The most data the transport took while an event waited to be taken.
-    std::uint64_t bandwidth_estimate = 0;
-    std::uint64_t cap_base_rtt_us = 0; // The base round trip the cap multiplies by its factor.
+    std::uint64_t progress_messages = 0; // Control-stream writes carrying progress, at most one per min(RTT / 4, 10 ms).
     std::uint64_t in_flight_bytes = 0;
     std::uint64_t rtt_min_us = 0;
     std::uint64_t rtt_us = 0;
@@ -156,7 +149,8 @@ struct QuicTotals {
     std::uint64_t last_reaped_received = 0;
     std::uint64_t sockets_closed = 0; // Sockets made for a new path and closed again when no path used them.
     std::uint64_t socket_errors = 0; // Reports taken from the sockets' error queues.
-    std::uint64_t socket_receive_buffer = 0; // Bytes the kernel granted.
+    std::uint64_t socket_receive_buffer = 0; // Bytes the kernel granted, to receive and to send.
+    std::uint64_t socket_send_buffer = 0;
     std::uint64_t keys_undecided = 0; // Peer keys refused for now because the key thread had not answered within its wait.
     bool gso = false;
     bool gro = false;
@@ -173,7 +167,7 @@ struct QuicSocketStats {
     std::uint64_t errors_received = 0;
 };
 
-// The lower stack over QUIC: one reliable stream per channel, datagrams for small latest-only records, the contract's scheduler on every packet.
+// The lower stack over QUIC: one ordered stream for events, a stream per record, datagrams for small latest-only records, the contract's scheduler on every packet.
 class QuicStack final : public Stack {
 public:
     explicit QuicStack(QuicConfig config);

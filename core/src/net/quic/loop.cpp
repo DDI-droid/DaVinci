@@ -32,7 +32,7 @@ picoquic_cnx_t* no_connection() { return nullptr; }
 bool QuicStack::Impl::open_sockets() {
     quic::UdpOptions options;
     options.receive_buffer_bytes = config.socket_buffer_bytes;
-    options.send_buffer_bytes = config.socket_buffer_bytes / 4;
+    options.send_buffer_bytes = config.socket_buffer_bytes;
     options.gso = config.gso;
     options.gro = config.gro;
     for (const std::string& text : config.listen) {
@@ -54,9 +54,10 @@ bool QuicStack::Impl::open_sockets() {
 }
 
 void QuicStack::Impl::register_socket(quic::UdpSocket& socket) {
-    if (socket.receive_buffer_bytes() < config.socket_buffer_bytes / 2)
-        add_warning("the kernel granted a receive buffer of " + std::to_string(socket.receive_buffer_bytes()) + " bytes, less than half of the " +
-                    std::to_string(config.socket_buffer_bytes) + " requested: raise net.core.rmem_max, or run with CAP_NET_ADMIN");
+    const std::size_t asked = quic::asked_buffer_bytes(config.socket_buffer_bytes);
+    if (socket.receive_buffer_bytes() < asked || socket.send_buffer_bytes() < asked)
+        add_warning("socket buffers of " + std::to_string(asked) + " bytes asked for, " + std::to_string(socket.receive_buffer_bytes()) + " granted to receive and " +
+                    std::to_string(socket.send_buffer_bytes()) + " to send: run with CAP_NET_ADMIN, or raise net.core.rmem_max and net.core.wmem_max");
     epoll_event event{};
     event.events = EPOLLIN;
     event.data.fd = socket.fd();
@@ -77,7 +78,7 @@ quic::UdpSocket* QuicStack::Impl::dial_socket(int family) {
     any.ss_family = static_cast<sa_family_t>(family);
     quic::UdpOptions options;
     options.receive_buffer_bytes = config.socket_buffer_bytes;
-    options.send_buffer_bytes = config.socket_buffer_bytes / 4;
+    options.send_buffer_bytes = config.socket_buffer_bytes;
     options.gso = config.gso;
     options.gro = config.gro;
     std::unique_ptr<quic::UdpSocket> socket = quic::UdpSocket::open(any, options, nullptr);
@@ -90,7 +91,7 @@ quic::UdpSocket* QuicStack::Impl::dial_socket(int family) {
 quic::UdpSocket* QuicStack::Impl::socket_on(const sockaddr_storage& local) {
     quic::UdpOptions options;
     options.receive_buffer_bytes = config.socket_buffer_bytes;
-    options.send_buffer_bytes = config.socket_buffer_bytes / 4;
+    options.send_buffer_bytes = config.socket_buffer_bytes;
     options.gso = config.gso;
     options.gro = config.gro;
     std::unique_ptr<quic::UdpSocket> socket = quic::UdpSocket::open(local, options, nullptr);
@@ -169,16 +170,18 @@ void QuicStack::Impl::start() {
         failure = std::string("picoquic has no congestion control named ") + algorithm;
         return;
     }
-    const char* options = config.congestion_options.empty() ? nullptr : config.congestion_options.c_str();
+    std::string options = config.congestion_options;
+    if (options.empty() && config.congestion == CongestionControl::Bbr) options = "R"; // BBR's quick re-probing off (D3).
     picoquic_congestion_algorithm_t const* chosen = picoquic_get_congestion_algorithm(algorithm);
     if (config.probe) chosen = dv_probe_wrap(chosen);
-    if (config.probe || options != nullptr) picoquic_set_default_congestion_algorithm_ex(quic, chosen, options);
+    if (config.probe || !options.empty()) picoquic_set_default_congestion_algorithm_ex(quic, chosen, options.empty() ? nullptr : options.c_str());
     picoquic_set_cookie_mode(quic, 2);
     picoquic_set_packet_train_mode(quic, config.packet_train_mode ? 1 : 0);
     picoquic_set_default_idle_timeout(quic, config.idle_timeout_ms);
     picoquic_set_default_handshake_timeout(quic, std::uint64_t(config.handshake_timeout_ms) * 1000);
     picoquic_set_max_data_control(quic, config.connection_window_bytes);
     picoquic_set_mtu_max(quic, 1500);
+    picoquic_set_default_pmtud_policy(quic, picoquic_pmtud_required); // Packets return to full size after losses.
     const picoquic_tp_t* defaults = picoquic_get_default_tp(quic);
     if (defaults != nullptr) {
         picoquic_tp_t parameters;
@@ -189,6 +192,7 @@ void QuicStack::Impl::start() {
         parameters.initial_max_streams_bidi = 0;
         parameters.max_idle_timeout = config.idle_timeout_ms;
         parameters.max_datagram_frame_size = 1500;
+        parameters.max_ack_delay = 1000; // A lone lost packet is noticed fast.
         picoquic_set_default_tp(quic, &parameters);
     }
     send_buffer.resize(std::max<std::size_t>(kPacketBytes, std::size_t(config.max_train_packets) * kPacketBytes));
@@ -241,6 +245,12 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
             delay = std::min<std::int64_t>(delay, link.dial_at_us > now_us ? static_cast<std::int64_t>(link.dial_at_us - now_us) : 0);
     }
     if (net_change_at_us != 0) delay = std::min<std::int64_t>(delay, net_change_at_us > now_us ? static_cast<std::int64_t>(net_change_at_us - now_us) : 0);
+    for (const auto& entry : links) {
+        const Link& link = *entry.second;
+        if (link.progress_out.empty() || link.cnx == nullptr || link.closing || link.control_stream == kNoStream) continue;
+        const std::uint64_t due = progress_due_us(link);
+        delay = std::min<std::int64_t>(delay, due > now_us ? static_cast<std::int64_t>(due - now_us) : 0);
+    }
     if (!path_sockets.empty()) delay = std::min<std::int64_t>(delay, 1000000);
     if (!retired.empty()) delay = std::min<std::int64_t>(delay, 20000);
     return std::max<std::int64_t>(delay, 0);

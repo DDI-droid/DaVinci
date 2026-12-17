@@ -128,13 +128,16 @@ std::unique_ptr<UdpSocket> UdpSocket::open(const sockaddr_storage& bind_to, cons
         set_option(fd, IPPROTO_IP, IP_MTU_DISCOVER, IP_PMTUDISC_PROBE);
         set_option(fd, IPPROTO_IP, IP_RECVERR, 1);
     }
-    const int receive_bytes = static_cast<int>(std::min<std::size_t>(options.receive_buffer_bytes, 1u << 30));
-    const int send_bytes = static_cast<int>(std::min<std::size_t>(options.send_buffer_bytes, 1u << 30));
+    const int receive_bytes = static_cast<int>(asked_buffer_bytes(options.receive_buffer_bytes));
+    const int send_bytes = static_cast<int>(asked_buffer_bytes(options.send_buffer_bytes));
     if (::setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &receive_bytes, sizeof(receive_bytes)) != 0) set_option(fd, SOL_SOCKET, SO_RCVBUF, receive_bytes);
     if (::setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &send_bytes, sizeof(send_bytes)) != 0) set_option(fd, SOL_SOCKET, SO_SNDBUF, send_bytes);
     int effective = 0;
     socklen_t length = sizeof(effective);
-    if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &effective, &length) == 0) socket->receive_buffer_bytes_ = static_cast<std::size_t>(effective);
+    // Linux reports twice what it granted, the doubling it adds for its own bookkeeping.
+    if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &effective, &length) == 0) socket->receive_buffer_bytes_ = static_cast<std::size_t>(effective) / 2;
+    length = sizeof(effective);
+    if (::getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &effective, &length) == 0) socket->send_buffer_bytes_ = static_cast<std::size_t>(effective) / 2;
     const int enable = 1;
     if (options.gro) socket->gro_ = ::setsockopt(fd, SOL_UDP, UDP_GRO, &enable, sizeof(enable)) == 0;
     int segment = 0;

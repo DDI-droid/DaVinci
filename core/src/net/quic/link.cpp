@@ -123,7 +123,6 @@ void QuicStack::Impl::on_ready(Link& link) {
     link.gate_open = !link.had_connection;
     link.had_connection = true;
     link.epoch_adopted = false;
-    link.cap.restart();
     const picoquic_tp_t* remote = picoquic_get_transport_parameters(link.cnx, 0);
     link.datagram_ok = remote != nullptr && remote->max_datagram_frame_size >= kDatagramBudget;
     link.stats.datagram_max_bytes = link.datagram_ok ? kDatagramBudget : 0;

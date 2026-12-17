@@ -78,21 +78,6 @@ TEST_CASE("quic: intents report the contract's errors") {
     CHECK(pair.client_side->last_error == LinkError::EndpointChanged);
 }
 
-TEST_CASE("quic: a cap factor outside 1 to 4 stops the stack, names the setting, and every link it is asked for is refused") {
-    for (const double factor : {0.9, 4.5}) {
-        QuicConfig config = make_config(make_identity("client"));
-        config.inflight_cap_factor = factor;
-        QuicStack stack(std::move(config));
-        CHECK(stack.error().find("inflight_cap_factor") != std::string::npos);
-        const std::vector<std::byte> endpoint = bytes_of("127.0.0.1:9");
-        CHECK(stack.apply(LinkIntent{LinkIntentKind::Open, 5, std::span<const std::byte>(endpoint)}) == IntentResult::Rejected);
-    }
-    QuicConfig config = make_config(make_identity("client"));
-    config.inflight_cap_factor = 2.0;
-    QuicStack stack(std::move(config));
-    CHECK(stack.error().empty());
-}
-
 TEST_CASE("quic: a close waits for the records and then ends the link") {
     Pair pair;
     pair.connect();

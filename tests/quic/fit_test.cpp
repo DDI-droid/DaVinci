@@ -151,58 +151,6 @@ TEST_CASE("quic fit: overtake") {
     CHECK(sink.corrupt == 0);
 }
 
-TEST_CASE("quic fit: cap") {
-    Pair pair;
-    pair.connect();
-    baseline_events(pair, 100);
-    constexpr std::uint64_t kBytes = 64 * kMiB;
-    Sink& sink = pair.server_side->sink;
-    double worst_ratio = 0;
-    std::vector<std::uint32_t> ratios;
-    std::uint64_t last_cap = 0;
-    std::uint64_t last_rtt = 0;
-    std::uint64_t latched_ns = 0;
-    std::uint64_t bytes_at_latch = 0;
-    int records = 0;
-    const std::uint64_t started = now_ns();
-    const bool done = pair.wait(
-        [&] {
-            const auto stats = pair.client->link_stats(Pair::kLink);
-            if (!stats) return false;
-            if (stats->held_data_records < 2 && send_one(*pair.client, Pair::kLink, data_record(1, 1, kBytes))) ++records;
-            if (stats->cap_active != 0 && stats->cap_bytes != 0) {
-                if (latched_ns == 0) {
-                    latched_ns = now_ns();
-                    bytes_at_latch = sink.channel_bytes[1];
-                }
-                const double ratio = double(stats->in_flight_bytes) / double(stats->cap_bytes);
-                if (now_ns() - latched_ns >= 500000000ull) {
-                    worst_ratio = std::max(worst_ratio, ratio);
-                    ratios.push_back(static_cast<std::uint32_t>(ratio * 1000));
-                }
-                last_cap = stats->cap_bytes;
-                last_rtt = stats->rtt_min_us;
-            }
-            return (latched_ns != 0 && now_ns() - latched_ns >= 2000000000ull) || now_ns() - started >= 25000000000ull;
-        },
-        40000);
-    const double seconds = latched_ns ? double(now_ns() - latched_ns) / 1e9 : 1.0;
-    const double goodput = double(sink.channel_bytes[1] - bytes_at_latch) * 8 / seconds / 1e6;
-    const double bound = last_rtt ? double(last_cap) * 8 / (double(last_rtt) / 1e6) / 1e6 : 0;
-    const double p99_ratio = quantile(ratios, 0.99) / 1000;
-    std::printf("FIT cap [%s] latched=%d records=%d in_flight_over_cap_p99=%.2f worst=%.2f cap_bytes=%llu rtt_min_us=%llu goodput_mbit=%.0f cap_over_rtt_mbit=%.0f\n",
-                profile().tag.c_str(), int(latched_ns != 0), records, p99_ratio, worst_ratio, static_cast<unsigned long long>(last_cap),
-                static_cast<unsigned long long>(last_rtt), goodput, bound);
-    const auto sender = pair.client->link_stats(Pair::kLink);
-    REQUIRE(sender.has_value());
-    std::printf("FIT cap_peak [%s] in_flight_over_cap_peak_bytes=%llu\n", profile().tag.c_str(), static_cast<unsigned long long>(sender->in_flight_over_cap_peak_bytes));
-    CHECK(done);
-    CHECK(sink.corrupt == 0);
-    CHECK(p99_ratio <= 1.6); // budget fit.cap.in_flight_over_cap_p99
-    if (!profile().lossy) CHECK(sender->in_flight_over_cap_peak_bytes <= 32 * kKiB); // budget fit.cap.in_flight_over_cap_peak
-    if (!profile().lossy) CHECK(latched_ns != 0);
-}
-
 TEST_CASE("quic fit: reset in band") {
     Pair pair;
     pair.connect();
@@ -827,10 +775,9 @@ TEST_CASE("quic fit: an event flood leaves the data its share of the link") {
     const double data_mbit = double(sink.channel_bytes[1] - data_before) * 8 / kSeconds / 1e6;
     const std::size_t events = sink.event_delay_us.size() - events_before;
     const auto stats = pair.client->link_stats(Pair::kLink);
-    std::printf("FIT event_flood [%s] events=%zu event_mbit=%.1f data_mbit=%.1f held_records=%llu cap_active=%llu cap_bytes=%llu in_flight=%llu event_units=%llu data_units=%llu\n",
+    std::printf("FIT event_flood [%s] events=%zu event_mbit=%.1f data_mbit=%.1f held_records=%llu in_flight=%llu event_units=%llu data_units=%llu\n",
                 profile().tag.c_str(), events, double(events) * 64 * 8 / kSeconds / 1e6, data_mbit, static_cast<unsigned long long>(stats->held_records),
-                static_cast<unsigned long long>(stats->cap_active), static_cast<unsigned long long>(stats->cap_bytes), static_cast<unsigned long long>(stats->in_flight_bytes),
-                static_cast<unsigned long long>(stats->event_units), static_cast<unsigned long long>(stats->data_units));
+                static_cast<unsigned long long>(stats->in_flight_bytes), static_cast<unsigned long long>(stats->event_units), static_cast<unsigned long long>(stats->data_units));
     std::printf("FIT event_flood_state [%s] client: %s | server: %s\n", profile().tag.c_str(), stats->state.c_str(), pair.server->link_stats(pair.server_side->link)->state.c_str());
     CHECK(stats->held_records > 1000);
     CHECK(sink.corrupt == 0);
@@ -881,43 +828,4 @@ TEST_CASE("quic fit: a stream's credit grows with the path's bandwidth-delay pro
     std::printf("FIT window_growth [%s] goodput_mbit=%.0f initial_window_kib=%.0f rate_a_fixed_window_would_allow_mbit=%.0f\n", profile().tag.c_str(), goodput, initial / 1024.0,
                 fixed_window_mbit);
     CHECK(pair.server_side->sink.corrupt == 0);
-}
-
-TEST_CASE("quic fit: the cap factor the stack is given bounds the data in flight") {
-    if (profile().tag != "shaped") {
-        MESSAGE("this proof needs the bottleneck with a round trip that the profile runner sets up");
-        return;
-    }
-    for (const double factor : {1.25, 2.0}) {
-        const auto set = [factor](QuicConfig& config) { config.inflight_cap_factor = factor; };
-        Pair pair(set, set);
-        pair.connect();
-        std::vector<std::uint32_t> in_flight_over_bound; // Thousandths of factor x rate x base round trip, plus the ack slack.
-        std::vector<std::uint32_t> cap_over_bound;
-        std::uint64_t latched_ns = 0;
-        double bound = 0;
-        const bool settled = pair.wait(
-            [&] {
-                const auto stats = pair.client->link_stats(Pair::kLink);
-                if (!stats) return false;
-                if (stats->held_data_records < 2) send_one(*pair.client, Pair::kLink, data_record(1, 1, 16 * kMiB));
-                if (stats->cap_active == 0 || stats->bandwidth_estimate == 0 || stats->cap_base_rtt_us == 0) return false;
-                if (latched_ns == 0) latched_ns = now_ns();
-                if (now_ns() - latched_ns < 1000000000ull) return false;
-                bound = double(stats->bandwidth_estimate) * (factor * double(stats->cap_base_rtt_us) + 3000.0) / 1e6;
-                in_flight_over_bound.push_back(static_cast<std::uint32_t>(double(stats->in_flight_bytes) / bound * 1000));
-                cap_over_bound.push_back(static_cast<std::uint32_t>(double(stats->cap_bytes) / bound * 1000));
-                return now_ns() - latched_ns >= 5000000000ull;
-            },
-            40000);
-        const double in_flight_p99 = quantile(in_flight_over_bound, 0.99) / 1000;
-        const double cap_p50 = quantile(cap_over_bound, 0.5) / 1000;
-        const double slack = double(32 * kKiB) / std::max(bound, 1.0); // The staging and one train of packets past the check, as the cap proof allows.
-        std::printf("FIT cap_factor [%s] factor=%.2f samples=%zu bound_bytes=%.0f in_flight_over_bound_p99=%.3f cap_over_bound_p50=%.3f\n", profile().tag.c_str(), factor,
-                    in_flight_over_bound.size(), bound, in_flight_p99, cap_p50);
-        CHECK(settled);
-        CHECK(cap_p50 == doctest::Approx(1.0).epsilon(0.05)); // budget fit.cap_factor.cap_over_bound
-        CHECK(in_flight_p99 <= 1.0 + slack); // budget fit.cap_factor.in_flight_over_bound
-        CHECK(pair.server_side->sink.corrupt == 0);
-    }
 }

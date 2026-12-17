@@ -18,13 +18,13 @@ PACKET = 1500
 FIRST_WINDOW_MIB = 64
 # E1 and E2: BBR alone as in pass 2 of the controllers, then with the probe, then with every channel stream's credit open from the first byte.
 OURS = {
-    "today": ["--cc", "bbr"],  # the stack as it ships: BBR with the in-flight cap at 1.25
-    "bbr": ["--cc", "bbr", "--cap", "off"],
-    "bbr_probe": ["--cc", "bbr", "--cap", "off", "--probe", "on"],
-    "bbr_open": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--first-window-mib", str(FIRST_WINDOW_MIB)],
+    "today": ["--cc", "bbr"],  # the stack as it ships
+    "bbr": ["--cc", "bbr"],
+    "bbr_probe": ["--cc", "bbr", "--probe", "on"],
+    "bbr_open": ["--cc", "bbr", "--probe", "on", "--first-window-mib", str(FIRST_WINDOW_MIB)],
     # H3: picoquic paces packet by packet, as the plain harnesses do; or BBR without its quick probes after startup.
-    "bbr_notrain": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--train", "off"],
-    "bbr_norapid": ["--cc", "bbr", "--cap", "off", "--probe", "on", "--cc-options", "R"],
+    "bbr_notrain": ["--cc", "bbr", "--probe", "on", "--train", "off"],
+    "bbr_norapid": ["--cc", "bbr", "--probe", "on", "--cc-options", "R"],
 }
 FAST = ("today", "bbr_probe", "bbr_open", "bbr_notrain", "bbr_norapid")
 REFERENCE = "picoquic_raw_bbr"

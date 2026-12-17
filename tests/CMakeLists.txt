@@ -13,7 +13,6 @@ add_executable(dv_tests
   interact_test.cpp
   lib_test.cpp
   memory_test.cpp
-  net_cap_test.cpp
   net_contract_test.cpp
   net_reassembly_test.cpp
   net_test.cpp

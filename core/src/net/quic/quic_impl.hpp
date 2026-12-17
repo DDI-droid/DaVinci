@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "davinci/net/datagram_guard.hpp"
-#include "davinci/net/inflight_cap.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/net/quic/quic_testing.hpp"
 #include "davinci/net/quic/udp.hpp"
@@ -215,15 +214,12 @@ struct QuicStack::Impl {
         std::uint64_t pending_data_bytes = 0;
         std::uint64_t blocked_bytes = 0;
         std::size_t packet_capacity = 1100;
-        std::uint64_t cap_latched_us = 0;
-        std::uint64_t cap_highest_bytes = 0; // The highest the cap has been since it latched; a cap that falls leaves the data already in flight above it for a while.
         std::uint64_t track_at_us = 0;
         std::vector<TxStream*> staged; // Channel streams with staged bytes that are not stalled.
         std::uint64_t data_taken_while_event_waits = 0; // Data bytes the transport took since an event began to wait.
         std::size_t events_since_data_taken = 0; // Event units staged since the transport last took data, which the event budget bounds while data can go.
         std::unordered_map<RecordId, DatagramWatch> datagram_watch;
         std::uint64_t watch_swept_us = 0;
-        InflightCap cap;
         bool has_event_staged = false;
         bool datagram_ok = false;
 
@@ -239,6 +235,7 @@ struct QuicStack::Impl {
         std::vector<RxSlot> rx_slots;
         RxSlot rx_events;
         std::vector<wire::ProgressEntry> progress_out;
+        std::uint64_t progress_sent_us = 0;
         DatagramGuard guard;
         std::vector<std::uint64_t> credit_changed; // Streams whose consumption or credit state changed since the last credit pass.
         std::vector<std::uint64_t> credit_scratch;
@@ -359,7 +356,7 @@ struct QuicStack::Impl {
     void plan_all(std::uint64_t now_us);
     void plan(Link& link, std::uint64_t now_us);
     void probe_link(Link& link, std::uint64_t now_us, const picoquic_path_quality_t& quality);
-    void stage_until(Link& link, std::uint64_t wanted, const picoquic_path_quality_t* known);
+    void stage_until(Link& link, std::uint64_t wanted);
     PickKind timed_pick(Link& link, const LaneRooms& rooms, SendUnit& unit);
     void set_aside_blocked(Link& link);
     void list_staged(Link& link, TxStream& stream);
@@ -395,6 +392,7 @@ struct QuicStack::Impl {
     void reset_receive_state(Link& link);
     void track_handed_up(Link& link, const RecordFragment& fragment, std::size_t bytes);
     void send_control(Link& link);
+    std::uint64_t progress_due_us(const Link& link) const;
     void grant_credit(Link& link);
     void note_credit(Link& link, RxStream& stream);
     void unaccount(Link& link, RxStream& stream);

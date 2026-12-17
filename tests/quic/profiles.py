@@ -19,7 +19,6 @@ import run as bench  # noqa: E402
 
 SCHED = "quic fit: sched"
 OVERTAKE = "quic fit: overtake"
-CAP = "quic fit: cap"
 BATCHING = "quic fit: batching never waits"
 STALLED = "quic fit: events and another channel pass a channel that has no peer credit"
 SLOW_SOURCE = "quic fit: a source that reads slowly is counted and reported and the stack carries on"
@@ -28,7 +27,7 @@ FLOOD = "quic fit: an event flood leaves the data its share of the link"
 REFUSED = "quic reach: a peer with nothing on its port is reported refused at once, long before the handshake time"
 FIRST_LOST = "quic reach: a first dial whose listener's first datagram is lost comes up within two handshake retransmits, with no error"
 SLOW_HOOK = "quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt"
-PROOFS = (SCHED, OVERTAKE, CAP, "quic fit: reset in band", "quic fit: reset stream", "quic fit: max streams", "quic fit: datagram", "quic fit: resume",
+PROOFS = (SCHED, OVERTAKE, "quic fit: reset in band", "quic fit: reset stream", "quic fit: max streams", "quic fit: datagram", "quic fit: resume",
           "quic fit: socket", BATCHING, "quic fit: credit follows what the receiver takes", "quic fit: cubic is selectable and carries the same traffic", STALLED,
           "quic fit: a slow reader on six channels is held back and the connection stays up", "quic fit: the newest value of a latest-only key survives a lost datagram",
           "quic fit: a latest-only value that arrived is not lost when the connection ends before it was read",
@@ -41,12 +40,10 @@ PASSES = (
     {"tag": "plain", "rtt_ms": 0, "netem": None, "tbf": None, "loss": 0.0, "tests": PROOFS + (MEMORY, REFUSED, FIRST_LOST, SLOW_HOOK),
      "timed": (SCHED, OVERTAKE, BATCHING, STALLED, SLOW_SOURCE, REFUSED, FIRST_LOST, SLOW_HOOK)},
     {"tag": "rtt20", "rtt_ms": 20, "netem": ["delay", "10ms"], "tbf": None, "loss": 0.0, "tests": PROOFS + (MEMORY,),
-     "timed": (SCHED, OVERTAKE, CAP, BATCHING, STALLED, SLOW_SOURCE, GROWTH)},
+     "timed": (SCHED, OVERTAKE, BATCHING, STALLED, SLOW_SOURCE, GROWTH)},
     {"tag": "lossy", "rtt_ms": 20, "netem": ["delay", "10ms", "slot", "1ms", "3ms"], "tbf": None, "loss": 1.0, "tests": PROOFS,
-     "timed": (SCHED, OVERTAKE, CAP, BATCHING, STALLED, SLOW_SOURCE, GROWTH)},
+     "timed": (SCHED, OVERTAKE, BATCHING, STALLED, SLOW_SOURCE, GROWTH)},
     {"tag": "reorder", "rtt_ms": 20, "netem": ["delay", "10ms", "2ms", "distribution", "normal"], "tbf": None, "loss": 0.0, "tests": ("quic fit: datagram",), "timed": ()},
-    {"tag": "shaped", "rtt_ms": 20, "netem": ["delay", "10ms"], "tbf": ["rate", "100mbit", "burst", "3028", "limit", "3000000"], "loss": 0.0,
-     "tests": ("quic fit: the cap factor the stack is given bounds the data in flight",), "timed": ()},
     {"tag": "squeezed", "rtt_ms": 0, "netem": None, "tbf": ["rate", "30mbit", "burst", "70000", "latency", "60ms"], "loss": 0.0,
      "tests": ("quic fit: a send buffer that fills stalls the sender until the device drains and no packet is lost for it", FLOOD), "timed": (FLOOD,)},
 )
@@ -127,18 +124,11 @@ def trickle(line: dict) -> float | None:
     return next((number(value) for key, value in line.items() if key.startswith("trickle_") and key.endswith("_us") and key != "trickle_limit_us"), None)
 
 
-def cap_rate(line: dict) -> float | None:
-    if line.get("latched") != "1":
-        return None
-    return ratio(number(line.get("goodput_mbit")), number(line.get("cap_over_rtt_mbit")))
-
-
 # Each timed figure the table names: the proof's short name and how to read it from that proof's line.
 METRICS = {
     "sched.share_error_max_pct": ("sched", lambda line: max(abs(float(part)) for part in line["share_error_pct"].split("/")) if "share_error_pct" in line else None),
     "sched.event_added_p99_us": ("sched", lambda line: number(line.get("event_added_p99_us"))),
     "overtake.late_timed": ("overtake", lambda line: number(line.get("late_timed"))),
-    "cap.goodput_over_cap_rate": ("cap", cap_rate),
     "batching.trickle_us": ("batching", trickle),
     "stalled.events_ms": ("stalled", lambda line: number(line.get("events_ms"))),
     "stalled.second_channel_ms": ("stalled", lambda line: number(line.get("second_channel_ms"))),

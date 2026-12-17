@@ -173,8 +173,6 @@ QuicConfig make_config(const Args& args) {
     config.reconnect_max_ms = 500;
     const std::string cc = args.get("cc", "bbr");
     config.congestion = cc == "cubic" ? CongestionControl::Cubic : cc == "c4" ? CongestionControl::C4 : CongestionControl::Bbr;
-    config.inflight_cap = args.get("cap", "on") != "off";
-    config.inflight_cap_factor = args.number("cap-factor", config.inflight_cap_factor);
     config.bypass_priority_limit = static_cast<std::uint8_t>(args.number("bypass", 0));
     config.events_dscp = static_cast<std::uint8_t>(args.number("events-dscp", 0));
     config.data_dscp = static_cast<std::uint8_t>(args.number("data-dscp", 0));
@@ -425,21 +423,19 @@ void print_stats(const char* name, const std::optional<QuicLinkStats>& stats) {
         return;
     }
     std::printf("\"%s\":{\"packets_sent\":%llu,\"packets_received\":%llu,\"bytes_sent\":%llu,\"event_units\":%llu,\"data_units\":%llu,\"datagrams_sent\":%llu,"
-                "\"connections\":%llu,\"resumes_applied\":%llu,\"resumes_stale\":%llu,\"streams_opened\":%llu,\"cap_bytes\":%llu,\"cap_active\":%llu,"
-                "\"bandwidth\":%llu,\"in_flight\":%llu,\"rtt_min_us\":%llu,\"rtt_us\":%llu,\"cwin\":%llu,\"pending_peak\":%llu,\"held_records\":%llu,\"lost\":%llu,\"spurious\":%llu,"
+                "\"connections\":%llu,\"resumes_applied\":%llu,\"resumes_stale\":%llu,\"streams_opened\":%llu,"
+                "\"in_flight\":%llu,\"rtt_min_us\":%llu,\"rtt_us\":%llu,\"cwin\":%llu,\"pending_peak\":%llu,\"held_records\":%llu,\"lost\":%llu,\"spurious\":%llu,"
                 "\"local_path\":\"%s\",\"peer_path\":\"%s\",\"path_switches\":%llu,\"network_changes\":%llu,\"migrations\":%llu,\"paths_deleted\":%llu,"
-                "\"last_failure\":\"%s\",\"last_close\":\"%s\",\"data_ahead_of_event_max\":%llu,\"in_flight_over_cap_peak\":%llu,"
-                "\"cap_base_rtt_us\":%llu,\"path_history\":\"%s\"}",
+                "\"last_failure\":\"%s\",\"last_close\":\"%s\",\"data_ahead_of_event_max\":%llu,\"progress_messages\":%llu,\"path_history\":\"%s\"}",
                 name, (unsigned long long)stats->packets_sent, (unsigned long long)stats->packets_received, (unsigned long long)stats->bytes_sent,
                 (unsigned long long)stats->event_units, (unsigned long long)stats->data_units, (unsigned long long)stats->datagrams_sent,
                 (unsigned long long)stats->connections, (unsigned long long)stats->resumes_applied, (unsigned long long)stats->resumes_stale,
-                (unsigned long long)stats->streams_opened, (unsigned long long)stats->cap_bytes, (unsigned long long)stats->cap_active,
-                (unsigned long long)stats->bandwidth_estimate, (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->rtt_min_us,
+                (unsigned long long)stats->streams_opened, (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->rtt_min_us,
                 (unsigned long long)stats->rtt_us, (unsigned long long)stats->cwin_bytes, (unsigned long long)stats->pending_peak_bytes,
                 (unsigned long long)stats->held_records, (unsigned long long)stats->lost_packets, (unsigned long long)stats->spurious_losses, stats->local_path.c_str(),
                 stats->peer_path.c_str(), (unsigned long long)stats->path_switches, (unsigned long long)stats->network_changes, (unsigned long long)stats->migrations,
                 (unsigned long long)stats->paths_deleted, stats->last_failure.c_str(), stats->last_close.c_str(), (unsigned long long)stats->data_ahead_of_event_max_bytes,
-                (unsigned long long)stats->in_flight_over_cap_peak_bytes, (unsigned long long)stats->cap_base_rtt_us, stats->path_history.c_str());
+                (unsigned long long)stats->progress_messages, stats->path_history.c_str());
 }
 
 int run_server(const Args& args) {
@@ -788,7 +784,6 @@ int run_client(const Args& args) {
     const std::uint64_t bulk_start = now_ns();
     std::vector<Record> bulk{bulk_record(1, bulk_bytes, pattern)};
     send_records(stack, bulk, endpoint);
-    double worst_in_flight_ratio = 0;
     bool first_done = false;
     std::uint64_t next_trace = now_ns();
     std::uint64_t next_look = now_ns();
@@ -799,18 +794,13 @@ int run_client(const Args& args) {
         const auto stats = stack.link_stats(kLink);
         if (stats && now_ns() >= next_trace) {
             next_trace += 250000000ull;
-            std::fprintf(stderr, "TRACE t=%.2f cap=%llu active=%llu bandwidth=%llu in_flight=%llu cwin=%llu rtt_us=%llu rtt_min_us=%llu pending=%llu held=%llu\n",
-                         double(now_ns() - bulk_start) / 1e9, (unsigned long long)stats->cap_bytes, (unsigned long long)stats->cap_active,
-                         (unsigned long long)stats->bandwidth_estimate, (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->cwin_bytes,
-                         (unsigned long long)stats->rtt_us, (unsigned long long)stats->rtt_min_us, (unsigned long long)stats->pending_peak_bytes,
-                         (unsigned long long)stats->held_records);
+            std::fprintf(stderr, "TRACE t=%.2f in_flight=%llu cwin=%llu rtt_us=%llu rtt_min_us=%llu pending=%llu held=%llu\n", double(now_ns() - bulk_start) / 1e9,
+                         (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->cwin_bytes, (unsigned long long)stats->rtt_us,
+                         (unsigned long long)stats->rtt_min_us, (unsigned long long)stats->pending_peak_bytes, (unsigned long long)stats->held_records);
         }
-        if (stats) {
-            if (stats->cap_active && stats->cap_bytes) worst_in_flight_ratio = std::max(worst_in_flight_ratio, double(stats->in_flight_bytes) / double(stats->cap_bytes));
-            if (stats->held_data_records == 0) {
-                first_done = true;
-                break;
-            }
+        if (stats && stats->held_data_records == 0) {
+            first_done = true;
+            break;
         }
     }
     const double cpu_used = cpu_seconds() - cpu_before;
@@ -840,11 +830,10 @@ int run_client(const Args& args) {
     }
     const auto totals = stack.totals();
     std::printf("{\"role\":\"client\",\"scenario\":\"%s\",\"connect_errors\":%d,\"bulk_mib\":%llu,\"seconds\":%.3f,\"cpu_seconds\":%.3f,\"cpu_us_per_kib\":%.2f,\"sys_us_per_kib\":%.2f,\"stack_cpu_us_per_kib\":%.2f,"
-                "\"worst_in_flight_over_cap\":%.2f,\"gso\":%d,\"gro\":%d,\"send_calls\":%llu,\"segments_sent\":%llu,\"gso_calls\":%llu,"
+                "\"gso\":%d,\"gro\":%d,\"send_calls\":%llu,\"segments_sent\":%llu,\"gso_calls\":%llu,"
                 "\"send_would_block\":%llu,\"loop_iterations\":%llu,\"wakeups\":%llu,\"receive_calls\":%llu,\"datagrams_received\":%llu,",
                 scenario.c_str(), connect_errors, (unsigned long long)(bulk_bytes / kMiB), seconds, cpu_used, cpu_used * 1e6 / (double(bulk_bytes) / 1024.0),
-                system_used * 1e6 / (double(bulk_bytes) / 1024.0), double(stack_cpu) / 1000.0 / (double(bulk_bytes) / 1024.0), worst_in_flight_ratio,
-                int(totals.gso), int(totals.gro), (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent, (unsigned long long)totals.gso_calls,
+                system_used * 1e6 / (double(bulk_bytes) / 1024.0), double(stack_cpu) / 1000.0 / (double(bulk_bytes) / 1024.0), int(totals.gso), int(totals.gro), (unsigned long long)totals.send_calls, (unsigned long long)totals.segments_sent, (unsigned long long)totals.gso_calls,
                 (unsigned long long)totals.send_would_block, (unsigned long long)totals.loop_iterations, (unsigned long long)totals.wakeups,
                 (unsigned long long)totals.receive_calls, (unsigned long long)totals.datagrams_received);
     std::printf("\"cc\":\"%s\",\"bypass\":%d,\"first_done\":%d,\"stack_cpu_ns\":%llu,\"downs\":%d,\"errors\":%d,", args.get("cc", "bbr").c_str(),
