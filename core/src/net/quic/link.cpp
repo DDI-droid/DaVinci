@@ -79,8 +79,9 @@ QuicStack::Impl::Link* QuicStack::Impl::bind_inbound(picoquic_cnx_t* cnx) {
     if (found != links.end()) {
         link = found->second.get();
         if (link->cnx != nullptr) {
-            picoquic_set_callback(link->cnx, &Impl::on_event, &default_binding);
-            on_connection_end(*link, link->cnx);
+            picoquic_cnx_t* replaced = link->cnx;
+            on_connection_end(*link, replaced);
+            picoquic_close(replaced, 0);
         }
         if (link->connection_ended) end_connection(*link, picoquic_current_time());
     } else {
@@ -150,6 +151,7 @@ void QuicStack::Impl::confirm_session(Link& link) {
 
 void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
     if (link.cnx != cnx) return;
+    picoquic_set_callback(cnx, &Impl::on_event, &default_binding); // picoquic may report on it after the link is gone.
     link.ended_cnx = cnx;
     link.cnx = nullptr;
     link.connection_ended = true;

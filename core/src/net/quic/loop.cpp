@@ -376,9 +376,7 @@ void QuicStack::Impl::on_network_error(const quic::UdpError& error) {
             picoquic_notify_destination_unreachable(link.cnx, now, peer, local, 0, error.error);
             continue;
         }
-        picoquic_cnx_t* cnx = link.cnx;
-        picoquic_set_callback(cnx, &Impl::on_event, &default_binding);
-        on_connection_end(link, cnx);
+        on_connection_end(link, link.cnx);
         link.stats.last_failure = text;
         end_connection(link, now);
     }
