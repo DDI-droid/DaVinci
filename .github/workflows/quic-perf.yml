@@ -6,7 +6,12 @@ on:
     types: [labeled, synchronize, reopened]
   push:
     paths: [.github/workflows/quic-perf.yml]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "The jobs to run, comma-separated (shaped, gate, gate-profile, extras, timed-proofs); empty runs them all"
+        type: string
+        default: ""
 
 concurrency:
   group: quic-perf-${{ github.event.pull_request.number || github.ref }}
@@ -14,7 +19,8 @@ concurrency:
 
 jobs:
   shaped:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(format(',{0},', inputs.only), ',shaped,'))
     strategy:
       fail-fast: false
       matrix:
@@ -60,7 +66,8 @@ jobs:
             perf-out.txt
 
   gate:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(format(',{0},', inputs.only), ',gate,'))
     strategy:
       fail-fast: false
       matrix:
@@ -105,15 +112,16 @@ jobs:
             perf-out/*.log
             perf-out.txt
 
-  # Where each side's CPU goes on the LAN, ours beside plain picoquic's (D4); a profile, never a verdict.
+  # Where each side's CPU goes, ours beside plain picoquic's (D4), built with frame pointers for call chains; a profile, never a verdict.
   gate-profile:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(format(',{0},', inputs.only), ',gate-profile,'))
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-        case: [lan1g, lan1g_8peers]
+        case: [lan1g, lan1g_8peers, net50]
         include:
           - arch: x64
             runner: ubuntu-24.04
@@ -134,10 +142,12 @@ jobs:
           sudo apt-get install -y -qq "linux-tools-$(uname -r)" || sudo apt-get install -y -qq linux-tools-azure || sudo apt-get install -y -qq linux-tools-generic
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          -DCMAKE_C_FLAGS=-fno-omit-frame-pointer -DCMAKE_CXX_FLAGS=-fno-omit-frame-pointer
       - name: Build
         run: cmake --build build --target quic_bench rt_picoquic_select -- -k 0
-      - name: One gate round a side with the receiver's and the senders' CPUs sampled mid-bulk
+      - name: One gate round a side with every CPU sampled from launch to exit
         shell: bash
         run: |
           set -o pipefail
@@ -157,7 +167,8 @@ jobs:
             profile-out.txt
 
   extras:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(format(',{0},', inputs.only), ',extras,'))
     strategy:
       fail-fast: false
       matrix:
@@ -197,7 +208,8 @@ jobs:
             perf-out.txt
 
   timed-proofs:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(format(',{0},', inputs.only), ',timed-proofs,'))
     strategy:
       fail-fast: false
       matrix:

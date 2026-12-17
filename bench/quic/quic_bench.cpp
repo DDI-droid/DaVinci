@@ -1,4 +1,5 @@
 #include <sys/resource.h>
+#include <time.h>
 
 #include <algorithm>
 #include <array>
@@ -54,6 +55,28 @@ double system_seconds() {
     ::getrusage(RUSAGE_SELF, &usage);
     return double(usage.ru_stime.tv_sec) + double(usage.ru_stime.tv_usec) / 1e6;
 }
+
+std::uint64_t thread_cpu_ns() {
+    timespec now{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    return static_cast<std::uint64_t>(now.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(now.tv_nsec);
+}
+
+// The longest of some spans of time and when it ended, with a count of those of 5 ms or more.
+struct Longest {
+    std::uint64_t ns = 0;
+    std::uint64_t ended_ns = 0;
+    std::uint64_t over_5ms = 0;
+
+    void note(std::uint64_t span_ns, std::uint64_t ended) {
+        if (span_ns >= 5000000) ++over_5ms;
+        if (span_ns <= ns) return;
+        ns = span_ns;
+        ended_ns = ended;
+    }
+};
+
+constexpr std::uint64_t kSliceNs = 250000000; // The timelines' step.
 
 double quantile(std::vector<std::uint32_t> values, double q) {
     if (values.empty()) return -1;
@@ -224,7 +247,11 @@ public:
     void read() {
         if (link == 0) return;
         for (int round = 0; round < 8; ++round) {
+            const std::uint64_t begun = now_ns();
             const ReceiveResult result = receive_records(stack, link, scratch, reassembler, *this);
+            const std::uint64_t ended = now_ns();
+            calls.note(ended - begun, ended);
+            slice_call_ns = std::max(slice_call_ns, ended - begun);
             if (!result.fragments) break;
             progressed = true;
         }
@@ -326,6 +353,8 @@ public:
     std::uint64_t later_first_ns = 0;
     std::vector<std::uint32_t> first_bins;
     std::vector<std::uint32_t> later_bins;
+    Longest calls; // Each receive call with its reassembly, lock waits included.
+    std::uint64_t slice_call_ns = 0;
 };
 
 std::string bins_json(const std::vector<std::uint32_t>& bins) {
@@ -640,9 +669,22 @@ int run_receiver(const Args& args) {
     std::array<LinkStatus, 16> statuses;
     std::uint64_t cpu_first_ns = 0;
     std::uint64_t cpu_done_ns = 0;
+    std::uint64_t reader_cpu_first = 0;
+    std::uint64_t reader_cpu_done = 0;
+    QuicTotals totals_first;
+    QuicTotals totals_done;
+    std::uint64_t bulk_origin_ns = 0;
+    Longest passes; // Each pass of the reader over every link, while the bulk runs.
+    std::uint64_t slice_pass_ns = 0;
+    std::uint64_t slice_end_ns = 0;
+    std::uint64_t slice_loop_cpu = 0;
+    std::uint64_t slice_reader_cpu = 0;
+    std::uint64_t slice_bytes = 0;
+    std::string timeline; // Every 250 ms of the bulk: ms, network thread CPU ms, reader CPU ms, MiB handed up, longest reader pass ms, longest receive call ms.
     std::fprintf(stderr, "listening %s\n", stack.local_addresses().front().c_str());
     std::fflush(stderr);
     while (!g_stop.load() && double(now_ns() - wall_start) / 1e9 < run_s) {
+        const std::uint64_t pass_begun = now_ns();
         for (;;) {
             const std::size_t count = stack.poll_status(statuses);
             for (std::size_t i = 0; i < count; ++i) {
@@ -659,6 +701,7 @@ int run_receiver(const Args& args) {
         bool progressed = false;
         std::size_t started = 0;
         std::size_t done = 0;
+        std::uint64_t handed = 0;
         for (auto& entry : endpoints) {
             Endpoint& endpoint = *entry.second;
             endpoint.progressed = false;
@@ -666,10 +709,59 @@ int run_receiver(const Args& args) {
             progressed = progressed || endpoint.progressed;
             started += endpoint.bulk_first_ns != 0 ? 1 : 0;
             done += endpoint.bulk_done_ns != 0 ? 1 : 0;
+            handed += endpoint.bulk_bytes;
         }
-        if (started > 0 && cpu_first_ns == 0) cpu_first_ns = stack.totals().loop_cpu_ns;
-        if (done >= peers && cpu_done_ns == 0) cpu_done_ns = stack.totals().loop_cpu_ns;
+        if (started > 0 && cpu_first_ns == 0) {
+            totals_first = stack.totals();
+            cpu_first_ns = totals_first.loop_cpu_ns;
+            reader_cpu_first = thread_cpu_ns();
+            bulk_origin_ns = now_ns();
+            slice_end_ns = bulk_origin_ns + kSliceNs;
+            slice_loop_cpu = cpu_first_ns;
+            slice_reader_cpu = reader_cpu_first;
+            slice_bytes = handed;
+            for (auto& entry : endpoints) entry.second->calls = Longest{};
+        }
+        if (done >= peers && cpu_done_ns == 0) {
+            totals_done = stack.totals();
+            cpu_done_ns = totals_done.loop_cpu_ns;
+            reader_cpu_done = thread_cpu_ns();
+        }
         if (!progressed) sleep_us(50);
+        const std::uint64_t pass_ended = now_ns();
+        if (bulk_origin_ns == 0 || cpu_done_ns != 0) continue;
+        passes.note(pass_ended - pass_begun, pass_ended);
+        slice_pass_ns = std::max(slice_pass_ns, pass_ended - pass_begun);
+        if (pass_ended < slice_end_ns) continue;
+        const std::uint64_t loop_cpu = stack.totals().loop_cpu_ns;
+        const std::uint64_t reader_cpu = thread_cpu_ns();
+        std::uint64_t slice_call_ns = 0;
+        for (auto& entry : endpoints) {
+            slice_call_ns = std::max(slice_call_ns, entry.second->slice_call_ns);
+            entry.second->slice_call_ns = 0;
+        }
+        char point[160];
+        std::snprintf(point, sizeof(point), "%s[%.0f,%.1f,%.1f,%.2f,%.2f,%.2f]", timeline.empty() ? "" : ",", double(pass_ended - bulk_origin_ns) / 1e6,
+                      double(loop_cpu - slice_loop_cpu) / 1e6, double(reader_cpu - slice_reader_cpu) / 1e6, double(handed - slice_bytes) / double(kMiB),
+                      double(slice_pass_ns) / 1e6, double(slice_call_ns) / 1e6);
+        timeline += point;
+        slice_loop_cpu = loop_cpu;
+        slice_reader_cpu = reader_cpu;
+        slice_bytes = handed;
+        slice_pass_ns = 0;
+        while (slice_end_ns <= pass_ended) slice_end_ns += kSliceNs;
+    }
+    if (cpu_done_ns == 0) {
+        totals_done = stack.totals();
+        reader_cpu_done = thread_cpu_ns();
+    }
+    Longest calls;
+    for (const auto& entry : endpoints) {
+        if (entry.second->calls.ns > calls.ns) {
+            calls.ns = entry.second->calls.ns;
+            calls.ended_ns = entry.second->calls.ended_ns;
+        }
+        calls.over_5ms += entry.second->calls.over_5ms;
     }
     std::uint64_t bytes = 0;
     std::uint64_t first_ns = 0;
@@ -710,10 +802,19 @@ int run_receiver(const Args& args) {
     const double kib = double(bytes) / 1024.0;
     const LoopBusy busy = QuicStackTesting::loop_busy(stack);
     std::printf("{\"role\":\"receiver_totals\",\"involuntary_switches\":%ld,\"links\":%zu,\"bulk_bytes\":%llu,\"stack_cpu_ns\":%llu,\"stack_cpu_us_per_kib\":%.3f,"
-                "\"loop_busy_longest_us\":%.0f,\"loop_busy_ended_ms\":%.1f,\"loop_passes_over_5ms\":%llu}\n", involuntary_switches(), endpoints.size(),
+                "\"loop_busy_longest_us\":%.0f,\"loop_busy_ended_ms\":%.1f,\"loop_passes_over_5ms\":%llu,", involuntary_switches(), endpoints.size(),
                 (unsigned long long)bytes, (unsigned long long)(cpu_done_ns > cpu_first_ns ? cpu_done_ns - cpu_first_ns : 0),
                 kib > 0 && cpu_done_ns > cpu_first_ns ? double(cpu_done_ns - cpu_first_ns) / 1000.0 / kib : -1.0, double(busy.longest_ns) / 1000.0,
                 offset_ms(busy.ended_ns), (unsigned long long)busy.over_5ms);
+    // The bulk's span, from the reader's first bulk byte to every link done.
+    std::printf("\"reader_cpu_ms\":%.1f,\"loop_iterations\":%llu,\"wakeups\":%llu,\"socket_receive_calls\":%llu,\"datagrams_received\":%llu,\"send_calls\":%llu,"
+                "\"segments_sent\":%llu,\"reader_pass_longest_ms\":%.2f,\"reader_pass_longest_at_ms\":%.1f,\"reader_passes_over_5ms\":%llu,"
+                "\"receive_call_longest_ms\":%.2f,\"receive_call_longest_at_ms\":%.1f,\"receive_calls_over_5ms\":%llu,\"timeline\":[%s]}\n",
+                double(reader_cpu_done - reader_cpu_first) / 1e6, (unsigned long long)(totals_done.loop_iterations - totals_first.loop_iterations),
+                (unsigned long long)(totals_done.wakeups - totals_first.wakeups), (unsigned long long)(totals_done.receive_calls - totals_first.receive_calls),
+                (unsigned long long)(totals_done.datagrams_received - totals_first.datagrams_received), (unsigned long long)(totals_done.send_calls - totals_first.send_calls),
+                (unsigned long long)(totals_done.segments_sent - totals_first.segments_sent), double(passes.ns) / 1e6, offset_ms(passes.ended_ns),
+                (unsigned long long)passes.over_5ms, double(calls.ns) / 1e6, offset_ms(calls.ended_ns), (unsigned long long)calls.over_5ms, timeline.c_str());
     std::fflush(stdout);
     return 0;
 }
@@ -976,10 +1077,14 @@ int run_client(const Args& args) {
     const double system_before = system_seconds();
     const std::uint64_t stack_cpu_before = stack.totals().loop_cpu_ns;
     const std::uint64_t bulk_start = now_ns();
+    const auto before_bulk = stack.link_stats(kLink);
+    std::uint64_t slice_cpu = stack_cpu_before;
+    std::uint64_t slice_bytes = before_bulk ? before_bulk->record_stream_bytes : 0;
+    std::string timeline; // Every 250 ms of the bulk: ms, network thread CPU ms, MiB the transport took.
     std::vector<Record> bulk{bulk_record(1, bulk_bytes, pattern)};
     send_records(stack, bulk, endpoint);
     bool first_done = false;
-    std::uint64_t next_trace = now_ns();
+    std::uint64_t next_trace = now_ns() + kSliceNs;
     std::uint64_t next_look = now_ns();
     while (double(now_ns() - bulk_start) / 1e9 < cap_s) {
         tick(1);
@@ -987,10 +1092,17 @@ int run_client(const Args& args) {
         next_look += kLookEveryNs;
         const auto stats = stack.link_stats(kLink);
         if (stats && now_ns() >= next_trace) {
-            next_trace += 250000000ull;
+            next_trace += kSliceNs;
             std::fprintf(stderr, "TRACE t=%.2f in_flight=%llu cwin=%llu rtt_us=%llu rtt_min_us=%llu pending=%llu held=%llu\n", double(now_ns() - bulk_start) / 1e9,
                          (unsigned long long)stats->in_flight_bytes, (unsigned long long)stats->cwin_bytes, (unsigned long long)stats->rtt_us,
                          (unsigned long long)stats->rtt_min_us, (unsigned long long)stats->pending_peak_bytes, (unsigned long long)stats->held_records);
+            const std::uint64_t loop_cpu = stack.totals().loop_cpu_ns;
+            char point[96];
+            std::snprintf(point, sizeof(point), "%s[%.0f,%.1f,%.2f]", timeline.empty() ? "" : ",", double(now_ns() - bulk_start) / 1e6, double(loop_cpu - slice_cpu) / 1e6,
+                          double(stats->record_stream_bytes - slice_bytes) / double(kMiB));
+            timeline += point;
+            slice_cpu = loop_cpu;
+            slice_bytes = stats->record_stream_bytes;
         }
         if (stats && stats->held_data_records == 0) {
             first_done = true;
@@ -1001,9 +1113,10 @@ int run_client(const Args& args) {
     const double system_used = system_seconds() - system_before;
     const std::uint64_t bulk_end = now_ns();
     const double seconds = double(bulk_end - bulk_start) / 1e9;
+    const std::uint64_t stack_cpu = stack.totals().loop_cpu_ns - stack_cpu_before; // To the receiver's word that it has every byte, where plain picoquic's sender stops its count.
     const std::uint64_t settle = now_ns();
     while (double(now_ns() - settle) / 1e9 < 1.0) tick(2);
-    const std::uint64_t stack_cpu = stack.totals().loop_cpu_ns - stack_cpu_before;
+    const std::uint64_t settle_cpu = stack.totals().loop_cpu_ns - stack_cpu_before - stack_cpu;
     const std::uint64_t second_mib = static_cast<std::uint64_t>(args.number("second-mib", 0));
     if (second_mib > 0) {
         const std::uint64_t idle_until = now_ns() + 2500000000ull;
@@ -1032,7 +1145,8 @@ int run_client(const Args& args) {
                 (unsigned long long)totals.receive_calls, (unsigned long long)totals.datagrams_received);
     std::printf("\"cc\":\"%s\",\"bypass\":%d,\"first_done\":%d,\"stack_cpu_ns\":%llu,\"downs\":%d,\"errors\":%d,", args.get("cc", "bbr").c_str(),
                 int(args.number("bypass", 0)), int(first_done), (unsigned long long)stack_cpu, endpoint.downs, endpoint.errors);
-    std::printf("\"bulk_start_ns\":%llu,\"bulk_end_ns\":%llu,\"involuntary_switches\":%ld,", (unsigned long long)bulk_start, (unsigned long long)bulk_end, involuntary_switches());
+    std::printf("\"bulk_start_ns\":%llu,\"bulk_end_ns\":%llu,\"involuntary_switches\":%ld,\"settle_cpu_ns\":%llu,\"timeline\":[%s],", (unsigned long long)bulk_start,
+                (unsigned long long)bulk_end, involuntary_switches(), (unsigned long long)settle_cpu, timeline.c_str());
     series.print_last();
     series.write();
     print_settings(stack, kLink);

@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -405,10 +406,15 @@ def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: st
                             "tail_after_ms": round(worst.get("tail_after_us", -1) / 1000.0, 3), "stamped": worst.get("stamped", 0), "slowest": worst.get("slowest", []),
                             "loop_busy_longest_ms": totals.get("loop_busy_longest_us", -1) / 1000.0, "loop_busy_ended_ms": totals.get("loop_busy_ended_ms"),
                             "loop_passes_over_5ms": totals.get("loop_passes_over_5ms")}
+    figures["reader"] = {key: totals.get(key) for key in ("reader_cpu_ms", "reader_pass_longest_ms", "reader_pass_longest_at_ms", "reader_passes_over_5ms",
+                                                          "receive_call_longest_ms", "receive_call_longest_at_ms", "receive_calls_over_5ms")}
+    figures["rx_loop"] = {key: totals.get(key) for key in ("loop_iterations", "wakeups", "socket_receive_calls", "datagrams_received", "send_calls", "segments_sent")}
     figures.update({"rx_cpu_us_per_kib": totals.get("stack_cpu_us_per_kib"), "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None,
+                    "tx_settle_cpu_ms": round(sum(client.get("settle_cpu_ns", 0) for client in sent) / 1e6, 1),
                     "connect_errors": sum(client.get("connect_errors", 0) for client in sent),
                     "settings": {"receiver": next((row.get("settings") for row in rows if row.get("role") == "receiver"), None),
-                                 "sender": sent[0].get("settings") if sent else None}})
+                                 "sender": sent[0].get("settings") if sent else None},
+                    "rx_timeline": totals.get("timeline"), "tx_timeline": sent[0].get("timeline") if sent else None})
     return figures
 
 
@@ -456,9 +462,11 @@ def gate_raw(reference: str, certs: dict, out: pathlib.Path, case: dict, label: 
     ended = [row["rx_cpu_end_ns"] for row in rows if row.get("rx_cpu_end_ns")]
     results = [json.loads(line[len("RESULT "):]) for sender_out, _ in outputs for line in sender_out.splitlines() if line.startswith("RESULT {")]
     tx_ns = sum(result.get("sender_cpu_ns", 0) for result in results)
+    timeline = next((json.loads(line[len("TIMELINE "):]) for line in receiver_out.splitlines() if line.startswith("TIMELINE {")), {})
     figures.update({"rx_cpu_us_per_kib": round((max(ended) - min(started)) / 1000.0 / kib, 3) if kib and started and ended else None,
                     "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None,
-                    "settings": {"receiver": rows[0].get("settings") if rows else None, "sender": results[0].get("settings") if results else None}})
+                    "settings": {"receiver": rows[0].get("settings") if rows else None, "sender": results[0].get("settings") if results else None},
+                    "rx_timeline": timeline.get("points"), "tx_timeline": results[0].get("timeline") if results else None})
     return figures
 
 
@@ -499,14 +507,22 @@ def switch_watcher(signals: pathlib.Path):
     return watch
 
 
-def sample_cpus(perf: str, data: pathlib.Path, cpus: str, after_s: float, seconds: float) -> threading.Thread:
-    """perf samples the given CPUs for a window from after_s on: the processes pinned there and the kernel work they cause, whatever their namespace."""
-    def record() -> None:
-        time.sleep(after_s)
-        sh(["sudo", perf, "record", "-F", "1999", "-a", "-C", cpus, "-o", str(data), "--", "sleep", str(seconds)])
-    thread = threading.Thread(target=record, daemon=True)
-    thread.start()
-    return thread
+def record_cpus(perf: str, data: pathlib.Path) -> subprocess.Popen[str]:
+    """perf samples every CPU with call chains until stopped: the processes pinned there and the kernel work they cause, whatever their namespace."""
+    recorder = subprocess.Popen(["sudo", perf, "record", "-F", "999", "-a", "-g", "-o", str(data)], text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+    time.sleep(1.0)
+    return recorder
+
+
+def stop_recording(recorder: subprocess.Popen[str]) -> str:
+    recorder.send_signal(signal.SIGINT)
+    try:
+        _, err = recorder.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        sh(["sudo", "pkill", "-INT", "-f", "perf record"])
+        _, err = recorder.communicate(timeout=60)
+    return err[-2000:]
 
 
 def sampled(fn):

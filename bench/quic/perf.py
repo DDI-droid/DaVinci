@@ -102,25 +102,34 @@ def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
 
 
 def gate_profile(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
-    """One gate round a side with perf sampling the receiver's and the senders' CPUs mid-bulk: where each side's time goes, ours beside plain picoquic's (D4)."""
+    """One gate round a side with perf sampling every CPU from launch to exit: where each side's time goes, ours beside plain picoquic's (D4)."""
     case = budgets.GATE_CASES[args.case]
     rounds = {}
     for name in ("ours", "raw"):
         bench.setup(bench.PROFILES[case["path"]], False, out)
         label = f"profile_{args.case}_{name}"
-        sides = {"rx": "2,3", "tx": "0,1"}
-        recorders = [bench.sample_cpus(args.perf, out / f"{label}.{side}.perf.data", cpus, args.profile_at_s, args.profile_s) for side, cpus in sides.items()]
-        rounds[name] = bench.gate_ours(args.binary, certs, out, case, label) if name == "ours" else bench.gate_raw(args.reference, certs, out, case, label)
-        for recorder in recorders:
-            recorder.join()
+        data = out / f"{label}.perf.data"
+        recorder = bench.record_cpus(args.perf, data)
+        try:
+            rounds[name] = bench.gate_ours(args.binary, certs, out, case, label) if name == "ours" else bench.gate_raw(args.reference, certs, out, case, label)
+        finally:
+            notes = bench.stop_recording(recorder)
         print(name.upper() + " " + json.dumps(rounds[name]), flush=True)
-        for side in sides:
-            for sort in ("comm,dso", "comm,dso,sym"):
-                report = bench.sh(["sudo", args.perf, "report", "-f", "-i", str(out / f"{label}.{side}.perf.data"), "--stdio", "--no-children", "--sort", sort,
-                                   "--percent-limit", "0.4"])
-                text = f"== perf {label} {side} by {sort}\n" + report.stdout[:24000] + report.stderr[-1000:]
-                (out / f"{label}.{side}.{sort.replace(',', '_')}.txt").write_text(text, encoding="utf-8")
+        comms = ("dv-net", "quic_bench") if name == "ours" else ("rt_picoquic_sel",)
+        for side, cpus in (("rx", "2,3"), ("tx", "0,1")):
+            reports = [("every thread by object", ["--no-children", "--sort", "comm,dso", "-n", "--percent-limit", "0.2"])]
+            for comm in comms:
+                reports.append((f"{comm} by function, own time", ["--comms", comm, "--no-children", "--sort", "dso,sym", "-n", "--percentage", "relative",
+                                                                  "--percent-limit", "0.4"]))
+                reports.append((f"{comm} by function, callees included", ["--comms", comm, "--children", "--sort", "sym", "--percentage", "relative",
+                                                                          "--percent-limit", "1.5", "-g", "none"]))
+            for title, options in reports:
+                report = bench.sh(["sudo", args.perf, "report", "-f", "-i", str(data), "--stdio", "--cpu", cpus] + options)
+                text = f"== perf {label} {side} {title}\n" + report.stdout[:30000] + report.stderr[-600:]
+                with open(out / f"{label}.{side}.txt", "a", encoding="utf-8") as handle:
+                    handle.write(text + "\n")
                 print(text, flush=True)
+        print(f"== perf {label} recorder: {notes}", flush=True)
     return [], {"case": args.case, "setup": case, "rounds": rounds}
 
 
@@ -181,8 +190,6 @@ def main() -> int:
     parser.add_argument("--arch", default="x64")
     parser.add_argument("--set", required=True, choices=("shaped", "extras", "gate", "gate-profile"))
     parser.add_argument("--perf", default="perf")
-    parser.add_argument("--profile-at-s", type=float, default=6.0, help="seconds from a round's start to the sampling window, inside the LAN cases' bulk")
-    parser.add_argument("--profile-s", type=float, default=5.0)
     parser.add_argument("--case", default="net50", choices=tuple(budgets.GATE_CASES))
     parser.add_argument("--path", default="shaped50_rtt50", choices=tuple(budgets.SHAPED))
     parser.add_argument("--repeats", type=int, default=None, help="rounds a side; the gate's own count (budgets.GATE_ROUNDS) for the gate, else 5")

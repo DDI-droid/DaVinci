@@ -98,6 +98,49 @@ static long involuntary_switches(void)
     return r.ru_nivcsw;
 }
 
+/* Every 250 ms of a bulk: ms from its first byte, the process's CPU ms and the MiB moved in that step; the clock is read once per 256 KiB */
+#define TL_POINTS 1024
+typedef struct {
+    uint64_t t0_ns, next_ns, cpu_last, bytes_last, check;
+    int n;
+    double p[TL_POINTS][3];
+} timeline_t;
+
+static timeline_t g_rx_timeline, g_tx_timeline;
+static uint64_t g_rx_total;
+
+static void timeline_note(timeline_t* tl, uint64_t bytes)
+{
+    uint64_t now, cpu;
+    if (bytes < tl->check) return;
+    tl->check = bytes + 262144;
+    now = now_ns();
+    if (tl->t0_ns == 0) {
+        tl->t0_ns = now;
+        tl->next_ns = now + 250000000ull;
+        tl->cpu_last = cpu_ns();
+        tl->bytes_last = bytes;
+        return;
+    }
+    if (now < tl->next_ns || tl->n >= TL_POINTS) return;
+    cpu = cpu_ns();
+    tl->p[tl->n][0] = (double)(now - tl->t0_ns) / 1e6;
+    tl->p[tl->n][1] = (double)(cpu - tl->cpu_last) / 1e6;
+    tl->p[tl->n][2] = (double)(bytes - tl->bytes_last) / 1048576.0;
+    tl->n++;
+    while (tl->next_ns <= now) tl->next_ns += 250000000ull;
+    tl->cpu_last = cpu;
+    tl->bytes_last = bytes;
+}
+
+static void timeline_print(const timeline_t* tl)
+{
+    int i;
+    printf("[");
+    for (i = 0; i < tl->n; i++) printf("%s[%.0f,%.1f,%.2f]", i ? "," : "", tl->p[i][0], tl->p[i][1], tl->p[i][2]);
+    printf("]");
+}
+
 static void add_sample(rt_ctx_t* c, uint8_t phase, uint32_t rtt_us, uint64_t sent_ns)
 {
     if (c->n == c->cap) {
@@ -138,11 +181,13 @@ static void finalize_sender(rt_ctx_t* c, int completed)
     }
     printf("RESULT {\"lib\":\"picoquic\",\"duty\":\"sender\",\"completed\":%s,\"bulk_bytes\":%llu,\"bulk_s\":%.4f,"
            "\"goodput_mbit_s\":%.2f,\"sender_cpu_ns\":%llu,\"receiver_cpu_ns\":%llu,\"events_baseline\":%zu,"
-           "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\",\"settings\":%s}\n",
+           "\"events_loaded\":%zu,\"closed_early\":%d,\"local_error\":%llu,\"remote_error\":%llu,\"connection_error\":\"%s\",\"settings\":%s,\"timeline\":",
            completed ? "true" : "false", (unsigned long long)c->p_bytes, secs, mbit,
            (unsigned long long)(cpu_ns() - c->cpu0_ns), (unsigned long long)c->p_cpu_ns, nb, nl,
            (c->closed && !completed) ? 1 : 0, (unsigned long long)c->local_err, (unsigned long long)c->remote_err,
            (c->closed && !completed) ? "connection closed before completion" : "", g_settings);
+    timeline_print(&g_tx_timeline);
+    printf("}\n");
     fflush(stdout);
     c->printed_us = picoquic_current_time();
 }
@@ -283,6 +328,8 @@ static int on_data(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, uint8_t
                 c->rx_cpu0_ns = cpu_ns();
             }
             c->rx_bytes += len - i;
+            g_rx_total += len - i;
+            timeline_note(&g_rx_timeline, g_rx_total);
         }
         if (fin) {
             c->rx_last_ns = now_ns();
@@ -348,6 +395,7 @@ static int bulk_prepare(rt_ctx_t* c, picoquic_cnx_t* cnx, uint64_t stream_id, ui
         o += k;
         c->bulk_sent += k;
     }
+    timeline_note(&g_tx_timeline, c->bulk_sent);
     return 0;
 }
 
@@ -672,6 +720,11 @@ int main(int argc, char** argv)
         ret = picoquic_packet_loop(quic, port, AF_INET, 0, sockbuf, no_gso, rt_loop_cb, &G);
     }
     if (G.sender && !G.printed) finalize_sender(&G, 0);
+    if (!G.sender && g_rx_timeline.n > 0) {
+        printf("TIMELINE {\"side\":\"receiver\",\"points\":");
+        timeline_print(&g_rx_timeline);
+        printf("}\n");
+    }
     (void)ret;
     fflush(stdout);
     _exit(0);

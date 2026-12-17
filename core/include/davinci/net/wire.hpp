@@ -34,8 +34,7 @@ inline constexpr std::size_t kMaxPreface = 1 + 8 + 4 + 8;
 std::size_t put_preface(std::byte* out, const Preface& preface);
 std::size_t get_preface(const std::byte* in, std::size_t size, Preface& preface);
 
-// One fragment of an event on the events stream; a continued frame carries only its length and takes the rest from the previous frame.
-// A record's own stream carries one header, the first frame's without its length, and the record's bytes follow it raw to the stream's end.
+// An event's fragment on the events stream (a continued one carries only its length); a record's stream has one header, a first frame's without its length.
 struct FrameHeader {
     bool continued = false;
     bool last = false;
