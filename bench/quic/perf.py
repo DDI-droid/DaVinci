@@ -101,10 +101,26 @@ def gate(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     return verdicts, {"case": args.case, "setup": case, "ours_rounds": ours, "raw_rounds": raw}
 
 
+def interrupt_share(perf: str, data: pathlib.Path, cpus: str, comm: str) -> dict:
+    """The thread's samples, and those in softirq work an interrupt ran on its time, which its CPU clock counts too: on the bench's veths that is the emulated
+    network's queues and the far end's receive path."""
+    report = bench.sh(["sudo", perf, "report", "-f", "-i", str(data), "--stdio", "--cpu", cpus, "--comms", comm, "--no-children", "-n", "--sort", "parent",
+                       "--parent", "handle_softirqs", "-g", "none"])
+    counts = {}
+    for line in report.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].endswith("%") and parts[1].isdigit():
+            counts[parts[2]] = counts.get(parts[2], 0) + int(parts[1])
+    total = sum(counts.values())
+    interrupt = counts.get("handle_softirqs", 0)
+    return {"samples": total, "interrupt_samples": interrupt, "interrupt_share": round(interrupt / total, 4) if total else None}
+
+
 def gate_profile(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict]:
     """One gate round a side with perf sampling every CPU from launch to exit: where each side's time goes, ours beside plain picoquic's (D4)."""
     case = budgets.GATE_CASES[args.case]
     rounds = {}
+    shares: dict[str, dict] = {}
     for name in ("ours", "raw"):
         bench.setup(bench.PROFILES[case["path"]], False, out)
         label = f"profile_{args.case}_{name}"
@@ -129,8 +145,18 @@ def gate_profile(args, certs: dict, out: pathlib.Path) -> tuple[list[dict], dict
                 with open(out / f"{label}.{side}.txt", "a", encoding="utf-8") as handle:
                     handle.write(text + "\n")
                 print(text, flush=True)
+            shares[f"{name}_{side}"] = interrupt_share(args.perf, data, cpus, comms[0])
         print(f"== perf {label} recorder: {notes}", flush=True)
-    return [], {"case": args.case, "setup": case, "rounds": rounds}
+    split = {}
+    for side in ("rx", "tx"):
+        ours_clock, raw_clock = rounds["ours"].get(f"{side}_cpu_us_per_kib"), rounds["raw"].get(f"{side}_cpu_us_per_kib")
+        ours_share, raw_share = shares[f"ours_{side}"]["interrupt_share"], shares[f"raw_{side}"]["interrupt_share"]
+        entry = {"ours": shares[f"ours_{side}"], "raw": shares[f"raw_{side}"], "clock_ratio": round(ours_clock / raw_clock, 4) if ours_clock and raw_clock else None}
+        if entry["clock_ratio"] is not None and ours_share is not None and raw_share is not None and raw_share < 1:
+            entry["own_ratio"] = round(entry["clock_ratio"] * (1 - ours_share) / (1 - raw_share), 4)  # The clock ratio with each side's interrupt work taken out.
+        split[side] = entry
+    print("== perf interrupt work on each side's network thread " + json.dumps(split), flush=True)
+    return [], {"case": args.case, "setup": case, "rounds": rounds, "interrupt_split": split}
 
 
 def gate_table(verdicts: list[dict]) -> str:

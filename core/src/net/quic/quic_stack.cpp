@@ -341,8 +341,9 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
     if (into.empty()) return {ReceiveCode::BufferTooSmall, 0, 0};
     ReceiveResult result;
     std::size_t produced = 0;
-    bool pulled = false;
+    bool finished = false;
     bool events_dry = false;
+    const bool progress_was_empty = link.progress_out.empty();
     const auto stream_of = [&](std::uint64_t stream_id) -> RxStream* {
         const auto stream = link.rx_streams.find(stream_id);
         return stream == link.rx_streams.end() ? nullptr : stream->second.get();
@@ -357,7 +358,6 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
         const std::size_t before = produced;
         if (events_turn) {
             const std::size_t room = data_ready ? std::max<std::size_t>(round - link.events_received, 1) : into.size();
-            pulled = true;
             note_credit(link, *events);
             if (!pull(link, *events, into, produced, room)) {
                 request_violation(link, "the peer's events stream held bytes that are not records");
@@ -380,7 +380,6 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
             RxStream* stream = stream_of(stream_id);
             if (stream == nullptr) continue;
             stream->ready = false;
-            pulled = true;
             unaccount(link, *stream);
             const bool parsed = pull(link, *stream, into, produced, 16);
             account(link, *stream);
@@ -401,6 +400,7 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
             }
             if (stream->dead || ended) {
                 finish_rx_stream(link, stream_id);
+                finished = true;
             } else if (stream->queued > 0 || stream->reset_pending) {
                 stream->ready = true;
                 link.ready_streams.push_back(stream_id);
@@ -416,7 +416,8 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
     result.fragments = produced;
     result.code = produced ? ReceiveCode::Data : ReceiveCode::Empty;
     result.epoch = link.peer_epoch;
-    if (pulled || !link.progress_out.empty()) wake();
+    const bool progress_late = progress_was_empty && !link.progress_out.empty() && progress_due_us(link) < loop_wake_us; // The loop would sleep past it.
+    if (finished || progress_late || credit_wanted(link)) wake();
     return result;
 }
 
@@ -471,8 +472,15 @@ std::vector<QuicSocketStats> QuicStack::Impl::socket_stats() const {
 }
 
 QuicTotals QuicStack::Impl::totals() const {
-    Lock lock(mutex);
-    return counters;
+    QuicTotals copy;
+    {
+        Lock lock(mutex);
+        copy = counters;
+    }
+    timespec cpu{};
+    if (loop_clock_known.load(std::memory_order_acquire) && ::clock_gettime(loop_clock, &cpu) == 0) // Read from the outside, so the loop pays nothing for it.
+        copy.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec);
+    return copy;
 }
 
 void QuicStack::Impl::publish_counters() {
@@ -499,22 +507,24 @@ void QuicStack::Impl::publish_counters() {
     fresh.retired_links = retired.size();
     if (verifier != nullptr && verifier->slow_hooks() != 0)
         add_warning("the peer key hook took over five milliseconds, which holds up every handshake and the whole loop; it must answer from memory");
-    socket_snapshot.clear();
+    const bool same_sockets = socket_snapshot.size() == sockets.size() &&
+                              std::equal(sockets.begin(), sockets.end(), socket_snapshot.begin(), [](const auto& socket, const QuicSocketStats& seen) { return socket->local_text() == seen.local; });
+    if (!same_sockets) { // Names are copied only when the sockets change, so a publish allocates nothing.
+        socket_snapshot.assign(sockets.size(), QuicSocketStats{});
+        for (std::size_t i = 0; i < sockets.size(); ++i) {
+            socket_snapshot[i].local = sockets[i]->local_text();
+            socket_snapshot[i].listening = std::find(listening.begin(), listening.end(), static_cast<int>(i)) != listening.end();
+        }
+    }
     for (std::size_t i = 0; i < sockets.size(); ++i) {
         const quic::UdpCounters& c = sockets[i]->counters();
-        QuicSocketStats stats;
-        stats.local = sockets[i]->local_text();
-        stats.listening = std::find(listening.begin(), listening.end(), static_cast<int>(i)) != listening.end();
+        QuicSocketStats& stats = socket_snapshot[i];
         stats.datagrams_received = c.datagrams_received;
         stats.segments_sent = c.segments_sent;
         stats.send_errors = c.send_errors;
         stats.last_send_errno = c.last_send_errno;
         stats.errors_received = c.errors_received;
-        socket_snapshot.push_back(std::move(stats));
     }
-    timespec cpu{};
-    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
-    fresh.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec);
     counters = fresh;
 }
 

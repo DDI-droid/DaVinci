@@ -57,7 +57,7 @@ void QuicStack::Impl::copy_front(const RxStream& stream, std::byte* out, std::si
     for (const RxChunk& chunk : stream.queue) {
         if (bytes == 0) break;
         const std::size_t take = std::min(bytes, chunk.length);
-        std::memcpy(out, chunk.slab->data() + chunk.offset, take);
+        std::memcpy(out, chunk.slab.get() + chunk.offset, take);
         out += take;
         bytes -= take;
     }
@@ -280,7 +280,8 @@ void QuicStack::Impl::on_stream_data(Link& link, picoquic_cnx_t* cnx, std::uint6
     }
     if (stream.stage != RxStage::Frames || remaining == 0) return;
     RxChunk chunk;
-    chunk.slab = std::make_shared<std::vector<std::byte>>(reinterpret_cast<const std::byte*>(data), reinterpret_cast<const std::byte*>(data) + remaining);
+    chunk.slab = std::make_shared_for_overwrite<std::byte[]>(remaining);
+    std::memcpy(chunk.slab.get(), data, remaining);
     chunk.length = remaining;
     if (config.stamp_events && stream.preface.kind == wire::StreamKind::Events) chunk.taken_ns = steady_ns();
     unaccount(link, stream);
@@ -384,7 +385,7 @@ bool QuicStack::Impl::pull(Link& link, RxStream& stream, std::span<RecordFragmen
         const std::size_t amount = static_cast<std::size_t>(std::min<std::uint64_t>(stream.payload_left, chunk.length));
         const std::uint64_t taken_ns = chunk.taken_ns;
         std::shared_ptr<const void> owner = chunk.slab;
-        BufferHandle payload = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(chunk.slab->data() + chunk.offset, amount));
+        BufferHandle payload = std::make_shared<const Buffer>(std::move(owner), std::span<const std::byte>(chunk.slab.get() + chunk.offset, amount));
         drop_front(stream, amount);
         stream.payload_left -= amount;
         const bool done = stream.payload_left == 0;
@@ -621,12 +622,27 @@ void QuicStack::Impl::level_credit(Link& link) {
     }
 }
 
+std::uint64_t QuicStack::Impl::events_window() const { return std::min<std::uint64_t>(config.stream_window_bytes, config.limits.events.chunk_bytes_per_link / 2); }
+
+// A stream whose peer has used half the window its credit follows cannot wait for the next packet to wake the loop; grant_credit holds back less than that.
+bool QuicStack::Impl::credit_wanted(const Link& link) const {
+    for (const std::uint64_t id : link.credit_changed) {
+        const auto found = link.rx_streams.find(id);
+        if (found == link.rx_streams.end()) continue;
+        const RxStream& stream = *found->second;
+        if (stream.fin || stream.stage != RxStage::Frames) continue;
+        const std::uint64_t window = stream.counted ? std::max(stream.window, initial_window()) : events_window();
+        if (stream.granted <= stream.received + window / 2) return true;
+    }
+    return false;
+}
+
 // Credit follows what the upper stack took, from one budget per link; a channel's window doubles when its peer used all of it, and when the windows ask for more than the budget holds, the channels split it by the sender's weights, so the shares stay the scheduler's.
 void QuicStack::Impl::grant_credit(Link& link) {
     if (link.credit_changed.empty() || link.cnx == nullptr || !link.connection_ready) return;
     const std::uint64_t initial = initial_window();
     const std::uint64_t ceiling = std::max<std::uint64_t>(config.stream_window_bytes, initial);
-    const std::uint64_t events_window = std::min<std::uint64_t>(config.stream_window_bytes, config.limits.events.chunk_bytes_per_link / 2);
+    const std::uint64_t events = events_window();
     const std::uint64_t slots = sender_channel_slots(config.limits);
     const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
     if (link.credit_level_stale) level_credit(link);
@@ -654,7 +670,7 @@ void QuicStack::Impl::grant_credit(Link& link) {
         }
         if (stream.stage != RxStage::Frames) continue;
         if (!stream.counted) {
-            open(stream, events_window, stream.consumed + events_window);
+            open(stream, events, stream.consumed + events);
             continue;
         }
         if (stream.fin) continue; // The stream has all its bytes; no credit can help it.

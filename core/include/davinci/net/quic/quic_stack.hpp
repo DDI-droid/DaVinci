@@ -150,7 +150,7 @@ struct QuicTotals {
     std::uint64_t datagrams_received = 0;
     std::uint64_t gro_buffers = 0;
     std::uint64_t probe_packets = 0; // Packets that were not QUIC, handed to the probe hook.
-    std::uint64_t loop_cpu_ns = 0; // The network thread's own CPU time, as of the last time the loop went idle.
+    std::uint64_t loop_cpu_ns = 0; // The network thread's own CPU time, read from its clock when the totals are taken.
     std::uint64_t last_reaped_age_us = 0; // How old the last such socket was when it was closed, and what it had sent and received.
     std::uint64_t last_reaped_sent = 0;
     std::uint64_t last_reaped_received = 0;

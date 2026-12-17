@@ -317,6 +317,26 @@ TEST_CASE("a record above the piece limit streams its chunks and keeps nothing")
     CHECK(reassembler.stats().streamed == 1);
 }
 
+// A record that can never be held must not hold its pieces until the limit and then let them all go at once, which stalls the reader and the allocator the network thread shares (N1 8-peer stall).
+TEST_CASE("a record too large for the piece limit holds nothing from its first chunk") {
+    const std::uint64_t cost = 10 + Reassembler::piece_overhead();
+    ReassemblyLimits limits = reassembly_limits();
+    limits.bytes_per_channel = 2 * cost + 5;
+    Reassembler reassembler(limits);
+    Collector sink;
+    const std::uint64_t size = limits.bytes_per_channel + 10;
+    for (std::uint64_t offset = 0; offset < size; offset += 10) {
+        reassembler.accept(fragment(1, offset, std::min<std::uint64_t>(10, size - offset), size), sink);
+        CHECK(reassembler.held_bytes() == 0);
+        CHECK(reassembler.piece_capacity() == 0);
+    }
+    REQUIRE(sink.done.size() == 1);
+    CHECK(sink.done[0].streamed);
+    CHECK(sink.done[0].size == size);
+    CHECK(sink.corrupt == 0);
+    CHECK(reassembler.stats().streamed == 1);
+}
+
 TEST_CASE("pieces held by all records together are bounded by the total limit") {
     const std::uint64_t cost = 10 + Reassembler::piece_overhead();
     ReassemblyLimits limits = reassembly_limits();

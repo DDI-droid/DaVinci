@@ -35,7 +35,7 @@ enum class AbortReason : std::uint8_t { Gap, Replaced, Overrun, Reset, Closed, E
 
 struct ReassemblyStats {
     std::uint64_t completed = 0;
-    std::uint64_t streamed = 0; // Records that outgrew the piece limits and were delivered as chunks only.
+    std::uint64_t streamed = 0; // Records delivered as chunks only: too large for the piece limits from their first chunk, or outgrowing them on the way.
     std::uint64_t aborted = 0; // Reports given to the sink.
     std::uint64_t resets = 0; // Resets received, whether or not a record of theirs was open.
     std::uint64_t refused = 0; // Fragments of a channel slot beyond the table, which a granted stream limit rules out.

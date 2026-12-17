@@ -1,6 +1,7 @@
 #pragma once
 
 #include <picoquic.h>
+#include <time.h>
 
 #include <array>
 #include <atomic>
@@ -108,7 +109,7 @@ struct QuicStack::Impl {
 
     // Bytes that came off the wire, kept in the slab they were copied into until the upper stack asks for them.
     struct RxChunk {
-        std::shared_ptr<std::vector<std::byte>> slab;
+        std::shared_ptr<std::byte[]> slab; // The bytes and their reference count in one allocation.
         std::size_t offset = 0;
         std::size_t length = 0;
         std::uint64_t taken_ns = 0; // Bench only (stamp_events): when the network thread took these bytes from picoquic, on the events stream.
@@ -345,6 +346,7 @@ struct QuicStack::Impl {
     void start();
     void shutdown();
     void run();
+    void note_loop_clock();
     void step(std::int64_t max_wait_us);
     void note_busy();
     void wake();
@@ -432,6 +434,8 @@ struct QuicStack::Impl {
     void send_control(Link& link);
     std::uint64_t progress_due_us(const Link& link) const;
     void grant_credit(Link& link);
+    bool credit_wanted(const Link& link) const;
+    std::uint64_t events_window() const;
     void note_credit(Link& link, RxStream& stream);
     static std::uint64_t credit_held(const RxStream& stream);
     void unaccount(Link& link, RxStream& stream);
@@ -496,6 +500,9 @@ struct QuicStack::Impl {
     std::vector<PathSocket> path_sockets; // Sockets made for a connection's new path, closed when no path uses them.
     std::uint64_t reaped_at_us = 0;
     std::uint64_t last_publish_us = 0;
+    std::uint64_t loop_wake_us = 0; // When the loop next wakes by itself, in picoquic's clock, so the reader wakes it only for what cannot wait that long.
+    clockid_t loop_clock{}; // The loop thread's CPU clock, which totals reads from the outside.
+    std::atomic<bool> loop_clock_known{false};
     std::uint64_t woke_ns = 0; // Bench only (stamp_events): when the loop last came out of its wait.
     LoopBusy busy;
     std::string failure;

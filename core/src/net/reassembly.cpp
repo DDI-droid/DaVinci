@@ -81,7 +81,8 @@ void Reassembler::abort_record(Entry& entry, AbortReason reason, ReassemblySink&
 void Reassembler::open_record(Entry& entry, const RecordFragment& fragment) {
     entry.open = true;
     ++open_;
-    entry.streamed = false;
+    entry.streamed = fragment.record_size != 0 && fragment.record_size + kPieceOverhead > limits_.bytes_per_channel; // Too large ever to be held, so none of it is held and then let go at once.
+    if (entry.streamed) ++stats_.streamed;
     entry.traffic = fragment.traffic;
     entry.channel = fragment.channel;
     entry.id = fragment.id;

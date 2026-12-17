@@ -211,7 +211,10 @@ QuicStack::Impl::~Impl() { shutdown(); }
 void QuicStack::Impl::shutdown() {
     stopping = true;
     wake();
-    if (thread.joinable()) thread.join();
+    if (thread.joinable()) {
+        thread.join();
+        loop_clock_known.store(false); // A later thread may take the ended one's id, and with it its clock.
+    }
     port_mapper.reset();
     resolver.reset();
     if (quic != nullptr) {
@@ -236,7 +239,16 @@ void QuicStack::Impl::wake() {
 }
 
 void QuicStack::Impl::run() {
+    note_loop_clock();
     while (!stopping.load()) step(100000);
+    timespec cpu{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
+    Lock lock(mutex);
+    counters.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec); // The thread's clock ends with it.
+}
+
+void QuicStack::Impl::note_loop_clock() {
+    if (::pthread_getcpuclockid(::pthread_self(), &loop_clock) == 0) loop_clock_known.store(true, std::memory_order_release);
 }
 
 std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_t max_wait_us) {
@@ -296,19 +308,22 @@ void QuicStack::Impl::note_busy() {
 
 void QuicStack::Impl::step(std::int64_t max_wait_us) {
     if (quic == nullptr) return;
+    if (!loop_clock_known.load(std::memory_order_relaxed)) note_loop_clock();
     drive(picoquic_current_time());
     const bool more = send_pending();
     std::int64_t delay;
+    std::uint64_t now;
     {
         Lock lock(mutex);
-        delay = next_timer_delay(picoquic_current_time(), max_wait_us);
+        now = picoquic_current_time();
+        delay = more ? 0 : next_timer_delay(now, max_wait_us);
+        if (stalled.active && delay < kStalledWaitUs) delay = kStalledWaitUs;
+        loop_wake_us = now + static_cast<std::uint64_t>(delay);
         ++counters.loop_iterations;
     }
-    if (more) delay = 0;
-    if (stalled.active && delay < kStalledWaitUs) delay = kStalledWaitUs;
-    if (delay > static_cast<std::int64_t>(kPublishEveryUs) || (delay > 0 && picoquic_current_time() >= last_publish_us + kPublishEveryUs)) {
+    if (delay > static_cast<std::int64_t>(kPublishEveryUs) || (delay > 0 && now >= last_publish_us + kPublishEveryUs)) {
         publish_counters();
-        last_publish_us = picoquic_current_time();
+        last_publish_us = now;
     }
     if (config.stamp_events) note_busy();
     idle.store(true);
