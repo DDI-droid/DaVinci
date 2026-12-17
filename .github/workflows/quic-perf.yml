@@ -94,8 +94,6 @@ jobs:
         run: |
           set -o pipefail
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
-          # The shaper's own kernel work goes before the senders' threads on their two CPUs, as on a link of its own.
-          for pid in $(pgrep '^ksoftirqd/'); do sudo chrt -f -p 50 "$pid"; done
           python3 bench/quic/perf.py --set gate --case ${{ matrix.case }} --repeats 5 --binary "$PWD/build/bench/quic_bench" \
             --reference "$PWD/build/bench/rt_picoquic_select" --output perf-out --arch ${{ matrix.arch }} | tee perf-out.txt
       - uses: actions/upload-artifact@v4
