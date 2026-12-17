@@ -113,11 +113,11 @@ TEST_CASE("quic fit: overtake") {
     std::uint64_t nine_tenths_at = 0;
     const bool done = pair.wait(
         [&] {
+            if (nine_tenths_at == 0 && sink.channel_bytes[1] >= kBytes / 10 * 9) nine_tenths_at = now_ns(); // Before the send: an event sent after the end never counts.
             if (now_ns() >= next_event) {
                 if (send_one(*pair.client, Pair::kLink, event_record(1))) ++events_sent;
                 next_event += 1000000;
             }
-            if (nine_tenths_at == 0 && sink.channel_bytes[1] >= kBytes / 10 * 9) nine_tenths_at = now_ns();
             return sink.done.count(big.first_id) != 0;
         },
         kWaitMs);
