@@ -340,8 +340,8 @@ TEST_CASE("a record too large for the piece limit holds nothing from its first c
 TEST_CASE("pieces held by all records together are bounded by the total limit") {
     const std::uint64_t cost = 10 + Reassembler::piece_overhead();
     ReassemblyLimits limits = reassembly_limits();
-    limits.bytes_per_channel = cost + 5;
-    limits.bytes_total = cost + 5;
+    limits.bytes_per_channel = cost + 15; // A 20-byte record fits a channel's limit, so it is held from its first chunk and the total is what runs out.
+    limits.bytes_total = cost + 15;
     Reassembler reassembler(limits);
     Collector sink;
     reassembler.accept(fragment(1, 0, 10, 20, 1), sink);

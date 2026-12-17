@@ -44,8 +44,34 @@ inline std::uint64_t steady_ns() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+inline void cpu_relax() {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("isb" ::: "memory");
+#endif
+}
+
+// The stack's lock, which spins a little before it sleeps, as glibc's adaptive mutexes do: holders keep it for short spells, and a sleeping waiter costs the holder a wake.
+class SpinningMutex {
+public:
+    void lock() {
+        for (int tries = 0; tries < kSpins; ++tries) {
+            if (mutex_.try_lock()) return;
+            cpu_relax();
+        }
+        mutex_.lock();
+    }
+    bool try_lock() { return mutex_.try_lock(); }
+    void unlock() { mutex_.unlock(); }
+
+private:
+    static constexpr int kSpins = 100; // glibc's default spin count for adaptive mutexes.
+    std::recursive_mutex mutex_;
+};
+
 struct QuicStack::Impl {
-    using Lock = std::lock_guard<std::recursive_mutex>;
+    using Lock = std::lock_guard<SpinningMutex>;
 
     enum class Phase : std::uint8_t { Idle, Dialing, Connected, Failed };
     enum class RxStage : std::uint8_t { Preface, Frames, Control };
@@ -431,9 +457,9 @@ struct QuicStack::Impl {
     void request_violation(Link& link, const char* what);
     void reset_receive_state(Link& link);
     void track_handed_up(Link& link, const RecordFragment& fragment, std::size_t bytes);
-    void send_control(Link& link);
+    void send_control(Link& link, std::uint64_t now_us);
     std::uint64_t progress_due_us(const Link& link) const;
-    void grant_credit(Link& link);
+    void grant_credit(Link& link, std::uint64_t now);
     bool credit_wanted(const Link& link) const;
     std::uint64_t events_window() const;
     void note_credit(Link& link, RxStream& stream);
@@ -452,16 +478,18 @@ struct QuicStack::Impl {
 
     // Reads a source that has been slow with the stack's lock let go, so it does not hold up the upper stack's calls; quick sources keep the lock.
     struct UnlockedReader final : SourceReader {
-        explicit UnlockedReader(std::recursive_mutex& lock_ref) : lock(lock_ref) {}
+        explicit UnlockedReader(SpinningMutex& lock_ref) : lock(lock_ref) {}
         BufferHandle read(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) override;
-        std::recursive_mutex& lock;
+        BufferHandle read_unlocked(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes);
+        SpinningMutex& lock;
         std::unordered_set<const RecordSource*> slow;
+        std::uint64_t took_us = 0; // The last read's time, which the pick that asked for it checks.
     };
 
     QuicConfig config;
     SendPools pools;
     std::uint32_t room_cap = 0;
-    mutable std::recursive_mutex mutex;
+    mutable SpinningMutex mutex;
     UnlockedReader reader{mutex};
     std::vector<Link*> planning; // The links of one planning pass, since a source read lets the upper stack open and close links meanwhile.
     picoquic_quic_t* quic = nullptr;

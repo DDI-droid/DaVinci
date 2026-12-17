@@ -452,8 +452,8 @@ void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
     }
     if (link.needs_start) start_session(link);
     if (link.control_stream != kNoStream) {
-        send_control(link);
-        grant_credit(link);
+        send_control(link, now_us);
+        grant_credit(link, now_us);
     }
 }
 

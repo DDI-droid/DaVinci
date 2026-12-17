@@ -493,6 +493,9 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
     if (c->sender) {
         finalize_sender(c, 0);
     } else if (!c->printed) {
+        picoquic_path_quality_t quality;
+        memset(&quality, 0, sizeof(quality));
+        picoquic_get_default_path_quality(cnx, &quality);
         c->printed = 1;
         if (g_multi && c->samples_path != NULL) {
             /* one-way event delays at the receiver: phase, microseconds, send time */
@@ -507,10 +510,10 @@ static void on_close(rt_ctx_t* c, picoquic_cnx_t* cnx)
             }
         }
         printf("RECEIVER {\"lib\":\"picoquic\",\"conn\":%d,\"bulk_bytes\":%llu,\"done\":%s,\"rx_first_ns\":%llu,\"rx_last_ns\":%llu,\"rx_cpu0_ns\":%llu,"
-               "\"rx_cpu_end_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu,\"involuntary_switches\":%ld,\"settings\":%s}\n",
+               "\"rx_cpu_end_ns\":%llu,\"events\":%zu,\"local_error\":%llu,\"remote_error\":%llu,\"involuntary_switches\":%ld,\"packets_sent\":%llu,\"settings\":%s}\n",
                c->peer, (unsigned long long)c->rx_bytes, c->rx_done ? "true" : "false", (unsigned long long)c->rx_first_ns, (unsigned long long)c->rx_last_ns,
                (unsigned long long)c->rx_cpu0_ns, (unsigned long long)c->rx_cpu_end_ns, c->n, (unsigned long long)c->local_err, (unsigned long long)c->remote_err, involuntary_switches(),
-               g_settings);
+               (unsigned long long)quality.sent, g_settings);
         fflush(stdout);
     }
     c->finished = 1;

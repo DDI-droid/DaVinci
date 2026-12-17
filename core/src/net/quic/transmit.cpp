@@ -39,19 +39,22 @@ void QuicStack::Impl::plan_all(std::uint64_t now_us) {
 }
 
 BufferHandle QuicStack::Impl::UnlockedReader::read(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) {
-    if (!slow.contains(source.get())) {
-        const std::uint64_t begun = picoquic_current_time();
-        BufferHandle payload = source->read_chunk(offset, bytes);
-        if (picoquic_current_time() - begun > kUnlockAfterUs) {
-            if (slow.size() >= kSlowSourcesKept) slow.clear();
-            slow.insert(source.get());
-        }
-        return payload;
+    const std::uint64_t begun = picoquic_current_time();
+    const bool known_slow = slow.contains(source.get());
+    BufferHandle payload = known_slow ? read_unlocked(source, offset, bytes) : source->read_chunk(offset, bytes);
+    took_us = picoquic_current_time() - begun;
+    if (!known_slow && took_us > kUnlockAfterUs) {
+        if (slow.size() >= kSlowSourcesKept) slow.clear();
+        slow.insert(source.get());
     }
+    return payload;
+}
+
+BufferHandle QuicStack::Impl::UnlockedReader::read_unlocked(const RecordSourceHandle& source, std::uint64_t offset, std::size_t bytes) {
     const RecordSourceHandle held = source;
     lock.unlock();
     struct Relock {
-        std::recursive_mutex& mutex;
+        SpinningMutex& mutex;
         ~Relock() { mutex.lock(); }
     } relock{lock};
     return held->read_chunk(offset, bytes);
@@ -212,10 +215,11 @@ void QuicStack::Impl::stage_until(Link& link, std::uint64_t wanted) {
     link.stats.pending_peak_bytes = std::max(link.stats.pending_peak_bytes, link.pending_bytes);
 }
 
+// The pick's own work is short; what can be slow is the source read inside it, which the reader times.
 PickKind QuicStack::Impl::timed_pick(Link& link, const LaneRooms& rooms, SendUnit& unit) {
-    const std::uint64_t begun = picoquic_current_time();
+    reader.took_us = 0;
     const PickKind kind = link.sender->pick(rooms, link.channel_room, unit);
-    const std::uint64_t took = picoquic_current_time() - begun;
+    const std::uint64_t took = reader.took_us;
     if (took > kSlowSourceUs) {
         ++link.stats.slow_source_reads;
         link.stats.slow_source_max_us = std::max(link.stats.slow_source_max_us, took);

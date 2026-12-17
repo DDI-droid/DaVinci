@@ -409,6 +409,8 @@ def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: st
     figures["reader"] = {key: totals.get(key) for key in ("reader_cpu_ms", "reader_pass_longest_ms", "reader_pass_longest_at_ms", "reader_passes_over_5ms",
                                                           "receive_call_longest_ms", "receive_call_longest_at_ms", "receive_calls_over_5ms")}
     figures["rx_loop"] = {key: totals.get(key) for key in ("loop_iterations", "wakeups", "socket_receive_calls", "datagrams_received", "send_calls", "segments_sent")}
+    figures["receiver_packets"] = {"sent": sum(row.get("link", {}).get("packets_sent", 0) for row in receivers),
+                                   "progress_messages": sum(row.get("link", {}).get("progress_messages", 0) for row in receivers)}
     figures.update({"rx_cpu_us_per_kib": totals.get("stack_cpu_us_per_kib"), "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None,
                     "tx_settle_cpu_ms": round(sum(client.get("settle_cpu_ns", 0) for client in sent) / 1e6, 1),
                     "connect_errors": sum(client.get("connect_errors", 0) for client in sent),
@@ -466,6 +468,7 @@ def gate_raw(reference: str, certs: dict, out: pathlib.Path, case: dict, label: 
     figures.update({"rx_cpu_us_per_kib": round((max(ended) - min(started)) / 1000.0 / kib, 3) if kib and started and ended else None,
                     "tx_cpu_us_per_kib": round(tx_ns / 1000.0 / kib, 3) if kib and tx_ns else None,
                     "settings": {"receiver": rows[0].get("settings") if rows else None, "sender": results[0].get("settings") if results else None},
+                    "receiver_packets": {"sent": sum(row.get("packets_sent", 0) for row in rows)},
                     "rx_timeline": timeline.get("points"), "tx_timeline": results[0].get("timeline") if results else None})
     return figures
 

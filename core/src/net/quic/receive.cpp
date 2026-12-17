@@ -522,9 +522,9 @@ std::uint64_t QuicStack::Impl::progress_due_us(const Link& link) const {
     return link.progress_sent_us + std::min<std::uint64_t>(link.stats.rtt_us / 4, 10000);
 }
 
-void QuicStack::Impl::send_control(Link& link) {
+void QuicStack::Impl::send_control(Link& link, std::uint64_t now_us) {
     const bool resume_due = link.resume_to_send && link.peer_epoch != 0;
-    if (link.injected_control.empty() && !resume_due && (link.progress_out.empty() || picoquic_current_time() < progress_due_us(link))) return;
+    if (link.injected_control.empty() && !resume_due && (link.progress_out.empty() || now_us < progress_due_us(link))) return;
     std::vector<std::byte> out;
     out.swap(link.injected_control);
     if (resume_due) {
@@ -545,7 +545,7 @@ void QuicStack::Impl::send_control(Link& link) {
         wire::append_progress(out, std::span<const wire::ProgressEntry>(link.progress_out.data() + offset, count));
     }
     if (!link.progress_out.empty()) {
-        link.progress_sent_us = picoquic_current_time();
+        link.progress_sent_us = now_us;
         ++link.stats.progress_messages;
     }
     link.progress_out.clear();
@@ -638,7 +638,7 @@ bool QuicStack::Impl::credit_wanted(const Link& link) const {
 }
 
 // Credit follows what the upper stack took, from one budget per link; a channel's window doubles when its peer used all of it, and when the windows ask for more than the budget holds, the channels split it by the sender's weights, so the shares stay the scheduler's.
-void QuicStack::Impl::grant_credit(Link& link) {
+void QuicStack::Impl::grant_credit(Link& link, std::uint64_t now) {
     if (link.credit_changed.empty() || link.cnx == nullptr || !link.connection_ready) return;
     const std::uint64_t initial = initial_window();
     const std::uint64_t ceiling = std::max<std::uint64_t>(config.stream_window_bytes, initial);
@@ -646,7 +646,6 @@ void QuicStack::Impl::grant_credit(Link& link) {
     const std::uint64_t slots = sender_channel_slots(config.limits);
     const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
     if (link.credit_level_stale) level_credit(link);
-    const std::uint64_t now = picoquic_current_time();
     const auto open = [&](RxStream& stream, std::uint64_t window, std::uint64_t limit) {
         if (limit <= stream.granted) return false;
         if (stream.granted > stream.received + window / 2 && limit - stream.granted < window / 4) return false; // Not worth a frame yet.
