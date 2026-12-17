@@ -517,9 +517,9 @@ void QuicStack::Impl::track_handed_up(Link& link, const RecordFragment& fragment
     link.progress_out.push_back(entry);
 }
 
-// Progress goes at most once per min(RTT / 4, 10 ms), the delay picoquic asks of a peer's acknowledgements (frames.c compute_ack_delay_max).
+// Progress goes at most once per the delay picoquic asks of acknowledgements: RTT / 4, at most 10 ms, at least the announced min_ack_delay (frames.c picoquic_compute_ack_delay_max).
 std::uint64_t QuicStack::Impl::progress_due_us(const Link& link) const {
-    return link.progress_sent_us + std::min<std::uint64_t>(link.stats.rtt_us / 4, 10000);
+    return link.progress_sent_us + std::max(std::min<std::uint64_t>(link.stats.rtt_us / 4, 10000), link.progress_floor_us);
 }
 
 void QuicStack::Impl::send_control(Link& link, std::uint64_t now_us) {

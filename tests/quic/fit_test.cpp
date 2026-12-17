@@ -849,7 +849,7 @@ TEST_CASE("quic fit: with event marking turned on, only the connection that has 
     CHECK(bulk_side.sink.corrupt == 0);
 }
 
-TEST_CASE("quic fit: progress goes at most once per quarter round trip, and at most 10 ms apart") {
+TEST_CASE("quic fit: progress goes at most once per picoquic acknowledgement delay: a quarter round trip, at most 10 ms, at least 1 ms") {
     Pair pair;
     pair.connect();
     constexpr int kRecords = 2000;
@@ -861,7 +861,7 @@ TEST_CASE("quic fit: progress goes at most once per quarter round trip, and at m
         [&] {
             if (sent < kRecords && now_ns() >= next_send) {
                 if (send_one(*pair.client, Pair::kLink, data_record(1 + sent % 4, 1, 256))) ++sent;
-                next_send += 1000000;
+                next_send += 250000; // Four records a millisecond, so on a short path the 1 ms floor is what binds.
             }
             return sink.done.size() >= static_cast<std::size_t>(kRecords);
         },
@@ -870,8 +870,8 @@ TEST_CASE("quic fit: progress goes at most once per quarter round trip, and at m
     const auto receiver = pair.server->link_stats(pair.server_side->link);
     REQUIRE(receiver.has_value());
     const std::uint64_t messages = receiver->progress_messages;
-    const double paced_ms = std::min(profile().rtt_ms / 4.0, 10.0); // The path's round trip is at least the profile's delay.
-    const double paced_bound = paced_ms > 0 ? span_ms / (0.8 * paced_ms) + 2 : double(kRecords);
+    const double paced_ms = std::max(std::min(profile().rtt_ms / 4.0, 10.0), 1.0); // The path's round trip is at least the profile's delay; 1 ms is picoquic's min_ack_delay.
+    const double paced_bound = span_ms / (0.8 * paced_ms) + 2;
     std::printf("FIT progress_paced [%s] records=%d span_ms=%.0f progress_messages=%llu rtt_us=%llu paced_ms=%.2f bound=%.0f\n", profile().tag.c_str(), kRecords,
                 span_ms, static_cast<unsigned long long>(messages), static_cast<unsigned long long>(receiver->rtt_us), paced_ms, paced_bound);
     CHECK(messages >= 1);

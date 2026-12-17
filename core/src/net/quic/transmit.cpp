@@ -102,6 +102,8 @@ void QuicStack::Impl::read_settings(Link& link) {
     dv_probe_connection_t connection;
     dv_probe_connection(link.cnx, &connection);
     copy_settings(link.probe, connection);
+    const picoquic_tp_t* announced = picoquic_get_transport_parameters(link.cnx, 1);
+    link.progress_floor_us = announced != nullptr && announced->min_ack_delay != 0 ? announced->min_ack_delay : kAckDelayMinUs;
 }
 
 // Bench only: what held sending since the last plan, charged to the state the last plan saw, and the receiver's credit as it stands.

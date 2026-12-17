@@ -134,11 +134,14 @@ add("fit.streams.memory_growth", "correctness", "test", "quic fit: 65,536 record
     "resident growth with 65,536 records' streams held for a stopped reader", "<", "256 MiB",
     "New with a stream per record (D1): each held stream keeps its state and bytes, about 1.5 KiB for a 64-byte record on both sides together; 256 MiB is "
     "twice that for 65,536 streams, far under what one stream's credit per stream (256 KiB) would be.", check="CHECK(peak - start < 256 * 1024);", file=FIT)
-add("fit.progress.paced", "correctness", "test", "quic fit: progress goes at most once per quarter round trip, and at most 10 ms apart",
-    "progress messages while 2,000 records arrive one a millisecond", "<=", "span / (0.8 x min(RTT / 4, 10 ms)) + 2",
-    "User decision 2026-12-17: progress goes at most once per min(RTT / 4, 10 ms), the only rule. The path's round trip is at least the profile's delay, so the "
-    "spacing is at least min(profile RTT / 4, 10 ms); 0.8 of it and 2 messages spare the first message and the resume. Progress per read would send about one "
-    "per record, 2,000 here. On loopback the bound is one per record. New.", check="CHECK(messages <= paced_bound);", file=FIT)
+add("fit.progress.paced", "correctness", "test",
+    "quic fit: progress goes at most once per picoquic acknowledgement delay: a quarter round trip, at most 10 ms, at least 1 ms",
+    "progress messages while 2,000 records arrive four a millisecond", "<=", "span / (0.8 x max(min(RTT / 4, 10 ms), 1 ms)) + 2",
+    "User decision 2026-12-17: progress follows picoquic's own acknowledgement timing, the only rule. picoquic times acknowledgements at RTT / 4, at most 10 ms "
+    "and at least the min_ack_delay a connection announces, 1 ms by default (frames.c picoquic_compute_ack_delay_max). The path's round trip is at least the "
+    "profile's delay, so the spacing is at least that; 0.8 of it and 2 messages spare the first message and the resume. Records arrive every 0.25 ms, so on a "
+    "short path the 1 ms floor binds: progress per read, or without the floor, would send about one per record, 2,000 here. New; the floor added after quic-perf "
+    "50115141228 showed progress every 0.13 ms on the LAN.", check="CHECK(messages <= paced_bound);", file=FIT)
 add("reach.slow_hook.arrived_while_slept", "correctness", "test",
     "quic reach: a key hook that is slow holds up neither the loop nor the other links, and its answer lets the dialer in on a later attempt",
     "events delivered on the first link while the hook slept 400 ms", ">=", 10,

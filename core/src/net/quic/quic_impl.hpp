@@ -38,6 +38,7 @@ inline constexpr std::uint8_t kControlPriority = 0;
 inline constexpr std::uint8_t kEventPriority = 2;
 inline constexpr std::uint8_t kDatagramPriority = 7; // Small latest-only values go before the records' streams, after events.
 inline constexpr std::uint8_t kChannelPriority = 8; // Even, so picoquic takes the records' streams in turns.
+inline constexpr std::uint64_t kAckDelayMinUs = 1000; // picoquic's PICOQUIC_ACK_DELAY_MIN, the min_ack_delay a connection announces unless told otherwise.
 
 // The bench stamps' clock, the bench's own.
 inline std::uint64_t steady_ns() {
@@ -294,6 +295,7 @@ struct QuicStack::Impl {
         RxSlot rx_events;
         std::vector<wire::ProgressEntry> progress_out;
         std::uint64_t progress_sent_us = 0;
+        std::uint64_t progress_floor_us = kAckDelayMinUs; // The min_ack_delay this end announced, under which picoquic never times an acknowledgement.
         DatagramGuard guard;
         std::vector<std::uint64_t> credit_changed; // Streams whose consumption or credit state changed since the last credit pass.
         std::vector<std::uint64_t> credit_scratch;
