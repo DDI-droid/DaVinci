@@ -19,6 +19,9 @@ namespace {
 const QueueLimits& checked(const QueueLimits& limits) {
     const LimitProblem problem = check_limits(limits);
     DV_CHECK(problem == LimitProblem::None, "invalid network queue limits: %s", limit_problem_name(problem));
+    DV_CHECK(limits.data.chunk_bytes_per_link / 2 / limits.data.records_per_link >= kMinRecordWindow,
+             "invalid network queue limits: data.chunk_bytes_per_link / 2 gives each of data.records_per_link records under %zu bytes, a preface and one frame",
+             kMinRecordWindow);
     return limits;
 }
 

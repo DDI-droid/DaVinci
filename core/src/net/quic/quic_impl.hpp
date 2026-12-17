@@ -31,6 +31,7 @@ namespace dv::net {
 inline constexpr std::uint64_t kNoStream = std::numeric_limits<std::uint64_t>::max();
 inline constexpr std::size_t kPacketBytes = 1500;
 inline constexpr std::size_t kDatagramBudget = 1200;
+inline constexpr std::size_t kMinRecordWindow = wire::kMaxPreface + wire::kMaxFrameHeader + 1; // A record's first window carries its preface and one frame.
 inline constexpr std::uint8_t kControlPriority = 0;
 inline constexpr std::uint8_t kEventPriority = 2;
 inline constexpr std::uint8_t kDatagramPriority = 7; // Small latest-only values go before the records' streams, after events.

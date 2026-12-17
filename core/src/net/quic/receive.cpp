@@ -65,10 +65,11 @@ void QuicStack::Impl::copy_front(const RxStream& stream, std::byte* out, std::si
 
 std::uint64_t QuicStack::Impl::initial_window() const {
     if (config.first_window_bytes != 0) return config.first_window_bytes;
+    const std::uint64_t budget = config.limits.data.chunk_bytes_per_link / 2;
     const std::uint64_t slots = std::max<std::uint64_t>(sender_channel_slots(config.limits), 1);
-    const std::uint64_t share = config.limits.data.chunk_bytes_per_link / 2 / (4 * slots);
     const std::uint64_t ceiling = std::min<std::uint64_t>(std::min<std::uint64_t>(config.stream_window_bytes, kMinimumWindow), config.limits.events.chunk_bytes_per_link / 2);
-    return std::max<std::uint64_t>(std::min(share, ceiling), 2 * kPacketBytes);
+    const std::uint64_t share = std::max<std::uint64_t>(std::min(budget / (4 * slots), ceiling), 2 * kPacketBytes);
+    return std::min(share, budget / config.limits.data.records_per_link); // Every record the peer may hold can fill its first window within the budget.
 }
 
 std::uint64_t QuicStack::Impl::held_bytes(const Link& link) const {
