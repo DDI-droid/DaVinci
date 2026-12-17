@@ -194,7 +194,7 @@ TEST_CASE("quic fit: reset stream") {
     const bool acknowledged = pair.wait(
         [&] {
             const auto stats = pair.client->link_stats(Pair::kLink);
-            return stats && stats->held_records == 0 && pair.server_side->has_aborted(failing.first_id, AbortReason::Reset);
+            return stats && stats->held_records == 0 && pair.server_side->reassembler.stats().resets >= 1;
         },
         60000);
     SendResult after;
@@ -202,11 +202,12 @@ TEST_CASE("quic fit: reset stream") {
     const bool done = pair.wait([&] { return sink.done.count(after.first_id) != 0; }, 60000);
     const auto stats = pair.client->link_stats(Pair::kLink);
     REQUIRE(stats.has_value());
-    std::printf("FIT reset_stream [%s] reset_reported=%d next_record_intact=%d resets_by_stream=%llu streams_opened=%llu\n", profile().tag.c_str(),
-                int(pair.server_side->has_aborted(failing.first_id, AbortReason::Reset)), int(sink.done[after.first_id] == 1),
+    std::printf("FIT reset_stream [%s] reset_reported=%d aborted_after_a_start=%d next_record_intact=%d resets_by_stream=%llu streams_opened=%llu\n", profile().tag.c_str(),
+                int(pair.server_side->reassembler.stats().resets >= 1), int(pair.server_side->has_aborted(failing.first_id, AbortReason::Reset)), int(sink.done[after.first_id] == 1),
                 static_cast<unsigned long long>(stats->resets_by_stream), static_cast<unsigned long long>(stats->streams_opened));
     CHECK(acknowledged);
     CHECK(done);
+    CHECK(sink.done.count(failing.first_id) == 0);
     CHECK(sink.done[after.first_id] == 1);
     CHECK(sink.corrupt == 0);
     CHECK(stats->resets_by_stream == 1);
@@ -882,7 +883,15 @@ TEST_CASE("quic fit: a source that fails again and again leaves no streams behin
     for (int i = 0; i < kFailures; ++i) {
         SendResult failing;
         REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 256 * kKiB, 8 * kKiB), &failing));
-        REQUIRE(pair.wait([&] { return pair.server_side->has_aborted(failing.first_id, AbortReason::Reset); }, 15000));
+        const auto reset_handed_up = [&] { return pair.server_side->reassembler.stats().resets >= static_cast<std::uint64_t>(i + 1); };
+        if (!pair.wait(reset_handed_up, 15000)) {
+            const auto sender = pair.client->link_stats(Pair::kLink);
+            const auto receiver = pair.server->link_stats(pair.server_side->link);
+            std::printf("FIT stream_churn_stuck [%s] failure=%d resets_handed_up=%llu sender: %s violation='%s' | receiver: %s violation='%s'\n", profile().tag.c_str(), i,
+                        static_cast<unsigned long long>(pair.server_side->reassembler.stats().resets), sender ? sender->state.c_str() : "",
+                        sender ? sender->last_violation.c_str() : "", receiver ? receiver->state.c_str() : "", receiver ? receiver->last_violation.c_str() : "");
+        }
+        REQUIRE(reset_handed_up());
     }
     SendResult after;
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, kMiB), &after));

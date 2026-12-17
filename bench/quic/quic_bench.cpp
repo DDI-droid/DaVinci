@@ -174,7 +174,7 @@ QuicConfig make_config(const Args& args) {
     const std::string cc = args.get("cc", "bbr");
     config.congestion = cc == "cubic" ? CongestionControl::Cubic : cc == "c4" ? CongestionControl::C4 : CongestionControl::Bbr;
     config.bypass_priority_limit = static_cast<std::uint8_t>(args.number("bypass", 0));
-    config.events_dscp = static_cast<std::uint8_t>(args.number("events-dscp", 0));
+    config.events_dscp = static_cast<std::uint8_t>(args.number("events-dscp", config.events_dscp));
     config.data_dscp = static_cast<std::uint8_t>(args.number("data-dscp", 0));
     config.gso = args.get("gso", "on") != "off";
     config.gro = args.get("gro", "on") != "off";
@@ -452,6 +452,9 @@ int run_server(const Args& args) {
     std::uint64_t break_ns = 0;
     std::uint64_t first_after_break_ns = 0;
     std::uint64_t bytes_at_break = 0;
+    std::uint64_t bytes_at_down = 0; // Bytes the old connection handed up after the break call stop counting at its Down.
+    std::uint64_t down_ns = 0;
+    std::uint64_t first_new_ns = 0;
     const double cpu_start = cpu_seconds();
     const std::uint64_t wall_start = now_ns();
     const double run_s = args.number("run-s", 600);
@@ -469,7 +472,12 @@ int run_server(const Args& args) {
                 bytes_at_break = endpoint.bulk_bytes;
             }
         }
-        if (broken && first_after_break_ns == 0 && endpoint.bulk_bytes > bytes_at_break + 256 * 1024 && endpoint.ups >= 2) first_after_break_ns = now_ns();
+        if (broken && down_ns == 0 && endpoint.downs >= 1) {
+            down_ns = now_ns();
+            bytes_at_down = endpoint.bulk_bytes;
+        }
+        if (down_ns != 0 && first_new_ns == 0 && endpoint.bulk_bytes > bytes_at_down) first_new_ns = now_ns();
+        if (down_ns != 0 && first_after_break_ns == 0 && endpoint.bulk_bytes > bytes_at_down + 256 * 1024 && endpoint.ups >= 2) first_after_break_ns = now_ns();
         if (!endpoint.progressed) sleep_us(200);
     }
     const double cpu = cpu_seconds() - cpu_start;
@@ -498,7 +506,8 @@ int run_server(const Args& args) {
                 "\"baseline_events\":%zu,\"baseline_p50_us\":%.0f,\"baseline_p99_us\":%.0f,\"loaded_events\":%zu,\"loaded_p50_us\":%.0f,\"loaded_p99_us\":%.0f,"
                 "\"loaded_max_us\":%.0f,\"steady_events\":%zu,\"steady_p50_us\":%.0f,\"steady_p99_us\":%.0f,"
                 "\"second_events\":%zu,\"second_p50_us\":%.0f,\"second_p95_us\":%.0f,\"baseline_p95_us\":%.0f,\"second_p99_us\":%.0f,\"second_max_us\":%.0f,\"stack_cpu_us_per_kib\":%.2f,"
-                "\"records_done\":%zu,\"records_twice\":%d,\"resume_ms\":%.1f,\"bytes_at_break\":%llu,\"ups\":%d,\"downs\":%d,",
+                "\"records_done\":%zu,\"records_twice\":%d,\"resume_ms\":%.1f,\"bytes_at_break\":%llu,\"ups\":%d,\"downs\":%d,\"down_ms\":%.1f,\"first_new_byte_ms\":%.1f,"
+                "\"bytes_after_break_before_down\":%llu,",
                 bulk_cpu_per_kib, (unsigned long long)endpoint.bulk_bytes, bulk_s, bulk_s > 0 ? double(rate_bytes) * 8 / bulk_s / 1e6 : 0.0, cpu,
                 (unsigned long long)endpoint.corrupt, (unsigned long long)endpoint.aborts, endpoint.baseline_us.size(), quantile(endpoint.baseline_us, 0.5),
                 quantile(endpoint.baseline_us, 0.99), during.size(), quantile(during, 0.5), quantile(during, 0.99), quantile(during, 1.0), steady.size(),
@@ -508,7 +517,9 @@ int run_server(const Args& args) {
                     for (const auto& entry : endpoint.done) twice += entry.second > 1 ? 1 : 0;
                     return twice;
                 }(),
-                first_after_break_ns ? double(first_after_break_ns - break_ns) / 1e6 : -1.0, (unsigned long long)bytes_at_break, endpoint.ups, endpoint.downs);
+                first_after_break_ns ? double(first_after_break_ns - break_ns) / 1e6 : -1.0, (unsigned long long)bytes_at_break, endpoint.ups, endpoint.downs,
+                down_ns ? double(down_ns - break_ns) / 1e6 : -1.0, first_new_ns ? double(first_new_ns - break_ns) / 1e6 : -1.0,
+                (unsigned long long)(down_ns ? bytes_at_down - bytes_at_break : 0));
     const double first_record_s = endpoint.first_record_last_ns > endpoint.bulk_first_ns ? double(endpoint.first_record_last_ns - endpoint.bulk_first_ns) / 1e9 : 0;
     std::printf("\"first_done\":%d,\"start_events\":%zu,\"start_p50_us\":%.0f,\"start_p99_us\":%.0f,\"first_record_bytes\":%llu,\"first_record_seconds\":%.3f,"
                 "\"first_record_mbit\":%.2f,\"first_bins_10ms\":%s,\"later_bins_10ms\":%s,",

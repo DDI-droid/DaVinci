@@ -55,7 +55,7 @@ struct QuicConfig {
     std::size_t first_window_bytes = 0; // Bench only: every channel stream's first credit window; zero leaves it to the stack.
     bool packet_train_mode = true; // Bench only when false: picoquic paces packet by packet instead of in trains.
     std::string congestion_options; // Bench only: picoquic's option letters for the congestion control; empty gives BBR "R", its quick re-probing off (D3).
-    std::uint8_t events_dscp = 0; // Zero leaves the packets unmarked.
+    std::uint8_t events_dscp = 46; // Expedited Forwarding on packets that carry events (D2); zero leaves them unmarked.
     std::uint8_t data_dscp = 0;
     std::size_t socket_buffer_bytes = 32u << 20; // Each socket's receive and send buffer; less granted gives one warning.
     std::size_t stream_window_bytes = 64u << 20; // The most credit one channel's stream is given; it grows toward this with the path's bandwidth-delay product.

@@ -163,8 +163,9 @@ for path, rtt in SHAPED.items():
 
 # Performance: the bench's other rows, five repeats on ready heads, until rebuild step 6 settles the open items they carry.
 for metric, op, bound, aggregate, derivation in (
-        ("resume_ms", "<=", 600, "median", "From the forced break to a quarter MiB of bulk at 50 ms: the redial's handshake (2 RTT), the Resume round trip and BBR's "
-         "first rounds, about 300 ms; 600 ms is the ceiling. Unchanged in value."),):
+        ("resume_ms", "<=", 600, "median", "From the forced break to a quarter MiB of the new connection's bulk at 50 ms: the redial's handshake (2 RTT), the Resume "
+         "round trip and BBR's first rounds, about 300 ms; 600 ms is the ceiling. Unchanged in value; bytes the old connection handed up after the break call "
+         "no longer count, which made the time bimodal."),):
     add(f"perf.resume.{metric}", "performance", "perf", "resume", metric, op, bound, derivation, aggregate=aggregate,
         was="at most 600 ms in one run on every push; now the median of 5 on ready heads")
 add("perf.unreachable.error_after_ms", "performance", "perf", "unreachable", "error_after_ms", "<=", 4500,

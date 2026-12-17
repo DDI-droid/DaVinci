@@ -490,7 +490,8 @@ def extra_metrics(entry: dict | None) -> dict:
         link = client.get("link", {})
         return {"connections": link.get("connections"), "downs": client.get("downs"), "network_changes": link.get("network_changes"),
                 "moved_ms": client["moved_ms"] if client.get("moved_ms", -1) >= 0 else 1e9, "local_new": float(link.get("local_path", "").startswith(IP_CLIENT_SECOND + ":")),
-                "server_new": float(server.get("link", {}).get("peer_path", "").startswith(IP_CLIENT_SECOND + ":")), "bulk_done": float(bool(client.get("bulk_done"))),
+                # The server's own path history: once the client's process ends, the closed port's ICMP moves the server back to the old address.
+                "server_new": float("> " + IP_CLIENT_SECOND + ":" in server.get("link", {}).get("path_history", "")), "bulk_done": float(bool(client.get("bulk_done"))),
                 "corrupt": server.get("corrupt")}
     if name.startswith("hub"):
         servers = entry.get("servers") or []
