@@ -170,7 +170,7 @@ jobs:
           xcrun vtool -show-build build-sim/tests/quic/dv_quic_tests
       - name: The socket buffers the stack asks for, and the loopback addresses the migration test moves between
         run: |
-          sudo sysctl -w kern.ipc.maxsockbuf=67108864 || sudo sysctl -w kern.ipc.maxsockbuf=$(( $(sysctl -n kern.ipc.nmbclusters) * 2048 ))
+          bash .github/apple/socket_buffers.sh
           sudo ifconfig lo0 alias 127.0.0.2 up
           sudo ifconfig lo0 alias 127.0.0.3 up
       - name: Tests on macOS, on loopback
