@@ -750,6 +750,15 @@ TEST_CASE("quic reach: two nodes dial each other over the same stack and every c
     for (const Flow& flow : flows) CHECK(flow.to->ports.at(flow.arrives_on)->sink.corrupt == 0);
 }
 
+// A notice at start would send a link the agent has just moved back to the system's source address (the move test in the iOS simulator, quic 50294876119).
+TEST_CASE("quic reach: a stack that starts on a quiet network counts no network change: the system's first word is the network as it is") {
+    QuicStack stack(make_config(make_identity("starter")));
+    REQUIRE(stack.error().empty());
+    const std::uint64_t started = now_ns();
+    wait_until([&] { return now_ns() - started > 1000000000ull; }, 2000);
+    CHECK(stack.totals().network_notices == 0);
+}
+
 // Linux's netlink or Apple's path monitor, whichever the platform layer watches: CI changes the machine's network once the test has written the file the variable names, as nothing short of root can.
 TEST_CASE("quic reach: the system's own notice that the network changed reaches the loop") {
     const char* ready_file = std::getenv("DV_QUIC_NETWORK_CHANGE_READY");
