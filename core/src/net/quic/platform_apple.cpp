@@ -39,13 +39,17 @@ std::unique_ptr<Poller> Poller::open(bool watch_network, bool) {
     EV_SET(&users[1], kNetworkEvent, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, nullptr);
     if (::kevent(poller->fd_, users, 2, nullptr, 0, nullptr) != 0) return nullptr;
     if (watch_network) {
-        // Apple's own notice that the paths the system offers changed. Its first update is the path as it is; acting on it finds nothing to move.
+        // Apple's own notice that the paths the system offers changed.
         const int kq = poller->fd_;
         dispatch_queue_t queue = dispatch_queue_create("dv-net-watch", DISPATCH_QUEUE_SERIAL);
         nw_path_monitor_t monitor = nw_path_monitor_create();
         nw_path_monitor_set_queue(monitor, queue);
-        nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
-            (void)path;
+        __block bool first = true;
+        nw_path_monitor_set_update_handler(monitor, ^(nw_path_t) {
+            if (first) { // The first update is the path as it is when the monitor starts, not a change.
+                first = false;
+                return;
+            }
             trigger(kq, kNetworkEvent);
         });
         nw_path_monitor_start(monitor);
