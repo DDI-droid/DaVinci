@@ -26,6 +26,7 @@
 #include "platform.hpp"
 #include "port_mapping.hpp"
 #include "resolver.hpp"
+#include "stream_queue.hpp"
 #include "tls.hpp"
 
 namespace dv::net {
@@ -97,7 +98,7 @@ struct QuicStack::Impl {
         bool event = false;
         std::uint32_t slot = 0;
         RecordId record = 0; // The record a channel's stream carries.
-        std::deque<TxUnit> units;
+        quic::StreamQueue<TxUnit> units;
         std::uint64_t pending = 0;
         std::uint64_t provided = 0; // Bytes handed to the transport.
         std::uint8_t preface_size = 0;
@@ -151,7 +152,7 @@ struct QuicStack::Impl {
         wire::Preface preface;
         std::vector<std::byte> carry; // The preface so far, then a frame header cut by the end of the bytes.
         wire::ControlReader control;
-        std::deque<RxChunk> queue;
+        quic::StreamQueue<RxChunk> queue;
         std::uint64_t queued = 0;
         bool in_payload = false;
         bool headed = false; // A record's stream has given its one header; every later byte is the record's.
