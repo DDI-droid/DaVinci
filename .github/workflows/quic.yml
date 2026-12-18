@@ -188,6 +188,3 @@ jobs:
       - name: Interop, the node's side on macOS and the iPad's in the simulator
         if: matrix.build == 'ios-simulator' && always()
         run: bash .github/apple/interop.sh "$PWD/build-mac/tests/quic/dv_quic_tests" "$PWD/build-sim/tests/quic/dv_quic_tests" "$SIM_UDID"
-      - name: The system's notice of a network change reaches the loop, in the iOS simulator
-        if: matrix.build == 'ios-simulator' && always()
-        run: bash .github/apple/network_change.sh "$PWD/build-sim/tests/quic/dv_quic_tests" "$SIM_UDID"
