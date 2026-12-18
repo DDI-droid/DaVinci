@@ -31,6 +31,9 @@ PORT = 4466
 # Plain picoquic with our stack's picoquic settings (loop.cpp start() and quic_bench's windows), so every comparison is like with like.
 PICOQUIC_AS_OURS = ["--cc", "bbr-R", "--train", "1", "--max-ack-delay-us", "1000", "--pmtud", "required", "--socket-buffer", str(32 * 1024 * 1024),
                     "--win-stream", str(64 * 1024 * 1024), "--win-conn", str(128 * 1024 * 1024)]
+if MAC:  # macOS refuses a socket buffer over kern.ipc.maxsockbuf where Linux grants less; our stack then takes the largest it accepts, so plain picoquic asks for that.
+    MAC_SOCKET_BUFFER = min(32 * 1024 * 1024, int(subprocess.run(["sysctl", "-n", "kern.ipc.maxsockbuf"], capture_output=True, text=True).stdout.strip() or 0))
+    PICOQUIC_AS_OURS[PICOQUIC_AS_OURS.index("--socket-buffer") + 1] = str(MAC_SOCKET_BUFFER)
 UNSHAPED_QUEUE = 250000
 SHAPED_QUEUE = 1000
 # netem only delays and its loss rule drops; a shaped path's rate is a token bucket that splits GSO trains and holds 1000 full-size frames in bytes (240 ms at 50 Mbit/s).
