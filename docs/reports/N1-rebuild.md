@@ -1,7 +1,12 @@
 # N1 rebuild: the node's QUIC stack, finished against the rebuild brief
 
 - PR #30, branch `pi/N1`. Not merged.
-- The code is the rebuild's `e48b465`, the fixes for the independent review of `79f5698` ("Review fixes", ending at `60b3c2e`), your decisions of 2026-12-17 (`0b3f466`), two profile rounds (`987a609`, `31800cb`, `1dc4493`) and the progress floor, committed with this report ("Paced progress gets picoquic's floor").
+- The code is:
+  - the rebuild's `e48b465`;
+  - the fixes for the independent review of `79f5698` ("Review fixes", ending at `60b3c2e`);
+  - your decisions of 2026-12-17 (`0b3f466`) and two profile rounds (`987a609`, `31800cb`, `1dc4493`);
+  - the progress floor (`9c744a6`) and its proof (`7227c18`);
+  - D4 per CPU model, your decisions of 2026-12-18 (`5b958cc`, and the commit with this report, which records the ratios).
 - The branch sits on `main` `232c694`. Rebase onto the latest `main` before merging.
 - Built from `564c313` in the brief's order:
   1. paced progress;
@@ -10,7 +15,7 @@
   4. the known bugs;
   5. D4;
   6. the perf gate.
-- The design changes, each with its source, are in the PR description under "Design changes in the N1 rebuild" (R1 to R35; R19 to R25 are the review fixes, R26 to R35 your decisions of 2026-12-17 and what followed from them). This report has:
+- The design changes, each with its source, are in the PR description under "Design changes in the N1 rebuild" (R1 to R36; R19 to R25 are the review fixes, R26 to R35 your decisions of 2026-12-17 and what followed from them, R36 D4 per CPU model). This report has:
   - the file-by-file changes;
   - the numbers;
   - the budget list;
@@ -21,13 +26,18 @@
 - **The review's F1 to F6 are fixed.** F1, F2, F4, F5 and F6 each have a test committed before the fix ("Review fixes"). F3 was fixed with your D2 decision (item 1 below).
 - **Your seven decisions of 2026-12-17 are in** ("Your decisions of 2026-12-17").
 - **The 8-peer stall was in our receiving code, and it is fixed** (item 4): the reassembler let 16 MiB of pieces go at once in the reader. The 8-peer p99 now overlaps plain picoquic's on both machines.
-- **On `1dc4493`:** ci 50115133496 and quic 50115133625 are green. In quic-perf 50115141228 every delay and goodput check of the perf gate passes, in all five cases on both machines.
-- **D4 fails, on both ends, in every case.** The receiving network thread is 1.10 to 1.30 times plain picoquic's receiver, and the senders are 1.19 to 1.83 times; the shaped rows are 1.09 to 1.32. Nothing was loosened. What D4 should be is your decision ("Needs your decision").
-- **Paced progress gets picoquic's 1 ms floor**, committed with this report: a bug against the approved rule, found from the packet counts. Its CI runs are listed under "CI run ids" when they finish.
+- **Every delay and goodput check of the perf gate passes**, in all five cases on both machines: quic-perf 50115141228 (`1dc4493`) and 50121328521 (`9c744a6`, the same stack code as the final head), which also passed the extras and the timed proofs.
+- **Paced progress gets picoquic's 1 ms floor** (`9c744a6`): a bug against the approved rule, found from the packet counts. Its proof now fails without the floor (2,000 messages against a bound of 627) and passes with it (478 to 483, `7227c18`).
+- **D4 is per CPU model** (your decisions of 2026-12-18, "D4").
+  - A model × check is judged only where at least two recording runs on one head agree within 10%. It fails above +10% over their median.
+  - Recorded from three runs on `5b958cc`: 16 of 51 pairs are judged, and 35 print only. Of those, 31 ran on their model in one recording run, and 4 Neoverse-N2 pairs have runs that disagree by 10.1% to 14.3%.
+  - Under the old bound of 1.0, every ratio failed (1.005 to 1.83). The ratio depends on the CPU model as much as on the code.
+- **On `5b958cc`:** ci 50227643144 and quic 50227642959 are green, and so are the three recording runs (quic-perf 50227670089, 50229659948 and 50231978194). The runs on the commit with this report are in the PR description.
 - **Memory at 65,536 streams:** 81 to 83 MiB of growth, about 1.3 KB per stream across both ends.
 - **Every ledger row is coded** except the "later" ones. Every coded row has a test, apart from three, said plainly in the ledger:
   - row 22 (the cap is gone, so nothing is left to test);
   - rows 33 and 34 (ECN and the send quantum are picoquic's defaults; no code sets them).
+- **Nothing needs your decision.**
 
 ## Review fixes (N1-review.md, after `79f5698`)
 
@@ -136,13 +146,13 @@ All seven went in `0b3f466`. Items 4 and 6 took measurement rounds after it (`98
 
 **5. The gate: 7 rounds a side, with a tolerance.**
 - `budgets.GATE_ROUNDS = 7`. With 7 rounds a side, two equal stacks fail one check 1 time in 3,432, against 1 in 252 with 5.
-- Ours may trail plain picoquic by 0.1 ms on the event p50 added and the steady p99, and by 1% on goodput. A check fails only when ours's whole range lies past plain picoquic's range moved by that much (`judge_against`, `budgets.py:417`).
+- Ours may trail plain picoquic by 0.1 ms on the event p50 added and the steady p99, and by 1% on goodput. A check fails only when ours's whole range lies past plain picoquic's range moved by that much (`judge_against`, `budgets.py:430`).
 - The reason is recorded in `budgets.py` (`GATE_TOLERANCE_REASON`): "our layer does real work per record that the plain test program skips; a gap this size cannot be felt (user, 2026-12-17)".
 - On `1dc4493` one check uses the tolerance: x64 50 Mbit/s event p50, 0.904 [0.859–0.991] against 0.648 [0.598–0.821] ms.
 
 **6. D4 covers both ends.**
-- `perf.gate.<case>.rx_cpu_ratio` and `tx_cpu_ratio` are now performance checks, at most 1.0, in every gate case, the LAN line-rate cases included.
-- Each is the ratio of the medians of the 7 rounds (`cpu_verdict`, `perf.py:29`), as the shaped D4 rows are:
+- `perf.gate.<case>.rx_cpu_ratio` and `tx_cpu_ratio` are now performance checks in every gate case, the LAN line-rate cases included. They were at most 1.0 until your decisions of 2026-12-18 made D4 per CPU model ("D4").
+- Each is the ratio of the medians of the 7 rounds (`cpu_verdict`, `perf.py:30`), as the shaped D4 rows are:
   - rx: our receiving network thread's CPU per KiB against plain picoquic's receiver process;
   - tx: our senders' network threads against plain picoquic's sender processes.
 - Profile: a new `gate-profile` job samples the receiver's CPUs and the senders' CPUs with `perf` mid-bulk on the LAN, 8-peer LAN and 50 Mbit/s cases, one round of each stack. It is a profile, never a verdict. It also splits out interrupt work (`handle_softirqs`): the runners have no IRQ time accounting, so packet interrupts land on whichever thread is running.
@@ -153,21 +163,36 @@ All seven went in `0b3f466`. Items 4 and 6 took measurement rounds after it (`98
   - a received chunk is now one allocation (`make_shared_for_overwrite`), `31800cb`;
   - futex waits on the stack's lock at 8 peers, 5.5% of the receiver: the lock now spins briefly before it sleeps, as glibc's adaptive mutexes do (`SpinningMutex`, `quic_impl.hpp:57`), `1dc4493`. Futex is 1.7 to 1.8% on x64 after;
   - two clock reads around every source read on the sender, 3.6 to 6.2% against plain picoquic's 1.6 to 2.0%: now one pair per read, `1dc4493`;
-  - progress sent about every 0.13 ms on the LAN, the missing 1 ms floor: fixed with this report (ledger row 28).
+  - progress sent about every 0.13 ms on the LAN, the missing 1 ms floor: fixed in `9c744a6` (ledger row 28).
 - What the profiles show is left:
   - receiver: our copy of each chunk out of picoquic (3.5 to 8%; plain picoquic's test program discards the bytes), and interrupt work on the LAN at 2 to 9% against plain picoquic's 1 to 3%;
   - sender: staging each send unit (10 to 18%), and interrupt work on the LAN at 24 to 38% against plain picoquic's 21 to 34%, about the same share on both stacks.
-- The ratios are in "D4" below. They stay red, and what D4 should be is your decision.
+- The ratios, and how they are judged now, are in "D4" below.
 
-**7. The budget list is approved as you listed it.** `budgets.py` renders it under "Approved by the user as listed (2026-12-17)". The rows added since are the five for items 2, 5 and 6, each from your decisions of the same day. One bound was tightened since, never loosened: `fit.progress.paced` now carries picoquic's 1 ms floor.
+**7. The budget list is approved as you listed it.** `budgets.py` renders it under "Approved by the user as listed (2026-12-17)". The rows added since are the five for items 2, 5 and 6, each from your decisions of the same day. Since then:
+- one bound was tightened, never loosened: `fit.progress.paced` now carries picoquic's 1 ms floor;
+- D4's two rows changed by your decisions of 2026-12-18: per CPU model, judged only where the record agrees.
 
 ## Needs your decision
 
-1. **D4.** It fails on both ends in every case, on both machines, after the fixes above: the receiver at 1.10 to 1.30 times plain picoquic, the senders at 1.19 to 1.83 times, and the shaped rows at 1.09 to 1.32 (quic-perf 50115141228, on `1dc4493`, before the progress floor). Nothing was loosened, and the checks stay red until you decide what D4 should be.
+Nothing.
 
 ## CI run ids
 
-On the progress floor (this report's commit): listed in the PR when they finish.
+On the commit with this report (the recorded ratios and the agreement rule): ci, quic and a full quic-perf, listed in the PR description.
+
+On `5b958cc` (D4 per CPU model):
+- ci 50227643144 and quic 50227642959, green;
+- quic-perf 50227670089, 50229659948 and 50231978194 (gate and shaped), green: the recording runs. D4 printed only, as nothing was recorded yet.
+
+On `7227c18` (the progress proof reads like a busy reader):
+- quic 50124047561, green: 478 to 483 progress messages;
+- ci 50124047618, green after its `compositor` job was rerun: the first attempt failed downloading libdrm from dri.freedesktop.org, before any of our code ran;
+- red without the floor: quic 50124040273, on a throwaway branch (since deleted) with the floor taken out: 2,000 messages against a bound of 627 in all four plain-profile jobs.
+
+On `9c744a6` (the progress floor):
+- ci 50121307204 and quic 50121307159, green. The proof's first version could not fail yet: 1,999 messages against 2,666;
+- quic-perf 50121328521 (full): every delay and goodput check, the extras and the timed proofs pass. D4 failed against the old bound of 1.0, replaced the next day.
 
 On `1dc4493`:
 - ci 50115133496 and quic 50115133625, green;
@@ -356,39 +381,162 @@ Diff `564c313..e48b465`: 34 files.
 - `bench/quic/reference/rt_picoquic.c`, `bench/quic/run.py`: each receiver's packets sent (plain picoquic's from its path counters), with ours' progress messages.
 - `tests/net_reassembly_test.cpp`: the total-limit test's records now fit a channel's limit, so it still tests the total.
 
-**The progress floor (with this report)**
+**The progress floor (`9c744a6`) and its proof (`7227c18`)**
 - `core/src/net/quic/quic_impl.hpp`: `kAckDelayMinUs` (picoquic's `PICOQUIC_ACK_DELAY_MIN`) and `Link::progress_floor_us`.
 - `core/src/net/quic/transmit.cpp`: `read_settings` takes the min_ack_delay this end announced (`picoquic_get_transport_parameters`).
 - `core/src/net/quic/receive.cpp`: `progress_due_us` is at least that floor.
 - `tests/quic/fit_test.cpp`, `tests/quic/profiles.py`, `bench/quic/budgets.py`: the paced-progress proof sends four records a millisecond and its bound carries the floor; the proof is renamed.
+  - `7227c18`: the proof reads every 0.1 ms in a loop of its own, like a busy reader, so it fails without the floor.
+
+**D4 per CPU model (`5b958cc` and the commit with this report)**
+- `bench/quic/budgets.py`: `CPU_MARGIN` (10%), `CPU_BASELINES`, `CPU_BOUND` and `D4_RULE`; the D4 rows judge against the recorded ratio (`aggregate="baseline"`); the old at-most-1.0 rows are gone.
+- `bench/quic/perf.py`: each job prints its CPU model, and its JSON carries the model, the head and the run id. `cpu_verdict` judges against the same model's recorded ratio, or prints the reason it is not judged. `cpu_table` prints every D4 ratio beside its recorded one.
+- `bench/quic/cpu_baselines.py` (new): `model_key` (case and whitespace), `recorded` (the ratio, or the reason none), `judged` (at least two runs within 10%: their median), and `record`, which writes the file from the perf JSON of runs on one head.
+- `bench/quic/cpu_baselines.json` (new): the recorded ratios, from quic-perf 50227670089, 50229659948 and 50231978194 on `5b958cc`.
 
 ## D4: network-thread CPU against plain picoquic
 
-D4 covers both ends (your decision of 2026-12-17), and plain picoquic runs with our picoquic settings (item 2). Every check is at most 1.0 and is the ratio of the medians:
-- `perf.gate.<case>.rx_cpu_ratio`: our receiving network thread's CPU per KiB against plain picoquic's receiver process, 7 rounds;
-- `perf.gate.<case>.tx_cpu_ratio`: our senders' network threads against plain picoquic's sender processes, 7 rounds;
-- `perf.<shaped row>.cpu_ratio`: our sending network thread against plain picoquic's sender, 256 MiB over the shaped 50 Mbit/s path, 5 rounds.
+**The rule (your decisions of 2026-12-18): no regression per CPU model, judged only where the record agrees.**
+- Every ratio is computed as before. It is our network thread's CPU per KiB over plain picoquic's, both running with our picoquic settings on the same job, as the ratio of the medians:
+  - `perf.gate.<case>.rx_cpu_ratio`: the receiver, 7 rounds;
+  - `perf.gate.<case>.tx_cpu_ratio`: the senders, 7 rounds;
+  - `perf.<shaped row>.cpu_ratio`: the sender, 5 rounds. The shaped rows measure only the sending side, as before.
+- Each job prints its CPU model: lscpu "Model name", the x64 name, or `Neoverse-N2` / `Neoverse-V3` on arm64.
+  - Names are compared case-insensitively with whitespace collapsed (`model_key`). The runners report some Intel models in capitals ("INTEL(R) XEON(R) PLATINUM 8573C") and others not, so each spelling of a model is the same model.
+- A CPU model × check is judged only when at least two recording runs on one head agree within 10%, (max − min) / min. Its recorded ratio is their median, and a ratio more than 10% above it fails the job.
+- Every other pair is printed and never fails, with its reason: "new CPU model", "one recording run", or "recording runs disagree by N%".
+- Every run prints a table with each ratio, its recorded ratio, the change and the result.
+- The margin stays 10% and the rounds stay 7. The delay and goodput checks are unchanged, and the absolute µs/KiB figures are still printed.
+- Code: `CPU_MARGIN`, `CPU_BASELINES`, `D4_RULE` and the D4 rows in `budgets.py`; `cpu_verdict` and `cpu_table` in `perf.py`; `model_key`, `recorded`, `judged` and `record` in `cpu_baselines.py`.
+- Recording uses `cpu_baselines.py --record <perf JSON of the gate and shaped jobs>`. It takes runs on one head only and writes every pair: its ratio in each run, its recorded ratio if judged, and the reason.
 
-**quic-perf 50115141228 (`1dc4493`).** Every one fails. In brackets, the same check on `31800cb` (quic-perf 50108818996).
+**Why a fixed bound did not fit: plain picoquic's own cost depends on the CPU model.**
+- The LAN senders' ratio was 1.21 on an EPYC 7763 (quic-perf 50115141228, `1dc4493`) and 1.69 on a Xeon 6975P-C (50121328521, `9c744a6`). The only change between the two is the progress floor, which takes work off our senders, not on.
+- The recording runs show the same split on one head: 1.65 and 1.66 on the Xeon 6975P-C, 1.40 on an EPYC 9V45.
+- Most of the difference is the reference getting cheaper. Plain picoquic's senders fell from 6.73 to 3.78 µs/KiB (−44%), ours from 8.11 to 6.40 (−21%). On the receiving side the two moved together: 1.10 and 1.07.
 
-| Case | x64 rx | x64 tx | arm64 rx | arm64 tx |
+**D4 on `9c744a6`** (quic-perf 50121328521, the progress floor; the same stack code as the final head). Ratio of the medians, with the job's CPU model:
+
+| Case | x64 rx | x64 tx | x64 CPU | arm64 rx | arm64 tx | arm64 CPU |
+|---|---|---|---|---|---|---|
+| Wi-Fi | 1.343 | 1.371 | Xeon 6975P-C | 1.093 | 1.340 | Neoverse-N2 |
+| LAN, 1 peer | 1.070 | 1.692 | Xeon 6975P-C | 1.197 | 1.666 | Neoverse-N2 |
+| LAN, 8 peers | 1.110 | 1.591 | EPYC 9V74 | 1.228 | 1.574 | Neoverse-V3 |
+| 50 Mbit/s × 50 ms | 1.263 | 1.181 | EPYC 7763 | 1.137 | 1.243 | Neoverse-V3 |
+| 200 Mbit/s × 150 ms | 1.085 | 1.236 | Xeon 6975P-C | 1.121 | 1.240 | Neoverse-V3 |
+
+| Shaped row (tx) | x64 | x64 CPU | arm64 | arm64 CPU |
 |---|---|---|---|---|
-| Wi-Fi | 1.245 (1.107) | 1.335 (1.179) | 1.152 (1.249) | 1.428 (1.375) |
-| LAN, 1 peer | 1.098 (1.015) | 1.206 (1.438) | 1.156 (1.152) | 1.587 (1.567) |
-| LAN, 8 peers | 1.101 (1.184) | 1.312 (1.787) | 1.302 (1.281) | 1.828 (1.699) |
-| 50 Mbit/s × 50 ms | 1.264 (1.091) | 1.185 (1.204) | 1.104 (1.146) | 1.312 (1.320) |
-| 200 Mbit/s × 150 ms | 1.116 (1.053) | 1.294 (1.247) | 1.144 (1.094) | 1.391 (1.289) |
+| 50 Mbit/s, 10 ms | 1.192 | Xeon 6975P-C | 1.267 | Neoverse-N2 |
+| 50 Mbit/s, 50 ms | 1.142 | Xeon 6975P-C | 1.195 | Neoverse-N2 |
+| 50 Mbit/s, 150 ms | 1.150 | EPYC 9V74 | 1.258 | Neoverse-N2 |
 
-| Shaped row | x64 | arm64 |
-|---|---|---|
-| 50 Mbit/s, 10 ms | 1.156 | 1.285 |
-| 50 Mbit/s, 50 ms | 1.094 | 1.231 |
-| 50 Mbit/s, 150 ms | 1.271 | 1.319 |
+**Same-model noise.** The same stack code ran in four runs: quic-perf 50121328521 on `9c744a6` and the three recording runs on `5b958cc`. 30 model × check pairs ran on one CPU model in two or more of them:
+- x64 models: within 4.0% (12 pairs);
+- Neoverse-V3: within 5.7% (5 pairs);
+- Neoverse-N2: 2.4% to 14.5% (13 pairs). Four are past 10%, all on N2: LAN 1-peer senders 14.5%, 50 Mbit/s receiver 14.3%, Wi-Fi receiver 13.0%, 50 Mbit/s senders 10.5%. N2's rounds also scatter inside one run: the LAN senders' 7 rounds went from 1.38 to 1.77 in one job.
 
-- From run to run a case moves by up to 0.17 with no change to the code it runs: the runners differ, and both stacks' absolute CPU per KiB moved by up to 60% between these two runs.
-- Before item 2 the shaped rows were 0.52 to 0.74. Plain picoquic then ran with its own defaults; with our settings (trains, 1 ms acknowledgements, PMTUD) its sender costs less per KiB.
+| CPU model | Check | Ratio in each run (run) | Spread |
+|---|---|---|---|
+| AMD EPYC 9V74 80-Core Processor | gate.far200.rx | 1.036 (50227670089), 1.029 (50229659948) | 0.7% |
+| Neoverse-N2 | gate.far200.rx | 1.270 (50227670089), 1.170 (50229659948), 1.227 (50231978194) | 8.5% |
+| AMD EPYC 9V74 80-Core Processor | gate.far200.tx | 1.209 (50227670089), 1.216 (50229659948) | 0.6% |
+| Neoverse-N2 | gate.far200.tx | 1.345 (50227670089), 1.276 (50229659948), 1.324 (50231978194) | 5.4% |
+| Intel(R) Xeon(R) 6975P-C | gate.lan1g.rx | 1.070 (50121328521), 1.075 (50227670089), 1.057 (50229659948) | 1.7% |
+| Neoverse-N2 | gate.lan1g.rx | 1.197 (50121328521), 1.253 (50227670089), 1.222 (50229659948), 1.172 (50231978194) | 7.0% |
+| Intel(R) Xeon(R) 6975P-C | gate.lan1g.tx | 1.692 (50121328521), 1.655 (50227670089), 1.660 (50229659948) | 2.2% |
+| Neoverse-N2 | gate.lan1g.tx | 1.666 (50121328521), 1.455 (50227670089), 1.643 (50229659948), 1.513 (50231978194) | **14.5%** |
+| AMD EPYC 9V74 80-Core Processor | gate.lan1g_8peers.rx | 1.110 (50121328521), 1.096 (50227670089) | 1.3% |
+| Neoverse-N2 | gate.lan1g_8peers.rx | 1.322 (50227670089), 1.291 (50231978194) | 2.4% |
+| Neoverse-V3 | gate.lan1g_8peers.rx | 1.228 (50121328521), 1.219 (50229659948) | 0.7% |
+| AMD EPYC 9V74 80-Core Processor | gate.lan1g_8peers.tx | 1.591 (50121328521), 1.564 (50227670089) | 1.8% |
+| Neoverse-N2 | gate.lan1g_8peers.tx | 1.554 (50227670089), 1.624 (50231978194) | 4.5% |
+| Neoverse-V3 | gate.lan1g_8peers.tx | 1.574 (50121328521), 1.590 (50229659948) | 1.0% |
+| AMD EPYC 7763 64-Core Processor | gate.net50.rx | 1.263 (50121328521), 1.271 (50227670089) | 0.6% |
+| Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz | gate.net50.rx | 1.099 (50229659948), 1.133 (50231978194) | 3.1% |
+| Neoverse-N2 | gate.net50.rx | 1.056 (50229659948), 1.207 (50231978194) | **14.3%** |
+| Neoverse-V3 | gate.net50.rx | 1.137 (50121328521), 1.135 (50227670089) | 0.1% |
+| AMD EPYC 7763 64-Core Processor | gate.net50.tx | 1.181 (50121328521), 1.172 (50227670089) | 0.8% |
+| Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz | gate.net50.tx | 1.086 (50229659948), 1.126 (50231978194) | 3.7% |
+| Neoverse-N2 | gate.net50.tx | 1.242 (50229659948), 1.372 (50231978194) | **10.5%** |
+| Neoverse-V3 | gate.net50.tx | 1.243 (50121328521), 1.313 (50227670089) | 5.7% |
+| Neoverse-N2 | gate.wifi.rx | 1.093 (50121328521), 1.121 (50227670089), 1.235 (50229659948), 1.194 (50231978194) | **13.0%** |
+| Neoverse-N2 | gate.wifi.tx | 1.340 (50121328521), 1.337 (50227670089), 1.313 (50229659948), 1.377 (50231978194) | 4.8% |
+| Intel(R) Xeon(R) 6975P-C | shaped50_rtt10.tx | 1.192 (50121328521), 1.240 (50231978194) | 4.0% |
+| Neoverse-N2 | shaped50_rtt10.tx | 1.267 (50121328521), 1.218 (50229659948), 1.223 (50231978194) | 4.1% |
+| Neoverse-N2 | shaped50_rtt150.tx | 1.258 (50121328521), 1.312 (50227670089), 1.267 (50229659948), 1.331 (50231978194) | 5.9% |
+| AMD EPYC 9V74 80-Core Processor | shaped50_rtt50.tx | 1.098 (50227670089), 1.106 (50229659948) | 0.8% |
+| Neoverse-N2 | shaped50_rtt50.tx | 1.195 (50121328521), 1.260 (50229659948) | 5.4% |
+| Neoverse-V3 | shaped50_rtt50.tx | 1.204 (50227670089), 1.196 (50231978194) | 0.7% |
 
-**The profile** (`gate-profile`, the same run): the interrupt split, and each stack's own time with interrupt work taken out (`own`), against plain picoquic.
+**The recorded ratios** (`bench/quic/cpu_baselines.json`). Recorded from quic-perf 50227670089, 50229659948 and 50231978194, all on `5b958cc` (the stack code is final there; 50121328521 is on another head, so it is not in the record). The file names the runs and the head. 51 model × check pairs on 8 CPU models:
+- **16 are judged**: two or three recording runs agree within 10%;
+- **35 print only**: 31 ran on their model in one recording run, and 4, all on Neoverse-N2, have recording runs that disagree by more than 10%.
+- A CPU model none of the three runs drew prints "new CPU model".
+- The record uses only the three runs on `5b958cc`, so a spread here can differ from the noise table above, which adds 50121328521.
+
+Judged:
+
+| CPU model | Check | Ratio in each run (run) | Recorded (median) | Runs agree within |
+|---|---|---|---|---|
+| AMD EPYC 9V74 80-Core Processor | far200.rx | 1.0362 (50227670089), 1.0292 (50229659948) | 1.0327 | 0.7% |
+| Neoverse-N2 | far200.rx | 1.2696 (50227670089), 1.1701 (50229659948), 1.2266 (50231978194) | 1.2266 | 8.5% |
+| AMD EPYC 9V74 80-Core Processor | far200.tx | 1.2086 (50227670089), 1.2159 (50229659948) | 1.2123 | 0.6% |
+| Neoverse-N2 | far200.tx | 1.3448 (50227670089), 1.2757 (50229659948), 1.3238 (50231978194) | 1.3238 | 5.4% |
+| Intel(R) Xeon(R) 6975P-C | lan1g.rx | 1.0754 (50227670089), 1.057 (50229659948) | 1.0662 | 1.7% |
+| Neoverse-N2 | lan1g.rx | 1.2533 (50227670089), 1.2221 (50229659948), 1.1717 (50231978194) | 1.2221 | 7.0% |
+| Intel(R) Xeon(R) 6975P-C | lan1g.tx | 1.6546 (50227670089), 1.6597 (50229659948) | 1.6572 | 0.3% |
+| Neoverse-N2 | lan1g_8peers.rx | 1.3218 (50227670089), 1.2913 (50231978194) | 1.3066 | 2.4% |
+| Neoverse-N2 | lan1g_8peers.tx | 1.5542 (50227670089), 1.6236 (50231978194) | 1.5889 | 4.5% |
+| Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz | net50.rx | 1.0991 (50229659948), 1.1327 (50231978194) | 1.1159 | 3.1% |
+| Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz | net50.tx | 1.0863 (50229659948), 1.1261 (50231978194) | 1.1062 | 3.7% |
+| Neoverse-N2 | shaped50_rtt10.tx | 1.2175 (50229659948), 1.2229 (50231978194) | 1.2202 | 0.4% |
+| Neoverse-N2 | shaped50_rtt150.tx | 1.3118 (50227670089), 1.267 (50229659948), 1.3312 (50231978194) | 1.3118 | 5.1% |
+| AMD EPYC 9V74 80-Core Processor | shaped50_rtt50.tx | 1.0978 (50227670089), 1.1062 (50229659948) | 1.102 | 0.8% |
+| Neoverse-V3 | shaped50_rtt50.tx | 1.2038 (50227670089), 1.1956 (50231978194) | 1.1997 | 0.7% |
+| Neoverse-N2 | wifi.tx | 1.3366 (50227670089), 1.3132 (50229659948), 1.3765 (50231978194) | 1.3366 | 4.8% |
+
+Printed only:
+
+| CPU model | Check | Ratio in each run (run) | Printed only because |
+|---|---|---|---|
+| Neoverse-N2 | lan1g.tx | 1.4554 (50227670089), 1.6434 (50229659948), 1.5126 (50231978194) | recording runs disagree by 12.9% |
+| Neoverse-N2 | net50.rx | 1.0561 (50229659948), 1.2072 (50231978194) | recording runs disagree by 14.3% |
+| Neoverse-N2 | net50.tx | 1.242 (50229659948), 1.3722 (50231978194) | recording runs disagree by 10.5% |
+| Neoverse-N2 | wifi.rx | 1.1213 (50227670089), 1.2349 (50229659948), 1.1941 (50231978194) | recording runs disagree by 10.1% |
+| AMD EPYC 9V45 96-Core Processor | far200.rx | 1.0349 (50231978194) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | far200.tx | 1.2057 (50231978194) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | lan1g.rx | 1.0051 (50231978194) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | lan1g.tx | 1.4004 (50231978194) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | lan1g_8peers.rx | 1.0663 (50229659948) | one recording run |
+| AMD EPYC 9V74 80-Core Processor | lan1g_8peers.rx | 1.0956 (50227670089) | one recording run |
+| INTEL(R) XEON(R) PLATINUM 8573C | lan1g_8peers.rx | 1.2665 (50231978194) | one recording run |
+| Neoverse-V3 | lan1g_8peers.rx | 1.2189 (50229659948) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | lan1g_8peers.tx | 1.7347 (50229659948) | one recording run |
+| AMD EPYC 9V74 80-Core Processor | lan1g_8peers.tx | 1.5639 (50227670089) | one recording run |
+| INTEL(R) XEON(R) PLATINUM 8573C | lan1g_8peers.tx | 1.6995 (50231978194) | one recording run |
+| Neoverse-V3 | lan1g_8peers.tx | 1.5904 (50229659948) | one recording run |
+| AMD EPYC 7763 64-Core Processor | net50.rx | 1.2708 (50227670089) | one recording run |
+| Neoverse-V3 | net50.rx | 1.1349 (50227670089) | one recording run |
+| AMD EPYC 7763 64-Core Processor | net50.tx | 1.1717 (50227670089) | one recording run |
+| Neoverse-V3 | net50.tx | 1.3133 (50227670089) | one recording run |
+| AMD EPYC 7763 64-Core Processor | shaped50_rtt10.tx | 1.1613 (50227670089) | one recording run |
+| AMD EPYC 9V74 80-Core Processor | shaped50_rtt10.tx | 1.1426 (50229659948) | one recording run |
+| Intel(R) Xeon(R) 6975P-C | shaped50_rtt10.tx | 1.2395 (50231978194) | one recording run |
+| Neoverse-V3 | shaped50_rtt10.tx | 1.1795 (50227670089) | one recording run |
+| AMD EPYC 7763 64-Core Processor | shaped50_rtt150.tx | 1.146 (50231978194) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | shaped50_rtt150.tx | 1.0787 (50227670089) | one recording run |
+| Intel(R) Xeon(R) 6975P-C | shaped50_rtt150.tx | 1.3393 (50229659948) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | shaped50_rtt50.tx | 1.0658 (50231978194) | one recording run |
+| Neoverse-N2 | shaped50_rtt50.tx | 1.2602 (50229659948) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | wifi.rx | 1.1189 (50231978194) | one recording run |
+| AMD EPYC 9V74 80-Core Processor | wifi.rx | 1.1427 (50227670089) | one recording run |
+| INTEL(R) XEON(R) PLATINUM 8573C | wifi.rx | 1.2188 (50229659948) | one recording run |
+| AMD EPYC 9V45 96-Core Processor | wifi.tx | 1.1856 (50231978194) | one recording run |
+| AMD EPYC 9V74 80-Core Processor | wifi.tx | 1.2565 (50227670089) | one recording run |
+| INTEL(R) XEON(R) PLATINUM 8573C | wifi.tx | 1.285 (50229659948) | one recording run |
+
+**The profile** (`gate-profile`, quic-perf 50115141228 on `1dc4493`): the interrupt split, and each stack's own time with interrupt work taken out (`own`), against plain picoquic.
 
 | Case | Machine | rx interrupt, ours / plain | rx own | tx interrupt, ours / plain | tx own |
 |---|---|---|---|---|---|
@@ -401,18 +549,25 @@ D4 covers both ends (your decision of 2026-12-17), and plain picoquic runs with 
 
 The profile is one round of each stack, so its ratios are not the gate's. What is in it is under item 6.
 
-**Packets the receiver sends** (the gate's `receiver_packets`, per round, `1dc4493`): ours sent about twice plain picoquic's, half of them progress messages, about one every 0.13 ms on the LAN. That is the missing floor, fixed with this report.
+**Packets the receiver sends** (the gate's `receiver_packets`, the first two rounds of each stack):
 
-| Case | Ours: packets | Ours: progress messages | Plain picoquic: packets |
+| Case | Before the floor (`1dc4493`): ours, progress | After the floor (`9c744a6`): ours, progress | Plain picoquic |
 |---|---|---|---|
-| LAN, 1 peer, x64 | 43,587 to 45,632 | 22,162 to 24,400 | 24,854 to 24,874 |
-| LAN, 1 peer, arm64 | 49,789 to 50,033 | 26,824 to 27,081 | 24,884 to 24,922 |
-| LAN, 8 peers, x64 | 108,604 to 109,493 | 65,225 to 66,272 | 53,603 to 53,843 |
-| Wi-Fi, x64 | 24,476 to 26,046 | 10,010 to 10,262 | 21,395 to 22,893 |
-| 50 Mbit/s, x64 | 5,397 to 5,416 | 2,791 to 2,796 | 5,568 to 5,582 |
-| 200 Mbit/s, x64 | 10,898 to 13,625 | 4,971 to 4,977 | 11,399 to 11,628 |
+| LAN, 1 peer | 43.6k to 50.0k, 22.2k to 27.1k | 32.7k to 33.0k, 9.4k to 9.6k | 24.9k to 25.0k |
+| LAN, 8 peers | 108.6k to 109.5k, 65.2k to 66.3k | 105.0k to 117.5k, 56.8k to 64.3k | 53.6k to 58.1k |
+| Wi-Fi | 24.5k to 26.0k, 10.0k to 10.3k | 24.9k to 27.4k, 10.0k to 11.1k | 21.4k to 22.9k |
+| 50 Mbit/s | 5.4k, 2.8k | 5.4k, 2.8k | 5.5k to 5.6k |
+| 200 Mbit/s | 10.9k to 13.6k, 5.0k | 9.9k to 13.6k, 5.0k | 11.4k to 13.8k |
 
-(Two rounds of each, the first two of the 7.)
+- The floor took a third off the single-peer LAN receiver's packets.
+- With eight peers, each link already sent about one progress message a millisecond, because the loaded round trip put RTT / 4 near 1 ms. So their count barely moved, and our receiver still sends about twice plain picoquic's packets there.
+- What is left over plain picoquic is about one progress packet a millisecond per link. It goes as its own packet rather than riding picoquic's acknowledgements.
+
+**The paced-progress proof** (`quic fit: progress goes at most once per picoquic acknowledgement delay…`):
+- Its first version polled once a millisecond, so it could not fail without the floor: 1,999 messages against a bound of 2,666 on loopback (quic 50121307159).
+- It now sends four records a millisecond and reads every 0.1 ms (`7227c18`):
+  - without the floor: 2,000 messages against a bound of 627, red in all four plain-profile jobs (quic 50124040273, a throwaway branch);
+  - with it: 478 to 483 messages (quic 50124047561).
 
 ## The perf gate
 
@@ -432,7 +587,7 @@ The cases:
 | 50 Mbit/s | 50 Mbit/s × 50 ms | 1 | 128 MiB |
 | Far node | 200 Mbit/s × 150 ms | 1 | 1,024 MiB |
 
-Every delay and goodput check passes, on both machines, in quic-perf 50108818996 (`31800cb`) and 50115141228 (`1dc4493`). Only D4 fails. The tables are the `1dc4493` run.
+Every delay and goodput check passes, on both machines, in quic-perf 50108818996 (`31800cb`), 50115141228 (`1dc4493`), 50121328521 (`9c744a6`) and the three recording runs on `5b958cc`. The tables are the `1dc4493` run. Their CPU rows were judged against the old bound of 1.0, which your decisions of 2026-12-18 replaced ("D4").
 
 **x64.** Each cell is the median [min–max] over 7 rounds; the CPU ratios are the ratio of the two medians.
 
@@ -525,7 +680,7 @@ To keep it across reboots, put the same two settings in `/etc/sysctl.d/99-davinc
 
 ## Known (one line each)
 
-- **D4:** red on both ends in every case; "Needs your decision".
+- **D4:** judged per CPU model only where two recording runs agree within 10%. 35 of the 51 recorded pairs print only, and four Neoverse-N2 pairs are too noisy from run to run to judge (10.1% to 14.3%).
 - **The 8-peer p99:** what is left is before the receiver takes the event, 4 to 7 ms, the size of plain picoquic's whole p99: eight senders share two CPUs (item 4).
 - **x64 50 Mbit/s event p50:** 0.9 against 0.65 ms, inside the 0.1 ms tolerance only because the ranges are wide; the one check on `1dc4493` that uses it.
 - **LAN goodput:** both stacks land at about 930 or about 947 Mbit/s from round to round; with 7 rounds and the 1% tolerance it no longer flips the gate.
@@ -564,9 +719,10 @@ None is loosened. The list is `REBUILD` in `bench/quic/budgets.py`; the PR descr
 | `perf.shaped50_rtt{10,50,150}.first_p99_added_ms` | ≤ 12 / 30 / 60 ms, median | tracked; judged by `perf.gate.<case>.steady_p99_ms` | same, plus the cap's latch at a transfer's start |
 | `perf.gate.<case>.{event_p50_added_ms, steady_p99_ms, goodput_mbit}` | none | ours against plain picoquic; fails when worse with the ranges apart | New (brief step 6) |
 | `perf.gate.<case>.links_done`, `connect_errors` | none | every round | New |
-| `perf.gate.<case>.{rx,tx}_cpu_ratio` | none | tracked | Recorded beside D4 |
+| `perf.gate.<case>.{rx,tx}_cpu_ratio` | none | performance: at most 10% over the same CPU model's recorded ratio, judged where two recording runs agree; else printed only | D4 on both ends (12-17), per CPU model (12-18): plain picoquic's own cost depends on the CPU model |
+| `perf.<shaped row>.cpu_ratio` | performance, ≤ 1.0 over plain picoquic with its own defaults | over plain picoquic with our settings, at most 10% over the same CPU model's recorded ratio, judged where two recording runs agree; else printed only | Like with like (12-17); per CPU model (12-18) |
 | `fit.streams.memory_growth` | none | < 256 MiB | New with D1 |
-| `fit.progress.paced` | none | ≤ span / (0.8 × min(RTT / 4, 10 ms)) + 2 | New: paced progress had no test of its rate |
+| `fit.progress.paced` | none | ≤ span / (0.8 × max(min(RTT / 4, 10 ms), 1 ms)) + 2 | New: paced progress had no test of its rate; the 1 ms floor added with `9c744a6` |
 | `perf.resume.resume_ms` | ≤ 600 ms | ≤ 600 ms, unchanged | The reading was fixed, which removed the bimodal 215 / 620 |
 | Datagram proof on plain and rtt20 (unnamed check) | `datagrams_lost == 0` | `datagrams_lost <= spurious_losses` | `max_ack_delay` 1 ms lets picoquic declare spurious losses; a real loss still fails |
 | Reset stream and churn proofs (unnamed checks) | an abort of the failed record | the reset handed up, and the record not completed | A reset drops bytes the receiver had not read, so the reader may never have seen the record; the abort only applies to one it saw |
@@ -602,59 +758,63 @@ None is loosened. The list is `REBUILD` in `bench/quic/budgets.py`; the PR descr
 
 ## Decision ledger
 
-The table from `N1-DECISIONS-LEDGER.md`, with the last three columns filled at code head `e48b465`.
-- Lines are at `e48b465`.
-- "quic" is quic 50064346006 and "ci" is ci 50064345995.
-- "perf" is quic-perf 50056340530 on `6eab355` (the stack and the bench runners are the same as at `e48b465`). "tracked" is quic-tracked 50055378285.
+The table from `N1-DECISIONS-LEDGER.md`, filled at the final head.
+- Lines are at the final head, the commit with this report.
+- CI run ids:
+  - quic 50227642959 and ci 50227643144 are on `5b958cc`. The final head changes only how D4 judges (`bench/quic`), adds the recorded ratios and updates this report;
+  - perf is quic-perf 50121328521 on `9c744a6`, the same stack and bench code, for the extras, the timed proofs and the gate's delay and goodput checks;
+  - D4 is the recording runs on `5b958cc`, quic-perf 50227670089, 50229659948, 50231978194;
+  - tracked is quic-tracked 50055378285.
+  - The final head's own runs are in the PR description.
 - Test names are shortened to their unique start.
-- Rows 10, 17, 18, 20, 24, 28, 35, 36, 37, 40 and 41 were corrected after the review and your decisions of 2026-12-17. Their lines are at the head with this report, and "quic (final)" is the quic run on it.
+- Nothing approved is left unbuilt. The rows marked "later" are outside this PR, and the three without a test (22, 33, 34) say so.
 
 | # | Decision or planned fix | Source | Status | Where coded (file:line) | Test that proves it | CI run |
 |---|---|---|---|---|---|---|
-| 1 | picoquic on every machine | user 12-14 "yes" | coded (node); iPad N2 | `core/src/net/quic/loop.cpp:156` (`picoquic_create`). The iPad is N2 and not in this PR | `quic: a dialer and a listener connect…` (`basic_test.cpp:17`), and every quic test | quic |
-| 2 | Own UDP socket and event loop | user 12-14, R11c design change 3 | coded | `loop.cpp:130` (`epoll_pwait2`), `udp.cpp:133` | `quic fit: a loop that times its waits through a timer descriptor…` (`fit_test.cpp:907`); `udp: a train of segments arrives as separate datagrams…` (`udp_test.cpp:38`) | quic |
-| 3 | Cancel mapping (RESET_STREAM) | R11c design change 4 | coded, changes with D1 | `transmit.cpp:349` (`reset_record_stream`, RESET_STREAM_AT), `transmit.cpp:356` (`cancel_record`), `loop.cpp:192` (`is_reset_stream_at_enabled`) | `quic fit: reset stream` (`fit_test.cpp:188`), `reset in band` (`:155`), `a latest-only value replaced in flight…` (`:243`) | quic |
-| 4 | Progress message ("handed up", never a transport ack) and draining failures | R11c design change 5, doc | coded | `receive.cpp:517` (`send_control`), `receive.cpp:513` (`progress_due_us`), `quic_stack.cpp:248` (`pop_failure` drained into statuses) | `quic fit: progress goes at most once…` (`fit_test.cpp:647`), `quic fit: resume` (`:306`), `quic fit: max streams` (`:218`, record failures reported) | quic |
-| 5 | UDP blocked: fail and say so, no TCP fallback | user 12-13 | coded | `link.cpp:170` (`LinkError::Unreachable`, `last_failure`). No TCP path exists | `quic reach: a network that answers nothing fails clearly…` (`reach_test.cpp:326`); `perf.unreachable.error_after_ms` 3,101 ms | quic, perf |
-| 6 | No relay, nothing paid in the path | user 12-13 | coded | `link.cpp:283` (`start_dial` dials the peer itself). No relay code exists | `quic: a dialer and a listener connect…` (`basic_test.cpp:17`) connects directly; proven by absence, as no relay exists to test | quic |
-| 7 | Batching that never waits | user 12-13, doc | coded | `loop.cpp:447` (`send_pending`: sends what is ready at once, in trains, for at most `kSendSliceUs` 200 µs, `loop.cpp:24`) | `quic fit: batching never waits` (`fit_test.cpp:436`) | quic, perf (timed) |
-| 8 | Any record size, chunks, no payload copies | user 12-13, N0 | coded (N0) | `scheduler.cpp:482` (`read_payload`: a chunk is a view from the source), `scheduler.cpp:346` (`chunk_of`) | `a record larger than the window and the queue limits arrives whole…` (`tests/net_test.cpp:155`); `quic fit: memory stays bounded while a record far larger than it streams through` (`fit_test.cpp:529`) | ci, quic |
-| 9 | Events first with a bounded budget; DRR with weights for the rest | R14, doc | coded; dedup per step-back C | `scheduler.cpp:504` (event turn), `transmit.cpp:179` (transport budget, kept: not a duplicate, see step-back C), `quic_impl.hpp:35` (events at priority 2) | `quic fit: sched` (`fit_test.cpp:50`), `overtake` (`:102`), `an event flood leaves the data its share` (`:940`) | quic, perf (timed) |
-| 10 | Latest-only small values as datagrams, never waiting behind bulk | doc | coded; corrected after the review (F2). Before, datagrams sat at priority 9 behind the streams at 8, and replaced values were still sent | `loop.cpp:185` (datagram priority 7), `quic_impl.hpp:39` (`kDatagramPriority`), `transmit.cpp:485` (`picoquic_mark_datagram_ready`), `transmit.cpp:537` (`drop_released_datagrams`), `transmit.cpp:547` (`on_prepare_datagram`), `receive.cpp:431` (`on_datagram`) | `quic fit: small latest-only values at 60 Hz pass a bulk record…` (`fit_test.cpp:336`, new: with bulk in flight); `quic fit: datagram` (`:301`); `the newest value of a latest-only key survives a lost datagram` (`:988`); the settings test (`:754`, `datagram_priority == 7`) | quic (final) |
-| 11 | Sessions (epoch) and resume where the receiver handed up | doc | coded; resume bimodal bug in rebuild | `link.cpp:125` (epoch), `receive.cpp:517` (Resume in `send_control`) | `quic fit: resume` (`fit_test.cpp:306`); `quic reach: a dialer that restarts is a new session…` (`reach_test.cpp:630`); `perf.resume.resume_ms` 565 to 580 ms against 600 | quic, perf |
-| 12 | Sends refused while a link is down (no outbox for events) | user 12-13, doc "Links" | coded | `quic_stack.cpp:285` (`SendCode::LinkDown`) | `quic reach: a network that answers nothing…` (`reach_test.cpp:326`; its send gets `LinkDown`, line 353) | quic |
-| 13 | Reachability: dial-out, IPv6, PCP / NAT-PMP / UPnP, host names | coverage table | coded | `link.cpp:283` (dial), `port_mapping.cpp:41` (PCP / NAT-PMP / UPnP), `resolver.cpp:18` (names) | `reach_test.cpp:272` (IPv6), `:284` (PCP and NAT-PMP), `:304` (UPnP IGD), `:397` (host names) | quic |
-| 14 | Hole-punching hooks (non-QUIC packet hook, send_probe) for N3 | R11c design fit | coded | `quic_stack.hpp:50` (`on_probe_packet`), `quic_stack.cpp:522` (`send_probe`) | `quic fit: socket` (`fit_test.cpp:382`) | quic |
-| 15 | Network changes: migration, else resume | coverage table | coded; migration bug in rebuild | `link.cpp:355` (`follow_network`), `link.cpp:371` (`track_path`), `link.cpp:339` (`picoquic_probe_new_path`) | `quic reach: a connection moves to a new path…` (`reach_test.cpp:554`); `perf.migrate.server_new` 1 in every round, `moved_ms` 184 / 193 | quic, perf |
-| 16 | Node to node over the same transport | coverage table | coded | `quic_stack.cpp:63` (one `send` for dialed and accepted links) | `quic reach: two nodes dial each other over the same stack…` (`reach_test.cpp:688`) | quic |
-| 17 | D1: a stream per record; events on one ordered top-priority stream | user 12-15, 12-16 | rebuild: coded; corrected after the review (F5), and one header per record stream (your item 3). Before, an empty record or a reset that starts a record could ride the previous record's stream | `transmit.cpp:291` (`open_tx_stream`), `transmit.cpp:305` (priorities), `scheduler.cpp:353` (`head_fits`: a record that has sent nothing waits for room above zero), `receive.cpp:187` (`read_preface`), `wire.cpp:108` (`put_preface`), `wire.cpp:223` / `:227` (the one record header) | `wire: a stream preface carries…the record's place` (`wire_test.cpp:80`); `wire: a record's stream carries one header…` (`:167`, new); `quic fit: an empty record goes on a stream of its own…` (`fit_test.cpp:220`, new); `quic fit: a latest-only value replaced in flight…` (`:272`); `quic: events and big records cross…` (`basic_test.cpp:43`); `quic fit: overtake` (`fit_test.cpp:103`) | quic (final) |
-| 18 | D1: initial_max_streams_uni 65,536, with memory measured | user 12-16 | rebuild: coded; corrected after the review (F4). The 65,536-stream figure covers only 64-byte records; the bytes held by parked streams were unbounded and unmeasured | `loop.cpp:192`; `receive.cpp:66` (`initial_window`: each record's first window at most `chunk_bytes_per_link / 2 / records_per_link`), `quic_stack.cpp:22` (the start check) | `quic fit: 65,536 records wait on streams…` (`fit_test.cpp:695`), 81 to 83 MiB at `e48b465`; `quic fit: a stopped reader holds at most the link's credit budget…` (`:586`, new: large records, records_per_link 256, at most 16 MiB held); the settings test (`:754`, `max_streams_uni=65536`) | quic (final) |
-| 19 | D1: same-priority channels round-robin, one record in progress per channel | user 12-16 | rebuild: coded | `quic_impl.hpp:36` (`kChannelPriority` 8, even, so picoquic's round-robin), `transmit.cpp:284` (one stream per channel slot) | `quic fit: sched` (`fit_test.cpp:50`, shares within 15%: 0.2 to 1.3%), `quic fit: max streams` (`:218`) | quic, perf (timed) |
-| 20 | D2: event packets marked DSCP EF, data unmarked | user 12-15; off by default since 12-17 (your item 1) | rebuild: coded; off by default, and F3 fixed: with marking on, only the connection with an event staged is marked and cut to one packet | `quic_stack.hpp:59` (`events_dscp = 0`), `loop.cpp:475` (`send_pending`: `picoquic_get_earliest_cnx_to_wake` at `:491`, the mark at `:507-508`) | the settings test (`fit_test.cpp:754`, `events_dscp == 0` at `:778`); `quic fit: with event marking turned on, only the connection that has an event staged is marked…` (`:782`, new); `udp: the type of service set on a send reaches the receiver` (`udp_test.cpp:72`) | quic (final) |
-| 21 | D3: BBR with option R (do_rapid_start off) | user 12-16 | rebuild: coded | `loop.cpp:173` to `:177` | `quic fit: a connection runs with the agreed transport settings` (`fit_test.cpp:621`: `bbr`, `R`) | quic |
-| 22 | D3: InflightCap and its setting deleted | user 12-15 / 12-16 | rebuild: coded | Deleted: `inflight_cap.hpp`, `QuicConfig::inflight_cap*`, `net_cap_test.cpp`, and the cap proofs and budgets. `git grep -i 'inflight_cap\|in_flight_over_cap'` in core, tests and bench finds nothing | None: nothing is left to test. The budgets job would fail if a check were still marked with a removed row | quic (budgets) |
+| 1 | picoquic on every machine | user 12-14 "yes" | coded (node); iPad N2 | `loop.cpp:156` (`picoquic_create`). The iPad is N2 and not in this PR | `quic: a dialer and a listener connect…` (`basic_test.cpp:28`), and every quic test | quic 50227642959 |
+| 2 | Own UDP socket and event loop | user 12-14, R11c design change 3 | coded | `loop.cpp:278` (`epoll_pwait2`), `udp.cpp:111` (`UdpSocket::open`) | `quic fit: a loop that times its waits through a timer descriptor…` (`fit_test.cpp:1113`); `udp: a train of segments arrives as separate datagrams…` (`udp_test.cpp:38`) | quic 50227642959 |
+| 3 | Cancel mapping (RESET_STREAM) | R11c design change 4 | coded, changed with D1 | `transmit.cpp:367` (`reset_record_stream`, RESET_STREAM_AT), `transmit.cpp:390` (`cancel_record`), `loop.cpp:193` (`is_reset_stream_at_enabled`) | `quic fit: reset stream` (`fit_test.cpp:189`), `reset in band` (`:156`), `a latest-only value replaced in flight…` (`:272`) | quic 50227642959 |
+| 4 | Progress message ("handed up", never a transport ack) and draining failures | R11c design change 5, doc | coded | `receive.cpp:525` (`send_control`), `receive.cpp:521` (`progress_due_us`), `quic_stack.cpp:264` (`pop_failure` drained into statuses) | `quic fit: progress goes at most once…` (`fit_test.cpp:852`), `quic fit: resume` (`:394`), `quic fit: max streams` (`:247`, record failures reported) | quic 50227642959 |
+| 5 | UDP blocked: fail and say so, no TCP fallback | user 12-13 | coded | `link.cpp:235` (`LinkError::Unreachable`), `link.cpp:234` (`last_failure`). No TCP path exists | `quic reach: a network that answers nothing fails clearly…` (`reach_test.cpp:326`); `perf.unreachable.error_after_ms` | quic 50227642959, perf 50121328521 |
+| 6 | No relay, nothing paid in the path | user 12-13 | coded | `link.cpp:286` (`start_dial` dials the peer itself). No relay code exists | `quic: a dialer and a listener connect…` (`basic_test.cpp:28`) connects directly; proven by absence, as no relay exists to test | quic 50227642959 |
+| 7 | Batching that never waits | user 12-13, doc | coded | `loop.cpp:475` (`send_pending`: sends what is ready at once, in trains, for at most `kSendSliceUs` 200 µs, `loop.cpp:24`) | `quic fit: batching never waits` (`fit_test.cpp:524`) | quic 50227642959, perf 50121328521 (timed) |
+| 8 | Any record size, chunks, no payload copies | user 12-13, N0 | coded (N0) | `scheduler.cpp:490` (`read_payload`: a chunk is a view from the source), `scheduler.cpp:346` (`chunk_of`) | `a record larger than the window and the queue limits arrives whole…` (`tests/net_test.cpp:155`); `quic fit: memory stays bounded while a record far larger than it streams through` (`fit_test.cpp:662`) | ci 50227643144, quic 50227642959 |
+| 9 | Events first with a bounded budget; DRR with weights for the rest | R14, doc | coded; dedup per step-back C | `scheduler.cpp:512` (event turn), `transmit.cpp:186` (transport budget, kept: not a duplicate, see step-back C), `quic_impl.hpp:38` (events at priority 2) | `quic fit: sched` (`fit_test.cpp:51`), `overtake` (`:103`), `an event flood leaves the data its share` (`:1146`) | quic 50227642959, perf 50121328521 (timed) |
+| 10 | Latest-only small values as datagrams, never waiting behind bulk | doc | coded; corrected after the review (F2). Before, datagrams sat at priority 9 behind the streams at 8, and replaced values were still sent | `loop.cpp:185` (datagram priority 7), `quic_impl.hpp:39` (`kDatagramPriority`), `transmit.cpp:485` (`picoquic_mark_datagram_ready`), `transmit.cpp:537` (`drop_released_datagrams`), `transmit.cpp:547` (`on_prepare_datagram`), `receive.cpp:431` (`on_datagram`) | `quic fit: small latest-only values at 60 Hz pass a bulk record…` (`fit_test.cpp:336`); `quic fit: datagram` (`:301`); `the newest value of a latest-only key survives a lost datagram` (`:989`); the settings test (`:754`, `datagram_priority == 7`) | quic 50227642959 |
+| 11 | Sessions (epoch) and resume where the receiver handed up | doc | coded; the resume reading fixed in the rebuild | `quic_stack.cpp:127` (the epoch), `link.cpp:321` (sent in the hello), `receive.cpp:531` (Resume in `send_control`), `receive.cpp:141` (`apply_resume`) | `quic fit: resume` (`fit_test.cpp:394`); `quic reach: a dialer that restarts is a new session…` (`reach_test.cpp:630`); `perf.resume.resume_ms` | quic 50227642959, perf 50121328521 |
+| 12 | Sends refused while a link is down (no outbox for events) | user 12-13, doc "Links" | coded | `quic_stack.cpp:301` (`SendCode::LinkDown`) | `quic reach: a network that answers nothing…` (`reach_test.cpp:326`, its send gets `LinkDown`) | quic 50227642959 |
+| 13 | Reachability: dial-out, IPv6, PCP / NAT-PMP / UPnP, host names | coverage table | coded | `link.cpp:286` (dial), `port_mapping.cpp:185` (`PortMapper`: PCP / NAT-PMP / UPnP), `resolver.cpp:31` (`Resolver`) | `reach_test.cpp:272` (IPv6), `:284` (PCP and NAT-PMP), `:304` (UPnP IGD), `:397` (host names) | quic 50227642959 |
+| 14 | Hole-punching hooks (non-QUIC packet hook, send_probe) for N3 | R11c design fit | coded | `quic_stack.hpp:50` (`on_probe_packet`), `quic_stack.cpp:80` (`send_probe`) | `quic fit: socket` (`fit_test.cpp:470`) | quic 50227642959 |
+| 15 | Network changes: migration, else resume | coverage table | coded; the migration reading fixed in the rebuild | `link.cpp:358` (`follow_network`), `link.cpp:374` (`track_path`), `link.cpp:342` (`picoquic_probe_new_path`) | `quic reach: a connection moves to a new path…` (`reach_test.cpp:554`); `perf.migrate.server_new` | quic 50227642959, perf 50121328521 |
+| 16 | Node to node over the same transport | coverage table | coded | `quic_stack.cpp:66` (one `send` for dialed and accepted links) | `quic reach: two nodes dial each other over the same stack…` (`reach_test.cpp:688`) | quic 50227642959 |
+| 17 | D1: a stream per record; events on one ordered top-priority stream | user 12-15, 12-16 | rebuild: coded; corrected after the review (F5), and one header per record stream (item 3). Before, an empty record or a reset that starts a record could ride the previous record's stream | `transmit.cpp:291` (`open_tx_stream`), `transmit.cpp:305` (priorities), `scheduler.cpp:353` (`head_fits`), `receive.cpp:187` (`read_preface`), `wire.cpp:108` (`put_preface`), `wire.cpp:223` / `:227` (the one record header) | `wire: a stream preface carries…the record's place` (`wire_test.cpp:80`); `wire: a record's stream carries one header…` (`:167`); `quic fit: an empty record goes on a stream of its own…` (`fit_test.cpp:220`); `quic fit: a latest-only value replaced in flight…` (`:272`); `quic: events and big records cross…` (`basic_test.cpp:43`); `quic fit: overtake` (`fit_test.cpp:103`) | quic 50227642959 |
+| 18 | D1: initial_max_streams_uni 65,536, with memory measured | user 12-16 | rebuild: coded; corrected after the review (F4): the bytes held by parked streams were unbounded | `loop.cpp:192`; `receive.cpp:66` (`initial_window`: each record's first window at most `chunk_bytes_per_link / 2 / records_per_link`), `quic_stack.cpp:22` (the start check) | `quic fit: 65,536 records wait on streams…` (`fit_test.cpp:695`), 81 to 83 MiB; `quic fit: a stopped reader holds at most the link's credit budget…` (`:586`); the settings test (`:754`, `max_streams_uni=65536`) | quic 50227642959 |
+| 19 | D1: same-priority channels round-robin, one record in progress per channel | user 12-16 | rebuild: coded | `quic_impl.hpp:40` (`kChannelPriority` 8, even, so picoquic's round-robin), `transmit.cpp:293` (one stream per channel slot) | `quic fit: sched` (`fit_test.cpp:51`, shares within 15%), `quic fit: max streams` (`:247`) | quic 50227642959, perf 50121328521 (timed) |
+| 20 | D2: event packets marked DSCP EF, data unmarked | user 12-15; off by default since 12-17 (item 1) | rebuild: coded; off by default, and F3 fixed: with marking on, only the connection with an event staged is marked and cut to one packet | `quic_stack.hpp:59` (`events_dscp = 0`), `loop.cpp:475` (`send_pending`: `picoquic_get_earliest_cnx_to_wake` at `:491`, the mark at `:507-508`) | the settings test (`fit_test.cpp:754`, `events_dscp == 0` at `:778`); `quic fit: with event marking turned on…` (`:782`); `udp: the type of service set on a send reaches the receiver` (`udp_test.cpp:72`) | quic 50227642959, tracked |
+| 21 | D3: BBR with option R (do_rapid_start off) | user 12-16 | rebuild: coded | `loop.cpp:168` (`bbr`), `loop.cpp:174` (option R) | the settings test (`fit_test.cpp:754`: `bbr`, `R`) | quic 50227642959 |
+| 22 | D3: InflightCap and its setting deleted | user 12-15 / 12-16 | rebuild: coded | Deleted: `inflight_cap.hpp`, `QuicConfig::inflight_cap*`, `net_cap_test.cpp`, and the cap proofs and budgets. `git grep -i 'inflight_cap\|in_flight_over_cap'` in core, tests and bench finds nothing | None: nothing is left to test. The budgets job would fail if a check were still marked with a removed row | quic 50227642959 (budgets) |
 | 23 | 1.25 configurable cap factor | user 12-15 | superseded by #22 | — | — | — |
-| 24 | D4: network-thread CPU ≤ 1.0× plain picoquic, same job; on both ends since 12-17 (your item 6), plain picoquic with our settings (item 2) | user 12-15, 12-17 | rebuild: coded; red. What D4 should be is your decision | `budgets.py:176` (`perf.<row>.cpu_ratio`), `budgets.py:329` (`perf.gate.<case>.{rx,tx}_cpu_ratio`), `perf.py:29` (`cpu_verdict`, the ratio of the medians), `run.py:26` (`PICOQUIC_AS_OURS`), `run.py:278` (`run_reference`) | quic-perf 50115141228 (`1dc4493`): rx 1.10 to 1.30, tx 1.19 to 1.83, shaped 1.09 to 1.32, every one over 1.0 (table under "D4") | perf (red) |
-| 25 | Keep round-3 diagnostics (last_close facts, keys_undecided) | user 12-15 | coded (390c7cb); survived the rebuild | `link.cpp:179` (`last_close` facts), `quic_stack.hpp:155` (`keys_undecided`) | Printed by `quic fit: a slow reader on six channels…` (`fit_test.cpp:734`) and `quic reach: a first dial whose listener's first datagram is lost…` (`reach_test.cpp:380`) | quic |
-| 26 | Padding fix in the DDI-droid/picoquic fork, pinned; no upstream report | user 12-15 | coded; pin verified | `.gitmodules:21` (`https://github.com/DDI-droid/picoquic.git`); `third_party/picoquic` at `bf761e12cbaf8e557f8218cdc690c5073d33b2a7`, the head of `davinci/pad-initial` (GitHub compare: identical) | `quic reach: a first dial whose listener's first datagram is lost…` (`reach_test.cpp:380`) | quic, perf |
-| 27 | Padding proof bound 750 ms | user 12-15 | coded (112cf5a); survived | `bench/quic/budgets.py:252` (`< 750`) | `reach_test.cpp:380`: median 503 / 504 ms (one arm64 round 766) | perf (timed) |
-| 28 | Paced progress, the only rule, following picoquic's own acknowledgement timing: RTT / 4, at most 10 ms, at least the announced min_ack_delay (1 ms); no setting | user 12-17 | rebuild: coded; the 1 ms floor added after the packet counts of quic-perf 50115141228. Before, progress went about every 0.13 ms on the LAN | `receive.cpp:521` (`progress_due_us`), `transmit.cpp:106` (the floor, from `picoquic_get_transport_parameters`), `loop.cpp:265` (the timer wakes for it). No setting exists | `quic fit: progress goes at most once per picoquic acknowledgement delay…` (`fit_test.cpp:852`, records every 0.25 ms and a reader that takes every 0.1 ms, so the floor binds; bound span / (0.8 × max(min(RTT / 4, 10 ms), 1 ms)) + 2) | quic (final) |
-| 29 | Packet trains stay on | user 12-17 | coded (keep) | `loop.cpp:179` | `fit_test.cpp:621` (`train=1`) | quic |
-| 30 | max_ack_delay 1 ms | user 12-17 | rebuild: coded | `loop.cpp:196` | `fit_test.cpp:621` (1,000 µs on both ends) | quic |
-| 31 | PMTUD "required" | user 12-17 | rebuild: coded | `loop.cpp:184` | `fit_test.cpp:621` (`pmtud_required=1`) | quic |
-| 32 | 32 MB socket buffers (FORCE where permitted), warn when less is granted; setup command for the user | user 12-16 | rebuild: coded | `quic_stack.hpp:60`, `udp.cpp:133` (FORCE, else plain), `loop.cpp:57` (one warning); the command is in this report | `quic reach: socket buffers the system grants at less than asked…` (`reach_test.cpp:740`) | quic |
-| 33 | ECN off | user 12-17 | coded (current) | Not set anywhere: no ECN call in `core/src/net/quic`, and TOS = DSCP << 2 (`loop.cpp:476`) leaves the ECN bits 00 | None: no test reads the ECN bits on the wire. Proven by absence | — |
+| 24 | D4: network-thread CPU against plain picoquic, same job, on both ends; since 12-18 no regression per CPU model: a model × check is judged only where at least two recording runs on one head agree within 10%, and fails above +10% over their median; every other pair prints its reason and never fails; model names compared case-insensitively | user 12-15, 12-17, 12-18 | rebuild: coded; recorded from three runs on `5b958cc`: 16 pairs judge, 35 print only | `budgets.py:37` (`CPU_MARGIN`), `budgets.py:40` (`D4_RULE`), `budgets.py:185` (shaped rows), `budgets.py:337` (gate rows), `perf.py:30` (`cpu_verdict`), `perf.py:48` (`cpu_table`), `cpu_baselines.py:21` (`model_key`), `cpu_baselines.py:29` (`recorded`), `cpu_baselines.py:40` (`judged`: two runs within 10%), `cpu_baselines.py:49` (`record`), `bench/quic/cpu_baselines.json` | Every D4 check, in the recording runs and on the final head (tables under "D4") | D4 50227670089, 50229659948, 50231978194; the final head's quic-perf in the PR description |
+| 25 | Keep round-3 diagnostics (last_close facts, keys_undecided) | user 12-15 | coded (390c7cb); survived the rebuild | `link.cpp:167` (`last_close` facts), `quic_stack.hpp:161` (`keys_undecided`) | Printed by `quic fit: a slow reader on six channels…` (`fit_test.cpp:940`) and `quic reach: a first dial whose listener's first datagram is lost…` (`reach_test.cpp:380`) | quic 50227642959 |
+| 26 | Padding fix in the DDI-droid/picoquic fork, pinned; no upstream report | user 12-15 | coded; pin verified | `.gitmodules:21` (`https://github.com/DDI-droid/picoquic.git`); `third_party/picoquic` at `bf761e12cbaf8e557f8218cdc690c5073d33b2a7`, the head of `davinci/pad-initial` | `quic reach: a first dial whose listener's first datagram is lost…` (`reach_test.cpp:380`) | quic 50227642959, perf 50121328521 |
+| 27 | Padding proof bound 750 ms | user 12-15 | coded (112cf5a); survived | `budgets.py:287` (`< 750`) | `reach_test.cpp:380`: median 503 / 504 ms (one arm64 round 766) | perf 50121328521 (timed) |
+| 28 | Paced progress, the only rule, following picoquic's own acknowledgement timing: RTT / 4, at most 10 ms, at least the announced min_ack_delay (1 ms); no setting | user 12-17 | rebuild: coded; the 1 ms floor added after the packet counts of quic-perf 50115141228 | `receive.cpp:521` (`progress_due_us`), `transmit.cpp:106` (the floor, from `picoquic_get_transport_parameters`), `loop.cpp:265` (the timer wakes for it). No setting exists | `quic fit: progress goes at most once per picoquic acknowledgement delay…` (`fit_test.cpp:852`): 478 to 483 messages against 627 on loopback; 2,000 without the floor (quic 50124040273) | quic 50227642959 |
+| 29 | Packet trains stay on | user 12-17 | coded (keep) | `loop.cpp:179` (`picoquic_set_packet_train_mode`), `quic_stack.hpp:57` | the settings test (`fit_test.cpp:754`, `train=1`) | quic 50227642959 |
+| 30 | max_ack_delay 1 ms | user 12-17 | rebuild: coded | `loop.cpp:197` | the settings test (`fit_test.cpp:754`, 1,000 µs on both ends) | quic 50227642959 |
+| 31 | PMTUD "required" | user 12-17 | rebuild: coded | `loop.cpp:184` | the settings test (`fit_test.cpp:754`, `pmtud_required=1`) | quic 50227642959 |
+| 32 | 32 MB socket buffers (FORCE where permitted), warn when less is granted; setup command for the user | user 12-16 | rebuild: coded | `quic_stack.hpp:61`, `udp.cpp:133` (FORCE, else plain), `loop.cpp:59` (one warning); the command is in this report | `quic reach: socket buffers the system grants at less than asked…` (`reach_test.cpp:740`) | quic 50227642959 |
+| 33 | ECN off | user 12-17 | coded (current) | Not set anywhere: no ECN call in `core/src/net/quic`, and TOS = DSCP << 2 (`loop.cpp:508`) leaves the ECN bits 00 | None: no test reads the ECN bits on the wire. Proven by absence | — |
 | 34 | Send quantum stays 64 KiB | user 12-17 | coded (default) | Not set anywhere: no quantum call in `core/src/net/quic`, so picoquic's default holds | None: no test reads the quantum. Proven by absence | — |
-| 35 | Permanent perf gate, normal use only, product layout, ours never worse than plain picoquic | user 12-16 / 12-17 | rebuild: coded; 7 rounds and the tolerance (your item 5). Every delay and goodput check passes; D4 is red | `perf.py:74` (`gate`), `perf.py:119` (`gate_profile`), `budgets.py:34` (`GATE_ROUNDS`), `budgets.py:417` (`judge_against`), `run.py:377` / `:423`, `.github/workflows/quic-perf.yml:68` / `:116` | The gate job: 5 cases × 2 machines × 7 rounds (tables above), quic-perf 50108818996 and 50115141228 | perf (D4 red) |
-| 36 | Budgets never loosened after a failure; those tied to the cap move to the relative gate, listed old → new | standing rule | rebuild: coded; approved by you as listed (2026-12-17, item 7) | `budgets.py:337` (`REBUILD`) | The `budgets` job (every marked check matches a row, and the reverse) | quic |
-| 37 | Step-back A: credit machinery replaced by picoquic windows where D1 makes it redundant; idle credit returned | step-back, planned | rebuild: idle credit coded; machinery kept, not replaced; corrected after the review (F4). Grants past the first window followed the reader, but the first window every new stream got, parked ones included, did not | `receive.cpp:66` (`initial_window`, now at most the budget over records_per_link), `receive.cpp:170` (`finish_rx_stream`), `receive.cpp:641` (`grant_credit`), `quic_stack.hpp:123` (`credit_held_bytes`). Not replaced: picoquic's windows slide on data received, so they cannot bound memory by what the reader took (see step-back A) | `quic fit: a stopped reader holds at most the link's credit budget…` (`fit_test.cpp:586`, new); `a finished record's stream gives its credit back…` (`:630`); `credit follows what the receiver takes` (`:563`) | quic (final) |
-| 38 | Step-back F: timing proofs on veth, not on a shared-queue `lo` | step-back, planned | rebuild: coded | `tests/quic/profiles.py:55`, `bench/quic/run.py:114` | The `between-namespaces` jobs (quic) and `timed-proofs` jobs (perf) | quic, perf |
-| 39 | Known bugs: migration server_new, handshake under loss, lossy slow reader, resume bimodal, flood stall | N1 report "Not done" | rebuild: done | Migrate and resume: bench readings (`run.py`, `quic_bench.cpp`); the other three did not reproduce. See "Known" | `perf.migrate.server_new` (5 / 5); `perf.handshakes_*` (never_up 0); `fit_test.cpp:734` on lossy (no errors); `perf.resume.resume_ms` (≤ 600); `fit_test.cpp:940` (every round) | perf, quic |
-| 40 | "Design changes" section in the PR, item by item | standing rule | rebuild: done | PR #30 description, "Design changes in the N1 rebuild" (R1 to R35; R19 to R25 are the review fixes, R26 to R35 your decisions of 12-17 and what followed), with the old items the rebuild replaced marked | — | — |
-| 41 | Links: Close waits until nothing is held, Abandon cancels and reports; a peer that dials again replaces its connection | doc "Links" | coded; corrected after the review (F1, F6). Before, closing or abandoning an inbound link freed it while picoquic still held it as the callback context, and a replaced inbound connection was never closed | `link.cpp:153` (`on_connection_end` points the callback at `default_binding`, `:155`), `link.cpp:79-86` (`bind_inbound` ends and closes the replaced connection), `link.cpp:477` (`teardown_retired`) | `quic: an inbound link the upper stack ends is freed safely…` (`basic_test.cpp:106`, new; closed and abandoned; ASan and TSan); `quic: a peer that dials again with the same key replaces its inbound connection…` (`:120`, new); `quic: a close waits for the records…` (`:92`) | quic (final) |
-| — | Version and config handshake | user 12-15 | later (connection step) | — | — | — |
-| — | Input merging (where, or whether) | user 12-13, open | later (N5) | — | — | — |
-| — | iPad: picoquic, DSCP, settings | user 12-14 | later (N2) | — | — | — |
+| 35 | Permanent perf gate, normal use only, product layout, ours never worse than plain picoquic | user 12-16 / 12-17 | rebuild: coded; 7 rounds and the tolerance (item 5); every delay and goodput check passes | `perf.py:99` (`gate`), `perf.py:144` (`gate_profile`), `budgets.py:34` (`GATE_ROUNDS`), `budgets.py:430` (`judge_against`), `run.py:377` / `:423`, `.github/workflows/quic-perf.yml:68` / `:116` | The gate job: 5 cases × 2 machines × 7 rounds (tables above) | perf 50121328521, D4 50227670089, 50229659948, 50231978194 |
+| 36 | Budgets never loosened after a failure; those tied to the cap move to the relative gate, listed old → new | standing rule | rebuild: coded; approved as listed (2026-12-17, item 7); D4's rows changed by your decision of 12-18 | `budgets.py:345` (`REBUILD`) | The `budgets` job (every marked check matches a row, and the reverse) | quic 50227642959 |
+| 37 | Step-back A: credit machinery replaced by picoquic windows where D1 makes it redundant; idle credit returned | step-back, planned | rebuild: idle credit coded; machinery kept, not replaced; corrected after the review (F4) | `receive.cpp:66` (`initial_window`), `receive.cpp:170` (`finish_rx_stream`), `receive.cpp:641` (`grant_credit`), `quic_stack.hpp:123` (`credit_held_bytes`). Not replaced: picoquic's windows slide on data received, so they cannot bound memory by what the reader took (see step-back A) | `quic fit: a stopped reader holds at most the link's credit budget…` (`fit_test.cpp:586`); `a finished record's stream gives its credit back…` (`:630`); `credit follows what the receiver takes` (`:563`) | quic 50227642959 |
+| 38 | Step-back F: timing proofs on veth, not on a shared-queue `lo` | step-back, planned | rebuild: coded | `tests/quic/profiles.py:60` (the two namespaces and their veth pair), `bench/quic/run.py:73` (`ns`) | The `between-namespaces` jobs (quic) and `timed-proofs` jobs (perf) | quic 50227642959, perf 50121328521 |
+| 39 | Known bugs: migration server_new, handshake under loss, lossy slow reader, resume bimodal, flood stall | N1 report "Not done" | rebuild: done | Migrate and resume: the bench readings (`run.py:581` `resume_row`, `run.py:598` `migrate_row`, `server_new` at `:675`); the other three did not reproduce. See "Known" | `perf.migrate.server_new`; `perf.handshakes_*` (never_up 0); `fit_test.cpp:940` on lossy; `perf.resume.resume_ms` (≤ 600); `fit_test.cpp:1146` | perf 50121328521, quic 50227642959 |
+| 40 | "Design changes" section in the PR, item by item | standing rule | rebuild: done | PR #30 description, "Design changes in the N1 rebuild" (R1 to R36), with the old items the rebuild replaced marked | — | — |
+| 41 | Links: Close waits until nothing is held, Abandon cancels and reports; a peer that dials again replaces its connection | doc "Links" | coded; corrected after the review (F1, F6) | `link.cpp:153` (`on_connection_end` points the callback at `default_binding`, `:155`), `link.cpp:79-86` (`bind_inbound` ends and closes the replaced connection), `link.cpp:477` (`teardown_retired`) | `quic: an inbound link the upper stack ends is freed safely…` (`basic_test.cpp:106`; closed and abandoned; ASan and TSan); `quic: a peer that dials again with the same key replaces its inbound connection…` (`:120`); `quic: a close waits for the records…` (`:92`) | quic 50227642959 |
+| — | Version and config handshake | user 12-15 | later (connection step), not built | — | — | — |
+| — | Input merging (where, or whether) | user 12-13, open | later (N5), not built | — | — | — |
+| — | iPad: picoquic, DSCP, settings | user 12-14 | later (N2), not built | — | — | — |
 | — | fq_codel 16–32-peer worst-link tail | user 12-17: rare case, accepted | known, not chased | — | — | — |
 
 Rows 25, 26 and 27 survived the rebuild, confirmed above:

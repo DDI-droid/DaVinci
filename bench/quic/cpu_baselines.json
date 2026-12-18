@@ -1,0 +1,435 @@
+{
+ "rule": "D4 (user, 2026-12-18): no regression per CPU model. A CPU model and check is judged only when at least two recording runs on one head agree within 10%; its recorded ratio is their median, and the ratio may be at most 10% over it (bench/quic/cpu_baselines.json). Every other pair is printed only, with the reason: a new CPU model, one recording run, or recording runs that disagree. Plain picoquic's own cost differs between CPU models (the LAN senders' ratio was 1.21 on an EPYC 7763 and 1.69 on a Xeon 6975P-C), so a fixed bound judged the machine as much as the change.",
+ "head": "5b958cc60f8343636614bec17f45cc0b8aba7f42",
+ "runs": [
+  "50227670089",
+  "50229659948",
+  "50231978194"
+ ],
+ "models": {
+  "amd epyc 9v45 96-core processor": {
+   "name": "AMD EPYC 9V45 96-Core Processor",
+   "checks": {
+    "far200.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.0349
+     }
+    },
+    "far200.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.2057
+     }
+    },
+    "lan1g.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.0051
+     }
+    },
+    "lan1g.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.4004
+     }
+    },
+    "lan1g_8peers.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.0663
+     }
+    },
+    "lan1g_8peers.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.7347
+     }
+    },
+    "shaped50_rtt150.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.0787
+     }
+    },
+    "shaped50_rtt50.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.0658
+     }
+    },
+    "wifi.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.1189
+     }
+    },
+    "wifi.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.1856
+     }
+    }
+   }
+  },
+  "amd epyc 9v74 80-core processor": {
+   "name": "AMD EPYC 9V74 80-Core Processor",
+   "checks": {
+    "far200.rx": {
+     "ratio": 1.0327,
+     "reason": "judged: 2 recording runs agree within 0.7%",
+     "ratios": {
+      "50227670089": 1.0362,
+      "50229659948": 1.0292
+     }
+    },
+    "far200.tx": {
+     "ratio": 1.2123,
+     "reason": "judged: 2 recording runs agree within 0.6%",
+     "ratios": {
+      "50227670089": 1.2086,
+      "50229659948": 1.2159
+     }
+    },
+    "lan1g_8peers.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.0956
+     }
+    },
+    "lan1g_8peers.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.5639
+     }
+    },
+    "shaped50_rtt10.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.1426
+     }
+    },
+    "shaped50_rtt50.tx": {
+     "ratio": 1.102,
+     "reason": "judged: 2 recording runs agree within 0.8%",
+     "ratios": {
+      "50227670089": 1.0978,
+      "50229659948": 1.1062
+     }
+    },
+    "wifi.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.1427
+     }
+    },
+    "wifi.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.2565
+     }
+    }
+   }
+  },
+  "neoverse-n2": {
+   "name": "Neoverse-N2",
+   "checks": {
+    "far200.rx": {
+     "ratio": 1.2266,
+     "reason": "judged: 3 recording runs agree within 8.5%",
+     "ratios": {
+      "50227670089": 1.2696,
+      "50229659948": 1.1701,
+      "50231978194": 1.2266
+     }
+    },
+    "far200.tx": {
+     "ratio": 1.3238,
+     "reason": "judged: 3 recording runs agree within 5.4%",
+     "ratios": {
+      "50227670089": 1.3448,
+      "50229659948": 1.2757,
+      "50231978194": 1.3238
+     }
+    },
+    "lan1g.rx": {
+     "ratio": 1.2221,
+     "reason": "judged: 3 recording runs agree within 7.0%",
+     "ratios": {
+      "50227670089": 1.2533,
+      "50229659948": 1.2221,
+      "50231978194": 1.1717
+     }
+    },
+    "lan1g.tx": {
+     "ratio": null,
+     "reason": "recording runs disagree by 12.9%",
+     "ratios": {
+      "50227670089": 1.4554,
+      "50229659948": 1.6434,
+      "50231978194": 1.5126
+     }
+    },
+    "lan1g_8peers.rx": {
+     "ratio": 1.3066,
+     "reason": "judged: 2 recording runs agree within 2.4%",
+     "ratios": {
+      "50227670089": 1.3218,
+      "50231978194": 1.2913
+     }
+    },
+    "lan1g_8peers.tx": {
+     "ratio": 1.5889,
+     "reason": "judged: 2 recording runs agree within 4.5%",
+     "ratios": {
+      "50227670089": 1.5542,
+      "50231978194": 1.6236
+     }
+    },
+    "net50.rx": {
+     "ratio": null,
+     "reason": "recording runs disagree by 14.3%",
+     "ratios": {
+      "50229659948": 1.0561,
+      "50231978194": 1.2072
+     }
+    },
+    "net50.tx": {
+     "ratio": null,
+     "reason": "recording runs disagree by 10.5%",
+     "ratios": {
+      "50229659948": 1.242,
+      "50231978194": 1.3722
+     }
+    },
+    "shaped50_rtt10.tx": {
+     "ratio": 1.2202,
+     "reason": "judged: 2 recording runs agree within 0.4%",
+     "ratios": {
+      "50229659948": 1.2175,
+      "50231978194": 1.2229
+     }
+    },
+    "shaped50_rtt150.tx": {
+     "ratio": 1.3118,
+     "reason": "judged: 3 recording runs agree within 5.1%",
+     "ratios": {
+      "50227670089": 1.3118,
+      "50229659948": 1.267,
+      "50231978194": 1.3312
+     }
+    },
+    "shaped50_rtt50.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.2602
+     }
+    },
+    "wifi.rx": {
+     "ratio": null,
+     "reason": "recording runs disagree by 10.1%",
+     "ratios": {
+      "50227670089": 1.1213,
+      "50229659948": 1.2349,
+      "50231978194": 1.1941
+     }
+    },
+    "wifi.tx": {
+     "ratio": 1.3366,
+     "reason": "judged: 3 recording runs agree within 4.8%",
+     "ratios": {
+      "50227670089": 1.3366,
+      "50229659948": 1.3132,
+      "50231978194": 1.3765
+     }
+    }
+   }
+  },
+  "intel(r) xeon(r) 6975p-c": {
+   "name": "Intel(R) Xeon(R) 6975P-C",
+   "checks": {
+    "lan1g.rx": {
+     "ratio": 1.0662,
+     "reason": "judged: 2 recording runs agree within 1.7%",
+     "ratios": {
+      "50227670089": 1.0754,
+      "50229659948": 1.057
+     }
+    },
+    "lan1g.tx": {
+     "ratio": 1.6572,
+     "reason": "judged: 2 recording runs agree within 0.3%",
+     "ratios": {
+      "50227670089": 1.6546,
+      "50229659948": 1.6597
+     }
+    },
+    "shaped50_rtt10.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.2395
+     }
+    },
+    "shaped50_rtt150.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.3393
+     }
+    }
+   }
+  },
+  "intel(r) xeon(r) platinum 8573c": {
+   "name": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "checks": {
+    "lan1g_8peers.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.2665
+     }
+    },
+    "lan1g_8peers.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.6995
+     }
+    },
+    "wifi.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.2188
+     }
+    },
+    "wifi.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.285
+     }
+    }
+   }
+  },
+  "neoverse-v3": {
+   "name": "Neoverse-V3",
+   "checks": {
+    "lan1g_8peers.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.2189
+     }
+    },
+    "lan1g_8peers.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50229659948": 1.5904
+     }
+    },
+    "net50.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.1349
+     }
+    },
+    "net50.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.3133
+     }
+    },
+    "shaped50_rtt10.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.1795
+     }
+    },
+    "shaped50_rtt50.tx": {
+     "ratio": 1.1997,
+     "reason": "judged: 2 recording runs agree within 0.7%",
+     "ratios": {
+      "50227670089": 1.2038,
+      "50231978194": 1.1956
+     }
+    }
+   }
+  },
+  "amd epyc 7763 64-core processor": {
+   "name": "AMD EPYC 7763 64-Core Processor",
+   "checks": {
+    "net50.rx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.2708
+     }
+    },
+    "net50.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.1717
+     }
+    },
+    "shaped50_rtt10.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50227670089": 1.1613
+     }
+    },
+    "shaped50_rtt150.tx": {
+     "ratio": null,
+     "reason": "one recording run",
+     "ratios": {
+      "50231978194": 1.146
+     }
+    }
+   }
+  },
+  "intel(r) xeon(r) platinum 8370c cpu @ 2.80ghz": {
+   "name": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+   "checks": {
+    "net50.rx": {
+     "ratio": 1.1159,
+     "reason": "judged: 2 recording runs agree within 3.1%",
+     "ratios": {
+      "50229659948": 1.0991,
+      "50231978194": 1.1327
+     }
+    },
+    "net50.tx": {
+     "ratio": 1.1062,
+     "reason": "judged: 2 recording runs agree within 3.7%",
+     "ratios": {
+      "50229659948": 1.0863,
+      "50231978194": 1.1261
+     }
+    }
+   }
+  }
+ }
+}

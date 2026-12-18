@@ -36,9 +36,10 @@ GATE_TOLERANCE_REASON = ("our layer does real work per record that the plain tes
 # D4: how far a CPU ratio may rise over the one recorded for the same CPU model, and where the recorded ratios are kept.
 CPU_MARGIN = 0.10
 CPU_BASELINES = ROOT / "bench" / "quic" / "cpu_baselines.json"
-CPU_BOUND = "the same CPU model's recorded ratio + 10%"
-D4_RULE = ("D4 (user, 2026-12-18): no regression per CPU model. The ratio may be at most 10% over the one recorded for the same CPU model from runs on one "
-           "head (bench/quic/cpu_baselines.json); a CPU model with none is printed as new and recorded only. Plain picoquic's own cost differs between CPU "
+CPU_BOUND = "the same CPU model's recorded ratio + 10%, where recorded"
+D4_RULE = ("D4 (user, 2026-12-18): no regression per CPU model. A CPU model and check is judged only when at least two recording runs on one head agree "
+           "within 10%; its recorded ratio is their median, and the ratio may be at most 10% over it (bench/quic/cpu_baselines.json). Every other pair is "
+           "printed only, with the reason: a new CPU model, one recording run, or recording runs that disagree. Plain picoquic's own cost differs between CPU "
            "models (the LAN senders' ratio was 1.21 on an EPYC 7763 and 1.69 on a Xeon 6975P-C), so a fixed bound judged the machine as much as the change.")
 # Each check, and how far ours may trail plain picoquic on it: milliseconds on a delay, a fraction of plain picoquic's goodput.
 GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline", {"tolerance_ms": 0.1}),
@@ -363,11 +364,13 @@ REBUILD: list[tuple[str, str, str, str]] = [
      f"performance, fails when ours's {GATE_ROUNDS}-round range lies more than 1% under plain picoquic's", f"{GATE_TOLERANCE_REASON}. {GATE_ROUNDS} rounds as above."),
     ("perf.gate.<case>.links_done, connect_errors", "performance, each of 5 rounds", f"performance, each of {GATE_ROUNDS} rounds", f"The gate runs {GATE_ROUNDS} rounds a side (user, 2026-12-17)."),
     ("perf.gate.<case>.rx_cpu_ratio, tx_cpu_ratio", "tracked, <= 1.0",
-     f"performance, the ratio of the medians of {GATE_ROUNDS} rounds at most 10% over the same CPU model's recorded ratio; a new CPU model is recorded only",
+     f"performance, the ratio of the medians of {GATE_ROUNDS} rounds at most 10% over the same CPU model's recorded ratio; pairs with no agreeing record "
+     "printed only",
      "D4 covers both ends (user, 2026-12-17): the receiving and the sending network thread each against plain picoquic's same side, LAN line rate included. "
      + D4_RULE),
     ("perf.<shaped row>.cpu_ratio", "performance, <= 1.0 over raw picoquic with BBR and picoquic's other defaults",
-     "performance, over raw picoquic with our picoquic settings, at most 10% over the same CPU model's recorded ratio; a new CPU model is recorded only",
+     "performance, over raw picoquic with our picoquic settings, at most 10% over the same CPU model's recorded ratio; pairs with no agreeing record "
+     "printed only",
      "Like with like (user, 2026-12-17): BBR R, trains, 1 ms ack delay, PMTUD required and 32 MiB buffers on both sides, in the perf gate, D4 and the tracked "
      "reference rows alike. " + D4_RULE),
 ] + [

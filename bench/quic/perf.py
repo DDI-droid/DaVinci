@@ -28,7 +28,8 @@ def median_of(rounds: list[dict], key: str) -> float | None:
 
 
 def cpu_verdict(row, mine: list, theirs: list, model: str) -> dict:
-    """D4: our network thread's CPU per KiB over plain picoquic's as the ratio of the two medians, at most CPU_MARGIN over the same CPU model's recorded ratio."""
+    """D4: our network thread's CPU per KiB over plain picoquic's as the ratio of the two medians, at most CPU_MARGIN over the same CPU model's recorded ratio;
+    a pair with no agreeing record is printed only, with the reason."""
     side = "tx" if row.metric == "cpu_ratio" else row.metric.split("_", 1)[0]
     verdict = {"id": row.id, "tier": row.tier, "op": row.op, "bound": row.bound, "aggregate": row.aggregate, "scope": row.scope, "side": side, "model": model,
                "values": [round(m / t, 4) if m is not None and t else None for m, t in zip(mine, theirs)]}
@@ -36,9 +37,10 @@ def cpu_verdict(row, mine: list, theirs: list, model: str) -> dict:
         verdict.update({"holds": False, "why": "missing value"})
         return verdict
     ratio = round(budgets.median(mine) / budgets.median(theirs), 4)
-    recorded = cpu_baselines.recorded_ratio(model, row.scope, side)
+    recorded, reason = cpu_baselines.recorded(model, row.scope, side)
     change = None if recorded is None else round(ratio / recorded - 1, 4)
-    verdict.update({"median": ratio, "figure": ratio, "recorded": recorded, "change": change, "holds": change is None or change <= budgets.CPU_MARGIN,
+    verdict.update({"median": ratio, "figure": ratio, "recorded": recorded, "reason": reason, "change": change,
+                    "holds": change is None or change <= budgets.CPU_MARGIN,
                     "ours_median_us_per_kib": round(budgets.median(mine), 3), "raw_median_us_per_kib": round(budgets.median(theirs), 3)})
     return verdict
 
@@ -52,7 +54,7 @@ def cpu_table(verdicts: list[dict]) -> str:
         if "why" in verdict:
             result = "FAIL (missing value)"
         elif verdict["recorded"] is None:
-            result = "new CPU model, recording only"
+            result = f"printed only: {verdict['reason']}"
         else:
             result = "pass" if verdict["holds"] else f"FAIL (over +{100 * budgets.CPU_MARGIN:g}%)"
         change = verdict.get("change")
