@@ -177,7 +177,7 @@ jobs:
         if: matrix.build == 'macos'
         run: ./build-mac/tests/quic/dv_quic_tests --duration=true
       - name: The system's notice of a network change reaches the loop, on macOS
-        if: matrix.build == 'macos'
+        if: matrix.build == 'macos' && always()
         run: bash .github/apple/network_change.sh "$PWD/build-mac/tests/quic/dv_quic_tests"
       - name: An iPad simulator
         if: matrix.build == 'ios-simulator'

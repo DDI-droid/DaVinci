@@ -16,23 +16,27 @@ for _ in $(seq 1 60); do
     [[ -f "$READY" ]] && break
     sleep 1
 done
-echo "$(date +%T) the test is ready: a pair of fake ethernet interfaces comes up with addresses"
-sudo ifconfig feth0 create
-sudo ifconfig feth1 create
-sudo ifconfig feth0 peer feth1
-sudo ifconfig feth0 inet 192.0.2.1/24 up
-sudo ifconfig feth1 inet 192.0.2.2/24 up
-sleep 15
-if kill -0 "$TEST" 2> /dev/null; then
-    IFACE=$(route -n get default | awk '/interface:/ {print $2}')
-    echo "$(date +%T) not noticed yet: an address is added to $IFACE, the default route's interface"
+IFACE=$(route -n get default | awk '/interface:/ {print $2}')
+running() { kill -0 "$TEST" 2> /dev/null; }
+echo "$(date +%T) the test is ready: $IFACE, the default route's interface, is marked expensive, as a phone hotspot is, then not"
+sudo ifconfig "$IFACE" expensive && sleep 10 && sudo ifconfig "$IFACE" -expensive
+sleep 5
+if running; then
+    echo "$(date +%T) not noticed yet: a pair of fake ethernet interfaces comes up with addresses"
+    sudo ifconfig feth0 create && sudo ifconfig feth1 create && sudo ifconfig feth0 peer feth1
+    sudo ifconfig feth0 inet 192.0.2.1/24 up
+    sudo ifconfig feth1 inet 192.0.2.2/24 up
+    sleep 15
+fi
+if running; then
+    echo "$(date +%T) not noticed yet: an address is added to $IFACE"
     sudo ifconfig "$IFACE" alias 198.51.100.77 255.255.255.255
     sleep 15
     sudo ifconfig "$IFACE" -alias 198.51.100.77
 fi
 wait "$TEST"
 STATUS=$?
-sudo ifconfig feth0 destroy
-sudo ifconfig feth1 destroy
+sudo ifconfig feth0 destroy 2> /dev/null
+sudo ifconfig feth1 destroy 2> /dev/null
 echo "$(date +%T) the test ended with $STATUS"
 exit "$STATUS"
