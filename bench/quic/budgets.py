@@ -15,8 +15,8 @@ TEST_FILES = ("tests/quic/fit_test.cpp", "tests/quic/reach_test.cpp")
 # Tiers: correctness on every push, performance on ready heads (median of 5 repeats), tracked never fails.
 TIERS = ("correctness", "performance", "tracked")
 
-# How the repeats of one gate are combined: one run, the median of the repeats, every repeat must hold, or ours against plain picoquic by their ranges.
-AGGREGATES = ("single", "median", "every", "tracked", "ranges")
+# How the repeats of one gate are combined: one run, the median, every repeat, ours against plain picoquic by ranges, or against the CPU model's record.
+AGGREGATES = ("single", "median", "every", "tracked", "ranges", "baseline")
 
 F = 1.25  # the in-flight cap's factor, removed by D3; kept only to show the old bounds
 ACK_SLACK_MS = 3.0
@@ -33,6 +33,13 @@ GATE_CASES = {
 # Rounds a side in the perf gate: two equal stacks then fail one check 1 time in 3,432 (user, 2026-12-17).
 GATE_ROUNDS = 7
 GATE_TOLERANCE_REASON = ("our layer does real work per record that the plain test program skips; a gap this size cannot be felt (user, 2026-12-17)")
+# D4: how far a CPU ratio may rise over the one recorded for the same CPU model, and where the recorded ratios are kept.
+CPU_MARGIN = 0.10
+CPU_BASELINES = ROOT / "bench" / "quic" / "cpu_baselines.json"
+CPU_BOUND = "the same CPU model's recorded ratio + 10%"
+D4_RULE = ("D4 (user, 2026-12-18): no regression per CPU model. The ratio may be at most 10% over the one recorded for the same CPU model from runs on one "
+           "head (bench/quic/cpu_baselines.json); a CPU model with none is printed as new and recorded only. Plain picoquic's own cost differs between CPU "
+           "models (the LAN senders' ratio was 1.21 on an EPYC 7763 and 1.69 on a Xeon 6975P-C), so a fixed bound judged the machine as much as the change.")
 # Each check, and how far ours may trail plain picoquic on it: milliseconds on a delay, a fraction of plain picoquic's goodput.
 GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline", {"tolerance_ms": 0.1}),
                 ("steady_p99_ms", "<=", "the worst link's absolute event p99 in the steady part of the bulk", {"tolerance_ms": 0.1}),
@@ -174,11 +181,10 @@ add("bench.unreachable.error_is_unreachable", "correctness", "bench", "unreachab
 # Performance: the shaped rows behind the 50 Mbit/s token bucket, our stack and raw picoquic in the same job, five rounds.
 for path, rtt in SHAPED.items():
     jitter = JITTER_MS[rtt]
-    add(f"perf.{path}.cpu_ratio", "performance", "perf", path, "cpu_ratio", "<=", 1.0,
-        "D4 (user decision 2026-12-16): the network thread's CPU per KiB, median of 5, over raw picoquic's sender (rt_picoquic_select, no cap) with our picoquic "
-        "settings (BBR R, trains, 1 ms ack delay, PMTUD required, 32 MiB buffers; user, 2026-12-17) on the same 256 MiB transfer, path and job, median of 5. "
-        "The absolute figure is tracked per CPU model.",
-        aggregate="median", was="absolute: thread at most 16.0 / 16.4 us/KiB (x64) and 3.8 (arm64) at 50 / 150 ms, 17 at 10 ms, from R11c's harness on other "
+    add(f"perf.{path}.cpu_ratio", "performance", "perf", path, "cpu_ratio", "<=", CPU_BOUND,
+        "The sending network thread's CPU per KiB over raw picoquic's sender (rt_picoquic_select) with our picoquic settings (BBR R, trains, 1 ms ack delay, "
+        "PMTUD required, 32 MiB buffers; user, 2026-12-17) on the same 256 MiB transfer, path and job, as the ratio of the medians of 5. " + D4_RULE,
+        aggregate="baseline", was="absolute: thread at most 16.0 / 16.4 us/KiB (x64) and 3.8 (arm64) at 50 / 150 ms, 17 at 10 ms, from R11c's harness on other "
         "machines; now tracked (bench.<row>.stack_cpu_us_per_kib)")
     moved = "Its bound held only while the in-flight cap kept the queue at (F - 1) x RTT; D3 removed the cap, so the relative gate (perf.gate.*) now judges event delay against plain picoquic. Recorded here, never failing."
     add(f"bench.{path}.steady_p50_added_ms", "tracked", "perf", path, "steady_p50_added_ms", "<=", 1.5 * jitter, moved, aggregate="tracked",
@@ -327,10 +333,10 @@ for case, setup in GATE_CASES.items():
     add(f"perf.gate.{case}.connect_errors", "performance", "gate", case, "connect_errors", "<=", 0,
         f"A peer whose connection failed before it held is a failure, in each of the {GATE_ROUNDS} rounds.", aggregate="every")
     for side in ("rx", "tx"):
-        add(f"perf.gate.{case}.{side}_cpu_ratio", "performance", "gate", case, f"{side}_cpu_ratio", "<=", 1.0,
-            f"D4 on both ends (user, 2026-12-17): our {'receiving stack' if side == 'rx' else 'senders'}' network thread CPU per KiB over plain picoquic's "
+        add(f"perf.gate.{case}.{side}_cpu_ratio", "performance", "gate", case, f"{side}_cpu_ratio", "<=", CPU_BOUND,
+            f"Both ends (user, 2026-12-17): our {'receiving stack' if side == 'rx' else 'senders'}' network thread CPU per KiB over plain picoquic's "
             f"{'receiver' if side == 'rx' else 'senders'}' process CPU per KiB, the same job with our picoquic settings on both, as the ratio of the two "
-            f"medians of {GATE_ROUNDS} rounds.", aggregate="median")
+            f"medians of {GATE_ROUNDS} rounds. " + D4_RULE, aggregate="baseline")
 
 
 # The N1 rebuild's budget changes, old to new, each with its reason.
@@ -356,11 +362,14 @@ REBUILD: list[tuple[str, str, str, str]] = [
     ("perf.gate.<case>.goodput_mbit", "performance, fails when the two 5-round ranges are apart",
      f"performance, fails when ours's {GATE_ROUNDS}-round range lies more than 1% under plain picoquic's", f"{GATE_TOLERANCE_REASON}. {GATE_ROUNDS} rounds as above."),
     ("perf.gate.<case>.links_done, connect_errors", "performance, each of 5 rounds", f"performance, each of {GATE_ROUNDS} rounds", f"The gate runs {GATE_ROUNDS} rounds a side (user, 2026-12-17)."),
-    ("perf.gate.<case>.rx_cpu_ratio, tx_cpu_ratio", "tracked, <= 1.0", f"performance, <= 1.0, the ratio of the medians of {GATE_ROUNDS} rounds",
-     "D4 covers both ends (user, 2026-12-17): the receiving and the sending network thread each against plain picoquic's same side, LAN line rate included."),
+    ("perf.gate.<case>.rx_cpu_ratio, tx_cpu_ratio", "tracked, <= 1.0",
+     f"performance, the ratio of the medians of {GATE_ROUNDS} rounds at most 10% over the same CPU model's recorded ratio; a new CPU model is recorded only",
+     "D4 covers both ends (user, 2026-12-17): the receiving and the sending network thread each against plain picoquic's same side, LAN line rate included. "
+     + D4_RULE),
     ("perf.<shaped row>.cpu_ratio", "performance, <= 1.0 over raw picoquic with BBR and picoquic's other defaults",
-     "performance, <= 1.0 over raw picoquic with our picoquic settings", "Like with like (user, 2026-12-17): BBR R, trains, 1 ms ack delay, PMTUD required and "
-     "32 MiB buffers on both sides, in the perf gate, D4 and the tracked reference rows alike."),
+     "performance, over raw picoquic with our picoquic settings, at most 10% over the same CPU model's recorded ratio; a new CPU model is recorded only",
+     "Like with like (user, 2026-12-17): BBR R, trains, 1 ms ack delay, PMTUD required and 32 MiB buffers on both sides, in the perf gate, D4 and the tracked "
+     "reference rows alike. " + D4_RULE),
 ] + [
     (f"perf.{path}.{metric}", old, f"tracked (bench.{path}.{metric}); event delay judged by perf.gate.<case>.{new} against plain picoquic on the normal-use links",
      "The bound was the cap's queue allowance ((F - 1) x RTT + 3 ms, and the latch at a transfer's start); without the cap only the comparison with plain picoquic "
