@@ -130,6 +130,12 @@ if(DV_BUILD_QUIC)
   set(BUILD_SERVER OFF CACHE BOOL "" FORCE)
   set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory(${DV_PCPNATPMP_DIR} pcpnatpmp EXCLUDE_FROM_ALL)
+  # The iOS SDK leaves out net/route.h, which libpcpnatpmp's gateway lookup includes; the macOS SDK's copy describes the same kernel's routing messages.
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    execute_process(COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE DV_MACOS_SDK OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    file(COPY ${DV_MACOS_SDK}/usr/include/net/route.h DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/ios-route/net)
+    target_include_directories(pcpnatpmp SYSTEM PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ios-route)
+  endif()
 
   # One stack on every machine; only the platform layer under it differs: epoll, netlink and recvmmsg/GSO/GRO on Linux, kqueue, the path monitor and recvmsg/sendmsg on Apple (macOS and iOS alike).
   if(APPLE)

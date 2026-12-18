@@ -158,14 +158,14 @@ jobs:
       - name: Build for macOS
         run: |
           cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
-          cmake --build build-mac --target dv_quic_tests -j 4
+          cmake --build build-mac --target dv_quic_tests -j 4 -- -k 0
       - name: Build for the iOS simulator
         if: matrix.build == 'ios-simulator'
         run: |
           cmake -S . -B build-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON \
             -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
-          cmake --build build-sim --target dv_quic_tests -j 4
+          cmake --build build-sim --target dv_quic_tests -j 4 -- -k 0
           file build-sim/tests/quic/dv_quic_tests
           xcrun vtool -show-build build-sim/tests/quic/dv_quic_tests
       - name: The socket buffers the stack asks for, and the loopback addresses the migration test moves between

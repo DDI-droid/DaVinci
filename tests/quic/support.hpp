@@ -58,8 +58,10 @@ public:
     ServerNamespace(const ServerNamespace&) = delete;
     ServerNamespace& operator=(const ServerNamespace&) = delete;
 
+#if defined(__linux__)
 private:
-    int home_ = -1;
+    int home_ = -1; // The namespace the thread came from; network namespaces are Linux's.
+#endif
 };
 
 // A P-256 key and a self-signed certificate for it, made once per name with OpenSSL's library, as the iOS simulator has no openssl command to run.
