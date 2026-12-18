@@ -367,7 +367,7 @@ void QuicStack::Impl::follow_network(Link& link, std::uint64_t now_us) {
     std::memcpy(&peer_address, peer, peer->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
     std::memcpy(&current_address, current, current->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
     sockaddr_storage source{};
-    if (!quic::NetWatch::source_for(peer_address, source) || quic::is_wildcard(current_address) || quic::same_ip(source, current_address)) return;
+    if (!quic::source_for(peer_address, source) || quic::is_wildcard(current_address) || quic::same_ip(source, current_address)) return;
     if (probe_from(link, source, now_us)) ++link.stats.network_changes;
 }
 

@@ -5,10 +5,15 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
 #include "support.hpp"
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 // Apple has no such flag; the socket is set not to raise SIGPIPE instead.
+#endif
 
 using namespace quic_test;
 
@@ -163,6 +168,10 @@ private:
     }
 
     void serve(int client) {
+#ifdef SO_NOSIGPIPE
+        const int quiet = 1;
+        ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &quiet, sizeof(quiet));
+#endif
         std::string request;
         char buffer[2048];
         std::size_t body_at = std::string::npos;
@@ -354,6 +363,10 @@ TEST_CASE("quic reach: a network that answers nothing fails clearly and keeps tr
 }
 
 TEST_CASE("quic reach: a peer with nothing on its port is reported refused at once, long before the handshake time") {
+#if defined(__APPLE__)
+    MESSAGE("Apple passes no ICMP error to a socket that is not connected: a refused port fails as no answer after the handshake time, as the test above shows");
+    return;
+#endif
     QuicConfig config = make_config(make_identity("client"));
     config.handshake_timeout_ms = 20000;
     QuicStack stack(std::move(config));
@@ -735,6 +748,36 @@ TEST_CASE("quic reach: two nodes dial each other over the same stack and every c
         },
         30000));
     for (const Flow& flow : flows) CHECK(flow.to->ports.at(flow.arrives_on)->sink.corrupt == 0);
+}
+
+// Linux's netlink or Apple's path monitor, whichever the platform layer watches: CI changes the machine's network once the test has written the file the variable names, as nothing short of root can.
+TEST_CASE("quic reach: the system's own notice that the network changed reaches the loop") {
+    const char* ready_file = std::getenv("DV_QUIC_NETWORK_CHANGE_READY");
+    if (ready_file == nullptr) {
+        MESSAGE("runs when CI changes the network after the test writes the file DV_QUIC_NETWORK_CHANGE_READY names");
+        return;
+    }
+    QuicStack stack(make_config(make_identity("watcher")));
+    REQUIRE(stack.error().empty());
+    std::uint64_t seen = stack.totals().network_notices;
+    std::uint64_t quiet_since = now_ns();
+    wait_until( // The first notices describe the network as it is; the change is what comes after they stop.
+        [&] {
+            const std::uint64_t notices = stack.totals().network_notices;
+            if (notices != seen) {
+                seen = notices;
+                quiet_since = now_ns();
+            }
+            return now_ns() - quiet_since > 2000000000ull;
+        },
+        30000);
+    const std::uint64_t before = seen;
+    if (FILE* ready = std::fopen(ready_file, "w")) std::fclose(ready);
+    const std::uint64_t asked_at = now_ns();
+    const bool noticed = wait_until([&] { return stack.totals().network_notices > before; }, 90000);
+    std::printf("REACH network_notice [%s] notices_at_start=%llu notices_after=%llu noticed_after_ms=%.0f\n", profile().tag.c_str(), static_cast<unsigned long long>(before),
+                static_cast<unsigned long long>(stack.totals().network_notices), double(now_ns() - asked_at) / 1e6);
+    CHECK(noticed);
 }
 
 TEST_CASE("quic reach: socket buffers the system grants at less than asked are reported in one warning with both sizes") {

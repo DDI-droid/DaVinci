@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "The jobs to run, comma-separated (shaped, gate, gate-profile, extras, timed-proofs); empty runs them all"
+        description: "The jobs to run, comma-separated (shaped, gate, gate-apple, gate-profile, extras, timed-proofs); empty runs them all"
         type: string
         default: ""
 
@@ -110,6 +110,50 @@ jobs:
           path: |
             perf-out/*.json
             perf-out/*.log
+            perf-out.txt
+
+  # The gate's Wi-Fi case on the Apple build (N2): both ends on the macOS runner's loopback through a dummynet pipe each way, the same rounds and tolerances.
+  gate-apple:
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(format(',{0},', inputs.only), ',gate-apple,'))
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          brew install ninja
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: ~/openssl-apple/macos
+          key: openssl-3.5.10-macos-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
+      - name: OpenSSL from one pinned release, static, for macOS
+        run: bash .github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
+      - name: Machine
+        run: uname -a && sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize && sw_vers
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+      - name: Build
+        run: cmake --build build --target quic_bench rt_picoquic_select -j 4
+      - name: The perf gate's Wi-Fi case, our stack's Apple build against plain picoquic with our picoquic settings, seven rounds a side
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo sysctl -w kern.ipc.maxsockbuf=67108864 || sudo sysctl -w kern.ipc.maxsockbuf=$(( $(sysctl -n kern.ipc.nmbclusters) * 2048 ))
+          python3 bench/quic/perf.py --set gate --case wifi --binary "$PWD/build/bench/quic_bench" \
+            --reference "$PWD/build/bench/rt_picoquic_select" --output perf-out --arch macos-arm64 | tee perf-out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-perf-macos-arm64-gate-wifi
+          path: |
+            perf-out/*.json
+            perf-out/*.log
+            perf-out/network.txt
             perf-out.txt
 
   # Where each side's CPU goes, ours beside plain picoquic's (D4), built with frame pointers for call chains; a profile, never a verdict.

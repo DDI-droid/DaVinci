@@ -1,10 +1,3 @@
-#include <pthread.h>
-#include <sys/epoll.h>
-#include <sys/eventfd.h>
-#include <sys/syscall.h>
-#include <sys/timerfd.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -57,19 +50,11 @@ void QuicStack::Impl::register_socket(quic::UdpSocket& socket) {
     const std::size_t asked = quic::asked_buffer_bytes(config.socket_buffer_bytes);
     if (socket.receive_buffer_bytes() < asked || socket.send_buffer_bytes() < asked)
         add_warning("socket buffers of " + std::to_string(asked) + " bytes asked for, " + std::to_string(socket.receive_buffer_bytes()) + " granted to receive and " +
-                    std::to_string(socket.send_buffer_bytes()) + " to send: run with CAP_NET_ADMIN, or raise net.core.rmem_max and net.core.wmem_max");
-    epoll_event event{};
-    event.events = EPOLLIN;
-    event.data.fd = socket.fd();
-    ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, socket.fd(), &event);
+                    std::to_string(socket.send_buffer_bytes()) + " to send: " + quic::socket_buffer_advice());
+    poller->add(socket.fd());
 }
 
-void QuicStack::Impl::set_writable(quic::UdpSocket& socket, bool wanted) {
-    epoll_event event{};
-    event.events = static_cast<std::uint32_t>(EPOLLIN) | (wanted ? static_cast<std::uint32_t>(EPOLLOUT) : 0u);
-    event.data.fd = socket.fd();
-    ::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, socket.fd(), &event);
-}
+void QuicStack::Impl::set_writable(quic::UdpSocket& socket, bool wanted) { poller->set_writable(socket.fd(), wanted); }
 
 quic::UdpSocket* QuicStack::Impl::dial_socket(int family) {
     for (const auto& socket : sockets)
@@ -127,30 +112,12 @@ quic::UdpSocket* QuicStack::Impl::socket_for(const sockaddr_storage& peer, const
 
 void QuicStack::Impl::start() {
     if (!config.listen.empty() && !open_sockets()) return;
-    timed_wait = config.epoll_pwait2;
-    epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
-    timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    wake_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (epoll_fd < 0 || timer_fd < 0 || wake_fd < 0) {
+    poller = quic::Poller::open(config.watch_network, config.epoll_pwait2);
+    if (poller == nullptr) {
         failure = "cannot create the event loop";
         return;
     }
-    for (int fd : {timer_fd, wake_fd}) {
-        epoll_event event{};
-        event.events = EPOLLIN;
-        event.data.fd = fd;
-        ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event);
-    }
     for (const auto& socket : sockets) register_socket(*socket);
-    if (config.watch_network) {
-        net_watch = quic::NetWatch::open();
-        if (net_watch != nullptr) {
-            epoll_event event{};
-            event.events = EPOLLIN;
-            event.data.fd = net_watch->fd();
-            ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, net_watch->fd(), &event);
-        }
-    }
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
     quic = picoquic_create(static_cast<std::uint32_t>(std::max<std::size_t>(2 * config.limits.max_links + 8, kMinConnectionTable)), config.identity.certificate_file.c_str(),
@@ -200,10 +167,11 @@ void QuicStack::Impl::start() {
     send_buffer.resize(std::max<std::size_t>(kPacketBytes, std::size_t(config.max_train_packets) * kPacketBytes));
     if (config.port_mapping.enabled && !listening.empty())
         port_mapper = std::make_unique<quic::PortMapper>(config.port_mapping, sockets[static_cast<std::size_t>(listening.front())]->port());
-    if (config.own_thread) {
-        thread = std::thread([this] { run(); });
-        ::pthread_setname_np(thread.native_handle(), "dv-net");
-    }
+    if (config.own_thread)
+        thread = std::thread([this] {
+            quic::name_this_thread("dv-net");
+            run();
+        });
 }
 
 QuicStack::Impl::~Impl() { shutdown(); }
@@ -213,7 +181,7 @@ void QuicStack::Impl::shutdown() {
     wake();
     if (thread.joinable()) {
         thread.join();
-        loop_clock_known.store(false); // A later thread may take the ended one's id, and with it its clock.
+        loop_clock.forget();
     }
     port_mapper.reset();
     resolver.reset();
@@ -224,31 +192,21 @@ void QuicStack::Impl::shutdown() {
     links.clear();
     retired.clear();
     sockets.clear();
-    for (int fd : {epoll_fd, timer_fd, wake_fd})
-        if (fd >= 0) ::close(fd);
-    epoll_fd = timer_fd = wake_fd = -1;
+    poller.reset();
 }
 
 void QuicStack::Impl::wake() {
     dirty.store(true);
-    if (idle.load() && wake_fd >= 0) {
-        const std::uint64_t one = 1;
-        const ssize_t ignored = ::write(wake_fd, &one, sizeof(one));
-        (void)ignored;
-    }
+    if (idle.load() && poller != nullptr) poller->wake();
 }
 
 void QuicStack::Impl::run() {
-    note_loop_clock();
+    loop_clock.note_this_thread();
     while (!stopping.load()) step(100000);
     timespec cpu{};
     ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
     Lock lock(mutex);
     counters.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec); // The thread's clock ends with it.
-}
-
-void QuicStack::Impl::note_loop_clock() {
-    if (::pthread_getcpuclockid(::pthread_self(), &loop_clock) == 0) loop_clock_known.store(true, std::memory_order_release);
 }
 
 std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_t max_wait_us) {
@@ -270,30 +228,6 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
     return std::max<std::int64_t>(delay, 0);
 }
 
-namespace {
-
-// Sleeps up to delay_us in one call where the kernel can time an epoll wait, and through the timer descriptor where it cannot.
-int wait_for_events(int epoll_fd, int timer_fd, bool& timed_wait, epoll_event* events, std::int64_t delay_us) {
-    if (delay_us <= 0) return ::epoll_wait(epoll_fd, events, 16, 0);
-#ifdef SYS_epoll_pwait2
-    if (timed_wait) {
-        timespec timeout{};
-        timeout.tv_sec = delay_us / 1000000;
-        timeout.tv_nsec = (delay_us % 1000000) * 1000;
-        const long count = ::syscall(SYS_epoll_pwait2, epoll_fd, events, 16, &timeout, nullptr, 0);
-        if (count >= 0 || errno != ENOSYS) return static_cast<int>(count);
-    }
-#endif
-    timed_wait = false;
-    itimerspec timer{};
-    timer.it_value.tv_sec = delay_us / 1000000;
-    timer.it_value.tv_nsec = (delay_us % 1000000) * 1000;
-    ::timerfd_settime(timer_fd, 0, &timer, nullptr);
-    return ::epoll_wait(epoll_fd, events, 16, -1);
-}
-
-} // namespace
-
 void QuicStack::Impl::note_busy() {
     constexpr std::uint64_t kLongPassNs = 5000000;
     const std::uint64_t now = steady_ns();
@@ -308,7 +242,7 @@ void QuicStack::Impl::note_busy() {
 
 void QuicStack::Impl::step(std::int64_t max_wait_us) {
     if (quic == nullptr) return;
-    if (!loop_clock_known.load(std::memory_order_relaxed)) note_loop_clock();
+    if (!loop_clock.known()) loop_clock.note_this_thread();
     drive(picoquic_current_time());
     const bool more = send_pending();
     std::int64_t delay;
@@ -328,36 +262,27 @@ void QuicStack::Impl::step(std::int64_t max_wait_us) {
     if (config.stamp_events) note_busy();
     idle.store(true);
     if (dirty.exchange(false)) delay = 0;
-    epoll_event events[16];
-    const int count = wait_for_events(epoll_fd, timer_fd, timed_wait, events, delay);
+    quic::SocketReady ready[quic::Poller::kMaxReady];
+    quic::LoopWoken woken;
+    const int count = poller->wait(delay, ready, woken);
     idle.store(false);
     if (config.stamp_events) woke_ns = steady_ns();
+    if (woken.woken || woken.network) {
+        Lock lock(mutex);
+        if (woken.woken) ++counters.wakeups;
+        if (woken.network) {
+            ++counters.network_notices;
+            net_change_at_us = picoquic_current_time() + kNetworkSettleUs;
+        }
+    }
     for (int i = 0; i < count; ++i) {
-        const int fd = events[i].data.fd;
-        if (fd == wake_fd || fd == timer_fd) {
-            std::uint64_t drained = 0;
-            const ssize_t ignored = ::read(fd, &drained, sizeof(drained));
-            (void)ignored;
-            if (fd == wake_fd) {
-                Lock lock(mutex);
-                ++counters.wakeups;
-            }
-            continue;
-        }
-        if (net_watch != nullptr && fd == net_watch->fd()) {
-            if (net_watch->drain()) {
-                Lock lock(mutex);
-                net_change_at_us = picoquic_current_time() + kNetworkSettleUs;
-            }
-            continue;
-        }
         quic::UdpSocket* socket = nullptr;
         for (const auto& candidate : sockets)
-            if (candidate->fd() == fd) socket = candidate.get();
+            if (candidate->fd() == ready[i].fd) socket = candidate.get();
         if (socket == nullptr) continue;
-        if (events[i].events & EPOLLERR) on_socket_errors(*socket);
-        if (events[i].events & EPOLLOUT) flush_stalled();
-        if (events[i].events & EPOLLIN) on_readable(*socket);
+        if (ready[i].errors) on_socket_errors(*socket);
+        if (ready[i].writable) flush_stalled();
+        if (ready[i].readable) on_readable(*socket);
     }
 }
 

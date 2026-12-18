@@ -23,7 +23,7 @@
 #include "davinci/net/quic/udp.hpp"
 #include "davinci/net/scheduler.hpp"
 #include "davinci/net/wire.hpp"
-#include "netwatch.hpp"
+#include "platform.hpp"
 #include "port_mapping.hpp"
 #include "resolver.hpp"
 #include "tls.hpp"
@@ -374,7 +374,6 @@ struct QuicStack::Impl {
     void start();
     void shutdown();
     void run();
-    void note_loop_clock();
     void step(std::int64_t max_wait_us);
     void note_busy();
     void wake();
@@ -499,10 +498,7 @@ struct QuicStack::Impl {
     Binding default_binding;
     std::vector<std::unique_ptr<quic::UdpSocket>> sockets;
     std::vector<int> listening;
-    int epoll_fd = -1;
-    bool timed_wait = true; // False when the kernel has no epoll_pwait2 and the timer file descriptor times the wait.
-    int timer_fd = -1;
-    int wake_fd = -1;
+    std::unique_ptr<quic::Poller> poller;
     std::unordered_map<LinkId, std::unique_ptr<Link>> links;
     std::vector<std::unique_ptr<Link>> retired;
     std::deque<LinkStatus> statuses;
@@ -520,7 +516,6 @@ struct QuicStack::Impl {
     std::vector<QuicSocketStats> socket_snapshot; // The sockets' counters as the loop last published them.
     std::unique_ptr<quic::Resolver> resolver;
     std::uint64_t resolve_tickets = 0;
-    std::unique_ptr<quic::NetWatch> net_watch;
     std::uint64_t net_change_at_us = 0; // When the system's last address or route change has settled, so the links look at their paths.
     bool network_changed = false;
     struct PathSocket {
@@ -531,8 +526,7 @@ struct QuicStack::Impl {
     std::uint64_t reaped_at_us = 0;
     std::uint64_t last_publish_us = 0;
     std::uint64_t loop_wake_us = 0; // When the loop next wakes by itself, in picoquic's clock, so the reader wakes it only for what cannot wait that long.
-    clockid_t loop_clock{}; // The loop thread's CPU clock, which totals reads from the outside.
-    std::atomic<bool> loop_clock_known{false};
+    quic::ThreadClock loop_clock; // The loop thread's CPU clock, which totals reads from the outside.
     std::uint64_t woke_ns = 0; // Bench only (stamp_events): when the loop last came out of its wait.
     LoopBusy busy;
     std::string failure;

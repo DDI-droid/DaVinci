@@ -3,6 +3,7 @@ add_executable(dv_quic_tests
   support.cpp
   basic_test.cpp
   fit_test.cpp
+  interop_test.cpp
   reach_test.cpp
   udp_test.cpp
   wire_test.cpp

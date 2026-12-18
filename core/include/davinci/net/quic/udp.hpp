@@ -52,7 +52,7 @@ struct UdpCounters {
 
 enum class UdpSend : std::uint8_t { Done, WouldBlock, Failed };
 
-// A nonblocking UDP socket that receives in batches, takes coalesced receives apart and sends equal-sized segments in one call.
+// A nonblocking UDP socket that receives in batches, takes coalesced receives apart and sends equal-sized segments in one call where the system can (Linux's recvmmsg, GRO and GSO, in udp_linux.cpp); on Apple it reads and sends a datagram a call (udp_apple.cpp).
 class UdpSocket {
 public:
     // Binds to the address, which names the family, and returns null with the reason in error.
@@ -98,6 +98,9 @@ private:
     std::size_t send_buffer_bytes_ = 0;
     std::vector<std::uint8_t> receive_storage_;
     UdpCounters counters_;
+#if defined(__APPLE__)
+    std::uint8_t tos_ = 0; // The type of service the socket sends with now.
+#endif
 };
 
 // A socket buffer size as asked of the system, within the most it takes in one call.
@@ -112,5 +115,7 @@ bool same_ip(const sockaddr_storage& a, const sockaddr_storage& b);
 bool is_wildcard(const sockaddr_storage& address);
 void set_port(sockaddr_storage& address, std::uint16_t port);
 std::size_t address_size(const sockaddr_storage& address);
+// The source address the system would use to reach the peer now, without sending anything; false when it has no route.
+bool source_for(const sockaddr_storage& peer, sockaddr_storage& source);
 
 } // namespace dv::net::quic

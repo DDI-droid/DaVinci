@@ -240,15 +240,23 @@ jobs:
 
   ios-core:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Configure for iOS
-        run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=OFF
+      - uses: actions/cache@v4
+        with:
+          path: ~/openssl-apple/ios
+          key: openssl-3.5.10-ios-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
+      - name: OpenSSL from one pinned release, static, for the iPad
+        run: bash .github/apple/openssl.sh ios "$HOME/openssl-apple/ios" OPENSSL_IOS
+      - name: Configure for iOS, with the QUIC transport
+        run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DDV_BUILD_TESTS=OFF -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_IOS
       - name: Build the core for iOS
         run: cmake --build build-ios --config Release --target dv_core -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
+      - name: Build the QUIC transport for iOS, picoquic over picotls and OpenSSL
+        run: cmake --build build-ios --config Release --target dv_quic -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
       - name: Build the Metal backend for iOS
         run: cmake --build build-ios --config Release --target dv_render_metal -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 

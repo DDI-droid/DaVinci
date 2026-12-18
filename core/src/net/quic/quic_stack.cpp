@@ -477,9 +477,8 @@ QuicTotals QuicStack::Impl::totals() const {
         Lock lock(mutex);
         copy = counters;
     }
-    timespec cpu{};
-    if (loop_clock_known.load(std::memory_order_acquire) && ::clock_gettime(loop_clock, &cpu) == 0) // Read from the outside, so the loop pays nothing for it.
-        copy.loop_cpu_ns = static_cast<std::uint64_t>(cpu.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(cpu.tv_nsec);
+    std::uint64_t cpu_ns = 0;
+    if (loop_clock.read_ns(cpu_ns)) copy.loop_cpu_ns = cpu_ns; // Read from the outside, so the loop pays nothing for it.
     return copy;
 }
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Runs the QUIC benchmark between two network namespaces joined by a veth pair, with a queue of its own in each direction."""
+"""Runs the QUIC benchmark between two network namespaces joined by a veth pair, with a queue of its own in each direction; on macOS, over loopback through
+dummynet pipes instead, for the perf gate's Wi-Fi case against the Apple build."""
 
 from __future__ import annotations
 
@@ -20,6 +21,11 @@ import budgets  # noqa: E402
 NS_CLIENT, NS_SERVER = "dvc", "dvs"
 IF_CLIENT, IF_SERVER = "vc", "vs"
 IP_CLIENT, IP_SERVER = "10.77.0.1", "10.77.0.2"
+# macOS has no network namespaces: both ends run on loopback and pf hands the port's packets to a dummynet pipe each way.
+MAC = sys.platform == "darwin"
+if MAC:
+    IP_CLIENT = IP_SERVER = "127.0.0.1"
+DUMMYNET_QUEUE = "1024Kbytes"  # the most a pipe holds on macOS (1 MiB), against the Linux paths' token-bucket limits
 IP_CLIENT_SECOND = "10.77.0.3"
 PORT = 4466
 # Plain picoquic with our stack's picoquic settings (loop.cpp start() and quic_bench's windows), so every comparison is like with like.
@@ -71,12 +77,38 @@ def sh(command: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def ns(name: str) -> list[str]:
-    return ["sudo", "ip", "netns", "exec", name]
+    return [] if MAC else ["sudo", "ip", "netns", "exec", name]
 
 
 def teardown() -> None:
+    if MAC:
+        sh(["sudo", "pfctl", "-d"])
+        sh(["sudo", "dnctl", "-q", "flush"])
+        return
     for name in (NS_CLIENT, NS_SERVER):
         sh(["sudo", "ip", "netns", "del", name])
+
+
+def setup_mac(profile: dict, out: pathlib.Path) -> None:
+    """The path on loopback: the port's packets toward the server through a pipe with the rate, half the round trip and the loss, the replies through one
+    with the other half; dummynet has no jitter and holds at most 1 MiB."""
+    teardown()
+    forward = ["sudo", "dnctl", "pipe", "1", "config", "delay", f"{profile['rtt'] / 2:g}", "queue", DUMMYNET_QUEUE]
+    if profile["rate"]:
+        forward += ["bw", f"{profile['rate']}Kbit/s"]
+    if profile["loss"]:
+        forward += ["plr", f"{profile['loss'] / 100:g}"]
+    back = ["sudo", "dnctl", "pipe", "2", "config", "delay", f"{profile['rtt'] / 2:g}", "queue", DUMMYNET_QUEUE]
+    rules = out / "dummynet.pf"
+    rules.write_text(f"dummynet in quick on lo0 proto udp from any to any port {PORT} pipe 1\n"
+                     f"dummynet in quick on lo0 proto udp from any port {PORT} to any pipe 2\n", encoding="utf-8")
+    log = []
+    for command in (forward, back, ["sudo", "pfctl", "-E"], ["sudo", "pfctl", "-f", str(rules)], ["sudo", "dnctl", "pipe", "show"], ["sudo", "pfctl", "-s", "dummynet"]):
+        done = sh(command)
+        log.append("$ " + " ".join(command) + "\n" + done.stdout + done.stderr)
+        if done.returncode != 0 and command[-1] != "dummynet":
+            raise RuntimeError("network setup failed: " + " ".join(command) + "\n" + done.stderr)
+    (out / "network.txt").write_text("\n".join(log), encoding="utf-8")
 
 
 def delay_args(profile: dict) -> list[str]:
@@ -116,6 +148,9 @@ def shape(name: str, iface: str, profile: dict, honour_dscp: bool, log: list[str
 
 
 def setup(profile: dict, honour_dscp: bool, out: pathlib.Path) -> None:
+    if MAC:
+        setup_mac(profile, out)
+        return
     teardown()
     log: list[str] = []
     steps = [["sudo", "ip", "netns", "add", NS_CLIENT], ["sudo", "ip", "netns", "add", NS_SERVER],
@@ -134,7 +169,7 @@ def setup(profile: dict, honour_dscp: bool, out: pathlib.Path) -> None:
 
 
 def backlog_samples() -> str:
-    return sh(ns(NS_CLIENT) + ["tc", "-s", "qdisc", "show", "dev", IF_CLIENT]).stdout
+    return "" if MAC else sh(ns(NS_CLIENT) + ["tc", "-s", "qdisc", "show", "dev", IF_CLIENT]).stdout
 
 
 QUEUE: list[int] = []
@@ -206,7 +241,7 @@ def last_json(text: str) -> dict:
 
 
 def launch(name: str, cores: str, binary: str, args: list[str], wrapper: list[str] | None = None) -> subprocess.Popen[str]:
-    command = ns(name) + ["taskset", "-c", cores] + (wrapper or []) + [binary] + args
+    command = ns(name) + ([] if MAC else ["taskset", "-c", cores]) + (wrapper or []) + [binary] + args
     return subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
 
@@ -726,6 +761,8 @@ def evaluate(results: list, arch: str, tier: str) -> list[str]:
 
 
 def cpu_model() -> str:
+    if MAC:
+        return sh(["sysctl", "-n", "machdep.cpu.brand_string"]).stdout.strip() or "unknown"
     machine = sh(["lscpu"]).stdout
     return next((line.split(":", 1)[1].strip() for line in machine.splitlines() if line.startswith("Model name")), "unknown")
 

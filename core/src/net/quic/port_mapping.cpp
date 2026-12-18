@@ -18,7 +18,6 @@
 #include <sstream>
 
 #include "davinci/net/quic/udp.hpp"
-#include "netwatch.hpp"
 
 namespace dv::net::quic {
 
@@ -44,7 +43,7 @@ public:
     static std::unique_ptr<PcpSession> open(const std::string& gateway_text, std::uint16_t gateway_port, std::uint16_t local_port, std::uint32_t lifetime) {
         sockaddr_storage gateway{};
         sockaddr_storage source{};
-        if (!parse_address(gateway_text + ":" + std::to_string(gateway_port), gateway) || !NetWatch::source_for(gateway, source)) return nullptr;
+        if (!parse_address(gateway_text + ":" + std::to_string(gateway_port), gateway) || !source_for(gateway, source)) return nullptr;
         set_port(source, local_port);
         std::unique_ptr<PcpSession> session(new PcpSession());
         session->ctx_ = pcp_init(DISABLE_AUTODISCOVERY, nullptr);

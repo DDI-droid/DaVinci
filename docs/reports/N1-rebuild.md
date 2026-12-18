@@ -404,7 +404,7 @@ Diff `564c313..e48b465`: 34 files.
 - Each job prints its CPU model: lscpu "Model name", the x64 name, or `Neoverse-N2` / `Neoverse-V3` on arm64.
   - Names are compared case-insensitively with whitespace collapsed (`model_key`). The runners report some Intel models in capitals ("INTEL(R) XEON(R) PLATINUM 8573C") and others not, so each spelling of a model is the same model.
 - A CPU model × check is judged only when at least two recording runs on one head agree within 10%, (max − min) / min. Its recorded ratio is their median, and a ratio more than 10% above it fails the job.
-- Every other pair is printed and never fails, with its reason: "new CPU model", "one recording run", or "recording runs disagree by N%".
+- Every other pair is printed and never fails, with one of four reasons: "new CPU model" (no recording run drew the model), "no recording run on this check" (runs drew the model, but none recorded this check on it), "one recording run", or "recording runs disagree by N%".
 - Every run prints a table with each ratio, its recorded ratio, the change and the result.
 - The margin stays 10% and the rounds stay 7. The delay and goodput checks are unchanged, and the absolute µs/KiB figures are still printed.
 - Code: `CPU_MARGIN`, `CPU_BASELINES`, `D4_RULE` and the D4 rows in `budgets.py`; `cpu_verdict` and `cpu_table` in `perf.py`; `model_key`, `recorded`, `judged` and `record` in `cpu_baselines.py`.
@@ -472,7 +472,7 @@ Diff `564c313..e48b465`: 34 files.
 **The recorded ratios** (`bench/quic/cpu_baselines.json`). Recorded from quic-perf 50227670089, 50229659948 and 50231978194, all on `5b958cc` (the stack code is final there; 50121328521 is on another head, so it is not in the record). The file names the runs and the head. 51 model × check pairs on 8 CPU models:
 - **16 are judged**: two or three recording runs agree within 10%;
 - **35 print only**: 31 ran on their model in one recording run, and 4, all on Neoverse-N2, have recording runs that disagree by more than 10%.
-- A CPU model none of the three runs drew prints "new CPU model".
+- A CPU model none of the three runs drew prints "new CPU model"; a check the runs never recorded on a model they did draw prints "no recording run on this check".
 - The record uses only the three runs on `5b958cc`, so a spread here can differ from the noise table above, which adds 50121328521.
 
 Judged:

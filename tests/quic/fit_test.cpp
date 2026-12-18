@@ -660,15 +660,6 @@ TEST_CASE("quic fit: a finished record's stream gives its credit back, so an idl
 }
 
 TEST_CASE("quic fit: memory stays bounded while a record far larger than it streams through") {
-    auto resident_kib = [] {
-        long pages = 0;
-        long resident = 0;
-        if (FILE* statm = std::fopen("/proc/self/statm", "r")) {
-            if (std::fscanf(statm, "%ld %ld", &pages, &resident) != 2) resident = 0;
-            std::fclose(statm);
-        }
-        return resident * (::sysconf(_SC_PAGESIZE) / 1024);
-    };
     Pair pair;
     pair.connect();
     SendResult sent;
@@ -695,15 +686,6 @@ TEST_CASE("quic fit: memory stays bounded while a record far larger than it stre
 TEST_CASE("quic fit: 65,536 records wait on streams of their own for a reader that has stopped, and memory stays bounded") {
     constexpr std::size_t kStreams = 65536;
     constexpr ChannelId kChannels = 8;
-    auto resident_kib = [] {
-        long pages = 0;
-        long resident = 0;
-        if (FILE* statm = std::fopen("/proc/self/statm", "r")) {
-            if (std::fscanf(statm, "%ld %ld", &pages, &resident) != 2) resident = 0;
-            std::fclose(statm);
-        }
-        return resident * (::sysconf(_SC_PAGESIZE) / 1024);
-    };
     const auto many = [](QuicConfig& config) {
         config.limits.data.records_per_link = kStreams + 64;
         config.limits.data.records_total = 2 * (kStreams + 64);

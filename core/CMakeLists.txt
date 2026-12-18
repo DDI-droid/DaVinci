@@ -131,11 +131,16 @@ if(DV_BUILD_QUIC)
   set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory(${DV_PCPNATPMP_DIR} pcpnatpmp EXCLUDE_FROM_ALL)
 
+  # One stack on every machine; only the platform layer under it differs: epoll, netlink and recvmmsg/GSO/GRO on Linux, kqueue, the path monitor and recvmsg/sendmsg on Apple (macOS and iOS alike).
+  if(APPLE)
+    set(DV_QUIC_PLATFORM src/net/quic/platform_apple.cpp src/net/quic/udp_apple.cpp)
+  else()
+    set(DV_QUIC_PLATFORM src/net/quic/platform_linux.cpp src/net/quic/udp_linux.cpp)
+  endif()
   add_library(dv_quic STATIC
     src/net/quic/credit.c
     src/net/quic/link.cpp
     src/net/quic/loop.cpp
-    src/net/quic/netwatch.cpp
     src/net/quic/port_mapping.cpp
     src/net/quic/probe.c
     src/net/quic/quic_stack.cpp
@@ -145,8 +150,12 @@ if(DV_BUILD_QUIC)
     src/net/quic/transmit.cpp
     src/net/quic/udp.cpp
     src/net/quic/wire.cpp
+    ${DV_QUIC_PLATFORM}
   )
   target_include_directories(dv_quic PUBLIC include)
   target_include_directories(dv_quic SYSTEM PRIVATE ${DV_PICOTLS_DIR}/include ${DV_PICOQUIC_DIR}/picoquic ${DV_MINIUPNPC_DIR}/include ${DV_PCPNATPMP_DIR}/lib/include)
   target_link_libraries(dv_quic PUBLIC dv_core picoquic-core OpenSSL::SSL OpenSSL::Crypto PRIVATE libminiupnpc-static pcpnatpmp dv_warnings)
+  if(APPLE)
+    target_link_libraries(dv_quic PUBLIC "-framework Network")
+  endif()
 endif()

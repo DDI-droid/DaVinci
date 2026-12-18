@@ -62,9 +62,12 @@ private:
     int home_ = -1;
 };
 
+// A P-256 key and a self-signed certificate for it, made once per name with OpenSSL's library, as the iOS simulator has no openssl command to run.
 Identity make_identity(const std::string& name);
 // The first address a stack listens on, as "ip:port".
 std::string address_of(const QuicStack& stack);
+// The process's resident memory in KiB.
+long resident_kib();
 
 QueueLimits limits();
 QuicConfig make_config(const Identity& identity, std::vector<std::string> listen = {});

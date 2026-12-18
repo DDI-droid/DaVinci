@@ -2,12 +2,20 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 #include <poll.h>
 #include <sched.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <span>
@@ -29,6 +37,7 @@ const Profile& profile() {
     return value;
 }
 
+#if defined(__linux__)
 ServerNamespace::ServerNamespace() {
     const std::string& name = profile().server_netns;
     if (name.empty()) return;
@@ -45,11 +54,47 @@ ServerNamespace::~ServerNamespace() {
     ::setns(home_, CLONE_NEWNET);
     ::close(home_);
 }
+#else
+ServerNamespace::ServerNamespace() { REQUIRE(profile().server_netns.empty()); } // Network namespaces are Linux's.
+ServerNamespace::~ServerNamespace() = default;
+#endif
+
+namespace {
+
+bool write_identity(const std::string& name, const Identity& identity) {
+    EVP_PKEY* key = EVP_EC_gen("P-256");
+    X509* certificate = X509_new();
+    bool written = false;
+    if (key != nullptr && certificate != nullptr) {
+        X509_set_version(certificate, 2);
+        ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1);
+        X509_gmtime_adj(X509_getm_notBefore(certificate), 0);
+        X509_gmtime_adj(X509_getm_notAfter(certificate), 2 * 24 * 3600);
+        X509_set_pubkey(certificate, key);
+        X509_NAME* subject = X509_get_subject_name(certificate);
+        X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(name.c_str()), -1, -1, 0);
+        X509_set_issuer_name(certificate, subject);
+        if (X509_sign(certificate, key, EVP_sha256()) > 0) {
+            FILE* key_file = std::fopen(identity.key.c_str(), "w");
+            FILE* certificate_file = std::fopen(identity.certificate.c_str(), "w");
+            written = key_file != nullptr && certificate_file != nullptr && PEM_write_PrivateKey(key_file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
+                      PEM_write_X509(certificate_file, certificate) == 1;
+            if (key_file != nullptr) std::fclose(key_file);
+            if (certificate_file != nullptr) std::fclose(certificate_file);
+        }
+    }
+    X509_free(certificate);
+    EVP_PKEY_free(key);
+    return written;
+}
+
+} // namespace
 
 Identity make_identity(const std::string& name) {
     static const std::string directory = [] {
-        char pattern[] = "/tmp/dvquic.XXXXXX";
-        const char* made = ::mkdtemp(pattern);
+        const char* temporary = std::getenv("TMPDIR");
+        std::string pattern = std::string(temporary != nullptr && *temporary != '\0' ? temporary : "/tmp") + "/dvquic.XXXXXX";
+        const char* made = ::mkdtemp(pattern.data());
         return std::string(made != nullptr ? made : "/tmp");
     }();
     static std::map<std::string, Identity> made_already;
@@ -58,10 +103,25 @@ Identity make_identity(const std::string& name) {
     Identity& identity = made_already[name];
     identity.certificate = directory + "/" + name + ".crt";
     identity.key = directory + "/" + name + ".key";
-    const std::string command = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 2 -subj /CN=" + name + " -keyout " +
-                                identity.key + " -out " + identity.certificate + " >/dev/null 2>&1";
-    REQUIRE(std::system(command.c_str()) == 0);
+    REQUIRE(write_identity(name, identity));
     return identity;
+}
+
+long resident_kib() {
+#if defined(__APPLE__)
+    mach_task_basic_info_data_t info{};
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (::task_info(::mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return 0;
+    return static_cast<long>(info.resident_size / 1024);
+#else
+    long pages = 0;
+    long resident = 0;
+    if (FILE* statm = std::fopen("/proc/self/statm", "r")) {
+        if (std::fscanf(statm, "%ld %ld", &pages, &resident) != 2) resident = 0;
+        std::fclose(statm);
+    }
+    return resident * (::sysconf(_SC_PAGESIZE) / 1024);
+#endif
 }
 
 std::string address_of(const QuicStack& stack) {

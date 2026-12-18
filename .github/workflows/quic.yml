@@ -133,29 +133,61 @@ jobs:
         run: >
           timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,udp:*,wire:*,datagram guard:*,quic fit: a source*,quic fit: a finished*,quic fit: reset*,quic fit: resume,quic fit: credit*,quic fit: datagram,quic fit: max streams,quic fit: events and another*,quic fit: a slow reader*,quic fit: the newest*,quic fit: a latest-only*,quic fit: latest-only*,quic fit: without*,quic fit: a loop that times*" --duration=true
 
-  portable:
+  # The same stack on Apple: the macOS build and the iPad's build in the iOS simulator, each on the runner's own loopback.
+  apple:
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [macos, ios-simulator]
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: The transport's platform-neutral sources compile for the iPad's SDK and for macOS
+      - name: Toolchain
+        run: brew install ninja
+      - uses: actions/cache@v4
+        with:
+          path: ~/openssl-apple
+          key: openssl-3.5.10-apple-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
+      - name: OpenSSL from one pinned release, static, for macOS and the iOS simulator
         run: |
-          brew install openssl@3
-          OPENSSL="$(brew --prefix openssl@3)/include"
-          for sdk in iphoneos macosx; do
-            target=arm64-apple-ios17.0
-            if [ "$sdk" = macosx ]; then target=arm64-apple-macos14.0; fi
-            for source in link quic_stack receive resolver transmit tls wire; do
-              echo "== $sdk $source"
-              xcrun -sdk "$sdk" clang++ -std=c++20 -fsyntax-only -Wall -Wextra -Werror -target "$target" \
-                -I core/include -I core/src/net/quic \
-                -isystem third_party/picoquic/picoquic -isystem third_party/picotls/include -isystem "$OPENSSL" \
-                core/src/net/quic/$source.cpp
-            done
-            echo "== $sdk credit"
-            xcrun -sdk "$sdk" clang -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -target "$target" \
-              -I core/src/net/quic -isystem third_party/picoquic/picoquic -isystem third_party/picotls/include -isystem "$OPENSSL" \
-              core/src/net/quic/credit.c
-          done
+          bash .github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
+          bash .github/apple/openssl.sh ios-simulator "$HOME/openssl-apple/ios-simulator" OPENSSL_SIMULATOR
+      - name: Build for macOS
+        run: |
+          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+          cmake --build build-mac --target dv_quic_tests -j 4
+      - name: Build for the iOS simulator
+        if: matrix.build == 'ios-simulator'
+        run: |
+          cmake -S . -B build-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON \
+            -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
+          cmake --build build-sim --target dv_quic_tests -j 4
+          file build-sim/tests/quic/dv_quic_tests
+          xcrun vtool -show-build build-sim/tests/quic/dv_quic_tests
+      - name: The socket buffers the stack asks for, and the loopback addresses the migration test moves between
+        run: |
+          sudo sysctl -w kern.ipc.maxsockbuf=67108864 || sudo sysctl -w kern.ipc.maxsockbuf=$(( $(sysctl -n kern.ipc.nmbclusters) * 2048 ))
+          sudo ifconfig lo0 alias 127.0.0.2 up
+          sudo ifconfig lo0 alias 127.0.0.3 up
+      - name: Tests on macOS, on loopback
+        if: matrix.build == 'macos'
+        run: ./build-mac/tests/quic/dv_quic_tests --duration=true
+      - name: The system's notice of a network change reaches the loop, on macOS
+        if: matrix.build == 'macos'
+        run: bash .github/apple/network_change.sh "$PWD/build-mac/tests/quic/dv_quic_tests"
+      - name: An iPad simulator
+        if: matrix.build == 'ios-simulator'
+        run: bash .github/apple/simulator.sh
+      - name: Tests in the iOS simulator, on loopback
+        if: matrix.build == 'ios-simulator'
+        run: xcrun simctl spawn "$SIM_UDID" "$PWD/build-sim/tests/quic/dv_quic_tests" --duration=true
+      - name: Interop, the node's side on macOS and the iPad's in the simulator
+        if: matrix.build == 'ios-simulator' && always()
+        run: bash .github/apple/interop.sh "$PWD/build-mac/tests/quic/dv_quic_tests" "$PWD/build-sim/tests/quic/dv_quic_tests" "$SIM_UDID"
+      - name: The system's notice of a network change reaches the loop, in the iOS simulator
+        if: matrix.build == 'ios-simulator' && always()
+        run: bash .github/apple/network_change.sh "$PWD/build-sim/tests/quic/dv_quic_tests" "$SIM_UDID"

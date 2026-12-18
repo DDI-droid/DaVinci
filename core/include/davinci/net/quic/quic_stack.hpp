@@ -68,7 +68,7 @@ struct QuicConfig {
     std::uint32_t max_train_packets = 32;
     bool gso = true;
     bool gro = true;
-    bool epoll_pwait2 = true; // False times the loop's waits through a timer descriptor, as on a kernel without epoll_pwait2.
+    bool epoll_pwait2 = true; // False times the loop's waits through a timer descriptor, as on a kernel without epoll_pwait2 (Linux; Apple's wait is always timed).
     bool own_thread = true; // False leaves the network loop to the caller, one step() at a time.
     bool watch_network = true; // Moves connections to a new source address when the system's addresses or routes change.
     HostResolver resolve; // Empty uses the system's resolver.
@@ -156,6 +156,7 @@ struct QuicTotals {
     std::uint64_t last_reaped_received = 0;
     std::uint64_t sockets_closed = 0; // Sockets made for a new path and closed again when no path used them.
     std::uint64_t socket_errors = 0; // Reports taken from the sockets' error queues.
+    std::uint64_t network_notices = 0; // Times the system said its addresses, links or routes changed: netlink on Linux, the path monitor on Apple.
     std::uint64_t socket_receive_buffer = 0; // Bytes the kernel granted, to receive and to send.
     std::uint64_t socket_send_buffer = 0;
     std::uint64_t keys_undecided = 0; // Peer keys refused for now because the key thread had not answered within its wait.

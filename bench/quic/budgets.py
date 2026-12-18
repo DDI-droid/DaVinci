@@ -39,7 +39,7 @@ CPU_BASELINES = ROOT / "bench" / "quic" / "cpu_baselines.json"
 CPU_BOUND = "the same CPU model's recorded ratio + 10%, where recorded"
 D4_RULE = ("D4 (user, 2026-12-18): no regression per CPU model. A CPU model and check is judged only when at least two recording runs on one head agree "
            "within 10%; its recorded ratio is their median, and the ratio may be at most 10% over it (bench/quic/cpu_baselines.json). Every other pair is "
-           "printed only, with the reason: a new CPU model, one recording run, or recording runs that disagree. Plain picoquic's own cost differs between CPU "
+           "printed only, with the reason: a new CPU model, no recording run on the check, one recording run, or recording runs that disagree. Plain picoquic's own cost differs between CPU "
            "models (the LAN senders' ratio was 1.21 on an EPYC 7763 and 1.69 on a Xeon 6975P-C), so a fixed bound judged the machine as much as the change.")
 # Each check, and how far ours may trail plain picoquic on it: milliseconds on a delay, a fraction of plain picoquic's goodput.
 GATE_METRICS = (("event_p50_added_ms", "<=", "the links' median event p50 over each link's own baseline", {"tolerance_ms": 0.1}),
