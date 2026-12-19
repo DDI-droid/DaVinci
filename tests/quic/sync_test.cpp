@@ -377,6 +377,43 @@ TEST_CASE("sync: what a machine makes or deletes before its first step on the wo
     CHECK(!w.alive(gone));
 }
 
+TEST_CASE("sync: a machine that starts again on its world sends only what the main node has not applied, so the main node's later deletes and values stay") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Start x_start;
+    x_start.sync.session_file = session;
+    Two t({}, std::move(x_start));
+    World& w = t.w();
+    // The main node applies the machine's steps but has saved none, so the machine's session file keeps them all.
+    w.set_durable_step(0);
+    const Id gone = make(t.xw(), t.xe, 1);
+    const Id counted = make(t.xw(), t.xe, 0);
+    for (int32_t i = 1; i <= 80; ++i) {
+        t.xw().set(counted, Note{i});
+        t.forest.run(1);
+    }
+    REQUIRE(t.forest.until([&] { return note_of(w, counted) == 80 && w.alive(gone); }));
+    REQUIRE(w.destroy(gone));
+    w.set(counted, Note{1000});
+    REQUIRE(t.forest.until([&] { return !t.xw().alive(gone) && note_of(t.xw(), counted) == 1000; }));
+    REQUIRE(t.x.sync->outbox() >= 64);
+
+    t.forest.machines.clear();
+    Start again;
+    again.sync.session_file = session;
+    again.world = t.x.leave();
+    t.x = joining("n4-x", dv::MachineKind::IPad, t.main, std::move(again));
+    t.forest.machines.push_back(&t.x);
+    World& xw = t.xw();
+    const Id fresh = make(xw, t.xe, 7);
+    REQUIRE(t.forest.until([&] { return t.x.sync->joined() && note_of(w, fresh) == 7; }));
+    t.forest.run(100);
+    CHECK(!w.alive(gone));
+    CHECK(!xw.alive(gone));
+    CHECK(note_of(w, counted) == 1000);
+    CHECK(note_of(xw, counted) == 1000);
+}
+
 TEST_CASE("sync: a machine that starts again without its world takes the main node's copy; its changes the main node never got go back on it and to the main node") {
     ScratchDir dir;
     const std::string session = dir.path + "/x.session";
