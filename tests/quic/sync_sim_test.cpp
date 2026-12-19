@@ -74,6 +74,16 @@ std::string end_text(World& w, Id machine, Id peer) {
     return std::string(names[size_t(s->status) & 3]) + (s->reason[0] ? std::string(" (") + s->reason + ")" : std::string());
 }
 
+// A link as its network and its stack see it: the network's epoch, the stack's connections, both epochs and the records it holds.
+std::string link_text(Machine& m, dv::net::LinkId link) {
+    if (!link) return "no link";
+    const auto stats = m.stack->link_stats(link);
+    if (!stats) return "link " + std::to_string(link) + " unknown to the stack";
+    auto low = [](uint64_t v) { return std::to_string(v & 0xFFFF); };
+    return "link " + std::to_string(link) + " epoch " + low(m.network->epoch(link)) + ", " + std::to_string(stats->connections) + " connections, own epoch " +
+           low(stats->own_epoch) + ", peer epoch " + low(stats->peer_epoch) + ", " + std::to_string(stats->held_records) + " records held";
+}
+
 // What a seed's run of the simulation does, and the first invariant it found broken.
 class Sim {
 public:
@@ -311,7 +321,8 @@ std::string Sim::quiet() {
                 if (!x->m.sync->joined() || !main_.sync->joined(x->element)) {
                     why = x->name + " has not joined again: its sync " + (x->m.sync->joined() ? "joined" : "not joined") + ", the main node's " +
                           (main_.sync->joined(x->element) ? "joined" : "not joined") + "; its end " + end_text(*x->m.world, x->element, kMainMachine) +
-                          ", the main node's end " + end_text(*main_.world, kMainMachine, x->element);
+                          ", the main node's end " + end_text(*main_.world, kMainMachine, x->element) + "; its " + link_text(x->m, x->m.network->main_link()) +
+                          "; the main node's " + link_text(main_, main_.network->link_of(machines::end_to(*main_.world, kMainMachine, x->element)));
                     return false;
                 }
                 const Diff d = compare(*main_.world, *x->m.world, x->element);
