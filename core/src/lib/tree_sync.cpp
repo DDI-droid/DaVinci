@@ -1119,6 +1119,21 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
 void TreeSync::note(Peer& p, std::span<const Change> changes, std::span<const LoggedOp> ops) {
     const Author from = author_of(p);
     const uint64_t now = w_.step_number();
+    // A move takes everything below the element into or out of the tree, so their buckets' sums change too.
+    std::unordered_set<uint64_t> marked;
+    for (const LoggedOp& o : ops) {
+        const Op op = o.op.op;
+        if (op != Op::Create && op != Op::Destroy && op != Op::Parent) continue;
+        std::vector<Id> below{o.op.id};
+        while (!below.empty()) {
+            const Id id = below.back();
+            below.pop_back();
+            if (!marked.insert(id.v).second) continue;
+            p.sums.mark(id);
+            if (s_.alive(id))
+                for (Handle kid : w_.kids(id)) below.push_back(kid.id);
+        }
+    }
     for (const LoggedOp& o : ops) {
         const Id id = o.op.id;
         if (!in_tree(p, id) && !p.held.has(id)) continue;
