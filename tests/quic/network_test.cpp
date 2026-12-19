@@ -256,6 +256,47 @@ TEST_CASE("network: connect gives two machines a direct connection that traffic 
     CHECK(up(*y.world, ye, kMainMachine));
 }
 
+TEST_CASE("network: an end whose peer is not running says why: the side that dials is refused, and the side that waits says it is waiting") {
+    Machine main = main_node("n3-main");
+    Machine x = joining("n3-x", dv::MachineKind::Node, main);
+    Machine y = joining("n3-y", dv::MachineKind::Node, main);
+    Machine z = joining("n3-z", dv::MachineKind::Node, main);
+    Forest forest{main, {&x, &y, &z}};
+    const Id xe = join(forest, x);
+    const Id ye = join(forest, y);
+    const Id ze = join(forest, z);
+    forest.machines = {&x};
+    y.stop();
+    z.stop();
+
+    REQUIRE(machines::connect(*main.world, xe, ye));
+    REQUIRE(machines::connect(*main.world, ze, xe));
+    std::string refused;
+    CHECK(wait_until(
+        [&] {
+            forest.step();
+            const dv::ConnectionState* state = state_of(*x.world, xe, ye);
+            refused = state ? state->reason : "";
+            return state && state->status == dv::ConnectionStatus::Failed;
+        },
+        kJoinMs));
+    INFO(refused);
+    CHECK(refused.find("refused") != std::string::npos);
+    CHECK(state_of(*main.world, xe, ye)->status == dv::ConnectionStatus::Failed);
+    CHECK(machines::route(*x.world, xe, ye) == machines::end_to(*x.world, xe, kMainMachine));
+
+    REQUIRE(state_of(*x.world, xe, ze));
+    CHECK(state_of(*x.world, xe, ze)->status == dv::ConnectionStatus::Connecting);
+    CHECK(wait_until(
+        [&] {
+            forest.step();
+            return state_of(*x.world, xe, ze)->status == dv::ConnectionStatus::Failed;
+        },
+        kJoinMs));
+    CHECK(std::string(state_of(*x.world, xe, ze)->reason) == "the peer has not connected; waiting for it");
+    CHECK(up(*x.world, xe, kMainMachine));
+}
+
 TEST_CASE("network: a machine on another network version is turned away, and its link says why with both versions") {
     Machine main = main_node("n3-main");
     Machine x = joining("n3-x", dv::MachineKind::Node, main, "127.0.0.1:0", kNetworkVersion + 1);
