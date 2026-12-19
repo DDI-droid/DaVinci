@@ -1,4 +1,5 @@
 #include "davinci/lib/routing.hpp"
+#include "davinci/lib/machines.hpp"
 
 #include <algorithm>
 
@@ -349,18 +350,16 @@ Id Router::focused() const {
     return f && w_.alive(f->element) ? f->element : Id{};
 }
 
-bool Router::owned_here(Id element) { return w_.owner(element) == w_.device(); }
-
 void Router::raise_raw(Id element, TypeId t, const void* data, size_t size) {
     if (!w_.alive(element) || (may_change && !may_change(w_, element))) return;
-    if (owned_here(element) || !send_event) w_.emit_raw(t, element, data, size);
+    if (machines::in_own_tree(w_, element) || !send_event) w_.emit_raw(t, element, data, size);
     else send_event(element, t, data, size);
 }
 
 bool Router::deliver_to(Id element, Input in) {
     if (!w_.alive(element) || (may_change && !may_change(w_, element))) return false;
     in.target = element;
-    if (owned_here(element)) w_.emit(element, in);
+    if (machines::in_own_tree(w_, element)) w_.emit(element, in);
     else out_.push(in);
     return true;
 }
@@ -876,16 +875,10 @@ void Router::route_pencil_gesture(const Input& in) {
     else play(h.releases, with_phase(in, Phase::Up));
 }
 
-// Contexts this iPad may change and sees: Always ones everywhere, Focused ones and a touch's only on its path.
+// Contexts code may change: Always ones everywhere, Focused ones and a touch's only on its path.
 bool Router::context_applies(Id element, const ActionContext& c, const std::vector<Id>& under, bool pointer) {
     if (!c.enabled || (may_change && !may_change(w_, element))) return false;
-    if ((pointer || c.scope == Scope::Focused) && std::find(under.begin(), under.end(), element) == under.end()) return false;
-    const Audience* a = w_.get<Audience>(element);
-    if (!a || a->mode == AudienceMode::Everyone) return true;
-    const std::vector<std::byte>* list = a->viewers ? w_.payloads().held(a->viewers, w_.step_number()) : nullptr;
-    std::span<const uint64_t> viewers;
-    if (list) viewers = {reinterpret_cast<const uint64_t*>(list->data()), list->size() / sizeof(uint64_t)};
-    return listed_allows(a->mode, viewers, viewer_);
+    return !(pointer || c.scope == Scope::Focused) || std::find(under.begin(), under.end(), element) != under.end();
 }
 
 // Contexts in priority order; returns true when a sink consumed the press. What each press started is in releases.

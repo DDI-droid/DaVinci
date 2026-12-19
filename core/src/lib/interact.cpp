@@ -705,7 +705,7 @@ uint64_t LocalHolds::claim(Id, Id target, std::span<const TypeId> writes) {
         if (o.target != target || o.state == HoldState::Refused || o.state == HoldState::Ended) return false;
         return std::any_of(writes.begin(), writes.end(), [&](TypeId t) { return std::find(o.writes.begin(), o.writes.end(), t) != o.writes.end(); });
     });
-    h.state = may && !taken && w_.alive(target) && w_.owns(target) ? HoldState::Granted : HoldState::Refused;
+    h.state = may && !taken && w_.alive(target) ? HoldState::Granted : HoldState::Refused;
     holds_[next_] = h;
     return next_++;
 }

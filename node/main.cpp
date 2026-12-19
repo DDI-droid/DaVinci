@@ -1,19 +1,27 @@
-// davinci-node: hosts a board, saves it continuously, serves iPads over the development TCP link and runs its agent code.
+// davinci-node: the main node of a board; it saves the board continuously, keeps each machine's tree in sync over QUIC and runs its agent code.
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <unistd.h>
+
 #include <csignal>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
 #include <thread>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/tree_sync.hpp"
+#include "davinci/net/network.hpp"
+#include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/save.hpp"
-#include "davinci/sync_server.hpp"
-#include "davinci/tcp.hpp"
 
 #if DV_BOARD_PROCESS
 #include "agent/board_process_controller.hpp"
@@ -30,6 +38,8 @@ struct Args {
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
+    // The node's key and certificate as PEM files; by default kept in the board's directory, made on first start.
+    std::string key, cert;
 #if DV_BOARD_PROCESS
     dv::board_process::HostSettings board_process;
     // Where the board's world is mapped, the same in the board process.
@@ -38,7 +48,7 @@ struct Args {
 };
 
 constexpr const char* kUsage =
-    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces]\n"
+    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces] [--key PEM --cert PEM]\n"
     "                    [--board-process PROGRAM] [--board-process-turn-ms N] [--board-process-compile-ms N]\n"
     "                    [--board-process-memory-mb N] [--board-process-core-dumps] [--board-process-world-address HEX]\n";
 #if DV_BOARD_PROCESS
@@ -77,6 +87,8 @@ Args parse(int argc, char** argv) {
         else if (k == "--port") a.port = uint16_t(std::stoi(next()));
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
+        else if (k == "--key") a.key = next();
+        else if (k == "--cert") a.cert = next();
 #if DV_BOARD_PROCESS
         else if (k == "--board-process") a.board_process.program = next();
         else if (k == "--board-process-turn-ms") a.board_process.wait.deadline_ns = number(next()) * kNsPerMs;
@@ -88,6 +100,63 @@ Args parse(int argc, char** argv) {
         else usage();
     }
     return a;
+}
+
+// The queue limits of a main node serving a few dozen machines.
+dv::net::QueueLimits node_limits() {
+    constexpr size_t kMiB = size_t(1) << 20;
+    dv::net::QueueLimits q;
+    q.max_links = 64;
+    q.max_send_unit_bytes = 1100;
+    q.min_unit_cost = 256;
+    q.max_events_per_round = 4;
+    q.max_status_events = 256;
+    q.data.records_per_link = 64;
+    q.data.records_total = 1024;
+    q.data.records_per_channel = 32;
+    q.data.channels_per_kind = 64;
+    q.data.bytes_per_channel = 4 * kMiB;
+    q.data.bytes_per_link = 32 * kMiB;
+    q.data.bytes_total = 256 * kMiB;
+    q.data.chunks_per_link = 1024;
+    q.data.chunk_bytes_per_link = 64 * kMiB;
+    q.data.chunk_bytes_total = 512 * kMiB;
+    q.events.records_per_link = 4096;
+    q.events.records_total = 16384;
+    q.events.bytes_per_link = kMiB;
+    q.events.bytes_total = 16 * kMiB;
+    q.events.chunks_per_link = 1024;
+    q.events.chunk_bytes_per_link = 4 * kMiB;
+    q.events.chunk_bytes_total = 64 * kMiB;
+    return q;
+}
+
+// A P-256 key and a self-signed certificate carrying it, the machine's identity on the network.
+bool make_identity(const std::string& key_path, const std::string& cert_path) {
+    EVP_PKEY* key = EVP_EC_gen("P-256");
+    X509* certificate = X509_new();
+    bool written = false;
+    if (key && certificate) {
+        X509_set_version(certificate, 2);
+        ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1);
+        X509_gmtime_adj(X509_getm_notBefore(certificate), 0);
+        X509_gmtime_adj(X509_getm_notAfter(certificate), 100L * 365 * 24 * 3600);
+        X509_set_pubkey(certificate, key);
+        X509_NAME* subject = X509_get_subject_name(certificate);
+        X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("davinci-node"), -1, -1, 0);
+        X509_set_issuer_name(certificate, subject);
+        if (X509_sign(certificate, key, EVP_sha256()) > 0) {
+            FILE* key_file = std::fopen(key_path.c_str(), "w");
+            FILE* cert_file = std::fopen(cert_path.c_str(), "w");
+            written = key_file && cert_file && PEM_write_PrivateKey(key_file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
+                      PEM_write_X509(cert_file, certificate) == 1;
+            if (key_file) std::fclose(key_file);
+            if (cert_file) std::fclose(cert_file);
+        }
+    }
+    X509_free(certificate);
+    EVP_PKEY_free(key);
+    return written;
 }
 
 } // namespace
@@ -137,6 +206,38 @@ int main(int argc, char** argv) {
     std::string dir = args.board;
     world->payloads().backing = save::payload_reader(dir);
     world->payloads().local = world->payloads().backing;
+    register_framework(*world);
+
+    if (args.key.empty() != args.cert.empty()) usage();
+    if (args.key.empty()) {
+        std::error_code made;
+        std::filesystem::create_directories(dir, made);
+        args.key = dir + "/node.key";
+        args.cert = dir + "/node.crt";
+        if (access(args.key.c_str(), R_OK) != 0 && !make_identity(args.key, args.cert)) {
+            std::fprintf(stderr, "cannot make the node's key in %s\n", dir.c_str());
+            return 1;
+        }
+    }
+    net::QuicConfig quic;
+    quic.limits = node_limits();
+    quic.identity.key_file = args.key;
+    quic.identity.certificate_file = args.cert;
+    quic.accept_peer = net::Network::peer_hook(true);
+    quic.listen = {(args.all_interfaces ? std::string("0.0.0.0:") : std::string("127.0.0.1:")) + std::to_string(args.port)};
+    net::QuicStack stack(std::move(quic));
+    if (!stack.error().empty()) {
+        std::fprintf(stderr, "cannot start the network: %s\n", stack.error().c_str());
+        return 1;
+    }
+    // The main node's own element comes first, before the board's root.
+    net::NetworkConfig network_config;
+    network_config.main = true;
+    net::Network network(*world, stack, network_config);
+    if (!network.error().empty()) {
+        std::fprintf(stderr, "cannot start the network: %s\n", network.error().c_str());
+        return 1;
+    }
     board::Library library(*world);
     Id root = library.open();
     if (fresh || !world->has<StepRate>(root)) world->set(root, StepRate{args.rate});
@@ -144,16 +245,11 @@ int main(int argc, char** argv) {
         const StepRate* r = world->get<StepRate>(root);
         return r && r->hz > 0 ? r->hz : args.rate;
     };
-    sync::Timing timing;
-    timing.steps_per_second = rate();
-    sync::Server server(*world, board_id, timing);
+    sync::SyncConfig sync_config;
+    sync_config.main = true;
+    sync_config.timing.steps_per_second = rate();
     save::Saver saver(*world, args.board, board_id);
-
-    auto listener = sync::TcpListener::listen(args.port, !args.all_interfaces);
-    if (!listener) {
-        std::fprintf(stderr, "cannot listen on port %u\n", args.port);
-        return 1;
-    }
+    sync::TreeSync tree_sync(*world, network, sync_config);
 #if DV_BOARD_PROCESS
     std::unique_ptr<board_process::BoardProcessController> board_process_controller;
     std::unique_ptr<board_process::CliRefusal> refusal;
@@ -164,13 +260,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 #endif
-    std::printf("listening on %s:%u, %.0f steps a second, run %016llx\n", args.all_interfaces ? "0.0.0.0" : "127.0.0.1", listener->port(), double(rate()),
-                (unsigned long long)server.run_id());
+    const std::vector<std::string> addresses = stack.local_addresses();
+    std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
+                double(rate()), (unsigned long long)tree_sync.run());
     std::fflush(stdout);
 
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
-        while (auto link = listener->accept()) server.attach(std::move(link));
 #if DV_BOARD_PROCESS
         if (board_process_controller) board_process_controller->poll();
         if (refusal) refusal->poll();

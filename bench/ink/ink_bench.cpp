@@ -10,11 +10,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <map>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
@@ -22,8 +19,6 @@
 #include "davinci/lib/ink.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
-#include "davinci/sync_client.hpp"
-#include "davinci/sync_server.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
@@ -691,215 +686,18 @@ void built_codec(const std::vector<Stroke>& strokes, bool speed, const char* lab
     std::printf("encode %.1f ns/sample, decode %.1f ns/sample\n", median(enc), median(dec));
 }
 
-// Passes a link's traffic through and counts it: blobs by kind, Set and Live values by component type.
-class Tap : public dv::sync::Link {
-public:
-    Tap(std::unique_ptr<dv::sync::Link> l, std::function<bool(dv::Hash128)> is_samples) : l_(std::move(l)), is_samples_(std::move(is_samples)) {}
-    bool send(const std::byte* p, size_t n) override {
-        pending_.insert(pending_.end(), p, p + n);
-        dv::sync::each_raw_frame(pending_, [&](const std::byte* f, size_t len) { tally(dv::sync::Msg(uint8_t(f[4])), f + 5, len); });
-        return l_->send(p, n);
-    }
-    void recv(std::vector<std::byte>& into) override { l_->recv(into); }
-    bool up() const override { return l_->up(); }
-    void close() override { l_->close(); }
-    int fd() const override { return l_->fd(); }
-    void on_arrival(std::function<void()> f) override { l_->on_arrival(std::move(f)); }
-    size_t unsent() const override { return l_->unsent(); }
-
-    double total = 0, outline_blobs = 0, outline_data = 0, sample_blobs = 0, live_headers = 0, creates = 0, other = 0;
-    std::map<uint32_t, double> by_type;
-
-private:
-    void tally(dv::sync::Msg kind, const std::byte* body, size_t len) {
-        using dv::sync::Msg;
-        total += double(len);
-        dv::Reader r(body, len - 5);
-        if (kind == Msg::BlobChunk) {
-            dv::Hash128 h{r.u64(), r.u64()};
-            bool samples = is_samples_(h);
-            (samples ? sample_blobs : outline_blobs) += double(len);
-            for (int i = 0; i < 4; ++i) r.u64();
-            if (!samples) outline_data += double(r.bytes().second);
-        } else if (kind == Msg::Set) {
-            r.id();
-            by_type[r.u32()] += double(len);
-        } else if (kind == Msg::Live) {
-            r.u64(), r.u64(), r.id(), r.u32();
-            uint32_t n = r.u32();
-            size_t start = r.left();
-            for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-                uint32_t t = r.u32();
-                size_t before = r.left() + 4;
-                r.raw(size_t(r.var()));
-                by_type[t] += double(before - r.left());
-            }
-            live_headers += double(len - start);
-        } else if (kind == Msg::Create) {
-            creates += double(len);
-        } else {
-            other += double(len);
-        }
-    }
-    std::unique_ptr<dv::sync::Link> l_;
-    std::function<bool(dv::Hash128)> is_samples_;
-    std::vector<std::byte> pending_;
-};
-
-struct Counts {
-    double total, outline, samples, end, bounds, values, live_headers, creates, other;
-};
-
-double file_bytes(const std::string& dir, const char* prefix) {
-    double n = 0;
-    for (auto& f : std::filesystem::recursive_directory_iterator(dir))
-        if (f.is_regular_file() && f.path().filename().string().rfind(prefix, 0) == 0) n += double(f.file_size());
-    return n;
-}
-
-// Live strokes drawn on one iPad, seen by another, through a node that saves the board.
-void built_live(const std::vector<Stroke>& strokes, size_t count, float live_hz, const char* label) {
-    using namespace dv;
-    sync::Timing timing;
-    timing.steps_per_second = 120;
-    char tmpl[] = "/tmp/dvinkbench-XXXXXX";
-    std::string dir = mkdtemp(tmpl);
-    constexpr size_t kReserve = size_t(4) << 30;
-    auto node = World::create(0, kReserve);
-    board::Library node_lib(*node);
-    Id root = node_lib.open();
-    node->set(root, StepRate{120});
-    save::Config cfg;
-    cfg.snapshot_every = uint64_t(1) << 40;
-    std::unique_ptr<save::Saver> saver = std::make_unique<save::Saver>(*node, dir, 1, cfg);
-    sync::Server server(*node, 1, timing);
-    std::unordered_set<Hash128, Hash128Hash> sample_hashes;
-    auto is_samples = [&](Hash128 h) { return sample_hashes.count(h) != 0; };
-    struct Pad {
-        std::unique_ptr<World> w;
-        std::unique_ptr<sync::Client> c;
-        std::unique_ptr<board::Library> lib;
-        Tap *down = nullptr, *up = nullptr;
-    } pads[2];
-    for (int k = 0; k < 2; ++k) {
-        Pad& p = pads[k];
-        p.w = World::create(0, kReserve);
-        p.c = std::make_unique<sync::Client>(*p.w, uint64_t(100 + k), timing);
-        auto [x, y] = sync::loop_pair();
-        auto down = std::make_unique<Tap>(std::move(x), is_samples);
-        auto up = std::make_unique<Tap>(std::move(y), is_samples);
-        p.down = down.get();
-        p.up = up.get();
-        server.attach(std::move(down));
-        p.c->connect(std::move(up));
-    }
-    auto run = [&](int n) {
-        for (int i = 0; i < n; ++i) {
-            node->step();
-            for (Pad& p : pads) p.w->step();
-        }
-    };
-    run(6);
-    for (Pad& p : pads) {
-        p.lib = std::make_unique<board::Library>(*p.w);
-        p.lib->open();
-    }
-    run(6);
-    World& a = *pads[0].w;
-    World& b = *pads[1].w;
-    TypeId t_stroke = node->type<ink::Stroke>(), t_end = node->type<ink::Unsettled>(), t_place = node->type<Placement>();
-    auto counts = [&](const Tap& t) {
-        auto of = [&](TypeId ty) {
-            auto it = t.by_type.find(ty);
-            return it == t.by_type.end() ? 0.0 : it->second;
-        };
-        double typed = 0;
-        for (auto& [ty, n] : t.by_type) typed += n;
-        double values = of(t_stroke);
-        return Counts{t.total, t.outline_blobs, t.sample_blobs, of(t_end), of(t_place), values, t.live_headers, t.creates,
-                      t.other + typed - values - of(t_end) - of(t_place)};
-    };
-    Counts idle0 = counts(*pads[1].down);
-    run(600);
-    Counts idle1 = counts(*pads[1].down);
-    double idle_per_step = (idle1.total - idle0.total) / 600;
-    Counts down0 = counts(*pads[1].down), up0 = counts(*pads[0].up);
-    double seconds = 0, steps = 0, final_bytes = 0;
-    size_t whole_by_extension = 0, drawn = 0;
-    for (size_t k = 0; k < count && k < strokes.size(); ++k) {
-        const Stroke& st = strokes[k];
-        ink::Brush brush;
-        brush.size = st.size;
-        Id s = ink::begin(a, brush, ink::Pen{}, Placement{}, root);
-        if (live_hz > 0) a.set(s, LiveSync{live_hz, 0});
-        std::vector<ink::Sample> in = pen_samples(st);
-        double data_before = pads[1].down->outline_data;
-        size_t fed = 0;
-        for (double now = 0; fed < in.size(); now += 1000.0 / 120) {
-            size_t from = fed;
-            while (fed < in.size() && in[fed].t <= now) ++fed;
-            ink::add(a, s, std::span<const ink::Sample>(in).subspan(from, fed - from));
-            if (fed == in.size()) ink::end(a, s);
-            run(1);
-            ++steps;
-            if (const ink::Stroke* sm = a.get<ink::Stroke>(s); sm && sm->samples) sample_hashes.insert(sm->samples);
-        }
-        for (int i = 0; i < 120; ++i) {
-            const ink::Stroke* there = b.get<ink::Stroke>(s);
-            if (there && there->complete && b.payloads().get(there->outline) && !b.has<ink::Unsettled>(s)) break;
-            run(1);
-            ++steps;
-            if (const ink::Stroke* sm = a.get<ink::Stroke>(s); sm && sm->samples) sample_hashes.insert(sm->samples);
-        }
-        const ink::Stroke* there = b.get<ink::Stroke>(s);
-        const std::vector<std::byte>* whole = there ? b.payloads().get(there->outline) : nullptr;
-        if (whole) final_bytes += double(whole->size());
-        if (whole && pads[1].down->outline_data - data_before == double(whole->size())) ++whole_by_extension;
-        seconds += double(in.back().t) / 1000;
-        ++drawn;
-    }
-    Counts down1 = counts(*pads[1].down), up1 = counts(*pads[0].up);
-    saver->flush();
-    saver.reset();
-    double journal = file_bytes(dir, "journal-"), payload_files = 0;
-    size_t files = 0;
-    for (auto& f : std::filesystem::directory_iterator(dir + "/payloads")) payload_files += double(f.file_size()), ++files;
-    std::filesystem::remove_all(dir);
-
-    std::printf("\n== (c2) the built ink, live strokes through a node and two iPads, %s: %zu strokes, steps 120 Hz, live %s ==\n", label, drawn,
-                live_hz > 0 ? (std::to_string(int(live_hz)) + " Hz").c_str() : "library default");
-    std::printf("idle traffic to a viewer (step framing, summaries): %.2f KB/s\n", idle_per_step * 120 / 1024);
-    auto row = [&](const char* name, const Counts& c0, const Counts& c1, double idle) {
-        auto kb = [&](double v0, double v1) { return (v1 - v0) / double(drawn) / 1024; };
-        double all = c1.total - c0.total - idle;
-        std::printf("%-22s %8.1f KB/s  %6.2f KB/stroke | outline blobs %.2f, sample blobs %.2f, unsettled end %.2f, bounds (Placement) %.2f, "
-                    "stroke+samples values %.2f, live headers %.2f, creates %.2f, other %.2f KB/stroke\n",
-                    name, all / seconds / 1024, all / double(drawn) / 1024, kb(c0.outline, c1.outline), kb(c0.samples, c1.samples), kb(c0.end, c1.end),
-                    kb(c0.bounds, c1.bounds), kb(c0.values, c1.values), kb(c0.live_headers, c1.live_headers), kb(c0.creates, c1.creates),
-                    kb(c0.other, c1.other) - idle / double(drawn) / 1024);
-        std::printf("%-22s %8.1f KB/s without the bounds\n", "", (all - (c1.bounds - c0.bounds)) / seconds / 1024);
-    };
-    row("node -> viewer", down0, down1, idle_per_step * steps);
-    row("drawing iPad -> node", up0, up1, 0);
-    std::printf("viewer received exactly the finished outline's bytes, every version as an extension: %zu of %zu strokes; finished outline %.3f KB/stroke\n",
-                whole_by_extension, drawn, final_bytes / double(drawn) / 1024);
-    std::printf("node disk: journal %.2f KB/stroke; payload files %.2f KB/stroke in %.1f files/stroke (every version kept until history is collected)\n",
-                journal / double(drawn) / 1024, payload_files / double(drawn) / 1024, double(files) / double(drawn));
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::string file;
-    size_t synthetic = 20000, live = 3000;
+    size_t synthetic = 20000;
     bool speed = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--strokes") file = argv[++i];
         else if (a == "--synthetic") synthetic = std::strtoull(argv[++i], nullptr, 10);
         else if (a == "--speed") speed = true;
-        else if (a == "--live") live = std::strtoull(argv[++i], nullptr, 10);
     }
     if (!file.empty()) {
         std::vector<Stroke> real = load(file);
@@ -915,10 +713,6 @@ int main(int argc, char** argv) {
         carriers(syn, "synthetic 240 Hz");
         outline_sizes(syn, "synthetic 240 Hz");
         built_codec(syn, speed, "synthetic 240 Hz");
-        if (live) {
-            built_live(syn, live, 60, "synthetic 240 Hz");
-            built_live(syn, live, 0, "synthetic 240 Hz");
-        }
     }
     return 0;
 }

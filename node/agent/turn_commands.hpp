@@ -6,10 +6,10 @@
 
 #include "davinci/world.hpp"
 
-// What only the main process may apply from a turn: payloads, then structural changes, then routed writes and events.
+// What only the main process may apply from a turn: payloads, then structural changes and events, in the turn's order.
 namespace dv::board_process {
 
-enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Move, Event };
+enum class Command : uint16_t { Payload = 1, Register, Create, Destroy, Set, Remove, Parent, Copy, Event };
 
 // The board process's side: its world is deferred, and the payloads agent code stores are kept for the turn's answer.
 class TurnCommands {
@@ -26,7 +26,7 @@ private:
     std::vector<std::vector<std::byte>> payloads_;
 };
 
-// The main side: each command is a write of the board's world under Access; what does not fit is refused.
+// The main side: each command is a write of the board's world; what does not fit is refused.
 struct CommandsApplied {
     size_t applied = 0, refused = 0;
     // The first command that could not be read stops the rest.

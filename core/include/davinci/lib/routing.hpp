@@ -244,7 +244,7 @@ public:
     void escape();
     Arena& arena() { return arena_; }
 
-    // Raises an event on the element where its owner runs code: here, or through send_event.
+    // Raises an event on the element where its machine runs code: here, or through send_event.
     template <class E> void raise(Id element, const E& e) { raise_raw(element, w_.type<E>(), &e, sizeof(E)); }
     void raise_raw(Id element, TypeId t, const void* data, size_t size);
 
@@ -330,7 +330,6 @@ private:
     Id raw_consumer(const std::vector<Id>& path);
     std::vector<Id> path_of(const std::vector<Hit>& hits);
     std::vector<Id> ancestry(Id from);
-    bool owned_here(Id element);
     bool loaded_at(const Input& in);
     void retire_recognizers();
     double board_units(float points) const { return points / (zoom_ > 0 ? zoom_ : 1); }

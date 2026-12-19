@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 
-#include "davinci/access.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/session.hpp"
 
@@ -13,21 +12,16 @@ namespace dv {
 
 void register_framework(World& w) {
     w.component<Placement>(Storage::Table);
-    w.component<Authority>(Storage::Sparse, kTypeNoCopy);
     w.component<RenderOn>(Storage::Sparse);
     w.component<Connection>(Storage::Sparse);
-    w.component<Audience>(Storage::Sparse, kTypeNoSync);
-    w.component<OverrideOf>(Storage::Sparse, kTypeNoSync);
     w.component<LiveSync>(Storage::Sparse);
     w.component<ParentGone>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<WriteDropped>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<HandoverMissed>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<BoardJoined>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<WorldBatch>(Storage::Sparse, kTypeNoSync);
+    w.component<SyncCursor>(Storage::Sparse, kTypeNoSync);
     w.component<StepRate>(Storage::Sparse);
+    w.component<SyncRate>(Storage::Sparse);
     w.component<Root>(Storage::Sparse);
     w.component<Bounds>(Storage::Table, kTypeNoSync | kTypeNoSave);
-    w.component<Access>(Storage::Sparse);
     w.component<IPad>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
     w.component<InputSource>(Storage::Sparse);
     w.component<OutputPort>(Storage::Sparse);
@@ -66,108 +60,20 @@ Hash128 sorted_list(World& w, std::vector<uint64_t> values) {
     return w.payloads().put(values.data(), values.size() * sizeof(uint64_t), w.step_number());
 }
 
-Hash128 viewer_list(World& w, std::span<const Id> viewers) {
-    std::vector<uint64_t> ids;
-    for (Id v : viewers) ids.push_back(v.v);
-    return sorted_list(w, std::move(ids));
-}
-
-std::vector<Id> read_viewer_list(World& w, Hash128 list) {
-    std::vector<Id> out;
-    const auto* data = list ? w.payloads().fetch(list, w.step_number()) : nullptr;
-    if (!data) return out;
-    out.resize(data->size() / sizeof(uint64_t));
-    std::memcpy(static_cast<void*>(out.data()), data->data(), out.size() * sizeof(uint64_t));
-    return out;
-}
-
-bool listed_allows(AudienceMode mode, std::span<const uint64_t> sorted, Id viewer) {
-    if (mode == AudienceMode::Everyone) return true;
-    bool in = std::binary_search(sorted.begin(), sorted.end(), viewer.v);
-    return mode == AudienceMode::Only ? in : !in;
-}
-
-void set_audience(World& w, Id id, AudienceMode mode, std::span<const Id> viewers) {
-    Audience a;
-    a.mode = mode;
-    a.viewers = mode == AudienceMode::Everyone ? Hash128{} : viewer_list(w, viewers);
-    w.set(id, a);
-}
-
-void live_sync(World& w, Id id, float rate_hz, float precision, std::span<const TypeId> types, AudienceMode viewers_mode,
-               std::span<const Id> viewers) {
+void live_sync(World& w, Id id, float rate_hz, float precision, std::span<const TypeId> types) {
     LiveSync ls;
     ls.rate_hz = rate_hz;
     ls.precision = precision;
     std::vector<uint64_t> wire;
     for (TypeId t : types) wire.push_back(w.store().to_wire(t));
     ls.types = sorted_list(w, std::move(wire));
-    ls.viewers_mode = viewers_mode;
-    ls.viewers = viewers_mode == AudienceMode::Everyone ? Hash128{} : viewer_list(w, viewers);
     w.set(id, ls);
 }
 
 namespace sync {
 
-namespace {
-
-// One direction of an in-process link, notify running after data lands, outside the lock.
-struct Pipe {
-    std::mutex m;
-    std::vector<std::byte> data;
-    std::function<void()> notify;
-    bool up = true;
-};
-
-class LoopLink : public Link {
-public:
-    LoopLink(std::shared_ptr<Pipe> out, std::shared_ptr<Pipe> in) : out_(std::move(out)), in_(std::move(in)) {}
-    ~LoopLink() override { on_arrival(nullptr); }
-    bool send(const std::byte* p, size_t n) override {
-        std::function<void()> notify;
-        {
-            std::lock_guard<std::mutex> g(out_->m);
-            if (!out_->up) return false;
-            out_->data.insert(out_->data.end(), p, p + n);
-            notify = out_->notify;
-        }
-        if (notify) notify();
-        return true;
-    }
-    void recv(std::vector<std::byte>& into) override {
-        std::lock_guard<std::mutex> g(in_->m);
-        into.insert(into.end(), in_->data.begin(), in_->data.end());
-        in_->data.clear();
-    }
-    bool up() const override {
-        std::lock_guard<std::mutex> g(out_->m);
-        return out_->up;
-    }
-    void close() override {
-        for (auto* p : {out_.get(), in_.get()}) {
-            std::lock_guard<std::mutex> g(p->m);
-            p->up = false;
-            p->data.clear();
-        }
-    }
-    void on_arrival(std::function<void()> f) override {
-        std::lock_guard<std::mutex> g(in_->m);
-        in_->notify = std::move(f);
-    }
-
-private:
-    std::shared_ptr<Pipe> out_, in_;
-};
-
-} // namespace
-
-std::pair<std::unique_ptr<Link>, std::unique_ptr<Link>> loop_pair() {
-    auto a = std::make_shared<Pipe>(), b = std::make_shared<Pipe>();
-    return {std::make_unique<LoopLink>(a, b), std::make_unique<LoopLink>(b, a)};
-}
-
 // Values in an older layout go out in the newest one, so every copy encodes and hashes alike.
-void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_run) {
+void encode_element(World& w, Id id, Writer& out, size_t zero_run) {
     out.id(id);
     out.id(w.parent(id));
     const Store& s = w.store();
@@ -178,7 +84,7 @@ void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_ru
     };
     std::vector<Part> parts;
     std::deque<std::vector<std::byte>> converted;
-    each_component(w, id, override_el, [&](TypeId t, const void* v, size_t size) {
+    each_component(w, id, [&](TypeId t, const void* v, size_t size) {
         if (s.type(t).next_version != kNoType)
             if (TypeId to = upgrade(s, t, v, converted.emplace_back()); to != kNoType) {
                 t = to;
@@ -194,20 +100,8 @@ void encode_element(World& w, Id id, Id override_el, Writer& out, size_t zero_ru
     }
 }
 
-void encode_placement(World& w, Id id, Writer& out, size_t zero_run) {
-    out.id(id);
-    out.id(w.parent(id));
-    const Store& s = w.store();
-    TypeId t = s.find_type(Reflect<Placement>::name);
-    const void* v = t != kNoType ? s.get(id, t) : nullptr;
-    out.u32(v ? 1 : 0);
-    if (!v) return;
-    out.u32(s.to_wire(t));
-    pack_value(out, v, s.meta[t].size, zero_run);
-}
-
 // Over plain values in the newest layout, so wire packing never changes a hash.
-uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
+uint64_t hash_element(World& w, Id id, Writer& scratch) {
     scratch.clear();
     scratch.id(id);
     scratch.id(w.parent(id));
@@ -215,7 +109,7 @@ uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
     std::vector<std::pair<TypeId, size_t>> parts;
     std::deque<std::vector<std::byte>> converted;
     std::vector<const void*> values;
-    each_component(w, id, override_el, [&](TypeId t, const void* v, size_t size) {
+    each_component(w, id, [&](TypeId t, const void* v, size_t size) {
         if (s.type(t).next_version != kNoType)
             if (TypeId to = upgrade(s, t, v, converted.emplace_back()); to != kNoType) {
                 t = to;
@@ -275,23 +169,11 @@ Id apply_element(World& w, Reader& r, bool make_parent) {
         if (!cur || (sz && std::memcmp(cur, v, sz) != 0)) s.add(id, t, sz ? v : nullptr);
     }
     std::vector<TypeId> extra;
-    each_component(w, id, Id{}, [&](TypeId t, const void*, size_t) {
+    each_component(w, id, [&](TypeId t, const void*, size_t) {
         if (std::find(present.begin(), present.end(), t) == present.end()) extra.push_back(t);
     });
     for (TypeId t : extra) s.remove(id, t);
     return id;
-}
-
-bool encoded_component(const Store& s, Reader r, TypeId t, std::vector<std::byte>& out) {
-    r.id();
-    r.id();
-    uint32_t n = r.u32();
-    for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-        TypeId got = s.from_wire(r.u32());
-        if (got == t) return got < s.meta.n && unpack_value(r, s.meta[got].size, out);
-        r.bytes();
-    }
-    return false;
 }
 
 void skip_element(Reader& r) {
@@ -313,19 +195,6 @@ TypeId upgrade(const Store& s, TypeId t, const void*& data, std::vector<std::byt
     if (b.size && !convert_by_name(s.type(t), data, b, buf.data())) return kNoType;
     data = buf.data();
     return to;
-}
-
-void write_request(Writer& w, const Request& q, uint16_t from, TypeId wire_type) {
-    w.u64(q.id);
-    w.u16(from);
-    w.u8(uint8_t(q.op));
-    w.id(q.target);
-    w.u32(wire_type);
-    w.id(q.parent);
-    w.u32(q.number);
-    w.u16(q.device);
-    w.u64(q.step);
-    w.bytes(q.value.data(), q.value.size());
 }
 
 void write_typedef(const Store& s, TypeId t, Writer& w) {

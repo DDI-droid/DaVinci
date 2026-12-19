@@ -17,7 +17,7 @@ const std::vector<std::byte>* fetch(World& w, Hash128 h) { return h ? w.payloads
 
 } // namespace
 
-// The framework's types first, so Audience keeps its own flags whoever registers it.
+// The framework's types first, so each keeps its own flags whoever registers it.
 SessionRecord::SessionRecord(World& w, Id board) : w_(w), board_(board) { register_framework(w_); }
 
 Id SessionRecord::find() {
@@ -54,9 +54,8 @@ void SessionRecord::write(const SessionState& s) {
     for (const std::string& src : s.snippets) snippets.str(src);
     for (uint64_t b : s.disabled) disabled.u64(b);
     Id e = find();
+    // Under the board's root, in the main node's own tree, which no machine's sync carries.
     if (!e) e = w_.create(board_);
-    // An audience of no viewers: no iPad is ever sent the element, not even that it exists.
-    if (!w_.has<Audience>(e)) set_audience(w_, e, AudienceMode::Only);
     w_.set(e, AgentSession{store(w_, snippets), store(w_, disabled)});
 }
 

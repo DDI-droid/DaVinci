@@ -94,6 +94,9 @@ if(TARGET dv_render_metal)
   add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()
 
-if(DV_BUILD_NODE AND DV_BUILD_BOARD_PROCESS)
+# Agent code's tests start davinci-node, which needs the QUIC transport.
+if(DV_BUILD_NODE AND DV_BUILD_BOARD_PROCESS AND TARGET davinci-node)
   add_subdirectory(agent)
+elseif(DV_BUILD_NODE AND DV_BUILD_BOARD_PROCESS)
+  message(WARNING "agent code's tests need davinci-node: configure with -DDV_BUILD_QUIC=ON")
 endif()

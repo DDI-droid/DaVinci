@@ -1137,12 +1137,10 @@ void Saver::open_history() {
     Store& s = w_.store();
     // After a crash, numbers used since the last save are skipped, the skip saved first.
     bool crashed = !snapshots_in(dir_).empty() && access(clean_path(dir_).c_str(), F_OK) != 0;
-    // The node skips only its own numbers; it tells each device where to go on.
-    if (crashed) {
+    // A machine skips every device's numbers, the main node only its own.
+    if (crashed)
         for (size_t d = 0; d < s.next_counters.n; ++d)
             if (w_.follows_registry() || d == s.device) s.set_next_counter(uint16_t(d), s.next_counters[d] + kCrashGap);
-        w_.resume_requests(w_.next_request() + kCrashGap);
-    }
     ::unlink(clean_path(dir_).c_str());
     disk_->packs = Packs::open(dir_, cfg_.packs, journal_mark(dir_));
     for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());
