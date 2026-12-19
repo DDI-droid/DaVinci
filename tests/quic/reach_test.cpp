@@ -305,6 +305,8 @@ TEST_CASE("quic reach: a port mapping the router grants is reported, with PCP an
             const int port = std::stoi(address.substr(address.rfind(':') + 1));
             REQUIRE(wait_until([&] { return pair.server->external_address().has_value(); }, 8000));
             CHECK(*pair.server->external_address() == "203.0.113.7:" + std::to_string(static_cast<std::uint16_t>(port + gateway.shift()))); // A port, as the gateway wraps it: Apple picks ports up to 65535.
+            const std::vector<std::string> own = pair.server->addresses();
+            CHECK(own == std::vector<std::string>{address, *pair.server->external_address()});
         }
         CHECK(wait_until([&] { return gateway.released() >= 1; }, 3000));
     }
