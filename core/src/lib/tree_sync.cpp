@@ -1180,6 +1180,8 @@ void TreeSync::send(Peer& p) {
         send_live(p);
     } else {
         p.live.clear();
+        // A machine's join waits in its queue until the stack takes it.
+        if (!config_.main) drain(p);
     }
     const float sps = steps_per_second(w_, config_.timing.steps_per_second);
     for (auto it = p.settling.begin(); it != p.settling.end();) {
