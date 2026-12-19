@@ -402,64 +402,59 @@ void TreeSync::arrive(Peer& p, const net::Arrival& a) {
         frame(p, frame_kind(b.data() + off), r, std::span<const std::byte>(b.data() + off, kLengthBytes + len));
         off += kLengthBytes + len;
     }
+    if (off != b.size()) refuse(p, "a damaged record");
+}
+
+// What the other side should never send is reported, and not taken.
+void TreeSync::refuse(const Peer& p, const std::string& what) {
+    if (config_.main) w_.report("sync: machine %u sent %s; not taken", unsigned(p.machine.device()), what.c_str());
+    else w_.report("sync: the main node sent %s; not taken", what.c_str());
 }
 
 void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> whole) {
-    const bool main = config_.main;
+    const bool from_main = kind == Msg::Welcome || kind == Msg::TypeDef || kind == Msg::Joined || kind == Msg::Summary || kind == Msg::GroupHashes ||
+                           kind == Msg::BucketData;
+    const bool from_machine = kind == Msg::Join || kind == Msg::WantGroup || kind == Msg::WantBuckets;
+    if (config_.main ? from_main : from_machine) return refuse(p, "a frame of a kind it never sends");
     switch (kind) {
-    case Msg::Join:
-        if (main) on_join(p, r);
-        return;
-    case Msg::Welcome:
-        if (!main) on_welcome(p, r);
-        return;
-    case Msg::TypeDef:
-        if (!main) on_typedef(r);
-        return;
+    case Msg::Join: on_join(p, r); break;
+    case Msg::Welcome: on_welcome(p, r); break;
+    case Msg::TypeDef: on_typedef(r); break;
     case Msg::Begin:
         p.in = {};
         p.in.step = r.u64();
         p.in.applied = r.u64();
         p.in.saved = r.u64();
         p.in_step = !r.failed();
-        return;
+        break;
     case Msg::End:
         if (p.in_step) apply_step(p, p.in);
         p.in_step = false;
         p.in = {};
-        return;
-    case Msg::Joined:
-        if (!main) on_joined(p, r);
-        return;
-    case Msg::Live: apply_live(p, r); return;
-    case Msg::Summary:
-        if (!main) on_summary(p, r);
-        return;
-    case Msg::WantGroup:
-        if (main) on_want_group(p, r);
-        return;
-    case Msg::GroupHashes:
-        if (!main) on_group_hashes(p, r);
-        return;
-    case Msg::WantBuckets:
-        if (main) on_want_buckets(p, r);
-        return;
-    case Msg::BucketData:
-        if (!main) on_bucket_data(p, r);
-        return;
+        break;
+    case Msg::Joined: on_joined(p, r); break;
+    case Msg::Live: apply_live(p, r); break;
+    case Msg::Summary: on_summary(p, r); break;
+    case Msg::WantGroup: on_want_group(p, r); break;
+    case Msg::GroupHashes: on_group_hashes(p, r); break;
+    case Msg::WantBuckets: on_want_buckets(p, r); break;
+    case Msg::BucketData: on_bucket_data(p, r); break;
     case Msg::PayloadWant: {
         const Hash128 h{r.u64(), r.u64()};
         const Hash128 base{r.u64(), r.u64()};
-        if (r.failed() || !h) return;
+        if (r.failed() || !h) break;
         if (base) p.has.insert(base);
         p.has.insert(h);
         push(p, h, base);
-        return;
+        break;
     }
     default:
-        if (is_change(kind) && p.in_step) p.in.frames.insert(p.in.frames.end(), whole.begin(), whole.end());
+        if (!is_change(kind)) return refuse(p, "a frame of a kind it never sends");
+        if (!p.in_step) return refuse(p, "a change outside a step");
+        p.in.frames.insert(p.in.frames.end(), whole.begin(), whole.end());
         return;
     }
+    if (r.failed()) refuse(p, "a frame that does not read whole");
 }
 
 // The main node answers a joining machine with its types, then what it missed since the step it names, or its whole tree, then live.
@@ -683,9 +678,24 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
 // The main node takes a machine's changes to its own tree only; a machine takes whatever the main node sends.
 bool TreeSync::may_change(Peer& p, Msg kind, Id id, Reader r) {
     if (!config_.main) return true;
-    if (!id) return false;
+    if (!id.counter()) {
+        refuse(p, "an element id with no number");
+        return false;
+    }
     bool ok;
     if (kind == Msg::Create) {
+        Reader whole = r;
+        whole.id();
+        whole.id();
+        const uint32_t n = whole.u32();
+        for (uint32_t i = 0; i < n && !whole.failed(); ++i) {
+            whole.u32();
+            whole.bytes();
+        }
+        if (whole.failed()) {
+            refuse(p, "a change that does not read whole");
+            return false;
+        }
         r.id();
         const Id parent = r.id();
         if (id == p.machine) ok = !parent;
@@ -752,7 +762,12 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
         const TypeId wire = r.u32();
         const TypeId t = s_.from_wire(wire);
         std::vector<std::byte> value;
-        if (t >= s_.type_count() || !unpack_value(r, s_.meta[t].size, value) || !s_.alive(id)) return;
+        if (!s_.alive(id)) return;
+        if (t >= s_.type_count()) {
+            if (config_.main) refuse(p, "a value of a component not on this board");
+            return;
+        }
+        if (!unpack_value(r, s_.meta[t].size, value)) return refuse(p, "a value that does not unpack");
         if (own_pending(id, wire, applied) || !value_steps_.state(id, t, step)) return;
         put_value(id, t, value);
         return;
@@ -761,7 +776,9 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
         r.id();
         const TypeId wire = r.u32();
         const TypeId t = s_.from_wire(wire);
-        if (r.failed() || t >= s_.type_count() || !s_.alive(id) || own_pending(id, wire, applied)) return;
+        if (r.failed()) return refuse(p, "a change that does not read whole");
+        if (config_.main && t >= s_.type_count()) return refuse(p, "a value of a component not on this board");
+        if (t >= s_.type_count() || !s_.alive(id) || own_pending(id, wire, applied)) return;
         s_.remove(id, t);
         return;
     }
@@ -968,7 +985,7 @@ void TreeSync::on_payload(Peer& p, const std::vector<std::byte>& bytes) {
     const Hash128 h{r.u64(), r.u64()};
     const Hash128 base{r.u64(), r.u64()};
     const uint64_t from = r.u64();
-    if (r.failed() || !h) return;
+    if (r.failed() || !h) return refuse(p, "a damaged record");
     p.has.insert(h);
     if (w_.payloads().get(h)) return;
     const std::byte* tail = bytes.data() + kPayloadHeader;

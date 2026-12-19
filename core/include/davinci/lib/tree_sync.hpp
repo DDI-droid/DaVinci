@@ -124,6 +124,7 @@ private:
     Peer* peer_of(net::LinkId link);
     void arrive(Peer& p, const net::Arrival& a);
     void frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> whole);
+    void refuse(const Peer& p, const std::string& what);
 
     void on_join(Peer& p, Reader& r);
     void snapshot(Peer& p, FrameWriter& f);

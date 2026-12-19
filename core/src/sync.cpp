@@ -143,7 +143,6 @@ Id apply_element(World& w, Reader& r, bool make_parent) {
     if (make_parent && parent.counter() && parent != id && !s.alive(parent)) s.create_with_id(parent, Id{});
     if (s.parent(id) != parent) s.set_parent(id, s.alive(parent) ? parent : Id{});
     std::vector<TypeId> present;
-    present.reserve(n);
     std::vector<std::byte> buf, packed;
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
         TypeId wire = r.u32();
