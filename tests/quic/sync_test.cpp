@@ -197,6 +197,35 @@ TEST_CASE("sync: an element moved out from under another that is deleted in the 
     move_out_and_delete(w, xw);
 }
 
+TEST_CASE("sync: a subtree deleted in one step, in either order, is deleted whole on the other side, both ways") {
+    Two t;
+    World& w = t.w();
+    World& xw = t.xw();
+    auto delete_subtree = [&](World& from, World& to, bool kids_first) {
+        const Id box = make(from, t.xe, 1);
+        const Id inner = make(from, box, 2);
+        const Id leaf = make(from, inner, 3);
+        REQUIRE(t.forest.until([&] { return note_of(to, leaf) == 3 && to.parent(leaf) == inner; }));
+        if (kids_first) {
+            REQUIRE(from.destroy(leaf));
+            REQUIRE(from.destroy(inner));
+            REQUIRE(from.destroy(box));
+        } else {
+            REQUIRE(from.destroy(box));
+            REQUIRE(from.destroy(inner));
+            REQUIRE(from.destroy(leaf));
+        }
+        REQUIRE(t.forest.until([&] { return !to.alive(box); }));
+        t.forest.run(10);
+        CHECK(!to.alive(inner));
+        CHECK(!to.alive(leaf));
+    };
+    for (bool kids_first : {true, false}) {
+        delete_subtree(xw, w, kids_first);
+        delete_subtree(w, xw, kids_first);
+    }
+}
+
 TEST_CASE("sync: after a short drop the stack resumes and sync carries on without joining again; changes made meanwhile arrive") {
     Machine main = main_node("n4-main");
     World& w = *main.world;
