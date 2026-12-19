@@ -107,6 +107,8 @@ public:
     // The last things the run did and every fault, for a failure seen only on CI.
     const std::deque<std::string>& recent() const { return recent_; }
     const std::deque<std::string>& faults() const { return faults_; }
+    // Deleted elements the main node kept outside every tree, as loose orphans.
+    size_t orphans() const { return orphans_; }
 
 private:
     struct Member {
@@ -148,6 +150,12 @@ private:
             if (const size_t at = m.find(" changed "); at != std::string::npos) line += " (" + std::to_string(std::strtoull(m.c_str() + at + 9, nullptr, 16)) + ")";
             note(line);
         };
+    }
+    bool in_some_tree(World& w, Id id) {
+        const Id root = machines::machine_of(w, id);
+        for (auto& x : members_)
+            if (root == x->element) return true;
+        return false;
     }
     std::string side_of(World& w) {
         if (&w == main_.world.get()) return "the main node";
@@ -196,6 +204,7 @@ private:
     std::vector<std::unique_ptr<Member>> members_;
     std::unique_ptr<Forest> forest_;
     bool main_restarted_ = false;
+    size_t orphans_ = 0;
     // Every element the run made, the tree it was made in, every parent it ever had, every value written to it, and every element deleted.
     std::unordered_map<uint64_t, size_t> made_;
     std::vector<std::vector<uint64_t>> made_in_;
@@ -452,6 +461,11 @@ std::string Sim::check() {
         if (!values_[v].count(value)) return "element " + std::to_string(v) + " holds " + std::to_string(value) + ", which no side wrote to it";
     }
     for (uint64_t v : deleted_) {
+        // One the main node moved under an element a concurrent delete took is left loose there, outside every tree, for code to handle (ParentGone).
+        if (w.alive(Id(v)) && !in_some_tree(w, Id(v))) {
+            ++orphans_;
+            continue;
+        }
         if (w.alive(Id(v))) {
             const int32_t value = note_of(w, Id(v));
             const auto by = written_.find(value);
@@ -507,6 +521,7 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
     Watchdog watchdog(int64_t(env_number("DV_SIM_HANG", 300)) * 1000);
     const int64_t until = now_ms() + int64_t(seconds) * 1000;
     uint64_t ran = 0;
+    size_t orphans = 0;
     const int64_t began = now_ms();
     for (uint64_t seed = first; seconds ? now_ms() < until : ran < seeds; ++seed, ++ran) {
         watchdog.begin(seed);
@@ -515,6 +530,7 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
         {
             Sim sim(seed, dir.path, log);
             failure = sim.run();
+            orphans += sim.orphans();
             if (!failure.empty() && !log) {
                 for (const std::string& line : sim.faults()) std::printf("sim %llu fault at %s\n", (unsigned long long)seed, line.c_str());
                 for (const std::string& line : sim.recent()) std::printf("sim %llu %s\n", (unsigned long long)seed, line.c_str());
@@ -527,7 +543,8 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
             FAIL(what);
         }
     }
-    std::printf("sync sim: %llu seeds from %llu in %.1f s\n", (unsigned long long)ran, (unsigned long long)first, double(now_ms() - began) / 1000);
+    std::printf("sync sim: %llu seeds from %llu in %.1f s; %zu deleted elements stayed on the main node as loose orphans\n", (unsigned long long)ran,
+                (unsigned long long)first, double(now_ms() - began) / 1000, orphans);
 }
 
 TEST_CASE("sync join: a machine joins a tree of 100k elements over a link that keeps dropping, with changes made meanwhile on both sides, and ends holding the main node's copy") {
