@@ -1141,6 +1141,8 @@ void TreeSync::note(Peer& p, std::span<const Change> changes, std::span<const Lo
         p.sums.mark(id);
         if (o.author == from) continue;
         const Op op = o.op.op;
+        // An element made here is new to the other side, even one made before sync knew its machine and counted the tree as held.
+        if (op == Op::Create) p.held.set(id, false);
         if (op == Op::Create || op == Op::Destroy || op == Op::Parent) p.structure.insert(id.v);
         else if (o.op.type < s_.type_count() && synced(s_, o.op.type)) p.values.mark(id, o.op.type, now);
     }
