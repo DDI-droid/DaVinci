@@ -1,5 +1,6 @@
 // Seeded runs of the forest on real stacks: the main node and machines change the machines' trees at once under drops, reconnects and restarts; once quiet, every tree matches.
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -112,6 +113,20 @@ private:
         if (recent_.size() > 80) recent_.pop_front();
         if (fault) faults_.push_back(line);
         if (faults_.size() > 200) faults_.pop_front();
+        all_.push_back(line);
+    }
+    // Every note naming the element, to say how a broken invariant came about.
+    std::string history(uint64_t v) const {
+        const std::string id = std::to_string(v);
+        std::string out;
+        for (const std::string& line : all_)
+            for (size_t at = line.find(id); at != std::string::npos; at = line.find(id, at + 1)) {
+                const size_t end = at + id.size();
+                if ((at && std::isdigit(uint8_t(line[at - 1]))) || (end < line.size() && std::isdigit(uint8_t(line[end])))) continue;
+                out += "\n  " + line;
+                break;
+            }
+        return "; its history:" + out;
     }
     std::string side_of(World& w) {
         if (&w == main_.world.get()) return "the main node";
@@ -155,6 +170,7 @@ private:
     std::unordered_set<uint64_t> deleted_;
     int32_t next_value_ = 1;
     std::deque<std::string> recent_, faults_;
+    std::vector<std::string> all_;
     // When and where each value was written, each element deleted and each payload made.
     std::unordered_map<int32_t, std::string> written_;
     std::unordered_map<uint64_t, std::string> deleted_at_;
@@ -211,16 +227,18 @@ void Sim::edit(World& w, size_t tree) {
         made_in_[tree].push_back(id.v);
         parents_[id.v].insert(parent.v);
         values_[id.v].insert(v);
-        note("create " + std::to_string(id.v) + " under " + std::to_string(parent.v));
+        note(side_of(w) + ": create " + std::to_string(id.v) + " under " + std::to_string(parent.v));
     } else if (r < 42) {
         const Id target = mine[pick(mine.size())];
         std::vector<Id> below = tree_in(w, target);
+        std::string ids;
         for (size_t i = below.size(); i-- > 0;) {
             deleted_.insert(below[i].v);
             deleted_at_[below[i].v] = at(w);
             w.destroy(below[i]);
+            ids += " " + std::to_string(below[i].v);
         }
-        note("delete " + std::to_string(target.v) + " and " + std::to_string(below.size() - 1) + " below");
+        note(side_of(w) + ": delete" + ids);
     } else if (r < 57) {
         const Id target = mine[pick(mine.size())];
         const Id parent = any();
@@ -228,21 +246,21 @@ void Sim::edit(World& w, size_t tree) {
             if (up == target) return;
         if (!w.set_parent(target, parent)) return;
         parents_[target.v].insert(parent.v);
-        note("move " + std::to_string(target.v) + " under " + std::to_string(parent.v));
+        note(side_of(w) + ": move " + std::to_string(target.v) + " under " + std::to_string(parent.v));
     } else if (r < 90) {
         const Id target = mine[pick(mine.size())];
         const int32_t v = next_value_++;
         w.set(target, Note{v});
         written_[v] = at(w);
         values_[target.v].insert(v);
-        note("set " + std::to_string(target.v) + " to " + std::to_string(v));
+        note(side_of(w) + ": set " + std::to_string(target.v) + " to " + std::to_string(v));
     } else {
         const Id target = mine[pick(mine.size())];
         const std::vector<std::byte> data = bytes(200 + pick(20000), uint8_t(next_value_++));
         const dv::Hash128 h = w.payloads().put(data.data(), data.size(), w.step_number());
         w.set(target, Shape{h});
         payload_at_[{h.hi, h.lo}] = at(w);
-        note("payload of " + std::to_string(data.size()) + " bytes on " + std::to_string(target.v));
+        note(side_of(w) + ": payload of " + std::to_string(data.size()) + " bytes on " + std::to_string(target.v));
     }
 }
 
@@ -283,6 +301,8 @@ void Sim::restart_main() {
     main_.stop();
     dv::save::Loaded loaded = dv::save::load(dir_ + "/main");
     REQUIRE(loaded.world);
+    // As the node binary does: payloads the save names are read from its packs.
+    loaded.world->payloads().backing = dv::save::payload_reader(dir_ + "/main");
     start_main(std::move(loaded.world), address);
     main_restarted_ = true;
     note("the main node starts again from its save", true);
@@ -362,7 +382,7 @@ std::string Sim::quiet() {
                             why = x->name + "'s tree lacks a payload on " + std::to_string(id.v) + " on " + side_of(*w) + "; made " +
                                   (made == payload_at_.end() ? std::string("nowhere this run saw") : made->second) + "; the main node holds it: " +
                                   (main_.world->payloads().held(s->outline, main_.world->step_number()) ? "yes" : "no") + ", " + x->name + " holds it: " +
-                                  (x->m.world->payloads().held(s->outline, x->m.world->step_number()) ? "yes" : "no") + syncs();
+                                  (x->m.world->payloads().held(s->outline, x->m.world->step_number()) ? "yes" : "no") + syncs() + history(id.v);
                             return false;
                         }
             }
@@ -387,11 +407,11 @@ std::string Sim::check() {
         std::unordered_set<uint64_t> seen;
         if (gone(v, seen)) continue;
         World& own = *members_[tree]->m.world;
-        if (!w.alive(Id(v)) || !own.alive(Id(v))) return "element " + std::to_string(v) + " was lost";
+        if (!w.alive(Id(v)) || !own.alive(Id(v))) return "element " + std::to_string(v) + " was lost" + history(v);
         const Id root = members_[tree]->element;
         if (machines::machine_of(w, Id(v)) != root || machines::machine_of(own, Id(v)) != root)
             return "element " + std::to_string(v) + " left its tree, on the main node under " + std::to_string(w.parent(Id(v)).v) + " and on " +
-                   members_[tree]->name + " under " + std::to_string(own.parent(Id(v)).v);
+                   members_[tree]->name + " under " + std::to_string(own.parent(Id(v)).v) + history(v);
         const int32_t value = note_of(w, Id(v));
         if (!values_[v].count(value)) return "element " + std::to_string(v) + " holds " + std::to_string(value) + ", which no side wrote to it";
     }
@@ -400,11 +420,11 @@ std::string Sim::check() {
             const int32_t value = note_of(w, Id(v));
             const auto by = written_.find(value);
             return "deleted element " + std::to_string(v) + " (deleted at " + deleted_at_[v] + ") is back on the main node under " + std::to_string(w.parent(Id(v)).v) +
-                   ", holding " + std::to_string(value) + (by == written_.end() ? std::string() : " written at " + by->second);
+                   ", holding " + std::to_string(value) + (by == written_.end() ? std::string() : " written at " + by->second) + history(v) + "; its parent's" + history(w.parent(Id(v)).v).substr(5);
         }
         for (auto& x : members_)
             if (x->m.world->alive(Id(v)) && machines::machine_of(*x->m.world, Id(v)) == x->element)
-                return "deleted element " + std::to_string(v) + " is back on " + x->name;
+                return "deleted element " + std::to_string(v) + " is back on " + x->name + history(v);
     }
     return {};
 }
