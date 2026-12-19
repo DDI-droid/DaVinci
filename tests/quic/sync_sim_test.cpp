@@ -439,7 +439,8 @@ std::string Sim::check() {
             const int32_t value = note_of(w, Id(v));
             const auto by = written_.find(value);
             return "deleted element " + std::to_string(v) + " (deleted at " + deleted_at_[v] + ") is back on the main node under " + std::to_string(w.parent(Id(v)).v) +
-                   ", holding " + std::to_string(value) + (by == written_.end() ? std::string() : " written at " + by->second) + history(v) + "; its parent's" + history(w.parent(Id(v)).v).substr(5);
+                   ", holding " + std::to_string(value) + (by == written_.end() ? std::string() : " written at " + by->second) + history(v) +
+                   (w.parent(Id(v)) ? "; its parent's" + history(w.parent(Id(v)).v).substr(5) : std::string());
         }
         for (auto& x : members_)
             if (x->m.world->alive(Id(v)) && machines::machine_of(*x->m.world, Id(v)) == x->element)

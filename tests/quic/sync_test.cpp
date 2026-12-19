@@ -226,6 +226,28 @@ TEST_CASE("sync: a subtree deleted in one step, in either order, is deleted whol
     }
 }
 
+TEST_CASE("sync: an element deleted while the receiver holds it for a payload is deleted at once, with the box it is in, both ways") {
+    Two t;
+    World& w = t.w();
+    World& xw = t.xw();
+    auto delete_waiting = [&](World& from, World& to, dv::sync::TreeSync& receiver) {
+        const Id box = make(from, t.xe, 1);
+        const Id waiting = make(from, box, 2);
+        REQUIRE(t.forest.until([&] { return note_of(to, waiting) == 2; }));
+        const std::vector<std::byte> never = bytes(100, 7);
+        from.set(waiting, Shape{dv::content_hash(never.data(), never.size())});
+        REQUIRE(t.forest.until([&] { return receiver.held() == 1; }));
+        REQUIRE(from.destroy(waiting));
+        REQUIRE(from.destroy(box));
+        REQUIRE(t.forest.until([&] { return !to.alive(box); }));
+        t.forest.run(10);
+        CHECK(!to.alive(waiting));
+        CHECK(receiver.held() == 0);
+    };
+    delete_waiting(xw, w, *t.main.sync);
+    delete_waiting(w, xw, *t.x.sync);
+}
+
 TEST_CASE("sync: after a short drop the stack resumes and sync carries on without joining again; changes made meanwhile arrive") {
     Machine main = main_node("n4-main");
     World& w = *main.world;
