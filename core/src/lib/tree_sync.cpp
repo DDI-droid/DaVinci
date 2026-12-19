@@ -466,6 +466,12 @@ void TreeSync::on_join(Peer& p, Reader& r) {
         p.session = session;
         p.applied = p.saved = 0;
         p.applied_at.clear();
+        // A new session numbers its steps afresh, so the steps of its earlier live values no longer order its values.
+        std::vector<Id> tree{p.machine};
+        for (size_t i = 0; i < tree.size(); ++i) {
+            value_steps_.forget(tree[i]);
+            for (Handle kid : w_.kids(tree[i])) tree.push_back(kid.id);
+        }
     }
     const uint64_t now = w_.step_number();
     const uint64_t at = now ? now - 1 : 0;
@@ -566,6 +572,7 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     const Id element = r.id();
     const bool fresh = r.u8() != 0;
     if (r.failed() || !element) return;
+    if (run != run_) value_steps_.clear();
     run_ = run;
     if (p.machine != element) know_machine(element);
     s_.device = element.device();
