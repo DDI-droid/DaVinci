@@ -675,9 +675,8 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
         if (!len || b.size() - off - kLengthBytes < len) break;
         const std::span<const std::byte> whole(b.data() + off, kLengthBytes + len);
         off += kLengthBytes + len;
-        if (holds_back(p, s, whole)) continue;
         if (frame_kind(whole.data()) == Msg::Destroy) deletes.push_back(whole);
-        else apply_frame(p, s.step, s.applied, whole);
+        else if (!holds_back(p, s, whole)) apply_frame(p, s.step, s.applied, whole);
     }
     apply_deletes(p, deletes);
     p.applied = s.step;
@@ -811,16 +810,20 @@ void TreeSync::apply_deletes(Peer& p, const std::vector<std::span<const std::byt
     for (std::span<const std::byte> whole : deletes) {
         Reader r(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes);
         const Id id = Reader(r).id();
-        if (may_change(p, Msg::Destroy, id, r)) taken.emplace_back(s_.alive(id) ? depth(w_, id) : 0, id);
+        // One made and deleted while its payloads were awaited never shows here.
+        if (const auto found = waiting_.find(id.v); !s_.alive(id) && found != waiting_.end() && found->second.peer == p.machine.v) waiting_.erase(found);
+        else if (may_change(p, Msg::Destroy, id, r)) taken.emplace_back(s_.alive(id) ? depth(w_, id) : 0, id);
     }
     std::sort(taken.begin(), taken.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [d, id] : taken) drop(p, id);
 }
 
+// A deleted element's held changes go with it, so it stops waiting for their payloads.
 void TreeSync::drop(Peer& p, Id id) {
     if (s_.alive(id)) s_.destroy(id);
     p.held.set(id, false);
     value_steps_.forget(id);
+    waiting_.erase(id.v);
 }
 
 // A value in its latest layout.
