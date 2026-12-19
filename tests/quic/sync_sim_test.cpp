@@ -142,7 +142,7 @@ private:
         return "; its history:" + out;
     }
     // A side's reports go into the run's notes, an element id also in decimal, so a failure's history shows what sync refused.
-    void listen(World& w, const std::string& side) {
+    void hear(World& w, const std::string& side) {
         w.on_error = [this, side](const std::string& m) {
             std::string line = side + " reports: " + m;
             if (const size_t at = m.find(" changed "); at != std::string::npos) line += " (" + std::to_string(std::strtoull(m.c_str() + at + 9, nullptr, 16)) + ")";
@@ -217,7 +217,7 @@ void Sim::start_main(std::unique_ptr<World> world, const std::string& listen) {
     s.listen = listen;
     s.tune = kShortIdle;
     main_ = main_with_types(std::move(s));
-    listen(*main_.world, "the main node");
+    hear(*main_.world, "the main node");
     saver_ = std::make_unique<dv::save::Saver>(*main_.world, dir_ + "/main", kSimBoard);
 }
 
@@ -228,7 +228,7 @@ void Sim::start_member(Member& x, std::unique_ptr<World> world) {
     s.main_address = x.relay->address();
     s.tune = kShortIdle;
     x.m = joining(x.name, dv::MachineKind::IPad, main_, std::move(s));
-    listen(*x.m.world, x.name);
+    hear(*x.m.world, x.name);
 }
 
 std::string Sim::join_all() {
