@@ -346,6 +346,32 @@ TEST_CASE("sync: a machine away longer than the main node remembers deletes take
     away_then_back(10);
 }
 
+TEST_CASE("sync: what a machine makes before its first step on the world it kept reaches the main node, with what it makes below it later") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Start x_start;
+    x_start.sync.session_file = session;
+    Two t({}, std::move(x_start));
+    World& w = t.w();
+    const Id kept = make(t.xw(), t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(w, kept) == 1; }));
+
+    // The app starts again on its world and is drawn on before its first step.
+    t.forest.machines.clear();
+    Start again;
+    again.sync.session_file = session;
+    again.world = t.x.leave();
+    t.x = joining("n4-x", dv::MachineKind::IPad, t.main, std::move(again));
+    t.forest.machines.push_back(&t.x);
+    World& xw = t.xw();
+    const Id first = make(xw, t.xe, 2);
+    t.forest.run(1);
+    const Id below = make(xw, first, 3);
+    REQUIRE(t.forest.until([&] { return t.x.sync->joined() && note_of(w, first) == 2 && note_of(w, below) == 3; }));
+    CHECK(w.parent(below) == first);
+    CHECK(note_of(w, kept) == 1);
+}
+
 TEST_CASE("sync: a machine that starts again without its world takes the main node's copy; its changes the main node never got go back on it and to the main node") {
     ScratchDir dir;
     const std::string session = dir.path + "/x.session";
