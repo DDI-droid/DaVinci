@@ -30,13 +30,6 @@ struct ElementRef {
     Id id;
 };
 
-// The one device allowed to write the element; absent means its creator at authority number 0.
-struct Authority {
-    uint16_t device = 0;
-    uint16_t pad = 0;
-    uint32_t number = 0;
-};
-
 enum class RenderMethod : uint8_t { IPadNative = 0, NodeEncode = 1, VulkanHook = 2, Process = 3, None = 4 };
 
 // How the element reaches the screen; absent means drawn natively on the iPad.
@@ -156,41 +149,23 @@ struct ViewState {
 // The GPU features this device supports.
 struct GpuFeatures { uint32_t features = 0; };
 
-enum class AudienceMode : uint8_t { Everyone = 0, Only = 1, Except = 2 };
-
-// Which viewers see the element; viewers is a payload of sorted viewer ids.
-struct Audience {
-    Hash128 viewers;
-    AudienceMode mode = AudienceMode::Everyone;
-    uint8_t pad[7] = {};
-};
-
-// Marks an element that holds one viewer's values: its components replace target's components for that viewer.
-struct OverrideOf {
-    Id target;
-    Id viewer;
-};
-
-// High-frequency sync: which components (a list of board type numbers, none for all), how often, how precisely, to whom.
+// High-frequency sync: which components (a list of board type numbers, none for all), how often, how precisely.
 struct LiveSync {
     float rate_hz = 60;
     float precision = 0;
     Hash128 types;
-    Hash128 viewers;
-    AudienceMode viewers_mode = AudienceMode::Everyone;
-    uint8_t pad[7] = {};
 };
 
 // Marks the board's root, which holds the board's settings.
 struct Root {};
 
-// On an iPad's viewer: the board its world belongs to and the last write batch whose changes it holds; saved, never synced.
-struct WorldBatch {
-    uint64_t seal = 0;
-    uint64_t board = 0;
+// On a machine's element, saved with its world and never synced: the other side's run and the last of its steps this world holds.
+struct SyncCursor {
+    uint64_t run = 0;
+    uint64_t step = 0;
 };
 
-// Raised on the viewer element once this device has joined the board and holds what it should.
+// Raised on a machine's element once its tree holds the main node's copy and is live: the main node's step it joined at.
 struct BoardJoined {
     uint64_t step = 0;
 };
@@ -198,6 +173,16 @@ struct BoardJoined {
 // The board's step rate, set by code on the root; the node advances the board at this rate.
 struct StepRate {
     float hz = 60;
+};
+
+// How often a machine's sync sends, set by the main node on the machine's element; absent or zero, every step.
+struct SyncRate {
+    float hz = 0;
+};
+
+// On a machine's element, written by the main node as the machine joins: past every id it has had from the machine's device, deleted ones included; the machine numbers on from there.
+struct NextId {
+    uint64_t counter = 0;
 };
 
 constexpr uint16_t kNodeDevice = 0;
@@ -217,32 +202,17 @@ template <class T> const T* root_setting(World& w) {
 // The board's step rate from the root, or the given default.
 float steps_per_second(World& w, float fallback = 60);
 
-inline Authority authority_of(World& w, Id id) {
-    if (const Authority* a = w.get<Authority>(id)) return *a;
-    return Authority{id.device(), 0, 0};
-}
-
 // A sorted, deduplicated list of 64-bit values stored as a payload; none for an empty list.
 Hash128 sorted_list(World& w, std::vector<uint64_t> values);
-// Stores a list of viewers as a payload, sorted, for Audience and LiveSync.
-Hash128 viewer_list(World& w, std::span<const Id> viewers);
-std::vector<Id> read_viewer_list(World& w, Hash128 list);
-bool listed_allows(AudienceMode mode, std::span<const uint64_t> sorted, Id viewer);
-
-// Shows the element to everyone, only to the listed viewers, or to everyone except them.
-void set_audience(World& w, Id id, AudienceMode mode, std::span<const Id> viewers = {});
 
 // Syncs the element live in one call; types are this world's type numbers, none for every component.
-void live_sync(World& w, Id id, float rate_hz = 60, float precision = 0, std::span<const TypeId> types = {},
-               AudienceMode viewers_mode = AudienceMode::Everyone, std::span<const Id> viewers = {});
+void live_sync(World& w, Id id, float rate_hz = 60, float precision = 0, std::span<const TypeId> types = {});
 
 } // namespace dv
 
 DV_FIELDS(dv::Placement, pos, rot, scale, layer, order, mask)
 DV_FIELDS(dv::Bounds, min, max)
 DV_FIELDS(dv::ElementRef, board, id)
-DV_FIELDS(dv::Authority, device, pad, number)
-DV_SPARSE(dv::Authority)
 DV_FIELDS(dv::RenderOn, method, pad)
 DV_SPARSE(dv::RenderOn)
 DV_FIELDS(dv::NetAddress, ip, port, pad)
@@ -280,19 +250,18 @@ DV_FIELDS(dv::ViewState, camera, zoom, fullscreen)
 DV_SPARSE(dv::ViewState)
 DV_FIELDS(dv::GpuFeatures, features)
 DV_SPARSE(dv::GpuFeatures)
-DV_FIELDS(dv::Audience, viewers, mode, pad)
-DV_DELIVERY(dv::Audience, ::dv::Delivery::Pushed, viewers)
-DV_SPARSE(dv::Audience)
-DV_FIELDS(dv::OverrideOf, target, viewer)
-DV_SPARSE(dv::OverrideOf)
-DV_FIELDS(dv::LiveSync, rate_hz, precision, types, viewers, viewers_mode, pad)
-DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types, viewers)
+DV_FIELDS(dv::LiveSync, rate_hz, precision, types)
+DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types)
 DV_SPARSE(dv::LiveSync)
-DV_FIELDS(dv::WorldBatch, seal, board)
+DV_FIELDS(dv::SyncCursor, run, step)
 DV_FIELDS(dv::BoardJoined, step)
 DV_LOCAL(dv::BoardJoined)
-DV_SPARSE_LOCAL_SAVED(dv::WorldBatch)
+DV_SPARSE_LOCAL_SAVED(dv::SyncCursor)
 DV_TAG(dv::Root)
 DV_SPARSE(dv::Root)
 DV_FIELDS(dv::StepRate, hz)
 DV_SPARSE(dv::StepRate)
+DV_FIELDS(dv::SyncRate, hz)
+DV_SPARSE(dv::SyncRate)
+DV_FIELDS(dv::NextId, counter)
+DV_SPARSE(dv::NextId)

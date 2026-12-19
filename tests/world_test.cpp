@@ -325,9 +325,8 @@ TEST_CASE("types: each unbound C++ type has a placeholder of its own; observers 
     CHECK(pongs == 0);
 }
 
-INDEX_CASE("query: a query that writes visits only this device's elements; reads visit all; bulk runs skip the rest") {
+INDEX_CASE("query: a query that writes visits every element, whichever device made it; bulk runs cover them all") {
     auto w = make_world(0, size_t(1) << 30, ix);
-    w->component<Authority>(Storage::Sparse);
     Store& s = w->store();
     std::vector<Id> ids;
     t::Pos zero{0, 0};
@@ -337,26 +336,17 @@ INDEX_CASE("query: a query that writes visits only this device's elements; reads
         s.add(id, w->type<t::Pos>(), &zero);
         ids.push_back(id);
     }
-    w->set(ids[0], Authority{5, 0, 1});
-    w->set(ids[2], Authority{0, 0, 1});
-    auto mine = [&](size_t i) { return i == 2 || (i != 0 && ids[i].device() == 0); };
     s.drain_changes([](Id, TypeId, const void*) {});
     w->query<t::Pos>().each([](Id, t::Pos& p) { p.x += 1; });
-    size_t runs = 0;
     w->query<t::Pos>().each_chunk([&](size_t n, const Id*, t::Pos* p) {
-        ++runs;
         for (size_t i = 0; i < n; ++i) p[i].y += 1;
     });
-    CHECK(runs > 1);
-    size_t read = 0;
-    w->query<const t::Pos>().each([&](Id, const t::Pos&) { ++read; });
-    CHECK(read == 12);
     std::set<uint64_t> changed;
     s.drain_changes([&](Id id, TypeId, const void*) { changed.insert(id.v); });
-    for (size_t i = 0; i < ids.size(); ++i) {
-        CHECK(w->get<t::Pos>(ids[i])->x == (mine(i) ? 1 : 0));
-        CHECK(w->get<t::Pos>(ids[i])->y == (mine(i) ? 1 : 0));
-        CHECK(changed.count(ids[i].v) == size_t(mine(i)));
+    for (Id id : ids) {
+        CHECK(w->get<t::Pos>(id)->x == 1);
+        CHECK(w->get<t::Pos>(id)->y == 1);
+        CHECK(changed.count(id.v) == 1);
     }
 }
 

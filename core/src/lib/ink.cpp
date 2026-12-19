@@ -1,4 +1,5 @@
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/machines.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -286,7 +287,7 @@ size_t sealed_right_at(std::span<const Vec2> poly, const Shaping& sh) {
 // The library's live sync goes with the drawing; a policy code set on the stroke stays.
 void end_live(World& w, Id id) {
     const LiveSync* ls = w.get<LiveSync>(id);
-    if (ls && ls->rate_hz == kLiveHz && ls->precision == 0 && !ls->types && !ls->viewers) w.remove<LiveSync>(id);
+    if (ls && ls->rate_hz == kLiveHz && ls->precision == 0 && !ls->types) w.remove<LiveSync>(id);
 }
 
 // The stroke's shape is final; nothing of the drawing stays.
@@ -397,7 +398,7 @@ void note(World& w, Cache& cache, Id id, const char* what) {
 
 bool is_node(World& w) { return !w.follows_registry(); }
 
-// Finishes an unfinished stroke this device owns but does not draw, or hands it to the node.
+// Finishes an unfinished stroke in this machine's tree that it does not draw, from its samples once this machine holds them.
 void recover_stroke(World& w, Id id, Cache& cache) {
     Stroke s = *w.get<Stroke>(id);
     std::vector<Sample> saved;
@@ -412,7 +413,7 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     }
     if (!is_node(w)) {
         if (cache.noted.count(id.v)) return;
-        return note(w, cache, id, "has no samples on this device; left for code on the node to finish");
+        return note(w, cache, id, "has no samples on this device yet; finished here once they arrive");
     }
     if (finish_as_drawn(w, id)) return w.report("ink: unfinished stroke %llx has no samples on the node; finished as drawn", (unsigned long long)id.v);
     if (s.samples || s.outline) return note(w, cache, id, "names payloads the node does not hold and draws nothing; kept as it is");
@@ -458,7 +459,7 @@ void install(World& w) {
         std::vector<Id> ids;
         w.query<const Unfinished>().each([&](Id id, const Unfinished&) { ids.push_back(id); });
         for (Id id : ids) {
-            if (!w.has<Stroke>(id) || authority_of(w, id).device != w.device()) continue;
+            if (!w.has<Stroke>(id) || !machines::in_own_tree(w, id)) continue;
             if (w.has<Input>(id)) step_stroke(w, id, *cache);
             else recover_stroke(w, id, *cache);
         }

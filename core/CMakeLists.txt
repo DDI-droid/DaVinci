@@ -30,7 +30,6 @@ target_include_directories(dv_unibreak SYSTEM PUBLIC ${DV_UNIBREAK})
 target_compile_options(dv_unibreak PRIVATE -w)
 
 add_library(dv_core STATIC
-  src/access.cpp
   src/arena.cpp
   src/bulk.cpp
   src/crc32c.cpp
@@ -47,8 +46,6 @@ add_library(dv_core STATIC
   src/spatial.cpp
   src/store.cpp
   src/sync.cpp
-  src/sync_client.cpp
-  src/sync_server.cpp
   src/tcp.cpp
   src/world.cpp
   src/lib/board.cpp
@@ -67,6 +64,7 @@ add_library(dv_core STATIC
   src/lib/text_fonts.cpp
   src/lib/text_layout.cpp
   src/lib/text_payload.cpp
+  src/lib/tree_sync.cpp
   src/lib/vendor_impl.cpp
   src/render/description.cpp
   src/render/image_tags.cpp
@@ -83,7 +81,7 @@ add_library(dv_core STATIC
 )
 target_include_directories(dv_core PUBLIC include)
 target_include_directories(dv_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb ${PROJECT_SOURCE_DIR}/third_party/cgltf)
-target_link_libraries(dv_core PUBLIC dv_xxhash dv_exact_float PRIVATE dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
+target_link_libraries(dv_core PUBLIC dv_xxhash dv_exact_float PRIVATE dv_blake3 dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
 set_source_files_properties(src/lib/vendor_impl.cpp PROPERTIES COMPILE_OPTIONS -w)
 
 # The iPad's renderer backend, Metal; on a Mac it runs the Metal tests.

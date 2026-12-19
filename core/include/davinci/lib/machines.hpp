@@ -37,6 +37,9 @@ Id find(World& w, std::span<const uint8_t, 32> key);
 // The machine an element belongs to: the root of its tree.
 Id machine_of(const World& w, Id element);
 
+// Whether the element is in this world's own tree, where its per-element systems run: on the main node, anything outside the other machines' trees.
+bool in_own_tree(World& w, Id element);
+
 // An address as text, "1.2.3.4:5" or "[::1]:5"; empty if it holds none.
 std::string format(const NetAddress& address);
 

@@ -30,17 +30,9 @@ add_executable(dv_tests
   packs_test.cpp
   review_test.cpp
   save_test.cpp
-  access_test.cpp
-  sync_test.cpp
-  sync_requests_test.cpp
-  session_test.cpp
-  session_faults_test.cpp
-  session_load_test.cpp
-  session_hold_test.cpp
-  cloexec_test.cpp
-  simulation_test.cpp
   steady_test.cpp
   store_test.cpp
+  sync_units_test.cpp
   text_test.cpp
   world_test.cpp
 )
@@ -94,6 +86,9 @@ if(TARGET dv_render_metal)
   add_test(NAME dv_metal_tests COMMAND dv_metal_tests)
 endif()
 
-if(DV_BUILD_NODE AND DV_BUILD_BOARD_PROCESS)
+# Agent code's tests start davinci-node, which needs the QUIC transport.
+if(DV_BUILD_NODE AND DV_BUILD_BOARD_PROCESS AND TARGET davinci-node)
   add_subdirectory(agent)
+elseif(DV_BUILD_NODE AND DV_BUILD_BOARD_PROCESS)
+  message(WARNING "agent code's tests need davinci-node: configure with -DDV_BUILD_QUIC=ON")
 endif()

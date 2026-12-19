@@ -29,7 +29,7 @@ size_t kids(Rig& r) {
 struct CountingHolds : Holds {
     LocalHolds inner;
     std::set<uint64_t> open;
-    explicit CountingHolds(World& w) : inner(w) {}
+    explicit CountingHolds(World& w, std::function<bool(World&, Id)> may_change = {}) : inner(w, std::move(may_change)) {}
     uint64_t claim(Id e, Id t, std::span<const TypeId> w) override {
         uint64_t h = inner.claim(e, t, w);
         open.insert(h);
@@ -282,17 +282,14 @@ TEST_CASE("review P6: a predicted sample alone never escapes") {
 
 TEST_CASE("review P7: a refused drag gives its hold back") {
     Rig r;
-    CountingHolds holds(*r.w);
-    install(*r.router, holds);
     Id e = r.w->create(r.root);
+    CountingHolds holds(*r.w, [e](World&, Id x) { return x != e; });
+    install(*r.router, holds);
     Placement pl;
     pl.pos = {100, 0, 0};
     r.w->set(e, pl);
     r.w->set(e, Bounds{{0, 0, 0}, {100, 100, 0}});
     r.w->set(e, Draggable{});
-    Authority a;
-    a.device = kOther;
-    r.w->set(e, a);
     r.settle();
     r.feed(pointer(1, Phase::Down, 150, 50));
     r.feed(pointer(1, Phase::Move, 190, 50));
@@ -486,7 +483,7 @@ TEST_CASE("review L16: the node bubbles past unchangeable elements and forgets c
     CHECK(move.target == r.root);
 }
 
-TEST_CASE("review L17: a sink context on an element this iPad may not change, or not shown to it, swallows nothing") {
+TEST_CASE("review L17: a sink context on an element this iPad may not change swallows nothing") {
     Rig r;
     Id panel = r.box(0, 0, 10, 10);
     r.bind(Source::Keyboard, InputBindingTarget::Focus);
@@ -505,15 +502,6 @@ TEST_CASE("review L17: a sink context on an element this iPad may not change, or
     REQUIRE(r.raw.size() == 1);
     CHECK(r.raw[0].first == panel);
     r.feed(key(4, Phase::Up));
-
-    r.router->may_change = {};
-    std::vector<Id> others{Id(kOther, 1)};
-    set_audience(*r.w, locked, AudienceMode::Only, others);
-    r.settle();
-    r.raw.clear();
-    r.feed(key(4, Phase::Down));
-    CHECK(r.actions.empty());
-    CHECK(r.raw.size() == 1);
 }
 
 TEST_CASE("review L19: a Pencil double-tap without a position goes to focus, not a stale hover") {
@@ -598,19 +586,18 @@ TEST_CASE("review generality: a tool kind other than ink keeps the Pencil from d
 
 namespace {
 
-// A board where this iPad may change only what it owns, with another iPad's element on it.
+// A board where code does not let this device change some elements, with one of them on it.
 struct Shared : Library {
     std::vector<std::pair<Id, Interaction>> phases;
+    std::set<uint64_t> refused;
     Shared() {
-        router->may_change = [](World& w, Id e) { return w.owns(e); };
+        router->may_change = [this](World&, Id e) { return !refused.count(e.v); };
         w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
     }
     Id theirs(double x, double y, int32_t layer = 0) {
         Id e = box(x, y, 100, 100, {}, layer);
         w->set(e, Draggable{});
-        Authority a;
-        a.device = kOther;
-        w->set(e, a);
+        refused.insert(e.v);
         return e;
     }
 };
@@ -638,16 +625,14 @@ struct Listener : Recognizer {
 
 } // namespace
 
-TEST_CASE("access: the Pencil bubbles past another iPad's stroke and starts new ink on the board") {
+TEST_CASE("may change: the Pencil bubbles past a stroke code does not let this device change and starts new ink on the board") {
     Shared r;
     std::vector<ink::Sample> samples{{0, 0, 0.5f, 0}, {100, 100, 0.5f, 1}};
     Placement at;
     at.pos = {300, 300, 0};
     Id other = ink::create(*r.w, samples, ink::Brush{}, ink::Pen{}, at, r.root);
     REQUIRE(other);
-    Authority owner;
-    owner.device = kOther;
-    r.w->set(other, owner);
+    r.refused.insert(other.v);
     r.settle();
     Placement before = *r.w->get<Placement>(other);
     size_t strokes = r.w->query<const ink::Stroke>().count();
@@ -664,7 +649,7 @@ TEST_CASE("access: the Pencil bubbles past another iPad's stroke and starts new 
     CHECK(std::memcmp(r.w->get<Placement>(other), &before, sizeof(before)) == 0);
 }
 
-TEST_CASE("access: dragging another iPad's element raises refused, moves nothing, and the board pans instead") {
+TEST_CASE("may change: dragging an element code does not let this device change raises refused, moves nothing, and the board pans instead") {
     Shared r;
     Id other = r.theirs(300, 300);
     r.settle();
@@ -678,7 +663,7 @@ TEST_CASE("access: dragging another iPad's element raises refused, moves nothing
     CHECK(r.w->get<ViewState>(r.viewer)->camera.x != camera.x);
 }
 
-TEST_CASE("access: an unchangeable top element bubbles to the board, never sideways to a sibling") {
+TEST_CASE("may change: an unchangeable top element bubbles to the board, never sideways to a sibling") {
     Shared r;
     Id below = r.box(300, 300, 100, 100);
     r.w->set(below, Draggable{});

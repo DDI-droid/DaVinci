@@ -1,6 +1,6 @@
 name: sim-soak
 
-# The long sync simulation, fresh seeds nightly and on GitHub only; a failing or hung seed is kept as a replay command.
+# The seeded sync simulation on real stacks for a long while, fresh seeds nightly and on GitHub only; a failing or hung seed is kept as a replay command.
 on:
   schedule:
     - cron: "17 21 * * *"
@@ -12,18 +12,9 @@ on:
       first:
         description: First seed (blank for one from the run number)
         default: ""
-      ownership:
-        description: Also run requests, takes and moves (1), which stage 2 rebuilds
-        default: "0"
       replay:
         description: Seeds to replay before the soak, space separated
         default: ""
-      trace:
-        description: An element id the replays log every holder of (DV_TRACE)
-        default: ""
-      log:
-        description: Log lines a failing seed reports
-        default: "60"
 
 jobs:
   soak:
@@ -37,39 +28,54 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_BOARD_PROCESS=OFF
+      - name: Toolchain and socket buffers, Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+      - name: Toolchain and socket buffers, macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja
+          bash .github/apple/socket_buffers.sh
+      - uses: actions/cache@v4
+        if: runner.os == 'macOS'
+        with:
+          path: ~/openssl-soak
+          key: openssl-3.5.10-soak-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
+      - name: OpenSSL from one pinned release, static, macOS
+        if: runner.os == 'macOS'
+        run: bash .github/apple/openssl.sh macos "$HOME/openssl-soak/macos" OPENSSL_MACOS
       - name: Build
-        run: cmake --build build -j 4 --target dv_tests
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON ${OPENSSL_MACOS:-}
+          cmake --build build --target dv_quic_tests -j 4
       - name: Soak
         env:
           DV_SIM_SECONDS: ${{ github.event.inputs.seconds || '1800' }}
           DV_SIM_FIRST: ${{ github.event.inputs.first }}
-          DV_SIM_OWNERSHIP: ${{ github.event.inputs.ownership || '0' }}
           DV_SIM_OUT: ${{ github.workspace }}/sim-failures.txt
-          DV_SIM_LOG: ${{ github.event.inputs.log || '60' }}
           REPLAY: ${{ github.event.inputs.replay }}
-          TRACE: ${{ github.event.inputs.trace }}
         run: |
           status=0
           for s in $REPLAY; do
             echo "replaying seed $s"
-            DV_SIM_SEED=$s DV_TRACE=$TRACE ./build/tests/dv_tests -tc='simulation: seeded*' || status=1
+            DV_SIM_SEED=$s DV_SIM_LOG=1 ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' || status=1
           done
           if [ -z "$DV_SIM_FIRST" ]; then export DV_SIM_FIRST=$(( GITHUB_RUN_NUMBER * 1000000 + 1000 )); fi
           if [ "$DV_SIM_SECONDS" != 0 ]; then
-            echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s, ownership $DV_SIM_OWNERSHIP"
-            ./build/tests/dv_tests -tc='simulation: seeded*' || status=1
+            echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s"
+            ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' || status=1
           fi
           exit $status
       - name: Failing seeds
         if: failure()
-        run: cat sim-failures.txt sim-failures.txt.running 2>/dev/null || true
+        run: cat sim-failures.txt 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: sim-failures-${{ matrix.os }}
-          path: |
-            sim-failures.txt
-            sim-failures.txt.running
+          path: sim-failures.txt
           if-no-files-found: ignore

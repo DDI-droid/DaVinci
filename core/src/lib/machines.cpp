@@ -106,7 +106,6 @@ Id pair(World& w, const MachineArrived& arrival) {
         }
         s.next_device = number + 1;
         machine = Id(uint16_t(number), 1);
-        w.set(machine, Authority{kNodeDevice, 0, 0});
         MachineKey key;
         std::memcpy(key.sha256, arrival.key, sizeof(key.sha256));
         w.set(machine, key);
@@ -171,6 +170,11 @@ Id find(World& w, std::span<const uint8_t, 32> key) {
         if (!found && same_key(k.sha256, key.data())) found = id;
     });
     return found;
+}
+
+bool in_own_tree(World& w, Id element) {
+    const Id root = machine_of(w, element);
+    return root == Id(w.device(), 1) || !w.has<MachineKey>(root);
 }
 
 Id machine_of(const World& w, Id element) {

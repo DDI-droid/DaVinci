@@ -1,4 +1,4 @@
-// Machines joining the main node and connecting directly, on real stacks: over loopback, and through two NATs between network namespaces.
+// Machines joining the main node and connecting directly, on real stacks with real sync: over loopback, and through two NATs between network namespaces.
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -14,11 +14,7 @@
 #include <unistd.h>
 #endif
 
-#include "davinci/lib/machines.hpp"
-#include "davinci/net/network.hpp"
 #include "forest.hpp"
-#include "support.hpp"
-#include "test_world.hpp"
 
 namespace quic_test {
 namespace {
@@ -28,122 +24,11 @@ using dv::kMainMachine;
 using dv::World;
 namespace machines = dv::machines;
 
-constexpr int kJoinMs = int(10000 * kSlowdown);
-
-// One machine: its world, its stack and its network system, each kept where the next can find it, and stopped in the reverse order.
-struct Machine {
-    std::unique_ptr<World> world;
-    std::unique_ptr<QuicStack> stack;
-    std::unique_ptr<Network> network;
-
-    Machine() = default;
-    Machine(Machine&&) = default;
-    Machine& operator=(Machine&& other) {
-        stop();
-        world = std::move(other.world);
-        stack = std::move(other.stack);
-        network = std::move(other.network);
-        return *this;
-    }
-    ~Machine() { stop(); }
-    void stop() {
-        network.reset();
-        stack.reset();
-        world.reset();
-    }
-};
-
-std::array<uint8_t, 32> key_of(const QuicStack& stack) {
-    std::array<uint8_t, 32> key{};
-    const std::string& hex = stack.key();
-    REQUIRE(hex.size() == 64);
-    for (size_t i = 0; i < key.size(); ++i) key[i] = uint8_t(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
-    return key;
-}
-
-using Tune = std::function<void(QuicConfig&)>;
-
-Machine start(const std::string& name, const std::string& listen, NetworkConfig network, std::uint32_t version = kNetworkVersion, const Tune& tune = {}) {
-    Machine m;
-    m.world = test_world(network.main ? dv::kNodeDevice : uint16_t(900));
-    dv::register_framework(*m.world);
-    QuicConfig config = make_config(make_identity(name), {listen});
-    config.accept_peer = Network::peer_hook(network.main);
-    config.network_version = version;
-    config.commit = network.commit;
-    if (tune) tune(config);
-    m.stack = std::make_unique<QuicStack>(std::move(config));
-    REQUIRE(m.stack->error().empty());
-    m.network = std::make_unique<Network>(*m.world, *m.stack, std::move(network));
-    REQUIRE(m.network->error().empty());
-    return m;
-}
-
-Machine main_node(const std::string& name, const std::string& listen = "127.0.0.1:0") {
-    NetworkConfig config;
-    config.main = true;
-    config.commit = "main-commit";
-    return start(name, listen, config);
-}
-
-Machine joining(const std::string& name, dv::MachineKind kind, const Machine& main, const std::string& listen = "127.0.0.1:0", std::uint32_t version = kNetworkVersion,
-                const Tune& tune = {}) {
-    NetworkConfig config;
-    config.kind = kind;
-    config.commit = name + "-commit";
-    config.main_endpoint = address_of(*main.stack) + "#" + main.stack->key();
-    return start(name, listen, config, version, tune);
-}
-
-// The main node's world and each machine's, stepped in turn, with N4's work done by the stand-in in between.
-struct Forest {
-    Machine& main;
-    std::vector<Machine*> machines;
-
-    Id element(const Machine& m) const {
-        const std::array<uint8_t, 32> key = key_of(*m.stack);
-        return machines::find(*main.world, std::span<const uint8_t, 32>(key));
-    }
-    void step() {
-        main.world->step();
-        for (Machine* m : machines) {
-            const Id e = element(*m);
-            if (e) carry_down(*main.world, *m->world, e);
-            m->world->step();
-            if (e) carry_up(*main.world, *m->world, e);
-        }
-    }
-};
-
-const dv::ConnectionState* state_of(World& w, Id machine, Id peer) {
-    const Id end = machines::end_to(w, machine, peer);
-    return end ? w.get<dv::ConnectionState>(end) : nullptr;
-}
-
-bool up(World& w, Id machine, Id peer) {
-    const dv::ConnectionState* state = state_of(w, machine, peer);
-    return state && state->status == dv::ConnectionStatus::Up;
-}
-
 bool lists(const dv::Addresses* addresses, const std::string& text) {
     if (!addresses) return false;
     for (uint8_t i = 0; i < addresses->count; ++i)
         if (machines::format(addresses->list[i]) == text) return true;
     return false;
-}
-
-// Joins the machine and waits for both ends of its star connection to be up, each in its own machine's world.
-Id join(Forest& forest, Machine& m) {
-    Id element;
-    const bool joined = wait_until(
-        [&] {
-            forest.step();
-            element = forest.element(m);
-            return element && up(*m.world, element, kMainMachine) && up(*forest.main.world, kMainMachine, element);
-        },
-        kJoinMs);
-    REQUIRE(joined);
-    return element;
 }
 
 #if defined(__linux__)
@@ -263,10 +148,10 @@ TEST_CASE("network: connect gives two machines a direct connection that traffic 
 
 TEST_CASE("network: an end says why it is not up: one whose peer went away is down, then failed with the stack's reason, and one that waits for its peer says so") {
     Machine main = main_node("n3-main");
-    Machine x = joining("n3-x", dv::MachineKind::Node, main, "127.0.0.1:0", kNetworkVersion, [](QuicConfig& config) {
-        config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown);
-        config.reconnect_min_ms = 500;
-    });
+    Machine x = joining("n3-x", dv::MachineKind::Node, main, Start{.tune = [](QuicConfig& config) {
+                                                                     config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown);
+                                                                     config.reconnect_min_ms = 500;
+                                                                 }});
     Machine y = joining("n3-y", dv::MachineKind::Node, main);
     Machine z = joining("n3-z", dv::MachineKind::Node, main);
     Forest forest{main, {&x, &y, &z}};
@@ -301,30 +186,38 @@ TEST_CASE("network: an end says why it is not up: one whose peer went away is do
         [&] {
             forest.step();
             const dv::ConnectionState* state = state_of(*x.world, xe, ye);
+            if (!state) return true;
             if (state->status == dv::ConnectionStatus::Down) down = state->reason;
             reason = state->reason;
             return state->status == dv::ConnectionStatus::Failed;
         },
         kJoinMs));
+    REQUIRE(state_of(*x.world, xe, ye));
     INFO(reason);
     CHECK(down == "the connection closed; reconnecting");
     CHECK(!reason.empty());
-    CHECK(state_of(*main.world, xe, ye)->status == dv::ConnectionStatus::Failed);
+    // The main node's copy has it a step later.
+    CHECK(forest.until([&] {
+        const dv::ConnectionState* copy = state_of(*main.world, xe, ye);
+        return copy && copy->status == dv::ConnectionStatus::Failed;
+    }));
     CHECK(machines::route(*x.world, xe, ye) == machines::end_to(*x.world, xe, kMainMachine));
 
     CHECK(wait_until(
         [&] {
             forest.step();
-            return state_of(*x.world, xe, ze)->status == dv::ConnectionStatus::Failed;
+            const dv::ConnectionState* state = state_of(*x.world, xe, ze);
+            return !state || state->status == dv::ConnectionStatus::Failed;
         },
         kJoinMs));
+    REQUIRE(state_of(*x.world, xe, ze));
     CHECK(std::string(state_of(*x.world, xe, ze)->reason) == "the peer has not connected; waiting for it");
     CHECK(up(*x.world, xe, kMainMachine));
 }
 
 TEST_CASE("network: a machine on another network version is turned away, and its link says why with both versions") {
     Machine main = main_node("n3-main");
-    Machine x = joining("n3-x", dv::MachineKind::Node, main, "127.0.0.1:0", kNetworkVersion + 1);
+    Machine x = joining("n3-x", dv::MachineKind::Node, main, Start{.version = kNetworkVersion + 1});
     Forest forest{main, {&x}};
     const LinkId link = QuicStack::reach_link(main.stack->key(), true);
     std::string failure;
@@ -351,15 +244,15 @@ TEST_CASE("network: two machines behind two NATs connect directly through holes 
     Machine y;
     {
         InNamespace there("n3-main");
-        main = main_node("n3-main", "203.0.113.2:0");
+        main = main_node("n3-main", Start{.listen = "203.0.113.2:0"});
     }
     {
         InNamespace there("n3-x");
-        x = joining("n3-x", dv::MachineKind::Node, main, "0.0.0.0:0");
+        x = joining("n3-x", dv::MachineKind::Node, main, Start{.listen = "0.0.0.0:0"});
     }
     {
         InNamespace there("n3-y");
-        y = joining("n3-y", dv::MachineKind::Node, main, "0.0.0.0:0");
+        y = joining("n3-y", dv::MachineKind::Node, main, Start{.listen = "0.0.0.0:0"});
     }
     Forest forest{main, {&x, &y}};
     const Id xe = join(forest, x);

@@ -12,8 +12,6 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
-#include "davinci/sync_client.hpp"
-#include "davinci/sync_server.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
@@ -718,45 +716,4 @@ TEST_CASE("text: a style no text can have lays out at a usable one, so its own l
     text::Style huge = sized();
     huge.size = 1e30f;
     CHECK(lay(b, "Hi", huge).g.runs.at(0).size == text::kMaxSize);
-}
-
-TEST_CASE("text: an iPad draws the owner's glyph runs and layout version as stored, without laying the text out itself") {
-    // Node-made payloads are pulled when drawn: the first read asks for the layout.
-    sync::Timing timing{60, 2, 2};
-    Board node;
-    sync::Server server(*node.w, 7, timing);
-    std::unique_ptr<World> pad = test_world(0, size_t(1) << 30);
-    sync::Client client(*pad, 13, timing);
-    board::Library lib(*pad);
-    lib.open();
-    auto [x, y] = sync::loop_pair();
-    server.attach(std::move(x));
-    client.connect(std::move(y));
-    auto run = [&](int n) {
-        for (int i = 0; i < n; ++i) {
-            node.w->step();
-            pad->step();
-        }
-    };
-    run(6);
-    REQUIRE(client.joined());
-    Id t = text::create(*node.w, "Hello עולם", node.font, sized(60), Placement{}, node.root);
-    // A stored layout the iPad would not make from the style it receives: wrapped, under a style that does not wrap.
-    text::Text unwrapped = *node.w->get<text::Text>(t);
-    unwrapped.style.max_width = 0;
-    node.w->set(t, unwrapped);
-    run(6);
-    REQUIRE(pad->get<text::Text>(t));
-    text::glyph_runs(*pad, t);
-    run(6);
-    const text::Text& mine = *node.w->get<text::Text>(t);
-    const text::Text& theirs = *pad->get<text::Text>(t);
-    CHECK(theirs.layout == mine.layout);
-    CHECK(theirs.layout_version == text::kLayoutVersion);
-    CHECK(theirs.style.max_width == 0);
-    text::GlyphRuns a = text::glyph_runs(*node.w, t), c = text::glyph_runs(*pad, t);
-    CHECK(c.lines.size() == 2);
-    REQUIRE(a.glyphs.size() == c.glyphs.size());
-    CHECK(std::memcmp(a.glyphs.data(), c.glyphs.data(), a.glyphs.size() * sizeof(text::Glyph)) == 0);
-    CHECK(a.runs.size() == c.runs.size());
 }

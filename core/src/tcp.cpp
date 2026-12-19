@@ -1,7 +1,5 @@
 #include "davinci/tcp.hpp"
 
-#include "davinci/session.hpp"
-
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -18,6 +16,9 @@
 #include <mutex>
 
 namespace dv::sync {
+
+// A link with more unsent than this closes.
+constexpr size_t kMaxUnsent = size_t(64) << 20;
 
 namespace {
 
@@ -160,7 +161,7 @@ private:
     mutable std::mutex send_mu_;
     std::vector<std::byte> pending_;
     size_t head_ = 0;
-    std::atomic<size_t> max_unsent_{Timing{}.max_unsent};
+    std::atomic<size_t> max_unsent_{kMaxUnsent};
 };
 
 bool connect_within(int fd, const sockaddr* addr, socklen_t len, int timeout_ms) {

@@ -89,7 +89,7 @@ struct Action {
     Id viewer;
 };
 
-// The screen part bound to this view on the device that owns it.
+// The screen part of the view's own device that shows this view.
 const Screen* screen_for_view(World& w, Id view);
 // The board point under a screen point, from the view's camera and this screen's geometry.
 Vec2d board_point(const ViewState& view, const Screen& screen, Vec2 point);
@@ -102,7 +102,7 @@ public:
     bool resolve(World& w, Input& in);
     // The iPad left: its pointers end.
     void disconnected() { captured_.clear(); }
-    // Access for the sending iPad (stage 2a), re-checked on the node. Default: allowed.
+    // Whether code lets the sending device change the element, re-checked on the node. Default: allowed.
     std::function<bool(World&, Id)> may_change;
 
 private:
@@ -244,15 +244,15 @@ public:
     void escape();
     Arena& arena() { return arena_; }
 
-    // Raises an event on the element where its owner runs code: here, or through send_event.
+    // Raises an event on the element where its machine runs code: here, or through send_event.
     template <class E> void raise(Id element, const E& e) { raise_raw(element, w_.type<E>(), &e, sizeof(E)); }
     void raise_raw(Id element, TypeId t, const void* data, size_t size);
 
-    // Parts other milestones provide; each default suits one device with everything loaded. Access (stage 2a).
+    // Parts code or other milestones provide; each default suits one device with everything loaded. Whether code lets this device change the element.
     std::function<bool(World&, Id)> may_change;
     // Board streaming: is the detail of this region loaded (M5). Default: yes.
     std::function<bool(const Box2&)> loaded;
-    // Events to an element another device owns (the sync layer). Default: raised here.
+    // Events to an element in another machine's tree (the outgoing path, N5). Default: raised here.
     std::function<void(Id, TypeId, const void*, size_t)> send_event;
 
 private:
@@ -330,7 +330,6 @@ private:
     Id raw_consumer(const std::vector<Id>& path);
     std::vector<Id> path_of(const std::vector<Hit>& hits);
     std::vector<Id> ancestry(Id from);
-    bool owned_here(Id element);
     bool loaded_at(const Input& in);
     void retire_recognizers();
     double board_units(float points) const { return points / (zoom_ > 0 ? zoom_ : 1); }

@@ -30,9 +30,9 @@ struct Entry {
     bool operator<(const Entry& o) const { return key != o.key ? key < o.key : id < o.id; }
 };
 
-// Whether this device may write an element's Placement; until Access exists, its owner may.
+// Whether code may write an element's Placement; by default any element's may change.
 using MayChange = std::function<bool(World&, Id)>;
-bool owner_may_change(World& w, Id id);
+bool any_may_change(World& w, Id id);
 
 // Each parent's children in order, and dense ranks in tree order, kept from Placement and parent changes on this device.
 class Index {
@@ -67,11 +67,11 @@ Key after_last(const Index& index, Id parent, Id id);
 std::optional<Key> between(Key lo, Key hi, Id id);
 
 // Moves id above its sibling `below` (none: bottom), spreading only keys this device may change; false for id itself.
-bool place_above(World& w, Index& index, Id id, Id below, const MayChange& may_change = owner_may_change);
-bool to_front(World& w, Index& index, Id id, const MayChange& may_change = owner_may_change);
-bool to_back(World& w, Index& index, Id id, const MayChange& may_change = owner_may_change);
+bool place_above(World& w, Index& index, Id id, Id below, const MayChange& may_change = any_may_change);
+bool to_front(World& w, Index& index, Id id, const MayChange& may_change = any_may_change);
+bool to_back(World& w, Index& index, Id id, const MayChange& may_change = any_may_change);
 
 // Keys, once, for unkeyed elements this device may change (older boards): in id order, under keyed siblings.
-void key_unkeyed(World& w, Index& index, const MayChange& may_change = owner_may_change);
+void key_unkeyed(World& w, Index& index, const MayChange& may_change = any_may_change);
 
 } // namespace dv::order

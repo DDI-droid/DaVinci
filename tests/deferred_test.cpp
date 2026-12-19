@@ -1,10 +1,10 @@
-// Agent code's world: deferred structural changes, the owner's side under Access, compiled layouts, payloads.
+// Agent code's world: deferred structural changes and events, compiled layouts, payloads.
 #include <doctest/doctest.h>
 
 #include <string>
 #include <unordered_map>
 
-#include "davinci/access.hpp"
+#include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"
@@ -50,6 +50,7 @@ void apply_turn(World& w, const std::vector<StructChange>& changes) {
         case StructChange::Kind::Parent: w.set_parent(c.id, c.parent); break;
         case StructChange::Kind::Copy: w.copy_as(c.source, c.parent, c.id); break;
         case StructChange::Kind::Register: bound[c.type] = w.component(c.desc); break;
+        case StructChange::Kind::Event: w.send_raw(c.id, type(c.type), c.value.data(), c.value.size()); break;
         }
     }
 }
@@ -146,45 +147,40 @@ TEST_CASE("deferred: a type new to the board queues its layout once, and writes 
     CHECK(p.home->get<m9::Spin>(e)->rate == 4);
 }
 
-TEST_CASE("deferred: events, even to elements this world owns, and writes to another device's elements go out as requests") {
+TEST_CASE("deferred: events, even to elements this world made, queue with the structural changes for the process that owns the store to emit") {
     Pair p;
     Id mine = p.home->create();
-    Id theirs = p.home->create();
-    p.home->set(theirs, Authority{kPad, 0, 1});
-    p.home->type<t::Pos>();
-    int heard = 0;
+    int heard = 0, home_heard = 0;
     p.agent.on<t::Hit>([&](World&, Id, const t::Hit&) { ++heard; });
+    p.home->on<t::Hit>([&](World&, Id, const t::Hit&) { ++home_heard; });
     p.agent.set_deferred(true);
     CHECK(p.agent.send(mine, t::Hit{3}));
     Id fresh = p.agent.create();
     CHECK(p.agent.send(fresh, t::Hit{5}));
-    CHECK(p.agent.set(theirs, t::Pos{9, 9}));
     p.agent.dispatch();
     CHECK(heard == 0);
-    CHECK(!p.home->has<t::Pos>(theirs));
-    CHECK(kinds(p.agent.take_structure()) == std::vector<StructChange::Kind>{StructChange::Kind::Create});
-
-    std::vector<Request> rs = p.agent.take_requests();
-    REQUIRE(rs.size() == 3);
-    CHECK(rs[0].op == ReqOp::Event);
-    CHECK(rs[0].target == mine);
-    CHECK(rs[0].type == p.home->type<t::Hit>());
+    std::vector<StructChange> changes = p.agent.take_structure();
+    using K = StructChange::Kind;
+    REQUIRE(kinds(changes) == std::vector<K>{K::Event, K::Create, K::Event});
+    CHECK(changes[0].id == mine);
+    CHECK(changes[0].type == p.home->type<t::Hit>());
     t::Hit got{};
-    REQUIRE(rs[0].value.size() == sizeof(got));
-    std::memcpy(&got, rs[0].value.data(), sizeof(got));
+    REQUIRE(changes[0].value.size() == sizeof(got));
+    std::memcpy(&got, changes[0].value.data(), sizeof(got));
     CHECK(got.force == 3);
-    CHECK(rs[1].target == fresh);
-    CHECK(rs[2].op == ReqOp::Set);
-    CHECK(rs[2].target == theirs);
+    CHECK(changes[2].id == fresh);
+    apply_turn(*p.home, changes);
+    p.home->step();
+    CHECK(home_heard == 2);
 
     p.agent.set_deferred(false);
     CHECK(p.agent.send(mine, t::Hit{4}));
     p.agent.dispatch();
     CHECK(heard == 1);
-    CHECK(p.agent.take_requests().empty());
+    CHECK(p.agent.take_structure().empty());
 }
 
-TEST_CASE("create_with_id, copy and copy_as need the right to add children to the parent, as create() does, and refuse a taken id") {
+TEST_CASE("create_with_id, copy and copy_as refuse a taken id; a copy takes the source's children") {
     auto w = test_world(kPad);
     register_framework(*w);
     Id open = w->create();
@@ -192,25 +188,13 @@ TEST_CASE("create_with_id, copy and copy_as need the right to add children to th
     w->set(src, t::Pos{1, 2});
     Id src_kid = w->create(src);
     w->set(src_kid, t::Pos{3, 4});
-    Id shut = w->create();
-    Access a = default_access();
-    a.grants[size_t(Right::AddChild)] = kToOwner;
-    w->set(shut, a);
-    w->set(shut, Authority{kNodeDevice, 0, 1});
-    REQUIRE(!w->owns(shut));
-    CHECK(!w->create(shut));
 
     Id made(kPad, 1000);
-    CHECK(!w->create_with_id(made, shut));
-    CHECK(!w->alive(made));
     CHECK(w->create_with_id(made, open));
     CHECK(w->parent(made) == open);
     CHECK(!w->create_with_id(made, open));
 
     Id twin(kPad, 2000);
-    CHECK(w->copy(src, shut) == Id{});
-    CHECK(w->copy_as(src, shut, twin) == Id{});
-    CHECK(!w->alive(twin));
     CHECK(w->copy_as(src, open, twin) == twin);
     CHECK(w->parent(twin) == open);
     CHECK(w->get<t::Pos>(twin)->y == 2);

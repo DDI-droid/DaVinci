@@ -9,8 +9,6 @@
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
-#include "davinci/sync_client.hpp"
-#include "davinci/sync_server.hpp"
 #include "test_support.hpp"
 
 using namespace dv;
@@ -31,7 +29,7 @@ const std::vector<std::byte>& snippets_payload(World& w) {
 
 } // namespace
 
-TEST_CASE("session: kept on a node-owned element under the board element, saved and never synced") {
+TEST_CASE("session: kept on an element under the main node's board element, saved and never synced") {
     auto w = World::create(0);
     board::Library lib(*w);
     Id root = lib.open();
@@ -46,7 +44,6 @@ TEST_CASE("session: kept on a node-owned element under the board element, saved 
     w->query<const AgentSession>().each([&](Handle h, const AgentSession&) { holder = h.id; });
     REQUIRE(holder);
     CHECK(w->parent(holder) == root);
-    CHECK(w->owner(holder) == 0);
     uint32_t flags = w->store().type(w->type<AgentSession>()).flags;
     CHECK((flags & kTypeNoSync));
     CHECK_FALSE((flags & kTypeNoSave));
@@ -57,36 +54,6 @@ TEST_CASE("session: kept on a node-owned element under the board element, saved 
     w->query<const AgentSession>().each([&](Handle, const AgentSession&) { ++holders; });
     CHECK(holders == 1);
     CHECK(record.read() == SessionState{{"int a = 1;\n"}, {}});
-}
-
-TEST_CASE("session: an iPad is never sent its element, not even that it exists, though the board around it syncs") {
-    sync::Timing timing{60, 2, 2};
-    auto node = World::create(0);
-    board::Library lib(*node);
-    Id root = lib.open();
-    SessionRecord record(*node, root);
-    record.write(SessionState{{"int a = 1;\n"}, {}});
-    Id holder;
-    node->query<const AgentSession>().each([&](Handle h, const AgentSession&) { holder = h.id; });
-    REQUIRE(holder);
-    Id plain = node->create(root);
-    node->set(plain, Placement{});
-
-    sync::Server server(*node, 21, timing);
-    auto pad = World::create(0);
-    sync::Client client(*pad, 211, timing);
-    auto [x, y] = sync::loop_pair();
-    server.attach(std::move(x));
-    client.connect(std::move(y));
-    for (int k = 0; k < 30; ++k) node->step(), pad->step();
-    REQUIRE(pad->alive(plain));
-    CHECK_FALSE(pad->alive(holder));
-
-    // Nor after it changes.
-    record.write(SessionState{{"int a = 1;\n", "int b = 2;\n"}, {7}});
-    for (int k = 0; k < 30; ++k) node->step(), pad->step();
-    CHECK_FALSE(pad->alive(holder));
-    CHECK(record.read() == SessionState{{"int a = 1;\n", "int b = 2;\n"}, {7}});
 }
 
 TEST_CASE("session: one saved but unreadable is told apart from none, whatever part of it is unreadable") {
