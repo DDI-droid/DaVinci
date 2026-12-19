@@ -448,6 +448,34 @@ TEST_CASE("sync: the hash check makes a machine's tree match the main node's cop
     CHECK(note_of(w, behind) == 60);
 }
 
+TEST_CASE("sync: the hash check finds an element that came into the machine's tree below one sync moved there") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 5;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id box = make(xw, t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(w, box) == 1; }));
+    auto move_as_sync = [&](Id id, Id parent) {
+        const dv::Author as{dv::kNodeDevice, dv::sync::kSyncAgent}, was = xw.author();
+        xw.set_author(as);
+        xw.set_parent(id, parent);
+        xw.collect(as);
+        xw.set_author(was);
+    };
+    // The box leaves the tree and comes back as sync's own change does; an element made below it meanwhile comes in with it, never sent.
+    move_as_sync(box, Id{});
+    const Id stray = xw.create(box);
+    xw.set(stray, Note{2});
+    t.forest.run(1);
+    move_as_sync(box, t.xe);
+    REQUIRE(machines::machine_of(xw, stray) == t.xe);
+    REQUIRE(t.forest.until([&] { return !xw.alive(stray) || w.alive(stray); }));
+    CHECK(!xw.alive(stray));
+    CHECK(note_of(xw, box) == 1);
+    CHECK(note_of(w, box) == 1);
+}
+
 TEST_CASE("sync: a change naming a payload the receiver lacks waits for it with the element's later changes; the receiver asks again until it comes; the hold has a limit") {
     Start main_start;
     main_start.sync.timing.pull_wait = 10;
