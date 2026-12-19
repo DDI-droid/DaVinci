@@ -398,7 +398,7 @@ void note(World& w, Cache& cache, Id id, const char* what) {
 
 bool is_node(World& w) { return !w.follows_registry(); }
 
-// Finishes an unfinished stroke this device owns but does not draw, or hands it to the node.
+// Finishes an unfinished stroke in this machine's tree that it does not draw, from its samples once this machine holds them.
 void recover_stroke(World& w, Id id, Cache& cache) {
     Stroke s = *w.get<Stroke>(id);
     std::vector<Sample> saved;
@@ -413,7 +413,7 @@ void recover_stroke(World& w, Id id, Cache& cache) {
     }
     if (!is_node(w)) {
         if (cache.noted.count(id.v)) return;
-        return note(w, cache, id, "has no samples on this device; left for code on the node to finish");
+        return note(w, cache, id, "has no samples on this device yet; finished here once they arrive");
     }
     if (finish_as_drawn(w, id)) return w.report("ink: unfinished stroke %llx has no samples on the node; finished as drawn", (unsigned long long)id.v);
     if (s.samples || s.outline) return note(w, cache, id, "names payloads the node does not hold and draws nothing; kept as it is");

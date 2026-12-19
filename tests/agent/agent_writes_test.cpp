@@ -114,36 +114,27 @@ TEST_CASE("turn commands: a payload agent code stores reaches the board before t
     CHECK(home.get<Note>(e)->text == h);
 }
 
-TEST_CASE("turn commands: a write to another device's element and an event go out through the main process's own routing") {
+TEST_CASE("turn commands: a write to an element in a machine's tree applies on the main node, and an event goes through the main process's own routing") {
     Pair p;
     World& home = *p.home;
-    Id theirs = home.create(p.root);
+    Id theirs(3, 1);
+    REQUIRE(home.create_with_id(theirs, p.root));
     home.set(theirs, StepRate{1});
-    home.set(theirs, Authority{3, 0, 1});
     Id ours = home.create(p.root);
     std::vector<int32_t> heard;
     home.on<Ping>([&](World&, Id id, const Ping& ping) {
         if (id == ours) heard.push_back(ping.n);
     });
     home.step();
-    home.take_requests();
 
     CHECK(p.agent.set(theirs, StepRate{9}));
     CHECK(p.agent.send(ours, Ping{7}));
-    // An event to an element this world owns goes on too, so the main process's observers hear it.
+    // An event to an element on the main node goes on too, so the main process's observers hear it.
     CHECK(heard.empty());
     CommandsApplied r = apply_commands(home, p.commands.take());
     CHECK(r.error.empty());
     CHECK(r.refused == 0);
-    CHECK(home.get<StepRate>(theirs)->hz == 1);
-    std::vector<Request> out = home.take_requests();
-    REQUIRE(out.size() == 1);
-    CHECK(out[0].op == ReqOp::Set);
-    CHECK(out[0].target == theirs);
-    float hz = 0;
-    REQUIRE(out[0].value.size() == sizeof(hz));
-    std::memcpy(&hz, out[0].value.data(), sizeof(hz));
-    CHECK(hz == 9);
+    CHECK(home.get<StepRate>(theirs)->hz == 9);
     home.step();
     CHECK(heard == std::vector<int32_t>{7});
 }

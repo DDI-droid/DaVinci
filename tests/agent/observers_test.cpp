@@ -79,18 +79,17 @@ TEST_CASE("agent observer: one that crashes the board process is disabled; the o
     CHECK(b.board_process_controller->host().starts() == 2);
 }
 
-TEST_CASE("agent observer: a notice the board raises, such as WriteDropped, reaches agent code as an ordinary event") {
+TEST_CASE("agent observer: a notice the board raises, such as BoardJoined, reaches agent code as an ordinary event") {
     AgentBoard b;
     REQUIRE(b.attach());
     std::string snippet = std::string(kHeaders) +
-                          "dv::board_process::on<dv::WriteDropped>(\"dropped\", [](dv::World& w, dv::Id id, const dv::WriteDropped& d) {\n"
+                          "dv::board_process::on<dv::BoardJoined>(\"joined\", [](dv::World& w, dv::Id id, const dv::BoardJoined& d) {\n"
                           "    w.write<dv::StepRate>(id)->hz = float(d.step);\n"
                           "});\n";
     CompileResult r = b.compile(snippet);
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
-    WriteDropped notice;
+    BoardJoined notice;
     notice.step = 41;
-    notice.status = Status::Gone;
     b.world->emit(b.counted, notice);
     b.step();
     CHECK(b.count() == 41);

@@ -9,8 +9,6 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/input_device.hpp"
 #include "davinci/save.hpp"
-#include "davinci/sync_client.hpp"
-#include "davinci/sync_server.hpp"
 #include "scratch_dir.hpp"
 #include "test_world.hpp"
 
@@ -69,101 +67,6 @@ TEST_CASE("device component types register in the same order on node and iPad") 
     CHECK(node->type<GpuFeatures>() == ipad->type<GpuFeatures>());
     CHECK(node->type<input::HidDescription>() == ipad->type<input::HidDescription>());
     CHECK(node->type<input::InputDevice>() == ipad->type<input::InputDevice>());
-}
-
-TEST_CASE("device components sync screen views and bidirectional HID descriptions") {
-    auto node = test_world(0, size_t(1) << 30);
-    auto ipad = test_world(1, size_t(1) << 30);
-    register_device_components(*node);
-    register_device_components(*ipad);
-    sync::Server server(*node, 42);
-    sync::Client client(*ipad, 3001);
-    auto [node_link, ipad_link] = sync::loop_pair();
-    server.attach(std::move(node_link));
-    client.connect(std::move(ipad_link));
-    for (int i = 0; i < 8; ++i) {
-        node->step();
-        ipad->step();
-    }
-    REQUIRE(client.joined());
-
-    Id ipad_device = node->create();
-    node->set(ipad_device, IPad{0x12345678});
-    node->set(ipad_device, GpuFeatures{0x25});
-    Id view = node->create();
-    Id fullscreen = node->create();
-    ViewState view_state;
-    view_state.camera = {12.5, -4.25, 0};
-    view_state.zoom = 1.75f;
-    view_state.fullscreen = fullscreen;
-    node->set(view, view_state);
-    Id screen = node->create(ipad_device);
-    node->add<OutputPort>(screen);
-    Screen screen_data;
-    screen_data.size = {2048, 1536};
-    screen_data.scale = 2;
-    screen_data.refresh_hz = 120;
-    screen_data.colour = render::kSrgb;
-    node->set(screen, screen_data);
-    node->set(screen, ScreenView{view});
-
-    Id controller_device = node->create();
-    Id controller = node->create(controller_device);
-    node->add<InputSource>(controller);
-    node->add<OutputPort>(controller);
-    std::vector<uint8_t> descriptor_bytes = hid_with_input_and_output();
-    node->set(controller, description(*node, descriptor_bytes));
-    node->set(controller, InputCategory{input::Source::Gamepad});
-    node->set(controller, InputBinding{view, InputBindingTarget::Element});
-    for (int i = 0; i < 10; ++i) {
-        node->step();
-        ipad->step();
-    }
-
-    REQUIRE(ipad->alive(screen));
-    REQUIRE(ipad->alive(view));
-    REQUIRE(ipad->alive(controller));
-    const IPad* local_ipad = node->get<IPad>(ipad_device);
-    REQUIRE(local_ipad);
-    CHECK(local_ipad->id == 0x12345678);
-    CHECK(ipad->get<IPad>(ipad_device) == nullptr);
-    const GpuFeatures* received_features = ipad->get<GpuFeatures>(ipad_device);
-    REQUIRE(received_features);
-    CHECK(received_features->features == 0x25);
-    const ScreenView* received_link = ipad->get<ScreenView>(screen);
-    REQUIRE(received_link);
-    CHECK(received_link->view == view);
-    const ViewState* received_view = ipad->get<ViewState>(view);
-    REQUIRE(received_view);
-    CHECK(received_view->fullscreen == fullscreen);
-    const Screen* received_screen = ipad->get<Screen>(screen);
-    REQUIRE(received_screen);
-    CHECK(received_screen->size.x == 2048);
-    CHECK(received_screen->scale == 2);
-    CHECK(received_screen->refresh_hz == 120);
-    CHECK(received_screen->colour.red.x == doctest::Approx(render::kSrgb.red.x));
-    CHECK(ipad->has<InputSource>(controller));
-    const InputCategory* received_category = ipad->get<InputCategory>(controller);
-    REQUIRE(received_category);
-    CHECK(received_category->category == input::Source::Gamepad);
-    const InputBinding* received_binding = ipad->get<InputBinding>(controller);
-    REQUIRE(received_binding);
-    CHECK(received_binding->target == InputBindingTarget::Element);
-    CHECK(received_binding->element == view);
-    CHECK(ipad->has<OutputPort>(controller));
-
-    const input::HidDescription* received = ipad->get<input::HidDescription>(controller);
-    REQUIRE(received);
-    CHECK((received->version == 3 && received->vendor == 0x1209 && received->product == 0x0001));
-    CHECK(std::strcmp(received->name, "DaVinci pad") == 0);
-    const std::vector<std::byte>* payload = ipad->payloads().get(received->descriptor);
-    REQUIRE(payload);
-    REQUIRE(payload->size() == descriptor_bytes.size());
-    CHECK(std::memcmp(payload->data(), descriptor_bytes.data(), descriptor_bytes.size()) == 0);
-    std::vector<hid::Field> fields;
-    REQUIRE(hid::read(std::span(reinterpret_cast<const uint8_t*>(payload->data()), payload->size()), fields));
-    CHECK(has_kind(fields, hid::Field::Kind::Input));
-    CHECK(has_kind(fields, hid::Field::Kind::Output));
 }
 
 TEST_CASE("device components and HID output descriptors survive save and load") {

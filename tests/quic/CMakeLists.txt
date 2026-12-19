@@ -6,9 +6,12 @@ add_executable(dv_quic_tests
   interop_test.cpp
   network_test.cpp
   reach_test.cpp
+  sync_board_test.cpp
+  sync_test.cpp
   udp_test.cpp
   wire_test.cpp
 )
 target_link_libraries(dv_quic_tests PRIVATE dv_quic dv_doctest dv_warnings)
 target_include_directories(dv_quic_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(dv_quic_tests PRIVATE DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_test(NAME dv_quic_tests COMMAND dv_quic_tests)

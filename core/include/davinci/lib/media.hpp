@@ -58,7 +58,7 @@ struct Video {
 };
 
 void register_types(World& w);
-// Installs "dv.video.clock": loops or stops videos this device owns at their end, re-anchors them when the step rate changes.
+// Installs "dv.video.clock": loops or stops videos in this machine's tree at their end, re-anchors them when the step rate changes.
 void install(World& w);
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
 // Seconds into the video at the current step.
@@ -72,7 +72,7 @@ namespace dv::life {
 
 enum class Action : uint32_t { Delete = 0 };
 
-// The element goes away once the board reaches `expires_step`; its owner carries that out.
+// The element goes away once the board reaches `expires_step`; the machine whose tree holds it carries that out.
 struct Lifetime {
     uint64_t expires_step = 0;
     Action action = Action::Delete;

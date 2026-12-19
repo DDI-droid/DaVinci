@@ -19,8 +19,6 @@
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
-#include "davinci/sync_client.hpp"
-#include "step_until.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"
 
@@ -62,7 +60,7 @@ std::map<std::pair<uint64_t, TypeId>, std::vector<std::byte>> contents(World& w)
         for (uint32_t r = 0; r < s.tables[ti].rows; ++r) {
             Id id = s.tables[ti].ids[r];
             out[{id.v, kNoType}] = {std::byte(s.parent(id).v & 0xff), std::byte(s.parent(id).v >> 40)};
-            sync::each_component(w, id, Id{}, [&](TypeId t, const void* v, size_t n) {
+            sync::each_component(w, id, [&](TypeId t, const void* v, size_t n) {
                 if (s.type(t).flags & kTypeNoSave) return;
                 auto* b = static_cast<const std::byte*>(v);
                 out[{id.v, t}] = std::vector<std::byte>(b, b + n);
@@ -370,51 +368,6 @@ TEST_CASE("save: history records who changed what at which step") {
         for (auto& s : r.sets) by_agent |= s.id == e && s.author.agent == 5 && r.step == 2;
     });
     CHECK(by_agent);
-}
-
-TEST_CASE("save: the node restarts from disk and iPads rejoin the new run") {
-    TempDir dir;
-    sync::Timing timing{60, 2, 2};
-    auto ipad = test_world(0, size_t(1) << 30);
-    sync::Client client(*ipad, 5, timing);
-    Id ball, mine;
-    {
-        auto node = test_world(0, size_t(1) << 30);
-        sync::Server server(*node, 9, timing);
-        save::Saver saver(*node, dir.path, 9);
-        ball = node->create();
-        node->set(ball, t::Pos{3, 3});
-        auto [a, b] = sync::loop_pair();
-        server.attach(std::move(a));
-        client.connect(std::move(b));
-        REQUIRE(step_until([&] { node->step(), ipad->step(); }, [&] { return client.joined(); }));
-        mine = ipad->create();
-        ipad->set(mine, t::Pos{4, 4});
-        for (int i = 0; i < 8; ++i) {
-            node->step();
-            ipad->step();
-        }
-        REQUIRE(node->alive(mine));
-        saver.flush();
-    }
-    client.disconnect();
-    ipad->set(mine, t::Pos{9, 9});
-    ipad->step();
-
-    save::Loaded l = save::load(dir.path);
-    REQUIRE(l.world);
-    sync::Server server(*l.world, l.board_id, timing);
-    auto [a, b] = sync::loop_pair();
-    server.attach(std::move(a));
-    client.connect(std::move(b));
-    REQUIRE(step_until([&] { l.world->step(), ipad->step(); }, [&] { return client.joined(); }));
-    for (int i = 0; i < 12; ++i) {
-        l.world->step();
-        ipad->step();
-    }
-    CHECK(l.world->alive(ball));
-    CHECK(ipad->alive(ball));
-    CHECK(l.world->get<t::Pos>(mine)->x == 9);
 }
 
 TEST_CASE("save: a snapshot is taken once the journal reaches its set size, however few steps it holds") {

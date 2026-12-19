@@ -28,8 +28,8 @@ constexpr size_t kReadChunk = size_t(64) << 10;
 constexpr uint8_t kStepWeight = 4, kLiveWeight = 2, kPayloadWeight = 1;
 // A payload record opens with its hash, the base it extends and how many of the base's bytes it keeps.
 constexpr size_t kPayloadHeader = 5 * sizeof(uint64_t);
-// Steps encoded while away from the main node are merged once this many wait.
-constexpr size_t kAwayMerge = 64;
+// Steps not yet handed to the link are merged once this many wait.
+constexpr size_t kUnsentMerge = 64;
 
 bool is_change(Msg k) { return k == Msg::Create || k == Msg::Destroy || k == Msg::Parent || k == Msg::Set || k == Msg::Remove; }
 
@@ -174,14 +174,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         s_.wire_mapped = true;
         main_ = std::make_unique<Peer>();
         session_ = random64();
-        main_->machine = links_.machine();
-        if (const SyncCursor* cursor = main_->machine && s_.alive(main_->machine) ? w_.get<SyncCursor>(main_->machine) : nullptr) {
-            run_ = cursor->run;
-            main_->applied = cursor->step;
-        }
-        each_element(s_, [&](Id id) {
-            if (in_tree(*main_, id)) main_->held.set(id, true);
-        });
+        if (const Id machine = links_.machine()) know_machine(machine);
         restore();
     }
     each_element(s_, [&](Id id) { index_.add(id); });
@@ -259,6 +252,8 @@ void TreeSync::step(World&) {
     if (config_.main) {
         find_peers();
     } else {
+        if (!main_->machine)
+            if (const Id machine = links_.machine()) know_machine(machine);
         const std::span<const LoggedOp> ops = w_.step_ops();
         const std::span<const Change> changes = w_.step_changes();
         note_own(changes, ops);
@@ -336,10 +331,22 @@ void TreeSync::find_peers() {
     std::erase_if(peers_, [&](const auto& e) { return !seen.count(e.first); });
 }
 
+// A machine learns its element from its network, or from the main node's welcome: its cursor says where it left off, and the main node holds its tree.
+void TreeSync::know_machine(Id machine) {
+    Peer& p = *main_;
+    p.machine = machine;
+    if (const SyncCursor* cursor = !run_ && s_.alive(machine) ? w_.get<SyncCursor>(machine) : nullptr) {
+        run_ = cursor->run;
+        p.applied = cursor->step;
+    }
+    each_element(s_, [&](Id id) {
+        if (in_tree(p, id)) p.held.set(id, true);
+    });
+}
+
 // A machine joins on its first connection and again whenever the main node's end started anew; a short drop changes nothing.
 void TreeSync::join_main() {
     Peer& p = *main_;
-    if (!p.machine) p.machine = links_.machine();
     const net::LinkId link = links_.main_link();
     const net::LinkEpoch epoch = link ? links_.epoch(link) : 0;
     if (!epoch || (link == p.link && epoch == p.epoch)) return;
@@ -350,6 +357,7 @@ void TreeSync::join_main() {
     p.unsent.clear();
     p.payloads.clear();
     p.has.clear();
+    p.chains.clear();
     p.live.clear();
     FrameWriter f;
     f.begin(Msg::Join);
@@ -431,7 +439,7 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
         if (r.failed() || !h) return;
         if (base) p.has.insert(base);
         p.has.insert(h);
-        p.payloads.push_back({h, base});
+        push(p, h, base);
         return;
     }
     default:
@@ -449,6 +457,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.unsent.clear();
     p.payloads.clear();
     p.has.clear();
+    p.chains.clear();
     p.values.clear();
     p.live.clear();
     p.structure.clear();
@@ -558,7 +567,7 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     const bool fresh = r.u8() != 0;
     if (r.failed() || !element) return;
     run_ = run;
-    p.machine = element;
+    if (p.machine != element) know_machine(element);
     s_.device = element.device();
     p.welcomed = true;
     p.resend_after = applied;
@@ -566,6 +575,7 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     trim_outbox(saved);
     if (fresh) snapshot_ = std::make_unique<IdSet>();
     else snapshot_.reset();
+    caught_up_ = !fresh;
 }
 
 // A registry entry from the main node: bound here by name and layout, its wire number mapped, older values converted.
@@ -604,7 +614,9 @@ void TreeSync::on_joined(Peer& p, Reader& r) {
     });
     p.joined = true;
     p.last_send = 0;
-    resend_outbox(p, p.resend_after);
+    replay_outbox(p.resend_after);
+    p.sent_through = p.resend_after;
+    send_outbox(p);
     if (s_.alive(p.machine)) w_.emit(p.machine, BoardJoined{step});
 }
 
@@ -937,6 +949,7 @@ void TreeSync::on_payload(Peer& p, const std::vector<std::byte>& bytes) {
         data.assign(held->begin(), held->begin() + std::ptrdiff_t(from));
     }
     data.insert(data.end(), tail, tail + n);
+    payload_bytes_ += n;
     if (data.size() > config_.timing.max_payload) return;
     if (w_.payloads().put(data.data(), data.size(), w_.step_number()) != h) {
         w_.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo);
@@ -979,7 +992,8 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
         if (sweep) changes_.forget_before(now > config_.timing.catch_up_steps ? now - config_.timing.catch_up_steps : 0);
     } else {
         Peer& p = *main_;
-        if (!p.machine) p.machine = links_.machine();
+        if (!p.machine)
+            if (const Id machine = links_.machine()) know_machine(machine);
         note_own(changes, ops);
         note(p, changes, ops);
         send(p);
@@ -1088,21 +1102,20 @@ void TreeSync::send(Peer& p) {
         for (TypeId t : it->second.second) p.values.mark(Id(it->first), t, now);
         it = p.settling.erase(it);
     }
-    if ((!p.joined || p.unsent.empty()) && now - p.last_send >= gap(p) && (p.machine || config_.main)) {
+    if (config_.main ? p.unsent.empty() && now - p.last_send >= gap(p) : p.machine && now - p.last_send >= gap(p)) {
         FrameWriter f;
         if (config_.main) send_types(p, f);
-        const size_t types = f.w.size();
-        encode_step(p, f);
-        if (f.w.size() > types) p.last_send = now;
-        if (p.joined && f.w.size()) queue(p, f);
+        if (encode_step(p, f)) p.last_send = now;
+        if (config_.main && f.w.size()) queue(p, f);
     }
     if (!p.joined) return;
+    if (!config_.main) send_outbox(p);
     drain(p);
     send_payloads(p);
 }
 
-// One step's changes: structure first, parents before children, then values; a machine keeps it until the main node saved it.
-void TreeSync::encode_step(Peer& p, FrameWriter& f) {
+// One step's changes: structure first, parents before children, then values; a machine keeps it until the main node saved it. False when a machine had nothing to send.
+bool TreeSync::encode_step(Peer& p, FrameWriter& f) {
     const size_t start = f.w.size();
     const uint64_t step = config_.main ? w_.step_number() : seq();
     const uint64_t told_applied = p.told_applied, told_saved = p.told_saved;
@@ -1138,31 +1151,35 @@ void TreeSync::encode_step(Peer& p, FrameWriter& f) {
         if (!sent.count(id.v)) write_values(p, id, types, f);
         return size_t(0);
     });
-    const bool changed = f.w.size() > body;
-    const bool acks = config_.main && (p.applied != told_applied || p.saved != told_saved);
-    if (!changed && !acks) {
+    // The main node's steps go even when empty: they carry the board step a machine's library reads, and what it applied and saved.
+    if (!config_.main && f.w.size() == body) {
         f.w.buf().resize(start);
         p.told_applied = told_applied;
         p.told_saved = told_saved;
-        return;
+        return false;
     }
-    if (!config_.main && changed) {
+    if (!config_.main) {
         std::vector<std::byte> frames(f.w.buf().begin() + std::ptrdiff_t(body), f.w.buf().end());
-        if (!p.joined && outbox_.size() >= kAwayMerge && outbox_.back().first > p.resend_after) {
+        f.w.buf().resize(start);
+        const uint64_t after = std::max(p.sent_through, p.resend_after);
+        const size_t unsent = size_t(std::count_if(outbox_.begin(), outbox_.end(), [&](const auto& e) { return e.first > after; }));
+        if (unsent >= kUnsentMerge) {
             std::vector<const std::vector<std::byte>*> bodies;
             for (const auto& [s, b] : outbox_)
-                if (s > p.resend_after) bodies.push_back(&b);
+                if (s > after) bodies.push_back(&b);
             bodies.push_back(&frames);
             std::vector<std::byte> merged = merge_batches(bodies);
-            std::erase_if(outbox_, [&](const auto& e) { return e.first > p.resend_after; });
+            std::erase_if(outbox_, [&](const auto& e) { return e.first > after; });
             outbox_.emplace_back(step, std::move(merged));
         } else {
             outbox_.emplace_back(step, std::move(frames));
         }
         persist_dirty_ = true;
+        return true;
     }
     f.begin(Msg::End);
     f.end();
+    return true;
 }
 
 void TreeSync::write_create(Peer& p, Id id, FrameWriter& f, std::unordered_set<uint64_t>& sent) {
@@ -1198,8 +1215,19 @@ void TreeSync::write_values(Peer& p, Id id, const std::vector<TypeId>& types, Fr
 // Payloads go with the step naming them: the main node pushes the pushed fields, a machine every payload it names.
 void TreeSync::offer(Peer& p, const TypeInfo& t, const void* value) {
     for_each_payload(t, value, [&](Hash128 h, Delivery d) {
-        if ((!config_.main || d == Delivery::Pushed) && p.has.insert(h).second) p.payloads.push_back({h, w_.payloads().previous(h)});
+        if ((!config_.main || d == Delivery::Pushed) && p.has.insert(h).second) push(p, h, w_.payloads().previous(h));
     });
+}
+
+// A version goes on the channel of the version it extends, so it arrives after it.
+void TreeSync::push(Peer& p, Hash128 h, Hash128 base) {
+    net::ChannelId channel = kPayloadChannels | (h.lo >> 1);
+    if (const auto found = base ? p.chains.find(base) : p.chains.end(); found != p.chains.end()) {
+        channel = found->second;
+        p.chains.erase(found);
+    }
+    p.chains[h] = channel;
+    p.payloads.push_back({h, base, channel});
 }
 
 void TreeSync::send_live(Peer& p) {
@@ -1286,8 +1314,7 @@ void TreeSync::send_payloads(Peer& p) {
         std::array<std::byte, kPayloadHeader> header{};
         const uint64_t fields[5] = {out.hash.lo, out.hash.hi, base.lo, base.hi, uint64_t(from)};
         std::memcpy(header.data(), fields, sizeof(fields));
-        const net::ChannelId channel = kPayloadChannels | (out.hash.lo >> 1);
-        const Sent r = send_record(p, channel, net::DeliveryRule::Ordered, 0, kPayloadWeight, std::make_shared<PayloadSource>(header, std::move(data), from));
+        const Sent r = send_record(p, out.channel, net::DeliveryRule::Ordered, 0, kPayloadWeight, std::make_shared<PayloadSource>(header, std::move(data), from));
         if (r == Sent::Wait) break;
         if (r == Sent::Refused) p.has.erase(out.hash);
         p.payloads.pop_front();
@@ -1309,23 +1336,56 @@ TreeSync::Sent TreeSync::send_record(Peer& p, net::ChannelId channel, net::Deliv
     return sent.code == net::SendCode::InvalidRecord ? Sent::Refused : Sent::Wait;
 }
 
-// After joining, a machine sends at once every step of its outbox the main node has not applied, merged into one.
-void TreeSync::resend_outbox(Peer& p, uint64_t after) {
+// The machine's steps the main node has not applied go back on its copy, so a machine that started again without its tree has them too.
+void TreeSync::replay_outbox(uint64_t after) {
+    for (const auto& [step, body] : outbox_) {
+        if (step <= after) continue;
+        each_batch_frame(body, [&](size_t, size_t, Msg kind, Reader& r) {
+            if (kind == Msg::Create) {
+                apply_element(w_, r, false);
+                return;
+            }
+            const Id id = r.id();
+            if (!s_.alive(id)) return;
+            if (kind == Msg::Destroy) {
+                s_.destroy(id);
+            } else if (kind == Msg::Parent) {
+                const Id parent = r.id();
+                if (!r.failed()) s_.set_parent(id, s_.alive(parent) ? parent : Id{});
+            } else if (kind == Msg::Set || kind == Msg::Remove) {
+                const TypeId t = s_.from_wire(r.u32());
+                std::vector<std::byte> value;
+                if (t >= s_.type_count()) return;
+                if (kind == Msg::Remove) s_.remove(id, t);
+                else if (unpack_value(r, s_.meta[t].size, value)) put_value(id, t, value);
+            }
+        });
+    }
+}
+
+// Once the link has taken the last record, the outbox's steps not yet handed to it go as one, merged at their latest values.
+void TreeSync::send_outbox(Peer& p) {
+    if (!p.joined || !p.unsent.empty()) return;
     std::vector<const std::vector<std::byte>*> bodies;
     uint64_t last = 0;
     for (const auto& [step, body] : outbox_)
-        if (step > after) {
+        if (step > p.sent_through) {
             bodies.push_back(&body);
             last = step;
         }
     if (bodies.empty()) return;
-    const std::vector<std::byte> merged = merge_batches(bodies);
     FrameWriter f;
     begin_step(p, f, last);
-    f.w.raw(merged.data(), merged.size());
+    if (bodies.size() == 1) {
+        f.w.raw(bodies.front()->data(), bodies.front()->size());
+    } else {
+        const std::vector<std::byte> merged = merge_batches(bodies);
+        f.w.raw(merged.data(), merged.size());
+    }
     f.begin(Msg::End);
     f.end();
     queue(p, f);
+    p.sent_through = last;
     drain(p);
 }
 

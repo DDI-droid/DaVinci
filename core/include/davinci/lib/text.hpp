@@ -6,7 +6,7 @@
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 
-// Text: its owner lays it out and stores the glyph runs; fonts, strings and layouts are payloads.
+// Text: the machine whose tree holds it lays it out and stores the glyph runs; fonts, strings and layouts are payloads.
 namespace dv::text {
 
 // The layout engine's version; each laid-out text records the one that produced it.
@@ -96,7 +96,7 @@ struct GlyphRuns {
 };
 
 void register_types(World& w);
-// The system that lays out, each step, the changed texts this device owns; returns the hook the caller removes.
+// The system that lays out, each step, the changed texts in this machine's tree; returns the hook the caller removes.
 uint64_t install(World& w);
 Hash128 add_font(World& w, const void* data, size_t n);
 
@@ -104,7 +104,7 @@ Id create(World& w, std::string_view utf8, Hash128 font, const Style& style = {}
 void set_text(World& w, Id id, std::string_view utf8);
 void set_style(World& w, Id id, const Style& style);
 std::string get_text(World& w, Id id);
-// Lays the text out and stores it; the library does this for changed elements this device owns.
+// Lays the text out and stores it; the library does this for changed elements in this machine's tree.
 bool layout(World& w, Id id);
 // Its text or style changed since it was laid out, or its stored layout cannot be read: corrupt, lost, too old or too new.
 bool needs_layout(World& w, Id id);

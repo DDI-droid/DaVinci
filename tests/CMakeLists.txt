@@ -30,17 +30,9 @@ add_executable(dv_tests
   packs_test.cpp
   review_test.cpp
   save_test.cpp
-  access_test.cpp
-  sync_test.cpp
-  sync_requests_test.cpp
-  session_test.cpp
-  session_faults_test.cpp
-  session_load_test.cpp
-  session_hold_test.cpp
-  cloexec_test.cpp
-  simulation_test.cpp
   steady_test.cpp
   store_test.cpp
+  sync_units_test.cpp
   text_test.cpp
   world_test.cpp
 )
