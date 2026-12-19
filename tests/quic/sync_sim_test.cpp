@@ -98,6 +98,11 @@ std::string link_text(Machine& m, dv::net::LinkId link) {
 class Sim {
 public:
     Sim(uint64_t seed, std::string dir, bool log) : rng_(seed), seed_(seed), dir_(std::move(dir)), log_(log) {}
+    ~Sim() {
+        if (main_.world) main_.world->on_error = nullptr;
+        for (auto& x : members_)
+            if (x->m.world) x->m.world->on_error = nullptr;
+    }
     std::string run();
     // The last things the run did and every fault, for a failure seen only on CI.
     const std::deque<std::string>& recent() const { return recent_; }
@@ -136,6 +141,14 @@ private:
             }
         return "; its history:" + out;
     }
+    // A side's reports go into the run's notes, an element id also in decimal, so a failure's history shows what sync refused.
+    void listen(World& w, const std::string& side) {
+        w.on_error = [this, side](const std::string& m) {
+            std::string line = side + " reports: " + m;
+            if (const size_t at = m.find(" changed "); at != std::string::npos) line += " (" + std::to_string(std::strtoull(m.c_str() + at + 9, nullptr, 16)) + ")";
+            note(line);
+        };
+    }
     std::string side_of(World& w) {
         if (&w == main_.world.get()) return "the main node";
         for (auto& x : members_)
@@ -151,6 +164,8 @@ private:
         };
         std::string out = on(*main_.world, "the main node");
         for (auto& x : members_) out += ", " + on(*x->m.world, x->name);
+        out += "; the main node's sync of it: " + main_.sync->describe(Id(v));
+        for (auto& x : members_) out += "; " + x->name + "'s sync of it: " + x->m.sync->describe(Id(v));
         return out;
     }
     std::string at(World& w) { return "step " + std::to_string(steps_) + " by " + side_of(w); }
@@ -202,6 +217,7 @@ void Sim::start_main(std::unique_ptr<World> world, const std::string& listen) {
     s.listen = listen;
     s.tune = kShortIdle;
     main_ = main_with_types(std::move(s));
+    listen(*main_.world, "the main node");
     saver_ = std::make_unique<dv::save::Saver>(*main_.world, dir_ + "/main", kSimBoard);
 }
 
@@ -212,6 +228,7 @@ void Sim::start_member(Member& x, std::unique_ptr<World> world) {
     s.main_address = x.relay->address();
     s.tune = kShortIdle;
     x.m = joining(x.name, dv::MachineKind::IPad, main_, std::move(s));
+    listen(*x.m.world, x.name);
 }
 
 std::string Sim::join_all() {
@@ -439,7 +456,7 @@ std::string Sim::check() {
             const int32_t value = note_of(w, Id(v));
             const auto by = written_.find(value);
             return "deleted element " + std::to_string(v) + " (deleted at " + deleted_at_[v] + ") is back on the main node under " + std::to_string(w.parent(Id(v)).v) +
-                   ", holding " + std::to_string(value) + (by == written_.end() ? std::string() : " written at " + by->second) + history(v) +
+                   ", holding " + std::to_string(value) + (by == written_.end() ? std::string() : " written at " + by->second) + "; " + where(v) + history(v) +
                    (w.parent(Id(v)) ? "; its parent's" + history(w.parent(Id(v)).v).substr(5) : std::string());
         }
         for (auto& x : members_)

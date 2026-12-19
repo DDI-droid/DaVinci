@@ -236,7 +236,27 @@ std::string TreeSync::describe() const {
     };
     if (main_) line(*main_);
     for (const auto& [m, p] : peers_) line(*p);
-    return out + "; " + std::to_string(inbox_.size()) + " arrivals waiting, outbox " + std::to_string(outbox_.size()) + ", run " + std::to_string(run_ & 0xFFFF);
+    return out + "; " + std::to_string(inbox_.size()) + " arrivals waiting, outbox " + std::to_string(outbox_.size()) + ", run " + std::to_string(run_ & 0xFFFF) +
+           ", " + std::to_string(repairs_) + " repairs";
+}
+
+std::string TreeSync::describe(Id id) {
+    std::string out = s_.alive(id) ? "alive" : "not alive";
+    if (const auto own = own_.find(id.v); own != own_.end()) {
+        out += ", own change: place at " + std::to_string(own->second.structure);
+        for (const auto& [wire, at] : own->second.values) out += ", type " + std::to_string(wire) + " at " + std::to_string(at);
+    }
+    if (const auto wt = waiting_.find(id.v); wt != waiting_.end()) out += ", held for " + std::to_string(wt->second.missing.size()) + " payloads";
+    const uint32_t b = bucket_of(id);
+    auto peer = [&](Peer& p) {
+        const uint64_t fresh = bucket_hash(index_, w_, b, scratch_, [&](Id e) { return in_tree(p, e); });
+        out += "; for " + std::to_string(p.machine.v) + (in_tree(p, id) ? ": in its tree" : ": not in its tree") + (p.held.has(id) ? ", held" : ", not held") +
+               ", bucket " + std::to_string(b) + (p.sums.dirty[b] ? " dirty" : " clean") + (p.sums.sums[b] == fresh ? ", sum current" : ", sum stale") +
+               ", summary at " + std::to_string(p.summary_at);
+    };
+    if (main_) peer(*main_);
+    for (auto& [m, p] : peers_) peer(*p);
+    return out;
 }
 
 void TreeSync::want(Hash128 h) {
@@ -948,6 +968,7 @@ void TreeSync::release_waiting() {
 
 void TreeSync::on_summary(Peer& p, Reader& r) {
     if (!p.joined) return;
+    p.summary_at = w_.step_number();
     p.sums.refresh([&](uint32_t b) { return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return in_tree(p, id); }); });
     FrameWriter f;
     answer_summary(r, p.sums, f);

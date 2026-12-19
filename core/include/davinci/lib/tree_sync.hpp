@@ -59,6 +59,8 @@ public:
     void flush_storage();
     // What this side's sync knows of each peer, for reports.
     std::string describe() const;
+    // What sync knows of one element: each peer's tree and held bit, an own change, a hold, and its bucket's cached and fresh hash sums.
+    std::string describe(Id id);
 
 private:
     struct Disk;
