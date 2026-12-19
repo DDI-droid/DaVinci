@@ -6,6 +6,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -89,8 +90,9 @@ class Sim {
 public:
     Sim(uint64_t seed, std::string dir, bool log) : rng_(seed), seed_(seed), dir_(std::move(dir)), log_(log) {}
     std::string run();
-    // The last things the run did, for a failure seen only on CI.
+    // The last things the run did and every fault, for a failure seen only on CI.
     const std::deque<std::string>& recent() const { return recent_; }
+    const std::deque<std::string>& faults() const { return faults_; }
 
 private:
     struct Member {
@@ -103,10 +105,25 @@ private:
 
     uint64_t pick(uint64_t n) { return n ? rng_() % n : 0; }
     bool chance(double p) { return double(rng_() >> 11) * 0x1.0p-53 < p; }
-    void note(const std::string& what) {
+    void note(const std::string& what, bool fault = false) {
         if (log_) std::printf("sim %llu step %llu: %s\n", (unsigned long long)seed_, (unsigned long long)steps_, what.c_str());
-        recent_.push_back("step " + std::to_string(steps_) + ": " + what);
+        const std::string line = "step " + std::to_string(steps_) + ": " + what;
+        recent_.push_back(line);
         if (recent_.size() > 80) recent_.pop_front();
+        if (fault) faults_.push_back(line);
+        if (faults_.size() > 200) faults_.pop_front();
+    }
+    std::string side_of(World& w) {
+        if (&w == main_.world.get()) return "the main node";
+        for (auto& x : members_)
+            if (&w == x->m.world.get()) return x->name;
+        return "?";
+    }
+    std::string at(World& w) { return "step " + std::to_string(steps_) + " by " + side_of(w); }
+    std::string syncs() {
+        std::string out = "; the main node's sync: " + main_.sync->describe();
+        for (auto& x : members_) out += "; " + x->name + "'s sync: " + x->m.sync->describe();
+        return out;
     }
 
     void start_main(std::unique_ptr<World> world, const std::string& listen);
@@ -137,7 +154,11 @@ private:
     std::unordered_map<uint64_t, std::unordered_set<int32_t>> values_;
     std::unordered_set<uint64_t> deleted_;
     int32_t next_value_ = 1;
-    std::deque<std::string> recent_;
+    std::deque<std::string> recent_, faults_;
+    // When and where each value was written, each element deleted and each payload made.
+    std::unordered_map<int32_t, std::string> written_;
+    std::unordered_map<uint64_t, std::string> deleted_at_;
+    std::map<std::pair<uint64_t, uint64_t>, std::string> payload_at_;
 };
 
 void Sim::start_main(std::unique_ptr<World> world, const std::string& listen) {
@@ -185,6 +206,7 @@ void Sim::edit(World& w, size_t tree) {
         if (!id) return;
         const int32_t v = next_value_++;
         w.set(id, Note{v});
+        written_[v] = at(w);
         made_[id.v] = tree;
         made_in_[tree].push_back(id.v);
         parents_[id.v].insert(parent.v);
@@ -195,6 +217,7 @@ void Sim::edit(World& w, size_t tree) {
         std::vector<Id> below = tree_in(w, target);
         for (size_t i = below.size(); i-- > 0;) {
             deleted_.insert(below[i].v);
+            deleted_at_[below[i].v] = at(w);
             w.destroy(below[i]);
         }
         note("delete " + std::to_string(target.v) + " and " + std::to_string(below.size() - 1) + " below");
@@ -210,6 +233,7 @@ void Sim::edit(World& w, size_t tree) {
         const Id target = mine[pick(mine.size())];
         const int32_t v = next_value_++;
         w.set(target, Note{v});
+        written_[v] = at(w);
         values_[target.v].insert(v);
         note("set " + std::to_string(target.v) + " to " + std::to_string(v));
     } else {
@@ -217,6 +241,7 @@ void Sim::edit(World& w, size_t tree) {
         const std::vector<std::byte> data = bytes(200 + pick(20000), uint8_t(next_value_++));
         const dv::Hash128 h = w.payloads().put(data.data(), data.size(), w.step_number());
         w.set(target, Shape{h});
+        payload_at_[{h.hi, h.lo}] = at(w);
         note("payload of " + std::to_string(data.size()) + " bytes on " + std::to_string(target.v));
     }
 }
@@ -228,26 +253,26 @@ void Sim::fault(Member& x) {
     if (r < 40) {
         x.open_at = now_ms() + int64_t(20 + pick(400));
         x.relay->block(true);
-        note(x.name + " drops for a moment");
+        note(x.name + " drops for a moment", true);
     } else if (r < 50) {
         x.open_at = now_ms() + int64_t(2500 * kSlowdown) + int64_t(pick(1500));
         x.relay->block(true);
-        note(x.name + " drops for longer than the idle time");
+        note(x.name + " drops for longer than the idle time", true);
     } else if (r < 70) {
         const Id end = machines::end_to(*main_.world, kMainMachine, x.element);
-        if (end && QuicStackTesting::break_connection(*main_.stack, main_.network->link_of(end))) note(x.name + "'s connection breaks");
+        if (end && QuicStackTesting::break_connection(*main_.stack, main_.network->link_of(end))) note(x.name + "'s connection breaks", true);
     } else if (r < 85) {
         std::erase(forest_->machines, &x.m);
         start_member(x, x.m.leave());
         forest_->machines.push_back(&x.m);
-        note(x.name + " starts again on its world");
+        note(x.name + " starts again on its world", true);
     } else if (r < 92) {
         x.m.sync->flush_storage();
         std::erase(forest_->machines, &x.m);
         x.m.stop();
         start_member(x, nullptr);
         forest_->machines.push_back(&x.m);
-        note(x.name + " starts again without its world");
+        note(x.name + " starts again without its world", true);
     }
 }
 
@@ -260,7 +285,7 @@ void Sim::restart_main() {
     REQUIRE(loaded.world);
     start_main(std::move(loaded.world), address);
     main_restarted_ = true;
-    note("the main node starts again from its save");
+    note("the main node starts again from its save", true);
 }
 
 void Sim::step() {
@@ -322,7 +347,7 @@ std::string Sim::quiet() {
                     why = x->name + " has not joined again: its sync " + (x->m.sync->joined() ? "joined" : "not joined") + ", the main node's " +
                           (main_.sync->joined(x->element) ? "joined" : "not joined") + "; its end " + end_text(*x->m.world, x->element, kMainMachine) +
                           ", the main node's end " + end_text(*main_.world, kMainMachine, x->element) + "; its " + link_text(x->m, x->m.network->main_link()) +
-                          "; the main node's " + link_text(main_, main_.network->link_of(machines::end_to(*main_.world, kMainMachine, x->element)));
+                          "; the main node's " + link_text(main_, main_.network->link_of(machines::end_to(*main_.world, kMainMachine, x->element))) + syncs();
                     return false;
                 }
                 const Diff d = compare(*main_.world, *x->m.world, x->element);
@@ -333,7 +358,11 @@ std::string Sim::quiet() {
                 for (World* w : {main_.world.get(), x->m.world.get()})
                     for (Id id : tree_in(*w, x->element))
                         if (const Shape* s = w->get<Shape>(id); s && !w->payloads().held(s->outline, w->step_number())) {
-                            why = x->name + "'s tree lacks a payload on " + std::to_string(id.v);
+                            const auto made = payload_at_.find({s->outline.hi, s->outline.lo});
+                            why = x->name + "'s tree lacks a payload on " + std::to_string(id.v) + " on " + side_of(*w) + "; made " +
+                                  (made == payload_at_.end() ? std::string("nowhere this run saw") : made->second) + "; the main node holds it: " +
+                                  (main_.world->payloads().held(s->outline, main_.world->step_number()) ? "yes" : "no") + ", " + x->name + " holds it: " +
+                                  (x->m.world->payloads().held(s->outline, x->m.world->step_number()) ? "yes" : "no") + syncs();
                             return false;
                         }
             }
@@ -363,7 +392,12 @@ std::string Sim::check() {
         if (!values_[v].count(value)) return "element " + std::to_string(v) + " holds " + std::to_string(value) + ", which no side wrote to it";
     }
     for (uint64_t v : deleted_) {
-        if (w.alive(Id(v))) return "deleted element " + std::to_string(v) + " is back on the main node";
+        if (w.alive(Id(v))) {
+            const int32_t value = note_of(w, Id(v));
+            const auto by = written_.find(value);
+            return "deleted element " + std::to_string(v) + " (deleted at " + deleted_at_[v] + ") is back on the main node under " + std::to_string(w.parent(Id(v)).v) +
+                   ", holding " + std::to_string(value) + (by == written_.end() ? std::string() : " written at " + by->second);
+        }
         for (auto& x : members_)
             if (x->m.world->alive(Id(v)) && machines::machine_of(*x->m.world, Id(v)) == x->element)
                 return "deleted element " + std::to_string(v) + " is back on " + x->name;
@@ -420,8 +454,10 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
         {
             Sim sim(seed, dir.path, log);
             failure = sim.run();
-            if (!failure.empty() && !log)
+            if (!failure.empty() && !log) {
+                for (const std::string& line : sim.faults()) std::printf("sim %llu fault at %s\n", (unsigned long long)seed, line.c_str());
                 for (const std::string& line : sim.recent()) std::printf("sim %llu %s\n", (unsigned long long)seed, line.c_str());
+            }
         }
         if (!failure.empty()) {
             const std::string what = "sim seed " + std::to_string(seed) + ": " + failure + "; replay: DV_SIM_SEED=" + std::to_string(seed) +

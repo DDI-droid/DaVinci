@@ -57,6 +57,8 @@ public:
     void want(Hash128 h);
     // Returns once the session file is on disk.
     void flush_storage();
+    // What this side's sync knows of each peer, for reports.
+    std::string describe() const;
 
 private:
     struct Disk;

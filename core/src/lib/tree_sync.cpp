@@ -9,6 +9,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -222,6 +223,21 @@ bool TreeSync::joined(Id machine) const {
 }
 
 uint64_t TreeSync::main_step() const { return main_ ? main_->applied : 0; }
+
+std::string TreeSync::describe() const {
+    std::string out;
+    auto line = [&](const Peer& p) {
+        char buf[384];
+        std::snprintf(buf, sizeof(buf), "%s%llx on link %llu epoch %llu: %s%s, applied %llu, saved %llu, sent through %llu, %zu records and %zu payloads waiting",
+                      out.empty() ? "" : "; ", (unsigned long long)p.machine.v, (unsigned long long)p.link, (unsigned long long)(p.epoch & 0xFFFF),
+                      p.joined ? "joined" : "not joined", p.welcomed ? ", welcomed" : "", (unsigned long long)p.applied, (unsigned long long)p.saved,
+                      (unsigned long long)p.sent_through, p.unsent.size(), p.payloads.size());
+        out += buf;
+    };
+    if (main_) line(*main_);
+    for (const auto& [m, p] : peers_) line(*p);
+    return out + "; " + std::to_string(inbox_.size()) + " arrivals waiting, outbox " + std::to_string(outbox_.size()) + ", run " + std::to_string(run_ & 0xFFFF);
+}
 
 void TreeSync::want(Hash128 h) {
     if (h) wants_.push_back(h);
