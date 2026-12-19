@@ -695,6 +695,7 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
             }
         const Id place = keep_place ? s_.parent(id) : Id{};
         apply_element(w_, r, false);
+        p.held.set(id, true);
         for (const auto& [t, v] : kept) {
             if (v) s_.add(id, t, v->empty() ? nullptr : v->data());
             else s_.remove(id, t);
@@ -704,6 +705,7 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
     }
     case Msg::Destroy:
         if (s_.alive(id)) s_.destroy(id);
+        p.held.set(id, false);
         value_steps_.forget(id);
         return;
     case Msg::Parent: {
@@ -914,6 +916,7 @@ void TreeSync::on_bucket_data(Peer& p, Reader& r) {
         }
         const uint64_t before = s_.alive(id) ? hash_element(w_, id, scratch_) : 0;
         apply_element(w_, r, true);
+        p.held.set(id, true);
         if (!s_.alive(id) || hash_element(w_, id, scratch_) != before) ++repairs_;
     }
     std::vector<Id> gone;
@@ -1342,7 +1345,7 @@ void TreeSync::replay_outbox(uint64_t after) {
         if (step <= after) continue;
         each_batch_frame(body, [&](size_t, size_t, Msg kind, Reader& r) {
             if (kind == Msg::Create) {
-                apply_element(w_, r, false);
+                if (const Id id = apply_element(w_, r, false)) main_->held.set(id, true);
                 return;
             }
             const Id id = r.id();
