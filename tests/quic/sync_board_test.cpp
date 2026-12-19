@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <set>
@@ -48,6 +49,16 @@ std::span<const ink::Sample> part(const std::vector<ink::Sample>& s, size_t at, 
 
 bool same(const std::vector<dv::Vec2>& a, const std::vector<dv::Vec2>& b) {
     return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(dv::Vec2)) == 0;
+}
+
+// What a world holds of a stroke, for a failure to say.
+std::string stroke_text(World& w, Id s) {
+    const ink::Stroke* st = w.alive(s) ? w.get<ink::Stroke>(s) : nullptr;
+    if (!st) return "no stroke";
+    char text[200];
+    std::snprintf(text, sizeof(text), "complete %u, unfinished %d, %u samples %s, outline %016llx", unsigned(st->complete), int(w.has<ink::Unfinished>(s)),
+                  unsigned(st->nsamples), w.payloads().get(st->samples) ? "held" : "missing", (unsigned long long)st->outline.lo);
+    return text;
 }
 
 size_t children_of(World& w, Id s) {
@@ -222,8 +233,11 @@ TEST_CASE("sync: an iPad back with a fresh world finishes its unfinished stroke 
     Machine again = joining("n4-x", dv::MachineKind::IPad, main);
     dv::board::Library x_library(*again.world);
     x_library.open();
+    std::vector<std::string> notes;
+    again.world->on_error = [&](const std::string& m) { notes.push_back(m); };
     Forest forest{main, {&again}};
     CHECK(join(forest, again) == xe);
+    INFO("on the iPad: " << stroke_text(*again.world, s) << "; on the main node: " << stroke_text(w, s) << "; the iPad noted " << notes.size() << (notes.empty() ? "" : ": " + notes.back()));
     REQUIRE(forest.until([&] {
         const ink::Stroke* here = again.world->alive(s) ? again.world->get<ink::Stroke>(s) : nullptr;
         const ink::Stroke* there = w.get<ink::Stroke>(s);

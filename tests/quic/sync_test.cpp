@@ -487,14 +487,15 @@ TEST_CASE("sync: a change naming a payload the receiver lacks waits for it with 
 
 TEST_CASE("sync: a payload that grows sends only its new bytes each time, both ways") {
     Two t;
-    auto grow = [&](World& from, World& to, dv::sync::TreeSync& receiver) {
+    // Each direction grows bytes of its own, so neither side holds the other's already.
+    auto grow = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
         const Id stroke = make(from, t.xe, 0);
         REQUIRE(t.forest.until([&] { return note_of(to, stroke) == 0; }));
-        std::vector<std::byte> outline = bytes(64 * kKiB, 4);
+        std::vector<std::byte> outline = bytes(64 * kKiB, seed);
         std::vector<uint64_t> grew;
         for (int i = 0; i < 4; ++i) {
             if (i) {
-                const std::vector<std::byte> more = bytes(kKiB, uint8_t(5 + i));
+                const std::vector<std::byte> more = bytes(kKiB, uint8_t(seed + i));
                 outline.insert(outline.end(), more.begin(), more.end());
             }
             const uint64_t before = receiver.payload_bytes();
@@ -506,8 +507,8 @@ TEST_CASE("sync: a payload that grows sends only its new bytes each time, both w
         }
         CHECK(grew == std::vector<uint64_t>{64 * kKiB, kKiB, kKiB, kKiB});
     };
-    grow(t.xw(), t.w(), *t.main.sync);
-    grow(t.w(), t.xw(), *t.x.sync);
+    grow(t.xw(), t.w(), *t.main.sync, 4);
+    grow(t.w(), t.xw(), *t.x.sync, 40);
 }
 
 TEST_CASE("sync: live values follow an element while it moves and its exact last value settles in a step once it stops, both ways") {
