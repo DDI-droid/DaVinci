@@ -4,6 +4,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"

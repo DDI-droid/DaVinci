@@ -182,27 +182,37 @@ TEST_CASE("network: an end says why it is not up: one whose peer went away is do
     // Linux hears the refusal; macOS reports no answer within the handshake time.
     std::string down;
     std::string reason;
+    const uint64_t repairs = x.sync->repairs();
     CHECK(wait_until(
         [&] {
             forest.step();
             const dv::ConnectionState* state = state_of(*x.world, xe, ye);
+            if (!state) return true;
             if (state->status == dv::ConnectionStatus::Down) down = state->reason;
             reason = state->reason;
             return state->status == dv::ConnectionStatus::Failed;
         },
         kJoinMs));
+    const Id x_end = machines::end_to(*x.world, xe, ye);
+    INFO("x's end " << x_end.v << (x_end && x.world->get<dv::ConnectionState>(x_end) ? " has" : " lacks") << " a state; main's copy "
+                    << machines::end_to(*main.world, xe, ye).v << ", y's end " << machines::end_to(*main.world, ye, xe).v << "; x repairs " << repairs << " then "
+                    << x.sync->repairs() << "; x joined " << x.sync->joined() << ", main step " << main.world->step_number() << ", x step " << x.world->step_number());
+    REQUIRE(state_of(*x.world, xe, ye));
     INFO(reason);
     CHECK(down == "the connection closed; reconnecting");
     CHECK(!reason.empty());
+    REQUIRE(state_of(*main.world, xe, ye));
     CHECK(state_of(*main.world, xe, ye)->status == dv::ConnectionStatus::Failed);
     CHECK(machines::route(*x.world, xe, ye) == machines::end_to(*x.world, xe, kMainMachine));
 
     CHECK(wait_until(
         [&] {
             forest.step();
-            return state_of(*x.world, xe, ze)->status == dv::ConnectionStatus::Failed;
+            const dv::ConnectionState* state = state_of(*x.world, xe, ze);
+            return !state || state->status == dv::ConnectionStatus::Failed;
         },
         kJoinMs));
+    REQUIRE(state_of(*x.world, xe, ze));
     CHECK(std::string(state_of(*x.world, xe, ze)->reason) == "the peer has not connected; waiting for it");
     CHECK(up(*x.world, xe, kMainMachine));
 }
