@@ -152,9 +152,10 @@ struct TreeSync::Disk {
         covers = step;
         if (!has_next && !busy) world.set_session_step(step);
     }
+    // The last write's error; 0 once one succeeds.
     int failure() {
         std::lock_guard<std::mutex> g(m);
-        return std::exchange(error, 0);
+        return error;
     }
     void flush() {
         std::unique_lock<std::mutex> g(m);
@@ -172,7 +173,7 @@ struct TreeSync::Disk {
             int err = write_atomic(path, bytes);
             g.lock();
             busy = false;
-            if (err) error = err;
+            error = err;
             world.set_session_step(has_next ? next_at - 1 : covers);
             idle.notify_all();
         }
@@ -1487,7 +1488,10 @@ void TreeSync::restore() {
 // The session state as of the step the world's save labels `covers`; unchanged, the file already written covers it too.
 void TreeSync::persist(uint64_t covers) {
     if (!disk_) return;
-    if (const int err = disk_->failure()) w_.report("sync: cannot write the session file %s: %s", config_.session_file.c_str(), std::strerror(err));
+    // A failing file is reported as it starts failing, not at every write that fails.
+    const int err = disk_->failure();
+    if (err && err != disk_error_) w_.report("sync: cannot write the session file %s: %s", config_.session_file.c_str(), std::strerror(err));
+    disk_error_ = err;
     if (!persist_dirty_) return disk_->clean(covers);
     persist_dirty_ = false;
     Writer w;

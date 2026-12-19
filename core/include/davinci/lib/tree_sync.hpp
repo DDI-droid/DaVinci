@@ -209,6 +209,8 @@ private:
     BucketIndex index_;
     ListCache lists_;
     std::unique_ptr<Disk> disk_;
+    // The session file's error last reported; 0 once a write succeeds again.
+    int disk_error_ = 0;
     std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     Writer scratch_;
 };
