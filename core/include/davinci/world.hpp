@@ -2,12 +2,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
 #include <tuple>
 #include <utility>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -199,6 +201,10 @@ public:
     // Something that cannot go on until this step is on disk asks for it; whatever saves the world syncs at this step's end.
     void need_durable() { durable_needed_ = true; }
     bool take_durable_need() { return std::exchange(durable_needed_, false); }
+    // The last step a machine's session file covers, set by its sync from any thread; ~0 when no session file holds the save back.
+    void set_session_step(uint64_t step);
+    // Whatever saves the world waits here before writing a step, so a crash never leaves a saved change its session file lacks.
+    void wait_session_step(uint64_t step);
     // How payloads of a type's field reach iPads; only the registry's owner, the node, changes it.
     void set_delivery(TypeId t, std::string_view field, Delivery d);
 
@@ -398,6 +404,9 @@ private:
     uint64_t board_step_ = 0;
     std::atomic<uint64_t> durable_{~uint64_t(0)};
     bool durable_needed_ = false;
+    std::mutex session_m_;
+    std::condition_variable session_cv_;
+    uint64_t session_step_ = ~uint64_t(0);
     std::vector<std::shared_ptr<System>> systems_;
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;

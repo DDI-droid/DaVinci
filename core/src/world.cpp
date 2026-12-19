@@ -57,6 +57,19 @@ Payloads& World::payloads() {
     return *payloads_;
 }
 
+void World::set_session_step(uint64_t step) {
+    {
+        std::lock_guard<std::mutex> g(session_m_);
+        session_step_ = step;
+    }
+    session_cv_.notify_all();
+}
+
+void World::wait_session_step(uint64_t step) {
+    std::unique_lock<std::mutex> g(session_m_);
+    session_cv_.wait(g, [&] { return session_step_ >= step; });
+}
+
 void World::report(const char* fmt, ...) {
     char buf[512];
     va_list ap;

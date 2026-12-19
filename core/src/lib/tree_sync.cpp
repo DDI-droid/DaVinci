@@ -113,17 +113,21 @@ private:
 
 } // namespace
 
-// Writes the session file off the step thread, a newer state replacing one not yet written.
+// Writes the session file off the step thread, a newer state replacing one not yet written; tells the world which step the file covers.
 struct TreeSync::Disk {
     std::string path;
+    World& world;
     std::mutex m;
     std::condition_variable work, idle;
     std::vector<std::byte> next;
     bool has_next = false, busy = false, stop = false;
     int error = 0;
+    // The step the newest state covers through, and the step it was taken at.
+    uint64_t covers = 0, next_at = 0;
     std::thread thread;
 
-    explicit Disk(std::string p) : path(std::move(p)) {
+    Disk(std::string p, World& w, uint64_t step) : path(std::move(p)), world(w), covers(step) {
+        world.set_session_step(step);
         thread = std::thread([this] { loop(); });
     }
     ~Disk() {
@@ -133,12 +137,20 @@ struct TreeSync::Disk {
             work.notify_all();
         }
         thread.join();
+        world.set_session_step(~uint64_t(0));
     }
-    void post(std::vector<std::byte> bytes) {
+    void post(std::vector<std::byte> bytes, uint64_t step) {
         std::lock_guard<std::mutex> g(m);
         next = std::move(bytes);
         has_next = true;
+        next_at = covers = step;
         work.notify_all();
+    }
+    // Nothing changed by this step: the state on disk, or the one on its way there, covers it too.
+    void clean(uint64_t step) {
+        std::lock_guard<std::mutex> g(m);
+        covers = step;
+        if (!has_next && !busy) world.set_session_step(step);
     }
     int failure() {
         std::lock_guard<std::mutex> g(m);
@@ -161,6 +173,7 @@ struct TreeSync::Disk {
             g.lock();
             busy = false;
             if (err) error = err;
+            world.set_session_step(has_next ? next_at - 1 : covers);
             idle.notify_all();
         }
     }
@@ -216,7 +229,7 @@ void TreeSync::want(Hash128 h) {
 void TreeSync::flush_storage() {
     if (!disk_) return;
     persist_dirty_ = true;
-    persist();
+    persist(w_.step_number());
     disk_->flush();
 }
 
@@ -1007,7 +1020,7 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
         note_own(changes, ops);
         note(p, changes, ops);
         send(p);
-        persist();
+        persist(now + 1);
     }
     if (sweep) w_.payloads().sweep(now, config_.timing.payload_grace);
 }
@@ -1112,14 +1125,15 @@ void TreeSync::send(Peer& p) {
         for (TypeId t : it->second.second) p.values.mark(Id(it->first), t, now);
         it = p.settling.erase(it);
     }
-    if (config_.main ? p.unsent.empty() && now - p.last_send >= gap(p) : p.machine && now - p.last_send >= gap(p)) {
+    // A machine keeps every step in its outbox, so its session file covers each step its world saves; the rate spaces what goes out.
+    if (config_.main ? p.unsent.empty() && now - p.last_send >= gap(p) : bool(p.machine)) {
         FrameWriter f;
         if (config_.main) send_types(p, f);
-        if (encode_step(p, f)) p.last_send = now;
+        if (encode_step(p, f) && config_.main) p.last_send = now;
         if (config_.main && f.w.size()) queue(p, f);
     }
     if (!p.joined) return;
-    if (!config_.main) send_outbox(p);
+    if (!config_.main && now - p.last_send >= gap(p) && send_outbox(p)) p.last_send = now;
     drain(p);
     send_payloads(p);
 }
@@ -1373,9 +1387,9 @@ void TreeSync::replay_outbox(uint64_t after) {
     }
 }
 
-// Once the link has taken the last record, the outbox's steps not yet handed to it go as one, merged at their latest values.
-void TreeSync::send_outbox(Peer& p) {
-    if (!p.joined || !p.unsent.empty()) return;
+// Once the link has taken the last record, the outbox's steps not yet handed to it go as one, merged at their latest values; false when nothing went.
+bool TreeSync::send_outbox(Peer& p) {
+    if (!p.joined || !p.unsent.empty()) return false;
     std::vector<const std::vector<std::byte>*> bodies;
     uint64_t last = 0;
     for (const auto& [step, body] : outbox_)
@@ -1383,7 +1397,7 @@ void TreeSync::send_outbox(Peer& p) {
             bodies.push_back(&body);
             last = step;
         }
-    if (bodies.empty()) return;
+    if (bodies.empty()) return false;
     FrameWriter f;
     begin_step(p, f, last);
     if (bodies.size() == 1) {
@@ -1397,6 +1411,7 @@ void TreeSync::send_outbox(Peer& p) {
     queue(p, f);
     p.sent_through = last;
     drain(p);
+    return true;
 }
 
 void TreeSync::trim_outbox(uint64_t saved) {
@@ -1436,14 +1451,15 @@ void TreeSync::restore() {
             }
         }
     }
-    disk_ = std::make_unique<Disk>(config_.session_file);
+    disk_ = std::make_unique<Disk>(config_.session_file, w_, w_.step_number());
     persist_dirty_ = true;
 }
 
-void TreeSync::persist() {
+// The session state as of the step the world's save labels `covers`; unchanged, the file already written covers it too.
+void TreeSync::persist(uint64_t covers) {
     if (!disk_) return;
     if (const int err = disk_->failure()) w_.report("sync: cannot write the session file %s: %s", config_.session_file.c_str(), std::strerror(err));
-    if (!persist_dirty_) return;
+    if (!persist_dirty_) return disk_->clean(covers);
     persist_dirty_ = false;
     Writer w;
     w.u32(kSessionMagic);
@@ -1454,7 +1470,7 @@ void TreeSync::persist() {
         w.u64(step);
         w.bytes(body.data(), body.size());
     }
-    disk_->post(std::move(w.buf()));
+    disk_->post(std::move(w.buf()), covers);
 }
 
 } // namespace dv::sync

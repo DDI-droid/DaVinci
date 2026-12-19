@@ -166,10 +166,10 @@ private:
     Sent send_record(Peer& p, net::ChannelId channel, net::DeliveryRule delivery, net::RecordKey key, uint8_t weight, net::RecordSourceHandle source);
 
     void replay_outbox(uint64_t after);
-    void send_outbox(Peer& p);
+    bool send_outbox(Peer& p);
     void trim_outbox(uint64_t saved);
     void restore();
-    void persist();
+    void persist(uint64_t covers);
 
     bool in_tree(const Peer& p, Id id) const;
     // A machine numbers its steps past any it sent before a relaunch.

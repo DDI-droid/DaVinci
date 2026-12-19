@@ -716,6 +716,8 @@ struct Saver::Disk {
     std::string dir;
     uint64_t board = 0;
     Config cfg;
+    // The world saved, whose machine's session file must cover a step before it is written.
+    World* world = nullptr;
     std::shared_ptr<Packs> packs;
     std::mutex m;
     std::condition_variable work, idle;
@@ -920,6 +922,7 @@ struct Saver::Disk {
 
     // Named before looked up, so a collection either keeps them or is seen to drop them.
     bool write_record(Job& j) {
+        if (world) world->wait_session_step(j.step);
         {
             std::lock_guard<std::mutex> g(m);
             inflight = j.refs;
@@ -1121,6 +1124,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     disk_->dir = dir_;
     disk_->board = board_;
     disk_->cfg = cfg_;
+    disk_->world = &w_;
     if (disk_->lock_board()) open_history();
     else disk_->packs = Packs::view(dir_);
     // A journal carried on from before counts toward its size from where it ends.
