@@ -450,12 +450,14 @@ TEST_CASE("sync: the hash check makes a machine's tree match the main node's cop
 
 TEST_CASE("sync: the hash check finds an element that came into the machine's tree below one sync moved there") {
     Start main_start;
-    main_start.sync.timing.summary_every = 5;
+    main_start.sync.timing.summary_every = 30;
     Two t(std::move(main_start));
     World& w = t.w();
     World& xw = t.xw();
     const Id box = make(xw, t.xe, 1);
     REQUIRE(t.forest.until([&] { return note_of(w, box) == 1; }));
+    // Hash checks have run, so every bucket's sum is cached.
+    t.forest.run(70);
     auto move_as_sync = [&](Id id, Id parent) {
         const dv::Author as{dv::kNodeDevice, dv::sync::kSyncAgent}, was = xw.author();
         xw.set_author(as);
@@ -463,13 +465,17 @@ TEST_CASE("sync: the hash check finds an element that came into the machine's tr
         xw.collect(as);
         xw.set_author(was);
     };
-    // The box leaves the tree and comes back as sync's own change does; an element made below it meanwhile comes in with it, never sent.
+    // Between two hash checks, the box leaves the tree and comes back as sync's own change does; an element made below it meanwhile comes in with it, never sent.
     move_as_sync(box, Id{});
     const Id stray = xw.create(box);
     xw.set(stray, Note{2});
     t.forest.run(1);
     move_as_sync(box, t.xe);
+    t.forest.run(1);
     REQUIRE(machines::machine_of(xw, stray) == t.xe);
+    const std::string seen = t.x.sync->describe(stray);
+    INFO(seen);
+    CHECK(seen.find("clean, sum stale") == std::string::npos);
     REQUIRE(t.forest.until([&] { return !xw.alive(stray) || w.alive(stray); }));
     CHECK(!xw.alive(stray));
     CHECK(note_of(xw, box) == 1);
