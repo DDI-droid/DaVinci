@@ -51,9 +51,16 @@ std::vector<Id> tree_in(World& w, Id root) {
 // How a machine's tree in its own world differs from the main node's copy.
 struct Diff {
     size_t missing = 0, extra = 0, different = 0;
+    std::vector<uint64_t> first;
     bool none() const { return !missing && !extra && !different; }
+    void add(size_t& count, Id id) {
+        ++count;
+        if (first.size() < 4) first.push_back(id.v);
+    }
     std::string text() const {
-        return std::to_string(missing) + " missing, " + std::to_string(extra) + " extra, " + std::to_string(different) + " different";
+        std::string ids;
+        for (uint64_t v : first) ids += " " + std::to_string(v);
+        return std::to_string(missing) + " missing, " + std::to_string(extra) + " extra, " + std::to_string(different) + " different, first" + ids;
     }
 };
 
@@ -61,10 +68,11 @@ Diff compare(World& main, World& machine, Id root) {
     Diff d;
     dv::Writer a, b;
     for (Id id : tree_in(main, root)) {
-        if (!machine.alive(id)) ++d.missing;
-        else if (dv::sync::hash_element(main, id, a) != dv::sync::hash_element(machine, id, b)) ++d.different;
+        if (!machine.alive(id)) d.add(d.missing, id);
+        else if (dv::sync::hash_element(main, id, a) != dv::sync::hash_element(machine, id, b)) d.add(d.different, id);
     }
-    for (Id id : tree_in(machine, root)) d.extra += !main.alive(id) || machines::machine_of(main, id) != root;
+    for (Id id : tree_in(machine, root))
+        if (!main.alive(id) || machines::machine_of(main, id) != root) d.add(d.extra, id);
     return d;
 }
 
@@ -133,6 +141,17 @@ private:
         for (auto& x : members_)
             if (&w == x->m.world.get()) return x->name;
         return "?";
+    }
+    // Where an element is on each side: its parent and the tree it is in.
+    std::string where(uint64_t v) {
+        auto on = [&](World& w, const std::string& side) {
+            const Id id(v);
+            if (!w.alive(id)) return side + ": not there";
+            return side + ": under " + std::to_string(w.parent(id).v) + " in the tree of " + std::to_string(machines::machine_of(w, id).v);
+        };
+        std::string out = on(*main_.world, "the main node");
+        for (auto& x : members_) out += ", " + on(*x->m.world, x->name);
+        return out;
     }
     std::string at(World& w) { return "step " + std::to_string(steps_) + " by " + side_of(w); }
     std::string syncs() {
@@ -372,7 +391,7 @@ std::string Sim::quiet() {
                 }
                 const Diff d = compare(*main_.world, *x->m.world, x->element);
                 if (!d.none()) {
-                    why = x->name + "'s tree: " + d.text();
+                    why = x->name + "'s tree: " + d.text() + "; " + where(d.first.front()) + history(d.first.front()) + syncs();
                     return false;
                 }
                 for (World* w : {main_.world.get(), x->m.world.get()})
