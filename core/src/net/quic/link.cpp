@@ -73,9 +73,8 @@ QuicStack::Impl::Link* QuicStack::Impl::bind_inbound(picoquic_cnx_t* cnx) {
     if (picoquic_get_cnx_state(cnx) >= picoquic_state_disconnecting) return nullptr;
     const char* offered = picoquic_tls_get_negotiated_alpn(cnx);
     if (offered == nullptr || alpn != offered) {
-        const std::string reason = "DaVinci network version " + std::to_string(config.network_version) + ", commit " + config.commit;
         verifier->forget(cnx);
-        picoquic_close_ex(cnx, kVersionClose, reason.c_str());
+        picoquic_close_ex(cnx, kVersionClose, version_reason.c_str());
         return nullptr;
     }
     std::vector<std::byte> key;
