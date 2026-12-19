@@ -74,7 +74,7 @@ TEST_CASE("sync crash child: the machine of the crash test" * doctest::skip(std:
             },
             ms);
     };
-    REQUIRE(step_until([&] { return x.sync->joined(); }, 3 * kJoinMs));
+    REQUIRE(step_until([&] { return x.sync->joined() && x.network->machine(); }, 3 * kJoinMs));
     const Id mine = x.network->machine();
     const Id e = make(xw, mine, 1);
     write_text(dir + "/e", std::to_string(e.v));

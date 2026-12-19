@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -65,11 +66,21 @@ Diff compare(World& main, World& machine, Id root) {
     return d;
 }
 
+// How one end of a connection stands, as its machine's network wrote it.
+std::string end_text(World& w, Id machine, Id peer) {
+    const dv::ConnectionState* s = state_of(w, machine, peer);
+    if (!s) return "none";
+    static const char* const names[] = {"connecting", "up", "down", "failed"};
+    return std::string(names[size_t(s->status) & 3]) + (s->reason[0] ? std::string(" (") + s->reason + ")" : std::string());
+}
+
 // What a seed's run of the simulation does, and the first invariant it found broken.
 class Sim {
 public:
     Sim(uint64_t seed, std::string dir, bool log) : rng_(seed), seed_(seed), dir_(std::move(dir)), log_(log) {}
     std::string run();
+    // The last things the run did, for a failure seen only on CI.
+    const std::deque<std::string>& recent() const { return recent_; }
 
 private:
     struct Member {
@@ -84,6 +95,8 @@ private:
     bool chance(double p) { return double(rng_() >> 11) * 0x1.0p-53 < p; }
     void note(const std::string& what) {
         if (log_) std::printf("sim %llu step %llu: %s\n", (unsigned long long)seed_, (unsigned long long)steps_, what.c_str());
+        recent_.push_back("step " + std::to_string(steps_) + ": " + what);
+        if (recent_.size() > 80) recent_.pop_front();
     }
 
     void start_main(std::unique_ptr<World> world, const std::string& listen);
@@ -114,6 +127,7 @@ private:
     std::unordered_map<uint64_t, std::unordered_set<int32_t>> values_;
     std::unordered_set<uint64_t> deleted_;
     int32_t next_value_ = 1;
+    std::deque<std::string> recent_;
 };
 
 void Sim::start_main(std::unique_ptr<World> world, const std::string& listen) {
@@ -272,10 +286,11 @@ std::string Sim::run() {
             for (size_t t = 0; t < members_.size(); ++t) {
                 if (chance(0.3)) edit(*main_.world, t);
                 if (chance(0.3)) edit(*members_[t]->m.world, t);
-                fault(*members_[t]);
             }
-            if (!main_restarted_ && chance(0.0004)) restart_main();
+            // Faults come between steps, as an app is stopped between frames, never midway through one.
             step();
+            for (auto& x : members_) fault(*x);
+            if (!main_restarted_ && chance(0.0004)) restart_main();
         }
         if (std::string e = quiet(); !e.empty()) return "round " + std::to_string(round) + ": " + e;
     }
@@ -294,7 +309,9 @@ std::string Sim::quiet() {
             step();
             for (auto& x : members_) {
                 if (!x->m.sync->joined() || !main_.sync->joined(x->element)) {
-                    why = x->name + " has not joined again";
+                    why = x->name + " has not joined again: its sync " + (x->m.sync->joined() ? "joined" : "not joined") + ", the main node's " +
+                          (main_.sync->joined(x->element) ? "joined" : "not joined") + "; its end " + end_text(*x->m.world, x->element, kMainMachine) +
+                          ", the main node's end " + end_text(*main_.world, kMainMachine, x->element);
                     return false;
                 }
                 const Diff d = compare(*main_.world, *x->m.world, x->element);
@@ -392,6 +409,8 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
         {
             Sim sim(seed, dir.path, log);
             failure = sim.run();
+            if (!failure.empty() && !log)
+                for (const std::string& line : sim.recent()) std::printf("sim %llu %s\n", (unsigned long long)seed, line.c_str());
         }
         if (!failure.empty()) {
             const std::string what = "sim seed " + std::to_string(seed) + ": " + failure + "; replay: DV_SIM_SEED=" + std::to_string(seed) +
@@ -439,7 +458,9 @@ TEST_CASE("sync join: a machine joins a tree of 100k elements over a link that k
     x = joining("n4-big", dv::MachineKind::IPad, main, std::move(again));
     forest.machines.push_back(&x);
     std::mt19937_64 rng(7);
-    int breaks = 0, steps = 0, joined_at = -1, broke_at = 0;
+    int breaks = 0, steps = 0, joined_at = -1, broke_at = 0, breaks_in_join = 0;
+    const int64_t began = now_ms();
+    int64_t join_ms = 0;
     std::vector<Id> theirs;
     const bool held = wait_until(
         [&] {
@@ -457,14 +478,21 @@ TEST_CASE("sync join: a machine joins a tree of 100k elements over a link that k
                 if (const Id end = machines::end_to(w, kMainMachine, xe); end && up(w, kMainMachine, xe) &&
                                                                           QuicStackTesting::break_connection(*main.stack, main.network->link_of(end))) {
                     ++breaks;
+                    breaks_in_join += joined_at < 0;
                     broke_at = steps;
                 }
             forest.run(1);
-            if (joined_at < 0 && x.sync->joined() && main.sync->joined(xe)) joined_at = steps;
+            if (joined_at < 0 && x.sync->joined() && main.sync->joined(xe)) {
+                joined_at = steps;
+                join_ms = now_ms() - began;
+            }
             return joined_at >= 0 && steps - joined_at > 300 && breaks >= 3;
         },
         int(240000 * kSlowdown));
     REQUIRE(held);
+    std::printf("SYNC big_join [%s] join_ms=%lld join_steps=%d breaks_in_join=%d breaks=%d\n", profile().tag.c_str(), (long long)join_ms, joined_at,
+                breaks_in_join, breaks);
+    CHECK(breaks_in_join >= 1);
     Diff d;
     const bool same = forest.until([&] { return (d = compare(w, *x.world, xe)).none(); }, int(60000 * kSlowdown));
     INFO(d.text());
