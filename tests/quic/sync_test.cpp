@@ -3,6 +3,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <string>
@@ -746,6 +749,121 @@ TEST_CASE("sync: a machine's malformed or out-of-place records are refused and r
     t.xw().set(xa, Note{5});
     const Id xb = make(w, t.xe, 6);
     REQUIRE(t.forest.until([&] { return note_of(w, yb) == 3 && note_of(*y.world, ya) == 4 && note_of(w, xa) == 5 && note_of(t.xw(), xb) == 6; }));
+}
+
+TEST_CASE("sync: a machine whose session file is damaged starts as if it had none, joins, and what it does then reaches the main node") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    const std::string damaged = "this is not a session file, only some bytes where one should be";
+    std::ofstream(session, std::ios::binary) << damaged;
+    Start x_start;
+    x_start.sync.session_file = session;
+    Two t({}, std::move(x_start));
+    const Id made = make(t.xw(), t.xe, 7);
+    REQUIRE(t.forest.until([&] { return note_of(t.w(), made) == 7; }));
+    t.x.sync->flush_storage();
+    std::ifstream in(session, std::ios::binary);
+    const std::string now((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(now != damaged);
+}
+
+TEST_CASE("sync: a session file that cannot be written is reported once, and writing resumes once it can") {
+    ScratchDir dir;
+    const std::string folder = dir.path + "/later";
+    Start x_start;
+    x_start.sync.session_file = folder + "/x.session";
+    Two t({}, std::move(x_start));
+    std::vector<std::string> reports;
+    t.xw().on_error = [&](const std::string& m) { reports.push_back(m); };
+    auto failures = [&] {
+        return std::count_if(reports.begin(), reports.end(), [](const std::string& m) { return m.find("cannot write the session file") != std::string::npos; });
+    };
+    Id last;
+    for (int i = 0; i < 30; ++i) {
+        last = make(t.xw(), t.xe, i);
+        t.forest.run(1);
+    }
+    t.x.sync->flush_storage();
+    t.forest.run(5);
+    CHECK(failures() == 1);
+    REQUIRE(t.forest.until([&] { return note_of(t.w(), last) == 29; }));
+
+    std::filesystem::create_directories(folder);
+    make(t.xw(), t.xe, 99);
+    t.forest.run(1);
+    t.x.sync->flush_storage();
+    CHECK(std::filesystem::exists(folder + "/x.session"));
+    t.forest.run(5);
+    CHECK(failures() == 1);
+}
+
+TEST_CASE("sync: bulk column writes reach the other side, both ways") {
+    Two t;
+    World& w = t.w();
+    World& xw = t.xw();
+    std::vector<Id> theirs, mine;
+    for (int i = 0; i < 200; ++i) {
+        theirs.push_back(make(w, t.xe, i));
+        mine.push_back(make(xw, t.xe, i));
+    }
+    REQUIRE(t.forest.until([&] { return note_of(xw, theirs.back()) == 199 && note_of(w, mine.back()) == 199; }));
+    auto add_all = [](World& in, int32_t by) {
+        in.query<Note>().each_chunk([&](size_t n, const Id*, Note* v) {
+            for (size_t i = 0; i < n; ++i) v[i].value += by;
+        });
+    };
+    add_all(w, 1000);
+    REQUIRE(t.forest.until([&] { return note_of(xw, theirs[150]) == 1150 && note_of(xw, mine[150]) == 1150; }));
+    add_all(xw, 1000);
+    REQUIRE(t.forest.until([&] { return note_of(w, theirs[150]) == 2150 && note_of(w, mine[150]) == 2150; }));
+    for (size_t i = 0; i < theirs.size(); ++i) {
+        CHECK(note_of(xw, theirs[i]) == int32_t(i) + 2000);
+        CHECK(note_of(w, mine[i]) == int32_t(i) + 2000);
+    }
+}
+
+TEST_CASE("sync: a type the main node reshapes is converted on both sides, and every copy of the machine's tree ends on the new layout") {
+    Two t;
+    World& w = t.w();
+    World& xw = t.xw();
+    dv::TypeDesc v1;
+    v1.name = "n4::Gauge";
+    v1.size = 4;
+    v1.align = 4;
+    v1.fields = {{"x", 0, 4, 1, dv::Scalar::F32}};
+    const dv::TypeId n1 = w.component(v1);
+    REQUIRE(n1 != dv::kNoType);
+    dv::TypeId i1 = dv::kNoType;
+    REQUIRE(t.forest.until([&] { return (i1 = xw.store().find_type("n4::Gauge")) != dv::kNoType; }));
+    const float a = 3, b = 5;
+    const Id theirs = xw.create(t.xe);
+    xw.store().add(theirs, i1, &a);
+    const Id ours = w.create(t.xe);
+    w.store().add(ours, n1, &b);
+    REQUIRE(t.forest.until([&] { return w.alive(theirs) && w.store().has(theirs, n1) && xw.alive(ours) && xw.store().has(ours, i1); }));
+
+    dv::TypeDesc v2;
+    v2.name = "n4::Gauge";
+    v2.size = 16;
+    v2.align = 8;
+    v2.fields = {{"x", 0, 8, 1, dv::Scalar::F64}, {"z", 8, 4, 1, dv::Scalar::F32}};
+    const dv::TypeId n2 = w.component(v2);
+    REQUIRE(n2 != n1);
+    // Both elements on the newest layout alone, with their values.
+    auto converted = [&](World& in, dv::TypeId old) {
+        const dv::TypeId now = in.store().find_type("n4::Gauge");
+        if (now == old) return false;
+        for (Id e : {theirs, ours})
+            if (!in.store().has(e, now) || in.store().has(e, old)) return false;
+        double x = 0, y = 0;
+        std::memcpy(&x, in.store().get(theirs, now), sizeof(x));
+        std::memcpy(&y, in.store().get(ours, now), sizeof(y));
+        return x == 3 && y == 5;
+    };
+    CHECK(t.forest.until([&] { return converted(w, n1) && converted(xw, i1); }));
+    t.forest.run(10);
+    CHECK(converted(w, n1));
+    CHECK(converted(xw, i1));
 }
 
 TEST_CASE("sync speed: a change reaches the other side within one sender step and the network and one receiver step") {
