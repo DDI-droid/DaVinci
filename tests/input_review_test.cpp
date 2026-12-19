@@ -4,7 +4,6 @@
 #include <set>
 
 #include "davinci/lib/ink_interact.hpp"
-#include "davinci/lib/machines.hpp"
 #include "input_rig.hpp"
 
 using namespace input_rig;
@@ -587,16 +586,18 @@ TEST_CASE("review generality: a tool kind other than ink keeps the Pencil from d
 
 namespace {
 
-// A board where code lets this device change only its own tree, with an element of another machine's tree on it.
+// A board where code does not let this device change some elements, with one of them on it.
 struct Shared : Library {
     std::vector<std::pair<Id, Interaction>> phases;
+    std::set<uint64_t> refused;
     Shared() {
-        router->may_change = [](World& w, Id e) { return machines::in_own_tree(w, e); };
+        router->may_change = [this](World&, Id e) { return !refused.count(e.v); };
         w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
     }
     Id theirs(double x, double y, int32_t layer = 0) {
-        Id e = box(x, y, 100, 100, other_machine(), layer);
+        Id e = box(x, y, 100, 100, {}, layer);
         w->set(e, Draggable{});
+        refused.insert(e.v);
         return e;
     }
 };
@@ -624,13 +625,14 @@ struct Listener : Recognizer {
 
 } // namespace
 
-TEST_CASE("may change: the Pencil bubbles past a stroke in another machine's tree and starts new ink on the board") {
+TEST_CASE("may change: the Pencil bubbles past a stroke code does not let this device change and starts new ink on the board") {
     Shared r;
     std::vector<ink::Sample> samples{{0, 0, 0.5f, 0}, {100, 100, 0.5f, 1}};
     Placement at;
     at.pos = {300, 300, 0};
-    Id other = ink::create(*r.w, samples, ink::Brush{}, ink::Pen{}, at, r.other_machine());
+    Id other = ink::create(*r.w, samples, ink::Brush{}, ink::Pen{}, at, r.root);
     REQUIRE(other);
+    r.refused.insert(other.v);
     r.settle();
     Placement before = *r.w->get<Placement>(other);
     size_t strokes = r.w->query<const ink::Stroke>().count();
@@ -647,7 +649,7 @@ TEST_CASE("may change: the Pencil bubbles past a stroke in another machine's tre
     CHECK(std::memcmp(r.w->get<Placement>(other), &before, sizeof(before)) == 0);
 }
 
-TEST_CASE("may change: dragging an element in another machine's tree raises refused, moves nothing, and the board pans instead") {
+TEST_CASE("may change: dragging an element code does not let this device change raises refused, moves nothing, and the board pans instead") {
     Shared r;
     Id other = r.theirs(300, 300);
     r.settle();
