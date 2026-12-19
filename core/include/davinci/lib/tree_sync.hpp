@@ -139,6 +139,8 @@ private:
     void apply_step(Peer& p, StepIn& s);
     bool may_change(Peer& p, Msg kind, Id id, Reader r);
     void apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<const std::byte> whole);
+    void apply_deletes(Peer& p, const std::vector<std::span<const std::byte>>& deletes);
+    void drop(Peer& p, Id id);
     void put_value(Id id, TypeId t, const std::vector<std::byte>& value);
     void apply_live(Peer& p, Reader& r);
     bool holds_back(Peer& p, const StepIn& s, std::span<const std::byte> whole);
