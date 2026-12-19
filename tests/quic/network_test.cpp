@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -60,7 +61,9 @@ std::array<uint8_t, 32> key_of(const QuicStack& stack) {
     return key;
 }
 
-Machine start(const std::string& name, const std::string& listen, NetworkConfig network, std::uint32_t version = kNetworkVersion) {
+using Tune = std::function<void(QuicConfig&)>;
+
+Machine start(const std::string& name, const std::string& listen, NetworkConfig network, std::uint32_t version = kNetworkVersion, const Tune& tune = {}) {
     Machine m;
     m.world = test_world(network.main ? dv::kNodeDevice : uint16_t(900));
     dv::register_framework(*m.world);
@@ -68,6 +71,7 @@ Machine start(const std::string& name, const std::string& listen, NetworkConfig 
     config.accept_peer = Network::peer_hook(network.main);
     config.network_version = version;
     config.commit = network.commit;
+    if (tune) tune(config);
     m.stack = std::make_unique<QuicStack>(std::move(config));
     REQUIRE(m.stack->error().empty());
     m.network = std::make_unique<Network>(*m.world, *m.stack, std::move(network));
@@ -82,12 +86,13 @@ Machine main_node(const std::string& name, const std::string& listen = "127.0.0.
     return start(name, listen, config);
 }
 
-Machine joining(const std::string& name, dv::MachineKind kind, const Machine& main, const std::string& listen = "127.0.0.1:0", std::uint32_t version = kNetworkVersion) {
+Machine joining(const std::string& name, dv::MachineKind kind, const Machine& main, const std::string& listen = "127.0.0.1:0", std::uint32_t version = kNetworkVersion,
+                const Tune& tune = {}) {
     NetworkConfig config;
     config.kind = kind;
     config.commit = name + "-commit";
     config.main_endpoint = address_of(*main.stack) + "#" + main.stack->key();
-    return start(name, listen, config, version);
+    return start(name, listen, config, version, tune);
 }
 
 // The main node's world and each machine's, stepped in turn, with N4's work done by the stand-in in between.
@@ -256,40 +261,53 @@ TEST_CASE("network: connect gives two machines a direct connection that traffic 
     CHECK(up(*y.world, ye, kMainMachine));
 }
 
-TEST_CASE("network: an end whose peer is not running says why: the side that dials fails with the stack's reason, and the side that waits says it is waiting") {
+TEST_CASE("network: an end says why it is not up: one whose peer went away is down, then failed with the stack's reason, and one that waits for its peer says so") {
     Machine main = main_node("n3-main");
-    Machine x = joining("n3-x", dv::MachineKind::Node, main);
+    Machine x = joining("n3-x", dv::MachineKind::Node, main, "127.0.0.1:0", kNetworkVersion, [](QuicConfig& config) {
+        config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown);
+        config.reconnect_min_ms = 500;
+    });
     Machine y = joining("n3-y", dv::MachineKind::Node, main);
     Machine z = joining("n3-z", dv::MachineKind::Node, main);
     Forest forest{main, {&x, &y, &z}};
     const Id xe = join(forest, x);
     const Id ye = join(forest, y);
     const Id ze = join(forest, z);
+    REQUIRE(machines::connect(*main.world, xe, ye));
+    REQUIRE(wait_until(
+        [&] {
+            forest.step();
+            return up(*x.world, xe, ye) && up(*y.world, ye, xe);
+        },
+        kJoinMs));
+
+    // Y and Z stop without a word; X notices Y is gone when its idle time runs out.
     forest.machines = {&x};
     y.stop();
     z.stop();
-
-    REQUIRE(machines::connect(*main.world, xe, ye));
     REQUIRE(machines::connect(*main.world, ze, xe));
     REQUIRE(wait_until(
         [&] {
             forest.step();
-            return state_of(*x.world, xe, ye) && state_of(*x.world, xe, ze);
+            return state_of(*x.world, xe, ze) != nullptr;
         },
         kJoinMs));
     CHECK(state_of(*x.world, xe, ze)->status == dv::ConnectionStatus::Connecting);
 
     // Linux hears the refusal; macOS reports no answer within the handshake time.
+    std::string down;
     std::string reason;
     CHECK(wait_until(
         [&] {
             forest.step();
             const dv::ConnectionState* state = state_of(*x.world, xe, ye);
+            if (state->status == dv::ConnectionStatus::Down) down = state->reason;
             reason = state->reason;
             return state->status == dv::ConnectionStatus::Failed;
         },
         kJoinMs));
     INFO(reason);
+    CHECK(down == "the connection closed; reconnecting");
     CHECK(!reason.empty());
     CHECK(state_of(*main.world, xe, ye)->status == dv::ConnectionStatus::Failed);
     CHECK(machines::route(*x.world, xe, ye) == machines::end_to(*x.world, xe, kMainMachine));
