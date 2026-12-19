@@ -528,6 +528,12 @@ void World::system_before(const std::string& before, std::string name, SystemFn 
     systems_.insert(it, std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
 }
 
+void World::system_after(const std::string& after, std::string name, SystemFn fn, Author author) {
+    DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
+    auto it = std::find_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == after; });
+    systems_.insert(it == systems_.end() ? systems_.begin() : std::next(it), std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
+}
+
 void World::replace_system(const std::string& name, SystemFn fn) {
     for (auto& s : systems_)
         if (s->name == name) {

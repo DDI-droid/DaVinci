@@ -334,6 +334,8 @@ public:
     using SystemFn = std::function<void(World&)>;
     void system(std::string name, SystemFn fn, Author author = {});
     void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {});
+    // After the named system, or first when no system has that name.
+    void system_after(const std::string& after, std::string name, SystemFn fn, Author author = {});
     void replace_system(const std::string& name, SystemFn fn);
     void enable_system(const std::string& name, bool on);
     bool has_system(const std::string& name) const;

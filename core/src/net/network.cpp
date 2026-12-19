@@ -98,7 +98,7 @@ Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stac
             machines::install(w_);
         }
     }
-    w_.system("dv.network", [this](World& w) { step(w); });
+    w_.system_after({}, "dv.network", [this](World& w) { step(w); });
 }
 
 Network::~Network() { w_.remove_system("dv.network"); }
@@ -106,6 +106,20 @@ Network::~Network() { w_.remove_system("dv.network"); }
 LinkId Network::link_of(Id end) const {
     const auto found = ends_.find(end.v);
     return found == ends_.end() ? 0 : found->second.link;
+}
+
+LinkEpoch Network::epoch(LinkId link) const {
+    const auto found = links_.find(link);
+    return found == links_.end() || found->second.status != ConnectionStatus::Up ? 0 : found->second.epoch;
+}
+
+void Network::handle(TrafficKind traffic, Handler handler) {
+    const size_t kind = size_t(traffic);
+    handlers_[kind] = std::move(handler);
+    if (!handlers_[kind]) return;
+    std::deque<Arrival> waiting = std::move(waiting_[kind]);
+    waiting_[kind].clear();
+    for (Arrival& arrival : waiting) handlers_[kind](std::move(arrival));
 }
 
 PeerKeyHook Network::peer_hook(bool main) {
@@ -117,7 +131,7 @@ void Network::step(World& w) {
     const Clock::time_point now = Clock::now();
     poll();
     if (!config_.main) find_machine(w);
-    receive(w);
+    receive();
     reconcile(w);
     if (main_link_)
         if (const auto found = links_.find(main_link_); found != links_.end() && found->second.status == ConnectionStatus::Up && !found->second.hello_sent)
@@ -152,10 +166,11 @@ void Network::poll() {
             if (found == links_.end() && !(config_.main && status.kind == LinkStatusKind::Up)) continue;
             LinkView& view = links_[status.link];
             if (status.kind == LinkStatusKind::Up) {
+                const auto stats = stack_.link_stats(status.link);
                 view.status = ConnectionStatus::Up;
                 view.reason.clear();
                 view.hello_sent = false;
-                view.message.clear();
+                view.epoch = stats ? stats->peer_epoch : 0;
                 view.since = Clock::now();
             } else if (status.kind == LinkStatusKind::Down) {
                 view.status = ConnectionStatus::Down;
@@ -172,40 +187,77 @@ void Network::poll() {
     }
 }
 
-// The main node hears each machine's first message and raises it on its own element, for the pairing system.
-void Network::receive(World& w) {
+// Every record of every link up goes whole to its handler, the reassembler holding no piece.
+void Network::receive() {
     std::array<RecordFragment, 32> fragments;
-    for (auto& [link, view] : links_) {
+    for (const auto& [link, view] : links_) {
         if (view.status != ConnectionStatus::Up) continue;
+        auto& in = inbound_[link];
+        if (!in) in = std::make_unique<Inbound>(*this, link, reassembly_limits_for(stack_.limits(), 0, 0));
         for (;;) {
-            const ReceiveResult result = stack_.receive(link, fragments);
-            if (result.code != ReceiveCode::Data) break;
-            for (size_t i = 0; i < result.fragments; ++i) {
-                const RecordFragment& fragment = fragments[i];
-                if (fragment.traffic != TrafficKind::Event) continue;
-                if (fragment.first || fragment.reset) view.message.clear();
-                if (fragment.reset) continue;
-                if (fragment.payload) {
-                    const auto bytes = fragment.payload->bytes();
-                    if (view.message.size() + bytes.size() <= kFirstMessageBytes)
-                        for (std::byte b : bytes) view.message.push_back(uint8_t(b));
-                    else
-                        view.message.assign(kFirstMessageBytes + 1, 0);
-                }
-                if (!fragment.last) continue;
-                if (config_.main && view.message.size() == kFirstMessageBytes && view.message[0] == uint8_t(kFirstMessage)) {
-                    MachineArrived arrival;
-                    if (bytes_of(view.key, arrival.key, sizeof(arrival.key))) {
-                        arrival.kind = MachineKind(view.message[1]);
-                        std::memcpy(arrival.commit, view.message.data() + 2, sizeof(arrival.commit));
-                        w.emit(kMainMachine, arrival);
-                    }
-                }
-                view.message.clear();
-            }
-            if (result.fragments < fragments.size()) break;
+            const ReceiveResult result = receive_records(stack_, link, fragments, in->reassembler, *in);
+            if (result.code != ReceiveCode::Data || result.fragments < fragments.size()) break;
         }
     }
+}
+
+// The main node raises each machine's first message on its own element, for the pairing system; the rest go to their handlers.
+void Network::arrived(Arrival&& arrival) {
+    const auto& bytes = arrival.bytes;
+    if (config_.main && arrival.traffic == TrafficKind::Event && bytes.size() == kFirstMessageBytes && bytes[0] == std::byte(kFirstMessage)) {
+        const auto view = links_.find(arrival.link);
+        MachineArrived machine;
+        if (view != links_.end() && bytes_of(view->second.key, machine.key, sizeof(machine.key))) {
+            machine.kind = MachineKind(uint8_t(bytes[1]));
+            std::memcpy(machine.commit, bytes.data() + 2, sizeof(machine.commit));
+            w_.emit(kMainMachine, machine);
+        }
+        return;
+    }
+    const size_t kind = size_t(arrival.traffic);
+    if (kind >= handlers_.size()) return;
+    if (handlers_[kind]) handlers_[kind](std::move(arrival));
+    else waiting_[kind].push_back(std::move(arrival));
+}
+
+Network::Inbound::Inbound(Network& n, LinkId l, ReassemblyLimits limits) : net(n), link(l), reassembler(limits), records(limits.channels + 1) {}
+
+// Events have one open record per link, after the channel slots.
+Network::Inbound::Open& Network::Inbound::open(const RecordFragment& fragment) {
+    const size_t slot = fragment.traffic == TrafficKind::Event ? records.size() - 1 : std::min<size_t>(fragment.channel_slot, records.size() - 2);
+    return records[slot];
+}
+
+void Network::Inbound::chunk(const RecordFragment& fragment) {
+    if (fragment.standalone) return;
+    Open& record = open(fragment);
+    if (fragment.record_offset == 0) {
+        record.traffic = fragment.traffic;
+        record.channel = fragment.channel;
+        record.bytes.clear();
+        record.bytes.reserve(size_t(fragment.record_size));
+    }
+    if (fragment.payload) {
+        const auto bytes = fragment.payload->bytes();
+        record.bytes.insert(record.bytes.end(), bytes.begin(), bytes.end());
+    }
+}
+
+void Network::Inbound::completed(const RecordFragment& last, std::span<const BufferHandle> pieces, bool) {
+    Arrival arrival{link, last.traffic, last.delivery, last.channel, last.key, {}};
+    if (last.standalone) {
+        for (const BufferHandle& piece : pieces)
+            if (piece) arrival.bytes.insert(arrival.bytes.end(), piece->bytes().begin(), piece->bytes().end());
+    } else {
+        arrival.bytes = std::move(open(last).bytes);
+        open(last).bytes = {};
+    }
+    net.arrived(std::move(arrival));
+}
+
+void Network::Inbound::aborted(TrafficKind traffic, ChannelId channel, RecordId, AbortReason) {
+    for (Open& record : records)
+        if (record.traffic == traffic && record.channel == channel) record.bytes = {};
 }
 
 // Every end in this machine's tree is reached, a changed one again, and a deleted end's link closes; with no end to the main node, the config's address is dialed.
@@ -297,6 +349,7 @@ void Network::forget(LinkId link) {
     intent.link = link;
     stack_.apply(intent);
     links_.erase(link);
+    inbound_.erase(link);
 }
 
 // The machine's own addresses, about once a second, written when they change.
