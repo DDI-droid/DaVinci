@@ -83,7 +83,7 @@ add_library(dv_core STATIC
 )
 target_include_directories(dv_core PUBLIC include)
 target_include_directories(dv_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb ${PROJECT_SOURCE_DIR}/third_party/cgltf)
-target_link_libraries(dv_core PUBLIC dv_xxhash dv_exact_float PRIVATE dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
+target_link_libraries(dv_core PUBLIC dv_xxhash dv_exact_float PRIVATE dv_blake3 dv_harfbuzz dv_sheenbidi dv_unibreak dv_warnings)
 set_source_files_properties(src/lib/vendor_impl.cpp PROPERTIES COMPILE_OPTIONS -w)
 
 # The iPad's renderer backend, Metal; on a Mac it runs the Metal tests.

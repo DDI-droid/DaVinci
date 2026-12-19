@@ -1,6 +1,6 @@
 #include "davinci/sync.hpp"
 
-#include <xxhash.h>
+#include <blake3.h>
 
 #include <algorithm>
 #include <cmath>
@@ -231,7 +231,12 @@ uint64_t hash_element(World& w, Id id, Id override_el, Writer& scratch) {
         scratch.u32(parts[i].first);
         scratch.raw(values[i], parts[i].second);
     }
-    return XXH3_64bits(scratch.buf().data(), scratch.size());
+    blake3_hasher hasher;
+    blake3_hasher_init(&hasher);
+    blake3_hasher_update(&hasher, scratch.buf().data(), scratch.size());
+    uint64_t out = 0;
+    blake3_hasher_finalize(&hasher, reinterpret_cast<uint8_t*>(&out), sizeof(out));
+    return out;
 }
 
 Id apply_element(World& w, Reader& r, bool make_parent) {
