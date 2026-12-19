@@ -770,11 +770,12 @@ TEST_CASE("sync: a machine whose session file is damaged starts as if it had non
 TEST_CASE("sync: a session file that cannot be written is reported once, and writing resumes once it can") {
     ScratchDir dir;
     const std::string folder = dir.path + "/later";
+    std::vector<std::string> reports;
     Start x_start;
     x_start.sync.session_file = folder + "/x.session";
+    x_start.world = test_world(900);
+    x_start.world->on_error = [&](const std::string& m) { reports.push_back(m); };
     Two t({}, std::move(x_start));
-    std::vector<std::string> reports;
-    t.xw().on_error = [&](const std::string& m) { reports.push_back(m); };
     auto failures = [&] {
         return std::count_if(reports.begin(), reports.end(), [](const std::string& m) { return m.find("cannot write the session file") != std::string::npos; });
     };
