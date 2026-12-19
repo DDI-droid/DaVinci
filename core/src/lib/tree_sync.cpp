@@ -236,8 +236,9 @@ std::string TreeSync::describe() const {
     };
     if (main_) line(*main_);
     for (const auto& [m, p] : peers_) line(*p);
-    return out + "; " + std::to_string(inbox_.size()) + " arrivals waiting, outbox " + std::to_string(outbox_.size()) + ", run " + std::to_string(run_ & 0xFFFF) +
-           ", " + std::to_string(repairs_) + " repairs";
+    const std::string steps = outbox_.empty() ? std::string() : " (steps " + std::to_string(outbox_.front().first) + " to " + std::to_string(outbox_.back().first) + ")";
+    return out + "; " + std::to_string(inbox_.size()) + " arrivals waiting, outbox " + std::to_string(outbox_.size()) + steps + ", run " + std::to_string(run_ & 0xFFFF) +
+           ", session " + std::to_string(session_ & 0xFFFF) + ", next step " + std::to_string(seq()) + ", " + std::to_string(repairs_) + " repairs";
 }
 
 std::string TreeSync::describe(Id id) {

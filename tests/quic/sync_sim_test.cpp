@@ -452,7 +452,7 @@ std::string Sim::check() {
         std::unordered_set<uint64_t> seen;
         if (gone(v, seen)) continue;
         World& own = *members_[tree]->m.world;
-        if (!w.alive(Id(v)) || !own.alive(Id(v))) return "element " + std::to_string(v) + " was lost" + history(v);
+        if (!w.alive(Id(v)) || !own.alive(Id(v))) return "element " + std::to_string(v) + " was lost; " + where(v) + history(v) + syncs();
         const Id root = members_[tree]->element;
         if (machines::machine_of(w, Id(v)) != root || machines::machine_of(own, Id(v)) != root)
             return "element " + std::to_string(v) + " left its tree, on the main node under " + std::to_string(w.parent(Id(v)).v) + " and on " +
