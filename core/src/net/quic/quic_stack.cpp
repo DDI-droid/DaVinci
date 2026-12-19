@@ -150,6 +150,7 @@ QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(co
     default_binding.impl = this;
     room_cap = room_ceiling(config.limits);
     alpn = "davinci/" + std::to_string(config.network_version);
+    version_reason = "DaVinci network version " + std::to_string(config.network_version) + ", commit " + config.commit;
     own_key = quic::certificate_key(config.identity.certificate_file);
     tag_of(own_key, own_tag);
     if (config.limits.max_send_unit_bytes > kDatagramBudget) {

@@ -560,6 +560,7 @@ struct QuicStack::Impl {
     std::string own_key; // This stack's key hash, from its certificate.
     std::array<std::uint8_t, kPunchTagBytes> own_tag{};
     std::string alpn; // "davinci/<network version>".
+    std::string version_reason; // The close reason a listener sends a peer of another version; picoquic keeps only the pointer.
     std::vector<sockaddr_storage> interfaces; // The system's interface addresses, read on the network thread at start and after each network change.
 };
 
