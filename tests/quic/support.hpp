@@ -159,6 +159,8 @@ public:
     std::string address() const { return address_; }
     // Drops the next datagram from that side whose size is within the range.
     void drop_next(From from, std::size_t at_least = 0, std::size_t at_most = SIZE_MAX);
+    // Drops every datagram both ways while on, as a link that went away.
+    void block(bool on) { blocked_.store(on); }
     int dropped() const { return dropped_.load(); }
 
 private:
@@ -175,6 +177,7 @@ private:
     int back_ = -1;
     std::string address_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> blocked_{false};
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
     sockaddr_in target_{};

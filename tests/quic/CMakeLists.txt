@@ -7,6 +7,8 @@ add_executable(dv_quic_tests
   network_test.cpp
   reach_test.cpp
   sync_board_test.cpp
+  sync_crash_test.cpp
+  sync_sim_test.cpp
   sync_test.cpp
   udp_test.cpp
   wire_test.cpp

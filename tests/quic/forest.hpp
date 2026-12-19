@@ -65,6 +65,8 @@ struct Start {
     std::unique_ptr<dv::World> world;
     // Where a machine dials the main node; empty is the main node's own address.
     std::string main_address;
+    // Its key and certificate; empty is the one this process made for its name.
+    Identity identity;
 };
 
 inline std::array<uint8_t, 32> key_of(const QuicStack& stack) {
@@ -79,7 +81,7 @@ inline Machine start(const std::string& name, NetworkConfig network, Start optio
     Machine m;
     m.world = options.world ? std::move(options.world) : test_world(network.main ? dv::kNodeDevice : uint16_t(900));
     dv::register_framework(*m.world);
-    QuicConfig config = make_config(make_identity(name), {options.listen});
+    QuicConfig config = make_config(options.identity.key.empty() ? make_identity(name) : options.identity, {options.listen});
     config.accept_peer = Network::peer_hook(network.main);
     config.network_version = options.version;
     config.commit = network.commit;

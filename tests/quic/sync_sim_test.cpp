@@ -1,0 +1,477 @@
+// Seeded runs of the forest on real stacks: the main node and machines change the machines' trees at once under drops, reconnects and restarts; once quiet, every tree matches.
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <random>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "davinci/save.hpp"
+#include "scratch_dir.hpp"
+#include "sync_rig.hpp"
+
+namespace quic_test {
+namespace {
+
+constexpr uint64_t kSimBoard = 77;
+const Tune kShortIdle = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+
+uint64_t env_number(const char* name, uint64_t fallback) {
+    const char* v = std::getenv(name);
+    return v && *v ? std::strtoull(v, nullptr, 10) : fallback;
+}
+
+std::string env_text(const char* name) {
+    const char* v = std::getenv(name);
+    return v ? v : "";
+}
+
+int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// A machine's tree in a world, its element first.
+std::vector<Id> tree_in(World& w, Id root) {
+    std::vector<Id> out;
+    if (!w.alive(root)) return out;
+    out.push_back(root);
+    for (size_t i = 0; i < out.size(); ++i)
+        for (dv::Handle kid : w.kids(out[i])) out.push_back(kid.id);
+    return out;
+}
+
+// How a machine's tree in its own world differs from the main node's copy.
+struct Diff {
+    size_t missing = 0, extra = 0, different = 0;
+    bool none() const { return !missing && !extra && !different; }
+    std::string text() const {
+        return std::to_string(missing) + " missing, " + std::to_string(extra) + " extra, " + std::to_string(different) + " different";
+    }
+};
+
+Diff compare(World& main, World& machine, Id root) {
+    Diff d;
+    dv::Writer a, b;
+    for (Id id : tree_in(main, root)) {
+        if (!machine.alive(id)) ++d.missing;
+        else if (dv::sync::hash_element(main, id, a) != dv::sync::hash_element(machine, id, b)) ++d.different;
+    }
+    for (Id id : tree_in(machine, root)) d.extra += !main.alive(id) || machines::machine_of(main, id) != root;
+    return d;
+}
+
+// What a seed's run of the simulation does, and the first invariant it found broken.
+class Sim {
+public:
+    Sim(uint64_t seed, std::string dir, bool log) : rng_(seed), seed_(seed), dir_(std::move(dir)), log_(log) {}
+    std::string run();
+
+private:
+    struct Member {
+        std::string name, session;
+        std::unique_ptr<UdpRelay> relay;
+        Machine m;
+        Id element;
+        int64_t open_at = 0;
+    };
+
+    uint64_t pick(uint64_t n) { return n ? rng_() % n : 0; }
+    bool chance(double p) { return double(rng_() >> 11) * 0x1.0p-53 < p; }
+    void note(const std::string& what) {
+        if (log_) std::printf("sim %llu step %llu: %s\n", (unsigned long long)seed_, (unsigned long long)steps_, what.c_str());
+    }
+
+    void start_main(std::unique_ptr<World> world, const std::string& listen);
+    void start_member(Member& x, std::unique_ptr<World> world);
+    std::string join_all();
+    void edit(World& w, size_t tree);
+    void fault(Member& x);
+    void restart_main();
+    void step();
+    std::string quiet();
+    std::string check();
+    bool gone(uint64_t id, std::unordered_set<uint64_t>& seen);
+
+    std::mt19937_64 rng_;
+    uint64_t seed_;
+    std::string dir_;
+    bool log_;
+    uint64_t steps_ = 0;
+    Machine main_;
+    std::unique_ptr<dv::save::Saver> saver_;
+    std::vector<std::unique_ptr<Member>> members_;
+    std::unique_ptr<Forest> forest_;
+    bool main_restarted_ = false;
+    // Every element the run made, the tree it was made in, every parent it ever had, every value written to it, and every element deleted.
+    std::unordered_map<uint64_t, size_t> made_;
+    std::vector<std::vector<uint64_t>> made_in_;
+    std::unordered_map<uint64_t, std::unordered_set<uint64_t>> parents_;
+    std::unordered_map<uint64_t, std::unordered_set<int32_t>> values_;
+    std::unordered_set<uint64_t> deleted_;
+    int32_t next_value_ = 1;
+};
+
+void Sim::start_main(std::unique_ptr<World> world, const std::string& listen) {
+    Start s;
+    s.world = std::move(world);
+    s.listen = listen;
+    s.tune = kShortIdle;
+    main_ = main_with_types(std::move(s));
+    saver_ = std::make_unique<dv::save::Saver>(*main_.world, dir_ + "/main", kSimBoard);
+}
+
+void Sim::start_member(Member& x, std::unique_ptr<World> world) {
+    Start s;
+    s.world = std::move(world);
+    s.sync.session_file = x.session;
+    s.main_address = x.relay->address();
+    s.tune = kShortIdle;
+    x.m = joining(x.name, dv::MachineKind::IPad, main_, std::move(s));
+}
+
+std::string Sim::join_all() {
+    for (auto& x : members_) {
+        Machine& m = x->m;
+        if (!forest_->until([&] {
+                x->element = forest_->element(m);
+                return x->element && m.sync->joined() && main_.sync->joined(x->element);
+            }))
+            return x->name + " never joined";
+    }
+    return {};
+}
+
+// One random change to a machine's tree by this side: a create, a delete of a subtree, a move within the tree, a value or a payload.
+void Sim::edit(World& w, size_t tree) {
+    const Id root = members_[tree]->element;
+    if (!w.alive(root)) return;
+    std::vector<Id> mine;
+    for (uint64_t v : made_in_[tree])
+        if (w.alive(Id(v)) && machines::machine_of(w, Id(v)) == root) mine.push_back(Id(v));
+    const uint64_t r = pick(100);
+    auto any = [&] { return mine.empty() || chance(0.2) ? root : mine[pick(mine.size())]; };
+    if (r < 30 || mine.size() < 3) {
+        const Id parent = any();
+        const Id id = w.create(parent);
+        if (!id) return;
+        const int32_t v = next_value_++;
+        w.set(id, Note{v});
+        made_[id.v] = tree;
+        made_in_[tree].push_back(id.v);
+        parents_[id.v].insert(parent.v);
+        values_[id.v].insert(v);
+        note("create " + std::to_string(id.v) + " under " + std::to_string(parent.v));
+    } else if (r < 42) {
+        const Id target = mine[pick(mine.size())];
+        std::vector<Id> below = tree_in(w, target);
+        for (size_t i = below.size(); i-- > 0;) {
+            deleted_.insert(below[i].v);
+            w.destroy(below[i]);
+        }
+        note("delete " + std::to_string(target.v) + " and " + std::to_string(below.size() - 1) + " below");
+    } else if (r < 57) {
+        const Id target = mine[pick(mine.size())];
+        const Id parent = any();
+        for (Id up = parent; up; up = w.parent(up))
+            if (up == target) return;
+        if (!w.set_parent(target, parent)) return;
+        parents_[target.v].insert(parent.v);
+        note("move " + std::to_string(target.v) + " under " + std::to_string(parent.v));
+    } else if (r < 90) {
+        const Id target = mine[pick(mine.size())];
+        const int32_t v = next_value_++;
+        w.set(target, Note{v});
+        values_[target.v].insert(v);
+        note("set " + std::to_string(target.v) + " to " + std::to_string(v));
+    } else {
+        const Id target = mine[pick(mine.size())];
+        const std::vector<std::byte> data = bytes(200 + pick(20000), uint8_t(next_value_++));
+        const dv::Hash128 h = w.payloads().put(data.data(), data.size(), w.step_number());
+        w.set(target, Shape{h});
+        note("payload of " + std::to_string(data.size()) + " bytes on " + std::to_string(target.v));
+    }
+}
+
+// A fault on one machine: its link drops for a while or for longer than the idle time, its connection breaks, or its app starts again.
+void Sim::fault(Member& x) {
+    if (x.open_at) return;
+    const uint64_t r = pick(10000);
+    if (r < 40) {
+        x.open_at = now_ms() + int64_t(20 + pick(400));
+        x.relay->block(true);
+        note(x.name + " drops for a moment");
+    } else if (r < 50) {
+        x.open_at = now_ms() + int64_t(2500 * kSlowdown) + int64_t(pick(1500));
+        x.relay->block(true);
+        note(x.name + " drops for longer than the idle time");
+    } else if (r < 70) {
+        const Id end = machines::end_to(*main_.world, kMainMachine, x.element);
+        if (end && QuicStackTesting::break_connection(*main_.stack, main_.network->link_of(end))) note(x.name + "'s connection breaks");
+    } else if (r < 85) {
+        std::erase(forest_->machines, &x.m);
+        start_member(x, x.m.leave());
+        forest_->machines.push_back(&x.m);
+        note(x.name + " starts again on its world");
+    } else if (r < 92) {
+        x.m.sync->flush_storage();
+        std::erase(forest_->machines, &x.m);
+        x.m.stop();
+        start_member(x, nullptr);
+        forest_->machines.push_back(&x.m);
+        note(x.name + " starts again without its world");
+    }
+}
+
+// The main node stops cleanly and starts again from its save, on the same address.
+void Sim::restart_main() {
+    const std::string address = address_of(*main_.stack);
+    saver_.reset();
+    main_.stop();
+    dv::save::Loaded loaded = dv::save::load(dir_ + "/main");
+    REQUIRE(loaded.world);
+    start_main(std::move(loaded.world), address);
+    main_restarted_ = true;
+    note("the main node starts again from its save");
+}
+
+void Sim::step() {
+    for (auto& x : members_)
+        if (x->open_at && now_ms() >= x->open_at) {
+            x->open_at = 0;
+            x->relay->block(false);
+        }
+    forest_->run(1);
+    ++steps_;
+}
+
+std::string Sim::run() {
+    std::filesystem::create_directories(dir_ + "/main");
+    start_main(nullptr, "127.0.0.1:0");
+    const size_t count = 2 + pick(2);
+    made_in_.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+        auto x = std::make_unique<Member>();
+        x->name = "sim-m" + std::to_string(i);
+        x->session = dir_ + "/" + x->name + ".session";
+        x->relay = std::make_unique<UdpRelay>(address_of(*main_.stack));
+        start_member(*x, nullptr);
+        members_.push_back(std::move(x));
+    }
+    forest_ = std::make_unique<Forest>(Forest{main_, {}});
+    for (auto& x : members_) forest_->machines.push_back(&x->m);
+    if (std::string e = join_all(); !e.empty()) return e;
+
+    for (int round = 0; round < 2; ++round) {
+        const uint64_t chaos = 400 + pick(800);
+        for (uint64_t i = 0; i < chaos; ++i) {
+            for (size_t t = 0; t < members_.size(); ++t) {
+                if (chance(0.3)) edit(*main_.world, t);
+                if (chance(0.3)) edit(*members_[t]->m.world, t);
+                fault(*members_[t]);
+            }
+            if (!main_restarted_ && chance(0.0004)) restart_main();
+            step();
+        }
+        if (std::string e = quiet(); !e.empty()) return "round " + std::to_string(round) + ": " + e;
+    }
+    return check();
+}
+
+// Every link opens again and nothing changes; each machine joins, holds the main node's copy and every payload its tree names.
+std::string Sim::quiet() {
+    for (auto& x : members_) {
+        x->open_at = 0;
+        x->relay->block(false);
+    }
+    std::string why;
+    const bool settled = wait_until(
+        [&] {
+            step();
+            for (auto& x : members_) {
+                if (!x->m.sync->joined() || !main_.sync->joined(x->element)) {
+                    why = x->name + " has not joined again";
+                    return false;
+                }
+                const Diff d = compare(*main_.world, *x->m.world, x->element);
+                if (!d.none()) {
+                    why = x->name + "'s tree: " + d.text();
+                    return false;
+                }
+                for (World* w : {main_.world.get(), x->m.world.get()})
+                    for (Id id : tree_in(*w, x->element))
+                        if (const Shape* s = w->get<Shape>(id); s && !w->payloads().held(s->outline, w->step_number())) {
+                            why = x->name + "'s tree lacks a payload on " + std::to_string(id.v);
+                            return false;
+                        }
+            }
+            return true;
+        },
+        int(30000 * kSlowdown));
+    return settled ? std::string() : "never settled: " + why;
+}
+
+// An element is gone legitimately once it, or any parent it ever had, was deleted.
+bool Sim::gone(uint64_t id, std::unordered_set<uint64_t>& seen) {
+    if (deleted_.count(id)) return true;
+    if (!seen.insert(id).second) return false;
+    for (uint64_t p : parents_[id])
+        if (gone(p, seen)) return true;
+    return false;
+}
+
+std::string Sim::check() {
+    World& w = *main_.world;
+    for (const auto& [v, tree] : made_) {
+        std::unordered_set<uint64_t> seen;
+        if (gone(v, seen)) continue;
+        World& own = *members_[tree]->m.world;
+        if (!w.alive(Id(v)) || !own.alive(Id(v))) return "element " + std::to_string(v) + " was lost";
+        const int32_t value = note_of(w, Id(v));
+        if (!values_[v].count(value)) return "element " + std::to_string(v) + " holds " + std::to_string(value) + ", which no side wrote to it";
+    }
+    for (uint64_t v : deleted_) {
+        if (w.alive(Id(v))) return "deleted element " + std::to_string(v) + " is back on the main node";
+        for (auto& x : members_)
+            if (x->m.world->alive(Id(v)) && machines::machine_of(*x->m.world, Id(v)) == x->element)
+                return "deleted element " + std::to_string(v) + " is back on " + x->name;
+    }
+    return {};
+}
+
+// Reports a seed that runs far longer than any should, so a hang names its seed.
+class Watchdog {
+public:
+    explicit Watchdog(int64_t limit_ms) : limit_ms_(limit_ms), thread_([this] { watch(); }) {}
+    ~Watchdog() {
+        stop_.store(true);
+        thread_.join();
+    }
+    void begin(uint64_t seed) {
+        seed_.store(seed);
+        since_.store(now_ms());
+    }
+
+private:
+    void watch() {
+        while (!stop_.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if (now_ms() - since_.load() > limit_ms_) {
+                const std::string what = "sim seed " + std::to_string(seed_.load()) + " hung; replay: DV_SIM_SEED=" + std::to_string(seed_.load());
+                std::fprintf(stderr, "%s\n", what.c_str());
+                if (const std::string out = env_text("DV_SIM_OUT"); !out.empty()) std::ofstream(out) << what << "\n";
+                std::abort();
+            }
+        }
+    }
+    int64_t limit_ms_;
+    std::atomic<bool> stop_{false};
+    std::atomic<uint64_t> seed_{0};
+    std::atomic<int64_t> since_{now_ms()};
+    std::thread thread_;
+};
+
+TEST_CASE("sync sim: seeded runs of the main node and machines changing the machines' trees at once under drops, reconnects and restarts keep every invariant") {
+    const uint64_t one = env_number("DV_SIM_SEED", 0);
+    const uint64_t first = one ? one : env_number("DV_SIM_FIRST", 1);
+    const uint64_t seeds = one ? 1 : env_number("DV_SIM_SEEDS", 3);
+    const uint64_t seconds = one ? 0 : env_number("DV_SIM_SECONDS", 0);
+    const bool log = !env_text("DV_SIM_LOG").empty();
+    Watchdog watchdog(int64_t(env_number("DV_SIM_HANG", 300)) * 1000);
+    const int64_t until = now_ms() + int64_t(seconds) * 1000;
+    uint64_t ran = 0;
+    const int64_t began = now_ms();
+    for (uint64_t seed = first; seconds ? now_ms() < until : ran < seeds; ++seed, ++ran) {
+        watchdog.begin(seed);
+        ScratchDir dir;
+        std::string failure;
+        {
+            Sim sim(seed, dir.path, log);
+            failure = sim.run();
+        }
+        if (!failure.empty()) {
+            const std::string what = "sim seed " + std::to_string(seed) + ": " + failure + "; replay: DV_SIM_SEED=" + std::to_string(seed) +
+                                     " DV_SIM_LOG=1 dv_quic_tests -tc='sync sim: seeded*'";
+            if (const std::string out = env_text("DV_SIM_OUT"); !out.empty()) std::ofstream(out) << what << "\n";
+            FAIL(what);
+        }
+    }
+    std::printf("sync sim: %llu seeds from %llu in %.1f s\n", (unsigned long long)ran, (unsigned long long)first, double(now_ms() - began) / 1000);
+}
+
+TEST_CASE("sync join: a machine joins a tree of 100k elements over a link that keeps dropping, with changes made meanwhile on both sides, and ends holding the main node's copy") {
+    constexpr int kElements = 100000;
+    Machine main;
+    {
+        ServerNamespace in_server;
+        Start server;
+        server.listen = profile().server_host + ":0";
+        main = main_with_types(std::move(server));
+    }
+    World& w = *main.world;
+    // The machine meets the main node once, so its element is there, and goes.
+    Start first;
+    first.listen = profile().client_host + ":0";
+    Machine x = joining("n4-big", dv::MachineKind::IPad, main, std::move(first));
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    forest.machines.clear();
+    x.stop();
+
+    // A parent for every ten.
+    std::vector<Id> leaves;
+    Id group;
+    for (int i = 0; i < kElements; ++i) {
+        const Id id = w.create(i % 10 ? group : xe);
+        REQUIRE(id);
+        w.set(id, Note{i});
+        if (i % 10) leaves.push_back(id);
+        else group = id;
+    }
+    w.step();
+
+    Start again;
+    again.listen = profile().client_host + ":0";
+    x = joining("n4-big", dv::MachineKind::IPad, main, std::move(again));
+    forest.machines.push_back(&x);
+    std::mt19937_64 rng(7);
+    int breaks = 0, steps = 0, joined_at = -1, broke_at = 0;
+    std::vector<Id> theirs;
+    const bool held = wait_until(
+        [&] {
+            ++steps;
+            if (steps % 7 == 0) w.set(leaves[rng() % leaves.size()], Note{-steps});
+            if (steps % 11 == 0) {
+                const size_t at = rng() % leaves.size();
+                w.destroy(leaves[at]);
+                leaves.erase(leaves.begin() + long(at));
+            }
+            if (steps % 13 == 0) leaves.push_back(make(w, xe, -steps));
+            if (joined_at >= 0 && steps % 17 == 0) theirs.push_back(make(*x.world, xe, steps));
+            // The first break comes while the join is under way, the others every 150 steps.
+            if (breaks < 8 && ((joined_at < 0 && !breaks) || steps - broke_at >= 150))
+                if (const Id end = machines::end_to(w, kMainMachine, xe); end && up(w, kMainMachine, xe) &&
+                                                                          QuicStackTesting::break_connection(*main.stack, main.network->link_of(end))) {
+                    ++breaks;
+                    broke_at = steps;
+                }
+            forest.run(1);
+            if (joined_at < 0 && x.sync->joined() && main.sync->joined(xe)) joined_at = steps;
+            return joined_at >= 0 && steps - joined_at > 300 && breaks >= 3;
+        },
+        int(240000 * kSlowdown));
+    REQUIRE(held);
+    Diff d;
+    const bool same = forest.until([&] { return (d = compare(w, *x.world, xe)).none(); }, int(60000 * kSlowdown));
+    INFO(d.text());
+    CHECK(same);
+    CHECK(tree_in(*x.world, xe).size() > size_t(kElements * 9 / 10));
+    for (Id id : theirs) CHECK(w.alive(id));
+}
+
+} // namespace
+} // namespace quic_test

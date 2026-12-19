@@ -10,107 +10,17 @@
 #include <vector>
 
 #include "davinci/lib/board.hpp"
+#include "davinci/net/sources.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/description.hpp"
 #include "davinci/render/shader.hpp"
+#include "davinci/session.hpp"
 #include "davinci/sync.hpp"
-#include "forest.hpp"
 #include "scratch_dir.hpp"
-
-namespace synctest {
-struct Note {
-    int32_t value = 0;
-};
-// An outline the main node pushes with the step that names it.
-struct Shape {
-    dv::Hash128 outline;
-};
-// Code a component names, as systems-as-entities will carry it.
-struct Script {
-    dv::Hash128 code;
-};
-} // namespace synctest
-
-DV_FIELDS(synctest::Note, value)
-DV_FIELDS(synctest::Shape, outline)
-DV_DELIVERY(synctest::Shape, ::dv::Delivery::Pushed, outline)
-DV_FIELDS(synctest::Script, code)
-DV_DELIVERY(synctest::Script, ::dv::Delivery::Pushed, code)
+#include "sync_rig.hpp"
 
 namespace quic_test {
 namespace {
-
-using dv::Id;
-using dv::kMainMachine;
-using dv::World;
-using synctest::Note;
-using synctest::Script;
-using synctest::Shape;
-namespace machines = dv::machines;
-
-constexpr int32_t kNone = -1;
-
-// The main node defines every synced type; machines bind them by name when they join.
-void register_types(World& w) {
-    w.type<Note>();
-    w.type<Shape>();
-    w.type<Script>();
-    w.type<dv::RenderDescription>();
-}
-
-int32_t note_of(World& w, Id id) {
-    const Note* n = w.alive(id) ? w.get<Note>(id) : nullptr;
-    return n ? n->value : kNone;
-}
-
-Id make(World& w, Id parent, int32_t value) {
-    const Id id = w.create(parent);
-    REQUIRE(id);
-    w.set(id, Note{value});
-    return id;
-}
-
-std::vector<std::byte> bytes(size_t n, uint8_t seed) {
-    std::vector<std::byte> out(n);
-    for (size_t i = 0; i < n; ++i) out[i] = std::byte(uint8_t(i * 31 + seed));
-    return out;
-}
-
-// Elements of the world outside the machine's tree.
-size_t outside(World& w, Id machine) {
-    size_t n = 0;
-    dv::sync::each_element(w.store(), [&](Id id) { n += machines::machine_of(w, id) != machine; });
-    return n;
-}
-
-// A write the world does not send, made as its sync's author, as if it had arrived.
-void write_unsent(World& w, dv::Author as, Id id, int32_t value) {
-    const dv::Author was = w.author();
-    w.set_author(as);
-    w.set(id, Note{value});
-    w.collect(as);
-    w.set_author(was);
-}
-
-Machine main_with_types(Start start = {}) {
-    Machine m = main_node("n4-main", std::move(start));
-    register_types(*m.world);
-    return m;
-}
-
-// The main node and one iPad, joined.
-struct Two {
-    Machine main;
-    Machine x;
-    Forest forest;
-    Id xe;
-    explicit Two(Start main_start = {}, Start x_start = {})
-        : main(main_with_types(std::move(main_start))), x(joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start))), forest{main, {&x}} {
-        xe = join(forest, x);
-    }
-    World& w() { return *main.world; }
-    World& xw() { return *x.world; }
-};
 
 dv::render::Shader quad_shader() {
     using namespace dv::render;
@@ -405,6 +315,31 @@ TEST_CASE("sync: a machine that starts again without its world takes the main no
     REQUIRE(forest.until([&] { return note_of(w, next) == 13; }));
 }
 
+TEST_CASE("sync: a machine that starts again with no world and no session file numbers after every id it ever made, deleted ones included") {
+    Two t;
+    World& w = t.w();
+    const Id kept = make(t.xw(), t.xe, 1);
+    const Id gone = make(t.xw(), t.xe, 2);
+    REQUIRE(t.forest.until([&] { return note_of(w, kept) == 1 && note_of(w, gone) == 2; }));
+    t.xw().destroy(gone);
+    REQUIRE(t.forest.until([&] { return !w.alive(gone); }));
+
+    t.forest.machines.clear();
+    t.x.stop();
+    t.x = joining("n4-x", dv::MachineKind::IPad, t.main);
+    t.forest.machines.push_back(&t.x);
+    REQUIRE(join(t.forest, t.x) == t.xe);
+    REQUIRE(note_of(t.xw(), kept) == 1);
+    const Id next = make(t.xw(), t.xe, 3);
+    CHECK(next.device() == gone.device());
+    CHECK(next.counter() > gone.counter());
+    REQUIRE(t.forest.until([&] { return note_of(w, next) == 3; }));
+    t.forest.run(20);
+    CHECK(note_of(w, kept) == 1);
+    CHECK_FALSE(w.alive(gone));
+    CHECK_FALSE(t.xw().alive(gone));
+}
+
 TEST_CASE("sync: the hash check makes a machine's tree match the main node's copy and keeps the machine's own changes the main node has not applied") {
     Start main_start;
     main_start.sync.timing.summary_every = 5;
@@ -659,6 +594,158 @@ TEST_CASE("sync: the network's one receiver per link hands each record whole and
         }
         CHECK(came == want);
     }
+}
+
+// Sends bytes from the machine's stack to the main node as one sync record on the channel, past the machine's own sync.
+void send_raw(Forest& forest, Machine& from, ChannelId channel, std::vector<std::byte> bytes) {
+    auto shared = std::make_shared<const std::vector<std::byte>>(std::move(bytes));
+    const std::span<const std::byte> view(shared->data(), shared->size());
+    Record record;
+    record.traffic = TrafficKind::State;
+    record.delivery = DeliveryRule::Ordered;
+    record.channel = channel;
+    record.weight = 4;
+    record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(shared, view));
+    const LinkId link = from.network->main_link();
+    REQUIRE(wait_until(
+        [&] {
+            forest.step();
+            return from.stack->send(link, std::span<const Record>(&record, 1)).code == SendCode::Accepted;
+        },
+        kJoinMs));
+}
+
+std::vector<std::byte> frames_of(dv::sync::FrameWriter& f) { return std::move(f.w.buf()); }
+
+TEST_CASE("sync: a machine's malformed or out-of-place records are refused and reported; the main node keeps running and keeps serving the others") {
+    using dv::sync::FrameWriter;
+    using dv::sync::Msg;
+    Two t;
+    Machine y = joining("n4-y", dv::MachineKind::IPad, t.main);
+    t.forest.machines.push_back(&y);
+    const Id ye = join(t.forest, y);
+    World& w = t.w();
+    std::vector<std::string> reports;
+    w.on_error = [&](const std::string& m) { reports.push_back(m); };
+    const Id xa = make(t.xw(), t.xe, 1);
+    const Id ya = make(*y.world, ye, 2);
+    REQUIRE(t.forest.until([&] { return note_of(w, xa) == 1 && note_of(w, ya) == 2; }));
+    const uint16_t xd = t.xe.device(), yd = ye.device();
+    const uint32_t note_wire = w.store().to_wire(w.type<Note>());
+    auto reported = [&](const char* text) {
+        return std::any_of(reports.begin(), reports.end(), [&](const std::string& m) { return m.find(text) != std::string::npos; });
+    };
+    auto frame = [](FrameWriter& f, Msg kind, std::initializer_list<uint64_t> words) {
+        f.begin(kind);
+        for (uint64_t v : words) f.w.u64(v);
+        f.end();
+    };
+
+    // A frame whose length runs past the record.
+    {
+        dv::Writer bad;
+        bad.u32(1000);
+        bad.u8(uint8_t(Msg::Begin));
+        bad.u64(0);
+        send_raw(t.forest, t.x, dv::sync::kStepChannel, std::move(bad.buf()));
+    }
+    // Kinds only the main node sends, and a kind no one sends.
+    {
+        FrameWriter f;
+        frame(f, Msg::Welcome, {1, 2, 3, 4, t.xe.v});
+        frame(f, Msg::TypeDef, {1});
+        frame(f, Msg::Joined, {1});
+        frame(f, Msg::Summary, {1});
+        frame(f, Msg::GroupHashes, {1});
+        frame(f, Msg::BucketData, {1});
+        frame(f, Msg(200), {1});
+        send_raw(t.forest, t.x, dv::sync::kStepChannel, frames_of(f));
+    }
+    // A change outside a step.
+    const Id loose(xd, 50000);
+    {
+        FrameWriter f;
+        f.begin(Msg::Create);
+        f.w.id(loose);
+        f.w.id(t.xe);
+        f.w.u32(0);
+        f.end();
+        send_raw(t.forest, t.x, dv::sync::kStepChannel, frames_of(f));
+    }
+    // A step of changes to another machine's tree and the main node's, and changes that do not read.
+    const Id theirs(yd, 50001), unnumbered(xd, 0), endless(xd, 50002);
+    {
+        FrameWriter f;
+        frame(f, Msg::Begin, {0, 0, 0});
+        f.begin(Msg::Create);
+        f.w.id(theirs);
+        f.w.id(ye);
+        f.w.u32(0);
+        f.end();
+        frame(f, Msg::Destroy, {ye.v});
+        frame(f, Msg::Destroy, {ya.v});
+        frame(f, Msg::Destroy, {kMainMachine.v});
+        frame(f, Msg::Parent, {xa.v, ye.v});
+        f.begin(Msg::Create);
+        f.w.id(unnumbered);
+        f.w.id(t.xe);
+        f.w.u32(0);
+        f.end();
+        f.begin(Msg::Create);
+        f.w.id(endless);
+        f.w.id(t.xe);
+        f.w.u32(0xFFFFFFFFu);
+        f.end();
+        f.begin(Msg::Set);
+        f.w.id(xa);
+        f.w.u32(60000);
+        f.w.bytes(nullptr, 0);
+        f.end();
+        f.begin(Msg::Set);
+        f.w.id(xa);
+        f.w.u32(note_wire);
+        f.w.bytes(nullptr, 0);
+        f.end();
+        const Note other{9};
+        dv::sync::write_set_frame(f, ya, note_wire, &other, sizeof(other), 8);
+        frame(f, Msg::End, {});
+        send_raw(t.forest, t.x, dv::sync::kStepChannel, frames_of(f));
+    }
+    // A payload whose bytes are not the ones its hash names.
+    {
+        const std::vector<std::byte> claimed = bytes(64, 5), sent = bytes(64, 6);
+        const dv::Hash128 h = dv::content_hash(claimed.data(), claimed.size());
+        dv::Writer pw;
+        for (uint64_t v : {h.lo, h.hi, uint64_t(0), uint64_t(0), uint64_t(0)}) pw.u64(v);
+        pw.raw(sent.data(), sent.size());
+        send_raw(t.forest, t.x, dv::sync::kPayloadChannels | 7, std::move(pw.buf()));
+    }
+
+    REQUIRE(t.forest.until([&] { return reported("arrived damaged"); }));
+    t.forest.run(20);
+    CHECK(reported("damaged record"));
+    CHECK(reported("never sends"));
+    CHECK(reported("outside a step"));
+    CHECK(reported("outside its own tree"));
+    CHECK(reported("no number"));
+    CHECK(reported("does not read whole"));
+    CHECK(reported("not on this board"));
+    CHECK(reported("does not unpack"));
+    CHECK_FALSE(w.alive(loose));
+    CHECK_FALSE(w.alive(theirs));
+    CHECK_FALSE(w.alive(endless));
+    CHECK(w.alive(ye));
+    CHECK(note_of(w, ya) == 2);
+    CHECK(w.parent(xa) == t.xe);
+    CHECK(note_of(w, xa) == 1);
+    CHECK(w.alive(kMainMachine));
+
+    // The main node still serves both machines, both ways.
+    const Id yb = make(*y.world, ye, 3);
+    w.set(ya, Note{4});
+    t.xw().set(xa, Note{5});
+    const Id xb = make(w, t.xe, 6);
+    REQUIRE(t.forest.until([&] { return note_of(w, yb) == 3 && note_of(*y.world, ya) == 4 && note_of(w, xa) == 5 && note_of(t.xw(), xb) == 6; }));
 }
 
 TEST_CASE("sync speed: a change reaches the other side within one sender step and the network and one receiver step") {

@@ -42,17 +42,18 @@ PROOFS = (SCHED, OVERTAKE, "quic fit: reset in band", "quic fit: reset stream",
           "quic fit: a loop that times its waits through a timer descriptor carries the same traffic")
 MEMORY = "quic fit: memory stays bounded while a record far larger than it streams through"
 SYNC_SPEED = "sync speed: a change reaches the other side within one sender step and the network and one receiver step"
+BIG_JOIN = "sync join: a machine joins a tree of 100k elements over a link that keeps dropping, with changes made meanwhile on both sides, and ends holding the main node's copy"
 # Each pass shapes both directions alike: netem delays (and reorders), iptables drops, a token bucket sets a rate.
 PASSES = (
     {"tag": "plain", "rtt_ms": 0, "netem": None, "tbf": None, "loss": 0.0, "tests": PROOFS + (MEMORY, REFUSED, FIRST_LOST, SLOW_HOOK, SYNC_SPEED),
      "timed": (SCHED, OVERTAKE, BATCHING, STALLED, SLOW_SOURCE, REFUSED, FIRST_LOST, SLOW_HOOK)},
     {"tag": "rtt20", "rtt_ms": 20, "netem": ["delay", "10ms"], "tbf": None, "loss": 0.0, "tests": PROOFS + (MEMORY, SYNC_SPEED),
      "timed": (SCHED, OVERTAKE, BATCHING, STALLED, SLOW_SOURCE, GROWTH)},
-    {"tag": "lossy", "rtt_ms": 20, "netem": ["delay", "10ms", "slot", "1ms", "3ms"], "tbf": None, "loss": 1.0, "tests": PROOFS + (SYNC_SPEED,),
+    {"tag": "lossy", "rtt_ms": 20, "netem": ["delay", "10ms", "slot", "1ms", "3ms"], "tbf": None, "loss": 1.0, "tests": PROOFS + (SYNC_SPEED, BIG_JOIN),
      "timed": (SCHED, OVERTAKE, BATCHING, STALLED, SLOW_SOURCE, GROWTH)},
     {"tag": "reorder", "rtt_ms": 20, "netem": ["delay", "10ms", "2ms", "distribution", "normal"], "tbf": None, "loss": 0.0, "tests": ("quic fit: datagram",), "timed": ()},
     {"tag": "squeezed", "rtt_ms": 0, "netem": None, "tbf": ["rate", "30mbit", "burst", "70000", "latency", "60ms"], "loss": 0.0,
-     "tests": ("quic fit: a send buffer that fills stalls the sender until the device drains and no packet is lost for it", FLOOD), "timed": (FLOOD,)},
+     "tests": ("quic fit: a send buffer that fills stalls the sender until the device drains and no packet is lost for it", FLOOD, BIG_JOIN), "timed": (FLOOD,)},
     {"tag": "internet", "rtt_ms": 150, "netem": ["delay", "75ms"], "tbf": None, "loss": 0.0, "tests": (SYNC_SPEED,), "timed": ()},
 )
 TIMEOUT_S = 300
