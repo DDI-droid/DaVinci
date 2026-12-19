@@ -38,6 +38,7 @@ void register_framework(World& w) {
     w.component<Version>(Storage::Sparse);
     w.component<ConnectionState>(Storage::Sparse);
     w.component<MachineArrived>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<NextId>(Storage::Sparse);
 }
 
 Id root(World& w) {

@@ -261,7 +261,8 @@ bool TreeSync::own_structure(Id id, uint64_t applied) const {
 
 // What arrived is applied before this step's systems run, as the other side's author.
 void TreeSync::step(World&) {
-    w_.collect(w_.author());
+    own_author_ = w_.author();
+    w_.collect(own_author_);
     if (config_.main) {
         find_peers();
     } else {
@@ -486,6 +487,16 @@ void TreeSync::on_join(Peer& p, Reader& r) {
             for (Handle kid : w_.kids(tree[i])) tree.push_back(kid.id);
         }
     }
+    // A machine back without its world numbers on past every id the main node has had from it, so none is ever made twice.
+    if (s_.alive(p.machine)) {
+        const uint64_t next = s_.next_counter(p.machine.device());
+        const NextId* had = w_.get<NextId>(p.machine);
+        if (!had || had->counter < next) {
+            w_.collect(author_of(p));
+            w_.set(p.machine, NextId{next});
+            w_.collect(own_author_);
+        }
+    }
     const uint64_t now = w_.step_number();
     const uint64_t at = now ? now - 1 : 0;
     const bool catching_up = run == run_ && since <= at && changes_.covers(since) && at - since <= config_.timing.catch_up_steps;
@@ -632,6 +643,7 @@ void TreeSync::on_joined(Peer& p, Reader& r) {
     each_element(s_, [&](Id id) {
         if (in_tree(p, id) && !p.structure.count(id.v)) p.held.set(id, true);
     });
+    if (const NextId* next = s_.alive(p.machine) ? w_.get<NextId>(p.machine) : nullptr) s_.set_next_counter(s_.device, next->counter);
     p.joined = true;
     p.last_send = 0;
     replay_outbox(p.resend_after);

@@ -185,6 +185,8 @@ private:
     net::Links& links_;
     SyncConfig config_;
     uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0, publish_hook_ = 0;
+    // The author this world's own code writes as, taken as each step's sync begins.
+    Author own_author_;
     // Each machine's peer on the main node; the main node alone on a machine.
     std::unordered_map<uint64_t, std::unique_ptr<Peer>> peers_;
     std::unique_ptr<Peer> main_;

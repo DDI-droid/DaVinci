@@ -180,6 +180,11 @@ struct SyncRate {
     float hz = 0;
 };
 
+// On a machine's element, written by the main node as the machine joins: past every id it has had from the machine's device, deleted ones included; the machine numbers on from there.
+struct NextId {
+    uint64_t counter = 0;
+};
+
 constexpr uint16_t kNodeDevice = 0;
 
 // Registers the framework components in a fixed order, so every board numbers them the same way.
@@ -258,3 +263,5 @@ DV_FIELDS(dv::StepRate, hz)
 DV_SPARSE(dv::StepRate)
 DV_FIELDS(dv::SyncRate, hz)
 DV_SPARSE(dv::SyncRate)
+DV_FIELDS(dv::NextId, counter)
+DV_SPARSE(dv::NextId)
