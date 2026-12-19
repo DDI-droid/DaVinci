@@ -175,6 +175,28 @@ TEST_CASE("sync: when both sides change the same component the machine keeps its
     CHECK(note_of(t.xw(), a) == 400);
 }
 
+TEST_CASE("sync: an element moved out from under another that is deleted in the same step keeps its new place on the other side, both ways") {
+    Two t;
+    World& w = t.w();
+    World& xw = t.xw();
+    // Each side moves an element out of a box and deletes the box, in one step.
+    auto move_out_and_delete = [&](World& from, World& to) {
+        const Id box = make(from, t.xe, 1);
+        const Id kept = make(from, box, 2);
+        REQUIRE(t.forest.until([&] { return note_of(to, kept) == 2 && to.parent(kept) == box; }));
+        REQUIRE(from.set_parent(kept, t.xe));
+        REQUIRE(from.destroy(box));
+        REQUIRE(t.forest.until([&] { return !to.alive(box); }));
+        t.forest.run(10);
+        CHECK(to.alive(kept));
+        CHECK(to.parent(kept) == t.xe);
+        CHECK(note_of(to, kept) == 2);
+        CHECK(from.parent(kept) == t.xe);
+    };
+    move_out_and_delete(xw, w);
+    move_out_and_delete(w, xw);
+}
+
 TEST_CASE("sync: after a short drop the stack resumes and sync carries on without joining again; changes made meanwhile arrive") {
     Machine main = main_node("n4-main");
     World& w = *main.world;

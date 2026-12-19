@@ -388,6 +388,10 @@ std::string Sim::check() {
         if (gone(v, seen)) continue;
         World& own = *members_[tree]->m.world;
         if (!w.alive(Id(v)) || !own.alive(Id(v))) return "element " + std::to_string(v) + " was lost";
+        const Id root = members_[tree]->element;
+        if (machines::machine_of(w, Id(v)) != root || machines::machine_of(own, Id(v)) != root)
+            return "element " + std::to_string(v) + " left its tree, on the main node under " + std::to_string(w.parent(Id(v)).v) + " and on " +
+                   members_[tree]->name + " under " + std::to_string(own.parent(Id(v)).v);
         const int32_t value = note_of(w, Id(v));
         if (!values_[v].count(value)) return "element " + std::to_string(v) + " holds " + std::to_string(value) + ", which no side wrote to it";
     }
