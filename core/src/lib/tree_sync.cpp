@@ -1192,7 +1192,8 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f) {
     begin_step(p, f, step);
     const size_t body = f.w.size();
     std::vector<std::pair<size_t, Id>> moved;
-    for (uint64_t v : p.structure) moved.emplace_back(s_.alive(Id(v)) ? depth(w_, Id(v)) : 0, Id(v));
+    // Parents before children, and what leaves the peer's tree last, so an element moved out from under a deleted one has its new place first.
+    for (uint64_t v : p.structure) moved.emplace_back(s_.alive(Id(v)) && in_tree(p, Id(v)) ? depth(w_, Id(v)) : SIZE_MAX, Id(v));
     std::sort(moved.begin(), moved.end());
     p.structure.clear();
     std::unordered_set<uint64_t> sent;
