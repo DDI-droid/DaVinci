@@ -97,6 +97,9 @@ Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stac
             w_.set(machine_, version);
             machines::install(w_);
         }
+    } else {
+        // A world kept from before holds this machine's element already, so what is done before the first step is done in its tree.
+        find_machine(w_);
     }
     w_.system_after({}, "dv.network", [this](World& w) { step(w); });
 }
