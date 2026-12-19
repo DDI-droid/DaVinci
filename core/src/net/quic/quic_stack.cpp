@@ -36,7 +36,8 @@ LinkStatus failure_status(LinkId link, const RecordFailure& failure) {
     return status;
 }
 
-// An address, or else a host name and a port that a resolver turns into addresses at dial time.
+} // namespace
+
 bool parse_endpoint(const std::string& text, sockaddr_storage& address, std::string& host, std::uint16_t& port) {
     if (quic::parse_address(text, address)) return true;
     const std::size_t colon = text.rfind(':');
@@ -52,11 +53,38 @@ bool parse_endpoint(const std::string& text, sockaddr_storage& address, std::str
     return true;
 }
 
+namespace {
+
 std::uint32_t room_ceiling(const QueueLimits& limits) {
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(4 * std::uint64_t(limits.max_send_unit_bytes), std::numeric_limits<std::uint32_t>::max()));
 }
 
+int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool valid_key(const std::string& key) { return key.size() == 64 && std::all_of(key.begin(), key.end(), [](char c) { return hex_digit(c) >= 0; }); }
+
+void tag_of(const std::string& key, std::array<std::uint8_t, kPunchTagBytes>& tag) {
+    if (!valid_key(key)) return;
+    for (std::size_t i = 0; i < tag.size(); ++i) tag[i] = static_cast<std::uint8_t>((hex_digit(key[2 * i]) << 4) | hex_digit(key[2 * i + 1]));
+}
+
+std::string lowercase(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
 } // namespace
+
+#ifndef DV_COMMIT
+#define DV_COMMIT ""
+#endif
+
+const char* build_commit() { return DV_COMMIT[0] != '\0' ? DV_COMMIT : "unknown"; }
 
 QuicStack::QuicStack(QuicConfig config) : impl_(std::make_unique<Impl>(std::move(config))) {}
 QuicStack::~QuicStack() = default;
@@ -78,6 +106,18 @@ std::string QuicStack::warning() const {
     return impl_->warning_text;
 }
 bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> packet) { return impl_->send_probe(peer, packet); }
+IntentResult QuicStack::reach(const std::string& key, std::span<const std::string> endpoints, bool dial) { return impl_->reach(key, endpoints, dial); }
+const std::string& QuicStack::key() const { return impl_->own_key; }
+const QueueLimits& QuicStack::limits() const { return impl_->config.limits; }
+std::vector<std::string> QuicStack::addresses() const { return impl_->addresses(); }
+
+LinkId QuicStack::reach_link(const std::string& key, bool dial) {
+    if (!valid_key(key)) return 0;
+    std::uint64_t value = 0;
+    for (std::size_t i = 0; i < 16; ++i) value = (value << 4) | static_cast<std::uint64_t>(hex_digit(key[i]));
+    const std::uint64_t inbound = std::uint64_t(1) << 63;
+    return dial ? std::max<LinkId>(value & ~inbound, 1) : (value | inbound);
+}
 
 bool QuicStackTesting::break_connection(QuicStack& stack, LinkId link) { return stack.impl_->break_connection(link); }
 bool QuicStackTesting::send_stale_resume(QuicStack& stack, LinkId link) { return stack.impl_->send_stale_resume(link); }
@@ -109,6 +149,9 @@ QuicStack::Impl::Impl(QuicConfig cfg) : config(std::move(cfg)), pools(checked(co
     DV_CHECK(!config.identity.certificate_file.empty() && !config.identity.key_file.empty(), "the QUIC stack needs its certificate and key files");
     default_binding.impl = this;
     room_cap = room_ceiling(config.limits);
+    alpn = "davinci/" + std::to_string(config.network_version);
+    own_key = quic::certificate_key(config.identity.certificate_file);
+    tag_of(own_key, own_tag);
     if (config.limits.max_send_unit_bytes > kDatagramBudget) {
         failure = "max_send_unit_bytes must fit in one packet, at most " + std::to_string(kDatagramBudget) + " bytes";
         return;
@@ -241,6 +284,7 @@ IntentResult QuicStack::Impl::apply(const LinkIntent& intent) {
 }
 
 void QuicStack::Impl::retire(std::unordered_map<LinkId, std::unique_ptr<Link>>::iterator found) {
+    if (found->second->reach && verifier) verifier->untrust(found->second->pin);
     found->second->close_requested = true;
     found->second->up = false;
     retired.push_back(std::move(found->second));
@@ -549,6 +593,74 @@ bool QuicStack::Impl::migrate(LinkId id, const std::string& local_ip) {
     found->second->migrate_request = local_ip;
     wake();
     return true;
+}
+
+IntentResult QuicStack::Impl::reach(const std::string& key_text, std::span<const std::string> endpoints, bool dial) {
+    const std::string key = lowercase(key_text);
+    const LinkId id = QuicStack::reach_link(key, dial);
+    Lock lock(mutex);
+    if (!failure.empty()) return report_error(id, LinkError::Unreachable);
+    std::vector<std::string> usable;
+    std::vector<sockaddr_storage> addresses;
+    for (const std::string& text : endpoints) {
+        sockaddr_storage address{};
+        std::string host;
+        std::uint16_t port = 0;
+        if (!parse_endpoint(text, address, host, port)) continue;
+        usable.push_back(text);
+        if (host.empty()) addresses.push_back(address);
+    }
+    if (!id || (dial && usable.empty())) return report_error(id, LinkError::InvalidIntent);
+    Link* link = nullptr;
+    const auto found = links.find(id);
+    if (found != links.end()) {
+        link = found->second.get();
+    } else {
+        if (links.size() >= config.limits.max_links) return IntentResult::Backpressured;
+        link = make_link(id, !dial);
+        link->dial_at_us = 0;
+    }
+    if (!link->reach) {
+        link->reach = true;
+        link->pin = key;
+        verifier->trust(key);
+        tag_of(key, link->peer_tag);
+    }
+    link->endpoints = std::move(usable);
+    link->punch_to = std::move(addresses);
+    link->punch_at_us = 0;
+    link->punches = 0;
+    wake();
+    return IntentResult::Accepted;
+}
+
+std::vector<std::string> QuicStack::Impl::addresses() const {
+    Lock lock(mutex);
+    std::vector<std::string> out;
+    const auto add = [&](const std::string& text) {
+        if (std::find(out.begin(), out.end(), text) == out.end()) out.push_back(text);
+    };
+    for (int index : listening) {
+        const quic::UdpSocket& socket = *sockets[static_cast<std::size_t>(index)];
+        if (!quic::is_wildcard(socket.local())) {
+            add(quic::format_address(socket.local()));
+            continue;
+        }
+        for (sockaddr_storage address : interfaces) {
+            if (address.ss_family != socket.family()) continue;
+            quic::set_port(address, socket.port());
+            add(quic::format_address(address));
+        }
+    }
+    if (port_mapper)
+        if (const auto mapped = port_mapper->mapped()) add(mapped->address + ":" + std::to_string(mapped->port));
+    return out;
+}
+
+void QuicStack::Impl::refresh_interfaces() {
+    std::vector<sockaddr_storage> found = quic::interface_addresses();
+    Lock lock(mutex);
+    interfaces = std::move(found);
 }
 
 bool QuicStack::Impl::send_probe(const std::string& peer, std::span<const std::byte> packet) {

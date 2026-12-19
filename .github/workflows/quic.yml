@@ -88,6 +88,13 @@ jobs:
         run: |
           set -o pipefail
           python3 bench/quic/run.py --set correctness --binary "$PWD/build/bench/quic_bench" --output bench-out --arch ${{ matrix.arch }} | tee bench-out.txt
+      - name: Two machines behind two NATs connect directly through the holes they punch, with the main node on a public address
+        if: always()
+        shell: bash
+        run: |
+          sudo bash tests/quic/nat.sh up
+          sudo env DV_N3_NAT=1 ./build/tests/quic/dv_quic_tests -tc="network: two machines behind two NATs*" --duration=true
+          sudo bash tests/quic/nat.sh down
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -131,7 +138,7 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1 suppressions=${{ github.workspace }}/tests/quic/tsan.supp
         run: >
-          timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,udp:*,wire:*,datagram guard:*,quic fit: a source*,quic fit: a finished*,quic fit: reset*,quic fit: resume,quic fit: credit*,quic fit: datagram,quic fit: max streams,quic fit: events and another*,quic fit: a slow reader*,quic fit: the newest*,quic fit: a latest-only*,quic fit: latest-only*,quic fit: without*,quic fit: a loop that times*" --duration=true
+          timeout 3000 ./build/tests/quic/dv_quic_tests -tc="quic:*,quic reach:*,network:*,udp:*,wire:*,datagram guard:*,quic fit: a source*,quic fit: a finished*,quic fit: reset*,quic fit: resume,quic fit: credit*,quic fit: datagram,quic fit: max streams,quic fit: events and another*,quic fit: a slow reader*,quic fit: the newest*,quic fit: a latest-only*,quic fit: latest-only*,quic fit: without*,quic fit: a loop that times*" --duration=true
 
   # The same stack on Apple: the macOS build and the iPad's build in the iOS simulator, each on the runner's own loopback.
   apple:

@@ -1,0 +1,349 @@
+#include "davinci/net/network.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <limits>
+
+#include "davinci/lib/machines.hpp"
+#include "davinci/net/buffer.hpp"
+#include "davinci/net/sources.hpp"
+
+namespace dv::net {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr auto kEverySecond = std::chrono::seconds(1);
+constexpr auto kWaitFails = std::chrono::seconds(5); // A side that waits for its peer's connection says it failed after this long without one.
+constexpr char kFirstMessage = 'M';
+
+std::string hex_of(const uint8_t* bytes, size_t size) {
+    static constexpr char kDigits[] = "0123456789abcdef";
+    std::string text(size * 2, '0');
+    for (size_t i = 0; i < size; ++i) {
+        text[2 * i] = kDigits[bytes[i] >> 4];
+        text[2 * i + 1] = kDigits[bytes[i] & 15];
+    }
+    return text;
+}
+
+int digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool bytes_of(const std::string& hex, uint8_t* out, size_t size) {
+    if (hex.size() != size * 2) return false;
+    for (size_t i = 0; i < size; ++i) {
+        const int high = digit(hex[2 * i]);
+        const int low = digit(hex[2 * i + 1]);
+        if (high < 0 || low < 0) return false;
+        out[i] = uint8_t((high << 4) | low);
+    }
+    return true;
+}
+
+std::string lowercase(std::string text) {
+    for (char& c : text)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return text;
+}
+
+template <size_t N> void copy_text(char (&to)[N], const std::string& text) {
+    std::memset(to, 0, N);
+    std::memcpy(to, text.data(), std::min(text.size(), N - 1));
+}
+
+const char* error_words(LinkError error) {
+    switch (error) {
+    case LinkError::KeyProofFailed: return "the peer's key was refused, or it refused this machine's";
+    case LinkError::VersionMismatch: return "the peer runs another version of DaVinci's network";
+    case LinkError::Unreachable: return "no answer from the peer";
+    default: return "the connection failed";
+    }
+}
+
+} // namespace
+
+Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stack_(stack), config_(std::move(config)) {
+    const size_t hash = config_.main_endpoint.find('#');
+    if (hash != std::string::npos) {
+        main_endpoint_ = config_.main_endpoint.substr(0, hash);
+        main_key_ = lowercase(config_.main_endpoint.substr(hash + 1));
+    }
+    uint8_t own_key[32] = {};
+    if (!stack_.error().empty()) {
+        error_ = "the network stack did not start: " + stack_.error();
+    } else if (!bytes_of(stack_.key(), own_key, sizeof(own_key))) {
+        error_ = "the network stack has no key";
+    } else if (config_.main) {
+        const bool fresh = w_.device() == kNodeDevice && w_.create_with_id(kMainMachine);
+        if (w_.device() != kNodeDevice) {
+            error_ = "the main node's world is not device 0";
+        } else if (!fresh && !w_.has<MainNode>(kMainMachine)) {
+            error_ = "the main node's machine element, the first id of device 0, is another element";
+        } else {
+            machine_ = kMainMachine;
+            if (fresh) w_.add<MainNode>(machine_);
+            MachineKey key;
+            std::memcpy(key.sha256, own_key, sizeof(key.sha256));
+            w_.set(machine_, key);
+            Version version;
+            copy_text(version.commit, config_.commit);
+            w_.set(machine_, version);
+            machines::install(w_);
+        }
+    }
+    w_.system("dv.network", [this](World& w) { step(w); });
+}
+
+Network::~Network() { w_.remove_system("dv.network"); }
+
+LinkId Network::link_of(Id end) const {
+    const auto found = ends_.find(end.v);
+    return found == ends_.end() ? 0 : found->second.link;
+}
+
+PeerKeyHook Network::peer_hook(bool main) {
+    return [main](std::span<const std::byte>) { return main; };
+}
+
+void Network::step(World& w) {
+    if (!error_.empty()) return;
+    const Clock::time_point now = Clock::now();
+    poll();
+    if (!config_.main) find_machine(w);
+    receive(w);
+    reconcile(w);
+    if (main_link_)
+        if (const auto found = links_.find(main_link_); found != links_.end() && found->second.status == ConnectionStatus::Up && !found->second.hello_sent)
+            send_first_message(main_link_);
+    write_addresses(w, now);
+    write_states(w, now);
+}
+
+// A machine's element is the one with its own key, which reaches its world from the main node.
+void Network::find_machine(World& w) {
+    if (machine_ && w.alive(machine_)) return;
+    machine_ = {};
+    uint8_t key[32] = {};
+    if (!bytes_of(stack_.key(), key, sizeof(key))) return;
+    const Id found = machines::find(w, std::span<const uint8_t, 32>(key, 32));
+    if (!found) return;
+    machine_ = found;
+    w.store().device = found.device();
+}
+
+void Network::poll() {
+    std::array<LinkStatus, 64> statuses;
+    for (;;) {
+        const size_t count = stack_.poll_status(statuses);
+        for (size_t i = 0; i < count; ++i) {
+            const LinkStatus& status = statuses[i];
+            if (status.kind == LinkStatusKind::Candidate) {
+                links_[status.link].key = key_fingerprint(status.peer_key);
+                continue;
+            }
+            const auto found = links_.find(status.link);
+            if (found == links_.end() && !(config_.main && status.kind == LinkStatusKind::Up)) continue;
+            LinkView& view = links_[status.link];
+            if (status.kind == LinkStatusKind::Up) {
+                view.status = ConnectionStatus::Up;
+                view.reason.clear();
+                view.hello_sent = false;
+                view.message.clear();
+                view.since = Clock::now();
+            } else if (status.kind == LinkStatusKind::Down) {
+                view.status = ConnectionStatus::Down;
+                view.reason = "the connection closed; reconnecting";
+                view.since = Clock::now();
+            } else if (status.kind == LinkStatusKind::Error) {
+                const auto stats = stack_.link_stats(status.link);
+                view.status = ConnectionStatus::Failed;
+                view.reason = stats && !stats->last_failure.empty() ? stats->last_failure : error_words(status.error);
+                view.since = Clock::now();
+            }
+        }
+        if (count < statuses.size()) break;
+    }
+}
+
+// The main node hears each machine's first message and raises it on its own element, for the pairing system.
+void Network::receive(World& w) {
+    std::array<RecordFragment, 32> fragments;
+    for (auto& [link, view] : links_) {
+        if (view.status != ConnectionStatus::Up) continue;
+        for (;;) {
+            const ReceiveResult result = stack_.receive(link, fragments);
+            if (result.code != ReceiveCode::Data) break;
+            for (size_t i = 0; i < result.fragments; ++i) {
+                const RecordFragment& fragment = fragments[i];
+                if (fragment.traffic != TrafficKind::Event) continue;
+                if (fragment.first || fragment.reset) view.message.clear();
+                if (fragment.reset) continue;
+                if (fragment.payload) {
+                    const auto bytes = fragment.payload->bytes();
+                    if (view.message.size() + bytes.size() <= kFirstMessageBytes)
+                        for (std::byte b : bytes) view.message.push_back(uint8_t(b));
+                    else
+                        view.message.assign(kFirstMessageBytes + 1, 0);
+                }
+                if (!fragment.last) continue;
+                if (config_.main && view.message.size() == kFirstMessageBytes && view.message[0] == uint8_t(kFirstMessage)) {
+                    MachineArrived arrival;
+                    if (bytes_of(view.key, arrival.key, sizeof(arrival.key))) {
+                        arrival.kind = MachineKind(view.message[1]);
+                        std::memcpy(arrival.commit, view.message.data() + 2, sizeof(arrival.commit));
+                        w.emit(kMainMachine, arrival);
+                    }
+                }
+                view.message.clear();
+            }
+            if (result.fragments < fragments.size()) break;
+        }
+    }
+}
+
+// Every end in this machine's tree is reached, a changed one again, and a deleted end's link closes; with no end to the main node, the config's address is dialed.
+void Network::reconcile(World& w) {
+    std::unordered_map<uint64_t, EndLink> wanted;
+    LinkId to_main = 0;
+    if (machine_ && w.alive(machine_)) {
+        for (Handle kid : w.kids(machine_)) {
+            const Connection* c = w.get<Connection>(kid);
+            if (!c) continue;
+            EndLink end;
+            end.key = hex_of(c->key, sizeof(c->key));
+            end.dial = c->dials != 0;
+            end.endpoints = machines::endpoints(*c);
+            if (c->peer == kMainMachine && !main_endpoint_.empty() && std::find(end.endpoints.begin(), end.endpoints.end(), main_endpoint_) == end.endpoints.end())
+                end.endpoints.push_back(main_endpoint_);
+            end.link = QuicStack::reach_link(end.key, end.dial);
+            if (!end.link) continue;
+            if (c->peer == kMainMachine) to_main = end.link;
+            wanted[kid.id.v] = std::move(end);
+        }
+    }
+    EndLink dial;
+    if (!config_.main && !to_main && !main_key_.empty() && !main_endpoint_.empty()) {
+        dial.key = main_key_;
+        dial.dial = true;
+        dial.endpoints = {main_endpoint_};
+        dial.link = QuicStack::reach_link(main_key_, true);
+        to_main = dial.link;
+    }
+    for (auto& [id, end] : wanted) {
+        const auto old = ends_.find(id);
+        if (old != ends_.end() && old->second.reached && old->second.link == end.link && old->second.endpoints == end.endpoints) {
+            end.reached = true;
+            continue;
+        }
+        end.reached = reach(end);
+    }
+    if (dial.link) dial.reached = config_dial_.reached && config_dial_.link == dial.link && config_dial_.endpoints == dial.endpoints ? true : reach(dial);
+    const auto used = [&](LinkId link) {
+        if (dial.link == link) return true;
+        return std::any_of(wanted.begin(), wanted.end(), [&](const auto& entry) { return entry.second.link == link; });
+    };
+    for (const auto& [id, end] : ends_)
+        if (!wanted.count(id) && !used(end.link)) forget(end.link);
+    if (config_dial_.link && !used(config_dial_.link)) forget(config_dial_.link);
+    ends_ = std::move(wanted);
+    config_dial_ = std::move(dial);
+    main_link_ = config_.main ? 0 : to_main;
+}
+
+// False leaves the end to be reached again next step.
+bool Network::reach(const EndLink& end) {
+    LinkView& view = links_[end.link];
+    if (view.key.empty()) view.key = end.key;
+    if (end.dial && end.endpoints.empty()) {
+        view.status = ConnectionStatus::Failed;
+        view.reason = "no address of the peer is known yet";
+        return false;
+    }
+    const IntentResult result = stack_.reach(end.key, end.endpoints, end.dial);
+    if (result == IntentResult::Accepted) {
+        if (view.status == ConnectionStatus::Failed && view.reason == "no address of the peer is known yet") view.reason.clear();
+        return true;
+    }
+    view.status = ConnectionStatus::Failed;
+    view.reason = result == IntentResult::Backpressured ? "the network holds as many connections as it can" : "the network refused to reach this peer";
+    return result != IntentResult::Backpressured;
+}
+
+void Network::send_first_message(LinkId link) {
+    auto bytes = std::make_shared<std::array<std::byte, kFirstMessageBytes>>();
+    bytes->fill(std::byte{0});
+    (*bytes)[0] = std::byte(kFirstMessage);
+    (*bytes)[1] = std::byte(uint8_t(config_.kind));
+    std::memcpy(bytes->data() + 2, config_.commit.data(), std::min<size_t>(config_.commit.size(), kFirstMessageBytes - 2));
+    const std::span<const std::byte> view(bytes->data(), bytes->size());
+    Record record;
+    record.traffic = TrafficKind::Event;
+    record.delivery = DeliveryRule::Ordered;
+    record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(std::move(bytes), view));
+    const SendResult sent = stack_.send(link, std::span<const Record>(&record, 1));
+    if (sent.code == SendCode::Accepted) links_[link].hello_sent = true;
+}
+
+void Network::forget(LinkId link) {
+    LinkIntent intent;
+    intent.kind = LinkIntentKind::Abandon;
+    intent.link = link;
+    stack_.apply(intent);
+    links_.erase(link);
+}
+
+// The machine's own addresses, about once a second, written when they change.
+void Network::write_addresses(World& w, Clock::time_point now) {
+    if (!machine_ || !w.alive(machine_) || now - addresses_at_ < kEverySecond) return;
+    addresses_at_ = now;
+    Addresses addresses;
+    for (const std::string& text : stack_.addresses()) {
+        if (addresses.count >= kMaxAddresses) break;
+        if (const auto address = machines::parse(text)) addresses.list[addresses.count++] = *address;
+    }
+    const Addresses* had = w.get<Addresses>(machine_);
+    if (!had || std::memcmp(had, &addresses, sizeof(addresses)) != 0) w.set(machine_, addresses);
+}
+
+// Each end's state when it changes; its round trip and path while up, at most once a second.
+void Network::write_states(World& w, Clock::time_point now) {
+    const bool paths = now - paths_at_ >= kEverySecond;
+    if (paths) paths_at_ = now;
+    for (const auto& [id, end] : ends_) {
+        const Id element(id);
+        if (!w.alive(element)) continue;
+        ConnectionState state;
+        if (const auto found = links_.find(end.link); found != links_.end()) {
+            const LinkView& view = found->second;
+            state.status = view.status;
+            std::string reason = view.reason;
+            if (!end.dial && view.status != ConnectionStatus::Up && view.status != ConnectionStatus::Failed && now - view.since >= kWaitFails) {
+                state.status = ConnectionStatus::Failed;
+                reason = view.status == ConnectionStatus::Down ? "the peer has not connected again; waiting for it" : "the peer has not connected; waiting for it";
+            }
+            copy_text(state.reason, reason);
+        }
+        const ConnectionState* had = w.get<ConnectionState>(element);
+        if (had && state.status == ConnectionStatus::Up) {
+            state.rtt_us = had->rtt_us;
+            state.local = had->local;
+            state.peer = had->peer;
+        }
+        if (state.status == ConnectionStatus::Up && (paths || !had || had->status != ConnectionStatus::Up))
+            if (const auto stats = stack_.link_stats(end.link)) {
+                state.rtt_us = uint32_t(std::min<uint64_t>(stats->rtt_us, std::numeric_limits<uint32_t>::max()));
+                state.local = machines::parse(stats->local_path).value_or(NetAddress{});
+                state.peer = machines::parse(stats->peer_path).value_or(NetAddress{});
+            }
+        if (!had || std::memcmp(had, &state, sizeof(state)) != 0) w.set(element, state);
+    }
+}
+
+} // namespace dv::net
