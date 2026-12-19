@@ -1550,6 +1550,8 @@ void TreeSync::restore() {
             if (!r.failed()) {
                 session_ = session;
                 outbox_ = std::move(entries);
+                // Restored steps count as sent until the main node says what it applied, so none it applied is merged into a new step and sent again.
+                if (!outbox_.empty()) main_->sent_through = outbox_.back().first;
                 if (next > w_.step_number()) seq_offset_ = next - w_.step_number();
                 for (const auto& [step, body] : outbox_)
                     each_batch_frame(body, [&, at = step](size_t, size_t, Msg kind, Reader& fr) {
