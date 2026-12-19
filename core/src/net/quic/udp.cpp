@@ -1,6 +1,8 @@
 #include "davinci/net/quic/udp.hpp"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <unistd.h>
 
@@ -94,6 +96,26 @@ bool source_for(const sockaddr_storage& peer, sockaddr_storage& source) {
     }
     ::close(fd);
     return found;
+}
+
+std::vector<sockaddr_storage> interface_addresses() {
+    std::vector<sockaddr_storage> out;
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) != 0) return out;
+    for (const ifaddrs* entry = list; entry != nullptr; entry = entry->ifa_next) {
+        if (entry->ifa_addr == nullptr || (entry->ifa_flags & IFF_UP) == 0 || (entry->ifa_flags & IFF_LOOPBACK) != 0) continue;
+        const int family = entry->ifa_addr->sa_family;
+        if (family != AF_INET && family != AF_INET6) continue;
+        if (family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&reinterpret_cast<const sockaddr_in6*>(entry->ifa_addr)->sin6_addr)) continue;
+        sockaddr_storage address{};
+        std::memcpy(&address, entry->ifa_addr, family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6));
+        set_port(address, 0);
+        bool seen = false;
+        for (const sockaddr_storage& other : out) seen = seen || same_address(other, address);
+        if (!seen) out.push_back(address);
+    }
+    ::freeifaddrs(list);
+    return out;
 }
 
 UdpSocket::~UdpSocket() {

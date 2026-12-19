@@ -195,11 +195,16 @@ TEST_CASE("hold: a viewer that reconnects while an element waits ends with the n
 TEST_CASE("restart: a device connected when the node stopped is away once it starts again") {
     auto node = test_world(0, size_t(1) << 30);
     register_framework(*node);
+    node->component<Paired>(Storage::Sparse, kTypeNoSync | kTypeNoCopy);
     Id conn = node->create();
-    node->set(conn, Connection{5, 1, 0, 0, 3});
+    Paired was;
+    was.device = 5;
+    was.connected = 1;
+    was.last_seen_step = 3;
+    node->set(conn, was);
     for (int i = 0; i < 10; ++i) node->step();
     Server server(*node, 1, Timing{60, 2, 2});
-    const Connection* c = node->get<Connection>(conn);
+    const Paired* c = node->get<Paired>(conn);
     CHECK(c->connected == 0);
     CHECK(c->last_seen_step == node->step_number());
 }

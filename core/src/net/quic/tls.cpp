@@ -1,6 +1,7 @@
 #include "tls.hpp"
 
 #include <openssl/crypto.h>
+#include <openssl/pem.h>
 #include <openssl/sha.h>
 #include <openssl/x509.h>
 #include <picotls.h>
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -47,6 +49,7 @@ struct PeerVerifier::State {
     std::condition_variable answered;
     std::deque<std::pair<std::string, std::vector<std::byte>>> waiting;
     std::unordered_map<std::string, Decision> decisions;
+    std::unordered_map<std::string, int> trusted;
     bool stopping = false;
     std::thread worker;
 
@@ -103,7 +106,13 @@ int judge(ptls_openssl_override_verify_certificate_t* self, ptls_t* tls, int ret
         state.rejected.insert(connection);
         return PTLS_ALERT_BAD_CERTIFICATE;
     }
-    const int verdict = decide(state, dv::net::key_fingerprint(std::span<const std::byte>(key)), key);
+    const std::string fingerprint = dv::net::key_fingerprint(std::span<const std::byte>(key));
+    bool trusted = false;
+    {
+        std::lock_guard<std::mutex> guard(state.lock);
+        trusted = state.trusted.count(fingerprint) != 0;
+    }
+    const int verdict = trusted ? 0 : decide(state, fingerprint, key);
     if (verdict == PTLS_ALERT_BAD_CERTIFICATE) state.rejected.insert(connection);
     if (verdict != 0) return verdict;
     state.keys[connection] = std::move(key);
@@ -162,6 +171,17 @@ ptls_verify_certificate_t* PeerVerifier::verifier() { return &state_->base.super
 
 void PeerVerifier::expect(picoquic_cnx_t* connection, const std::string& fingerprint) { state_->expected[connection] = fingerprint; }
 
+void PeerVerifier::trust(const std::string& fingerprint) {
+    std::lock_guard<std::mutex> guard(state_->lock);
+    ++state_->trusted[fingerprint];
+}
+
+void PeerVerifier::untrust(const std::string& fingerprint) {
+    std::lock_guard<std::mutex> guard(state_->lock);
+    const auto found = state_->trusted.find(fingerprint);
+    if (found != state_->trusted.end() && --found->second <= 0) state_->trusted.erase(found);
+}
+
 bool PeerVerifier::take_key(picoquic_cnx_t* connection, std::vector<std::byte>& key) {
     const auto found = state_->keys.find(connection);
     if (found == state_->keys.end()) return false;
@@ -182,6 +202,22 @@ void PeerVerifier::forget(picoquic_cnx_t* connection) {
     state_->keys.erase(connection);
     state_->rejected.erase(connection);
     state_->expected.erase(connection);
+}
+
+std::string certificate_key(const std::string& certificate_file) {
+    FILE* file = std::fopen(certificate_file.c_str(), "r");
+    if (file == nullptr) return {};
+    X509* certificate = PEM_read_X509(file, nullptr, nullptr, nullptr);
+    std::fclose(file);
+    if (certificate == nullptr) return {};
+    unsigned char* der = nullptr;
+    const int length = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(certificate), &der);
+    std::string fingerprint;
+    if (length > 0 && der != nullptr)
+        fingerprint = dv::net::key_fingerprint(std::span<const std::byte>(reinterpret_cast<const std::byte*>(der), static_cast<std::size_t>(length)));
+    OPENSSL_free(der);
+    X509_free(certificate);
+    return fingerprint;
 }
 
 } // namespace dv::net::quic

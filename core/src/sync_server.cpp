@@ -294,8 +294,8 @@ size_t Server::connected() const {
 Id Server::viewer_of(uint16_t device) const {
     World& world = const_cast<World&>(w_);
     Id device_element;
-    world.query<const Connection>().each([&](Id id, const Connection& c) {
-        if (c.device == device) device_element = id;
+    world.query<const Paired>().each([&](Id id, const Paired& pr) {
+        if (pr.device == device) device_element = id;
     });
     if (!device_element) return {};
     for (Id child : world.kids(device_element)) {
@@ -307,9 +307,8 @@ Id Server::viewer_of(uint16_t device) const {
 Id Server::paired_element(uint16_t device) const {
     Id found;
     World& world = const_cast<World&>(w_);
-    world.query<const Paired>().each([&](Id id, const Paired&) {
-        const Connection* connection = world.get<Connection>(id);
-        if (connection && connection->device == device) found = id;
+    world.query<const Paired>().each([&](Id id, const Paired& pr) {
+        if (pr.device == device) found = id;
     });
     return found;
 }
@@ -660,9 +659,9 @@ void Server::handle(Peer& p, Msg kind, Reader& r) {
 Id Server::find_paired(uint64_t key) {
     Id device_element;
     w_.query<const IPad>().each([&](Id id, const IPad& ipad) {
-        const Connection* connection = w_.get<Connection>(id);
-        if (!connection) return;
-        if (connection->device >= s_.next_device) s_.next_device = uint32_t(connection->device) + 1;
+        const Paired* pr = w_.get<Paired>(id);
+        if (!pr) return;
+        if (pr->device >= s_.next_device) s_.next_device = uint32_t(pr->device) + 1;
         if (ipad.id == key) device_element = id;
     });
     return device_element;
@@ -673,9 +672,11 @@ Id Server::pair(uint64_t key) {
     uint16_t device = uint16_t(s_.next_device++);
     w_.set_author(as(kNodeDevice));
     Id device_element = s_.create();
-    w_.set(device_element, Connection{device, 0, 0, 0, w_.step_number()});
+    Paired pairing;
+    pairing.device = device;
+    pairing.last_seen_step = w_.step_number();
     w_.set(device_element, IPad{key});
-    w_.set(device_element, Paired{});
+    w_.set(device_element, pairing);
 
     Id screen = s_.create(device_element);
     w_.add<OutputPort>(screen);
@@ -738,9 +739,9 @@ void Server::on_hello(Peer& p, Reader& r) {
     Id device_element = find_paired(h.key);
     bool fresh_pairing = !device_element;
     if (fresh_pairing) device_element = pair(h.key);
-    const Connection* connection = w_.get<Connection>(device_element);
-    if (!connection || !w_.get<Paired>(device_element)) return close_link(p);
-    Device& d = device(connection->device);
+    const Paired* pairing = w_.get<Paired>(device_element);
+    if (!pairing) return close_link(p);
+    Device& d = device(pairing->device);
     p.key = h.key;
     if (fresh_pairing) d.paired_after = w_.step_number() + 1;
     p.hello.clear();
@@ -770,21 +771,20 @@ void Server::wait_for_pairing(Peer& p, Reader frame) {
 // A new session epoch, with numbering past what either side applied.
 bool Server::start_session(Peer& p, Id device_element, const Hello& h) {
     const Paired* saved = w_.get<Paired>(device_element);
-    const Connection* connection = w_.get<Connection>(device_element);
-    if (!saved || !connection) return false;
-    Id viewer = viewer_of(connection->device);
-    if (!viewer) return false;
+    if (!saved) return false;
     Paired pr = *saved;
-    Device& d = device(connection->device);
+    Id viewer = viewer_of(pr.device);
+    if (!viewer) return false;
+    Device& d = device(pr.device);
     pr.epoch += 1;
     d.out.resume(std::max(pr.msgs_out, h.node_applied));
     pr.msgs_out = d.out.last();
     if (h.node_saved < pr.msgs_acked) {
         pr.msgs_acked = h.node_saved;
-        redeliver(connection->device);
+        redeliver(pr.device);
     }
     w_.set(device_element, pr);
-    p.device = connection->device;
+    p.device = pr.device;
     p.viewer = viewer;
     p.device_element = device_element;
     p.epoch = pr.epoch;
@@ -796,7 +796,12 @@ bool Server::start_session(Peer& p, Id device_element, const Hello& h) {
 // The device's connection and capabilities are set, then code's on_join runs.
 void Server::open_connection(Peer& p, uint32_t caps) {
     w_.set_author(as(kNodeDevice));
-    w_.set(p.device_element, Connection{p.device, 1, 0, 0, w_.step_number()});
+    if (const Paired* saved = w_.get<Paired>(p.device_element)) {
+        Paired pr = *saved;
+        pr.connected = 1;
+        pr.last_seen_step = w_.step_number();
+        w_.set(p.device_element, pr);
+    }
     w_.set(p.device_element, GpuFeatures{caps});
     w_.collect(as(kNodeDevice));
 
@@ -1924,17 +1929,17 @@ void Server::refuse(Peer& p, Refusal why) {
 
 // Marks the device on this peer away.
 void Server::mark_away(Id device_element) {
-    Connection c = *w_.get<Connection>(device_element);
-    c.connected = 0;
-    c.last_seen_step = w_.step_number();
-    w_.set(device_element, c);
+    Paired pr = *w_.get<Paired>(device_element);
+    pr.connected = 0;
+    pr.last_seen_step = w_.step_number();
+    w_.set(device_element, pr);
 }
 
 // Devices connected when the node last stopped are away until they join again.
 void Server::end_saved_connections() {
     std::vector<Id> was;
-    w_.query<const Connection>().each([&](Id id, const Connection& c) {
-        if (c.connected) was.push_back(id);
+    w_.query<const Paired>().each([&](Id id, const Paired& pr) {
+        if (pr.connected) was.push_back(id);
     });
     for (Id id : was) mark_away(id);
     if (!was.empty()) w_.collect(as(kNodeDevice));

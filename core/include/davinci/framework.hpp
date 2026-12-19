@@ -45,17 +45,77 @@ struct RenderOn {
     uint8_t pad[3] = {};
 };
 
-// Whether a device is connected. Owned by the node.
-struct Connection {
-    uint16_t device = 0;
-    uint8_t connected = 0;
-    uint8_t pad = 0;
-    uint32_t pad2 = 0;
-    uint64_t last_seen_step = 0;
+// An address a machine can be reached at: IPv6, or IPv4 as ::ffff:a.b.c.d, and a port.
+struct NetAddress {
+    uint8_t ip[16] = {};
+    uint16_t port = 0;
+    uint8_t pad[2] = {};
 };
 
-// Marks an iPad device and keeps its node-private lasting id.
+constexpr size_t kMaxAddresses = 8;
+
+// A machine's addresses: its interfaces' with its port, then the one its router's port mapping reports. Written only by the machine.
+struct Addresses {
+    NetAddress list[kMaxAddresses];
+    uint8_t count = 0;
+    uint8_t pad[3] = {};
+};
+
+// The SHA-256 of a machine's public key, which every connection to it proves. Written by the main node's pairing system.
+struct MachineKey {
+    uint8_t sha256[32] = {};
+};
+
+// The DaVinci commit a machine runs, in hex. Written by the main node's pairing system from the machine's first message.
+struct Version {
+    char commit[40] = {};
+};
+
+// Marks a machine element that is an iPad and keeps today's TCP pairing key, zero for a machine paired over the network.
 struct IPad { uint64_t id = 0; };
+
+// Marks a machine element that is a node.
+struct Node {};
+
+// Marks the main node's machine element, always the first id of device 0.
+struct MainNode {};
+
+// What a machine says it is in its first message.
+enum class MachineKind : uint8_t { None = 0, IPad = 1, Node = 2 };
+
+// One end of a connection, in its machine's tree: everything that machine needs to reach the peer. Written by the main node.
+struct Connection {
+    Id peer;
+    uint8_t key[32] = {};
+    NetAddress addresses[kMaxAddresses];
+    uint8_t address_count = 0;
+    uint8_t dials = 0; // This end's machine dials; the peer's end waits for it.
+    uint8_t pad[6] = {};
+};
+
+// Failed: the last attempt failed for the reason given, and the network keeps trying while the end exists.
+enum class ConnectionStatus : uint8_t { Connecting = 0, Up = 1, Down = 2, Failed = 3 };
+
+// How this machine's end of a connection is doing, with the path in use. Written only by that machine's network system.
+struct ConnectionState {
+    ConnectionStatus status = ConnectionStatus::Connecting;
+    uint8_t pad[3] = {};
+    uint32_t rtt_us = 0;
+    NetAddress local;
+    NetAddress peer;
+    char reason[112] = {};
+};
+
+// Raised on the main node's machine element when a machine's connection to it says what the machine is.
+struct MachineArrived {
+    uint8_t key[32] = {};
+    MachineKind kind = MachineKind::None;
+    char commit[40] = {};
+    uint8_t pad[7] = {};
+};
+
+// The main node's machine element: the first id of device 0.
+inline constexpr Id kMainMachine(uint16_t(0), 1);
 
 // Marks an input source part.
 struct InputSource {};
@@ -185,10 +245,25 @@ DV_FIELDS(dv::Authority, device, pad, number)
 DV_SPARSE(dv::Authority)
 DV_FIELDS(dv::RenderOn, method, pad)
 DV_SPARSE(dv::RenderOn)
-DV_FIELDS(dv::Connection, device, connected, pad, pad2, last_seen_step)
-DV_SPARSE(dv::Connection)
+DV_FIELDS(dv::NetAddress, ip, port, pad)
+DV_FIELDS(dv::Addresses, list, count, pad)
+DV_SPARSE(dv::Addresses)
+DV_FIELDS(dv::MachineKey, sha256)
+DV_SPARSE(dv::MachineKey)
+DV_FIELDS(dv::Version, commit)
+DV_SPARSE(dv::Version)
 DV_FIELDS(dv::IPad, id)
 DV_SPARSE(dv::IPad)
+DV_TAG(dv::Node)
+DV_SPARSE(dv::Node)
+DV_TAG(dv::MainNode)
+DV_SPARSE(dv::MainNode)
+DV_FIELDS(dv::Connection, peer, key, addresses, address_count, dials, pad)
+DV_SPARSE(dv::Connection)
+DV_FIELDS(dv::ConnectionState, status, pad, rtt_us, local, peer, reason)
+DV_SPARSE(dv::ConnectionState)
+DV_FIELDS(dv::MachineArrived, key, kind, commit, pad)
+DV_LOCAL(dv::MachineArrived)
 DV_TAG(dv::InputSource)
 DV_SPARSE(dv::InputSource)
 DV_FIELDS(dv::InputCategory, category)

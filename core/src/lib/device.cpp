@@ -40,7 +40,6 @@ Registration register_device(World& w, std::span<const Part> parts) {
         w.destroy(device);
         return Registration{};
     };
-    if (!w.set(device, Connection{kNodeDevice, 1, 0, 0, w.step_number()})) return rollback();
 
     for (size_t i = 0; i < parts.size(); ++i) {
         const Part& spec = parts[i];

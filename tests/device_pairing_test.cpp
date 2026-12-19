@@ -87,10 +87,9 @@ TEST_CASE("pairing: iPad-owned view and screen update render and routing on rota
     uint16_t number = rig.client->device();
     Id device = find_ipad_device(*rig.node, 3000);
     REQUIRE(device);
-    const Connection* connection = rig.node->get<Connection>(device);
+    const sync::Paired* connection = rig.node->get<sync::Paired>(device);
     REQUIRE(connection);
     CHECK((connection->device == number && connection->connected));
-    REQUIRE(rig.node->get<sync::Paired>(device));
 
     Id viewer = rig.server->viewer_of(number);
     REQUIRE(viewer);
@@ -136,9 +135,6 @@ TEST_CASE("pairing: iPad-owned view and screen update render and routing on rota
     CHECK((finger_count == 1 && pencil_count == 1));
     CHECK(rig.ipad->alive(device));
     CHECK(rig.ipad->alive(screen));
-    const Connection* ipad_connection = rig.ipad->get<Connection>(device);
-    REQUIRE(ipad_connection);
-    CHECK(ipad_connection->connected);
     const ScreenView* ipad_link = rig.ipad->get<ScreenView>(screen);
     REQUIRE(ipad_link);
     CHECK(ipad_link->view == viewer);
@@ -233,13 +229,13 @@ TEST_CASE("pairing: iPad-owned view and screen update render and routing on rota
     CHECK(monitor_render.screen.y == 1080);
     CHECK(monitor_render.scale == 1.5f);
 
-    const Connection* before_disconnect = rig.node->get<Connection>(device);
+    const sync::Paired* before_disconnect = rig.node->get<sync::Paired>(device);
     REQUIRE(before_disconnect);
     uint64_t last_seen = before_disconnect->last_seen_step;
     rig.client->capabilities = 0x25;
     rig.client->disconnect();
     rig.run(2);
-    connection = rig.node->get<Connection>(device);
+    connection = rig.node->get<sync::Paired>(device);
     REQUIRE(connection);
     CHECK(connection->connected == 0);
     CHECK(connection->last_seen_step >= last_seen);
@@ -250,7 +246,7 @@ TEST_CASE("pairing: iPad-owned view and screen update render and routing on rota
     CHECK(rig.client->device() == number);
     CHECK(rig.server->viewer_of(number) == viewer);
     CHECK(find_ipad_device(*rig.node, 3000) == device);
-    connection = rig.node->get<Connection>(device);
+    connection = rig.node->get<sync::Paired>(device);
     REQUIRE(connection);
     CHECK(connection->connected == 1);
     CHECK(rig.node->kids(device).size() == 4);
@@ -298,9 +294,7 @@ TEST_CASE("device registration: agent code creates monitor and controller parts"
     REQUIRE(monitor.device);
     REQUIRE(monitor.parts.size() == 1);
     CHECK(!w->has<IPad>(monitor.device));
-    const Connection* monitor_connection = w->get<Connection>(monitor.device);
-    REQUIRE(monitor_connection);
-    CHECK((monitor_connection->device == kNodeDevice && monitor_connection->connected));
+    CHECK(!w->has<Connection>(monitor.device));
     Id monitor_screen = monitor.parts.front();
     CHECK(w->parent(monitor_screen) == monitor.device);
     CHECK(w->has<OutputPort>(monitor_screen));

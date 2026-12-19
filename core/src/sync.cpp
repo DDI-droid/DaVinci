@@ -37,6 +37,13 @@ void register_framework(World& w) {
     w.component<GpuFeatures>(Storage::Sparse);
     w.component<InputCategory>(Storage::Sparse);
     w.component<InputBinding>(Storage::Sparse);
+    w.component<Node>(Storage::Sparse);
+    w.component<MainNode>(Storage::Sparse);
+    w.component<MachineKey>(Storage::Sparse);
+    w.component<Addresses>(Storage::Sparse);
+    w.component<Version>(Storage::Sparse);
+    w.component<ConnectionState>(Storage::Sparse);
+    w.component<MachineArrived>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
 }
 
 Id root(World& w) {

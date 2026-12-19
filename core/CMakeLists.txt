@@ -58,6 +58,7 @@ add_library(dv_core STATIC
   src/lib/ink_interact.cpp
   src/lib/input_device.cpp
   src/lib/interact.cpp
+  src/lib/machines.cpp
   src/lib/media.cpp
   src/lib/order.cpp
   src/lib/picking.cpp
@@ -156,11 +157,15 @@ if(DV_BUILD_QUIC)
     src/net/quic/transmit.cpp
     src/net/quic/udp.cpp
     src/net/quic/wire.cpp
+    src/net/network.cpp
     ${DV_QUIC_PLATFORM}
   )
   target_include_directories(dv_quic PUBLIC include)
   target_include_directories(dv_quic SYSTEM PRIVATE ${DV_PICOTLS_DIR}/include ${DV_PICOQUIC_DIR}/picoquic ${DV_MINIUPNPC_DIR}/include ${DV_PCPNATPMP_DIR}/lib/include)
   target_link_libraries(dv_quic PUBLIC dv_core picoquic-core OpenSSL::SSL OpenSSL::Crypto PRIVATE libminiupnpc-static pcpnatpmp dv_warnings)
+  # The commit a machine names in its first message to the main node, and to a peer it turns away for its network version.
+  execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} OUTPUT_VARIABLE DV_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  set_property(SOURCE src/net/quic/quic_stack.cpp APPEND PROPERTY COMPILE_DEFINITIONS "DV_COMMIT=\"${DV_COMMIT}\"")
   if(APPLE)
     target_link_libraries(dv_quic PUBLIC "-framework Network")
   endif()

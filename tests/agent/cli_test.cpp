@@ -30,14 +30,14 @@ struct Run {
 };
 
 // Runs the Clang CLI alongside board steps, as the node does.
-struct Node {
+struct CliNode {
     ScratchDir dir;
     std::unique_ptr<SharedWorld> shared;
     std::unique_ptr<World> board;
     std::unique_ptr<Host> host;
     std::unique_ptr<CliServer> cli;
 
-    explicit Node(uid_t allowed = geteuid(), CliLimits limits = {}) {
+    explicit CliNode(uid_t allowed = geteuid(), CliLimits limits = {}) {
         shared = SharedWorld::create(0, test_place(), nullptr);
         REQUIRE(shared);
         board = board_world(*shared);
@@ -143,7 +143,7 @@ int exit_code(const Run& r) { return WIFEXITED(r.status) ? WEXITSTATUS(r.status)
 } // namespace
 
 TEST_CASE("Clang CLI: C++ goes into the board's session, and Clang's messages come back") {
-    Node n;
+    CliNode n;
     Run good = n.clang("", "extern \"C\" int dv_from_cli() { return 1; }\n");
     CHECK_MESSAGE(exit_code(good) == 0, good.output);
     Run bad = n.clang("--agent 2", "int broken = no_such_name;\n");
@@ -153,7 +153,7 @@ TEST_CASE("Clang CLI: C++ goes into the board's session, and Clang's messages co
 }
 
 TEST_CASE("Clang CLI: --retire starts a fresh session with the same snippets and returns once it has taken over") {
-    Node n;
+    CliNode n;
     REQUIRE(exit_code(n.clang("", "extern \"C\" int dv_kept() { return 1; }\n")) == 0);
     Run r = n.clang("--retire");
     CHECK_MESSAGE(exit_code(r) == 0, r.output);
@@ -163,7 +163,7 @@ TEST_CASE("Clang CLI: --retire starts a fresh session with the same snippets and
 }
 
 TEST_CASE("Clang CLI: --status reports what happened to the board process since its last look") {
-    Node n;
+    CliNode n;
     REQUIRE(exit_code(n.clang("", "extern \"C\" int dv_seen() { return 1; }\n")) == 0);
     kill(n.host->pid(), SIGKILL);
     auto until = std::chrono::steady_clock::now() + kPatience;
@@ -195,7 +195,7 @@ TEST_CASE("Clang CLI: no board session at the socket is an error, not a hang") {
 
 TEST_CASE("Clang CLI: the socket sits in a directory only the node's user may enter, whatever the umask") {
     mode_t was = umask(0);
-    Node n;
+    CliNode n;
     umask(was);
     struct stat dir_st, sock_st;
     REQUIRE(stat(cli_dir(n.dir.path).c_str(), &dir_st) == 0);
@@ -220,7 +220,7 @@ TEST_CASE("Clang CLI: an existing directory for the socket is made private again
 }
 
 TEST_CASE("Clang CLI: a process of another user is refused before it can send C++") {
-    Node n(geteuid() + 1);
+    CliNode n(geteuid() + 1);
     Run r = n.clang("", "extern \"C\" int dv_from_stranger() { return 1; }\n");
     CHECK(exit_code(r) == 2);
     CHECK(r.output.find("closed the connection") != std::string::npos);
@@ -230,7 +230,7 @@ TEST_CASE("Clang CLI: a process of another user is refused before it can send C+
 TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that left counts until its compile is done") {
     CliLimits limits;
     limits.clients = 1;
-    Node n(geteuid(), limits);
+    CliNode n(geteuid(), limits);
     int first = n.connect();
     n.step();
     int second = n.connect();
@@ -269,7 +269,7 @@ TEST_CASE("Clang CLI: clients past the limit are closed as they arrive; one that
 TEST_CASE("Clang CLI: a request bigger than the limit closes its client before the node reads it") {
     CliLimits limits;
     limits.frame = 4096;
-    Node n(geteuid(), limits);
+    CliNode n(geteuid(), limits);
     int fd = n.connect();
     send_raw(fd, uint32_t(Msg::Compile), uint64_t(1) << 30);
     REQUIRE(n.step_until([&] { return closed_by_node(fd); }));
@@ -280,7 +280,7 @@ TEST_CASE("Clang CLI: a request bigger than the limit closes its client before t
 TEST_CASE("Clang CLI: a client that never reads its answers is dropped once they pile up past the limit") {
     CliLimits limits;
     limits.pending = size_t(1) << 20;
-    Node n(geteuid(), limits);
+    CliNode n(geteuid(), limits);
     n.host->set_session(SessionState{{std::string(size_t(64) << 10, 'x')}, {}});
     int fd = n.connect();
     // Written as the node reads, never blocking: the test is the node too, so a full socket would wait forever.
@@ -295,7 +295,7 @@ TEST_CASE("Clang CLI: a client that never reads its answers is dropped once they
 }
 
 TEST_CASE("Clang CLI: each agent reads every notice once, from its own place") {
-    Node n;
+    CliNode n;
     n.host->notice("something happened");
     Run one = n.clang("--status --agent 1");
     Run two = n.clang("--status --agent 2");
@@ -306,7 +306,7 @@ TEST_CASE("Clang CLI: each agent reads every notice once, from its own place") {
 }
 
 TEST_CASE("Clang CLI: a malformed request is answered, and a second request before the first's answer drops the client") {
-    Node n;
+    CliNode n;
     int fd = n.connect();
     std::vector<std::byte> junk(3, std::byte(0xFF));
     send_raw(fd, uint32_t(Msg::Compile), junk.size(), junk);
@@ -326,7 +326,7 @@ TEST_CASE("Clang CLI: a malformed request is answered, and a second request befo
 }
 
 TEST_CASE("Clang CLI: a bad agent number or a missing file is an error, and nothing joins the session") {
-    Node n;
+    CliNode n;
     Run bad_number = n.clang("--agent abc");
     CHECK(exit_code(bad_number) == 2);
     CHECK(bad_number.output.find("usage") != std::string::npos);

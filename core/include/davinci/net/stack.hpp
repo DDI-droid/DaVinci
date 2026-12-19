@@ -79,7 +79,8 @@ enum class LinkError : std::uint8_t {
     KeyProofFailed,
     SourceFailed,
     Unreachable, // No answer from the endpoint: a blocked network, a wrong address or a peer that is down.
-    ProtocolViolation // The peer broke the wire format or its flow-control credit.
+    ProtocolViolation, // The peer broke the wire format or its flow-control credit.
+    VersionMismatch // The peer runs another version of the network; its link keeps trying, in case one side is updated.
 };
 
 // Candidate carries the opaque peer key, RecordFailed names one record, Abandoned counts the cancelled ones.

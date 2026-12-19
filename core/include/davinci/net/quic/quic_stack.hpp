@@ -19,6 +19,12 @@ enum class CongestionControl : std::uint8_t { Bbr, Cubic, C4 };
 // The SHA-256 of a peer's public key as lowercase hex, which is what an endpoint's "#" pin carries.
 std::string key_fingerprint(std::span<const std::byte> key);
 
+// The version of DaVinci's network, offered in every handshake as the ALPN "davinci/<version>"; machines on different versions do not connect.
+inline constexpr std::uint32_t kNetworkVersion = 1;
+
+// The DaVinci commit this build was made from, in hex, or "unknown".
+const char* build_commit();
+
 // This machine's key and certificate as PEM files, which is what the TLS library loads; the certificate is only a carrier for the key.
 struct QuicIdentity {
     std::string certificate_file;
@@ -73,7 +79,8 @@ struct QuicConfig {
     bool watch_network = true; // Moves connections to a new source address when the system's addresses or routes change.
     HostResolver resolve; // Empty uses the system's resolver.
     PortMappingConfig port_mapping;
-    std::string alpn = "davinci/1";
+    std::uint32_t network_version = kNetworkVersion;
+    std::string commit = build_commit(); // Named, with the network version, to a peer this stack turns away for its version.
 };
 
 // Counters of one link, read with its connection's numbers at the moment of the call.
@@ -190,6 +197,16 @@ public:
     std::size_t poll_status(std::span<LinkStatus> into) override;
     SendResult send(LinkId link, std::span<const Record> records) override;
     ReceiveResult receive(LinkId link, std::span<RecordFragment> into) override;
+
+    // Reaches the machine with this key hash at these endpoints ("ip:port", "[ip6]:port", "host:port") until the link closes: probes from this stack's port open the routers on the way, a side that dials tries where it heard the peer from, else each endpoint in turn, and the other side takes the peer's connection. The key needs no key hook; a second call changes the endpoints and keeps the connection.
+    IntentResult reach(const std::string& key, std::span<const std::string> endpoints, bool dial);
+    // The link reach() uses for a key: one that dials it, or one that takes its connections, which is the link the stack makes for that key's inbound connection.
+    static LinkId reach_link(const std::string& key, bool dial);
+    // This stack's own key hash, as a peer's pin names it.
+    const std::string& key() const;
+    const QueueLimits& limits() const;
+    // Where a peer can reach this stack: every interface address with the port it listens on, then the address a router's port mapping made reachable.
+    std::vector<std::string> addresses() const;
 
     // Empty when the stack started; otherwise why it could not, in which case every call does nothing.
     const std::string& error() const;

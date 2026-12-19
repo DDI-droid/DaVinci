@@ -26,6 +26,9 @@ public:
     ptls_verify_certificate_t* verifier();
     // The hex SHA-256 of the key a connection's peer must have; a peer with another key is refused before this side shows its own certificate.
     void expect(picoquic_cnx_t* connection, const std::string& fingerprint);
+    // A key the upper stack reaches, accepted without asking the hook, from any thread; each trust is ended by one untrust.
+    void trust(const std::string& fingerprint);
+    void untrust(const std::string& fingerprint);
     // The key the hook accepted for a connection, once.
     bool take_key(picoquic_cnx_t* connection, std::vector<std::byte>& key);
     // Whether the hook refused the connection's peer, once.
@@ -41,5 +44,8 @@ public:
 private:
     std::unique_ptr<State> state_;
 };
+
+// The hex SHA-256 of the public key in a PEM certificate file, or empty when it cannot be read.
+std::string certificate_key(const std::string& certificate_file);
 
 } // namespace dv::net::quic

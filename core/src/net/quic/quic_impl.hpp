@@ -40,6 +40,15 @@ inline constexpr std::uint8_t kEventPriority = 2;
 inline constexpr std::uint8_t kDatagramPriority = 7; // Small latest-only values go before the records' streams, after events.
 inline constexpr std::uint8_t kChannelPriority = 8; // Even, so picoquic takes the records' streams in turns.
 inline constexpr std::uint64_t kAckDelayMinUs = 1000; // picoquic's PICOQUIC_ACK_DELAY_MIN, the min_ack_delay a connection announces unless told otherwise.
+inline constexpr std::uint64_t kVersionClose = 4; // The application close of a listener that turns a peer away for its network version; its reason names the listener's.
+inline constexpr std::size_t kPunchTagBytes = 12; // A probe names its sender by this much of its key hash, in a STUN header's transaction id.
+inline constexpr std::size_t kPunchBytes = 20; // A STUN binding header with no attributes, which routers and the stack's probe check take as not QUIC.
+inline constexpr std::uint64_t kPunchEveryUs = 100000;
+inline constexpr std::uint32_t kFastPunches = 50; // Rounds at kPunchEveryUs before a peer that stays away is probed once a second.
+inline constexpr std::uint64_t kSlowPunchEveryUs = 1000000;
+
+// An address, or else a host name and a port that a resolver turns into addresses at dial time.
+bool parse_endpoint(const std::string& text, sockaddr_storage& address, std::string& host, std::uint16_t& port);
 
 // The bench stamps' clock, the bench's own.
 inline std::uint64_t steady_ns() {
@@ -308,6 +317,14 @@ struct QuicStack::Impl {
         bool credit_level_stale = true;
         bool violation_pending = false;
         std::string violation_text;
+        bool reach = false; // Made or named by reach(): the peer is known by its key and the endpoints it may be at.
+        std::vector<std::string> endpoints; // Where a dialing reach tries the peer, in turn.
+        std::vector<sockaddr_storage> punch_to; // The endpoints that are addresses, which get its probes.
+        sockaddr_storage heard{}; // Where the peer's probes last came from, which a dial tries first.
+        std::size_t next_endpoint = 0;
+        std::uint64_t punch_at_us = 0;
+        std::uint32_t punches = 0; // Probe rounds since the link was last up or heard the peer: fast at first, then slow while the peer stays away.
+        std::array<std::uint8_t, kPunchTagBytes> peer_tag{}; // The start of the peer's key hash, which its probes carry.
         QuicLinkStats stats;
         QuicProbe probe; // Bench only, kept with config.probe.
         std::uint64_t probe_at_us = 0;
@@ -360,6 +377,8 @@ struct QuicStack::Impl {
     void publish_counters();
     bool break_connection(LinkId link);
     bool send_probe(const std::string& peer, std::span<const std::byte> packet);
+    IntentResult reach(const std::string& key, std::span<const std::string> endpoints, bool dial);
+    std::vector<std::string> addresses() const;
     bool send_stale_resume(LinkId link);
     std::optional<QuicProbe> take_probe(LinkId link);
     std::vector<EventStamp> take_stamps(LinkId link);
@@ -395,6 +414,12 @@ struct QuicStack::Impl {
     void drive(std::uint64_t now_us);
     void drive_link(Link& link, std::uint64_t now_us);
     void start_dial(Link& link, std::uint64_t now_us);
+    void choose_endpoint(Link& link);
+    void punch(Link& link, std::uint64_t now_us);
+    void send_punch(const sockaddr_storage& to, bool answer);
+    void on_punch(const quic::UdpDatagram& datagram);
+    void heard_from(Link& link, const sockaddr_storage& from);
+    void refresh_interfaces();
     bool resolve_peer(Link& link, std::uint64_t now_us);
     void dial_failed(Link& link, std::uint64_t now_us, const char* why);
     void on_resolved(std::uint64_t link, std::uint64_t ticket, std::vector<std::string> addresses);
@@ -403,6 +428,7 @@ struct QuicStack::Impl {
     void on_ready(Link& link);
     void confirm_session(Link& link);
     void on_connection_end(Link& link, picoquic_cnx_t* cnx);
+    std::string version_refusal(picoquic_cnx_t* cnx) const;
     void end_connection(Link& link, std::uint64_t now_us);
     void start_session(Link& link);
     void do_migrate(Link& link, std::uint64_t now_us);
@@ -531,6 +557,10 @@ struct QuicStack::Impl {
     std::uint64_t woke_ns = 0; // Bench only (stamp_events): when the loop last came out of its wait.
     LoopBusy busy;
     std::string failure;
+    std::string own_key; // This stack's key hash, from its certificate.
+    std::array<std::uint8_t, kPunchTagBytes> own_tag{};
+    std::string alpn; // "davinci/<network version>".
+    std::vector<sockaddr_storage> interfaces; // The system's interface addresses, read on the network thread at start and after each network change.
 };
 
 } // namespace dv::net

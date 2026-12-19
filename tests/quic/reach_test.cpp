@@ -904,3 +904,116 @@ TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events s
     CHECK(most_data_ahead <= 1500); // budget reach.hub.data_ahead
     for (const Peer& peer : peers) CHECK(peer.side->sink.corrupt == 0);
 }
+
+TEST_CASE("quic reach: a key being reached needs no key hook, while a stranger is still refused by it") {
+    QuicConfig listener_config = make_config(make_identity("reach-listener"), {"127.0.0.1:0"});
+    listener_config.accept_peer = [](std::span<const std::byte>) { return false; };
+    QuicStack listener(std::move(listener_config));
+    QuicStack dialer(make_config(make_identity("reach-dialer"), {"127.0.0.1:0"}));
+    QuicStack stranger(make_config(make_identity("reach-stranger")));
+    REQUIRE(listener.error().empty());
+    const LinkId dialing = QuicStack::reach_link(listener.key(), true);
+    const LinkId taking = QuicStack::reach_link(dialer.key(), false);
+    CHECK(!QuicStack::is_inbound(dialing));
+    CHECK(QuicStack::is_inbound(taking));
+    REQUIRE(listener.reach(dialer.key(), std::span<const std::string>(), false) == IntentResult::Accepted);
+    const std::vector<std::string> at{address_of(listener)};
+    REQUIRE(dialer.reach(listener.key(), at, true) == IntentResult::Accepted);
+    Side dialer_side(dialer, dialing);
+    Side listener_side(listener, taking);
+    CHECK(wait_until(
+        [&] {
+            dialer_side.pump();
+            listener_side.pump();
+            return dialer_side.ups >= 1 && listener_side.ups >= 1;
+        },
+        10000));
+    CHECK(dialer_side.errors == 0);
+    CHECK(key_fingerprint(listener_side.peer_key) == dialer.key());
+
+    Side stranger_side(stranger, 9);
+    const std::vector<std::byte> endpoint = bytes_of(address_of(listener) + "#" + listener.key());
+    REQUIRE(stranger.apply(LinkIntent{LinkIntentKind::Open, 9, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    REQUIRE(wait_until(
+        [&] {
+            stranger_side.pump();
+            return stranger_side.errors >= 1;
+        },
+        15000));
+    CHECK(stranger_side.last_error == LinkError::KeyProofFailed);
+    CHECK(stranger_side.ups == 0);
+    CHECK(dialer.reach(listener.key(), std::span<const std::string>(), true) == IntentResult::Rejected);
+}
+
+TEST_CASE("quic reach: the side that dials goes where it heard the peer's probes from, without waiting out an address that answers nothing") {
+    const int hole = ::socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in quiet{};
+    quiet.sin_family = AF_INET;
+    quiet.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(hole, reinterpret_cast<sockaddr*>(&quiet), sizeof(quiet)) == 0);
+    socklen_t length = sizeof(quiet);
+    ::getsockname(hole, reinterpret_cast<sockaddr*>(&quiet), &length);
+    const std::string nothing_there = "127.0.0.1:" + std::to_string(ntohs(quiet.sin_port));
+
+    QuicStack listener(make_config(make_identity("reach-listener"), {"127.0.0.1:0"}));
+    QuicStack dialer(make_config(make_identity("reach-dialer"), {"127.0.0.1:0"}));
+    const std::vector<std::string> dialer_at{address_of(dialer)};
+    REQUIRE(listener.reach(dialer.key(), dialer_at, false) == IntentResult::Accepted);
+    const std::vector<std::string> listener_at{nothing_there, address_of(listener)};
+    const LinkId link = QuicStack::reach_link(listener.key(), true);
+    REQUIRE(dialer.reach(listener.key(), listener_at, true) == IntentResult::Accepted);
+    Side dialer_side(dialer, link);
+    Side listener_side(listener, QuicStack::reach_link(dialer.key(), false));
+    CHECK(wait_until(
+        [&] {
+            dialer_side.pump();
+            listener_side.pump();
+            return dialer_side.ups >= 1;
+        },
+        10000));
+    const auto stats = dialer.link_stats(link);
+    REQUIRE(stats);
+    INFO(stats->path_history);
+    CHECK(dialer_side.errors == 0);
+    CHECK(stats->peer_path == address_of(listener));
+    CHECK(listener.totals().probe_packets >= 1);
+    CHECK(dialer.totals().probe_packets >= 1);
+    ::close(hole);
+}
+
+TEST_CASE("quic reach: a peer on another network version is turned away with both versions named, and the dialer keeps trying") {
+    QuicConfig older = make_config(make_identity("reach-listener"), {"127.0.0.1:0"});
+    older.commit = "listener-commit";
+    QuicStack listener(std::move(older));
+    QuicConfig newer = make_config(make_identity("reach-dialer"));
+    newer.network_version = kNetworkVersion + 1;
+    newer.commit = "dialer-commit";
+    QuicStack dialer(std::move(newer));
+    const std::vector<std::string> at{address_of(listener)};
+    const LinkId link = QuicStack::reach_link(listener.key(), true);
+    REQUIRE(dialer.reach(listener.key(), at, true) == IntentResult::Accepted);
+    Side dialer_side(dialer, link);
+    Side listener_side(listener);
+    REQUIRE(wait_until(
+        [&] {
+            dialer_side.pump();
+            listener_side.pump();
+            return dialer_side.errors >= 1;
+        },
+        15000));
+    CHECK(dialer_side.last_error == LinkError::VersionMismatch);
+    const auto stats = dialer.link_stats(link);
+    REQUIRE(stats);
+    CHECK(stats->last_failure == "the peer runs DaVinci network version " + std::to_string(kNetworkVersion) + ", commit listener-commit; this machine runs DaVinci network version " +
+                                     std::to_string(kNetworkVersion + 1) + ", commit dialer-commit");
+    const std::uint64_t sent = stats->packets_sent;
+    CHECK(wait_until(
+        [&] {
+            dialer_side.pump();
+            listener_side.pump();
+            return dialer.link_stats(link)->packets_sent > sent + 2;
+        },
+        10000));
+    CHECK(listener_side.ups == 0);
+    CHECK(dialer_side.ups == 0);
+}

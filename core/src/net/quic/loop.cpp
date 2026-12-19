@@ -20,6 +20,14 @@ std::once_flag algorithms_registered;
 
 picoquic_cnx_t* no_connection() { return nullptr; }
 
+// A listener takes any DaVinci network version here; one that is not its own is turned away once the connection is up, so the dialer learns the listener's.
+std::size_t any_davinci_version(picoquic_quic_t*, picoquic_iovec_t* list, std::size_t count) {
+    static constexpr char kPrefix[] = "davinci/";
+    for (std::size_t i = 0; i < count; ++i)
+        if (list[i].len >= sizeof(kPrefix) - 1 && std::memcmp(list[i].base, kPrefix, sizeof(kPrefix) - 1) == 0) return i;
+    return count;
+}
+
 } // namespace
 
 bool QuicStack::Impl::open_sockets() {
@@ -121,12 +129,14 @@ void QuicStack::Impl::start() {
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
     quic = picoquic_create(static_cast<std::uint32_t>(std::max<std::size_t>(2 * config.limits.max_links + 8, kMinConnectionTable)), config.identity.certificate_file.c_str(),
-                           config.identity.key_file.c_str(), nullptr, config.alpn.c_str(), &Impl::on_event, &default_binding, nullptr, nullptr, nullptr,
+                           config.identity.key_file.c_str(), nullptr, nullptr, &Impl::on_event, &default_binding, nullptr, nullptr, nullptr,
                            picoquic_current_time(), nullptr, nullptr, nullptr, 0);
     if (quic == nullptr) {
         failure = "cannot create the QUIC context: the certificate or key file is unreadable";
         return;
     }
+    picoquic_set_alpn_select_fn_v2(quic, &any_davinci_version);
+    refresh_interfaces();
     picoquic_enable_path_callbacks_default(quic, 1);
     verifier = std::make_unique<quic::PeerVerifier>(config.accept_peer);
     picoquic_set_verify_certificate_callback(quic, verifier->verifier(), nullptr);
@@ -217,6 +227,11 @@ std::int64_t QuicStack::Impl::next_timer_delay(std::uint64_t now_us, std::int64_
             delay = std::min<std::int64_t>(delay, link.dial_at_us > now_us ? static_cast<std::int64_t>(link.dial_at_us - now_us) : 0);
     }
     if (net_change_at_us != 0) delay = std::min<std::int64_t>(delay, net_change_at_us > now_us ? static_cast<std::int64_t>(net_change_at_us - now_us) : 0);
+    for (const auto& entry : links) {
+        const Link& link = *entry.second;
+        if (link.reach && !link.session_confirmed && (!link.punch_to.empty() || link.heard.ss_family != AF_UNSPEC))
+            delay = std::min<std::int64_t>(delay, link.punch_at_us > now_us ? static_cast<std::int64_t>(link.punch_at_us - now_us) : 0);
+    }
     for (const auto& entry : links) {
         const Link& link = *entry.second;
         if (link.progress_out.empty() || link.cnx == nullptr || link.closing || link.control_stream == kNoStream) continue;
@@ -348,6 +363,7 @@ void QuicStack::Impl::incoming(const quic::UdpDatagram& datagram) {
         {
             Lock lock(mutex);
             ++counters.probe_packets;
+            on_punch(datagram);
         }
         if (config.on_probe_packet)
             config.on_probe_packet(quic::format_address(datagram.peer), std::span<const std::byte>(reinterpret_cast<const std::byte*>(bytes), datagram.size));

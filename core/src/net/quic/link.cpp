@@ -19,6 +19,8 @@ constexpr std::uint64_t kRetireGraceUs = 3000000;
 constexpr std::uint64_t kTrackPathEveryUs = 20000; // The connection's addresses are looked at this often, not at every pass of the loop.
 constexpr std::uint64_t kPathSocketGraceUs = 3000000; // A socket made for a new path is kept this long before it can be closed as unused.
 
+int ignore_event(picoquic_cnx_t*, std::uint64_t, std::uint8_t*, std::size_t, picoquic_call_back_event_t, void*, void*) { return 0; }
+
 LinkId inbound_link_id(const std::vector<std::byte>& key) {
     const std::string fingerprint = key_fingerprint(key);
     return (std::stoull(fingerprint.substr(0, 16), nullptr, 16) | (std::uint64_t(1) << 63));
@@ -68,6 +70,14 @@ int QuicStack::Impl::on_event(picoquic_cnx_t* cnx, std::uint64_t stream_id, std:
 }
 
 QuicStack::Impl::Link* QuicStack::Impl::bind_inbound(picoquic_cnx_t* cnx) {
+    if (picoquic_get_cnx_state(cnx) >= picoquic_state_disconnecting) return nullptr;
+    const char* offered = picoquic_tls_get_negotiated_alpn(cnx);
+    if (offered == nullptr || alpn != offered) {
+        const std::string reason = "DaVinci network version " + std::to_string(config.network_version) + ", commit " + config.commit;
+        verifier->forget(cnx);
+        picoquic_close_ex(cnx, kVersionClose, reason.c_str());
+        return nullptr;
+    }
     std::vector<std::byte> key;
     if (!verifier->take_key(cnx, key)) {
         picoquic_close(cnx, 1);
@@ -168,10 +178,13 @@ void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
     link.undecided = false;
     if (!link.session_confirmed) {
         if (verifier->take_rejection(cnx)) link.handshake_rejected = true;
+        const bool other_version = !link.inbound && remote_application == kVersionClose;
         link.undecided = !link.handshake_rejected && (local == quic::kUndecidedClose || remote == quic::kUndecidedClose);
-        link.ended_error = link.handshake_rejected || picoquic_is_handshake_error(local) || picoquic_is_handshake_error(remote) ? LinkError::KeyProofFailed
-                                                                                                                                 : LinkError::Unreachable;
-        link.stats.last_failure = link.undecided                                   ? "a key hook had not answered yet; dialing again for its answer"
+        link.ended_error = other_version ? LinkError::VersionMismatch
+                           : link.handshake_rejected || picoquic_is_handshake_error(local) || picoquic_is_handshake_error(remote) ? LinkError::KeyProofFailed
+                                                                                                                                   : LinkError::Unreachable;
+        link.stats.last_failure = other_version                                    ? version_refusal(cnx)
+                                  : link.undecided                                 ? "a key hook had not answered yet; dialing again for its answer"
                                   : link.ended_error == LinkError::KeyProofFailed ? "the handshake was refused: the peer's key is not accepted"
                                                                                   : "no answer from the peer within the handshake time";
         picoquic_path_quality_t path{};
@@ -188,6 +201,15 @@ void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
                       link.incoming_errors, static_cast<unsigned>(link.last_incoming_error), static_cast<unsigned long long>(verifier->undecided()));
         link.stats.last_close += handshake;
     }
+}
+
+// What a dialer reports when a listener turned it away for its network version: the listener's version and commit from its close reason, then its own.
+std::string QuicStack::Impl::version_refusal(picoquic_cnx_t* cnx) const {
+    const char* reason = picoquic_get_remote_error_reason(cnx);
+    std::string theirs;
+    for (const char* c = reason; c != nullptr && *c != '\0' && theirs.size() < 120; ++c) theirs.push_back(*c >= 0x20 && *c < 0x7f ? *c : '?');
+    if (theirs.empty()) theirs = "another DaVinci network version";
+    return "the peer runs " + theirs + "; this machine runs DaVinci network version " + std::to_string(config.network_version) + ", commit " + config.commit;
 }
 
 void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
@@ -216,6 +238,12 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
         down.link = link.id;
         push_status(link, std::move(down));
     }
+    if (link.reach && established) {
+        link.punches = 0;
+        link.punch_at_us = 0;
+    } else if (link.reach && !link.inbound && quic::same_address(link.peer, link.heard)) {
+        link.heard = {}; // The address it heard the peer from failed; the next attempt goes to the endpoints, or wherever the peer is heard next.
+    }
     link.phase = Phase::Idle;
     if (link.inbound) return;
     if (established || link.undecided) {
@@ -226,7 +254,7 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
         link.failure_reported = true;
         link.backoff_ms = std::min<std::uint32_t>(std::max<std::uint32_t>(link.backoff_ms, 1) * 2, config.reconnect_max_ms);
     }
-    if (link.handshake_rejected) link.phase = Phase::Failed;
+    if (link.handshake_rejected && !link.reach) link.phase = Phase::Failed; // A reach keeps trying: another of the peer's addresses may be the peer.
     link.dial_at_us = now_us + std::uint64_t(link.backoff_ms) * 1000;
 }
 
@@ -284,12 +312,13 @@ void QuicStack::Impl::on_resolved(std::uint64_t id, std::uint64_t ticket, std::v
 }
 
 void QuicStack::Impl::start_dial(Link& link, std::uint64_t now_us) {
+    if (link.reach && link.resolution == Resolution::Idle) choose_endpoint(link);
     if (!resolve_peer(link, now_us)) return;
     quic::UdpSocket* socket = dial_socket(link.peer.ss_family);
     picoquic_cnx_t* cnx = nullptr;
     if (socket != nullptr)
         cnx = picoquic_create_cnx(quic, picoquic_null_connection_id, picoquic_null_connection_id, reinterpret_cast<sockaddr*>(&link.peer), now_us, 0,
-                                  kServerName, config.alpn.c_str(), 1);
+                                  kServerName, alpn.c_str(), 1);
     if (cnx == nullptr) {
         dial_failed(link, now_us, "the connection could not be created");
         return;
@@ -309,6 +338,85 @@ void QuicStack::Impl::start_dial(Link& link, std::uint64_t now_us) {
         link.phase = Phase::Idle;
         link.dial_at_us = now_us + std::uint64_t(config.reconnect_max_ms) * 1000;
     }
+}
+
+// A dialing reach tries where it last heard the peer from, else its endpoints in turn.
+void QuicStack::Impl::choose_endpoint(Link& link) {
+    if (link.heard.ss_family != AF_UNSPEC) {
+        link.peer = link.heard;
+        link.host.clear();
+        return;
+    }
+    if (link.endpoints.empty()) return;
+    sockaddr_storage address{};
+    std::string host;
+    std::uint16_t port = 0;
+    if (!parse_endpoint(link.endpoints[link.next_endpoint++ % link.endpoints.size()], address, host, port)) return;
+    link.peer = address;
+    link.host = std::move(host);
+    link.port = port;
+}
+
+// Probes every address the peer may be at from this stack's own port, so the routers on the way let its connection through; quick at first, then once a second.
+void QuicStack::Impl::punch(Link& link, std::uint64_t now_us) {
+    for (const sockaddr_storage& to : link.punch_to) send_punch(to, false);
+    const bool heard_elsewhere = std::none_of(link.punch_to.begin(), link.punch_to.end(), [&](const sockaddr_storage& to) { return quic::same_address(to, link.heard); });
+    if (link.heard.ss_family != AF_UNSPEC && heard_elsewhere) send_punch(link.heard, false);
+    ++link.punches;
+    link.punch_at_us = now_us + (link.punches < kFastPunches ? kPunchEveryUs : kSlowPunchEveryUs);
+}
+
+// A STUN binding request or answer that carries the start of this stack's key hash as its transaction id.
+void QuicStack::Impl::send_punch(const sockaddr_storage& to, bool answer) {
+    std::uint8_t packet[kPunchBytes] = {static_cast<std::uint8_t>(answer ? 0x01 : 0x00), 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42};
+    std::memcpy(packet + 8, own_tag.data(), own_tag.size());
+    quic::UdpSocket* socket = dial_socket(to.ss_family);
+    if (socket == nullptr) return;
+    std::size_t offset = 0;
+    socket->send(packet, sizeof(packet), 0, to, sockaddr_storage{}, 0, offset);
+}
+
+// A probe from a peer this stack reaches: a request is answered at once, and where it came from is where the peer can be dialed.
+void QuicStack::Impl::on_punch(const quic::UdpDatagram& datagram) {
+    if (datagram.size < kPunchBytes) return;
+    const std::uint8_t* bytes = datagram.data;
+    const bool request = bytes[0] == 0x00 && bytes[1] == 0x01;
+    if (!request && !(bytes[0] == 0x01 && bytes[1] == 0x01)) return;
+    for (auto& entry : links) {
+        Link& link = *entry.second;
+        if (!link.reach || std::memcmp(link.peer_tag.data(), bytes + 8, kPunchTagBytes) != 0) continue;
+        if (request) send_punch(datagram.peer, true);
+        heard_from(link, datagram.peer);
+        return;
+    }
+}
+
+// A dialing side whose attempt has not reached the peer moves it to where the peer was just heard from; an idle one dials there now.
+void QuicStack::Impl::heard_from(Link& link, const sockaddr_storage& from) {
+    if (link.session_confirmed || quic::same_address(link.heard, from)) return;
+    link.heard = from;
+    link.punches = 0;
+    if (link.inbound || link.connection_ready || link.closing) return;
+    if (link.cnx == nullptr) {
+        if (link.phase == Phase::Idle) link.dial_at_us = 0;
+        return;
+    }
+    sockaddr* peer = nullptr;
+    picoquic_get_peer_addr(link.cnx, &peer);
+    if (peer != nullptr && peer->sa_family == from.ss_family) {
+        sockaddr_storage current{};
+        std::memcpy(&current, peer, quic::address_size(from));
+        if (quic::same_address(current, from)) return;
+    }
+    picoquic_cnx_t* dropped = link.cnx;
+    picoquic_set_callback(dropped, &ignore_event, nullptr); // Deleting it reports its close at once, while this thread holds the stack's lock.
+    verifier->forget(dropped);
+    link.cnx = nullptr;
+    picoquic_delete_cnx(dropped);
+    link.phase = Phase::Idle;
+    link.resolution = Resolution::Idle;
+    link.dial_at_us = 0;
+    note_path(link, "dialing where the peer was heard: " + quic::format_address(from));
 }
 
 void QuicStack::Impl::start_session(Link& link) {
@@ -428,6 +536,7 @@ void QuicStack::Impl::reap_path_sockets(std::uint64_t now_us) {
 
 void QuicStack::Impl::drive_link(Link& link, std::uint64_t now_us) {
     if (link.connection_ended) end_connection(link, now_us);
+    if (link.reach && !link.session_confirmed && now_us >= link.punch_at_us) punch(link, now_us);
     if (link.cnx == nullptr) {
         if (!link.inbound && link.phase == Phase::Idle && !link.close_requested && now_us >= link.dial_at_us) start_dial(link, now_us);
         return;
@@ -467,7 +576,10 @@ void QuicStack::Impl::drive(std::uint64_t now_us) {
     }
     probes.clear();
     network_changed = net_change_at_us != 0 && now_us >= net_change_at_us;
-    if (network_changed) net_change_at_us = 0;
+    if (network_changed) {
+        net_change_at_us = 0;
+        interfaces = quic::interface_addresses();
+    }
     for (auto& entry : links) drive_link(*entry.second, now_us);
     network_changed = false;
     reap_path_sockets(now_us);

@@ -12,13 +12,18 @@
 
 namespace dv::sync {
 
-// The sync counters for one paired device.
+// The sync counters for one paired device, with its device number and whether it is connected now.
 struct Paired {
     uint64_t last_seq = 0;
     uint64_t epoch = 0;
     uint64_t msgs_in = 0;
     uint64_t msgs_out = 0;
     uint64_t msgs_acked = 0;
+    uint16_t device = 0;
+    uint8_t connected = 0;
+    uint8_t pad = 0;
+    uint32_t pad2 = 0;
+    uint64_t last_seen_step = 0;
 };
 
 enum class RequestStage : uint8_t { Waiting, Sent, Moving, Answered };
@@ -358,7 +363,7 @@ private:
 
 } // namespace dv::sync
 
-DV_FIELDS(dv::sync::Paired, last_seq, epoch, msgs_in, msgs_out, msgs_acked)
+DV_FIELDS(dv::sync::Paired, last_seq, epoch, msgs_in, msgs_out, msgs_acked, device, connected, pad, pad2, last_seen_step)
 DV_SPARSE(dv::sync::Paired)
 DV_FIELDS(dv::sync::PendingRequest, target, parent, first, req, order, step, sent, deadline, value, type, number, requester, owner, device, op, stage,
           status, pad)

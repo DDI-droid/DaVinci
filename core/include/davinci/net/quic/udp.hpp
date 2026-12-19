@@ -117,5 +117,7 @@ void set_port(sockaddr_storage& address, std::uint16_t port);
 std::size_t address_size(const sockaddr_storage& address);
 // The source address the system would use to reach the peer now, without sending anything; false when it has no route.
 bool source_for(const sockaddr_storage& peer, sockaddr_storage& source);
+// The addresses of the interfaces that are up, with port zero: loopback and IPv6 link-local ones left out, as a peer elsewhere cannot use them.
+std::vector<sockaddr_storage> interface_addresses();
 
 } // namespace dv::net::quic
