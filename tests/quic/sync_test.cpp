@@ -1155,7 +1155,7 @@ TEST_CASE("sync: deletes stick through a hold: a create held for its payload nev
     CHECK(!xw.alive(gone));
 }
 
-// While the machine is away, each side deletes an element the other changes meanwhile, and the main node names, on one the machine deleted, bytes it never puts.
+// While the machine is away, each side deletes an element the other changes meanwhile; the main node names bytes it never puts on one the machine deleted and on one it deletes once back.
 void deleted_while_away(uint64_t catch_up_steps) {
     ScratchDir dir;
     const std::string session = dir.path + "/x.session";
@@ -1171,8 +1171,8 @@ void deleted_while_away(uint64_t catch_up_steps) {
     Machine x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
     Forest forest{main, {&x}};
     const Id xe = join(forest, x);
-    const Id mine = make(*x.world, xe, 1), theirs = make(w, xe, 2), held = make(*x.world, xe, 3);
-    REQUIRE(forest.until([&] { return note_of(w, mine) == 1 && note_of(*x.world, theirs) == 2 && note_of(w, held) == 3; }));
+    const Id mine = make(*x.world, xe, 1), theirs = make(w, xe, 2), held = make(*x.world, xe, 3), later = make(w, xe, 4);
+    REQUIRE(forest.until([&] { return note_of(w, mine) == 1 && note_of(*x.world, theirs) == 2 && note_of(w, held) == 3 && note_of(*x.world, later) == 4; }));
 
     relay.reset();
     REQUIRE(x.world->destroy(mine));
@@ -1181,24 +1181,29 @@ void deleted_while_away(uint64_t catch_up_steps) {
     x.world->set(theirs, Note{20});
     REQUIRE(x.world->destroy(held));
     const std::vector<std::byte> never = bytes(500, 11);
-    w.set(held, Shape{dv::content_hash(never.data(), never.size())});
+    const dv::Hash128 lost = dv::content_hash(never.data(), never.size());
+    w.set(held, Shape{lost});
+    w.set(later, Shape{lost});
     forest.run(100);
 
-    // The app starts again on its kept world and session file, dialing the main node directly; a hold lasts 30 steps there.
+    // The app starts again on its kept world and session file, dialing the main node directly; a hold lasts 60 steps there.
     forest.machines.clear();
     Start again;
     again.sync.session_file = session;
-    again.sync.timing.hold_limit = 30;
+    again.sync.timing.hold_limit = 60;
     again.world = x.leave();
     x = joining("n4-x", dv::MachineKind::IPad, main, std::move(again));
     forest.machines.push_back(&x);
-    REQUIRE(forest.until([&] { return x.sync->joined() && main.sync->joined(xe) && !w.alive(mine) && !w.alive(held); }));
+    REQUIRE(forest.until([&] { return x.sync->joined(); }));
+    REQUIRE(x.world->destroy(later));
+    REQUIRE(forest.until([&] { return main.sync->joined(xe) && !w.alive(mine) && !w.alive(held) && !w.alive(later); }));
     CHECK(x.sync->caught_up() == (catch_up_steps > 100));
-    forest.run(100);
-    for (Id id : {mine, theirs, held}) {
+    forest.run(150);
+    for (Id id : {mine, theirs, held, later}) {
         CHECK(!w.alive(id));
         CHECK(!x.world->alive(id));
     }
+    CHECK(x.sync->held() == 0);
 }
 
 TEST_CASE("sync: deletes stick through catch-up: what either side deleted while the machine was away stays deleted, though the other changed it meanwhile") {
