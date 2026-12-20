@@ -72,7 +72,7 @@ template <class F> void each_batch_frame(const std::vector<std::byte>& body, F&&
     }
 }
 
-// Merged step bodies: structure in order, the last place and value per component, and a delete; of an element made in them, only its delete.
+// Merged step bodies: structure in order, every move, the last value per component, and a delete; of an element made in them, only its delete.
 std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies);
 
 // Changes waiting per element, longest-waiting first.

@@ -134,7 +134,7 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
     };
     struct Element {
         bool created = false, destroyed = false;
-        size_t last_parent = 0, last_destroy = 0;
+        size_t last_destroy = 0;
     };
     std::vector<Frame> frames;
     std::unordered_map<uint64_t, Element> elements;
@@ -150,7 +150,6 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
                 e.destroyed = true;
                 e.last_destroy = at;
             }
-            if (kind == Msg::Parent) e.last_parent = at;
             if (kind == Msg::Set || kind == Msg::Remove) last_value[{f.id.v, f.type}] = at;
             frames.push_back(f);
         });
@@ -160,7 +159,6 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
         const Element& e = elements[f.id.v];
         bool keep = true;
         if (f.kind == Msg::Destroy || (e.destroyed && e.created)) keep = i == e.last_destroy;
-        else if (f.kind == Msg::Parent) keep = i == e.last_parent;
         else if (f.kind == Msg::Set || f.kind == Msg::Remove) keep = last_value[{f.id.v, f.type}] == i;
         if (!keep) continue;
         const std::byte* p = bodies[f.body]->data() + f.off;

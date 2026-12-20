@@ -829,7 +829,11 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
     const Msg kind = frame_kind(whole.data());
     Reader r(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes);
     const Id id = Reader(r).id();
-    if (!may_change(p, kind, id, r)) return;
+    if (!may_change(p, kind, id, r)) {
+        // A move the main node does not take goes back as its place here, so the machine stops showing it.
+        if (config_.main && kind == Msg::Parent && in_tree(p, id)) send_again(p, id, kNoType);
+        return;
+    }
     switch (kind) {
     case Msg::Create: {
         const bool keep_place = own_structure(id, applied);
@@ -898,7 +902,7 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
 
 // A step's deletes are checked against the tree as it stood before them, then applied deepest first, so a deleted subtree never leaves its own elements loose.
 void TreeSync::apply_deletes(Peer& p, uint64_t applied, const std::vector<std::span<const std::byte>>& deletes) {
-    // On the main node, what it changed after the machine's step stays, and so does what holds it (user 12-20: the main node wins ties).
+    // On the main node, what it changed after the machine's step stays, and so does what holds it or anything the step leaves (user 12-20: the main node wins ties).
     std::unordered_set<uint64_t> kept;
     if (config_.main) {
         std::unordered_set<uint64_t> deleting;
@@ -908,7 +912,7 @@ void TreeSync::apply_deletes(Peer& p, uint64_t applied, const std::vector<std::s
             if (!s_.alive(top) || deleting.count(w_.parent(top).v)) continue;
             std::vector<Id> below{top};
             for (size_t i = 0; i < below.size(); ++i) {
-                if (own_since(below[i], applied))
+                if (own_since(below[i], applied) || !deleting.count(below[i].v))
                     for (Id up = below[i]; up && kept.insert(up.v).second && up != top; up = w_.parent(up)) {}
                 for (Handle kid : w_.kids(below[i])) below.push_back(kid.id);
             }
