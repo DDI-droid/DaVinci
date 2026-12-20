@@ -112,6 +112,8 @@ private:
         uint64_t peer = 0, since = 0, after = 0;
         std::vector<HeldFrame> frames;
         std::vector<Hash128> missing;
+        // The main node sent it whole meanwhile, without these changes, so it goes whole again once they apply.
+        bool resend = false;
     };
     // A side's own changes by step, its place in the tree and each component by wire type: on a machine those the main node has not applied, on the main node its last.
     struct Own {

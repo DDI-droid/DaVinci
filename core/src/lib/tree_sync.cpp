@@ -937,6 +937,7 @@ void TreeSync::apply_deletes(Peer& p, uint64_t applied, const std::vector<std::s
             std::vector<Id> below{id};
             for (size_t i = 0; i < below.size(); ++i) {
                 p.held.set(below[i], false);
+                if (const auto wt = waiting_.find(below[i].v); wt != waiting_.end()) wt->second.resend = true;
                 for (Handle kid : w_.kids(below[i])) below.push_back(kid.id);
             }
             p.structure.insert(id.v);
@@ -1101,6 +1102,10 @@ void TreeSync::release_waiting() {
             const Author was = w_.author();
             w_.set_author(author_of(*p));
             for (const HeldFrame& f : wt.frames) apply_frame(*p, f.step, f.applied, f.bytes);
+            if (wt.resend && s_.alive(Id(id))) {
+                p->held.set(Id(id), false);
+                p->structure.insert(id);
+            }
             if (config_.main) mark_applied(*p);
             w_.collect(author_of(*p));
             w_.set_author(was);
