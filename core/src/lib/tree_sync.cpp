@@ -946,11 +946,6 @@ bool TreeSync::holds_back(Peer& p, const StepIn& s, std::span<const std::byte> w
         for (Hash128 h : missing) wanted_.emplace(h, wt.since);
         wt.missing = std::move(missing);
         found = waiting_.find(id.v);
-    } else {
-        // A later change's payloads are asked for too, though the element goes once the first ones are here.
-        std::vector<Hash128> later;
-        missing_in(kind, r, later);
-        for (Hash128 h : later) wanted_.emplace(h, w_.step_number());
     }
     found->second.frames.push_back({s.step, s.applied, std::vector<std::byte>(whole.begin(), whole.end())});
     return true;

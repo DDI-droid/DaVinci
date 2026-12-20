@@ -1201,7 +1201,7 @@ void deleted_while_away(uint64_t catch_up_steps) {
     forest.run(150);
     const std::pair<const char*, Id> all[] = {{"mine", mine}, {"theirs", theirs}, {"held", held}, {"later", later}};
     for (const auto& e : all) {
-        INFO(e.first);
+        INFO(std::string(e.first));
         CHECK(!w.alive(e.second));
         CHECK(!x.world->alive(e.second));
     }
@@ -1238,7 +1238,7 @@ TEST_CASE("sync: deletes stick through the hash check: a machine does not make a
     CHECK(!xw.alive(box));
 }
 
-TEST_CASE("sync: a later change to an element that waits for a payload has the payloads it names asked for too, both ways") {
+TEST_CASE("sync: a later change to an element that waits for a payload gets the payloads it names too, both ways, though they were put after it went") {
     Start main_start, x_start;
     for (Start* s : {&main_start, &x_start}) {
         s->sync.timing.pull_wait = 10;
@@ -1249,7 +1249,7 @@ TEST_CASE("sync: a later change to an element that waits for a payload has the p
     // Each change names bytes its maker puts only after the step naming them went, so they come only if the receiver asks for them.
     auto check = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
         const char* direction = &from == &t.xw() ? "from the machine" : "from the main node";
-        INFO(direction);
+        INFO(std::string(direction));
         const std::vector<std::byte> first = bytes(3000, seed), second = bytes(3000, uint8_t(seed + 1));
         const dv::Hash128 h2 = dv::content_hash(second.data(), second.size());
         const Id shape = make(from, t.xe, seed);
