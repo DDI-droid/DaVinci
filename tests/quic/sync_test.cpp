@@ -17,6 +17,7 @@
 #include "davinci/payloads.hpp"
 #include "davinci/render/description.hpp"
 #include "davinci/render/shader.hpp"
+#include "davinci/save.hpp"
 #include "davinci/session.hpp"
 #include "davinci/sync.hpp"
 #include "scratch_dir.hpp"
@@ -1014,6 +1015,249 @@ TEST_CASE("sync: a machine's malformed or out-of-place records are refused and r
     t.xw().set(xa, Note{5});
     const Id xb = make(w, t.xe, 6);
     REQUIRE(t.forest.until([&] { return note_of(w, yb) == 3 && note_of(*y.world, ya) == 4 && note_of(w, xa) == 5 && note_of(t.xw(), xb) == 6; }));
+}
+
+// A step the machine sent before, as a copy of it arriving again carries it: each element made whole, as it is now.
+std::vector<std::byte> step_again(World& from, std::initializer_list<Id> made) {
+    using dv::sync::Msg;
+    dv::sync::FrameWriter f;
+    f.begin(Msg::Begin);
+    for (int i = 0; i < 3; ++i) f.w.u64(0);
+    f.end();
+    for (Id id : made) {
+        f.begin(Msg::Create);
+        dv::sync::encode_element(from, id, f.w, 8);
+        f.end();
+    }
+    f.begin(Msg::End);
+    f.end();
+    return frames_of(f);
+}
+
+// A delete the world does not send, made as its sync's author, as if it had arrived.
+void destroy_unsent(World& w, dv::Author as, Id id) {
+    const dv::Author was = w.author();
+    w.set_author(as);
+    REQUIRE(w.destroy(id));
+    w.collect(as);
+    w.set_author(was);
+}
+
+bool reported(const std::vector<std::string>& reports, const char* text) {
+    return std::any_of(reports.begin(), reports.end(), [&](const std::string& m) { return m.find(text) != std::string::npos; });
+}
+
+TEST_CASE("sync: deletes stick: a copy of a machine's step arriving again does not make again what either side deleted since, and the machine is told it is deleted") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 1000000;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    std::vector<std::string> reports;
+    w.on_error = [&](const std::string& m) { reports.push_back(m); };
+    const Id mine = make(xw, t.xe, 1), theirs = make(xw, t.xe, 2), kept = make(xw, t.xe, 3);
+    REQUIRE(t.forest.until([&] { return note_of(w, mine) == 1 && note_of(w, theirs) == 2 && note_of(w, kept) == 3; }));
+    const std::vector<std::byte> again = step_again(xw, {mine, theirs, kept});
+    REQUIRE(xw.destroy(mine));
+    REQUIRE(t.forest.until([&] { return !w.alive(mine); }));
+    REQUIRE(w.destroy(theirs));
+    REQUIRE(t.forest.until([&] { return !xw.alive(theirs); }));
+    // One the main node deleted while the machine still holds it, as a delete that never reached it.
+    destroy_unsent(w, dv::Author{t.xe.device(), dv::sync::kSyncAgent}, kept);
+    t.forest.run(20);
+    REQUIRE(xw.alive(kept));
+    send_raw(t.forest, t.x, dv::sync::kStepChannel, again);
+    REQUIRE(t.forest.until([&] { return !xw.alive(kept); }));
+    t.forest.run(20);
+    for (Id id : {mine, theirs, kept}) {
+        CHECK(!w.alive(id));
+        CHECK(!xw.alive(id));
+    }
+    CHECK(reported(reports, "made again"));
+}
+
+TEST_CASE("sync: deletes stick across the main node's restart from its save: a copy of a step from before it does not make again what was deleted") {
+    ScratchDir dir;
+    const Tune short_idle = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+    std::string address;
+    Machine x;
+    Id xe, mine, theirs;
+    std::vector<std::byte> again;
+    {
+        Machine main = main_with_types();
+        World& w = *main.world;
+        dv::save::Saver saver(w, dir.path, 9);
+        address = address_of(*main.stack);
+        Start x_start;
+        x_start.tune = short_idle;
+        x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
+        Forest forest{main, {&x}};
+        xe = join(forest, x);
+        mine = make(*x.world, xe, 1);
+        theirs = make(*x.world, xe, 2);
+        REQUIRE(forest.until([&] { return note_of(w, mine) == 1 && note_of(w, theirs) == 2; }));
+        again = step_again(*x.world, {mine, theirs});
+        REQUIRE(x.world->destroy(mine));
+        REQUIRE(w.destroy(theirs));
+        REQUIRE(forest.until([&] { return !w.alive(mine) && !x.world->alive(theirs); }));
+        forest.run(10);
+        saver.flush();
+        forest.run(10);
+    }
+    dv::save::Loaded loaded = dv::save::load(dir.path);
+    REQUIRE(loaded.world);
+    Start restart;
+    restart.listen = address;
+    restart.world = std::move(loaded.world);
+    Machine main = main_node("n4-main", std::move(restart));
+    World& w = *main.world;
+    Forest forest{main, {&x}};
+    REQUIRE(forest.until([&] { return main.sync->joined(xe) && x.sync->joined() && x.sync->run() == main.sync->run(); }, 4 * kJoinMs));
+    send_raw(forest, x, dv::sync::kStepChannel, again);
+    forest.run(40);
+    for (Id id : {mine, theirs}) {
+        CHECK(!w.alive(id));
+        CHECK(!x.world->alive(id));
+    }
+}
+
+TEST_CASE("sync: deletes stick through a hold: a create held for its payload never shows once its maker deleted it, even arriving again; one held while later ones went in shows") {
+    Start main_start;
+    main_start.sync.timing.pull_wait = 10;
+    main_start.sync.timing.hold_limit = 60;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    // The machine names bytes it puts only later, so the main node holds the create while the machine's later ones go in.
+    const std::vector<std::byte> outline = bytes(2000, 9);
+    const Id late = xw.create(t.xe);
+    REQUIRE(late);
+    xw.set(late, Shape{dv::content_hash(outline.data(), outline.size())});
+    REQUIRE(t.forest.until([&] { return t.main.sync->held() == 1; }));
+    const Id later = make(xw, t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(w, later) == 1; }));
+    xw.payloads().put(outline.data(), outline.size(), xw.step_number());
+    REQUIRE(t.forest.until([&] { return w.alive(late); }));
+    CHECK(w.parent(late) == t.xe);
+
+    const std::vector<std::byte> other = bytes(2000, 10);
+    const Id gone = xw.create(t.xe);
+    REQUIRE(gone);
+    xw.set(gone, Shape{dv::content_hash(other.data(), other.size())});
+    REQUIRE(t.forest.until([&] { return t.main.sync->held() == 1; }));
+    const std::vector<std::byte> again = step_again(xw, {gone});
+    REQUIRE(xw.destroy(gone));
+    REQUIRE(t.forest.until([&] { return t.main.sync->held() == 0; }));
+    xw.payloads().put(other.data(), other.size(), xw.step_number());
+    send_raw(t.forest, t.x, dv::sync::kStepChannel, again);
+    t.forest.run(100);
+    CHECK(!w.alive(gone));
+    CHECK(!xw.alive(gone));
+}
+
+// While the machine is away, each side deletes an element the other changes meanwhile, and the main node names, on one the machine deleted, bytes it never puts.
+void deleted_while_away(uint64_t catch_up_steps) {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Start main_start;
+    main_start.sync.timing.catch_up_steps = catch_up_steps;
+    main_start.sync.timing.summary_every = 1000000;
+    Machine main = main_with_types(std::move(main_start));
+    World& w = *main.world;
+    auto relay = std::make_unique<UdpRelay>(address_of(*main.stack));
+    Start x_start;
+    x_start.sync.session_file = session;
+    x_start.main_address = relay->address();
+    Machine x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    const Id mine = make(*x.world, xe, 1), theirs = make(w, xe, 2), held = make(*x.world, xe, 3);
+    REQUIRE(forest.until([&] { return note_of(w, mine) == 1 && note_of(*x.world, theirs) == 2 && note_of(w, held) == 3; }));
+
+    relay.reset();
+    REQUIRE(x.world->destroy(mine));
+    w.set(mine, Note{10});
+    REQUIRE(w.destroy(theirs));
+    x.world->set(theirs, Note{20});
+    REQUIRE(x.world->destroy(held));
+    const std::vector<std::byte> never = bytes(500, 11);
+    w.set(held, Shape{dv::content_hash(never.data(), never.size())});
+    forest.run(100);
+
+    // The app starts again on its kept world and session file, dialing the main node directly; a hold lasts 30 steps there.
+    forest.machines.clear();
+    Start again;
+    again.sync.session_file = session;
+    again.sync.timing.hold_limit = 30;
+    again.world = x.leave();
+    x = joining("n4-x", dv::MachineKind::IPad, main, std::move(again));
+    forest.machines.push_back(&x);
+    REQUIRE(forest.until([&] { return x.sync->joined() && main.sync->joined(xe) && !w.alive(mine) && !w.alive(held); }));
+    CHECK(x.sync->caught_up() == (catch_up_steps > 100));
+    forest.run(100);
+    for (Id id : {mine, theirs, held}) {
+        CHECK(!w.alive(id));
+        CHECK(!x.world->alive(id));
+    }
+}
+
+TEST_CASE("sync: deletes stick through catch-up: what either side deleted while the machine was away stays deleted, though the other changed it meanwhile") {
+    deleted_while_away(216000);
+}
+
+TEST_CASE("sync: deletes stick through a snapshot: what either side deleted while the machine was away stays deleted, though the other changed it meanwhile") {
+    deleted_while_away(10);
+}
+
+TEST_CASE("sync: deletes stick through the hash check: a machine does not make again, as the parent of what the main node holds below it, an element it deleted") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 5;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id box = make(xw, t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(w, box) == 1; }));
+    // The machine's steps go seldom, so its delete waits in its outbox while the main node makes an element in the box and the hash check runs.
+    xw.set(t.xe, dv::SyncRate{0.01f});
+    REQUIRE(xw.destroy(box));
+    const Id inside = make(w, box, 2);
+    t.forest.run(100);
+    CHECK(w.alive(inside));
+    CHECK(w.alive(box));
+    CHECK(!xw.alive(box));
+    xw.remove<dv::SyncRate>(t.xe);
+    REQUIRE(t.forest.until([&] { return !w.alive(box); }));
+    t.forest.run(20);
+    CHECK(!xw.alive(box));
+}
+
+TEST_CASE("sync: a later change to an element that waits for a payload has the payloads it names asked for too, both ways") {
+    Start main_start, x_start;
+    for (Start* s : {&main_start, &x_start}) {
+        s->sync.timing.pull_wait = 10;
+        s->sync.timing.hold_limit = 600;
+    }
+    main_start.sync.timing.summary_every = 1000000;
+    Two t(std::move(main_start), std::move(x_start));
+    // Each change names bytes its maker puts only after the step naming them went, so they come only if the receiver asks for them.
+    auto check = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
+        const std::vector<std::byte> first = bytes(3000, seed), second = bytes(3000, uint8_t(seed + 1));
+        const dv::Hash128 h2 = dv::content_hash(second.data(), second.size());
+        const Id shape = make(from, t.xe, seed);
+        REQUIRE(t.forest.until([&] { return note_of(to, shape) == seed; }));
+        from.set(shape, Shape{dv::content_hash(first.data(), first.size())});
+        REQUIRE(t.forest.until([&] { return receiver.held() == 1; }));
+        from.set(shape, Shape{h2});
+        t.forest.run(5);
+        from.payloads().put(second.data(), second.size(), from.step_number());
+        REQUIRE(t.forest.until([&] { return to.payloads().get(h2) != nullptr; }));
+        from.payloads().put(first.data(), first.size(), from.step_number());
+        REQUIRE(t.forest.until([&] { return receiver.held() == 0; }));
+        REQUIRE(to.get<Shape>(shape));
+        CHECK(to.get<Shape>(shape)->outline == h2);
+    };
+    check(t.xw(), t.w(), *t.main.sync, 1);
+    check(t.w(), t.xw(), *t.x.sync, 2);
 }
 
 TEST_CASE("sync: a machine that starts again without its world takes no hash-check answer meant for its earlier run, so what it makes once welcomed stays") {
