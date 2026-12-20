@@ -454,6 +454,9 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
                            kind == Msg::BucketData;
     const bool from_machine = kind == Msg::Join || kind == Msg::WantGroup || kind == Msg::WantBuckets;
     if (config_.main ? from_main : from_machine) return refuse(p, "a frame of a kind it never sends");
+    // The hash check belongs to one join: what the link still carried from an earlier run of either side is not taken.
+    const bool check = kind == Msg::Summary || kind == Msg::WantGroup || kind == Msg::GroupHashes || kind == Msg::WantBuckets || kind == Msg::BucketData;
+    if (check && !p.joined) return;
     switch (kind) {
     case Msg::Join: on_join(p, r); break;
     case Msg::Welcome: on_welcome(p, r); break;
@@ -968,7 +971,6 @@ void TreeSync::release_waiting() {
 }
 
 void TreeSync::on_summary(Peer& p, Reader& r) {
-    if (!p.joined) return;
     p.summary_at = w_.step_number();
     p.sums.refresh([&](uint32_t b) { return bucket_hash(index_, w_, b, scratch_, [&](Id id) { return in_tree(p, id); }); });
     FrameWriter f;
