@@ -774,8 +774,8 @@ TEST_CASE("sync: the network's one receiver per link hands each record whole and
     }
 }
 
-// Sends bytes from the machine's stack to the main node as one sync record on the channel, past the machine's own sync.
-void send_raw(Forest& forest, Machine& from, ChannelId channel, std::vector<std::byte> bytes) {
+// Sends bytes from a machine's stack on the link as one sync record on the channel, past that machine's own sync.
+void send_raw(Forest& forest, Machine& from, LinkId link, ChannelId channel, std::vector<std::byte> bytes) {
     auto shared = std::make_shared<const std::vector<std::byte>>(std::move(bytes));
     const std::span<const std::byte> view(shared->data(), shared->size());
     Record record;
@@ -784,13 +784,16 @@ void send_raw(Forest& forest, Machine& from, ChannelId channel, std::vector<std:
     record.channel = channel;
     record.weight = 4;
     record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(shared, view));
-    const LinkId link = from.network->main_link();
     REQUIRE(wait_until(
         [&] {
             forest.step();
             return from.stack->send(link, std::span<const Record>(&record, 1)).code == SendCode::Accepted;
         },
         kJoinMs));
+}
+
+void send_raw(Forest& forest, Machine& from, ChannelId channel, std::vector<std::byte> bytes) {
+    send_raw(forest, from, from.network->main_link(), channel, std::move(bytes));
 }
 
 std::vector<std::byte> frames_of(dv::sync::FrameWriter& f) { return std::move(f.w.buf()); }
@@ -924,6 +927,47 @@ TEST_CASE("sync: a machine's malformed or out-of-place records are refused and r
     t.xw().set(xa, Note{5});
     const Id xb = make(w, t.xe, 6);
     REQUIRE(t.forest.until([&] { return note_of(w, yb) == 3 && note_of(*y.world, ya) == 4 && note_of(w, xa) == 5 && note_of(t.xw(), xb) == 6; }));
+}
+
+TEST_CASE("sync: a machine that starts again without its world takes no hash-check answer meant for its earlier run, so what it makes once welcomed stays") {
+    Machine main = main_node("n4-main");
+    World& w = *main.world;
+    register_types(w);
+    UdpRelay relay(address_of(*main.stack));
+    Start x_start;
+    x_start.main_address = relay.address();
+    Machine x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    const Id kept = make(*x.world, xe, 1);
+    REQUIRE(forest.until([&] { return note_of(w, kept) == 1; }));
+
+    // The main node answers a bucket request of the machine's earlier run as that run goes; the answer waits on the link for its next run.
+    relay.block(true);
+    forest.machines.clear();
+    dv::sync::FrameWriter f;
+    f.begin(dv::sync::Msg::BucketData);
+    f.w.u32(dv::sync::bucket_of(kept));
+    f.w.u32(1);
+    dv::sync::encode_element(w, kept, f.w, 8);
+    f.end();
+    send_raw(forest, main, main.network->link_of(machines::end_to(w, kMainMachine, xe)), dv::sync::kStepChannel, frames_of(f));
+    x.stop();
+    relay.block(false);
+    Start again;
+    again.main_address = relay.address();
+    x = joining("n4-x", dv::MachineKind::IPad, main, std::move(again));
+    forest.machines.push_back(&x);
+    // As an app does, it draws under what it sees the moment it sees it.
+    Id made;
+    REQUIRE(forest.until([&] {
+        if (!made && x.world->alive(kept)) made = make(*x.world, kept, 2);
+        return made && note_of(w, made) == 2;
+    }));
+    CHECK(made.device() == xe.device());
+    forest.run(20);
+    CHECK(note_of(*x.world, made) == 2);
+    CHECK(note_of(*x.world, kept) == 1);
 }
 
 TEST_CASE("sync: a machine whose session file is damaged starts as if it had none, joins, and what it does then reaches the main node") {
