@@ -108,7 +108,7 @@ public:
     // The last things the run did and every fault, for a failure seen only on CI.
     const std::deque<std::string>& recent() const { return recent_; }
     const std::deque<std::string>& faults() const { return faults_; }
-    // Deleted elements the main node kept outside every tree, as loose orphans.
+    // Elements loose on the main node, outside every tree, after a delete it took over a change below it it had forgotten in its restart.
     size_t orphans() const { return orphans_; }
     // Ties with a main-node change from before its restart, which it no longer knows of, so either side's may stand.
     size_t forgotten_ties() const { return forgotten_ties_; }
@@ -206,6 +206,7 @@ private:
     std::string value_rule(uint64_t v);
     bool kept(uint64_t v, bool& either);
     bool gone(uint64_t id, std::unordered_set<uint64_t>& seen);
+    bool forgotten(uint64_t id);
     uint64_t applied_of(Member& x);
     std::string stamp(World& w, size_t tree);
 
@@ -240,6 +241,8 @@ private:
     std::unordered_map<uint64_t, size_t> made_;
     std::vector<std::vector<uint64_t>> made_in_;
     std::unordered_map<uint64_t, std::unordered_set<uint64_t>> parents_;
+    // Every element ever placed under each, built as the run is checked.
+    std::unordered_map<uint64_t, std::vector<uint64_t>> kids_ever_;
     std::unordered_map<uint64_t, std::unordered_set<int32_t>> values_;
     std::unordered_set<uint64_t> deleted_;
     int32_t next_value_ = 1;
@@ -505,6 +508,16 @@ std::string Sim::unsettled(bool every) {
                 if (!every) return found.front();
             }
     }
+    // A change held for its payloads is still on its way; one whose payload went with its maker's world goes at the hold's limit.
+    if (const size_t n = main_.sync->held()) {
+        found.push_back("the main node holds changes to " + std::to_string(n) + " elements for their payloads");
+        if (!every) return found.front();
+    }
+    for (auto& x : members_)
+        if (const size_t n = x->m.sync->held()) {
+            found.push_back(x->name + " holds changes to " + std::to_string(n) + " elements for their payloads");
+            if (!every) return found.front();
+        }
     std::string out;
     for (const std::string& f : found) out += (out.empty() ? "" : " || ") + f;
     return out;
@@ -548,14 +561,39 @@ bool Sim::kept(uint64_t v, bool& either) {
         if (main_began_ && step < main_began_) either = true;
         else keep = true;
     }
-    if (keep) either = false;
-    return keep;
+    if (keep) {
+        either = false;
+        return true;
+    }
+    // A change to one below it keeps it too, if that one was still below it as the delete arrived, which the run cannot see.
+    std::unordered_set<uint64_t> seen{v};
+    std::vector<uint64_t> below{v};
+    for (size_t i = 0; i < below.size() && !either; ++i)
+        for (uint64_t u : kids_ever_[below[i]]) {
+            if (!seen.insert(u).second) continue;
+            below.push_back(u);
+            for (uint64_t step : main_changed_[u]) either = either || step > by->second;
+        }
+    return false;
+}
+
+// Whether a machine deleted the element, or a parent it ever had, before it had anything of the main node's run since its restart, so a change the main node forgot may have kept it.
+bool Sim::forgotten(uint64_t id) {
+    if (!main_began_) return false;
+    std::unordered_set<uint64_t> seen;
+    std::vector<uint64_t> up{id};
+    for (size_t i = 0; i < up.size(); ++i) {
+        if (!seen.insert(up[i]).second) continue;
+        if (const auto by = machine_deleted_.find(up[i]); by != machine_deleted_.end() && by->second < main_began_) return true;
+        for (uint64_t p : parents_[up[i]]) up.push_back(p);
+    }
+    return false;
 }
 
 // An element is gone legitimately once it, or any parent it ever had, was deleted and not kept.
 bool Sim::gone(uint64_t id, std::unordered_set<uint64_t>& seen) {
     bool either = false;
-    if (deleted_.count(id) && !kept(id, either)) return true;
+    if (deleted_.count(id) && !kept(id, either) && !(either && main_.world->alive(Id(id)))) return true;
     if (!seen.insert(id).second) return false;
     for (uint64_t p : parents_[id])
         if (gone(p, seen)) return true;
@@ -564,7 +602,18 @@ bool Sim::gone(uint64_t id, std::unordered_set<uint64_t>& seen) {
 
 std::string Sim::check() {
     World& w = *main_.world;
+    kids_ever_.clear();
+    for (const auto& [v, ps] : parents_)
+        for (uint64_t p : ps) kids_ever_[p].push_back(v);
     for (const auto& [v, tree] : made_) {
+        // Nothing is left loose on the main node: a delete is not taken over a change below it, unless the main node made that before its restart and forgot it.
+        if (w.alive(Id(v)) && !in_some_tree(w, Id(v))) {
+            if (forgotten(v)) {
+                ++orphans_;
+                continue;
+            }
+            return "element " + std::to_string(v) + " is loose on the main node, outside every tree; " + where(v) + history(v) + syncs();
+        }
         std::unordered_set<uint64_t> seen;
         if (gone(v, seen)) continue;
         World& own = *members_[tree]->m.world;
@@ -577,11 +626,7 @@ std::string Sim::check() {
         if (!values_[v].count(value)) return "element " + std::to_string(v) + " holds " + std::to_string(value) + ", which no side wrote to it";
     }
     for (uint64_t v : deleted_) {
-        // One the main node moved under an element a concurrent delete took is left loose there, outside every tree, for code to handle (ParentGone).
-        if (w.alive(Id(v)) && !in_some_tree(w, Id(v))) {
-            ++orphans_;
-            continue;
-        }
+        if (w.alive(Id(v)) && !in_some_tree(w, Id(v))) continue;
         bool either = false;
         const bool keep = kept(v, either);
         forgotten_ties_ += either;
@@ -732,8 +777,8 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
             failures.push_back(what);
         }
     }
-    std::printf("sync sim: %llu seeds from %llu in %.1f s; %zu failed; %zu payloads went with their maker's world (accepted); %zu deleted elements stayed on "
-                "the main node as loose orphans; %zu ties with a main-node change from before its restart\n",
+    std::printf("sync sim: %llu seeds from %llu in %.1f s; %zu failed; %zu payloads went with their maker's world (accepted); %zu elements loose on the main "
+                "node after its restart; %zu ties with a main-node change from before its restart\n",
                 (unsigned long long)ran, (unsigned long long)first, double(now_ms() - began) / 1000, failures.size(), lost, orphans, forgotten);
     for (const std::string& what : failures) FAIL_CHECK(what);
 }

@@ -193,7 +193,7 @@ TEST_CASE("sync: the main node wins ties: a machine's change to a value made bef
     CHECK(note_of(xw, a) == 60);
 }
 
-TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its move stands, its change keeps what the machine deleted and the machine gets it back with the machine's own changes made before, its delete stands") {
+TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its move stands, its change keeps what the machine deleted and what holds that, and the machine gets it back with its own changes made before, its delete stands") {
     Start main_start;
     main_start.sync.timing.summary_every = 1000000;
     Two t(std::move(main_start));
@@ -202,8 +202,9 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
     const Id box = make(w, t.xe, 1), other = make(w, t.xe, 2);
     const Id moved = make(w, t.xe, 3), changed = make(w, t.xe, 4), deleted = make(w, t.xe, 5), out = make(w, t.xe, 6), plain = make(w, t.xe, 7);
     const Id elsewhere = make(w, kMainMachine, 8);
-    const Id valued = make(w, t.xe, 9);
-    REQUIRE(t.forest.until([&] { return note_of(xw, box) == 1 && note_of(xw, other) == 2 && note_of(xw, plain) == 7 && note_of(xw, valued) == 9; }));
+    const Id valued = make(w, t.xe, 9), holder = make(w, t.xe, 10), shell = make(w, t.xe, 11);
+    const Id inner = make(w, holder, 12);
+    REQUIRE(t.forest.until([&] { return note_of(xw, box) == 1 && note_of(xw, other) == 2 && note_of(xw, plain) == 7 && note_of(xw, valued) == 9 && note_of(xw, inner) == 12 && note_of(xw, shell) == 11; }));
 
     // The machine's steps go seldom, so each of its changes is made before it has the main node's change to the same element.
     xw.set(t.xe, dv::SyncRate{0.01f});
@@ -212,6 +213,9 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
     xw.set(deleted, Note{50});
     REQUIRE(xw.destroy(out));
     REQUIRE(xw.destroy(plain));
+    REQUIRE(xw.destroy(inner));
+    REQUIRE(xw.destroy(holder));
+    REQUIRE(xw.destroy(shell));
     // A change with no tie, then in a later step a delete with one: the main node takes the change and keeps the element.
     t.forest.run(1);
     xw.set(valued, Note{70});
@@ -223,13 +227,18 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
     REQUIRE(w.destroy(deleted));
     REQUIRE(w.set_parent(out, elsewhere));
     REQUIRE(w.set_parent(valued, other));
+    // A change below what the machine deleted keeps that too, so the changed element stays in its place.
+    w.set(inner, Note{80});
+    const Id fresh = make(w, shell, 13);
     t.forest.run(30);
     // Until the main node has taken or refused them, the machine shows its own.
     CHECK(xw.parent(moved) == box);
     CHECK(!xw.alive(changed));
     CHECK(!xw.alive(valued));
+    CHECK(!xw.alive(holder));
+    CHECK(!xw.alive(shell));
     xw.remove<dv::SyncRate>(t.xe);
-    REQUIRE(t.forest.until([&] { return xw.parent(moved) == other && xw.alive(changed) && xw.alive(valued); }));
+    REQUIRE(t.forest.until([&] { return xw.parent(moved) == other && xw.alive(changed) && xw.alive(valued) && xw.alive(holder) && xw.alive(shell); }));
     t.forest.run(30);
     CHECK(w.parent(moved) == other);
     CHECK(xw.parent(moved) == other);
@@ -245,6 +254,17 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
     CHECK(xw.parent(valued) == other);
     CHECK(note_of(w, valued) == 70);
     CHECK(note_of(xw, valued) == 70);
+    CHECK(w.parent(holder) == t.xe);
+    CHECK(xw.parent(holder) == t.xe);
+    CHECK(w.parent(inner) == holder);
+    CHECK(xw.parent(inner) == holder);
+    CHECK(note_of(w, inner) == 80);
+    CHECK(note_of(xw, inner) == 80);
+    CHECK(w.parent(shell) == t.xe);
+    CHECK(xw.parent(shell) == t.xe);
+    CHECK(w.parent(fresh) == shell);
+    CHECK(xw.parent(fresh) == shell);
+    CHECK(note_of(xw, fresh) == 13);
     // A delete with no tie is taken.
     CHECK(!w.alive(plain));
     CHECK(!xw.alive(plain));
