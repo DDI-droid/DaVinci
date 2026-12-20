@@ -154,10 +154,12 @@ private:
     }
     // A side's reports go into the run's notes, an element id also in decimal, so a failure's history shows what sync refused.
     void hear(World& w, const std::string& side) {
-        w.on_error = [this, side](const std::string& m) {
+        w.on_error = [this, side, main = &w == main_.world.get()](const std::string& m) {
             std::string line = side + " reports: " + m;
             if (const size_t at = m.find(" changed "); at != std::string::npos) line += " (" + std::to_string(std::strtoull(m.c_str() + at + 9, nullptr, 16)) + ")";
             note(line);
+            if (const size_t at = m.find(" deleted "); main && at != std::string::npos && m.find("; kept") != std::string::npos)
+                judge_refusal(std::strtoull(m.c_str() + at + 9, nullptr, 16));
         };
     }
     bool in_some_tree(World& w, Id id) {
@@ -207,6 +209,7 @@ private:
     bool kept(uint64_t v, bool& either);
     bool gone(uint64_t id, std::unordered_set<uint64_t>& seen);
     bool forgotten(uint64_t id);
+    void judge_refusal(uint64_t v);
     uint64_t applied_of(Member& x);
     std::string stamp(World& w, size_t tree);
 
@@ -241,8 +244,9 @@ private:
     std::unordered_map<uint64_t, size_t> made_;
     std::vector<std::vector<uint64_t>> made_in_;
     std::unordered_map<uint64_t, std::unordered_set<uint64_t>> parents_;
-    // Every element ever placed under each, built as the run is checked.
-    std::unordered_map<uint64_t, std::vector<uint64_t>> kids_ever_;
+    // Machine deletes the main node refused, each judged right as it refused it, and the first it refused wrongly.
+    std::unordered_set<uint64_t> refused_;
+    std::string wrong_refusal_;
     std::unordered_map<uint64_t, std::unordered_set<int32_t>> values_;
     std::unordered_set<uint64_t> deleted_;
     int32_t next_value_ = 1;
@@ -561,20 +565,23 @@ bool Sim::kept(uint64_t v, bool& either) {
         if (main_began_ && step < main_began_) either = true;
         else keep = true;
     }
-    if (keep) {
-        either = false;
-        return true;
-    }
-    // A change to one below it keeps it too, if that one was still below it as the delete arrived, which the run cannot see.
-    std::unordered_set<uint64_t> seen{v};
-    std::vector<uint64_t> below{v};
-    for (size_t i = 0; i < below.size() && !either; ++i)
-        for (uint64_t u : kids_ever_[below[i]]) {
-            if (!seen.insert(u).second) continue;
-            below.push_back(u);
-            for (uint64_t step : main_changed_[u]) either = either || step > by->second;
-        }
-    return false;
+    if (keep) either = false;
+    return keep;
+}
+
+// As the main node refuses a machine's delete, the element or one below it there must hold a change the main node made after the machine's step and still knows of.
+void Sim::judge_refusal(uint64_t v) {
+    const auto by = machine_deleted_.find(v);
+    if (by == machine_deleted_.end()) return;
+    for (Id u : tree_in(*main_.world, Id(v)))
+        for (uint64_t step : main_changed_[u.v])
+            if (step > by->second && step >= main_began_) {
+                refused_.insert(v);
+                return;
+            }
+    if (wrong_refusal_.empty())
+        wrong_refusal_ = "the main node refused the delete of " + std::to_string(v) + " by " + members_[made_[v]]->name + ", which had applied " + std::to_string(by->second) +
+                         ", with no change of its own to it or below it since; " + where(v) + history(v) + syncs();
 }
 
 // Whether a machine deleted the element, or a parent it ever had, before it had anything of the main node's run since its restart, so a change the main node forgot may have kept it.
@@ -593,7 +600,11 @@ bool Sim::forgotten(uint64_t id) {
 // An element is gone legitimately once it, or any parent it ever had, was deleted and not kept.
 bool Sim::gone(uint64_t id, std::unordered_set<uint64_t>& seen) {
     bool either = false;
-    if (deleted_.count(id) && !kept(id, either) && !(either && main_.world->alive(Id(id)))) return true;
+    if (deleted_.count(id)) {
+        const bool keep = kept(id, either);
+        const bool stayed = main_.world->alive(Id(id)) && (either || (refused_.count(id) && !main_deleted_.count(id)));
+        if (!keep && !stayed) return true;
+    }
     if (!seen.insert(id).second) return false;
     for (uint64_t p : parents_[id])
         if (gone(p, seen)) return true;
@@ -602,9 +613,7 @@ bool Sim::gone(uint64_t id, std::unordered_set<uint64_t>& seen) {
 
 std::string Sim::check() {
     World& w = *main_.world;
-    kids_ever_.clear();
-    for (const auto& [v, ps] : parents_)
-        for (uint64_t p : ps) kids_ever_[p].push_back(v);
+    if (!wrong_refusal_.empty()) return wrong_refusal_;
     for (const auto& [v, tree] : made_) {
         // Nothing is left loose on the main node: a delete is not taken over a change below it, unless the main node made that before its restart and forgot it.
         if (w.alive(Id(v)) && !in_some_tree(w, Id(v))) {
@@ -637,6 +646,8 @@ std::string Sim::check() {
                        std::to_string(machine_deleted_[v]) + ", is not on the main node; " + where(v) + history(v) + syncs();
             continue;
         }
+        // Refused for a change below it, judged as the main node refused it.
+        if (w.alive(Id(v)) && refused_.count(v) && !main_deleted_.count(v)) continue;
         if (w.alive(Id(v))) {
             const int32_t value = note_of(w, Id(v));
             const auto by = written_.find(value);
