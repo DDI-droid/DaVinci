@@ -892,7 +892,7 @@ void TreeSync::apply_live(Peer& p, Reader& r) {
         if (value_steps_.live(h.id, t, h.step)) put_value(h.id, t, v);
 }
 
-// An element whose change names a pushed payload not here waits for it, with every later change to it.
+// An element whose change names a pushed payload not here waits for it, with every later change to it; one placed under a held element waits with it.
 bool TreeSync::holds_back(Peer& p, const StepIn& s, std::span<const std::byte> whole) {
     const Msg kind = frame_kind(whole.data());
     Reader r(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes);
@@ -901,10 +901,18 @@ bool TreeSync::holds_back(Peer& p, const StepIn& s, std::span<const std::byte> w
     if (found == waiting_.end()) {
         std::vector<Hash128> missing;
         missing_in(kind, r, missing);
-        if (missing.empty()) return false;
+        Id under;
+        if (kind == Msg::Create || kind == Msg::Parent) {
+            Reader pr = r;
+            pr.id();
+            under = pr.id();
+        }
+        const bool after = under && !s_.alive(under) && waiting_.count(under.v);
+        if (missing.empty() && !after) return false;
         Waiting& wt = waiting_[id.v];
         wt.peer = p.machine.v;
         wt.since = w_.step_number();
+        if (after) wt.after = under.v;
         for (Hash128 h : missing) wanted_.emplace(h, wt.since);
         wt.missing = std::move(missing);
         found = waiting_.find(id.v);
@@ -942,31 +950,35 @@ void TreeSync::missing_in(Msg kind, Reader r, std::vector<Hash128>& missing) {
     }
 }
 
-// Held changes go once their payloads are here, or after the hold's limit without them.
+// Held changes go once their payloads are here, or after the hold's limit without them; one held after another element goes once that one has.
 void TreeSync::release_waiting() {
     if (waiting_.empty()) return;
     const uint64_t now = w_.step_number();
-    const bool arrived = w_.payloads().arrivals() != arrivals_seen_;
+    if (w_.payloads().arrivals() != arrivals_seen_)
+        for (auto& [id, wt] : waiting_) std::erase_if(wt.missing, [&](Hash128 h) { return w_.payloads().get(h) != nullptr; });
     arrivals_seen_ = w_.payloads().arrivals();
-    std::vector<uint64_t> ready;
-    for (auto& [id, wt] : waiting_) {
-        if (arrived) std::erase_if(wt.missing, [&](Hash128 h) { return w_.payloads().get(h) != nullptr; });
-        if (wt.missing.empty() || now - wt.since >= config_.timing.hold_limit) ready.push_back(id);
-    }
-    for (uint64_t id : ready) {
-        Waiting wt = std::move(waiting_[id]);
-        waiting_.erase(id);
-        Peer* p = main_ ? main_.get() : nullptr;
-        if (!p) {
-            const auto found = peers_.find(wt.peer);
-            p = found == peers_.end() ? nullptr : found->second.get();
+    for (;;) {
+        std::vector<uint64_t> ready;
+        for (const auto& [id, wt] : waiting_)
+            if ((wt.missing.empty() || now - wt.since >= config_.timing.hold_limit) && (!wt.after || !waiting_.count(wt.after))) ready.push_back(id);
+        if (ready.empty()) return;
+        for (uint64_t id : ready) {
+            const auto held = waiting_.find(id);
+            if (held == waiting_.end()) continue;
+            Waiting wt = std::move(held->second);
+            waiting_.erase(held);
+            Peer* p = main_ ? main_.get() : nullptr;
+            if (!p) {
+                const auto found = peers_.find(wt.peer);
+                p = found == peers_.end() ? nullptr : found->second.get();
+            }
+            if (!p) continue;
+            const Author was = w_.author();
+            w_.set_author(author_of(*p));
+            for (const HeldFrame& f : wt.frames) apply_frame(*p, f.step, f.applied, f.bytes);
+            w_.collect(author_of(*p));
+            w_.set_author(was);
         }
-        if (!p) continue;
-        const Author was = w_.author();
-        w_.set_author(author_of(*p));
-        for (const HeldFrame& f : wt.frames) apply_frame(*p, f.step, f.applied, f.bytes);
-        w_.collect(author_of(*p));
-        w_.set_author(was);
     }
 }
 
@@ -1475,9 +1487,14 @@ TreeSync::Sent TreeSync::send_record(Peer& p, net::ChannelId channel, net::Deliv
 
 // The machine's steps the main node has not applied go back on its copy, so a machine that started again without its tree has them too.
 void TreeSync::replay_outbox(uint64_t after) {
+    // What changed here since the last step went into the outbox is in the world already, so no older step undoes it.
+    const uint64_t last = outbox_.empty() ? 0 : outbox_.back().first;
     for (const auto& [step, body] : outbox_) {
         if (step <= after) continue;
         each_batch_frame(body, [&](size_t, size_t, Msg kind, Reader& r) {
+            Reader head = r;
+            const Id target = head.id();
+            if (kind == Msg::Set || kind == Msg::Remove ? own_pending(target, head.u32(), last) : own_structure(target, last)) return;
             if (kind == Msg::Create) {
                 if (const Id id = apply_element(w_, r, false)) main_->held.set(id, true);
                 return;

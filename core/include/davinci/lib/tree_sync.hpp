@@ -107,9 +107,9 @@ private:
         uint64_t step = 0, applied = 0;
         std::vector<std::byte> bytes;
     };
-    // An element's changes held until the pushed payloads they name arrive.
+    // An element's changes held until the pushed payloads they name arrive, and after the element it is placed under, when that one is held too.
     struct Waiting {
-        uint64_t peer = 0, since = 0;
+        uint64_t peer = 0, since = 0, after = 0;
         std::vector<HeldFrame> frames;
         std::vector<Hash128> missing;
     };
