@@ -163,6 +163,8 @@ struct Root {};
 struct SyncCursor {
     uint64_t run = 0;
     uint64_t step = 0;
+    // On the main node: the lowest number of a create from this machine it holds for its payloads, which its save lacks; 0 if none.
+    uint64_t held = 0;
 };
 
 // Raised on a machine's element once its tree holds the main node's copy and is live: the main node's step it joined at.
@@ -253,7 +255,7 @@ DV_SPARSE(dv::GpuFeatures)
 DV_FIELDS(dv::LiveSync, rate_hz, precision, types)
 DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types)
 DV_SPARSE(dv::LiveSync)
-DV_FIELDS(dv::SyncCursor, run, step)
+DV_FIELDS(dv::SyncCursor, run, step, held)
 DV_FIELDS(dv::BoardJoined, step)
 DV_LOCAL(dv::BoardJoined)
 DV_SPARSE_LOCAL_SAVED(dv::SyncCursor)

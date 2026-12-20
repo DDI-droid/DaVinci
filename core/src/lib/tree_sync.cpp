@@ -186,6 +186,10 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         run_ = random64();
         run_began_ = w_.step_number();
         first_next_.assign(s_.next_counters.begin(), s_.next_counters.end());
+        // A create held for its payloads as the world was saved is not in it, so neither its number nor a later one is taken for deleted.
+        w_.query<const SyncCursor>().each([&](Id id, const SyncCursor& c) {
+            if (c.held && id.device() < first_next_.size()) first_next_[id.device()] = std::min(first_next_[id.device()], c.held);
+        });
     } else {
         w_.follow_registry(true);
         s_.wire_mapped = true;
@@ -327,8 +331,11 @@ uint64_t TreeSync::whole_through(const Peer& p) const {
 // The main node counts a machine's step saved, and its cursor passes it, only once the step is whole here (row 8).
 void TreeSync::mark_applied(Peer& p) {
     const uint64_t whole = whole_through(p);
+    uint64_t held = 0;
+    for (const auto& [v, wt] : waiting_)
+        if (wt.peer == p.machine.v && !s_.alive(Id(v)) && (!held || Id(v).counter() < held)) held = Id(v).counter();
     p.applied_at.emplace_back(w_.step_number(), whole);
-    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{p.session, whole});
+    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{p.session, whole, held});
 }
 
 // Ids are never reused, so an element this side saw deleted is never made again: on the main node one deleted within the catch-up window or before this run, on a machine one whose delete the main node has not applied.
@@ -772,7 +779,7 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
             if (kind == Msg::Create) snapshot_->set(fr.id(), true);
         });
     }
-    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{run_, s.step});
+    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{run_, s.step, 0});
 }
 
 // The main node takes a machine's changes to its own tree only; a machine takes whatever the main node sends.

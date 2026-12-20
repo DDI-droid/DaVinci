@@ -124,7 +124,7 @@ void write_destroy(FrameWriter& f, Id id) {
     f.end();
 }
 
-// The other side may already hold an element created in these steps, so its delete always goes.
+// The other side may already hold an element created in these steps, so its delete always goes, with the changes before it, as the main node may refuse it.
 std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies) {
     struct Frame {
         size_t body, off, len;
@@ -133,7 +133,7 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
         TypeId type;
     };
     struct Element {
-        bool destroyed = false;
+        bool created = false, destroyed = false;
         size_t last_parent = 0, last_destroy = 0;
     };
     std::vector<Frame> frames;
@@ -145,6 +145,7 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
             if (kind == Msg::Set || kind == Msg::Remove) f.type = r.u32();
             size_t at = frames.size();
             Element& e = elements[f.id.v];
+            if (kind == Msg::Create) e.created = true;
             if (kind == Msg::Destroy) {
                 e.destroyed = true;
                 e.last_destroy = at;
@@ -158,7 +159,7 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
         const Frame& f = frames[i];
         const Element& e = elements[f.id.v];
         bool keep = true;
-        if (e.destroyed) keep = i == e.last_destroy;
+        if (f.kind == Msg::Destroy || (e.destroyed && e.created)) keep = i == e.last_destroy;
         else if (f.kind == Msg::Parent) keep = i == e.last_parent;
         else if (f.kind == Msg::Set || f.kind == Msg::Remove) keep = last_value[{f.id.v, f.type}] == i;
         if (!keep) continue;
