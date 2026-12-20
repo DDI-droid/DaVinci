@@ -1384,7 +1384,7 @@ TEST_CASE("sync: through a snapshot, what the main node deleted while the machin
     deleted_while_away(10);
 }
 
-TEST_CASE("sync: deletes stick through the hash check: a machine does not make again, as the parent of what the main node holds below it, an element it deleted") {
+TEST_CASE("sync: deletes stick through the hash check: a machine does not make again, as the parent of what the main node holds below it, an element it deleted, until the main node refuses the delete for what it made in it") {
     Start main_start;
     main_start.sync.timing.summary_every = 5;
     Two t(std::move(main_start));
@@ -1400,10 +1400,14 @@ TEST_CASE("sync: deletes stick through the hash check: a machine does not make a
     CHECK(w.alive(inside));
     CHECK(w.alive(box));
     CHECK(!xw.alive(box));
+    // The main node made an element in the box after the machine's step, so it keeps the box and the machine gets both back (user 12-20: the main node wins ties).
     xw.remove<dv::SyncRate>(t.xe);
-    REQUIRE(t.forest.until([&] { return !w.alive(box); }));
+    REQUIRE(t.forest.until([&] { return xw.alive(box) && xw.alive(inside); }));
     t.forest.run(20);
-    CHECK(!xw.alive(box));
+    CHECK(w.parent(box) == t.xe);
+    CHECK(xw.parent(box) == t.xe);
+    CHECK(w.parent(inside) == box);
+    CHECK(xw.parent(inside) == box);
 }
 
 TEST_CASE("sync: a later change to an element that waits for a payload gets the payloads it names too, both ways, though they were put after it went") {
