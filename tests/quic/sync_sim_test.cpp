@@ -331,6 +331,8 @@ void Sim::edit(World& w, size_t tree) {
     } else if (r < 57) {
         const Id target = mine[pick(mine.size())];
         const Id parent = any();
+        // A move to where it is already changes nothing in the world, so it is no change to order a tie by.
+        if (w.parent(target) == parent) return;
         for (Id up = parent; up; up = w.parent(up))
             if (up == target) return;
         if (!w.set_parent(target, parent)) return;
