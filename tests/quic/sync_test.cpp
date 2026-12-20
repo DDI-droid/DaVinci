@@ -1324,7 +1324,7 @@ TEST_CASE("sync: deletes stick through a hold: a create held for its payload nev
     CHECK(!xw.alive(gone));
 }
 
-// While the machine is away, each side deletes an element the other changes meanwhile; the main node names bytes it never puts on one the machine deleted and on one it deletes once back.
+// While the machine is away, each side deletes an element the other changes meanwhile; the main node names bytes it never puts on one the machine deleted and on one it deletes once back; the machine names bytes on one it then deletes.
 void deleted_while_away(uint64_t catch_up_steps) {
     ScratchDir dir;
     const std::string session = dir.path + "/x.session";
@@ -1337,6 +1337,8 @@ void deleted_while_away(uint64_t catch_up_steps) {
     Start x_start;
     x_start.sync.session_file = session;
     x_start.main_address = relay->address();
+    // The machine frees a payload 10 steps after nothing names it, well inside its time away.
+    x_start.sync.timing.payload_grace = 10;
     Machine x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
     Forest forest{main, {&x}};
     const Id xe = join(forest, x);
@@ -1358,6 +1360,9 @@ void deleted_while_away(uint64_t catch_up_steps) {
     // A change with no tie, then in a later step a delete of what the main node moved meanwhile: the change stands and the element comes back.
     REQUIRE(w.set_parent(valued, box));
     x.world->set(valued, Note{70});
+    const std::vector<std::byte> drawn = bytes(700, 12);
+    const dv::Hash128 drawn_hash = x.world->payloads().put(drawn.data(), drawn.size(), x.world->step_number());
+    x.world->set(valued, Shape{drawn_hash});
     // A move, then in a later step a move into a place the main node deletes meanwhile: the first stands, the second is not taken.
     REQUIRE(x.world->set_parent(traveler, stop));
     REQUIRE(w.destroy(far_end));
@@ -1371,6 +1376,7 @@ void deleted_while_away(uint64_t catch_up_steps) {
     Start again;
     again.sync.session_file = session;
     again.sync.timing.hold_limit = 60;
+    again.sync.timing.payload_grace = 10;
     again.world = x.leave();
     x = joining("n4-x", dv::MachineKind::IPad, main, std::move(again));
     forest.machines.push_back(&x);
@@ -1401,6 +1407,14 @@ void deleted_while_away(uint64_t catch_up_steps) {
     CHECK(note_of(*x.world, valued) == 70);
     CHECK(w.parent(traveler) == stop);
     CHECK(x.world->parent(traveler) == stop);
+    // The machine keeps the bytes its unsaved steps name, though it deleted what held them, so they reach the main node.
+    REQUIRE(w.get<Shape>(valued));
+    REQUIRE(x.world->get<Shape>(valued));
+    CHECK(w.get<Shape>(valued)->outline == drawn_hash);
+    CHECK(x.world->get<Shape>(valued)->outline == drawn_hash);
+    CHECK(w.payloads().get(drawn_hash));
+    CHECK(x.world->payloads().get(drawn_hash));
+    CHECK(main.sync->held() == 0);
 }
 
 TEST_CASE("sync: through catch-up, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node changed meanwhile comes back") {
