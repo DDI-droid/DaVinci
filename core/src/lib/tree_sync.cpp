@@ -905,8 +905,8 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
 
 // A step's deletes are checked against the tree as it stood before them, then applied deepest first, so a deleted subtree never leaves its own elements loose.
 void TreeSync::apply_deletes(Peer& p, uint64_t applied, const std::vector<std::span<const std::byte>>& deletes) {
-    // On the main node, what it changed after the machine's step stays, and so does what holds it or anything the step leaves (user 12-20: the main node wins ties).
-    std::unordered_set<uint64_t> kept;
+    // On the main node, what it changed after the machine's step stays, and so does what holds it or anything the step leaves (user 12-20: the main node wins ties); each kept names why.
+    std::unordered_map<uint64_t, std::pair<Id, bool>> kept;
     if (config_.main) {
         std::unordered_set<uint64_t> deleting;
         for (std::span<const std::byte> whole : deletes) deleting.insert(Reader(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes).id().v);
@@ -915,8 +915,9 @@ void TreeSync::apply_deletes(Peer& p, uint64_t applied, const std::vector<std::s
             if (!s_.alive(top) || deleting.count(w_.parent(top).v)) continue;
             std::vector<Id> below{top};
             for (size_t i = 0; i < below.size(); ++i) {
-                if (own_since(below[i], applied) || !deleting.count(below[i].v))
-                    for (Id up = below[i]; up && kept.insert(up.v).second && up != top; up = w_.parent(up)) {}
+                const bool changed = own_since(below[i], applied);
+                if (changed || !deleting.count(below[i].v))
+                    for (Id up = below[i]; up && kept.emplace(up.v, std::pair(below[i], changed)).second && up != top; up = w_.parent(up)) {}
                 for (Handle kid : w_.kids(below[i])) below.push_back(kid.id);
             }
         }
@@ -931,9 +932,14 @@ void TreeSync::apply_deletes(Peer& p, uint64_t applied, const std::vector<std::s
             if (config_.main) changes_.deleted(id, w_.step_number());
         } else if (!may_change(p, Msg::Destroy, id, r)) {
             continue;
-        } else if (kept.count(id.v)) {
+        } else if (const auto why = kept.find(id.v); why != kept.end()) {
             // The main node sends what it kept whole again.
-            w_.report("sync: machine %u deleted %llx before it had the main node's change to it or below it; kept", unsigned(p.machine.device()), (unsigned long long)id.v);
+            if (why->second.second)
+                w_.report("sync: machine %u deleted %llx before it had the main node's change to %llx; kept", unsigned(p.machine.device()), (unsigned long long)id.v,
+                          (unsigned long long)why->second.first.v);
+            else
+                w_.report("sync: machine %u deleted %llx, which holds %llx its step leaves; kept", unsigned(p.machine.device()), (unsigned long long)id.v,
+                          (unsigned long long)why->second.first.v);
             std::vector<Id> below{id};
             for (size_t i = 0; i < below.size(); ++i) {
                 p.held.set(below[i], false);

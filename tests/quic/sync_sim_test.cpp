@@ -158,8 +158,12 @@ private:
             std::string line = side + " reports: " + m;
             if (const size_t at = m.find(" changed "); at != std::string::npos) line += " (" + std::to_string(std::strtoull(m.c_str() + at + 9, nullptr, 16)) + ")";
             note(line);
-            if (const size_t at = m.find(" deleted "); main && at != std::string::npos && m.find("; kept") != std::string::npos)
-                judge_refusal(std::strtoull(m.c_str() + at + 9, nullptr, 16));
+            if (const size_t at = m.find(" deleted "); main && at != std::string::npos && m.find("; kept") != std::string::npos) {
+                const size_t to = m.find("change to "), holds = m.find("which holds ");
+                const bool changed = to != std::string::npos;
+                const size_t by = changed ? to + 10 : holds + 12;
+                judge_refusal(std::strtoull(m.c_str() + at + 9, nullptr, 16), changed || holds != std::string::npos ? std::strtoull(m.c_str() + by, nullptr, 16) : 0, changed);
+            }
         };
     }
     bool in_some_tree(World& w, Id id) {
@@ -209,7 +213,7 @@ private:
     bool kept(uint64_t v, bool& either);
     bool gone(uint64_t id, std::unordered_set<uint64_t>& seen);
     bool forgotten(uint64_t id);
-    void judge_refusal(uint64_t v);
+    void judge_refusal(uint64_t v, uint64_t why, bool changed);
     uint64_t applied_of(Member& x);
     std::string stamp(World& w, size_t tree);
 
@@ -239,6 +243,9 @@ private:
     // The main node's steps of its changes to each element; how far a machine had applied as it last deleted one; what the main node deleted.
     std::unordered_map<uint64_t, std::vector<uint64_t>> main_changed_;
     std::unordered_map<uint64_t, uint64_t> machine_deleted_;
+    // Which of a machine's delete edits took each element, the elements of one edit going in one step.
+    std::unordered_map<uint64_t, uint64_t> delete_edit_;
+    uint64_t delete_edits_ = 0;
     std::unordered_set<uint64_t> main_deleted_;
     // Every element the run made, the tree it was made in, every parent it ever had, every value written to it, and every element deleted.
     std::unordered_map<uint64_t, size_t> made_;
@@ -326,11 +333,15 @@ void Sim::edit(World& w, size_t tree) {
         const Id target = mine[pick(mine.size())];
         std::vector<Id> below = tree_in(w, target);
         std::string ids;
+        const uint64_t edit = ++delete_edits_;
         for (size_t i = below.size(); i-- > 0;) {
             deleted_.insert(below[i].v);
             deleted_at_[below[i].v] = at(w);
             if (by_main) main_deleted_.insert(below[i].v);
-            else machine_deleted_[below[i].v] = when;
+            else {
+                machine_deleted_[below[i].v] = when;
+                delete_edit_[below[i].v] = edit;
+            }
             w.destroy(below[i]);
             ids += " " + std::to_string(below[i].v);
         }
@@ -569,19 +580,26 @@ bool Sim::kept(uint64_t v, bool& either) {
     return keep;
 }
 
-// As the main node refuses a machine's delete, the element or one below it there must hold a change the main node made after the machine's step and still knows of.
-void Sim::judge_refusal(uint64_t v) {
+// As the main node refuses a machine's delete, the one it names is the element or below it there, and holds a change the main node made after the machine's step and still knows of, or is not one that delete took.
+void Sim::judge_refusal(uint64_t v, uint64_t why, bool changed) {
     const auto by = machine_deleted_.find(v);
     if (by == machine_deleted_.end()) return;
-    for (Id u : tree_in(*main_.world, Id(v)))
-        for (uint64_t step : main_changed_[u.v])
-            if (step > by->second && step >= main_began_) {
-                refused_.insert(v);
-                return;
-            }
+    bool right = false;
+    for (Id u : tree_in(*main_.world, Id(v))) {
+        if (u.v != why) continue;
+        if (changed)
+            for (uint64_t step : main_changed_[u.v]) right = right || (step > by->second && step >= main_began_);
+        else if (const auto edit = delete_edit_.find(u.v); edit == delete_edit_.end() || edit->second != delete_edit_[v])
+            right = true;
+    }
+    if (right) {
+        refused_.insert(v);
+        return;
+    }
     if (wrong_refusal_.empty())
         wrong_refusal_ = "the main node refused the delete of " + std::to_string(v) + " by " + members_[made_[v]]->name + ", which had applied " + std::to_string(by->second) +
-                         ", with no change of its own to it or below it since; " + where(v) + history(v) + syncs();
+                         ", for " + std::to_string(why) + (changed ? ", with no change of its own to that since" : ", which that delete took") + "; " + where(v) +
+                         history(v) + "; for " + std::to_string(why) + history(why).substr(2) + syncs();
 }
 
 // Whether a machine deleted the element, or a parent it ever had, before it had anything of the main node's run since its restart, so a change the main node forgot may have kept it.
