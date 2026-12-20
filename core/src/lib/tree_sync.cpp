@@ -866,7 +866,10 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
         const Id parent = r.id();
         if (r.failed() || !s_.alive(id)) return;
         if (own_structure(id, applied)) return send_again(p, id, kNoType);
-        s_.set_parent(id, s_.alive(parent) ? parent : Id{});
+        if (s_.set_parent(id, s_.alive(parent) ? parent : Id{})) return;
+        // A machine's move that would close a loop here is not taken: its place and the way from its new parent up to it go back, parents first.
+        for (Id up = parent; up && up != id; up = w_.parent(up)) send_again(p, up, kNoType);
+        send_again(p, id, kNoType);
         return;
     }
     case Msg::Set: {
