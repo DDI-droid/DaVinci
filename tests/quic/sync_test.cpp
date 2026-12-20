@@ -1199,9 +1199,11 @@ void deleted_while_away(uint64_t catch_up_steps) {
     REQUIRE(forest.until([&] { return main.sync->joined(xe) && !w.alive(mine) && !w.alive(held) && !w.alive(later); }));
     CHECK(x.sync->caught_up() == (catch_up_steps > 100));
     forest.run(150);
-    for (Id id : {mine, theirs, held, later}) {
-        CHECK(!w.alive(id));
-        CHECK(!x.world->alive(id));
+    const std::pair<const char*, Id> all[] = {{"mine", mine}, {"theirs", theirs}, {"held", held}, {"later", later}};
+    for (const auto& e : all) {
+        INFO(e.first);
+        CHECK(!w.alive(e.second));
+        CHECK(!x.world->alive(e.second));
     }
     CHECK(x.sync->held() == 0);
 }
@@ -1246,6 +1248,7 @@ TEST_CASE("sync: a later change to an element that waits for a payload has the p
     Two t(std::move(main_start), std::move(x_start));
     // Each change names bytes its maker puts only after the step naming them went, so they come only if the receiver asks for them.
     auto check = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
+        INFO(&from == &t.xw() ? "from the machine" : "from the main node");
         const std::vector<std::byte> first = bytes(3000, seed), second = bytes(3000, uint8_t(seed + 1));
         const dv::Hash128 h2 = dv::content_hash(second.data(), second.size());
         const Id shape = make(from, t.xe, seed);
@@ -1262,7 +1265,7 @@ TEST_CASE("sync: a later change to an element that waits for a payload has the p
         CHECK(to.get<Shape>(shape)->outline == h2);
     };
     check(t.xw(), t.w(), *t.main.sync, 1);
-    check(t.w(), t.xw(), *t.x.sync, 2);
+    check(t.w(), t.xw(), *t.x.sync, 5);
 }
 
 TEST_CASE("sync: a machine that starts again without its world takes no hash-check answer meant for its earlier run, so what it makes once welcomed stays") {
