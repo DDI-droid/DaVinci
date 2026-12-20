@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
 #include "scratch_dir.hpp"
 #include "sync_rig.hpp"
@@ -109,9 +110,12 @@ public:
     const std::deque<std::string>& faults() const { return faults_; }
     // Deleted elements the main node kept outside every tree, as loose orphans.
     size_t orphans() const { return orphans_; }
+    // Payloads gone with the world of the machine that made them, which started again before the main node had them (user 12-20: accepted).
+    size_t lost_payloads() const { return lost_counted_.size(); }
 
 private:
     struct Member {
+        size_t index = 0;
         std::string name, session;
         std::unique_ptr<UdpRelay> relay;
         Machine m;
@@ -190,6 +194,7 @@ private:
     void fault(Member& x);
     void restart_main();
     void step();
+    std::string unsettled(bool every);
     std::string quiet();
     std::string check();
     bool gone(uint64_t id, std::unordered_set<uint64_t>& seen);
@@ -218,6 +223,9 @@ private:
     std::unordered_map<int32_t, std::string> written_;
     std::unordered_map<uint64_t, std::string> deleted_at_;
     std::map<std::pair<uint64_t, uint64_t>, std::string> payload_at_;
+    // Which machine made each payload, and those that went with its world before the main node had them.
+    std::unordered_map<dv::Hash128, size_t, dv::Hash128Hash> payload_by_;
+    std::unordered_set<dv::Hash128, dv::Hash128Hash> lost_with_world_, lost_counted_;
 };
 
 void Sim::start_main(std::unique_ptr<World> world, const std::string& listen) {
@@ -305,6 +313,7 @@ void Sim::edit(World& w, size_t tree) {
         const dv::Hash128 h = w.payloads().put(data.data(), data.size(), w.step_number());
         w.set(target, Shape{h});
         payload_at_[{h.hi, h.lo}] = at(w);
+        payload_by_[h] = &w == main_.world.get() ? SIZE_MAX : tree;
         note(side_of(w) + ": payload of " + std::to_string(data.size()) + " bytes on " + std::to_string(target.v));
     }
 }
@@ -330,6 +339,8 @@ void Sim::fault(Member& x) {
         forest_->machines.push_back(&x.m);
         note(x.name + " starts again on its world", true);
     } else if (r < 92) {
+        for (const auto& [h, by] : payload_by_)
+            if (by == x.index && !main_.world->payloads().held(h, main_.world->step_number())) lost_with_world_.insert(h);
         x.m.sync->flush_storage();
         std::erase(forest_->machines, &x.m);
         x.m.stop();
@@ -370,6 +381,7 @@ std::string Sim::run() {
     made_in_.resize(count);
     for (size_t i = 0; i < count; ++i) {
         auto x = std::make_unique<Member>();
+        x->index = i;
         x->name = "sim-m" + std::to_string(i);
         x->session = dir_ + "/" + x->name + ".session";
         x->relay = std::make_unique<UdpRelay>(address_of(*main_.stack));
@@ -397,44 +409,57 @@ std::string Sim::run() {
     return check();
 }
 
+// What keeps the run from settling: the first thing found, or every one; a payload gone with its maker's world only counts.
+std::string Sim::unsettled(bool every) {
+    std::vector<std::string> found;
+    for (auto& x : members_) {
+        if (!x->m.sync->joined() || !main_.sync->joined(x->element)) {
+            found.push_back(x->name + " has not joined again: its sync " + (x->m.sync->joined() ? "joined" : "not joined") + ", the main node's " +
+                            (main_.sync->joined(x->element) ? "joined" : "not joined") + "; its end " + end_text(*x->m.world, x->element, kMainMachine) +
+                            ", the main node's end " + end_text(*main_.world, kMainMachine, x->element) + "; its " + link_text(x->m, x->m.network->main_link()) +
+                            "; the main node's " + link_text(main_, main_.network->link_of(machines::end_to(*main_.world, kMainMachine, x->element))));
+            if (!every) return found.front();
+            continue;
+        }
+        const Diff d = compare(*main_.world, *x->m.world, x->element);
+        if (!d.none()) {
+            found.push_back(x->name + "'s tree: " + d.text() + "; " + where(d.first.front()) + history(d.first.front()));
+            if (!every) return found.front();
+        }
+        for (World* w : {main_.world.get(), x->m.world.get()})
+            for (Id id : tree_in(*w, x->element)) {
+                const Shape* s = w->get<Shape>(id);
+                if (!s || w->payloads().held(s->outline, w->step_number())) continue;
+                if (lost_with_world_.count(s->outline)) {
+                    lost_counted_.insert(s->outline);
+                    continue;
+                }
+                const auto made = payload_at_.find({s->outline.hi, s->outline.lo});
+                found.push_back(x->name + "'s tree lacks a payload on " + std::to_string(id.v) + " on " + side_of(*w) + "; made " +
+                                (made == payload_at_.end() ? std::string("nowhere this run saw") : made->second) + "; the main node holds it: " +
+                                (main_.world->payloads().held(s->outline, main_.world->step_number()) ? "yes" : "no") + ", " + x->name + " holds it: " +
+                                (x->m.world->payloads().held(s->outline, x->m.world->step_number()) ? "yes" : "no") + history(id.v));
+                if (!every) return found.front();
+            }
+    }
+    std::string out;
+    for (const std::string& f : found) out += (out.empty() ? "" : " || ") + f;
+    return out;
+}
+
 // Every link opens again and nothing changes; each machine joins, holds the main node's copy and every payload its tree names.
 std::string Sim::quiet() {
     for (auto& x : members_) {
         x->open_at = 0;
         x->relay->block(false);
     }
-    std::string why;
     const bool settled = wait_until(
         [&] {
             step();
-            for (auto& x : members_) {
-                if (!x->m.sync->joined() || !main_.sync->joined(x->element)) {
-                    why = x->name + " has not joined again: its sync " + (x->m.sync->joined() ? "joined" : "not joined") + ", the main node's " +
-                          (main_.sync->joined(x->element) ? "joined" : "not joined") + "; its end " + end_text(*x->m.world, x->element, kMainMachine) +
-                          ", the main node's end " + end_text(*main_.world, kMainMachine, x->element) + "; its " + link_text(x->m, x->m.network->main_link()) +
-                          "; the main node's " + link_text(main_, main_.network->link_of(machines::end_to(*main_.world, kMainMachine, x->element))) + syncs();
-                    return false;
-                }
-                const Diff d = compare(*main_.world, *x->m.world, x->element);
-                if (!d.none()) {
-                    why = x->name + "'s tree: " + d.text() + "; " + where(d.first.front()) + history(d.first.front()) + syncs();
-                    return false;
-                }
-                for (World* w : {main_.world.get(), x->m.world.get()})
-                    for (Id id : tree_in(*w, x->element))
-                        if (const Shape* s = w->get<Shape>(id); s && !w->payloads().held(s->outline, w->step_number())) {
-                            const auto made = payload_at_.find({s->outline.hi, s->outline.lo});
-                            why = x->name + "'s tree lacks a payload on " + std::to_string(id.v) + " on " + side_of(*w) + "; made " +
-                                  (made == payload_at_.end() ? std::string("nowhere this run saw") : made->second) + "; the main node holds it: " +
-                                  (main_.world->payloads().held(s->outline, main_.world->step_number()) ? "yes" : "no") + ", " + x->name + " holds it: " +
-                                  (x->m.world->payloads().held(s->outline, x->m.world->step_number()) ? "yes" : "no") + syncs() + history(id.v);
-                            return false;
-                        }
-            }
-            return true;
+            return unsettled(false).empty();
         },
         int(30000 * kSlowdown));
-    return settled ? std::string() : "never settled: " + why;
+    return settled ? std::string() : "never settled: " + unsettled(true) + syncs();
 }
 
 // An element is gone legitimately once it, or any parent it ever had, was deleted.
@@ -500,7 +525,7 @@ private:
             if (now_ms() - since_.load() > limit_ms_) {
                 const std::string what = "sim seed " + std::to_string(seed_.load()) + " hung; replay: DV_SIM_SEED=" + std::to_string(seed_.load());
                 std::fprintf(stderr, "%s\n", what.c_str());
-                if (const std::string out = env_text("DV_SIM_OUT"); !out.empty()) std::ofstream(out) << what << "\n";
+                if (const std::string out = env_text("DV_SIM_OUT"); !out.empty()) std::ofstream(out, std::ios::app) << what << "\n";
                 std::abort();
             }
         }
@@ -521,8 +546,10 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
     Watchdog watchdog(int64_t(env_number("DV_SIM_HANG", 300)) * 1000);
     const int64_t until = now_ms() + int64_t(seconds) * 1000;
     uint64_t ran = 0;
-    size_t orphans = 0;
+    size_t orphans = 0, lost = 0;
+    std::vector<std::string> failures;
     const int64_t began = now_ms();
+    // A failing seed is kept with its replay command and the run goes on, so one run finds every failure in its time.
     for (uint64_t seed = first; seconds ? now_ms() < until : ran < seeds; ++seed, ++ran) {
         watchdog.begin(seed);
         ScratchDir dir;
@@ -531,6 +558,8 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
             Sim sim(seed, dir.path, log);
             failure = sim.run();
             orphans += sim.orphans();
+            lost += sim.lost_payloads();
+            if (sim.lost_payloads()) std::printf("sim %llu: %zu payloads went with their maker's world\n", (unsigned long long)seed, sim.lost_payloads());
             if (!failure.empty() && !log) {
                 for (const std::string& line : sim.faults()) std::printf("sim %llu fault at %s\n", (unsigned long long)seed, line.c_str());
                 for (const std::string& line : sim.recent()) std::printf("sim %llu %s\n", (unsigned long long)seed, line.c_str());
@@ -539,12 +568,15 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
         if (!failure.empty()) {
             const std::string what = "sim seed " + std::to_string(seed) + ": " + failure + "; replay: DV_SIM_SEED=" + std::to_string(seed) +
                                      " DV_SIM_LOG=1 dv_quic_tests -tc='sync sim: seeded*'";
-            if (const std::string out = env_text("DV_SIM_OUT"); !out.empty()) std::ofstream(out) << what << "\n";
-            FAIL(what);
+            std::printf("%s\n", what.c_str());
+            if (const std::string out = env_text("DV_SIM_OUT"); !out.empty()) std::ofstream(out, std::ios::app) << what << "\n";
+            failures.push_back(what);
         }
     }
-    std::printf("sync sim: %llu seeds from %llu in %.1f s; %zu deleted elements stayed on the main node as loose orphans\n", (unsigned long long)ran,
-                (unsigned long long)first, double(now_ms() - began) / 1000, orphans);
+    std::printf("sync sim: %llu seeds from %llu in %.1f s; %zu failed; %zu payloads went with their maker's world (accepted); %zu deleted elements stayed on "
+                "the main node as loose orphans\n",
+                (unsigned long long)ran, (unsigned long long)first, double(now_ms() - began) / 1000, failures.size(), lost, orphans);
+    for (const std::string& what : failures) FAIL_CHECK(what);
 }
 
 TEST_CASE("sync join: a machine joins a tree of 100k elements over a link that keeps dropping, with changes made meanwhile on both sides, and ends holding the main node's copy") {

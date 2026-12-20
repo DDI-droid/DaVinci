@@ -52,23 +52,36 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON ${OPENSSL_MACOS:-}
           cmake --build build --target dv_quic_tests -j 4
+      # Simulation processes side by side, each on its own range of seeds; each keeps going past a failing seed.
       - name: Soak
         env:
           DV_SIM_SECONDS: ${{ github.event.inputs.seconds || '1800' }}
-          DV_SIM_FIRST: ${{ github.event.inputs.first }}
-          DV_SIM_OUT: ${{ github.workspace }}/sim-failures.txt
+          FIRST: ${{ github.event.inputs.first }}
           REPLAY: ${{ github.event.inputs.replay }}
+          PROCESSES: ${{ runner.os == 'macOS' && '3' || '4' }}
         run: |
           status=0
           for s in $REPLAY; do
             echo "replaying seed $s"
-            DV_SIM_SEED=$s DV_SIM_LOG=1 ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' || status=1
+            DV_SIM_SEED=$s DV_SIM_LOG=1 DV_SIM_OUT="$PWD/sim-failures-replay.txt" ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' || status=1
           done
-          if [ -z "$DV_SIM_FIRST" ]; then export DV_SIM_FIRST=$(( GITHUB_RUN_NUMBER * 1000000 + 1000 )); fi
+          if [ -z "$FIRST" ]; then FIRST=$(( GITHUB_RUN_NUMBER * 1000000 + 1000 )); fi
           if [ "$DV_SIM_SECONDS" != 0 ]; then
-            echo "seeds from $DV_SIM_FIRST for $DV_SIM_SECONDS s"
-            ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' || status=1
+            pids=""
+            for k in $(seq 0 $(( PROCESSES - 1 ))); do
+              echo "process $k: seeds from $(( FIRST + k * 100000 )) for $DV_SIM_SECONDS s"
+              DV_SIM_FIRST=$(( FIRST + k * 100000 )) DV_SIM_OUT="$PWD/sim-failures-$k.txt" ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' > "sim-$k.log" 2>&1 &
+              pids="$pids $!"
+            done
+            for p in $pids; do wait "$p" || status=1; done
+            for k in $(seq 0 $(( PROCESSES - 1 ))); do
+              echo "::group::process $k"
+              cat "sim-$k.log"
+              echo "::endgroup::"
+            done
+            grep -h "^sync sim:" sim-*.log || true
           fi
+          cat sim-failures-*.txt > sim-failures.txt 2>/dev/null || true
           exit $status
       - name: Failing seeds
         if: failure()
@@ -77,5 +90,7 @@ jobs:
         if: failure()
         with:
           name: sim-failures-${{ matrix.os }}
-          path: sim-failures.txt
+          path: |
+            sim-failures.txt
+            sim-*.log
           if-no-files-found: ignore
