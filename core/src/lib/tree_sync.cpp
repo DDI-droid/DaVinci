@@ -1254,7 +1254,10 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
         send(p);
         persist(now + 1);
     }
-    if (sweep) w_.payloads().sweep(now, config_.timing.payload_grace);
+    // A machine keeps each payload dropped since its oldest step the main node has not saved, as that step may name it.
+    uint64_t keep_from = now;
+    if (!config_.main && !outbox_.empty()) keep_from = std::min(now, outbox_.front().step > seq_offset_ ? outbox_.front().step - seq_offset_ : 0);
+    if (sweep) w_.payloads().sweep(keep_from, config_.timing.payload_grace);
 }
 
 // Changes from the other side are not sent back; changes to elements of the peer's tree, or ones it holds, wait to go.
