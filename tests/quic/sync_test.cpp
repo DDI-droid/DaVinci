@@ -1223,6 +1223,9 @@ TEST_CASE("sync: the main node says it saved a machine's step only once every ch
     restart.sync.timing.pull_wait = 10;
     Machine main = main_node("n4-main", std::move(restart));
     World& w = *main.world;
+    std::string said;
+    w.on_error = [&](const std::string& m) { said += m + "; "; };
+    INFO("the main node reported: " << said);
     Forest forest{main, {&x}};
     REQUIRE(forest.until([&] { return main.sync->joined(xe) && x.sync->joined() && x.sync->run() == main.sync->run(); }, 4 * kJoinMs));
     x.world->payloads().put(outline.data(), outline.size(), x.world->step_number());
