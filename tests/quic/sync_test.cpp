@@ -1248,7 +1248,8 @@ TEST_CASE("sync: a later change to an element that waits for a payload has the p
     Two t(std::move(main_start), std::move(x_start));
     // Each change names bytes its maker puts only after the step naming them went, so they come only if the receiver asks for them.
     auto check = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
-        INFO(&from == &t.xw() ? "from the machine" : "from the main node");
+        const char* direction = &from == &t.xw() ? "from the machine" : "from the main node";
+        INFO(direction);
         const std::vector<std::byte> first = bytes(3000, seed), second = bytes(3000, uint8_t(seed + 1));
         const dv::Hash128 h2 = dv::content_hash(second.data(), second.size());
         const Id shape = make(from, t.xe, seed);
