@@ -4,6 +4,7 @@
 #include <memory>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "davinci/sync.hpp"
@@ -174,7 +175,7 @@ size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const
 // Whether any of these changed components goes out live under the policy's list.
 bool any_live(const Store& s, const std::vector<uint64_t>* listed, std::span<const TypeId> types);
 
-// What a returning machine missed: last change per element, highest per bucket, recent deletes.
+// What a returning machine missed: last change per element, highest per bucket, recent deletes, and which ids those are.
 class ChangeIndex {
 public:
     ChangeIndex() : bucket_max_(kBuckets, 0) {}
@@ -182,6 +183,7 @@ public:
     void deleted(Id id, uint64_t step);
     void forget_before(uint64_t step);
     bool covers(uint64_t since) const { return since >= forgotten_; }
+    bool was_deleted(Id id) const { return gone_.count(id.v) != 0; }
     template <class F> void changed_since(uint64_t since, BucketIndex& index, World& w, F&& f) {
         for (uint32_t b = 0; b < kBuckets; ++b)
             if (bucket_max_[b] > since)
@@ -198,6 +200,7 @@ private:
     std::unordered_map<uint64_t, uint64_t> steps_;
     std::vector<uint64_t> bucket_max_;
     std::deque<std::pair<uint64_t, Id>> deletes_;
+    std::unordered_set<uint64_t> gone_;
     uint64_t forgotten_ = 0;
 };
 

@@ -145,6 +145,8 @@ private:
     void drop(Peer& p, Id id);
     void put_value(Id id, TypeId t, const std::vector<std::byte>& value);
     void apply_live(Peer& p, Reader& r);
+    void forget_waits(std::span<const LoggedOp> ops);
+    bool made_again(Peer& p, uint64_t applied, std::span<const std::byte> whole);
     bool holds_back(Peer& p, const StepIn& s, std::span<const std::byte> whole);
     void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing);
     void release_waiting();
@@ -184,6 +186,7 @@ private:
     Author author_of(const Peer& p) const;
     bool own_pending(Id id, TypeId wire, uint64_t applied) const;
     bool own_structure(Id id, uint64_t applied) const;
+    bool seen_deleted(Id id, uint64_t applied) const;
     uint64_t gap(const Peer& p);
     const LiveSync* live_policy(Id id);
 
@@ -212,6 +215,8 @@ private:
     uint64_t payload_bytes_ = 0;
     ValueSteps value_steps_;
     ChangeIndex changes_;
+    // The main node's next number for each device as this run began, from its save: every id below it it had, so one absent is deleted.
+    std::vector<uint64_t> first_next_;
     BucketIndex index_;
     ListCache lists_;
     std::unique_ptr<Disk> disk_;

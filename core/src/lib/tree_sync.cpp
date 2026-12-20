@@ -184,6 +184,7 @@ struct TreeSync::Disk {
 TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w.store()), links_(links), config_(std::move(config)) {
     if (config_.main) {
         run_ = random64();
+        first_next_.assign(s_.next_counters.begin(), s_.next_counters.end());
     } else {
         w_.follow_registry(true);
         s_.wire_mapped = true;
@@ -297,10 +298,18 @@ bool TreeSync::own_structure(Id id, uint64_t applied) const {
     return found != own_.end() && found->second.structure > applied;
 }
 
+// Ids are never reused, so an element this side saw deleted is never made again: on the main node one deleted within the catch-up window or before this run, on a machine one whose delete the main node has not applied.
+bool TreeSync::seen_deleted(Id id, uint64_t applied) const {
+    if (!id.counter() || s_.alive(id) || waiting_.count(id.v)) return false;
+    if (!config_.main) return own_structure(id, applied);
+    return changes_.was_deleted(id) || (id.device() < first_next_.size() && id.counter() < first_next_[id.device()]);
+}
+
 // What arrived is applied before this step's systems run, as the other side's author.
 void TreeSync::step(World&) {
     own_author_ = w_.author();
     w_.collect(own_author_);
+    forget_waits(w_.step_ops());
     if (config_.main) {
         find_peers();
     } else {
@@ -594,8 +603,8 @@ void TreeSync::catch_up(Peer& p, FrameWriter& f, uint64_t since) {
             p.held.set(id, false);
         }
     }
+    // Every delete since its step goes, not only of what it still counts as held there: one sent on a link that died is lost.
     changes_.deleted_since(since, [&](Id id) {
-        if (!p.held.has(id)) return;
         write_destroy(f, id);
         p.held.set(id, false);
     });
@@ -663,14 +672,14 @@ void TreeSync::on_typedef(Reader& r) {
     types_changed_ = true;
 }
 
-// The tree is the main node's copy: a snapshot replaces what it does not hold, except this machine's own changes not yet applied there.
+// The tree is the main node's copy: a snapshot replaces what it does not hold, except what this machine made, moved or deleted that is not yet applied there.
 void TreeSync::on_joined(Peer& p, Reader& r) {
     const uint64_t step = r.u64();
     if (r.failed() || !p.welcomed) return;
     if (snapshot_) {
         std::vector<Id> stale;
         each_element(s_, [&](Id id) {
-            if (in_tree(p, id) && !snapshot_->has(id) && !own_.count(id.v) && !waiting_.count(id.v)) stale.push_back(id);
+            if (in_tree(p, id) && !snapshot_->has(id) && !own_structure(id, 0) && !waiting_.count(id.v)) stale.push_back(id);
         });
         for (Id id : stale)
             if (s_.alive(id)) s_.destroy(id);
@@ -700,7 +709,7 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
         const std::span<const std::byte> whole(b.data() + off, kLengthBytes + len);
         off += kLengthBytes + len;
         if (frame_kind(whole.data()) == Msg::Destroy) deletes.push_back(whole);
-        else if (!holds_back(p, s, whole)) apply_frame(p, s.step, s.applied, whole);
+        else if (!made_again(p, s.applied, whole) && !holds_back(p, s, whole)) apply_frame(p, s.step, s.applied, whole);
     }
     apply_deletes(p, deletes);
     p.applied = s.step;
@@ -835,8 +844,10 @@ void TreeSync::apply_deletes(Peer& p, const std::vector<std::span<const std::byt
         Reader r(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes);
         const Id id = Reader(r).id();
         // One made and deleted while its payloads were awaited never shows here.
-        if (const auto found = waiting_.find(id.v); !s_.alive(id) && found != waiting_.end() && found->second.peer == p.machine.v) waiting_.erase(found);
-        else if (may_change(p, Msg::Destroy, id, r)) taken.emplace_back(s_.alive(id) ? depth(w_, id) : 0, id);
+        if (const auto found = waiting_.find(id.v); !s_.alive(id) && found != waiting_.end() && found->second.peer == p.machine.v) {
+            waiting_.erase(found);
+            if (config_.main) changes_.deleted(id, w_.step_number());
+        } else if (may_change(p, Msg::Destroy, id, r)) taken.emplace_back(s_.alive(id) ? depth(w_, id) : 0, id);
     }
     std::sort(taken.begin(), taken.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [d, id] : taken) drop(p, id);
@@ -892,6 +903,25 @@ void TreeSync::apply_live(Peer& p, Reader& r) {
         if (value_steps_.live(h.id, t, h.step)) put_value(h.id, t, v);
 }
 
+// What waited for its payloads goes with a delete of it, so a create held there never shows later.
+void TreeSync::forget_waits(std::span<const LoggedOp> ops) {
+    for (const LoggedOp& o : ops)
+        if (o.op.op == Op::Destroy) waiting_.erase(o.op.id.v);
+}
+
+// Deletes win: a create of an element this side saw deleted is not taken, whatever brings it, and the main node tells the machine it is deleted.
+bool TreeSync::made_again(Peer& p, uint64_t applied, std::span<const std::byte> whole) {
+    if (frame_kind(whole.data()) != Msg::Create) return false;
+    const Id id = Reader(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes).id();
+    if (!seen_deleted(id, applied)) return false;
+    if (config_.main) {
+        w_.report("sync: machine %u made again %llx, which was deleted; not taken", unsigned(p.machine.device()), (unsigned long long)id.v);
+        p.held.set(id, true);
+        p.structure.insert(id.v);
+    }
+    return true;
+}
+
 // An element whose change names a pushed payload not here waits for it, with every later change to it; one placed under a held element waits with it.
 bool TreeSync::holds_back(Peer& p, const StepIn& s, std::span<const std::byte> whole) {
     const Msg kind = frame_kind(whole.data());
@@ -916,6 +946,11 @@ bool TreeSync::holds_back(Peer& p, const StepIn& s, std::span<const std::byte> w
         for (Hash128 h : missing) wanted_.emplace(h, wt.since);
         wt.missing = std::move(missing);
         found = waiting_.find(id.v);
+    } else {
+        // A later change's payloads are asked for too, though the element goes once the first ones are here.
+        std::vector<Hash128> later;
+        missing_in(kind, r, later);
+        for (Hash128 h : later) wanted_.emplace(h, w_.step_number());
     }
     found->second.frames.push_back({s.step, s.applied, std::vector<std::byte>(whole.begin(), whole.end())});
     return true;
@@ -1040,7 +1075,9 @@ void TreeSync::on_bucket_data(Peer& p, Reader& r) {
             continue;
         }
         const uint64_t before = s_.alive(id) ? hash_element(w_, id, scratch_) : 0;
-        apply_element(w_, r, true);
+        Reader place = r;
+        place.id();
+        apply_element(w_, r, !seen_deleted(place.id(), 0));
         p.held.set(id, true);
         if (!s_.alive(id) || hash_element(w_, id, scratch_) != before) ++repairs_;
     }
@@ -1104,6 +1141,7 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
     const uint64_t now = w_.step_number();
     for (const LoggedOp& o : ops)
         if (o.op.op == Op::Create) index_.add(o.op.id);
+    forget_waits(ops);
     const bool sweep = config_.timing.summary_every && now % config_.timing.summary_every == 0;
     if (config_.main) {
         for (const LoggedOp& o : ops) {

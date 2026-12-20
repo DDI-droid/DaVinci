@@ -311,12 +311,13 @@ void ChangeIndex::changed(Id id, uint64_t step) {
 
 void ChangeIndex::deleted(Id id, uint64_t step) {
     steps_.erase(id.v);
-    deletes_.push_back({step, id});
+    if (gone_.insert(id.v).second) deletes_.push_back({step, id});
 }
 
 void ChangeIndex::forget_before(uint64_t step) {
     while (!deletes_.empty() && deletes_.front().first < step) {
         forgotten_ = std::max(forgotten_, deletes_.front().first);
+        gone_.erase(deletes_.front().second.v);
         deletes_.pop_front();
     }
 }
