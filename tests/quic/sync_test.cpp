@@ -1301,7 +1301,8 @@ void deleted_while_away(uint64_t catch_up_steps) {
     Forest forest{main, {&x}};
     const Id xe = join(forest, x);
     const Id mine = make(*x.world, xe, 1), theirs = make(w, xe, 2), held = make(*x.world, xe, 3), later = make(w, xe, 4);
-    REQUIRE(forest.until([&] { return note_of(w, mine) == 1 && note_of(*x.world, theirs) == 2 && note_of(w, held) == 3 && note_of(*x.world, later) == 4; }));
+    const Id box = make(w, xe, 5), valued = make(*x.world, xe, 6);
+    REQUIRE(forest.until([&] { return note_of(w, mine) == 1 && note_of(*x.world, theirs) == 2 && note_of(w, held) == 3 && note_of(*x.world, later) == 4 && note_of(*x.world, box) == 5 && note_of(w, valued) == 6; }));
 
     relay.reset();
     REQUIRE(x.world->destroy(mine));
@@ -1313,6 +1314,11 @@ void deleted_while_away(uint64_t catch_up_steps) {
     const dv::Hash128 lost = dv::content_hash(never.data(), never.size());
     w.set(held, Shape{lost});
     w.set(later, Shape{lost});
+    // A change with no tie, then in a later step a delete of what the main node moved meanwhile: the change stands and the element comes back.
+    REQUIRE(w.set_parent(valued, box));
+    x.world->set(valued, Note{70});
+    forest.run(1);
+    REQUIRE(x.world->destroy(valued));
     forest.run(100);
 
     // The app starts again on its kept world and session file, dialing the main node directly; a hold lasts 60 steps there.
@@ -1343,6 +1349,11 @@ void deleted_while_away(uint64_t catch_up_steps) {
     CHECK(x.world->get<Shape>(held)->outline == lost);
     CHECK(x.world->parent(held) == xe);
     CHECK(x.sync->held() == 0);
+    REQUIRE(x.world->alive(valued));
+    CHECK(w.parent(valued) == box);
+    CHECK(x.world->parent(valued) == box);
+    CHECK(note_of(w, valued) == 70);
+    CHECK(note_of(*x.world, valued) == 70);
 }
 
 TEST_CASE("sync: through catch-up, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node changed meanwhile comes back") {
