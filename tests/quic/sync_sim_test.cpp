@@ -194,6 +194,7 @@ private:
     void fault(Member& x);
     void restart_main();
     void step();
+    void watch();
     std::string unsettled(bool every);
     std::string quiet();
     std::string check();
@@ -210,6 +211,8 @@ private:
     std::unique_ptr<Forest> forest_;
     bool main_restarted_ = false;
     size_t orphans_ = 0;
+    // In a replay, where each element was on each side as the last step ended.
+    std::vector<std::unordered_map<uint64_t, uint64_t>> seen_;
     // Every element the run made, the tree it was made in, every parent it ever had, every value written to it, and every element deleted.
     std::unordered_map<uint64_t, size_t> made_;
     std::vector<std::vector<uint64_t>> made_in_;
@@ -372,6 +375,25 @@ void Sim::step() {
         }
     forest_->run(1);
     ++steps_;
+    watch();
+}
+
+// In a replay, every change of where an element is on each side, as each step ends, so the log shows how sync moved it.
+void Sim::watch() {
+    if (!log_) return;
+    seen_.resize(members_.size() + 1);
+    auto look = [&](World& w, const std::string& side, std::unordered_map<uint64_t, uint64_t>& seen) {
+        for (const auto& [v, tree] : made_) {
+            const uint64_t now = w.alive(Id(v)) ? w.parent(Id(v)).v + 1 : 0;
+            uint64_t& was = seen[v];
+            if (now == was) continue;
+            was = now;
+            const std::string what = now ? " has " + std::to_string(v) + " under " + std::to_string(now - 1) : " lost " + std::to_string(v);
+            std::printf("sim %llu step %llu: watch: %s%s\n", (unsigned long long)seed_, (unsigned long long)steps_, side.c_str(), what.c_str());
+        }
+    };
+    look(*main_.world, "the main node", seen_[0]);
+    for (size_t i = 0; i < members_.size(); ++i) look(*members_[i]->m.world, members_[i]->name, seen_[i + 1]);
 }
 
 std::string Sim::run() {
