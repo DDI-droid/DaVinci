@@ -414,6 +414,63 @@ TEST_CASE("sync: a machine that starts again on its world sends only what the ma
     CHECK(note_of(xw, counted) == 1000);
 }
 
+
+TEST_CASE("sync: what a machine changes in the step it joins again in stays, over its own steps the main node had not applied") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Machine main = main_with_types();
+    World& w = *main.world;
+    auto relay = std::make_unique<UdpRelay>(address_of(*main.stack));
+    Start x_start;
+    x_start.sync.session_file = session;
+    x_start.main_address = relay->address();
+    Machine x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    const Id kept = make(*x.world, xe, 1);
+    REQUIRE(forest.until([&] { return note_of(w, kept) == 1; }));
+
+    // Steps the main node never gets: elements made and a value written.
+    relay->block(true);
+    std::vector<Id> made;
+    for (int32_t i = 0; i < 200; ++i) made.push_back(make(*x.world, xe, 1000 + i));
+    x.world->set(kept, Note{2});
+    forest.run(5);
+    REQUIRE(x.sync->outbox() > 0);
+
+    // It starts again on its world; until it has joined, each step deletes one of those elements and writes a value before sync takes what arrived.
+    forest.machines.clear();
+    Start again;
+    again.sync.session_file = session;
+    again.main_address = relay->address();
+    again.world = x.leave();
+    x = joining("n4-x", dv::MachineKind::IPad, main, std::move(again));
+    forest.machines.push_back(&x);
+    World& xw = *x.world;
+    size_t deleted = 0;
+    int32_t last = 2;
+    xw.system_before("dv.sync", "n4.edit", [&](World& world) {
+        if (x.sync->joined() || deleted == made.size()) return;
+        world.destroy(made[deleted++]);
+        world.set(kept, Note{++last});
+    });
+    relay->block(false);
+    REQUIRE(forest.until([&] { return x.sync->joined(); }));
+    REQUIRE(deleted < made.size());
+    REQUIRE(forest.until([&] { return w.alive(made.back()); }));
+    forest.run(50);
+    xw.remove_system("n4.edit");
+    CHECK(note_of(xw, kept) == last);
+    CHECK(note_of(w, kept) == last);
+    size_t back = 0;
+    for (size_t i = 0; i < made.size(); ++i) {
+        CHECK(xw.alive(made[i]) == (i >= deleted));
+        CHECK(w.alive(made[i]) == (i >= deleted));
+        back += i < deleted && (xw.alive(made[i]) || w.alive(made[i]));
+    }
+    CHECK(back == 0);
+}
+
 TEST_CASE("sync: a machine that starts again without its world takes the main node's copy; its changes the main node never got go back on it and to the main node") {
     ScratchDir dir;
     const std::string session = dir.path + "/x.session";
@@ -596,6 +653,36 @@ TEST_CASE("sync: a change naming a payload the receiver lacks waits for it with 
     REQUIRE(t.forest.until([&] { return t.main.sync->held() == 1; }));
     REQUIRE(t.forest.until([&] { return t.main.sync->held() == 0; }));
     CHECK(w.get<Shape>(held)->outline == lost);
+}
+
+
+TEST_CASE("sync: an element made under one that waits for its payload waits with it and arrives in its place, both ways") {
+    Start main_start, x_start;
+    for (Start* s : {&main_start, &x_start}) {
+        s->sync.timing.pull_wait = 10;
+        s->sync.timing.hold_limit = 600;
+    }
+    Two t(std::move(main_start), std::move(x_start));
+    // The parent names a payload its maker puts only later, so the receiver holds the parent's create until the bytes come.
+    auto check = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
+        const std::vector<std::byte> outline = bytes(4000, seed);
+        const dv::Hash128 h = dv::content_hash(outline.data(), outline.size());
+        const Id parent = from.create(t.xe);
+        REQUIRE(parent);
+        from.set(parent, Shape{h});
+        const Id kid = make(from, parent, seed);
+        REQUIRE(t.forest.until([&] { return receiver.held() > 0; }));
+        t.forest.run(20);
+        CHECK(!to.alive(parent));
+        CHECK(!to.alive(kid));
+        from.payloads().put(outline.data(), outline.size(), from.step_number());
+        REQUIRE(t.forest.until([&] { return to.alive(parent); }));
+        REQUIRE(to.alive(kid));
+        CHECK(to.parent(kid) == parent);
+        CHECK(note_of(to, kid) == seed);
+    };
+    check(t.xw(), t.w(), *t.main.sync, 5);
+    check(t.w(), t.xw(), *t.x.sync, 50);
 }
 
 TEST_CASE("sync: a payload that grows sends only its new bytes each time, both ways") {
