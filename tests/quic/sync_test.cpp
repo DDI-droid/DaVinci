@@ -1395,6 +1395,9 @@ void deleted_while_away(uint64_t catch_up_steps) {
     REQUIRE(forest.until([&] { return main.sync->joined(xe) && !w.alive(later) && note_of(*x.world, mine) == 10 && x.world->alive(held); }));
     CHECK(x.sync->caught_up() == (catch_up_steps > 100));
     forest.run(150);
+    INFO("the machine's sync: " << x.sync->describe() << "; of valued: " << x.sync->describe(valued) << "; the main node's of valued: " << main.sync->describe(valued)
+                                << "; its bytes on the machine: " << (x.world->payloads().get(drawn_hash) != nullptr)
+                                << ", on the main node: " << (w.payloads().get(drawn_hash) != nullptr));
     const std::pair<const char*, Id> deleted[] = {{"theirs", theirs}, {"later", later}};
     for (const auto& e : deleted) {
         INFO(std::string(e.first));
