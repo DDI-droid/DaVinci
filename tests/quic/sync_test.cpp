@@ -1309,23 +1309,31 @@ void deleted_while_away(uint64_t catch_up_steps) {
     forest.machines.push_back(&x);
     REQUIRE(forest.until([&] { return x.sync->joined(); }));
     REQUIRE(x.world->destroy(later));
-    REQUIRE(forest.until([&] { return main.sync->joined(xe) && !w.alive(mine) && !w.alive(held) && !w.alive(later); }));
+    // The main node's delete stands; the machine's deletes of what the main node changed meanwhile do not, and it gets them back (user 12-20: the main node wins ties).
+    REQUIRE(forest.until([&] { return main.sync->joined(xe) && !w.alive(later) && note_of(*x.world, mine) == 10 && x.world->alive(held); }));
     CHECK(x.sync->caught_up() == (catch_up_steps > 100));
     forest.run(150);
-    const std::pair<const char*, Id> all[] = {{"mine", mine}, {"theirs", theirs}, {"held", held}, {"later", later}};
-    for (const auto& e : all) {
+    const std::pair<const char*, Id> deleted[] = {{"theirs", theirs}, {"later", later}};
+    for (const auto& e : deleted) {
         INFO(std::string(e.first));
         CHECK(!w.alive(e.second));
         CHECK(!x.world->alive(e.second));
     }
+    CHECK(note_of(w, mine) == 10);
+    CHECK(note_of(*x.world, mine) == 10);
+    REQUIRE(w.get<Shape>(held));
+    REQUIRE(x.world->get<Shape>(held));
+    CHECK(w.get<Shape>(held)->outline == lost);
+    CHECK(x.world->get<Shape>(held)->outline == lost);
+    CHECK(x.world->parent(held) == xe);
     CHECK(x.sync->held() == 0);
 }
 
-TEST_CASE("sync: deletes stick through catch-up: what either side deleted while the machine was away stays deleted, though the other changed it meanwhile") {
+TEST_CASE("sync: through catch-up, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node changed meanwhile comes back") {
     deleted_while_away(216000);
 }
 
-TEST_CASE("sync: deletes stick through a snapshot: what either side deleted while the machine was away stays deleted, though the other changed it meanwhile") {
+TEST_CASE("sync: through a snapshot, what the main node deleted while the machine was away stays deleted though the machine changed it; what the machine deleted that the main node changed meanwhile comes back") {
     deleted_while_away(10);
 }
 
