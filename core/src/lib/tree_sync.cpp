@@ -24,7 +24,7 @@ namespace dv::sync {
 
 namespace {
 
-constexpr uint32_t kSessionMagic = 0x44565338;
+constexpr uint32_t kSessionMagic = 0x44565339;
 constexpr size_t kReadChunk = size_t(64) << 10;
 constexpr uint8_t kStepWeight = 4, kLiveWeight = 2, kPayloadWeight = 1;
 // A payload record opens with its hash, the base it extends and how many of the base's bytes it keeps.
@@ -184,6 +184,7 @@ struct TreeSync::Disk {
 TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w.store()), links_(links), config_(std::move(config)) {
     if (config_.main) {
         run_ = random64();
+        run_began_ = w_.step_number();
         first_next_.assign(s_.next_counters.begin(), s_.next_counters.end());
     } else {
         w_.follow_registry(true);
@@ -237,7 +238,7 @@ std::string TreeSync::describe() const {
     };
     if (main_) line(*main_);
     for (const auto& [m, p] : peers_) line(*p);
-    const std::string steps = outbox_.empty() ? std::string() : " (steps " + std::to_string(outbox_.front().first) + " to " + std::to_string(outbox_.back().first) + ")";
+    const std::string steps = outbox_.empty() ? std::string() : " (steps " + std::to_string(outbox_.front().step) + " to " + std::to_string(outbox_.back().step) + ")";
     return out + "; " + std::to_string(inbox_.size()) + " arrivals waiting, outbox " + std::to_string(outbox_.size()) + steps + ", run " + std::to_string(run_ & 0xFFFF) +
            ", session " + std::to_string(session_ & 0xFFFF) + ", next step " + std::to_string(seq()) + ", " + std::to_string(repairs_) + " repairs";
 }
@@ -298,6 +299,38 @@ bool TreeSync::own_structure(Id id, uint64_t applied) const {
     return found != own_.end() && found->second.structure > applied;
 }
 
+bool TreeSync::own_since(Id id, uint64_t applied) const {
+    const auto found = own_.find(id.v);
+    if (found == own_.end()) return false;
+    if (found->second.structure > applied) return true;
+    for (const auto& [t, at] : found->second.values)
+        if (at > applied) return true;
+    return false;
+}
+
+// On the main node, a machine's change it did not take: its own goes to the machine again, which takes it once the main node has applied that step.
+void TreeSync::send_again(Peer& p, Id id, TypeId t) {
+    if (!config_.main) return;
+    if (t == kNoType) p.structure.insert(id.v);
+    else p.values.mark(id, t, w_.step_number());
+}
+
+// A machine's last step whose every change is in this world: one with a change held for its payloads is not yet.
+uint64_t TreeSync::whole_through(const Peer& p) const {
+    uint64_t whole = p.applied;
+    for (const auto& [id, wt] : waiting_)
+        if (wt.peer == p.machine.v)
+            for (const HeldFrame& f : wt.frames) whole = std::min(whole, f.step ? f.step - 1 : 0);
+    return whole;
+}
+
+// The main node counts a machine's step saved, and its cursor passes it, only once the step is whole here (row 8).
+void TreeSync::mark_applied(Peer& p) {
+    const uint64_t whole = whole_through(p);
+    p.applied_at.emplace_back(w_.step_number(), whole);
+    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{p.session, whole});
+}
+
 // Ids are never reused, so an element this side saw deleted is never made again: on the main node one deleted within the catch-up window or before this run, on a machine one whose delete the main node has not applied.
 bool TreeSync::seen_deleted(Id id, uint64_t applied) const {
     if (!id.counter() || s_.alive(id) || waiting_.count(id.v)) return false;
@@ -311,6 +344,7 @@ void TreeSync::step(World&) {
     w_.collect(own_author_);
     forget_waits(w_.step_ops());
     if (config_.main) {
+        note_main(w_.step_changes(), w_.step_ops());
         find_peers();
     } else {
         if (!main_->machine)
@@ -319,6 +353,7 @@ void TreeSync::step(World&) {
         const std::span<const Change> changes = w_.step_changes();
         note_own(changes, ops);
         join_main();
+        applied_before_ = main_->applied;
     }
     std::deque<net::Arrival> arrived = std::move(inbox_);
     inbox_.clear();
@@ -517,9 +552,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.payloads.clear();
     p.has.clear();
     p.chains.clear();
-    p.values.clear();
     p.live.clear();
-    p.structure.clear();
     p.settling.clear();
     if (session != p.session) {
         p.session = session;
@@ -545,11 +578,16 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     const uint64_t now = w_.step_number();
     const uint64_t at = now ? now - 1 : 0;
     const bool catching_up = run == run_ && since <= at && changes_.covers(since) && at - since <= config_.timing.catch_up_steps;
+    // A catch-up carries only what changed since, so what waits to go stays, such as the main node's own change it sends again after not taking a machine's.
+    if (!catching_up) {
+        p.values.clear();
+        p.structure.clear();
+    }
     FrameWriter f;
     f.begin(Msg::Welcome);
     f.w.u64(run_);
-    f.w.u64(at);
-    f.w.u64(p.applied);
+    f.w.u64(run_began_);
+    f.w.u64(whole_through(p));
     f.w.u64(p.saved);
     f.w.id(p.machine);
     f.w.u8(catching_up ? 0 : 1);
@@ -557,7 +595,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.types_sent = 0;
     p.registry_seen = 0;
     send_types(p, f);
-    begin_step(p, f, at);
+    begin_step(p, f, at, p.applied);
     if (catching_up) catch_up(p, f, since);
     else snapshot(p, f);
     f.begin(Msg::End);
@@ -624,10 +662,10 @@ void TreeSync::send_types(Peer& p, FrameWriter& f) {
     p.registry_seen = s_.registry_revision;
 }
 
-void TreeSync::begin_step(Peer& p, FrameWriter& f, uint64_t step) {
+void TreeSync::begin_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t applied) {
     f.begin(Msg::Begin);
     f.w.u64(step);
-    f.w.u64(p.applied);
+    f.w.u64(applied);
     f.w.u64(p.saved);
     f.end();
     p.told_applied = p.applied;
@@ -635,13 +673,23 @@ void TreeSync::begin_step(Peer& p, FrameWriter& f, uint64_t step) {
 }
 
 void TreeSync::on_welcome(Peer& p, Reader& r) {
-    const uint64_t run = r.u64();
-    r.u64();
+    const uint64_t run = r.u64(), began = r.u64();
     const uint64_t applied = r.u64(), saved = r.u64();
     const Id element = r.id();
     const bool fresh = r.u8() != 0;
     if (r.failed() || !element) return;
-    if (run != run_) value_steps_.clear();
+    // What this machine applied of an earlier run of the main node holds none of this run's changes, so its steps made then had none of them.
+    const uint64_t before = began ? began - 1 : 0;
+    if (run != run_) {
+        value_steps_.clear();
+        p.applied = std::min(p.applied, before);
+        applied_before_ = std::min(applied_before_, before);
+    }
+    if (run != outbox_run_) {
+        for (OutStep& o : outbox_) o.applied = std::min(o.applied, before);
+        outbox_run_ = run;
+        persist_dirty_ = true;
+    }
     run_ = run;
     if (p.machine != element) know_machine(element);
     s_.device = element.device();
@@ -711,11 +759,10 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
         if (frame_kind(whole.data()) == Msg::Destroy) deletes.push_back(whole);
         else if (!made_again(p, s.applied, whole) && !holds_back(p, s, whole)) apply_frame(p, s.step, s.applied, whole);
     }
-    apply_deletes(p, deletes);
+    apply_deletes(p, s.applied, deletes);
     p.applied = s.step;
     if (config_.main) {
-        p.applied_at.emplace_back(w_.step_number(), s.step);
-        if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{p.session, s.step});
+        mark_applied(p);
         return;
     }
     trim_outbox(s.saved);
@@ -796,6 +843,8 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
             else s_.remove(id, t);
         }
         if (keep_place && s_.parent(id) != place) s_.set_parent(id, s_.alive(place) ? place : Id{});
+        for (const auto& k : kept) send_again(p, id, k.first);
+        if (keep_place) send_again(p, id, kNoType);
         return;
     }
     case Msg::Destroy:
@@ -804,7 +853,8 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
     case Msg::Parent: {
         r.id();
         const Id parent = r.id();
-        if (r.failed() || !s_.alive(id) || own_structure(id, applied)) return;
+        if (r.failed() || !s_.alive(id)) return;
+        if (own_structure(id, applied)) return send_again(p, id, kNoType);
         s_.set_parent(id, s_.alive(parent) ? parent : Id{});
         return;
     }
@@ -819,7 +869,8 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
             return;
         }
         if (!unpack_value(r, s_.meta[t].size, value)) return refuse(p, "a value that does not unpack");
-        if (own_pending(id, wire, applied) || !value_steps_.state(id, t, step)) return;
+        if (own_pending(id, wire, applied)) return send_again(p, id, t);
+        if (!value_steps_.state(id, t, step)) return;
         put_value(id, t, value);
         return;
     }
@@ -829,7 +880,8 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
         const TypeId t = s_.from_wire(wire);
         if (r.failed()) return refuse(p, "a change that does not read whole");
         if (config_.main && t >= s_.type_count()) return refuse(p, "a value of a component not on this board");
-        if (t >= s_.type_count() || !s_.alive(id) || own_pending(id, wire, applied)) return;
+        if (t >= s_.type_count() || !s_.alive(id)) return;
+        if (own_pending(id, wire, applied)) return send_again(p, id, t);
         s_.remove(id, t);
         return;
     }
@@ -838,7 +890,7 @@ void TreeSync::apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<c
 }
 
 // A step's deletes are checked against the tree as it stood before them, then applied deepest first, so a deleted subtree never leaves its own elements loose.
-void TreeSync::apply_deletes(Peer& p, const std::vector<std::span<const std::byte>>& deletes) {
+void TreeSync::apply_deletes(Peer& p, uint64_t applied, const std::vector<std::span<const std::byte>>& deletes) {
     std::vector<std::pair<size_t, Id>> taken;
     for (std::span<const std::byte> whole : deletes) {
         Reader r(whole.data() + kHeaderBytes, whole.size() - kHeaderBytes);
@@ -847,7 +899,20 @@ void TreeSync::apply_deletes(Peer& p, const std::vector<std::span<const std::byt
         if (const auto found = waiting_.find(id.v); !s_.alive(id) && found != waiting_.end() && found->second.peer == p.machine.v) {
             waiting_.erase(found);
             if (config_.main) changes_.deleted(id, w_.step_number());
-        } else if (may_change(p, Msg::Destroy, id, r)) taken.emplace_back(s_.alive(id) ? depth(w_, id) : 0, id);
+        } else if (!may_change(p, Msg::Destroy, id, r)) {
+            continue;
+        } else if (config_.main && own_since(id, applied)) {
+            // The main node keeps what it changed after the machine last heard, and sends it whole again (user 12-20: the main node wins ties).
+            w_.report("sync: machine %u deleted %llx before it had the main node's change to it; kept", unsigned(p.machine.device()), (unsigned long long)id.v);
+            std::vector<Id> below{id};
+            for (size_t i = 0; i < below.size(); ++i) {
+                p.held.set(below[i], false);
+                for (Handle kid : w_.kids(below[i])) below.push_back(kid.id);
+            }
+            p.structure.insert(id.v);
+        } else {
+            taken.emplace_back(s_.alive(id) ? depth(w_, id) : 0, id);
+        }
     }
     std::sort(taken.begin(), taken.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (const auto& [d, id] : taken) drop(p, id);
@@ -888,7 +953,7 @@ void TreeSync::apply_live(Peer& p, Reader& r) {
             r.bytes();
             continue;
         }
-        if (!unpack_value(r, s_.meta[t].size, v) || own_pending(h.id, wire, 0)) continue;
+        if (!unpack_value(r, s_.meta[t].size, v) || own_pending(h.id, wire, h.applied)) continue;
         values.emplace_back(t, std::move(v));
     }
     if (r.failed()) return;
@@ -1006,6 +1071,7 @@ void TreeSync::release_waiting() {
             const Author was = w_.author();
             w_.set_author(author_of(*p));
             for (const HeldFrame& f : wt.frames) apply_frame(*p, f.step, f.applied, f.bytes);
+            if (config_.main) mark_applied(*p);
             w_.collect(author_of(*p));
             w_.set_author(was);
         }
@@ -1139,6 +1205,7 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
     forget_waits(ops);
     const bool sweep = config_.timing.summary_every && now % config_.timing.summary_every == 0;
     if (config_.main) {
+        note_main(changes, ops);
         for (const LoggedOp& o : ops) {
             if (o.op.op == Op::Destroy) changes_.deleted(o.op.id, now);
             else changes_.changed(o.op.id, now);
@@ -1219,14 +1286,6 @@ void TreeSync::note_own(std::span<const Change> changes, std::span<const LoggedO
         own_order_.emplace_back(at, id);
         return own_[id.v];
     };
-    auto value = [&](Own& o, TypeId wire) {
-        for (auto& [t, step] : o.values)
-            if (t == wire) {
-                step = at;
-                return;
-            }
-        o.values.emplace_back(wire, at);
-    };
     for (const LoggedOp& o : ops) {
         if (o.author == from) continue;
         const Id id = o.op.id;
@@ -1234,11 +1293,25 @@ void TreeSync::note_own(std::span<const Change> changes, std::span<const LoggedO
         if (op == Op::Create || op == Op::Destroy || op == Op::Parent) {
             if (in_tree(p, id) || p.held.has(id)) own(id).structure = at;
         } else if (in_tree(p, id) && o.op.type < s_.type_count() && synced(s_, o.op.type)) {
-            value(own(id), s_.to_wire(o.op.type));
+            own(id).value(s_.to_wire(o.op.type), at);
         }
     }
     for (const Change& c : changes)
-        if (!(c.author == from) && c.type < s_.type_count() && synced(s_, c.type) && in_tree(p, c.id)) value(own(c.id), s_.to_wire(c.type));
+        if (!(c.author == from) && c.type < s_.type_count() && synced(s_, c.type) && in_tree(p, c.id)) own(c.id).value(s_.to_wire(c.type), at);
+}
+
+// The main node's own changes by step: a machine's change to the same thing made before it had them is not taken (user 12-20: the main node wins ties).
+void TreeSync::note_main(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+    const uint64_t now = w_.step_number();
+    for (const LoggedOp& o : ops) {
+        const Op op = o.op.op;
+        if (op == Op::Destroy) own_.erase(o.op.id.v);
+        else if (o.author.agent == kSyncAgent) continue;
+        else if (op == Op::Create || op == Op::Parent) own_[o.op.id.v].structure = now;
+        else if (o.op.type < s_.type_count() && synced(s_, o.op.type) && s_.alive(o.op.id)) own_[o.op.id.v].value(s_.to_wire(o.op.type), now);
+    }
+    for (const Change& c : changes)
+        if (c.author.agent != kSyncAgent && c.type < s_.type_count() && synced(s_, c.type) && s_.alive(c.id)) own_[c.id.v].value(s_.to_wire(c.type), now);
 }
 
 void TreeSync::prune_own(uint64_t applied) {
@@ -1260,7 +1333,7 @@ void TreeSync::send(Peer& p) {
     if (config_.main) {
         const uint64_t durable = w_.durable_step();
         while (!p.applied_at.empty() && p.applied_at.front().first <= durable) {
-            p.saved = p.applied_at.front().second;
+            p.saved = std::max(p.saved, p.applied_at.front().second);
             p.applied_at.pop_front();
         }
     }
@@ -1300,7 +1373,7 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f) {
     const size_t start = f.w.size();
     const uint64_t step = config_.main ? w_.step_number() : seq();
     const uint64_t told_applied = p.told_applied, told_saved = p.told_saved;
-    begin_step(p, f, step);
+    begin_step(p, f, step, p.applied);
     const size_t body = f.w.size();
     std::vector<std::pair<size_t, Id>> moved;
     // Parents before children, and what leaves the peer's tree last, so an element moved out from under a deleted one has its new place first.
@@ -1343,18 +1416,20 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f) {
     if (!config_.main) {
         std::vector<std::byte> frames(f.w.buf().begin() + std::ptrdiff_t(body), f.w.buf().end());
         f.w.buf().resize(start);
+        if (outbox_.empty()) outbox_run_ = run_;
+        // Unsent steps made on the same main-node step merge once there are many; each keeps how far it had applied, which the main node judges ties by.
         const uint64_t after = std::max(p.sent_through, p.resend_after);
-        const size_t unsent = size_t(std::count_if(outbox_.begin(), outbox_.end(), [&](const auto& e) { return e.first > after; }));
-        if (unsent >= kUnsentMerge) {
+        size_t same = 0;
+        for (auto it = outbox_.rbegin(); it != outbox_.rend() && it->step > after && it->applied == applied_before_; ++it) ++same;
+        if (same + 1 >= kUnsentMerge) {
             std::vector<const std::vector<std::byte>*> bodies;
-            for (const auto& [s, b] : outbox_)
-                if (s > after) bodies.push_back(&b);
+            for (size_t i = outbox_.size() - same; i < outbox_.size(); ++i) bodies.push_back(&outbox_[i].body);
             bodies.push_back(&frames);
             std::vector<std::byte> merged = merge_batches(bodies);
-            std::erase_if(outbox_, [&](const auto& e) { return e.first > after; });
-            outbox_.emplace_back(step, std::move(merged));
+            outbox_.resize(outbox_.size() - same);
+            outbox_.push_back({step, applied_before_, std::move(merged)});
         } else {
-            outbox_.emplace_back(step, std::move(frames));
+            outbox_.push_back({step, applied_before_, std::move(frames)});
         }
         persist_dirty_ = true;
         return true;
@@ -1427,7 +1502,8 @@ void TreeSync::send_live(Peer& p) {
             for (TypeId t : types)
                 if (const void* v = s_.get(id, t)) offer(p, s_.type(t), v);
             FrameWriter f;
-            write_live(f, LiveHeader{step, id, 0}, w_, types, lists_.get(w_, ls->types), ls->precision, config_.timing.zero_run);
+            write_live(f, LiveHeader{step, config_.main ? p.applied : applied_before_, id, 0}, w_, types, lists_.get(w_, ls->types), ls->precision,
+                       config_.timing.zero_run);
             auto bytes = std::make_shared<const std::vector<std::byte>>(std::move(f.w.buf()));
             send_record(p, kLiveChannel, net::DeliveryRule::LatestOnly, id.v, kLiveWeight, resident(std::move(bytes)));
             return size_t(0);
@@ -1521,10 +1597,10 @@ TreeSync::Sent TreeSync::send_record(Peer& p, net::ChannelId channel, net::Deliv
 // The machine's steps the main node has not applied go back on its copy, so a machine that started again without its tree has them too.
 void TreeSync::replay_outbox(uint64_t after) {
     // What changed here since the last step went into the outbox is in the world already, so no older step undoes it.
-    const uint64_t last = outbox_.empty() ? 0 : outbox_.back().first;
-    for (const auto& [step, body] : outbox_) {
-        if (step <= after) continue;
-        each_batch_frame(body, [&](size_t, size_t, Msg kind, Reader& r) {
+    const uint64_t last = outbox_.empty() ? 0 : outbox_.back().step;
+    for (const OutStep& o : outbox_) {
+        if (o.step <= after) continue;
+        each_batch_frame(o.body, [&](size_t, size_t, Msg kind, Reader& r) {
             Reader head = r;
             const Id target = head.id();
             if (kind == Msg::Set || kind == Msg::Remove ? own_pending(target, head.u32(), last) : own_structure(target, last)) return;
@@ -1550,27 +1626,35 @@ void TreeSync::replay_outbox(uint64_t after) {
     }
 }
 
-// Once the link has taken the last record, the outbox's steps not yet handed to it go as one, merged at their latest values; false when nothing went.
+// Once the link has taken the last record, the outbox's steps not yet handed to it go, those made on the same main-node step as one, merged at their latest values; false when nothing went.
 bool TreeSync::send_outbox(Peer& p) {
     if (!p.joined || !p.unsent.empty()) return false;
-    std::vector<const std::vector<std::byte>*> bodies;
-    uint64_t last = 0;
-    for (const auto& [step, body] : outbox_)
-        if (step > p.sent_through) {
-            bodies.push_back(&body);
-            last = step;
-        }
-    if (bodies.empty()) return false;
     FrameWriter f;
-    begin_step(p, f, last);
-    if (bodies.size() == 1) {
-        f.w.raw(bodies.front()->data(), bodies.front()->size());
-    } else {
-        const std::vector<std::byte> merged = merge_batches(bodies);
-        f.w.raw(merged.data(), merged.size());
+    uint64_t last = 0;
+    bool any = false;
+    for (size_t i = 0; i < outbox_.size();) {
+        if (outbox_[i].step <= p.sent_through) {
+            ++i;
+            continue;
+        }
+        const uint64_t applied = outbox_[i].applied;
+        std::vector<const std::vector<std::byte>*> bodies;
+        for (; i < outbox_.size() && outbox_[i].applied == applied; ++i) {
+            bodies.push_back(&outbox_[i].body);
+            last = outbox_[i].step;
+        }
+        begin_step(p, f, last, applied);
+        if (bodies.size() == 1) {
+            f.w.raw(bodies.front()->data(), bodies.front()->size());
+        } else {
+            const std::vector<std::byte> merged = merge_batches(bodies);
+            f.w.raw(merged.data(), merged.size());
+        }
+        f.begin(Msg::End);
+        f.end();
+        any = true;
     }
-    f.begin(Msg::End);
-    f.end();
+    if (!any) return false;
     queue(p, f);
     p.sent_through = last;
     drain(p);
@@ -1578,7 +1662,7 @@ bool TreeSync::send_outbox(Peer& p) {
 }
 
 void TreeSync::trim_outbox(uint64_t saved) {
-    while (!outbox_.empty() && outbox_.front().first <= saved) {
+    while (!outbox_.empty() && outbox_.front().step <= saved) {
         outbox_.pop_front();
         persist_dirty_ = true;
     }
@@ -1591,22 +1675,23 @@ void TreeSync::restore() {
     if (read_all(config_.session_file, bytes)) {
         Reader r(bytes);
         if (r.u32() == kSessionMagic) {
-            const uint64_t session = r.u64(), next = r.u64();
+            const uint64_t session = r.u64(), run = r.u64(), next = r.u64();
             const uint32_t n = r.u32();
-            std::deque<std::pair<uint64_t, std::vector<std::byte>>> entries;
+            std::deque<OutStep> entries;
             for (uint32_t i = 0; i < n && !r.failed(); ++i) {
-                const uint64_t step = r.u64();
+                const uint64_t step = r.u64(), applied = r.u64();
                 const auto [p, len] = r.bytes();
-                if (!r.failed()) entries.emplace_back(step, std::vector<std::byte>(p, p + len));
+                if (!r.failed()) entries.push_back({step, applied, std::vector<std::byte>(p, p + len)});
             }
             if (!r.failed()) {
                 session_ = session;
+                outbox_run_ = run;
                 outbox_ = std::move(entries);
                 // Restored steps count as sent until the main node says what it applied, so none it applied is merged into a new step and sent again.
-                if (!outbox_.empty()) main_->sent_through = outbox_.back().first;
+                if (!outbox_.empty()) main_->sent_through = outbox_.back().step;
                 if (next > w_.step_number()) seq_offset_ = next - w_.step_number();
-                for (const auto& [step, body] : outbox_)
-                    each_batch_frame(body, [&, at = step](size_t, size_t, Msg kind, Reader& fr) {
+                for (const OutStep& o : outbox_)
+                    each_batch_frame(o.body, [&, at = o.step](size_t, size_t, Msg kind, Reader& fr) {
                         const Id id = fr.id();
                         Own& o = own_[id.v];
                         own_order_.emplace_back(at, id);
@@ -1632,11 +1717,13 @@ void TreeSync::persist(uint64_t covers) {
     Writer w;
     w.u32(kSessionMagic);
     w.u64(session_);
+    w.u64(outbox_run_);
     w.u64(seq() + 1);
     w.u32(uint32_t(outbox_.size()));
-    for (const auto& [step, body] : outbox_) {
-        w.u64(step);
-        w.bytes(body.data(), body.size());
+    for (const OutStep& o : outbox_) {
+        w.u64(o.step);
+        w.u64(o.applied);
+        w.bytes(o.body.data(), o.body.size());
     }
     disk_->post(std::move(w.buf()), covers);
 }

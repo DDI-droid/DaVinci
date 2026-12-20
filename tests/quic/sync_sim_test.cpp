@@ -110,6 +110,10 @@ public:
     const std::deque<std::string>& faults() const { return faults_; }
     // Deleted elements the main node kept outside every tree, as loose orphans.
     size_t orphans() const { return orphans_; }
+    // Ties with a main-node change from before its restart, which it no longer knows of, so either side's may stand.
+    size_t forgotten_ties() const { return forgotten_ties_; }
+    // Every note and every change of where an element is and what it holds on each side, for a failure's whole story.
+    const std::vector<std::string>& full_log() const { return full_; }
     // Payloads gone with the world of the machine that made them, which started again before the main node had them (user 12-20: accepted).
     size_t lost_payloads() const { return lost_counted_.size(); }
 
@@ -133,6 +137,7 @@ private:
         if (fault) faults_.push_back(line);
         if (faults_.size() > 200) faults_.pop_front();
         all_.push_back(line);
+        full_.push_back(line);
     }
     // Every note naming the element, to say how a broken invariant came about.
     std::string history(uint64_t v) const {
@@ -198,7 +203,11 @@ private:
     std::string unsettled(bool every);
     std::string quiet();
     std::string check();
+    std::string value_rule(uint64_t v);
+    bool kept(uint64_t v, bool& either);
     bool gone(uint64_t id, std::unordered_set<uint64_t>& seen);
+    uint64_t applied_of(Member& x);
+    std::string stamp(World& w, size_t tree);
 
     std::mt19937_64 rng_;
     uint64_t seed_;
@@ -210,9 +219,23 @@ private:
     std::vector<std::unique_ptr<Member>> members_;
     std::unique_ptr<Forest> forest_;
     bool main_restarted_ = false;
-    size_t orphans_ = 0;
-    // In a replay, where each element was on each side as the last step ended.
-    std::vector<std::unordered_map<uint64_t, uint64_t>> seen_;
+    // The step the main node's run began at once it started again from its save.
+    uint64_t main_began_ = 0;
+    size_t orphans_ = 0, forgotten_ties_ = 0;
+    // Where each element was on each side as the last step ended, and what it held.
+    std::vector<std::unordered_map<uint64_t, std::pair<uint64_t, int32_t>>> seen_;
+    std::vector<std::string> full_;
+    // Each value written: by the main node at its step, or by a machine with how far it had applied the main node's steps; each element's values in the order written.
+    struct Write {
+        bool main = false;
+        uint64_t at = 0;
+    };
+    std::unordered_map<int32_t, Write> writes_;
+    std::unordered_map<uint64_t, std::vector<int32_t>> wrote_;
+    // The main node's steps of its changes to each element; how far a machine had applied as it last deleted one; what the main node deleted.
+    std::unordered_map<uint64_t, std::vector<uint64_t>> main_changed_;
+    std::unordered_map<uint64_t, uint64_t> machine_deleted_;
+    std::unordered_set<uint64_t> main_deleted_;
     // Every element the run made, the tree it was made in, every parent it ever had, every value written to it, and every element deleted.
     std::unordered_map<uint64_t, size_t> made_;
     std::vector<std::vector<uint64_t>> made_in_;
@@ -272,6 +295,13 @@ void Sim::edit(World& w, size_t tree) {
         if (w.alive(Id(v)) && machines::machine_of(w, Id(v)) == root) mine.push_back(Id(v));
     const uint64_t r = pick(100);
     auto any = [&] { return mine.empty() || chance(0.2) ? root : mine[pick(mine.size())]; };
+    const bool by_main = &w == main_.world.get();
+    const uint64_t when = by_main ? w.step_number() : applied_of(*members_[tree]);
+    auto wrote = [&](Id id, int32_t v) {
+        writes_[v] = Write{by_main, when};
+        wrote_[id.v].push_back(v);
+        if (by_main) main_changed_[id.v].push_back(when);
+    };
     if (r < 30 || mine.size() < 3) {
         const Id parent = any();
         const Id id = w.create(parent);
@@ -283,7 +313,8 @@ void Sim::edit(World& w, size_t tree) {
         made_in_[tree].push_back(id.v);
         parents_[id.v].insert(parent.v);
         values_[id.v].insert(v);
-        note(side_of(w) + ": create " + std::to_string(id.v) + " under " + std::to_string(parent.v));
+        wrote(id, v);
+        note(side_of(w) + ": create " + std::to_string(id.v) + " under " + std::to_string(parent.v) + " holding " + std::to_string(v) + stamp(w, tree));
     } else if (r < 42) {
         const Id target = mine[pick(mine.size())];
         std::vector<Id> below = tree_in(w, target);
@@ -291,10 +322,12 @@ void Sim::edit(World& w, size_t tree) {
         for (size_t i = below.size(); i-- > 0;) {
             deleted_.insert(below[i].v);
             deleted_at_[below[i].v] = at(w);
+            if (by_main) main_deleted_.insert(below[i].v);
+            else machine_deleted_[below[i].v] = when;
             w.destroy(below[i]);
             ids += " " + std::to_string(below[i].v);
         }
-        note(side_of(w) + ": delete" + ids);
+        note(side_of(w) + ": delete" + ids + stamp(w, tree));
     } else if (r < 57) {
         const Id target = mine[pick(mine.size())];
         const Id parent = any();
@@ -302,22 +335,25 @@ void Sim::edit(World& w, size_t tree) {
             if (up == target) return;
         if (!w.set_parent(target, parent)) return;
         parents_[target.v].insert(parent.v);
-        note(side_of(w) + ": move " + std::to_string(target.v) + " under " + std::to_string(parent.v));
+        if (by_main) main_changed_[target.v].push_back(when);
+        note(side_of(w) + ": move " + std::to_string(target.v) + " under " + std::to_string(parent.v) + stamp(w, tree));
     } else if (r < 90) {
         const Id target = mine[pick(mine.size())];
         const int32_t v = next_value_++;
         w.set(target, Note{v});
         written_[v] = at(w);
         values_[target.v].insert(v);
-        note(side_of(w) + ": set " + std::to_string(target.v) + " to " + std::to_string(v));
+        wrote(target, v);
+        note(side_of(w) + ": set " + std::to_string(target.v) + " to " + std::to_string(v) + stamp(w, tree));
     } else {
         const Id target = mine[pick(mine.size())];
         const std::vector<std::byte> data = bytes(200 + pick(20000), uint8_t(next_value_++));
         const dv::Hash128 h = w.payloads().put(data.data(), data.size(), w.step_number());
         w.set(target, Shape{h});
         payload_at_[{h.hi, h.lo}] = at(w);
-        payload_by_[h] = &w == main_.world.get() ? SIZE_MAX : tree;
-        note(side_of(w) + ": payload of " + std::to_string(data.size()) + " bytes on " + std::to_string(target.v));
+        payload_by_[h] = by_main ? SIZE_MAX : tree;
+        if (by_main) main_changed_[target.v].push_back(when);
+        note(side_of(w) + ": payload of " + std::to_string(data.size()) + " bytes on " + std::to_string(target.v) + stamp(w, tree));
     }
 }
 
@@ -364,6 +400,7 @@ void Sim::restart_main() {
     loaded.world->payloads().backing = dv::save::payload_reader(dir_ + "/main");
     start_main(std::move(loaded.world), address);
     main_restarted_ = true;
+    main_began_ = main_.world->step_number();
     note("the main node starts again from its save", true);
 }
 
@@ -378,18 +415,20 @@ void Sim::step() {
     watch();
 }
 
-// In a replay, every change of where an element is on each side, as each step ends, so the log shows how sync moved it.
+// Every change of where an element is on each side and what it holds, as each step ends, so the log shows how sync moved it.
 void Sim::watch() {
-    if (!log_) return;
     seen_.resize(members_.size() + 1);
-    auto look = [&](World& w, const std::string& side, std::unordered_map<uint64_t, uint64_t>& seen) {
+    auto look = [&](World& w, const std::string& side, std::unordered_map<uint64_t, std::pair<uint64_t, int32_t>>& seen) {
         for (const auto& [v, tree] : made_) {
-            const uint64_t now = w.alive(Id(v)) ? w.parent(Id(v)).v + 1 : 0;
-            uint64_t& was = seen[v];
+            const std::pair<uint64_t, int32_t> now(w.alive(Id(v)) ? w.parent(Id(v)).v + 1 : 0, note_of(w, Id(v)));
+            std::pair<uint64_t, int32_t>& was = seen.try_emplace(v, 0, kNone).first->second;
             if (now == was) continue;
             was = now;
-            const std::string what = now ? " has " + std::to_string(v) + " under " + std::to_string(now - 1) : " lost " + std::to_string(v);
-            std::printf("sim %llu step %llu: watch: %s%s\n", (unsigned long long)seed_, (unsigned long long)steps_, side.c_str(), what.c_str());
+            const std::string what = now.first ? " has " + std::to_string(v) + " under " + std::to_string(now.first - 1) + " holding " + std::to_string(now.second)
+                                               : " lost " + std::to_string(v);
+            const std::string line = "step " + std::to_string(steps_) + ": watch: " + side + what;
+            full_.push_back(line);
+            if (log_) std::printf("sim %llu %s\n", (unsigned long long)seed_, line.c_str());
         }
     };
     look(*main_.world, "the main node", seen_[0]);
@@ -484,9 +523,37 @@ std::string Sim::quiet() {
     return settled ? std::string() : "never settled: " + unsettled(true) + syncs();
 }
 
-// An element is gone legitimately once it, or any parent it ever had, was deleted.
+// How far a machine had applied the main node's steps as it changed something now, counted in the main node's run: none of a run it has not joined.
+uint64_t Sim::applied_of(Member& x) {
+    const uint64_t a = x.m.sync->main_step();
+    return x.m.sync->run() == main_.sync->run() ? a : std::min(a, main_began_ ? main_began_ - 1 : uint64_t(0));
+}
+
+std::string Sim::stamp(World& w, size_t tree) {
+    if (&w == main_.world.get()) return " (main step " + std::to_string(w.step_number()) + ")";
+    return " (applied " + std::to_string(applied_of(*members_[tree])) + ")";
+}
+
+// The main node wins ties (user 12-20): a machine's delete is not taken when the main node changed the element after the machine's last step it had applied.
+bool Sim::kept(uint64_t v, bool& either) {
+    either = false;
+    const auto by = machine_deleted_.find(v);
+    if (main_deleted_.count(v) || by == machine_deleted_.end()) return false;
+    bool keep = false;
+    for (uint64_t step : main_changed_[v]) {
+        if (step <= by->second) continue;
+        // One the main node made before its restart it no longer knows of.
+        if (main_began_ && step < main_began_) either = true;
+        else keep = true;
+    }
+    if (keep) either = false;
+    return keep;
+}
+
+// An element is gone legitimately once it, or any parent it ever had, was deleted and not kept.
 bool Sim::gone(uint64_t id, std::unordered_set<uint64_t>& seen) {
-    if (deleted_.count(id)) return true;
+    bool either = false;
+    if (deleted_.count(id) && !kept(id, either)) return true;
     if (!seen.insert(id).second) return false;
     for (uint64_t p : parents_[id])
         if (gone(p, seen)) return true;
@@ -513,6 +580,16 @@ std::string Sim::check() {
             ++orphans_;
             continue;
         }
+        bool either = false;
+        const bool keep = kept(v, either);
+        forgotten_ties_ += either;
+        if (either) continue;
+        if (keep) {
+            if (!w.alive(Id(v)))
+                return "element " + std::to_string(v) + ", which the main node changed after " + members_[made_[v]]->name + " deleted it having applied " +
+                       std::to_string(machine_deleted_[v]) + ", is not on the main node; " + where(v) + history(v) + syncs();
+            continue;
+        }
         if (w.alive(Id(v))) {
             const int32_t value = note_of(w, Id(v));
             const auto by = written_.find(value);
@@ -524,6 +601,56 @@ std::string Sim::check() {
             if (x->m.world->alive(Id(v)) && machines::machine_of(*x->m.world, Id(v)) == x->element)
                 return "deleted element " + std::to_string(v) + " is back on " + x->name + history(v);
     }
+    for (const auto& [v, tree] : made_)
+        if (w.alive(Id(v)) && in_some_tree(w, Id(v)))
+            if (std::string e = value_rule(v); !e.empty()) return e;
+    return {};
+}
+
+// The main node wins ties (user 12-20): its last value stands unless the machine wrote once it had it; a machine's stands unless the main node wrote after the machine's last step it had applied, and its later ones were each refused so.
+std::string Sim::value_rule(uint64_t v) {
+    const int32_t value = note_of(*main_.world, Id(v));
+    const auto shown = writes_.find(value);
+    if (shown == writes_.end()) return {};
+    const std::vector<int32_t>& order = wrote_[v];
+    int32_t last_main = kNone;
+    for (int32_t x : order)
+        if (writes_[x].main) last_main = x;
+    auto said = [&](int32_t x) { return std::to_string(x) + " (" + written_[x] + ", " + (writes_[x].main ? "main step " : "applied ") + std::to_string(writes_[x].at) + ")"; };
+    auto story = [&] { return "; " + where(v) + history(v); };
+    if (shown->second.main) {
+        if (value != last_main) return "element " + std::to_string(v) + " holds the main node's " + said(value) + " over its later " + said(last_main) + story();
+        for (int32_t x : order)
+            if (!writes_[x].main && writes_[x].at >= shown->second.at)
+                return "element " + std::to_string(v) + " holds the main node's " + said(value) + " though the machine wrote " + said(x) + " once it had it" + story();
+        return {};
+    }
+    // A main-node change from before its restart it no longer knows of may lose.
+    auto ties = [&](uint64_t applied, bool& either) {
+        bool tie = false;
+        for (int32_t x : order)
+            if (writes_[x].main && writes_[x].at > applied) {
+                if (main_began_ && writes_[x].at < main_began_) either = true;
+                else tie = true;
+            }
+        return tie;
+    };
+    bool either = false;
+    if (ties(shown->second.at, either))
+        return "element " + std::to_string(v) + " holds the machine's " + said(value) + " though the main node wrote after it" + story();
+    bool after = false;
+    for (int32_t x : order) {
+        if (x == value) {
+            after = true;
+            continue;
+        }
+        if (!after || writes_[x].main) continue;
+        bool refused_either = false;
+        if (!ties(writes_[x].at, refused_either) && !refused_either)
+            return "element " + std::to_string(v) + " holds the machine's " + said(value) + " though it wrote " + said(x) + " later with no tie" + story();
+        either = either || refused_either;
+    }
+    forgotten_ties_ += either;
     return {};
 }
 
@@ -568,7 +695,8 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
     Watchdog watchdog(int64_t(env_number("DV_SIM_HANG", 300)) * 1000);
     const int64_t until = now_ms() + int64_t(seconds) * 1000;
     uint64_t ran = 0;
-    size_t orphans = 0, lost = 0;
+    size_t orphans = 0, lost = 0, forgotten = 0;
+    const std::string log_dir = env_text("DV_SIM_LOGDIR");
     std::vector<std::string> failures;
     const int64_t began = now_ms();
     // A failing seed is kept with its replay command and the run goes on, so one run finds every failure in its time.
@@ -581,6 +709,13 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
             failure = sim.run();
             orphans += sim.orphans();
             lost += sim.lost_payloads();
+            forgotten += sim.forgotten_ties();
+            if (!failure.empty() && !log_dir.empty()) {
+                std::filesystem::create_directories(log_dir);
+                std::ofstream out(log_dir + "/sim-" + std::to_string(seed) + ".log");
+                out << "sim seed " << seed << ": " << failure << "\n";
+                for (const std::string& line : sim.full_log()) out << line << "\n";
+            }
             if (sim.lost_payloads()) std::printf("sim %llu: %zu payloads went with their maker's world\n", (unsigned long long)seed, sim.lost_payloads());
             if (!failure.empty() && !log) {
                 for (const std::string& line : sim.faults()) std::printf("sim %llu fault at %s\n", (unsigned long long)seed, line.c_str());
@@ -596,8 +731,8 @@ TEST_CASE("sync sim: seeded runs of the main node and machines changing the mach
         }
     }
     std::printf("sync sim: %llu seeds from %llu in %.1f s; %zu failed; %zu payloads went with their maker's world (accepted); %zu deleted elements stayed on "
-                "the main node as loose orphans\n",
-                (unsigned long long)ran, (unsigned long long)first, double(now_ms() - began) / 1000, failures.size(), lost, orphans);
+                "the main node as loose orphans; %zu ties with a main-node change from before its restart\n",
+                (unsigned long long)ran, (unsigned long long)first, double(now_ms() - began) / 1000, failures.size(), lost, orphans, forgotten);
     for (const std::string& what : failures) FAIL_CHECK(what);
 }
 

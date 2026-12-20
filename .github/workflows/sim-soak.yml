@@ -1,6 +1,6 @@
 name: sim-soak
 
-# The seeded sync simulation on real stacks for a long while, fresh seeds nightly and on GitHub only; a failing or hung seed is kept as a replay command.
+# The seeded sync simulation on real stacks for a long while, fresh seeds nightly and on GitHub only; a failing or hung seed is kept as a replay command, a failing one with its whole log.
 on:
   schedule:
     - cron: "17 21 * * *"
@@ -63,14 +63,14 @@ jobs:
           status=0
           for s in $REPLAY; do
             echo "replaying seed $s"
-            DV_SIM_SEED=$s DV_SIM_LOG=1 DV_SIM_OUT="$PWD/sim-failures-replay.txt" ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' || status=1
+            DV_SIM_SEED=$s DV_SIM_LOG=1 DV_SIM_LOGDIR="$PWD/sim-logs" DV_SIM_OUT="$PWD/sim-failures-replay.txt" ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' || status=1
           done
           if [ -z "$FIRST" ]; then FIRST=$(( GITHUB_RUN_NUMBER * 1000000 + 1000 )); fi
           if [ "$DV_SIM_SECONDS" != 0 ]; then
             pids=""
             for k in $(seq 0 $(( PROCESSES - 1 ))); do
               echo "process $k: seeds from $(( FIRST + k * 100000 )) for $DV_SIM_SECONDS s"
-              DV_SIM_FIRST=$(( FIRST + k * 100000 )) DV_SIM_OUT="$PWD/sim-failures-$k.txt" ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' > "sim-$k.log" 2>&1 &
+              DV_SIM_FIRST=$(( FIRST + k * 100000 )) DV_SIM_LOGDIR="$PWD/sim-logs" DV_SIM_OUT="$PWD/sim-failures-$k.txt" ./build/tests/quic/dv_quic_tests -tc='sync sim: seeded*' > "sim-$k.log" 2>&1 &
               pids="$pids $!"
             done
             for p in $pids; do wait "$p" || status=1; done
@@ -93,4 +93,5 @@ jobs:
           path: |
             sim-failures.txt
             sim-*.log
+            sim-logs/
           if-no-files-found: ignore

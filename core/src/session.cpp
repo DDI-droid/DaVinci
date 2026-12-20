@@ -265,6 +265,7 @@ uint64_t live_gap(const LiveSync& ls, float steps_per_second) {
 LiveHeader read_live(Reader& r) {
     LiveHeader h;
     h.step = r.u64();
+    h.applied = r.u64();
     h.id = r.id();
     h.count = r.u32();
     return h;
@@ -276,6 +277,7 @@ size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const
     size_t at = f.w.size();
     f.begin(Msg::Live);
     f.w.u64(h.step);
+    f.w.u64(h.applied);
     f.w.id(h.id);
     size_t count_at = f.w.size();
     f.w.u32(0);
