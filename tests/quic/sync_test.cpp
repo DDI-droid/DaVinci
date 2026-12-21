@@ -1050,6 +1050,47 @@ TEST_CASE("sync: a machine that starts again without its world takes the main no
     REQUIRE(forest.until([&] { return note_of(w, next) == 13; }));
 }
 
+TEST_CASE("sync: a machine that starts again without its world numbers past every id its saved steps make, though their place is gone and they wait hidden") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Machine main = main_node("n4-main");
+    World& w = *main.world;
+    register_types(w);
+    auto relay = std::make_unique<UdpRelay>(address_of(*main.stack));
+    Start x_start;
+    x_start.sync.session_file = session;
+    x_start.main_address = relay->address();
+    Machine x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    const Id place = make(w, xe, 1);
+    REQUIRE(forest.until([&] { return note_of(*x.world, place) == 1; }));
+
+    // Cut off, the machine makes an element in a place the main node deletes meanwhile.
+    relay.reset();
+    const Id made = make(*x.world, place, 2);
+    forest.run(20);
+    x.sync->flush_storage();
+    REQUIRE(w.destroy(place));
+    w.step();
+
+    // It starts again with its session file and no world: the element waits hidden, its place gone, until the main node refuses it.
+    forest.machines.clear();
+    x.stop();
+    Start again;
+    again.sync.session_file = session;
+    x = joining("n4-x", dv::MachineKind::IPad, main, std::move(again));
+    forest.machines.push_back(&x);
+    REQUIRE(forest.until([&] { return x.sync->joined(); }));
+    const Id next = make(*x.world, xe, 3);
+    CHECK(next.counter() > made.counter());
+    REQUIRE(forest.until([&] { return note_of(w, next) == 3 && x.sync->hidden() == 0; }));
+    forest.run(10);
+    CHECK(!w.alive(made));
+    CHECK(!x.world->alive(made));
+    CHECK(note_of(*x.world, next) == 3);
+}
+
 TEST_CASE("sync: a machine that starts again with no world and no session file numbers after every id it ever made, deleted ones included") {
     Two t;
     World& w = t.w();
