@@ -371,6 +371,8 @@ uint64_t TreeSync::any_step(Id id) const {
 void TreeSync::step(World&) {
     own_author_ = w_.author();
     w_.collect(own_author_);
+    // Changes made since the last step were made with what the tree held then, before a delete among them ends a wait.
+    if (!config_.main) step_seen_ = seen();
     forget_waits(w_.step_ops());
     if (config_.main) {
         stamp_main();
@@ -378,8 +380,6 @@ void TreeSync::step(World&) {
     } else {
         if (!main_->machine)
             if (const Id machine = links_.machine()) know_machine(machine);
-        // Changes made since the last step were made with what the tree held then.
-        step_seen_ = seen();
         note_own(w_.step_changes(), w_.step_ops());
         join_main();
     }
@@ -1386,6 +1386,13 @@ void TreeSync::write_answers(Peer& p, FrameWriter& f) {
 // A machine no longer has bytes its changes name: those changes are refused, and a held create with them never shows.
 void TreeSync::on_payload_gone(Peer& p, Hash128 h) {
     if (!config_.main) return;
+    auto type_of = [&](const HeldFrame& f) {
+        const Msg kind = frame_kind(f.bytes.data());
+        if (kind != Msg::Set && kind != Msg::Remove) return kNoType;
+        Reader r = body_of(f.bytes);
+        r.id();
+        return s_.from_wire(r.u32());
+    };
     std::vector<uint64_t> done;
     for (auto& [v, wt] : waiting_) {
         if (wt.peer != p.machine.v) continue;
@@ -1395,13 +1402,13 @@ void TreeSync::on_payload_gone(Peer& p, Hash128 h) {
         std::erase_if(wt.frames, [&](const HeldFrame& f) {
             const Msg kind = frame_kind(f.bytes.data());
             if (!names(kind, body_of(f.bytes), h)) return false;
-            judged(p, f.step, f.applied, kind, id, Judged::Why::BytesGone);
+            judged(p, f.step, f.applied, kind, id, Judged::Why::BytesGone, {}, type_of(f));
             if (kind == Msg::Create && !s_.alive(id)) create_gone = true;
             return true;
         });
         if (wt.frames.size() == had) continue;
         if (create_gone) {
-            for (const HeldFrame& f : wt.frames) judged(p, f.step, f.applied, frame_kind(f.bytes.data()), id, Judged::Why::Gone);
+            for (const HeldFrame& f : wt.frames) judged(p, f.step, f.applied, frame_kind(f.bytes.data()), id, Judged::Why::Gone, {}, type_of(f));
             wt.frames.clear();
             changes_.deleted(id, w_.step_number());
         }
