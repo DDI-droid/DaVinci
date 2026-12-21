@@ -842,8 +842,7 @@ void TreeSync::on_joined(Peer& p, Reader& r) {
         each_element(s_, [&](Id id) {
             if (in_tree(p, id) && !snapshot_->has(id) && own_place(id) <= p.mark.of(id) && !waiting_.count(id.v)) stale.push_back(id);
         });
-        for (Id id : stale)
-            if (s_.alive(id)) s_.destroy(id);
+        for (Id id : stale) take_delete(id);
         snapshot_.reset();
     }
     each_element(s_, [&](Id id) {
@@ -924,19 +923,13 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
     switch (kind) {
     case Msg::Create: take_element(p, r, step, through, state); return;
     case Msg::Destroy:
-        if (!s_.alive(id)) return;
-        if (own_place(id) > through) {
-            if (!state) keep_place(id, {}, true);
-            return;
-        }
-        s_.destroy(id);
-        p.held.set(id, false);
-        value_steps_.forget(id);
+        take_delete(id);
         return;
     case Msg::Parent: {
         r.id();
         const Id parent = r.id();
         if (r.failed() || !s_.alive(id)) return;
+        if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.gone = false;
         if (own_place(id) > through) {
             if (!state) keep_place(id, parent, false);
             return;
@@ -970,6 +963,7 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
     const uint32_t n = r.u32();
     if (r.failed() || !id.counter()) return;
     const bool mine = own_place(id) > through;
+    if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.gone = false;
     if (!s_.alive(id)) {
         if (mine || (parent && !s_.alive(parent))) return;
         s_.create_with_id(id, parent);
@@ -1023,6 +1017,24 @@ void TreeSync::take_place(Id id, Id parent) {
     keep_place(id, parent, false);
 }
 
+// The main node's delete of an element: it waits beside while the machine's own pending changes are on it or place anything under it, so those reach the main node as made.
+void TreeSync::take_delete(Id id) {
+    if (!s_.alive(id)) return;
+    if (own_place(id) || own_under(id)) return keep_place(id, {}, true);
+    s_.destroy(id);
+    main_->held.set(id, false);
+    value_steps_.forget(id);
+}
+
+bool TreeSync::own_under(Id id) const {
+    for (const auto& [v, o] : own_) {
+        if (!o.structure || v == id.v) continue;
+        for (Id up = s_.parent(Id(v)); up; up = s_.parent(up))
+            if (up == id) return true;
+    }
+    return false;
+}
+
 void TreeSync::keep_place(Id id, Id place, bool gone) {
     Kept& k = kept_[id.v];
     k.place = place;
@@ -1045,7 +1057,7 @@ void TreeSync::apply_kept() {
     for (auto it = kept_.begin(); it != kept_.end();) {
         const Id id(it->first);
         Kept& k = it->second;
-        if ((k.place || k.gone) && !own_place(id)) {
+        if ((k.place || k.gone) && !own_place(id) && !(k.gone && own_under(id))) {
             bool done = true;
             if (k.gone && s_.alive(id)) {
                 s_.destroy(id);
@@ -1642,6 +1654,7 @@ void TreeSync::release_waiting() {
                 }
             }
             hold_from_ = 0;
+            if (config_.main && s_.alive(Id(id))) answer(*p, Id(id), true);
             w_.collect(author_of(*p));
             w_.set_author(was);
         }
@@ -1718,7 +1731,7 @@ void TreeSync::on_bucket_data(Peer& p, Reader& r) {
     });
     for (Id id : gone)
         if (s_.alive(id)) {
-            s_.destroy(id);
+            take_delete(id);
             ++repairs_;
         }
 }

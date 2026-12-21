@@ -236,6 +236,8 @@ private:
     void apply_main(Peer& p, uint64_t step, uint64_t through, bool state, std::span<const std::byte> whole);
     void take_element(Peer& p, Reader r, uint64_t step, uint64_t through, bool state);
     void take_place(Id id, Id parent);
+    void take_delete(Id id);
+    bool own_under(Id id) const;
     void keep_place(Id id, Id place, bool gone);
     void keep_value(Id id, TypeId wire, const std::vector<std::byte>* value);
     void apply_kept();
