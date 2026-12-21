@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -63,12 +64,14 @@ public:
     uint64_t run() const { return run_; }
     uint64_t main_step() const;
     // A machine: the number its next step goes out with, and the last main-node step its tree holds whole, which changes made now carry.
-    uint64_t next_step() const { return seq(); }
+    uint64_t next_step() const { return std::max(seq(), last_cut_ + 1); }
     uint64_t made_with() const { return seen(); }
     // A machine: its steps the main node has not saved yet, kept to send again.
     size_t outbox() const { return outbox_.size(); }
     // Elements whose changes wait for the pushed payloads they name.
     size_t held() const { return waiting_.size(); }
+    // A machine: elements of the main node's copy it keeps out of its tree until their place is back.
+    size_t hidden() const { return hidden_.size(); }
     // Elements the hash check repaired here.
     uint64_t repairs() const { return repairs_; }
     // A machine: whether its last join caught up on what changed, rather than took a snapshot.
@@ -166,6 +169,12 @@ private:
         bool gone = false;
         std::vector<std::pair<TypeId, std::optional<std::vector<std::byte>>>> values;
     };
+    // An element of the main node's copy whose place the machine's tree does not hold: its place, whether the main node holds it, its components.
+    struct Hidden {
+        Id parent;
+        bool held = false;
+        std::vector<std::pair<TypeId, std::vector<std::byte>>> values;
+    };
     // A machine step the main node has not saved: its number, the main node's step it was made with, the world step it was made at, whether it came from the session file.
     struct OutStep {
         uint64_t step = 0, applied = 0, made = 0;
@@ -237,22 +246,32 @@ private:
     void take_element(Peer& p, Reader r, uint64_t step, uint64_t through, bool state);
     void take_place(Id id, Id parent);
     void take_delete(Id id);
+    void destroy_tree(Id id);
     bool own_under(Id id) const;
     void keep_place(Id id, Id place, bool gone);
     void keep_value(Id id, TypeId wire, const std::vector<std::byte>* value);
     void apply_kept();
+    void hide(Id id, Id parent);
+    void keep_hidden(Id id, TypeId wire, const std::vector<std::byte>* value);
+    void show(Id id);
+    void show_hidden();
+    void drop_hidden(Id id);
+    void drop_hidden_under(Id id);
+    void pin(const TypeInfo& t, const void* value, int delta);
+    void unpin(Hidden& h);
     void replay_outbox(const Mark& mark);
     uint64_t own_place(Id id) const;
     uint64_t own_value(Id id, TypeId wire) const;
     uint64_t seen() const;
     bool restored_names(Hash128 h);
 
+    void cut(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void note(Peer& p, std::span<const Change> changes, std::span<const LoggedOp> ops);
-    void note_own(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void note_own(std::span<const Change> changes, std::span<const LoggedOp> ops, uint64_t at);
     void prune_own(uint64_t applied);
     void rebuild_own(uint64_t done);
     void send(Peer& p);
-    bool encode_step(Peer& p, FrameWriter& f);
+    bool encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t applied);
     void write_create(Peer& p, Id id, FrameWriter& f, std::unordered_set<uint64_t>& sent);
     void write_values(Peer& p, Id id, const std::vector<TypeId>& types, FrameWriter& f);
     void offer(Peer& p, const TypeInfo& t, const void* value);
@@ -293,16 +312,18 @@ private:
     // A machine's steps the main node has not saved, and the run of the main node whose steps they name.
     std::deque<OutStep> outbox_;
     uint64_t marks_run_ = 0;
-    // A machine's step numbers below reserved_ are its own; those below the reservation on disk may go out.
-    uint64_t reserved_ = 0;
+    // A machine's step numbers below reserved_ are its own; those below the reservation on disk may go out. The last number a step took.
+    uint64_t reserved_ = 0, last_cut_ = 0;
     std::unordered_map<uint64_t, Own> own_;
     std::deque<std::pair<uint64_t, Id>> own_order_;
     std::unordered_map<uint64_t, Kept> kept_;
+    std::unordered_map<uint64_t, Hidden> hidden_;
+    std::unordered_map<Hash128, uint32_t, Hash128Hash> pins_;
     std::unordered_map<uint64_t, Waiting> waiting_;
     std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted_;
     std::vector<Hash128> wants_;
     uint64_t arrivals_seen_ = 0;
-    // The main node: how much of this step's changes are stamped.
+    // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.
     size_t stamped_changes_ = 0, stamped_ops_ = 0;
     // The snapshot being received, whose elements stay at Joined.
     std::unique_ptr<IdSet> snapshot_;

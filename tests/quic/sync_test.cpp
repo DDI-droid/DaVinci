@@ -328,6 +328,7 @@ TEST_CASE("sync: while a machine's delete of an element waits to go, what the ma
     std::vector<dv::sync::Judged> judged;
     t.main.sync->on_judged = [&](const dv::sync::Judged& j) { judged.push_back(j); };
     xw.set(t.xe, dv::SyncRate{0.01f});
+    REQUIRE(xw.destroy(kept));
     REQUIRE(xw.destroy(box));
     t.forest.run(1);
 
@@ -414,6 +415,7 @@ TEST_CASE("sync: an answer to a refused change is part of the main node's step, 
     // The main node changes what is in the box as the machine deletes the box, so it refuses the delete.
     w.set(inside, Note{20});
     w.step();
+    REQUIRE(t.xw().destroy(inside));
     REQUIRE(t.xw().destroy(box));
     t.xw().step();
     // It sends its answer; the machine starts again on its world before it takes that.

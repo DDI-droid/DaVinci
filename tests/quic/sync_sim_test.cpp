@@ -561,6 +561,12 @@ std::string Sim::unsettled(bool every) {
             found.push_back(x->name + " holds changes to " + std::to_string(n) + " elements for their payloads");
             if (!every) return found.front();
         }
+    // What a machine hides under a place its own pending delete removed comes back, or goes, once that delete is decided.
+    for (auto& x : members_)
+        if (const size_t n = x->m.sync->hidden()) {
+            found.push_back(x->name + " keeps " + std::to_string(n) + " elements of the main node's copy hidden");
+            if (!every) return found.front();
+        }
     std::string out;
     for (const std::string& f : found) out += (out.empty() ? "" : " || ") + f;
     return out;
@@ -743,6 +749,8 @@ std::string Sim::check() {
     for (const auto& [v, tree] : made_) {
         World& own = *members_[tree]->m.world;
         const Id root = members_[tree]->element;
+        // No path leaves an element without a parent, on any side.
+        if (own.alive(Id(v)) && !own.parent(Id(v))) return "element " + std::to_string(v) + " is loose on " + members_[tree]->name + "; " + where(v) + history(v) + syncs();
         if (removed_.count(v)) {
             if (w.alive(Id(v))) return "deleted element " + std::to_string(v) + " (deleted at " + deleted_at_[v] + ") is back on the main node; " + where(v) + history(v);
             if (own.alive(Id(v)) && machines::machine_of(own, Id(v)) == root)

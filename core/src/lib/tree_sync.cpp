@@ -267,7 +267,7 @@ std::string TreeSync::describe() const {
     for (const auto& [m, p] : peers_) line(*p);
     const std::string steps = outbox_.empty() ? std::string() : " (steps " + std::to_string(outbox_.front().step) + " to " + std::to_string(outbox_.back().step) + ")";
     return out + "; " + std::to_string(inbox_.size()) + " arrivals waiting, outbox " + std::to_string(outbox_.size()) + steps + ", " + std::to_string(kept_.size()) +
-           " kept, run " + std::to_string(run_ & 0xFFFF) + ", session " + std::to_string(session_ & 0xFFFF) + ", next step " + std::to_string(seq()) + ", reserved " +
+           " kept, " + std::to_string(hidden_.size()) + " hidden, run " + std::to_string(run_ & 0xFFFF) + ", session " + std::to_string(session_ & 0xFFFF) + ", next step " + std::to_string(seq()) + ", reserved " +
            std::to_string(reserved_) + ", " + std::to_string(repairs_) + " repairs";
 }
 
@@ -277,6 +277,7 @@ std::string TreeSync::describe(Id id) {
         out += ", own change: place at " + std::to_string(own->second.structure);
         for (const auto& [wire, at] : own->second.values) out += ", type " + std::to_string(wire) + " at " + std::to_string(at);
     }
+    if (const auto hid = hidden_.find(id.v); hid != hidden_.end()) out += ", hidden under " + std::to_string(hid->second.parent.v);
     if (const auto kept = kept_.find(id.v); kept != kept_.end())
         out += std::string(", kept: ") + (kept->second.gone ? "gone" : kept->second.place ? "a place" : "no place") + ", " + std::to_string(kept->second.values.size()) + " values";
     if (config_.main && s_.alive(id))
@@ -380,7 +381,8 @@ void TreeSync::step(World&) {
     } else {
         if (!main_->machine)
             if (const Id machine = links_.machine()) know_machine(machine);
-        note_own(w_.step_changes(), w_.step_ops());
+        // What this world's code changed goes out as one step, read from the tree as the code left it, before the main node's next frames apply.
+        cut(w_.step_changes(), w_.step_ops());
         join_main();
     }
     std::deque<net::Arrival> arrived = std::move(inbox_);
@@ -843,6 +845,10 @@ void TreeSync::on_joined(Peer& p, Reader& r) {
             if (in_tree(p, id) && !snapshot_->has(id) && own_place(id) <= p.mark.of(id) && !waiting_.count(id.v)) stale.push_back(id);
         });
         for (Id id : stale) take_delete(id);
+        std::vector<Id> gone;
+        for (const auto& [v, h] : hidden_)
+            if (!snapshot_->has(Id(v)) && own_place(Id(v)) <= p.mark.of(Id(v))) gone.push_back(Id(v));
+        for (Id id : gone) drop_hidden(id);
         snapshot_.reset();
     }
     each_element(s_, [&](Id id) {
@@ -852,6 +858,7 @@ void TreeSync::on_joined(Peer& p, Reader& r) {
     p.joined = true;
     p.last_send = 0;
     if (fresh) replay_outbox(p.mark);
+    show_hidden();
     p.sent_through = std::max(p.resend_after, p.read);
     const uint64_t now = w_.step_number();
     for (auto& [h, asked] : wanted_) {
@@ -881,6 +888,7 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
     });
     p.mark = std::move(mark);
     p.applied = s.step;
+    show_hidden();
     trim_outbox(s.saved);
     w_.set_board_step(s.step);
     if (snapshot_)
@@ -928,13 +936,16 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
     case Msg::Parent: {
         r.id();
         const Id parent = r.id();
-        if (r.failed() || !s_.alive(id)) return;
+        const auto hid = hidden_.find(id.v);
+        if (r.failed() || (!s_.alive(id) && hid == hidden_.end())) return;
         if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.gone = false;
         if (own_place(id) > through) {
             if (!state) keep_place(id, parent, false);
             return;
         }
-        take_place(id, parent);
+        if (hid == hidden_.end()) return take_place(id, parent);
+        hid->second.parent = parent;
+        show(id);
         return;
     }
     case Msg::Set:
@@ -942,39 +953,47 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
         r.id();
         const TypeId wire = r.u32();
         const TypeId t = s_.from_wire(wire);
-        if (r.failed() || !s_.alive(id) || t >= s_.type_count()) return;
+        const bool hidden = !s_.alive(id) && hidden_.count(id.v);
+        if (r.failed() || (!s_.alive(id) && !hidden) || t >= s_.type_count()) return;
         std::vector<std::byte> value;
         if (kind == Msg::Set && !unpack_value(r, s_.meta[t].size, value)) return refuse(p, "a value that does not unpack");
         if (own_value(id, wire) > through) {
             if (!state) keep_value(id, wire, kind == Msg::Set ? &value : nullptr);
             return;
         }
-        if (kind == Msg::Remove) s_.remove(id, t);
-        else if (value_steps_.state(id, t, step)) put_value(id, t, value);
+        if (kind == Msg::Set && !value_steps_.state(id, t, step)) return;
+        if (hidden) keep_hidden(id, wire, kind == Msg::Set ? &value : nullptr);
+        else if (kind == Msg::Remove) s_.remove(id, t);
+        else put_value(id, t, value);
         return;
     }
     default: return;
     }
 }
 
-// The main node's whole element: its place unless the machine moved, made or deleted it since, each component unless the machine changed it since.
+// The main node's whole element: its place unless the machine moved, made or deleted it since, each component unless the machine changed it since; under a place the tree does not hold, it is kept hidden.
 void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, bool state) {
     const Id id = r.id(), parent = r.id();
     const uint32_t n = r.u32();
     if (r.failed() || !id.counter()) return;
     const bool mine = own_place(id) > through;
     if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.gone = false;
-    if (!s_.alive(id)) {
-        if (mine || (parent && !s_.alive(parent))) return;
-        s_.create_with_id(id, parent);
-    } else if (s_.parent(id) != parent) {
+    if (const auto hid = hidden_.find(id.v); hid != hidden_.end() && !mine) hid->second.parent = parent;
+    show(id);
+    if (!s_.alive(id) && !hidden_.count(id.v)) {
+        if (mine) return;
+        if (parent && !s_.alive(parent)) hidden_[id.v].parent = parent;
+        else s_.create_with_id(id, parent);
+    } else if (s_.alive(id) && s_.parent(id) != parent) {
         if (mine) {
             if (!state) keep_place(id, parent, false);
         } else {
             take_place(id, parent);
         }
     }
-    p.held.set(id, true);
+    const bool shown = s_.alive(id);
+    if (shown) p.held.set(id, true);
+    else hidden_[id.v].held = true;
     std::vector<TypeId> present;
     std::vector<std::byte> value;
     for (uint32_t i = 0; i < n && !r.failed(); ++i) {
@@ -993,37 +1012,63 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
             if (!state) keep_value(id, wire, &value);
             continue;
         }
-        if (value_steps_.state(id, t, step)) put_value(id, t, value);
+        if (!value_steps_.state(id, t, step)) continue;
+        if (shown) put_value(id, t, value);
+        else keep_hidden(id, wire, &value);
+    }
+    // What the main node's element no longer has goes, unless the machine changed it since.
+    auto gone = [&](TypeId wire) {
+        if (std::find(present.begin(), present.end(), wire) != present.end()) return false;
+        if (own_value(id, wire) <= through) return true;
+        if (!state) keep_value(id, wire, nullptr);
+        return false;
+    };
+    if (!shown) {
+        std::vector<TypeId> extra;
+        for (const auto& [wire, v] : hidden_[id.v].values)
+            if (gone(wire)) extra.push_back(wire);
+        for (TypeId wire : extra) keep_hidden(id, wire, nullptr);
+        return;
     }
     std::vector<TypeId> extra;
     each_component(w_, id, [&](TypeId t, const void*, size_t) {
-        const TypeId wire = s_.to_wire(t);
-        if (std::find(present.begin(), present.end(), wire) != present.end() || s_.type(t).next_version != kNoType) return;
-        if (own_value(id, wire) > through) {
-            if (!state) keep_value(id, wire, nullptr);
-            return;
-        }
-        extra.push_back(t);
+        if (s_.type(t).next_version == kNoType && gone(s_.to_wire(t))) extra.push_back(t);
     });
     for (TypeId t : extra) s_.remove(id, t);
+    show(id);
 }
 
-// The main node's place for an element the machine did not move: one that would close a loop with the machine's own pending moves waits beside until those are done.
+// The main node's place for an element the machine did not move: one the tree does not hold hides it, and one that would close a loop with the machine's own pending moves waits beside until those are done.
 void TreeSync::take_place(Id id, Id parent) {
-    if (s_.set_parent(id, s_.alive(parent) ? parent : Id{})) {
+    if (!parent) return;
+    if (!s_.alive(parent)) return hide(id, parent);
+    if (s_.set_parent(id, parent)) {
         if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.place.reset();
         return;
     }
     keep_place(id, parent, false);
 }
 
-// The main node's delete of an element: it waits beside while the machine's own pending changes are on it or place anything under it, so those reach the main node as made.
+// The main node's delete of an element and what is under it: it waits beside while the machine's own pending changes are on it or place anything under it, so those show until decided.
 void TreeSync::take_delete(Id id) {
+    drop_hidden(id);
     if (!s_.alive(id)) return;
     if (own_place(id) || own_under(id)) return keep_place(id, {}, true);
-    s_.destroy(id);
-    main_->held.set(id, false);
-    value_steps_.forget(id);
+    destroy_tree(id);
+}
+
+void TreeSync::destroy_tree(Id id) {
+    std::vector<Id> below{id}, waits;
+    for (size_t i = 0; i < below.size(); ++i)
+        for (Handle kid : w_.kids(below[i])) (waiting_.count(kid.id.v) ? waits : below).push_back(kid.id);
+    // One whose changes wait for payloads is hidden instead, so those changes still decide where it goes.
+    for (Id kid : waits) hide(kid, s_.parent(kid));
+    for (auto it = below.rbegin(); it != below.rend(); ++it) {
+        main_->held.set(*it, false);
+        value_steps_.forget(*it);
+        s_.destroy(*it);
+        drop_hidden_under(*it);
+    }
 }
 
 bool TreeSync::own_under(Id id) const {
@@ -1037,7 +1082,7 @@ bool TreeSync::own_under(Id id) const {
 
 void TreeSync::keep_place(Id id, Id place, bool gone) {
     Kept& k = kept_[id.v];
-    k.place = place;
+    k.place = gone ? std::nullopt : std::optional<Id>(place);
     k.gone = gone;
 }
 
@@ -1059,12 +1104,15 @@ void TreeSync::apply_kept() {
         Kept& k = it->second;
         if ((k.place || k.gone) && !own_place(id) && !(k.gone && own_under(id))) {
             bool done = true;
-            if (k.gone && s_.alive(id)) {
-                s_.destroy(id);
-                main_->held.set(id, false);
-                value_steps_.forget(id);
-            } else if (k.place && s_.alive(id) && s_.parent(id) != *k.place) {
-                done = s_.set_parent(id, s_.alive(*k.place) ? *k.place : Id{});
+            if (k.gone) {
+                drop_hidden(id);
+                if (s_.alive(id)) destroy_tree(id);
+            } else if (const auto hid = hidden_.find(id.v); hid != hidden_.end() && *k.place) {
+                hid->second.parent = *k.place;
+                show(id);
+            } else if (s_.alive(id) && *k.place && s_.parent(id) != *k.place) {
+                if (s_.alive(*k.place)) done = s_.set_parent(id, *k.place);
+                else hide(id, *k.place);
             }
             if (done) {
                 k.place.reset();
@@ -1077,12 +1125,114 @@ void TreeSync::apply_kept() {
             if (s_.alive(id) && t < s_.type_count()) {
                 if (v.second) put_value(id, t, *v.second);
                 else s_.remove(id, t);
+            } else if (hidden_.count(id.v)) {
+                keep_hidden(id, v.first, v.second ? &*v.second : nullptr);
             }
             return true;
         });
         if (!k.place && !k.gone && k.values.empty()) it = kept_.erase(it);
         else ++it;
     }
+}
+
+// An element of the main node's copy whose place the tree does not hold leaves the tree with what is under it, its components kept, until the place is back.
+void TreeSync::hide(Id id, Id parent) {
+    std::vector<Id> below{id};
+    for (size_t i = 0; i < below.size(); ++i)
+        for (Handle kid : w_.kids(below[i])) below.push_back(kid.id);
+    for (auto it = below.rbegin(); it != below.rend(); ++it) {
+        Hidden& h = hidden_[it->v];
+        unpin(h);
+        h.parent = *it == id ? parent : s_.parent(*it);
+        h.held = main_->held.has(*it);
+        each_component(w_, *it, [&](TypeId t, const void* v, size_t size) {
+            const auto* bytes = static_cast<const std::byte*>(v);
+            pin(s_.type(t), v, 1);
+            h.values.emplace_back(s_.to_wire(t), std::vector<std::byte>(bytes, bytes + size));
+        });
+        main_->held.set(*it, false);
+        value_steps_.forget(*it);
+        s_.destroy(*it);
+    }
+}
+
+void TreeSync::keep_hidden(Id id, TypeId wire, const std::vector<std::byte>* value) {
+    const auto hid = hidden_.find(id.v);
+    const TypeId t = s_.from_wire(wire);
+    if (hid == hidden_.end() || t >= s_.type_count()) return;
+    auto& values = hid->second.values;
+    for (auto at = values.begin(); at != values.end(); ++at)
+        if (at->first == wire) {
+            pin(s_.type(t), at->second.data(), -1);
+            values.erase(at);
+            break;
+        }
+    if (!value) return;
+    pin(s_.type(t), value->data(), 1);
+    values.emplace_back(wire, *value);
+}
+
+// A hidden element whose place is in the tree comes back, then what was hidden under it.
+void TreeSync::show(Id id) {
+    if (hidden_.empty()) return;
+    if (const auto hid = hidden_.find(id.v); hid != hidden_.end()) {
+        if (s_.alive(id) || (hid->second.parent && !s_.alive(hid->second.parent))) return;
+        Hidden h = std::move(hid->second);
+        hidden_.erase(hid);
+        if (s_.create_with_id(id, h.parent)) {
+            main_->held.set(id, h.held);
+            for (const auto& [wire, value] : h.values)
+                if (const TypeId t = s_.from_wire(wire); t < s_.type_count()) put_value(id, t, value);
+        }
+        unpin(h);
+    }
+    if (!s_.alive(id)) return;
+    std::vector<Id> kids;
+    for (const auto& [v, h] : hidden_)
+        if (h.parent == id) kids.push_back(Id(v));
+    for (Id kid : kids) show(kid);
+}
+
+void TreeSync::show_hidden() {
+    std::vector<Id> ready;
+    for (const auto& [v, h] : hidden_)
+        if (!h.parent || s_.alive(h.parent)) ready.push_back(Id(v));
+    for (Id id : ready) show(id);
+}
+
+// The main node deleted a hidden element: its copy goes, with what was hidden under it.
+void TreeSync::drop_hidden(Id id) {
+    const auto hid = hidden_.find(id.v);
+    if (hid == hidden_.end()) return;
+    unpin(hid->second);
+    hidden_.erase(hid);
+    main_->held.set(id, false);
+    value_steps_.forget(id);
+    drop_hidden_under(id);
+}
+
+void TreeSync::drop_hidden_under(Id id) {
+    if (hidden_.empty()) return;
+    std::vector<Id> kids;
+    for (const auto& [v, h] : hidden_)
+        if (h.parent == id) kids.push_back(Id(v));
+    for (Id kid : kids) drop_hidden(kid);
+}
+
+// A hidden copy keeps the payloads it names, so the element comes back with its bytes.
+void TreeSync::pin(const TypeInfo& t, const void* value, int delta) {
+    for_each_payload(t, value, [&](Hash128 h, Delivery) {
+        uint32_t& n = pins_[h];
+        n = delta > 0 ? n + 1 : n ? n - 1 : 0;
+        w_.payloads().pin(h, n > 0);
+        if (!n) pins_.erase(h);
+    });
+}
+
+void TreeSync::unpin(Hidden& h) {
+    for (const auto& [wire, value] : h.values)
+        if (const TypeId t = s_.from_wire(wire); t < s_.type_count()) pin(s_.type(t), value.data(), -1);
+    h.values.clear();
 }
 
 // The main node: a machine's step is read once, in order; each change is taken, refused or held, and the step counts as handled.
@@ -1357,6 +1507,8 @@ void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, ui
 void TreeSync::write_answers(Peer& p, FrameWriter& f) {
     if (p.answers.empty()) return;
     write_state(p, f);
+    // An answer is part of this step, so a machine catching up past a lost link gets it too.
+    const uint64_t now = w_.step_number();
     std::vector<std::pair<size_t, Id>> order;
     std::unordered_set<uint64_t> sent;
     for (const auto& [v, subtree] : p.answers) {
@@ -1364,6 +1516,7 @@ void TreeSync::write_answers(Peer& p, FrameWriter& f) {
         if (!in_tree(p, id)) {
             write_destroy(f, id);
             p.held.set(id, false);
+            if (!s_.alive(id)) changes_.deleted(id, now);
             continue;
         }
         std::vector<Id> below{id};
@@ -1379,6 +1532,7 @@ void TreeSync::write_answers(Peer& p, FrameWriter& f) {
         encode_element(w_, e, f.w, config_.timing.zero_run);
         f.end();
         p.held.set(e, true);
+        changes_.changed(e, now);
     }
     p.answers.clear();
 }
@@ -1826,8 +1980,17 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
         Peer& p = *main_;
         if (!p.machine)
             if (const Id machine = links_.machine()) know_machine(machine);
-        note_own(changes, ops);
-        note(p, changes, ops);
+        // What the code changed after sync this step.
+        const auto rest = changes.subspan(std::min(stamped_changes_, changes.size()));
+        const auto rest_ops = ops.subspan(std::min(stamped_ops_, ops.size()));
+        stamped_changes_ = stamped_ops_ = 0;
+        note_own(rest, rest_ops, seq() + 1);
+        note(p, rest, rest_ops);
+        // Those go as a step of their own, numbered past this one's, so the session file written now covers them.
+        if (p.machine) {
+            FrameWriter f;
+            encode_step(p, f, seq() + 1, seen());
+        }
         send(p);
         if (disk_ && seq() + kStepBlock / 2 > reserved_) {
             reserved_ = seq() + kStepBlock;
@@ -1889,12 +2052,27 @@ void TreeSync::note(Peer& p, std::span<const Change> changes, std::span<const Lo
     }
 }
 
+// A machine's step: what its code changed since the last cut, noted as its own at this step's number and read from the tree as the code left it.
+void TreeSync::cut(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+    const auto fresh = changes.subspan(std::min(stamped_changes_, changes.size()));
+    const auto fresh_ops = ops.subspan(std::min(stamped_ops_, ops.size()));
+    stamped_changes_ = changes.size();
+    stamped_ops_ = ops.size();
+    // Each step a machine sends has a number of its own, past one a change after sync took.
+    if (seq() <= last_cut_) seq_offset_ += last_cut_ + 1 - seq();
+    Peer& p = *main_;
+    note_own(fresh, fresh_ops, seq());
+    note(p, fresh, fresh_ops);
+    if (!p.machine) return;
+    FrameWriter f;
+    encode_step(p, f, seq(), step_seen_);
+}
+
 // A machine's own changes to its tree, by wire type: the main node's state does not overwrite them until it has done them, and what it changed meanwhile is kept beside; a new own change drops what was kept for it.
-void TreeSync::note_own(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+void TreeSync::note_own(std::span<const Change> changes, std::span<const LoggedOp> ops, uint64_t at) {
     Peer& p = *main_;
     if (!p.machine) return;
     const Author from = author_of(p);
-    const uint64_t at = seq();
     auto own = [&](Id id) -> Own& {
         own_order_.emplace_back(at, id);
         return own_[id.v];
@@ -2016,12 +2194,12 @@ void TreeSync::send(Peer& p) {
         for (TypeId t : it->second.second) p.values.mark(Id(it->first), t, now);
         it = p.settling.erase(it);
     }
-    // A machine keeps every step in its outbox, so its session file covers each step its world saves; the rate spaces what goes out.
-    if (config_.main ? p.unsent.empty() && now - p.last_send >= gap(p) : bool(p.machine)) {
+    // A machine cuts its steps into its outbox as each step begins; the rate spaces what goes out.
+    if (config_.main && p.unsent.empty() && now - p.last_send >= gap(p)) {
         FrameWriter f;
-        if (config_.main) send_types(p, f);
-        if (encode_step(p, f) && config_.main) p.last_send = now;
-        if (config_.main && f.w.size()) queue(p, f);
+        send_types(p, f);
+        if (encode_step(p, f, now, 0)) p.last_send = now;
+        if (f.w.size()) queue(p, f);
     }
     if (!p.joined) return;
     if (!config_.main && now - p.last_send >= gap(p) && send_outbox(p)) p.last_send = now;
@@ -2030,9 +2208,8 @@ void TreeSync::send(Peer& p) {
 }
 
 // One step's changes: structure first, parents before children, then values; the main node's answers to refused changes after; a machine keeps it until the main node saved it. False when a machine had nothing to send.
-bool TreeSync::encode_step(Peer& p, FrameWriter& f) {
+bool TreeSync::encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t applied) {
     const size_t start = f.w.size();
-    const uint64_t step = config_.main ? w_.step_number() : seq();
     const uint64_t told_applied = p.told_applied, told_saved = p.told_saved;
     begin_step(p, f, step);
     const size_t body = f.w.size();
@@ -2080,7 +2257,8 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f) {
         p.told_saved = told_saved;
         return false;
     }
-    OutStep out{step, step_seen_, w_.step_number(), false, std::vector<std::byte>(f.w.buf().begin() + std::ptrdiff_t(body), f.w.buf().end())};
+    OutStep out{step, applied, w_.step_number(), false, std::vector<std::byte>(f.w.buf().begin() + std::ptrdiff_t(body), f.w.buf().end())};
+    last_cut_ = step;
     f.w.buf().resize(start);
     // Many steps waiting to go merge into one, each change keeping the main-node step it was made with.
     const uint64_t after = std::max(p.sent_through, p.resend_after);
@@ -2266,6 +2444,26 @@ void TreeSync::replay_outbox(const Mark& mark) {
     if (outbox_.empty()) return;
     const uint64_t last = outbox_.back().step;
     auto pending = [&](uint64_t own, Id id) { return own > mark.of(id) && own <= last; };
+    // Under a place the tree does not hold, the element goes into the hidden copy.
+    auto place = [&](Id id, Id parent) {
+        if (const auto hid = hidden_.find(id.v); hid != hidden_.end()) {
+            hid->second.parent = parent;
+            show(id);
+        } else if (parent && !s_.alive(parent)) {
+            if (s_.alive(id)) hide(id, parent);
+            else hidden_[id.v].parent = parent;
+        } else if (!s_.alive(id)) {
+            s_.create_with_id(id, parent);
+        } else if (s_.parent(id) != parent) {
+            s_.set_parent(id, parent);
+        }
+    };
+    auto put = [&](Id id, TypeId wire, const std::vector<std::byte>* value) {
+        const TypeId t = s_.from_wire(wire);
+        if (!s_.alive(id)) keep_hidden(id, wire, value);
+        else if (value) put_value(id, t, *value);
+        else s_.remove(id, t);
+    };
     for (const OutStep& o : outbox_) {
         if (o.step <= main_->resend_after) continue;
         each_batch_frame(o.body, [&](size_t, size_t, Msg kind, Reader& r) {
@@ -2278,9 +2476,9 @@ void TreeSync::replay_outbox(const Mark& mark) {
                 const Id parent = fr.id();
                 const uint32_t n = fr.u32();
                 if (pending(own_place(id), id)) {
-                    if (!s_.alive(id)) s_.create_with_id(id, s_.alive(parent) ? parent : Id{});
-                    else if (s_.parent(id) != parent) s_.set_parent(id, s_.alive(parent) ? parent : Id{});
-                    main_->held.set(id, true);
+                    place(id, parent);
+                    if (s_.alive(id)) main_->held.set(id, true);
+                    else hidden_[id.v].held = true;
                 }
                 std::vector<std::byte> value;
                 for (uint32_t i = 0; i < n && !fr.failed(); ++i) {
@@ -2290,28 +2488,34 @@ void TreeSync::replay_outbox(const Mark& mark) {
                         fr.bytes();
                         continue;
                     }
-                    if (unpack_value(fr, s_.meta[t].size, value) && s_.alive(id) && pending(own_value(id, wire), id)) put_value(id, t, value);
+                    if (unpack_value(fr, s_.meta[t].size, value) && pending(own_value(id, wire), id)) put(id, wire, &value);
                 }
                 return;
             }
-            if (!s_.alive(id)) return;
+            if (!s_.alive(id) && !hidden_.count(id.v)) return;
             if (kind == Msg::Destroy || kind == Msg::Parent) {
                 if (!pending(own_place(id), id)) return;
                 if (kind == Msg::Destroy) {
+                    drop_hidden(id);
+                    if (!s_.alive(id)) return;
+                    // What the main node put under it since is hidden with it, until the delete is decided.
+                    std::vector<Id> kids;
+                    for (Handle kid : w_.kids(id)) kids.push_back(kid.id);
+                    for (Id kid : kids) hide(kid, id);
                     s_.destroy(id);
                     return;
                 }
                 head.id();
                 const Id parent = head.id();
-                if (!head.failed()) s_.set_parent(id, s_.alive(parent) ? parent : Id{});
+                if (!head.failed()) place(id, parent);
                 return;
             }
             const TypeId wire = head.u32();
             const TypeId t = s_.from_wire(wire);
             if (t >= s_.type_count() || !pending(own_value(id, wire), id)) return;
             std::vector<std::byte> value;
-            if (kind == Msg::Remove) s_.remove(id, t);
-            else if (unpack_value(head, s_.meta[t].size, value)) put_value(id, t, value);
+            if (kind == Msg::Remove) put(id, wire, nullptr);
+            else if (unpack_value(head, s_.meta[t].size, value)) put(id, wire, &value);
         });
     }
 }
