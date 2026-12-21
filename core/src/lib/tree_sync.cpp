@@ -1061,6 +1061,7 @@ void TreeSync::take_place(Id id, Id parent) {
 // The main node's delete of an element and what is under it: it waits beside while the machine's own pending changes are on it or place anything under it, so those show until decided.
 void TreeSync::take_delete(Id id) {
     drop_hidden(id);
+    drop_hidden_under(id);
     if (!s_.alive(id)) return;
     if (own_place(id) || own_under(id)) return keep_place(id, {}, true);
     destroy_tree(id);
@@ -1202,11 +1203,15 @@ void TreeSync::show(Id id) {
     for (Id kid : kids) show(kid);
 }
 
+// Once a place is back what was hidden under it shows; once the machine's delete of it is decided and it did not come back, what was hidden under it goes.
 void TreeSync::show_hidden() {
-    std::vector<Id> ready;
-    for (const auto& [v, h] : hidden_)
+    std::vector<Id> ready, gone;
+    for (const auto& [v, h] : hidden_) {
         if (!h.parent || s_.alive(h.parent)) ready.push_back(Id(v));
+        else if (!hidden_.count(h.parent.v) && !own_place(h.parent) && !waiting_.count(h.parent.v)) gone.push_back(Id(v));
+    }
     for (Id id : ready) show(id);
+    for (Id id : gone) drop_hidden(id);
 }
 
 // The main node deleted a hidden element: its copy goes, with what was hidden under it.
