@@ -378,6 +378,8 @@ void TreeSync::step(World&) {
     } else {
         if (!main_->machine)
             if (const Id machine = links_.machine()) know_machine(machine);
+        // Changes made since the last step were made with what the tree held then.
+        step_seen_ = seen();
         note_own(w_.step_changes(), w_.step_ops());
         join_main();
     }
@@ -763,7 +765,7 @@ void TreeSync::begin_step(Peer& p, FrameWriter& f, uint64_t step) {
 void TreeSync::write_state(Peer& p, FrameWriter& f) {
     std::vector<std::pair<Id, uint64_t>> through;
     for (const auto& [id, wt] : waiting_)
-        if (wt.peer == p.machine.v && !wt.frames.empty()) through.emplace_back(Id(id), wt.frames.front().step - 1);
+        if (wt.peer == p.machine.v && !wt.frames.empty()) through.emplace_back(Id(id), wt.frames.front().from - 1);
     f.begin(Msg::State);
     f.w.u64(p.read);
     f.w.u32(uint32_t(through.size()));
@@ -787,7 +789,9 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     if (run != run_) {
         value_steps_.clear();
         waiting_.clear();
+        kept_.clear();
         p.applied = std::min(p.applied, before);
+        step_seen_ = std::min(step_seen_, before);
     }
     if (run != marks_run_) {
         for (OutStep& o : outbox_) {
@@ -803,7 +807,6 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     p.welcomed = true;
     p.read = read;
     p.resend_after = done;
-    kept_.clear();
     rebuild_own(done);
     trim_outbox(saved);
     if (fresh) snapshot_ = std::make_unique<IdSet>();
@@ -938,7 +941,7 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
             if (!state) keep_place(id, parent, false);
             return;
         }
-        s_.set_parent(id, s_.alive(parent) ? parent : Id{});
+        take_place(id, parent);
         return;
     }
     case Msg::Set:
@@ -974,7 +977,7 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
         if (mine) {
             if (!state) keep_place(id, parent, false);
         } else {
-            s_.set_parent(id, s_.alive(parent) ? parent : Id{});
+            take_place(id, parent);
         }
     }
     p.held.set(id, true);
@@ -1011,6 +1014,15 @@ void TreeSync::take_element(Peer& p, Reader r, uint64_t step, uint64_t through, 
     for (TypeId t : extra) s_.remove(id, t);
 }
 
+// The main node's place for an element the machine did not move: one that would close a loop with the machine's own pending moves waits beside until those are done.
+void TreeSync::take_place(Id id, Id parent) {
+    if (s_.set_parent(id, s_.alive(parent) ? parent : Id{})) {
+        if (const auto k = kept_.find(id.v); k != kept_.end()) k->second.place.reset();
+        return;
+    }
+    keep_place(id, parent, false);
+}
+
 void TreeSync::keep_place(Id id, Id place, bool gone) {
     Kept& k = kept_[id.v];
     k.place = place;
@@ -1034,15 +1046,18 @@ void TreeSync::apply_kept() {
         const Id id(it->first);
         Kept& k = it->second;
         if ((k.place || k.gone) && !own_place(id)) {
+            bool done = true;
             if (k.gone && s_.alive(id)) {
                 s_.destroy(id);
                 main_->held.set(id, false);
                 value_steps_.forget(id);
             } else if (k.place && s_.alive(id) && s_.parent(id) != *k.place) {
-                s_.set_parent(id, s_.alive(*k.place) ? *k.place : Id{});
+                done = s_.set_parent(id, s_.alive(*k.place) ? *k.place : Id{});
             }
-            k.place.reset();
-            k.gone = false;
+            if (done) {
+                k.place.reset();
+                k.gone = false;
+            }
         }
         std::erase_if(k.values, [&](const auto& v) {
             if (own_value(id, v.first)) return false;
@@ -1064,6 +1079,8 @@ void TreeSync::read_step(Peer& p, StepIn& s) {
     const uint64_t now = w_.step_number();
     const uint64_t latest = now ? now - 1 : 0;
     uint64_t applied = std::min(s.applied, latest);
+    // A resent step stands for every step since the last one read; a frame held from it is from the first of those at the earliest.
+    hold_from_ = p.read + 1;
     std::vector<std::pair<Id, uint64_t>> deletes;
     each_whole(std::span<const std::byte>(s.frames), [&](std::span<const std::byte> whole) {
         const Msg kind = frame_kind(whole.data());
@@ -1079,6 +1096,7 @@ void TreeSync::read_step(Peer& p, StepIn& s) {
         }
     });
     if (!deletes.empty()) take_deletes(p, s.step, deletes);
+    hold_from_ = 0;
     p.read = s.step;
     update_done(p);
 }
@@ -1309,17 +1327,17 @@ void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, ui
         for (Id e : subtree)
             if (asked.count(e.v)) members.push_back(e);
         if (overlap) {
-            for (Id e : members) judged(p, step, asked[e.v], Msg::Destroy, e, Judged::Why::Tie, {}, kNoType, overlap, at);
+            for (Id e : members) judged(p, step, applied, Msg::Destroy, e, Judged::Why::Tie, id, kNoType, overlap, at);
             answer(p, id, true);
             continue;
         }
+        for (Id e : members) judged(p, step, applied, Msg::Destroy, e, Judged::Why::Taken, id);
         for (auto it = subtree.rbegin(); it != subtree.rend(); ++it) {
             waiting_.erase(it->v);
             p.held.set(*it, false);
             value_steps_.forget(*it);
             s_.destroy(*it);
         }
-        for (Id e : members) judged(p, step, asked[e.v], Msg::Destroy, e, Judged::Why::Taken);
     }
 }
 
@@ -1393,7 +1411,7 @@ void TreeSync::update_done(Peer& p) {
     uint64_t done = p.read, floor = 0;
     for (const auto& [v, wt] : waiting_) {
         if (wt.peer != p.machine.v || wt.frames.empty()) continue;
-        done = std::min(done, wt.frames.front().step - 1);
+        done = std::min(done, wt.frames.front().from - 1);
         const Id id(v);
         if (!s_.alive(id) && id.device() == p.machine.device()) floor = floor ? std::min(floor, id.counter()) : id.counter();
     }
@@ -1584,7 +1602,7 @@ void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, st
             return fr.id() == id && fr.u32() == wire && f.state == state;
         });
     }
-    wt.frames.push_back({step, applied, state, std::vector<std::byte>(whole.begin(), whole.end())});
+    wt.frames.push_back({step, hold_from_ ? hold_from_ : step, applied, state, std::vector<std::byte>(whole.begin(), whole.end())});
     wt.missing.clear();
     for (const HeldFrame& f : wt.frames) missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), wt.missing);
     for (Hash128 h : wt.missing) wanted_.emplace(h, w_.step_number());
@@ -1613,6 +1631,7 @@ void TreeSync::release_waiting() {
             const Author was = w_.author();
             w_.set_author(author_of(*p));
             for (const HeldFrame& f : wt.frames) {
+                hold_from_ = config_.main ? f.from : 0;
                 if (!config_.main) {
                     apply_main(*p, f.step, f.applied, f.state, f.bytes);
                 } else if (frame_kind(f.bytes.data()) == Msg::Destroy) {
@@ -1622,6 +1641,7 @@ void TreeSync::release_waiting() {
                     take(*p, f.step, f.applied, f.bytes);
                 }
             }
+            hold_from_ = 0;
             w_.collect(author_of(*p));
             w_.set_author(was);
         }
@@ -2040,7 +2060,7 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f) {
         p.told_saved = told_saved;
         return false;
     }
-    OutStep out{step, seen(), w_.step_number(), false, std::vector<std::byte>(f.w.buf().begin() + std::ptrdiff_t(body), f.w.buf().end())};
+    OutStep out{step, step_seen_, w_.step_number(), false, std::vector<std::byte>(f.w.buf().begin() + std::ptrdiff_t(body), f.w.buf().end())};
     f.w.buf().resize(start);
     // Many steps waiting to go merge into one, each change keeping the main-node step it was made with.
     const uint64_t after = std::max(p.sent_through, p.resend_after);
@@ -2117,7 +2137,7 @@ void TreeSync::push(Peer& p, Hash128 h, Hash128 base) {
 void TreeSync::send_live(Peer& p) {
     const float sps = steps_per_second(w_, config_.timing.steps_per_second);
     const uint64_t now = w_.step_number(), step = config_.main ? now : seq();
-    const uint64_t applied = config_.main ? 0 : seen();
+    const uint64_t applied = config_.main ? 0 : step_seen_;
     p.live.flush(
         now, SIZE_MAX,
         [&](Id id) {
@@ -2316,7 +2336,8 @@ void TreeSync::trim_outbox(uint64_t saved) {
 void TreeSync::restore() {
     if (config_.session_file.empty()) return;
     std::vector<std::byte> bytes;
-    uint64_t usable = 0;
+    // No session on disk comes back after a crash, so every number is free until this one's file is written.
+    uint64_t usable = ~uint64_t(0);
     if (read_all(config_.session_file, bytes)) {
         Reader r(bytes);
         if (r.u32() == kSessionMagic) {

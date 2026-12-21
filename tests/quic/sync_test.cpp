@@ -463,6 +463,10 @@ TEST_CASE("sync: the main node wins ties over a machine's moves and deletes: its
     CHECK(!xw.alive(holder));
     CHECK(!xw.alive(shell));
     xw.remove<dv::SyncRate>(t.xe);
+    INFO("on the machine: moved under " << xw.parent(moved).v << ", changed " << xw.alive(changed) << ", valued " << xw.alive(valued) << ", holder "
+                                        << xw.alive(holder) << ", shell " << xw.alive(shell) << ", kid " << xw.alive(kid) << ", wanderer under " << xw.parent(wanderer).v
+                                        << ", upper under " << xw.parent(upper).v << ", lower under " << xw.parent(lower).v << "; crate on the main node "
+                                        << w.alive(crate) << "; the machine's sync: " << t.x.sync->describe() << "; the main node's: " << t.main.sync->describe());
     REQUIRE(t.forest.until([&] {
         return xw.parent(moved) == other && xw.alive(changed) && xw.alive(valued) && xw.alive(holder) && xw.alive(shell) && !w.alive(crate) && !xw.alive(kid) &&
                xw.parent(wanderer) == t.xe && xw.parent(upper) == t.xe && xw.parent(lower) == upper;
@@ -1812,6 +1816,8 @@ TEST_CASE("sync: deletes stick through the hash check: a machine does not make a
     CHECK(!xw.alive(box));
     // The main node made an element in the box after the machine's step, so it keeps the box and the machine gets both back (user 12-20: the main node wins ties).
     xw.remove<dv::SyncRate>(t.xe);
+    INFO("the machine's sync: " << t.x.sync->describe() << "; of the box: " << t.x.sync->describe(box) << "; of what is in it: " << t.x.sync->describe(inside)
+                                << "; the main node's: " << t.main.sync->describe() << "; of the box: " << t.main.sync->describe(box));
     REQUIRE(t.forest.until([&] { return xw.alive(box) && xw.alive(inside); }));
     t.forest.run(20);
     CHECK(w.parent(box) == t.xe);

@@ -13,8 +13,7 @@
 #include "davinci/net/links.hpp"
 #include "davinci/session.hpp"
 
-// Each machine's tree and the main node's copy of it kept the same, both ways, over the machine's star connection.
-// The main node's copy is the truth; a machine's tree is that copy with its own changes the main node has not done yet.
+// Each machine's tree and the main node's copy kept the same over the star connection: the copy is the truth, a machine's tree that copy with its own changes not yet done.
 namespace dv::sync {
 
 // The step channel carries steps, joining, hash checks and payload requests in order; live values and each payload have their own.
@@ -36,11 +35,11 @@ struct SyncConfig {
 struct Judged {
     enum class Why : uint8_t { Taken, Tie, Gone, PlaceGone, Loop, MadeAgain, BytesGone };
     Id machine;
-    // The machine's step, and the last main-node step the change was made with.
+    // The machine's step, and the last main-node step the change was made with; for a delete, the step its top element's delete was made with.
     uint64_t step = 0, applied = 0;
     Msg kind = Msg::Set;
     Id id;
-    // Create and Parent: the place; Set and Remove: the main node's type.
+    // Create and Parent: the place; Destroy: the element whose subtree was judged; Set and Remove: the main node's type.
     Id place;
     TypeId type = kNoType;
     Why why = Why::Taken;
@@ -63,6 +62,9 @@ public:
     // A machine: the main node's run its world holds and the last main-node step it applied.
     uint64_t run() const { return run_; }
     uint64_t main_step() const;
+    // A machine: the number its next step goes out with, and the last main-node step its tree holds whole, which changes made now carry.
+    uint64_t next_step() const { return seq(); }
+    uint64_t made_with() const { return seen(); }
     // A machine: its steps the main node has not saved yet, kept to send again.
     size_t outbox() const { return outbox_.size(); }
     // Elements whose changes wait for the pushed payloads they name.
@@ -142,8 +144,9 @@ private:
         Mark mark;
     };
     // A held change: the step it came in, the other side's step it was made with, and on a machine how it applies.
+    // A held frame: the step it came in, the first step it may be from when that step stood for several, and the main-node step it was made with.
     struct HeldFrame {
-        uint64_t step = 0, applied = 0;
+        uint64_t step = 0, from = 0, applied = 0;
         bool state = false;
         std::vector<std::byte> bytes;
     };
@@ -233,6 +236,7 @@ private:
     void apply_step(Peer& p, StepIn& s);
     void apply_main(Peer& p, uint64_t step, uint64_t through, bool state, std::span<const std::byte> whole);
     void take_element(Peer& p, Reader r, uint64_t step, uint64_t through, bool state);
+    void take_place(Id id, Id parent);
     void keep_place(Id id, Id place, bool gone);
     void keep_value(Id id, TypeId wire, const std::vector<std::byte>* value);
     void apply_kept();
@@ -275,8 +279,10 @@ private:
     net::Links& links_;
     SyncConfig config_;
     uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0, publish_hook_ = 0, round_hook_ = 0;
-    // The main node: the first step of this run.
-    uint64_t began_ = 0;
+    // The main node: the first step of this run. A machine: the last main-node step whose changes its tree held as this step began.
+    uint64_t began_ = 0, step_seen_ = 0;
+    // The main node: the first machine step the frames now read may be from.
+    uint64_t hold_from_ = 0;
     // The author this world's own code writes as, taken as each step's sync begins.
     Author own_author_;
     // Each machine's peer on the main node; the main node alone on a machine.
