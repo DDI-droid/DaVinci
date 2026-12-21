@@ -400,6 +400,44 @@ TEST_CASE("sync: a machine's change to an element its tree then hides goes to th
     }
 }
 
+TEST_CASE("sync: what a machine hides under its pending delete goes once the main node takes that delete") {
+    Two t;
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id box = make(w, t.xe, 1), inside = make(w, box, 2);
+    REQUIRE(t.forest.until([&] { return note_of(xw, inside) == 2; }));
+    std::vector<dv::sync::Judged> judged;
+    t.main.sync->on_judged = [&](const dv::sync::Judged& j) { judged.push_back(j); };
+    auto judged_as = [&](Id id, dv::sync::Judged::Why why) {
+        return std::any_of(judged.begin(), judged.end(), [&](const dv::sync::Judged& j) { return j.id == id && j.kind == dv::sync::Msg::Destroy && j.why == why; });
+    };
+
+    // The machine deletes what is in the box as the main node changes it, so the main node refuses that delete and answers with it.
+    w.set(inside, Note{20});
+    w.step();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(xw.destroy(inside));
+    xw.step();
+    REQUIRE(wait_until([&] {
+        w.step();
+        return judged_as(inside, dv::sync::Judged::Why::Tie);
+    }, kJoinMs));
+    w.step();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Before the machine takes the answer it deletes the box, having had the main node's change: the answer's element is hidden with the box.
+    REQUIRE(xw.destroy(box));
+    xw.step();
+    CHECK(!xw.alive(inside));
+    // The main node takes that delete; what was hidden goes with it.
+    REQUIRE(t.forest.until([&] { return judged_as(box, dv::sync::Judged::Why::Taken); }));
+    REQUIRE(t.forest.until([&] { return t.x.sync->hidden() == 0; }));
+    t.forest.run(10);
+    for (World* side : {&w, &xw}) {
+        CHECK(!side->alive(box));
+        CHECK(!side->alive(inside));
+    }
+}
+
 TEST_CASE("sync: an answer to a refused change is part of the main node's step, so a machine that starts again as it goes out gets it by catching up") {
     ScratchDir dir;
     const std::string session = dir.path + "/x.session";
