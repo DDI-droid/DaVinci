@@ -15,7 +15,7 @@ namespace dv::sync {
 
 enum class Msg : uint8_t {
     Join = 1,    // machine: the main node's run its world holds, the last main-node step it applied, its own session
-    Welcome,     // main: its run and step, how far it applied and saved the machine's steps, the machine's element, whether a snapshot follows
+    Welcome,     // main: its run and step, how far it did and saved the machine's steps, the machine's element, whether a snapshot follows, how far it read them, its run's first step
     TypeDef,     // main: one registry entry
     Begin,       // a step's changes: the sender's step, how far it applied the other side's steps, and how far that is saved
     Create,      // a whole element: id, parent, components
@@ -32,6 +32,9 @@ enum class Msg : uint8_t {
     WantBuckets, // bucket numbers
     BucketData,  // main: a bucket's number, its element count and its whole elements
     PayloadWant, // hash, and a base the asker holds that it may extend
+    State,       // main: how far it read the machine's steps, then each element whose read ends earlier and that step; what follows is its state
+    Applied,     // machine: the last main-node step its following changes were made with
+    PayloadGone, // machine: a hash whose bytes it no longer has
 };
 
 // Frames are u32 length, u8 kind, payload.

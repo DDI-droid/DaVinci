@@ -159,10 +159,19 @@ struct LiveSync {
 // Marks the board's root, which holds the board's settings.
 struct Root {};
 
-// On a machine's element, saved with its world and never synced: the other side's run and the last of its steps this world holds.
+// On a machine's element, saved with its world and never synced: the other side's run and the last of its steps this world holds; on the main node also the lowest id number of the machine's elements it holds back.
 struct SyncCursor {
     uint64_t run = 0;
     uint64_t step = 0;
+    uint64_t held = 0;
+};
+
+// On the main node, on an element of a machine's tree, saved and never synced: the step of the main node's last change to its place and to each component; older component changes fold into rest.
+struct MainChanges {
+    uint64_t place = 0;
+    uint64_t rest = 0;
+    uint32_t types[6] = {};
+    uint64_t steps[6] = {};
 };
 
 // Raised on a machine's element once its tree holds the main node's copy and is live: the main node's step it joined at.
@@ -253,7 +262,9 @@ DV_SPARSE(dv::GpuFeatures)
 DV_FIELDS(dv::LiveSync, rate_hz, precision, types)
 DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types)
 DV_SPARSE(dv::LiveSync)
-DV_FIELDS(dv::SyncCursor, run, step)
+DV_FIELDS(dv::SyncCursor, run, step, held)
+DV_FIELDS(dv::MainChanges, place, rest, types, steps)
+DV_SPARSE_LOCAL_SAVED(dv::MainChanges)
 DV_FIELDS(dv::BoardJoined, step)
 DV_LOCAL(dv::BoardJoined)
 DV_SPARSE_LOCAL_SAVED(dv::SyncCursor)

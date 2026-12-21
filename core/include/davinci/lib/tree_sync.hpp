@@ -1,7 +1,9 @@
 #pragma once
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -12,6 +14,7 @@
 #include "davinci/session.hpp"
 
 // Each machine's tree and the main node's copy of it kept the same, both ways, over the machine's star connection.
+// The main node's copy is the truth; a machine's tree is that copy with its own changes the main node has not done yet.
 namespace dv::sync {
 
 // The step channel carries steps, joining, hash checks and payload requests in order; live values and each payload have their own.
@@ -27,6 +30,23 @@ struct SyncConfig {
     // A machine's session file: who it is to the main node and the steps the main node has not saved; none keeps them in memory.
     std::string session_file;
     Timing timing;
+};
+
+// What the main node did with one change a machine sent: taken, or refused and why.
+struct Judged {
+    enum class Why : uint8_t { Taken, Tie, Gone, PlaceGone, Loop, MadeAgain, BytesGone };
+    Id machine;
+    // The machine's step, and the last main-node step the change was made with.
+    uint64_t step = 0, applied = 0;
+    Msg kind = Msg::Set;
+    Id id;
+    // Create and Parent: the place; Set and Remove: the main node's type.
+    Id place;
+    TypeId type = kNoType;
+    Why why = Why::Taken;
+    // Tie: the element whose main-node change it overlaps, and that change's step.
+    Id overlap;
+    uint64_t overlap_step = 0;
 };
 
 // The library's sync: the system dv.sync applies what arrived, right after dv.network; an end-of-step hook sends this step's changes.
@@ -61,6 +81,8 @@ public:
     std::string describe() const;
     // What sync knows of one element: each peer's tree and held bit, an own change, a hold, and its bucket's cached and fresh hash sums.
     std::string describe(Id id);
+    // The main node: hears each machine change it took or refused.
+    std::function<void(const Judged&)> on_judged;
 
 private:
     struct Disk;
@@ -75,18 +97,30 @@ private:
         uint64_t step = 0, applied = 0, saved = 0;
         std::vector<std::byte> frames;
     };
+    // On a machine, how far the main node had read its steps for what follows: per element where that ends earlier, and whether what follows is the main node's state rather than its own changes.
+    struct Mark {
+        uint64_t read = 0;
+        std::unordered_map<uint64_t, uint64_t> through;
+        bool state = false;
+        uint64_t of(Id id) const {
+            const auto found = through.find(id.v);
+            return found == through.end() ? read : found->second;
+        }
+    };
     // The other end of one star connection, from this side.
     struct Peer {
         Id machine;
         net::LinkId link = 0;
         net::LinkEpoch epoch = 0;
         bool joined = false, welcomed = false, in_step = false;
-        // The other side's last step applied here and, on the main node, the last one saved.
+        // On the main node the machine's steps done and saved; on a machine the main node's last step applied.
         uint64_t applied = 0, saved = 0;
+        // On the main node the machine's last step read; on a machine how far the main node had read its steps when it joined.
+        uint64_t read = 0;
         uint64_t told_applied = 0, told_saved = 0, last_send = 0, summary_at = 0;
-        // On the main node the machine's session; on a machine its steps the main node had applied when it joined, and its last step handed to the link.
+        // On the main node the machine's session; on a machine the main node's done mark as it joined, and its last step handed to the link.
         uint64_t session = 0, resend_after = 0, sent_through = 0;
-        // Main-node step and machine step of each machine step applied, until saved.
+        // Main-node step and machine step done, until saved.
         std::deque<std::pair<uint64_t, uint64_t>> applied_at;
         // Elements of the tree the other side holds.
         IdSet held;
@@ -102,9 +136,15 @@ private:
         uint64_t registry_seen = 0;
         BucketSums sums;
         StepIn in;
+        // On the main node, elements whose state answers a refused change, with whether their subtree goes too.
+        std::unordered_map<uint64_t, bool> answers;
+        // On a machine, the mark of the state frames arriving outside a step.
+        Mark mark;
     };
+    // A held change: the step it came in, the other side's step it was made with, and on a machine how it applies.
     struct HeldFrame {
         uint64_t step = 0, applied = 0;
+        bool state = false;
         std::vector<std::byte> bytes;
     };
     // An element's changes held until the pushed payloads they name arrive, and after the element it is placed under, when that one is held too.
@@ -113,10 +153,22 @@ private:
         std::vector<HeldFrame> frames;
         std::vector<Hash128> missing;
     };
-    // A machine's own change the main node has not applied: the step of its place in the tree and of each component, by wire type.
+    // A machine's own changes the main node has not done: the step of its place in the tree and of each component, by wire type.
     struct Own {
         uint64_t structure = 0;
         std::vector<std::pair<TypeId, uint64_t>> values;
+    };
+    // The main node's changes a machine keeps beside its own pending ones, by wire type; they apply once those are done.
+    struct Kept {
+        std::optional<Id> place;
+        bool gone = false;
+        std::vector<std::pair<TypeId, std::optional<std::vector<std::byte>>>> values;
+    };
+    // A machine step the main node has not saved: its number, the main node's step it was made with, the world step it was made at, whether it came from the session file.
+    struct OutStep {
+        uint64_t step = 0, applied = 0, made = 0;
+        bool restored = false;
+        std::vector<std::byte> body;
     };
 
     void step(World& w);
@@ -126,6 +178,7 @@ private:
     void know_machine(Id machine);
     void join_main();
     Peer* peer_of(net::LinkId link);
+    Peer* peer_by_machine(uint64_t machine);
     void arrive(Peer& p, const net::Arrival& a);
     void frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> whole);
     void refuse(const Peer& p, const std::string& what);
@@ -135,20 +188,16 @@ private:
     void catch_up(Peer& p, FrameWriter& f, uint64_t since);
     void send_types(Peer& p, FrameWriter& f);
     void begin_step(Peer& p, FrameWriter& f, uint64_t step);
+    void write_state(Peer& p, FrameWriter& f);
     void on_welcome(Peer& p, Reader& r);
     void on_typedef(Reader& r);
     void on_joined(Peer& p, Reader& r);
-    void apply_step(Peer& p, StepIn& s);
-    bool may_change(Peer& p, Msg kind, Id id, Reader r);
-    void apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<const std::byte> whole);
-    void apply_deletes(Peer& p, const std::vector<std::span<const std::byte>>& deletes);
-    void drop(Peer& p, Id id);
     void put_value(Id id, TypeId t, const std::vector<std::byte>& value);
     void apply_live(Peer& p, Reader& r);
     void forget_waits(std::span<const LoggedOp> ops);
-    bool made_again(Peer& p, uint64_t applied, std::span<const std::byte> whole);
-    bool holds_back(Peer& p, const StepIn& s, std::span<const std::byte> whole);
     void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing);
+    bool names(Msg kind, Reader r, Hash128 h);
+    void hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, std::span<const std::byte> whole);
     void release_waiting();
     void on_summary(Peer& p, Reader& r);
     void on_want_group(Peer& p, Reader& r);
@@ -159,9 +208,44 @@ private:
     void ask(Peer& p, Hash128 h, Hash128 base);
     void push(Peer& p, Hash128 h, Hash128 base);
 
+    // The main node: reading a machine's steps, judging each change against the main node's own.
+    void read_step(Peer& p, StepIn& s);
+    void take(Peer& p, uint64_t step, uint64_t applied, std::span<const std::byte> whole);
+    void take_create(Peer& p, uint64_t step, uint64_t applied, Id id, std::span<const std::byte> whole);
+    void take_move(Peer& p, uint64_t step, uint64_t applied, Id id, Id parent);
+    void take_value(Peer& p, uint64_t step, uint64_t applied, Id id, TypeId t, const std::vector<std::byte>* value);
+    void take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, uint64_t>>& deletes);
+    void judged(Peer& p, uint64_t step, uint64_t applied, Msg kind, Id id, Judged::Why why, Id place = {}, TypeId type = kNoType, Id overlap = {}, uint64_t at = 0);
+    void answer(Peer& p, Id id, bool subtree);
+    void write_answers(Peer& p, FrameWriter& f);
+    void on_payload_gone(Peer& p, Hash128 h);
+    void drop_holds(Peer& p);
+    void update_done(Peer& p);
+    void stamp_main();
+    void stamp(std::span<const Change> changes, std::span<const LoggedOp> ops);
+    void stamp_one(Id id, TypeId t, uint64_t now);
+    uint64_t place_step(Id id) const;
+    uint64_t value_step(Id id, TypeId t) const;
+    uint64_t any_step(Id id) const;
+    bool seen_deleted(Id id) const;
+
+    // A machine: taking the main node's copy, with its own pending changes on top.
+    void apply_step(Peer& p, StepIn& s);
+    void apply_main(Peer& p, uint64_t step, uint64_t through, bool state, std::span<const std::byte> whole);
+    void take_element(Peer& p, Reader r, uint64_t step, uint64_t through, bool state);
+    void keep_place(Id id, Id place, bool gone);
+    void keep_value(Id id, TypeId wire, const std::vector<std::byte>* value);
+    void apply_kept();
+    void replay_outbox(const Mark& mark);
+    uint64_t own_place(Id id) const;
+    uint64_t own_value(Id id, TypeId wire) const;
+    uint64_t seen() const;
+    bool restored_names(Hash128 h);
+
     void note(Peer& p, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void note_own(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void prune_own(uint64_t applied);
+    void rebuild_own(uint64_t done);
     void send(Peer& p);
     bool encode_step(Peer& p, FrameWriter& f);
     void write_create(Peer& p, Id id, FrameWriter& f, std::unordered_set<uint64_t>& sent);
@@ -174,7 +258,6 @@ private:
     void send_payloads(Peer& p);
     Sent send_record(Peer& p, net::ChannelId channel, net::DeliveryRule delivery, net::RecordKey key, uint8_t weight, net::RecordSourceHandle source);
 
-    void replay_outbox(uint64_t after);
     bool send_outbox(Peer& p);
     void trim_outbox(uint64_t saved);
     void restore();
@@ -184,9 +267,6 @@ private:
     // A machine numbers its steps past any it sent before a relaunch.
     uint64_t seq() const { return w_.step_number() + seq_offset_; }
     Author author_of(const Peer& p) const;
-    bool own_pending(Id id, TypeId wire, uint64_t applied) const;
-    bool own_structure(Id id, uint64_t applied) const;
-    bool seen_deleted(Id id, uint64_t applied) const;
     uint64_t gap(const Peer& p);
     const LiveSync* live_policy(Id id);
 
@@ -194,21 +274,29 @@ private:
     Store& s_;
     net::Links& links_;
     SyncConfig config_;
-    uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0, publish_hook_ = 0;
+    uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0, publish_hook_ = 0, round_hook_ = 0;
+    // The main node: the first step of this run.
+    uint64_t began_ = 0;
     // The author this world's own code writes as, taken as each step's sync begins.
     Author own_author_;
     // Each machine's peer on the main node; the main node alone on a machine.
     std::unordered_map<uint64_t, std::unique_ptr<Peer>> peers_;
     std::unique_ptr<Peer> main_;
     std::deque<net::Arrival> inbox_;
-    // Steps this machine encoded that the main node has not saved, by step; what goes out to the main node.
-    std::deque<std::pair<uint64_t, std::vector<std::byte>>> outbox_;
+    // A machine's steps the main node has not saved, and the run of the main node whose steps they name.
+    std::deque<OutStep> outbox_;
+    uint64_t marks_run_ = 0;
+    // A machine's step numbers below reserved_ are its own; those below the reservation on disk may go out.
+    uint64_t reserved_ = 0;
     std::unordered_map<uint64_t, Own> own_;
     std::deque<std::pair<uint64_t, Id>> own_order_;
+    std::unordered_map<uint64_t, Kept> kept_;
     std::unordered_map<uint64_t, Waiting> waiting_;
     std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted_;
     std::vector<Hash128> wants_;
     uint64_t arrivals_seen_ = 0;
+    // The main node: how much of this step's changes are stamped.
+    size_t stamped_changes_ = 0, stamped_ops_ = 0;
     // The snapshot being received, whose elements stay at Joined.
     std::unique_ptr<IdSet> snapshot_;
     bool types_changed_ = false, persist_dirty_ = false, caught_up_ = false;

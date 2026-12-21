@@ -22,8 +22,6 @@ struct Timing {
     uint64_t catch_up_steps = 216000;
     // Steps before a payload asked for, or announced and not arrived, is asked for again.
     uint32_t pull_wait = 30;
-    // Steps a held element waits with no payload arriving before taking its changes without them.
-    uint64_t hold_limit = 180;
     // Bytes a step record grows to before the next record of the same step starts.
     size_t record_bytes = size_t(64) << 10;
     // Shortest run of zero bytes left out of a value on the wire.
@@ -72,8 +70,16 @@ template <class F> void each_batch_frame(const std::vector<std::byte>& body, F&&
     }
 }
 
-// Merged step bodies: structure in order, the last value per component, only a delete if deleted.
-std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies);
+// A machine step's changes and the last main-node step they were made with; Applied frames inside change it for what follows.
+struct StepBody {
+    uint64_t applied = 0;
+    const std::vector<std::byte>* body = nullptr;
+};
+// Merged step bodies: structure in order, the last move and value per element and component, changes before a delete kept with it, only the delete of one made and deleted; an Applied frame wherever the main-node step changes.
+std::vector<std::byte> merge_batches(const std::vector<StepBody>& steps);
+void write_applied(Writer& w, uint64_t applied);
+// Lowers every Applied frame of a body to at most cap.
+void cap_applied(std::vector<std::byte>& body, uint64_t cap);
 
 // Changes waiting per element, longest-waiting first.
 class SendQueue {
@@ -163,8 +169,9 @@ size_t answer_group(Reader& r, const BucketSums& s, FrameWriter& f);
 // The steps between live sends of an element under its policy.
 uint64_t live_gap(const LiveSync& ls, float steps_per_second);
 
+// A live frame's sender step, the last of the other side's steps it had applied, its element and its count of values.
 struct LiveHeader {
-    uint64_t step = 0;
+    uint64_t step = 0, applied = 0;
     Id id;
     uint32_t count = 0;
 };

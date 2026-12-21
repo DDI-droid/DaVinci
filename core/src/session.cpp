@@ -124,27 +124,49 @@ void write_destroy(FrameWriter& f, Id id) {
     f.end();
 }
 
-// The other side may already hold an element created in these steps, so its delete always goes.
-std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies) {
+void write_applied(Writer& w, uint64_t applied) {
+    const size_t at = w.mark_u32();
+    w.u8(uint8_t(Msg::Applied));
+    w.u64(applied);
+    w.patch_u32(at, uint32_t(w.size() - at - kLengthBytes));
+}
+
+void cap_applied(std::vector<std::byte>& body, uint64_t cap) {
+    each_batch_frame(body, [&](size_t off, size_t len, Msg kind, Reader& r) {
+        const uint64_t applied = r.u64();
+        if (kind != Msg::Applied || r.failed() || applied <= cap || len < kHeaderBytes + sizeof(uint64_t)) return;
+        std::memcpy(body.data() + off + kHeaderBytes, &cap, sizeof(cap));
+    });
+}
+
+// Each change keeps the main-node step it was made with, so the main node judges a merged step as it would each; the other side may already hold an element made before these steps, so its delete always goes, with the changes before it.
+std::vector<std::byte> merge_batches(const std::vector<StepBody>& steps) {
     struct Frame {
         size_t body, off, len;
         Msg kind;
         Id id;
         TypeId type;
+        uint64_t applied;
     };
     struct Element {
-        bool destroyed = false;
+        bool made = false, destroyed = false;
         size_t last_parent = 0, last_destroy = 0;
     };
     std::vector<Frame> frames;
     std::unordered_map<uint64_t, Element> elements;
     std::map<std::pair<uint64_t, TypeId>, size_t> last_value;
-    for (size_t b = 0; b < bodies.size(); ++b)
-        each_batch_frame(*bodies[b], [&](size_t off, size_t len, Msg kind, Reader& r) {
-            Frame f{b, off, len, kind, r.id(), kNoType};
+    for (size_t b = 0; b < steps.size(); ++b) {
+        uint64_t applied = steps[b].applied;
+        each_batch_frame(*steps[b].body, [&](size_t off, size_t len, Msg kind, Reader& r) {
+            if (kind == Msg::Applied) {
+                applied = r.u64();
+                return;
+            }
+            Frame f{b, off, len, kind, r.id(), kNoType, applied};
             if (kind == Msg::Set || kind == Msg::Remove) f.type = r.u32();
-            size_t at = frames.size();
+            const size_t at = frames.size();
             Element& e = elements[f.id.v];
+            if (kind == Msg::Create) e.made = true;
             if (kind == Msg::Destroy) {
                 e.destroyed = true;
                 e.last_destroy = at;
@@ -153,16 +175,26 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
             if (kind == Msg::Set || kind == Msg::Remove) last_value[{f.id.v, f.type}] = at;
             frames.push_back(f);
         });
+    }
     std::vector<std::byte> out;
+    Writer w;
+    uint64_t current = steps.empty() ? 0 : steps.front().applied;
     for (size_t i = 0; i < frames.size(); ++i) {
         const Frame& f = frames[i];
         const Element& e = elements[f.id.v];
         bool keep = true;
-        if (e.destroyed) keep = i == e.last_destroy;
+        if (e.destroyed && e.made) keep = i == e.last_destroy;
+        else if (f.kind == Msg::Destroy) keep = i == e.last_destroy;
         else if (f.kind == Msg::Parent) keep = i == e.last_parent;
         else if (f.kind == Msg::Set || f.kind == Msg::Remove) keep = last_value[{f.id.v, f.type}] == i;
         if (!keep) continue;
-        const std::byte* p = bodies[f.body]->data() + f.off;
+        if (f.applied != current) {
+            w.clear();
+            write_applied(w, f.applied);
+            out.insert(out.end(), w.buf().begin(), w.buf().end());
+            current = f.applied;
+        }
+        const std::byte* p = steps[f.body].body->data() + f.off;
         out.insert(out.end(), p, p + f.len);
     }
     return out;
@@ -265,6 +297,7 @@ uint64_t live_gap(const LiveSync& ls, float steps_per_second) {
 LiveHeader read_live(Reader& r) {
     LiveHeader h;
     h.step = r.u64();
+    h.applied = r.u64();
     h.id = r.id();
     h.count = r.u32();
     return h;
@@ -276,6 +309,7 @@ size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const
     size_t at = f.w.size();
     f.begin(Msg::Live);
     f.w.u64(h.step);
+    f.w.u64(h.applied);
     f.w.id(h.id);
     size_t count_at = f.w.size();
     f.w.u32(0);
