@@ -564,7 +564,9 @@ std::string Sim::unsettled(bool every) {
     // What a machine hides under a place its own pending delete removed comes back, or goes, once that delete is decided.
     for (auto& x : members_)
         if (const size_t n = x->m.sync->hidden()) {
-            found.push_back(x->name + " keeps " + std::to_string(n) + " elements of the main node's copy hidden");
+            const Id first = x->m.sync->hidden_ids().front();
+            found.push_back(x->name + " keeps " + std::to_string(n) + " elements of the main node's copy hidden, " + std::to_string(first.v) + " first; " + where(first.v) +
+                            history(first.v));
             if (!every) return found.front();
         }
     std::string out;

@@ -252,6 +252,13 @@ bool TreeSync::joined(Id machine) const {
 
 uint64_t TreeSync::main_step() const { return main_ ? main_->applied : 0; }
 
+std::vector<Id> TreeSync::hidden_ids() const {
+    std::vector<Id> out;
+    for (const auto& [v, h] : hidden_) out.push_back(Id(v));
+    std::sort(out.begin(), out.end(), [](Id a, Id b) { return a.v < b.v; });
+    return out;
+}
+
 std::string TreeSync::describe() const {
     std::string out;
     auto line = [&](const Peer& p) {

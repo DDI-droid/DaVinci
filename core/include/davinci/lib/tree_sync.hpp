@@ -72,6 +72,7 @@ public:
     size_t held() const { return waiting_.size(); }
     // A machine: elements of the main node's copy it keeps out of its tree until their place is back.
     size_t hidden() const { return hidden_.size(); }
+    std::vector<Id> hidden_ids() const;
     // Elements the hash check repaired here.
     uint64_t repairs() const { return repairs_; }
     // A machine: whether its last join caught up on what changed, rather than took a snapshot.
