@@ -135,6 +135,7 @@ private:
         std::unordered_map<uint64_t, std::pair<uint64_t, std::vector<TypeId>>> settling;
         std::deque<std::shared_ptr<const std::vector<std::byte>>> unsent;
         std::deque<PayloadOut> payloads;
+        std::vector<Hash128> offered;
         std::unordered_set<Hash128, Hash128Hash> has;
         std::unordered_map<Hash128, net::ChannelId, Hash128Hash> chains;
         size_t types_sent = 0;

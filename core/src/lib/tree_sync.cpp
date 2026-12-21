@@ -485,6 +485,7 @@ void TreeSync::join_main() {
     p.in = {};
     p.unsent.clear();
     p.payloads.clear();
+    p.offered.clear();
     p.has.clear();
     p.chains.clear();
     p.live.clear();
@@ -635,6 +636,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.in = {};
     p.unsent.clear();
     p.payloads.clear();
+    p.offered.clear();
     p.has.clear();
     p.chains.clear();
     p.values.clear();
@@ -2317,7 +2319,7 @@ void TreeSync::write_values(Peer& p, Id id, const std::vector<TypeId>& types, Fr
 // Payloads go with the step naming them: the main node pushes the pushed fields, a machine every payload it names.
 void TreeSync::offer(Peer& p, const TypeInfo& t, const void* value) {
     for_each_payload(t, value, [&](Hash128 h, Delivery d) {
-        if ((!config_.main || d == Delivery::Pushed) && p.has.insert(h).second) push(p, h, w_.payloads().previous(h));
+        if ((!config_.main || d == Delivery::Pushed) && p.has.insert(h).second) p.offered.push_back(h);
     });
 }
 
@@ -2397,6 +2399,9 @@ void TreeSync::drain(Peer& p) {
 }
 
 void TreeSync::send_payloads(Peer& p) {
+    // The version a payload extends is known once the world's step has published, so it is looked up as the payload goes.
+    for (Hash128 h : p.offered) push(p, h, w_.payloads().previous(h));
+    p.offered.clear();
     while (!p.payloads.empty()) {
         const PayloadOut out = p.payloads.front();
         Payloads& pl = w_.payloads();
