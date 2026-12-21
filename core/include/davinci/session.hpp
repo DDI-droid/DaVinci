@@ -72,7 +72,7 @@ template <class F> void each_batch_frame(const std::vector<std::byte>& body, F&&
     }
 }
 
-// Merged step bodies: structure in order, every move, the last value per component, and a delete; of an element made in them, only its delete.
+// Merged step bodies: structure in order, the last value per component, only a delete if deleted.
 std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies);
 
 // Changes waiting per element, longest-waiting first.
@@ -163,9 +163,8 @@ size_t answer_group(Reader& r, const BucketSums& s, FrameWriter& f);
 // The steps between live sends of an element under its policy.
 uint64_t live_gap(const LiveSync& ls, float steps_per_second);
 
-// A live frame's sender step and how far it had applied the other side's steps, as a step's begin says.
 struct LiveHeader {
-    uint64_t step = 0, applied = 0;
+    uint64_t step = 0;
     Id id;
     uint32_t count = 0;
 };

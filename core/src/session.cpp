@@ -124,7 +124,7 @@ void write_destroy(FrameWriter& f, Id id) {
     f.end();
 }
 
-// The other side may already hold an element created in these steps, so its delete always goes, with the changes before it, as the main node may refuse it.
+// The other side may already hold an element created in these steps, so its delete always goes.
 std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::byte>*>& bodies) {
     struct Frame {
         size_t body, off, len;
@@ -133,8 +133,8 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
         TypeId type;
     };
     struct Element {
-        bool created = false, destroyed = false;
-        size_t last_destroy = 0;
+        bool destroyed = false;
+        size_t last_parent = 0, last_destroy = 0;
     };
     std::vector<Frame> frames;
     std::unordered_map<uint64_t, Element> elements;
@@ -145,11 +145,11 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
             if (kind == Msg::Set || kind == Msg::Remove) f.type = r.u32();
             size_t at = frames.size();
             Element& e = elements[f.id.v];
-            if (kind == Msg::Create) e.created = true;
             if (kind == Msg::Destroy) {
                 e.destroyed = true;
                 e.last_destroy = at;
             }
+            if (kind == Msg::Parent) e.last_parent = at;
             if (kind == Msg::Set || kind == Msg::Remove) last_value[{f.id.v, f.type}] = at;
             frames.push_back(f);
         });
@@ -158,7 +158,8 @@ std::vector<std::byte> merge_batches(const std::vector<const std::vector<std::by
         const Frame& f = frames[i];
         const Element& e = elements[f.id.v];
         bool keep = true;
-        if (f.kind == Msg::Destroy || (e.destroyed && e.created)) keep = i == e.last_destroy;
+        if (e.destroyed) keep = i == e.last_destroy;
+        else if (f.kind == Msg::Parent) keep = i == e.last_parent;
         else if (f.kind == Msg::Set || f.kind == Msg::Remove) keep = last_value[{f.id.v, f.type}] == i;
         if (!keep) continue;
         const std::byte* p = bodies[f.body]->data() + f.off;
@@ -264,7 +265,6 @@ uint64_t live_gap(const LiveSync& ls, float steps_per_second) {
 LiveHeader read_live(Reader& r) {
     LiveHeader h;
     h.step = r.u64();
-    h.applied = r.u64();
     h.id = r.id();
     h.count = r.u32();
     return h;
@@ -276,7 +276,6 @@ size_t write_live(FrameWriter& f, const LiveHeader& h, World& w, std::span<const
     size_t at = f.w.size();
     f.begin(Msg::Live);
     f.w.u64(h.step);
-    f.w.u64(h.applied);
     f.w.id(h.id);
     size_t count_at = f.w.size();
     f.w.u32(0);

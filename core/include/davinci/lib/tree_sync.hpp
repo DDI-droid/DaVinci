@@ -112,26 +112,11 @@ private:
         uint64_t peer = 0, since = 0, after = 0;
         std::vector<HeldFrame> frames;
         std::vector<Hash128> missing;
-        // The main node sent it whole meanwhile, without these changes, so it goes whole again once they apply.
-        bool resend = false;
     };
-    // A side's own changes by step, its place in the tree and each component by wire type: on a machine those the main node has not applied, on the main node its last.
+    // A machine's own change the main node has not applied: the step of its place in the tree and of each component, by wire type.
     struct Own {
         uint64_t structure = 0;
         std::vector<std::pair<TypeId, uint64_t>> values;
-        void value(TypeId wire, uint64_t at) {
-            for (auto& [t, step] : values)
-                if (t == wire) {
-                    step = at;
-                    return;
-                }
-            values.emplace_back(wire, at);
-        }
-    };
-    // A step this machine encoded: its number, how far it had applied the main node's steps as it began, and its changes.
-    struct OutStep {
-        uint64_t step = 0, applied = 0;
-        std::vector<std::byte> body;
     };
 
     void step(World& w);
@@ -149,17 +134,14 @@ private:
     void snapshot(Peer& p, FrameWriter& f);
     void catch_up(Peer& p, FrameWriter& f, uint64_t since);
     void send_types(Peer& p, FrameWriter& f);
-    void begin_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t applied);
+    void begin_step(Peer& p, FrameWriter& f, uint64_t step);
     void on_welcome(Peer& p, Reader& r);
     void on_typedef(Reader& r);
     void on_joined(Peer& p, Reader& r);
     void apply_step(Peer& p, StepIn& s);
     bool may_change(Peer& p, Msg kind, Id id, Reader r);
     void apply_frame(Peer& p, uint64_t step, uint64_t applied, std::span<const std::byte> whole);
-    void apply_deletes(Peer& p, uint64_t applied, const std::vector<std::span<const std::byte>>& deletes);
-    void send_again(Peer& p, Id id, TypeId t);
-    uint64_t whole_through(const Peer& p) const;
-    void mark_applied(Peer& p);
+    void apply_deletes(Peer& p, const std::vector<std::span<const std::byte>>& deletes);
     void drop(Peer& p, Id id);
     void put_value(Id id, TypeId t, const std::vector<std::byte>& value);
     void apply_live(Peer& p, Reader& r);
@@ -179,7 +161,6 @@ private:
 
     void note(Peer& p, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void note_own(std::span<const Change> changes, std::span<const LoggedOp> ops);
-    void note_main(std::span<const Change> changes, std::span<const LoggedOp> ops);
     void prune_own(uint64_t applied);
     void send(Peer& p);
     bool encode_step(Peer& p, FrameWriter& f);
@@ -205,7 +186,6 @@ private:
     Author author_of(const Peer& p) const;
     bool own_pending(Id id, TypeId wire, uint64_t applied) const;
     bool own_structure(Id id, uint64_t applied) const;
-    bool own_since(Id id, uint64_t applied) const;
     bool seen_deleted(Id id, uint64_t applied) const;
     uint64_t gap(const Peer& p);
     const LiveSync* live_policy(Id id);
@@ -215,8 +195,6 @@ private:
     net::Links& links_;
     SyncConfig config_;
     uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0, publish_hook_ = 0;
-    // The main node: the step its run began at. A machine: how far it had applied the main node's steps as this step began, and the run its outbox counts them in.
-    uint64_t run_began_ = 0, applied_before_ = 0, outbox_run_ = 0;
     // The author this world's own code writes as, taken as each step's sync begins.
     Author own_author_;
     // Each machine's peer on the main node; the main node alone on a machine.
@@ -224,7 +202,7 @@ private:
     std::unique_ptr<Peer> main_;
     std::deque<net::Arrival> inbox_;
     // Steps this machine encoded that the main node has not saved, by step; what goes out to the main node.
-    std::deque<OutStep> outbox_;
+    std::deque<std::pair<uint64_t, std::vector<std::byte>>> outbox_;
     std::unordered_map<uint64_t, Own> own_;
     std::deque<std::pair<uint64_t, Id>> own_order_;
     std::unordered_map<uint64_t, Waiting> waiting_;
