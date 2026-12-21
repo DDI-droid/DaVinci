@@ -258,6 +258,36 @@ TEST_CASE("sync: a machine's change that overlaps no main-node change is taken w
     }
 }
 
+TEST_CASE("sync: a machine's change carries the last main-node step its tree held whole when it was made, though deleting what waits for a payload lets later ones in") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 1000000;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id shaped = make(w, t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(xw, shaped) == 1; }));
+    std::vector<dv::sync::Judged> judged;
+    t.main.sync->on_judged = [&](const dv::sync::Judged& j) { judged.push_back(j); };
+
+    // The main node names bytes the machine never gets, so its tree holds the main node's steps whole only up to the one before.
+    const std::vector<std::byte> never = bytes(900, 6);
+    w.set(shaped, Shape{dv::content_hash(never.data(), never.size())});
+    REQUIRE(t.forest.until([&] { return t.x.sync->held() == 1; }));
+    t.forest.run(5);
+    const uint64_t made_with = t.x.sync->made_with();
+    REQUIRE(made_with < t.x.sync->main_step());
+
+    // Its delete ends that wait, and still goes with the step it was made with, so the main node's outline it never had refuses it.
+    REQUIRE(xw.destroy(shaped));
+    REQUIRE(t.forest.until([&] { return std::any_of(judged.begin(), judged.end(), [&](const dv::sync::Judged& j) { return j.id == shaped; }); }));
+    for (const dv::sync::Judged& j : judged) {
+        if (j.id != shaped) continue;
+        CHECK(j.kind == dv::sync::Msg::Destroy);
+        CHECK(j.applied == made_with);
+        CHECK(j.why == dv::sync::Judged::Why::Tie);
+    }
+}
+
 TEST_CASE("sync: a machine's delete is refused when the main node changed something under the element after the machine's step, and the machine gets the element back whole") {
     Start main_start;
     main_start.sync.timing.summary_every = 1000000;
@@ -1086,6 +1116,9 @@ TEST_CASE("sync: a change whose bytes its machine no longer has, once started ag
     REQUIRE(t.forest.until([&] { return note_of(w, shaped) == 1 && w.get<Shape>(shaped); }));
     const dv::Hash128 first = w.get<Shape>(shaped)->outline;
 
+    std::vector<dv::sync::Judged> judged;
+    t.main.sync->on_judged = [&](const dv::sync::Judged& j) { judged.push_back(j); };
+
     // The machine names bytes it never puts, then starts again from its session file without its world: it no longer has them.
     const std::vector<std::byte> never = bytes(900, 5);
     t.xw().set(shaped, Shape{dv::content_hash(never.data(), never.size())});
@@ -1108,6 +1141,10 @@ TEST_CASE("sync: a change whose bytes its machine no longer has, once started ag
     // Its change in the same step that names no such bytes is taken.
     CHECK(note_of(w, shaped) == 2);
     CHECK(note_of(t.xw(), shaped) == 2);
+    // The refusal names the outline's component, as every decision on a value does.
+    CHECK(std::any_of(judged.begin(), judged.end(), [&](const dv::sync::Judged& j) {
+        return j.id == shaped && j.why == dv::sync::Judged::Why::BytesGone && j.kind == dv::sync::Msg::Set && j.type == w.type<Shape>();
+    }));
 }
 
 
