@@ -143,8 +143,7 @@ private:
         // On a machine, the mark of the state frames arriving outside a step.
         Mark mark;
     };
-    // A held change: the step it came in, the other side's step it was made with, and on a machine how it applies.
-    // A held frame: the step it came in, the first step it may be from when that step stood for several, and the main-node step it was made with.
+    // A held change: the step it came in, the first it may be from when that step stood for several, the main-node step it was made with, and on a machine how it applies.
     struct HeldFrame {
         uint64_t step = 0, from = 0, applied = 0;
         bool state = false;
