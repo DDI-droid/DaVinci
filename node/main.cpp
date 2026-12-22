@@ -130,10 +130,13 @@ std::string data_directory() {
     return std::string(home ? home : "") + "/.local/share";
 }
 
-// A new file only its owner can read.
-FILE* own_file(const std::string& path) {
+// Writes a new file only its owner can read; true once all of it is written.
+template <class Write> bool write_own_file(const std::string& path, Write&& write) {
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR);
-    return fd < 0 ? nullptr : fdopen(fd, "w");
+    FILE* file = fd < 0 ? nullptr : fdopen(fd, "w");
+    if (!file) return false;
+    const bool whole = write(file);
+    return std::fclose(file) == 0 && whole;
 }
 
 // A P-256 key and a self-signed certificate carrying it, the machine's identity on the network.
@@ -151,12 +154,11 @@ bool make_identity(const std::string& key_path, const std::string& cert_path) {
         X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("davinci-node"), -1, -1, 0);
         X509_set_issuer_name(certificate, subject);
         if (X509_sign(certificate, key, EVP_sha256()) > 0) {
-            FILE* key_file = own_file(key_path);
-            FILE* cert_file = own_file(cert_path);
-            written = key_file && cert_file && PEM_write_PrivateKey(key_file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
-                      PEM_write_X509(cert_file, certificate) == 1;
-            if (key_file) std::fclose(key_file);
-            if (cert_file) std::fclose(cert_file);
+            // The key takes its name last, so a start that ends early leaves none.
+            const std::string unnamed = key_path + ".new";
+            written = write_own_file(cert_path, [&](FILE* f) { return PEM_write_X509(f, certificate) == 1; }) &&
+                      write_own_file(unnamed, [&](FILE* f) { return PEM_write_PrivateKey(f, key, nullptr, nullptr, 0, nullptr, nullptr) == 1; }) &&
+                      std::rename(unnamed.c_str(), key_path.c_str()) == 0;
         }
     }
     X509_free(certificate);
