@@ -162,5 +162,50 @@ TEST_CASE("sync: an iPad with no saved world joins and learns the board's id, an
     CHECK(notes(*pad.world) == "1");
 }
 
+TEST_CASE("sync: what an iPad makes after it starts again from its saved world, with its main node away, reaches the main node with its values once that is back") {
+    ScratchDir board_dir, pad_dir;
+    std::string address;
+    Machine pad;
+    std::unique_ptr<Saver> pad_saver;
+    Id machine;
+    {
+        Machine main = main_with(kBoard);
+        address = address_of(*main.stack);
+        Saver saver(*main.world, board_dir.path, kBoard);
+        pad = ipad(pad_dir.path, main);
+        Forest forest{main, {&pad}};
+        machine = join(forest, pad);
+        pad_saver = saver_of(pad, pad_dir.path);
+        make(*pad.world, machine, 1);
+        REQUIRE(forest.until([&] { return notes(*main.world) == "1" && pad.sync->outbox() == 0; }));
+        saver.flush();
+        quit(pad, pad_saver);
+        pad = ipad(pad_dir.path, main);
+        pad_saver = saver_of(pad, pad_dir.path);
+    }
+    // No main node: the iPad has only what it saved.
+    const dv::Store& s = pad.world->store();
+    CHECK(s.to_wire(pad.world->type<Note>()) != dv::kNoType);
+    const Id made = make(*pad.world, machine, 2);
+    for (int i = 0; i < 10; ++i) {
+        pad.world->step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    quit(pad, pad_saver);
+
+    dv::save::Loaded loaded = dv::save::load(board_dir.path);
+    REQUIRE(loaded.world);
+    Machine main = main_with(kBoard, address, std::move(loaded.world));
+    pad = ipad(pad_dir.path, main);
+    pad_saver = saver_of(pad, pad_dir.path);
+    CHECK(note_of(*pad.world, made) == 2);
+    Forest forest{main, {&pad}};
+    REQUIRE(forest.until([&] { return pad.sync->joined() && main.world->alive(made); }, 4 * kJoinMs));
+    forest.run(int(4 * dv::sync::Timing{}.summary_every));
+    CHECK(notes(*main.world) == "1 2");
+    CHECK(notes(*pad.world) == "1 2");
+    quit(pad, pad_saver);
+}
+
 } // namespace
 } // namespace quic_test
