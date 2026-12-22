@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "davinci/net/wire.hpp"
@@ -112,8 +113,17 @@ TEST_CASE("quic fit: overtake") {
     int events_sent = 0;
     std::uint64_t next_event = now_ns();
     std::uint64_t nine_tenths_at = 0;
-    const bool done = pair.wait(
+    int passes = 0;
+    std::uint64_t longest_pass = 0;
+    const std::size_t reads = std::getenv("DV_PROOF_OLD") ? SIZE_MAX : 4;
+    reader_times.begin();
+    const bool done = wait_until(
         [&] {
+            const std::uint64_t pass_from = now_ns();
+            pair.server_side->pump(reads);
+            pair.client_side->pump();
+            ++passes;
+            longest_pass = std::max(longest_pass, now_ns() - pass_from);
             if (nine_tenths_at == 0 && sink.channel_bytes[1] >= kBytes / 10 * 9) nine_tenths_at = now_ns(); // Before the send: an event sent after the end never counts.
             if (now_ns() >= next_event) {
                 if (send_one(*pair.client, Pair::kLink, event_record(1))) ++events_sent;
@@ -122,6 +132,7 @@ TEST_CASE("quic fit: overtake") {
             return sink.done.count(big.first_id) != 0;
         },
         kWaitMs);
+    reader_times.tell("overtake", passes, longest_pass);
     pair.wait([] { return false; }, 400);
     const std::uint64_t done_at = sink.done_ns.count(big.first_id) ? sink.done_ns[big.first_id] : now_ns();
     const std::uint64_t margin = std::max<std::uint64_t>(50000000, std::uint64_t(quantile(loaded_delays(sink, 200), 0.99)) * 4000);
@@ -637,20 +648,18 @@ TEST_CASE("quic fit: a finished record's stream gives its credit back, so an idl
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 4 * kMiB), &first));
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 4 * kMiB), &second));
     std::uint64_t busy_held = 0;
-    const std::uint64_t began = now_ns();
-    std::uint64_t looks = 0, last_look = began, gap = 0;
+    const auto look = [&] {
+        if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
+        return busy_held > 0;
+    };
+    // Nothing is read until the credit was seen held: both records can come and go between two looks.
+    CHECK(wait_until(look, 5000));
     REQUIRE(pair.wait(
         [&] {
-            const std::uint64_t at = now_ns();
-            gap = std::max(gap, at - last_look);
-            last_look = at;
-            ++looks;
-            if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
+            look();
             return sink.done.count(first.first_id) != 0 && sink.done.count(second.first_id) != 0;
         },
         kWaitMs));
-    std::printf("PROOF fit held_kib=%llu looks=%llu took_us=%llu longest_gap_us=%llu\n", (unsigned long long)(busy_held / 1024), (unsigned long long)looks,
-                (unsigned long long)((now_ns() - began) / 1000), (unsigned long long)(gap / 1000));
     const bool returned = pair.wait(
         [&] {
             const auto receiver = pair.server->link_stats(back);

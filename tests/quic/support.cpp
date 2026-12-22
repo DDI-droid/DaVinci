@@ -15,9 +15,12 @@
 #include <mach/mach.h>
 #endif
 
+#include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <span>
 #include <stdexcept>
 
@@ -327,6 +330,27 @@ void Sink::completed(const RecordFragment& last, std::span<const BufferHandle>, 
 
 void Sink::aborted(TrafficKind, ChannelId, RecordId id, AbortReason reason) { aborts.emplace_back(id, reason); }
 
+ReaderTimes reader_times;
+namespace {
+std::uint64_t thread_cpu() {
+    timespec t{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return std::uint64_t(t.tv_sec) * 1000000000ull + std::uint64_t(t.tv_nsec);
+}
+} // namespace
+void ReaderTimes::begin() { *this = {}; began = last = now_ns(); cpu = thread_cpu(); }
+void ReaderTimes::read() {
+    const std::uint64_t now = now_ns();
+    longest = std::max(longest, now - last);
+    last = now;
+    ++reads;
+}
+void ReaderTimes::tell(const char* test, int passes, std::uint64_t longest_pass) const {
+    const double wall = double(now_ns() - began);
+    std::printf("PROOF %s passes=%d reads=%llu longest_gap_ms=%.1f longest_pass_ms=%.1f reader_cpu_pct=%.0f seconds=%.2f\n", test, passes, (unsigned long long)reads,
+                double(longest) / 1e6, double(longest_pass) / 1e6, 100.0 * double(thread_cpu() - cpu) / wall, wall / 1e9);
+}
+
 Side::Side(QuicStack& owner_stack, LinkId known_link)
     : stack(owner_stack), link(known_link), reassembler(reassembly_limits_for(limits(), 4 * kMiB, 16 * kMiB)) {}
 
@@ -357,6 +381,7 @@ void Side::pump(std::size_t max_receives) {
     std::array<RecordFragment, 64> scratch;
     for (std::size_t calls = 0; calls < max_receives; ++calls) {
         const ReceiveResult result = receive_records(stack, link, scratch, reassembler, sink);
+        reader_times.read();
         if (!result.fragments) break;
     }
 }
@@ -427,7 +452,20 @@ bool UdpRelay::drops(From from, std::size_t bytes) {
     return true;
 }
 
+namespace {
+
+// The id its sender chose for a connection, from a packet that starts one (a QUIC version 1 Initial); empty for any other packet.
+std::vector<std::uint8_t> dialer_id(const std::uint8_t* packet, std::size_t bytes) {
+    if (bytes < 7 || (packet[0] & 0xF0) != 0xC0) return {};
+    const std::size_t at = 6 + std::size_t(packet[5]);
+    if (at >= bytes || at + 1 + packet[at] > bytes) return {};
+    return {packet + at + 1, packet + at + 1 + packet[at]};
+}
+
+} // namespace
+
 void UdpRelay::run() {
+    std::set<std::vector<std::uint8_t>> dialers;
     std::array<std::uint8_t, 65536> buffer;
     sockaddr_in client{};
     bool client_known = false;
@@ -442,6 +480,7 @@ void UdpRelay::run() {
                 client = from;
                 client_known = true;
                 const std::size_t bytes = static_cast<std::size_t>(size);
+                if (std::vector<std::uint8_t> id = dialer_id(buffer.data(), bytes); !id.empty() && dialers.insert(std::move(id)).second) ++dials_;
                 if (!drops(From::Client, bytes)) ::sendto(back_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_));
             }
         }

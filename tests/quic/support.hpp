@@ -122,6 +122,15 @@ public:
     std::uint64_t standalone_regressions = 0;
 };
 
+// The reading thread's times: the longest stretch between two of its reads, and its share of a processor.
+struct ReaderTimes {
+    std::uint64_t last = 0, longest = 0, reads = 0, began = 0, cpu = 0;
+    void begin();
+    void read();
+    void tell(const char* test, int passes, std::uint64_t longest_pass) const;
+};
+extern ReaderTimes reader_times;
+
 // The upper stack's end of one stack: it polls statuses, learns the link and feeds what arrives through a Reassembler.
 class Side {
 public:
@@ -162,6 +171,8 @@ public:
     // Drops every datagram both ways while on, as a link that went away.
     void block(bool on) { blocked_.store(on); }
     int dropped() const { return dropped_.load(); }
+    // The connections the client's side has tried so far, told apart by the id each chose for itself.
+    int dials() const { return dials_.load(); }
 
 private:
     struct Drop {
@@ -180,6 +191,7 @@ private:
     std::atomic<bool> blocked_{false};
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
+    std::atomic<int> dials_{0};
     sockaddr_in target_{};
     std::thread thread_;
 };

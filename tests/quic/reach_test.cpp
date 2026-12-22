@@ -420,7 +420,8 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
     });
     QuicStack other(make_config(make_identity("other"), {"127.0.0.1:0"}));
     Side other_side(other);
-    const std::string address = address_of(*pair.server);
+    UdpRelay relay(address_of(*pair.server)); // Every dial to the name passes it.
+    const std::string address = relay.address();
     const std::vector<std::byte> named = bytes_of("node.example.test:" + address.substr(address.rfind(':') + 1));
     const std::vector<std::byte> numeric = bytes_of(address_of(other));
     REQUIRE(pair.client->apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(named)}) == IntentResult::Accepted);
@@ -434,14 +435,17 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
         600));
     CHECK(pair.server_side->ups == 0);
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 1; }, 10000));
-    CHECK(lookups.load() == 1);
+    const int first = relay.dials();
+    CHECK(lookups.load() == first);
     REQUIRE(QuicStackTesting::break_connection(*pair.client, Pair::kLink));
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 2; }, 15000));
-    const auto stats = pair.client->link_stats(Pair::kLink);
-    std::printf("PROOF host lookups=%d server_late_keys=%llu client_late_keys=%llu client_errors=%d last_failure='%s' last_close='%s'\n", lookups.load(),
-                (unsigned long long)pair.server->totals().keys_undecided, (unsigned long long)pair.client->totals().keys_undecided, pair.client_side->errors,
-                stats ? stats->last_failure.c_str() : "", stats ? stats->last_close.c_str() : "");
-    CHECK(lookups.load() == 2);
+    const auto link = pair.client->link_stats(Pair::kLink);
+    REQUIRE(link.has_value());
+    std::printf("REACH host_name [%s] lookups=%d dials=%d before_break=%d last_failure='%s' last_close='%s'\n", profile().tag.c_str(), lookups.load(), relay.dials(), first,
+                link->last_failure.c_str(), link->last_close.c_str());
+    CHECK(lookups.load() == relay.dials());
+    CHECK(relay.dials() > first);
+    CHECK(relay.dials() <= 3); // One for each connection, and one more: a late answer from the key thread can come on either.
 }
 
 TEST_CASE("quic reach: a host name that does not resolve fails clearly and keeps trying quietly") {
@@ -536,9 +540,12 @@ TEST_CASE("quic reach: a key hook that is slow holds up neither the loop nor the
     Sink& sink = pair.server_side->sink;
     const std::size_t before = sink.event_delay_us.size();
     int sent = 0;
+    std::uint64_t next = now_ns();
     const bool second_up = wait_until(
         [&] {
-            if (pair.client->send(Pair::kLink, std::span<const Record>(std::vector<Record>{event_record(1)})).accepted_records == 1) ++sent;
+            // One event every 5 ms by the clock: a sleep of 5 ms can take 25 on a busy machine.
+            for (; now_ns() >= next; next += 5000000)
+                if (pair.client->send(Pair::kLink, std::span<const Record>(std::vector<Record>{event_record(1)})).accepted_records == 1) ++sent;
             pair.pump();
             second_side.pump();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -861,9 +868,15 @@ TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events s
     std::vector<std::uint64_t> half_ns(kPeers, 0);
     std::uint64_t next_event = now_ns();
     const std::uint64_t started = now_ns();
+    int passes = 0;
+    std::uint64_t longest_pass = 0;
+    reader_times.begin();
     const bool done = wait_until(
         [&] {
+            const std::uint64_t pass_from = now_ns();
             pump_all();
+            ++passes;
+            longest_pass = std::max(longest_pass, now_ns() - pass_from);
             if (now_ns() >= next_event) {
                 for (const auto& entry : hub.ports) {
                     Record event = event_record(1);
@@ -881,6 +894,7 @@ TEST_CASE("quic reach: one stack sends bulk on eight links at once, and events s
         },
         120000);
     const double seconds = double(now_ns() - started) / 1e9;
+    reader_times.tell("hub", passes, longest_pass);
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     pump_all();
     const QuicTotals after = hub_stack.totals();

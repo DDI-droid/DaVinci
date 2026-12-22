@@ -102,8 +102,8 @@ pid_t board_process_pid(const std::string& board) {
 // Gone, or a zombie waiting for whoever adopted it to reap it.
 bool ended(pid_t pid) {
     std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
-    if (!stat) return true;
-    std::string all((std::istreambuf_iterator<char>(stat)), {});
+    std::string all;
+    if (!std::getline(stat, all)) return true; // It can also be reaped between the open and the read.
     size_t paren = all.rfind(')');
     return paren != std::string::npos && paren + 2 < all.size() && all[paren + 2] == 'Z';
 }

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <algorithm>
 #include <cstring>
 
@@ -302,7 +303,7 @@ QuicStack::Impl::TxStream& QuicStack::Impl::open_tx_stream(Link& link, bool even
     else link.channel_streams[slot] = &ref;
     if (picoquic_mark_active_stream(link.cnx, id, 1, nullptr) != 0) violation(link, "a stream could not be opened");
     ref.active = true;
-    picoquic_set_stream_priority(link.cnx, id, event ? kEventPriority : kChannelPriority);
+    picoquic_set_stream_priority(link.cnx, id, event ? (std::getenv("DV_BREAK_EVENTS") ? kChannelPriority + 2 : kEventPriority) : kChannelPriority);
     TxUnit unit;
     wire::Preface preface;
     preface.kind = event ? wire::StreamKind::Events : wire::StreamKind::Channel;

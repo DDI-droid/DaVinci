@@ -1,18 +1,16 @@
 name: sim-probe
 
-# The whole quic suite as CI runs it on Apple, at three priority set-ups of the network and key threads.
+# Does the network thread's raised priority hold up the thread that reads? Two tests in the iPad simulator, with and without it in turns, 20 runs a side.
+# Said beforehand. Wrong if the old overtake test's event counts are not lower with the priority (chance above 1 in 100), or if the reading thread's longest gap is not longer with it.
+# The repair is wrong if any whole run of it is under the test's 20 events, or its median with the priority is under two thirds of the one without.
 on:
   push:
     branches: [pi/N4-sim-probe]
 
 jobs:
   probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2, 3]
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,42 +21,12 @@ jobs:
         with:
           path: ~/openssl-apple
           key: openssl-3.5.10-apple-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
-      - run: |
-          bash .github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
-          bash .github/apple/openssl.sh ios-simulator "$HOME/openssl-apple/ios-simulator" OPENSSL_SIMULATOR
+      - run: bash .github/apple/openssl.sh ios-simulator "$HOME/openssl-apple/ios-simulator" OPENSSL_SIMULATOR
       - name: Build
         run: |
-          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
-          cmake --build build-mac --target dv_quic_tests -j 4
           cmake -S . -B build-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON \
             -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
           cmake --build build-sim --target dv_quic_tests -j 4
-      - run: |
-          bash .github/apple/socket_buffers.sh
-          sudo ifconfig lo0 alias 127.0.0.2 up
-          sudo ifconfig lo0 alias 127.0.0.3 up
-      - name: Probe
-        env:
-          N: ${{ matrix.n }}
-        run: |
-          MAC=$PWD/build-mac/tests/quic/dv_quic_tests
-          SIM=$PWD/build-sim/tests/quic/dv_quic_tests
-          keep() { grep -E "KEYWAIT.*done=0|PROOF|REACH slow_hook|FIT small_values|ERROR:|values: |test cases:" || echo "  no line"; }
-          go() { # set: the whole suite on both, as the quic workflow runs it
-            env=(); child=()
-            if [ $1 != none ]; then env+=(DV_PROOF_NET=1); child+=(SIMCTL_CHILD_DV_PROOF_NET=1); fi
-            if [ $1 = both ]; then env+=(DV_PROOF_KEY=1); child+=(SIMCTL_CHILD_DV_PROOF_KEY=1); fi
-            echo "PROBE sim $1 suite load=$(sysctl -n vm.loadavg)"
-            env "${child[@]+"${child[@]}"}" xcrun simctl spawn "$SIM_UDID" "$SIM" --duration=true 2>&1 | keep
-            echo "PROBE mac $1 suite load=$(sysctl -n vm.loadavg)"
-            env "${env[@]+"${env[@]}"}" "$MAC" --duration=true 2>&1 | keep
-          }
-          case $N in 1) ORDER="net none both";; 2) ORDER="none both net";; *) ORDER="both net none";; esac
-          end=$(( $(date +%s) + 3300 ))
-          while true; do
-            for set in $ORDER; do
-              [ $(date +%s) -lt $end ] || exit 0
-              go $set
-            done
-          done
+      - run: bash .github/apple/socket_buffers.sh
+      - run: bash probe.sh "$PWD/build-sim/tests/quic/dv_quic_tests"
