@@ -1,4 +1,3 @@
-#include <cstdlib>
 #include "tls.hpp"
 
 #include <openssl/crypto.h>
@@ -82,7 +81,7 @@ int decide(PeerVerifier::State& state, const std::string& fingerprint, std::vect
         state.waiting.emplace_back(fingerprint, std::move(key));
         state.asked.notify_one();
     }
-    state.answered.wait_until(guard, now + (std::getenv("DV_BREAK_HOOK") ? std::chrono::microseconds(10000000) : kHookWait), [&] { return found->second.done; });
+    state.answered.wait_until(guard, now + kHookWait, [&] { return found->second.done; });
     if (!found->second.done) {
         state.undecided.fetch_add(1);
         return PTLS_ALERT_USER_CANCELED;

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "davinci/lib/tree_sync.hpp"
 
 #include <fcntl.h>
@@ -1527,7 +1528,7 @@ void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, ui
         std::vector<Id> members;
         for (Id e : subtree)
             if (asked.count(e.v)) members.push_back(e);
-        if (overlap) {
+        if (overlap && !std::getenv("DV_BREAK_TIE")) {
             for (Id e : members) judged(p, step, applied, Msg::Destroy, e, Judged::Why::Tie, id, kNoType, overlap, at);
             answer(p, id, true);
             continue;

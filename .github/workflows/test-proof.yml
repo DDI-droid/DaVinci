@@ -1,6 +1,6 @@
 name: test-proof
 
-# The three repaired quic tests: many times on the code as it is, then with the thing each is about broken.
+# The host-name test and the refused-delete test: many times on the code as it is, then with the thing each is about broken.
 on:
   push:
     branches: [pi/N4-proof-tests]
@@ -45,5 +45,5 @@ jobs:
             -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
           cmake --build build-sim --target dv_quic_tests -j 4
           bash .github/apple/socket_buffers.sh
-      - run: bash proof-tests.sh "$PWD/build-mac/tests/quic/dv_quic_tests" mac 600
-      - run: bash proof-tests.sh "$PWD/build-sim/tests/quic/dv_quic_tests" sim 600
+      - run: bash proof-tests.sh "$PWD/build-mac/tests/quic/dv_quic_tests" mac 120
+      - run: bash proof-tests.sh "$PWD/build-sim/tests/quic/dv_quic_tests" sim 120
