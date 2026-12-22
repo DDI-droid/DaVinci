@@ -50,7 +50,7 @@ std::string reachable(const std::string& listening) {
             const std::string from = quic::format_address(own);
             return from.substr(0, from.rfind(':')) + port;
         }
-    return listening;
+    return {};
 }
 
 std::string link(const std::string& address, const std::string& key) { return "davinci://join?address=" + address + "&key=" + key; }
@@ -185,12 +185,19 @@ Invitation::Invitation(World& w, std::string key, std::function<std::string()> w
 
 void Invitation::move_to(const std::string& address) {
     address_ = address;
+    // The old one says goodbye before its replacement, whose socket is on the new address's network.
+    advertiser_.reset();
+    if (address_.empty()) return show_({});
     advertiser_ = std::make_unique<Advertiser>(address_, key_);
     if (!advertiser_->error().empty()) w_.report("pairing: iPads cannot find this board over Bonjour: %s", advertiser_->error().c_str());
     show_(link(address_, key_));
 }
 
 void Invitation::poll() {
+    if (const Addresses* own = w_.get<Addresses>(kMainMachine); own && std::memcmp(own, &own_, sizeof(own_)) != 0) {
+        own_ = *own;
+        if (const std::string address = where_(); address != address_) move_to(address);
+    }
     if (advertiser_) advertiser_->poll();
 }
 
