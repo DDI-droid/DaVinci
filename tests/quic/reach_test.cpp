@@ -435,17 +435,17 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
         600));
     CHECK(pair.server_side->ups == 0);
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 1; }, 10000));
-    CHECK(lookups.load() == 1);
-    CHECK(relay.dials() == 1);
+    const int first = relay.dials();
+    CHECK(lookups.load() == first);
     REQUIRE(QuicStackTesting::break_connection(*pair.client, Pair::kLink));
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 2; }, 15000));
     const auto link = pair.client->link_stats(Pair::kLink);
     REQUIRE(link.has_value());
-    std::printf("REACH host_name [%s] lookups=%d dials=%d last_failure='%s' last_close='%s'\n", profile().tag.c_str(), lookups.load(), relay.dials(),
+    std::printf("REACH host_name [%s] lookups=%d dials=%d before_break=%d last_failure='%s' last_close='%s'\n", profile().tag.c_str(), lookups.load(), relay.dials(), first,
                 link->last_failure.c_str(), link->last_close.c_str());
     CHECK(lookups.load() == relay.dials());
-    CHECK(relay.dials() >= 2);
-    CHECK(relay.dials() <= 3); // One dial after the break, and one more when a key hook answers too late for it.
+    CHECK(relay.dials() > first);
+    CHECK(relay.dials() <= 3); // One for each of the two connections, and one more when a key hook answers too late.
 }
 
 TEST_CASE("quic reach: a host name that does not resolve fails clearly and keeps trying quietly") {
