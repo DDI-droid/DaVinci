@@ -305,13 +305,16 @@ void print_paced(const Asked& a, const Waiting& w, const std::vector<Costs>& rep
 }
 
 // Every way of waiting takes its turn within each repeat, so a runner's slow spell falls on all of them.
-void measure_paced(const std::string& engine) {
-    const std::vector<Waiting> waits = {{"turn 20, no early wake", WaitSettings{.turn_spin_ns = 20000, .awake_ns = 0}},
-                                        {"turn 200, no early wake", WaitSettings{.turn_spin_ns = 200000, .awake_ns = 0}},
-                                        {"turn 1000, no early wake", WaitSettings{.turn_spin_ns = 1000000, .awake_ns = 0}},
-                                        {"as built", WaitSettings{}}};
-    const std::vector<Asked> asked = {{0, 0, 0},  {1, 0, 0},  {1, 0, 100}, {1, 0, 500}, {1, 30, 0},  {1, 100, 0},
-                                      {10, 0, 0}, {10, 30, 0}, {10, 100, 0}, {100, 0, 0}, {100, 30, 0}, {100, 100, 0}};
+void measure_paced(const std::string& engine, bool all) {
+    std::vector<Waiting> waits = {{"turn 20, no early wake", WaitSettings{.turn_spin_ns = 20000, .awake_ns = 0}}, {"as built", WaitSettings{}}};
+    // The first shows a late first turn and a board process that stays awake after its turns, the second a main process that sleeps during them.
+    std::vector<Asked> asked = {{1, 0, 100}, {100, 30, 0}};
+    if (all) {
+        waits.push_back({"turn 200, no early wake", WaitSettings{.turn_spin_ns = 200000, .awake_ns = 0}});
+        waits.push_back({"turn 1000, no early wake", WaitSettings{.turn_spin_ns = 1000000, .awake_ns = 0}});
+        asked = {{0, 0, 0},  {1, 0, 0},   {1, 0, 100},  {1, 0, 500},  {1, 30, 0},    {1, 100, 0},
+                 {10, 0, 0}, {10, 30, 0}, {10, 100, 0}, {100, 0, 0}, {100, 30, 0}, {100, 100, 0}};
+    }
     std::vector<std::unique_ptr<PacedBoard>> boards;
     for (size_t i = 0; i < waits.size(); ++i) boards.push_back(std::make_unique<PacedBoard>(int(i), engine, waits[i].wait));
     print_paced_header();
@@ -360,10 +363,11 @@ extern "C" void bench_add_systems(uint64_t load, int from, int to) {
 }
 
 int main(int argc, char** argv) {
-    bool paced = false;
+    bool paced = false, all = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--world") == 0) run_as_agent(argc, argv);
         if (std::strcmp(argv[i], "--paced") == 0) paced = true;
+        if (std::strcmp(argv[i], "--all") == 0) all = true;
     }
     std::string engine;
     int iters = 20000;
@@ -372,7 +376,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--steps") == 0) iters = std::atoi(argv[i + 1]);
     }
     if (paced) {
-        measure_paced(engine);
+        measure_paced(engine, all);
         return 0;
     }
     std::string error;

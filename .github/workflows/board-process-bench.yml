@@ -2,7 +2,12 @@ name: board-process-bench
 
 # The step handoff between the main process and a board process, on runners only: Linux x86 and arm64.
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      all:
+        description: 'At 60 steps a second: every row and way of waiting (about 20 minutes), not only the few that run on main'
+        type: boolean
+        default: true
   push:
     branches: [main]
     paths: ['node/agent/**', 'bench/agent/**', '.github/workflows/board-process-bench.yml']
@@ -40,7 +45,7 @@ jobs:
       - name: Agent systems at 60 steps a second
         run: |
           set -o pipefail
-          ./build/bench/bench_board_process_handoff --engine build/node/agent/libdv_clang.so --paced | tee board-process-paced-${{ matrix.os }}.txt
+          ./build/bench/bench_board_process_handoff --engine build/node/agent/libdv_clang.so --paced ${{ inputs.all && '--all' || '' }} | tee board-process-paced-${{ matrix.os }}.txt
           cat board-process-paced-${{ matrix.os }}.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
