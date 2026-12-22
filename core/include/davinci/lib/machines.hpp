@@ -10,10 +10,13 @@
 // Machines and the connections between them, as elements: the main node's pairing system, connect, disconnect and the route to a machine.
 namespace dv::machines {
 
+// Marks an iPad's board element, a child of its machine element: ink drawn on that iPad and what agent code makes for it go under it. The main node's own board is Root.
+struct Board {};
+
 // Installs the main node's pairing system and the system that removes both ends of a connection when either is deleted; a main node may replace either by name.
 void install(World& w);
 
-// The pairing system: the machine with this key gets its old element back, or a new one with the next free device number, with both ends of its star connection.
+// The pairing system: the machine with this key gets its old element back, or a new one with the next free device number, with both ends of its star connection and, for an iPad, its board element.
 Id pair(World& w, const MachineArrived& arrival);
 
 // Creates one end of a connection in each machine's tree, X dialing Y; returns X's end, or the end there already is.
@@ -37,6 +40,9 @@ Id find(World& w, std::span<const uint8_t, 32> key);
 // The machine an element belongs to: the root of its tree.
 Id machine_of(const World& w, Id element);
 
+// The board element under a machine element; null if there is none.
+Id board_of(World& w, Id machine);
+
 // Whether the element is in this world's own tree, where its per-element systems run: on the main node, anything outside the other machines' trees.
 bool in_own_tree(World& w, Id element);
 
@@ -50,3 +56,6 @@ std::optional<NetAddress> parse(const std::string& text);
 std::vector<std::string> endpoints(const Connection& end);
 
 } // namespace dv::machines
+
+DV_TAG(dv::machines::Board)
+DV_SPARSE(dv::machines::Board)
