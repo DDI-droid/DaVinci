@@ -173,6 +173,8 @@ private:
     // An answer that came in parts, put together.
     std::vector<std::byte> whole_answer_;
     bool in_parts_ = false, answered_ = false;
+    // Whether there was a turn since the last wake().
+    bool had_turn_ = false;
     // Sent to the running process and not answered yet, then held while retiring, in order.
     std::deque<Pending> sent_, held_;
     // How many at the front of held_ were sent once already, to a process that did not compile them.
