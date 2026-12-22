@@ -1,6 +1,7 @@
 add_executable(dv_quic_tests
   main.cpp
   support.cpp
+  app_test.cpp
   basic_test.cpp
   fit_test.cpp
   interop_test.cpp
