@@ -215,7 +215,7 @@ TEST_CASE("pairing: an address the user names is the link's, shown once, while B
     const auto w = test_world(dv::kNodeDevice, kTestReserve);
     dv::register_framework(*w);
     REQUIRE(w->create_with_id(dv::kMainMachine));
-    const std::string named = "desk.example.net:7700", first = "127.0.0.1:7700", second = reachable("0.0.0.0:7700"), host = "davinci-0123456789ab.local.";
+    const std::string named = "100.64.0.7:7700", first = "127.0.0.1:7700", second = reachable("0.0.0.0:7700"), host = "davinci-0123456789ab.local.";
     std::string at = first;
     std::vector<std::string> links;
     Invitation invitation(*w, kKey, [&] { return at; }, [&](const std::string& shown) { links.push_back(shown); }, named);

@@ -50,7 +50,7 @@ struct Args {
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
-    // What goes into the pairing link in place of this machine's own address, without the port.
+    // The IPv4 address of this machine that goes into the pairing link, without the port; empty for the one its own traffic leaves from.
     std::string address;
     // The node's key and certificate as PEM files; by default the one pair this user has here for all their boards, made on first start.
     std::string key, cert;
@@ -62,7 +62,7 @@ struct Args {
 };
 
 constexpr const char* kUsage =
-    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces [--address HOST]] [--key PEM --cert PEM]\n"
+    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces [--address IPV4]] [--key PEM --cert PEM]\n"
     "                    [--board-process PROGRAM] [--board-process-turn-ms N] [--board-process-compile-ms N]\n"
     "                    [--board-process-memory-mb N] [--board-process-core-dumps] [--board-process-world-address HEX]\n";
 #if DV_BOARD_PROCESS
@@ -85,7 +85,7 @@ constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
 
 std::string link_address(const std::string& host) {
     if (dv::pairing::dialable(host)) return host;
-    std::fprintf(stderr, "cannot put this into the pairing link: %s; name this machine's IPv4 address or host name, without a port\n", host.c_str());
+    std::fprintf(stderr, "cannot put this into the pairing link: %s; name an IPv4 address of this machine that the iPad can reach, without a port\n", host.c_str());
     std::exit(2);
 }
 

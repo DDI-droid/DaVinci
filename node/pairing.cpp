@@ -1,13 +1,12 @@
 #include "pairing.hpp"
 
 #include <mdns.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <strings.h>
 
-#include <algorithm>
 #include <array>
 #include <cerrno>
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <qrcodegen.hpp>
@@ -59,11 +58,8 @@ std::string link(const std::string& address, const std::string& key) { return "d
 
 bool dialable(const std::string& host) {
     sockaddr_storage address{};
-    if (quic::parse_address(host + ":1", address)) return address.ss_family == AF_INET && !quic::is_wildcard(address);
-    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
-    const auto in_a_name = [&](char c) { return digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '.' || c == '_'; };
-    // A name's last part is no number: that is an IPv4 address with a mistake in it.
-    return std::all_of(host.begin(), host.end(), in_a_name) && !std::all_of(host.begin() + std::ptrdiff_t(host.rfind('.') + 1), host.end(), digit);
+    if (!quic::parse_address(host + ":1", address) || address.ss_family != AF_INET || quic::is_wildcard(address)) return false;
+    return (ntohl(reinterpret_cast<const sockaddr_in*>(&address)->sin_addr.s_addr) >> 24) != IN_LOOPBACKNET;
 }
 
 std::string qr_code(const std::string& text) {

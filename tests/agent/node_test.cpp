@@ -155,11 +155,11 @@ TEST_CASE("node: --address says what goes into the pairing link, with the port t
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
     {
-        Node node(board, log, kCompileMs, {"--all-interfaces", "--address", "desk.example.net"});
+        Node node(board, log, kCompileMs, {"--all-interfaces", "--address", "100.64.0.7"});
         const std::string link = said(log, "once for all its boards: "), listening = said(log, "listening on 0.0.0.0");
         const size_t hash = listening.find('#');
         REQUIRE_MESSAGE(hash != std::string::npos, listening);
-        CHECK(link == "davinci://join?address=desk.example.net" + listening.substr(0, hash) + "&key=" + listening.substr(hash + 1, 64));
+        CHECK(link == "davinci://join?address=100.64.0.7" + listening.substr(0, hash) + "&key=" + listening.substr(hash + 1, 64));
         node.stop();
     }
     const std::string bad = "cannot put this into the pairing link: ";
@@ -168,7 +168,8 @@ TEST_CASE("node: --address says what goes into the pairing link, with the port t
         {{"--all-interfaces", "--address", "100.64.0.700"}, bad + "100.64.0.700"},
         {{"--all-interfaces", "--address", "100.64.0.7:7700"}, bad + "100.64.0.7:7700"},
         {{"--all-interfaces", "--address", "fd7a:115c:a1e0::7"}, bad + "fd7a:115c:a1e0::7"},
-        {{"--all-interfaces", "--address", "my desk"}, bad + "my desk"},
+        {{"--all-interfaces", "--address", "desk.example.net"}, bad + "desk.example.net"},
+        {{"--all-interfaces", "--address", "127.0.0.1"}, bad + "127.0.0.1"},
     };
     for (size_t i = 0; i < refused.size(); ++i) {
         const std::string none = dir.path + "/none-" + std::to_string(i);

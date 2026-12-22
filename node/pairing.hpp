@@ -13,7 +13,7 @@ std::string reachable(const std::string& listening);
 
 std::string link(const std::string& address, const std::string& key);
 
-// Whether an iPad can dial this as a main node's address without its port: an IPv4 address, as the node listens on, or a host name.
+// Whether an iPad can dial this as a main node's address without its port: an IPv4 address, as the node listens on, and not a loopback one.
 bool dialable(const std::string& host);
 
 // The text as a QR code for a terminal, black on white whatever the terminal's own colours.
