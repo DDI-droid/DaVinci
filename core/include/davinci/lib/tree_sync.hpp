@@ -70,6 +70,8 @@ public:
     size_t outbox() const { return outbox_.size(); }
     // Elements whose changes wait for the pushed payloads they name.
     size_t held() const { return waiting_.size(); }
+    // Payloads this side goes on asking for.
+    size_t wanted() const { return wanted_.size(); }
     // A machine: elements of the main node's copy it keeps out of its tree until their place is back.
     size_t hidden() const { return hidden_.size(); }
     std::vector<Id> hidden_ids() const;
