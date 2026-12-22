@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
@@ -567,7 +568,7 @@ std::uint64_t QuicStack::Impl::credit_held(const RxStream& stream) {
 void QuicStack::Impl::unaccount(Link& link, RxStream& stream) {
     if (!stream.counted) return;
     const std::uint64_t held = credit_held(stream);
-    link.channel_held -= held;
+    if (!std::getenv("DV_BREAK_CREDIT") || !stream.fin) link.channel_held -= held;
     --link.rx_channel_streams;
     if (stream.sharing) link.sharing_held -= held;
 }

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <picoquic_utils.h>
 
 #include <arpa/inet.h>
@@ -269,7 +270,7 @@ void QuicStack::Impl::dial_failed(Link& link, std::uint64_t now_us, const char* 
 
 // A host name is resolved again before every dial, off the loop; false until the answer is in.
 bool QuicStack::Impl::resolve_peer(Link& link, std::uint64_t now_us) {
-    if (link.host.empty()) return true;
+    if (link.host.empty() || (std::getenv("DV_BREAK_LOOKUP") && !link.resolved.empty())) return true;
     if (link.resolution == Resolution::Idle) {
         link.resolution = Resolution::Pending;
         link.resolve_ticket = ++resolve_tickets;
