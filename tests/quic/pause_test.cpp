@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "scratch_dir.hpp"
 #include "sync_rig.hpp"
@@ -158,6 +159,32 @@ TEST_CASE("network: a machine paused before it ever reached its main node joins 
     const int64_t joined = ms_since(back);
     MESSAGE("it joined " << joined << " ms after it was back");
     CHECK(joined < 2000 * kSlowdown);
+}
+
+TEST_CASE("quic: a stack that stops or pauses before its last record has gone out still tells its peer at once") {
+    for (const bool pauses : {true, false}) {
+        CAPTURE(pauses);
+        // The test runs the client's loop itself, so the record is still waiting when it stops.
+        Pair pair({}, [](QuicConfig& config) { config.own_thread = false; });
+        const std::vector<std::byte> endpoint = bytes_of(address_of(*pair.server));
+        REQUIRE(pair.client->apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+        REQUIRE(pair.wait(
+            [&] {
+                pair.client->step(std::chrono::microseconds(1000));
+                return pair.client_side->ups == 1 && pair.server_side->ups == 1;
+            },
+            15000));
+        const Record record = data_record(1, 1, 1000);
+        REQUIRE(pair.client->send(Pair::kLink, std::span<const Record>(&record, 1)).code == SendCode::Accepted);
+        if (pauses) pair.client->pause();
+        else pair.client.reset();
+        CHECK(wait_until(
+            [&] {
+                pair.server_side->pump();
+                return pair.server_side->downs == 1;
+            },
+            int(1000 * kSlowdown)));
+    }
 }
 
 } // namespace
