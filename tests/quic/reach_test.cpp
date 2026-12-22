@@ -445,7 +445,7 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
                 link->last_failure.c_str(), link->last_close.c_str());
     CHECK(lookups.load() == relay.dials());
     CHECK(relay.dials() > first);
-    CHECK(relay.dials() <= 3); // One for each of the two connections, and one more when a key hook answers too late.
+    CHECK(relay.dials() <= 3); // One for each connection, and one more: a late answer from the key thread can come on either.
 }
 
 TEST_CASE("quic reach: a host name that does not resolve fails clearly and keeps trying quietly") {
