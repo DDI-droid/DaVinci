@@ -457,16 +457,20 @@ TEST_CASE("sync: an answer to a refused change is part of the main node's step, 
     REQUIRE(t.xw().destroy(inside));
     REQUIRE(t.xw().destroy(box));
     t.xw().step();
+    // What the machine's network wrote as it joined may still be on its way, and is then judged first.
+    const auto delete_judged = [&] {
+        return std::find_if(judged.begin(), judged.end(), [&](const dv::sync::Judged& j) { return j.kind == dv::sync::Msg::Destroy && j.id == box; });
+    };
     // It sends its answer; the machine starts again on its world before it takes that.
     REQUIRE(wait_until([&] {
         w.step();
-        return !judged.empty();
+        return delete_judged() != judged.end();
     }, kJoinMs));
     for (int i = 0; i < 5; ++i) {
         w.step();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    CHECK(judged.front().why == dv::sync::Judged::Why::Tie);
+    CHECK(delete_judged()->why == dv::sync::Judged::Why::Tie);
     t.forest.machines.clear();
     Start again;
     again.sync.session_file = session;
