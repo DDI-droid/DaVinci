@@ -54,12 +54,12 @@ Pairing pairing_in(const std::string& log) {
     return {};
 }
 
-// The iPad: its own world and library, joined to the node the link names, with the same key each time.
+// The iPad: its own world and library, or a world kept from before and its board, joined to the node the link names, with the same key each time.
 struct Pad {
     quic_test::Machine machine;
     std::unique_ptr<dv::board::Library> library;
 
-    explicit Pad(const Pairing& pairing) {
+    explicit Pad(const Pairing& pairing, std::unique_ptr<World> world = {}, uint64_t board = 0) {
         dv::net::NetworkConfig network;
         network.kind = dv::MachineKind::IPad;
         network.commit = "n7-pad";
@@ -67,6 +67,8 @@ struct Pad {
         quic_test::Start options;
         options.listen = "0.0.0.0:0";
         options.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
+        options.world = std::move(world);
+        options.sync.board = board;
         machine = quic_test::start("n7-app-pad", network, std::move(options));
         library = std::make_unique<dv::board::Library>(w());
         library->open();
@@ -98,6 +100,9 @@ struct Pad {
         return out;
     }
 };
+
+// The id of the board this node made, as it prints it.
+uint64_t new_board(const std::string& log) { return std::stoull(said(log, "new board "), nullptr, 16); }
 
 // Agent code that puts a line of ink, a text and an image on the one iPad's board.
 std::string make_elements(const std::string& font, const std::string& picture) {
@@ -234,4 +239,38 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
                again.on_board<dv::image::Image>().size() == 1;
     }), text_of(log));
     CHECK(again.until([&] { return !ink::outline(again.w(), drawn).empty(); }));
+}
+
+TEST_CASE("app: an iPad paired once reaches every board of the main node with the same key: it learns each board's id, and its world of one board is turned away by another") {
+    ScratchDir dir;
+    Pairing paired;
+    std::unique_ptr<World> world;
+    uint64_t board = 0;
+    {
+        const std::string log = dir.path + "/first.log";
+        Node node(dir.path + "/first", log, kCompileMs, kForIPads);
+        paired = pairing_in(log);
+        Pad pad(paired);
+        REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->joined(); }), text_of(log));
+        board = pad.machine.sync->board();
+        CHECK(board == new_board(log));
+        pad.library.reset();
+        world = pad.machine.leave();
+        node.stop();
+    }
+    const std::string log = dir.path + "/second.log";
+    Node node(dir.path + "/second", log, kCompileMs, kForIPads);
+    const Pairing now = pairing_in(log);
+    REQUIRE(now.key == paired.key);
+    const Pairing same_pairing{now.address, paired.key};
+    {
+        Pad pad(same_pairing, std::move(world), board);
+        REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->other_board() || pad.machine.sync->joined(); }), text_of(log));
+        CHECK(pad.machine.sync->other_board() == new_board(log));
+        CHECK_FALSE(pad.machine.sync->joined());
+    }
+    // The app then opens that board, here with no world of it yet.
+    Pad pad(same_pairing);
+    REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->joined(); }), text_of(log));
+    CHECK(pad.machine.sync->board() == new_board(log));
 }

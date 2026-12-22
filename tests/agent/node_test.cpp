@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -35,6 +37,40 @@ bool ended(pid_t pid) {
     std::string all((std::istreambuf_iterator<char>(stat)), {});
     size_t paren = all.rfind(')');
     return paren != std::string::npos && paren + 2 < all.size() && all[paren + 2] == 'Z';
+}
+
+// An environment variable with another value, or none, for the nodes started while this lives.
+struct Variable {
+    std::string name;
+    std::optional<std::string> was;
+    Variable(std::string n, const std::optional<std::string>& value) : name(std::move(n)) {
+        if (const char* now = std::getenv(name.c_str())) was = now;
+        put(value);
+    }
+    ~Variable() { put(was); }
+    Variable(const Variable&) = delete;
+    Variable& operator=(const Variable&) = delete;
+    void put(const std::optional<std::string>& value) const {
+        if (value) setenv(name.c_str(), value->c_str(), 1);
+        else unsetenv(name.c_str());
+    }
+};
+
+// The key of the main node that opens this board, as it prints it.
+std::string key_with(const std::string& board, std::vector<std::string> extra = {}) {
+    static int runs = 0;
+    const std::string log = board + "-" + std::to_string(++runs) + ".log";
+    Node node(board, log, kCompileMs, std::move(extra));
+    const std::string listening = said(log, "listening on ");
+    node.stop();
+    const size_t at = listening.find('#');
+    REQUIRE_MESSAGE(at != std::string::npos, listening);
+    return listening.substr(at + 1, listening.find(',', at) - at - 1);
+}
+
+bool only_its_owner_reads(const std::string& path) {
+    using std::filesystem::perms;
+    return (std::filesystem::status(path).permissions() & (perms::group_all | perms::others_all)) == perms::none;
 }
 
 } // namespace
@@ -112,6 +148,30 @@ TEST_CASE("node: without --all-interfaces no iPad can reach it, so it says how t
     const std::string said = text_of(log);
     CHECK_MESSAGE(said.find("davinci://join") == std::string::npos, said);
     CHECK_MESSAGE(said.find("--all-interfaces") != std::string::npos, said);
+}
+
+TEST_CASE("node: every board a user opens has the one key kept in their data directory, readable by them only; --key and --cert take its place") {
+    ScratchDir dir;
+    const std::string first = dir.path + "/first", second = dir.path + "/second", kept = dir.path + "/data/davinci/node";
+    std::string key;
+    {
+        const Variable data("XDG_DATA_HOME", dir.path + "/data");
+        key = key_with(first);
+        CHECK(key.size() == 64);
+        CHECK(key_with(second) == key);
+        CHECK(key_with(first) == key);
+    }
+    for (const char* file : {".key", ".crt"}) {
+        CAPTURE(file);
+        REQUIRE(std::filesystem::exists(kept + file));
+        CHECK(only_its_owner_reads(kept + file));
+        CHECK_FALSE(std::filesystem::exists(first + "/node" + file));
+    }
+    // Without XDG_DATA_HOME it is under the home directory, and another user has another key.
+    const Variable unset("XDG_DATA_HOME", std::nullopt), home("HOME", dir.path + "/home");
+    CHECK(key_with(first) != key);
+    CHECK(std::filesystem::exists(dir.path + "/home/.local/share/davinci/node.key"));
+    CHECK(key_with(first, {"--key", kept + ".key", "--cert", kept + ".crt"}) == key);
 }
 
 TEST_CASE("node: a board process never outlives its node, even one killed without a chance to stop it") {

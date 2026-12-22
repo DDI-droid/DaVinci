@@ -3,6 +3,7 @@ add_executable(dv_quic_tests
   support.cpp
   app_test.cpp
   basic_test.cpp
+  board_id_test.cpp
   fit_test.cpp
   interop_test.cpp
   network_test.cpp
