@@ -1880,28 +1880,6 @@ uint64_t unread_step(dv::sync::TreeSync& sync) {
     return std::strtoull(seen.c_str() + at + 10, nullptr, 10) - 1;
 }
 
-// Sends bytes from a machine's stack on the link as one sync record on the channel, past that machine's own sync.
-void send_raw(Forest& forest, Machine& from, LinkId link, ChannelId channel, std::vector<std::byte> bytes) {
-    auto shared = std::make_shared<const std::vector<std::byte>>(std::move(bytes));
-    const std::span<const std::byte> view(shared->data(), shared->size());
-    Record record;
-    record.traffic = TrafficKind::State;
-    record.delivery = DeliveryRule::Ordered;
-    record.channel = channel;
-    record.weight = 4;
-    record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(shared, view));
-    REQUIRE(wait_until(
-        [&] {
-            forest.step();
-            return from.stack->send(link, std::span<const Record>(&record, 1)).code == SendCode::Accepted;
-        },
-        kJoinMs));
-}
-
-void send_raw(Forest& forest, Machine& from, ChannelId channel, std::vector<std::byte> bytes) {
-    send_raw(forest, from, from.network->main_link(), channel, std::move(bytes));
-}
-
 std::vector<std::byte> frames_of(dv::sync::FrameWriter& f) { return std::move(f.w.buf()); }
 
 TEST_CASE("sync: a machine's malformed or out-of-place records are refused and reported; the main node keeps running and keeps serving the others") {

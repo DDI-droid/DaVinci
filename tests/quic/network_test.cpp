@@ -166,28 +166,32 @@ TEST_CASE("network: an end says why it is not up: one whose peer went away is do
         },
         kJoinMs));
 
-    // Y and Z stop without a word; X notices Y is gone when its idle time runs out.
+    // Y and Z stop; X hears it from Y, and its next dial finds nobody there.
     forest.machines = {&x};
     y.stop();
     z.stop();
+    std::string down;
+    const auto step = [&] {
+        forest.step();
+        const dv::ConnectionState* state = state_of(*x.world, xe, ye);
+        if (state && state->status == dv::ConnectionStatus::Down) down = state->reason;
+    };
     REQUIRE(machines::connect(*main.world, ze, xe));
     REQUIRE(wait_until(
         [&] {
-            forest.step();
+            step();
             return state_of(*x.world, xe, ze) != nullptr;
         },
         kJoinMs));
     CHECK(state_of(*x.world, xe, ze)->status == dv::ConnectionStatus::Connecting);
 
     // Linux hears the refusal; macOS reports no answer within the handshake time.
-    std::string down;
     std::string reason;
     CHECK(wait_until(
         [&] {
-            forest.step();
+            step();
             const dv::ConnectionState* state = state_of(*x.world, xe, ye);
             if (!state) return true;
-            if (state->status == dv::ConnectionStatus::Down) down = state->reason;
             reason = state->reason;
             return state->status == dv::ConnectionStatus::Failed;
         },

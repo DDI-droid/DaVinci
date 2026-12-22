@@ -18,9 +18,18 @@ using dv::save::Saver;
 
 constexpr uint64_t kBoard = 0xA11CE, kOther = 0xB0B;
 
+// The network's times as the app and the node have them, not the tests' shorter ones.
+void as_shipped(QuicConfig& config) {
+    const QuicConfig shipped;
+    config.idle_timeout_ms = shipped.idle_timeout_ms;
+    config.reconnect_min_ms = shipped.reconnect_min_ms;
+    config.reconnect_max_ms = shipped.reconnect_max_ms;
+}
+
 // The main node with this board open; the key is the same whichever board it is.
 Machine main_with(uint64_t board, const std::string& address = {}, std::unique_ptr<World> world = {}) {
     Start options;
+    options.tune = as_shipped;
     options.sync.board = board;
     if (!address.empty()) options.listen = address;
     options.world = std::move(world);
@@ -35,7 +44,7 @@ dv::save::Loaded saved_world(const std::string& dir) {
 Machine ipad(const std::string& dir, const Machine& main, uint64_t board = 0) {
     dv::save::Loaded saved = saved_world(dir);
     Start options;
-    options.tune = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+    options.tune = as_shipped;
     options.sync.board = board ? board : saved.board_id;
     options.sync.session_file = dir + "/session";
     options.world = std::move(saved.world);
@@ -60,6 +69,22 @@ std::string notes(World& w) {
     std::string out;
     for (const int32_t v : values) out += (out.empty() ? "" : " ") + std::to_string(v);
     return out;
+}
+
+int64_t ms_since(std::chrono::steady_clock::time_point began) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+}
+
+// How long the machine's world goes on showing its link to the peer as up.
+int64_t ms_still_up(World& w, Id machine, Id peer) {
+    const auto began = std::chrono::steady_clock::now();
+    REQUIRE(wait_until(
+        [&] {
+            w.step();
+            return !up(w, machine, peer);
+        },
+        60000));
+    return ms_since(began);
 }
 
 bool heard(const std::vector<std::string>& reports, const char* text) {
@@ -192,6 +217,68 @@ TEST_CASE("sync: a new iPad asks which board is open before it has a folder, the
     CHECK(pad.sync->other_board() == 0);
     CHECK(pad.sync->caught_up());
     CHECK(notes(*main.world) == "1");
+}
+
+TEST_CASE("sync: a main node that stops tells its iPad at once, which soon finds the board that opens in its place; an iPad that stops tells the main node") {
+    ScratchDir dir;
+    Machine main = main_with(kBoard);
+    const std::string address = address_of(*main.stack);
+    Machine pad = ipad(dir.path, main);
+    Id machine;
+    {
+        Forest forest{main, {&pad}};
+        machine = join(forest, pad);
+    }
+    const auto stopping = std::chrono::steady_clock::now();
+    main.stop();
+    const int64_t stopped = ms_since(stopping);
+    const int64_t pad_heard = ms_still_up(*pad.world, machine, kMainMachine);
+
+    main = main_with(kOther, address);
+    Forest forest{main, {&pad}};
+    const auto opened = std::chrono::steady_clock::now();
+    REQUIRE(forest.until([&] { return pad.sync->other_board() != 0; }));
+    const int64_t found = ms_since(opened);
+    CHECK(pad.sync->other_board() == kOther);
+
+    const Id element = forest.element(pad);
+    REQUIRE(up(*main.world, kMainMachine, element));
+    pad.stop();
+    const int64_t main_heard = ms_still_up(*main.world, kMainMachine, element);
+    MESSAGE("the main node took " << stopped << " ms to stop; the iPad's link was down " << pad_heard << " ms later, and it found the other board " << found
+                                  << " ms after that opened; the main node's link to the iPad was down " << main_heard << " ms after the iPad stopped");
+    CHECK(pad_heard < 1000 * kSlowdown);
+    CHECK(found < 5000 * kSlowdown);
+    CHECK(main_heard < 1000 * kSlowdown);
+}
+
+TEST_CASE("sync: before its welcome an iPad takes nothing from the main node: another board's component numbers and changes are left, and nothing is reported of them") {
+    using dv::sync::Msg;
+    ScratchDir dir;
+    Machine main = main_with(kOther);
+    Machine pad = ipad(dir.path, main, kBoard);
+    Forest forest{main, {&pad}};
+    REQUIRE(forest.until([&] { return pad.sync->other_board() == kOther; }));
+    std::vector<std::string> reports;
+    pad.world->on_error = [&](const std::string& m) { reports.push_back(m); };
+
+    World& w = *main.world;
+    dv::sync::FrameWriter f;
+    f.begin(Msg::TypeDef);
+    dv::sync::write_typedef(w.store(), w.type<Note>(), f.w);
+    f.end();
+    f.begin(Msg::Destroy);
+    f.w.id(kMainMachine);
+    f.end();
+    const LinkId link = main.network->link_of(machines::end_to(w, kMainMachine, forest.element(pad)));
+    send_raw(forest, main, link, dv::sync::kStepChannel, std::move(f.w.buf()));
+    REQUIRE(forest.until([&] {
+        const auto stats = main.stack->link_stats(link);
+        return stats && stats->held_records == 0;
+    }));
+    forest.run(20);
+    CHECK(pad.world->store().to_wire(pad.world->type<Note>()) == dv::kNoType);
+    CHECK_FALSE(heard(reports, "outside a step"));
 }
 
 } // namespace

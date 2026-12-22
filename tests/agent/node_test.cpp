@@ -174,6 +174,38 @@ TEST_CASE("node: every board a user opens has the one key kept in their data dir
     CHECK(key_with(first, {"--key", kept + ".key", "--cert", kept + ".crt"}) == key);
 }
 
+TEST_CASE("node: a start that cannot write its whole key pair leaves no key, so the next start makes one") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string board = dir.path + "/board", kept = dir.path + "/data/davinci/", log = dir.path + "/node.log";
+    // A folder stands where the certificate goes.
+    std::filesystem::create_directories(kept + "node.crt");
+    {
+        Node node(board, log);
+        CHECK(said(log, "cannot make the main node's key in ").find(dir.path) == 0);
+        node.stop();
+    }
+    CHECK_FALSE(std::filesystem::exists(kept + "node.key"));
+    std::filesystem::remove(kept + "node.crt");
+    CHECK(key_with(board).size() == 64);
+}
+
+TEST_CASE("node: a key that has lost its certificate is kept, as every iPad is paired with it, and the node names the files it could not read") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string board = dir.path + "/board", kept = dir.path + "/data/davinci/", log = dir.path + "/node.log";
+    key_with(board);
+    const std::string key = text_of(kept + "node.key");
+    REQUIRE_FALSE(key.empty());
+    std::filesystem::remove(kept + "node.crt");
+    Node node(board, log);
+    const std::string why = said(log, "cannot start the network: ");
+    CHECK_MESSAGE(why.find(kept + "node.crt") != std::string::npos, why);
+    CHECK_MESSAGE(why.find(kept + "node.key") != std::string::npos, why);
+    CHECK(text_of(kept + "node.key") == key);
+    node.stop();
+}
+
 TEST_CASE("node: a board process never outlives its node, even one killed without a chance to stop it") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
