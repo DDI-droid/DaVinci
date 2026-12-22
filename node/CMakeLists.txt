@@ -1,7 +1,19 @@
 # The node keeps machines in sync over QUIC, so it is built with the QUIC transport (DV_BUILD_QUIC).
 if(TARGET dv_quic)
+  # What an iPad pairs with: the link, its QR code (qrcodegen) and Bonjour (mdns.h), both as submodules.
+  set(DV_QR_DIR ${PROJECT_SOURCE_DIR}/third_party/qr-code-generator/cpp)
+  set(DV_MDNS_DIR ${PROJECT_SOURCE_DIR}/third_party/mdns)
+  if(NOT EXISTS ${DV_QR_DIR}/qrcodegen.cpp OR NOT EXISTS ${DV_MDNS_DIR}/mdns.h)
+    message(FATAL_ERROR "third_party/qr-code-generator or third_party/mdns is missing: run git submodule update --init --recursive")
+  endif()
+  add_library(dv_pairing STATIC pairing.cpp ${DV_QR_DIR}/qrcodegen.cpp)
+  set_source_files_properties(${DV_QR_DIR}/qrcodegen.cpp PROPERTIES COMPILE_OPTIONS -w)
+  target_include_directories(dv_pairing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(dv_pairing SYSTEM PRIVATE ${DV_QR_DIR} ${DV_MDNS_DIR})
+  target_link_libraries(dv_pairing PUBLIC dv_quic PRIVATE dv_warnings)
+
   add_executable(davinci-node main.cpp)
-  target_link_libraries(davinci-node PRIVATE dv_quic dv_core dv_warnings)
+  target_link_libraries(davinci-node PRIVATE dv_pairing dv_quic dv_core dv_warnings)
 endif()
 
 # Each part is built when what it needs is there; nothing here stops the parts after it.

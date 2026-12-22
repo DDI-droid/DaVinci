@@ -23,6 +23,7 @@
 #include "davinci/net/network.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/save.hpp"
+#include "pairing.hpp"
 
 #if DV_BOARD_PROCESS
 #include "agent/board_process_controller.hpp"
@@ -281,6 +282,16 @@ int main(int argc, char** argv) {
     const std::vector<std::string> addresses = stack.local_addresses();
     std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
                 double(rate()), (unsigned long long)tree_sync.run());
+    const std::string address = addresses.empty() ? std::string() : pairing::reachable(addresses.front());
+    const std::string link = pairing::link(address, stack.key());
+    std::printf("pair an iPad with this board: %s\n", link.c_str());
+    if (isatty(STDOUT_FILENO)) std::fputs(pairing::qr_code(link).c_str(), stdout);
+    // An iPad that knows the key finds the node here when its address has changed.
+    std::unique_ptr<pairing::Advertiser> advertiser;
+    if (args.all_interfaces) {
+        advertiser = std::make_unique<pairing::Advertiser>(address, stack.key());
+        if (!advertiser->error().empty()) std::fprintf(stderr, "iPads cannot find this board over Bonjour: %s\n", advertiser->error().c_str());
+    }
     std::fflush(stdout);
 
     auto next = std::chrono::steady_clock::now();
@@ -289,6 +300,7 @@ int main(int argc, char** argv) {
         if (board_process_controller) board_process_controller->poll();
         if (refusal) refusal->poll();
 #endif
+        if (advertiser) advertiser->poll();
         world->step();
         float hz = std::max(1.0f, rate());
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));
