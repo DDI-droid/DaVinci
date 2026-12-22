@@ -6,20 +6,28 @@ set_target_properties(dv_test_board_process PROPERTIES ENABLE_EXPORTS ON)
 
 add_executable(dv_board_process_tests
   main.cpp
+  ../quic/support.cpp
   agent_writes_test.cpp
+  app_test.cpp
   cli_test.cpp
   commands_test.cpp
   engine_test.cpp
   host_test.cpp
   node_test.cpp
   observers_test.cpp
+  pairing_test.cpp
   session_record_test.cpp
   shared_world_test.cpp
   systems_test.cpp
   turns_test.cpp
 )
-target_link_libraries(dv_board_process_tests PRIVATE dv_board_process dv_doctest dv_warnings)
+target_link_libraries(dv_board_process_tests PRIVATE dv_board_process dv_pairing dv_quic dv_doctest dv_warnings)
 target_include_directories(dv_board_process_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+target_include_directories(dv_board_process_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/mdns)
+# A node built with Slang gives its iPads the scene.
+if(TARGET dv_shader_compiler)
+  target_compile_definitions(dv_board_process_tests PRIVATE DV_NODE_SCENE=1)
+endif()
 target_compile_definitions(dv_board_process_tests PRIVATE DV_TEST_BOARD_PROCESS="$<TARGET_FILE:dv_test_board_process>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>"
                                                   DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"
                                                   DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${PROJECT_SOURCE_DIR}/tests"
