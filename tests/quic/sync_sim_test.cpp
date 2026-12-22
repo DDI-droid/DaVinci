@@ -254,6 +254,8 @@ private:
     std::unordered_map<uint64_t, Expect> expect_;
     // Per element and kind of change, the last machine step the main node decided through.
     std::unordered_map<uint64_t, std::array<uint64_t, 5>> decided_;
+    // Per element, the machine step whose outline this run of the main node took last.
+    std::unordered_map<uint64_t, uint64_t> outline_in_;
     // Elements gone from the main node for good: deleted there, by a machine delete it took, or made by a machine and never taken.
     std::unordered_set<uint64_t> removed_;
     // The first decision the rules do not allow, or the first deleted element back.
@@ -444,6 +446,7 @@ void Sim::restart_main() {
     loaded.world->payloads().backing = dv::save::payload_reader(dir_ + "/main");
     start_main(std::move(loaded.world), address);
     main_restarted_ = true;
+    outline_in_.clear();
     main_began_ = main_.world->step_number();
     note("the main node starts again from its save", true);
 }
@@ -697,13 +700,25 @@ void Sim::judge(const dv::sync::Judged& j) {
         break;
     }
 
+    // Which of its outlines went in: one record may carry several, the newest refused with its bytes gone.
+    const Own* outline = nullptr;
+    if (j.why == Why::Taken && thing == Thing::Shape && j.kind == Msg::Set) {
+        const Shape* s = w.get<Shape>(j.id);
+        for (const Own& o : own_[v])
+            if (s && o.step <= j.step && o.thing == Thing::Shape && o.shape == s->outline) outline = &o;
+        if (!outline) return wrong("the outline it holds is none the machine wrote by then");
+        uint64_t& in = outline_in_[v];
+        if (outline->step < in) wrong("its outline of step " + std::to_string(outline->step) + " went in over that of step " + std::to_string(in));
+        in = outline->step;
+    }
+
     // What the main node holds now, and how far each kind of the element's changes is decided.
     std::array<uint64_t, 5>& d = decided_[v];
     auto decide = [&](Thing t, uint64_t through) { d[size_t(t)] = std::max(d[size_t(t)], through); };
     if (j.kind == Msg::Create && made) {
         for (Thing t : {Thing::Made, Thing::Place, Thing::Note, Thing::Shape}) decide(t, made->step);
     } else {
-        decide(thing, j.step);
+        decide(thing, outline ? outline->step : j.step);
     }
     if (j.why == Why::Taken) {
         Expect& e = expect_[v];
@@ -726,9 +741,8 @@ void Sim::judge(const dv::sync::Judged& j) {
             const Own* n = last_own(v, j.step, {Thing::Made, Thing::Note});
             e.note = j.kind == Msg::Remove || !n ? kNone : n->note;
         } else if (thing == Thing::Shape) {
-            const Own* s = last_own(v, j.step, {Thing::Shape});
-            e.shaped = j.kind == Msg::Set && s;
-            if (s) e.shape = s->shape;
+            e.shaped = outline != nullptr;
+            if (outline) e.shape = outline->shape;
         }
     }
     if (j.kind == Msg::Create && j.why != Why::Taken && j.why != Why::Tie && !w.alive(j.id)) removed_.insert(v);

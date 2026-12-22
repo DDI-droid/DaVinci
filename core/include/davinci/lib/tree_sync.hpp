@@ -147,8 +147,14 @@ private:
         StepIn in;
         // On the main node, elements whose state answers a refused change, with whether their subtree goes too.
         std::unordered_map<uint64_t, bool> answers;
-        // On a machine, the mark of the state frames arriving outside a step.
+        // On a machine, the mark of the state frames arriving outside a step, and the join it waits for the answer to.
         Mark mark;
+        uint64_t join = 0;
+    };
+    // A payload asked for: the step it last was, and whether code here reads it, rather than only a value or a held change naming it.
+    struct Want {
+        uint64_t at = 0;
+        bool read = false;
     };
     // A held change: the step it came in, the first it may be from when that step stood for several, the main-node step it was made with, and on a machine how it applies.
     struct HeldFrame {
@@ -225,6 +231,8 @@ private:
     void on_want_buckets(Peer& p, Reader& r);
     void on_bucket_data(Peer& p, Reader& r);
     void on_payload(Peer& p, const std::vector<std::byte>& bytes);
+    bool lacks(Hash128 h, Delivery d);
+    bool needs(Hash128 h) const;
     void ask(Peer& p, Hash128 h, Hash128 base);
     void push(Peer& p, Hash128 h, Hash128 base);
 
@@ -331,7 +339,7 @@ private:
     std::unordered_map<uint64_t, Hidden> hidden_;
     std::unordered_map<Hash128, uint32_t, Hash128Hash> pins_;
     std::unordered_map<uint64_t, Waiting> waiting_;
-    std::unordered_map<Hash128, uint64_t, Hash128Hash> wanted_;
+    std::unordered_map<Hash128, Want, Hash128Hash> wanted_;
     std::vector<Hash128> wants_;
     uint64_t arrivals_seen_ = 0;
     // How much of this step's changes sync has read: the main node stamps them, a machine cuts them into its step.

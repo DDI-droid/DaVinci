@@ -14,8 +14,8 @@
 namespace dv::sync {
 
 enum class Msg : uint8_t {
-    Join = 1,    // machine: the main node's run its world holds, the last main-node step it applied, its own session
-    Welcome,     // main: its run and step, how far it did and saved the machine's steps, the machine's element, whether a snapshot follows, how far it read them, its run's first step
+    Join = 1,    // machine: the main node's run its world holds, the last main-node step it applied, its own session, this join's number
+    Welcome,     // main: the number of the join it answers, its run and step, how far it did and saved the machine's steps, the machine's element, whether a snapshot follows, how far it read them, its run's first step
     TypeDef,     // main: one registry entry
     Begin,       // a step's changes: the sender's step, how far it applied the other side's steps, and how far that is saved
     Create,      // a whole element: id, parent, components

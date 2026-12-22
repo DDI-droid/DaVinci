@@ -307,6 +307,19 @@ void TreeSync::want(Hash128 h) {
     if (h) wants_.push_back(h);
 }
 
+// Whether a value naming h goes in only with its bytes, and they are not here: on a machine the pushed fields, on the main node every one.
+bool TreeSync::lacks(Hash128 h, Delivery d) {
+    return (config_.main || d == Delivery::Pushed) && !w_.payloads().held(h, w_.step_number());
+}
+
+// Whether a value here or a change held for its bytes names h.
+bool TreeSync::needs(Hash128 h) const {
+    if (w_.payloads().refs(h)) return true;
+    for (const auto& [id, wt] : waiting_)
+        if (std::find(wt.missing.begin(), wt.missing.end(), h) != wt.missing.end()) return true;
+    return false;
+}
+
 void TreeSync::flush_storage() {
     if (!disk_) return;
     persist_dirty_ = true;
@@ -413,15 +426,20 @@ void TreeSync::step(World&) {
     release_waiting();
     const uint64_t now = w_.step_number();
     for (Hash128 h : wants_) {
-        if (w_.payloads().get(h) || wanted_.count(h)) continue;
-        wanted_[h] = now;
+        if (w_.payloads().get(h)) continue;
+        const auto [asked, fresh] = wanted_.try_emplace(h, Want{now});
+        asked->second.read = true;
+        if (!fresh) continue;
         for (Peer* p : joined_peers()) ask(*p, h, w_.payloads().previous(h));
     }
     wants_.clear();
-    std::erase_if(wanted_, [&](const auto& e) { return w_.payloads().get(e.first) != nullptr; });
-    for (auto& [h, at] : wanted_) {
-        if (now - at < config_.timing.pull_wait) continue;
-        at = now;
+    // Bytes no code here reads are asked for only while a value or a held change names them.
+    std::erase_if(wanted_, [&](const auto& e) {
+        return w_.payloads().get(e.first) || (now - e.second.at >= config_.timing.pull_wait && !e.second.read && !needs(e.first));
+    });
+    for (auto& [h, asked] : wanted_) {
+        if (now - asked.at < config_.timing.pull_wait) continue;
+        asked.at = now;
         for (Peer* p : joined_peers()) ask(*p, h, {});
     }
 }
@@ -496,11 +514,13 @@ void TreeSync::join_main() {
     p.has.clear();
     p.chains.clear();
     p.live.clear();
+    p.join = random64();
     FrameWriter f;
     f.begin(Msg::Join);
     f.w.u64(run_);
     f.w.u64(p.applied);
     f.w.u64(session_);
+    f.w.u64(p.join);
     f.end();
     queue(p, f);
     drain(p);
@@ -637,7 +657,7 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
 
 // The main node answers a joining machine with its types, then what it missed since the step it names, or its whole tree, then live.
 void TreeSync::on_join(Peer& p, Reader& r) {
-    const uint64_t run = r.u64(), since = r.u64(), session = r.u64();
+    const uint64_t run = r.u64(), since = r.u64(), session = r.u64(), join = r.u64();
     if (r.failed()) return;
     p.joined = p.in_step = false;
     p.in = {};
@@ -677,6 +697,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     const bool catching_up = run == run_ && since <= at && changes_.covers(since) && at - since <= config_.timing.catch_up_steps;
     FrameWriter f;
     f.begin(Msg::Welcome);
+    f.w.u64(join);
     f.w.u64(run_);
     f.w.u64(at);
     f.w.u64(p.applied);
@@ -706,7 +727,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     send_payloads(p);
     // The main node asks again, on every join, for the payloads its holds wait for.
     for (auto& [h, asked] : wanted_) {
-        asked = now;
+        asked.at = now;
         ask(p, h, {});
     }
 }
@@ -787,8 +808,9 @@ void TreeSync::write_state(Peer& p, FrameWriter& f) {
     f.end();
 }
 
-// A machine's steps are marked with the main node's run that numbers the steps they were made with: steps of an earlier run past the save it started from never happened, so none of the machine's changes counts as having seen them.
+// The answer to this machine's own join; one to a join of its earlier run, which the link still carried, is not taken. Its steps are marked with the main node's run that numbers the steps they were made with: steps of an earlier run past the save it started from never happened, so none of the machine's changes counts as having seen them.
 void TreeSync::on_welcome(Peer& p, Reader& r) {
+    if (r.u64() != p.join) return;
     const uint64_t run = r.u64();
     r.u64();
     const uint64_t done = r.u64(), saved = r.u64();
@@ -871,7 +893,7 @@ void TreeSync::on_joined(Peer& p, Reader& r) {
     p.sent_through = std::max(p.resend_after, p.read);
     const uint64_t now = w_.step_number();
     for (auto& [h, asked] : wanted_) {
-        asked = now;
+        asked.at = now;
         ask(p, h, {});
     }
     send_outbox(p);
@@ -1657,7 +1679,7 @@ void TreeSync::stamp_one(Id id, TypeId t, uint64_t now) {
     w_.set(id, m);
 }
 
-// A value in its latest layout.
+// A value in its latest layout. Bytes it names that are gone from here, as with a machine's earlier world, are asked for.
 void TreeSync::put_value(Id id, TypeId t, const std::vector<std::byte>& value) {
     std::vector<std::byte> buf;
     const void* data = value.data();
@@ -1668,6 +1690,9 @@ void TreeSync::put_value(Id id, TypeId t, const std::vector<std::byte>& value) {
     }
     if (to != t) s_.remove(id, t);
     s_.add(id, to, s_.meta[to].size ? data : nullptr);
+    for_each_payload(s_.type(to), data, [&](Hash128 h, Delivery d) {
+        if (lacks(h, d)) wanted_.try_emplace(h, Want{w_.step_number()});
+    });
 }
 
 // Live values: the latest per element, from its own channel; the exact ones follow in a step once it settles. A machine's live value made before it had the main node's change to it never shows there.
@@ -1715,7 +1740,7 @@ void TreeSync::forget_waits(std::span<const LoggedOp> ops) {
             if (Peer* p = peer_by_machine(m)) update_done(*p);
 }
 
-// Payloads a frame names that the sender pushes and this world lacks: on a machine the pushed fields, on the main node every one.
+// Payloads a frame names that it waits for.
 void TreeSync::missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, const std::vector<TypeId>* replaced) {
     auto check = [&](TypeId wire, Reader& vr) {
         const TypeId t = s_.from_wire(wire);
@@ -1726,9 +1751,7 @@ void TreeSync::missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, con
         std::vector<std::byte> value;
         if (!unpack_value(vr, s_.meta[t].size, value)) return;
         for_each_payload(s_.type(t), value.data(), [&](Hash128 h, Delivery d) {
-            if ((config_.main || d == Delivery::Pushed) && !w_.payloads().held(h, w_.step_number()) &&
-                std::find(missing.begin(), missing.end(), h) == missing.end())
-                missing.push_back(h);
+            if (lacks(h, d) && std::find(missing.begin(), missing.end(), h) == missing.end()) missing.push_back(h);
         });
     };
     if (kind == Msg::Set) {
@@ -1791,7 +1814,7 @@ void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, st
     }
     wt.frames.push_back({step, hold_from_ ? hold_from_ : step, applied, state, std::vector<std::byte>(whole.begin(), whole.end())});
     count_missing(wt);
-    for (Hash128 h : wt.missing) wanted_.emplace(h, w_.step_number());
+    for (Hash128 h : wt.missing) wanted_.try_emplace(h, Want{w_.step_number()});
 }
 
 // What a hold lacks: the pushed payloads each component's latest held value names; a value a later frame replaced never shows.
@@ -2491,7 +2514,8 @@ void TreeSync::send_payloads(Peer& p) {
         const PayloadOut out = p.payloads.front();
         Payloads& pl = w_.payloads();
         std::shared_ptr<const std::vector<std::byte>> data = pl.share(out.hash);
-        if (!data && pl.fetch(out.hash, w_.step_number())) data = pl.share(out.hash);
+        // Bytes this side lacks too are not asked for in turn: the other side asks again.
+        if (!data && pl.held(out.hash, w_.step_number())) data = pl.share(out.hash);
         if (!data || data->size() > config_.timing.max_payload) {
             p.has.erase(out.hash);
             p.payloads.pop_front();
