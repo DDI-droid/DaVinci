@@ -886,6 +886,7 @@ void TreeSync::on_typedef(Reader& r) {
     }
     s_.adopt_deliveries(got, d);
     s_.map_wire(got, wire);
+    persist_dirty_ = true;
     if (prev != kNoType && prev != got && s_.type(prev).next_version == got && !w_.convert_values(prev, got))
         w_.report("sync: values of %s could not be converted to the main node's new layout", d.name.c_str());
     types_changed_ = true;
@@ -2700,7 +2701,7 @@ void TreeSync::trim_outbox(uint64_t saved) {
     }
 }
 
-// The session file: who this machine is to the main node, the step numbers it reserved, the main node's run its steps' marks belong to, and the steps the main node has not saved.
+// The session file: who this machine is to the main node, the step numbers it reserved, the main node's run its steps' marks belong to, the steps the main node has not saved, and the main node's numbers of the components, which what this machine makes before it joins again is written with.
 void TreeSync::restore() {
     if (config_.session_file.empty()) return;
     std::vector<std::byte> bytes;
@@ -2722,7 +2723,15 @@ void TreeSync::restore() {
                 o.body.assign(p, p + len);
                 entries.push_back(std::move(o));
             }
+            std::vector<std::pair<std::string, TypeId>> numbers(r.failed() ? 0 : r.u32());
+            for (auto& [name, wire] : numbers) {
+                name = r.str();
+                wire = r.u32();
+                if (r.failed()) break;
+            }
             if (!r.failed()) {
+                for (const auto& [name, wire] : numbers)
+                    if (const TypeId t = s_.find_type(name); t != kNoType) s_.map_wire(t, wire);
                 session_ = session;
                 marks_run_ = marks_run;
                 outbox_ = std::move(entries);
@@ -2767,6 +2776,16 @@ void TreeSync::persist(uint64_t covers) {
         w.u64(o.applied);
         w.bytes(o.body.data(), o.body.size());
     }
+    const size_t count = w.mark_u32();
+    uint32_t numbered = 0;
+    for (TypeId t = 0; t < s_.type_count(); ++t) {
+        const TypeId wire = s_.to_wire(t);
+        if (wire == kNoType || s_.type(t).next_version != kNoType) continue;
+        w.str(s_.type(t).name.view());
+        w.u32(wire);
+        ++numbered;
+    }
+    w.patch_u32(count, numbered);
     disk_->post(std::move(w.buf()), covers, reserved_);
 }
 
