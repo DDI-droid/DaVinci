@@ -123,8 +123,8 @@ bool Library::drop_bounds(Id id) {
 }
 
 Vec4 background(World& w) {
-    Id root = dv::root(w);
-    const Background* b = root ? w.get<Background>(root) : nullptr;
+    const Id board = machines::own_board(w);
+    const Background* b = board ? w.get<Background>(board) : nullptr;
     return b ? b->color : Background{}.color;
 }
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <deque>
 
+#include "davinci/lib/machines.hpp"
 #include "davinci/lib/picking.hpp"
 
 namespace dv::ink_input {
@@ -166,7 +167,7 @@ void install(Router& router, Holds& holds, Settings settings) {
     auto estimates = std::make_shared<Estimates>();
     router.recognize("dv.ink", type_getter<Inkable>(),
                      [brush = settings.brush, estimates](Router&, Handle) { return std::make_unique<InkStroke>(brush, estimates); });
-    router.recognize("dv.ink.cut", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<CutEraser>(holds); });
+    router.recognize("dv.ink.cut", machines::own_board_type, [&holds](Router&, Handle) { return std::make_unique<CutEraser>(holds); });
     World& w = router.world();
     if (!w.has_observer("dv.ink.cut.apply")) w.on<Cut>("dv.ink.cut.apply", apply_cut);
     SettleFn settle = settings.settle ? settings.settle : SettleFn(settle_ink);

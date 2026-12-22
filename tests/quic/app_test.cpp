@@ -218,6 +218,9 @@ TEST_CASE("app: on an iPad one finger pans on empty space and on an element that
     hands.feed(hands.finger, 1, Phase::Up, {450, 300});
     CHECK(view().camera.x == doctest::Approx(-50));
     CHECK(strokes(app.pw()).empty());
+    // The board element carries the board's background, which the iPad draws under everything.
+    app.w().set(app.board(), dv::board::Background{{0.25f, 0.5f, 0.75f, 1}});
+    CHECK(app.forest.until([&] { return dv::board::background(app.pw()).x == 0.25f; }));
 
     // A stroke the main node made under the board element handles no finger, so its touch goes up to the board.
     dv::Placement at;

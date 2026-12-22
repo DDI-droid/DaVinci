@@ -192,6 +192,10 @@ Id board_of(World& w, Id machine) {
     return {};
 }
 
+Id own_board(World& w) { return w.follows_registry() ? board_of(w, Id(w.device(), 1)) : root(w); }
+
+TypeId own_board_type(World& w) { return w.follows_registry() ? w.type<Board>() : w.type<Root>(); }
+
 bool in_own_tree(World& w, Id element) {
     const Id root = machine_of(w, element);
     return root == Id(w.device(), 1) || !w.has<MachineKey>(root);
