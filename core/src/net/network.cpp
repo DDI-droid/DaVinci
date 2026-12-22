@@ -71,10 +71,8 @@ const char* error_words(LinkError error) {
 
 Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stack_(stack), config_(std::move(config)) {
     const size_t hash = config_.main_endpoint.find('#');
-    if (hash != std::string::npos) {
-        main_endpoint_ = config_.main_endpoint.substr(0, hash);
-        main_key_ = lowercase(config_.main_endpoint.substr(hash + 1));
-    }
+    if (hash != std::string::npos) main_key_ = lowercase(config_.main_endpoint.substr(hash + 1));
+    set_main_endpoint(config_.main_endpoint);
     uint8_t own_key[32] = {};
     if (!stack_.error().empty()) {
         error_ = "the network stack did not start: " + stack_.error();
@@ -106,7 +104,12 @@ Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stac
 
 Network::~Network() { w_.remove_system("dv.network"); }
 
-bool Network::set_main_endpoint(const std::string&) { return false; }
+bool Network::set_main_endpoint(const std::string& endpoint) {
+    const size_t hash = endpoint.find('#');
+    if (hash == std::string::npos || lowercase(endpoint.substr(hash + 1)) != main_key_) return false;
+    main_endpoint_ = endpoint.substr(0, hash);
+    return true;
+}
 
 LinkId Network::link_of(Id end) const {
     const auto found = ends_.find(end.v);
