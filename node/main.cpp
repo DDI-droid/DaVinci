@@ -178,8 +178,8 @@ bool share_scene(dv::World& w, std::string* why) {
     const std::optional<dv::Hash128> cull = scene_shader(w, compiler, dir, "scene_cull", why);
     const std::optional<dv::Hash128> draw = cull ? scene_shader(w, compiler, dir, "scene", why) : std::nullopt;
     if (!draw) return false;
-    dv::render::share_scene(w, {*cull, *draw});
-    return true;
+    *why = dv::render::share_scene(w, *cull, *draw);
+    return why->empty();
 }
 #endif
 

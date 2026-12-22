@@ -1,4 +1,6 @@
 // The library's kinds in the GPU scene, and the description that culls and draws it.
+#include <cstring>
+
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
@@ -171,25 +173,33 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
     return d;
 }
 
-void share_scene(World& w, const SceneShaders& scene) {
-    // Only the record is named by a component; its code is named inside it, so it is pinned here.
-    for (const Hash128 record : {scene.cull, scene.draw}) {
+std::string share_scene(World& w, Hash128 cull, Hash128 draw) {
+    SceneShaders scene{cull, draw, {}};
+    uint32_t named = 0;
+    // No element may name the scene yet, so its payloads are pinned here.
+    for (const Hash128 record : {cull, draw}) {
+        std::string error;
+        const std::optional<Shader> shader = get_shader(w, record, &error);
+        if (!shader) return "a scene shader cannot be read: " + error;
         w.payloads().pin(record, true);
-        const std::optional<Shader> shader = get_shader(w, record);
-        if (!shader) continue;
         if (shader->spirv) w.payloads().pin(shader->spirv, true);
-        for (const EntryPoint& entry : shader->entries)
-            if (entry.msl) w.payloads().pin(entry.msl, true);
+        for (const EntryPoint& entry : shader->entries) {
+            if (!entry.msl) continue;
+            if (named == kSceneEntries) return "the scene's shaders have more than " + std::to_string(kSceneEntries) + " entry points";
+            w.payloads().pin(entry.msl, true);
+            scene.msl[named++] = entry.msl;
+        }
     }
     const auto name_on = [scene](World& world, Id board) {
         const SceneShaders* now = world.get<SceneShaders>(board);
-        if (!now || now->cull != scene.cull || now->draw != scene.draw) world.set(board, scene);
+        if (!now || std::memcmp(now, &scene, sizeof(scene)) != 0) world.set(board, scene);
     };
     std::vector<Id> boards;
     w.query<const machines::Board>().each([&](Id id, const machines::Board&) { boards.push_back(id); });
     for (const Id board : boards) name_on(w, board);
     w.remove_observer("dv.scene");
     w.on_add<machines::Board>("dv.scene", name_on);
+    return {};
 }
 
 } // namespace dv::render
