@@ -1,6 +1,6 @@
 name: sim-probe
 
-# The three checks that failed on Apple since the network thread's priority rose, at three priority set-ups, with the machine as it is and with every core taken.
+# The whole quic suite as CI runs it on Apple, at three priority set-ups of the network and key threads.
 on:
   push:
     branches: [pi/N4-sim-probe]
@@ -12,7 +12,7 @@ jobs:
       matrix:
         n: [1, 2, 3]
     runs-on: macos-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,30 +39,26 @@ jobs:
           sudo ifconfig lo0 alias 127.0.0.2 up
           sudo ifconfig lo0 alias 127.0.0.3 up
       - name: Probe
+        env:
+          N: ${{ matrix.n }}
         run: |
           MAC=$PWD/build-mac/tests/quic/dv_quic_tests
           SIM=$PWD/build-sim/tests/quic/dv_quic_tests
-          CORES=$(sysctl -n hw.ncpu)
-          echo "cores $CORES"
-          keep() { grep -E "KEYWAIT|PROOF|REACH slow_hook|ERROR:" || echo "  no line"; }
-          go() { # set, filter
+          keep() { grep -E "KEYWAIT.*done=0|PROOF|REACH slow_hook|FIT small_values|ERROR:|values: |test cases:" || echo "  no line"; }
+          go() { # set: the whole suite on both, as the quic workflow runs it
             env=(); child=()
             if [ $1 != none ]; then env+=(DV_PROOF_NET=1); child+=(SIMCTL_CHILD_DV_PROOF_NET=1); fi
             if [ $1 = both ]; then env+=(DV_PROOF_KEY=1); child+=(SIMCTL_CHILD_DV_PROOF_KEY=1); fi
-            echo "PROBE mac $1 $LOAD load=$(sysctl -n vm.loadavg)"
-            env "${env[@]+"${env[@]}"}" "$MAC" -tc="$2" 2>&1 | keep
-            echo "PROBE sim $1 $LOAD load=$(sysctl -n vm.loadavg)"
-            env "${child[@]+"${child[@]}"}" xcrun simctl spawn "$SIM_UDID" "$SIM" -tc="$2" 2>&1 | keep
+            echo "PROBE sim $1 suite load=$(sysctl -n vm.loadavg)"
+            env "${child[@]+"${child[@]}"}" xcrun simctl spawn "$SIM_UDID" "$SIM" --duration=true 2>&1 | keep
+            echo "PROBE mac $1 suite load=$(sysctl -n vm.loadavg)"
+            env "${env[@]+"${env[@]}"}" "$MAC" --duration=true 2>&1 | keep
           }
-          end=$(( $(date +%s) + 1500 ))
-          while [ $(date +%s) -lt $end ]; do
-            for LOAD in asis taken; do
-              busy=""
-              if [ $LOAD = taken ]; then for c in $(seq 1 $(( CORES * 2 ))); do yes > /dev/null & busy="$busy $!"; done; fi
-              for set in none net both; do
-                go $set "quic reach: a host name is resolved*,quic reach: a key hook that is slow holds up neither*"
-                for k in 1 2 3; do go $set "quic fit: a finished record*"; done
-              done
-              if [ -n "$busy" ]; then kill $busy; wait $busy 2>/dev/null || true; fi
+          case $N in 1) ORDER="net none both";; 2) ORDER="none both net";; *) ORDER="both net none";; esac
+          end=$(( $(date +%s) + 3300 ))
+          while true; do
+            for set in $ORDER; do
+              [ $(date +%s) -lt $end ] || exit 0
+              go $set
             done
           done
