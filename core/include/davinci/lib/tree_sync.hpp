@@ -232,7 +232,6 @@ private:
     void on_bucket_data(Peer& p, Reader& r);
     void on_payload(Peer& p, const std::vector<std::byte>& bytes);
     bool lacks(Hash128 h, Delivery d);
-    bool needs(Hash128 h) const;
     void ask(Peer& p, Hash128 h, Hash128 base);
     void push(Peer& p, Hash128 h, Hash128 base);
 

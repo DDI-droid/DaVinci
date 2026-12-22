@@ -312,14 +312,6 @@ bool TreeSync::lacks(Hash128 h, Delivery d) {
     return (config_.main || d == Delivery::Pushed) && !w_.payloads().held(h, w_.step_number());
 }
 
-// Whether a value here or a change held for its bytes names h.
-bool TreeSync::needs(Hash128 h) const {
-    if (w_.payloads().refs(h)) return true;
-    for (const auto& [id, wt] : waiting_)
-        if (std::find(wt.missing.begin(), wt.missing.end(), h) != wt.missing.end()) return true;
-    return false;
-}
-
 void TreeSync::flush_storage() {
     if (!disk_) return;
     persist_dirty_ = true;
@@ -433,9 +425,18 @@ void TreeSync::step(World&) {
         for (Peer* p : joined_peers()) ask(*p, h, w_.payloads().previous(h));
     }
     wants_.clear();
-    // Bytes no code here reads are asked for only while a value or a held change names them.
+    // Bytes no code here reads are asked for only while a value or a held change names them; what the holds name is gathered once.
+    std::optional<std::unordered_set<Hash128, Hash128Hash>> held_for;
+    auto needed = [&](Hash128 h) {
+        if (w_.payloads().refs(h)) return true;
+        if (!held_for) {
+            held_for.emplace();
+            for (const auto& [id, wt] : waiting_) held_for->insert(wt.missing.begin(), wt.missing.end());
+        }
+        return held_for->count(h) != 0;
+    };
     std::erase_if(wanted_, [&](const auto& e) {
-        return w_.payloads().get(e.first) || (now - e.second.at >= config_.timing.pull_wait && !e.second.read && !needs(e.first));
+        return w_.payloads().get(e.first) || (now - e.second.at >= config_.timing.pull_wait && !e.second.read && !needed(e.first));
     });
     for (auto& [h, asked] : wanted_) {
         if (now - asked.at < config_.timing.pull_wait) continue;
