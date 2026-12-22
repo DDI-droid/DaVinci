@@ -1,0 +1,14 @@
+name: ended-proof
+
+# The node test's read of a process's state, old and new, with the process reaped between the open and the read.
+on:
+  push:
+    branches: [pi/N4-proof-disk]
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++20 -O1 ended_proof.cpp -o ended_proof && ./ended_proof

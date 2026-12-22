@@ -446,19 +446,10 @@ TEST_CASE("sync: an answer to a refused change is part of the main node's step, 
     x_start.sync.session_file = session;
     Two t({}, std::move(x_start));
     World& w = t.w();
-    const auto began = std::chrono::steady_clock::now();
-    const auto tell = [&](const char* when, const dv::sync::Judged& j) {
-        const char* what = j.type == w.type<dv::ConnectionState>() ? "ConnectionState" : j.type == w.type<dv::Addresses>() ? "Addresses" : "other";
-        std::printf("PROOF %s after_ms=%lld kind=%d type=%u (%s) why=%d\n", when, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count(),
-                    int(j.kind), unsigned(j.type), what, int(j.why));
-    };
-    t.main.sync->on_judged = [&](const dv::sync::Judged& j) { tell("before", j); };
-    if (std::getenv("DV_PROOF_EARLY")) t.main.sync->on_judged = nullptr;
     const Id box = make(w, t.xe, 1), inside = make(w, box, 2);
     REQUIRE(t.forest.until([&] { return note_of(t.xw(), inside) == 2; }));
-    std::printf("PROOF listening after_ms=%lld\n", (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
     std::vector<dv::sync::Judged> judged;
-    t.main.sync->on_judged = [&](const dv::sync::Judged& j) { judged.push_back(j); tell("heard", j); };
+    t.main.sync->on_judged = [&](const dv::sync::Judged& j) { judged.push_back(j); };
 
     // The main node changes what is in the box as the machine deletes the box, so it refuses the delete.
     w.set(inside, Note{20});
