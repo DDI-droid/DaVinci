@@ -22,7 +22,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
           cmake --build build --target dv_quic_tests -j 4
       - run: |
-          for ms in 0 5 20 60; do for i in $(seq 1 30); do
+          for ms in 0; do for i in $(seq 1 40); do
             echo "RUN delay_ms=$ms"
             DV_PROOF_DISK_MS=$ms ./build/tests/quic/dv_quic_tests -tc="sync: an answer to a refused change*" | grep -E "PROOF|ERROR|values:|test cases:" || true
           done; done
