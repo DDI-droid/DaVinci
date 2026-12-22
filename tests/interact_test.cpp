@@ -3,6 +3,7 @@
 #include <map>
 
 #include "davinci/lib/ink_interact.hpp"
+#include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
 #include "input_rig.hpp"
 
@@ -91,6 +92,23 @@ struct Board : Rig {
         else w->set(t, PartialEraser{});
         w->set(viewer, ActiveTool{t});
         return t;
+    }
+};
+
+// The rig as an iPad's world: no root, its first element the machine's own, and the board element pairing makes under it.
+struct OnIPad : Board {
+    Id board;
+    OnIPad() {
+        DV_CHECK(root == Id(kIPad, 1), "the rig's first element is not the machine's");
+        w->remove<Root>(root);
+        w->remove<Inkable>(root);
+        w->remove<Placement>(root);
+        board = w->create(root);
+        w->add<machines::Board>(board);
+        w->add<Inkable>(board);
+        w->set(board, Placement{});
+        settle();
+        w->follow_registry(true);
     }
 };
 
@@ -602,4 +620,43 @@ TEST_CASE("holds: on one device, a hold is granted and writes only its listed co
     CHECK(held_components(*w, list, place) == std::vector<TypeId>{w->type<Bounds>()});
     CHECK(held_components(*w, {}, place) == std::vector<TypeId>{place});
     CHECK(held_components(*w, {}, kNoType).empty());
+}
+
+TEST_CASE("machine board: on an iPad what nothing else takes goes to its board element: ink, pan, erasers, keys with no focus and an unpositioned Pencil tap") {
+    OnIPad b;
+    b.feed(pointer(1, Phase::Down, 10, 10, Source::Pencil));
+    b.feed(pointer(1, Phase::Move, 60, 10, Source::Pencil));
+    b.feed(pointer(1, Phase::Up, 60, 10, Source::Pencil));
+    REQUIRE(count_strokes(*b.w) == 1);
+    b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) { CHECK(b.w->parent(id) == b.board); });
+
+    // An element under the board that handles no finger: its touch goes up to the board and no further.
+    b.box(200, 200, 50, 50, b.board);
+    b.raw_input(b.root);
+    b.settle();
+    b.raw.clear();
+    b.feed(pointer(2, Phase::Down, 220, 220));
+    b.feed(pointer(2, Phase::Move, 270, 220));
+    b.feed(pointer(2, Phase::Up, 270, 220));
+    CHECK(b.w->get<ViewState>(b.viewer)->camera.x == doctest::Approx(-50));
+    CHECK(b.raw.empty());
+
+    const Id gone = b.box(400, 0, 10, 10, b.board);
+    b.w->set(gone, Erasable{});
+    b.tool(true);
+    b.settle();
+    b.drag(3, {380, 5}, {430, 5}, Source::Pencil);
+    CHECK_FALSE(b.w->alive(gone));
+
+    b.bind(Source::Keyboard, InputBindingTarget::Focus);
+    b.raw.clear();
+    b.feed(key(4, Phase::Down));
+    REQUIRE(b.raw.size() == 1);
+    CHECK(b.raw[0].first == b.board);
+    Input tap;
+    tap.kind = Kind::PencilTap;
+    tap.source = source_id(Source::Pencil);
+    b.feed(tap);
+    REQUIRE(b.raw.size() == 2);
+    CHECK(b.raw[1].first == b.board);
 }
