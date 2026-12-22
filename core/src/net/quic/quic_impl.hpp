@@ -393,6 +393,7 @@ struct QuicStack::Impl {
     // The loop, its sockets and the connections, in loop.cpp.
     void start();
     void shutdown();
+    void close_connections();
     void run();
     void step(std::int64_t max_wait_us);
     void note_busy();
