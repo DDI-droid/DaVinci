@@ -52,10 +52,13 @@ void quit(Machine& pad, std::unique_ptr<Saver>& saver) {
     saver.reset();
 }
 
-std::vector<int32_t> notes(World& w) {
-    std::vector<int32_t> out;
-    w.query<const Note>().each([&](Id, const Note& n) { out.push_back(n.value); });
-    std::sort(out.begin(), out.end());
+// Every note in the world, such as "1 2 3".
+std::string notes(World& w) {
+    std::vector<int32_t> values;
+    w.query<const Note>().each([&](Id, const Note& n) { values.push_back(n.value); });
+    std::sort(values.begin(), values.end());
+    std::string out;
+    for (const int32_t v : values) out += (out.empty() ? "" : " ") + std::to_string(v);
     return out;
 }
 
@@ -78,7 +81,7 @@ TEST_CASE("sync: an iPad whose world belongs to one board is turned away by the 
         machine = join(forest, pad);
         pad_saver = saver_of(pad, pad_dir.path);
         make(*pad.world, machine, 1);
-        REQUIRE(forest.until([&] { return notes(*main.world) == std::vector<int32_t>{1} && pad.sync->outbox() == 0; }));
+        REQUIRE(forest.until([&] { return notes(*main.world) == "1" && pad.sync->outbox() == 0; }));
         saver.flush();
     }
     // The main node is gone; the iPad works on.
@@ -111,8 +114,8 @@ TEST_CASE("sync: an iPad whose world belongs to one board is turned away by the 
             if (!theirs) theirs = make(*main.world, forest.element(pad), 9);
             make(*pad.world, machine, again ? 4 : 3);
             forest.run(50);
-            CHECK(notes(*main.world) == std::vector<int32_t>{9});
-            CHECK(notes(*pad.world) == (again ? std::vector<int32_t>{1, 2, 3, 4} : std::vector<int32_t>{1, 2, 3}));
+            CHECK(notes(*main.world) == "9");
+            CHECK(notes(*pad.world) == (again ? "1 2 3 4" : "1 2 3"));
             CHECK(pad.sync->outbox() > 0);
             pad.world->on_error = {};
         }
@@ -123,9 +126,9 @@ TEST_CASE("sync: an iPad whose world belongs to one board is turned away by the 
     REQUIRE(loaded.board_id == kBoard);
     Machine main = main_with(kBoard, address, std::move(loaded.world));
     Forest forest{main, {&pad}};
-    REQUIRE(forest.until([&] { return pad.sync->joined() && main.sync->joined(machine) && notes(*main.world) == std::vector<int32_t>{1, 2, 3, 4}; }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return pad.sync->joined() && main.sync->joined(machine) && notes(*main.world) == "1 2 3 4"; }, 4 * kJoinMs));
     CHECK(pad.sync->other_board() == 0);
-    CHECK(notes(*pad.world) == std::vector<int32_t>{1, 2, 3, 4});
+    CHECK(notes(*pad.world) == "1 2 3 4");
     quit(pad, pad_saver);
 }
 
@@ -155,7 +158,7 @@ TEST_CASE("sync: an iPad with no saved world joins and learns the board's id, an
     CHECK(pad.sync->other_board() == 0);
     // Taken as the world it is: only what it missed comes.
     CHECK(pad.sync->caught_up());
-    CHECK(notes(*pad.world) == std::vector<int32_t>{1});
+    CHECK(notes(*pad.world) == "1");
 }
 
 } // namespace

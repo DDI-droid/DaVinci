@@ -290,6 +290,7 @@ int main(int argc, char** argv) {
     };
     sync::SyncConfig sync_config;
     sync_config.main = true;
+    sync_config.board = board_id;
     sync_config.timing.steps_per_second = rate();
     save::Saver saver(*world, args.board, board_id);
     sync::TreeSync tree_sync(*world, network, sync_config);

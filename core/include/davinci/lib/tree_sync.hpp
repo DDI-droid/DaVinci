@@ -211,6 +211,7 @@ private:
     void refuse(const Peer& p, const std::string& what);
 
     void on_join(Peer& p, Reader& r);
+    void turn_away(Peer& p, uint64_t join, uint64_t board);
     void snapshot(Peer& p, FrameWriter& f);
     void catch_up(Peer& p, FrameWriter& f, uint64_t since);
     void send_types(Peer& p, FrameWriter& f);
