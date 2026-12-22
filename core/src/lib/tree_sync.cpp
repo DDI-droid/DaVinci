@@ -27,7 +27,7 @@ namespace dv::sync {
 
 namespace {
 
-constexpr uint32_t kSessionMagic = 0x4456533A;
+constexpr uint32_t kSessionMagic = 0x4456533B;
 constexpr size_t kReadChunk = size_t(64) << 10;
 constexpr uint8_t kStepWeight = 4, kLiveWeight = 2, kPayloadWeight = 1;
 // A payload record opens with its hash, the base it extends and how many of the base's bytes it keeps.
@@ -863,6 +863,7 @@ void TreeSync::on_typedef(Reader& r) {
         return;
     }
     s_.adopt_deliveries(got, d);
+    if (s_.to_wire(got) != wire) persist_dirty_ = true;
     s_.map_wire(got, wire);
     if (prev != kNoType && prev != got && s_.type(prev).next_version == got && !w_.convert_values(prev, got))
         w_.report("sync: values of %s could not be converted to the main node's new layout", d.name.c_str());
@@ -2191,7 +2192,13 @@ void TreeSync::note_own(std::span<const Change> changes, std::span<const LoggedO
         own_order_.emplace_back(at, id);
         return own_[id.v];
     };
-    auto value = [&](Id id, TypeId wire) {
+    auto value = [&](Id id, TypeId type) {
+        const TypeId wire = s_.to_wire(type);
+        if (wire == kNoType) {
+            if (unnumbered_.insert(type).second)
+                w_.report("sync: the main node gave type %s no number; its values are not sent", std::string(s_.type(type).name.view()).c_str());
+            return;
+        }
         Own& o = own(id);
         if (const auto k = kept_.find(id.v); k != kept_.end()) std::erase_if(k->second.values, [&](const auto& v) { return v.first == wire; });
         for (auto& [t, step] : o.values)
@@ -2214,11 +2221,11 @@ void TreeSync::note_own(std::span<const Change> changes, std::span<const LoggedO
                 }
             }
         } else if (in_tree(p, id) && o.op.type < s_.type_count() && synced(s_, o.op.type)) {
-            value(id, s_.to_wire(o.op.type));
+            value(id, o.op.type);
         }
     }
     for (const Change& c : changes)
-        if (!(c.author == from) && c.type < s_.type_count() && synced(s_, c.type) && in_tree(p, c.id)) value(c.id, s_.to_wire(c.type));
+        if (!(c.author == from) && c.type < s_.type_count() && synced(s_, c.type) && in_tree(p, c.id)) value(c.id, c.type);
 }
 
 void TreeSync::prune_own(uint64_t applied) {
@@ -2674,7 +2681,7 @@ void TreeSync::trim_outbox(uint64_t saved) {
     }
 }
 
-// The session file: who this machine is to the main node, the step numbers it reserved, the main node's run its steps' marks belong to, and the steps the main node has not saved.
+// The session file: who this machine is to the main node, the step numbers it reserved, the main node's run its steps' marks belong to, the main node's numbers for its types, and the steps, written in them, that the main node has not saved.
 void TreeSync::restore() {
     if (config_.session_file.empty()) return;
     std::vector<std::byte> bytes;
@@ -2684,6 +2691,13 @@ void TreeSync::restore() {
         Reader r(bytes);
         if (r.u32() == kSessionMagic) {
             const uint64_t session = r.u64(), reserved = r.u64(), marks_run = r.u64();
+            struct Number {
+                std::string name;
+                uint64_t layout;
+                TypeId wire;
+            };
+            std::vector<Number> numbers;
+            for (uint32_t i = r.u32(); i-- > 0 && !r.failed();) numbers.push_back({r.str(), r.u64(), r.u32()});
             const uint32_t n = r.u32();
             std::deque<OutStep> entries;
             for (uint32_t i = 0; i < n && !r.failed(); ++i) {
@@ -2700,6 +2714,9 @@ void TreeSync::restore() {
                 session_ = session;
                 marks_run_ = marks_run;
                 outbox_ = std::move(entries);
+                // What this machine changes before it joins is numbered as the main node numbered it last.
+                for (const Number& k : numbers)
+                    if (const TypeId t = s_.find_type(k.name, k.layout); t != kNoType) s_.map_wire(t, k.wire);
                 // Ids the saved steps name stay taken, though what they made may wait hidden, or have merged away with its delete.
                 for (const OutStep& o : outbox_)
                     each_batch_frame(o.body, [&](size_t, size_t, Msg kind, Reader& fr) {
@@ -2735,6 +2752,15 @@ void TreeSync::persist(uint64_t covers) {
     w.u64(session_);
     w.u64(reserved_);
     w.u64(marks_run_);
+    std::vector<TypeId> numbered;
+    for (TypeId t = 0; t < s_.type_count(); ++t)
+        if (s_.to_wire(t) != kNoType) numbered.push_back(t);
+    w.u32(uint32_t(numbered.size()));
+    for (TypeId t : numbered) {
+        w.str(s_.type(t).name.view());
+        w.u64(s_.type(t).layout_hash);
+        w.u32(s_.to_wire(t));
+    }
     w.u32(uint32_t(outbox_.size()));
     for (const OutStep& o : outbox_) {
         w.u64(o.step);

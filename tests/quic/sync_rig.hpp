@@ -1,9 +1,14 @@
 #pragma once
 // What the sync tests on real stacks share: their components, a main node that defines them, and the main node with one iPad joined.
 #include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "davinci/render/description.hpp"
+#include "davinci/save.hpp"
 #include "davinci/sync.hpp"
 #include "forest.hpp"
 
@@ -19,12 +24,17 @@ struct Shape {
 struct Script {
     dv::Hash128 code;
 };
+// A component only a machine's code has.
+struct Gadget {
+    int32_t size = 0;
+};
 } // namespace synctest
 
 DV_FIELDS(synctest::Note, value)
 DV_FIELDS(synctest::Shape, outline)
 DV_DELIVERY(synctest::Shape, ::dv::Delivery::Pushed, outline)
 DV_FIELDS(synctest::Script, code)
+DV_FIELDS(synctest::Gadget, size)
 DV_DELIVERY(synctest::Script, ::dv::Delivery::Pushed, code)
 
 namespace quic_test {
@@ -32,6 +42,7 @@ namespace quic_test {
 using dv::Id;
 using dv::kMainMachine;
 using dv::World;
+using synctest::Gadget;
 using synctest::Note;
 using synctest::Script;
 using synctest::Shape;
@@ -86,6 +97,34 @@ inline Machine main_with_types(Start start = {}) {
     register_types(*m.world);
     return m;
 }
+
+// A machine as its app runs it: its world saved in its folder beside its session file, and read again from both each time it opens.
+struct App {
+    std::string name, folder, endpoint;
+    Machine m;
+    std::unique_ptr<dv::save::Saver> saver;
+
+    App() = default;
+    App(std::string app_name, std::string app_folder) : name(std::move(app_name)), folder(std::move(app_folder)) {}
+    ~App() { close(); }
+    std::string world_dir() const { return folder + "/world"; }
+    void open(Start options = {}) {
+        std::filesystem::create_directories(folder);
+        dv::save::Loaded loaded = dv::save::load(world_dir(), [] { return test_world(900); });
+        REQUIRE_MESSAGE(loaded.error.empty(), loaded.error);
+        REQUIRE_MESSAGE(loaded.warning.empty(), loaded.warning);
+        options.world = loaded.world ? std::move(loaded.world) : test_world(900);
+        options.world->payloads().backing = dv::save::payload_reader(world_dir());
+        options.sync.session_file = folder + "/session";
+        m = joining(name, dv::MachineKind::IPad, endpoint, std::move(options));
+        saver = std::make_unique<dv::save::Saver>(*m.world, world_dir(), 5);
+    }
+    // The link closes before the saver, as in the iPad's app.
+    void close() {
+        const std::unique_ptr<World> world = m.leave();
+        saver.reset();
+    }
+};
 
 // The main node and one iPad, joined.
 struct Two {

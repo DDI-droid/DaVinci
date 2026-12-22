@@ -102,12 +102,18 @@ inline Machine main_node(const std::string& name, Start options = {}) {
     return start(name, config, std::move(options));
 }
 
-inline Machine joining(const std::string& name, dv::MachineKind kind, const Machine& main, Start options = {}) {
+// A machine that knows the main node by its endpoint, whether or not it runs.
+inline Machine joining(const std::string& name, dv::MachineKind kind, const std::string& endpoint, Start options = {}) {
     NetworkConfig config;
     config.kind = kind;
     config.commit = name + "-commit";
-    config.main_endpoint = (options.main_address.empty() ? address_of(*main.stack) : options.main_address) + "#" + main.stack->key();
+    config.main_endpoint = endpoint;
     return start(name, config, std::move(options));
+}
+
+inline Machine joining(const std::string& name, dv::MachineKind kind, const Machine& main, Start options = {}) {
+    const std::string endpoint = (options.main_address.empty() ? address_of(*main.stack) : options.main_address) + "#" + main.stack->key();
+    return joining(name, kind, endpoint, std::move(options));
 }
 
 // The main node's world and each machine's, stepped in turn.
