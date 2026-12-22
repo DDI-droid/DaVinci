@@ -151,7 +151,7 @@ fn call_in_slices(store: &mut Store<Host>, function: &Function, slice: u64, rows
     loop {
         call = match call {
             TypedResumableCall::Finished(value) => return Ok(value),
-            TypedResumableCall::HostTrap(trap) => return Err(trap.into_host_error()),
+            TypedResumableCall::HostTrap(trap) => return Err(Error::new(trap.host_error().to_string())),
             TypedResumableCall::OutOfFuel(paused) => {
                 in_time()?;
                 store.set_fuel(slice.max(paused.required_fuel()))?;
