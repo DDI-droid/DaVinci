@@ -28,6 +28,12 @@
 [submodule "third_party/libpcpnatpmp"]
 	path = third_party/libpcpnatpmp
 	url = https://github.com/libpcpnatpmp/libpcpnatpmp.git
+[submodule "third_party/mdns"]
+	path = third_party/mdns
+	url = https://github.com/mjansson/mdns.git
+[submodule "third_party/qr-code-generator"]
+	path = third_party/qr-code-generator
+	url = https://github.com/nayuki/QR-Code-generator.git
 [submodule "third_party/BLAKE3"]
 	path = third_party/BLAKE3
 	url = https://github.com/BLAKE3-team/BLAKE3.git
