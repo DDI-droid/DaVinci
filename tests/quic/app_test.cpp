@@ -74,15 +74,15 @@ std::string text_of(const std::vector<std::byte>* bytes) {
 }
 
 // The iPad's board element names the scene, and its records and their Metal source come when the iPad asks.
-void check_scene(Forest& forest, World& pad, Id machine, const dv::render::SceneShaders& scene) {
+void check_scene(Forest& forest, World& pad, Id machine, dv::Hash128 cull, dv::Hash128 draw) {
     const auto named = [&] {
         const Id board = board_of(pad, machine);
         return board ? pad.get<dv::render::SceneShaders>(board) : nullptr;
     };
     REQUIRE(forest.until([&] { return named() != nullptr; }));
-    CHECK(named()->cull == scene.cull);
-    CHECK(named()->draw == scene.draw);
-    for (const dv::Hash128 record : {scene.cull, scene.draw}) {
+    CHECK(named()->cull == cull);
+    CHECK(named()->draw == draw);
+    for (const dv::Hash128 record : {cull, draw}) {
         std::optional<dv::render::Shader> shader;
         REQUIRE(forest.until([&] {
             shader = dv::render::get_shader(pad, record);
@@ -241,21 +241,22 @@ TEST_CASE("app: the scene shaders the main node shares are named on every iPad's
     Machine late = joining("n7-late", dv::MachineKind::IPad, main, with_core_limits());
     Forest first{main, {&early}};
     const Id early_element = join(first, early);
-    const dv::render::SceneShaders scene{stored_shader(w, "scene_cull"), stored_shader(w, "scene_draw")};
-    dv::render::share_scene(w, scene);
-    // A record's own payloads are named by no component, and stay all the same.
+    const dv::Hash128 cull = stored_shader(w, "scene_cull"), draw = stored_shader(w, "scene_draw");
+    REQUIRE(dv::render::share_scene(w, cull, draw) == "");
+    // The SPIR-V is named by no component, and stays all the same.
     w.payloads().sweep(w.step_number(), 0);
 
     Forest all{main, {&early, &late}};
     const Id late_element = join(all, late);
-    check_scene(all, *early.world, early_element, scene);
-    check_scene(all, *late.world, late_element, scene);
+    check_scene(all, *early.world, early_element, cull, draw);
+    check_scene(all, *late.world, late_element, cull, draw);
+    CHECK(w.payloads().get(dv::render::get_shader(w, draw)->spirv) != nullptr);
     // A scene compiled again takes the old one's place.
-    const dv::render::SceneShaders newer{scene.cull, stored_shader(w, "scene_draw_again")};
-    dv::render::share_scene(w, newer);
+    const dv::Hash128 newer = stored_shader(w, "scene_draw_again");
+    REQUIRE(dv::render::share_scene(w, cull, newer) == "");
     CHECK(all.until([&] {
         const dv::render::SceneShaders* s = early.world->get<dv::render::SceneShaders>(board_of(*early.world, early_element));
-        return s && s->draw == newer.draw;
+        return s && s->draw == newer;
     }));
 }
 
@@ -266,8 +267,8 @@ TEST_CASE("app: an iPad keeps the scene's shaders and their Metal code with its 
         World& w = *main.world;
         dv::board::Library library(w);
         library.open();
-        const dv::render::SceneShaders scene{stored_shader(w, "scene_cull"), stored_shader(w, "scene_draw")};
-        dv::render::share_scene(w, scene);
+        const dv::Hash128 cull = stored_shader(w, "scene_cull"), draw = stored_shader(w, "scene_draw");
+        REQUIRE(dv::render::share_scene(w, cull, draw) == "");
         Machine pad = joining("n7-pad", dv::MachineKind::IPad, main, with_core_limits());
         World& pw = *pad.world;
         dv::board::Library pad_library(pw);
@@ -275,7 +276,7 @@ TEST_CASE("app: an iPad keeps the scene's shaders and their Metal code with its 
         dv::save::Saver saver(pw, dir.path, 7);
         Forest forest{main, {&pad}};
         const Id machine = join(forest, pad);
-        check_scene(forest, pw, machine, scene);
+        check_scene(forest, pw, machine, cull, draw);
         // Memory comes back while the iPad runs, so only what a component names stays.
         pw.payloads().sweep(pw.step_number(), 0);
         forest.run(5);
@@ -293,6 +294,15 @@ TEST_CASE("app: an iPad keeps the scene's shaders and their Metal code with its 
         REQUIRE(shader.has_value());
         for (const dv::render::EntryPoint& entry : shader->entries) CHECK(text_of(w.payloads().fetch(entry.msl, w.step_number())) == "metal source of " + entry.name);
     }
+}
+
+TEST_CASE("app: a scene with more entry points than its component names is refused") {
+    const auto w = test_world(dv::kNodeDevice);
+    dv::register_framework(*w);
+    dv::render::Shader many = *dv::render::get_shader(*w, stored_shader(*w, "scene_draw"));
+    many.entries.resize(dv::render::kSceneEntries, many.entries.front());
+    for (size_t i = 0; i < many.entries.size(); ++i) many.entries[i].name += std::to_string(i);
+    CHECK(dv::render::share_scene(*w, stored_shader(*w, "scene_cull"), dv::render::put(*w, many)).find("entry points") != std::string::npos);
 }
 
 TEST_CASE("app: a Pencil stroke on empty space goes under the iPad's board element and reaches the main node as it is drawn and finished") {

@@ -1,8 +1,10 @@
 // The iPad app's first use with the programs the user runs: davinci-node, its board process and davinci-clang, and a machine of kind iPad over QUIC.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -157,6 +159,7 @@ void check_scene(Pad& pad) {
     for (const dv::render::Shader* shader : {&*cull, &*draw})
         for (const dv::render::EntryPoint& entry : shader->entries) {
             CAPTURE(entry.name);
+            CHECK(std::find(std::begin(scene.msl), std::end(scene.msl), entry.msl) != std::end(scene.msl));
             CHECK(pad.until([&] { return w.payloads().fetch(entry.msl, w.step_number()) != nullptr; }));
         }
 }
