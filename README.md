@@ -37,7 +37,9 @@ tar xzf davinci-node-linux-x64.tar.gz
 ./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces
 ```
 
-The node prints a link and its QR code: scan it with the iPad's camera to pair. It takes UDP port 7700, and 5353 for Bonjour.
+The node prints a link and its QR code: scan it with the iPad's camera to pair, once for all your boards. It takes UDP port 7700, and 5353 for Bonjour.
+Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
+`--key` and `--cert` name another pair.
 In another terminal, send agent code to the board:
 
 ```
