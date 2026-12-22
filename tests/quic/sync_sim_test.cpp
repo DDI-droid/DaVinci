@@ -118,11 +118,9 @@ public:
     size_t bytes_gone() const { return bytes_gone_; }
 
 private:
-    struct Member {
+    struct Member : App {
         size_t index = 0;
-        std::string name, session;
         std::unique_ptr<UdpRelay> relay;
-        Machine m;
         Id element;
         int64_t open_at = 0;
         bool lost_world = false;
@@ -215,7 +213,7 @@ private:
     }
 
     void start_main(std::unique_ptr<World> world, const std::string& listen);
-    void start_member(Member& x, std::unique_ptr<World> world);
+    void start_member(Member& x);
     std::string join_all();
     void edit(World& w, size_t tree);
     void fault(Member& x);
@@ -281,13 +279,10 @@ void Sim::start_main(std::unique_ptr<World> world, const std::string& listen) {
     saver_ = std::make_unique<dv::save::Saver>(*main_.world, dir_ + "/main", kSimBoard);
 }
 
-void Sim::start_member(Member& x, std::unique_ptr<World> world) {
+void Sim::start_member(Member& x) {
     Start s;
-    s.world = std::move(world);
-    s.sync.session_file = x.session;
-    s.main_address = x.relay->address();
     s.tune = kShortIdle;
-    x.m = joining(x.name, dv::MachineKind::IPad, main_, std::move(s));
+    x.open(std::move(s));
     hear(*x.m.world, x.name);
 }
 
@@ -404,10 +399,10 @@ void Sim::edit(World& w, size_t tree) {
     }
 }
 
-// A fault on one machine: its link drops for a while or for longer than the idle time, its connection breaks, or its app starts again.
+// A fault on one machine: its link drops for a while or for longer than the idle time, its connection breaks, or its app starts again from its save, with its link up or down.
 void Sim::fault(Member& x) {
-    if (x.open_at) return;
     const uint64_t r = pick(10000);
+    if (x.open_at && r < 70) return;
     if (r < 40) {
         x.open_at = now_ms() + int64_t(20 + pick(400));
         x.relay->block(true);
@@ -420,18 +415,15 @@ void Sim::fault(Member& x) {
         const Id end = machines::end_to(*main_.world, kMainMachine, x.element);
         if (end && QuicStackTesting::break_connection(*main_.stack, main_.network->link_of(end))) note(x.name + "'s connection breaks", true);
     } else if (r < 85) {
-        std::erase(forest_->machines, &x.m);
-        start_member(x, x.m.leave());
-        forest_->machines.push_back(&x.m);
-        note(x.name + " starts again on its world", true);
+        x.close();
+        start_member(x);
+        note(x.name + " starts again from its save" + (x.open_at ? ", its link down" : ""), true);
     } else if (r < 92) {
         x.lost_world = true;
-        x.m.sync->flush_storage();
-        std::erase(forest_->machines, &x.m);
-        x.m.stop();
-        start_member(x, nullptr);
-        forest_->machines.push_back(&x.m);
-        note(x.name + " starts again without its world", true);
+        x.close();
+        std::filesystem::remove_all(x.world_dir());
+        start_member(x);
+        note(x.name + " starts again without its world" + (x.open_at ? ", its link down" : ""), true);
     }
 }
 
@@ -498,9 +490,10 @@ std::string Sim::run() {
         auto x = std::make_unique<Member>();
         x->index = i;
         x->name = "sim-m" + std::to_string(i);
-        x->session = dir_ + "/" + x->name + ".session";
+        x->folder = dir_ + "/" + x->name;
         x->relay = std::make_unique<UdpRelay>(address_of(*main_.stack));
-        start_member(*x, nullptr);
+        x->endpoint = x->relay->address() + "#" + main_.stack->key();
+        start_member(*x);
         members_.push_back(std::move(x));
     }
     forest_ = std::make_unique<Forest>(Forest{main_, {}});

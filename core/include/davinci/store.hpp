@@ -360,6 +360,8 @@ struct Store {
 
     TypeId register_type(const TypeDesc& d);
     TypeId find_type(std::string_view name) const;
+    // The type of that name with exactly that layout, whichever version it is.
+    TypeId find_type(std::string_view name, uint64_t layout) const;
     const TypeInfo& type(TypeId t) const { return types[t]; }
     size_t type_count() const { return types.n; }
     // Sets how payloads of a type's field are delivered; the registry revision rises so peers and the saver hear of it.
