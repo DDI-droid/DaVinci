@@ -1260,6 +1260,9 @@ void TreeSync::read_step(Peer& p, StepIn& s) {
     each_whole(std::span<const std::byte>(s.frames), [&](std::span<const std::byte> whole) {
         const Msg kind = frame_kind(whole.data());
         Reader r = body_of(whole);
+        // Every id of the machine's it reads, made here or not, is numbered past, so the machine back without its world never makes it again.
+        if (is_change(kind))
+            if (const Id id = Reader(r).id(); id.counter() && id.device() == p.machine.device()) s_.set_next_counter(id.device(), id.counter() + 1);
         if (kind != Msg::Destroy && !deletes.empty()) take_deletes(p, s.step, deletes);
         if (kind == Msg::Applied) {
             const uint64_t a = r.u64();
@@ -1471,6 +1474,7 @@ void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, ui
             continue;
         }
         if (!s_.alive(id)) {
+            if (id.device() == p.machine.device() && !changes_.was_deleted(id)) changes_.deleted(id, w_.step_number());
             judged(p, step, applied, Msg::Destroy, id, Judged::Why::Taken);
             continue;
         }
@@ -2611,10 +2615,10 @@ void TreeSync::restore() {
                 session_ = session;
                 marks_run_ = marks_run;
                 outbox_ = std::move(entries);
-                // Ids the saved steps make stay taken, though what they make may wait hidden rather than be in the world.
+                // Ids the saved steps name stay taken, though what they made may wait hidden, or have merged away with its delete.
                 for (const OutStep& o : outbox_)
                     each_batch_frame(o.body, [&](size_t, size_t, Msg kind, Reader& fr) {
-                        if (kind != Msg::Create) return;
+                        if (!is_change(kind)) return;
                         const Id id = fr.id();
                         if (!fr.failed() && id.counter()) s_.set_next_counter(id.device(), id.counter() + 1);
                     });
