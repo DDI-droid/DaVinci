@@ -22,6 +22,7 @@ target_link_libraries(dv_board_process_tests PRIVATE dv_board_process dv_doctest
 target_include_directories(dv_board_process_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_compile_definitions(dv_board_process_tests PRIVATE DV_TEST_BOARD_PROCESS="$<TARGET_FILE:dv_test_board_process>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>"
                                                   DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>" DV_NODE="$<TARGET_FILE:davinci-node>"
+                                                  DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${PROJECT_SOURCE_DIR}/tests"
                                                   DV_BOARD_PROCESS_BIN="$<TARGET_FILE:davinci-board-process>")
 add_dependencies(dv_board_process_tests dv_test_board_process dv_clang davinci-clang davinci-node davinci-board-process)
 add_test(NAME dv_board_process_tests COMMAND dv_board_process_tests)
