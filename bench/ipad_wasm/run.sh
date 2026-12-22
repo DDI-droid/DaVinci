@@ -10,6 +10,7 @@ for _ in $(seq "$rounds"); do
   bench bench_native "native" free
   bench bench_wasmi "Wasmi, limit on" limited
   bench bench_wasmi "Wasmi, limit off" free
+  bench bench_wasmi "Wasmi, limit by the clock" clock
   bench bench_wasmi_capi "Wasmi's C API, limit off" free
   bench bench_wasm3 "wasm3, no limit" free
 done

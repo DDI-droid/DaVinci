@@ -12,10 +12,10 @@
 #include "host.h"
 
 static std::string g_folder, g_label;
-static bool g_limited;
+static bool g_limited, g_by_clock;
 
 static constexpr float kStep = 1.f / 60.f;
-static constexpr double kPlenty = 1e15;
+static constexpr double kPlenty = 1e15, kSlice = 1e6, kTenthOfASecond = 100;
 
 struct Program {
     const char* label;
@@ -58,11 +58,16 @@ static std::vector<uint8_t> read_module(const std::string& name) {
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
+static void set_limit(Module* module) {
+    if (g_by_clock) module_pause_every(module, kSlice);
+    else if (g_limited) module_limit(module, kPlenty);
+}
+
 class Loaded {
 public:
     explicit Loaded(const std::string& name) : name_(name), bytes_(read_module(name)) {
         module_ = module_load(name.c_str(), bytes_.data(), uint32_t(bytes_.size()));
-        if (module_ && g_limited) module_limit(module_, kPlenty);
+        if (module_) set_limit(module_);
     }
     ~Loaded() {
         if (module_) module_unload(module_);
@@ -110,7 +115,7 @@ static void measure_speed(const Program& program) {
         times.push_back((now_us() - start) / program.steps_per_sample);
     }
     report(program.label, median(times), "us");
-    if (g_limited) report(std::string("fuel for one step: ") + program.label, module.spent(), "fuel");
+    if (g_limited && !g_by_clock) report(std::string("fuel for one step: ") + program.label, module.spent(), "fuel");
     check(program.label, checksum(program, module));
 }
 
@@ -121,7 +126,7 @@ static void measure_loading(const char* label, const char* name) {
         double result, start = now_us();
         Module* module = module_load(name, bytes.data(), uint32_t(bytes.size()));
         if (!module) fail(std::string(name) + " doesn't load");
-        if (g_limited) module_limit(module, kPlenty);
+        set_limit(module);
         if (!module_call(module, module_function(module, "step"), 1, kStep, &result)) fail(module_error(module));
         times.push_back(now_us() - start);
         module_unload(module);
@@ -142,16 +147,24 @@ static void measure_calls() {
     report("one call into the app", median(times), "ns");
 }
 
-static double ms_until_stopped(Loaded& module, const char* loop, double units) {
+static double ms_until_stopped(Loaded& module, const char* loop) {
     const Function* function = module.function(loop);
-    module.limit(units);
     double start = now_us();
     if (module.runs(function, 0, kStep)) fail("an endless loop ended by itself");
     return (now_us() - start) / 1000;
 }
 
-static void measure_limit() {
-    constexpr double kTenthOfASecond = 100;
+static double ms_until_stopped(Loaded& module, const char* loop, double units) {
+    module.limit(units);
+    return ms_until_stopped(module, loop);
+}
+
+static void report_stop(Loaded& module, const char* loop, double ms) {
+    report(std::string("endless loop stops after, ") + loop, ms, "ms");
+    printf("NOTE|%s|stopped the %s loop: %s\n", g_label.c_str(), loop, module.error());
+}
+
+static void measure_fuel_limit() {
     Loaded loops("loops");
     bulk_setup(10000, 1000);
     double units = 1e6;
@@ -159,17 +172,23 @@ static void measure_limit() {
     double tenth = units * kTenthOfASecond / ms_until_stopped(loops, "work", units);
     report("fuel in 0.1 s of ordinary work", tenth, "fuel");
     for (const char* loop : {"work", "empty", "calls"})
-        report(std::string("endless loop stops after, ") + loop, ms_until_stopped(loops, loop, tenth), "ms");
-    printf("NOTE|%s|the engine says: %s\n", g_label.c_str(), loops.error());
+        report_stop(loops, loop, ms_until_stopped(loops, loop, tenth));
 
-    // A loop of bulk operations spends little fuel and much time, so it runs on a thousandth of the fuel here.
-    report("endless loop of bulk operations, fuel alone", 1000 * ms_until_stopped(loops, "bulk", tenth / 1000), "ms");
-    dv_stop_after(kTenthOfASecond * 1000);
-    report("endless loop of bulk operations, the app's calls look at the clock", ms_until_stopped(loops, "bulk", tenth), "ms");
-    printf("NOTE|%s|the engine says: %s\n", g_label.c_str(), loops.error());
+    // A loop of bulk operations spends little fuel and much time, so here it gets a thousandth of the fuel.
+    report_stop(loops, "bulk", 1000 * ms_until_stopped(loops, "bulk", tenth / 1000));
+}
+
+static void measure_clock_limit() {
+    Loaded loops("loops");
+    bulk_setup(10000, 1000);
+    for (const char* loop : {"work", "empty", "calls", "bulk"}) {
+        dv_stop_after(kTenthOfASecond * 1000);
+        report_stop(loops, loop, ms_until_stopped(loops, loop));
+    }
     dv_stop_after(0);
+}
 
-    // Another module still computes what it did before the stops.
+static void check_another_module() {
     Loaded after("fall");
     fall_setup(1000, 0);
     const Function* step = after.function("step");
@@ -186,22 +205,28 @@ static void run_one_step() {
 }
 
 static void measure_everything() {
+    if (g_by_clock) dv_stop_after(3600e6);
     for (const Program& program : kPrograms) measure_speed(program);
     if (!Loaded("small")) return;
     measure_loading("1.5 KB", "small");
     measure_loading("20 KB", "large");
     measure_calls();
-    if (g_limited) measure_limit();
+    if (!g_limited) return;
+    dv_stop_after(0);
+    if (g_by_clock) measure_clock_limit();
+    else measure_fuel_limit();
+    check_another_module();
 }
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        fprintf(stderr, "usage: bench <folder of modules> <label> free|limited [one-step]\n");
+        fprintf(stderr, "usage: bench <folder of modules> <label> free|limited|clock [one-step]\n");
         return 2;
     }
     g_folder = argv[1];
     g_label = argv[2];
-    g_limited = !strcmp(argv[3], "limited");
+    g_by_clock = !strcmp(argv[3], "clock");
+    g_limited = g_by_clock || !strcmp(argv[3], "limited");
     uint64_t before = executable_bytes();
     engine_start(g_limited);
     if (argc > 4) run_one_step();

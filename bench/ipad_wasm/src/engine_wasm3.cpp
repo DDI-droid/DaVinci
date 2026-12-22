@@ -92,6 +92,7 @@ const Function* module_function(Module* loaded, const char* name) {
 }
 
 void module_limit(Module*, double) {}
+void module_pause_every(Module*, double) {}
 double module_spent(Module*) { return 0; }
 
 bool module_call(Module* loaded, const Function* handle, int32_t rows, float x, double* result) {

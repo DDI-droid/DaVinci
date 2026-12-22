@@ -13,6 +13,8 @@ void module_unload(Module*);
 const Function* module_function(Module*, const char* name);
 // What each call from now on may spend, in the engine's own unit. Only for a limited engine.
 void module_limit(Module*, double units);
+// From now on a call pauses each time it has spent this much, looks at the clock, and goes on unless it is late.
+void module_pause_every(Module*, double units);
 double module_spent(Module*);
 // False when the code was stopped.
 bool module_call(Module*, const Function*, int32_t rows, float x, double* result);

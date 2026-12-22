@@ -176,6 +176,7 @@ const Function* module_function(Module* loaded, const char* name) {
 
 // wasmi_context_set_fuel wants a wasmi_store_t, and no call in this API loads a module into one.
 void module_limit(Module*, double) {}
+void module_pause_every(Module*, double) {}
 double module_spent(Module*) { return 0; }
 
 bool module_call(Module* loaded, const Function* function, int32_t rows, float x, double* result) {

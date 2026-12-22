@@ -37,6 +37,7 @@ const Function* module_function(Module* module, const char* name) {
     return found == programs.end() ? nullptr : reinterpret_cast<const Function*>(found->second);
 }
 void module_limit(Module*, double) {}
+void module_pause_every(Module*, double) {}
 double module_spent(Module*) { return 0; }
 bool module_call(Module*, const Function* function, int32_t rows, float x, double* result) {
     *result = reinterpret_cast<Program>(const_cast<Function*>(function))(rows, x);

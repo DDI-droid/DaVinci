@@ -125,7 +125,7 @@ jobs:
           ')
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-          ./run.sh "$PWD/simulator" "$PWD/modules" 3 xcrun simctl spawn "$udid" | tee simulator.txt
+          ./run.sh "$PWD/simulator" "$PWD/modules" 7 xcrun simctl spawn "$udid" | tee simulator.txt
       - name: Tables
         if: '!cancelled()'
         run: |

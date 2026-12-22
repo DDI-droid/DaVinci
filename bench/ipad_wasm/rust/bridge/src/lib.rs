@@ -2,7 +2,7 @@
 use std::ffi::{CStr, CString, c_char};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use wasmi::{Caller, CompilationMode, Config, Engine, Error, Instance, Linker, Memory, Store, TypedFunc};
+use wasmi::{Caller, CompilationMode, Config, Engine, Error, Instance, Linker, Memory, Store, TypedFunc, TypedResumableCall};
 
 /// What the app's calls need to reach: the module's own memory.
 type Host = Option<Memory>;
@@ -63,6 +63,7 @@ pub struct Module {
     instance: Instance,
     functions: Vec<Box<Function>>,
     limit: Option<u64>,
+    pause_every: Option<u64>,
     error: CString,
 }
 
@@ -99,7 +100,7 @@ fn load(runtime: &Runtime, wasm: &[u8]) -> Result<Module, Error> {
     let instance = runtime.linker.instantiate_and_start(&mut store, &module)?;
     let memory = instance.get_memory(&store, "memory");
     *store.data_mut() = memory;
-    Ok(Module { store, instance, functions: Vec::new(), limit, error: CString::default() })
+    Ok(Module { store, instance, functions: Vec::new(), limit, pause_every: None, error: CString::default() })
 }
 
 #[unsafe(no_mangle)]
@@ -145,13 +146,40 @@ pub unsafe extern "C" fn module_spent(module: *mut Module) -> f64 {
     }
 }
 
+fn call_in_slices(store: &mut Store<Host>, function: &Function, slice: u64, rows: i32, x: f32) -> Result<f64, Error> {
+    let mut call = function.call_resumable(&mut *store, (rows, x))?;
+    loop {
+        call = match call {
+            TypedResumableCall::Finished(value) => return Ok(value),
+            TypedResumableCall::HostTrap(trap) => return Err(trap.into_host_error()),
+            TypedResumableCall::OutOfFuel(paused) => {
+                in_time()?;
+                store.set_fuel(slice.max(paused.required_fuel()))?;
+                paused.resume(&mut *store)?
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn module_pause_every(module: *mut Module, units: f64) {
+    let module = unsafe { &mut *module };
+    module.pause_every = Some(units as u64);
+    module.limit = module.pause_every;
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn module_call(module: *mut Module, function: *const Function, rows: i32, x: f32, result: *mut f64) -> bool {
     let module = unsafe { &mut *module };
     if let Some(fuel) = module.limit {
         module.store.set_fuel(fuel).expect("a limited engine");
     }
-    match unsafe { &*function }.call(&mut module.store, (rows, x)) {
+    let function = unsafe { &*function };
+    let outcome = match module.pause_every {
+        Some(slice) => call_in_slices(&mut module.store, function, slice, rows, x),
+        None => function.call(&mut module.store, (rows, x)),
+    };
+    match outcome {
         Ok(value) => {
             unsafe { *result = value };
             true
