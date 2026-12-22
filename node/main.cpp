@@ -148,10 +148,11 @@ bool make_identity(const std::string& key_path, const std::string& cert_path) {
     return written;
 }
 
-// Prints the link an iPad pairs with, and its QR code on a terminal.
+// Prints the link an iPad pairs with, and its QR code on a terminal; without an address there is no link.
 void show_link(const std::string& link) {
-    std::printf("pair an iPad with this board: %s\n", link.c_str());
-    if (isatty(STDOUT_FILENO)) std::fputs(dv::pairing::qr_code(link).c_str(), stdout);
+    if (link.empty()) std::printf("this machine has no network address, so no iPad can reach the board yet\n");
+    else std::printf("pair an iPad with this board: %s\n", link.c_str());
+    if (!link.empty() && isatty(STDOUT_FILENO)) std::fputs(dv::pairing::qr_code(link).c_str(), stdout);
     std::fflush(stdout);
 }
 
@@ -296,9 +297,11 @@ int main(int argc, char** argv) {
     const std::vector<std::string> addresses = stack.local_addresses();
     std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
                 double(rate()), (unsigned long long)tree_sync.run());
+    std::unique_ptr<pairing::Invitation> invitation;
+    if (args.all_interfaces && !addresses.empty())
+        invitation = std::make_unique<pairing::Invitation>(*world, stack.key(), [&addresses] { return pairing::reachable(addresses.front()); }, show_link);
+    else std::printf("only this machine reaches the board; to pair an iPad, start davinci-node with --all-interfaces\n");
     std::fflush(stdout);
-    pairing::Invitation invitation(
-        *world, stack.key(), [&addresses] { return addresses.empty() ? std::string() : pairing::reachable(addresses.front()); }, show_link);
 
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
@@ -306,7 +309,7 @@ int main(int argc, char** argv) {
         if (board_process_controller) board_process_controller->poll();
         if (refusal) refusal->poll();
 #endif
-        invitation.poll();
+        if (invitation) invitation->poll();
         world->step();
         float hz = std::max(1.0f, rate());
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));

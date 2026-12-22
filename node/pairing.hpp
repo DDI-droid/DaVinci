@@ -8,7 +8,7 @@
 // How an iPad finds this main node: a link with its address and key, as text and as a QR code, and the same over Bonjour.
 namespace dv::pairing {
 
-// Where an iPad on this network reaches a node listening at `listening` ("ip:port"); for every interface, the address this machine's own traffic leaves from.
+// Where an iPad on this network reaches a node listening at `listening` ("ip:port"); for every interface, the address this machine's own traffic leaves from, or empty while it has none.
 std::string reachable(const std::string& listening);
 
 std::string link(const std::string& address, const std::string& key);
@@ -34,17 +34,18 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// The main node's link for iPads and its Bonjour answers, at the address `where` gives; `show` gets the link.
+// The main node's link for iPads and its Bonjour answers, at the address `where` gives as this machine's addresses change; `show` gets each new link, empty while there is no address.
 class Invitation {
 public:
     Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show);
-    // Answers the Bonjour questions that have come.
+    // Follows the main node's Addresses, and answers the Bonjour questions that have come.
     void poll();
 
 private:
     void move_to(const std::string& address);
 
     World& w_;
+    Addresses own_;
     std::string key_, address_;
     std::function<std::string()> where_;
     std::function<void(const std::string& link)> show_;
