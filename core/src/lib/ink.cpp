@@ -301,12 +301,11 @@ void settle(World& w, Id id, Stroke s) {
 }
 
 // The whole outline from every sample, the sealed blocks kept as its prefix when they still fit.
-void finish(World& w, Id id, Shaping& sh) {
+void finish(World& w, Id id, Stroke s, Shaping& sh) {
     if (sh.points.empty()) {
         w.destroy(id);
         return;
     }
-    Stroke s = *w.get<Stroke>(id);
     std::vector<Vec2> poly = freehand::outline(sh.points, options(s.brush, true));
     size_t at = sh.bytes.empty() ? kNotFound : sealed_right_at(poly, sh);
     if (at == kNotFound) {
@@ -382,7 +381,7 @@ void step_stroke(World& w, Id id, Cache& cache) {
     size_t before = sh->points.size();
     if (!read_points(w, id, before, sh->points) || !seal_samples(w, id, ending)) return;
     if (ending) {
-        finish(w, id, *sh);
+        finish(w, id, *w.get<Stroke>(id), *sh);
         cache.shaping.erase(id.v);
         return;
     }
@@ -409,7 +408,7 @@ void recover_stroke(World& w, Id id, Cache& cache) {
         std::unique_ptr<Shaping> sh = resume(w, s, step);
         for (const Sample& p : saved) sh->points.push_back(point(p));
         sh->live.frame(sh->points);
-        return finish(w, id, *sh);
+        return finish(w, id, s, *sh);
     }
     if (!is_node(w)) {
         if (cache.noted.count(id.v)) return;
@@ -478,8 +477,8 @@ Id new_stroke(World& w, const Placement& at, Id parent) {
     return id;
 }
 
-// The stroke becomes these samples, kept to the stream's steps, and its whole outline; with none it is destroyed.
-void shape_from(World& w, Id id, const Brush& brush, packed::State st, std::span<const Sample> samples) {
+// The stroke becomes these samples, kept to the stream's steps, and its whole outline; with none it is destroyed, and this is false.
+bool shape_from(World& w, Id id, const Brush& brush, packed::State st, std::span<const Sample> samples) {
     Shaping sh(brush, st.step);
     std::vector<Sample> kept;
     for (const Sample& p : samples) {
@@ -496,8 +495,8 @@ void shape_from(World& w, Id id, const Brush& brush, packed::State st, std::span
     s.brush = brush;
     s.samples = kept.empty() ? Hash128{} : store(w, bytes);
     s.nsamples = uint32_t(kept.size());
-    w.set(id, s);
-    finish(w, id, sh);
+    finish(w, id, s, sh);
+    return !kept.empty();
 }
 
 // Steps of the searches for where a pen segment is nearest the cut and where it crosses the cut's edge.
@@ -579,8 +578,7 @@ std::vector<std::vector<Sample>> outside(std::span<const Sample> pts, const Caps
 
 Id create(World& w, std::span<const Sample> samples, const Brush& brush, const Pen& pen, const Placement& at, Id parent) {
     Id id = new_stroke(w, at, parent);
-    shape_from(w, id, brush, pen_stream(pen), samples);
-    return w.alive(id) ? id : Id{};
+    return shape_from(w, id, brush, pen_stream(pen), samples) ? id : Id{};
 }
 
 bool cut(World& w, Id stroke, Vec2 from, Vec2 to, float radius) {
