@@ -1,0 +1,14 @@
+[workspace]
+members = ["capi", "bridge"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# What docs/usage.md in Wasmi's repository asks for.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"

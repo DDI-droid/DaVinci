@@ -1,0 +1,146 @@
+name: ipad-wasm
+
+# Measurement only: Wasmi, the interpreter for agent code on the iPad, beside wasm3. A commit message with [apple] also runs it on a Mac.
+on:
+  push:
+    branches: [bench/ipad-wasm]
+
+defaults:
+  run:
+    shell: bash
+    working-directory: bench/ipad_wasm
+
+jobs:
+  modules:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clang 18 for WebAssembly
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang-18 lld-18 libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32 wasi-libc
+      - name: Compile the programs
+        run: ./modules.sh out/modules
+      - name: Time the compile step
+        run: ./compile_step.sh out/snippets | tee out/compile.txt && python3 table.py out/compile.txt | tee -a "$GITHUB_STEP_SUMMARY" && lscpu | grep "Model name" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modules
+          path: bench/ipad_wasm/out/modules
+          if-no-files-found: error
+
+  linux:
+    needs: modules
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      CC: clang-18
+      CXX: clang++-18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: modules
+          path: bench/ipad_wasm/modules
+      - name: Toolchain
+        run: |
+          command -v clang++-18 || sudo apt-get install -y -qq clang-18
+          command -v cargo || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+      - name: Lock the crates, when they aren't yet
+        run: cd rust && { [ -f Cargo.lock ] || cargo generate-lockfile; } && cargo --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: bench/ipad_wasm/rust/Cargo.lock
+      - name: Build
+        run: cmake -S . -B build && time cmake --build build --target wasmi_bridge_build && cmake --build build -j4
+      - name: Measure
+        run: ./run.sh build modules 9 | tee run.txt
+      - name: Size
+        run: ./size.sh build | tee size.txt
+      - name: Table
+        if: always()
+        run: |
+          { lscpu | grep "Model name"; python3 table.py run.txt; python3 table.py size.txt; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-linux
+          path: bench/ipad_wasm/*.txt
+
+  apple:
+    if: contains(github.event.head_commit.message, '[apple]')
+    needs: modules
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      FETCHCONTENT_BASE_DIR: ${{ github.workspace }}/deps
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: modules
+          path: bench/ipad_wasm/modules
+      - name: Machine and toolchain
+        run: sysctl -n machdep.cpu.brand_string hw.ncpu; sw_vers -productVersion; xcodebuild -version; cd rust && cargo --version
+      - name: Build for the Mac
+        run: cmake -S . -B mac -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 && cmake --build mac -j3
+      - name: Build for the iPad
+        if: '!cancelled()'
+        run: |
+          cmake -S . -B ipad -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
+          time cmake --build ipad --target wasmi_bridge_build
+          cmake --build ipad -j3
+      - name: Build for the simulator
+        if: '!cancelled()'
+        run: |
+          cmake -S . -B simulator -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
+          cmake --build simulator -j3
+      - name: Build for the iPad with Xcode, as our CI builds the core
+        if: '!cancelled()'
+        run: |
+          cmake -S . -B xcode -G Xcode -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
+          cmake --build xcode --config Release --target size_wasmi -- CODE_SIGNING_ALLOWED=NO | tail -n 25
+      - name: Measure on the Mac
+        if: '!cancelled()'
+        run: ./run.sh mac modules 9 | tee run.txt
+      - name: Size in an iPad app
+        if: '!cancelled()'
+        run: |
+          ./size.sh ipad | tee size.txt
+          for engine in none wasmi; do size -m ipad/stripped_$engine | grep -E "Segment|total"; done
+          vtool -show-build ipad/size_wasmi
+      - name: Calls Wasmi makes that a JIT would need
+        if: '!cancelled()'
+        run: nm -u ipad/size_wasmi | grep -iE "mprotect|mmap|jit|vm_protect|sys_icache" || echo "none"
+      - name: Run in the simulator
+        if: '!cancelled()'
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          ipads = [(runtime, d) for runtime, ds in runtimes.items() if "iOS" in runtime for d in ds if d["name"].startswith("iPad")]
+          runtime, device = max(ipads, key=lambda pair: pair[0])
+          print(runtime, device["name"], file=sys.stderr)
+          print(device["udid"])
+          ')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          ./run.sh "$PWD/simulator" "$PWD/modules" 3 xcrun simctl spawn "$udid" | tee simulator.txt
+      - name: Tables
+        if: '!cancelled()'
+        run: |
+          failed=0
+          {
+            sysctl -n machdep.cpu.brand_string
+            for part in run size simulator; do echo; echo "### $part"; python3 table.py $part.txt || failed=1; done
+            echo "failed=$failed"
+          } | tee table.md
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+          grep -q "failed=0" table.md
+      - uses: actions/upload-artifact@v4
+        if: '!cancelled()'
+        with:
+          name: results-apple
+          path: |
+            bench/ipad_wasm/*.txt
+            bench/ipad_wasm/table.md

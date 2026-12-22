@@ -1,0 +1,11 @@
+[package]
+name = "wasmi_capi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+wasmi_c_api = { package = "wasmi_c_api_impl", version = "=2.0.6", default-features = false, features = ["std", "auto-dispatch"] }
