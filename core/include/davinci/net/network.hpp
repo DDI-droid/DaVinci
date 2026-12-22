@@ -43,6 +43,8 @@ public:
     LinkId main_link() const override { return main_link_; }
     LinkEpoch epoch(LinkId link) const override;
     void handle(TrafficKind traffic, Handler handler) override;
+    // The main node is reached at another address from now on, "host:port#key"; false, and nothing changes, unless the key is the one it had.
+    bool set_main_endpoint(const std::string& endpoint);
     // Empty unless the network cannot run, such as a main node whose machine element is taken.
     const std::string& error() const { return error_; }
     // The key hook for a machine's stack: the main node takes every key, which its pairing system accepts; another machine takes only the keys it reaches.

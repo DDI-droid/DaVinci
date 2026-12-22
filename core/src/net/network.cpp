@@ -106,6 +106,8 @@ Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stac
 
 Network::~Network() { w_.remove_system("dv.network"); }
 
+bool Network::set_main_endpoint(const std::string&) { return false; }
+
 LinkId Network::link_of(Id end) const {
     const auto found = ends_.find(end.v);
     return found == ends_.end() ? 0 : found->second.link;
