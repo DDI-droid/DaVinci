@@ -227,6 +227,7 @@ void QuicStack::Impl::pause() {
         link.failure_reported = true; // A dial cut short is no failure.
         if (link.cnx != nullptr) on_connection_end(link, link.cnx);
         if (link.connection_ended) end_connection(link, now);
+        link.answered = false;
     }
     stalled = {};
     path_sockets.clear();

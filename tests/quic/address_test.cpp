@@ -126,5 +126,34 @@ TEST_CASE("quic reach: a dialer whose peer turns it away waits longer after each
     }
 }
 
+TEST_CASE("quic reach: a dialer that was turned away, then paused, goes to where it hears its peer once it is back, though the address before is silent") {
+    QuicConfig newer = make_config(make_identity("reach-listener"), {"127.0.0.1:0"});
+    newer.network_version = kNetworkVersion + 1;
+    const QuicStack before(std::move(newer));
+    UdpRelay old(address_of(before));
+    QuicStack dialer(make_config(make_identity("reach-dialer")));
+    Side side(dialer, QuicStack::reach_link(before.key(), true));
+    REQUIRE(dialer.reach(before.key(), std::vector<std::string>{old.address()}, true) == IntentResult::Accepted);
+    REQUIRE(wait_until(
+        [&] {
+            side.pump();
+            return side.last_error == LinkError::VersionMismatch;
+        },
+        int(5000 * kSlowdown)));
+    dialer.pause();
+    old.block(true);
+
+    const QuicStack now(make_config(make_identity("reach-listener"), {"127.0.0.1:0"}));
+    REQUIRE(dialer.reach(now.key(), std::vector<std::string>{old.address(), address_of(now)}, true) == IntentResult::Accepted);
+    dialer.unpause();
+    // Less than the handshake time that a dial to the silent address takes.
+    CHECK(wait_until(
+        [&] {
+            side.pump();
+            return side.ups == 1;
+        },
+        2000));
+}
+
 } // namespace
 } // namespace quic_test
