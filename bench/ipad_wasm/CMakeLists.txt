@@ -27,7 +27,7 @@ endif()
 
 set(DV_CARGO_LOCKED --locked CACHE STRING "Empty only to write a new Cargo.lock")
 # Xcode points SDKROOT at the iPad, which breaks the build scripts cargo runs on the Mac itself.
-set(cargo_env --unset=SDKROOT CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/rust)
+set(cargo_env --unset=SDKROOT --unset=MAKEFLAGS CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/rust)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   list(APPEND cargo_env IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET})
 endif()
@@ -61,6 +61,7 @@ target_compile_options(wasm3 PRIVATE -O3 -fomit-frame-pointer -fno-stack-check -
 target_compile_definitions(wasm3 PRIVATE d_m3MaxNativeStack=524288)
 
 add_library(app OBJECT src/bulk_host.cpp src/world_host.cpp)
+target_include_directories(app PRIVATE programs)
 target_compile_options(app PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
 function(add_app name)

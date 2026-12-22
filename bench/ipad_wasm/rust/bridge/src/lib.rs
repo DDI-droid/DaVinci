@@ -19,6 +19,7 @@ macro_rules! bulk_calls {
         unsafe extern "C" {
             $(fn $name($($arg: $ty),*) $(-> $ret)?;)*
         }
+        #[allow(unused_parens)]
         fn offer_bulk_calls(linker: &mut Linker<Host>) {
             $(linker
                 .func_wrap("env", stringify!($name), |$($arg: $ty),*| -> Result<($($ret)?), Error> {
