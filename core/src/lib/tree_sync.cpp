@@ -2599,6 +2599,13 @@ void TreeSync::restore() {
                 session_ = session;
                 marks_run_ = marks_run;
                 outbox_ = std::move(entries);
+                // Ids the saved steps make stay taken, though what they make may wait hidden rather than be in the world.
+                for (const OutStep& o : outbox_)
+                    each_batch_frame(o.body, [&](size_t, size_t, Msg kind, Reader& fr) {
+                        if (kind != Msg::Create) return;
+                        const Id id = fr.id();
+                        if (!fr.failed() && id.counter()) s_.set_next_counter(id.device(), id.counter() + 1);
+                    });
                 // Restored steps count as sent until the main node says how far it read them.
                 if (!outbox_.empty()) main_->sent_through = outbox_.back().step;
                 // Numbering goes on past every number the file reserved, so none sent before is used again.
