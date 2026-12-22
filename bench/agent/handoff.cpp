@@ -306,7 +306,10 @@ void print_paced(const Asked& a, const Waiting& w, const std::vector<Costs>& rep
 
 // Every way of waiting takes its turn within each repeat, so a runner's slow spell falls on all of them.
 void measure_paced(const std::string& engine) {
-    const std::vector<Waiting> waits = {{"spin 20", WaitSettings{20000}}, {"spin 200", WaitSettings{200000}}, {"spin 1000", WaitSettings{1000000}}};
+    const std::vector<Waiting> waits = {{"turn 20, no early wake", WaitSettings{.turn_spin_ns = 20000, .awake_ns = 0}},
+                                        {"turn 200, no early wake", WaitSettings{.turn_spin_ns = 200000, .awake_ns = 0}},
+                                        {"turn 1000, no early wake", WaitSettings{.turn_spin_ns = 1000000, .awake_ns = 0}},
+                                        {"turn 200, early wake", WaitSettings{.turn_spin_ns = 200000}}};
     const std::vector<Asked> asked = {{0, 0, 0},  {1, 0, 0},  {1, 0, 100}, {1, 0, 500}, {1, 30, 0},  {1, 100, 0},
                                       {10, 0, 0}, {10, 30, 0}, {10, 100, 0}, {100, 0, 0}, {100, 30, 0}, {100, 100, 0}};
     std::vector<std::unique_ptr<PacedBoard>> boards;
@@ -382,7 +385,7 @@ int main(int argc, char** argv) {
 
     WaitSettings spin;
     measure_turns(*attached_host(*shared, engine, spin), w, "spin_then_sleep", iters);
-    WaitSettings sleep_at_once{0, spin.check_ns};
+    WaitSettings sleep_at_once{.spin_ns = 0, .turn_spin_ns = 0};
     measure_turns(*attached_host(*shared, engine, sleep_at_once), w, "sleep_at_once", iters);
     measure_in_process(w, iters);
     return 0;
