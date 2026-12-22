@@ -31,12 +31,12 @@ dv::save::Loaded saved_world(const std::string& dir) {
     return dv::save::load(dir + "/world", [] { return test_world(900); });
 }
 
-// The iPad as its app starts it: on the world and session file it saved, naming the board they belong to.
-Machine ipad(const std::string& dir, const Machine& main) {
+// The iPad as its app starts it: on the world and session file it saved, naming the board they belong to, or the one it opens a new folder for.
+Machine ipad(const std::string& dir, const Machine& main, uint64_t board = 0) {
     dv::save::Loaded saved = saved_world(dir);
     Start options;
     options.tune = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
-    options.sync.board = saved.board_id;
+    options.sync.board = board ? board : saved.board_id;
     options.sync.session_file = dir + "/session";
     options.world = std::move(saved.world);
     return joining("n7-pad", dv::MachineKind::IPad, main, std::move(options));
@@ -159,6 +159,39 @@ TEST_CASE("sync: an iPad with no saved world joins and learns the board's id, an
     // Taken as the world it is: only what it missed comes.
     CHECK(pad.sync->caught_up());
     CHECK(notes(*pad.world) == "1");
+}
+
+TEST_CASE("sync: a new iPad asks which board is open before it has a folder, then opens a folder for that board and joins from it, that time and the next") {
+    Machine main = main_with(kBoard);
+    uint64_t board = 0;
+    {
+        Machine asking = joining("n7-pad", dv::MachineKind::IPad, main);
+        Forest forest{main, {&asking}};
+        REQUIRE(forest.until([&] { return asking.sync->board() != 0; }));
+        board = asking.sync->board();
+    }
+    REQUIRE(board == kBoard);
+    ScratchDir folder;
+    Id made;
+    {
+        Machine pad = ipad(folder.path, main, board);
+        std::unique_ptr<Saver> saver = saver_of(pad, folder.path);
+        Forest forest{main, {&pad}};
+        const Id machine = join(forest, pad);
+        CHECK(pad.sync->board() == kBoard);
+        made = make(*pad.world, machine, 1);
+        REQUIRE(forest.until([&] { return note_of(*main.world, made) == 1; }));
+        forest.run(10);
+        quit(pad, saver);
+    }
+    CHECK(saved_world(folder.path).board_id == kBoard);
+    Machine pad = ipad(folder.path, main);
+    CHECK(note_of(*pad.world, made) == 1);
+    Forest forest{main, {&pad}};
+    join(forest, pad);
+    CHECK(pad.sync->other_board() == 0);
+    CHECK(pad.sync->caught_up());
+    CHECK(notes(*main.world) == "1");
 }
 
 } // namespace
