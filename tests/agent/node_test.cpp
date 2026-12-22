@@ -161,7 +161,7 @@ TEST_CASE("node: every board a user opens has the one key kept in their data dir
         CHECK(key_with(second) == key);
         CHECK(key_with(first) == key);
     }
-    for (const char* file : {".key", ".crt"}) {
+    for (const std::string file : {".key", ".crt"}) {
         CAPTURE(file);
         REQUIRE(std::filesystem::exists(kept + file));
         CHECK(only_its_owner_reads(kept + file));

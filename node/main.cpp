@@ -1,7 +1,9 @@
 // davinci-node: the main node of a board; it saves the board continuously, keeps each machine's tree in sync over QUIC and runs its agent code.
+#include <fcntl.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <csignal>
@@ -48,7 +50,7 @@ struct Args {
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
-    // The node's key and certificate as PEM files; by default kept in the board's directory, made on first start.
+    // The node's key and certificate as PEM files; by default the one pair this user has here for all their boards, made on first start.
     std::string key, cert;
 #if DV_BOARD_PROCESS
     dv::board_process::HostSettings board_process;
@@ -120,6 +122,20 @@ Args parse(int argc, char** argv) {
     return a;
 }
 
+// Where this user's programs keep their data, by the XDG Base Directory rules.
+std::string data_directory() {
+    const char* data = std::getenv("XDG_DATA_HOME");
+    if (data && *data == '/') return data;
+    const char* home = std::getenv("HOME");
+    return std::string(home ? home : "") + "/.local/share";
+}
+
+// A new file only its owner can read.
+FILE* own_file(const std::string& path) {
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    return fd < 0 ? nullptr : fdopen(fd, "w");
+}
+
 // A P-256 key and a self-signed certificate carrying it, the machine's identity on the network.
 bool make_identity(const std::string& key_path, const std::string& cert_path) {
     EVP_PKEY* key = EVP_EC_gen("P-256");
@@ -135,8 +151,8 @@ bool make_identity(const std::string& key_path, const std::string& cert_path) {
         X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("davinci-node"), -1, -1, 0);
         X509_set_issuer_name(certificate, subject);
         if (X509_sign(certificate, key, EVP_sha256()) > 0) {
-            FILE* key_file = std::fopen(key_path.c_str(), "w");
-            FILE* cert_file = std::fopen(cert_path.c_str(), "w");
+            FILE* key_file = own_file(key_path);
+            FILE* cert_file = own_file(cert_path);
             written = key_file && cert_file && PEM_write_PrivateKey(key_file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1 &&
                       PEM_write_X509(cert_file, certificate) == 1;
             if (key_file) std::fclose(key_file);
@@ -151,7 +167,7 @@ bool make_identity(const std::string& key_path, const std::string& cert_path) {
 // Prints the link an iPad pairs with, and its QR code on a terminal; without an address there is no link.
 void show_link(const std::string& link) {
     if (link.empty()) std::printf("this machine has no network address, so no iPad can reach the board yet\n");
-    else std::printf("pair an iPad with this board: %s\n", link.c_str());
+    else std::printf("pair an iPad with this main node, once for all its boards: %s\n", link.c_str());
     if (!link.empty() && isatty(STDOUT_FILENO)) std::fputs(dv::pairing::qr_code(link).c_str(), stdout);
     std::fflush(stdout);
 }
@@ -233,14 +249,16 @@ int main(int argc, char** argv) {
     world->payloads().local = world->payloads().backing;
     register_framework(*world);
 
+    std::error_code made;
+    std::filesystem::create_directories(dir, made);
     if (args.key.empty() != args.cert.empty()) usage();
     if (args.key.empty()) {
-        std::error_code made;
-        std::filesystem::create_directories(dir, made);
-        args.key = dir + "/node.key";
-        args.cert = dir + "/node.crt";
+        const std::string own = data_directory() + "/davinci";
+        std::filesystem::create_directories(own, made);
+        args.key = own + "/node.key";
+        args.cert = own + "/node.crt";
         if (access(args.key.c_str(), R_OK) != 0 && !make_identity(args.key, args.cert)) {
-            std::fprintf(stderr, "cannot make the node's key in %s\n", dir.c_str());
+            std::fprintf(stderr, "cannot make the main node's key in %s; name another with --key and --cert\n", own.c_str());
             return 1;
         }
     }
