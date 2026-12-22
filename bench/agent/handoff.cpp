@@ -1,4 +1,4 @@
-// The step handoff (doc, Q13) through the board process, against the same system in the main process. CI only.
+// The step handoff (doc, Q13): turn after turn against the same system in the main process, and at the node's pace. CI only.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -309,7 +309,7 @@ void measure_paced(const std::string& engine) {
     const std::vector<Waiting> waits = {{"turn 20, no early wake", WaitSettings{.turn_spin_ns = 20000, .awake_ns = 0}},
                                         {"turn 200, no early wake", WaitSettings{.turn_spin_ns = 200000, .awake_ns = 0}},
                                         {"turn 1000, no early wake", WaitSettings{.turn_spin_ns = 1000000, .awake_ns = 0}},
-                                        {"turn 200, early wake", WaitSettings{.turn_spin_ns = 200000}}};
+                                        {"as built", WaitSettings{}}};
     const std::vector<Asked> asked = {{0, 0, 0},  {1, 0, 0},  {1, 0, 100}, {1, 0, 500}, {1, 30, 0},  {1, 100, 0},
                                       {10, 0, 0}, {10, 30, 0}, {10, 100, 0}, {100, 0, 0}, {100, 30, 0}, {100, 100, 0}};
     std::vector<std::unique_ptr<PacedBoard>> boards;

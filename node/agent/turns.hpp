@@ -9,7 +9,7 @@
 
 namespace dv::board_process {
 
-// How each side waits: awake first, spinning, then asleep. Measured at 60 steps a second (doc, Q13).
+// How each side waits: awake first, spinning, then asleep. Measured at 60 steps a second (bench/agent/handoff.cpp).
 struct WaitSettings {
     // The board process, after a turn: so short that a board whose systems are done keeps no core busy.
     uint32_t spin_ns = 20000;
