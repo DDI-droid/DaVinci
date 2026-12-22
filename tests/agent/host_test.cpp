@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 
 #include "agent/board_process_controller.hpp"
@@ -31,6 +32,9 @@ constexpr uint64_t kCrashingBehavior = 77;
 constexpr int kHighFd = 100;
 
 constexpr auto kHangDeadline = std::chrono::seconds(3);
+// How long a test waits for a process to fall asleep or wake, and how long it watches one that must not wake.
+constexpr auto kSoon = std::chrono::seconds(20);
+constexpr auto kWatched = std::chrono::milliseconds(50);
 
 HostSettings hang_settings() {
     HostSettings s = test_settings();
@@ -109,6 +113,23 @@ struct Board {
         return *got;
     }
 };
+
+// Whether the thread that answers turns, a process's first, is awake: its state in /proc.
+bool awake(pid_t pid) {
+    std::ifstream f("/proc/" + std::to_string(pid) + "/stat");
+    std::string stat((std::istreambuf_iterator<char>(f)), {});
+    size_t name_end = stat.rfind(") ");
+    return name_end != std::string::npos && stat[name_end + 2] == 'R';
+}
+
+template <class F> bool within(std::chrono::nanoseconds time, F&& happened) {
+    auto until = std::chrono::steady_clock::now() + time;
+    while (!happened()) {
+        if (std::chrono::steady_clock::now() > until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
 
 std::string extern_c(const char* name, int value) { return "extern \"C\" int " + std::string(name) + "() { return " + std::to_string(value) + "; }\n"; }
 
@@ -295,6 +316,55 @@ TEST_CASE("board process: a crash between turns is noticed by the step's poll") 
     CHECK(b.crashes[0].running == 0);
     REQUIRE(b.attach());
     CHECK(b.host->starts() == 2);
+}
+
+TEST_CASE("board process: a step wakes it early when the step before had a turn, and not when agent code runs nothing") {
+    Board b;
+    World& w = b.world();
+    board::Library lib(w);
+    Id root = lib.open();
+    Id counted = w.create(root);
+    w.set(counted, StepRate{0});
+    ScratchDir dir;
+    HostSettings s = test_settings();
+    s.wait.awake_ns = 1'000'000'000;
+    std::string error;
+    auto controller = BoardProcessController::open(*b.shared, w, root, dir.path, s, &error);
+    REQUIRE_MESSAGE(controller, error);
+    auto step = [&] {
+        controller->poll();
+        w.step();
+    };
+    auto step_until = [&](auto done) {
+        return within(kPatience, [&] {
+            step();
+            return done();
+        });
+    };
+    REQUIRE(step_until([&] { return controller->host().attached(); }));
+    pid_t pid = controller->host().pid();
+    auto asleep = [pid] { return !awake(pid); };
+    REQUIRE(within(kSoon, asleep));
+    step();
+    controller->poll();
+    CHECK_FALSE(within(kWatched, [pid] { return awake(pid); }));
+
+    controller->host().compile("#include \"davinci/framework.hpp\"\n#include \"agent/api.hpp\"\n"
+                               "dv::board_process::system(\"beat\", [](dv::World& w) { w.write<dv::StepRate>(dv::Id(" +
+                                   std::to_string(counted.v) + "ull))->hz += 1; });\n",
+                               0);
+    REQUIRE(step_until([&] { return w.has_system("beat"); }));
+    step();
+    float beats = w.get<StepRate>(counted)->hz;
+    REQUIRE(within(kSoon, asleep));
+    controller->poll();
+    CHECK(within(kSoon, [pid] { return awake(pid); }));
+    // No turn came of it: it sleeps again, and the next steps run the system once each, as ever.
+    CHECK(within(kSoon, asleep));
+    CHECK(w.get<StepRate>(counted)->hz == beats);
+    for (int i = 0; i < 3; ++i) step();
+    CHECK(w.get<StepRate>(counted)->hz == beats + 3);
+    CHECK(controller->host().starts() == 1);
 }
 
 TEST_CASE("board process: crashes in a row back off before the next start") {

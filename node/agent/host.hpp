@@ -71,6 +71,8 @@ public:
     void start();
     // Kills the board process and starts none again.
     void stop();
+    // Once a step, before anything else in it: when the last step had a turn, wakes the board process for this one's first.
+    void wake();
     // Once a step, between turns: notices crashes, restarts when due, attaches, switches to a loaded successor.
     void poll();
 

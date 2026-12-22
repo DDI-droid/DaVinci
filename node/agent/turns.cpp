@@ -155,6 +155,8 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
 
 std::span<const std::byte> Turns::answer() const { return {b_->data(), answer_bytes_}; }
 
+void Turns::wake() {}
+
 uint32_t Turns::next() {
     uint32_t n = seen_ + 1;
     if (!spin_for(b_->to_board_process, n, wait_.spin_ns)) sleep_for(b_->to_board_process, n, 0, nullptr);

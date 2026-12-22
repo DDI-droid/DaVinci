@@ -182,6 +182,8 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
     }
 }
 
+void Host::wake() {}
+
 void Host::poll() {
     reap();
     if (state_ == BoardProcessState::Waiting && Clock::now() >= restart_at_) restart();

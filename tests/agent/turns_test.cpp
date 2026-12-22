@@ -23,11 +23,14 @@ using namespace dv::board_process;
 namespace {
 
 constexpr size_t kCapacity = size_t(1) << 20;
-enum : uint32_t { kAdd = 1, kDie = 2, kSlow = 3, kBig = 4, kHugeAnswer = 5, kRewriteSettings = 6, kSilent = 7, kFaultAndHang = 8 };
+enum : uint32_t { kAdd = 1, kDie = 2, kSlow = 3, kBig = 4, kHugeAnswer = 5, kRewriteSettings = 6, kSilent = 7, kFaultAndHang = 8, kMainSleeps = 9 };
 constexpr uint64_t kDyingBehavior = 0xB0B;
 constexpr useconds_t kSlowUs = 20000;
 constexpr uint32_t kRogueSpinNs = 4000000000u;
 constexpr auto kShortDeadline = std::chrono::milliseconds(300);
+// A wait awake long enough for a test to look in on, and how long a test waits to see something happen.
+constexpr uint32_t kLongAwakeNs = 1000000000u;
+constexpr auto kSoon = std::chrono::seconds(20);
 
 // The whole block as a rogue agent sees it: every field writable.
 Turns::Block* raw_block(int fd) {
@@ -76,6 +79,11 @@ pid_t start_answering(int fd) {
             t->set_faulted(Faulted::Turn);
             pause();
             break;
+        case kMainSleeps:
+            usleep(kSlowUs);
+            t->message()[0] = std::byte(raw->to_main.sleepers.load());
+            t->reply(kind, 1);
+            continue;
         case kSlow: usleep(kSlowUs); break;
         default: break;
         }
@@ -123,14 +131,23 @@ WaitSettings short_deadline() {
     return w;
 }
 
+template <class F> bool soon(F&& happened) {
+    auto until = std::chrono::steady_clock::now() + kSoon;
+    while (!happened()) {
+        if (std::chrono::steady_clock::now() > until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
 } // namespace
 
 TEST_CASE("turns: a step goes to the board process and back, spinning first") { hand_turns(WaitSettings{}); }
 
-TEST_CASE("turns: a step goes to the board process and back when both sides sleep at once") { hand_turns(WaitSettings{0, 1000000}); }
+TEST_CASE("turns: a step goes to the board process and back when both sides sleep at once") { hand_turns(WaitSettings{.spin_ns = 0, .turn_spin_ns = 0}); }
 
 TEST_CASE("turns: an answer that takes longer than the spin wakes the sleeping caller") {
-    auto t = Turns::create(kCapacity, WaitSettings{1000, 1000000}, nullptr);
+    auto t = Turns::create(kCapacity, WaitSettings{.spin_ns = 1000, .turn_spin_ns = 1000}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
     t->message()[0] = std::byte(7);
@@ -148,13 +165,63 @@ TEST_CASE("turns: a message fills the whole capacity both ways") {
 }
 
 TEST_CASE("turns: a board process that dies during a turn never leaves the caller waiting, and names what ran") {
-    auto t = Turns::create(kCapacity, WaitSettings{1000, 1000000}, nullptr);
+    auto t = Turns::create(kCapacity, WaitSettings{.spin_ns = 1000, .turn_spin_ns = 1000}, nullptr);
     REQUIRE(t);
     Child c(start_answering(t->fd()));
     REQUIRE(add_one(*t, c, 1) == Waited::Answered);
     CHECK(t->call(kDie, 0, [&] { return c.alive(); }) == Waited::Gone);
     CHECK(t->running() == kDyingBehavior);
     CHECK_FALSE(c.alive());
+}
+
+TEST_CASE("turns: a board process that dies, faults or hangs while the caller is still spinning is noticed as when it sleeps") {
+    WaitSettings w = short_deadline();
+    w.turn_spin_ns = 50000000;
+    for (uint32_t kind : {kDie, kFaultAndHang, kSilent}) {
+        auto t = Turns::create(kCapacity, w, nullptr);
+        REQUIRE(t);
+        Child c(start_answering(t->fd()));
+        REQUIRE(add_one(*t, c, 1) == Waited::Answered);
+        auto before = std::chrono::steady_clock::now();
+        CHECK(t->call(kind, 0, [&] { return c.alive(); }) == (kind == kSilent ? Waited::Overdue : Waited::Gone));
+        CHECK(std::chrono::steady_clock::now() - before < kShortDeadline * 10);
+        CHECK(t->running() == (kind == kDie ? kDyingBehavior : 0));
+    }
+}
+
+TEST_CASE("turns: the caller stays awake while a turn is out, for its own wait; the board process soon sleeps after a turn") {
+    auto t = Turns::create(kCapacity, WaitSettings{.turn_spin_ns = kLongAwakeNs}, nullptr);
+    REQUIRE(t);
+    Child c(start_answering(t->fd()));
+    REQUIRE(t->call(kMainSleeps, 0, [&] { return c.alive(); }) == Waited::Answered);
+    CHECK(t->answer()[0] == std::byte(0));
+    auto before = std::chrono::steady_clock::now();
+    const TurnSignal& calls = raw_block(t->fd())->to_board_process;
+    CHECK(soon([&] { return calls.sleepers.load() == 1; }));
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::nanoseconds(kLongAwakeNs));
+}
+
+TEST_CASE("turns: a board process woken early waits awake, sleeps again when no turn comes, and answers the next one") {
+    auto t = Turns::create(kCapacity, WaitSettings{.awake_ns = kLongAwakeNs}, nullptr);
+    REQUIRE(t);
+    Child c(start_answering(t->fd()));
+    REQUIRE(add_one(*t, c, 1) == Waited::Answered);
+    const TurnSignal& calls = raw_block(t->fd())->to_board_process;
+    auto asleep = [&] { return calls.sleepers.load() == 1; };
+    REQUIRE(soon(asleep));
+    // Asked again until it wakes: it counts itself asleep a moment before it is.
+    CHECK(soon([&] {
+        t->wake();
+        return !asleep();
+    }));
+    CHECK(soon(asleep));
+    REQUIRE(add_one(*t, c, 2) == Waited::Answered);
+    CHECK(t->answer()[0] == std::byte(3));
+    // And one that comes while it still waits awake.
+    REQUIRE(soon(asleep));
+    t->wake();
+    REQUIRE(add_one(*t, c, 3) == Waited::Answered);
+    CHECK(t->answer()[0] == std::byte(4));
 }
 
 TEST_CASE("turns: an answer bigger than the block is refused, never read") {

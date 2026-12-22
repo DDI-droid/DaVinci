@@ -9,10 +9,14 @@
 
 namespace dv::board_process {
 
-// How a waiting side waits: spin first, then sleep.
+// How each side waits: awake first, spinning, then asleep. Measured at 60 steps a second (doc, Q13).
 struct WaitSettings {
-    // Measured (doc, Q13): a round trip takes 0.15 us when the waiter spins up to 20 us, 18 us when it sleeps at once.
+    // The board process, after a turn: so short that a board whose systems are done keeps no core busy.
     uint32_t spin_ns = 20000;
+    // The main process, while a turn is out and the step can do nothing else.
+    uint32_t turn_spin_ns = 200000;
+    // The board process, woken at the start of a step, until the step's first turn; 0: it is not woken early.
+    uint32_t awake_ns = 1000000;
     // How often the sleeping main process checks that the board process is still alive.
     uint32_t check_ns = 1000000;
     // How long one turn may take before the main process gives up on the board process, a node setting.
@@ -49,6 +53,9 @@ public:
     uint32_t answer_kind() const { return answer_kind_; }
     std::span<const std::byte> answer() const;
     bool answer_continues() const { return answer_continues_; }
+
+    // Main: wakes a sleeping board process for a turn soon to come.
+    void wake();
 
     // Board process: waits for the next call and returns its kind; its bytes are in request().
     uint32_t next();
