@@ -428,3 +428,99 @@ jobs:
         with:
           name: network-bench
           path: network-bench.txt
+
+  # The programs the user runs, for x64 and arm64: tried here as the user runs them, on a clean Ubuntu, and kept as one archive each.
+  node-programs:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            slang: x86_64
+            slang_sha256: 1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            slang: aarch64
+            slang_sha256: 49fe1da81ff0b18050644c0cf353150ed5cdd7403c047a22b59f3f54b950a547
+    env:
+      SLANG_VERSION: "2026.23.1"
+      PROGRAMS: davinci-node-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev avahi-daemon avahi-utils zbar-tools
+      - name: Slang
+        run: |
+          curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-${{ matrix.slang }}-glibc-2.28.tar.gz"
+          echo "${{ matrix.slang_sha256 }}  slang.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/slang" && tar xzf slang.tar.gz -C "$RUNNER_TEMP/slang"
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON
+          "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
+      - name: Build
+        run: cmake --build build -j 4 --target davinci-node davinci-clang davinci-board-process dv_board_process_tests
+      - name: An iPad's first use, with the scene
+        run: timeout 900 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true "-tc=app:*,pairing:*"
+      - name: Gather the programs with what they read
+        run: |
+          mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses"
+          cp build/node/davinci-node build/node/agent/davinci-clang build/node/agent/davinci-board-process build/node/agent/libdv_clang.so "$PROGRAMS"
+          cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
+          cp -r build/node/shaders "$PROGRAMS"
+          cp -r core/include/davinci "$PROGRAMS/include"
+          cp node/agent/*.hpp "$PROGRAMS/include/agent"
+          cp assets/fonts/InterVariable*.ttf "$PROGRAMS/fonts"
+          cp assets/fonts/LICENSE-Inter.txt "$PROGRAMS/licenses"
+          cp "$RUNNER_TEMP/slang/LICENSE" "$PROGRAMS/licenses/slang-LICENSE"
+          for f in third_party/*/LICENSE* third_party/*/COPYING*; do
+            if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
+          done
+          find "$PROGRAMS" -maxdepth 1 -type f -exec strip --strip-debug {} +
+          tar czf "$PROGRAMS.tar.gz" "$PROGRAMS"
+          ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
+      # The README's commands, in a container with nothing of the build; a terminal, so the node prints its QR code.
+      - name: Run them on a clean Ubuntu 24.04
+        run: |
+          docker run -d --name clean --network host -v "$PWD/$PROGRAMS.tar.gz:/root/$PROGRAMS.tar.gz:ro" -w /root ubuntu:24.04 sleep infinity
+          docker exec clean bash -c "apt-get update -qq && apt-get install -y -qq g++ libssl3 libclang-cpp18 libclang-common-18-dev > /dev/null"
+          docker exec clean tar xzf "$PROGRAMS.tar.gz"
+          docker exec -d clean script -qfec "./$PROGRAMS/davinci-node --board /root/board --all-interfaces" /root/node.log
+          for i in $(seq 60); do
+            if docker exec clean grep -qs davinci://join node.log && docker exec clean "./$PROGRAMS/davinci-clang" --board board --status | grep attached; then break; fi
+            sleep 1
+          done
+          docker exec clean cat node.log | tee node.log
+      - name: Agent code compiles and runs there
+        run: |
+          printf '%s\n' '#include "agent/api.hpp"' '#include "davinci/lib/ink.hpp"' '#include "davinci/lib/text.hpp"' \
+            'dv::board_process::once([](dv::World&) { dv::board_process::print("hello from the board process\n"); });' > hello.cpp
+          docker exec -i clean "./$PROGRAMS/davinci-clang" --board board < hello.cpp | tee hello.txt
+          grep "hello from the board process" hello.txt
+      - name: A scanner reads the QR code, and another Bonjour implementation finds the node
+        run: |
+          link=$(grep -ao 'davinci://join[^[:space:]]*' node.log | head -1)
+          python3 .github/qr_image.py < node.log > qr.pgm
+          test "$(zbarimg --raw -q qr.pgm)" = "$link"
+          sudo systemctl start avahi-daemon
+          for i in $(seq 10); do
+            avahi-browse -rpt _davinci._udp > browse.txt || true
+            if grep -q "key=${link##*key=}" browse.txt; then break; fi
+            sleep 1
+          done
+          cat browse.txt
+          address=${link#*address=}
+          grep "key=${link##*key=}" browse.txt | grep "${address%%:*}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: davinci-node-linux-${{ matrix.arch }}
+          path: davinci-node-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error

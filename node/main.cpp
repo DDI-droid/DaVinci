@@ -79,10 +79,18 @@ constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
     return n;
 }
 
+// A file that came with this program, beside it.
+[[maybe_unused]] std::string beside(const std::string& name) {
+    std::error_code error;
+    return (std::filesystem::read_symlink("/proc/self/exe", error).parent_path() / name).string();
+}
+
 Args parse(int argc, char** argv) {
     Args a;
 #if DV_BOARD_PROCESS
-    a.board_process.program = DV_BOARD_PROCESS_PROGRAM;
+    // A build tree keeps the board process in a directory of its own.
+    a.board_process.program = beside("davinci-board-process");
+    if (access(a.board_process.program.c_str(), X_OK) != 0) a.board_process.program = DV_BOARD_PROCESS_PROGRAM;
 #endif
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
@@ -158,8 +166,7 @@ std::optional<dv::Hash128> scene_shader(dv::World& w, dv::render::SlangCompiler&
 
 // Compiles the scene every iPad draws its elements with, from the shaders beside this program, and names it on their board elements.
 bool share_scene(dv::World& w, std::string* why) {
-    std::error_code error;
-    const std::string dir = (std::filesystem::read_symlink("/proc/self/exe", error).parent_path() / "shaders").string();
+    const std::string dir = beside("shaders");
     dv::render::SlangCompiler compiler({dir});
     const std::optional<dv::Hash128> cull = scene_shader(w, compiler, dir, "scene_cull", why);
     const std::optional<dv::Hash128> draw = cull ? scene_shader(w, compiler, dir, "scene", why) : std::nullopt;
