@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include <dlfcn.h>
+#include <mach/mach_time.h>
 #include "davinci/net/wire.hpp"
 #include "support.hpp"
 
@@ -15,6 +17,20 @@ using namespace quic_test;
 namespace {
 
 constexpr int kWaitMs = 180000;
+
+struct Usage { double cpu_ms = 0, runnable_ms = 0; };
+// The process's CPU time, and the time its threads were ready to run but not running.
+Usage usage() {
+    struct { std::uint8_t uuid[16]; std::uint64_t f[64]; } info{};
+    using Fn = int (*)(int, int, void*);
+    static const Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "proc_pid_rusage"));
+    if (!fn || fn(getpid(), 4, &info) != 0) return {};
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    const double ms = double(tb.numer) / tb.denom / 1e6;
+    return {double(info.f[0] + info.f[1]) * ms, double(info.f[34]) * ms};
+}
+struct AtPut { std::uint64_t at, taken, iterations, server_iterations, in_flight, cwin, lost, rtt; };
 
 bool send_one(QuicStack& stack, LinkId link, Record record, SendResult* result = nullptr) {
     const SendResult sent = stack.send(link, std::span<const Record>(&record, 1));
@@ -343,6 +359,9 @@ TEST_CASE("quic fit: small latest-only values at 60 Hz pass a bulk record on the
     constexpr std::size_t kValues = 120;
     std::vector<RecordId> ids;
     std::vector<std::uint64_t> sent_ns;
+    std::vector<AtPut> puts;
+    const Usage used = usage();
+    const std::uint64_t began = now_ns();
     std::vector<std::uint64_t> datagrams_when_replaced; // The sender's datagram count just after the value's successor was accepted.
     std::uint64_t next = now_ns();
     pair.wait(
@@ -355,12 +374,30 @@ TEST_CASE("quic fit: small latest-only values at 60 Hz pass a bulk record on the
                     if (!ids.empty()) datagrams_when_replaced.push_back(pair.client->link_stats(Pair::kLink)->datagrams_sent);
                     ids.push_back(result.first_id);
                     sent_ns.push_back(at);
+                    const auto s = pair.client->link_stats(Pair::kLink);
+                    puts.push_back({at, s->datagrams_sent, pair.client->totals().loop_iterations, pair.server->totals().loop_iterations, s->in_flight_bytes, s->cwin_bytes, s->lost_packets, s->rtt_us});
                 }
             }
             return ids.size() >= kValues;
         },
         kWaitMs);
     const bool bulk_in_flight = sink.done.count(bulk.first_id) == 0;
+    const Usage after = usage();
+    const double wall = double(now_ns() - began) / 1e6;
+    int starved = 0, congested = 0, other = 0;
+    double gap = 0;
+    for (std::size_t i = 1; i < puts.size(); ++i) {
+        gap = std::max(gap, double(puts[i].at - puts[i - 1].at) / 1e6);
+        if (i + 1 >= puts.size() || puts[i + 1].taken > puts[i].taken) continue;
+        const std::uint64_t ran = puts[i + 1].iterations - puts[i].iterations;
+        const bool full = puts[i + 1].in_flight + 1500 > puts[i + 1].cwin;
+        (ran <= 1 ? starved : full ? congested : other)++;
+        std::printf("MISS %zu window_ms=%.1f loop_ran=%llu peer_loop_ran=%llu in_flight=%llu cwin=%llu lost=%llu rtt_us=%llu\n", i, double(puts[i + 1].at - puts[i].at) / 1e6, (unsigned long long)ran,
+                    (unsigned long long)(puts[i + 1].server_iterations - puts[i].server_iterations), (unsigned long long)puts[i + 1].in_flight, (unsigned long long)puts[i + 1].cwin,
+                    (unsigned long long)(puts[i + 1].lost - puts[i].lost), (unsigned long long)puts[i + 1].rtt);
+    }
+    std::printf("MISSES starved=%d congested=%d other=%d wall_ms=%.0f cpu_ms=%.0f waiting_for_a_core_ms=%.0f max_put_gap_ms=%.1f lost=%llu\n", starved, congested, other, wall, after.cpu_ms - used.cpu_ms,
+                after.runnable_ms - used.runnable_ms, gap, (unsigned long long)(puts.back().lost - puts.front().lost));
     pair.wait([] { return false; }, 200 + 4 * profile().rtt_ms);
     std::map<RecordId, std::size_t> place; // Among the values handed up, from one.
     for (std::size_t i = 0; i < sink.standalone_ids.size(); ++i) place[sink.standalone_ids[i]] = i + 1;

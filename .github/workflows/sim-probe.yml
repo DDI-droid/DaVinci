@@ -1,6 +1,6 @@
 name: sim-probe
 
-# The simulator's 60 Hz small-value test again and again, the simulator booted before the build, with the runner's load beside each run.
+# The 60 Hz small-value test alone and after the tests before it, in the simulator and natively, saying for each missed value whether the network thread ran.
 on:
   push:
     branches: [pi/N4-sim-probe]
@@ -23,19 +23,30 @@ jobs:
         with:
           path: ~/openssl-apple
           key: openssl-3.5.10-apple-${{ runner.arch }}-${{ hashFiles('.github/apple/openssl.sh') }}
-      - run: bash .github/apple/openssl.sh ios-simulator "$HOME/openssl-apple/ios-simulator" OPENSSL_SIMULATOR
+      - run: |
+          bash .github/apple/openssl.sh macos "$HOME/openssl-apple/macos" OPENSSL_MACOS
+          bash .github/apple/openssl.sh ios-simulator "$HOME/openssl-apple/ios-simulator" OPENSSL_SIMULATOR
       - name: Build
         run: |
+          cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_MACOS
+          cmake --build build-mac --target dv_quic_tests -j 4
           cmake -S . -B build-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_TESTS=ON \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON \
             -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
           cmake --build build-sim --target dv_quic_tests -j 4
       - run: bash .github/apple/socket_buffers.sh
       - name: Probe
         run: |
-          start=$(date +%s)
-          for i in $(seq 1 45); do
-            echo "PROBE $i after_boot_s=$(( $(date +%s) - start )) load=$(sysctl -n vm.loadavg)"
-            top -l 2 -s 1 -n 6 -o cpu -stats command,cpu | tail -6 | awk '{printf "  TOP %s;", $0} END {print ""}'
-            xcrun simctl spawn "$SIM_UDID" "$PWD/build-sim/tests/quic/dv_quic_tests" -tc="quic fit: small latest-only*" | grep "FIT small_values" || echo "  no line"
+          ALONE="quic fit: small latest-only*"
+          SUITE="quic: *,quic fit: sched,quic fit: overtake,quic fit: reset*,quic fit: an empty*,quic fit: max streams,quic fit: a latest-only value replaced*,quic fit: datagram,quic fit: small latest-only*"
+          BIN=build-sim/tests/quic/dv_quic_tests
+          run() { # what, filter, environment prefix
+            echo "PROBE $1 load=$(sysctl -n vm.loadavg)"
+            "${@:3}" -tc="$2" | grep -E "FIT small_values|MISS" || echo "  no line"
+          }
+          for i in $(seq 1 9); do
+            run sim-suite "$SUITE" xcrun simctl spawn "$SIM_UDID" "$PWD/$BIN"
+            run mac-suite "$SUITE" "$PWD/build-mac/tests/quic/dv_quic_tests"
+            SIMCTL_CHILD_DV_PROOF_QOS=1 run sim-suite-qos "$SUITE" xcrun simctl spawn "$SIM_UDID" "$PWD/$BIN"
+            run sim-alone "$ALONE" xcrun simctl spawn "$SIM_UDID" "$PWD/$BIN"
           done
