@@ -530,6 +530,11 @@ std::string Sim::unsettled(bool every) {
             if (!every) return found.front();
             continue;
         }
+        // A machine just joined again can match the main node while its last steps are still on their way there.
+        if (const size_t n = x->m.sync->outbox()) {
+            found.push_back(x->name + " has " + std::to_string(n) + " steps the main node has not read and saved");
+            if (!every) return found.front();
+        }
         const Diff d = compare(*main_.world, *x->m.world, x->element);
         if (!d.none()) {
             found.push_back(x->name + "'s tree: " + d.text() + "; " + where(d.first.front()) + history(d.first.front()));
