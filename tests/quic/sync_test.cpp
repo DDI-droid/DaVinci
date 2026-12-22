@@ -1495,7 +1495,7 @@ TEST_CASE("sync: a held change placing an element under one a hold will make wai
     check(t.w(), t.xw(), *t.x.sync, 110);
 }
 
-TEST_CASE("sync: a held element waits on the place its latest change names, so one moved out from under a held element, which then moves under it, arrives, both ways") {
+TEST_CASE("sync: an element moved out from under a held element, which is then held again to move under it, arrives once its bytes do, both ways") {
     Start main_start, x_start;
     for (Start* s : {&main_start, &x_start}) {
         s->sync.timing.pull_wait = 10;

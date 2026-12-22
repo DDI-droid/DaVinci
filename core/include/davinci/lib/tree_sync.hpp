@@ -154,7 +154,7 @@ private:
         bool state = false;
         std::vector<std::byte> bytes;
     };
-    // An element's changes held until the pushed payloads they name arrive, and after the element it is placed under, when that one is held too.
+    // An element's changes held until the pushed payloads they name arrive; one placing it under an element a hold will make waits for that one.
     struct Waiting {
         uint64_t peer = 0, since = 0;
         std::vector<HeldFrame> frames;
@@ -208,11 +208,15 @@ private:
     void put_value(Id id, TypeId t, const std::vector<std::byte>& value);
     void apply_live(Peer& p, Reader& r);
     void forget_waits(std::span<const LoggedOp> ops);
-    void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing);
+    void missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, const std::vector<TypeId>* replaced = nullptr);
+    void count_missing(Waiting& wt);
     bool names(Msg kind, Reader r, Hash128 h);
     void hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, std::span<const std::byte> whole);
     void release_waiting();
-    bool waits_on_place(const Waiting& wt) const;
+    bool made_by_hold(Id id, uint64_t peer) const;
+    bool waits_for_place(const HeldFrame& f, uint64_t peer) const;
+    uint64_t looped_hold() const;
+    bool let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touched);
     void on_summary(Peer& p, Reader& r);
     void on_want_group(Peer& p, Reader& r);
     void on_group_hashes(Peer& p, Reader& r);
@@ -306,6 +310,8 @@ private:
     uint64_t began_ = 0, step_seen_ = 0;
     // The main node: the first machine step the frames now read may be from.
     uint64_t hold_from_ = 0;
+    // Frames a hold lets go are applied as they are, never held again.
+    bool releasing_ = false;
     // The author this world's own code writes as, taken as each step's sync begins.
     Author own_author_;
     // Each machine's peer on the main node; the main node alone on a machine.

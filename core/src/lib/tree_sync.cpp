@@ -913,12 +913,12 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
     if (!is_change(kind)) return;
     Reader r = body_of(whole);
     const Id id = Reader(r).id();
-    auto found = waiting_.find(id.v);
+    auto found = releasing_ ? waiting_.end() : waiting_.find(id.v);
     // A delete ends what waited.
     if (kind == Msg::Destroy && found != waiting_.end()) {
         waiting_.erase(found);
         found = waiting_.end();
-    } else if (found == waiting_.end() && kind != Msg::Destroy) {
+    } else if (found == waiting_.end() && kind != Msg::Destroy && !releasing_) {
         std::vector<Hash128> missing;
         missing_in(kind, r, missing);
         Id under;
@@ -927,8 +927,7 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
             pr.id();
             under = pr.id();
         }
-        const bool after = under && !s_.alive(under) && waiting_.count(under.v);
-        if (!missing.empty() || after) {
+        if (!missing.empty() || made_by_hold(under, p.machine.v)) {
             Waiting& wt = waiting_[id.v];
             wt.peer = p.machine.v;
             wt.since = w_.step_number();
@@ -1307,7 +1306,7 @@ void TreeSync::take(Peer& p, uint64_t step, uint64_t applied, std::span<const st
     Reader r = body_of(whole);
     const Id id = Reader(r).id();
     if (!id.counter()) return refuse(p, "an element id with no number");
-    if (const auto found = waiting_.find(id.v); found != waiting_.end() && found->second.peer == p.machine.v)
+    if (const auto found = waiting_.find(id.v); !releasing_ && found != waiting_.end() && found->second.peer == p.machine.v)
         return hold(found->second, step, applied, false, whole);
     switch (kind) {
     case Msg::Create: return take_create(p, step, applied, id, whole);
@@ -1322,7 +1321,7 @@ void TreeSync::take(Peer& p, uint64_t step, uint64_t applied, std::span<const st
         if (!in_tree(p, id) || id == p.machine || (s_.alive(parent) && !in_tree(p, parent)))
             return (void)w_.report("sync: machine %u changed %llx outside its own tree; not taken", unsigned(p.machine.device()), (unsigned long long)id.v);
         if (!s_.alive(parent)) {
-            if (const auto held = waiting_.find(parent.v); held != waiting_.end() && held->second.peer == p.machine.v) {
+            if (!releasing_ && made_by_hold(parent, p.machine.v)) {
                 Waiting& wt = waiting_[id.v];
                 wt.peer = p.machine.v;
                 wt.since = w_.step_number();
@@ -1350,7 +1349,7 @@ void TreeSync::take(Peer& p, uint64_t step, uint64_t applied, std::span<const st
         if (!unpack_value(r, s_.meta[t].size, value)) return refuse(p, "a value that does not unpack");
         std::vector<Hash128> missing;
         missing_in(kind, body_of(whole), missing);
-        if (!missing.empty()) {
+        if (!missing.empty() && !releasing_) {
             Waiting& wt = waiting_[id.v];
             wt.peer = p.machine.v;
             wt.since = w_.step_number();
@@ -1373,8 +1372,9 @@ void TreeSync::take_create(Peer& p, uint64_t step, uint64_t applied, Id id, std:
     const uint32_t n = r.u32();
     std::vector<Hash128> missing;
     missing_in(Msg::Create, frame, missing);
-    const auto held_parent = waiting_.find(parent.v);
-    const bool after = parent && !s_.alive(parent) && held_parent != waiting_.end() && held_parent->second.peer == p.machine.v;
+    // Frames a hold lets go are taken as they are: it waited for what they need.
+    const bool after = !releasing_ && made_by_hold(parent, p.machine.v);
+    if (releasing_) missing.clear();
     auto wait = [&] {
         Waiting& wt = waiting_[id.v];
         wt.peer = p.machine.v;
@@ -1582,8 +1582,7 @@ void TreeSync::on_payload_gone(Peer& p, Hash128 h) {
             changes_.deleted(id, w_.step_number());
         }
         answer(p, id, false);
-        wt.missing.clear();
-        for (const HeldFrame& f : wt.frames) missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), wt.missing);
+        count_missing(wt);
         if (wt.frames.empty()) done.push_back(v);
     }
     for (uint64_t v : done) waiting_.erase(v);
@@ -1717,10 +1716,10 @@ void TreeSync::forget_waits(std::span<const LoggedOp> ops) {
 }
 
 // Payloads a frame names that the sender pushes and this world lacks: on a machine the pushed fields, on the main node every one.
-void TreeSync::missing_in(Msg kind, Reader r, std::vector<Hash128>& missing) {
+void TreeSync::missing_in(Msg kind, Reader r, std::vector<Hash128>& missing, const std::vector<TypeId>* replaced) {
     auto check = [&](TypeId wire, Reader& vr) {
         const TypeId t = s_.from_wire(wire);
-        if (t >= s_.type_count()) {
+        if (t >= s_.type_count() || (replaced && std::find(replaced->begin(), replaced->end(), wire) != replaced->end())) {
             vr.bytes();
             return;
         }
@@ -1791,27 +1790,107 @@ void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, st
         });
     }
     wt.frames.push_back({step, hold_from_ ? hold_from_ : step, applied, state, std::vector<std::byte>(whole.begin(), whole.end())});
-    wt.missing.clear();
-    for (const HeldFrame& f : wt.frames) missing_in(frame_kind(f.bytes.data()), body_of(f.bytes), wt.missing);
+    count_missing(wt);
     for (Hash128 h : wt.missing) wanted_.emplace(h, w_.step_number());
 }
 
-// Whether the place a held element's latest change puts it in is itself held and not yet made.
-bool TreeSync::waits_on_place(const Waiting& wt) const {
-    Id place;
-    for (const HeldFrame& f : wt.frames) {
-        const Msg kind = frame_kind(f.bytes.data());
-        if (kind != Msg::Create && kind != Msg::Parent) continue;
-        Reader r = body_of(f.bytes);
+// What a hold lacks: the pushed payloads each component's latest held value names; a value a later frame replaced never shows.
+void TreeSync::count_missing(Waiting& wt) {
+    wt.missing.clear();
+    std::vector<TypeId> replaced;
+    for (auto f = wt.frames.rbegin(); f != wt.frames.rend(); ++f) {
+        const Msg kind = frame_kind(f->bytes.data());
+        missing_in(kind, body_of(f->bytes), wt.missing, &replaced);
+        if (kind != Msg::Set && kind != Msg::Remove) continue;
+        Reader r = body_of(f->bytes);
         r.id();
-        place = r.id();
+        replaced.push_back(r.u32());
     }
-    if (!place || s_.alive(place)) return false;
-    const auto held = waiting_.find(place.v);
-    return held != waiting_.end() && held->second.peer == wt.peer;
 }
 
-// Held changes go once their payloads are here, never without them; one held under another element goes once that one has.
+// Whether an element is not here and a hold from that peer holds its create, so letting that hold go makes it.
+bool TreeSync::made_by_hold(Id id, uint64_t peer) const {
+    if (!id || s_.alive(id)) return false;
+    const auto held = waiting_.find(id.v);
+    if (held == waiting_.end() || held->second.peer != peer) return false;
+    for (const HeldFrame& f : held->second.frames)
+        if (frame_kind(f.bytes.data()) == Msg::Create) return true;
+    return false;
+}
+
+// Whether a held frame places its element under one a hold will make.
+bool TreeSync::waits_for_place(const HeldFrame& f, uint64_t peer) const {
+    const Msg kind = frame_kind(f.bytes.data());
+    if (kind != Msg::Create && kind != Msg::Parent) return false;
+    Reader r = body_of(f.bytes);
+    r.id();
+    return made_by_hold(r.id(), peer);
+}
+
+// On a machine, a hold on a loop of holds whose payloads are all here, each waiting for the next to make its place; none if there is no such loop.
+uint64_t TreeSync::looped_hold() const {
+    for (const auto& [v, wt] : waiting_) {
+        if (!wt.missing.empty()) continue;
+        std::unordered_set<uint64_t> seen{v};
+        const Waiting* at = &wt;
+        for (;;) {
+            Id place;
+            for (const HeldFrame& f : at->frames)
+                if (waits_for_place(f, at->peer)) {
+                    Reader r = body_of(f.bytes);
+                    r.id();
+                    place = r.id();
+                    break;
+                }
+            const auto next = place ? waiting_.find(place.v) : waiting_.end();
+            if (next == waiting_.end() || !next->second.missing.empty()) break;
+            if (!seen.insert(place.v).second) return place.v;
+            at = &next->second;
+        }
+    }
+    return 0;
+}
+
+// A hold whose payloads are here lets its frames go in order, up to the first placing the element under one a hold will make, or all of them; whether any went.
+bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touched) {
+    const auto held = waiting_.find(v);
+    if (held == waiting_.end() || !held->second.missing.empty()) return false;
+    Waiting& wt = held->second;
+    size_t n = 0;
+    while (n < wt.frames.size() && (all || !waits_for_place(wt.frames[n], wt.peer))) ++n;
+    if (!n) return false;
+    std::vector<HeldFrame> go(std::make_move_iterator(wt.frames.begin()), std::make_move_iterator(wt.frames.begin() + std::ptrdiff_t(n)));
+    wt.frames.erase(wt.frames.begin(), wt.frames.begin() + std::ptrdiff_t(n));
+    const uint64_t peer = wt.peer;
+    const bool ended = wt.frames.empty();
+    if (ended) waiting_.erase(held);
+    else count_missing(wt);
+    Peer* p = peer_by_machine(peer);
+    if (!p) return true;
+    touched.insert(peer);
+    const Author was = w_.author();
+    w_.set_author(author_of(*p));
+    releasing_ = true;
+    for (const HeldFrame& f : go) {
+        hold_from_ = config_.main ? f.from : 0;
+        if (!config_.main) {
+            apply_main(*p, f.step, f.applied, f.state, f.bytes);
+        } else if (frame_kind(f.bytes.data()) == Msg::Destroy) {
+            std::vector<std::pair<Id, uint64_t>> one{{body_of(f.bytes).id(), f.applied}};
+            take_deletes(*p, f.step, one);
+        } else {
+            take(*p, f.step, f.applied, f.bytes);
+        }
+    }
+    releasing_ = false;
+    hold_from_ = 0;
+    if (config_.main && ended && s_.alive(Id(v))) answer(*p, Id(v), true);
+    w_.collect(author_of(*p));
+    w_.set_author(was);
+    return true;
+}
+
+// Held changes go once their payloads are here, never without them, each once the element it is placed under is made. On a machine, holds that wait on each other round a loop go anyway: an element whose place is not in its tree is hidden until it is.
 void TreeSync::release_waiting() {
     if (waiting_.empty()) return;
     if (w_.payloads().arrivals() != arrivals_seen_)
@@ -1821,34 +1900,12 @@ void TreeSync::release_waiting() {
     for (;;) {
         std::vector<uint64_t> ready;
         for (const auto& [id, wt] : waiting_)
-            if (wt.missing.empty() && !waits_on_place(wt)) ready.push_back(id);
-        if (ready.empty()) break;
-        for (uint64_t id : ready) {
-            const auto held = waiting_.find(id);
-            if (held == waiting_.end()) continue;
-            Waiting wt = std::move(held->second);
-            waiting_.erase(held);
-            Peer* p = peer_by_machine(wt.peer);
-            if (!p) continue;
-            touched.insert(wt.peer);
-            const Author was = w_.author();
-            w_.set_author(author_of(*p));
-            for (const HeldFrame& f : wt.frames) {
-                hold_from_ = config_.main ? f.from : 0;
-                if (!config_.main) {
-                    apply_main(*p, f.step, f.applied, f.state, f.bytes);
-                } else if (frame_kind(f.bytes.data()) == Msg::Destroy) {
-                    std::vector<std::pair<Id, uint64_t>> one{{body_of(f.bytes).id(), f.applied}};
-                    take_deletes(*p, f.step, one);
-                } else {
-                    take(*p, f.step, f.applied, f.bytes);
-                }
-            }
-            hold_from_ = 0;
-            if (config_.main && s_.alive(Id(id))) answer(*p, Id(id), true);
-            w_.collect(author_of(*p));
-            w_.set_author(was);
-        }
+            if (wt.missing.empty()) ready.push_back(id);
+        bool moved = false;
+        for (uint64_t v : ready) moved = let_go(v, false, touched) || moved;
+        if (moved) continue;
+        const uint64_t looped = config_.main ? 0 : looped_hold();
+        if (!looped || !let_go(looped, true, touched)) break;
     }
     if (config_.main)
         for (uint64_t m : touched)
