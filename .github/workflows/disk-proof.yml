@@ -1,0 +1,28 @@
+name: disk-proof
+
+# The away test with the session file's write slowed by 0, 20, 60 and 150 ms, saying what the outbox still holds.
+on:
+  push:
+    branches: [pi/N4-proof-disk]
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+      - run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build --target dv_quic_tests -j 4
+      - run: |
+          for ms in 0 20 60 150; do for i in $(seq 1 10); do
+            echo "RUN delay_ms=$ms"
+            DV_PROOF_DISK_MS=$ms ./build/tests/quic/dv_quic_tests -tc="sync: a machine back from a long absence*" | grep -E "PROOF|ERROR|values:|test cases:" || true
+          done; done

@@ -866,7 +866,11 @@ void away_then_back(uint64_t catch_up_steps) {
     CHECK(x.sync->caught_up() == (catch_up_steps > 100));
     CHECK(main.sync->joined(xe));
     forest.run(30);
+    std::printf("PROOF after 30 steps: %s\n", x.sync->describe().c_str());
     CHECK(x.sync->outbox() == 0);
+    const auto began = std::chrono::steady_clock::now();
+    const bool empties = forest.until([&] { return x.sync->outbox() == 0; });
+    std::printf("PROOF empty=%d after %lld ms more\n", int(empties), (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
     CHECK(note_of(*x.world, kept) == 10);
     CHECK(!x.world->alive(gone));
     CHECK(note_of(*x.world, made) == 11);

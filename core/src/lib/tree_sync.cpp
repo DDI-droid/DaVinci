@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -192,6 +194,7 @@ struct TreeSync::Disk {
             has_next = false;
             busy = true;
             g.unlock();
+            if (const char* ms = std::getenv("DV_PROOF_DISK_MS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(ms)));
             int err = write_atomic(path, bytes);
             g.lock();
             busy = false;
