@@ -165,8 +165,9 @@ Id Library::open() {
     text_hook_ = text::install(w_);
     w_.on_add<Placement>("dv.order", [this](World& w, Id id) { assign_order_key(w, id); });
     order_hook_ = w_.on_step_begin([this](World& w) {
+        const TypeId placement = w.type<Placement>();
         for (const LoggedOp& made : w.step_ops())
-            if (made.op.op == Op::Create || made.op.op == Op::Add) assign_order_key(w, made.op.id);
+            if (made.op.op == Op::Create || (made.op.op == Op::Add && made.op.type == placement)) assign_order_key(w, made.op.id);
     });
     ink::install(w_);
     video::install(w_);
