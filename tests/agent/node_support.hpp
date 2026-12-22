@@ -97,4 +97,18 @@ inline std::string text_of(const std::string& path) {
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+// What the node wrote after `start` on its line, once it has.
+inline std::string said(const std::string& log, const std::string& start) {
+    const auto until = std::chrono::steady_clock::now() + kPatience;
+    std::string text;
+    while (std::chrono::steady_clock::now() < until) {
+        text = text_of(log);
+        const size_t at = text.find(start), end = text.find('\n', at);
+        if (at != std::string::npos && end != std::string::npos) return text.substr(at + start.size(), end - at - start.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    FAIL("the node never said \"" << start << "\": " << text);
+    return {};
+}
+
 } // namespace node_run
