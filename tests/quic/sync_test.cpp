@@ -1382,6 +1382,39 @@ TEST_CASE("sync: an element made under one that waits for its payload waits with
     check(t.w(), t.xw(), *t.x.sync, 50);
 }
 
+TEST_CASE("sync: a held element waits on the place its latest change names, so one moved out from under a held element, which then moves under it, arrives, both ways") {
+    Start main_start, x_start;
+    for (Start* s : {&main_start, &x_start}) {
+        s->sync.timing.pull_wait = 10;
+    }
+    Two t(std::move(main_start), std::move(x_start));
+    // Both name bytes their maker puts only later: the box's come first, the kid's once the box is moved under the kid.
+    auto check = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
+        const std::vector<std::byte> outer = bytes(4000, seed), inner = bytes(4000, uint8_t(seed + 1));
+        const Id box = from.create(t.xe);
+        REQUIRE(box);
+        from.set(box, Shape{dv::content_hash(outer.data(), outer.size())});
+        const Id kid = make(from, box, seed);
+        from.set(kid, Shape{dv::content_hash(inner.data(), inner.size())});
+        REQUIRE(t.forest.until([&] { return receiver.held() == 2; }));
+        from.payloads().put(outer.data(), outer.size(), from.step_number());
+        REQUIRE(t.forest.until([&] { return to.alive(box) && receiver.held() == 1; }));
+        CHECK(!to.alive(kid));
+        REQUIRE(from.set_parent(kid, t.xe));
+        t.forest.run(5);
+        REQUIRE(from.set_parent(box, kid));
+        REQUIRE(t.forest.until([&] { return receiver.held() == 2; }));
+        from.payloads().put(inner.data(), inner.size(), from.step_number());
+        REQUIRE(t.forest.until([&] { return receiver.held() == 0; }));
+        REQUIRE(to.alive(kid));
+        CHECK(to.parent(kid) == t.xe);
+        CHECK(to.parent(box) == kid);
+        CHECK(note_of(to, kid) == seed);
+    };
+    check(t.xw(), t.w(), *t.main.sync, 7);
+    check(t.w(), t.xw(), *t.x.sync, 70);
+}
+
 TEST_CASE("sync: a payload that grows sends only its new bytes each time, both ways") {
     Two t;
     // Each direction grows bytes of its own, so neither side holds the other's already.
