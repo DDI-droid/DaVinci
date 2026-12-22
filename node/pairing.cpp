@@ -4,8 +4,10 @@
 #include <poll.h>
 #include <strings.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <qrcodegen.hpp>
@@ -54,6 +56,15 @@ std::string reachable(const std::string& listening) {
 }
 
 std::string link(const std::string& address, const std::string& key) { return "davinci://join?address=" + address + "&key=" + key; }
+
+bool dialable(const std::string& host) {
+    sockaddr_storage address{};
+    if (quic::parse_address(host + ":1", address)) return address.ss_family == AF_INET && !quic::is_wildcard(address);
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    const auto in_a_name = [&](char c) { return digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '.' || c == '_'; };
+    // A name's last part is no number: that is an IPv4 address with a mistake in it.
+    return std::all_of(host.begin(), host.end(), in_a_name) && !std::all_of(host.begin() + std::ptrdiff_t(host.rfind('.') + 1), host.end(), digit);
+}
 
 std::string qr_code(const std::string& text) {
     const qrcodegen::QrCode code = qrcodegen::QrCode::encodeText(text.c_str(), qrcodegen::QrCode::Ecc::LOW);
@@ -178,8 +189,9 @@ void Advertiser::poll() {
     }
 }
 
-Invitation::Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string&)
-    : w_(w), key_(std::move(key)), where_(std::move(where)), show_(std::move(show)) {
+Invitation::Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string& named)
+    : w_(w), key_(std::move(key)), named_(named), where_(std::move(where)), show_(std::move(show)) {
+    if (!named_.empty()) show_(link(named_, key_));
     move_to(where_());
 }
 
@@ -187,10 +199,11 @@ void Invitation::move_to(const std::string& address) {
     address_ = address;
     // The old one says goodbye before its replacement, whose socket is on the new address's network.
     advertiser_.reset();
-    if (address_.empty()) return show_({});
-    advertiser_ = std::make_unique<Advertiser>(address_, key_);
-    if (!advertiser_->error().empty()) w_.report("pairing: iPads cannot find this board over Bonjour: %s", advertiser_->error().c_str());
-    show_(link(address_, key_));
+    if (!address_.empty()) {
+        advertiser_ = std::make_unique<Advertiser>(address_, key_);
+        if (!advertiser_->error().empty()) w_.report("pairing: iPads cannot find this board over Bonjour: %s", advertiser_->error().c_str());
+    }
+    if (named_.empty()) show_(address_.empty() ? std::string() : link(address_, key_));
 }
 
 void Invitation::poll() {

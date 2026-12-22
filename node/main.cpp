@@ -50,6 +50,8 @@ struct Args {
     uint16_t port = 7700;
     float rate = 60;
     bool all_interfaces = false;
+    // What goes into the pairing link in place of this machine's own address, without the port.
+    std::string address;
     // The node's key and certificate as PEM files; by default the one pair this user has here for all their boards, made on first start.
     std::string key, cert;
 #if DV_BOARD_PROCESS
@@ -60,7 +62,7 @@ struct Args {
 };
 
 constexpr const char* kUsage =
-    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces] [--key PEM --cert PEM]\n"
+    "usage: davinci-node [--board DIR] [--port N] [--rate STEPS_PER_SECOND] [--all-interfaces [--address HOST]] [--key PEM --cert PEM]\n"
     "                    [--board-process PROGRAM] [--board-process-turn-ms N] [--board-process-compile-ms N]\n"
     "                    [--board-process-memory-mb N] [--board-process-core-dumps] [--board-process-world-address HEX]\n";
 #if DV_BOARD_PROCESS
@@ -79,6 +81,12 @@ constexpr uint64_t kNsPerMs = 1000000, kBytesPerMb = uint64_t(1) << 20;
     auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), n, base);
     if (digits.empty() || ec != std::errc() || end != digits.data() + digits.size()) usage();
     return n;
+}
+
+std::string link_address(const std::string& host) {
+    if (dv::pairing::dialable(host)) return host;
+    std::fprintf(stderr, "cannot put this into the pairing link: %s; name this machine's IPv4 address or host name, without a port\n", host.c_str());
+    std::exit(2);
 }
 
 // A file that came with this program, beside it.
@@ -107,6 +115,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--port") a.port = uint16_t(std::stoi(next()));
         else if (k == "--rate") a.rate = std::stof(next());
         else if (k == "--all-interfaces") a.all_interfaces = true;
+        else if (k == "--address") a.address = link_address(next());
         else if (k == "--key") a.key = next();
         else if (k == "--cert") a.cert = next();
 #if DV_BOARD_PROCESS
@@ -118,6 +127,10 @@ Args parse(int argc, char** argv) {
         else if (k == "--board-process-world-address") a.world_address = uintptr_t(number(next(), 16));
 #endif
         else usage();
+    }
+    if (!a.address.empty() && !a.all_interfaces) {
+        std::fputs("--address needs --all-interfaces, without which no iPad can reach the board\n", stderr);
+        std::exit(2);
     }
     return a;
 }
@@ -319,9 +332,13 @@ int main(int argc, char** argv) {
     std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
                 double(rate()), (unsigned long long)tree_sync.run());
     std::unique_ptr<pairing::Invitation> invitation;
-    if (args.all_interfaces && !addresses.empty())
-        invitation = std::make_unique<pairing::Invitation>(*world, stack.key(), [&addresses] { return pairing::reachable(addresses.front()); }, show_link);
-    else std::printf("only this machine reaches the board; to pair an iPad, start davinci-node with --all-interfaces\n");
+    if (args.all_interfaces && !addresses.empty()) {
+        const std::string port = addresses.front().substr(addresses.front().rfind(':'));
+        invitation = std::make_unique<pairing::Invitation>(*world, stack.key(), [&addresses] { return pairing::reachable(addresses.front()); }, show_link,
+                                                           args.address.empty() ? std::string() : args.address + port);
+    } else {
+        std::printf("only this machine reaches the board; to pair an iPad, start davinci-node with --all-interfaces\n");
+    }
     std::fflush(stdout);
 
     auto next = std::chrono::steady_clock::now();

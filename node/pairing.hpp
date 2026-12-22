@@ -13,6 +13,9 @@ std::string reachable(const std::string& listening);
 
 std::string link(const std::string& address, const std::string& key);
 
+// Whether an iPad can dial this as a main node's address without its port: an IPv4 address, as the node listens on, or a host name.
+bool dialable(const std::string& host);
+
 // The text as a QR code for a terminal, black on white whatever the terminal's own colours.
 std::string qr_code(const std::string& text);
 
@@ -34,7 +37,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// The main node's link for iPads and its Bonjour answers, at the address `where` gives as this machine's addresses change; `show` gets each new link, empty while there is no address.
+// The main node's link for iPads and its Bonjour answers, at the address `where` gives as this machine's addresses change; `show` gets each new link, empty while there is no address. A `named` address is the link's instead, always.
 class Invitation {
 public:
     Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string& named = {});
@@ -46,7 +49,7 @@ private:
 
     World& w_;
     Addresses own_;
-    std::string key_, address_;
+    std::string key_, address_, named_;
     std::function<std::string()> where_;
     std::function<void(const std::string& link)> show_;
     std::unique_ptr<Advertiser> advertiser_;
