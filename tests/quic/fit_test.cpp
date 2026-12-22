@@ -112,8 +112,10 @@ TEST_CASE("quic fit: overtake") {
     int events_sent = 0;
     std::uint64_t next_event = now_ns();
     std::uint64_t nine_tenths_at = 0;
-    const bool done = pair.wait(
+    const bool done = wait_until(
         [&] {
+            pair.server_side->pump(4); // A few reads a pass, so an event goes on every pass however far behind the reader is.
+            pair.client_side->pump();
             if (nine_tenths_at == 0 && sink.channel_bytes[1] >= kBytes / 10 * 9) nine_tenths_at = now_ns(); // Before the send: an event sent after the end never counts.
             if (now_ns() >= next_event) {
                 if (send_one(*pair.client, Pair::kLink, event_record(1))) ++events_sent;
