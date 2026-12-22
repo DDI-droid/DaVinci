@@ -178,7 +178,7 @@ void Advertiser::poll() {
     }
 }
 
-Invitation::Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show)
+Invitation::Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string&)
     : w_(w), key_(std::move(key)), where_(std::move(where)), show_(std::move(show)) {
     move_to(where_());
 }

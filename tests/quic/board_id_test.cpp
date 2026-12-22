@@ -21,6 +21,7 @@ constexpr uint64_t kBoard = 0xA11CE, kOther = 0xB0B;
 // The network's times as the app and the node have them, not the tests' shorter ones.
 void as_shipped(QuicConfig& config) {
     const QuicConfig shipped;
+    config.handshake_timeout_ms = shipped.handshake_timeout_ms;
     config.idle_timeout_ms = shipped.idle_timeout_ms;
     config.reconnect_min_ms = shipped.reconnect_min_ms;
     config.reconnect_max_ms = shipped.reconnect_max_ms;
@@ -279,6 +280,41 @@ TEST_CASE("sync: before its welcome an iPad takes nothing from the main node: an
     forest.run(20);
     CHECK(pad.world->store().to_wire(pad.world->type<Note>()) == dv::kNoType);
     CHECK_FALSE(heard(reports, "outside a step"));
+}
+
+TEST_CASE("sync: an iPad that knows two addresses of its main node, one of them dead, finds the board it opens next at the live one within two seconds, also after a long time away") {
+    for (const int away_ms : {0, int(QuicConfig{}.handshake_timeout_ms) + 2000}) {
+        CAPTURE(away_ms);
+        Machine main = main_with(kBoard);
+        const std::string address = address_of(*main.stack);
+        UdpRelay dead(address);
+        dead.block(true);
+        Start options;
+        options.tune = [](QuicConfig& config) {
+            as_shipped(config);
+            config.listen.clear();
+        };
+        Machine pad = joining("n7-pad", dv::MachineKind::IPad, main, std::move(options));
+        Id machine;
+        {
+            Forest forest{main, {&pad}};
+            machine = join(forest, pad);
+            REQUIRE(pad.network->set_main_endpoint(dead.address() + "#" + main.stack->key()));
+            forest.run(10);
+        }
+        main.stop();
+        ms_still_up(*pad.world, machine, kMainMachine);
+        for (const auto left = std::chrono::steady_clock::now(); ms_since(left) < away_ms; std::this_thread::sleep_for(std::chrono::milliseconds(1))) pad.world->step();
+
+        main = main_with(kOther, address);
+        Forest forest{main, {&pad}};
+        const auto opened = std::chrono::steady_clock::now();
+        REQUIRE(forest.until([&] { return pad.sync->other_board() != 0; }));
+        const int64_t found = ms_since(opened);
+        MESSAGE("the main node was away for " << away_ms << " ms; the iPad found the other board " << found << " ms after that opened");
+        CHECK(pad.sync->other_board() == kOther);
+        CHECK(found < 2000 * kSlowdown);
+    }
 }
 
 } // namespace

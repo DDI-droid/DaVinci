@@ -137,6 +137,37 @@ TEST_CASE("sync: a machine pauses between two changes and the main node is back 
     away_and_back(Meanwhile::MainMoves);
 }
 
+TEST_CASE("sync: a machine that only dials, as the app does, goes away twice in a row, each time between two changes: the main node has each change once") {
+    ScratchDir dir;
+    SavedMain main(dir.path + "/main");
+    Start options;
+    options.tune = [](QuicConfig& config) { config.listen.clear(); };
+    Machine pad = joining("n7-pad", dv::MachineKind::IPad, main.machine, std::move(options));
+    World& p = *pad.world;
+    Forest forest{main.machine, {&pad}};
+    const Id machine = join(forest, pad);
+    std::vector<Id> made;
+    const auto change = [&] { made.push_back(make(p, machine, int32_t(made.size()))); };
+    for (int round = 0; round < 2; ++round) {
+        CAPTURE(round);
+        change();
+        p.step();
+        pad.stack->pause();
+        change();
+        for (int i = 0; i < 20; ++i) p.step();
+        CHECK_FALSE(up(p, machine, kMainMachine));
+        pad.stack->unpause();
+        REQUIRE(forest.until([&] { return note_of(main.world(), made.back()) == int32_t(made.size()) - 1; }));
+    }
+    forest.run(30);
+    for (size_t i = 0; i < made.size(); ++i) {
+        CAPTURE(i);
+        CHECK(note_of(main.world(), made[i]) == int32_t(i));
+        CHECK(main.took[made[i].v] == 1);
+        CHECK(main.refused[made[i].v] == 0);
+    }
+}
+
 TEST_CASE("network: a machine paused before it ever reached its main node joins once it is back and the main node can be reached") {
     Machine main = main_with_types();
     UdpRelay relay(address_of(*main.stack));
@@ -185,6 +216,22 @@ TEST_CASE("quic: a stack that stops or pauses before its last record has gone ou
             },
             int(1000 * kSlowdown)));
     }
+}
+
+TEST_CASE("quic: a stack that cannot unpause because another program has one of its ports says so, and comes back with the next unpause") {
+    const std::vector<std::string> ports = QuicStack(make_config(make_identity("other"), {kAnyPort, kAnyPort})).local_addresses();
+    Pair pair({}, [&](QuicConfig& config) { config.listen = ports; });
+    pair.connect();
+    pair.client->pause();
+    {
+        const QuicStack other(make_config(make_identity("other"), {ports.back()}));
+        REQUIRE(other.error().empty());
+        pair.client->unpause();
+        CHECK(pair.client->error().find("cannot listen on " + ports.back()) == 0);
+    }
+    pair.client->unpause();
+    CHECK(pair.client->error().empty());
+    CHECK(pair.wait([&] { return pair.client_side->ups == 2 && pair.server_side->ups == 2; }, 15000));
 }
 
 } // namespace

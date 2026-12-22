@@ -210,3 +210,23 @@ TEST_CASE("pairing: when the main node's address changes, a new link is shown an
     CHECK(links.size() == 4);
     CHECK(ask(invitation, Browser(second), MDNS_RECORDTYPE_A, host, std::chrono::seconds(1)).names.empty());
 }
+
+TEST_CASE("pairing: an address the user names is the link's, shown once, while Bonjour goes on giving the address this machine has") {
+    const auto w = test_world(dv::kNodeDevice, kTestReserve);
+    dv::register_framework(*w);
+    REQUIRE(w->create_with_id(dv::kMainMachine));
+    const std::string named = "desk.example.net:7700", first = "127.0.0.1:7700", second = reachable("0.0.0.0:7700"), host = "davinci-0123456789ab.local.";
+    std::string at = first;
+    std::vector<std::string> links;
+    Invitation invitation(*w, kKey, [&] { return at; }, [&](const std::string& shown) { links.push_back(shown); }, named);
+    CHECK(ask(invitation, Browser(first), MDNS_RECORDTYPE_A, host).address + ":7700" == first);
+
+    at = second;
+    dv::Addresses own;
+    own.list[own.count++] = dv::machines::parse(second).value();
+    w->set(dv::kMainMachine, own);
+    w->step();
+    invitation.poll();
+    CHECK(ask(invitation, Browser(second), MDNS_RECORDTYPE_A, host).address + ":7700" == second);
+    CHECK(links == std::vector<std::string>{link(named, kKey)});
+}

@@ -37,7 +37,7 @@ private:
 // The main node's link for iPads and its Bonjour answers, at the address `where` gives as this machine's addresses change; `show` gets each new link, empty while there is no address.
 class Invitation {
 public:
-    Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show);
+    Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string& named = {});
     // Follows the main node's Addresses, and answers the Bonjour questions that have come.
     void poll();
 

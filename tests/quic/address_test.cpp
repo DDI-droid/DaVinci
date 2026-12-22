@@ -1,0 +1,130 @@
+// How a side that dials finds its peer at whichever address works: by probes, which a stack that listens answers whoever asks.
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <span>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "davinci/net/quic/udp.hpp"
+#include "support.hpp"
+
+namespace quic_test {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+// A stack that listens and one that dials it by its key; a listener paired with the dialer reaches it too, as a main node does its machines.
+struct Reaching {
+    QuicStack listener;
+    QuicStack dialer;
+    const LinkId link;
+    Side dialer_side;
+    Side listener_side;
+
+    Reaching(QuicConfig listening, QuicConfig dialing, bool paired)
+        : listener(std::move(listening)),
+          dialer(std::move(dialing)),
+          link(QuicStack::reach_link(listener.key(), true)),
+          dialer_side(dialer, link),
+          listener_side(listener, QuicStack::reach_link(dialer.key(), false)) {
+        if (paired) REQUIRE(listener.reach(dialer.key(), std::span<const std::string>(), false) == IntentResult::Accepted);
+    }
+    void dial(const std::vector<std::string>& at) { REQUIRE(dialer.reach(listener.key(), at, true) == IntentResult::Accepted); }
+};
+
+TEST_CASE("quic reach: a stack that listens answers the probe of a machine it does not know with the start of its own key, in as many bytes, and keeps nothing of it; an answer gets none") {
+    QuicStack listener(make_config(make_identity("reach-listener"), {"127.0.0.1:0"}));
+    sockaddr_storage to{};
+    REQUIRE(quic::parse_address(address_of(listener), to));
+    const int asker = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(asker >= 0);
+    const timeval patience{2, 0};
+    ::setsockopt(asker, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+    std::array<std::uint8_t, 20> probe{0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42};
+    std::array<std::uint8_t, 64> answer{};
+    const auto ask = [&] {
+        REQUIRE(::sendto(asker, probe.data(), probe.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(sockaddr_in)) == ssize_t(probe.size()));
+        return ::recv(asker, answer.data(), answer.size(), 0);
+    };
+    CHECK(ask() == ssize_t(probe.size()));
+    CHECK(answer[0] == 0x01);
+    std::string named;
+    for (std::size_t i = 8; i < probe.size(); ++i) {
+        char hex[3];
+        std::snprintf(hex, sizeof(hex), "%02x", answer[i]);
+        named += hex;
+    }
+    CHECK(named == listener.key().substr(0, named.size()));
+    probe[0] = 0x01;
+    CHECK(ask() < 0);
+    ::close(asker);
+    CHECK(listener.totals().connections == 0);
+    LinkStatus status;
+    CHECK(listener.poll_status(std::span<LinkStatus>(&status, 1)) == 0);
+}
+
+TEST_CASE("quic reach: a peer far away that answers at two addresses is dialed at the first it is heard from until that attempt ends, so it comes up") {
+    for (const bool paired : {true, false}) {
+        CAPTURE(paired);
+        QuicConfig listening = make_config(make_identity("reach-listener"), {"127.0.0.1:0"});
+        listening.own_thread = false;
+        Reaching r(std::move(listening), make_config(make_identity("reach-dialer")), paired);
+        UdpRelay one(address_of(r.listener)), other(address_of(r.listener));
+        r.dial({one.address(), other.address()});
+        // The listener looks at the network this seldom, so every answer of its takes as long as over a slow round trip.
+        constexpr auto kRound = std::chrono::milliseconds(150);
+        auto next = Clock::now();
+        const bool came_up = wait_until(
+            [&] {
+                if (Clock::now() >= next) {
+                    next = Clock::now() + kRound;
+                    for (int i = 0; i < 2; ++i) r.listener.step(std::chrono::microseconds(0));
+                    r.listener_side.pump();
+                }
+                r.dialer_side.pump();
+                return r.dialer_side.ups >= 1;
+            },
+            int(10000 * kSlowdown));
+        const auto stats = r.dialer.link_stats(r.link);
+        REQUIRE(stats);
+        INFO(stats->path_history);
+        CHECK(came_up);
+    }
+}
+
+TEST_CASE("quic reach: a dialer whose peer turns it away waits longer after each attempt, though the peer goes on answering its probes") {
+    for (const bool paired : {true, false}) {
+        CAPTURE(paired);
+        QuicConfig newer = make_config(make_identity("reach-dialer"));
+        newer.network_version = kNetworkVersion + 1;
+        Reaching r(make_config(make_identity("reach-listener"), {"127.0.0.1:0"}), std::move(newer), paired);
+        r.dial({address_of(r.listener)});
+        std::string last_close;
+        int attempts = 0;
+        for (const auto until = Clock::now() + std::chrono::seconds(3); Clock::now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
+            r.dialer_side.pump();
+            r.listener_side.pump();
+            const auto stats = r.dialer.link_stats(r.link);
+            REQUIRE(stats);
+            // Each attempt's end is told with its own packet counts.
+            if (stats->last_close == last_close) continue;
+            last_close = stats->last_close;
+            ++attempts;
+        }
+        MESSAGE("attempts in three seconds: " << attempts);
+        CHECK(r.dialer_side.last_error == LinkError::VersionMismatch);
+        CHECK(attempts >= 3);
+        CHECK(attempts <= 12);
+    }
+}
+
+} // namespace
+} // namespace quic_test

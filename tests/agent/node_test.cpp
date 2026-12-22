@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "agent/protocol.hpp"
@@ -148,6 +149,38 @@ TEST_CASE("node: without --all-interfaces no iPad can reach it, so it says how t
     const std::string said = text_of(log);
     CHECK_MESSAGE(said.find("davinci://join") == std::string::npos, said);
     CHECK_MESSAGE(said.find("--all-interfaces") != std::string::npos, said);
+}
+
+TEST_CASE("node: --address says what goes into the pairing link, with the port the node listens on; one no iPad could dial stops the start before the board opens") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    {
+        Node node(board, log, kCompileMs, {"--all-interfaces", "--address", "desk.example.net"});
+        const std::string link = said(log, "once for all its boards: "), listening = said(log, "listening on 0.0.0.0");
+        const size_t hash = listening.find('#');
+        REQUIRE_MESSAGE(hash != std::string::npos, listening);
+        CHECK(link == "davinci://join?address=desk.example.net" + listening.substr(0, hash) + "&key=" + listening.substr(hash + 1, 64));
+        node.stop();
+    }
+    const std::string bad = "cannot put this into the pairing link: ";
+    const std::vector<std::pair<std::vector<std::string>, std::string>> refused = {
+        {{"--address", "100.64.0.7"}, "--address needs --all-interfaces"},
+        {{"--all-interfaces", "--address", "100.64.0.700"}, bad + "100.64.0.700"},
+        {{"--all-interfaces", "--address", "100.64.0.7:7700"}, bad + "100.64.0.7:7700"},
+        {{"--all-interfaces", "--address", "fd7a:115c:a1e0::7"}, bad + "fd7a:115c:a1e0::7"},
+        {{"--all-interfaces", "--address", "my desk"}, bad + "my desk"},
+    };
+    for (size_t i = 0; i < refused.size(); ++i) {
+        const std::string none = dir.path + "/none-" + std::to_string(i);
+        Node node(none, none + ".log", kCompileMs, refused[i].first);
+        said(none + ".log", refused[i].second);
+        int status = 0;
+        waitpid(node.pid, &status, 0);
+        node.pid = 0;
+        CHECK(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == 2);
+        CHECK_FALSE(std::filesystem::exists(none));
+    }
 }
 
 TEST_CASE("node: every board a user opens has the one key kept in their data directory, readable by them only; --key and --cert take its place") {
