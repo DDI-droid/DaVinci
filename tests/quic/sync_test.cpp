@@ -865,8 +865,9 @@ void away_then_back(uint64_t catch_up_steps) {
     }));
     CHECK(x.sync->caught_up() == (catch_up_steps > 100));
     CHECK(main.sync->joined(xe));
+    // Its new steps go once its session file, with their numbers reserved, is on disk.
+    CHECK(forest.until([&] { return x.sync->outbox() == 0; }));
     forest.run(30);
-    CHECK(x.sync->outbox() == 0);
     CHECK(note_of(*x.world, kept) == 10);
     CHECK(!x.world->alive(gone));
     CHECK(note_of(*x.world, made) == 11);
