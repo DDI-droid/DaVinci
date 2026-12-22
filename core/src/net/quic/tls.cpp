@@ -11,6 +11,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <pthread/qos.h>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -82,6 +85,8 @@ int decide(PeerVerifier::State& state, const std::string& fingerprint, std::vect
         state.asked.notify_one();
     }
     state.answered.wait_until(guard, now + kHookWait, [&] { return found->second.done; });
+    std::printf("KEYWAIT us=%lld done=%d\n", (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - now).count(), int(found->second.done));
+    std::fflush(stdout);
     if (!found->second.done) {
         state.undecided.fetch_add(1);
         return PTLS_ALERT_USER_CANCELED;
@@ -123,6 +128,7 @@ int judge(ptls_openssl_override_verify_certificate_t* self, ptls_t* tls, int ret
 
 // The key thread: asks the hook about one key at a time, so a slow hook holds up no handshake past the wait.
 void PeerVerifier::State::serve() {
+    if (std::getenv("DV_PROOF_KEY")) ::pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     std::unique_lock<std::mutex> guard(lock);
     for (;;) {
         asked.wait(guard, [&] { return stopping || !waiting.empty(); });

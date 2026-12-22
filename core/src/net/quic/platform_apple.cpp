@@ -1,10 +1,10 @@
-#include <pthread/qos.h>
-#include <cstdlib>
 #include <Network/Network.h>
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <pthread.h>
+#include <pthread/qos.h>
+#include <cstdlib>
 #include <sys/event.h>
 #include <unistd.h>
 
@@ -127,7 +127,7 @@ bool ThreadClock::read_ns(std::uint64_t& ns) const {
 
 void name_this_thread(const char* name) {
     ::pthread_setname_np(name);
-    if (std::getenv("DV_PROOF_QOS")) ::pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    if (std::getenv("DV_PROOF_NET")) ::pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 }
 
 const char* socket_buffer_advice() { return "raise kern.ipc.maxsockbuf"; }

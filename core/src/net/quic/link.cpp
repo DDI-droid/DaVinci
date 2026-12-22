@@ -152,6 +152,8 @@ void QuicStack::Impl::confirm_session(Link& link) {
     candidate.link = link.id;
     candidate.peer_key = link.peer_key;
     push_status(link, std::move(candidate));
+    // Who hears that the link is up may ask at once where it goes.
+    track_path(link);
     LinkStatus up;
     up.kind = LinkStatusKind::Up;
     up.link = link.id;

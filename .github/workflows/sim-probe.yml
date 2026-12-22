@@ -1,6 +1,6 @@
 name: sim-probe
 
-# The 60 Hz small-value test alone and after the tests before it, in the simulator and natively, saying for each missed value whether the network thread ran.
+# How long the network thread waits for the key thread at each handshake, with the network thread at the default priority, raised, and both raised.
 on:
   push:
     branches: [pi/N4-sim-probe]
@@ -37,16 +37,18 @@ jobs:
       - run: bash .github/apple/socket_buffers.sh
       - name: Probe
         run: |
-          ALONE="quic fit: small latest-only*"
-          SUITE="quic: *,quic fit: sched,quic fit: overtake,quic fit: reset*,quic fit: an empty*,quic fit: max streams,quic fit: a latest-only value replaced*,quic fit: datagram,quic fit: small latest-only*"
-          BIN=build-sim/tests/quic/dv_quic_tests
-          run() { # what, filter, environment prefix
-            echo "PROBE $1 load=$(sysctl -n vm.loadavg)"
-            "${@:3}" -tc="$2" | grep -E "FIT small_values|MISS" || echo "  no line"
-          }
-          for i in $(seq 1 9); do
-            run sim-suite "$SUITE" xcrun simctl spawn "$SIM_UDID" "$PWD/$BIN"
-            run mac-suite "$SUITE" "$PWD/build-mac/tests/quic/dv_quic_tests"
-            SIMCTL_CHILD_DV_PROOF_QOS=1 run sim-suite-qos "$SUITE" xcrun simctl spawn "$SIM_UDID" "$PWD/$BIN"
-            run sim-alone "$ALONE" xcrun simctl spawn "$SIM_UDID" "$PWD/$BIN"
+          SUITE="quic: *,quic reach: *"
+          MAC=$PWD/build-mac/tests/quic/dv_quic_tests
+          SIM=$PWD/build-sim/tests/quic/dv_quic_tests
+          keep() { grep -E "KEYWAIT|REACH slow_hook|ERROR:|values: CHECK|^[0-9.]+ s: " || echo "  no line"; }
+          for i in $(seq 1 8); do
+            for set in none net both; do
+              env=(); child=()
+              if [ $set != none ]; then env+=(DV_PROOF_NET=1); child+=(SIMCTL_CHILD_DV_PROOF_NET=1); fi
+              if [ $set = both ]; then env+=(DV_PROOF_KEY=1); child+=(SIMCTL_CHILD_DV_PROOF_KEY=1); fi
+              echo "PROBE mac $set load=$(sysctl -n vm.loadavg)"
+              env "${env[@]+"${env[@]}"}" "$MAC" -d=true -tc="$SUITE" 2>&1 | keep
+              echo "PROBE sim $set load=$(sysctl -n vm.loadavg)"
+              env "${child[@]+"${child[@]}"}" xcrun simctl spawn "$SIM_UDID" "$SIM" -d=true -tc="$SUITE" 2>&1 | keep
+            done
           done

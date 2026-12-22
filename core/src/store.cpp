@@ -271,9 +271,7 @@ void Store::adopt_deliveries(TypeId t, const TypeDesc& d) {
 TypeId Store::register_type(const TypeDesc& desc) {
     uint64_t h = XXH3_64bits(desc.name.data(), desc.name.size());
     uint64_t lh = layout_hash(desc);
-    uint32_t found;
-    auto same_layout = [&](uint32_t t) { return types[t].name.view() == desc.name && types[t].layout_hash == lh; };
-    if (type_by_name.find(h, same_layout, found)) return found;
+    if (const TypeId same = find_type(desc.name, lh); same != kNoType) return same;
     TypeDesc d = desc;
     auto latest = [&](uint32_t t) { return types[t].name.view() == d.name && types[t].next_version == kNoType && !(types[t].flags & kTypeDead); };
     uint32_t prev;
@@ -312,6 +310,13 @@ TypeId Store::find_type(std::string_view name) const {
     uint32_t found;
     auto latest = [&](uint32_t t) { return types[t].name.view() == name && types[t].next_version == kNoType && !(types[t].flags & kTypeDead); };
     return type_by_name.find(h, latest, found) ? found : kNoType;
+}
+
+TypeId Store::find_type(std::string_view name, uint64_t layout) const {
+    uint64_t h = XXH3_64bits(name.data(), name.size());
+    uint32_t found;
+    auto same = [&](uint32_t t) { return types[t].name.view() == name && types[t].layout_hash == layout; };
+    return type_by_name.find(h, same, found) ? found : kNoType;
 }
 
 void Store::map_wire(TypeId local, TypeId wire) {

@@ -346,6 +346,8 @@ private:
     // The snapshot being received, whose elements stay at Joined.
     std::unique_ptr<IdSet> snapshot_;
     bool types_changed_ = false, persist_dirty_ = false, caught_up_ = false;
+    // A machine: types the main node gave no number, each reported once.
+    std::unordered_set<TypeId> unnumbered_;
     uint64_t payload_bytes_ = 0;
     ValueSteps value_steps_;
     ChangeIndex changes_;
