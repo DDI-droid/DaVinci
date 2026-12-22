@@ -20,7 +20,7 @@ jobs:
           sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON
           cmake --build build --target dv_quic_tests -j 4
-      - run: bash proof-tests.sh "$PWD/build/tests/quic/dv_quic_tests" linux 300
+      - run: bash proof-tests.sh "$PWD/build/tests/quic/dv_quic_tests" linux 60
   mac:
     runs-on: macos-latest
     timeout-minutes: 60
