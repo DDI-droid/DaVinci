@@ -2407,13 +2407,13 @@ TEST_CASE("sync: a machine takes only the answer to its own join, so one that st
     x.stop();
     relay.block(false);
     x = start_x();
-    // The next run hears that answer while the main node has not yet read its own join.
-    wait_until(
+    // The main node has not read the next run's own join, so an answer it hears now is the earlier run's.
+    CHECK_FALSE(wait_until(
         [&] {
             x.world->step();
             return x.sync->joined();
         },
-        int(500 * kSlowdown));
+        int(500 * kSlowdown)));
 
     int read = 0;
     main.sync->on_judged = [&](const dv::sync::Judged& j) { read += j.id == once; };
