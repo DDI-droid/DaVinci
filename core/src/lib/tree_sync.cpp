@@ -932,7 +932,6 @@ void TreeSync::apply_main(Peer& p, uint64_t step, uint64_t through, bool state, 
             Waiting& wt = waiting_[id.v];
             wt.peer = p.machine.v;
             wt.since = w_.step_number();
-            if (after) wt.after = under.v;
             found = waiting_.find(id.v);
         }
     }
@@ -1324,7 +1323,6 @@ void TreeSync::take(Peer& p, uint64_t step, uint64_t applied, std::span<const st
                 Waiting& wt = waiting_[id.v];
                 wt.peer = p.machine.v;
                 wt.since = w_.step_number();
-                wt.after = parent.v;
                 return hold(wt, step, applied, false, whole);
             }
             judged(p, step, applied, kind, id, Judged::Why::PlaceGone, parent);
@@ -1378,7 +1376,6 @@ void TreeSync::take_create(Peer& p, uint64_t step, uint64_t applied, Id id, std:
         Waiting& wt = waiting_[id.v];
         wt.peer = p.machine.v;
         wt.since = w_.step_number();
-        if (after) wt.after = parent.v;
         hold(wt, step, applied, false, whole);
     };
     if (!s_.alive(id)) {
@@ -1795,7 +1792,22 @@ void TreeSync::hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, st
     for (Hash128 h : wt.missing) wanted_.emplace(h, w_.step_number());
 }
 
-// Held changes go once their payloads are here, never without them; one held after another element goes once that one has.
+// Whether the place a held element's latest change puts it in is itself held and not yet made.
+bool TreeSync::waits_on_place(const Waiting& wt) const {
+    Id place;
+    for (const HeldFrame& f : wt.frames) {
+        const Msg kind = frame_kind(f.bytes.data());
+        if (kind != Msg::Create && kind != Msg::Parent) continue;
+        Reader r = body_of(f.bytes);
+        r.id();
+        place = r.id();
+    }
+    if (!place || s_.alive(place)) return false;
+    const auto held = waiting_.find(place.v);
+    return held != waiting_.end() && held->second.peer == wt.peer;
+}
+
+// Held changes go once their payloads are here, never without them; one held under another element goes once that one has.
 void TreeSync::release_waiting() {
     if (waiting_.empty()) return;
     if (w_.payloads().arrivals() != arrivals_seen_)
@@ -1805,7 +1817,7 @@ void TreeSync::release_waiting() {
     for (;;) {
         std::vector<uint64_t> ready;
         for (const auto& [id, wt] : waiting_)
-            if (wt.missing.empty() && (!wt.after || !waiting_.count(wt.after))) ready.push_back(id);
+            if (wt.missing.empty() && !waits_on_place(wt)) ready.push_back(id);
         if (ready.empty()) break;
         for (uint64_t id : ready) {
             const auto held = waiting_.find(id);

@@ -156,7 +156,7 @@ private:
     };
     // An element's changes held until the pushed payloads they name arrive, and after the element it is placed under, when that one is held too.
     struct Waiting {
-        uint64_t peer = 0, since = 0, after = 0;
+        uint64_t peer = 0, since = 0;
         std::vector<HeldFrame> frames;
         std::vector<Hash128> missing;
     };
@@ -212,6 +212,7 @@ private:
     bool names(Msg kind, Reader r, Hash128 h);
     void hold(Waiting& wt, uint64_t step, uint64_t applied, bool state, std::span<const std::byte> whole);
     void release_waiting();
+    bool waits_on_place(const Waiting& wt) const;
     void on_summary(Peer& p, Reader& r);
     void on_want_group(Peer& p, Reader& r);
     void on_group_hashes(Peer& p, Reader& r);
