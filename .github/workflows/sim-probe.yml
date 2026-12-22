@@ -1,6 +1,6 @@
 name: sim-probe
 
-# The simulator's 60 Hz small-value test again and again from the end of its first boot, with the runner's load beside each run.
+# The simulator's 60 Hz small-value test again and again, the simulator booted before the build, with the runner's load beside each run.
 on:
   push:
     branches: [pi/N4-sim-probe]
@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - run: bash .github/apple/simulator.sh
       - run: brew install ninja
       - uses: actions/cache@v4
         with:
@@ -30,7 +31,6 @@ jobs:
             -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
           cmake --build build-sim --target dv_quic_tests -j 4
       - run: bash .github/apple/socket_buffers.sh
-      - run: bash .github/apple/simulator.sh
       - name: Probe
         run: |
           start=$(date +%s)
