@@ -1,5 +1,5 @@
 # Wasmi, the interpreter for agent code on the iPad, built and measured the way the app would build it. wasm3 is the comparison.
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.24...3.31)
 project(ipad_wasm LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 99)

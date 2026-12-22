@@ -57,6 +57,18 @@ jobs:
         run: ./run.sh build modules 9 | tee run.txt
       - name: Size
         run: ./size.sh build | tee size.txt
+      - name: The iPad's library, built on Linux
+        run: |
+          cd rust
+          export IPHONEOS_DEPLOYMENT_TARGET=17.0
+          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+            time cargo build --release --locked --package wasmi_bridge --target $target
+            ls -l target/$target/release/libwasmi_bridge.a
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipad-library-built-on-linux
+          path: bench/ipad_wasm/rust/target/aarch64-apple-ios*/release/libwasmi_bridge.a
       - name: Table
         if: always()
         run: |
@@ -72,8 +84,6 @@ jobs:
     needs: modules
     runs-on: macos-latest
     timeout-minutes: 45
-    env:
-      FETCHCONTENT_BASE_DIR: ${{ github.workspace }}/deps
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -83,22 +93,22 @@ jobs:
       - name: Machine and toolchain
         run: sysctl -n machdep.cpu.brand_string hw.ncpu; sw_vers -productVersion; xcodebuild -version; cd rust && cargo --version
       - name: Build for the Mac
-        run: cmake -S . -B mac -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 && cmake --build mac -j3
+        run: cmake -S . -B mac -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 && cmake --build mac -j3
       - name: Build for the iPad
         if: '!cancelled()'
         run: |
-          cmake -S . -B ipad -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
+          cmake -S . -B ipad -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
           time cmake --build ipad --target wasmi_bridge_build
           cmake --build ipad -j3
       - name: Build for the simulator
         if: '!cancelled()'
         run: |
-          cmake -S . -B simulator -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
+          cmake -S . -B simulator -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
           cmake --build simulator -j3
       - name: Build for the iPad with Xcode, as our CI builds the core
         if: '!cancelled()'
         run: |
-          cmake -S . -B xcode -G Xcode -DFETCHCONTENT_BASE_DIR="$FETCHCONTENT_BASE_DIR" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
+          cmake -S . -B xcode -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
           cmake --build xcode --config Release --target size_wasmi -- CODE_SIGNING_ALLOWED=NO | tail -n 25
       - name: Measure on the Mac
         if: '!cancelled()'
