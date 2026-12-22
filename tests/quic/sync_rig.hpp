@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "davinci/net/sources.hpp"
 #include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
 #include "davinci/sync.hpp"
@@ -90,6 +91,28 @@ inline void write_unsent(World& w, dv::Author as, Id id, int32_t value) {
     w.set(id, Note{value});
     w.collect(as);
     w.set_author(was);
+}
+
+// Sends bytes from a machine's stack on the link as one sync record on the channel, past that machine's own sync.
+inline void send_raw(Forest& forest, Machine& from, LinkId link, ChannelId channel, std::vector<std::byte> bytes) {
+    auto shared = std::make_shared<const std::vector<std::byte>>(std::move(bytes));
+    const std::span<const std::byte> view(shared->data(), shared->size());
+    Record record;
+    record.traffic = TrafficKind::State;
+    record.delivery = DeliveryRule::Ordered;
+    record.channel = channel;
+    record.weight = 4;
+    record.source = std::make_shared<ResidentSource>(std::make_shared<const Buffer>(shared, view));
+    REQUIRE(wait_until(
+        [&] {
+            forest.step();
+            return from.stack->send(link, std::span<const Record>(&record, 1)).code == SendCode::Accepted;
+        },
+        kJoinMs));
+}
+
+inline void send_raw(Forest& forest, Machine& from, ChannelId channel, std::vector<std::byte> bytes) {
+    send_raw(forest, from, from.network->main_link(), channel, std::move(bytes));
 }
 
 inline Machine main_with_types(Start start = {}) {
