@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "davinci/lib/interact.hpp"
 #include "davinci/lib/machines.hpp"
 #include "test_world.hpp"
 
@@ -98,6 +99,28 @@ TEST_CASE("machines: pairing gives a new key the next device number, its kind, k
     CHECK(!w.has<IPad>(node));
     CHECK(!w.has<MainNode>(node));
     CHECK(w.has<MainNode>(kMainMachine));
+}
+
+TEST_CASE("machines: pairing an iPad makes its board element once, a child of its machine element with Inkable and Placement; a node gets none") {
+    Main m;
+    World& w = *m.w;
+    const auto boards = [&](Id machine) {
+        std::vector<Id> out;
+        for (Handle kid : w.kids(machine))
+            if (w.has<input::Inkable>(kid.id) && w.has<Placement>(kid.id)) out.push_back(kid.id);
+        return out;
+    };
+    const Id ipad = m.join(1, MachineKind::IPad);
+    REQUIRE(boards(ipad).size() == 1);
+    const Id board = boards(ipad).front();
+    CHECK(!w.has<Root>(board));
+    CHECK(m.join(1, MachineKind::IPad) == ipad);
+    CHECK(boards(ipad) == std::vector<Id>{board});
+    // Code may stop drawing on the board; the element stays the iPad's board.
+    w.remove<input::Inkable>(board);
+    CHECK(m.join(1, MachineKind::IPad) == ipad);
+    CHECK(boards(ipad).empty());
+    CHECK(boards(m.join(2, MachineKind::Node)).empty());
 }
 
 TEST_CASE("machines: a key seen before gets its old element back, with its commit and kind brought up to date and no second star connection") {
