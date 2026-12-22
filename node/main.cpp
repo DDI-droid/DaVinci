@@ -19,12 +19,21 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/tree_sync.hpp"
+#include "davinci/net/limits.hpp"
 #include "davinci/net/network.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
 #include "davinci/save.hpp"
 
 #if DV_BOARD_PROCESS
 #include "agent/board_process_controller.hpp"
+#endif
+#if DV_SHADER_COMPILER
+#include <fstream>
+#include <iterator>
+#include <optional>
+
+#include "davinci/render/gpu_scene.hpp"
+#include "render/slang_compiler.hpp"
 #endif
 
 namespace {
@@ -102,35 +111,6 @@ Args parse(int argc, char** argv) {
     return a;
 }
 
-// The queue limits of a main node serving a few dozen machines.
-dv::net::QueueLimits node_limits() {
-    constexpr size_t kMiB = size_t(1) << 20;
-    dv::net::QueueLimits q;
-    q.max_links = 64;
-    q.max_send_unit_bytes = 1100;
-    q.min_unit_cost = 256;
-    q.max_events_per_round = 4;
-    q.max_status_events = 256;
-    q.data.records_per_link = 64;
-    q.data.records_total = 1024;
-    q.data.records_per_channel = 32;
-    q.data.channels_per_kind = 64;
-    q.data.bytes_per_channel = 4 * kMiB;
-    q.data.bytes_per_link = 32 * kMiB;
-    q.data.bytes_total = 256 * kMiB;
-    q.data.chunks_per_link = 1024;
-    q.data.chunk_bytes_per_link = 64 * kMiB;
-    q.data.chunk_bytes_total = 512 * kMiB;
-    q.events.records_per_link = 4096;
-    q.events.records_total = 16384;
-    q.events.bytes_per_link = kMiB;
-    q.events.bytes_total = 16 * kMiB;
-    q.events.chunks_per_link = 1024;
-    q.events.chunk_bytes_per_link = 4 * kMiB;
-    q.events.chunk_bytes_total = 64 * kMiB;
-    return q;
-}
-
 // A P-256 key and a self-signed certificate carrying it, the machine's identity on the network.
 bool make_identity(const std::string& key_path, const std::string& cert_path) {
     EVP_PKEY* key = EVP_EC_gen("P-256");
@@ -158,6 +138,35 @@ bool make_identity(const std::string& key_path, const std::string& cert_path) {
     EVP_PKEY_free(key);
     return written;
 }
+
+#if DV_SHADER_COMPILER
+// Compiles one of the library's scene shaders and stores it with its code; nothing, and why, on failure.
+std::optional<dv::Hash128> scene_shader(dv::World& w, dv::render::SlangCompiler& compiler, const std::string& dir, const std::string& name,
+                                        std::string* why) {
+    const std::string path = dir + "/" + name + ".slang";
+    std::ifstream file(path);
+    if (!file) {
+        *why = "cannot read " + path;
+        return std::nullopt;
+    }
+    const std::string source{std::istreambuf_iterator<char>(file), {}};
+    std::optional<dv::render::Compiled> compiled = compiler.compile(name, source, why);
+    if (!compiled) return std::nullopt;
+    return dv::render::store(w, *compiled);
+}
+
+// Compiles the scene every iPad draws its elements with, from the shaders beside this program, and names it on their board elements.
+bool share_scene(dv::World& w, std::string* why) {
+    std::error_code error;
+    const std::string dir = (std::filesystem::read_symlink("/proc/self/exe", error).parent_path() / "shaders").string();
+    dv::render::SlangCompiler compiler({dir});
+    const std::optional<dv::Hash128> cull = scene_shader(w, compiler, dir, "scene_cull", why);
+    const std::optional<dv::Hash128> draw = cull ? scene_shader(w, compiler, dir, "scene", why) : std::nullopt;
+    if (!draw) return false;
+    dv::render::share_scene(w, {*cull, *draw});
+    return true;
+}
+#endif
 
 } // namespace
 
@@ -220,7 +229,7 @@ int main(int argc, char** argv) {
         }
     }
     net::QuicConfig quic;
-    quic.limits = node_limits();
+    quic.limits = net::default_limits();
     quic.identity.key_file = args.key;
     quic.identity.certificate_file = args.cert;
     quic.accept_peer = net::Network::peer_hook(true);
@@ -250,6 +259,15 @@ int main(int argc, char** argv) {
     sync_config.timing.steps_per_second = rate();
     save::Saver saver(*world, args.board, board_id);
     sync::TreeSync tree_sync(*world, network, sync_config);
+#if DV_SHADER_COMPILER
+    std::string shader_error;
+    if (!share_scene(*world, &shader_error)) {
+        std::fprintf(stderr, "cannot compile the scene the iPads draw with: %s\n", shader_error.c_str());
+        return 1;
+    }
+#else
+    std::fprintf(stderr, "this davinci-node is built without Slang, so iPads get no scene and draw nothing\n");
+#endif
 #if DV_BOARD_PROCESS
     std::unique_ptr<board_process::BoardProcessController> board_process_controller;
     std::unique_ptr<board_process::CliRefusal> refusal;

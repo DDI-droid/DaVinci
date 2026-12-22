@@ -101,6 +101,20 @@ if(slang_FOUND)
   add_executable(dv-shaderc tools/shaderc.cpp)
   target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler dv_warnings)
 
+  # The node compiles the scene for its iPads at start, from the shader sources beside it.
+  if(TARGET davinci-node)
+    target_link_libraries(davinci-node PRIVATE dv_shader_compiler)
+    target_compile_definitions(davinci-node PRIVATE DV_SHADER_COMPILER=1)
+    file(GLOB DV_HB_GPU_SHADERS ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-gpu*.hlsl)
+    add_custom_target(dv_node_shaders
+      COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:davinci-node>/shaders
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/shaders/davinci.slang ${PROJECT_SOURCE_DIR}/shaders/scene.slang
+              ${PROJECT_SOURCE_DIR}/shaders/scene_cull.slang ${PROJECT_SOURCE_DIR}/shaders/scene_data.slang ${DV_HB_GPU_SHADERS}
+              $<TARGET_FILE_DIR:davinci-node>/shaders
+      VERBATIM)
+    add_dependencies(davinci-node dv_node_shaders)
+  endif()
+
   # The node's renderer: Vulkan, headless.
   find_package(Vulkan 1.3)
   if(Vulkan_FOUND)
