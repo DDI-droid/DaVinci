@@ -437,6 +437,10 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
     CHECK(lookups.load() == 1);
     REQUIRE(QuicStackTesting::break_connection(*pair.client, Pair::kLink));
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 2; }, 15000));
+    const auto stats = pair.client->link_stats(Pair::kLink);
+    std::printf("PROOF host lookups=%d server_late_keys=%llu client_late_keys=%llu client_errors=%d last_failure='%s' last_close='%s'\n", lookups.load(),
+                (unsigned long long)pair.server->totals().keys_undecided, (unsigned long long)pair.client->totals().keys_undecided, pair.client_side->errors,
+                stats ? stats->last_failure.c_str() : "", stats ? stats->last_close.c_str() : "");
     CHECK(lookups.load() == 2);
 }
 

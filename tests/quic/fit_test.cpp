@@ -637,12 +637,20 @@ TEST_CASE("quic fit: a finished record's stream gives its credit back, so an idl
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 4 * kMiB), &first));
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 4 * kMiB), &second));
     std::uint64_t busy_held = 0;
+    const std::uint64_t began = now_ns();
+    std::uint64_t looks = 0, last_look = began, gap = 0;
     REQUIRE(pair.wait(
         [&] {
+            const std::uint64_t at = now_ns();
+            gap = std::max(gap, at - last_look);
+            last_look = at;
+            ++looks;
             if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
             return sink.done.count(first.first_id) != 0 && sink.done.count(second.first_id) != 0;
         },
         kWaitMs));
+    std::printf("PROOF fit held_kib=%llu looks=%llu took_us=%llu longest_gap_us=%llu\n", (unsigned long long)(busy_held / 1024), (unsigned long long)looks,
+                (unsigned long long)((now_ns() - began) / 1000), (unsigned long long)(gap / 1000));
     const bool returned = pair.wait(
         [&] {
             const auto receiver = pair.server->link_stats(back);

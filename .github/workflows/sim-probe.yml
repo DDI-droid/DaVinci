@@ -1,6 +1,6 @@
 name: sim-probe
 
-# How long the network thread waits for the key thread at each handshake, with the network thread at the default priority, raised, and both raised.
+# The three checks that failed on Apple since the network thread's priority rose, at three priority set-ups, with the machine as it is and with every core taken.
 on:
   push:
     branches: [pi/N4-sim-probe]
@@ -12,7 +12,7 @@ jobs:
       matrix:
         n: [1, 2, 3]
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,21 +34,35 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_TESTS=ON \
             -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON $OPENSSL_SIMULATOR
           cmake --build build-sim --target dv_quic_tests -j 4
-      - run: bash .github/apple/socket_buffers.sh
+      - run: |
+          bash .github/apple/socket_buffers.sh
+          sudo ifconfig lo0 alias 127.0.0.2 up
+          sudo ifconfig lo0 alias 127.0.0.3 up
       - name: Probe
         run: |
-          SUITE="quic: *,quic reach: *"
           MAC=$PWD/build-mac/tests/quic/dv_quic_tests
           SIM=$PWD/build-sim/tests/quic/dv_quic_tests
-          keep() { grep -E "KEYWAIT|REACH slow_hook|ERROR:|values: CHECK|^[0-9.]+ s: " || echo "  no line"; }
-          for i in $(seq 1 8); do
-            for set in none net both; do
-              env=(); child=()
-              if [ $set != none ]; then env+=(DV_PROOF_NET=1); child+=(SIMCTL_CHILD_DV_PROOF_NET=1); fi
-              if [ $set = both ]; then env+=(DV_PROOF_KEY=1); child+=(SIMCTL_CHILD_DV_PROOF_KEY=1); fi
-              echo "PROBE mac $set load=$(sysctl -n vm.loadavg)"
-              env "${env[@]+"${env[@]}"}" "$MAC" -d=true -tc="$SUITE" 2>&1 | keep
-              echo "PROBE sim $set load=$(sysctl -n vm.loadavg)"
-              env "${child[@]+"${child[@]}"}" xcrun simctl spawn "$SIM_UDID" "$SIM" -d=true -tc="$SUITE" 2>&1 | keep
+          CORES=$(sysctl -n hw.ncpu)
+          echo "cores $CORES"
+          keep() { grep -E "KEYWAIT|PROOF|REACH slow_hook|ERROR:" || echo "  no line"; }
+          go() { # set, filter
+            env=(); child=()
+            if [ $1 != none ]; then env+=(DV_PROOF_NET=1); child+=(SIMCTL_CHILD_DV_PROOF_NET=1); fi
+            if [ $1 = both ]; then env+=(DV_PROOF_KEY=1); child+=(SIMCTL_CHILD_DV_PROOF_KEY=1); fi
+            echo "PROBE mac $1 $LOAD load=$(sysctl -n vm.loadavg)"
+            env "${env[@]+"${env[@]}"}" "$MAC" -tc="$2" 2>&1 | keep
+            echo "PROBE sim $1 $LOAD load=$(sysctl -n vm.loadavg)"
+            env "${child[@]+"${child[@]}"}" xcrun simctl spawn "$SIM_UDID" "$SIM" -tc="$2" 2>&1 | keep
+          }
+          end=$(( $(date +%s) + 1500 ))
+          while [ $(date +%s) -lt $end ]; do
+            for LOAD in asis taken; do
+              busy=""
+              if [ $LOAD = taken ]; then for c in $(seq 1 $(( CORES * 2 ))); do yes > /dev/null & busy="$busy $!"; done; fi
+              for set in none net both; do
+                go $set "quic reach: a host name is resolved*,quic reach: a key hook that is slow holds up neither*"
+                for k in 1 2 3; do go $set "quic fit: a finished record*"; done
+              done
+              if [ -n "$busy" ]; then kill $busy; wait $busy 2>/dev/null || true; fi
             done
           done
