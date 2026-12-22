@@ -1055,5 +1055,3 @@ Networking and resource limits (gaps 19–23, Q10), the harness itself, audio wi
 
 Next version, with the DaVinci process and connection layer (decided 2026-12-08): settings and policies in the
 board (sync timing and save settings as board components); "an iPad joined" as an event.
-
-Placeholders that wait for those phases:
