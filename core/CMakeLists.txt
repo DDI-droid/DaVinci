@@ -46,7 +46,6 @@ add_library(dv_core STATIC
   src/spatial.cpp
   src/store.cpp
   src/sync.cpp
-  src/tcp.cpp
   src/world.cpp
   src/lib/board.cpp
   src/lib/device.cpp
