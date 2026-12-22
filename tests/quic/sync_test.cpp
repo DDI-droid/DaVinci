@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -879,6 +880,101 @@ TEST_CASE("sync: a machine back from a long absence gets what changed meanwhile 
 
 TEST_CASE("sync: a machine away longer than the main node remembers deletes takes a snapshot that keeps what it did meanwhile") {
     away_then_back(10);
+}
+
+TEST_CASE("sync: an app opened from its save with no main node there keeps what it makes and changes, opened once more too, and syncs it whole and once when the main node is back") {
+    ScratchDir dir;
+    const std::string saved = dir.path + "/main";
+    App x("n4-x", dir.path + "/x");
+    std::string address;
+    Id xe, kept, theirs;
+    {
+        Machine main = main_with_types();
+        World& w = *main.world;
+        dv::save::Saver saver(w, saved, 9);
+        address = address_of(*main.stack);
+        x.endpoint = address + "#" + main.stack->key();
+        x.open();
+        Forest forest{main, {&x.m}};
+        xe = join(forest, x.m);
+        kept = make(*x.m.world, xe, 1);
+        theirs = make(w, xe, 2);
+        REQUIRE(forest.until([&] { return note_of(w, kept) == 1 && note_of(*x.m.world, theirs) == 2 && x.m.sync->outbox() == 0; }));
+        x.close();
+    }
+
+    // The main node is off: the app opens, makes an element with one below it, and changes one of its own and one of the main node's.
+    auto alone = [&] {
+        for (int i = 0; i < 20; ++i) x.m.world->step();
+        CHECK_FALSE(x.m.sync->joined());
+        CHECK(x.m.sync->outbox() > 0);
+    };
+    x.open();
+    const std::vector<std::byte> outline = bytes(5000, 3);
+    const Id drawn = make(*x.m.world, xe, 10);
+    const dv::Hash128 h = x.m.world->payloads().put(outline.data(), outline.size(), x.m.world->step_number());
+    x.m.world->set(drawn, Shape{h});
+    const Id below = make(*x.m.world, drawn, 11);
+    x.m.world->set(kept, Note{12});
+    x.m.world->set(theirs, Note{13});
+    alone();
+    x.close();
+    x.open();
+    alone();
+    CHECK(note_of(*x.m.world, drawn) == 10);
+    CHECK(note_of(*x.m.world, kept) == 12);
+
+    dv::save::Loaded loaded = dv::save::load(saved);
+    REQUIRE(loaded.world);
+    Start restart;
+    restart.listen = address;
+    restart.world = std::move(loaded.world);
+    restart.world->payloads().backing = dv::save::payload_reader(saved);
+    Machine main = main_node("n4-main", std::move(restart));
+    World& w = *main.world;
+    dv::save::Saver saver(w, saved, 9);
+    std::map<uint64_t, int> took, refused;
+    main.sync->on_judged = [&](const dv::sync::Judged& j) {
+        ++(j.why == dv::sync::Judged::Why::Taken ? took : refused)[j.id.v];
+    };
+    Forest forest{main, {&x.m}};
+    CHECK(forest.until([&] { return x.m.sync->joined() && x.m.sync->outbox() == 0; }, 4 * kJoinMs));
+    // Several hash checks later both sides still hold it all.
+    forest.run(int(4 * dv::sync::Timing{}.summary_every));
+    for (World* side : {&w, x.m.world.get()}) {
+        CAPTURE(side == &w);
+        CHECK(note_of(*side, drawn) == 10);
+        const Shape* s = side->alive(drawn) ? side->get<Shape>(drawn) : nullptr;
+        CHECK((s && s->outline == h && side->payloads().held(h, side->step_number())));
+        CHECK(note_of(*side, below) == 11);
+        CHECK((side->alive(below) && side->parent(below) == drawn));
+        CHECK(note_of(*side, kept) == 12);
+        CHECK(note_of(*side, theirs) == 13);
+    }
+    for (Id id : {drawn, below, kept, theirs}) {
+        CHECK(took[id.v] == 1);
+        CHECK(refused[id.v] == 0);
+    }
+    CHECK(x.m.sync->repairs() == 0);
+    CHECK(main.sync->repairs() == 0);
+}
+
+TEST_CASE("sync: a component whose type the main node does not have is reported once and stays on the machine; the rest of its element goes") {
+    std::vector<std::string> reports;
+    Start x_start;
+    x_start.world = test_world(900);
+    x_start.world->type<Gadget>();
+    x_start.world->on_error = [&](const std::string& m) { reports.push_back(m); };
+    Two t({}, std::move(x_start));
+    const Id a = make(t.xw(), t.xe, 1);
+    t.xw().set(a, Gadget{5});
+    const Id b = make(t.xw(), t.xe, 2);
+    REQUIRE(t.forest.until([&] { return note_of(t.w(), a) == 1 && note_of(t.w(), b) == 2; }));
+    t.xw().set(b, Gadget{6});
+    t.forest.run(int(4 * dv::sync::Timing{}.summary_every));
+    CHECK(std::count_if(reports.begin(), reports.end(), [](const std::string& m) { return m.find("synctest::Gadget") != std::string::npos; }) == 1);
+    for (Id id : {a, b}) CHECK(t.xw().has<Gadget>(id));
+    CHECK(t.x.sync->repairs() == 0);
 }
 
 TEST_CASE("sync: what a machine makes or deletes before its first step on the world it kept reaches the main node, with what it makes below it later") {
