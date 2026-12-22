@@ -1493,6 +1493,31 @@ TEST_CASE("sync: a held element waits on the place its latest change names, so o
     check(t.w(), t.xw(), *t.x.sync, 70);
 }
 
+TEST_CASE("sync: a held element waits only for the bytes its latest values name, so bytes no side has for a value since replaced do not keep it, both ways") {
+    Start main_start, x_start;
+    for (Start* s : {&main_start, &x_start}) {
+        s->sync.timing.pull_wait = 10;
+    }
+    Two t(std::move(main_start), std::move(x_start));
+    // The element is made naming bytes its maker never puts, then its outline is replaced by one whose bytes come.
+    auto check = [&](World& from, World& to, dv::sync::TreeSync& receiver, uint8_t seed) {
+        const std::vector<std::byte> never = bytes(3000, seed), kept = bytes(3000, uint8_t(seed + 1));
+        const Id shape = make(from, t.xe, seed);
+        from.set(shape, Shape{dv::content_hash(never.data(), never.size())});
+        REQUIRE(t.forest.until([&] { return receiver.held() == 1; }));
+        const dv::Hash128 h = dv::content_hash(kept.data(), kept.size());
+        from.set(shape, Shape{h});
+        t.forest.run(5);
+        from.payloads().put(kept.data(), kept.size(), from.step_number());
+        REQUIRE(t.forest.until([&] { return receiver.held() == 0; }));
+        REQUIRE(to.get<Shape>(shape));
+        CHECK(to.get<Shape>(shape)->outline == h);
+        CHECK(note_of(to, shape) == seed);
+    };
+    check(t.xw(), t.w(), *t.main.sync, 9);
+    check(t.w(), t.xw(), *t.x.sync, 90);
+}
+
 TEST_CASE("sync: a payload that grows sends only its new bytes each time, both ways") {
     Two t;
     // Each direction grows bytes of its own, so neither side holds the other's already.
