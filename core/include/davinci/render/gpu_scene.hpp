@@ -145,4 +145,15 @@ void add_ready_made_makers(GpuScene& scene);
 // The instances description that culls through `cull` (scene_cull.slang) and draws through `draw` (scene.slang).
 Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::string> kinds);
 
+// The scene's shader records, on each iPad's board element: that iPad builds its scene description from them.
+struct SceneShaders {
+    Hash128 cull, draw;
+};
+
+// Names them on every iPad's board element, now and when pairing makes one, and keeps the payloads they need; for the main node.
+void share_scene(World& w, const SceneShaders& scene);
+
 } // namespace dv::render
+
+DV_FIELDS(dv::render::SceneShaders, cull, draw)
+DV_SPARSE(dv::render::SceneShaders)

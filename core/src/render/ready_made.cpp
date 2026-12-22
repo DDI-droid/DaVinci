@@ -1,5 +1,6 @@
 // The library's kinds in the GPU scene, and the description that culls and draws it.
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/payloads.hpp"
@@ -7,6 +8,7 @@
 #include "davinci/render/cover.hpp"
 #include "davinci/render/gpu_scene.hpp"
 #include "davinci/render/payload_view.hpp"
+#include "davinci/render/shader.hpp"
 
 namespace dv::render {
 
@@ -167,6 +169,27 @@ Description scene_description(Hash128 cull, Hash128 draw, std::vector<std::strin
     drawing.commands = {shown};
     d.passes.push_back(drawing);
     return d;
+}
+
+void share_scene(World& w, const SceneShaders& scene) {
+    // Only the record is named by a component; its code is named inside it, so it is pinned here.
+    for (const Hash128 record : {scene.cull, scene.draw}) {
+        w.payloads().pin(record, true);
+        const std::optional<Shader> shader = get_shader(w, record);
+        if (!shader) continue;
+        if (shader->spirv) w.payloads().pin(shader->spirv, true);
+        for (const EntryPoint& entry : shader->entries)
+            if (entry.msl) w.payloads().pin(entry.msl, true);
+    }
+    const auto name_on = [scene](World& world, Id board) {
+        const SceneShaders* now = world.get<SceneShaders>(board);
+        if (!now || now->cull != scene.cull || now->draw != scene.draw) world.set(board, scene);
+    };
+    std::vector<Id> boards;
+    w.query<const machines::Board>().each([&](Id id, const machines::Board&) { boards.push_back(id); });
+    for (const Id board : boards) name_on(w, board);
+    w.remove_observer("dv.scene");
+    w.on_add<machines::Board>("dv.scene", name_on);
 }
 
 } // namespace dv::render
