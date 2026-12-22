@@ -1091,6 +1091,84 @@ TEST_CASE("sync: a machine that starts again without its world numbers past ever
     CHECK(note_of(*x.world, next) == 3);
 }
 
+TEST_CASE("sync: a machine that starts again without its world numbers past every id its saved steps name, one made and deleted while its steps merged included") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Start main_start, x_start;
+    main_start.sync.timing.summary_every = 1000000;
+    x_start.sync.session_file = session;
+    Two t(std::move(main_start), std::move(x_start));
+    World& w = t.w();
+    const Id counted = make(t.xw(), t.xe, 0);
+    REQUIRE(t.forest.until([&] { return note_of(w, counted) == 0; }));
+
+    // Both sides' steps go seldom, so the machine's steps wait together and merge: the element made and deleted among them leaves only its delete.
+    w.set(t.xe, dv::SyncRate{0.01f});
+    t.forest.run(5);
+    t.xw().set(t.xe, dv::SyncRate{0.01f});
+    t.forest.run(1);
+    const Id made = make(t.xw(), t.xe, 1);
+    t.forest.run(1);
+    REQUIRE(t.xw().destroy(made));
+    for (int32_t i = 1; i <= 80; ++i) {
+        t.xw().set(counted, Note{i});
+        t.forest.run(1);
+    }
+    CHECK(t.x.sync->outbox() < 64);
+    t.x.sync->flush_storage();
+    w.remove<dv::SyncRate>(t.xe);
+
+    // The app starts again with its session file and no world.
+    t.forest.machines.clear();
+    t.x.stop();
+    Start again;
+    again.sync.session_file = session;
+    t.x = joining("n4-x", dv::MachineKind::IPad, t.main, std::move(again));
+    t.forest.machines.push_back(&t.x);
+    REQUIRE(t.forest.until([&] { return t.x.sync->joined(); }));
+    if (t.xw().alive(t.xe) && t.xw().get<dv::SyncRate>(t.xe)) t.xw().remove<dv::SyncRate>(t.xe);
+    const Id next = make(t.xw(), t.xe, 2);
+    CHECK(next.counter() > made.counter());
+    REQUIRE(t.forest.until([&] { return note_of(w, next) == 2 && note_of(w, counted) == 80; }));
+    CHECK(!w.alive(made));
+    CHECK(!t.xw().alive(made));
+}
+
+TEST_CASE("sync: a machine that starts again with no world and no session file numbers past an id the main node refused and so never made") {
+    Machine main = main_node("n4-main");
+    World& w = *main.world;
+    register_types(w);
+    auto relay = std::make_unique<UdpRelay>(address_of(*main.stack));
+    Start x_start;
+    x_start.main_address = relay->address();
+    Machine x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    const Id place = make(w, xe, 1);
+    REQUIRE(forest.until([&] { return note_of(*x.world, place) == 1; }));
+
+    // The machine makes an element in a place the main node deletes before it reads that, so the main node refuses the element.
+    relay->block(true);
+    const Id made = make(*x.world, place, 2);
+    forest.run(5);
+    REQUIRE(w.destroy(place));
+    forest.run(5);
+    relay->block(false);
+    REQUIRE(forest.until([&] { return !x.world->alive(made) && !x.world->alive(place); }));
+    forest.run(10);
+    CHECK(!w.alive(made));
+
+    // It starts again with neither: what it makes now is numbered past the refused one, so the main node takes it.
+    forest.machines.clear();
+    x.stop();
+    x = joining("n4-x", dv::MachineKind::IPad, main);
+    forest.machines.push_back(&x);
+    REQUIRE(join(forest, x) == xe);
+    const Id next = make(*x.world, xe, 3);
+    CHECK(next.counter() > made.counter());
+    REQUIRE(forest.until([&] { return note_of(w, next) == 3; }));
+}
+
 TEST_CASE("sync: a machine that starts again with no world and no session file numbers after every id it ever made, deleted ones included") {
     Two t;
     World& w = t.w();
