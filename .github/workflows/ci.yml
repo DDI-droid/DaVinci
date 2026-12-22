@@ -431,6 +431,7 @@ jobs:
 
   # The programs the user runs, for x64 and arm64: tried here as the user runs them, on a clean Ubuntu, and kept as one archive each.
   node-programs:
+    name: node-programs (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
