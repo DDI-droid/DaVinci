@@ -281,5 +281,29 @@ TEST_CASE("sync: before its welcome an iPad takes nothing from the main node: an
     CHECK_FALSE(heard(reports, "outside a step"));
 }
 
+TEST_CASE("measure: how long an iPad shows its link to a stopped main node as up") {
+    for (const bool silent : {false, true})
+        for (const bool draws : {false, true}) {
+            Machine main = main_with(kBoard);
+            const std::unique_ptr<UdpRelay> relay = silent ? std::make_unique<UdpRelay>(address_of(*main.stack)) : nullptr;
+            Start options;
+            options.tune = as_shipped;
+            if (relay) options.main_address = relay->address();
+            Machine pad = joining("n7-pad", dv::MachineKind::IPad, main, std::move(options));
+            Id machine;
+            {
+                Forest forest{main, {&pad}};
+                machine = join(forest, pad);
+                forest.run(50);
+            }
+            const auto stopping = std::chrono::steady_clock::now();
+            main.stop();
+            const int64_t stopped = ms_since(stopping);
+            if (draws) make(*pad.world, machine, 1);
+            MESSAGE("measured: " << (silent ? "nothing tells that nobody listens" : "the system refuses the packets") << ", the iPad " << (draws ? "draws" : "is idle") << ": down after "
+                                 << ms_still_up(*pad.world, machine, kMainMachine) << " ms; the main node took " << stopped << " ms to stop");
+        }
+}
+
 } // namespace
 } // namespace quic_test
