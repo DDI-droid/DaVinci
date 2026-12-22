@@ -14,6 +14,7 @@ constexpr std::size_t kMinConnectionTable = 256; // Above the 128 half-open conn
 constexpr std::uint64_t kNetworkSettleUs = 150000; // A change in addresses or routes is acted on after it has been quiet this long.
 constexpr std::uint64_t kPublishEveryUs = 2000; // The counters are published when the loop is about to sleep for long, or at most this often.
 constexpr std::int64_t kStalledWaitUs = 1000; // While a send waits for room, the loop sleeps at least this long, so a full socket buffer is waited out and not spun on.
+constexpr std::uint64_t kGoodbyeUs = 50000; // A stopping stack gives its closes at most this long to leave.
 constexpr std::uint64_t kSendSliceUs = 200; // Sending stops after this long so what the peer sent is read between slices.
 
 std::once_flag algorithms_registered;
@@ -132,7 +133,7 @@ void QuicStack::Impl::start() {
                            config.identity.key_file.c_str(), nullptr, nullptr, &Impl::on_event, &default_binding, nullptr, nullptr, nullptr,
                            picoquic_current_time(), nullptr, nullptr, nullptr, 0);
     if (quic == nullptr) {
-        failure = "cannot create the QUIC context: the certificate or key file is unreadable";
+        failure = "cannot create the QUIC context: " + config.identity.certificate_file + " or " + config.identity.key_file + " is unreadable";
         return;
     }
     picoquic_set_alpn_select_fn_v2(quic, &any_davinci_version);
@@ -193,6 +194,7 @@ void QuicStack::Impl::shutdown() {
         thread.join();
         loop_clock.forget();
     }
+    if (quic != nullptr) close_connections();
     port_mapper.reset();
     resolver.reset();
     if (quic != nullptr) {
@@ -203,6 +205,20 @@ void QuicStack::Impl::shutdown() {
     retired.clear();
     sockets.clear();
     poller.reset();
+}
+
+// Tells every peer that this stack stops, so none waits for its idle timeout. No answer is awaited, and what was not sent yet is dropped.
+void QuicStack::Impl::close_connections() {
+    {
+        Lock lock(mutex);
+        for (picoquic_cnx_t* cnx = picoquic_get_first_cnx(quic); cnx != nullptr; cnx = picoquic_get_next_cnx(cnx)) picoquic_close(cnx, 0);
+    }
+    std::uint64_t now = picoquic_current_time();
+    for (const std::uint64_t until = now + kGoodbyeUs; now < until; now = picoquic_current_time()) {
+        const bool more = send_pending();
+        if (stalled.active) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        else if (!more && picoquic_get_next_wake_time(quic, now) > now) return;
+    }
 }
 
 void QuicStack::Impl::wake() {
