@@ -1429,8 +1429,54 @@ TEST_CASE("sync: a change whose bytes its machine no longer has, once started ag
     CHECK(std::any_of(judged.begin(), judged.end(), [&](const dv::sync::Judged& j) {
         return j.id == shaped && j.why == dv::sync::Judged::Why::BytesGone && j.kind == dv::sync::Msg::Set && j.type == w.type<Shape>();
     }));
+    // Nothing names those bytes any more, so neither side goes on asking for them.
+    CHECK(t.forest.until([&] { return t.main.sync->wanted() == 0 && t.x.sync->wanted() == 0; }));
+    t.forest.run(60);
+    CHECK(t.main.sync->wanted() == 0);
+    CHECK(t.x.sync->wanted() == 0);
 }
 
+
+TEST_CASE("sync: a machine back without its world asks for the bytes its own saved change names, though the main node has them and takes the change at once") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Machine main = main_with_types();
+    World& w = *main.world;
+    UdpRelay relay(address_of(*main.stack));
+    auto start_x = [&] {
+        Start s;
+        s.sync.session_file = session;
+        s.main_address = relay.address();
+        return joining("n4-x", dv::MachineKind::IPad, main, std::move(s));
+    };
+    Machine x = start_x();
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    const Id shaped = make(*x.world, xe, 1);
+    REQUIRE(forest.until([&] { return note_of(w, shaped) == 1; }));
+    // The main node has these bytes already, named in its own tree, so it holds nothing for the machine's change.
+    const std::vector<std::byte> outline = bytes(900, 5);
+    const Id page = make(w, kMainMachine, 2);
+    const dv::Hash128 h = w.payloads().put(outline.data(), outline.size(), w.step_number());
+    w.set(page, Shape{h});
+
+    // The change waits in the session file as the app starts again without its world, its bytes gone with that.
+    relay.block(true);
+    x.world->set(shaped, Shape{x.world->payloads().put(outline.data(), outline.size(), x.world->step_number())});
+    x.world->step();
+    x.sync->flush_storage();
+    forest.machines.clear();
+    x.stop();
+    relay.block(false);
+    x = start_x();
+    forest.machines.push_back(&x);
+    auto shows = [&](World& on) {
+        const Shape* s = on.alive(shaped) ? on.get<Shape>(shaped) : nullptr;
+        return s && s->outline == h;
+    };
+    REQUIRE(forest.until([&] { return shows(w) && shows(*x.world); }));
+    CHECK(forest.until([&] { return x.world->payloads().get(h) != nullptr; }));
+}
 
 TEST_CASE("sync: an element made under one that waits for its payload waits with it and arrives in its place, both ways") {
     Start main_start, x_start;
@@ -2309,6 +2355,84 @@ TEST_CASE("sync: a machine that starts again without its world takes no hash-che
     forest.run(20);
     CHECK(note_of(*x.world, made) == 2);
     CHECK(note_of(*x.world, kept) == 1);
+}
+
+TEST_CASE("sync: a machine takes only the answer to its own join, so one that starts again twice as the main node answers has each of its changes read once") {
+    ScratchDir dir;
+    const std::string session = dir.path + "/x.session";
+    Start main_start;
+    main_start.sync.timing.summary_every = 1000000;
+    Machine main = main_with_types(std::move(main_start));
+    World& w = *main.world;
+    UdpRelay relay(address_of(*main.stack));
+    auto start_x = [&] {
+        Start s;
+        s.sync.session_file = session;
+        s.main_address = relay.address();
+        return joining("n4-x", dv::MachineKind::IPad, main, std::move(s));
+    };
+    Machine x = start_x();
+    Forest forest{main, {&x}};
+    const Id xe = join(forest, x);
+    const Id once = make(*x.world, xe, 1), often = make(*x.world, xe, 100);
+    REQUIRE(forest.until([&] { return note_of(w, once) == 1 && note_of(w, often) == 100; }));
+    const LinkId link = main.network->link_of(machines::end_to(w, kMainMachine, xe));
+    const dv::net::LinkEpoch before = main.network->epoch(link);
+
+    // A change the main node never got waits in the session file as the app starts again without its world.
+    relay.block(true);
+    x.world->set(once, Note{2});
+    x.world->step();
+    x.sync->flush_storage();
+    forest.machines.clear();
+    x.stop();
+    relay.block(false);
+    // That run asks to join and goes before the answer reaches it; the answer waits on the link for the next run.
+    x = start_x();
+    REQUIRE(wait_until(
+        [&] {
+            x.world->step();
+            return x.network->epoch(x.network->main_link()) != 0;
+        },
+        kJoinMs));
+    std::this_thread::sleep_for(std::chrono::milliseconds(int(200 * kSlowdown)));
+    relay.block(true);
+    REQUIRE(wait_until(
+        [&] {
+            w.step();
+            const dv::net::LinkEpoch now = main.network->epoch(link);
+            return now && now != before && main.sync->joined(xe);
+        },
+        kJoinMs));
+    x.stop();
+    relay.block(false);
+    x = start_x();
+    // The main node has not read the next run's own join, so an answer it hears now is the earlier run's.
+    CHECK_FALSE(wait_until(
+        [&] {
+            x.world->step();
+            return x.sync->joined();
+        },
+        int(500 * kSlowdown)));
+
+    int read = 0;
+    main.sync->on_judged = [&](const dv::sync::Judged& j) { read += j.id == once; };
+    forest.machines.push_back(&x);
+    int32_t value = 100;
+    auto draw = [&] {
+        if (x.sync->joined() && x.world->alive(often)) x.world->set(often, Note{++value});
+    };
+    REQUIRE(forest.until([&] {
+        draw();
+        return x.sync->joined() && note_of(w, once) == 2;
+    }));
+    for (int i = 0; i < 60; ++i) {
+        draw();
+        forest.run(1);
+    }
+    CHECK(read == 1);
+    CHECK(note_of(*x.world, once) == 2);
+    CHECK(forest.until([&] { return note_of(w, often) == value; }));
 }
 
 TEST_CASE("sync: a machine whose session file is damaged starts as if it had none, joins, and what it does then reaches the main node") {
