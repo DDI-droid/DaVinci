@@ -20,7 +20,7 @@ enum class CongestionControl : std::uint8_t { Bbr, Cubic, C4 };
 std::string key_fingerprint(std::span<const std::byte> key);
 
 // The version of DaVinci's network, offered in every handshake as the ALPN "davinci/<version>"; machines on different versions do not connect.
-inline constexpr std::uint32_t kNetworkVersion = 1;
+inline constexpr std::uint32_t kNetworkVersion = 2;
 
 // The DaVinci commit this build was made from, in hex, or "unknown".
 const char* build_commit();

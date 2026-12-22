@@ -579,6 +579,8 @@ void read_mark(Reader& r, uint64_t& read, std::unordered_map<uint64_t, uint64_t>
 } // namespace
 
 void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> whole) {
+    // Until its welcome a machine takes nothing else: the main node may have another board open, or the link still carry an earlier run's.
+    if (!config_.main && !p.welcomed && kind != Msg::Welcome) return;
     const bool from_main = kind == Msg::Welcome || kind == Msg::TypeDef || kind == Msg::Joined || kind == Msg::Summary || kind == Msg::GroupHashes ||
                            kind == Msg::BucketData || kind == Msg::State;
     const bool from_machine = kind == Msg::Join || kind == Msg::WantGroup || kind == Msg::WantBuckets || kind == Msg::Applied || kind == Msg::PayloadGone;
