@@ -239,10 +239,12 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
         down.link = link.id;
         push_status(link, std::move(down));
     }
+    const bool turned_away = !established && link.ended_error != LinkError::Unreachable;
+    link.answered = link.answered && turned_away; // A peer that turns this side away is there: only the wait brings the next attempt.
     if (link.reach && established) {
         link.punches = 0;
         link.punch_at_us = 0;
-    } else if (link.reach && !link.inbound && quic::same_address(link.peer, link.heard)) {
+    } else if (link.reach && !link.inbound && !turned_away && quic::same_address(link.peer, link.heard)) {
         link.heard = {}; // The address it heard the peer from failed; the next attempt goes to the endpoints, or wherever the peer is heard next.
     }
     link.phase = Phase::Idle;
@@ -377,7 +379,7 @@ void QuicStack::Impl::send_punch(const sockaddr_storage& to, bool answer) {
     socket->send(packet, sizeof(packet), 0, to, sockaddr_storage{}, 0, offset);
 }
 
-// A probe from a peer this stack reaches: a request is answered at once, and where it came from is where the peer can be dialed.
+// A probe: a request is answered at once, and where a peer this stack reaches sent it from is where that peer can be dialed. A stack that listens answers any machine, whose dial it would answer too, and keeps nothing of one it does not reach.
 void QuicStack::Impl::on_punch(const quic::UdpDatagram& datagram) {
     if (datagram.size < kPunchBytes) return;
     const std::uint8_t* bytes = datagram.data;
@@ -390,11 +392,14 @@ void QuicStack::Impl::on_punch(const quic::UdpDatagram& datagram) {
         heard_from(link, datagram.peer);
         return;
     }
+    if (request && !listening.empty()) send_punch(datagram.peer, true);
 }
 
-// A dialing side whose attempt has not reached the peer moves it to where the peer was just heard from; an idle one dials there now.
+// A dialing side whose attempt has not reached the peer moves it to the first address the peer is heard from, and an idle one dials there now; other addresses wait until that attempt ends.
 void QuicStack::Impl::heard_from(Link& link, const sockaddr_storage& from) {
-    if (link.session_confirmed || quic::same_address(link.heard, from)) return;
+    if (link.session_confirmed || link.answered) return;
+    link.answered = !link.inbound;
+    if (quic::same_address(link.heard, from)) return;
     link.heard = from;
     link.punches = 0;
     if (link.inbound || link.connection_ready || link.closing) return;
