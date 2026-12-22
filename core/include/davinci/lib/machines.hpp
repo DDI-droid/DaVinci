@@ -43,6 +43,12 @@ Id machine_of(const World& w, Id element);
 // The board element under a machine element; null if there is none.
 Id board_of(World& w, Id machine);
 
+// This world's own board: its root on the main node, its machine's board element on a machine, whose world has no root.
+Id own_board(World& w);
+
+// The component that marks it: Root or Board.
+TypeId own_board_type(World& w);
+
 // Whether the element is in this world's own tree, where its per-element systems run: on the main node, anything outside the other machines' trees.
 bool in_own_tree(World& w, Id element);
 
