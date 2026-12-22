@@ -1,12 +1,17 @@
 // The iPad app's first use over real stacks: the board element pairing makes for an iPad, and what the iPad's own input does to it.
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/input_device.hpp"
+#include "davinci/net/limits.hpp"
+#include "davinci/payloads.hpp"
+#include "davinci/render/gpu_scene.hpp"
+#include "davinci/render/shader.hpp"
 #include "davinci/save.hpp"
 #include "forest.hpp"
 #include "scratch_dir.hpp"
@@ -50,6 +55,51 @@ std::vector<Id> strokes(World& w) {
     std::vector<Id> out;
     w.query<const ink::Stroke>().each([&](Id id, const ink::Stroke&) { out.push_back(id); });
     return out;
+}
+
+// A shader record as the node's compiler stores one: its SPIR-V and its entry point's Metal source are payloads it names.
+dv::Hash128 stored_shader(World& w, const std::string& entry) {
+    using namespace dv::render;
+    const std::string spirv = "spirv of " + entry, metal = "metal source of " + entry;
+    Shader s;
+    s.entries = {{entry, Stage::Compute, {64, 1, 1}, w.payloads().put(metal.data(), metal.size(), w.step_number())}};
+    s.params = {{"view", ParamKind::Uniform, 0, 0, 0}};
+    s.spirv = w.payloads().put(spirv.data(), spirv.size(), w.step_number());
+    s.compilers = "slang and spirv-cross";
+    return put(w, s);
+}
+
+std::string text_of(const std::vector<std::byte>* bytes) {
+    return bytes ? std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()) : std::string();
+}
+
+// The iPad's board element names the scene, and its records and their Metal source come when the iPad asks.
+void check_scene(Forest& forest, World& pad, Id machine, const dv::render::SceneShaders& scene) {
+    const auto named = [&] {
+        const Id board = board_of(pad, machine);
+        return board ? pad.get<dv::render::SceneShaders>(board) : nullptr;
+    };
+    REQUIRE(forest.until([&] { return named() != nullptr; }));
+    CHECK(named()->cull == scene.cull);
+    CHECK(named()->draw == scene.draw);
+    for (const dv::Hash128 record : {scene.cull, scene.draw}) {
+        std::optional<dv::render::Shader> shader;
+        REQUIRE(forest.until([&] {
+            shader = dv::render::get_shader(pad, record);
+            return shader.has_value();
+        }));
+        REQUIRE(shader->entries.size() == 1);
+        const dv::render::EntryPoint& entry = shader->entries.front();
+        REQUIRE(forest.until([&] { return pad.payloads().fetch(entry.msl, pad.step_number()) != nullptr; }));
+        CHECK(text_of(pad.payloads().get(entry.msl)) == "metal source of " + entry.name);
+    }
+}
+
+// Both sides run with the queue limits the core keeps for every machine.
+Start with_core_limits() {
+    Start options;
+    options.tune = [](QuicConfig& config) { config.limits = default_limits(); };
+    return options;
 }
 
 // Pen samples along a straight line, 90 across.
@@ -114,10 +164,10 @@ struct Hands {
 
 // The main node with its board open, and an iPad joined with its library open and its hands on the board.
 struct App {
-    Machine main = main_node("n7-main");
+    Machine main = main_node("n7-main", with_core_limits());
     dv::board::Library library{*main.world};
     Id root = library.open();
-    Machine pad = joining("n7-pad", dv::MachineKind::IPad, main);
+    Machine pad = joining("n7-pad", dv::MachineKind::IPad, main, with_core_limits());
     dv::board::Library pad_library{*pad.world};
     Id no_root = pad_library.open();
     Forest forest{main, {&pad}};
@@ -180,6 +230,33 @@ TEST_CASE("app: pairing makes one board element under an iPad's machine element,
     CHECK(join(forest, pad) == machine);
     REQUIRE(forest.until([&] { return board_of(*pad.world, machine) == board; }));
     CHECK(boards(*main.world, machine).size() == 1);
+}
+
+TEST_CASE("app: the scene shaders the main node shares are named on every iPad's board element, now and when pairing makes one, and an iPad fetches them and their code by hash") {
+    Machine main = main_node("n7-main", with_core_limits());
+    World& w = *main.world;
+    dv::board::Library library(w);
+    library.open();
+    Machine early = joining("n7-pad", dv::MachineKind::IPad, main, with_core_limits());
+    Machine late = joining("n7-late", dv::MachineKind::IPad, main, with_core_limits());
+    Forest first{main, {&early}};
+    const Id early_element = join(first, early);
+    const dv::render::SceneShaders scene{stored_shader(w, "scene_cull"), stored_shader(w, "scene_draw")};
+    dv::render::share_scene(w, scene);
+    // A record's own payloads are named by no component, and stay all the same.
+    w.payloads().sweep(w.step_number(), 0);
+
+    Forest all{main, {&early, &late}};
+    const Id late_element = join(all, late);
+    check_scene(all, *early.world, early_element, scene);
+    check_scene(all, *late.world, late_element, scene);
+    // A scene compiled again takes the old one's place.
+    const dv::render::SceneShaders newer{scene.cull, stored_shader(w, "scene_draw_again")};
+    dv::render::share_scene(w, newer);
+    CHECK(all.until([&] {
+        const dv::render::SceneShaders* s = early.world->get<dv::render::SceneShaders>(board_of(*early.world, early_element));
+        return s && s->draw == newer.draw;
+    }));
 }
 
 TEST_CASE("app: a Pencil stroke on empty space goes under the iPad's board element and reaches the main node as it is drawn and finished") {
