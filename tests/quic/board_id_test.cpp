@@ -93,6 +93,7 @@ TEST_CASE("sync: an iPad whose world belongs to one board is turned away by the 
     REQUIRE(pad.sync->outbox() > 0);
     {
         Machine main = main_with(kOther, address);
+        Id theirs;
         for (const bool again : {false, true}) {
             CAPTURE(again);
             if (again) {
@@ -110,13 +111,11 @@ TEST_CASE("sync: an iPad whose world belongs to one board is turned away by the 
             CHECK_FALSE(pad.sync->joined());
             CHECK_FALSE(main.sync->joined(forest.element(pad)));
             // Both sides change what they hold for this iPad.
-            if (!again) {
-                make(*main.world, forest.element(pad), 9);
-                make(*pad.world, machine, 3);
-            }
+            if (!theirs) theirs = make(*main.world, forest.element(pad), 9);
+            make(*pad.world, machine, again ? 4 : 3);
             forest.run(50);
             CHECK(notes(*main.world) == "9");
-            CHECK(notes(*pad.world) == "1 2 3");
+            CHECK(notes(*pad.world) == (again ? "1 2 3 4" : "1 2 3"));
             CHECK(pad.sync->outbox() > 0);
             pad.world->on_error = {};
         }
@@ -127,9 +126,9 @@ TEST_CASE("sync: an iPad whose world belongs to one board is turned away by the 
     REQUIRE(loaded.board_id == kBoard);
     Machine main = main_with(kBoard, address, std::move(loaded.world));
     Forest forest{main, {&pad}};
-    REQUIRE(forest.until([&] { return pad.sync->joined() && main.sync->joined(machine) && notes(*main.world) == "1 2 3"; }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return pad.sync->joined() && main.sync->joined(machine) && notes(*main.world) == "1 2 3 4"; }, 4 * kJoinMs));
     CHECK(pad.sync->other_board() == 0);
-    CHECK(notes(*pad.world) == "1 2 3");
+    CHECK(notes(*pad.world) == "1 2 3 4");
     quit(pad, pad_saver);
 }
 
