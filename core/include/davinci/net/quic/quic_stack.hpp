@@ -208,6 +208,11 @@ public:
     // Where a peer can reach this stack: every interface address with the port it listens on, then the address a router's port mapping made reachable.
     std::vector<std::string> addresses() const;
 
+    // Closes every connection and socket and stops the loop, for an app about to be suspended; links, epochs and records stay, so the upper stack sees a short drop.
+    void pause();
+    // Opens new sockets and dials every link again at once.
+    void unpause();
+
     // Empty when the stack started; otherwise why it could not, in which case every call does nothing.
     const std::string& error() const;
     // Empty unless the stack runs with less than it asked for, such as a socket buffer the kernel clipped; the stack works, slower.

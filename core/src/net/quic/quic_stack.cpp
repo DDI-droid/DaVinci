@@ -100,6 +100,8 @@ QuicTotals QuicStack::totals() const { return impl_->totals(); }
 std::vector<QuicSocketStats> QuicStack::socket_stats() const { return impl_->socket_stats(); }
 bool QuicStack::migrate(LinkId link, const std::string& local_ip) { return impl_->migrate(link, local_ip); }
 void QuicStack::step(std::chrono::microseconds max_wait) { impl_->step(max_wait.count()); }
+void QuicStack::pause() {}
+void QuicStack::unpause() {}
 const std::string& QuicStack::error() const { return impl_->failure; }
 std::string QuicStack::warning() const {
     QuicStack::Impl::Lock lock(impl_->mutex);
