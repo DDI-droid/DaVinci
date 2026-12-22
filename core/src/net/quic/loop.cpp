@@ -251,17 +251,17 @@ void QuicStack::Impl::unpause() {
     start_loop();
 }
 
-// Tells every peer that this stack stops, so none waits for its idle timeout. No answer is awaited, and what was not sent yet is dropped.
+// Tells every peer that this stack stops, so none waits for its idle timeout. No answer is awaited, and what was not sent yet stays here.
 void QuicStack::Impl::close_connections() {
     {
         Lock lock(mutex);
         for (picoquic_cnx_t* cnx = picoquic_get_first_cnx(quic); cnx != nullptr; cnx = picoquic_get_next_cnx(cnx)) picoquic_close(cnx, 0);
     }
-    std::uint64_t now = picoquic_current_time();
-    for (const std::uint64_t until = now + kGoodbyeUs; now < until; now = picoquic_current_time()) {
+    for (const std::uint64_t until = picoquic_current_time() + kGoodbyeUs;;) {
         const bool more = send_pending();
+        const std::uint64_t now = picoquic_current_time(); // Read after sending: planning a waiting record makes its connection due only then.
+        if (now >= until || (!more && !stalled.active && picoquic_get_next_wake_time(quic, now) > now)) return;
         if (stalled.active) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        else if (!more && picoquic_get_next_wake_time(quic, now) > now) return;
     }
 }
 
