@@ -239,6 +239,9 @@ void QuicStack::Impl::unpause() {
     refresh_interfaces();
     {
         Lock lock(mutex);
+        listening.clear(); // An unpause that failed left these.
+        sockets.clear();
+        failure.clear();
         if (!open_sockets()) return;
         for (auto& entry : links) {
             Link& link = *entry.second;

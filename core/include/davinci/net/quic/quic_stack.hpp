@@ -210,7 +210,7 @@ public:
 
     // Closes every connection and socket and stops the loop, for an app about to be suspended; links, epochs and records stay, so the upper stack sees a short drop.
     void pause();
-    // Opens new sockets and dials every link again at once.
+    // Opens new sockets and dials every link again at once; when it cannot, error() says why and the next call tries again.
     void unpause();
 
     // Empty when the stack started; otherwise why it could not, in which case every call does nothing.
