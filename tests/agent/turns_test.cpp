@@ -71,6 +71,7 @@ pid_t start_answering(int fd) {
         case kRewriteSettings:
             raw->capacity = uint64_t(1) << 40;
             raw->wait.spin_ns = kRogueSpinNs;
+            raw->wait.turn_spin_ns = kRogueSpinNs;
             raw->wait.deadline_ns = UINT64_MAX;
             usleep(kSlowUs);
             break;
@@ -241,9 +242,10 @@ TEST_CASE("turns: settings the board process overwrites in shared memory change 
     REQUIRE(t->call(kRewriteSettings, 1, [&] { return c.alive(); }) == Waited::Answered);
     CHECK(t->capacity() == kCapacity);
     CHECK(t->message().size() == kCapacity);
-    // Not the rogue 4 s spin, and the main process's own deadline still holds.
     REQUIRE(add_one(*t, c, 2) == Waited::Answered);
     CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(2));
+    // A turn with no answer shows the wait itself: the main process's own spin and deadline, not the rogue ones.
+    static_assert(std::chrono::nanoseconds(kRogueSpinNs) > kShortDeadline * 10);
     before = std::chrono::steady_clock::now();
     CHECK(t->call(kSilent, 0, [&] { return c.alive(); }) == Waited::Overdue);
     CHECK(std::chrono::steady_clock::now() - before < kShortDeadline * 10);
