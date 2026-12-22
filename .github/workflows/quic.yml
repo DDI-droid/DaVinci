@@ -152,6 +152,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: An iPad simulator, first, so the work of its first boot is over when the tests run
+        if: matrix.build == 'ios-simulator'
+        run: bash .github/apple/simulator.sh
       - name: Toolchain
         run: brew install ninja
       - uses: actions/cache@v4
@@ -186,9 +189,6 @@ jobs:
       - name: The system's notice of a network change reaches the loop, on macOS
         if: matrix.build == 'macos' && always()
         run: bash .github/apple/network_change.sh "$PWD/build-mac/tests/quic/dv_quic_tests"
-      - name: An iPad simulator
-        if: matrix.build == 'ios-simulator'
-        run: bash .github/apple/simulator.sh
       - name: Tests in the iOS simulator, on loopback
         if: matrix.build == 'ios-simulator'
         run: xcrun simctl spawn "$SIM_UDID" "$PWD/build-sim/tests/quic/dv_quic_tests" --duration=true
