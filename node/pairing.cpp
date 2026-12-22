@@ -10,6 +10,7 @@
 #include <cstring>
 #include <qrcodegen.hpp>
 #include <string_view>
+#include <utility>
 
 #include "davinci/net/quic/udp.hpp"
 
@@ -175,6 +176,22 @@ void Advertiser::poll() {
         if (::poll(&ready, 1, 0) <= 0) return;
         mdns_socket_listen(impl_->socket, impl_->in.data(), impl_->in.size() - kReadPast, Impl::on_record, impl_.get());
     }
+}
+
+Invitation::Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show)
+    : w_(w), key_(std::move(key)), where_(std::move(where)), show_(std::move(show)) {
+    move_to(where_());
+}
+
+void Invitation::move_to(const std::string& address) {
+    address_ = address;
+    advertiser_ = std::make_unique<Advertiser>(address_, key_);
+    if (!advertiser_->error().empty()) w_.report("pairing: iPads cannot find this board over Bonjour: %s", advertiser_->error().c_str());
+    show_(link(address_, key_));
+}
+
+void Invitation::poll() {
+    if (advertiser_) advertiser_->poll();
 }
 
 } // namespace dv::pairing

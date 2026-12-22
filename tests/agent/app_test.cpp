@@ -30,6 +30,8 @@ using dv::Id;
 using dv::World;
 namespace ink = dv::ink;
 
+const std::vector<std::string> kForIPads = {"--all-interfaces"};
+
 // What an iPad reads from the pairing link.
 struct Pairing {
     std::string address, key;
@@ -61,6 +63,7 @@ struct Pad {
         network.commit = "n7-pad";
         network.main_endpoint = pairing.address + "#" + pairing.key;
         quic_test::Start options;
+        options.listen = "0.0.0.0:0";
         options.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
         machine = quic_test::start("n7-app-pad", network, std::move(options));
         library = std::make_unique<dv::board::Library>(w());
@@ -169,7 +172,7 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
     std::string drawn_line;
     {
         const std::string log = dir.path + "/first.log";
-        Node node(board, log);
+        Node node(board, log, kCompileMs, kForIPads);
         REQUIRE_MESSAGE(attached(board), text_of(log));
         Pad pad(pairing_in(log));
         World& w = pad.w();
@@ -218,7 +221,7 @@ TEST_CASE("app: agent code sent through the Clang CLI puts ink, text and an imag
 
     // No iPad is there yet, so what the main node has is what it saved.
     const std::string log = dir.path + "/second.log";
-    Node node(board, log);
+    Node node(board, log, kCompileMs, kForIPads);
     REQUIRE_MESSAGE(attached(board), text_of(log));
     const Run kept = clang(board, "", kPrintStrokes);
     CHECK_MESSAGE(kept.output.find(drawn_line) != std::string::npos, kept.output);
