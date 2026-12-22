@@ -1,7 +1,5 @@
 #include <doctest/doctest.h>
-#include <fcntl.h>
 #include <signal.h>
-#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -17,80 +15,11 @@
 #include <vector>
 
 #include "agent/protocol.hpp"
-#include "test_support.hpp"
+#include "node_support.hpp"
 
-extern char** environ;
+using namespace node_run;
 
 namespace {
-
-// Hard caps on the board process of every node a test starts.
-constexpr const char* kCompileMs = "10000";
-constexpr const char* kMemoryMb = kSanitized ? "0" : "2048";
-
-// davinci-node on a board directory with the real board process, under a hard open-files limit if given.
-struct Node {
-    pid_t pid = 0;
-    Node(const std::string& board, const std::string& log, const std::string& compile_ms = kCompileMs, std::vector<std::string> extra = {},
-         const std::string& open_files = {}) {
-        posix_spawn_file_actions_t fa;
-        posix_spawn_file_actions_init(&fa);
-        posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-        posix_spawn_file_actions_adddup2(&fa, 1, 2);
-        std::vector<std::string> args = {DV_NODE, "--board", board, "--port", "0", "--board-process", DV_BOARD_PROCESS_BIN,
-                                          "--board-process-compile-ms", compile_ms, "--board-process-memory-mb", kMemoryMb};
-        args.insert(args.end(), extra.begin(), extra.end());
-        // The shell sets both limits, then becomes the node, keeping its pid.
-        if (!open_files.empty()) args.insert(args.begin(), {"/bin/sh", "-c", "ulimit -n " + open_files + " && exec \"$0\" \"$@\""});
-        std::vector<char*> argv;
-        for (std::string& a : args) argv.push_back(a.data());
-        argv.push_back(nullptr);
-        REQUIRE(posix_spawn(&pid, argv[0], &fa, nullptr, argv.data(), environ) == 0);
-        posix_spawn_file_actions_destroy(&fa);
-    }
-    // Stops it as SIGTERM does, so it saves what it has.
-    int stop() {
-        kill(pid, SIGTERM);
-        int status = 0;
-        waitpid(pid, &status, 0);
-        pid = 0;
-        return status;
-    }
-    ~Node() {
-        if (pid) {
-            kill(pid, SIGKILL);
-            waitpid(pid, nullptr, 0);
-        }
-    }
-};
-
-struct Run {
-    int code = -1;
-    std::string output;
-};
-
-Run clang(const std::string& board, const std::string& args, const std::string& source = {}) {
-    std::string file = board + "/../snippet.cpp";
-    std::ofstream(file) << source;
-    std::string cmd = std::string(DV_CLANG_CLI) + " --board " + board + " " + args + " < " + file + " 2>&1";
-    Run r;
-    FILE* p = popen(cmd.c_str(), "r");
-    char buf[4096];
-    for (size_t n; p && (n = std::fread(buf, 1, sizeof(buf), p)) > 0;) r.output.append(buf, n);
-    int status = p ? pclose(p) : -1;
-    r.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    return r;
-}
-
-// Waits until the board process has attached, by asking the Clang CLI.
-bool attached(const std::string& board) {
-    auto until = std::chrono::steady_clock::now() + kPatience;
-    while (std::chrono::steady_clock::now() < until) {
-        if (std::filesystem::exists(dv::board_process::cli_socket(board)) && clang(board, "--status").output.find("attached") != std::string::npos)
-            return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return false;
-}
 
 // The board process's pid, as --status gives it; 0 when it gives none.
 pid_t board_process_pid(const std::string& board) {
@@ -106,11 +35,6 @@ bool ended(pid_t pid) {
     std::string all((std::istreambuf_iterator<char>(stat)), {});
     size_t paren = all.rfind(')');
     return paren != std::string::npos && paren + 2 < all.size() && all[paren + 2] == 'Z';
-}
-
-std::string read_file(const std::string& path) {
-    std::ifstream in(path);
-    return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
 } // namespace
@@ -161,9 +85,9 @@ TEST_CASE("node: where the board's world cannot be placed, the board runs withou
     std::snprintf(past, sizeof(past), "%#" PRIxPTR, dv::board_process::user_address_end() - dv::board_process::WorldPlace::kAlign);
     Node node(board, log, kCompileMs, {"--board-process-world-address", past});
     auto until = std::chrono::steady_clock::now() + kPatience;
-    while (read_file(log).find("listening on") == std::string::npos && std::chrono::steady_clock::now() < until)
+    while (text_of(log).find("listening on") == std::string::npos && std::chrono::steady_clock::now() < until)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    std::string said = read_file(log);
+    std::string said = text_of(log);
     REQUIRE_MESSAGE(said.find("listening on") != std::string::npos, said);
     CHECK(said.find("agent code is off") != std::string::npos);
     CHECK(said.find("user address range") != std::string::npos);
@@ -200,8 +124,8 @@ TEST_CASE("node: a hard limit on open files too low for 1024 Clang CLI clients s
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";
     Node node(board, log, kCompileMs, {}, "512");
-    REQUIRE_MESSAGE(attached(board), read_file(log));
-    std::string said = read_file(log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    std::string said = text_of(log);
     size_t at = said.find("1024 clients at once need");
     REQUIRE_MESSAGE(at != std::string::npos, said);
     CHECK(said.find("1024 clients at once need", at + 1) == std::string::npos);
