@@ -642,8 +642,8 @@ void Sim::judge(const dv::sync::Judged& j) {
     const uint64_t top = j.kind == Msg::Destroy && j.place ? j.place.v : v;
     bool carried = false;
     if (j.kind == Msg::Destroy) {
-        const Own* gone = last_own(top, j.step, {Thing::Deleted});
-        carried = gone && gone->applied == j.applied;
+        // A step sent again after the main node started from its save may carry a delete made before a later one.
+        for (const Own& o : own_[top]) carried = carried || (o.step <= j.step && o.thing == Thing::Deleted && o.applied == j.applied);
     } else if (j.kind == Msg::Create) {
         carried = made && made->applied == j.applied;
     } else {
