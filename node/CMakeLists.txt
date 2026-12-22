@@ -117,6 +117,8 @@ if(slang_FOUND)
   if(TARGET davinci-node)
     target_link_libraries(davinci-node PRIVATE dv_shader_compiler)
     target_compile_definitions(davinci-node PRIVATE DV_SHADER_COMPILER=1)
+    # The programs CI hands out carry Slang's libraries beside them.
+    set_target_properties(davinci-node PROPERTIES BUILD_RPATH "$ORIGIN")
     file(GLOB DV_HB_GPU_SHADERS ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-gpu*.hlsl)
     add_custom_target(dv_node_shaders
       COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:davinci-node>/shaders

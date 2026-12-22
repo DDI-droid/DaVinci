@@ -25,3 +25,28 @@ cmake --build build
 ```
 
 Third-party sources (xxHash, doctest) are fetched at configure time at pinned versions.
+
+## Run the main node
+
+Every CI run keeps the node's programs for Linux on x64 and arm64. They need Ubuntu 24.04. On an x64 machine:
+
+```
+sudo apt install g++ libssl3 libclang-cpp18 libclang-common-18-dev
+gh run download RUN_ID --repo DDI-droid/DaVinci --name davinci-node-linux-x64
+tar xzf davinci-node-linux-x64.tar.gz
+./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces
+```
+
+The node prints a link and its QR code: scan it with the iPad's camera to pair. It takes UDP port 7700, and 5353 for Bonjour.
+In another terminal, send agent code to the board:
+
+```
+./davinci-node-linux-x64/davinci-clang --board ~/board hello.cpp
+```
+
+In WSL the iPad reaches the node only with mirrored networking: `networkingMode=mirrored` under `[wsl2]` in `%UserProfile%\.wslconfig`,
+then `wsl --shutdown`, and once, in an administrator PowerShell:
+
+```
+New-NetFirewallHyperVRule -Name DaVinci -DisplayName DaVinci -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts 7700,5353
+```
