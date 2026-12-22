@@ -16,13 +16,16 @@
 #include <utility>
 #include <vector>
 
+#include "davinci/lib/machines.hpp"
 #include "davinci/net/quic/udp.hpp"
+#include "test_support.hpp"
 
 namespace {
 
 using namespace dv::pairing;
 
 const std::string kKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+constexpr auto kAnswerWait = std::chrono::seconds(10);
 
 // The modules a printed code shows, dark ones true.
 std::vector<std::vector<bool>> modules(const std::string& code) {
@@ -80,16 +83,33 @@ int hear(int, const sockaddr*, size_t, mdns_entry_type_t, uint16_t, uint16_t typ
     return 0;
 }
 
-// Asks for a name's record until the advertiser answers.
-Heard ask(Advertiser& advertiser, int socket, mdns_record_type_t type, const std::string& name) {
+// A socket that asks as a browser does, on the network of this machine's address.
+struct Browser {
+    int socket = -1;
+    explicit Browser(const std::string& address) {
+        sockaddr_storage parsed{};
+        REQUIRE(dv::net::quic::parse_address(address, parsed));
+        sockaddr_in own{};
+        std::memcpy(&own, &parsed, sizeof(own));
+        own.sin_port = 0;
+        socket = mdns_socket_open_ipv4(&own);
+        REQUIRE(socket >= 0);
+    }
+    Browser(const Browser&) = delete;
+    Browser& operator=(const Browser&) = delete;
+    ~Browser() { mdns_socket_close(socket); }
+};
+
+// Asks for a name's record until the node answers.
+template <class Node> Heard ask(Node& node, const Browser& browser, mdns_record_type_t type, const std::string& name, std::chrono::seconds wait = kAnswerWait) {
     Heard heard;
     alignas(8) std::array<char, 2048> buffer;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto until = std::chrono::steady_clock::now() + wait;
     while (heard.names.empty() && std::chrono::steady_clock::now() < until) {
-        REQUIRE(mdns_query_send(socket, type, name.data(), name.size(), buffer.data(), buffer.size(), 0) >= 0);
+        REQUIRE(mdns_query_send(browser.socket, type, name.data(), name.size(), buffer.data(), buffer.size(), 0) >= 0);
         for (int i = 0; i < 20 && heard.names.empty(); ++i) {
-            advertiser.poll();
-            mdns_query_recv(socket, buffer.data(), buffer.size(), hear, &heard, 0);
+            node.poll();
+            mdns_query_recv(browser.socket, buffer.data(), buffer.size(), hear, &heard, 0);
             usleep(5000);
         }
     }
@@ -136,15 +156,8 @@ TEST_CASE("pairing: a Bonjour browser that asks for _davinci._udp learns the nod
     const std::string address = reachable("0.0.0.0:7700");
     Advertiser advertiser(address, kKey);
     REQUIRE_MESSAGE(advertiser.error().empty(), advertiser.error());
-    sockaddr_storage parsed{};
-    REQUIRE(dv::net::quic::parse_address(address, parsed));
-    sockaddr_in own{};
-    std::memcpy(&own, &parsed, sizeof(own));
-    own.sin_port = 0;
-    const int socket = mdns_socket_open_ipv4(&own);
-    REQUIRE(socket >= 0);
-
-    const Heard found = ask(advertiser, socket, MDNS_RECORDTYPE_PTR, "_davinci._udp.local.");
+    const Browser browser(address);
+    const Heard found = ask(advertiser, browser, MDNS_RECORDTYPE_PTR, "_davinci._udp.local.");
     CHECK(found.pointer == "davinci-0123456789ab._davinci._udp.local.");
     CHECK(found.names.at(MDNS_RECORDTYPE_SRV) == found.pointer);
     CHECK(found.names.at(MDNS_RECORDTYPE_TXT) == found.pointer);
@@ -152,11 +165,48 @@ TEST_CASE("pairing: a Bonjour browser that asks for _davinci._udp learns the nod
     CHECK(found.address + ":" + std::to_string(found.port) == address);
     CHECK(found.key == kKey);
 
-    CHECK(ask(advertiser, socket, MDNS_RECORDTYPE_TXT, found.pointer).key == kKey);
-    CHECK(ask(advertiser, socket, MDNS_RECORDTYPE_SRV, found.pointer).port == 7700);
-    CHECK(ask(advertiser, socket, MDNS_RECORDTYPE_A, found.target).address == found.address);
-    mdns_socket_close(socket);
+    CHECK(ask(advertiser, browser, MDNS_RECORDTYPE_TXT, found.pointer).key == kKey);
+    CHECK(ask(advertiser, browser, MDNS_RECORDTYPE_SRV, found.pointer).port == 7700);
+    CHECK(ask(advertiser, browser, MDNS_RECORDTYPE_A, found.target).address == found.address);
 
     const Advertiser nowhere("somewhere:7700", kKey);
     CHECK_FALSE(nowhere.error().empty());
+}
+
+TEST_CASE("pairing: when the main node's address changes, a new link is shown and Bonjour answers with the new address; without an address there is neither") {
+    const auto w = test_world(dv::kNodeDevice, kTestReserve);
+    dv::register_framework(*w);
+    REQUIRE(w->create_with_id(dv::kMainMachine));
+    const std::string first = "127.0.0.1:7700", second = reachable("0.0.0.0:7700"), host = "davinci-0123456789ab.local.";
+    std::string at;
+    std::vector<std::string> links;
+    Invitation invitation(*w, kKey, [&] { return at; }, [&](const std::string& shown) { links.push_back(shown); });
+    // The machine's own addresses, as its network writes them when they change.
+    const auto write = [&](const std::vector<std::string>& addresses) {
+        dv::Addresses own;
+        for (const std::string& address : addresses) own.list[own.count++] = dv::machines::parse(address).value();
+        w->set(dv::kMainMachine, own);
+        w->step();
+        invitation.poll();
+    };
+    CHECK(links == std::vector<std::string>{""});
+
+    at = first;
+    write({first});
+    CHECK(links.back() == link(first, kKey));
+    CHECK(ask(invitation, Browser(first), MDNS_RECORDTYPE_A, host).address + ":7700" == first);
+
+    at = second;
+    write({second});
+    CHECK(links.back() == link(second, kKey));
+    CHECK(ask(invitation, Browser(second), MDNS_RECORDTYPE_A, host).address + ":7700" == second);
+    // Another interface comes up; iPads still reach the node where they did.
+    write({second, "10.99.99.99:7700"});
+    CHECK(links.size() == 3);
+
+    at.clear();
+    write({});
+    CHECK(links.back().empty());
+    CHECK(links.size() == 4);
+    CHECK(ask(invitation, Browser(second), MDNS_RECORDTYPE_A, host, std::chrono::seconds(1)).names.empty());
 }

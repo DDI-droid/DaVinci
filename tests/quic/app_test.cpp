@@ -259,6 +259,42 @@ TEST_CASE("app: the scene shaders the main node shares are named on every iPad's
     }));
 }
 
+TEST_CASE("app: an iPad keeps the scene's shaders and their Metal code with its saved board, so it has them after starting again with no main node") {
+    ScratchDir dir;
+    {
+        Machine main = main_node("n7-main", with_core_limits());
+        World& w = *main.world;
+        dv::board::Library library(w);
+        library.open();
+        const dv::render::SceneShaders scene{stored_shader(w, "scene_cull"), stored_shader(w, "scene_draw")};
+        dv::render::share_scene(w, scene);
+        Machine pad = joining("n7-pad", dv::MachineKind::IPad, main, with_core_limits());
+        World& pw = *pad.world;
+        dv::board::Library pad_library(pw);
+        pad_library.open();
+        dv::save::Saver saver(pw, dir.path, 7);
+        Forest forest{main, {&pad}};
+        const Id machine = join(forest, pad);
+        check_scene(forest, pw, machine, scene);
+        // Memory comes back while the iPad runs, so only what a component names stays.
+        pw.payloads().sweep(pw.step_number(), 0);
+        forest.run(5);
+        saver.flush();
+    }
+    dv::save::Loaded loaded = dv::save::load(dir.path);
+    REQUIRE(loaded.world);
+    World& w = *loaded.world;
+    w.payloads().backing = dv::save::payload_reader(dir.path);
+    std::vector<dv::render::SceneShaders> scenes;
+    w.query<const dv::render::SceneShaders>().each([&](Id, const dv::render::SceneShaders& s) { scenes.push_back(s); });
+    REQUIRE(scenes.size() == 1);
+    for (const dv::Hash128 record : {scenes[0].cull, scenes[0].draw}) {
+        const std::optional<dv::render::Shader> shader = dv::render::get_shader(w, record);
+        REQUIRE(shader.has_value());
+        for (const dv::render::EntryPoint& entry : shader->entries) CHECK(text_of(w.payloads().fetch(entry.msl, w.step_number())) == "metal source of " + entry.name);
+    }
+}
+
 TEST_CASE("app: a Pencil stroke on empty space goes under the iPad's board element and reaches the main node as it is drawn and finished") {
     App app;
     REQUIRE(app.forest.until([&] { return app.board() != Id{}; }));

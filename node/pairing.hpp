@@ -1,6 +1,9 @@
 #pragma once
+#include <functional>
 #include <memory>
 #include <string>
+
+#include "davinci/framework.hpp"
 
 // How an iPad finds this main node: a link with its address and key, as text and as a QR code, and the same over Bonjour.
 namespace dv::pairing {
@@ -29,6 +32,23 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+// The main node's link for iPads and its Bonjour answers, at the address `where` gives; `show` gets the link.
+class Invitation {
+public:
+    Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show);
+    // Answers the Bonjour questions that have come.
+    void poll();
+
+private:
+    void move_to(const std::string& address);
+
+    World& w_;
+    std::string key_, address_;
+    std::function<std::string()> where_;
+    std::function<void(const std::string& link)> show_;
+    std::unique_ptr<Advertiser> advertiser_;
 };
 
 } // namespace dv::pairing

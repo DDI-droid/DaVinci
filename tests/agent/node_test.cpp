@@ -104,6 +104,16 @@ TEST_CASE("node: where the board's world cannot be placed, the board runs withou
     CHECK(WEXITSTATUS(status) == 0);
 }
 
+TEST_CASE("node: without --all-interfaces no iPad can reach it, so it says how to start it for one and gives no link") {
+    ScratchDir dir;
+    std::string board = dir.path + "/board", log = dir.path + "/node.log";
+    Node node(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    const std::string said = text_of(log);
+    CHECK_MESSAGE(said.find("davinci://join") == std::string::npos, said);
+    CHECK_MESSAGE(said.find("--all-interfaces") != std::string::npos, said);
+}
+
 TEST_CASE("node: a board process never outlives its node, even one killed without a chance to stop it") {
     ScratchDir dir;
     std::string board = dir.path + "/board", log = dir.path + "/node.log";

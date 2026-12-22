@@ -520,6 +520,28 @@ jobs:
           cat browse.txt
           address=${link#*address=}
           grep "key=${link##*key=}" browse.txt | grep "${address%%:*}"
+      # The node moves from one network to another while it runs.
+      - name: Its address changes, and Bonjour and a new link give the new one
+        run: |
+          docker commit clean installed > /dev/null
+          docker network create first && docker network create second
+          docker run -d --name moving --network first -w /root installed "./$PROGRAMS/davinci-node" --board /root/moving --all-interfaces
+          found_on() {
+            address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$1\").IPAddress}}" moving)
+            for i in $(seq 20); do
+              link=$(docker logs moving 2>&1 | grep -o "davinci://join?address=$address:7700&key=.*" | tail -1)
+              avahi-browse -rpt _davinci._udp > browse.txt || true
+              if [ -n "$link" ] && grep "key=${link##*key=}" browse.txt | grep ";$address;7700;"; then return 0; fi
+              sleep 1
+            done
+            docker logs moving
+            cat browse.txt
+            return 1
+          }
+          found_on first
+          docker network disconnect first moving
+          docker network connect second moving
+          found_on second
       - uses: actions/upload-artifact@v4
         with:
           name: davinci-node-linux-${{ matrix.arch }}
