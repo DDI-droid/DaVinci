@@ -637,9 +637,15 @@ TEST_CASE("quic fit: a finished record's stream gives its credit back, so an idl
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 4 * kMiB), &first));
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 4 * kMiB), &second));
     std::uint64_t busy_held = 0;
+    const auto look = [&] {
+        if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
+        return busy_held > 0;
+    };
+    // Nothing is read until the credit was seen held: both records can come and go between two looks.
+    CHECK(wait_until(look, 5000));
     REQUIRE(pair.wait(
         [&] {
-            if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
+            look();
             return sink.done.count(first.first_id) != 0 && sink.done.count(second.first_id) != 0;
         },
         kWaitMs));

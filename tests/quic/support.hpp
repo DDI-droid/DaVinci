@@ -162,6 +162,8 @@ public:
     // Drops every datagram both ways while on, as a link that went away.
     void block(bool on) { blocked_.store(on); }
     int dropped() const { return dropped_.load(); }
+    // The connections the client's side has tried so far, told apart by the id each chose for itself.
+    int dials() const { return dials_.load(); }
 
 private:
     struct Drop {
@@ -180,6 +182,7 @@ private:
     std::atomic<bool> blocked_{false};
     std::array<Drop, 2> drops_;
     std::atomic<int> dropped_{0};
+    std::atomic<int> dials_{0};
     sockaddr_in target_{};
     std::thread thread_;
 };

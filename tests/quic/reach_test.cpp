@@ -420,7 +420,8 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
     });
     QuicStack other(make_config(make_identity("other"), {"127.0.0.1:0"}));
     Side other_side(other);
-    const std::string address = address_of(*pair.server);
+    UdpRelay relay(address_of(*pair.server)); // Every dial to the name passes it.
+    const std::string address = relay.address();
     const std::vector<std::byte> named = bytes_of("node.example.test:" + address.substr(address.rfind(':') + 1));
     const std::vector<std::byte> numeric = bytes_of(address_of(other));
     REQUIRE(pair.client->apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(named)}) == IntentResult::Accepted);
@@ -435,9 +436,16 @@ TEST_CASE("quic reach: a host name is resolved off the loop and again before eve
     CHECK(pair.server_side->ups == 0);
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 1; }, 10000));
     CHECK(lookups.load() == 1);
+    CHECK(relay.dials() == 1);
     REQUIRE(QuicStackTesting::break_connection(*pair.client, Pair::kLink));
     REQUIRE(pair.wait([&] { return pair.server_side->ups >= 2; }, 15000));
-    CHECK(lookups.load() == 2);
+    const auto link = pair.client->link_stats(Pair::kLink);
+    REQUIRE(link.has_value());
+    std::printf("REACH host_name [%s] lookups=%d dials=%d last_failure='%s' last_close='%s'\n", profile().tag.c_str(), lookups.load(), relay.dials(),
+                link->last_failure.c_str(), link->last_close.c_str());
+    CHECK(lookups.load() == relay.dials());
+    CHECK(relay.dials() >= 2);
+    CHECK(relay.dials() <= 3); // One dial after the break, and one more when a key hook answers too late for it.
 }
 
 TEST_CASE("quic reach: a host name that does not resolve fails clearly and keeps trying quietly") {
@@ -532,9 +540,12 @@ TEST_CASE("quic reach: a key hook that is slow holds up neither the loop nor the
     Sink& sink = pair.server_side->sink;
     const std::size_t before = sink.event_delay_us.size();
     int sent = 0;
+    std::uint64_t next = now_ns();
     const bool second_up = wait_until(
         [&] {
-            if (pair.client->send(Pair::kLink, std::span<const Record>(std::vector<Record>{event_record(1)})).accepted_records == 1) ++sent;
+            // One event every 5 ms by the clock: a sleep of 5 ms can take 25 on a busy machine.
+            for (; now_ns() >= next; next += 5000000)
+                if (pair.client->send(Pair::kLink, std::span<const Record>(std::vector<Record>{event_record(1)})).accepted_records == 1) ++sent;
             pair.pump();
             second_side.pump();
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
