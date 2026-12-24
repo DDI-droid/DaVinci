@@ -1,0 +1,26 @@
+#!/bin/sh
+# The README's commands in a container that has the archive and nothing else of ours.
+set -eu
+. /etc/os-release
+echo "system: $PRETTY_NAME, $(ldd --version 2>&1 | head -n 1), $(g++ --version 2>/dev/null | head -n 1 | grep . || echo 'no g++')"
+cd /root
+tar xzf /programs.tar.gz
+programs=./$(echo davinci-node-linux-*)
+
+"$programs/davinci-node" --board board --all-interfaces > node.log 2>&1 &
+node=$!
+tries=0
+until grep -qs davinci://join node.log && "$programs/davinci-clang" --board board --status 2>/dev/null | grep -q attached; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 90 ] || ! kill -0 "$node" 2>/dev/null; then
+        cat node.log
+        echo "the node did not start"
+        exit 1
+    fi
+    sleep 1
+done
+grep -m 1 davinci://join node.log
+
+"$programs/davinci-clang" --board board /any-linux/hello.cpp > hello.out 2>&1 || { cat hello.out node.log; exit 1; }
+cat hello.out
+diff /any-linux/hello.txt hello.out
