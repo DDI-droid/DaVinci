@@ -32,7 +32,7 @@ enum class Msg : uint8_t {
     WantBuckets, // bucket numbers
     BucketData,  // main: a bucket's number, its element count and its whole elements
     PayloadWant, // hash, and a base the asker holds that it may extend
-    State,       // main: how far it read the machine's steps, then each element whose read ends earlier and that step; what follows is its state
+    State,       // main: how far it read the machine's steps, then each element whose read ends earlier and that step; what follows in the step, if anything, is its state
     Applied,     // machine: the last main-node step its following changes were made with
     PayloadGone, // machine: a hash whose bytes it no longer has
 };
