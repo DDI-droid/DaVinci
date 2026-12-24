@@ -5,11 +5,15 @@ archive=$(realpath "${1:?usage: try_containers.sh ARCHIVE IMAGE...}")
 shift
 here=$(dirname "$(realpath "$0")")
 logs=$(mktemp -d)
+# Unpacked here, because openSUSE's image has no tar.
+unpacked=$(mktemp -d)
+tar xzf "$archive" -C "$unpacked"
+programs=$(basename "$unpacked"/*)
 
 for image in "$@"; do
     log=$logs/${image//[\/:]/_}
     (
-        docker run --rm -v "$archive:/programs.tar.gz:ro" -v "$here:/any-linux:ro" "$image" sh /any-linux/in_container.sh > "$log" 2>&1
+        docker run --rm -v "$unpacked/$programs:/root/$programs:ro" -v "$here:/any-linux:ro" "$image" sh /any-linux/in_container.sh > "$log" 2>&1
         echo $? > "$log.code"
     ) &
 done
