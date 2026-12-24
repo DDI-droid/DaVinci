@@ -132,6 +132,8 @@ private:
         // On the main node the machine's last step read; on a machine how far the main node had read its steps when it joined.
         uint64_t read = 0;
         uint64_t told_applied = 0, told_saved = 0, last_send = 0, summary_at = 0;
+        // On the main node, whether it decided more of the machine's changes since it last said how far it read them.
+        bool untold = false;
         // On the main node the machine's session; on a machine the main node's done mark as it joined, and its last step handed to the link.
         uint64_t session = 0, resend_after = 0, sent_through = 0;
         // Main-node step and machine step done, until saved.
@@ -174,12 +176,12 @@ private:
         std::vector<HeldFrame> frames;
         std::vector<Hash128> missing;
     };
-    // A machine's own changes the main node has not done: the step of its place in the tree and of each component, by wire type.
+    // A machine's own changes the main node has not decided: the step of its place in the tree and of each component, by wire type.
     struct Own {
         uint64_t structure = 0;
         std::vector<std::pair<TypeId, uint64_t>> values;
     };
-    // The main node's changes a machine keeps beside its own pending ones, by wire type; they apply once those are done.
+    // The main node's changes a machine keeps beside its own pending ones, by wire type; they apply once those are decided.
     struct Kept {
         std::optional<Id> place;
         bool gone = false;
@@ -265,6 +267,7 @@ private:
 
     // A machine: taking the main node's copy, with its own pending changes on top.
     void apply_step(Peer& p, StepIn& s);
+    void take_mark(Reader& r, Mark& mark);
     void apply_main(Peer& p, uint64_t step, uint64_t through, bool state, std::span<const std::byte> whole);
     void take_element(Peer& p, Reader r, uint64_t step, uint64_t through, bool state);
     void take_place(Id id, Id parent);
@@ -302,6 +305,7 @@ private:
     void send_summary(Peer& p);
     void queue(Peer& p, FrameWriter& f);
     void drain(Peer& p);
+    bool over_limit(Hash128 h, size_t size);
     void send_payloads(Peer& p);
     Sent send_record(Peer& p, net::ChannelId channel, net::DeliveryRule delivery, net::RecordKey key, uint8_t weight, net::RecordSourceHandle source);
 
@@ -356,6 +360,7 @@ private:
     bool types_changed_ = false, persist_dirty_ = false, caught_up_ = false;
     // A machine: types the main node gave no number, each reported once.
     std::unordered_set<TypeId> unnumbered_;
+    std::unordered_set<Hash128, Hash128Hash> over_limit_;
     uint64_t payload_bytes_ = 0;
     ValueSteps value_steps_;
     ChangeIndex changes_;
