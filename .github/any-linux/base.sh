@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The old base the main node's programs are built on: glibc 2.28, GCC 14 and LLVM 18 from conda-forge, and OpenSSL built static with them.
+# The old base the main node's programs are built on: glibc 2.28, GCC 13.3 (Ubuntu 24.04's release) and LLVM 18 from conda-forge, and OpenSSL built static with them.
 set -euo pipefail
 
 ARCH=${1:?usage: base.sh x64|arm64 BASE OPENSSL}
@@ -7,7 +7,7 @@ BASE=${2:?usage: base.sh x64|arm64 BASE OPENSSL}
 OPENSSL=${3:?usage: base.sh x64|arm64 BASE OPENSSL}
 HERE=$(dirname "$(realpath "$0")")
 TRIPLE=$(uname -m)-conda-linux-gnu
-GCC=$BASE/lib/gcc/$TRIPLE/14.3.0
+GCC=$BASE/lib/gcc/$TRIPLE/13.3.0
 
 # Each line of the list is a package's SHA-256 and its place on conda-forge.
 unpack_packages() {
