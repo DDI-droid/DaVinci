@@ -37,6 +37,8 @@ if(DV_IS_NODE AND NOT DV_BUILD_BOARD_PROCESS)
   message(STATUS "Board process and its agent-code runtime are not built: no LLVM 18 llvm-config (set DV_LLVM_CONFIG, or apt: llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev)")
 endif()
 option(DV_WERROR "Treat warnings as errors" OFF)
+# Off for a build that runs where it was made; cmake/any-linux.cmake turns it on.
+option(DV_CARRY_LIBRARIES "Link in or carry every library that isn't the C library, so the programs run on any glibc Linux" OFF)
 
 add_library(dv_warnings INTERFACE)
 target_compile_options(dv_warnings INTERFACE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)

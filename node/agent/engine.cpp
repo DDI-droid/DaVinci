@@ -10,6 +10,7 @@ namespace dv::board_process {
 namespace {
 constexpr const char* kEngineFile = "libdv_clang.so";
 constexpr const char* kHeaders = "include";
+constexpr const char* kClangHeaders = "headers/clang";
 
 // A file that came with this process's executable, beside it.
 std::string beside_executable(const char* name) {
@@ -23,8 +24,9 @@ std::string beside_executable(const char* name) {
 
 EngineOptions default_engine_options() {
     EngineOptions o;
-    o.resource_dir = DV_CLANG_RESOURCE_DIR;
-    // The programs CI hands out carry DaVinci's headers; a build tree reads the source's.
+    // The programs CI hands out carry Clang's headers and DaVinci's; a build tree reads its LLVM's and the source's.
+    const std::string clang = beside_executable(kClangHeaders);
+    o.resource_dir = access(clang.c_str(), R_OK) == 0 ? clang : DV_CLANG_RESOURCE_DIR;
     const std::string carried = beside_executable(kHeaders);
     if (access(carried.c_str(), R_OK) == 0) o.include_dirs = {carried};
     else o.include_dirs = {DV_CORE_INCLUDE_DIR, DV_NODE_INCLUDE_DIR};

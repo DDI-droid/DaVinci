@@ -14,6 +14,11 @@ if(TARGET dv_quic)
 
   add_executable(davinci-node main.cpp)
   target_link_libraries(davinci-node PRIVATE dv_pairing dv_quic dv_core dv_warnings)
+  # Its C++ library is linked in and hidden: a graphics driver loaded into the node must find the machine's own, as Slang does.
+  if(DV_CARRY_LIBRARIES)
+    target_link_options(davinci-node PRIVATE -static-libstdc++ -static-libgcc LINKER:--exclude-libs,ALL)
+    set_target_properties(davinci-node PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+  endif()
 endif()
 
 # Each part is built when what it needs is there; nothing here stops the parts after it.
