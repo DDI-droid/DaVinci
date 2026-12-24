@@ -222,6 +222,7 @@ private:
     void watch();
     std::string unsettled(bool every);
     std::string quiet();
+    std::string uploading();
     std::string check();
     void judge(const dv::sync::Judged& j);
     const Own* last_own(uint64_t v, uint64_t through, std::initializer_list<Thing> things);
@@ -515,7 +516,46 @@ std::string Sim::run() {
         if (std::string e = quiet(); !e.empty()) return "round " + std::to_string(round) + ": " + e;
         if (std::string e = check(); !e.empty()) return "round " + std::to_string(round) + ": " + e;
     }
+    if (std::string e = uploading(); !e.empty()) return "with an upload under way: " + e;
     return {};
+}
+
+// A machine names bytes it puts only at the end: while the main node holds that element, changes go on without faults and everything else still settles.
+std::string Sim::uploading() {
+    Member& x = *members_[0];
+    World& xw = *x.m.world;
+    const std::vector<std::byte> data = bytes(200000, 7);
+    const Id slow = xw.create(x.element);
+    xw.set(slow, Shape{dv::content_hash(data.data(), data.size())});
+    note(x.name + ": create " + std::to_string(slow.v) + ", its bytes to come");
+    for (int i = 0; i < 100; ++i) {
+        for (size_t t = 0; t < members_.size(); ++t) {
+            if (chance(0.3)) edit(*main_.world, t);
+            if (chance(0.3)) edit(*members_[t]->m.world, t);
+        }
+        step();
+    }
+    std::string left;
+    uint64_t first = 0;
+    const bool settled = wait_until(
+        [&] {
+            step();
+            for (auto& m : members_) {
+                const Diff d = compare(*main_.world, *m->m.world, m->element);
+                if (!d.missing && !d.different && d.extra == size_t(m.get() == &x)) continue;
+                left = m->name + "'s tree: " + d.text();
+                first = d.first.empty() ? slow.v : d.first.front();
+                return false;
+            }
+            left = "the main node holds changes to " + std::to_string(main_.sync->held()) + " elements, not one";
+            first = slow.v;
+            return main_.sync->held() == 1;
+        },
+        int(30000 * kSlowdown));
+    if (!settled) return "the rest never settled: " + left + "; " + where(first) + history(first) + syncs();
+    xw.payloads().put(data.data(), data.size(), xw.step_number());
+    if (std::string e = quiet(); !e.empty()) return e;
+    return check();
 }
 
 // What keeps the run from settling: the first thing found, or every one.
