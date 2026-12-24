@@ -10,9 +10,15 @@
 #include <sstream>
 #include <vector>
 
+#include <doctest/doctest.h>
+
 #include "davinci/framework.hpp"
-#include "session_rig.hpp"
+#include "davinci/save.hpp"
+#include "scratch_dir.hpp"
 #include "test_components.hpp"
+#include "test_world.hpp"
+
+using namespace dv;
 
 namespace {
 
@@ -528,7 +534,7 @@ TEST_CASE("memory: memory handed back to the arena reads as zeros when taken aga
 }
 
 TEST_CASE("memory: a board saved through a peak, a clear and growing again loads exactly") {
-    TempDir dir;
+    ScratchDir dir;
     auto w = test_world(0, size_t(1) << 30);
     std::vector<Id> ids;
     auto grow = [&](float tag) {
@@ -558,40 +564,6 @@ TEST_CASE("memory: a board saved through a peak, a clear and growing again loads
         REQUIRE(l.world->get<t::Pos>(ids[i])->y == float(i));
         REQUIRE(l.world->get<t::Pos>(ids[i])->x == 2);
         REQUIRE(l.world->has<t::Selected>(ids[i]) == bool(i % 2));
-    }
-}
-
-TEST_CASE("memory: an iPad follows a board through a peak, a clear and growing again") {
-    Rig rig(1);
-    std::vector<Id> ids;
-    auto grow = [&](float tag) {
-        for (int i = 0; i < 70000; ++i) {
-            Id e = rig.node->create();
-            rig.node->set(e, ss::Note{tag, uint32_t(i)});
-            ids.push_back(e);
-        }
-    };
-    auto run_until = [&](auto done) {
-        for (int r = 0; r < 4000 && !done(); ++r) rig.run(1);
-        return done();
-    };
-    Store& ipad = rig.ip(0).store();
-    uint64_t base = ipad.index.live;
-    grow(1);
-    REQUIRE(run_until([&] { return ipad.index.live == base + ids.size(); }));
-    for (Id e : ids) rig.node->destroy(e);
-    ids.clear();
-    REQUIRE(run_until([&] { return ipad.index.live == base; }));
-    rig.run(int(settle_steps(size_t(32) << 20)));
-    CHECK(ipad.pages.units[1].given_back);
-    CHECK(rig.node->store().pages.units[1].given_back);
-    grow(2);
-    REQUIRE(run_until([&] { return ipad.index.live == base + ids.size(); }));
-    for (size_t i = 0; i < ids.size(); ++i) {
-        const ss::Note* n = rig.ip(0).get<ss::Note>(ids[i]);
-        REQUIRE(n);
-        REQUIRE(n->size == 2);
-        REQUIRE(n->color == uint32_t(i));
     }
 }
 

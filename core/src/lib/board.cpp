@@ -1,4 +1,5 @@
 #include "davinci/lib/board.hpp"
+#include "davinci/lib/machines.hpp"
 
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/ink_interact.hpp"
@@ -57,13 +58,12 @@ namespace {
 const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"};
 const char* const kObservers[] = {"dv.parent_gone", "dv.order"};
 
-// Deletes a still-orphaned child this device owns, with its owned descendants; others' children hear of it from their parent.
-void delete_owned(World& w, Id child) {
-    if (!w.alive(child) || w.parent(child) || authority_of(w, child).device != w.device()) return;
+// Deletes a still-orphaned child with its descendants.
+void delete_orphan(World& w, Id child) {
+    if (!w.alive(child) || w.parent(child)) return;
     std::vector<Id> order{child};
     for (size_t i = 0; i < order.size(); ++i)
-        for (Id c : w.kids(order[i]))
-            if (authority_of(w, c).device == w.device()) order.push_back(c);
+        for (Id c : w.kids(order[i])) order.push_back(c);
     for (size_t i = order.size(); i-- > 0;) w.destroy(order[i]);
 }
 
@@ -155,11 +155,11 @@ Id Library::open() {
     }
     if (w_.has_system("dv.lifetime")) return root_;
 
-    w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_owned(w, child); });
+    w_.on<ParentGone>("dv.parent_gone", [](World& w, Id child, const ParentGone&) { delete_orphan(w, child); });
     w_.system("dv.lifetime", [](World& w) {
         uint64_t now = w.board_step();
         w.query<const life::Lifetime>().each([&](Id id, const life::Lifetime& l) {
-            if (l.expires_step <= now && authority_of(w, id).device == w.device()) w.destroy(id);
+            if (l.expires_step <= now && machines::in_own_tree(w, id)) w.destroy(id);
         });
     });
     text_hook_ = text::install(w_);

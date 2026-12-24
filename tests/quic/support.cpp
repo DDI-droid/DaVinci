@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <span>
 #include <stdexcept>
 
@@ -416,6 +417,10 @@ void UdpRelay::drop_next(From from, std::size_t at_least, std::size_t at_most) {
 }
 
 bool UdpRelay::drops(From from, std::size_t bytes) {
+    if (blocked_.load()) {
+        ++dropped_;
+        return true;
+    }
     Drop& drop = drops_[static_cast<std::size_t>(from)];
     if (!drop.armed.load() || bytes < drop.at_least.load() || bytes > drop.at_most.load()) return false;
     drop.armed.store(false);
@@ -423,7 +428,20 @@ bool UdpRelay::drops(From from, std::size_t bytes) {
     return true;
 }
 
+namespace {
+
+// The id its sender chose for a connection, from a packet that starts one (a QUIC version 1 Initial); empty for any other packet.
+std::vector<std::uint8_t> dialer_id(const std::uint8_t* packet, std::size_t bytes) {
+    if (bytes < 7 || (packet[0] & 0xF0) != 0xC0) return {};
+    const std::size_t at = 6 + std::size_t(packet[5]);
+    if (at >= bytes || at + 1 + packet[at] > bytes) return {};
+    return {packet + at + 1, packet + at + 1 + packet[at]};
+}
+
+} // namespace
+
 void UdpRelay::run() {
+    std::set<std::vector<std::uint8_t>> dialers;
     std::array<std::uint8_t, 65536> buffer;
     sockaddr_in client{};
     bool client_known = false;
@@ -438,6 +456,7 @@ void UdpRelay::run() {
                 client = from;
                 client_known = true;
                 const std::size_t bytes = static_cast<std::size_t>(size);
+                if (std::vector<std::uint8_t> id = dialer_id(buffer.data(), bytes); !id.empty() && dialers.insert(std::move(id)).second) ++dials_;
                 if (!drops(From::Client, bytes)) ::sendto(back_, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&target_), sizeof(target_));
             }
         }

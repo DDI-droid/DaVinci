@@ -1,12 +1,21 @@
 #include "davinci/payloads.hpp"
 
-#include <xxhash.h>
+#include <blake3.h>
+
+#include <cstring>
 
 namespace dv {
 
+// BLAKE3's first 128 bits.
 Hash128 content_hash(const void* data, size_t n) {
-    XXH128_hash_t h = XXH3_128bits(data, n);
-    Hash128 out{h.low64, h.high64};
+    blake3_hasher hasher;
+    blake3_hasher_init(&hasher);
+    blake3_hasher_update(&hasher, data, n);
+    uint8_t bytes[16];
+    blake3_hasher_finalize(&hasher, bytes, sizeof(bytes));
+    Hash128 out;
+    std::memcpy(&out.lo, bytes, sizeof(out.lo));
+    std::memcpy(&out.hi, bytes + sizeof(out.lo), sizeof(out.hi));
     if (!out) out.lo = 1;
     return out;
 }

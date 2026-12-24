@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "davinci/access.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
 
@@ -56,6 +55,19 @@ Payloads& World::payloads() {
         payloads_->track(*this);
     }
     return *payloads_;
+}
+
+void World::set_session_step(uint64_t step) {
+    {
+        std::lock_guard<std::mutex> g(session_m_);
+        session_step_ = step;
+    }
+    session_cv_.notify_all();
+}
+
+void World::wait_session_step(uint64_t step) {
+    std::unique_lock<std::mutex> g(session_m_);
+    session_cv_.wait(g, [&] { return session_step_ >= step; });
 }
 
 void World::report(const char* fmt, ...) {
@@ -175,25 +187,19 @@ void World::move_observers(TypeId from, TypeId to) {
     }
 }
 
-bool World::convert_owned(TypeId from, TypeId to) {
+bool World::convert_values(TypeId from, TypeId to) {
     const TypeInfo& b = s_->type(to);
     std::vector<std::byte> defaults(b.defaults.data, b.defaults.data + b.defaults.n);
     return reshape(from, to, defaults);
 }
 
-// Converts this device's values of `from` to `to` by field name; other owners convert theirs. All or nothing.
+// Converts every value of `from` to `to` by field name. All or nothing.
 bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults) {
-    TypeId t_auth = type<Authority>();
     const TypeInfo& a = s_->type(from);
     const TypeInfo& b = s_->type(to);
     std::vector<Id> ids;
     std::vector<std::byte> values;
-    auto owned = [&](Id id) {
-        auto* au = static_cast<const Authority*>(t_auth < s_->meta.n ? s_->get(id, t_auth) : nullptr);
-        return (au ? au->device : id.device()) == s_->device;
-    };
     auto take = [&](Id id) {
-        if (!owned(id)) return true;
         std::vector<std::byte> v(b.size);
         if (defaults.size() == b.size) v = defaults;
         if (b.size && !convert_by_name(a, s_->get(id, from), b, v.data())) return false;
@@ -226,7 +232,6 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
 }
 
 Id World::create(Id parent) {
-    if (!may_adopt(parent)) return Id{};
     if (!deferred_ && !iterating_) return s_->create(parent);
     Id id = s_->new_id();
     create_later(id, parent);
@@ -234,7 +239,7 @@ Id World::create(Id parent) {
 }
 
 bool World::create_with_id(Id id, Id parent) {
-    if (!id.counter() || s_->alive(id) || !may_adopt(parent)) return false;
+    if (!id.counter() || s_->alive(id)) return false;
     if (!deferred_ && !iterating_) return s_->create_with_id(id, parent);
     create_later(id, parent);
     return true;
@@ -266,8 +271,6 @@ StructChange& World::queue(StructChange::Kind kind, Id id, Id parent, TypeId typ
 }
 
 bool World::destroy(Handle h) {
-    if (!may_write(h, kNoType)) return route(ReqOp::Destroy, h.id, kNoType);
-    if (!owner_allowed(ReqOp::Destroy, h.id, kNoType)) return false;
     if (deferred_) queue(StructChange::Kind::Destroy, h.id);
     else if (!iterating_) s_->destroy(h);
     else cmds_.push_back({CmdKind::Destroy, kNoType, h.id, {}, {}, 0, 0, false});
@@ -282,14 +285,6 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
         return false;
     }
     uint32_t s = s_->slot_of(h);
-    if (!may_write_at(s, h.id, t)) {
-        if (!allowed(ReqOp::Set, h.id, t)) return false;
-        Request& q = pending_set(h.id, t);
-        if (value && size) std::memcpy(q.value.data(), value, size);
-        q.written = 1;
-        return true;
-    }
-    if (!owner_allowed(ReqOp::Set, h.id, t)) return false;
     if (!deferred_ && !iterating_) {
         if (!s) return false;
         s_->add(Handle{h.id, s}, t, value);
@@ -313,8 +308,6 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
 }
 
 bool World::remove_raw(Handle h, TypeId t) {
-    if (t < s_->meta.n && !may_write(h, t)) return route(ReqOp::Remove, h.id, t);
-    if (!owner_allowed(ReqOp::Remove, h.id, t)) return false;
     if (deferred_) queue(StructChange::Kind::Remove, h.id, {}, t);
     else if (!iterating_) s_->remove(h, t);
     else cmds_.push_back({CmdKind::Remove, t, h.id, {}, {}, 0, 0, false});
@@ -322,110 +315,29 @@ bool World::remove_raw(Handle h, TypeId t) {
 }
 
 bool World::set_parent(Handle h, Handle parent) {
-    if (!may_write(h, kNoType)) return route(ReqOp::Parent, h.id, kNoType, parent.id);
-    if (!owner_allowed(ReqOp::Parent, h.id, kNoType, parent.id)) return false;
     if (deferred_) queue(StructChange::Kind::Parent, h.id, parent.id);
     else if (!iterating_) return s_->set_parent(h, parent);
     else cmds_.push_back({CmdKind::Parent, kNoType, h.id, parent.id, {}, 0, 0, false});
     return true;
 }
 
-TypeId World::authority_type() {
-    if (t_auth_ == kNoType && auth_checked_ != s_->type_count()) {
-        auth_checked_ = s_->type_count();
-        t_auth_ = s_->find_type(Reflect<Authority>::name);
-    }
-    return t_auth_;
-}
-
-uint16_t World::owner_at(uint32_t slot, Id id) {
-    TypeId ta = authority_type();
-    if (ta != kNoType)
-        if (auto* a = static_cast<const Authority*>(s_->get_at(slot, ta))) return a->device;
-    return id.device();
-}
-
-// Only the owner writes an element's synced state; the node alone writes Authority; local-only types are free.
-bool World::may_write_at(uint32_t slot, Id id, TypeId t) {
-    if (!slot) return true;
-    if (t != kNoType && (t >= s_->meta.n || (s_->types[t].flags & kTypeNoSync))) return true;
-    if (t != kNoType && t == authority_type() && s_->device == kNodeDevice) return true;
-    return owner_at(slot, id) == s_->device;
-}
-
-bool World::allowed(ReqOp op, Id target, TypeId t, Id parent) { return access_allows(*this, op, target, t, parent, s_->device); }
-
-// Local-only types stay free, and the node holds every right.
-bool World::owner_allowed(ReqOp op, Id id, TypeId t, Id parent) {
-    if (s_->device == kNodeDevice) return true;
-    if (t != kNoType && (t >= s_->meta.n || (s_->types[t].flags & kTypeNoSync))) return true;
-    return allowed(op, id, t, parent);
-}
-
-// Whether this device may add a child to the parent, or to the root when parentless.
-bool World::may_adopt(Id parent) { return may_add_child(*this, parent, s_->device); }
-
-// The owner hears an event at once; elsewhere it goes to the owner under Access; a deferred world sends all on.
+// The event is heard here; a deferred world queues it for the process that owns the store, which emits it.
 bool World::send_raw(Handle target, TypeId t, const void* data, size_t size) {
     uint32_t want = 0;
     if (!sized(t, want) || size != want) {
         report("event of an unbound type to %llx ignored", (unsigned long long)target.id.v);
         return false;
     }
-    uint32_t slot = s_->slot_of(target);
-    if (!slot && !deferred_) return false;
-    if (!allowed(ReqOp::Event, target.id, t)) return false;
-    if (!deferred_ && owner_at(slot, target.id) == s_->device) {
-        emit_raw(t, target.id, data, size);
+    const auto* bytes = static_cast<const std::byte*>(data);
+    if (deferred_) {
+        StructChange& c = queue(StructChange::Kind::Event, target.id, {}, t);
+        c.has_value = true;
+        c.value.assign(bytes, bytes + size);
         return true;
     }
-    Request& q = queue_request(ReqOp::Event, target.id, t);
-    q.value.assign(static_cast<const std::byte*>(data), static_cast<const std::byte*>(data) + size);
+    if (!s_->alive(target)) return false;
+    emit_raw(t, target.id, data, size);
     return true;
-}
-
-// A write Access allows goes to the owner; one it refuses is false, with nothing sent.
-bool World::route(ReqOp op, Id target, TypeId type, Id parent) {
-    if (!allowed(op, target, type, parent)) return false;
-    queue_request(op, target, type, parent);
-    return true;
-}
-
-std::vector<std::byte>& World::refused_value(TypeId t) {
-    std::vector<std::byte>& v = refused_[t];
-    if (v.empty()) v.resize(std::max<uint32_t>(s_->meta[t].size, 1));
-    return v;
-}
-
-Request& World::queue_request(ReqOp op, Id target, TypeId type, Id parent, uint16_t device) {
-    if (op != ReqOp::Set) {
-        auto lo = pending_sets_.lower_bound({target.v, 0});
-        pending_sets_.erase(lo, pending_sets_.lower_bound({target.v + 1, 0}));
-    }
-    Request& q = requests_.emplace_back();
-    q.id = next_request_++;
-    q.op = op;
-    q.target = target;
-    q.type = type;
-    q.parent = parent;
-    q.device = device;
-    q.step = board_step();
-    TypeId ta = authority_type();
-    if (auto* a = ta != kNoType ? static_cast<const Authority*>(s_->get(target, ta)) : nullptr) q.number = a->number;
-    return q;
-}
-
-// A Set queued this step takes later writes of the same component, so one request carries the last value.
-Request& World::pending_set(Id id, TypeId t) {
-    auto it = pending_sets_.find({id.v, t});
-    if (it != pending_sets_.end()) return requests_[it->second];
-    pending_sets_[{id.v, t}] = requests_.size();
-    Request& q = queue_request(ReqOp::Set, id, t);
-    uint32_t size = s_->meta[t].size;
-    q.value.assign(size, std::byte{0});
-    if (const void* cur = s_->get(id, t); cur && size) std::memcpy(q.value.data(), cur, size);
-    q.written = 0;
-    return q;
 }
 
 void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
@@ -433,39 +345,7 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-// One request names the whole group after its mode and wait; a deferred world may move elements its turn created.
-bool World::move(std::span<const Id> ids, uint16_t device, Handover mode, float wait_seconds) {
-    if (ids.empty() || this->device() != kNodeDevice || !(wait_seconds >= 0)) return false;
-    for (Id id : ids)
-        if ((!deferred_ && !s_->alive(id)) || !allowed(ReqOp::Move, id)) return false;
-    Request& q = queue_request(ReqOp::Move, ids.front(), kNoType, {}, device);
-    uint32_t wait_ms = uint32_t(std::min(double(wait_seconds) * 1000.0, double(UINT32_MAX)));
-    q.value.resize(kMoveHeader + ids.size() * sizeof(uint64_t));
-    q.value[0] = std::byte(mode);
-    std::memcpy(q.value.data() + 1, &wait_ms, sizeof(wait_ms));
-    for (size_t i = 0; i < ids.size(); ++i) std::memcpy(q.value.data() + kMoveHeader + i * sizeof(uint64_t), &ids[i].v, sizeof(uint64_t));
-    return true;
-}
-
-std::vector<Request> World::take_requests() {
-    std::vector<Request> out;
-    out.reserve(requests_.size());
-    for (Request& q : requests_)
-        if (q.written) out.push_back(std::move(q));
-    requests_.clear();
-    pending_sets_.clear();
-    return out;
-}
-
-Ownership World::ownership() {
-    TypeId ta = authority_type();
-    const Pool* p = ta < s_->meta.n && s_->meta[ta].pool >= 0 ? &s_->pools[size_t(s_->meta[ta].pool)] : nullptr;
-    return Ownership{s_->device, p && p->count ? p : nullptr};
-}
-
 void World::touch(Handle h, TypeId t) {
-    if (!may_write(h, t)) return report("touch of %llx ignored: another device owns it", (unsigned long long)h.id.v);
-    if (!owner_allowed(ReqOp::Set, h.id, t)) return;
     s_->mark(h, t);
     s_->any_dirty = 1;
 }
@@ -473,13 +353,12 @@ void World::touch(Handle h, TypeId t) {
 Id World::copy(Id id) { return copy(id, parent(id)); }
 
 Id World::copy(Id id, Id parent) {
-    if (!may_adopt(parent)) return Id{};
     if (!deferred_ && !iterating_) return s_->copy(id, parent);
     return copy_later(id, parent, s_->new_id());
 }
 
 Id World::copy_as(Id source, Id parent, Id root) {
-    if (!root.counter() || s_->alive(root) || !may_adopt(parent)) return Id{};
+    if (!root.counter() || s_->alive(root)) return Id{};
     if (!deferred_ && !iterating_) return s_->copy(source, parent, root);
     return copy_later(source, parent, root);
 }
@@ -526,6 +405,12 @@ void World::system_before(const std::string& before, std::string name, SystemFn 
     DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
     auto it = std::find_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == before; });
     systems_.insert(it, std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
+}
+
+void World::system_after(const std::string& after, std::string name, SystemFn fn, Author author) {
+    DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
+    auto it = std::find_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == after; });
+    systems_.insert(it == systems_.end() ? systems_.begin() : std::next(it), std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
 }
 
 void World::replace_system(const std::string& name, SystemFn fn) {

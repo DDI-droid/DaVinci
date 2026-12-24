@@ -716,6 +716,8 @@ struct Saver::Disk {
     std::string dir;
     uint64_t board = 0;
     Config cfg;
+    // The world saved, whose machine's session file must cover a step before it is written.
+    World* world = nullptr;
     std::shared_ptr<Packs> packs;
     std::mutex m;
     std::condition_variable work, idle;
@@ -920,6 +922,7 @@ struct Saver::Disk {
 
     // Named before looked up, so a collection either keeps them or is seen to drop them.
     bool write_record(Job& j) {
+        if (world) world->wait_session_step(j.step);
         {
             std::lock_guard<std::mutex> g(m);
             inflight = j.refs;
@@ -1121,6 +1124,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     disk_->dir = dir_;
     disk_->board = board_;
     disk_->cfg = cfg_;
+    disk_->world = &w_;
     if (disk_->lock_board()) open_history();
     else disk_->packs = Packs::view(dir_);
     // A journal carried on from before counts toward its size from where it ends.
@@ -1137,12 +1141,10 @@ void Saver::open_history() {
     Store& s = w_.store();
     // After a crash, numbers used since the last save are skipped, the skip saved first.
     bool crashed = !snapshots_in(dir_).empty() && access(clean_path(dir_).c_str(), F_OK) != 0;
-    // The node skips only its own numbers; it tells each device where to go on.
-    if (crashed) {
+    // A machine skips every device's numbers, the main node only its own.
+    if (crashed)
         for (size_t d = 0; d < s.next_counters.n; ++d)
             if (w_.follows_registry() || d == s.device) s.set_next_counter(uint16_t(d), s.next_counters[d] + kCrashGap);
-        w_.resume_requests(w_.next_request() + kCrashGap);
-    }
     ::unlink(clean_path(dir_).c_str());
     disk_->packs = Packs::open(dir_, cfg_.packs, journal_mark(dir_));
     for (const std::string& note : disk_->packs->notes) w_.report("save: %s", note.c_str());

@@ -1069,16 +1069,10 @@ TEST_CASE("routing: an unknown custom shape is handed to node-side resolution") 
     CHECK(r.raw.empty());
 }
 
-TEST_CASE("routing: records for an element another device owns go out on the stream; events go through send_event") {
+TEST_CASE("routing: records for an element in another machine's tree go out on the stream; events go through send_event") {
     Rig r;
-    Id theirs = r.w->create(r.root);
-    Authority a;
-    a.device = kOther;
-    Placement p;
-    r.w->set(theirs, p);
-    r.w->set(theirs, Bounds{{0, 0, 0}, {10, 10, 0}});
+    Id theirs = r.box(0, 0, 10, 10, r.other_machine());
     r.raw_input(theirs);
-    r.w->set(theirs, a);
     r.settle();
     std::vector<Id> sent;
     r.router->send_event = [&](Id e, TypeId, const void*, size_t) { sent.push_back(e); };

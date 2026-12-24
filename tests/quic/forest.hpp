@@ -1,66 +1,172 @@
 #pragma once
 
-#include <cstring>
+#include <array>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
-#include "davinci/framework.hpp"
 #include "davinci/lib/machines.hpp"
-#include "davinci/world.hpp"
+#include "davinci/lib/tree_sync.hpp"
+#include "davinci/net/network.hpp"
+#include "support.hpp"
+#include "test_world.hpp"
 
-// Stands in for N4 in N3's tests: carries a machine's tree from the main node's world down to the machine's own world, and what the machine writes back up.
+// The forest on real stacks: the main node's world and each machine's, each with its network and its sync, stepped in turn.
 namespace quic_test {
 
-// Sets or removes one component on an element of another world with the store's own calls, as sync does, so no right is checked.
-template <class T> void carry_value(dv::World& from, dv::World& to, dv::Id id) {
-    dv::Store& store = to.store();
-    const dv::Handle handle = store.handle(id);
-    if (!handle.slot) return;
-    const dv::TypeId type = to.type<T>();
-    const T* value = from.get<T>(id);
-    const T* had = to.get<T>(id);
-    if (value && (!had || std::memcmp(had, value, sizeof(T)) != 0)) store.add(handle, type, value);
-    if (!value && had) store.remove(handle, type);
-}
+constexpr int kJoinMs = int(10000 * kSlowdown);
 
-template <class T> void carry_tag(dv::World& from, dv::World& to, dv::Id id) {
-    dv::Store& store = to.store();
-    const dv::Handle handle = store.handle(id);
-    if (!handle.slot) return;
-    const bool wanted = from.has<T>(id);
-    if (wanted && !to.has<T>(id)) store.add(handle, to.type<T>(), nullptr);
-    if (!wanted && to.has<T>(id)) store.remove(handle, to.type<T>());
-}
+// One machine: its world, its stack, its network and its sync, stopped in the reverse order.
+struct Machine {
+    std::unique_ptr<dv::World> world;
+    std::unique_ptr<QuicStack> stack;
+    std::unique_ptr<Network> network;
+    std::unique_ptr<dv::sync::TreeSync> sync;
 
-// The machine's element and its connection ends, as the main node wrote them; the machine owns its ends so it writes their state.
-inline void carry_down(dv::World& main, dv::World& machine, dv::Id element) {
-    dv::Store& store = machine.store();
-    if (!main.alive(element)) return;
-    if (!machine.alive(element)) store.create_with_id(element);
-    carry_tag<dv::Node>(main, machine, element);
-    carry_value<dv::IPad>(main, machine, element);
-    carry_value<dv::MachineKey>(main, machine, element);
-    carry_value<dv::Version>(main, machine, element);
-    std::vector<dv::Id> ends;
-    for (dv::Handle kid : main.kids(element))
-        if (main.has<dv::Connection>(kid)) ends.push_back(kid.id);
-    for (dv::Id end : ends) {
-        if (!machine.alive(end)) store.create_with_id(end, element);
-        carry_value<dv::Connection>(main, machine, end);
-        const dv::Authority own{element.device(), 0, 0};
-        if (!machine.has<dv::Authority>(end)) store.add(store.handle(end), machine.type<dv::Authority>(), &own);
+    Machine() = default;
+    Machine(Machine&&) = default;
+    Machine& operator=(Machine&& other) {
+        stop();
+        world = std::move(other.world);
+        stack = std::move(other.stack);
+        network = std::move(other.network);
+        sync = std::move(other.sync);
+        return *this;
     }
-    std::vector<dv::Id> gone;
-    for (dv::Handle kid : machine.kids(element))
-        if (machine.has<dv::Connection>(kid) && !main.alive(kid.id)) gone.push_back(kid.id);
-    for (dv::Id end : gone) store.destroy(store.handle(end));
+    ~Machine() { stop(); }
+    // Stops sync and the network and keeps the world, as an app the system stopped keeps its saved world.
+    std::unique_ptr<dv::World> leave() {
+        sync.reset();
+        network.reset();
+        stack.reset();
+        return std::move(world);
+    }
+    void stop() {
+        sync.reset();
+        network.reset();
+        stack.reset();
+        world.reset();
+    }
+};
+
+using Tune = std::function<void(QuicConfig&)>;
+
+// How a machine starts: where it listens, its network version, its stack's tuning, its sync's settings, and a world kept from before.
+struct Start {
+    std::string listen = "127.0.0.1:0";
+    std::uint32_t version = kNetworkVersion;
+    Tune tune;
+    dv::sync::SyncConfig sync;
+    std::unique_ptr<dv::World> world;
+    // Where a machine dials the main node; empty is the main node's own address.
+    std::string main_address;
+    // Its key and certificate; empty is the one this process made for its name.
+    Identity identity;
+};
+
+inline std::array<uint8_t, 32> key_of(const QuicStack& stack) {
+    std::array<uint8_t, 32> key{};
+    const std::string& hex = stack.key();
+    REQUIRE(hex.size() == 64);
+    for (size_t i = 0; i < key.size(); ++i) key[i] = uint8_t(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
+    return key;
 }
 
-// What the machine writes: its addresses and its ends' state.
-inline void carry_up(dv::World& main, dv::World& machine, dv::Id element) {
-    if (!main.alive(element) || !machine.alive(element)) return;
-    carry_value<dv::Addresses>(machine, main, element);
-    for (dv::Handle kid : machine.kids(element))
-        if (main.alive(kid.id)) carry_value<dv::ConnectionState>(machine, main, kid.id);
+inline Machine start(const std::string& name, NetworkConfig network, Start options) {
+    Machine m;
+    m.world = options.world ? std::move(options.world) : test_world(network.main ? dv::kNodeDevice : uint16_t(900));
+    dv::register_framework(*m.world);
+    QuicConfig config = make_config(options.identity.key.empty() ? make_identity(name) : options.identity, {options.listen});
+    config.accept_peer = Network::peer_hook(network.main);
+    config.network_version = options.version;
+    config.commit = network.commit;
+    if (options.tune) options.tune(config);
+    m.stack = std::make_unique<QuicStack>(std::move(config));
+    REQUIRE(m.stack->error().empty());
+    options.sync.main = network.main;
+    m.network = std::make_unique<Network>(*m.world, *m.stack, std::move(network));
+    REQUIRE(m.network->error().empty());
+    m.sync = std::make_unique<dv::sync::TreeSync>(*m.world, *m.network, std::move(options.sync));
+    return m;
+}
+
+inline Machine main_node(const std::string& name, Start options = {}) {
+    NetworkConfig config;
+    config.main = true;
+    config.commit = "main-commit";
+    return start(name, config, std::move(options));
+}
+
+// A machine that knows the main node by its endpoint, whether or not it runs.
+inline Machine joining(const std::string& name, dv::MachineKind kind, const std::string& endpoint, Start options = {}) {
+    NetworkConfig config;
+    config.kind = kind;
+    config.commit = name + "-commit";
+    config.main_endpoint = endpoint;
+    return start(name, config, std::move(options));
+}
+
+inline Machine joining(const std::string& name, dv::MachineKind kind, const Machine& main, Start options = {}) {
+    const std::string endpoint = (options.main_address.empty() ? address_of(*main.stack) : options.main_address) + "#" + main.stack->key();
+    return joining(name, kind, endpoint, std::move(options));
+}
+
+// The main node's world and each machine's, stepped in turn.
+struct Forest {
+    Machine& main;
+    std::vector<Machine*> machines;
+
+    dv::Id element(const Machine& m) const {
+        const std::array<uint8_t, 32> key = key_of(*m.stack);
+        return dv::machines::find(*main.world, std::span<const uint8_t, 32>(key));
+    }
+    void step() {
+        main.world->step();
+        for (Machine* m : machines) m->world->step();
+    }
+    // Steps until the condition holds, or the time runs out.
+    template <class Predicate> bool until(Predicate&& done, int timeout_ms = kJoinMs) {
+        return wait_until(
+            [&] {
+                step();
+                return done();
+            },
+            timeout_ms);
+    }
+    // Steps a millisecond apart, so what each step sent can arrive before the next.
+    void run(int steps) {
+        for (int i = 0; i < steps; ++i) {
+            step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+};
+
+inline const dv::ConnectionState* state_of(dv::World& w, dv::Id machine, dv::Id peer) {
+    const dv::Id end = dv::machines::end_to(w, machine, peer);
+    return end ? w.get<dv::ConnectionState>(end) : nullptr;
+}
+
+inline bool up(dv::World& w, dv::Id machine, dv::Id peer) {
+    const dv::ConnectionState* state = state_of(w, machine, peer);
+    return state && state->status == dv::ConnectionStatus::Up;
+}
+
+// Joins the machine: both ends of its star connection up, each in its own machine's world, and its sync holding its tree.
+inline dv::Id join(Forest& forest, Machine& m) {
+    dv::Id element;
+    const bool joined = forest.until([&] {
+        element = forest.element(m);
+        return element && m.sync->joined() && forest.main.sync->joined(element) && up(*m.world, element, dv::kMainMachine) &&
+               up(*forest.main.world, dv::kMainMachine, element);
+    });
+    REQUIRE(joined);
+    return element;
 }
 
 } // namespace quic_test

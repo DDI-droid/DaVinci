@@ -151,7 +151,7 @@ void set_key(Placement& p, Key k) {
     }
 }
 
-bool owner_may_change(World& w, Id id) { return w.owns(id); }
+bool any_may_change(World&, Id) { return true; }
 
 // The board's root is the board itself, not an element drawn over others, so it has no place among siblings.
 void Index::update(World& w, Id id) {

@@ -68,40 +68,13 @@ void put_change(CommandBuffer& cb, const StructChange& c) {
             w.id(c.source);
         });
         return;
-    }
-}
-
-void put_request(CommandBuffer& cb, const Request& q) {
-    switch (q.op) {
-    case ReqOp::Set: add(cb, Command::Set, [&](Writer& w) { put_set(w, q.target, q.type, true, q.value); }); return;
-    case ReqOp::Remove:
-        add(cb, Command::Remove, [&](Writer& w) {
-            w.id(q.target);
-            w.u32(q.type);
-        });
-        return;
-    case ReqOp::Destroy: add(cb, Command::Destroy, [&](Writer& w) { w.id(q.target); }); return;
-    case ReqOp::Parent:
-        add(cb, Command::Parent, [&](Writer& w) {
-            w.id(q.target);
-            w.id(q.parent);
-        });
-        return;
-    case ReqOp::Move:
-        add(cb, Command::Move, [&](Writer& w) {
-            w.u16(q.device);
-            w.bytes(q.value.data(), q.value.size());
-        });
-        return;
-    case ReqOp::Event:
+    case K::Event:
         add(cb, Command::Event, [&](Writer& w) {
-            w.id(q.target);
-            w.u32(q.type);
-            w.bytes(q.value.data(), q.value.size());
+            w.id(c.id);
+            w.u32(c.type);
+            w.bytes(c.value.data(), c.value.size());
         });
         return;
-    // Only Access checks name it; a world never queues one.
-    case ReqOp::Create: return;
     }
 }
 
@@ -159,22 +132,6 @@ public:
         on(Command::Copy, [this](Reader& r) {
             Id root = r.id(), parent = r.id(), source = r.id();
             return [this, root, parent, source] { done(reserved(root) && w_.copy_as(source, parent, root)); };
-        });
-        on(Command::Move, [this](Reader& r) {
-            uint16_t device = r.u16();
-            std::span<const std::byte> v = bytes_of(r);
-            bool valid = v.size() >= kMoveHeader && uint8_t(v[0]) <= uint8_t(Handover::Now);
-            Handover mode = valid ? Handover(v[0]) : Handover::LastChanges;
-            uint32_t wait_ms = 0;
-            if (valid) std::memcpy(&wait_ms, v.data() + 1, sizeof(wait_ms));
-            std::vector<Id> ids;
-            for (size_t at = kMoveHeader; valid && at + sizeof(uint64_t) <= v.size(); at += sizeof(uint64_t)) {
-                uint64_t id;
-                std::memcpy(&id, v.data() + at, sizeof(id));
-                ids.push_back(Id(id));
-            }
-            float wait = float(wait_ms) / 1000.0f;
-            return [this, ids = std::move(ids), device, mode, wait] { done(w_.move(ids, device, mode, wait)); };
         });
         on(Command::Event, [this](Reader& r) {
             Id id = r.id();
@@ -236,7 +193,6 @@ std::vector<std::byte> TurnCommands::take() {
     for (const std::vector<std::byte>& p : payloads_) add(cb, Command::Payload, [&](Writer& w) { w.bytes(p.data(), p.size()); });
     payloads_.clear();
     for (const StructChange& c : w_.take_structure()) put_change(cb, c);
-    for (const Request& q : w_.take_requests()) put_request(cb, q);
     return cb.take();
 }
 

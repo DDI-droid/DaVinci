@@ -1,4 +1,5 @@
 #include "davinci/lib/media.hpp"
+#include "davinci/lib/machines.hpp"
 
 #include <algorithm>
 #include <cfloat>
@@ -114,7 +115,7 @@ void install(World& w) {
         double hz = step_rate(w);
         std::vector<Id> due;
         w.query<const Video>().each([&](Id id, const Video& v) {
-            if (!v.playing || authority_of(w, id).device != w.device()) return;
+            if (!v.playing || !machines::in_own_tree(w, id)) return;
             if (v.anchor_hz != float(hz) || (v.duration > 0 && position(w, id) >= v.duration)) due.push_back(id);
         });
         for (Id id : due) {

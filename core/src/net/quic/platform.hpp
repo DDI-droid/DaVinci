@@ -73,7 +73,7 @@ private:
     std::atomic<bool> known_{false};
 };
 
-// Names the calling thread as the system's tools show it.
+// Names the calling network thread as the system's tools show it; on Apple it also takes the user-interactive priority, so a busy machine does not hold it up.
 void name_this_thread(const char* name);
 
 // What to change when the system grants smaller socket buffers than asked.

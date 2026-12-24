@@ -1,5 +1,8 @@
-add_executable(davinci-node main.cpp)
-target_link_libraries(davinci-node PRIVATE dv_core dv_warnings)
+# The node keeps machines in sync over QUIC, so it is built with the QUIC transport (DV_BUILD_QUIC).
+if(TARGET dv_quic)
+  add_executable(davinci-node main.cpp)
+  target_link_libraries(davinci-node PRIVATE dv_quic dv_core dv_warnings)
+endif()
 
 # Each part is built when what it needs is there; nothing here stops the parts after it.
 
@@ -56,9 +59,11 @@ endif()
 # With agent code, the node runs a board process per board and serves the Clang CLI.
 if(DV_BUILD_BOARD_PROCESS)
   add_subdirectory(agent)
-  target_link_libraries(davinci-node PRIVATE dv_board_process)
-  target_compile_definitions(davinci-node PRIVATE DV_BOARD_PROCESS=1 DV_BOARD_PROCESS_PROGRAM="$<TARGET_FILE:davinci-board-process>")
-  add_dependencies(davinci-node davinci-board-process davinci-clang)
+  if(TARGET davinci-node)
+    target_link_libraries(davinci-node PRIVATE dv_board_process)
+    target_compile_definitions(davinci-node PRIVATE DV_BOARD_PROCESS=1 DV_BOARD_PROCESS_PROGRAM="$<TARGET_FILE:davinci-board-process>")
+    add_dependencies(davinci-node davinci-board-process davinci-clang)
+  endif()
 endif()
 
 # The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.

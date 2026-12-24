@@ -112,8 +112,10 @@ TEST_CASE("quic fit: overtake") {
     int events_sent = 0;
     std::uint64_t next_event = now_ns();
     std::uint64_t nine_tenths_at = 0;
-    const bool done = pair.wait(
+    const bool done = wait_until(
         [&] {
+            pair.server_side->pump(4); // A few reads a pass, so an event goes on every pass however far behind the reader is.
+            pair.client_side->pump();
             if (nine_tenths_at == 0 && sink.channel_bytes[1] >= kBytes / 10 * 9) nine_tenths_at = now_ns(); // Before the send: an event sent after the end never counts.
             if (now_ns() >= next_event) {
                 if (send_one(*pair.client, Pair::kLink, event_record(1))) ++events_sent;
@@ -637,9 +639,15 @@ TEST_CASE("quic fit: a finished record's stream gives its credit back, so an idl
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(1, 1, 4 * kMiB), &first));
     REQUIRE(send_one(*pair.client, Pair::kLink, data_record(2, 1, 4 * kMiB), &second));
     std::uint64_t busy_held = 0;
+    const auto look = [&] {
+        if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
+        return busy_held > 0;
+    };
+    // Nothing is read until the credit was seen held: both records can come and go between two looks.
+    CHECK(wait_until(look, 5000));
     REQUIRE(pair.wait(
         [&] {
-            if (const auto receiver = pair.server->link_stats(back)) busy_held = std::max(busy_held, receiver->credit_held_bytes);
+            look();
             return sink.done.count(first.first_id) != 0 && sink.done.count(second.first_id) != 0;
         },
         kWaitMs));

@@ -63,8 +63,8 @@ public:
     input::Picking& picking() { return *picking_; }
     // Each parent's children in order, and tree-order ranks, kept from Placement and parent changes.
     order::Index& order() { return order_; }
-    // Who may write an element's order key when new elements take theirs; the owner until Access exists.
-    order::MayChange may_change = order::owner_may_change;
+    // Who may write an element's order key when new elements take theirs; any by default.
+    order::MayChange may_change = order::any_may_change;
     // How elements carrying a shape type get their bounds; the function returns false while the shape is not here yet.
     using TypeGetter = std::function<TypeId(World&)>;
     using BoundsFn = std::function<bool(World&, Id, Bounds&)>;

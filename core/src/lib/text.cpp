@@ -1,4 +1,5 @@
 #include "davinci/lib/text.hpp"
+#include "davinci/lib/machines.hpp"
 
 #include "davinci/payloads.hpp"
 #include "text_fonts.hpp"
@@ -52,11 +53,11 @@ void note_changes(World& w, std::span<const Change> changes, std::span<const Log
             pending.insert(o.op.id.v);
 }
 
-// The pending texts this device owns that need it are laid out; one whose font is not here yet waits.
+// The pending texts of this world's own tree that need it are laid out; one whose font is not here yet waits.
 void lay_out_pending(World& w, Pending& pending) {
     std::vector<Id> due;
     for (uint64_t v : pending)
-        if (w.has<Text>(Id(v)) && authority_of(w, Id(v)).device == w.device() && needs_layout(w, Id(v))) due.push_back(Id(v));
+        if (w.has<Text>(Id(v)) && machines::in_own_tree(w, Id(v)) && needs_layout(w, Id(v))) due.push_back(Id(v));
     pending.clear();
     for (Id id : due)
         if (!layout(w, id)) pending.insert(id.v);

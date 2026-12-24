@@ -80,12 +80,9 @@ struct Board : Rig {
         feed(pointer(id, Phase::Move, to.x, to.y, s));
         feed(pointer(id, Phase::Up, to.x, to.y, s));
     }
-    Id owned_by_other(double x, double y) {
-        Id e = box(x, y, 10, 10);
-        Authority a;
-        a.device = kOther;
+    Id in_other_tree(double x, double y) {
+        Id e = box(x, y, 10, 10, other_machine());
         w->set(e, Erasable{});
-        w->set(e, a);
         return e;
     }
     Id tool(bool whole) {
@@ -320,15 +317,12 @@ TEST_CASE("interactions: a hold claimed at touch-down is given up when another g
     CHECK(b.gestures[0].second.kind == GestureKind::Tap);
 }
 
-TEST_CASE("interactions: a response that runs on the node takes no hold and sends drag gestures to the element's owner") {
+TEST_CASE("interactions: a response that runs on the node takes no hold and sends drag gestures to the machine whose tree holds the element") {
     Board b;
-    Id e = b.box(0, 0, 10, 10);
+    Id e = b.box(0, 0, 10, 10, b.other_machine());
     Draggable d;
     d.runs = RunsOn::Node;
     b.w->set(e, d);
-    Authority a;
-    a.device = kOther;
-    b.w->set(e, a);
     b.settle();
     b.drag(1, {5, 5}, {50, 5});
     CHECK(b.holds.holds.empty());
@@ -380,11 +374,11 @@ TEST_CASE("erasers: ready-made ink is Erasable by default, so an object eraser d
     CHECK_FALSE(b.w->alive(made));
 }
 
-TEST_CASE("erasers: a partial eraser sends a cut to each stroke's owner, applied here for its own") {
+TEST_CASE("erasers: a partial eraser sends a cut to each stroke in another machine's tree, applied here for its own") {
     Board b;
     Id mine = b.box(0, 0, 10, 10);
     b.w->set(mine, Erasable{});
-    Id theirs = b.owned_by_other(40, 0);
+    Id theirs = b.in_other_tree(40, 0);
     b.tool(false);
     b.settle();
     b.drag(1, {5, 5}, {45, 5}, Source::Pencil);
@@ -582,7 +576,7 @@ TEST_CASE("escape: a finger swiped in from the left edge leaves anything, raisin
     CHECK(b.raw_phases(game).size() == seen.size());
 }
 
-TEST_CASE("holds: on one device, a hold on an element this device owns is granted and writes only its listed components") {
+TEST_CASE("holds: on one device, a hold is granted and writes only its listed components; one code refuses is refused") {
     auto w = test_world(kIPad, size_t(1) << 30);
     board::Library lib(*w);
     Id root = lib.open();
@@ -590,8 +584,7 @@ TEST_CASE("holds: on one device, a hold on an element this device owns is grante
     w->set(mine, Placement{});
     Id theirs = w->create(root);
     w->set(theirs, Placement{});
-    w->set(theirs, Authority{kOther, 0, 0});
-    LocalHolds holds(*w);
+    LocalHolds holds(*w, [&](World&, Id e) { return e != theirs; });
     TypeId place = w->type<Placement>();
     uint64_t h = holds.claim(mine, mine, std::span<const TypeId>(&place, 1));
     CHECK(holds.state(h) == HoldState::Granted);

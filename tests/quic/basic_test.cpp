@@ -68,6 +68,50 @@ TEST_CASE("quic: events and big records cross in both directions on one connecti
     CHECK(pair.client_side->sink.aborts.empty());
 }
 
+TEST_CASE("quic: several stacks handshake and carry records at once, each on its own network thread, again after their connections break") {
+    constexpr int kPairs = 8;
+    std::vector<std::unique_ptr<Pair>> pairs;
+    for (int i = 0; i < kPairs; ++i) pairs.push_back(std::make_unique<Pair>());
+    for (auto& p : pairs) {
+        const std::vector<std::byte> endpoint = bytes_of(address_of(*p->server));
+        REQUIRE(p->client->apply(LinkIntent{LinkIntentKind::Open, Pair::kLink, std::span<const std::byte>(endpoint)}) == IntentResult::Accepted);
+    }
+    auto all = [&](auto&& done) {
+        return wait_until(
+            [&] {
+                bool ok = true;
+                for (auto& p : pairs) {
+                    p->pump();
+                    ok = done(*p) && ok;
+                }
+                return ok;
+            },
+            int(30000 * kSlowdown));
+    };
+    for (int round = 1; round <= 3; ++round) {
+        REQUIRE(all([&](Pair& p) {
+            const auto stats = p.client->link_stats(Pair::kLink);
+            return stats && stats->connections >= std::uint64_t(round) && p.client_side->ups >= 1 && p.server_side->ups >= 1;
+        }));
+        std::vector<RecordId> sent;
+        for (auto& p : pairs) {
+            const std::vector<Record> forward = events(20);
+            REQUIRE(send_all(*p->client, Pair::kLink, forward).accepted_records == 20);
+            Record data = data_record(3, 1, 256 * kKiB);
+            const SendResult result = p->client->send(Pair::kLink, std::span<const Record>(&data, 1));
+            REQUIRE(result.code == SendCode::Accepted);
+            sent.push_back(result.first_id);
+        }
+        REQUIRE(all([&](Pair& p) { return p.server_side->sink.event_delay_us.size() == size_t(20 * round); }));
+        for (size_t i = 0; i < pairs.size(); ++i) {
+            REQUIRE(pairs[i]->wait([&] { return pairs[i]->server_side->sink.done.count(sent[i]) != 0; }, int(30000 * kSlowdown)));
+            CHECK(pairs[i]->server_side->sink.corrupt == 0);
+        }
+        if (round < 3)
+            for (auto& p : pairs) REQUIRE(QuicStackTesting::break_connection(*p->server, p->server_side->link));
+    }
+}
+
 TEST_CASE("quic: intents report the contract's errors") {
     Pair pair;
     const std::vector<std::byte> bad = bytes_of("not an address");

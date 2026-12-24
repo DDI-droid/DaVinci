@@ -19,7 +19,7 @@ struct PartialEraser {
     Hash128 writes;
 };
 
-// A partial erase of a stroke, raised on it for its owner's ink code: the eraser's path in board space.
+// A partial erase of a stroke, raised on it for the ink code of the machine whose tree holds it: the eraser's path in board space.
 struct Cut {
     uint64_t step = 0;
     Id viewer;

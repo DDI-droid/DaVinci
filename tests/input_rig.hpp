@@ -85,6 +85,15 @@ struct Rig {
         w->set(e, Bounds{{0, 0, 0}, {width, height, 0}});
         return e;
     }
+    // The root of another machine's tree, as the main node holds it.
+    Id other_machine() {
+        const Id machine(kOther, 1);
+        if (!w->alive(machine)) {
+            DV_CHECK(w->create_with_id(machine), "failed to create the other machine's root");
+            DV_CHECK(w->set(machine, MachineKey{}), "failed to key the other machine");
+        }
+        return machine;
+    }
     void bind(Id source, InputBindingTarget target, Id element = {}) { w->set(source, InputBinding{element, target}); }
     void bind(Source source, InputBindingTarget target, Id element = {}) { bind(source_id(source), target, element); }
     void raw_input(Id element) { w->set(element, HandlesGestures{HandlesGestures::All}); }
