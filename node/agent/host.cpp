@@ -182,6 +182,11 @@ void Host::read(Process& p, bool& ready, LoadResult& loaded) {
     }
 }
 
+void Host::wake() {
+    if (had_turn_ && attached()) now_->turns->wake();
+    had_turn_ = false;
+}
+
 void Host::poll() {
     reap();
     if (state_ == BoardProcessState::Waiting && Clock::now() >= restart_at_) restart();
@@ -363,6 +368,7 @@ Waited Host::turn(Process& p, uint32_t kind, size_t bytes, uint64_t until) {
 Waited Host::call(uint32_t kind, size_t bytes) {
     DV_CHECK(attached(), "board process: a turn needs an attached board process");
     Process& p = *now_;
+    had_turn_ = true;
     answered_ = in_parts_ = false;
     whole_answer_.clear();
     uint64_t until = Turns::clock_ns() + settings_.wait.deadline_ns;

@@ -44,6 +44,7 @@ std::unique_ptr<BoardProcessController> BoardProcessController::open(SharedWorld
 }
 
 void BoardProcessController::poll() {
+    host_.wake();
     host_.poll();
     cli_->poll();
 }

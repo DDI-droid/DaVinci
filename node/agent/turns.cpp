@@ -54,15 +54,20 @@ bool spin_for(const TurnSignal& s, uint32_t target, uint32_t spin_ns) {
     return false;
 }
 
-// Sleeps until the signal reaches target; each `check_ns` (0: never) asks `carry_on`, and gives up when it says no.
-bool sleep_for(TurnSignal& s, uint32_t target, uint64_t check_ns, const std::function<bool()>* carry_on) {
+// Sleeps, unless the signal is already at target, until it is raised or its waiter woken, or `timeout_ns` (0: never) passes.
+void sleep_once(TurnSignal& s, uint32_t target, uint64_t timeout_ns) {
+    s.sleepers.fetch_add(1, std::memory_order_seq_cst);
+    uint32_t cur = s.seq.load(std::memory_order_seq_cst);
+    if (cur != target) futex_wait(&s.seq, cur, timeout_ns);
+    s.sleepers.fetch_sub(1, std::memory_order_seq_cst);
+}
+
+// Sleeps until the signal reaches target; each `check_ns` asks `carry_on`, and gives up when it says no.
+bool sleep_for(TurnSignal& s, uint32_t target, uint64_t check_ns, const std::function<bool()>& carry_on) {
     for (;;) {
-        s.sleepers.fetch_add(1, std::memory_order_seq_cst);
-        uint32_t cur = s.seq.load(std::memory_order_seq_cst);
-        if (cur != target) futex_wait(&s.seq, cur, check_ns);
-        s.sleepers.fetch_sub(1, std::memory_order_seq_cst);
+        sleep_once(s, target, check_ns);
         if (s.seq.load(std::memory_order_acquire) == target) return true;
-        if (carry_on && !(*carry_on)()) return s.seq.load(std::memory_order_acquire) == target;
+        if (!carry_on()) return s.seq.load(std::memory_order_acquire) == target;
     }
 }
 
@@ -133,14 +138,14 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
     b_->bytes = bytes;
     uint32_t n = b_->to_board_process.seq.load(std::memory_order_relaxed) + 1;
     raise_signal(b_->to_board_process, n);
-    bool answered = spin_for(b_->to_main, n, wait_.spin_ns);
+    bool answered = spin_for(b_->to_main, n, wait_.turn_spin_ns);
     bool gone = false;
     if (!answered) {
         std::function<bool()> carry_on = [&] {
             gone = !alive() || faulted() != Faulted::None;
             return !gone && clock_ns() < until;
         };
-        answered = sleep_for(b_->to_main, n, wait_.check_ns, &carry_on);
+        answered = sleep_for(b_->to_main, n, wait_.check_ns, carry_on);
     }
     if (!answered) return gone ? Waited::Gone : Waited::Overdue;
     // Read once, then checked: the board process may write these at any time.
@@ -155,9 +160,19 @@ Waited Turns::call(uint32_t kind, size_t bytes, const std::function<bool()>& ali
 
 std::span<const std::byte> Turns::answer() const { return {b_->data(), answer_bytes_}; }
 
+void Turns::wake() {
+    TurnSignal& s = b_->to_board_process;
+    if (wait_.awake_ns && s.sleepers.load(std::memory_order_seq_cst)) futex_wake(&s.seq);
+}
+
 uint32_t Turns::next() {
     uint32_t n = seen_ + 1;
-    if (!spin_for(b_->to_board_process, n, wait_.spin_ns)) sleep_for(b_->to_board_process, n, 0, nullptr);
+    bool called = spin_for(b_->to_board_process, n, wait_.spin_ns);
+    while (!called) {
+        sleep_once(b_->to_board_process, n, 0);
+        // Woken by the call, or early for one soon to come.
+        called = spin_for(b_->to_board_process, n, wait_.awake_ns);
+    }
     seen_ = n;
     return b_->kind;
 }
