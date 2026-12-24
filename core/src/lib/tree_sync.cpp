@@ -612,9 +612,8 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
             p.in.frames.insert(p.in.frames.end(), whole.begin(), whole.end());
             return;
         }
-        p.mark = {};
-        read_mark(r, p.mark.read, p.mark.through);
-        p.mark.state = true;
+        if (!p.joined) return;
+        take_mark(r, p.mark);
         break;
     case Msg::Applied:
         if (!p.in_step) return refuse(p, "a change outside a step");
@@ -818,6 +817,7 @@ void TreeSync::write_state(Peer& p, FrameWriter& f) {
     std::vector<std::pair<Id, uint64_t>> through;
     for (const auto& [id, wt] : waiting_)
         if (wt.peer == p.machine.v && !wt.frames.empty()) through.emplace_back(Id(id), wt.frames.front().from - 1);
+    p.untold = false;
     f.begin(Msg::State);
     f.w.u64(p.read);
     f.w.u32(uint32_t(through.size()));
@@ -938,12 +938,7 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
     mark.read = s.applied;
     each_whole(std::span<const std::byte>(s.frames), [&](std::span<const std::byte> whole) {
         Reader r = body_of(whole);
-        if (frame_kind(whole.data()) == Msg::State) {
-            mark = {};
-            read_mark(r, mark.read, mark.through);
-            mark.state = true;
-            return;
-        }
+        if (frame_kind(whole.data()) == Msg::State) return take_mark(r, mark);
         apply_main(p, s.step, mark.of(r.id()), mark.state, whole);
     });
     p.mark = std::move(mark);
@@ -956,6 +951,23 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
             if (kind == Msg::Create) snapshot_->set(fr.id(), true);
         });
     if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{run_, s.step, 0});
+}
+
+// The main node said how far it read this machine's changes: every one through there is decided and no longer pending, an earlier one still held or not, and what was kept beside those applies.
+void TreeSync::take_mark(Reader& r, Mark& mark) {
+    mark = {};
+    read_mark(r, mark.read, mark.through);
+    mark.state = true;
+    if (r.failed()) return;
+    for (auto it = own_.begin(); it != own_.end();) {
+        Own& o = it->second;
+        const uint64_t through = mark.of(Id(it->first));
+        if (o.structure <= through) o.structure = 0;
+        std::erase_if(o.values, [&](const auto& v) { return v.second <= through; });
+        if (!o.structure && o.values.empty()) it = own_.erase(it);
+        else ++it;
+    }
+    apply_kept();
 }
 
 // One frame from the main node; one naming a pushed payload not here waits for it, with the element's later frames, and one placed under a waiting element waits with it.
@@ -1646,6 +1658,7 @@ void TreeSync::drop_holds(Peer& p) {
 
 // The machine's steps done: every one read, except from the first whose change is still held; saved with the forest with the lowest id it holds back.
 void TreeSync::update_done(Peer& p) {
+    p.untold = true;
     uint64_t done = p.read, floor = 0;
     for (const auto& [v, wt] : waiting_) {
         if (wt.peer != p.machine.v || wt.frames.empty()) continue;
@@ -2059,7 +2072,7 @@ void TreeSync::on_payload(Peer& p, const std::vector<std::byte>& bytes) {
     }
     data.insert(data.end(), tail, tail + n);
     payload_bytes_ += n;
-    if (data.size() > config_.timing.max_payload) return;
+    if (over_limit(h, data.size())) return;
     if (w_.payloads().put(data.data(), data.size(), w_.step_number()) != h) {
         w_.report("sync: payload %016llx%016llx arrived damaged; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo);
         return;
@@ -2395,6 +2408,8 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t appl
     });
     if (config_.main) {
         // The main node's steps go even when empty: they carry the board step a machine's library reads, and what it did and saved.
+        // While a change of the machine's is held the done mark stands before it, so with the main node's own changes goes how far it read the rest.
+        if (p.answers.empty() && p.untold && p.read != p.applied && f.w.size() > body) write_state(p, f);
         write_answers(p, f);
         f.begin(Msg::End);
         f.end();
@@ -2545,6 +2560,14 @@ void TreeSync::drain(Peer& p) {
     }
 }
 
+// A payload over the size limit does not cross; each is reported once.
+bool TreeSync::over_limit(Hash128 h, size_t size) {
+    if (size <= config_.timing.max_payload) return false;
+    if (over_limit_.insert(h).second)
+        w_.report("sync: payload %016llx%016llx of %zu bytes is over the limit of %zu; dropped", (unsigned long long)h.hi, (unsigned long long)h.lo, size, config_.timing.max_payload);
+    return true;
+}
+
 void TreeSync::send_payloads(Peer& p) {
     // The version a payload extends is known once the world's step has published, so it is looked up as the payload goes.
     for (Hash128 h : p.offered) push(p, h, w_.payloads().previous(h));
@@ -2555,7 +2578,7 @@ void TreeSync::send_payloads(Peer& p) {
         std::shared_ptr<const std::vector<std::byte>> data = pl.share(out.hash);
         // Bytes this side lacks too are not asked for in turn: the other side asks again.
         if (!data && pl.held(out.hash, w_.step_number())) data = pl.share(out.hash);
-        if (!data || data->size() > config_.timing.max_payload) {
+        if (!data || over_limit(out.hash, data->size())) {
             p.has.erase(out.hash);
             p.payloads.pop_front();
             continue;
