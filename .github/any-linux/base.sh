@@ -18,12 +18,11 @@ unpack_packages() {
         sed 's|^[0-9a-f]*  |https://conda.anaconda.org/conda-forge/|' "$HERE/packages-$ARCH.txt" | xargs curl -fsSL --retry 3 -Z --remote-name-all
         sed 's|  .*/|  |' "$HERE/packages-$ARCH.txt" | sha256sum -c --quiet
     )
-    mkdir -p "$BASE/licenses"
     for package in "$downloads"/*.conda; do
         name=$(basename "$package" .conda)
+        mkdir -p "$BASE/packages/$name"
         unzip -p "$package" "pkg-$name.tar.zst" | tar --zstd -x -C "$BASE"
-        mkdir "$BASE/licenses/$name"
-        unzip -p "$package" "info-$name.tar.zst" | tar --zstd -x -C "$BASE/licenses/$name" --strip-components=2 --wildcards 'info/licenses/*' 2>/dev/null || rmdir "$BASE/licenses/$name"
+        unzip -p "$package" "info-$name.tar.zst" | tar --zstd -x -C "$BASE/packages/$name"
     done
     rm -r "$downloads"
     # conda's specs would write this folder into every program as a place to look for libraries.
@@ -55,6 +54,22 @@ build_openssl() {
     cp LICENSE.txt "$OPENSSL"
 }
 
+# The licences of what the programs carry, and the list of packages it came from.
+gather_licenses() {
+    local licenses=$BASE/licenses
+    mkdir -p "$licenses"
+    cp "$HERE/packages-$ARCH.txt" "$licenses/conda-forge-packages.txt"
+    cp "$BASE"/packages/llvmdev-*/info/licenses/llvm/LICENSE.TXT "$licenses/llvm-and-clang-LICENSE.txt"
+    cp "$BASE"/packages/zlib-*/info/licenses/LICENSE "$licenses/zlib-LICENSE"
+    cp "$BASE"/packages/zstd-static-*/info/licenses/LICENSE "$licenses/zstd-LICENSE"
+    cp "$OPENSSL/LICENSE.txt" "$licenses/openssl-LICENSE.txt"
+    cp /usr/share/common-licenses/GPL-3 "$licenses/gcc-libraries-COPYING3"
+    cp "$BASE/share/licenses/libstdc++/RUNTIME.LIBRARY.EXCEPTION" "$licenses/gcc-libraries-RUNTIME.LIBRARY.EXCEPTION"
+    cp "$BASE/$TRIPLE/sysroot/usr/share/licenses/glibc/COPYING.LIB" "$licenses/glibc-headers-COPYING.LIB"
+    cp /usr/share/common-licenses/GPL-2 "$licenses/linux-headers-COPYING"
+}
+
 unpack_packages
 gather_headers
 build_openssl
+gather_licenses
