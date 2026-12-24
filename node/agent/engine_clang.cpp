@@ -10,6 +10,7 @@
 #include <llvm/Demangle/Demangle.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -284,6 +285,13 @@ std::vector<std::string> target_args() {
 #endif
 }
 
+// The C++ library's, C library's and kernel's headers carried beside Clang's own replace the machine's; without them Clang finds the machine's.
+std::vector<std::string> library_header_args(const std::string& resource_dir) {
+    const std::string headers = resource_dir + "/../";
+    if (!llvm::sys::fs::is_directory(headers + "c++")) return {};
+    return {"-nostdlibinc", "-isystem", headers + "c++", "-isystem", headers + "c++/backward", "-idirafter", headers + "c"};
+}
+
 void init_llvm() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -299,6 +307,7 @@ public:
         init_llvm();
         std::vector<std::string> args = {"-std=c++20", o.optimize, "-resource-dir", o.resource_dir};
         for (std::string& a : target_args()) args.push_back(std::move(a));
+        for (std::string& a : library_header_args(o.resource_dir)) args.push_back(std::move(a));
         for (const std::string& dir : o.include_dirs) {
             args.push_back("-I");
             args.push_back(dir);
