@@ -21,6 +21,8 @@ until grep -qs davinci://join node.log && "$programs/davinci-clang" --board boar
 done
 grep -m 1 davinci://join node.log
 
-"$programs/davinci-clang" --board board /any-linux/hello.cpp > hello.out 2>&1 || { cat hello.out node.log; exit 1; }
+for snippet in hello look; do
+    "$programs/davinci-clang" --board board "/any-linux/$snippet.cpp" >> hello.out 2>&1 || { cat hello.out node.log; exit 1; }
+done
 cat hello.out
-diff /any-linux/hello.txt hello.out
+[ "$(cat hello.out)" = "$(cat /any-linux/hello.txt)" ] || { echo "that is not what hello.txt expects"; exit 1; }

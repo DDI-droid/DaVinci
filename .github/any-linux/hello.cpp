@@ -50,13 +50,12 @@ dv::board_process::once([](dv::World& w) {
 
     std::vector<dv::ink::Sample> line;
     for (int i = 0; i <= 30; ++i) line.push_back({float(i) * 3, 0, 0.5f, float(i) * 4});
-    const dv::Id stroke = dv::ink::create(w, line, dv::ink::Brush{});
-    const dv::Id words = dv::text::create(w, "hello", dv::text::add_font(w, font.data(), font.size()));
+    dv::ink::create(w, line, dv::ink::Brush{});
+    dv::text::create(w, "hello", dv::text::add_font(w, font.data(), font.size()));
     std::string third;
     std::thread([&] { third = std::format("{:.3f}", 1.0 / 3); }).join();
 
     dv::board_process::print("hello from the board process\n");
-    dv::board_process::print(std::format("ink: {} samples, text: {} glyphs\n", dv::ink::samples(w, stroke).size(), dv::text::glyph_runs(w, words).glyphs.size()));
     dv::board_process::print(std::format("caught: {}\n", caught()));
     dv::board_process::print(std::format("a third from a thread: {}, font read whole: {}\n", third, whole));
     dv::board_process::print(std::format("the node's open file reached agent code: {}\n", reached_by("/programs.tar.gz")));
