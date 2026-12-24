@@ -241,7 +241,7 @@ private:
         raise_interaction(*router, target_, kind_, s, hold_, target_ == element.id ? Id{} : element.id);
     }
 
-    // On the node, the element's owner gets the gesture and writes the result itself.
+    // With RunsOn::Node the gesture is raised where the entity's machine runs code, and code there writes the result.
     void gesture(Stage s, const Input& in) {
         if (s == Stage::Changed && moved_ && in.at.x == last_.at.x && in.at.y == last_.at.y) return;
         Gesture g;

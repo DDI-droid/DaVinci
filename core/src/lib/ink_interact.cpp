@@ -96,7 +96,7 @@ private:
     uint32_t samples_ = 0;
 };
 
-// The partial eraser: a cut event to each Erasable stroke it reaches, applied by the stroke's owner.
+// The partial eraser: a cut event to each Erasable stroke it reaches, applied where the stroke's machine runs code.
 class CutEraser : public PathTool {
 public:
     using PathTool::PathTool;
@@ -137,7 +137,7 @@ float local_radius(const WorldPlacement& wp, double radius) {
     return float(radius / std::max({std::abs(wp.scale.x), std::abs(wp.scale.y), kLeastScale}));
 }
 
-// The stroke's owner reshapes it from its pen samples; a cut it cannot apply yet is reported.
+// Reshapes the stroke from its pen samples; a cut that cannot be applied yet is reported.
 void apply_cut(World& w, Id stroke, const Cut& c) {
     const WorldPlacement* wp = w.get<WorldPlacement>(stroke);
     if (!w.has<ink::Stroke>(stroke) || !wp) return;

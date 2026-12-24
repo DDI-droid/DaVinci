@@ -19,7 +19,8 @@ The design lives in the doc "DaVinci & DaVinci iOS — Design v1"; the build pla
 ## Build (Linux)
 
 ```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+sudo apt install libssl-dev
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_QUIC=ON
 cmake --build build
 ./build/tests/dv_tests
 ```

@@ -834,7 +834,7 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     const uint64_t board = r.u64();
     if (!r.failed() && config_.board && board != config_.board) {
         other_board_ = board;
-        w_.report("sync: this machine's world belongs to board %llx, but the main node has board %llx open; its changes wait here for their own board",
+        w_.report("sync: this machine's world belongs to board %llx, but the main node has board %llx open; it is turned away, and no change crosses either way",
                   (unsigned long long)config_.board, (unsigned long long)board);
         return;
     }
