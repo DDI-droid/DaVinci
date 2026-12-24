@@ -58,7 +58,7 @@ dv::board_process::once([](dv::World& w) {
     dv::board_process::print("hello from the board process\n");
     dv::board_process::print(std::format("caught: {}\n", caught()));
     dv::board_process::print(std::format("a third from a thread: {}, font read whole: {}\n", third, whole));
-    dv::board_process::print(std::format("the node's open file reached agent code: {}\n", reached_by("/programs.tar.gz")));
+    dv::board_process::print(std::format("the node's open file reached agent code: {}\n", reached_by("/any-linux/hello.txt")));
     dv::board_process::print(std::format("headers: GCC {}, glibc {}.{}\n", _GLIBCXX_RELEASE, __GLIBC__, __GLIBC_MINOR__));
     dv::board_process::print(std::format("C++ library: {}\n", cxx_library()));
 });

@@ -1,13 +1,12 @@
 #!/bin/sh
-# The README's commands in a container that has the archive and nothing else of ours.
+# The README's commands in a container that has the unpacked archive and nothing else of ours.
 set -eu
 . /etc/os-release
 echo "system: $PRETTY_NAME, $(ldd --version 2>&1 | head -n 1), $(g++ --version 2>/dev/null | head -n 1 | grep . || echo 'no g++')"
 cd /root
-tar xzf /programs.tar.gz
 programs=./$(echo davinci-node-linux-*)
 
-"$programs/davinci-node" --board board --all-interfaces 9< /programs.tar.gz > node.log 2>&1 &
+"$programs/davinci-node" --board board --all-interfaces 9< /any-linux/hello.txt > node.log 2>&1 &
 node=$!
 tries=0
 until grep -qs davinci://join node.log && "$programs/davinci-clang" --board board --status 2>/dev/null | grep -q attached; do
