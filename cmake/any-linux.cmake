@@ -4,8 +4,10 @@ set(DV_BASE_TRIPLE ${CMAKE_HOST_SYSTEM_PROCESSOR}-conda-linux-gnu)
 set(CMAKE_C_COMPILER ${DV_BASE}/bin/${DV_BASE_TRIPLE}-gcc)
 set(CMAKE_CXX_COMPILER ${DV_BASE}/bin/${DV_BASE_TRIPLE}-g++)
 
-# System calls newer than the base's headers; the code asks the kernel for them and copes where it says no.
-set(DV_BASE_FLAGS "-DSYS_pidfd_open=434 -DSYS_epoll_pwait2=441 -fstack-protector-strong -fstack-clash-protection")
+# What the code uses and the base's headers are too old to name: two system calls by number, and what any-linux/ adds to the C library's.
+set(DV_BASE_FLAGS "-DSYS_pidfd_open=434 -DSYS_epoll_pwait2=441 -isystem ${CMAKE_CURRENT_LIST_DIR}/any-linux")
+# The hardening Ubuntu's compiler does unasked.
+string(APPEND DV_BASE_FLAGS " -fstack-protector-strong -fstack-clash-protection")
 if(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64")
   string(APPEND DV_BASE_FLAGS " -fcf-protection")
 endif()
@@ -13,7 +15,8 @@ set(CMAKE_C_FLAGS_INIT ${DV_BASE_FLAGS})
 set(CMAKE_CXX_FLAGS_INIT ${DV_BASE_FLAGS})
 set(CMAKE_C_FLAGS_RELWITHDEBINFO_INIT -D_FORTIFY_SOURCE=2)
 set(CMAKE_CXX_FLAGS_RELWITHDEBINFO_INIT -D_FORTIFY_SOURCE=2)
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-pie -Wl,-z,relro,-z,now")
+# Slang's library asks for a C++ library; at link time the linker finds the base's.
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-pie -Wl,-z,relro,-z,now -Wl,-rpath-link,${DV_BASE}/lib")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "-Wl,-z,relro,-z,now")
 
 set(DV_CARRY_LIBRARIES ON CACHE BOOL "")

@@ -37,7 +37,8 @@ add_library(dv_board_process STATIC
   wire.cpp
 )
 target_include_directories(dv_board_process PUBLIC ${PROJECT_SOURCE_DIR}/node)
-target_link_libraries(dv_board_process PUBLIC dv_core ${CMAKE_DL_LIBS} PRIVATE dv_warnings)
+find_package(Threads REQUIRED)
+target_link_libraries(dv_board_process PUBLIC dv_core ${CMAKE_DL_LIBS} Threads::Threads PRIVATE dv_warnings)
 target_compile_definitions(dv_board_process PRIVATE
   DV_CLANG_RESOURCE_DIR="${DV_CLANG_RESOURCE_DIR}"
   DV_CORE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/core/include"
