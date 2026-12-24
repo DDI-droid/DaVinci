@@ -20,7 +20,7 @@ enum class CongestionControl : std::uint8_t { Bbr, Cubic, C4 };
 std::string key_fingerprint(std::span<const std::byte> key);
 
 // The version of DaVinci's network, offered in every handshake as the ALPN "davinci/<version>"; machines on different versions do not connect.
-inline constexpr std::uint32_t kNetworkVersion = 1;
+inline constexpr std::uint32_t kNetworkVersion = 2;
 
 // The DaVinci commit this build was made from, in hex, or "unknown".
 const char* build_commit();
@@ -207,6 +207,11 @@ public:
     const QueueLimits& limits() const;
     // Where a peer can reach this stack: every interface address with the port it listens on, then the address a router's port mapping made reachable.
     std::vector<std::string> addresses() const;
+
+    // Closes every connection and socket and stops the loop, for an app about to be suspended; links, epochs and records stay, so the upper stack sees a short drop.
+    void pause();
+    // Opens new sockets and dials every link again at once; when it cannot, error() says why and the next call tries again.
+    void unpause();
 
     // Empty when the stack started; otherwise why it could not, in which case every call does nothing.
     const std::string& error() const;

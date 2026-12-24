@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "davinci/lib/interact.hpp"
+
 namespace dv::machines {
 
 namespace {
@@ -64,6 +66,16 @@ void set_kind(World& w, Id machine, MachineKind kind) {
     }
 }
 
+// An iPad draws on its board element, which is found again by its tag whatever code does to its other components.
+void keep_board(World& w, Id machine) {
+    if (board_of(w, machine)) return;
+    const Id board = w.create(machine);
+    if (!board) return;
+    w.add<Board>(board);
+    w.add<input::Inkable>(board);
+    w.set(board, Placement{});
+}
+
 // Every end keeps its partner and what the main node knows of its peer; an end whose partner or machine is gone goes too.
 void keep_ends(World& w) {
     std::vector<std::pair<Id, Connection>> ends;
@@ -117,6 +129,7 @@ Id pair(World& w, const MachineArrived& arrival) {
     if (!had || std::memcmp(had->commit, version.commit, sizeof(version.commit)) != 0) w.set(machine, version);
     if (!end_to(w, kMainMachine, machine)) make_end(w, kMainMachine, machine, false);
     if (!end_to(w, machine, kMainMachine)) make_end(w, machine, kMainMachine, true);
+    if (arrival.kind == MachineKind::IPad) keep_board(w, machine);
     return machine;
 }
 
@@ -171,6 +184,17 @@ Id find(World& w, std::span<const uint8_t, 32> key) {
     });
     return found;
 }
+
+Id board_of(World& w, Id machine) {
+    if (!w.alive(machine)) return {};
+    for (Handle kid : w.kids(machine))
+        if (w.has<Board>(kid)) return kid.id;
+    return {};
+}
+
+Id own_board(World& w) { return w.follows_registry() ? board_of(w, Id(w.device(), 1)) : root(w); }
+
+TypeId own_board_type(World& w) { return w.follows_registry() ? w.type<Board>() : w.type<Root>(); }
 
 bool in_own_tree(World& w, Id element) {
     const Id root = machine_of(w, element);

@@ -19,9 +19,45 @@ The design lives in the doc "DaVinci & DaVinci iOS — Design v1"; the build pla
 ## Build (Linux)
 
 ```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+sudo apt install libssl-dev
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_QUIC=ON
 cmake --build build
 ./build/tests/dv_tests
 ```
 
 Third-party sources (xxHash, doctest) are fetched at configure time at pinned versions.
+
+## Run the main node
+
+Every CI run keeps the node's programs for Linux on x64 and arm64. They need Ubuntu 24.04. On an x64 machine:
+
+```
+sudo apt install g++ libssl3 libclang-cpp18 libclang-common-18-dev
+gh run download RUN_ID --repo DDI-droid/DaVinci --name davinci-node-linux-x64
+tar xzf davinci-node-linux-x64.tar.gz
+./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces
+```
+
+The node prints a link and its QR code: scan it with the iPad's camera to pair, once for all your boards. It takes UDP port 7700, and 5353 for Bonjour.
+Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
+`--key` and `--cert` name another pair.
+
+The link carries the address this machine reaches the internet from. For an iPad that comes another way, `--address` names another IPv4 address of this machine.
+On Tailscale, which the iPad then needs too:
+
+```
+./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces --address "$(tailscale ip -4)"
+```
+
+In another terminal, send agent code to the board:
+
+```
+./davinci-node-linux-x64/davinci-clang --board ~/board hello.cpp
+```
+
+In WSL the iPad reaches the node over Tailscale running inside WSL, or with mirrored networking: `networkingMode=mirrored` under `[wsl2]`
+in `%UserProfile%\.wslconfig`, then `wsl --shutdown`, and once, in an administrator PowerShell:
+
+```
+New-NetFirewallHyperVRule -Name DaVinci -DisplayName DaVinci -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts 7700,5353
+```

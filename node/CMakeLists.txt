@@ -1,7 +1,19 @@
 # The node keeps machines in sync over QUIC, so it is built with the QUIC transport (DV_BUILD_QUIC).
 if(TARGET dv_quic)
+  # What an iPad pairs with: the link, its QR code (qrcodegen) and Bonjour (mdns.h), both as submodules.
+  set(DV_QR_DIR ${PROJECT_SOURCE_DIR}/third_party/qr-code-generator/cpp)
+  set(DV_MDNS_DIR ${PROJECT_SOURCE_DIR}/third_party/mdns)
+  if(NOT EXISTS ${DV_QR_DIR}/qrcodegen.cpp OR NOT EXISTS ${DV_MDNS_DIR}/mdns.h)
+    message(FATAL_ERROR "third_party/qr-code-generator or third_party/mdns is missing: run git submodule update --init --recursive")
+  endif()
+  add_library(dv_pairing STATIC pairing.cpp ${DV_QR_DIR}/qrcodegen.cpp)
+  set_source_files_properties(${DV_QR_DIR}/qrcodegen.cpp PROPERTIES COMPILE_OPTIONS -w)
+  target_include_directories(dv_pairing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(dv_pairing SYSTEM PRIVATE ${DV_QR_DIR} ${DV_MDNS_DIR})
+  target_link_libraries(dv_pairing PUBLIC dv_quic PRIVATE dv_warnings)
+
   add_executable(davinci-node main.cpp)
-  target_link_libraries(davinci-node PRIVATE dv_quic dv_core dv_warnings)
+  target_link_libraries(davinci-node PRIVATE dv_pairing dv_quic dv_core dv_warnings)
 endif()
 
 # Each part is built when what it needs is there; nothing here stops the parts after it.
@@ -100,6 +112,22 @@ if(slang_FOUND)
   target_compile_definitions(dv_shader_compiler PRIVATE DV_SPIRV_CROSS_VERSION="${DV_SPIRV_CROSS_TAG} ${DV_SPIRV_CROSS_COMMIT}")
   add_executable(dv-shaderc tools/shaderc.cpp)
   target_link_libraries(dv-shaderc PRIVATE dv_shader_compiler dv_warnings)
+
+  # The node compiles the scene for its iPads at start, from the shader sources beside it.
+  if(TARGET davinci-node)
+    target_link_libraries(davinci-node PRIVATE dv_shader_compiler)
+    target_compile_definitions(davinci-node PRIVATE DV_SHADER_COMPILER=1)
+    # The programs CI hands out carry Slang's libraries beside them.
+    set_target_properties(davinci-node PROPERTIES BUILD_RPATH "$ORIGIN")
+    file(GLOB DV_HB_GPU_SHADERS ${PROJECT_SOURCE_DIR}/third_party/harfbuzz/src/hb-gpu*.hlsl)
+    add_custom_target(dv_node_shaders
+      COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:davinci-node>/shaders
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/shaders/davinci.slang ${PROJECT_SOURCE_DIR}/shaders/scene.slang
+              ${PROJECT_SOURCE_DIR}/shaders/scene_cull.slang ${PROJECT_SOURCE_DIR}/shaders/scene_data.slang ${DV_HB_GPU_SHADERS}
+              $<TARGET_FILE_DIR:davinci-node>/shaders
+      VERBATIM)
+    add_dependencies(davinci-node dv_node_shaders)
+  endif()
 
   # The node's renderer: Vulkan, headless.
   find_package(Vulkan 1.3)

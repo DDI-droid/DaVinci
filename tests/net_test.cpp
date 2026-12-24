@@ -1519,6 +1519,7 @@ TEST_CASE("impossible limit combinations are rejected before they can strand rec
         CHECK(check_limits(q) == wanted);
     };
     CHECK(check_limits(limits()) == LimitProblem::None);
+    CHECK(check_limits(default_limits()) == LimitProblem::None);
     CHECK(check_limits(QueueLimits{}) != LimitProblem::None);
     CHECK(std::string(limit_problem_name(LimitProblem::DataChunks)) == "data chunk limits");
     CHECK(std::string(limit_problem_name(LimitProblem::UnitCost)) == "min_unit_cost");

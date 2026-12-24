@@ -21,6 +21,7 @@
 #include "davinci/hid.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/input_device.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/packed.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/colour.hpp"
@@ -164,6 +165,55 @@ TEST_CASE("sync: when the finished polygon no longer starts with the sealed bloc
     const std::vector<std::byte>& there = *w.payloads().get(w.get<ink::Stroke>(s)->outline);
     CHECK(!(there.size() >= drawn.size() && std::equal(drawn.begin(), drawn.end(), there.begin())));
     CHECK(same(ink::outline(w, s), ink::outline(xw, ink::create(xw, pts, wider))));
+}
+
+TEST_CASE("sync: a stroke an iPad begins between two steps and cancels before it has applied the main node's step with it is gone on both sides, and stays gone") {
+    Board b;
+    World& w = b.w();
+    World& xw = b.xw();
+    b.forest.run(10);
+    const std::vector<ink::Sample> pts = pen(6);
+    const Id s = ink::begin(xw, ink::Brush{}, ink::Pen{}, dv::Placement{}, b.xe);
+    ink::add(xw, s, pts);
+    xw.step();
+    REQUIRE(wait_until(
+        [&] {
+            w.step();
+            return w.alive(s);
+        },
+        kJoinMs));
+
+    xw.destroy(s);
+    b.forest.run(10);
+    REQUIRE(b.forest.until([&] { return b.x.sync->outbox() == 0; }));
+    b.forest.run(60);
+    CHECK_FALSE(xw.alive(s));
+    CHECK_FALSE(w.alive(s));
+}
+
+TEST_CASE("sync: the main node writes nothing of its own to a stroke, a text or a video that arrives from an iPad; each has the order key the iPad gave it") {
+    Board b;
+    World& w = b.w();
+    World& xw = b.xw();
+    const std::vector<std::byte> font = read_asset("fonts/InterVariable.ttf");
+    const dv::Hash128 f = dv::text::add_font(w, font.data(), font.size());
+    b.forest.run(10);
+    const std::vector<ink::Sample> pts = pen(30);
+    const char clip[] = "x";
+    const std::vector<Id> made = {ink::begin(xw, ink::Brush{}, ink::Pen{}, dv::Placement{}, b.xe), ink::create(xw, pts, ink::Brush{}, ink::Pen{}, dv::Placement{}, b.xe),
+                                  dv::text::create(xw, "Hi", f, dv::text::Style{20}, dv::Placement{}, b.xe),
+                                  dv::video::create(xw, clip, sizeof(clip), dv::Placement{}, b.xe)};
+    REQUIRE(b.forest.until([&] { return std::all_of(made.begin(), made.end(), [&](Id id) { return w.alive(id); }); }));
+    b.forest.run(60);
+    for (size_t i = 0; i < made.size(); ++i) {
+        CAPTURE(i);
+        CHECK_FALSE(w.has<dv::MainChanges>(made[i]));
+        const dv::Placement* here = xw.get<dv::Placement>(made[i]);
+        const dv::Placement* there = w.get<dv::Placement>(made[i]);
+        REQUIRE((here && there));
+        CHECK(dv::order::key_of(*here) != 0);
+        CHECK(dv::order::key_of(*there) == dv::order::key_of(*here));
+    }
 }
 
 TEST_CASE("sync: an iPad's unfinished stroke stays in its tree untouched by the main node until main-node code moves it into the main node's own tree; there it is finished from the samples the main node holds") {

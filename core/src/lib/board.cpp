@@ -123,8 +123,8 @@ bool Library::drop_bounds(Id id) {
 }
 
 Vec4 background(World& w) {
-    Id root = dv::root(w);
-    const Background* b = root ? w.get<Background>(root) : nullptr;
+    const Id board = machines::own_board(w);
+    const Background* b = board ? w.get<Background>(board) : nullptr;
     return b ? b->color : Background{}.color;
 }
 
@@ -164,6 +164,11 @@ Id Library::open() {
     });
     text_hook_ = text::install(w_);
     w_.on_add<Placement>("dv.order", [this](World& w, Id id) { assign_order_key(w, id); });
+    order_hook_ = w_.on_step_begin([this](World& w) {
+        const TypeId placement = w.type<Placement>();
+        for (const LoggedOp& made : w.step_ops())
+            if (made.op.op == Op::Create || (made.op.op == Op::Add && made.op.type == placement)) assign_order_key(w, made.op.id);
+    });
     ink::install(w_);
     video::install(w_);
     derive_bounds([](World& w) { return w.type<ink::Stroke>(); }, ink::bounds);
@@ -181,6 +186,7 @@ Library::~Library() {
     if (!hook_) return;
     w_.remove_hook(hook_);
     w_.remove_hook(text_hook_);
+    w_.remove_hook(order_hook_);
     for (const char* name : kSystems) w_.remove_system(name);
     for (const char* name : kObservers) w_.remove_observer(name);
 }
@@ -229,7 +235,7 @@ void Library::update_all() {
     order::key_unkeyed(w_, order_, may_change);
 }
 
-// A new element takes a key above its last sibling in the step it was made, whatever made it, so none goes out keyless.
+// A new element takes a key above its last sibling before sync sends it, whatever made it: one made between two steps as the next begins, one made in a step at its end.
 void Library::assign_order_key(World& w, Id id) {
     const Placement* p = w.alive(id) ? w.get<Placement>(id) : nullptr;
     if (!p || order::key_of(*p) != 0 || w.has<Root>(id) || !may_change(w, id)) return;

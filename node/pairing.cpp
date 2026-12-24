@@ -1,0 +1,213 @@
+#include "pairing.hpp"
+
+#include <mdns.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <strings.h>
+
+#include <array>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <qrcodegen.hpp>
+#include <string_view>
+#include <utility>
+
+#include "davinci/net/quic/udp.hpp"
+
+namespace dv::pairing {
+
+namespace quic = dv::net::quic;
+
+namespace {
+
+// An address of the documentation range: asking for the route to it sends nothing.
+constexpr const char* kElsewhere = "192.0.2.1:9";
+// The light margin a QR code needs on every side, in modules.
+constexpr int kQuietZone = 4;
+constexpr std::string_view kService = "_davinci._udp.local.";
+// Characters of the key in the names the node goes by.
+constexpr std::size_t kNameKeyChars = 12;
+// The most packets one poll reads, so a flood cannot hold up the node's step.
+constexpr int kPacketsPerPoll = 32;
+constexpr std::size_t kPacketBytes = 9000;
+// The library reads a question's type and class just past a name that ends the packet.
+constexpr std::size_t kReadPast = 16;
+
+mdns_string_t text(std::string_view s) { return {s.data(), s.size()}; }
+
+} // namespace
+
+std::string reachable(const std::string& listening) {
+    sockaddr_storage address{}, elsewhere{}, source{};
+    if (!quic::parse_address(listening, address) || !quic::is_wildcard(address)) return listening;
+    const std::string port = listening.substr(listening.rfind(':'));
+    if (quic::parse_address(kElsewhere, elsewhere) && quic::source_for(elsewhere, source)) {
+        const std::string from = quic::format_address(source);
+        return from.substr(0, from.rfind(':')) + port;
+    }
+    for (const sockaddr_storage& own : quic::interface_addresses())
+        if (own.ss_family == AF_INET) {
+            const std::string from = quic::format_address(own);
+            return from.substr(0, from.rfind(':')) + port;
+        }
+    return {};
+}
+
+std::string link(const std::string& address, const std::string& key) { return "davinci://join?address=" + address + "&key=" + key; }
+
+bool dialable(const std::string& host) {
+    sockaddr_storage address{};
+    if (!quic::parse_address(host + ":1", address) || address.ss_family != AF_INET || quic::is_wildcard(address)) return false;
+    return (ntohl(reinterpret_cast<const sockaddr_in*>(&address)->sin_addr.s_addr) >> 24) != IN_LOOPBACKNET;
+}
+
+std::string qr_code(const std::string& text) {
+    const qrcodegen::QrCode code = qrcodegen::QrCode::encodeText(text.c_str(), qrcodegen::QrCode::Ecc::LOW);
+    const int end = code.getSize() + kQuietZone;
+    std::string out;
+    // A character shows two modules, one above the other; outside the code every module is light.
+    for (int y = -kQuietZone; y < end; y += 2) {
+        out += "\x1b[30;107m";
+        for (int x = -kQuietZone; x < end; ++x) {
+            const bool top = code.getModule(x, y), bottom = code.getModule(x, y + 1);
+            out += top && bottom ? "\u2588" : top ? "\u2580" : bottom ? "\u2584" : " ";
+        }
+        out += "\x1b[0m\n";
+    }
+    return out;
+}
+
+struct Advertiser::Impl {
+    int socket = -1;
+    std::string error, instance, host, key;
+    sockaddr_in address{};
+    alignas(8) std::array<char, kPacketBytes> in{};
+    alignas(8) std::array<char, kPacketBytes> out{};
+
+    mdns_record_t named(std::string_view name, mdns_record_type_t type) const {
+        mdns_record_t r{};
+        r.name = text(name);
+        r.type = type;
+        return r;
+    }
+    mdns_record_t pointer() const {
+        mdns_record_t r = named(kService, MDNS_RECORDTYPE_PTR);
+        r.data.ptr.name = text(instance);
+        return r;
+    }
+    mdns_record_t service() const {
+        mdns_record_t r = named(instance, MDNS_RECORDTYPE_SRV);
+        r.data.srv.name = text(host);
+        r.data.srv.port = ntohs(address.sin_port);
+        return r;
+    }
+    mdns_record_t location() const {
+        mdns_record_t r = named(host, MDNS_RECORDTYPE_A);
+        r.data.a.addr = address;
+        return r;
+    }
+    mdns_record_t node_key() const {
+        mdns_record_t r = named(instance, MDNS_RECORDTYPE_TXT);
+        r.data.txt.key = text("key");
+        r.data.txt.value = text(key);
+        return r;
+    }
+
+    // Every answer carries all four records, so a browser needs one; the library writes a TXT record only beside another.
+    void on_question(const sockaddr* from, std::size_t from_size, uint16_t query, uint16_t type, uint16_t question_class, const void* packet,
+                    std::size_t size, std::size_t at) {
+        std::array<char, 256> room;
+        const mdns_string_t asked = mdns_string_extract(packet, size, &at, room.data(), room.size());
+        const auto is = [&](std::string_view name) { return asked.length == name.size() && strncasecmp(asked.str, name.data(), name.size()) == 0; };
+        const auto wants = [&](mdns_record_type_t t) { return type == t || type == MDNS_RECORDTYPE_ANY; };
+        const std::array<mdns_record_t, 4> all{pointer(), service(), location(), node_key()};
+        std::size_t answer = all.size();
+        if (is(kService) && wants(MDNS_RECORDTYPE_PTR)) answer = 0;
+        else if (is(instance) && (wants(MDNS_RECORDTYPE_SRV) || wants(MDNS_RECORDTYPE_TXT))) answer = 1;
+        else if (is(host) && wants(MDNS_RECORDTYPE_A)) answer = 2;
+        if (answer == all.size()) return;
+        std::array<mdns_record_t, 3> beside;
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < all.size(); ++i)
+            if (i != answer) beside[n++] = all[i];
+        const bool from_browser = from->sa_family == AF_INET && ntohs(reinterpret_cast<const sockaddr_in*>(from)->sin_port) == MDNS_PORT;
+        if ((question_class & MDNS_UNICAST_RESPONSE) || !from_browser)
+            mdns_query_answer_unicast(socket, from, from_size, out.data(), out.size(), query, mdns_record_type_t(type), asked.str, asked.length, all[answer],
+                                      nullptr, 0, beside.data(), beside.size());
+        else mdns_query_answer_multicast(socket, out.data(), out.size(), all[answer], nullptr, 0, beside.data(), beside.size());
+    }
+
+    static int on_record(int, const sockaddr* from, std::size_t from_size, mdns_entry_type_t entry, uint16_t query, uint16_t type, uint16_t record_class,
+                         uint32_t, const void* packet, std::size_t size, std::size_t name_at, std::size_t, std::size_t, std::size_t, void* self) {
+        if (entry == MDNS_ENTRYTYPE_QUESTION) static_cast<Impl*>(self)->on_question(from, from_size, query, type, record_class, packet, size, name_at);
+        return 0;
+    }
+};
+
+Advertiser::Advertiser(const std::string& address, const std::string& key) : impl_(std::make_unique<Impl>()) {
+    sockaddr_storage at{};
+    if (!quic::parse_address(address, at) || at.ss_family != AF_INET) {
+        impl_->error = address + " is not an IPv4 address and port";
+        return;
+    }
+    std::memcpy(&impl_->address, &at, sizeof(impl_->address));
+    const std::string name = "davinci-" + key.substr(0, kNameKeyChars);
+    impl_->instance = name + "." + std::string(kService);
+    impl_->host = name + ".local.";
+    impl_->key = key;
+    sockaddr_in listen = impl_->address;
+    listen.sin_port = htons(MDNS_PORT);
+    impl_->socket = mdns_socket_open_ipv4(&listen);
+    if (impl_->socket < 0) {
+        impl_->error = std::string("cannot open the Bonjour port on ") + address + ": " + std::strerror(errno);
+        return;
+    }
+    const std::array<mdns_record_t, 3> beside{impl_->service(), impl_->location(), impl_->node_key()};
+    mdns_announce_multicast(impl_->socket, impl_->out.data(), impl_->out.size(), impl_->pointer(), nullptr, 0, beside.data(), beside.size());
+}
+
+Advertiser::~Advertiser() {
+    if (impl_->socket < 0) return;
+    const std::array<mdns_record_t, 3> beside{impl_->service(), impl_->location(), impl_->node_key()};
+    mdns_goodbye_multicast(impl_->socket, impl_->out.data(), impl_->out.size(), impl_->pointer(), nullptr, 0, beside.data(), beside.size());
+    mdns_socket_close(impl_->socket);
+}
+
+const std::string& Advertiser::error() const { return impl_->error; }
+
+void Advertiser::poll() {
+    if (impl_->socket < 0) return;
+    for (int i = 0; i < kPacketsPerPoll; ++i) {
+        pollfd ready{impl_->socket, POLLIN, 0};
+        if (::poll(&ready, 1, 0) <= 0) return;
+        mdns_socket_listen(impl_->socket, impl_->in.data(), impl_->in.size() - kReadPast, Impl::on_record, impl_.get());
+    }
+}
+
+Invitation::Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string& named)
+    : w_(w), key_(std::move(key)), named_(named), where_(std::move(where)), show_(std::move(show)) {
+    if (!named_.empty()) show_(link(named_, key_));
+    move_to(where_());
+}
+
+void Invitation::move_to(const std::string& address) {
+    address_ = address;
+    // The old one says goodbye before its replacement, whose socket is on the new address's network.
+    advertiser_.reset();
+    if (!address_.empty()) {
+        advertiser_ = std::make_unique<Advertiser>(address_, key_);
+        if (!advertiser_->error().empty()) w_.report("pairing: iPads cannot find this board over Bonjour: %s", advertiser_->error().c_str());
+    }
+    if (named_.empty()) show_(address_.empty() ? std::string() : link(address_, key_));
+}
+
+void Invitation::poll() {
+    if (const Addresses* own = w_.get<Addresses>(kMainMachine); own && std::memcmp(own, &own_, sizeof(own_)) != 0) {
+        own_ = *own;
+        if (const std::string address = where_(); address != address_) move_to(address);
+    }
+    if (advertiser_) advertiser_->poll();
+}
+
+} // namespace dv::pairing

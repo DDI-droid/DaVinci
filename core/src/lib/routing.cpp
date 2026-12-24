@@ -364,9 +364,11 @@ bool Router::deliver_to(Id element, Input in) {
     return true;
 }
 
+// The element and its parents, up to this world's own board.
 std::vector<Id> Router::ancestry(Id from) {
+    const Id board = machines::own_board(w_);
     std::vector<Id> out;
-    for (Id e = from; e; e = w_.parent(e)) out.push_back(e);
+    for (Id e = from; e; e = e == board ? Id{} : w_.parent(e)) out.push_back(e);
     return out;
 }
 
@@ -381,13 +383,13 @@ Id Router::raw_consumer(const std::vector<Id>& path) {
 
 // The top hit and its ancestors, deepest first.
 std::vector<Id> Router::path_of(const std::vector<Hit>& hits) {
-    Id from = hits.empty() ? root(w_) : hits.front().element.id;
+    Id from = hits.empty() ? machines::own_board(w_) : hits.front().element.id;
     return ancestry(from);
 }
 
 Id Router::handler_target(const std::vector<Id>& path, Source source) {
     Id handler = first_handler(w_, path, source, settings_, may_change);
-    return handler ? handler : (path.empty() ? root(w_) : path.back());
+    return handler ? handler : (path.empty() ? machines::own_board(w_) : path.back());
 }
 
 Id Router::binding_target(const Input& in, std::vector<Hit>& hits, std::vector<Id>& path, Absent absent, bool& unresolved) {
@@ -400,7 +402,7 @@ Id Router::binding_target(const Input& in, std::vector<Hit>& hits, std::vector<I
         return binding->element;
     case InputBindingTarget::Focus: {
         Id target = focused();
-        if (!target) target = root(w_);
+        if (!target) target = machines::own_board(w_);
         if (!target || !w_.alive(target)) return {};
         path = ancestry(target);
         return target;
@@ -852,7 +854,7 @@ void Router::route_pencil_gesture(const Input& in) {
                 break;
             }
         if (!target) target = focused();
-        if (!target) target = root(w_);
+        if (!target) target = machines::own_board(w_);
         if (target) path = ancestry(target);
     } else {
         target = binding_target(in, hits, path, Absent::Skip, unresolved);

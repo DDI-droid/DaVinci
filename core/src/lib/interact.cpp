@@ -1,4 +1,5 @@
 #include "davinci/lib/interact.hpp"
+#include "davinci/lib/machines.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -240,7 +241,7 @@ private:
         raise_interaction(*router, target_, kind_, s, hold_, target_ == element.id ? Id{} : element.id);
     }
 
-    // On the node, the element's owner gets the gesture and writes the result itself.
+    // With RunsOn::Node the gesture is raised where the entity's machine runs code, and code there writes the result.
     void gesture(Stage s, const Input& in) {
         if (s == Stage::Changed && moved_ && in.at.x == last_.at.x && in.at.y == last_.at.y) return;
         Gesture g;
@@ -737,8 +738,8 @@ void install(Router& router, Holds& holds, InteractSettings settings) {
     router.recognize("dv.drag", type_getter<Draggable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Drag, holds); });
     router.recognize("dv.resize", type_getter<Resizable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Resize, holds); });
     router.recognize("dv.rotate", type_getter<Rotatable>(), [&holds](Router&, Handle) { return std::make_unique<Manipulate>(GestureKind::Rotate, holds); });
-    router.recognize("dv.erase", type_getter<Root>(), [&holds](Router&, Handle) { return std::make_unique<WholeEraser>(holds); });
-    router.recognize("dv.navigate", type_getter<Root>(), [](Router&, Handle) { return std::make_unique<Navigate>(); });
+    router.recognize("dv.erase", machines::own_board_type, [&holds](Router&, Handle) { return std::make_unique<WholeEraser>(holds); });
+    router.recognize("dv.navigate", machines::own_board_type, [](Router&, Handle) { return std::make_unique<Navigate>(); });
     router.reserve_escape([edge = settings.escape_edge, travel = settings.escape_travel](Router&, Handle) {
         return std::make_unique<Escape>(edge, travel);
     });

@@ -92,7 +92,7 @@ public:
     virtual HoldState state(uint64_t hold) = 0;
     // Writes one held component of the target while the hold is pending or granted; false if it may not.
     virtual bool write(uint64_t hold, TypeId type, const void* value) = 0;
-    // The holder is done: the owner's waiting writes rebase onto the holder's values.
+    // The holder is done: the values it wrote stay.
     virtual void end(uint64_t hold) = 0;
     // The holder gives the hold up before or during its use.
     virtual void cancel(uint64_t hold) = 0;
@@ -165,7 +165,7 @@ protected:
     virtual float tool_radius() = 0;
     // Applies the tool to one element the path reached between two samples; radius is in board units.
     virtual void apply(Id e, const Erasable& er, const Input& from, const Input& to, double radius) = 0;
-    // A one-touch hold: its number, or 0 when Access or the hold refused it (a refusal is raised then).
+    // A one-touch hold: its number, or 0 when this machine may not change the entity or the hold was refused (a refusal is raised then).
     uint64_t one_touch(Id e, Hash128 writes);
     Holds& holds_;
 

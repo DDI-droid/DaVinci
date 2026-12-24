@@ -479,6 +479,7 @@ void TreeSync::find_peers() {
             if (epoch && epoch != p.epoch) {
                 p.epoch = epoch;
                 p.joined = false;
+                p.unsent.clear();
             }
             seen.insert(machine.v);
         }
@@ -516,8 +517,10 @@ void TreeSync::join_main() {
     p.chains.clear();
     p.live.clear();
     p.join = random64();
+    other_board_ = 0;
     FrameWriter f;
     f.begin(Msg::Join);
+    f.w.u64(config_.board);
     f.w.u64(run_);
     f.w.u64(p.applied);
     f.w.u64(session_);
@@ -576,6 +579,8 @@ void read_mark(Reader& r, uint64_t& read, std::unordered_map<uint64_t, uint64_t>
 } // namespace
 
 void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> whole) {
+    // Until its welcome a machine takes nothing else: the main node may have another board open, or the link still carry an earlier run's.
+    if (!config_.main && !p.welcomed && kind != Msg::Welcome) return;
     const bool from_main = kind == Msg::Welcome || kind == Msg::TypeDef || kind == Msg::Joined || kind == Msg::Summary || kind == Msg::GroupHashes ||
                            kind == Msg::BucketData || kind == Msg::State;
     const bool from_machine = kind == Msg::Join || kind == Msg::WantGroup || kind == Msg::WantBuckets || kind == Msg::Applied || kind == Msg::PayloadGone;
@@ -658,7 +663,7 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
 
 // The main node answers a joining machine with its types, then what it missed since the step it names, or its whole tree, then live.
 void TreeSync::on_join(Peer& p, Reader& r) {
-    const uint64_t run = r.u64(), since = r.u64(), session = r.u64(), join = r.u64();
+    const uint64_t board = r.u64(), run = r.u64(), since = r.u64(), session = r.u64(), join = r.u64();
     if (r.failed()) return;
     p.joined = p.in_step = false;
     p.in = {};
@@ -671,6 +676,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     p.live.clear();
     p.structure.clear();
     p.settling.clear();
+    if (board && board != config_.board) return turn_away(p, join, board);
     if (session != p.session) {
         // A new session numbers its steps afresh: what the main node read or holds of the old one no longer orders anything.
         p.session = session;
@@ -699,6 +705,7 @@ void TreeSync::on_join(Peer& p, Reader& r) {
     FrameWriter f;
     f.begin(Msg::Welcome);
     f.w.u64(join);
+    f.w.u64(config_.board);
     f.w.u64(run_);
     f.w.u64(at);
     f.w.u64(p.applied);
@@ -731,6 +738,18 @@ void TreeSync::on_join(Peer& p, Reader& r) {
         asked.at = now;
         ask(p, h, {});
     }
+}
+
+// A world of another board gets only this board's id: it never joins, so no change crosses either way.
+void TreeSync::turn_away(Peer& p, uint64_t join, uint64_t board) {
+    w_.report("sync: machine %u's world belongs to board %llx, not to this one; it is turned away", unsigned(p.machine.device()), (unsigned long long)board);
+    FrameWriter f;
+    f.begin(Msg::Welcome);
+    f.w.u64(join);
+    f.w.u64(config_.board);
+    f.end();
+    queue(p, f);
+    drain(p);
 }
 
 void TreeSync::snapshot(Peer& p, FrameWriter& f) {
@@ -812,6 +831,13 @@ void TreeSync::write_state(Peer& p, FrameWriter& f) {
 // The answer to this machine's own join; one to a join of its earlier run, which the link still carried, is not taken. Its steps are marked with the main node's run that numbers the steps they were made with: steps of an earlier run past the save it started from never happened, so none of the machine's changes counts as having seen them.
 void TreeSync::on_welcome(Peer& p, Reader& r) {
     if (r.u64() != p.join) return;
+    const uint64_t board = r.u64();
+    if (!r.failed() && config_.board && board != config_.board) {
+        other_board_ = board;
+        w_.report("sync: this machine's world belongs to board %llx, but the main node has board %llx open; it is turned away, and no change crosses either way",
+                  (unsigned long long)config_.board, (unsigned long long)board);
+        return;
+    }
     const uint64_t run = r.u64();
     r.u64();
     const uint64_t done = r.u64(), saved = r.u64();
@@ -819,6 +845,7 @@ void TreeSync::on_welcome(Peer& p, Reader& r) {
     const bool fresh = r.u8() != 0;
     const uint64_t read = r.u64(), began = r.u64();
     if (r.failed() || !element) return;
+    config_.board = board;
     const uint64_t before = began ? began - 1 : 0;
     if (run != run_) {
         value_steps_.clear();
@@ -2082,7 +2109,11 @@ void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp
         }
         for (const Change& c : changes) changes_.changed(c.id, now);
         for (auto& [m, p] : peers_) {
-            if (!p->joined) continue;
+            if (!p->joined) {
+                // The answer to a machine turned away waits here until the stack takes it.
+                drain(*p);
+                continue;
+            }
             note(*p, changes, ops);
             send(*p);
             if (now - p->summary_at >= config_.timing.summary_every && p->unsent.empty()) send_summary(*p);

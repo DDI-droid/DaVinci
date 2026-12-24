@@ -6,8 +6,13 @@
 #include "agent/commands.hpp"
 #include "agent/turn_commands.hpp"
 #include "agent_board.hpp"
+#include "assets.hpp"
 #include "davinci/bytes.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/text.hpp"
 #include "davinci/payloads.hpp"
+#include "red_png.hpp"
 
 using namespace dv;
 using namespace dv::board_process;
@@ -112,6 +117,44 @@ TEST_CASE("turn commands: a payload agent code stores reaches the board before t
     CHECK(std::memcmp(got->data(), text, sizeof(text)) == 0);
     REQUIRE(home.has<Note>(e));
     CHECK(home.get<Note>(e)->text == h);
+}
+
+TEST_CASE("turn commands: ink, text and an image agent code makes with the library reach the board whole") {
+    Pair p;
+    World& home = *p.home;
+    std::vector<ink::Sample> line;
+    for (int i = 0; i <= 30; ++i) line.push_back({float(i) * 3, 0, 0.5f, float(i) * 4});
+    const Id direct = ink::create(home, line, ink::Brush{}, ink::Pen{}, Placement{}, p.root);
+    home.step();
+
+    Placement at;
+    at.pos = {7, 0, 0};
+    const Id stroke = ink::create(p.agent, line, ink::Brush{}, ink::Pen{}, at, p.root);
+    CHECK_FALSE(ink::create(p.agent, {}, ink::Brush{}, ink::Pen{}, at, p.root));
+    const std::vector<std::byte> inter = read_asset("fonts/InterVariable.ttf");
+    const Id words = text::create(p.agent, "Hi", text::add_font(p.agent, inter.data(), inter.size()), text::Style{}, at, p.root);
+    const Id picture = image::create(p.agent, kRedPng, sizeof(kRedPng), at, p.root);
+    REQUIRE(stroke);
+    REQUIRE(words);
+    REQUIRE(picture);
+
+    CommandsApplied r = apply_commands(home, p.commands.take());
+    CHECK(r.error.empty());
+    CHECK(r.refused == 0);
+    home.step();
+    for (const Id made : {stroke, words, picture}) {
+        REQUIRE(home.alive(made));
+        CHECK(home.parent(made) == p.root);
+        CHECK(home.get<Placement>(made)->pos.x == 7);
+    }
+    REQUIRE(home.get<ink::Stroke>(stroke));
+    CHECK(home.get<ink::Stroke>(stroke)->complete);
+    CHECK(home.get<ink::Stroke>(stroke)->outline == home.get<ink::Stroke>(direct)->outline);
+    CHECK(home.get<ink::Stroke>(stroke)->samples == home.get<ink::Stroke>(direct)->samples);
+    CHECK(ink::outline(home, stroke).size() == home.get<ink::Stroke>(stroke)->noutline);
+    CHECK(text::glyph_runs(home, words).glyphs.size() == 2);
+    REQUIRE(home.get<image::Image>(picture));
+    CHECK(home.get<image::Image>(picture)->width == 4);
 }
 
 TEST_CASE("turn commands: a write to an element in a machine's tree applies on the main node, and an event goes through the main process's own routing") {

@@ -27,6 +27,8 @@ constexpr uint16_t kSyncAgent = 0xFFFF;
 struct SyncConfig {
     // The main node holds every machine's tree; a machine holds its own.
     bool main = false;
+    // The board: on the main node the one it holds, on a machine the one its saved world and session file belong to; 0 while it has neither.
+    uint64_t board = 0;
     // A machine's session file: who it is to the main node and the steps the main node has not saved; none keeps them in memory.
     std::string session_file;
     Timing timing;
@@ -63,6 +65,10 @@ public:
     // A machine: the main node's run its world holds and the last main-node step it applied.
     uint64_t run() const { return run_; }
     uint64_t main_step() const;
+    // The board the main node holds, or this machine's world belongs to: 0 on a machine without a saved world until its first join.
+    uint64_t board() const { return config_.board; }
+    // A machine turned away because its world belongs to another board: the board the main node holds. 0 otherwise.
+    uint64_t other_board() const { return other_board_; }
     // A machine: the number its next step goes out with, and the last main-node step its tree holds whole, which changes made now carry.
     uint64_t next_step() const { return std::max(seq(), last_cut_ + 1); }
     uint64_t made_with() const { return seen(); }
@@ -205,6 +211,7 @@ private:
     void refuse(const Peer& p, const std::string& what);
 
     void on_join(Peer& p, Reader& r);
+    void turn_away(Peer& p, uint64_t join, uint64_t board);
     void snapshot(Peer& p, FrameWriter& f);
     void catch_up(Peer& p, FrameWriter& f, uint64_t since);
     void send_types(Peer& p, FrameWriter& f);
@@ -314,6 +321,7 @@ private:
     Store& s_;
     net::Links& links_;
     SyncConfig config_;
+    uint64_t other_board_ = 0;
     uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0, publish_hook_ = 0, round_hook_ = 0;
     // The main node: the first step of this run. A machine: the last main-node step whose changes its tree held as this step began.
     uint64_t began_ = 0, step_seen_ = 0;

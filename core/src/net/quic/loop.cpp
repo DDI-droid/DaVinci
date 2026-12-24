@@ -14,6 +14,7 @@ constexpr std::size_t kMinConnectionTable = 256; // Above the 128 half-open conn
 constexpr std::uint64_t kNetworkSettleUs = 150000; // A change in addresses or routes is acted on after it has been quiet this long.
 constexpr std::uint64_t kPublishEveryUs = 2000; // The counters are published when the loop is about to sleep for long, or at most this often.
 constexpr std::int64_t kStalledWaitUs = 1000; // While a send waits for room, the loop sleeps at least this long, so a full socket buffer is waited out and not spun on.
+constexpr std::uint64_t kGoodbyeUs = 50000; // A stopping stack gives its closes at most this long to leave.
 constexpr std::uint64_t kSendSliceUs = 200; // Sending stops after this long so what the peer sent is read between slices.
 
 std::once_flag algorithms_registered;
@@ -48,6 +49,7 @@ bool QuicStack::Impl::open_sockets() {
             failure = "cannot listen on " + text + ": " + reason;
             return false;
         }
+        register_socket(*socket);
         listening.push_back(static_cast<int>(sockets.size()));
         sockets.push_back(std::move(socket));
     }
@@ -119,20 +121,19 @@ quic::UdpSocket* QuicStack::Impl::socket_for(const sockaddr_storage& peer, const
 }
 
 void QuicStack::Impl::start() {
-    if (!config.listen.empty() && !open_sockets()) return;
     poller = quic::Poller::open(config.watch_network, config.epoll_pwait2);
     if (poller == nullptr) {
         failure = "cannot create the event loop";
         return;
     }
-    for (const auto& socket : sockets) register_socket(*socket);
+    if (!open_sockets()) return;
 
     std::call_once(algorithms_registered, [] { picoquic_register_all_congestion_control_algorithms(); });
     quic = picoquic_create(static_cast<std::uint32_t>(std::max<std::size_t>(2 * config.limits.max_links + 8, kMinConnectionTable)), config.identity.certificate_file.c_str(),
                            config.identity.key_file.c_str(), nullptr, nullptr, &Impl::on_event, &default_binding, nullptr, nullptr, nullptr,
                            picoquic_current_time(), nullptr, nullptr, nullptr, 0);
     if (quic == nullptr) {
-        failure = "cannot create the QUIC context: the certificate or key file is unreadable";
+        failure = "cannot create the QUIC context: " + config.identity.certificate_file + " or " + config.identity.key_file + " is unreadable";
         return;
     }
     picoquic_set_alpn_select_fn_v2(quic, &any_davinci_version);
@@ -175,6 +176,11 @@ void QuicStack::Impl::start() {
         picoquic_set_default_tp(quic, &parameters);
     }
     send_buffer.resize(std::max<std::size_t>(kPacketBytes, std::size_t(config.max_train_packets) * kPacketBytes));
+    start_loop();
+}
+
+// Asks the router for the listening port, and runs the loop on the stack's own thread unless the caller steps it.
+void QuicStack::Impl::start_loop() {
     if (config.port_mapping.enabled && !listening.empty())
         port_mapper = std::make_unique<quic::PortMapper>(config.port_mapping, sockets[static_cast<std::size_t>(listening.front())]->port());
     if (config.own_thread)
@@ -187,13 +193,7 @@ void QuicStack::Impl::start() {
 QuicStack::Impl::~Impl() { shutdown(); }
 
 void QuicStack::Impl::shutdown() {
-    stopping = true;
-    wake();
-    if (thread.joinable()) {
-        thread.join();
-        loop_clock.forget();
-    }
-    port_mapper.reset();
+    stop_loop();
     resolver.reset();
     if (quic != nullptr) {
         picoquic_free(quic);
@@ -203,6 +203,70 @@ void QuicStack::Impl::shutdown() {
     retired.clear();
     sockets.clear();
     poller.reset();
+}
+
+void QuicStack::Impl::stop_loop() {
+    stopping = true;
+    wake();
+    if (thread.joinable()) {
+        thread.join();
+        loop_clock.forget();
+    }
+    if (quic != nullptr) close_connections();
+    port_mapper.reset();
+}
+
+// Each link ends its connection as after any drop, so it goes on from its epoch and records once it dials again.
+void QuicStack::Impl::pause() {
+    if (stopping || !failure.empty()) return;
+    stop_loop();
+    Lock lock(mutex);
+    const std::uint64_t now = picoquic_current_time();
+    for (auto& entry : links) {
+        Link& link = *entry.second;
+        link.failure_reported = true; // A dial cut short is no failure.
+        if (link.cnx != nullptr) on_connection_end(link, link.cnx);
+        if (link.connection_ended) end_connection(link, now);
+        link.answered = false;
+    }
+    stalled = {};
+    path_sockets.clear();
+    listening.clear();
+    sockets.clear();
+}
+
+void QuicStack::Impl::unpause() {
+    if (!stopping) return;
+    refresh_interfaces();
+    {
+        Lock lock(mutex);
+        listening.clear(); // An unpause that failed left these.
+        sockets.clear();
+        failure.clear();
+        if (!open_sockets()) return;
+        for (auto& entry : links) {
+            Link& link = *entry.second;
+            link.failure_reported = false;
+            link.backoff_ms = config.reconnect_min_ms;
+            link.dial_at_us = 0;
+        }
+    }
+    stopping = false;
+    start_loop();
+}
+
+// Tells every peer that this stack stops, so none waits for its idle timeout. No answer is awaited, and what was not sent yet stays here.
+void QuicStack::Impl::close_connections() {
+    {
+        Lock lock(mutex);
+        for (picoquic_cnx_t* cnx = picoquic_get_first_cnx(quic); cnx != nullptr; cnx = picoquic_get_next_cnx(cnx)) picoquic_close(cnx, 0);
+    }
+    for (const std::uint64_t until = picoquic_current_time() + kGoodbyeUs;;) {
+        const bool more = send_pending();
+        const std::uint64_t now = picoquic_current_time(); // Read after sending: planning a waiting record makes its connection due only then.
+        if (now >= until || (!more && !stalled.active && picoquic_get_next_wake_time(quic, now) > now)) return;
+        if (stalled.active) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 }
 
 void QuicStack::Impl::wake() {
@@ -256,7 +320,7 @@ void QuicStack::Impl::note_busy() {
 }
 
 void QuicStack::Impl::step(std::int64_t max_wait_us) {
-    if (quic == nullptr) return;
+    if (quic == nullptr || stopping.load()) return;
     if (!loop_clock.known()) loop_clock.note_this_thread();
     drive(picoquic_current_time());
     const bool more = send_pending();
