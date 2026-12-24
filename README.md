@@ -29,14 +29,22 @@ Third-party sources (xxHash, doctest) are fetched at configure time at pinned ve
 
 ## Run the main node
 
-Every CI run keeps the node's programs for Linux on x64 and arm64. They need Ubuntu 24.04. On an x64 machine:
+Every CI run keeps the node's programs for Linux on x64 and arm64. There is nothing to install first. On an x64 machine:
 
 ```
-sudo apt install g++ libssl3 libclang-cpp18 libclang-common-18-dev
 gh run download RUN_ID --repo DDI-droid/DaVinci --name davinci-node-linux-x64
 tar xzf davinci-node-linux-x64.tar.gz
 ./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces
 ```
+
+They need:
+
+- glibc 2.28 or newer, so not Alpine.
+- Linux 5.3 or newer, the first with `pidfd_open`, which the node watches its board process with (`node/agent/host.cpp`).
+- The C++ library every distribution installs with its package manager, from GCC 8 or newer. Only the shader compiler, Slang, uses it.
+
+Ubuntu 20.04, Debian 11, Fedora, Arch, openSUSE Leap 15.3, RHEL 9 and its relatives, WSL 2, and anything newer have all three.
+RHEL 8 and its relatives do not: their own kernel, 4.18, has no `pidfd_open`.
 
 The node prints a link and its QR code: scan it with the iPad's camera to pair, once for all your boards. It takes UDP port 7700, and 5353 for Bonjour.
 Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
