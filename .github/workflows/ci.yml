@@ -495,8 +495,7 @@ jobs:
           cp assets/fonts/InterVariable*.ttf "$PROGRAMS/fonts"
           cp assets/fonts/LICENSE-Inter.txt "$PROGRAMS/licenses"
           cp "$RUNNER_TEMP/slang/LICENSE" "$PROGRAMS/licenses/slang-LICENSE"
-          cp "$HOME/openssl-any-linux/LICENSE.txt" "$PROGRAMS/licenses/openssl-LICENSE.txt"
-          cp -r "$RUNNER_TEMP"/base/licenses/{libstdcxx,libgcc,llvmdev,clang,sysroot,kernel-headers,zlib,zstd-static}* "$PROGRAMS/licenses"
+          cp "$RUNNER_TEMP"/base/licenses/* "$PROGRAMS/licenses"
           for f in third_party/*/LICENSE* third_party/*/COPYING*; do
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
           done
