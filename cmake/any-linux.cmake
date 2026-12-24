@@ -19,6 +19,9 @@ set(CMAKE_CXX_FLAGS_RELWITHDEBINFO_INIT -D_FORTIFY_SOURCE=2)
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-pie -Wl,-z,relro,-z,now -Wl,-rpath-link,${DV_BASE}/lib")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "-Wl,-z,relro,-z,now")
 
+# GCC 14 knows C++ modules, so CMake would scan every file for them; DaVinci has none.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
 set(DV_CARRY_LIBRARIES ON CACHE BOOL "")
 set(DV_LLVM_CONFIG ${DV_BASE}/bin/llvm-config CACHE FILEPATH "")
 set(DV_CLANG_RESOURCE_DIR ${DV_BASE}/headers/clang CACHE PATH "")
