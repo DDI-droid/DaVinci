@@ -1700,6 +1700,86 @@ TEST_CASE("sync: a held element waits only for the bytes its latest values name,
     check(t.w(), t.xw(), *t.x.sync, 90);
 }
 
+TEST_CASE("sync: while a machine's change waits for its bytes, the main node's deletes, moves and values on what the machine made after it show there at once; what waits stays until it is decided") {
+    // With the hash check every few steps, then with none in the test's time, so what shows came with the main node's step.
+    for (const uint32_t every : {5u, 1000000u}) {
+        CAPTURE(every);
+        Start main_start;
+        main_start.sync.timing.summary_every = every;
+        main_start.sync.timing.pull_wait = 10;
+        Two t(std::move(main_start));
+        World& w = t.w();
+        World& xw = t.xw();
+        const Id group = make(xw, t.xe, 1), box = make(xw, t.xe, 2);
+        REQUIRE(t.forest.until([&] { return note_of(w, group) == 1 && note_of(w, box) == 2; }));
+
+        // The machine makes two elements naming bytes it puts only later, one in the box, so the main node holds both.
+        const std::vector<std::byte> first = bytes(3000, 1), second = bytes(3000, 2);
+        const Id upload = xw.create(t.xe), boxed = xw.create(box);
+        REQUIRE(upload);
+        REQUIRE(boxed);
+        xw.set(upload, Shape{dv::content_hash(first.data(), first.size())});
+        xw.set(boxed, Shape{dv::content_hash(second.data(), second.size())});
+        REQUIRE(t.forest.until([&] { return t.main.sync->held() == 2; }));
+
+        // What the machine makes after that the main node takes, then deletes, alone and with the group it is in, moves and changes.
+        const Id alone = make(xw, t.xe, 3), inside = make(xw, group, 4), moved = make(xw, t.xe, 5);
+        REQUIRE(t.forest.until([&] { return note_of(w, alone) == 3 && note_of(w, inside) == 4 && note_of(w, moved) == 5; }));
+        REQUIRE(w.destroy(alone));
+        CHECK(t.forest.until([&] { return !xw.alive(alone); }));
+        REQUIRE(w.destroy(inside));
+        REQUIRE(w.destroy(group));
+        CHECK(t.forest.until([&] { return !xw.alive(group) && !xw.alive(inside); }));
+        REQUIRE(w.set_parent(moved, box));
+        w.set(moved, Note{50});
+        CHECK(t.forest.until([&] { return xw.parent(moved) == box && note_of(xw, moved) == 50; }));
+        CHECK(t.main.sync->held() == 2);
+        CHECK(t.x.sync->outbox() > 0);
+        CHECK(xw.alive(upload));
+
+        // The main node deletes the box: it stays on the machine with what waits in it until that is decided.
+        REQUIRE(w.destroy(moved));
+        REQUIRE(w.destroy(box));
+        CHECK(t.forest.until([&] { return !xw.alive(moved); }));
+        t.forest.run(30);
+        REQUIRE(xw.alive(boxed));
+        CHECK(xw.parent(boxed) == box);
+        CHECK(xw.alive(upload));
+
+        // The bytes come: one element goes in, the other's place is gone.
+        xw.payloads().put(first.data(), first.size(), xw.step_number());
+        xw.payloads().put(second.data(), second.size(), xw.step_number());
+        REQUIRE(t.forest.until([&] { return t.main.sync->held() == 0 && w.alive(upload) && !xw.alive(box) && !xw.alive(boxed); }));
+        t.forest.run(20);
+        CHECK(!w.alive(boxed));
+        CHECK(xw.alive(upload));
+        for (Id id : {alone, inside, group, moved, box}) {
+            CHECK(!w.alive(id));
+            CHECK(!xw.alive(id));
+        }
+    }
+}
+
+TEST_CASE("sync: a payload over the size limit does not cross and is reported once; the change naming it waits") {
+    std::vector<std::string> reports;
+    Start main_start, x_start;
+    main_start.sync.timing.pull_wait = 10;
+    x_start.sync.timing.max_payload = 1000;
+    Two t(std::move(main_start), std::move(x_start));
+    World& xw = t.xw();
+    xw.on_error = [&](const std::string& m) { reports.push_back(m); };
+    const std::vector<std::byte> big = bytes(3000, 1);
+    const Id shape = xw.create(t.xe);
+    REQUIRE(shape);
+    xw.set(shape, Shape{xw.payloads().put(big.data(), big.size(), xw.step_number())});
+    const auto over = [&] { return std::count_if(reports.begin(), reports.end(), [](const std::string& m) { return m.find("over the limit") != std::string::npos; }); };
+    REQUIRE(t.forest.until([&] { return t.main.sync->held() == 1 && over() > 0; }));
+    // The main node asks again every 10 steps.
+    t.forest.run(60);
+    CHECK(over() == 1);
+    CHECK(t.main.sync->held() == 1);
+}
+
 TEST_CASE("sync: a payload that grows sends only its new bytes each time, both ways") {
     Two t;
     // Each direction grows bytes of its own, so neither side holds the other's already.
