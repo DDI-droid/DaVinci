@@ -7,7 +7,7 @@ cd /root
 tar xzf /programs.tar.gz
 programs=./$(echo davinci-node-linux-*)
 
-"$programs/davinci-node" --board board --all-interfaces > node.log 2>&1 &
+"$programs/davinci-node" --board board --all-interfaces 9< /programs.tar.gz > node.log 2>&1 &
 node=$!
 tries=0
 until grep -qs davinci://join node.log && "$programs/davinci-clang" --board board --status 2>/dev/null | grep -q attached; do

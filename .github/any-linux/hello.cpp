@@ -32,6 +32,15 @@ std::string cxx_library() {
     return std::filesystem::relative(info.dli_fname, programs()).string();
 }
 
+// Whether a file the node had open when it started this process is open here too.
+bool reached_by(const std::filesystem::path& file) {
+    for (const auto& descriptor : std::filesystem::directory_iterator("/proc/self/fd")) {
+        std::error_code closed;
+        if (std::filesystem::read_symlink(descriptor.path(), closed) == file) return true;
+    }
+    return false;
+}
+
 dv::board_process::once([](dv::World& w) {
     const std::filesystem::path font_file = programs() / "fonts" / "InterVariable.ttf";
     std::ifstream in(font_file, std::ios::binary);
@@ -50,6 +59,7 @@ dv::board_process::once([](dv::World& w) {
     dv::board_process::print(std::format("ink: {} samples, text: {} glyphs\n", dv::ink::samples(w, stroke).size(), dv::text::glyph_runs(w, words).glyphs.size()));
     dv::board_process::print(std::format("caught: {}\n", caught()));
     dv::board_process::print(std::format("a third from a thread: {}, font read whole: {}\n", third, whole));
+    dv::board_process::print(std::format("the node's open file reached agent code: {}\n", reached_by("/programs.tar.gz")));
     dv::board_process::print(std::format("headers: GCC {}, glibc {}.{}\n", _GLIBCXX_RELEASE, __GLIBC__, __GLIBC_MINOR__));
     dv::board_process::print(std::format("C++ library: {}\n", cxx_library()));
 });
