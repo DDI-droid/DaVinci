@@ -573,8 +573,8 @@ struct Store {
     // The table for these components; a run of elements alike finds it at once.
     uint32_t table_of(std::span<const ComponentValue> values);
     uint32_t last_table = 1;
-    // A new element's row, linked, logged and marked, its components still to be written; its slot is 0 when the id is taken.
-    uint32_t create_row(Id id, uint32_t table, Id parent, uint32_t& row);
+    // The place of a new element's row, linked and logged, its components still to be written and marked; 0 when the id is taken.
+    uint32_t create_row(Id id, uint32_t table, Id parent);
     // The seat for a new id; its slot is 0 when the id is taken.
     Seat take_seat(Id id);
     void free_seat(Id id);
@@ -590,7 +590,7 @@ struct Store {
     void pool_set_index(Pool& p, uint32_t s, uint32_t i);
     void pool_append(Pool& p, Id id, uint32_t s);
     void pool_remove(Pool& p, uint32_t s, uint32_t i);
-    void attach(uint32_t s, Link& link, uint32_t parent);
+    void attach(uint32_t s, Link& link, uint32_t parent, Link& parent_link);
     void detach(Link& link);
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
 

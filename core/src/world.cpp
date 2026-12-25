@@ -473,6 +473,7 @@ void World::remove_observer(const std::string& name) {
         for (auto& [t, list] : *map)
             for (auto& o : list)
                 if (o->name == name) o->removed = observers_removed_ = true;
+    ++observers_version_;
     if (!dispatching_) drop_removed();
 }
 
@@ -558,15 +559,40 @@ void World::step() {
     ++s_->step;
 }
 
-// Changes are collected only when the next observer's author differs, so each change keeps its author.
-void World::run_list(const Observers& list, Id id, const void* data) {
+void World::run_observers(ObserverMap& map, TypeId t, Id id, const void* data) {
+    auto it = map.find(t);
+    if (it == map.end()) return;
+    const Observers& list = it->second;
     for (size_t i = 0, n = list.size(); i < n; ++i)
         if (!list[i]->removed) run(*list[i], id, data);
 }
 
-void World::run_observers(ObserverMap& map, TypeId t, Id id, const void* data) {
-    auto it = map.find(t);
-    if (it != map.end()) run_list(it->second, id, data);
+const std::byte* World::run_events(Observer& o, const std::byte* at, const std::byte* end) {
+    become(o.author);
+    at = o.events(*this, at, end);
+    flush();
+    return at;
+}
+
+// In the order they were emitted. An observer alone with its type hears events in a row in one call; more take turns at each.
+void World::dispatch_events(const EventList& events) {
+    TypeId last = kNoType;
+    const Observers* list = nullptr;
+    for (const std::byte *at = events.begin(), *end = events.end(); at != end;) {
+        const EventList::Header h = EventList::header(at);
+        if (h.type != last) {
+            auto it = on_event_.find(h.type);
+            list = it == on_event_.end() ? nullptr : &it->second;
+            last = h.type;
+        }
+        const std::byte* next = EventList::after(at, h);
+        const size_t n = list ? list->size() : 0;
+        if (n == 1 && !list->front()->removed) next = run_events(*list->front(), at, end);
+        for (size_t i = 0; n > 1 && i < n; ++i)
+            if (!(*list)[i]->removed) run_events(*(*list)[i], at, next);
+        at = next;
+    }
+    event_step_ = kNoEventStep;
 }
 
 // Cursors persist until step() clears the lists, so observers see each change and op once.
@@ -613,22 +639,13 @@ void World::dispatch_observers() {
                 }
             }
         ci = changes_.size();
-        events_work_.clear();
-        std::swap(events_work_, events_);
-        TypeId last_type = kNoType;
-        const Observers* list = nullptr;
-        events_work_.each([&](const EventList::Header& h, const std::byte* bytes) {
-            if (h.type != last_type) {
-                auto it = on_event_.find(h.type);
-                list = it == on_event_.end() ? nullptr : &it->second;
-                last_type = h.type;
-            }
-            if (!list) return;
-            event_step_ = h.step;
-            run_list(*list, h.id, bytes);
-        });
-        event_step_ = kNoEventStep;
-        events_work_.clear();
+        // Handlers emit into the other list while this one is read.
+        EventList events;
+        std::swap(events, spare_events_);
+        std::swap(events, events_);
+        dispatch_events(events);
+        events.clear();
+        std::swap(events, spare_events_);
         for (size_t i = 0; i < observer_round_.size(); ++i) {
             HookFn h = observer_round_[i].second;
             if (h) h(*this);

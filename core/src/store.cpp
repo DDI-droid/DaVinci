@@ -871,53 +871,62 @@ Id Store::create_in(uint32_t table, Id parent) {
     return id;
 }
 
+namespace {
+// The first value of a component in a new row; zeros when none is given.
+DV_INLINE void put_new(uint32_t place, const TypeBlocks& of, const void* value) {
+    if (!of.size) return;
+    uint32_t block = place >> kBlockShift, row = place & kRowMask;
+    std::byte* at = of.values[block] + size_t(row) * of.size;
+    if (value) copy_value(at, value, uint32_t(of.size));
+    else std::memset(at, 0, of.size);
+    Store::mark_in(of, block, row).set();
+}
+} // namespace
+
 bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
-    uint32_t row;
-    if (!create_row(id, table, parent, row)) return false;
+    uint32_t place = create_row(id, table, parent);
+    if (!place) return false;
     const Table& tb = tables[table];
-    for (uint32_t i = 0; i < tb.ntypes; ++i)
-        if (const Column& c = tb.cols[i]; c.elem) std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
+    for (uint32_t i = 0; i < tb.ntypes; ++i) put_new(place, by_type[tb.types[i]], nullptr);
     return true;
 }
 
 bool Store::create_with(Id id, Id parent, std::span<const ComponentValue> values) {
-    // A value that stands in the arena could move as the row is made, so it is copied first.
-    if (std::any_of(values.begin(), values.end(), [&](const ComponentValue& v) { return v.data && arena->owns(v.data); })) {
-        std::vector<std::vector<std::byte>> held;
-        std::vector<ComponentValue> copies(values.begin(), values.end());
-        for (ComponentValue& v : copies) {
-            auto* p = static_cast<const std::byte*>(v.data);
-            if (!p || v.type >= meta.n || !arena->owns(p)) continue;
-            v.data = held.emplace_back(p, p + meta[v.type].size).data();
-        }
-        return create_with(id, parent, copies);
-    }
-    uint32_t table = table_of(values), row;
-    if (!create_row(id, table, parent, row)) return false;
+    uint32_t table = table_of(values);
     const Table& tb = tables[table];
-    for (const ComponentValue& v : values) {
-        if (v.type >= meta.n) continue;
-        if (meta[v.type].pool >= 0) {
-            add(id, v.type, v.data);
-            continue;
+    // The columns may move as they get room, and with them a value that stands in one, so such values are copied first.
+    if (DV_UNLIKELY(tb.rows == tb.cap)) {
+        auto stands_here = [&](const ComponentValue& v) { return v.data && arena->owns(v.data) && v.type < meta.n; };
+        if (std::any_of(values.begin(), values.end(), stands_here)) {
+            std::vector<std::vector<std::byte>> held;
+            std::vector<ComponentValue> copies(values.begin(), values.end());
+            for (ComponentValue& v : copies) {
+                if (!stands_here(v)) continue;
+                auto* p = static_cast<const std::byte*>(v.data);
+                v.data = held.emplace_back(p, p + meta[v.type].size).data();
+            }
+            return create_with(id, parent, copies);
         }
-        const Column& c = tb.cols[col_index[size_t(table) * stride + v.type]];
-        if (!c.elem) continue;
-        if (v.data) copy_value(c.data + size_t(row) * c.elem, v.data, c.elem);
-        else std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
+    }
+    uint32_t place = create_row(id, table, parent);
+    if (!place) return false;
+    for (const ComponentValue& v : values) {
+        if (DV_UNLIKELY(v.type >= by_type.n)) continue;
+        if (const TypeBlocks& of = by_type.data[v.type]; DV_LIKELY(of.values[place >> kBlockShift] != nullptr)) put_new(place, of, v.data);
+        else add(id, v.type, v.data);
     }
     return true;
 }
 
 uint32_t Store::table_of(std::span<const ComponentValue> values) {
+    const int16_t* column = col_index + size_t(last_table) * stride;
     uint32_t n = 0;
     bool same = true;
     for (const ComponentValue& v : values) {
-        if (v.type >= meta.n || meta[v.type].pool >= 0) continue;
-        ++n;
-        same &= table_has(last_table, v.type);
+        if (v.type < stride && column[v.type] >= 0) ++n;
+        else same &= v.type >= meta.n || meta[v.type].pool >= 0;
     }
-    if (same && tables[last_table].ntypes == n) return last_table;
+    if (DV_LIKELY(same && tables[last_table].ntypes == n)) return last_table;
     std::vector<TypeId> types;
     for (const ComponentValue& v : values)
         if (v.type < meta.n && meta[v.type].pool < 0) types.push_back(v.type);
@@ -926,32 +935,30 @@ uint32_t Store::table_of(std::span<const ComponentValue> values) {
     return last_table = table_for(types.data(), uint32_t(types.size()));
 }
 
-uint32_t Store::create_row(Id id, uint32_t table, Id parent, uint32_t& row) {
+uint32_t Store::create_row(Id id, uint32_t table, Id parent) {
     DV_CHECK(id.counter() != 0 && table > 0 && table < tables.n, "store: bad create");
+    // A new element has no children, so no parent but itself can close a cycle.
+    Seat above = seat_of(parent);
+    bool has_parent = *above.place != 0;
     Seat seat = take_seat(id);
-    uint32_t s = seat.slot;
-    if (!s) return 0;
+    if (!seat.slot) return 0;
     set_next_counter(id.device(), id.counter() + 1);
-    row = table_push(table, id);
-    Table& tb = tables[table];
-    uint32_t place = row_place(tb, row);
-    *seat.place = place;
-    for (uint32_t i = 0; i < tb.ntypes; ++i)
-        if (const TypeBlocks& of = by_type[tb.types[i]]; of.size) mark_in(of, place >> kBlockShift, place & kRowMask).set();
+    uint32_t row = table_push(table, id);
+    const Table& tb = tables[table];
+    uint32_t place = *seat.place = row_place(tb, row);
     if (tb.ntypes) any_dirty = 1;
     tb.links[row] = Link{};
-    // A new element has no children, so no parent but itself can close a cycle.
-    uint32_t ps = !parent || parent == id ? 0 : slot_of(parent);
-    if (ps) attach(s, tb.links[row], ps);
-    push_log(Op::Create, id, table, ps ? parent : Id{});
-    return s;
+    if (has_parent) attach(seat.slot, tb.links[row], above.slot, link_of(*above.place));
+    push_log(Op::Create, id, table, has_parent ? parent : Id{});
+    return place;
 }
 
 void Store::destroy(Id id) {
-    uint32_t place = place_of(id);
+    Seat seat = seat_of(id);
+    uint32_t place = *seat.place;
     if (!place) return;
     Loc l = loc_of(place);
-    Link& k = tables[l.table].links[l.row];
+    Link& k = link_of(place);
     if (k.kids) {
         Vec<uint32_t>& v = kid_lists[k.kids];
         for (size_t i = 0; i < v.n; ++i) {
@@ -969,10 +976,10 @@ void Store::destroy(Id id) {
     Id parent = k.parent ? id_at(k.parent) : Id{};
     if (k.parent) detach(k);
     if (place & kSparseMask)
-        for (size_t i = 0, s = slot_of(id); i < pools.n; ++i) {
-            int32_t at = pool_index_at(pools[i], uint32_t(s));
+        for (size_t i = 0; i < pools.n; ++i) {
+            int32_t at = pool_index_at(pools[i], seat.slot);
             if (at < 0) continue;
-            pool_remove(pools[i], uint32_t(s), uint32_t(at));
+            pool_remove(pools[i], seat.slot, uint32_t(at));
             push_log(Op::Remove, id, pools[i].type);
         }
     table_remove_row(l.table, l.row);
@@ -1109,8 +1116,7 @@ void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
     shrank(p, Idle::PoolTail, uint32_t(meta[p.type].pool), last);
 }
 
-void Store::attach(uint32_t s, Link& link, uint32_t parent) {
-    Link& pk = link_at(parent);
+void Store::attach(uint32_t s, Link& link, uint32_t parent, Link& pk) {
     if (!pk.kids) {
         if (free_kid_lists.n) {
             pk.kids = free_kid_lists.back();
@@ -1156,7 +1162,7 @@ bool Store::set_parent(Id id, Id parent) {
         for (uint32_t a = ps; a; a = link_at(a).parent)
             if (a == s) return false;
     if (k.parent) detach(k);
-    if (ps) attach(s, k, ps);
+    if (ps) attach(s, k, ps, link_at(ps));
     push_log(Op::Parent, id, kNoType, parent);
     return true;
 }
