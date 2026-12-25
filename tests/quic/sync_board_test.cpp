@@ -28,6 +28,7 @@
 #include "davinci/save.hpp"
 #include "forest.hpp"
 #include "scratch_dir.hpp"
+#include "test_world.hpp"
 
 namespace quic_test {
 namespace {
@@ -454,16 +455,17 @@ TEST_CASE("sync: an iPad follows its tree through a peak, a clear and growing ag
             ids.push_back(e);
         }
     };
-    const uint64_t base = ipad.index.live;
+    const uint64_t base = live_elements(ipad);
+    const size_t given = ipad.arena->given_back();
     grow(1);
-    REQUIRE(forest.until([&] { return ipad.index.live == base + ids.size(); }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return live_elements(ipad) == base + ids.size(); }, 4 * kJoinMs));
     for (Id e : ids) w.destroy(e);
     ids.clear();
-    REQUIRE(forest.until([&] { return ipad.index.live == base; }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return live_elements(ipad) == base; }, 4 * kJoinMs));
     forest.run(int(dv::Store::kIdleSteps + (size_t(32) << 20) / dv::Store::kGiveBackBytes + 8));
-    CHECK(ipad.pages.units[1].given_back);
+    CHECK(ipad.arena->given_back() > given);
     grow(2);
-    REQUIRE(forest.until([&] { return ipad.index.live == base + ids.size(); }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return live_elements(ipad) == base + ids.size(); }, 4 * kJoinMs));
     for (size_t i = 0; i < ids.size(); ++i) {
         const dv::Placement* p = x.world->get<dv::Placement>(ids[i]);
         REQUIRE(p);

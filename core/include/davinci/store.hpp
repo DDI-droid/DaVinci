@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -76,6 +77,11 @@ struct Column {
 // A give-back either finished its work or stopped where the step's budget ran out.
 enum class Released : uint8_t { Done, Short };
 
+// An element's place in the tree, kept with its row: its parent's slot, its place in the parent's child list, its own child list.
+struct Link {
+    uint32_t parent = 0, idx = 0, kids = 0;
+};
+
 // How far the range-backed arrays of a table or pool are written, and the give-back of their pages above that.
 struct Tail {
     // Most entries written since pages last went back.
@@ -97,8 +103,11 @@ struct Table {
     Column* cols = nullptr;
     Id* ids = nullptr;
     uint32_t* slots = nullptr;
-    uint64_t ids_reserved = 0, slots_reserved = 0;
+    Link* links = nullptr;
+    uint64_t ids_reserved = 0, slots_reserved = 0, links_reserved = 0;
     uint32_t ntypes = 0, rows = 0, cap = 0, dirty_flag = 0;
+    // The block of each 1024 rows.
+    Vec<uint32_t> blocks;
     uint64_t key_hash = 0;
     HashIndex add_edges, remove_edges;
     Tail tail;
@@ -111,9 +120,19 @@ DV_INLINE uint64_t mix_id(uint64_t x) {
     return x;
 }
 
-// An element's records live in local slots, recycled lowest first; slot 0 is never used, so 0 means none.
+// Ids made one after another share a run: 64 local slots side by side, one for each id. Runs are reused lowest first.
+constexpr uint32_t kRunBits = 6;
+constexpr uint32_t kRunSlots = 1u << kRunBits;
+constexpr uint64_t kRunMask = kRunSlots - 1;
 constexpr uint32_t kPageBits = 12;
 constexpr uint32_t kPageSlots = 1u << kPageBits;
+
+// The first id of a run, or kFree, and how many of its ids are alive. Run 0 is never used, so slot 0 means none.
+struct Run {
+    static constexpr uint64_t kFree = ~uint64_t(0);
+    uint64_t first = kFree;
+    uint32_t live = 0;
+};
 
 // An id with the slot it was last seen in; the slot is trusted only while it still holds that id, since ids are never reused.
 struct Handle {
@@ -125,21 +144,20 @@ struct Handle {
     constexpr operator Id() const { return id; }
 };
 
-// Where an element's row is: read on every lookup, so kept apart from the rest of its record.
+// Where an element's row is.
 struct Loc {
     uint32_t table = 0, row = 0;
 };
 
-// The rest of an element's record, linked by slot: parent, place in the parent's child list, child list, sparse count.
-struct Link {
-    uint32_t parent = 0, idx = 0, kids = 0, nsparse = 0;
-};
+// Tables take rows in blocks of 1024 numbered across the store, so 31 bits place a row in any table; no table has block 0.
+constexpr uint32_t kBlockBits = 10;
+constexpr uint32_t kBlockRows = 1u << kBlockBits;
+// Set in the place of an element that has, or had, a sparse component.
+constexpr uint32_t kHasSparse = 1u << 31;
 
-// Records of 4096 slots; pages never move, so a record's address holds for as long as its element lives.
+// The place of each slot's row, 0 when the slot is free.
 struct RecPage {
-    Id id[kPageSlots];
-    Loc loc[kPageSlots];
-    Link link[kPageSlots];
+    uint32_t place[kPageSlots];
 };
 
 // Index + 1 of each slot's value in a pool, 0 when the slot's element is not a member.
@@ -147,7 +165,7 @@ struct MemberPage {
     uint32_t at[kPageSlots];
 };
 
-// Slot pages that go back together: slots in use, when they last went empty, and whether they went back or wait.
+// Pages that go back together: runs or members in use, when they last went empty, and whether they went back or wait.
 struct PageUnit {
     uint32_t used = 0;
     uint8_t given_back = 0, queued = 0;
@@ -171,7 +189,7 @@ template <class P, bool HugePages, uint32_t UnitPages> struct SlotPages {
 using RecPages = SlotPages<RecPage, true, uint32_t(Arena::kHuge / sizeof(RecPage))>;
 using MemberPages = SlotPages<MemberPage, false, 1>;
 
-// An id table entry: a permanent id and its slot; a slot of 0 under an id marks an entry gone from a table being drained.
+// An id table entry: the number of a run of ids and where the run is; 0 there marks an entry gone from a table being drained.
 struct IdEntry {
     using Key = uint64_t;
     static constexpr bool kPlain = true;
@@ -194,7 +212,7 @@ struct IdEntry {
     }
 };
 
-// Permanent id to slot: SteadyCore over arena tables, whose dropped tables wait their idle steps and go back within a budget.
+// Runs of ids to runs of slots: SteadyCore over arena tables, whose dropped tables wait their idle steps and go back within a budget.
 struct IdSlots : SteadyCore<IdEntry> {
     using Entry = IdEntry;
     // On an idle step a bucket moved costs this many bytes of the give-back budget, about the same time.
@@ -303,7 +321,8 @@ struct Store;
 // An element's children as handles, in no fixed order; kept past a change to the hierarchy, it ends instead of yielding.
 struct Kids {
     const Store* s = nullptr;
-    uint32_t parent = 0, n = 0;
+    const uint32_t* list = nullptr;
+    uint32_t n = 0;
     uint64_t version = 0;
     struct It {
         const Kids* k;
@@ -338,9 +357,12 @@ struct Store {
     HashIndex table_by_key;
     StableVec<Pool> pools;
     RecPages pages;
-    LowBits free_slots;
-    uint32_t next_slot = 1;
+    Vec<Run> runs;
+    LowBits free_runs;
     IdSlots index;
+    // The table and first row of each block.
+    Vec<Loc> blocks;
+    Vec<uint32_t> free_blocks;
     // Memory that went unused, in step order, waiting for give_back; at most one entry per unit, table or pool.
     Fifo<Idle> idle;
     // The next counter of each device; restoring and receiving only ever raise it.
@@ -396,45 +418,66 @@ struct Store {
     void set_next_counter(uint16_t device, uint64_t next);
     uint64_t next_counter(uint16_t device) const { return device < next_counters.n ? next_counters[device] : 1; }
 
-    DV_INLINE RecPage& page(uint32_t s) const { return *pages.at.data[s >> kPageBits]; }
-    DV_INLINE Id id_at(uint32_t s) const { return page(s).id[s & (kPageSlots - 1)]; }
-    DV_INLINE Loc& loc_at(uint32_t s) const { return page(s).loc[s & (kPageSlots - 1)]; }
-    DV_INLINE Link& link_at(uint32_t s) const { return page(s).link[s & (kPageSlots - 1)]; }
-
-    // The slot of a live element, or 0.
-    DV_INLINE uint32_t slot_of(Id id) const { return index.find(id.v); }
-    // A hint into a page that went back misses without reading it, so the shared arena never faults it in again.
-    DV_INLINE uint32_t slot_of(Handle h) const {
-        if (h.id && h.slot && h.slot < next_slot)
-            if (const RecPage* p = pages.at.data[h.slot >> kPageBits]; p && p->id[h.slot & (kPageSlots - 1)] == h.id) return h.slot;
-        return slot_of(h.id);
+    DV_INLINE uint32_t& place_at(uint32_t s) const { return pages.at.data[s >> kPageBits]->place[s & (kPageSlots - 1)]; }
+    DV_INLINE Id id_at(uint32_t s) const { return Id(runs.data[s >> kRunBits].first + (s & kRunMask)); }
+    DV_INLINE Loc loc_of(uint32_t place) const {
+        Loc l = blocks.data[(place & ~kHasSparse) >> kBlockBits];
+        l.row += place & (kBlockRows - 1);
+        return l;
     }
+    DV_INLINE Loc loc_at(uint32_t s) const { return loc_of(place_at(s)); }
+    DV_INLINE Link& link_at(uint32_t s) const {
+        Loc l = loc_at(s);
+        return tables[l.table].links[l.row];
+    }
+    static constexpr uint64_t run_key(Id id) { return (id.v >> kRunBits) + 1; }
+
+    // The slot an id has or would have in its run, or 0 when the run has nothing alive.
+    DV_INLINE uint32_t seek(Id id) const {
+        uint32_t r = index.find(run_key(id));
+        return r ? r << kRunBits | uint32_t(id.v & kRunMask) : 0;
+    }
+    // A hint holds while its run still has the id's run of ids, since ids are never reused; else the id table answers.
+    DV_INLINE uint32_t seek(Handle h) const {
+        uint32_t r = h.slot >> kRunBits;
+        if (r < runs.n && runs.data[r].first == (h.id.v & ~kRunMask)) return r << kRunBits | uint32_t(h.id.v & kRunMask);
+        return seek(h.id);
+    }
+    // The slot of a live element, or 0.
+    DV_INLINE uint32_t slot_of(Handle h) const {
+        uint32_t s = seek(h);
+        return s && place_at(s) ? s : 0;
+    }
+    DV_INLINE uint32_t slot_of(Id id) const { return slot_of(Handle(id)); }
     Handle handle(Id id) const { return {id, slot_of(id)}; }
 
-    // Record pointers stay valid while the element lives.
-    DV_INLINE Loc* loc(Handle h) const {
+    // Where a live element's row is; none when it is gone. Rows move with structural changes.
+    DV_INLINE std::optional<Loc> loc(Handle h) const {
         uint32_t s = slot_of(h);
-        return s ? &loc_at(s) : nullptr;
-    }
-    DV_INLINE Link* link(Handle h) const {
-        uint32_t s = slot_of(h);
-        return s ? &link_at(s) : nullptr;
+        return s ? std::optional<Loc>(loc_at(s)) : std::nullopt;
     }
     DV_INLINE bool alive(Handle h) const { return slot_of(h) != 0; }
+    // False when the element has no sparse component; true when it has one, or had.
+    DV_INLINE bool may_have_sparse(Handle h) const {
+        uint32_t s = seek(h);
+        return s && place_at(s) & kHasSparse;
+    }
     Id parent(Handle h) const {
         uint32_t s = slot_of(h);
-        return s && link_at(s).parent ? id_at(link_at(s).parent) : Id{};
+        uint32_t p = s ? link_at(s).parent : 0;
+        return p ? id_at(p) : Id{};
     }
 
-    // Table components resolve through col_base in one lookup; sparse and absent types take the slow path.
+    // Table components resolve through col_base in one lookup; sparse and absent types take the slow path. A free slot has none.
     DV_INLINE void* get_at(uint32_t s, TypeId t) const {
         if (DV_UNLIKELY(!s || t >= stride)) return nullptr;
-        const Loc& l = loc_at(s);
+        uint32_t place = place_at(s);
+        Loc l = loc_of(place);
         std::byte* b = col_base[size_t(l.table) * stride + t];
         if (DV_LIKELY(b != nullptr)) return b + size_t(l.row) * meta.data[t].size;
-        return get_sparse(s, t);
+        return place & kHasSparse ? get_sparse(s, t) : nullptr;
     }
-    DV_INLINE void* get(Handle h, TypeId t) const { return get_at(slot_of(h), t); }
+    DV_INLINE void* get(Handle h, TypeId t) const { return get_at(seek(h), t); }
     void* get_sparse(uint32_t s, TypeId t) const {
         if (t >= meta.n || meta.data[t].pool < 0) return nullptr;
         return pool_get_at(pools[size_t(meta.data[t].pool)], s);
@@ -448,8 +491,8 @@ struct Store {
     bool set_parent(Handle h, Handle parent);
     Kids kids(Handle h) const {
         uint32_t s = slot_of(h);
-        uint32_t n = s && link_at(s).kids ? uint32_t(kid_lists.data[link_at(s).kids].n) : 0;
-        return {this, s, n, links_version};
+        const Vec<uint32_t>& v = kid_lists.data[s ? link_at(s).kids : 0];
+        return {this, v.data, uint32_t(v.n), links_version};
     }
     // Visits, last to first, the children there when it starts that are still children when reached, so f may change anything.
     template <class F> void children(Handle parent, F&& f) const {
@@ -461,7 +504,7 @@ struct Store {
         for (size_t i = v.n; i-- > 0;) now.push_back({id_at(v.data[i]), v.data[i]});
         Id pid = id_at(ps);
         for (Handle c : now)
-            if (id_at(ps) == pid && id_at(c.slot) == c.id && link_at(c.slot).parent == ps) f(c);
+            if (slot_of(Handle{pid, ps}) && slot_of(c) && link_at(c.slot).parent == ps) f(c);
     }
 
     Id copy(Id src, Id parent, Id root = {});
@@ -502,6 +545,7 @@ struct Store {
     // Gives back what has held nothing for kIdleSteps; called once per board step.
     void give_back();
 
+    // The slot for a new id, or 0 when the id is taken.
     uint32_t take_slot(Id id);
     void free_slot(uint32_t s);
     // Arrays past this size grow in a reserved range instead of being copied.
@@ -517,11 +561,13 @@ struct Store {
     void pool_set_index(Pool& p, uint32_t s, uint32_t i);
     std::byte* pool_append(Pool& p, uint32_t s);
     void pool_remove(Pool& p, uint32_t i);
-    void attach(uint32_t s, uint32_t parent);
-    void detach(uint32_t s);
+    void attach(uint32_t s, Link& link, uint32_t parent);
+    void detach(Link& link);
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
 
 private:
+    uint32_t new_run(Id id);
+    void set_place(uint32_t s, const Table& t, uint32_t row);
     template <class SP> auto page_in(SP& sp, uint32_t pg);
     template <class SP> DV_INLINE void use(SP& sp, uint32_t pg) { ++sp.units.data[pg / sp.kUnitPages].used; }
     template <class SP> void unuse(SP& sp, uint32_t pg, Idle::Kind kind, uint32_t owner);
@@ -536,7 +582,7 @@ private:
 inline bool Kids::current() const { return s && s->links_version == version; }
 inline Handle Kids::It::operator*() const {
     if (!k->current()) return {};
-    uint32_t c = k->s->kid_lists.data[k->s->link_at(k->parent).kids].data[i];
+    uint32_t c = k->list[i];
     return {k->s->id_at(c), c};
 }
 

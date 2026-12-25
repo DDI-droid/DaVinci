@@ -57,12 +57,19 @@ INDEX_CASE("query: results carry handles that find their element without the id 
         ++sparse;
     });
     CHECK(sparse == 100);
-    w->destroy(seen[0].id);
+    // The first run of slots empties, then serves other ids.
+    auto run = [](Handle h) { return h.slot >> kRunBits; };
+    for (Handle h : seen)
+        if (run(h) == run(seen[0])) w->destroy(h.id);
     CHECK(!w->alive(seen[0]));
-    Id fresh = w->create();
-    CHECK(w->handle(fresh).slot == seen[0].slot);
+    Handle fresh;
+    while (run(fresh) != run(seen[0])) {
+        fresh = w->handle(w->create());
+        w->set(fresh, t::Pos{-1, 0});
+    }
+    CHECK(!w->alive(seen[0]));
     CHECK(!w->get<t::Pos>(seen[0]));
-    CHECK(w->alive(seen[1]));
+    CHECK(w->alive(seen.back()));
 }
 
 INDEX_CASE("handles: still find their elements after structural changes deferred during a query") {

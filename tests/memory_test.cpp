@@ -1,10 +1,11 @@
-// Memory after a peak: lowest-first slots, and pages that held nothing for the idle steps going back within the budget.
+// Memory after a peak: lowest-first runs of slots, and pages that held nothing for the idle steps going back within the budget.
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <fstream>
+#include <map>
 #include <random>
 #include <set>
 #include <sstream>
@@ -63,6 +64,7 @@ Column& column_of(World& w, Id e, TypeId t) {
 }
 
 constexpr uint32_t kGroupSlots = RecPages::kGroupPages * kPageSlots;
+constexpr uint32_t kGroupRuns = kGroupSlots / kRunSlots;
 
 // The flags of the mapping holding p, from /proc/self/smaps.
 std::string vm_flags(const void* p) {
@@ -111,16 +113,17 @@ TEST_CASE("memory: the lowest-first set agrees with an ordered set across all si
     Arena::destroy(a);
 }
 
-TEST_CASE("memory: new elements take the lowest free slots, so live elements pack low") {
+TEST_CASE("memory: a new run of ids takes the lowest free run of slots, so live elements pack low") {
     auto w = test_world(0);
     Store& s = w->store();
     std::set<uint32_t> free;
-    for (uint32_t i = 1; i < s.next_slot; ++i)
-        if (!s.pages.get(i >> kPageBits) || !s.id_at(i)) free.insert(i);
+    for (uint32_t r = 1; r < s.runs.n; ++r)
+        if (!s.runs[r].live) free.insert(r);
+    Apart apart;
     auto create = [&] {
-        uint32_t expect = free.empty() ? s.next_slot : *free.begin();
-        Id e = w->create();
-        CHECK(s.handle(e).slot == expect);
+        uint32_t expect = free.empty() ? uint32_t(s.runs.n) : *free.begin();
+        Id e = apart(*w);
+        CHECK(s.handle(e).slot >> kRunBits == expect);
         free.erase(expect);
         return e;
     };
@@ -128,13 +131,41 @@ TEST_CASE("memory: new elements take the lowest free slots, so live elements pac
     for (int i = 0; i < 20000; ++i) ids.push_back(create());
     std::shuffle(ids.begin(), ids.end(), std::mt19937(11));
     for (int i = 0; i < 10000; ++i) {
-        free.insert(s.handle(ids[size_t(i)]).slot);
+        free.insert(s.handle(ids[size_t(i)]).slot >> kRunBits);
         w->destroy(ids[size_t(i)]);
     }
-    uint32_t top = s.next_slot;
+    size_t top = s.runs.n;
     for (int i = 0; i < 12000; ++i) create();
-    CHECK(s.next_slot == top + 2000);
+    CHECK(s.runs.n == top + 2000);
     CHECK(free.empty());
+}
+
+TEST_CASE("memory: the ids of a run stand side by side in one run of slots, which stays until the last of them is gone") {
+    auto w = test_world(0);
+    Store& s = w->store();
+    std::vector<Id> ids;
+    for (uint32_t i = 0; i < 3 * kRunSlots; ++i) ids.push_back(w->create());
+    std::map<uint64_t, uint32_t> run_of;
+    for (Id e : ids) {
+        Handle h = s.handle(e);
+        CHECK((h.slot & kRunMask) == (e.v & kRunMask));
+        CHECK(s.id_at(h.slot) == e);
+        CHECK(run_of.try_emplace(e.v >> kRunBits, h.slot >> kRunBits).first->second == h.slot >> kRunBits);
+    }
+    CHECK(run_of.size() == 4);
+    std::vector<Id> second;
+    for (Id e : ids)
+        if (e.v >> kRunBits == 1) second.push_back(e);
+    uint32_t run = s.handle(second[0]).slot >> kRunBits;
+    size_t entries = s.index.live;
+    for (size_t i = 0; i + 1 < second.size(); ++i) w->destroy(second[i]);
+    CHECK(s.runs[run].live == 1);
+    CHECK(s.index.live == entries);
+    CHECK(w->alive(second.back()));
+    w->destroy(second.back());
+    CHECK(!s.runs[run].live);
+    CHECK(s.index.live == entries - 1);
+    for (Id e : ids) CHECK(w->alive(e) == (e.v >> kRunBits != 1));
 }
 
 TEST_CASE("memory: a board cleared after a peak gives back records, memberships and tails, and grows again in the same place") {
@@ -210,7 +241,7 @@ TEST_CASE("memory: no step gives back more than its budget, counted in whole hug
     w->step();
     const Table& t = s.tables[table];
     auto table_resident = [&] {
-        size_t r = resident_pages(t.ids, t.ids_reserved) + resident_pages(t.slots, t.slots_reserved);
+        size_t r = resident_pages(t.ids, t.ids_reserved) + resident_pages(t.slots, t.slots_reserved) + resident_pages(t.links, t.links_reserved);
         for (uint32_t i = 0; i < t.ntypes; ++i)
             if (t.cols[i].reserved) r += resident_pages(t.cols[i].data, t.cols[i].reserved);
         return r * Arena::page_bytes();
@@ -266,8 +297,9 @@ TEST_CASE("memory: a tail goes back only above the most entries it held through 
 TEST_CASE("memory: a dropped id table waits the idle steps, then goes back within the budget, from a range or the heap") {
     auto check = [](World& w) {
         Store& s = w.store();
+        Apart apart;
         std::vector<Id> ids;
-        for (int i = 0; i < 300000; ++i) ids.push_back(w.create());
+        for (int i = 0; i < 100000; ++i) ids.push_back(apart(w));
         w.step();
         for (Id e : ids) w.destroy(e);
         w.step();
@@ -306,8 +338,9 @@ TEST_CASE("memory: the id table shrinks to fit as a board is cleared, a few buck
     for (uint32_t survivors : {0u, 10u, 5000u}) {
         auto w = test_world(0);
         Store& s = w->store();
+        Apart apart;
         std::vector<Id> ids;
-        for (int i = 0; i < 1000000; ++i) ids.push_back(w->create());
+        for (int i = 0; i < 200000; ++i) ids.push_back(apart(*w));
         std::shuffle(ids.begin(), ids.end(), std::mt19937(survivors));
         uint64_t most = 0;
         while (ids.size() > survivors) {
@@ -329,8 +362,9 @@ TEST_CASE("memory: the id table shrinks to fit as a board is cleared, a few buck
 TEST_CASE("memory: a shrink the deletes left unfinished ends on idle steps, within the budget") {
     auto w = test_world(0);
     Store& s = w->store();
+    Apart apart;
     std::vector<Id> ids;
-    for (int i = 0; i < 1000000; ++i) ids.push_back(w->create());
+    for (int i = 0; i < 200000; ++i) ids.push_back(apart(*w));
     w->step();
     while (!s.index.old && !ids.empty()) {
         w->destroy(ids.back());
@@ -352,9 +386,10 @@ TEST_CASE("memory: a shrink the deletes left unfinished ends on idle steps, with
 TEST_CASE("memory: a board that grows again within the idle steps reuses the id tables still waiting") {
     auto w = test_world(0);
     Store& s = w->store();
+    Apart apart;
     auto grow = [&] {
         std::vector<Id> ids;
-        for (int i = 0; i < 600000; ++i) ids.push_back(w->create());
+        for (int i = 0; i < 200000; ++i) ids.push_back(apart(*w));
         w->step();
         return ids;
     };
@@ -394,13 +429,14 @@ TEST_CASE("memory: membership pages go back one by one around scattered members 
 TEST_CASE("memory: a group that emptied again goes back on its own time, not behind later ones") {
     auto w = test_world(0);
     Store& s = w->store();
+    Apart apart;
     std::vector<Id> low, a, b;
-    while (s.next_slot < kGroupSlots) low.push_back(w->create());
-    while (s.next_slot < 2 * kGroupSlots) a.push_back(w->create());
-    while (s.next_slot < 2 * kGroupSlots + 100) b.push_back(w->create());
+    while (s.runs.n < kGroupRuns) low.push_back(apart(*w));
+    while (s.runs.n < 2 * kGroupRuns) a.push_back(apart(*w));
+    while (s.runs.n < 2 * kGroupRuns + 100) b.push_back(apart(*w));
     for (Id e : a) w->destroy(e);
     steps(*w, 10);
-    Id again = w->create();
+    Id again = apart(*w);
     REQUIRE(s.handle(again).slot / kGroupSlots == 1);
     steps(*w, 40);
     w->destroy(again);
@@ -418,14 +454,15 @@ TEST_CASE("memory: a group that emptied again goes back on its own time, not beh
 TEST_CASE("memory: the waiting queue holds one entry per group, table or pool however hard slots churn") {
     auto w = test_world(0);
     Store& s = w->store();
+    Apart apart;
     std::vector<Id> ids;
-    while (s.next_slot <= kGroupSlots) ids.push_back(w->create());
+    while (s.runs.n <= kGroupRuns) ids.push_back(apart(*w));
     w->step();
     size_t most = 0;
     for (int step = 0; step < 300; ++step) {
         for (int i = 0; i < 10000; ++i) {
             w->destroy(ids.back());
-            ids.back() = w->create();
+            ids.back() = apart(*w);
         }
         w->step();
         most = std::max(most, s.idle.size());
@@ -439,9 +476,10 @@ TEST_CASE("memory: a handle into pages that went back misses without touching th
     auto w = test_world(0);
     Store& s = w->store();
     TypeId pos = w->type<t::Pos>();
+    Apart apart;
     std::vector<Handle> hs;
-    while (s.next_slot < 2 * kGroupSlots + 1000) {
-        Id e = w->create();
+    while (s.runs.n < 2 * kGroupRuns + 1000) {
+        Id e = apart(*w);
         w->set(e, t::Pos{float(s.handle(e).slot), 0});
         hs.push_back(s.handle(e));
     }
@@ -468,7 +506,7 @@ TEST_CASE("memory: a handle into pages that went back misses without touching th
         for (uint32_t g : {1u, 2u}) CHECK(resident_pages(s.pages.bases[g], Arena::kHuge) == 0);
 
     REQUIRE(stale.slot == kGroupSlots);
-    Id fresh = w->create();
+    Id fresh = apart(*w);
     Handle h = s.handle(fresh);
     CHECK(h.slot == kGroupSlots);
     CHECK(!s.pages.units[1].given_back);
@@ -482,12 +520,13 @@ TEST_CASE("memory: a handle into pages that went back misses without touching th
 TEST_CASE("memory: a group that empties and fills again within the idle steps stays") {
     auto w = test_world(0);
     Store& s = w->store();
+    Apart apart;
     std::vector<Id> low, high;
-    while (s.next_slot < kGroupSlots) low.push_back(w->create());
-    while (s.next_slot < kGroupSlots + 5000) high.push_back(w->create());
+    while (s.runs.n < kGroupRuns) low.push_back(apart(*w));
+    while (s.runs.n < kGroupRuns + 5000) high.push_back(apart(*w));
     for (Id e : high) w->destroy(e);
     steps(*w, Store::kIdleSteps - 10);
-    for (Id& e : high) e = w->create();
+    for (Id& e : high) e = apart(*w);
     steps(*w, 20);
     CHECK(!s.pages.units[1].given_back);
     CHECK(s.pages.at[RecPages::kGroupPages]);
@@ -552,12 +591,13 @@ TEST_CASE("memory: a board saved through a peak, a clear and growing again loads
         for (Id e : ids) w->destroy(e);
         ids.clear();
         steps(*w, settle_steps(size_t(32) << 20));
-        REQUIRE(w->store().pages.units[1].given_back);
+        REQUIRE(w->store().pages.units[0].given_back);
         grow(2);
         saver.flush();
     }
     save::Loaded l = save::load(dir.path);
     REQUIRE(l.world);
+    CHECK(live_elements(l.world->store()) == live_elements(w->store()));
     CHECK(l.world->store().index.live == w->store().index.live);
     for (size_t i = 0; i < ids.size(); ++i) {
         REQUIRE(l.world->alive(ids[i]));
@@ -578,9 +618,10 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
     if (test_slots() == Slots::Recycled) recycle(*store);
     {
         World w(store);
+        Apart apart;
         std::vector<Id> ids;
-        for (int i = 0; i < 300000; ++i) {
-            Id e = w.create();
+        for (int i = 0; i < 100000; ++i) {
+            Id e = apart(w);
             w.set(e, t::Big{});
             w.set(e, t::Selected{uint32_t(i)});
             ids.push_back(e);
@@ -617,7 +658,7 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
         CHECK(WEXITSTATUS(status) == 0);
         Id e = w.create();
         CHECK(w.alive(e));
-        CHECK(store->handle(e).slot == 1);
+        CHECK(store->handle(e).slot >> kRunBits == 1);
     }
     Arena::destroy(a);
     close(fd);

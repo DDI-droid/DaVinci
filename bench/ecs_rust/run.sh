@@ -55,7 +55,6 @@ build() {
         objects+=("build/obj/$f.o")
     done
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "${objects[@]}" -o build/bin/store
-    $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/split.cpp "${objects[@]}" -o build/bin/split
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/prototype.cpp -o build/bin/prototype
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/arrays.cpp -o build/bin/arrays
     # EnTT's own ids hold 2^20 entities, so the 10M board gets its 64-bit ones.
@@ -115,7 +114,6 @@ build
         by_turns "$round" main "${SIZES[0]}" "$FRAMES" 1
         for n in "${SIZES[@]}"; do by_turns "$round" scale "$n" "$SCALE_FRAMES" 1; done
         for depth in 1 5 10; do by_turns "$round" tree "${SIZES[0]}" "$SCALE_FRAMES" "$depth"; done
-        "$BUILD/bin/split" --n "${SIZES[0]}" --frames "$SCALE_FRAMES"
     done
 } | tee build/raw.txt
 {

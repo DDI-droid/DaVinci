@@ -19,27 +19,6 @@ impl Run {
     }
 }
 
-/// One step of `cpp/split.cpp`: the best p50 over the rounds.
-struct Part {
-    what: String,
-    step: String,
-    n: u64,
-    us: f64,
-}
-
-fn parts(log: &str) -> Vec<Part> {
-    let mut parts: Vec<Part> = Vec::new();
-    for line in log.lines().filter_map(|l| l.strip_prefix("PART ")) {
-        let [what, n, us, step] = line.splitn(4, ' ').collect::<Vec<_>>().try_into().unwrap();
-        let (n, us) = (n.parse().unwrap(), us.parse().unwrap());
-        match parts.iter_mut().find(|p| p.what == what && p.step == step && p.n == n) {
-            Some(part) => part.us = part.us.min(us),
-            None => parts.push(Part { what: what.into(), step: step.into(), n, us }),
-        }
-    }
-    parts
-}
-
 /// `RUN bevy/batch main 1000000 1` opens a run; RESULT, SCALAR and CHECK lines belong to the last one opened.
 fn parse(log: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
@@ -311,12 +290,6 @@ fn main() {
             println!("{line}");
             seen.push(line);
         }
-    }
-
-    println!("\n## Where our store's time goes\n\nSteps beginning with + include the ones above them.\n");
-    println!("| What | Entities | Step | us |\n|---|---|---|---|");
-    for part in parts(&log) {
-        println!("| {} | {} | {} | {} |", part.what, part.n, part.step, number(part.us));
     }
 
     println!("\n## Every contender and variant\n");

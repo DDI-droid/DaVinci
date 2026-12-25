@@ -24,6 +24,22 @@ inline void recycle(dv::Store& s) {
     s.drain_changes([](dv::Id, dv::TypeId, const void*) {});
 }
 
+inline size_t live_elements(const dv::Store& s) {
+    size_t n = 0;
+    for (size_t t = 1; t < s.tables.n; ++t) n += s.tables[t].rows;
+    return n;
+}
+
+// Makes elements whose ids are a run apart, so each has a run of slots, and an entry in the id table, to itself.
+struct Apart {
+    uint64_t made = 0;
+    dv::Id operator()(dv::World& w) {
+        dv::Id id(77, ++made * dv::kRunSlots);
+        w.create_with_id(id);
+        return id;
+    }
+};
+
 inline std::unique_ptr<dv::World> make_world(uint16_t device, size_t reserve, Slots slots) {
     auto w = dv::World::create(device, reserve);
     if (slots == Slots::Recycled) recycle(w->store());

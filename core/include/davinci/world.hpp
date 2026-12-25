@@ -466,7 +466,7 @@ template <class T> Mut<T> World::write(Handle h) {
         DV_CHECK(at >= 0, "write: element has no %s", name);
         return Mut<T>(reinterpret_cast<T*>(p.data + size_t(at) * p.elem), p.dirty, p.summary, uint32_t(at), &p.dirty_flag, nullptr, &s_->any_dirty);
     }
-    const Loc& r = s_->loc_at(s);
+    const Loc r = s_->loc_at(s);
     int16_t ci = s_->col_index[size_t(r.table) * s_->stride + t];
     DV_CHECK(ci >= 0, "write: element has no %s", name);
     Table& tb = s_->tables[r.table];
@@ -614,7 +614,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
             if (!smallest || p->count < smallest->count) smallest = p;
         }
         for (uint32_t i = 0; i < smallest->count; ++i) {
-            const Loc& r = s.loc_at(smallest->owner_slot[i]);
+            const Loc r = s.loc_at(smallest->owner_slot[i]);
             if (!matches(r.table)) continue;
             visit(s.tables[r.table], columns(r.table), r.row);
         }

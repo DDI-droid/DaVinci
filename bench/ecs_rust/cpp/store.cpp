@@ -31,11 +31,11 @@ struct ByHandle : ById {
     std::vector<Handle> made;
 
     std::string name() const { return "davinci_store_handles"; }
-    // A fresh world gives element i the slot i + 1.
-    static Handle handle(uint32_t i) { return {id(i), i + 1}; }
+    // A fresh world gives the first ids the first runs of slots, in order.
+    static Handle handle(uint32_t i) { return {id(i), dv::kRunSlots + i + 1}; }
     template <class T> T* of(Handle h, TypeId t) { return static_cast<T*>(s->get(h, t)); }
     void slotsAreInOrder(uint32_t n) {
-        for (uint32_t i = 0; i < n; ++i) DV_CHECK(s->slot_of(id(i)) == i + 1, "handles: element %u isn't in slot %u", i, i + 1);
+        for (uint32_t i = 0; i < n; ++i) DV_CHECK(s->slot_of(id(i)) == handle(i).slot, "handles: element %u isn't in slot %u", i, handle(i).slot);
     }
 
     void build(const Board& b) {
@@ -115,14 +115,14 @@ struct ByHandle : ById {
         ById::buildTree(t);
         slotsAreInOrder(t.n);
     }
-    // The parent's slot is in the row's own link record, so the id table isn't asked.
+    // The parent's slot stands with the row, so the id table isn't asked.
     void propagate() {
         for (uint32_t ti : tablesWith({cL, cW})) {
             const LocalT* l = col<LocalT>(ti, cL);
             WorldT* wt = col<WorldT>(ti, cW);
             const dv::Table& tb = s->tables[ti];
             for (uint32_t r = 0; r < tb.rows; ++r) {
-                uint32_t p = s->link_at(tb.slots[r]).parent;
+                uint32_t p = tb.links[r].parent;
                 if (!p) wt[r].t = l[r].t;
                 else compose(static_cast<const WorldT*>(s->get_at(p, cW))->t, l[r].t, wt[r].t);
             }

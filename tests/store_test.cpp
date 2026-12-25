@@ -243,7 +243,7 @@ TEST_CASE("tables: a large column grows in place in its range; pools too; values
         if (i == 100000) moved_at = w->get<t::Pos>(ids[0]);
     }
     CHECK(w->get<t::Pos>(ids[0]) == moved_at);
-    const Loc* l = s.loc(ids[0]);
+    const auto l = s.loc(ids[0]);
     const Table& tb = s.tables[l->table];
     CHECK(tb.cols[s.col_index[size_t(l->table) * s.stride + w->type<t::Pos>()]].reserved > 0);
     CHECK(tb.ids_reserved > 0);
@@ -276,16 +276,16 @@ TEST_CASE("tables: an array that outgrows its range moves to a larger one, and t
     Arena::destroy(a);
 }
 
-TEST_CASE("records: slots are recycled, records never move while their element lives, the id table follows the live count") {
+TEST_CASE("records: runs of slots are recycled, a slot is its element's for as long as it lives, the id table follows the live count") {
     auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();
     std::vector<Id> ids;
     for (int i = 0; i < 20000; ++i) ids.push_back(w->create());
     s.drain_log([](const StructOp&) {});
-    Loc* early = s.loc(ids[10]);
+    uint32_t early = s.slot_of(ids[10]);
     for (int i = 0; i < 40000; ++i) w->destroy(w->create());
-    CHECK(s.loc(ids[10]) == early);
-    CHECK(s.next_slot <= 20002);
+    CHECK(s.slot_of(ids[10]) == early);
+    CHECK(s.runs.n <= 20000 / kRunSlots + 4);
     size_t full = s.index.bytes();
     for (Id e : ids) w->destroy(e);
     s.drain_log([](const StructOp&) {});
@@ -339,7 +339,7 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     s.destroy(ids[1]);
     Id fresh(77, 1);
     REQUIRE(s.create_with_id(fresh));
-    CHECK(s.handle(fresh).slot == gone.slot);
+    CHECK(s.handle(fresh).slot >> kRunBits == gone.slot >> kRunBits);
     CHECK(!s.alive(gone));
     CHECK(!s.get(gone, pos));
 
