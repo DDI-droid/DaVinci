@@ -95,8 +95,25 @@ int main(int argc, char** argv) {
     std::vector<const Transform*> value_of(n);
     for (uint32_t i = 0; i < n; ++i) value_of[i] = v.at<Transform>(V1Store::id(i), v.cT);
     FlatRuns<8> flat8(s, n);
-    std::vector<uint32_t> places(n);
-    for (uint32_t i = 0; i < n; ++i) places[i] = s.place_of(V1Store::id(i));
+    std::vector<uint32_t> places(n), copy(n + 1 + kRunSlots);
+    for (uint32_t i = 0; i < n; ++i) places[i] = copy[i + 1] = s.place_of(V1Store::id(i));
+    std::vector<const IdSpan*> span_at;
+    std::vector<const uint32_t*> run_at, copy_at;
+    uint32_t moved = 0, apart = 0;
+    for (uint64_t v = 0; v <= n; v += kRunSlots) {
+        const Id id(0, v);
+        const IdSpan& span = s.spans.find(IdSpan::key(id));
+        if (v % (kRunSlots * IdSpan::kRuns) == 0) {
+            span_at.push_back(&span);
+            const IdEntry& own = s.spans.tab[IdEntry::hash(IdSpan::key(id)) & (s.spans.cap - 1)];
+            moved += own.key != IdSpan::key(id);
+        }
+        run_at.push_back(span.places[IdSpan::run_in(id)]);
+        copy_at.push_back(copy.data() + v);
+        apart += run_at.size() > 1 && run_at.back() != run_at[run_at.size() - 2] + kRunSlots;
+    }
+    std::printf("\n%zu spans in %llu buckets, %u not in their own; %zu runs, %u not behind the one before; a span takes %zu bytes\n", span_at.size(),
+                (unsigned long long)s.spans.cap, moved, run_at.size(), apart, sizeof(IdSpan));
     std::vector<const Transform*> value_at(b.ids.size());
     for (int round = 0; round < 40; ++round) {
         for (uint32_t& i : b.ids) i = rng.below(n);
@@ -135,6 +152,44 @@ int main(int argc, char** argv) {
             return float(sum);
         });
         next();
+        b.time("- without the check of the key", [&] {
+            const IdEntry* tab = s.spans.tab;
+            const uint64_t mask = s.spans.cap - 1;
+            uint32_t sum = 0;
+            for (uint32_t i : b.ids) {
+                const Id id = V1Store::id(i);
+                sum += tab[IdEntry::hash(IdSpan::key(id)) & mask].span->places[IdSpan::run_in(id)][id.v & kRunMask];
+            }
+            return float(sum);
+        });
+        next();
+        b.time("- the span from an array instead of the hash", [&] {
+            uint32_t sum = 0;
+            for (uint32_t i : b.ids) {
+                const Id id = V1Store::id(i);
+                sum += span_at[id.v >> (kRunBits + IdSpan::kBits)]->places[IdSpan::run_in(id)][id.v & kRunMask];
+            }
+            return float(sum);
+        });
+        next();
+        b.time("- the run from an array instead of hash and span", [&] {
+            uint32_t sum = 0;
+            for (uint32_t i : b.ids) {
+                const Id id = V1Store::id(i);
+                sum += run_at[id.v >> kRunBits][id.v & kRunMask];
+            }
+            return float(sum);
+        });
+        next();
+        b.time("- the same, the runs' places copied to one array", [&] {
+            uint32_t sum = 0;
+            for (uint32_t i : b.ids) {
+                const Id id = V1Store::id(i);
+                sum += copy_at[id.v >> kRunBits][id.v & kRunMask];
+            }
+            return float(sum);
+        });
+        next();
         b.time("the place alone, from one array", [&] {
             uint32_t sum = 0;
             for (uint32_t i : b.ids) sum += places[i];
@@ -160,4 +215,8 @@ int main(int argc, char** argv) {
         std::sort(t.begin(), t.end());
         std::printf("| %s | %.2f | %.2f |\n", name.c_str(), t[t.size() / 2], t[0]);
     }
+#if defined(__linux__)
+    std::fflush(stdout);
+    if (std::system("grep -E 'Rss|AnonHuge' /proc/$PPID/smaps_rollup")) std::puts("no smaps_rollup");
+#endif
 }
