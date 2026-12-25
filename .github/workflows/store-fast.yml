@@ -26,10 +26,17 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} -DDV_BUILD_NODE=OFF -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
       - name: Build
         run: cmake --build build -j 4 --target dv_tests
+      # 100,000 ids a run apart don't fit this test's 512 MB with 16 KB a run; it stays red here and ends the process, so it goes last.
       - name: Test
-        run: ./build/tests/dv_tests
+        run: ./build/tests/dv_tests -tce="$ALONE"
       - name: Test on recycled slots
-        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
+        if: ${{ !cancelled() }}
+        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests -tce="$ALONE"
+      - name: Test what ids quite alone cost
+        if: ${{ !cancelled() }}
+        run: ./build/tests/dv_tests -tc="$ALONE"
+    env:
+      ALONE: "memory: a dropped id table waits*"
 
   # [compare <commit> <commit> ...] in the commit message: the store of those commits beside this one, in one run on one machine.
   compare:

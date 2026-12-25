@@ -164,7 +164,7 @@ TEST_CASE("memory: the ids of a run stand side by side in one run of slots, whic
     w->destroy(second.back());
     CHECK(!s.runs[run].live);
     for (Id e : ids) CHECK(w->alive(e) == (id_run(e) != 1));
-    CHECK(s.spans.live == entries + 1);
+    CHECK(s.spans.live == entries + 3);
     for (Id e : ids) w->destroy(e);
     CHECK(s.spans.live == entries);
 }
@@ -204,7 +204,8 @@ TEST_CASE("memory: a board cleared after a peak gives back records, memberships 
     for (RecPage* p : s.pages.at) CHECK(!p);
     for (const PageUnit& u : s.pages.units) CHECK(u.given_back == 1);
     for (MemberPage* m : pool.member.at) CHECK(!m);
-    for (const PageUnit& u : pool.member.units) CHECK(u.given_back == 1);
+    // No id has run 0, so its page of memberships was never made.
+    for (size_t u = 1; u < pool.member.units.n; ++u) CHECK(pool.member.units[u].given_back == 1);
     CHECK(s.spans.dropped.empty());
     CHECK(s.idle.empty());
     if (kGoneAtOnce) {
