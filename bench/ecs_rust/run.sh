@@ -19,7 +19,8 @@ ROUNDS=${ROUNDS:-3}
 FRAMES=${FRAMES:-500}
 MODES=${MODES:-"main scale tree"}
 SCALE_FRAMES=${SCALE_FRAMES:-100}
-CONTENDERS=${CONTENDERS:-"store store+old prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
+[ "$(uname)" != Linux ] || SHARED="store+shared"
+CONTENDERS=${CONTENDERS:-"store ${SHARED:-} store+old prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
 CXX=${CXX:-g++}
 
 mkdir -p build/bin build/obj build/deps build/tmp

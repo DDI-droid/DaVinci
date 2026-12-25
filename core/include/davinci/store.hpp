@@ -68,7 +68,7 @@ struct TypeDesc {
 
 // 64 change marks, a bit each. A write sets one through its byte: with a whole word, writes in a row would often meet in the same
 // one, and each would wait for the one before.
-struct MarkWord {
+struct __attribute__((may_alias)) MarkWord {
     uint64_t bits;
 };
 static_assert(std::endian::native == std::endian::little, "bit i of a word stands in its byte i / 8");
@@ -288,12 +288,12 @@ inline void unmark(MarkWord* marks, uint32_t i) { marks[i >> 6].bits &= ~bit_of(
 
 // Where a value is marked changed: its own bit, and the 1024 values it is among, of which only the bit is read back.
 struct ChangeMark {
-    MarkWord* word;
+    char8_t* byte;
     bool* block;
-    uint64_t bit;
-    ChangeMark(MarkWord* marks, uint32_t i, bool* block) : word(marks + (i >> 6)), block(block), bit(bit_of(i)) {}
+    char8_t bit;
+    ChangeMark(MarkWord* marks, uint32_t i, bool* block) : byte(reinterpret_cast<char8_t*>(marks) + (i >> 3)), block(block), bit(char8_t(1u << (i & 7))) {}
     DV_INLINE void set() const {
-        word->bits |= bit;
+        *byte |= bit;
         *block = true;
     }
 };
