@@ -150,15 +150,10 @@ fn best(runs: &[Run], row: &Row, contender: impl Fn(&str) -> bool) -> Cell {
     cell
 }
 
-/// The call `core/src/lib` really makes for a row, by the element's id or by a handle; none for rows that don't count.
-fn real_call(label: &str) -> Option<&'static str> {
+/// Whether a row is the store's work: not the grid alone, nor a library's own way of doing a row that stands beside it.
+fn counts(label: &str) -> bool {
     const SKIPPED: [&str; 3] = ["Grid alone", "h. Move 10k, feed the grid; the library's", "i. Write 10k, collect changes; the library's"];
-    const BY_HANDLE: [&str; 3] = ["f. Children", "h. Read what the view covers", "Whole tree"];
-    let starts = |list: &[&str]| list.iter().any(|l| label.starts_with(l));
-    if starts(&SKIPPED) {
-        return None;
-    }
-    Some(if starts(&BY_HANDLE) { "store/handles" } else { "store" })
+    !SKIPPED.iter().any(|l| label.starts_with(l))
 }
 
 /// The best round of a contender, and how much more its second best took: the noise of the run.
@@ -171,12 +166,12 @@ fn best_and_noise(runs: &[Run], row: &Row, contender: &str) -> Option<(f64, f64)
 }
 
 fn print_verdicts(runs: &[Run], contenders: &[&str]) {
-    println!("\n## Our store by the call DaVinci really makes, against the fastest Rust\n");
+    println!("\n## Our store against the fastest Rust\n");
     println!("A tie is a difference no larger than that between the two best rounds of either.\n");
     println!("| Workload | Ours | Fastest Rust | Which | Rust / ours | Noise | |\n|---|---|---|---|---|---|---|");
     let (mut wins, mut ties, mut losses) = (0, 0, 0);
-    for row in rows(runs) {
-        let Some((ours, our_noise)) = real_call(&row.label).and_then(|call| best_and_noise(runs, &row, call)) else { continue };
+    for row in rows(runs).into_iter().filter(|row| counts(&row.label)) {
+        let Some((ours, our_noise)) = best_and_noise(runs, &row, "store") else { continue };
         let rust = contenders
             .iter()
             .filter(|c| !c.contains('+') && ["bevy", "hecs", "shipyard"].iter().any(|name| c.starts_with(name)))
@@ -214,7 +209,7 @@ fn main() {
     contenders.sort_unstable();
     contenders.dedup();
 
-    let columns = ["store", "store/handles", "prototype", "bevy", "bevy/default", "hecs", "shipyard", "entt", "flecs", "arrays"];
+    let columns = ["store", "prototype", "bevy", "bevy/default", "hecs", "shipyard", "entt", "flecs", "arrays"];
     // A name with a + is a control, such as store+small; it only shows in the last table.
     let in_column = |column: &str, contender: &str| {
         contender == column || (column != "store" && !contender.contains('+') && contender.starts_with(&format!("{column}/")))
@@ -223,21 +218,19 @@ fn main() {
 
     println!("Best p50 in microseconds, unless the row says otherwise. A library with several ways of doing things shows the best of them;");
     println!("bevy/default is one way for every row: entity by entity, with nothing but what Bevy brings.\n");
-    println!("| Workload | {} | Fastest Rust | / store | / store/handles |", columns.join(" | "));
-    println!("|---|{}---|---|---|", "---|".repeat(columns.len()));
+    println!("| Workload | {} | Fastest Rust | / store |", columns.join(" | "));
+    println!("|---|{}---|---|", "---|".repeat(columns.len()));
     for row in rows(&runs) {
         let mut line = format!("| {} |", row.label);
-        let (mut store, mut handles) = (None, None);
+        let mut store = None;
         let mut rust: Option<(f64, String)> = None;
         for column in &columns {
             let text = match best(&runs, &row, |c| in_column(column, c)) {
                 Cell::Missing => "-".into(),
                 Cell::Differs => "doesn't count".into(),
                 Cell::Best(v, by) => {
-                    match *column {
-                        "store" => store = Some(v),
-                        "store/handles" => handles = Some(v),
-                        _ => {}
+                    if *column == "store" {
+                        store = Some(v);
                     }
                     if ["bevy", "hecs", "shipyard"].contains(column) && rust.as_ref().is_none_or(|(least, _)| v < *least) {
                         rust = Some((v, by.clone()));
@@ -253,7 +246,7 @@ fn main() {
             _ => "-".into(),
         };
         let fastest = rust.as_ref().map_or("-", |(_, by)| by);
-        println!("{line} {fastest} | {} | {} |", ratio(store), ratio(handles));
+        println!("{line} {fastest} | {} |", ratio(store));
     }
 
     print_verdicts(&runs, &contenders);

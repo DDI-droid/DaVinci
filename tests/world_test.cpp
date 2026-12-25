@@ -38,7 +38,7 @@ INDEX_CASE("query: table and sparse components, exclusions") {
     CHECK(sum == 0 + 10 + 20 + 30 + 40 + 50 + 60 + 70 + 80 + 90);
 }
 
-INDEX_CASE("query: results carry handles that find their element without the id table") {
+INDEX_CASE("query: results name their element, which is found as long as it lives and never again") {
     auto w = make_world(0, size_t(1) << 30, ix);
     std::vector<Id> ids;
     for (int i = 0; i < 300; ++i) {
@@ -48,7 +48,6 @@ INDEX_CASE("query: results carry handles that find their element without the id 
     }
     std::vector<Handle> seen;
     w->query<const t::Pos>().each([&](Handle h, const t::Pos& p) {
-        CHECK(w->store().id_at(h.slot) == h.id);
         CHECK(w->get<t::Pos>(h) == &p);
         seen.push_back(h);
     });
@@ -60,14 +59,14 @@ INDEX_CASE("query: results carry handles that find their element without the id 
     });
     CHECK(sparse == 100);
     // The first run of slots empties, then serves other ids.
-    for (Handle h : seen)
-        if (run_of(h) == run_of(seen[0])) w->destroy(h.id);
+    const Store& s = w->store();
+    uint32_t run = run_of(s, seen[0]);
+    std::erase_if(ids, [&](Id e) { return run_of(s, e) == run && w->destroy(e); });
     CHECK(!w->alive(seen[0]));
-    Handle fresh;
-    while (run_of(fresh) != run_of(seen[0])) {
-        fresh = w->handle(w->create());
-        w->set(fresh, t::Pos{-1, 0});
-    }
+    Apart apart;
+    Id fresh = apart(*w);
+    CHECK(run_of(s, fresh) == run);
+    w->set(fresh, t::Pos{-1, 0});
     CHECK(!w->alive(seen[0]));
     CHECK(!w->get<t::Pos>(seen[0]));
     CHECK(w->alive(seen.back()));
@@ -93,7 +92,6 @@ INDEX_CASE("handles: still find their elements after structural changes deferred
     REQUIRE(!keep.empty());
     for (Handle h : keep) {
         REQUIRE(w->alive(h));
-        CHECK(w->store().slot_of(h) == h.slot);
         CHECK(w->get<t::Vel>(h)->y == 2);
     }
     for (Handle h : gone) {
@@ -224,7 +222,7 @@ template <class... Ts, class... Xs> void check_query(World& w, Without<Xs...> wi
 
     take_marks(w);
     q.each([&](Handle h, Ts&... v) {
-        misplaced += s.id_at(h.slot) != h.id || ((&v != w.get<std::remove_const_t<Ts>>(h)) || ...);
+        misplaced += s.id_at(s.slot_of(h)) != h.id || ((&v != w.get<std::remove_const_t<Ts>>(h)) || ...);
         expect_marks(h.id, false);
         seen.push_back(h.id);
     });
@@ -237,7 +235,7 @@ template <class... Ts, class... Xs> void check_query(World& w, Without<Xs...> wi
     marks.clear();
     q.each_tracked([&](Handle h, TrackedArg<Ts>... v) {
         const bool write = seen.size() % 3 == 0;
-        misplaced += s.id_at(h.slot) != h.id || ((reach(v, write) != w.get<std::remove_const_t<Ts>>(h)) || ...);
+        misplaced += s.id_at(s.slot_of(h)) != h.id || ((reach(v, write) != w.get<std::remove_const_t<Ts>>(h)) || ...);
         if (write) expect_marks(h.id, true);
         seen.push_back(h.id);
     });

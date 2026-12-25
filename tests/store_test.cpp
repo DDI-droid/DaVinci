@@ -166,10 +166,11 @@ INDEX_CASE("copy: a subtree with fresh ids and remapped internal references") {
 
 TEST_CASE("id table: inserts and erases agree with a reference map while it grows, shrinks and moves") {
     Arena* a = Arena::create_private(size_t(1) << 30);
-    IdSlots t;
+    IdSpans t;
     std::map<uint64_t, uint32_t> ref;
     std::vector<uint64_t> dead;
     std::mt19937_64 rng(5);
+    auto at = [](uint32_t n) { return reinterpret_cast<IdSpan*>(uintptr_t(n) * alignof(IdSpan)); };
     uint64_t next = 1;
     size_t checked_mid_resize = 0;
     for (int round = 0; round < 400000; ++round) {
@@ -180,7 +181,7 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
                 key = dead.back();
                 dead.pop_back();
             }
-            t.insert(a, key, uint32_t(next));
+            t.insert(a, key, at(uint32_t(next)));
             ref[key] = uint32_t(next);
         } else {
             auto it = ref.lower_bound(rng());
@@ -192,15 +193,15 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
         REQUIRE(t.used * 2 <= t.cap);
         if (t.old && round % 101 == 0) {
             ++checked_mid_resize;
-            for (auto [k, v] : ref) REQUIRE(t.find(k) == v);
-            for (size_t i = 0; i < dead.size(); i += 5) REQUIRE(t.find(dead[i]) == 0);
+            for (auto [k, v] : ref) REQUIRE(t.find(k) == at(v));
+            for (size_t i = 0; i < dead.size(); i += 5) REQUIRE(!t.find(dead[i]));
         }
         if (round % 997 == 0) {
             REQUIRE(t.live == ref.size());
-            for (auto [k, v] : ref) REQUIRE(t.find(k) == v);
-            REQUIRE(t.find(Id(0, next + 5).v) == 0);
-            REQUIRE(t.find(0) == 0);
-            REQUIRE(t.bytes() <= std::max<size_t>(64, ref.size() * 8 + 64) * 4 * sizeof(IdSlots::Entry) + (size_t(1) << 20));
+            for (auto [k, v] : ref) REQUIRE(t.find(k) == at(v));
+            REQUIRE(!t.find(Id(0, next + 5).v));
+            REQUIRE(!t.find(0));
+            REQUIRE(t.bytes() <= std::max<size_t>(64, ref.size() * 8 + 64) * 4 * sizeof(IdSpans::Entry) + (size_t(1) << 20));
         }
     }
     CHECK(checked_mid_resize > 10);
@@ -286,20 +287,22 @@ TEST_CASE("records: runs of slots are recycled, a slot is its element's for as l
     for (int i = 0; i < 40000; ++i) w->destroy(w->create());
     CHECK(s.slot_of(ids[10]) == early);
     CHECK(s.runs.n <= 20000 / kRunSlots + 4);
-    size_t full = s.index.bytes();
+    Apart apart{kSpanIds};
+    for (int i = 0; i < 2000; ++i) ids.push_back(apart(*w));
+    size_t full = s.spans.bytes();
     for (Id e : ids) w->destroy(e);
     s.drain_log([](const StructOp&) {});
-    CHECK(s.index.live == 0);
-    CHECK(s.index.bytes() < full);
+    CHECK(s.spans.live == 0);
+    CHECK(s.spans.bytes() < full);
     for (int i = 0; i < 2000; ++i) w->destroy(w->create());
-    CHECK(s.index.bytes() <= 64 * sizeof(IdSlots::Entry));
+    CHECK(s.spans.bytes() <= 64 * sizeof(IdSpans::Entry));
     CHECK(!s.alive(Id{}));
     CHECK(!w->alive(ids[10]));
     CHECK(!w->alive(ids.back()));
     Id late(0, ids[5].counter());
     CHECK(s.create_with_id(late));
     CHECK(w->alive(late));
-    CHECK(w->create().counter() > ids.back().counter());
+    CHECK(w->create().counter() > 60000);
 }
 
 TEST_CASE("records: scattered ids from many devices, handles, and sparse membership by slot") {
@@ -324,22 +327,20 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
         REQUIRE(w->alive(id));
         CHECK(w->get<t::Pos>(id)->x == float(id.counter() % 97));
         CHECK(w->get<t::Selected>(id)->by == id.device());
-        Handle h = s.handle(id);
-        CHECK(s.get(h, pos) == s.get(id, pos));
-        CHECK(s.get(Handle{id, h.slot + 1}, pos) == s.get(id, pos));
     }
     size_t kids = 0;
-    for (Handle c : s.kids(ids[0])) {
-        CHECK(s.id_at(c.slot) == c.id);
+    for (Id c : s.kids(ids[0])) {
+        CHECK(s.parent(c) == ids[0]);
         ++kids;
     }
     CHECK(kids == ids.size() - 1);
 
-    Handle gone = s.handle(ids[1]);
+    Id gone = ids[1];
+    uint32_t run = run_of(s, gone);
     s.destroy(ids[1]);
     Id fresh(77, 1);
     REQUIRE(s.create_with_id(fresh));
-    CHECK(run_of(s.handle(fresh)) == run_of(gone));
+    CHECK(run_of(s, fresh) == run);
     CHECK(!s.alive(gone));
     CHECK(!s.get(gone, pos));
 
@@ -351,7 +352,7 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     for (size_t i = 3; i < ids.size(); i += 2) s.destroy(ids[i]);
     s.destroy(ids[0]);
     s.destroy(fresh);
-    CHECK(s.index.live == 0);
+    CHECK(s.spans.live == 0);
     CHECK(s.pools[size_t(s.meta[sel].pool)].count == 0);
 }
 
@@ -468,7 +469,7 @@ INDEX_CASE("model check: random operations agree with a reference model") {
         } else if (op == 3) {
             size_t i = rng() % ids.size();
             Id e = ids[i];
-            dead.push_back(s.handle(e));
+            dead.push_back(e);
             s.destroy(e);
             for (auto& [k, r] : ref)
                 if (r.parent == e) r.parent = Id{};
@@ -495,9 +496,13 @@ INDEX_CASE("model check: random operations agree with a reference model") {
         }
         if (round % 5000 == 0 || round == 59999) {
             REQUIRE(live_elements(s) == ref.size());
-            std::set<uint64_t> runs;
-            for (auto& [raw, r] : ref) runs.insert(id_run(Id{raw}));
-            REQUIRE(s.index.live == runs.size());
+            std::set<uint64_t> runs, spans;
+            for (auto& [raw, r] : ref) {
+                runs.insert(id_run(Id{raw}));
+                spans.insert(IdSpan::key(Id{raw}));
+            }
+            REQUIRE(size_t(std::count_if(s.runs.begin(), s.runs.end(), [](const Run& r) { return r.live > 0; })) == runs.size());
+            REQUIRE(s.spans.live == spans.size());
             std::map<uint64_t, std::set<uint64_t>> kids_of;
             for (auto& [raw, r] : ref)
                 if (r.parent) kids_of[r.parent.v].insert(raw);
@@ -601,10 +606,10 @@ TEST_CASE("hierarchy: a kids range kept past a change ends instead of yielding o
     Id a = apart(*w, p), b = apart(*w, p);
     Kids ks = s.kids(p);
     CHECK(ks.size() == 2);
-    uint32_t bslot = s.handle(b).slot;
+    uint32_t bslot = s.slot_of(b);
     w->destroy(b);
     Id c = apart(*w);
-    CHECK(s.handle(c).slot == bslot);
+    CHECK(s.slot_of(c) == bslot);
     size_t seen = 0;
     for (Handle h : ks) {
         CHECK(h.id != c);
@@ -630,7 +635,7 @@ TEST_CASE("hierarchy: children() visits each child once when the callback delete
     std::map<uint64_t, int> visits;
     s.children(p, [&](Handle c) {
         ++visits[c.id.v];
-        CHECK(s.id_at(c.slot) == c.id);
+        CHECK(s.parent(c) == p);
         if (c.id == kids[5]) {
             s.destroy(kids[1]);
             s.set_parent(kids[2], q);
@@ -651,7 +656,7 @@ TEST_CASE("hierarchy: children() stops when the callback deletes the parent, eve
     Apart apart;
     Id p = apart(*w);
     for (int i = 0; i < 4; ++i) w->create(p);
-    uint32_t pslot = s.handle(p).slot;
+    uint32_t pslot = s.slot_of(p);
     int seen = 0;
     Id q;
     s.children(p, [&](Handle) {
@@ -660,7 +665,7 @@ TEST_CASE("hierarchy: children() stops when the callback deletes the parent, eve
         q = apart(*w);
         for (int i = 0; i < 3; ++i) w->create(q);
     });
-    CHECK(s.handle(q).slot == pslot);
+    CHECK(s.slot_of(q) == pslot);
     CHECK(seen == 1);
 }
 

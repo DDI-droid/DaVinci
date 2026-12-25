@@ -14,7 +14,7 @@ SIZES=("$@")
 ROUNDS=${ROUNDS:-3}
 FRAMES=${FRAMES:-500}
 SCALE_FRAMES=${SCALE_FRAMES:-100}
-CONTENDERS=${CONTENDERS:-"store store/handles prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
+CONTENDERS=${CONTENDERS:-"store prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
 CXX=${CXX:-g++}
 
 mkdir -p build/bin build/obj build/deps build/tmp
@@ -26,8 +26,8 @@ case $(uname -m) in
     arm64 | aarch64) NATIVE="-mcpu=native" ;;
     *) NATIVE="-march=native" ;;
 esac
-# bench/CMakeLists.txt: -O3 -march=native -DNDEBUG, C++20 without extensions.
-FLAGS="-O3 $NATIVE -DNDEBUG -pthread"
+# As bench/CMakeLists.txt, with the names a profile shows.
+FLAGS="-O3 $NATIVE -DNDEBUG -pthread -g"
 
 fetch() { # name, repository, commit
     local dir=$BUILD/deps/$1

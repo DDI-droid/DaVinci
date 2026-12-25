@@ -1,7 +1,6 @@
 name: store-fast
 
 # Measurement only: our store beside Rust's ECS libraries, and the core's own tests. [full] in the commit message runs the 1M and 10M boards.
-# [ids] in the message times only the ways from an id to its row.
 on:
   push:
     branches: [bench/store-fast]
@@ -11,22 +10,8 @@ env:
   FULL: ${{ contains(github.event.head_commit.message, '[full]') }}
 
 jobs:
-  ids:
-    if: contains(github.event.head_commit.message, '[ids]')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - run: bench/ecs_rust/places.sh | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-
   # A change to the store counts only when these pass, on a fresh world and on one whose slots were used before.
   tests:
-    if: "!contains(github.event.head_commit.message, '[ids]')"
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +32,6 @@ jobs:
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
 
   measure:
-    if: "!contains(github.event.head_commit.message, '[ids]')"
     strategy:
       fail-fast: false
       matrix:
@@ -71,8 +55,17 @@ jobs:
           done
       - name: 1M
         run: |
-          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store/handles prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
+          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
           cp build/raw.txt results/1m.txt && cp build/report.md results/1m.md
+      - name: Where our time goes
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y linux-tools-$(uname -r) > /dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1
+          perf record -q -e cpu-clock -F 5000 -o build/perf.data build/bin/store --mode main --n 1000000 --frames 300 > /dev/null
+          perf report -i build/perf.data --stdio -s symbol 2> /dev/null | sed -n 1,60p > results/profile.txt
+          perf annotate -i build/perf.data --percent-limit 0.5 --stdio -l -M intel 2> /dev/null >> results/profile.txt
       - name: Full boards
         if: env.FULL == 'true'
         run: ./run.sh 1000000 10000000 && cp build/raw.txt results/full.txt && cp build/report.md results/full.md

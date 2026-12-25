@@ -81,11 +81,9 @@ void SpatialIndex::place(Handle h, const Box2& box) {
         if (at >= 0) remove(h.id);
         return;
     }
-    uint32_t slot = h.slot <= kHeightMask ? h.slot : 0;
     if (at >= 0) {
         Node& n = nodes_[size_t(at)];
         Fbox exact = outward(box);
-        n.meta = kLeaf | slot;
         if (holds(n.box, exact) && holds(outward(widened(box, kShrinkMargins)), n.box)) return;
         remove_leaf(at);
         n.box = outward(widened(box, 1));
@@ -95,7 +93,7 @@ void SpatialIndex::place(Handle h, const Box2& box) {
     int32_t leaf = alloc();
     Node& n = nodes_[size_t(leaf)];
     n.box = outward(box);
-    n.meta = kLeaf | slot;
+    n.meta = kLeaf;
     n.link = h.id.v;
     insert_leaf(leaf);
     map_set(h.id, leaf);

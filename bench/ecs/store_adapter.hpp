@@ -311,9 +311,9 @@ struct V1Store {
             WorldT* wt = col<WorldT>(ti, cW);
             const dv::Table& tb = s->tables[ti];
             for (uint32_t r = 0; r < tb.rows; ++r) {
-                Id p = s->parent(tb.ids[r]);
+                uint32_t p = tb.links[r].parent;
                 if (!p) wt[r].t = l[r].t;
-                else compose(at<WorldT>(p, cW)->t, l[r].t, wt[r].t);
+                else compose(reinterpret_cast<const WorldT*>(s->get_placed(s->place_at(p), cW, sizeof(WorldT)))->t, l[r].t, wt[r].t);
             }
         }
     }

@@ -89,7 +89,7 @@ void Picking::forget_old() {
         if (it == past_.end()) continue;
         it->second.erase(it->second.begin());
         if (it->second.empty()) past_.erase(it);
-        Handle h = w_.handle(id);
+        Handle h = id;
         if (const WorldPlacement* wp = w_.alive(h) ? w_.get<WorldPlacement>(h) : nullptr) index_with_history(h, *wp);
     }
 }

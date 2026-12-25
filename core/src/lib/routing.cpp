@@ -259,9 +259,9 @@ void Router::forget(const std::string& name) {
 
 // Code can replace the escape gesture but never remove it.
 void Router::reserve_escape(Factory make) {
-    std::unique_ptr<Recognizer> r = make ? make(*this, w_.handle(viewer_)) : nullptr;
+    std::unique_ptr<Recognizer> r = make ? make(*this, viewer_) : nullptr;
     if (!r) return;
-    r->element = w_.handle(viewer_);
+    r->element = viewer_;
     r->router = this;
     escape_live_ = std::move(r);
 }
@@ -567,7 +567,7 @@ void Router::join_arena(Pointer& p, const Input& down) {
     std::optional<Source> category = source_category(w_, down.source);
     for (Id e : p.path) {
         if (may_change && !may_change(w_, e)) continue;
-        Handle h = w_.handle(e);
+        Handle h = e;
         const Store& s = w_.store();
         for (const Entry& entry : entries_) {
             TypeId t = entry.component(w_);
