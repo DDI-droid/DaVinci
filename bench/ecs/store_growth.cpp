@@ -1,9 +1,9 @@
-// A table growing to millions of rows: worst step while it grows, then column passes. Args: --rows --step.
+// A table growing to millions of rows, passes over its columns and through queries, then a board of 1M. Args: --rows --step.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,7 +13,32 @@
 
 using namespace dv;
 
+namespace bench {
+struct Placement {
+    float m[24];
+};
+struct Pos {
+    float x, y, z, w;
+};
+struct Vel {
+    float x, y, z, w;
+};
+struct Flag {
+    uint32_t on;
+};
+} // namespace bench
+
+DV_FIELDS(bench::Placement, m)
+DV_FIELDS(bench::Pos, x, y, z, w)
+DV_FIELDS(bench::Vel, x, y, z, w)
+DV_FIELDS(bench::Flag, on)
+
 namespace {
+
+using bench::Flag;
+using bench::Placement;
+using bench::Pos;
+using bench::Vel;
 
 volatile float g_sink;
 
@@ -31,17 +56,79 @@ double pct(std::vector<double> v, double p) {
     return v.empty() ? 0 : v[std::min(v.size() - 1, size_t(p * double(v.size())))];
 }
 
-struct V2 {
-    float x, y, z, w;
-};
+template <class... Cs> uint32_t table_of(World& w) {
+    std::vector<TypeId> key{w.type<Cs>()...};
+    std::sort(key.begin(), key.end());
+    return w.store().table_for(key.data(), uint32_t(key.size()));
+}
 
-TypeId add_type(Store* s, const char* name, uint32_t size) {
-    TypeDesc d;
-    d.name = name;
-    d.size = size;
-    d.align = 4;
-    d.fields.push_back({"bytes", 0, size, 1, Scalar::Bytes});
-    return s->register_type(d);
+// One pass through each of a query's loops over every entity with Pos and Vel.
+template <class Move> void query_passes(World& w, const char* what, int reps, Move move) {
+    auto q = w.query<Pos, const Vel>();
+    const size_t rows = q.count();
+    std::vector<double> chunk, each, tracked;
+    for (int rep = 0; rep < reps; ++rep) {
+        Timer c;
+        q.each_chunk([move](size_t n, const Id*, Pos* p, const Vel* v) {
+            for (size_t i = 0; i < n; ++i) move(p[i], v[i]);
+        });
+        chunk.push_back(c.us() * 1000 / double(rows));
+        Timer e;
+        q.each([move](Id, Pos& p, const Vel& v) { move(p, v); });
+        each.push_back(e.us() * 1000 / double(rows));
+        Timer t;
+        q.each_tracked([move](Id, Mut<Pos> p, const Vel& v) { move(*p, v); });
+        tracked.push_back(t.us() * 1000 / double(rows));
+    }
+    std::printf("query over %zu rows, %s (ns per row, median of %d): each_chunk %.3f, each %.3f, each_tracked %.3f\n", rows, what, reps, median(chunk),
+                median(each), median(tracked));
+}
+
+void query_passes(World& w, int reps) {
+    query_passes(w, "read two and write one", reps, [](Pos& p, const Vel& v) { p.x += v.x + 1; });
+    query_passes(w, "move by all of Vel", reps, [](Pos& p, const Vel& v) {
+        p.x += v.x;
+        p.y += v.y;
+        p.z += v.z;
+        p.w += v.w;
+    });
+}
+
+// A board of `n` entities, 10,000 of them moving; 10,000 more are created and destroyed, every other time by ids looked up first.
+void board(uint32_t n) {
+    constexpr uint32_t kSome = 10000, kParents = 1000;
+    auto w = World::create(0);
+    Store& s = w->store();
+    const uint32_t still = table_of<Placement, Pos>(*w), moving = table_of<Placement, Pos, Vel>(*w);
+    std::vector<Id> parents, made(kSome);
+    for (uint32_t i = 0; i < n; ++i) {
+        const Id id = s.create_in(i % (n / kSome) ? still : moving);
+        if (i < kParents) parents.push_back(id);
+    }
+    auto drain = [&] {
+        s.drain_log([](const StructOp&) {});
+        s.drain_changes([](Id, TypeId, const void*) {});
+    };
+    drain();
+    std::printf("== a board of %u entities ==\n", n);
+    query_passes(*w, 201);
+    std::vector<double> fresh, looked_up, destroyed;
+    for (int rep = 0; rep < 202; ++rep) {
+        const bool look_up = rep % 2;
+        Timer c;
+        for (uint32_t i = 0; i < kSome; ++i) {
+            const Id parent = parents[i % kParents];
+            if (look_up) s.create_in_with_id(made[i] = s.new_id(), still, parent);
+            else made[i] = s.create_in(still, parent);
+        }
+        (look_up ? looked_up : fresh).push_back(c.us());
+        Timer d;
+        for (Id id : made) s.destroy(id);
+        destroyed.push_back(d.us());
+        drain();
+    }
+    std::printf("%u entities (us, median of %zu): create %.0f, create with the id looked up first %.0f, destroy %.0f\n", kSome, fresh.size(),
+                median(fresh), median(looked_up), median(destroyed));
 }
 
 } // namespace
@@ -55,13 +142,9 @@ int main(int argc, char** argv) {
         if (a == "--rows") rows = v;
         else if (a == "--step") step = v;
     }
-    Arena* arena = Arena::create_private(World::kDefaultReserve);
-    Store* s = Store::create(arena, 0);
-    TypeId place = add_type(s, "bench.Placement", 96), pos = add_type(s, "bench.Pos", sizeof(V2)), vel = add_type(s, "bench.Vel", sizeof(V2)),
-           flag = add_type(s, "bench.Flag", 4);
-    std::vector<TypeId> key{place, pos, vel, flag};
-    std::sort(key.begin(), key.end());
-    uint32_t table = s->table_for(key.data(), uint32_t(key.size()));
+    auto w = World::create(0);
+    Store* s = &w->store();
+    const uint32_t table = table_of<Placement, Pos, Vel, Flag>(*w);
 
     std::vector<double> steps;
     std::vector<uint32_t> rows_at;
@@ -88,18 +171,18 @@ int main(int argc, char** argv) {
     auto column = [&](TypeId t) { return tb.cols[s->col_index[size_t(table) * s->stride + t]].data; };
     std::vector<double> read, write, query;
     for (int rep = 0; rep < 11; ++rep) {
-        auto* p = reinterpret_cast<const V2*>(column(pos));
+        auto* p = reinterpret_cast<const Pos*>(column(w->type<Pos>()));
         Timer r;
         float sum = 0;
         for (uint32_t i = 0; i < tb.rows; ++i) sum += p[i].x;
         read.push_back(r.us() * 1000 / tb.rows);
         g_sink = sum;
-        auto* w = reinterpret_cast<V2*>(column(pos));
-        auto* v = reinterpret_cast<const V2*>(column(vel));
+        auto* to = reinterpret_cast<Pos*>(column(w->type<Pos>()));
+        auto* v = reinterpret_cast<const Vel*>(column(w->type<Vel>()));
         Timer u;
-        for (uint32_t i = 0; i < tb.rows; ++i) w[i].x += v[i].x + 1;
+        for (uint32_t i = 0; i < tb.rows; ++i) to[i].x += v[i].x + 1;
         write.push_back(u.us() * 1000 / tb.rows);
-        auto* pl = reinterpret_cast<const float*>(column(place));
+        auto* pl = reinterpret_cast<const float*>(column(w->type<Placement>()));
         Timer q;
         float acc = 0;
         for (uint32_t i = 0; i < tb.rows; ++i) acc += pl[size_t(i) * 24] + p[i].y;
@@ -109,7 +192,9 @@ int main(int argc, char** argv) {
     std::printf("whole-column passes (ns per row, median of 11): read one column %.3f, read two and write one %.3f, "
                 "read a 96-byte column and another %.3f\n",
                 median(read), median(write), median(query));
-    std::printf("arena: %.1f MB in the heap, %.1f MB of ranges\n", double(arena->used()) / 1e6, double(arena->range_bytes()) / 1e6);
-    Arena::destroy(arena);
+    query_passes(*w, 11);
+    std::printf("arena: %.1f MB in the heap, %.1f MB of ranges\n", double(s->arena->used()) / 1e6, double(s->arena->range_bytes()) / 1e6);
+    w.reset();
+    board(1000000);
     return 0;
 }
