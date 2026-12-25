@@ -462,7 +462,7 @@ void Store::grow_blocks() {
 void Store::own_blocks(TypeBlocks& of) {
     if (of.values != no_values) return;
     of.values = zeros<std::byte*>(arena, block_cap);
-    of.dirty = zeros<uint64_t*>(arena, block_cap);
+    of.dirty = zeros<MarkWord*>(arena, block_cap);
     of.changed = zeros<bool>(arena, block_cap);
 }
 
@@ -738,7 +738,6 @@ uint32_t Store::table_push(uint32_t ti, Id id) {
 }
 
 void Store::table_remove_row(uint32_t ti, uint32_t row) {
-    settle_marks();
     Table& t = tables[ti];
     uint32_t last = t.rows - 1, block = t.blocks[row >> kRowBits];
     for (uint32_t i = 0; i < t.ntypes; ++i) {
@@ -768,7 +767,6 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
 }
 
 void Store::move_row(Id id, Seat seat, uint32_t to) {
-    settle_marks();
     Loc l = loc_of(*seat.place);
     uint32_t from = l.table, srow = l.row;
     uint32_t drow = table_push(to, id);
@@ -988,8 +986,7 @@ void* Store::add(Id id, TypeId t, const void* value) {
         std::byte* d = p.data + size_t(at) * p.elem;
         if (value) copy_value(d, value, p.elem);
         else if (!had) std::memset(d, 0, p.elem);
-        if (had) note(t, uint32_t(at));
-        else p.mark(uint32_t(at)).set();
+        p.mark(uint32_t(at)).set();
         any_dirty = true;
         return d;
     }
@@ -1005,8 +1002,7 @@ void* Store::add(Id id, TypeId t, const void* value) {
     std::byte* d = of.values[block] + size_t(row) * of.size;
     if (value) copy_value(d, value, m.size);
     else if (!had) std::memset(d, 0, m.size);
-    if (had) note(t, place);
-    else mark_in(of, block, row).set();
+    mark_in(of, block, row).set();
     any_dirty = true;
     return d;
 }
@@ -1039,20 +1035,14 @@ void Store::mark(Id id, TypeId t) {
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
         int32_t at = pool_index(p, id);
-        if (at >= 0) note(t, uint32_t(at));
+        if (at < 0) return;
+        p.mark(uint32_t(at)).set();
+        any_dirty = true;
         return;
     }
-    uint32_t place = place_of(id);
-    if (type_blocks(t).values[place >> kBlockShift]) note(t, place);
-}
-
-void Store::mark_noted() {
-    for (uint32_t i = 0; i < noted; ++i) {
-        const NotedWrite w = writes[i];
-        if (int32_t pool = meta[w.type].pool; pool >= 0) pools[size_t(pool)].mark(w.at).set();
-        else mark_in(type_blocks(w.type), w.at >> kBlockShift, w.at & kRowMask).set();
-    }
-    noted = 0;
+    uint32_t place = place_of(id), block = place >> kBlockShift;
+    if (!type_blocks(t).values[block]) return;
+    mark_in(type_blocks(t), block, place & kRowMask).set();
     any_dirty = true;
 }
 
@@ -1082,7 +1072,6 @@ void Store::pool_append(Pool& p, Id id, uint32_t s) {
 }
 
 void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
-    settle_marks();
     uint32_t last = p.count - 1;
     if (i != last) {
         if (p.elem) copy_value(p.data + size_t(i) * p.elem, p.data + size_t(last) * p.elem, p.elem);
