@@ -31,7 +31,7 @@ jobs:
       - name: Test on recycled slots
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
 
-  # [reads] in the commit message: which of two changes made reads by id slower, and where the time of one goes.
+  # [reads] in the commit message: where the time of one read by id goes.
   reads:
     if: contains(github.event.head_commit.message, '[reads]')
     strategy:
@@ -44,7 +44,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-          fetch-depth: 0
       - run: |
           set -o pipefail
           bench/ecs_rust/reads.sh | tee reads.txt

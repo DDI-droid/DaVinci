@@ -95,8 +95,8 @@ int main(int argc, char** argv) {
     std::vector<const Transform*> value_of(n);
     for (uint32_t i = 0; i < n; ++i) value_of[i] = v.at<Transform>(V1Store::id(i), v.cT);
     FlatRuns<8> flat8(s, n);
-    FlatRuns<9> flat9(s, n);
-    FlatRuns<10> flat10(s, n);
+    std::vector<uint32_t> places(n);
+    for (uint32_t i = 0; i < n; ++i) places[i] = s.place_of(V1Store::id(i));
     std::vector<const Transform*> value_at(b.ids.size());
     for (int round = 0; round < 40; ++round) {
         for (uint32_t& i : b.ids) i = rng.below(n);
@@ -129,9 +129,19 @@ int main(int argc, char** argv) {
         next();
         b.time("one table, 256 ids an entry", [&] { return b.through([=](Id id) { return flat8.place(id); }); });
         next();
-        b.time("one table, 512 ids an entry", [&] { return b.through([=](Id id) { return flat9.place(id); }); });
+        b.time("the place alone, by the store's path", [&] {
+            uint32_t sum = 0;
+            for (uint32_t i : b.ids) sum += s.place_of(V1Store::id(i));
+            return float(sum);
+        });
         next();
-        b.time("one table, 1024 ids an entry", [&] { return b.through([=](Id id) { return flat10.place(id); }); });
+        b.time("the place alone, from one array", [&] {
+            uint32_t sum = 0;
+            for (uint32_t i : b.ids) sum += places[i];
+            return float(sum);
+        });
+        next();
+        b.time("the place from one array, the value by its block", [&] { return b.through([p = places.data()](Id id) { return p[V1Store::idx(id)]; }); });
         next();
         b.time("an address for each id", [&] {
             float sum = 0;
