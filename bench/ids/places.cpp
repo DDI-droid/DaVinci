@@ -1,4 +1,4 @@
-// How a permanent id finds its row: today's table with an entry per id, runs of ids that share an entry, and what the Rust stores do.
+// How a permanent id finds its row: today's table with an entry per id, runs of ids that share an entry, a directory over the counter, and what the Rust stores do.
 // Time to read a value by id, to add and delete, and the bytes per live id after ink has used up ids for elements that are gone.
 #include <algorithm>
 #include <chrono>
@@ -15,6 +15,11 @@
 #endif
 
 using namespace dv;
+
+void dv::fatal(const char* fmt, ...) {
+    std::puts(fmt);
+    std::abort();
+}
 
 namespace {
 
@@ -149,12 +154,13 @@ template <uint32_t Run, class Place, class Entry = IdEntry> struct Runs {
         if constexpr (sizeof(Place) == 4) return blocks.place(l);
         else return l;
     }
-    Loc loc(Id id) const {
+    Place place(Id id) const {
         uint32_t r = index.find(key(id));
-        if (!r) return {};
-        Place p = places[r * Run | uint32_t(id.v & (Run - 1))];
-        if constexpr (sizeof(Place) == 4) return blocks.loc(p);
-        else return p;
+        return r ? places[r * Run | uint32_t(id.v & (Run - 1))] : Place{};
+    }
+    Loc loc(Id id) const {
+        if constexpr (sizeof(Place) == 4) return blocks.loc(place(id));
+        else return place(id);
     }
     void set(Id id, Loc l) { places[slot(id)] = pack(l); }
     void add(Id id, Loc l) {
@@ -185,117 +191,110 @@ template <uint32_t Run, class Place, class Entry = IdEntry> struct Runs {
     size_t bytes() const { return pool.used + index.core.bytes() + first.size() * 12 + blocks.all.size() * 12; }
 };
 
-// No hash: each device has a tree of nodes over its counter, 1024 wide, as a page table over addresses. Nodes with nothing alive go.
-struct Radix {
-    static constexpr uint32_t kBits = 10, kWide = 1u << kBits;
-    struct Node {
-        uint32_t at[kWide];
+// No hash and no slot: a device's counter picks a page of places through two levels of addresses, as a processor finds memory.
+// What is missing leads to a page of zeros, so a read never asks. Pages and middle levels with nothing alive go.
+template <uint32_t PageBits> struct Directory {
+    static constexpr uint32_t kIds = 1u << PageBits, kMidBits = 10, kMid = 1u << kMidBits;
+    static std::string name() { return "a directory over the counter, pages of " + std::to_string(kIds) + ", 4 B each"; }
+    struct Page {
+        uint32_t place[kIds];
+    };
+    struct Mid {
+        Page* at[kMid];
+        uint32_t live[kMid];
         uint32_t used;
     };
-    struct Root {
-        uint32_t node = 0, levels = 0;
+    struct Device {
+        std::vector<Mid*> mids;
+        uint64_t ids = 0;
     };
-    std::vector<Node*> nodes{new Node{}};
-    std::vector<uint32_t> free;
-    std::vector<Root> roots = std::vector<Root>(8);
-    size_t in_use = 1;
-    ~Radix() {
-        for (Node* n : nodes) delete n;
-    }
-    uint32_t make() {
-        ++in_use;
-        if (free.empty()) {
-            nodes.push_back(new Node{});
-            return uint32_t(nodes.size() - 1);
-        }
-        uint32_t n = free.back();
-        free.pop_back();
-        return n;
-    }
-    uint32_t find(uint32_t device, uint64_t k) const {
-        const Root& r = roots[device];
-        if (k >> (kBits * r.levels)) return 0;
-        uint32_t n = r.node;
-        for (uint32_t l = r.levels; l-- > 0;) n = nodes[n]->at[k >> (kBits * l) & (kWide - 1)];
-        return n;
-    }
-    void insert(uint32_t device, uint64_t k, uint32_t v) {
-        Root& r = roots[device];
-        while (!r.levels || k >> (kBits * r.levels)) {
-            uint32_t up = make();
-            nodes[up]->at[0] = r.node;
-            nodes[up]->used = r.node != 0;
-            r = {up, r.levels + 1};
-        }
-        uint32_t n = r.node;
-        for (uint32_t l = r.levels; l-- > 1;) {
-            uint32_t at = uint32_t(k >> (kBits * l) & (kWide - 1));
-            if (!nodes[n]->at[at]) {
-                uint32_t down = make();
-                nodes[n]->at[at] = down;
-                ++nodes[n]->used;
-            }
-            n = nodes[n]->at[at];
-        }
-        nodes[n]->at[k & (kWide - 1)] = v;
-        ++nodes[n]->used;
-    }
-    void erase(uint32_t device, uint64_t k) {
-        Root& r = roots[device];
-        uint32_t path[8], n = r.node;
-        for (uint32_t l = r.levels; l-- > 0;) {
-            path[l] = n;
-            n = nodes[n]->at[k >> (kBits * l) & (kWide - 1)];
-        }
-        for (uint32_t l = 0; l < r.levels; ++l) {
-            Node& at = *nodes[path[l]];
-            at.at[k >> (kBits * l) & (kWide - 1)] = 0;
-            if (--at.used) return;
-            free.push_back(path[l]);
-            --in_use;
-        }
-        r = {};
-    }
-    size_t bytes() const { return in_use * sizeof(Node); }
-};
-
-template <uint32_t Run> struct Tree {
-    static std::string name() { return "a tree over the counter, runs of " + std::to_string(Run) + ", 4 B each"; }
+    inline static Page no_page{};
+    Mid no_mid{};
     PagePool pool;
-    Radix index;
-    Paged<uint32_t> places{pool};
-    std::vector<uint32_t> live{0}, free;
+    std::vector<Device> devices;
+    std::vector<Page*> spare;
+    size_t pages = 0, middles = 0;
     Blocks blocks;
-    static uint64_t key(Id id) { return id.counter() / Run; }
-    uint32_t slot(Id id) const { return index.find(id.device(), key(id)) * Run | uint32_t(id.v & (Run - 1)); }
-    Loc loc(Id id) const {
-        uint32_t r = index.find(id.device(), key(id));
-        return r ? blocks.loc(places[r * Run | uint32_t(id.v & (Run - 1))]) : Loc{};
+    Directory() { std::fill(no_mid.at, no_mid.at + kMid, &no_page); }
+    uint32_t place(Id id) const {
+        if (id.device() >= devices.size()) return 0;
+        const Device& d = devices[id.device()];
+        uint64_t c = id.counter();
+        if (c >= d.ids) return 0;
+        return d.mids[c >> (PageBits + kMidBits)]->at[c >> PageBits & (kMid - 1)]->place[c & (kIds - 1)];
+    }
+    Loc loc(Id id) const { return blocks.loc(place(id)); }
+    Page* take() {
+        if (spare.empty()) {
+            auto* p = reinterpret_cast<Page*>(pool.take());
+            for (size_t i = 0; i < kPageBytes / sizeof(Page); ++i) spare.push_back(p + i);
+        }
+        Page* p = spare.back();
+        spare.pop_back();
+        ++pages;
+        return p;
     }
     void add(Id id, Loc l) {
-        uint32_t r = index.find(id.device(), key(id));
-        if (!r) {
-            if (free.empty()) {
-                r = uint32_t(live.size());
-                live.push_back(0);
-            } else {
-                r = free.back();
-                free.pop_back();
-            }
-            places.ensure(r * Run + Run - 1);
-            index.insert(id.device(), key(id), r);
+        if (id.device() >= devices.size()) devices.resize(id.device() + 1);
+        Device& d = devices[id.device()];
+        uint64_t c = id.counter();
+        while (c >= d.ids) {
+            d.mids.push_back(&no_mid);
+            d.ids += uint64_t(kMid) << PageBits;
         }
-        ++live[r];
-        places[r * Run | uint32_t(id.v & (Run - 1))] = blocks.place(l);
+        Mid*& m = d.mids[c >> (PageBits + kMidBits)];
+        if (m == &no_mid) {
+            m = new Mid(no_mid);
+            ++middles;
+        }
+        uint32_t at = c >> PageBits & (kMid - 1);
+        if (!m->live[at]++) {
+            m->at[at] = take();
+            ++m->used;
+        }
+        m->at[at]->place[c & (kIds - 1)] = blocks.place(l);
     }
     void remove(Id id) {
-        uint32_t r = index.find(id.device(), key(id));
-        places[r * Run | uint32_t(id.v & (Run - 1))] = 0;
-        if (--live[r]) return;
-        index.erase(id.device(), key(id));
-        free.push_back(r);
+        Device& d = devices[id.device()];
+        uint64_t c = id.counter();
+        Mid*& m = d.mids[c >> (PageBits + kMidBits)];
+        uint32_t at = c >> PageBits & (kMid - 1);
+        m->at[at]->place[c & (kIds - 1)] = 0;
+        if (--m->live[at]) return;
+        spare.push_back(m->at[at]);
+        --pages;
+        m->at[at] = &no_page;
+        if (--m->used) return;
+        delete m;
+        --middles;
+        m = &no_mid;
     }
-    size_t bytes() const { return pool.used + index.bytes() + live.size() * 12 + blocks.all.size() * 12; }
+    size_t bytes() const { return pages * sizeof(Page) + middles * sizeof(Mid) + blocks.all.size() * 12; }
+    ~Directory() {
+        for (Device& d : devices)
+            for (Mid* m : d.mids)
+                if (m != &no_mid) delete m;
+    }
+};
+
+struct Value {
+    float x, y, z, rot, sx, sy;
+};
+
+// A column keeps its address for each block of rows, so a value is found without its table.
+template <class C> struct ByBlock : C {
+    static std::string name() { return C::name() + ", address by block"; }
+    const Value* rows = nullptr;
+    std::vector<const Value*> base{nullptr};
+    const Value* value(Id id) const {
+        uint32_t p = C::place(id);
+        const Value* b = base[p >> Blocks::kBits];
+        return b ? b + (p & (Blocks::kRows - 1)) : nullptr;
+    }
+    void add(Id id, Loc l) {
+        C::add(id, l);
+        while (base.size() < this->blocks.all.size()) base.push_back(rows + this->blocks.all[base.size()].row);
+    }
 };
 
 // As hecs: the id holds an index into 12-byte records; it reuses indexes, which our ids can't. Only for comparison.
@@ -334,10 +333,6 @@ struct Sparse8 {
     size_t bytes() const { return pool.used; }
 };
 
-struct Value {
-    float x, y, z, rot, sx, sy;
-};
-
 float g_sink = 0;
 
 double p50(std::vector<double> v) {
@@ -349,11 +344,22 @@ struct Times {
     double read = 1e9, few = 1e9, churn = 1e9, bytes = 0;
 };
 
+template <class C> const Value* value_of(const C& c, Id id, std::byte* const* bases) {
+    if constexpr (requires { c.value(id); }) {
+        return c.value(id);
+    } else {
+        Loc l = c.loc(id);
+        auto* b = reinterpret_cast<const Value*>(bases[l.table]);
+        return b ? b + l.row : nullptr;
+    }
+}
+
 template <class C> void time_it(uint32_t n, Times& best) {
     C c;
     std::vector<Value> rows(size_t(n) + 20000);
     for (size_t i = 0; i < rows.size(); ++i) rows[i].x = float(i % 7);
     std::byte* bases[4] = {nullptr, reinterpret_cast<std::byte*>(rows.data()), nullptr, nullptr};
+    if constexpr (requires { c.rows; }) c.rows = rows.data();
     for (uint32_t i = 0; i < n; ++i) c.add(Id(0, i + 1), {1, i});
     std::mt19937 rng(5);
     std::vector<double> read, few, churn;
@@ -365,10 +371,8 @@ template <class C> void time_it(uint32_t n, Times& best) {
         auto sum = [&](const std::vector<Id>& of) {
             float s = 0;
             double t = now_us();
-            for (Id id : of) {
-                Loc l = c.loc(id);
-                s += reinterpret_cast<const Value*>(bases[l.table])[l.row].x;
-            }
+            for (Id id : of)
+                if (const Value* v = value_of(c, id, bases)) s += v->x;
             g_sink += s;
             return now_us() - t;
         };
@@ -415,8 +419,8 @@ template <class... C> void all(uint32_t n) {
 }
 
 template <class... C> void memory() {
-    std::printf("\nBytes per live id when one id in so many stays, 200k staying:\n\n| Way | 1 in 1 | 1 in 9 (ink) | 1 in 100 |\n|---|---|---|---|\n");
-    (std::printf("| %s | %.0f | %.0f | %.0f |\n", C::name().c_str(), bytes_after<C>(200000, 1), bytes_after<C>(200000, 9), bytes_after<C>(200000, 100)), ...);
+    std::printf("\nBytes per live id when one id in so many stays, 200k staying (20k for 1 in 1000):\n\n| Way | 1 in 1 | 1 in 9 (ink) | 1 in 100 | 1 in 1000 |\n|---|---|---|---|---|\n");
+    (std::printf("| %s | %.0f | %.0f | %.0f | %.0f |\n", C::name().c_str(), bytes_after<C>(200000, 1), bytes_after<C>(200000, 9), bytes_after<C>(200000, 100), bytes_after<C>(20000, 1000)), ...);
 }
 
 } // namespace
@@ -424,7 +428,7 @@ template <class... C> void memory() {
 int main(int argc, char** argv) {
     uint32_t n = argc > 1 ? uint32_t(std::atoi(argv[1])) : 1000000;
     std::printf("%u ids\n\n", n);
-    all<PerId, Runs<64, uint32_t>, Runs<64, uint32_t, SpreadEntry>, Runs<256, uint32_t>, Runs<256, uint32_t, SpreadEntry>, Tree<64>, Tree<256>, Records12, Sparse8>(n);
-    memory<PerId, Runs<64, uint32_t>, Runs<64, uint32_t, SpreadEntry>, Runs<256, uint32_t>, Runs<256, uint32_t, SpreadEntry>, Tree<64>, Tree<256>>();
+    all<PerId, Runs<64, uint32_t, SpreadEntry>, ByBlock<Runs<64, uint32_t, SpreadEntry>>, Directory<8>, ByBlock<Directory<8>>, Directory<10>, ByBlock<Directory<10>>, ByBlock<Directory<12>>, Records12, Sparse8>(n);
+    memory<PerId, Runs<64, uint32_t, SpreadEntry>, Directory<8>, Directory<10>, Directory<12>>();
     return g_sink == 12345.f;
 }

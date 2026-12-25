@@ -1,6 +1,7 @@
 name: store-fast
 
 # Measurement only: our store beside Rust's ECS libraries, and the core's own tests. [full] in the commit message runs the 1M and 10M boards.
+# [ids] in the message times only the ways from an id to its row.
 on:
   push:
     branches: [bench/store-fast]
@@ -10,8 +11,22 @@ env:
   FULL: ${{ contains(github.event.head_commit.message, '[full]') }}
 
 jobs:
+  ids:
+    if: contains(github.event.head_commit.message, '[ids]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: bench/ecs_rust/places.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
   # A change to the store counts only when these pass, on a fresh world and on one whose slots were used before.
   tests:
+    if: "!contains(github.event.head_commit.message, '[ids]')"
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +47,7 @@ jobs:
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
 
   measure:
+    if: "!contains(github.event.head_commit.message, '[ids]')"
     strategy:
       fail-fast: false
       matrix:
@@ -53,8 +69,6 @@ jobs:
             ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh $n
             cp build/raw.txt results/$n.txt && cp build/report.md results/$n.md
           done
-      - name: From an id to its row
-        run: ./places.sh | tee results/places.md
       - name: 1M
         run: |
           ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store/handles prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
