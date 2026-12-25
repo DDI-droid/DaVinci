@@ -277,6 +277,93 @@ template <uint32_t PageBits> struct Directory {
     }
 };
 
+// As the directory, but its middle level holds few runs and is found by hash, so scattered ids cost little.
+// A middle level holds each run's address and number, or only its number, which leads to the page.
+template <uint32_t RunBits, uint32_t MidBits, bool Addresses> struct Chunks {
+    static constexpr uint32_t kIds = 1u << RunBits, kRuns = 1u << MidBits;
+    static std::string name() {
+        return "chunks of " + std::to_string(kRuns) + " runs of " + std::to_string(kIds) + " by hash, " + (Addresses ? "their addresses" : "their numbers");
+    }
+    struct Named {
+        uint32_t run[kRuns];
+        uint32_t used;
+    };
+    struct Placed : Named {
+        uint32_t* at[kRuns];
+    };
+    using Mid = std::conditional_t<Addresses, Placed, Named>;
+    inline static uint32_t no_places[kIds]{};
+    Mid no_mid{};
+    PagePool pool;
+    Hashed<SpreadEntry> index;
+    std::vector<Mid*> mids{&no_mid};
+    std::vector<uint32_t> free_mids, free_runs, live{0};
+    Paged<uint32_t> places{pool};
+    Blocks blocks;
+    Chunks() {
+        if constexpr (Addresses) std::fill(no_mid.at, no_mid.at + kRuns, no_places);
+        places.ensure(0);
+    }
+    static uint64_t key(Id id) { return (id.v >> (RunBits + MidBits)) + 1; }
+    static uint32_t run_in(Id id) { return id.v >> RunBits & (kRuns - 1); }
+    uint32_t& at(const Mid& m, Id id) const {
+        if constexpr (Addresses) return m.at[run_in(id)][id.v & (kIds - 1)];
+        else return places[m.run[run_in(id)] << RunBits | uint32_t(id.v & (kIds - 1))];
+    }
+    uint32_t place(Id id) const { return at(*mids[index.find(key(id))], id); }
+    Loc loc(Id id) const { return blocks.loc(place(id)); }
+    void add(Id id, Loc l) {
+        uint32_t c = index.find(key(id));
+        if (!c) {
+            if (free_mids.empty()) {
+                c = uint32_t(mids.size());
+                mids.push_back(nullptr);
+            } else {
+                c = free_mids.back();
+                free_mids.pop_back();
+            }
+            mids[c] = new Mid(no_mid);
+            index.insert(key(id), c);
+        }
+        Mid& m = *mids[c];
+        uint32_t& run = m.run[run_in(id)];
+        if (!run) {
+            if (free_runs.empty()) {
+                run = uint32_t(live.size());
+                live.push_back(0);
+            } else {
+                run = free_runs.back();
+                free_runs.pop_back();
+            }
+            places.ensure(run << RunBits | (kIds - 1));
+            if constexpr (Addresses) m.at[run_in(id)] = &places[run << RunBits];
+            ++m.used;
+        }
+        ++live[run];
+        at(m, id) = blocks.place(l);
+    }
+    void remove(Id id) {
+        uint32_t c = index.find(key(id));
+        Mid& m = *mids[c];
+        at(m, id) = 0;
+        uint32_t& run = m.run[run_in(id)];
+        if (--live[run]) return;
+        free_runs.push_back(run);
+        run = 0;
+        if constexpr (Addresses) m.at[run_in(id)] = no_places;
+        if (--m.used) return;
+        delete &m;
+        mids[c] = nullptr;
+        free_mids.push_back(c);
+        index.erase(key(id));
+    }
+    size_t bytes() const { return pool.used + (mids.size() - free_mids.size()) * sizeof(Mid) + index.core.bytes() + live.size() * 12 + blocks.all.size() * 12; }
+    ~Chunks() {
+        for (Mid* m : mids)
+            if (m != &no_mid) delete m;
+    }
+};
+
 struct Value {
     float x, y, z, rot, sx, sy;
 };
@@ -428,7 +515,7 @@ template <class... C> void memory() {
 int main(int argc, char** argv) {
     uint32_t n = argc > 1 ? uint32_t(std::atoi(argv[1])) : 1000000;
     std::printf("%u ids\n\n", n);
-    all<PerId, Runs<64, uint32_t, SpreadEntry>, ByBlock<Runs<64, uint32_t, SpreadEntry>>, Directory<8>, ByBlock<Directory<8>>, Directory<10>, ByBlock<Directory<10>>, ByBlock<Directory<12>>, Records12, Sparse8>(n);
-    memory<PerId, Runs<64, uint32_t, SpreadEntry>, Directory<8>, Directory<10>, Directory<12>>();
+    all<Runs<64, uint32_t, SpreadEntry>, ByBlock<Runs<256, uint32_t, SpreadEntry>>, ByBlock<Directory<8>>, ByBlock<Directory<10>>, ByBlock<Chunks<8, 5, true>>, ByBlock<Chunks<8, 6, true>>, ByBlock<Chunks<8, 6, false>>, ByBlock<Chunks<6, 6, false>>, ByBlock<Chunks<6, 8, false>>, Records12, Sparse8>(n);
+    memory<Runs<64, uint32_t, SpreadEntry>, Directory<8>, Chunks<8, 5, true>, Chunks<8, 6, true>, Chunks<8, 6, false>, Chunks<6, 6, false>, Chunks<6, 8, false>>();
     return g_sink == 12345.f;
 }
