@@ -109,18 +109,18 @@ template <class T> struct TableColumn {
     }
     DV_INLINE ChangeMark mark(uint32_t row) const {
         uint32_t block = blocks[row >> kRowBits];
-        return {dirty + (row >> 6), bit_of(row), changed + block};
+        return {dirty, row, changed + block};
     }
     void mark_first(uint32_t rows) const {
         if constexpr (!std::is_const_v<T> && !kTag) {
-            set_first(dirty, rows);
+            dv::mark_first(dirty, rows);
             for (uint32_t k = 0; k * kBlockRows < rows; ++k) changed[blocks[k]] = true;
             *any = 1;
         }
     }
 
     T* values = nullptr;
-    uint64_t* dirty = nullptr;
+    MarkWord* dirty = nullptr;
     const uint32_t* blocks = nullptr;
     bool* changed = nullptr;
     uint32_t* any = nullptr;
@@ -776,7 +776,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::each_
             [&] {
                 if (!kWrites || kTag || !n) return;
                 uint32_t written = std::min(i + 1, n);
-                set_first(p.dirty, written);
+                mark_first(p.dirty, written);
                 std::fill_n(p.changed, (written + kRowMask) >> kRowBits, true);
                 s.any_dirty = 1;
             });

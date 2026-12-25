@@ -198,18 +198,25 @@ struct Bytes {
         if (size) std::memcpy(nd.get(), data.get(), size);
         data = std::move(nd); cap = c;
     }
-    template <class T> void put(const T& v) {
-        if (size + sizeof(T) > cap) reserve(std::max(cap * 2, size + sizeof(T) + 4096));
-        std::memcpy(data.get() + size, &v, sizeof(T));
-        size += sizeof(T);
+    // Room for a whole record is taken once. Field by field, C++ reads the buffer's address and size again after each, since a byte
+    // written may have changed them; Rust knows it hasn't.
+    uint8_t* room(size_t n) {
+        if (size + n > cap) reserve(std::max(cap * 2, size + n + 4096));
+        size += n;
+        return data.get() + size - n;
     }
-    // A record goes in one piece. Field by field, C++ reads the buffer's address and size again after each, since a byte written may
-    // have changed them; Rust knows it hasn't.
-    struct Delta { uint32_t id; Transform t; };
-    struct Snap { uint32_t id; Transform t; Bounds b; StrokeRef s; };
-    static_assert(sizeof(Delta) == 28 && sizeof(Snap) == 52);
-    void putDelta(uint32_t id, const Transform& t) { put(Delta{id, t}); }
-    void putSnap(uint32_t id, const Transform& t, const Bounds& b, const StrokeRef& s) { put(Snap{id, t, b, s}); }
+    void putDelta(uint32_t id, const Transform& t) {
+        uint8_t* p = room(28);
+        std::memcpy(p, &id, 4);
+        std::memcpy(p + 4, &t, 24);
+    }
+    void putSnap(uint32_t id, const Transform& t, const Bounds& b, const StrokeRef& s) {
+        uint8_t* p = room(52);
+        std::memcpy(p, &id, 4);
+        std::memcpy(p + 4, &t, 24);
+        std::memcpy(p + 28, &b, 16);
+        std::memcpy(p + 44, &s, 8);
+    }
 };
 
 // Persistent fork-join pool for contenders without their own threading.

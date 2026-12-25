@@ -461,7 +461,7 @@ void Store::grow_blocks() {
 void Store::own_blocks(TypeBlocks& of) {
     if (of.values != no_values) return;
     of.values = zeros<std::byte*>(arena, block_cap);
-    of.dirty = zeros<uint64_t*>(arena, block_cap);
+    of.dirty = zeros<MarkWord*>(arena, block_cap);
     of.changed = zeros<bool>(arena, block_cap);
 }
 
@@ -741,12 +741,12 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
     uint32_t last = t.rows - 1, block = t.blocks[row >> kRowBits];
     for (uint32_t i = 0; i < t.ntypes; ++i) {
         Column& c = t.cols[i];
-        bool marked = get_bit(c.dirty, last);
-        c.dirty[last >> 6] &= ~bit_of(last);
+        bool changed = marked(c.dirty, last);
+        unmark(c.dirty, last);
         if (row == last) continue;
         if (c.elem) copy_value(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
-        if (marked) mark_in(by_type[t.types[i]], block, row & kRowMask).set();
-        else c.dirty[row >> 6] &= ~bit_of(row);
+        if (changed) mark_in(by_type[t.types[i]], block, row & kRowMask).set();
+        else unmark(c.dirty, row);
     }
     if (row != last) {
         t.ids[row] = t.ids[last];
@@ -779,7 +779,7 @@ void Store::move_row(Id id, Seat seat, uint32_t to) {
         Column& dc = dst.cols[i];
         Column& sc = src.cols[si];
         if (dc.elem) copy_value(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
-        if (get_bit(sc.dirty, srow)) mark_in(by_type[t], dst.blocks[drow >> kRowBits], drow & kRowMask).set();
+        if (marked(sc.dirty, srow)) mark_in(by_type[t], dst.blocks[drow >> kRowBits], drow & kRowMask).set();
     }
     table_remove_row(from, srow);
     *seat.place = (*seat.place & kSparseMask) | row_place(dst, drow);
@@ -1075,12 +1075,12 @@ void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
     if (i != last) {
         if (p.elem) copy_value(p.data + size_t(i) * p.elem, p.data + size_t(last) * p.elem, p.elem);
         p.owner[i] = p.owner[last];
-        if (get_bit(p.dirty, last)) p.mark(i).set();
-        else p.dirty[i >> 6] &= ~(uint64_t(1) << (i & 63));
+        if (marked(p.dirty, last)) p.mark(i).set();
+        else unmark(p.dirty, i);
         uint32_t moved = seat_of(p.owner[i]).slot;
         member_page(p, moved).at[moved & (kPageSlots - 1)] = i + 1;
     }
-    p.dirty[last >> 6] &= ~(uint64_t(1) << (last & 63));
+    unmark(p.dirty, last);
     p.count = last;
     member_page(p, s).at[s & (kPageSlots - 1)] = 0;
     unuse(p.member, s >> kPageBits, Idle::Members, uint32_t(meta[p.type].pool));

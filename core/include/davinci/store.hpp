@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <bit>
 #include <optional>
 #include <span>
 #include <string>
@@ -65,10 +66,17 @@ struct TypeDesc {
     std::vector<std::byte> defaults;
 };
 
+// 64 change marks, a bit each. A write sets one through its byte: with a whole word, writes in a row would often meet in the same
+// one, and each would wait for the one before.
+struct __attribute__((may_alias)) MarkWord {
+    uint64_t bits;
+};
+static_assert(std::endian::native == std::endian::little, "bit i of a word stands in its byte i / 8");
+
 // A growing array is a heap block while small, then a reserved range (its size kept here, 0 in the heap).
 struct Column {
     std::byte* data = nullptr;
-    uint64_t* dirty = nullptr;
+    MarkWord* dirty = nullptr;
     uint32_t elem = 0;
     uint64_t reserved = 0;
 };
@@ -167,7 +175,7 @@ struct RowBlock {
 // type has no values.
 struct TypeBlocks {
     std::byte** values = nullptr;
-    uint64_t** dirty = nullptr;
+    MarkWord** dirty = nullptr;
     bool* changed = nullptr;
     uint64_t size = 0;
 };
@@ -277,15 +285,17 @@ private:
 };
 
 constexpr uint64_t bit_of(uint32_t i) { return uint64_t(1) << (i & 63); }
+inline bool marked(const MarkWord* marks, uint32_t i) { return marks[i >> 6].bits >> (i & 63) & 1; }
+inline void unmark(MarkWord* marks, uint32_t i) { marks[i >> 6].bits &= ~bit_of(i); }
 
-// Where a value is marked changed: its own bit, and the 1024 values it is among. Those are only written, since reading them back
-// would make each write wait for the one before.
+// Where a value is marked changed: its own bit, and the 1024 values it is among, of which only the bit is read back.
 struct ChangeMark {
-    uint64_t* word;
-    uint64_t bit;
+    char8_t* byte;
     bool* block;
+    char8_t bit;
+    ChangeMark(MarkWord* marks, uint32_t i, bool* block) : byte(reinterpret_cast<char8_t*>(marks) + (i >> 3)), block(block), bit(char8_t(1u << (i & 7))) {}
     DV_INLINE void set() const {
-        *word |= bit;
+        *byte |= bit;
         *block = true;
     }
 };
@@ -298,11 +308,11 @@ struct Pool {
     Id* owner = nullptr;
     uint64_t data_reserved = 0, owner_reserved = 0;
     // As in a table, a bit for each value that changed, and which blocks of 1024 have such bits.
-    uint64_t* dirty = nullptr;
+    MarkWord* dirty = nullptr;
     bool* changed = nullptr;
     MemberPages member;
     Tail tail;
-    DV_INLINE ChangeMark mark(uint32_t i) const { return {dirty + (i >> 6), bit_of(i), changed + (i >> kRowBits)}; }
+    DV_INLINE ChangeMark mark(uint32_t i) const { return {dirty, i, changed + (i >> kRowBits)}; }
 };
 
 // Memory that went unused at `step`: a unit of record or membership pages, or the arrays of a table or pool.
@@ -330,10 +340,10 @@ DV_INLINE void copy_value(std::byte* to, const void* from, size_t n) {
     }
 }
 
-// Sets the first n bits.
-inline void set_first(uint64_t* bits, uint32_t n) {
-    std::fill_n(bits, n / 64, ~uint64_t(0));
-    if (n & 63) bits[n / 64] |= bit_of(n) - 1;
+// Marks the first n.
+inline void mark_first(MarkWord* marks, uint32_t n) {
+    std::fill_n(marks, n / 64, MarkWord{~uint64_t(0)});
+    if (n & 63) marks[n / 64].bits |= bit_of(n) - 1;
 }
 
 enum class Op : uint8_t { Create, Destroy, Add, Remove, Parent };
@@ -521,7 +531,7 @@ struct Store {
     [[gnu::pure]] void* get_sparse(Id id, TypeId t) const;
     // Where a value in a block is marked changed.
     DV_INLINE static ChangeMark mark_in(const TypeBlocks& of, uint32_t block, uint32_t row) {
-        return {of.dirty[block] + (row >> 6), bit_of(row), of.changed + block};
+        return {of.dirty[block], row, of.changed + block};
     }
     bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
 
@@ -653,21 +663,20 @@ private:
 inline bool Kids::current() const { return s && s->links_version == version; }
 inline Handle Kids::It::operator*() const { return k->s->id_at(k->list[i]); }
 
-static inline bool get_bit(const uint64_t* bits, uint32_t i) { return bits[i >> 6] >> (i & 63) & 1; }
 
 // Clears the marks of a block of n values and calls f with the number of each that was marked. The marks are read out first and the
 // elements' ids asked for, since marks far apart make branches nobody can predict, and f would wait for each id alone.
-template <class F> DV_INLINE void visit_marked(uint64_t* marks, uint32_t n, const Id* ids, F&& f) {
-    uint16_t marked[kBlockRows], words[kBlockRows / 64];
+template <class F> DV_INLINE void visit_marked(MarkWord* marks, uint32_t n, const Id* ids, F&& f) {
+    uint16_t rows[kBlockRows], words[kBlockRows / 64];
     uint32_t count = 0, some = 0;
     for (uint32_t w = 0; w < (n + 63) / 64; ++w) {
         words[some] = uint16_t(w);
-        some += marks[w] != 0;
+        some += marks[w].bits != 0;
     }
     for (uint32_t k = 0; k < some; ++k)
-        for (uint64_t bits = std::exchange(marks[words[k]], 0); bits; bits &= bits - 1) marked[count++] = uint16_t(words[k] * 64u + uint32_t(__builtin_ctzll(bits)));
-    for (uint32_t i = 0; i < count; ++i) __builtin_prefetch(ids + marked[i]);
-    for (uint32_t i = 0; i < count; ++i) f(marked[i]);
+        for (uint64_t bits = std::exchange(marks[words[k]].bits, 0); bits; bits &= bits - 1) rows[count++] = uint16_t(words[k] * 64u + uint32_t(__builtin_ctzll(bits)));
+    for (uint32_t i = 0; i < count; ++i) __builtin_prefetch(ids + rows[i]);
+    for (uint32_t i = 0; i < count; ++i) f(rows[i]);
 }
 
 // Clears the first n and calls f with the number of each that was set; there is room for a multiple of 8.
