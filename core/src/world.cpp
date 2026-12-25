@@ -357,10 +357,7 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-void World::touch(Handle h, TypeId t) {
-    s_->mark(h, t);
-    s_->any_dirty = true;
-}
+void World::touch(Handle h, TypeId t) { s_->mark(h, t); }
 
 Id World::copy(Id id) { return copy(id, parent(id)); }
 

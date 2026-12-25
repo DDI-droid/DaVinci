@@ -1,6 +1,5 @@
 #pragma once
 #include <algorithm>
-#include <bit>
 #include <optional>
 #include <span>
 #include <string>
@@ -66,17 +65,11 @@ struct TypeDesc {
     std::vector<std::byte> defaults;
 };
 
-// 64 change marks, a bit each. A write sets one through its byte: with a whole word, writes in a row would often meet in the same
-// one, and each would wait for the one before.
-struct __attribute__((may_alias)) MarkWord {
-    uint64_t bits;
-};
-static_assert(std::endian::native == std::endian::little, "bit i of a word stands in its byte i / 8");
 
 // A growing array is a heap block while small, then a reserved range (its size kept here, 0 in the heap).
 struct Column {
     std::byte* data = nullptr;
-    MarkWord* dirty = nullptr;
+    uint64_t* dirty = nullptr;
     uint32_t elem = 0;
     uint64_t reserved = 0;
 };
@@ -175,7 +168,7 @@ struct RowBlock {
 // type has no values.
 struct TypeBlocks {
     std::byte** values = nullptr;
-    MarkWord** dirty = nullptr;
+    uint64_t** dirty = nullptr;
     bool* changed = nullptr;
     uint64_t size = 0;
 };
@@ -285,19 +278,24 @@ private:
 };
 
 constexpr uint64_t bit_of(uint32_t i) { return uint64_t(1) << (i & 63); }
-inline bool marked(const MarkWord* marks, uint32_t i) { return marks[i >> 6].bits >> (i & 63) & 1; }
-inline void unmark(MarkWord* marks, uint32_t i) { marks[i >> 6].bits &= ~bit_of(i); }
+inline bool marked(const uint64_t* marks, uint32_t i) { return marks[i >> 6] >> (i & 63) & 1; }
+inline void unmark(uint64_t* marks, uint32_t i) { marks[i >> 6] &= ~bit_of(i); }
 
-// Where a value is marked changed: its own bit, and the 1024 values it is among, of which only the bit is read back.
+// Where a value is marked changed: its own bit, and the 1024 values it is among.
 struct ChangeMark {
-    char8_t* byte;
+    uint64_t* word;
+    uint64_t bit;
     bool* block;
-    char8_t bit;
-    ChangeMark(MarkWord* marks, uint32_t i, bool* block) : byte(reinterpret_cast<char8_t*>(marks) + (i >> 3)), block(block), bit(char8_t(1u << (i & 7))) {}
     DV_INLINE void set() const {
-        *byte |= bit;
+        *word |= bit;
         *block = true;
     }
+};
+
+// A value written since the marks were last settled: its type, and its place, or its index in the type's pool. Types of its own tell
+// the compiler that noting a write changes no number a loop of writes reads.
+struct NotedWrite {
+    char32_t type, at;
 };
 
 // A sparse component's values; membership is found by the element's slot, in pages made when first used.
@@ -308,11 +306,11 @@ struct Pool {
     Id* owner = nullptr;
     uint64_t data_reserved = 0, owner_reserved = 0;
     // As in a table, a bit for each value that changed, and which blocks of 1024 have such bits.
-    MarkWord* dirty = nullptr;
+    uint64_t* dirty = nullptr;
     bool* changed = nullptr;
     MemberPages member;
     Tail tail;
-    DV_INLINE ChangeMark mark(uint32_t i) const { return {dirty, i, changed + (i >> kRowBits)}; }
+    DV_INLINE ChangeMark mark(uint32_t i) const { return {dirty + (i >> 6), bit_of(i), changed + (i >> kRowBits)}; }
 };
 
 // Memory that went unused at `step`: a unit of record or membership pages, or the arrays of a table or pool.
@@ -341,9 +339,9 @@ DV_INLINE void copy_value(std::byte* to, const void* from, size_t n) {
 }
 
 // Marks the first n.
-inline void mark_first(MarkWord* marks, uint32_t n) {
-    std::fill_n(marks, n / 64, MarkWord{~uint64_t(0)});
-    if (n & 63) marks[n / 64].bits |= bit_of(n) - 1;
+inline void mark_first(uint64_t* marks, uint32_t n) {
+    std::fill_n(marks, n / 64, ~uint64_t(0));
+    if (n & 63) marks[n / 64] |= bit_of(n) - 1;
 }
 
 enum class Op : uint8_t { Create, Destroy, Add, Remove, Parent };
@@ -435,6 +433,10 @@ struct Store {
     // Rises with every change to a child list or a slot's owner, so a kept Kids range can tell it is stale.
     uint64_t links_version = 0;
     std::byte tag_dummy[16] = {};
+    // The last values written one at a time, not marked yet.
+    static constexpr uint32_t kWrites = 1024;
+    uint16_t noted = 0;
+    NotedWrite writes[kWrites];
 
     static Store* create(Arena* a, uint16_t device);
 
@@ -533,7 +535,17 @@ struct Store {
     [[gnu::pure]] void* get_sparse(Id id, TypeId t) const;
     // Where a value in a block is marked changed.
     DV_INLINE static ChangeMark mark_in(const TypeBlocks& of, uint32_t block, uint32_t row) {
-        return {of.dirty[block], row, of.changed + block};
+        return {of.dirty[block] + (row >> 6), bit_of(row), of.changed + block};
+    }
+    // Notes a write to a value that was there before. A mark is read and written back, so marking right away would make each write
+    // wait until the one before knows its place, and that comes from memory.
+    DV_INLINE void note(TypeId t, uint32_t at) {
+        if (DV_UNLIKELY(noted == kWrites)) mark_noted();
+        writes[noted++] = {char32_t(t), char32_t(at)};
+    }
+    // Before a row or a member moves, and before the marks are read.
+    DV_INLINE void settle_marks() {
+        if (noted) mark_noted();
     }
     bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
 
@@ -645,6 +657,7 @@ struct Store {
     DV_NOINLINE void* add_held(Id id, TypeId t, const void* value);
 
 private:
+    DV_NOINLINE void mark_noted();
     void start_run(IdSpan& span, Id id);
     void grow_blocks();
     void own_blocks(TypeBlocks& of);
@@ -667,11 +680,11 @@ inline Handle Kids::It::operator*() const { return k->s->id_at(k->list[i]); }
 
 
 // Clears the marks of a block of n values and calls f with the number of each that was marked.
-template <class F> DV_INLINE void visit_marked(MarkWord* marks, uint32_t n, F&& f) {
+template <class F> DV_INLINE void visit_marked(uint64_t* marks, uint32_t n, F&& f) {
     for (uint32_t w = 0; w < (n + 63) / 64; ++w) {
-        uint64_t bits = marks[w].bits;
+        uint64_t bits = marks[w];
         if (!bits) continue;
-        marks[w].bits = 0;
+        marks[w] = 0;
         for (; bits; bits &= bits - 1) f(w * 64 + uint32_t(__builtin_ctzll(bits)));
     }
 }
@@ -701,6 +714,7 @@ template <class F> void Store::drain_block(TypeId t, uint32_t block, F&& f) {
 
 // Marks past the last row or member are always clear.
 template <class F> void Store::drain_changes(F&& f) {
+    settle_marks();
     if (!any_dirty) return;
     any_dirty = false;
     for (TypeId t = 0; t < meta.n; ++t)

@@ -52,25 +52,23 @@ template <class T> struct ComponentTraits {
 // Write access that marks the component changed when it is written through.
 template <class T> class Mut {
 public:
-    Mut(T* p, ChangeMark mark, bool* any) : p_(p), mark_(mark), any_(any) {}
+    // `at` is the value's place, or its index in the type's pool.
+    Mut(T* p, Store* s, TypeId t, uint32_t at) : p_(p), s_(s), t_(t), at_(at) {}
     T* operator->() const {
-        touch();
+        s_->note(t_, at_);
         return p_;
     }
     T& operator*() const {
-        touch();
+        s_->note(t_, at_);
         return *p_;
     }
     const T& get() const { return *p_; }
 
 private:
-    void touch() const {
-        mark_.set();
-        *any_ = true;
-    }
     T* p_;
-    ChangeMark mark_;
-    bool* any_;
+    Store* s_;
+    TypeId t_;
+    uint32_t at_;
 };
 
 namespace detail {
@@ -99,31 +97,29 @@ template <class T> struct TableColumn {
     TableColumn() = default;
     TableColumn(Store& s, const Table& t, uint32_t column)
         : values(reinterpret_cast<T*>(t.cols[column].elem ? t.cols[column].data : s.tag_dummy)), dirty(t.cols[column].dirty), blocks(t.blocks.data),
-          changed(s.type_blocks(t.types[column]).changed), any(&s.any_dirty) {}
+          store(&s), type(t.types[column]) {}
 
     DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
     // The row's value as each_tracked hands it out.
     DV_INLINE decltype(auto) tracked(uint32_t row) const {
         if constexpr (std::is_const_v<T>) return at(row);
-        else return Mut<T>(&at(row), mark(row), any);
+        else return Mut<T>(&at(row), store, type, place(row));
     }
-    DV_INLINE ChangeMark mark(uint32_t row) const {
-        uint32_t block = blocks[row >> kRowBits];
-        return {dirty, row, changed + block};
-    }
+    DV_INLINE uint32_t place(uint32_t row) const { return blocks[row >> kRowBits] << kBlockShift | (row & kRowMask); }
     void mark_first(uint32_t rows) const {
         if constexpr (!std::is_const_v<T> && !kTag) {
             dv::mark_first(dirty, rows);
+            bool* changed = store->type_blocks(type).changed;
             for (uint32_t k = 0; k * kBlockRows < rows; ++k) changed[blocks[k]] = true;
-            *any = true;
+            store->any_dirty = true;
         }
     }
 
     T* values = nullptr;
-    MarkWord* dirty = nullptr;
+    uint64_t* dirty = nullptr;
     const uint32_t* blocks = nullptr;
-    bool* changed = nullptr;
-    bool* any = nullptr;
+    Store* store = nullptr;
+    TypeId type = kNoType;
 };
 } // namespace detail
 
@@ -490,7 +486,7 @@ private:
     [[gnu::pure, gnu::cold, gnu::noinline]] const void* get_first(Id id, uint32_t key, TypeDesc (*describe_fn)()) const;
     // As write() for a sparse component, or for a type this world hasn't met.
     template <class T> [[gnu::pure, gnu::noinline]] Mut<T> write_first(Handle h) const;
-    template <class T> DV_INLINE Mut<T> written(std::byte* v, TypeId t, uint32_t place) const;
+
     [[noreturn]] void no_component(TypeId t) const;
     // The board's type for a C++ type, or kNoType when the board has none of that name and layout.
     TypeId meet(uint32_t key, TypeDesc (*describe_fn)()) const;
@@ -654,24 +650,20 @@ template <class T> DV_INLINE const T* World::get(Handle h) {
 template <class T> DV_INLINE Mut<T> World::write(Handle h) {
     const TypeId t = type_ids_[detail::type_number<T>];
     const uint32_t place = s_->place_of(h);
-    if (std::byte* v = s_->get_placed(place, t, detail::kStored<T>); DV_LIKELY(v != nullptr)) return written<T>(v, t, place);
+    if (std::byte* v = s_->get_placed(place, t, detail::kStored<T>); DV_LIKELY(v != nullptr)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, place);
     return write_first<T>(h);
-}
-
-template <class T> DV_INLINE Mut<T> World::written(std::byte* v, TypeId t, uint32_t place) const {
-    return Mut<T>(reinterpret_cast<T*>(v), Store::mark_in(s_->type_blocks(t), place >> kBlockShift, place & kRowMask), &s_->any_dirty);
 }
 
 template <class T> Mut<T> World::write_first(Handle h) const {
     TypeId t = meet(detail::type_number<T>, &describe_registered<T>);
     if (t >= s_->meta.n) no_component(t);
     uint32_t place = s_->place_of(h);
-    if (std::byte* v = s_->get_placed(place, t, detail::kStored<T>)) return written<T>(v, t, place);
+    if (std::byte* v = s_->get_placed(place, t, detail::kStored<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, place);
     if (s_->meta[t].pool < 0) no_component(t);
     const Pool& p = s_->pools[size_t(s_->meta[t].pool)];
     int32_t at = s_->pool_index(p, h);
     if (at < 0) no_component(t);
-    return Mut<T>(reinterpret_cast<T*>(p.data + size_t(at) * p.elem), p.mark(uint32_t(at)), &s_->any_dirty);
+    return Mut<T>(reinterpret_cast<T*>(p.data + size_t(at) * p.elem), s_, t, uint32_t(at));
 }
 
 template <class... Ts> Query<Ts...> World::query() {
@@ -756,7 +748,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::each_
     T* values = reinterpret_cast<T*>(kTag ? s.tag_dummy : p.data);
     const uint32_t n = p.count;
     if constexpr (Tracked && kWrites) {
-        for (uint32_t i = 0; i < n; ++i) f(Handle(owners[i]), Mut<T>(&values[kTag ? 0 : i], p.mark(i), &s.any_dirty));
+        for (uint32_t i = 0; i < n; ++i) f(Handle(owners[i]), Mut<T>(&values[kTag ? 0 : i], &s, ids_[0], i));
     } else {
         uint32_t i = 0;
         detail::write_and_mark(
@@ -803,23 +795,20 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
             if (at[k] < 0) return;
             ptr[k] = pools[k]->elem ? pools[k]->data + size_t(at[k]) * pools[k]->elem : tag;
         }
-        auto mark = [&](size_t k) { return sparse_[k] ? pools[k]->mark(uint32_t(at[k])) : cols[k].mark(row); };
+        auto where = [&](size_t k) { return sparse_[k] ? uint32_t(at[k]) : cols[k].place(row); };
         [&]<size_t... I>(std::index_sequence<I...>) {
             if constexpr (Tracked) {
                 auto arg = [&]<size_t K>(std::integral_constant<size_t, K>) -> decltype(auto) {
                     using T = std::tuple_element_t<K, std::tuple<Ts...>>;
                     if constexpr (std::is_const_v<T>) return static_cast<const T&>(*reinterpret_cast<T*>(ptr[K]));
-                    else return Mut<T>(reinterpret_cast<T*>(ptr[K]), mark(K), &s.any_dirty);
+                    else return Mut<T>(reinterpret_cast<T*>(ptr[K]), &s, ids_[K], where(K));
                 };
                 f(Handle(e), arg(std::integral_constant<size_t, I>{})...);
             } else {
                 detail::write_and_mark([&] { f(Handle(e), *reinterpret_cast<Ts*>(ptr[I])...); },
                                        [&] {
-                                           for (size_t k = 0; k < N; ++k) {
-                                               if (!writable[k] || !s.type_blocks(ids_[k]).size) continue;
-                                               mark(k).set();
-                                               s.any_dirty = true;
-                                           }
+                                           for (size_t k = 0; k < N; ++k)
+                                               if (writable[k] && s.type_blocks(ids_[k]).size) s.note(ids_[k], where(k));
                                        });
             }
         }(std::index_sequence_for<Ts...>{});
