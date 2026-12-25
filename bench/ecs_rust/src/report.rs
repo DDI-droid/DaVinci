@@ -145,22 +145,79 @@ enum Cell {
     Best(f64, String),
 }
 
+/// One round's value for a row: none when the round is on another board or lacks it, an error when its checks aren't our store's.
+fn value(runs: &[Run], run: &Run, row: &Row) -> Option<Result<f64, ()>> {
+    let same_board = |r: &Run| r.mode == row.mode && r.depth == row.depth && row.n.is_none_or(|n| n == r.n);
+    if !same_board(run) {
+        return None;
+    }
+    let ours = runs.iter().find(|r| r.contender == "store" && same_board(r));
+    let value = *row.keys.iter().find_map(|k| run.values.get(k))?;
+    let equal = row.needs.iter().all(|k| run.checks.contains_key(*k) && run.checks.get(*k) == ours.and_then(|o| o.checks.get(*k)));
+    Some(if equal { Ok(value) } else { Err(()) })
+}
+
 /// The best of one contender over its rounds; `Differs` when no run has our store's checks.
 fn best(runs: &[Run], row: &Row, contender: impl Fn(&str) -> bool) -> Cell {
-    let same_board = |r: &&Run| r.mode == row.mode && r.depth == row.depth && row.n.is_none_or(|n| n == r.n);
-    let ours = runs.iter().filter(same_board).find(|r| r.contender == "store");
     let mut cell = Cell::Missing;
-    for run in runs.iter().filter(same_board).filter(|r| contender(&r.contender)) {
-        let Some(&value) = row.keys.iter().find_map(|k| run.values.get(k)) else { continue };
-        let equal = row.needs.iter().all(|k| run.checks.contains_key(*k) && run.checks.get(*k) == ours.and_then(|o| o.checks.get(*k)));
-        cell = match cell {
-            Cell::Missing if !equal => Cell::Differs,
-            Cell::Best(least, by) if !equal || least <= value => Cell::Best(least, by),
-            _ if equal => Cell::Best(value, run.contender.clone()),
-            other => other,
+    for run in runs.iter().filter(|r| contender(&r.contender)) {
+        cell = match (value(runs, run, row), cell) {
+            (Some(Err(())), Cell::Missing) => Cell::Differs,
+            (None | Some(Err(())), cell) => cell,
+            (Some(Ok(v)), Cell::Best(least, by)) if least <= v => Cell::Best(least, by),
+            (Some(Ok(v)), _) => Cell::Best(v, run.contender.clone()),
         };
     }
     cell
+}
+
+/// The call `core/src/lib` really makes for a row, by the element's id or by a handle; none for rows that don't count.
+fn real_call(label: &str) -> Option<&'static str> {
+    const SKIPPED: [&str; 3] = ["Grid alone", "h. Move 10k, feed the grid; the library's", "i. Write 10k, collect changes; the library's"];
+    const BY_HANDLE: [&str; 3] = ["f. Children", "h. Read what the view covers", "Whole tree"];
+    let starts = |list: &[&str]| list.iter().any(|l| label.starts_with(l));
+    if starts(&SKIPPED) {
+        return None;
+    }
+    Some(if starts(&BY_HANDLE) { "store/handles" } else { "store" })
+}
+
+/// The best round of a contender, and how much more its second best took: the noise of the run.
+fn best_and_noise(runs: &[Run], row: &Row, contender: &str) -> Option<(f64, f64)> {
+    let of = runs.iter().filter(|r| r.contender == contender);
+    let mut rounds: Vec<f64> = of.filter_map(|run| value(runs, run, row)?.ok()).collect();
+    rounds.sort_by(f64::total_cmp);
+    let least = *rounds.first()?;
+    Some((least, rounds.get(1).map_or(0.0, |second| second / least - 1.0)))
+}
+
+fn print_verdicts(runs: &[Run], contenders: &[&str]) {
+    println!("\n## Our store by the call DaVinci really makes, against the fastest Rust\n");
+    println!("A tie is a difference no larger than that between the two best rounds of either.\n");
+    println!("| Workload | Ours | Fastest Rust | Which | Rust / ours | Noise | |\n|---|---|---|---|---|---|---|");
+    let (mut wins, mut ties, mut losses) = (0, 0, 0);
+    for row in rows(runs) {
+        let Some((ours, our_noise)) = real_call(&row.label).and_then(|call| best_and_noise(runs, &row, call)) else { continue };
+        let rust = contenders
+            .iter()
+            .filter(|c| !c.contains('+') && ["bevy", "hecs", "shipyard"].iter().any(|name| c.starts_with(name)))
+            .filter_map(|c| best_and_noise(runs, &row, c).map(|(v, noise)| (v, noise, *c)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((theirs, their_noise, by)) = rust else { continue };
+        let (ratio, noise) = (theirs / ours, our_noise.max(their_noise));
+        let verdict = if (ratio - 1.0).abs() <= noise {
+            ties += 1;
+            "tie"
+        } else if ratio > 1.0 {
+            wins += 1;
+            "win"
+        } else {
+            losses += 1;
+            "LOSS"
+        };
+        println!("| {} | {} | {} | {by} | {ratio:.2} | {:.0}% | {verdict} |", row.label, number(ours), number(theirs), noise * 100.0);
+    }
+    println!("\n{wins} wins, {ties} ties, {losses} losses");
 }
 
 fn number(v: f64) -> String {
@@ -220,6 +277,7 @@ fn main() {
         println!("{line} {fastest} | {} | {} |", ratio(store), ratio(handles));
     }
 
+    print_verdicts(&runs, &contenders);
     println!("\nEnTT, flecs and the arrays tell the grid of each move themselves; the others go through a list of changes.");
     println!("\n## Checks against our store\n");
     println!("| Contender | Board | Equal | Different |\n|---|---|---|---|");

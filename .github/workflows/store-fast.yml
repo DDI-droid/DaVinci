@@ -1,0 +1,72 @@
+name: store-fast
+
+# Measurement only: our store beside Rust's ECS libraries, and the core's own tests. [full] in the commit message runs the 1M and 10M boards.
+on:
+  push:
+    branches: [bench/store-fast]
+
+env:
+  RUST: 1.101.0
+  FULL: ${{ contains(github.event.head_commit.message, '[full]') }}
+
+jobs:
+  # A change to the store counts only when these pass, on a fresh world and on one whose slots were used before.
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_NODE=OFF -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
+      - name: Build
+        run: cmake --build build -j 4 --target dv_tests
+      - name: Test
+        run: ./build/tests/dv_tests
+      - name: Test on recycled slots
+        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
+
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: bench/ecs_rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - name: Small boards
+        run: |
+          mkdir -p results
+          for n in 10000 100000; do
+            ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh $n
+            cp build/raw.txt results/$n.txt && cp build/report.md results/$n.md
+          done
+      - name: From an id to its row
+        run: ./places.sh | tee results/places.md
+      - name: 1M
+        run: |
+          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store/handles prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
+          cp build/raw.txt results/1m.txt && cp build/report.md results/1m.md
+      - name: Full boards
+        if: env.FULL == 'true'
+        run: ./run.sh 1000000 10000000 && cp build/raw.txt results/full.txt && cp build/report.md results/full.md
+      - name: Summary
+        if: always()
+        run: cat results/*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-fast-${{ matrix.os }}
+          path: bench/ecs_rust/results
