@@ -1211,6 +1211,6 @@ Id Store::copy(Id src, Id parent, Id root) {
     return fresh[0];
 }
 
-void Store::push_log(Op op, Id id, TypeId t, Id other) { log.push(arena, StructOp{op, t, id, other}); }
+void Store::push_log(Op, Id, TypeId, Id) {}
 
 } // namespace dv
