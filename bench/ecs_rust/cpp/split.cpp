@@ -25,6 +25,56 @@ DV_FIELDS(UnheardEvent, target, impulse)
 DV_FIELDS(IgnoredEvent, target, impulse)
 DV_FIELDS(HandleEvent, target, impulse, slot)
 
+// Query::run's loop for two table components, copied from world.hpp without its sparse part, with the query's own fields.
+struct CopiedQuery {
+    static constexpr size_t N = 2;
+    dv::Store* store;
+    std::array<TypeId, N> ids;
+    std::array<bool, N> sparse;
+    std::vector<TypeId> sparseRequired, sparseExcluded;
+    std::vector<uint32_t> matched;
+
+    // OnceATable: a table's columns and sizes are read once, not again for every row.
+    template <bool OnceATable, class F> __attribute__((noinline)) void run(F&& f) {
+        dv::Store& s = *store;
+        constexpr std::array<bool, N> writable{false, true};
+        const bool checkSparse = !sparseRequired.empty() || !sparseExcluded.empty();
+        std::byte* tag = s.tag_dummy;
+        auto visit = [&](dv::Table& tb, const std::array<dv::Column*, N>& cols, uint32_t row) {
+            Id e = tb.ids[row];
+            uint32_t slot = tb.slots[row];
+            std::array<std::byte*, N> at{};
+            for (size_t k = 0; k < N; ++k) {
+                if (sparse[k]) return;
+                at[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
+            }
+            f(Handle{e, slot}, *reinterpret_cast<const Transform*>(at[0]), *reinterpret_cast<Bounds*>(at[1]));
+            for (size_t k = 0; k < N; ++k)
+                if (writable[k] && checkSparse && cols[k]->elem) dv::mark_bit(cols[k]->dirty, cols[k]->summary, row);
+        };
+        for (uint32_t ti : matched) {
+            dv::Table& tb = s.tables[ti];
+            std::array<dv::Column*, N> cols{};
+            for (size_t k = 0; k < N; ++k) cols[k] = &tb.cols[s.col_index[size_t(ti) * s.stride + ids[k]]];
+            const uint32_t rows = tb.rows;
+            if constexpr (OnceATable) {
+                const std::byte* from = cols[0]->data;
+                std::byte* to = cols[1]->data;
+                const size_t fromSize = cols[0]->elem, toSize = cols[1]->elem;
+                const Id* ids = tb.ids;
+                const uint32_t* slots = tb.slots;
+                for (uint32_t row = 0; row < rows; ++row)
+                    f(Handle{ids[row], slots[row]}, *reinterpret_cast<const Transform*>(from + row * fromSize),
+                      *reinterpret_cast<Bounds*>(to + row * toSize));
+            } else {
+                for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row);
+            }
+            dv::mark_all(cols[1]->dirty, cols[1]->summary, rows);
+            cols[1]->dirty_flag = tb.dirty_flag = s.any_dirty = 1;
+        }
+    }
+};
+
 struct Split : V1Store {
     using V1Store::V1Store;
     std::vector<uint32_t> slots;
@@ -164,6 +214,11 @@ struct Split : V1Store {
         dropLog();
     }
 
+    // What the handlers do, in one loop without events.
+    void addImpulses(const uint32_t* targets, uint32_t k, bool byHandle) {
+        for (uint32_t i = 0; i < k; ++i)
+            if (auto* v = static_cast<Velocity*>(s->get(byHandle ? handle(targets[i]) : Handle{id(targets[i])}, cV))) v->vx += 0.5f;
+    }
     template <class E> void emitAll(const uint32_t* targets, uint32_t k) {
         for (uint32_t i = 0; i < k; ++i) {
             E e{id(targets[i]), 0.5f};
@@ -254,6 +309,9 @@ int main(int argc, char** argv) {
         time("events", "+ the velocity written, found by handle", [&](const uint32_t*) { s.emitAll<HandleEvent>(targets.data(), k); });
         time("events", "the same, found by id", [&](const uint32_t*) { s.emitEvents(targets.data(), impulses.data(), k); });
 
+        time("events", "no events: the velocities written in one loop, by handle", [&](const uint32_t*) { s.addImpulses(targets.data(), k, true); });
+        time("events", "no events: the velocities written in one loop, by id", [&](const uint32_t*) { s.addImpulses(targets.data(), k, false); });
+
         auto query = s.world->query<const Transform, Bounds>();
         time("full_pass", "columns", [&](const uint32_t*) { s.fullPass<Split::kColumns>(); });
         time("full_pass", "columns, then marked changed", [&](const uint32_t*) { s.fullPass<Split::kColumnsMarked>(); });
@@ -261,6 +319,14 @@ int main(int argc, char** argv) {
         time("full_pass", "columns, marked, sizes known only at run time", [&](const uint32_t*) { s.fullPass<Split::kRunTimeSizes>(); });
         time("full_pass", "the query's each_chunk", [&](const uint32_t*) {
             query.each_chunk([](size_t n, const Id*, const Transform* t, Bounds* b) { for (size_t i = 0; i < n; ++i) updateBounds(t[i], b[i]); });
+        });
+        auto sparse = [&](TypeId t) { return s.s->meta[t].pool >= 0; };
+        CopiedQuery copied{s.s, {s.cT, s.cB}, {sparse(s.cT), sparse(s.cB)}, {}, {}, s.passTables};
+        time("full_pass", "each's loop copied, columns and sizes read once a table", [&](const uint32_t*) {
+            copied.run<true>([](Id, const Transform& t, Bounds& b) { updateBounds(t, b); });
+        });
+        time("full_pass", "each's loop copied, everything read again for every row", [&](const uint32_t*) {
+            copied.run<false>([](Id, const Transform& t, Bounds& b) { updateBounds(t, b); });
         });
         time("full_pass", "the query's each", [&](const uint32_t*) { query.each([](Id, const Transform& t, Bounds& b) { updateBounds(t, b); }); });
         time("full_pass", "the query's each_tracked", [&](const uint32_t*) {

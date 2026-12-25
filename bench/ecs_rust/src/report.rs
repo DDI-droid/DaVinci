@@ -178,14 +178,15 @@ fn main() {
     contenders.sort_unstable();
     contenders.dedup();
 
-    let columns = ["store", "store/handles", "prototype", "bevy", "hecs", "shipyard", "entt", "flecs", "arrays"];
+    let columns = ["store", "store/handles", "prototype", "bevy", "bevy/default", "hecs", "shipyard", "entt", "flecs", "arrays"];
     // A name with a + is a control, such as store+small; it only shows in the last table.
     let in_column = |column: &str, contender: &str| {
         contender == column || (column != "store" && !contender.contains('+') && contender.starts_with(&format!("{column}/")))
     };
     let columns: Vec<&str> = columns.into_iter().filter(|c| contenders.iter().any(|x| in_column(c, x))).collect();
 
-    println!("Best p50 in microseconds, unless the row says otherwise.\n");
+    println!("Best p50 in microseconds, unless the row says otherwise. A library with several ways of doing things shows the best of them;");
+    println!("bevy/default is one way for every row: entity by entity, with nothing but what Bevy brings.\n");
     println!("| Workload | {} | Fastest Rust | / store | / store/handles |", columns.join(" | "));
     println!("|---|{}---|---|---|", "---|".repeat(columns.len()));
     for row in rows(&runs) {

@@ -31,6 +31,9 @@ jobs:
             ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh $n
             mkdir -p results && cp build/raw.txt results/$n.txt && cp build/report.md results/$n.md
           done
+      # Where our store's time goes, at the size the full boards have.
+      - name: The split at 1M
+        run: for round in 1 2 3; do build/bin/split --n 1000000 --frames 200; done | tee results/split.txt
       - name: Full boards
         if: env.FULL == 'true'
         run: ./run.sh 1000000 10000000 && cp build/raw.txt results/full.txt && cp build/report.md results/full.md
