@@ -655,14 +655,19 @@ inline Handle Kids::It::operator*() const { return k->s->id_at(k->list[i]); }
 
 static inline bool get_bit(const uint64_t* bits, uint32_t i) { return bits[i >> 6] >> (i & 63) & 1; }
 
-// Clears the first n words and calls f with the number of each bit that was set.
-template <class F> DV_INLINE void take_bits(uint64_t* words, uint32_t n, F&& f) {
-    for (uint32_t w = 0; w < n; ++w) {
-        uint64_t bits = words[w];
-        if (!bits) continue;
-        words[w] = 0;
-        for (; bits; bits &= bits - 1) f(w * 64 + uint32_t(__builtin_ctzll(bits)));
+// Clears the marks of a block of n values and calls f with the number of each that was marked. The marks are read out first and the
+// elements' ids asked for, since marks far apart make branches nobody can predict, and f would wait for each id alone.
+template <class F> DV_INLINE void visit_marked(uint64_t* marks, uint32_t n, const Id* ids, F&& f) {
+    uint16_t marked[kBlockRows], words[kBlockRows / 64];
+    uint32_t count = 0, some = 0;
+    for (uint32_t w = 0; w < (n + 63) / 64; ++w) {
+        words[some] = uint16_t(w);
+        some += marks[w] != 0;
     }
+    for (uint32_t k = 0; k < some; ++k)
+        for (uint64_t bits = std::exchange(marks[words[k]], 0); bits; bits &= bits - 1) marked[count++] = uint16_t(words[k] * 64u + uint32_t(__builtin_ctzll(bits)));
+    for (uint32_t i = 0; i < count; ++i) __builtin_prefetch(ids + marked[i]);
+    for (uint32_t i = 0; i < count; ++i) f(marked[i]);
 }
 
 // Clears the first n and calls f with the number of each that was set; there is room for a multiple of 8.
@@ -685,7 +690,7 @@ template <class F> void Store::drain_block(TypeId t, uint32_t block, F&& f) {
     if (first >= tb.rows) return;
     const Id* ids = tb.ids + first;
     std::byte* values = of.size ? of.values[block] : nullptr;
-    take_bits(of.dirty[block], (std::min(tb.rows - first, kBlockRows) + 63) / 64, [&](uint32_t row) { f(ids[row], t, values + row * of.size); });
+    visit_marked(of.dirty[block], std::min(tb.rows - first, kBlockRows), ids, [&](uint32_t row) { f(ids[row], t, values + row * of.size); });
 }
 
 // Marks past the last row or member are always clear.
@@ -696,14 +701,12 @@ template <class F> void Store::drain_changes(F&& f) {
         if (bool* changed = by_type.data[t].changed) take_blocks(changed, uint32_t(blocks.n), [&](uint32_t block) { drain_block(t, block, f); });
     for (size_t pi = 0; pi < pools.n; ++pi) {
         Pool& p = pools[pi];
-        const uint32_t words = (p.count + 63) / 64;
         take_blocks(p.changed, (p.count + kRowMask) >> kRowBits, [&](uint32_t block) {
-            const uint32_t w = block * (kBlockRows / 64);
-            if (w >= words) return;
-            take_bits(p.dirty + w, std::min(words - w, kBlockRows / 64), [&](uint32_t bit) {
-                uint32_t i = w * 64 + bit;
-                f(p.owner[i], p.type, p.elem ? p.data + size_t(i) * p.elem : nullptr);
-            });
+            const uint32_t first = block << kRowBits;
+            if (first >= p.count) return;
+            const Id* owners = p.owner + first;
+            std::byte* values = p.elem ? p.data + size_t(first) * p.elem : nullptr;
+            visit_marked(p.dirty + first / 64, std::min(p.count - first, kBlockRows), owners, [&](uint32_t i) { f(owners[i], p.type, values + size_t(i) * p.elem); });
         });
     }
 }
