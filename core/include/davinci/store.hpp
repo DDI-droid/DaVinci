@@ -666,19 +666,14 @@ inline bool Kids::current() const { return s && s->links_version == version; }
 inline Handle Kids::It::operator*() const { return k->s->id_at(k->list[i]); }
 
 
-// Clears the marks of a block of n values and calls f with the number of each that was marked. The marks are read out first and the
-// elements' ids asked for, since marks far apart make branches nobody can predict, and f would wait for each id alone.
+// Clears the marks of a block of n values and calls f with the number of each that was marked.
 template <class F> DV_INLINE void visit_marked(MarkWord* marks, uint32_t n, F&& f) {
-    uint16_t rows[kBlockRows], words[kBlockRows / 64];
-    uint32_t count = 0, some = 0;
     for (uint32_t w = 0; w < (n + 63) / 64; ++w) {
-        words[some] = uint16_t(w);
-        some += marks[w].bits != 0;
+        uint64_t bits = marks[w].bits;
+        if (!bits) continue;
+        marks[w].bits = 0;
+        for (; bits; bits &= bits - 1) f(w * 64 + uint32_t(__builtin_ctzll(bits)));
     }
-    for (uint32_t k = 0; k < some; ++k)
-        for (uint64_t bits = std::exchange(marks[words[k]].bits, 0); bits; bits &= bits - 1) rows[count++] = uint16_t(words[k] * 64u + uint32_t(__builtin_ctzll(bits)));
-
-    for (uint32_t i = 0; i < count; ++i) f(rows[i]);
 }
 
 // Clears the first n and calls f with the number of each that was set; there is room for a multiple of 8.
