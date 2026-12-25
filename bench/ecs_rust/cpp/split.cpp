@@ -321,6 +321,9 @@ int main(int argc, char** argv) {
     std::vector<float> impulses(k, 0.5f);
     std::vector<uint32_t> reads(100000);
     std::vector<const Transform*> values(reads.size());
+    // Small boards give every element a velocity, so the plain table can be empty.
+    auto fewerRows = [&](uint32_t a, uint32_t b) { return s.s->tables[a].rows < s.s->tables[b].rows; };
+    const uint32_t fullest = *std::max_element(s.passTables.begin(), s.passTables.end(), fewerRows);
     struct Part { const char* what; const char* step; std::vector<double> us; };
     std::vector<Part> parts;
     auto forget = [&] { s.s->drain_changes([](Id, TypeId, const void*) {}); };
@@ -333,9 +336,9 @@ int main(int argc, char** argv) {
             for (uint32_t& g : groups) g = rng.below(cfg.groups);
             // Picked by row, so that neither the id table nor the records are warm.
             for (size_t i = 0; i < reads.size(); ++i) {
-                uint32_t row = rng.below(s.s->tables[s.tTBS].rows);
-                reads[i] = Split::idx(s.s->tables[s.tTBS].ids[row]);
-                values[i] = s.col<Transform>(s.tTBS, s.cT) + row;
+                uint32_t row = rng.below(s.s->tables[fullest].rows);
+                reads[i] = Split::idx(s.s->tables[fullest].ids[row]);
+                values[i] = s.col<Transform>(fullest, s.cT) + row;
             }
             for (uint32_t& t : targets) t = board.dynamicIds[rng.below(uint32_t(board.dynamicIds.size()))];
             s.passAll();
