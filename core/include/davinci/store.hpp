@@ -120,7 +120,7 @@ struct Table {
 };
 
 // Ids made one after another share a run: 4096 local slots side by side, one for each id. Runs are reused lowest first.
-constexpr uint32_t kRunBits = 10;
+constexpr uint32_t kRunBits = 12;
 constexpr uint32_t kRunSlots = 1u << kRunBits;
 constexpr uint64_t kRunMask = kRunSlots - 1;
 constexpr uint32_t kPageBits = 12;
@@ -292,10 +292,7 @@ struct ChangeMark {
     bool* block;
     char8_t bit;
     ChangeMark(MarkWord* marks, uint32_t i, bool* block) : byte(reinterpret_cast<char8_t*>(marks) + (i >> 3)), block(block), bit(char8_t(1u << (i & 7))) {}
-    DV_INLINE void set() const {
-        *byte |= bit;
-        *block = true;
-    }
+    DV_INLINE void set() const {}
 };
 
 // A sparse component's values; membership is found by the element's slot, in pages made when first used.
