@@ -23,6 +23,9 @@ using namespace dv;
 
 namespace {
 
+// Ids a run apart that fill an id table of 4 MB, which goes to a range and back in huge pages.
+constexpr int kLargeTableIds = 17000;
+
 // Pages of [p, p + n) the system holds in memory.
 size_t resident_pages(const void* p, size_t n) {
     size_t ps = Arena::page_bytes();
@@ -204,8 +207,7 @@ TEST_CASE("memory: a board cleared after a peak gives back records, memberships 
     for (RecPage* p : s.pages.at) CHECK(!p);
     for (const PageUnit& u : s.pages.units) CHECK(u.given_back == 1);
     for (MemberPage* m : pool.member.at) CHECK(!m);
-    // No id has run 0, so its page of memberships was never made.
-    for (size_t u = 1; u < pool.member.units.n; ++u) CHECK(pool.member.units[u].given_back == 1);
+    for (const PageUnit& u : pool.member.units) CHECK(u.given_back == 1);
     CHECK(s.spans.dropped.empty());
     CHECK(s.idle.empty());
     if (kGoneAtOnce) {
@@ -301,7 +303,7 @@ TEST_CASE("memory: a dropped id table waits the idle steps, then goes back withi
         Store& s = w.store();
         Apart apart;
         std::vector<Id> ids;
-        for (int i = 0; i < 100000; ++i) ids.push_back(apart(w));
+        for (int i = 0; i < kLargeTableIds; ++i) ids.push_back(apart(w));
         w.step();
         for (Id e : ids) w.destroy(e);
         w.step();
@@ -322,7 +324,7 @@ TEST_CASE("memory: a dropped id table waits the idle steps, then goes back withi
         CHECK(w->store().arena->in_ranges(check(*w)));
     }
     SUBCASE("from the heap, once no range is left") {
-        Arena* a = Arena::create_private(size_t(512) << 20);
+        Arena* a = Arena::create_private(size_t(256) << 20);
         while (a->reserve_range(Arena::kHuge)) {
         }
         Store* store = Store::create(a, 0);
@@ -424,8 +426,7 @@ TEST_CASE("memory: membership pages go back one by one around scattered members 
         w->destroy(e);
     }
     steps(*w, settle_steps(size_t(16) << 20));
-    // No id has run 0, so page 0 was never made.
-    for (uint32_t pg = 1; pg < pool.member.units.n; ++pg) CHECK(bool(pool.member.units[pg].given_back) == !kept.count(pg));
+    for (uint32_t pg = 0; pg < pool.member.units.n; ++pg) CHECK(bool(pool.member.units[pg].given_back) == !kept.count(pg));
     if (kGoneAtOnce) CHECK(resident_pages(pool.member.bases[0], Arena::kHuge) * Arena::page_bytes() == kept.size() * sizeof(MemberPage));
 }
 
@@ -624,7 +625,7 @@ TEST_CASE("memory: the huge pages a shared arena asked for go back, for ids made
             World w(store);
             Apart apart;
             std::vector<Id> ids;
-            for (int i = 0; i < 100000; ++i) {
+            for (int i = 0; i < (alone ? 100000 : 300000); ++i) {
                 ids.push_back(alone ? apart(w) : w.create());
                 w.set(ids.back(), t::Big{});
                 w.set(ids.back(), t::Selected{uint32_t(i)});
@@ -632,16 +633,25 @@ TEST_CASE("memory: the huge pages a shared arena asked for go back, for ids made
             w.step();
             std::byte* col = column_of(w, ids[0], w.type<t::Big>()).data;
             size_t col_bytes = ids.size() * sizeof(t::Big);
-            CHECK(resident_pages(col, col_bytes) > 0);
+            auto resident_mb = [&] {
+                size_t pages = resident_pages(col, col_bytes);
+                for (std::byte* b : store->pages.bases) pages += resident_pages(b, Arena::kHuge);
+                for (std::byte* b : pool_of(w, w.type<t::Selected>()).member.bases)
+                    if (b) pages += resident_pages(b, Arena::kHuge);
+                return double(pages * Arena::page_bytes()) / double(1 << 20);
+            };
+            const double peak = resident_mb();
             for (Id e : ids) w.destroy(e);
-            // Alone, each id holds a page of places and one of memberships: 3.2 GB in all.
-            steps(w, settle_steps(alone ? size_t(4) << 30 : size_t(320) << 20));
-            CHECK(resident_pages(col, col_bytes) == 0);
-            size_t left = 0;
-            for (std::byte* b : store->pages.bases) left += resident_pages(b, Arena::kHuge);
-            for (std::byte* b : pool_of(w, w.type<t::Selected>()).member.bases)
-                if (b) left += resident_pages(b, Arena::kHuge);
-            CHECK(left == 0);
+            steps(w, settle_steps(size_t(160) << 20));
+            const double soon = resident_mb();
+            // What ids quite alone hold is as much for each as a whole run of places, and takes its time to go.
+            steps(w, size_t(peak * (1 << 20)) / Store::kGiveBackBytes);
+            const double end = resident_mb();
+            MESSAGE((alone ? "100000 ids a run apart: " : "300000 ids in order: ") << peak << " MB, " << soon << " MB after the steps for 160 MB, " << end
+                                                                                   << " MB after the steps for all of it");
+            CHECK(peak > 0);
+            if (!alone) CHECK(soon == 0);
+            CHECK(end == 0);
         }
         Arena::destroy(a);
         close(fd);
@@ -660,7 +670,7 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
         World w(store);
         Apart apart;
         std::vector<Id> ids;
-        for (int i = 0; i < 100000; ++i) {
+        for (int i = 0; i < kLargeTableIds; ++i) {
             Id e = apart(w);
             w.set(e, t::Big{});
             w.set(e, t::Selected{uint32_t(i)});
@@ -674,7 +684,7 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
         w.step();
         REQUIRE(!store->spans.dropped.empty());
         CHECK(resident_pages(store->spans.dropped.front().t, store->spans.dropped.front().bytes) > 0);
-        steps(w, settle_steps(size_t(320) << 20));
+        steps(w, settle_steps(size_t(160) << 20));
         CHECK(store->spans.dropped.empty());
         CHECK(resident_pages(col, col_bytes) == 0);
         for (std::byte* b : store->pages.bases) CHECK(resident_pages(b, Arena::kHuge) == 0);
