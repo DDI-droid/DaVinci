@@ -301,7 +301,7 @@ template <uint32_t RunBits, uint32_t MidBits, bool Addresses> struct Chunks {
     Paged<uint32_t> places{pool};
     Blocks blocks;
     Chunks() {
-        if constexpr (Addresses) std::fill(no_mid.at, no_mid.at + kRuns, no_places);
+        if constexpr (Addresses) std::fill(no_mid.at, no_mid.at + kRuns, &no_places[0]);
         places.ensure(0);
     }
     static uint64_t key(Id id) { return (id.v >> (RunBits + MidBits)) + 1; }
