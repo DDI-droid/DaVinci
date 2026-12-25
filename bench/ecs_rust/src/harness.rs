@@ -467,20 +467,35 @@ impl Sampler {
     }
 }
 
-/// A kilobyte count of this process from the kernel; zero where there is no /proc.
-fn status_kb(field: &str) -> f64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix(field)?.split_whitespace().next()?.parse().ok()))
-        .unwrap_or(0.0)
-}
-
+/// Bytes of this process in memory now.
+#[cfg(not(target_os = "macos"))]
 fn rss_bytes() -> f64 {
-    status_kb("VmRSS:") * 1024.0
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let kilobytes = status.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap();
+    kilobytes.trim_end_matches("kB").trim().parse::<f64>().unwrap() * 1024.0
 }
 
-fn peak_rss_mb() -> f64 {
-    status_kb("VmHWM:") / 1024.0
+#[cfg(target_os = "macos")]
+fn rss_bytes() -> f64 {
+    const MACH_TASK_BASIC_INFO: u32 = 20;
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicInfo {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        times: [i32; 4],
+        policy: i32,
+        suspend_count: i32,
+    }
+    extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut BasicInfo, words: *mut u32) -> i32;
+    }
+    let (mut info, mut words) = (BasicInfo::default(), 12);
+    let failed = unsafe { task_info(mach_task_self_, MACH_TASK_BASIC_INFO, &mut info, &mut words) };
+    assert_eq!(failed, 0);
+    info.resident_size as f64
 }
 
 fn us(work: impl FnOnce()) -> f64 {
@@ -687,7 +702,6 @@ fn run_main<S: Contender>(cfg: &Config, s: &mut S, st: &mut Stats) {
         }
         st.add("j_compiletime_iter_10k", us(|| s.compiled_iterate()));
     }
-    st.scalar("o_peak_rss_mb", peak_rss_mb());
     check_main(cfg, s, st);
 }
 
@@ -712,7 +726,6 @@ fn run_scale<S: Contender>(cfg: &Config, s: &mut S, st: &mut Stats) {
             break;
         }
     }
-    st.scalar("o_peak_rss_mb", peak_rss_mb());
     check_positions(cfg, s, st);
 }
 
@@ -733,29 +746,34 @@ fn run_tree<S: Contender>(cfg: &Config, s: &mut S, st: &mut Stats) {
             break;
         }
     }
-    let mut reference = tree.local.clone();
-    for i in 0..n as usize {
-        if tree.parent[i] >= 0 {
-            let parent = reference[tree.parent[i] as usize];
-            compose(&parent, &tree.local[i], &mut reference[i]);
+    check_tree(&tree, s, st);
+}
+
+/// g++ may round `p + l * s` twice where this port rounds it once, so x counts as equal within 1/100,000 of the widest one.
+fn check_tree<S: Contender>(tree: &Tree, s: &mut S, st: &Stats) {
+    let (mut once, mut twice) = (tree.local.clone(), tree.local.clone());
+    let mut widest = 0f32;
+    for (i, &parent) in tree.parent.iter().enumerate() {
+        if parent >= 0 {
+            let (local, p1, p2) = (tree.local[i], once[parent as usize], twice[parent as usize]);
+            once[i].x = local.x.mul_add(p1.sx, p1.x);
+            twice[i].x = p2.x + local.x * p2.sx;
+            once[i].sx = p1.sx * local.sx;
+            twice[i].sx = once[i].sx;
         }
+        widest = widest.max(once[i].x.abs());
     }
-    let mut r = Rng::new(5);
-    let mut bad = 0;
-    for _ in 0..1000 {
-        let id = r.below(n);
-        let x = reference[id as usize].x;
-        if (s.world_x(id) - x).abs() > 1e-2 * (1.0 + x.abs()) {
-            bad += 1;
-        }
-    }
-    st.scalar("f_propagate_mismatches_of_1000", f64::from(bad));
-    st.scalar("o_peak_rss_mb", peak_rss_mb());
     let mut worlds = Fold::default();
-    for i in 0..n {
-        worlds.add(i, &s.world_x(i));
+    let (mut rounded_once, mut rounded_twice) = (0, 0);
+    for i in 0..once.len() {
+        let x = s.world_x(i as u32);
+        rounded_once += u32::from(x == once[i].x);
+        rounded_twice += u32::from(x == twice[i].x);
+        worlds.add(i as u32, &if (x - once[i].x).abs() <= widest * 1e-5 { once[i].x } else { x });
     }
     st.check("tree", &worlds.print());
+    st.scalar("tree_nodes_as_if_rounded_once", f64::from(rounded_once));
+    st.scalar("tree_nodes_as_if_rounded_twice", f64::from(rounded_twice));
 }
 
 /// Counts records and folds them into one number whatever their order; cpp/checked.hpp does the same.

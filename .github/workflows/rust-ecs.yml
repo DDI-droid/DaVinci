@@ -25,22 +25,36 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust
         run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - name: Lock the crates, when they aren't yet
-        run: "[ -f Cargo.lock ] || cargo generate-lockfile"
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: cargo-lock
-          path: bench/ecs_rust/Cargo.lock
       - name: Small boards
-        run: ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh 10000 && cp build/report.md small.md && ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh 100000 && cat small.md build/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          for n in 10000 100000; do
+            ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh $n
+            mkdir -p results && cp build/raw.txt results/$n.txt && cp build/report.md results/$n.md
+          done
+      # Which of the query's loops g++ turned into vector code, and why not the others.
+      - name: What the compiler says about the query
+        if: runner.os == 'Linux'
+        run: |
+          g++ -std=c++20 -O3 -march=native -DNDEBUG -DXXH_INLINE_ALL -I../ecs -I../../core/include -Ibuild/deps/xxhash \
+            -fopt-info-vec-all=results/vectoriser-all.txt -c cpp/split.cpp -o /dev/null
+          grep -E "world.hpp:(5[0-9]{2}|6[0-9]{2})|split.cpp:[0-9]+:[0-9]+: (optimized|missed: +couldn't vectorize loop)" results/vectoriser-all.txt | sort | uniq -c | sort -rn > results/vectoriser.txt
+          rm results/vectoriser-all.txt && head -60 results/vectoriser.txt
       - name: Full boards
         if: env.FULL == 'true'
-        run: ./run.sh 1000000 10000000 && cat build/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: ./run.sh 1000000 10000000 && cp build/raw.txt results/full.txt && cp build/report.md results/full.md
+      # The same C++ from the compiler family rustc uses, and memory in huge pages for everyone or for nobody.
+      - name: Controls
+        if: env.FULL == 'true' && runner.os == 'Linux'
+        run: |
+          ROUNDS=1 CONTENDERS="store store+small store/handles prototype prototype+huge bevy/default bevy/default+huge bevy/batch bevy/batch+huge hecs hecs+huge shipyard/default shipyard/default+huge" ./run.sh 1000000
+          cp build/raw.txt results/pages.txt && cp build/report.md results/pages.md
+          CXX=clang++ ROUNDS=1 CONTENDERS="store store/handles prototype" ./run.sh 1000000
+          cp build/raw.txt results/clang.txt && cp build/report.md results/clang.md
+      - name: Summary
+        if: always()
+        run: cat results/*.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: rust-ecs-${{ matrix.os }}
-          path: |
-            bench/ecs_rust/build/raw.txt
-            bench/ecs_rust/build/report.md
+          path: bench/ecs_rust/results

@@ -9,6 +9,14 @@ name = "rust_bevy"
 path = "src/bevy.rs"
 
 [[bin]]
+name = "rust_hecs"
+path = "src/hecs.rs"
+
+[[bin]]
+name = "rust_shipyard"
+path = "src/shipyard.rs"
+
+[[bin]]
 name = "rust_report"
 path = "src/report.rs"
 

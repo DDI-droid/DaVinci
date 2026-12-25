@@ -6,6 +6,17 @@
 
 #include <optional>
 
+#ifdef __APPLE__
+#include <mach/mach.h>
+// The shared harness reads memory from /proc, which a Mac hasn't got.
+inline double residentBytes() {
+    mach_task_basic_info info{};
+    mach_msg_type_number_t words = MACH_TASK_BASIC_INFO_COUNT;
+    task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &words);
+    return double(info.resident_size);
+}
+#endif
+
 struct Fold {
     uint64_t count = 0, hash = 0;
     static uint64_t mix(uint64_t h) {
@@ -40,6 +51,15 @@ struct Fold {
 template <class Base> struct Checked : Base {
     using Base::Base;
 
+#ifdef __APPLE__
+    double loadedBytes = 0;
+    void build(const Board& b) {
+        double before = residentBytes();
+        Base::build(b);
+        loadedBytes = residentBytes() - before;
+    }
+#endif
+
     // Every contender runs the velocity and bounds passes twice a frame, so all end in the same state.
     void extraPerFrame(Stats& st, bool rec) {
         if constexpr (Base::kOwnQueries) Base::extraPerFrame(st, rec);
@@ -53,11 +73,11 @@ template <class Base> struct Checked : Base {
         const Config& cfg = this->cfg;
         if (cfg.mode == "main") checkMain(cfg);
         if (cfg.mode == "scale") checkPositions(cfg);
-        if (cfg.mode == "tree") {
-            Fold worlds;
-            for (uint32_t i = 0, n = makeTree(cfg.n, cfg.depth).n; i < n; ++i) worlds.add(i, this->worldX(i));
-            print("tree", worlds);
-        }
+        if (cfg.mode == "tree") checkTree(cfg);
+#ifdef __APPLE__
+        if (cfg.mode == "main") scalar("o_bytes_per_element", loadedBytes / cfg.n);
+        if (cfg.mode == "scale") scalar("n_bytes_per_element", loadedBytes / cfg.n);
+#endif
         return Base::info();
     }
 
@@ -67,6 +87,36 @@ private:
         char text[64];
         std::snprintf(text, sizeof text, "%llu:%016llx", (unsigned long long)f.count, (unsigned long long)f.hash);
         print(key, std::string(text));
+    }
+
+    void scalar(const char* key, double value) { std::printf("SCALAR %s %s %.3f\n", this->name().c_str(), key, value); }
+
+    // A compiler may round p + l * s once (fused) or twice, so x counts as equal within 1/100,000 of the widest one.
+    void checkTree(const Config& cfg) {
+        Tree tree = makeTree(cfg.n, cfg.depth);
+        std::vector<Transform> once = tree.local, twice = tree.local;
+        float widest = 0;
+        for (uint32_t i = 0; i < tree.n; ++i) {
+            if (tree.parent[i] >= 0) {
+                const Transform &local = tree.local[i], &p1 = once[size_t(tree.parent[i])], &p2 = twice[size_t(tree.parent[i])];
+                once[i].x = std::fma(local.x, p1.sx, p1.x);
+                volatile float product = local.x * p2.sx;
+                twice[i].x = p2.x + product;
+                once[i].sx = twice[i].sx = p1.sx * local.sx;
+            }
+            widest = std::max(widest, std::fabs(once[i].x));
+        }
+        Fold worlds;
+        uint32_t roundedOnce = 0, roundedTwice = 0;
+        for (uint32_t i = 0; i < tree.n; ++i) {
+            float x = this->worldX(i);
+            roundedOnce += x == once[i].x;
+            roundedTwice += x == twice[i].x;
+            worlds.add(i, std::fabs(x - once[i].x) <= widest * 1e-5f ? once[i].x : x);
+        }
+        print("tree", worlds);
+        scalar("tree_nodes_as_if_rounded_once", roundedOnce);
+        scalar("tree_nodes_as_if_rounded_twice", roundedTwice);
     }
 
     void checkPositions(const Config& cfg) {

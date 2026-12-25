@@ -4,6 +4,7 @@
 #   ./run.sh 10000                  one small board for everything
 #   ./run.sh 1000000 10000000       the first size is the main board and the trees; all sizes are scale boards
 # ROUNDS (3), FRAMES (500) and SCALE_FRAMES (100) change the length; CONTENDERS picks some, e.g. "store bevy/batch".
+# A contender ending in +huge gets huge pages from glibc (2.35 or newer); store+small does without the ones it asks for.
 # Everything it downloads, builds and writes stays in ./build. The result is build/report.md, the raw output build/raw.txt.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -13,7 +14,7 @@ SIZES=("$@")
 ROUNDS=${ROUNDS:-3}
 FRAMES=${FRAMES:-500}
 SCALE_FRAMES=${SCALE_FRAMES:-100}
-CONTENDERS=${CONTENDERS:-"store prototype bevy/default bevy/batch bevy/commands"}
+CONTENDERS=${CONTENDERS:-"store store/handles prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list"}
 CXX=${CXX:-g++}
 
 mkdir -p build/bin build/obj build/deps build/tmp
@@ -52,6 +53,7 @@ build() {
         objects+=("build/obj/$f.o")
     done
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "${objects[@]}" -o build/bin/store
+    $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/split.cpp "${objects[@]}" -o build/bin/split
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/prototype.cpp -o build/bin/prototype
     cargo build --release --locked
 }
@@ -73,7 +75,10 @@ machine() {
 
 program() { # contender -> program and variant
     case $1 in
-        bevy/*) echo "$BUILD/target/release/rust_bevy --variant ${1#*/}" ;;
+        *+huge) echo "env GLIBC_TUNABLES=glibc.malloc.hugetlb=1 $(program "${1%+huge}")" ;;
+        *+small) echo "env DV_NO_HUGEPAGES=1 $(program "${1%+small}")" ;;
+        bevy/* | shipyard/*) echo "$BUILD/target/release/rust_${1%%/*} --variant ${1#*/}" ;;
+        hecs) echo "$BUILD/target/release/rust_hecs --variant default" ;;
         */*) echo "$BUILD/bin/${1%%/*} --variant ${1#*/}" ;;
         *) echo "$BUILD/bin/$1 --variant default" ;;
     esac
@@ -100,6 +105,7 @@ build
         by_turns "$round" main "${SIZES[0]}" "$FRAMES" 1
         for n in "${SIZES[@]}"; do by_turns "$round" scale "$n" "$SCALE_FRAMES" 1; done
         for depth in 1 5 10; do by_turns "$round" tree "${SIZES[0]}" "$SCALE_FRAMES" "$depth"; done
+        "$BUILD/bin/split" --n "${SIZES[0]}" --frames "$SCALE_FRAMES"
     done
 } | tee build/raw.txt
 {

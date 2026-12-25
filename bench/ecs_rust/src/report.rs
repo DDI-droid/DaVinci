@@ -19,6 +19,27 @@ impl Run {
     }
 }
 
+/// One step of `cpp/split.cpp`: the best p50 over the rounds.
+struct Part {
+    what: String,
+    step: String,
+    n: u64,
+    us: f64,
+}
+
+fn parts(log: &str) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for line in log.lines().filter_map(|l| l.strip_prefix("PART ")) {
+        let [what, n, us, step] = line.splitn(4, ' ').collect::<Vec<_>>().try_into().unwrap();
+        let (n, us) = (n.parse().unwrap(), us.parse().unwrap());
+        match parts.iter_mut().find(|p| p.what == what && p.step == step && p.n == n) {
+            Some(part) => part.us = part.us.min(us),
+            None => parts.push(Part { what: what.into(), step: step.into(), n, us }),
+        }
+    }
+    parts
+}
+
 /// `RUN bevy/batch main 1000000 1` opens a run; RESULT, SCALAR and CHECK lines belong to the last one opened.
 fn parse(log: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
@@ -158,23 +179,28 @@ fn main() {
     contenders.dedup();
 
     let columns = ["store", "store/handles", "prototype", "bevy", "hecs", "shipyard", "entt", "flecs", "arrays"];
-    let in_column = |column: &str, contender: &str| contender == column || (column != "store" && contender.starts_with(&format!("{column}/")));
+    // A name with a + is a control, such as store+small; it only shows in the last table.
+    let in_column = |column: &str, contender: &str| {
+        contender == column || (column != "store" && !contender.contains('+') && contender.starts_with(&format!("{column}/")))
+    };
     let columns: Vec<&str> = columns.into_iter().filter(|c| contenders.iter().any(|x| in_column(c, x))).collect();
 
     println!("Best p50 in microseconds, unless the row says otherwise.\n");
-    println!("| Workload | {} | Fastest Rust / our store |", columns.join(" | "));
-    println!("|---|{}---|", "---|".repeat(columns.len()));
+    println!("| Workload | {} | Fastest Rust | / store | / store/handles |", columns.join(" | "));
+    println!("|---|{}---|---|---|", "---|".repeat(columns.len()));
     for row in rows(&runs) {
         let mut line = format!("| {} |", row.label);
-        let mut store = None;
+        let (mut store, mut handles) = (None, None);
         let mut rust: Option<(f64, String)> = None;
         for column in &columns {
             let text = match best(&runs, &row, |c| in_column(column, c)) {
                 Cell::Missing => "-".into(),
                 Cell::Differs => "doesn't count".into(),
                 Cell::Best(v, by) => {
-                    if *column == "store" {
-                        store = Some(v);
+                    match *column {
+                        "store" => store = Some(v),
+                        "store/handles" => handles = Some(v),
+                        _ => {}
                     }
                     if ["bevy", "hecs", "shipyard"].contains(column) && rust.as_ref().is_none_or(|(least, _)| v < *least) {
                         rust = Some((v, by.clone()));
@@ -185,11 +211,12 @@ fn main() {
             };
             line += &format!(" {text} |");
         }
-        let ratio = match (rust, store) {
-            (Some((v, by)), Some(s)) if s > 0.0 => format!("{:.2} {by}", v / s),
+        let ratio = |ours: Option<f64>| match (&rust, ours) {
+            (Some((v, _)), Some(ours)) if ours > 0.0 => format!("{:.2}", v / ours),
             _ => "-".into(),
         };
-        println!("{line} {ratio} |");
+        let fastest = rust.as_ref().map_or("-", |(_, by)| by);
+        println!("{line} {fastest} | {} | {} |", ratio(store), ratio(handles));
     }
 
     println!("\n## Checks against our store\n");
@@ -211,6 +238,25 @@ fn main() {
             println!("{line}");
             seen.push(line);
         }
+    }
+
+    println!("\n## Trees: nodes equal to a multiply and add rounded once (fused), and rounded twice\n");
+    println!("| Contender | Board | Once | Twice |\n|---|---|---|---|");
+    let mut seen = Vec::new();
+    for run in runs.iter().filter(|r| r.mode == "tree") {
+        let count = |key: &str| run.values.get(key).copied().unwrap_or(0.0);
+        let (once, twice) = (count("tree_nodes_as_if_rounded_once"), count("tree_nodes_as_if_rounded_twice"));
+        let line = format!("| {} | {} nodes, {} deep | {once} | {twice} |", run.contender, count("tree_nodes"), run.depth);
+        if !seen.contains(&line) {
+            println!("{line}");
+            seen.push(line);
+        }
+    }
+
+    println!("\n## Where our store's time goes\n\nSteps beginning with + include the ones above them.\n");
+    println!("| What | Entities | Step | us |\n|---|---|---|---|");
+    for part in parts(&log) {
+        println!("| {} | {} | {} | {} |", part.what, part.n, part.step, number(part.us));
     }
 
     println!("\n## Every contender and variant\n");
