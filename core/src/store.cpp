@@ -760,17 +760,14 @@ void Store::set_next_counter(uint16_t d, uint64_t next) {
     if (next > next_counters[d]) next_counters[d] = next;
 }
 
-Id Store::create(Id parent) {
-    Id id = new_id();
-    create_with_id(id, parent);
-    return id;
-}
+Id Store::create(Id parent) { return create_in(1, parent); }
 
 bool Store::create_with_id(Id id, Id parent) { return create_in_with_id(id, 1, parent); }
 
 Id Store::create_in(uint32_t table, Id parent) {
+    DV_CHECK(table > 0 && table < tables.n, "store: bad create");
     Id id = new_id();
-    create_in_with_id(id, table, parent);
+    place(id, table, parent);
     return id;
 }
 
@@ -778,6 +775,11 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     DV_CHECK(id.counter() != 0 && table > 0 && table < tables.n, "store: bad create");
     if (slot_of(id)) return false;
     set_next_counter(id.device(), id.counter() + 1);
+    place(id, table, parent);
+    return true;
+}
+
+void Store::place(Id id, uint32_t table, Id parent) {
     uint32_t s = take_slot(id);
     Loc& l = loc_at(s);
     l.table = table;
@@ -798,7 +800,6 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     uint32_t ps = parent == id ? 0 : slot_of(parent);
     if (ps) attach(s, ps);
     push_log(Op::Create, id, table, ps ? parent : Id{});
-    return true;
 }
 
 void Store::destroy(Handle h) {
