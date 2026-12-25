@@ -513,6 +513,8 @@ struct Store {
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
 
 private:
+    // Puts an entity in a table under an id nothing holds: one just made, or one looked up first.
+    void place(Id id, uint32_t table, Id parent);
     template <class SP> auto page_in(SP& sp, uint32_t pg);
     template <class SP> DV_INLINE void use(SP& sp, uint32_t pg) { ++sp.units.data[pg / sp.kUnitPages].used; }
     template <class SP> void unuse(SP& sp, uint32_t pg, Idle::Kind kind, uint32_t owner);
