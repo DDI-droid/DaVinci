@@ -266,15 +266,6 @@ DV_INLINE void mark_bit(uint64_t* bits, uint64_t* summary, uint32_t i) {
     summary[i >> 12] |= uint64_t(1) << ((i >> 6) & 63);
 }
 
-inline void mark_range(uint64_t* bits, uint64_t* summary, uint32_t from, uint32_t n) {
-    for (uint32_t i = from, end = from + n; i < end;) {
-        uint32_t w = i >> 6, b = i & 63, take = std::min<uint32_t>(64 - b, end - i);
-        bits[w] |= (take == 64 ? ~uint64_t(0) : ((uint64_t(1) << take) - 1)) << b;
-        summary[w >> 6] |= uint64_t(1) << (w & 63);
-        i += take;
-    }
-}
-
 inline void mark_all(uint64_t* bits, uint64_t* summary, uint32_t n) {
     uint32_t full = n / 64, words = (n + 63) / 64;
     for (uint32_t i = 0; i < full; ++i) bits[i] = ~uint64_t(0);
