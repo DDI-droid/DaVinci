@@ -1,6 +1,5 @@
 #pragma once
 #include <algorithm>
-#include <bit>
 #include <optional>
 #include <span>
 #include <string>
@@ -66,12 +65,10 @@ struct TypeDesc {
     std::vector<std::byte> defaults;
 };
 
-// 64 change marks, a bit each. A write sets one through its byte: with a whole word, writes in a row would often meet in the same
-// one, and each would wait for the one before.
-struct __attribute__((may_alias)) MarkWord {
+// 64 change marks, a bit each.
+struct MarkWord {
     uint64_t bits;
 };
-static_assert(std::endian::native == std::endian::little, "bit i of a word stands in its byte i / 8");
 
 // A growing array is a heap block while small, then a reserved range (its size kept here, 0 in the heap).
 struct Column {
@@ -132,7 +129,6 @@ struct Run {
     uint64_t first = kFree;
     uint32_t live = 0;
 };
-
 
 // An element as queries and child lists hand it out: its id.
 struct Handle {
@@ -288,12 +284,12 @@ inline void unmark(MarkWord* marks, uint32_t i) { marks[i >> 6].bits &= ~bit_of(
 
 // Where a value is marked changed: its own bit, and the 1024 values it is among, of which only the bit is read back.
 struct ChangeMark {
-    char8_t* byte;
+    MarkWord* word;
     bool* block;
-    char8_t bit;
-    ChangeMark(MarkWord* marks, uint32_t i, bool* block) : byte(reinterpret_cast<char8_t*>(marks) + (i >> 3)), block(block), bit(char8_t(1u << (i & 7))) {}
+    uint64_t bit;
+    ChangeMark(MarkWord* marks, uint32_t i, bool* block) : word(marks + (i >> 6)), block(block), bit(bit_of(i)) {}
     DV_INLINE void set() const {
-        *byte |= bit;
+        word->bits |= bit;
         *block = true;
     }
 };
@@ -662,7 +658,6 @@ private:
 
 inline bool Kids::current() const { return s && s->links_version == version; }
 inline Handle Kids::It::operator*() const { return k->s->id_at(k->list[i]); }
-
 
 // Clears the marks of a block of n values and calls f with the number of each that was marked. Marks far apart are read out first and
 // the elements' ids asked for, or f would wait for each id alone; ids side by side come by themselves.

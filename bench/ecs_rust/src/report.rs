@@ -167,11 +167,13 @@ fn best_and_noise(runs: &[Run], row: &Row, contender: &str) -> Option<(f64, f64)
 
 fn print_verdicts(runs: &[Run], contenders: &[&str]) {
     println!("\n## Our store against the fastest Rust\n");
-    println!("A tie is a difference no larger than that between the two best rounds of either.\n");
+    // A board on a node lives in a shared arena, so its rows are the ones that count there.
+    let store = if contenders.contains(&"store+shared") { "store+shared" } else { "store" };
+    println!("Ours is {store}. A tie is a difference no larger than that between the two best rounds of either.\n");
     println!("| Workload | Ours | Fastest Rust | Which | Rust / ours | Noise | |\n|---|---|---|---|---|---|---|");
     let (mut wins, mut ties, mut losses) = (0, 0, 0);
     for row in rows(runs).into_iter().filter(|row| counts(&row.label)) {
-        let Some((ours, our_noise)) = best_and_noise(runs, &row, "store") else { continue };
+        let Some((ours, our_noise)) = best_and_noise(runs, &row, store) else { continue };
         let rust = contenders
             .iter()
             .filter(|c| !c.contains('+') && ["bevy", "hecs", "shipyard"].iter().any(|name| c.starts_with(name)))
