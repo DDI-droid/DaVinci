@@ -427,7 +427,9 @@ TEST_CASE("memory: membership pages go back one by one around scattered members 
     }
     steps(*w, settle_steps(size_t(16) << 20));
     for (uint32_t pg = 0; pg < pool.member.units.n; ++pg) CHECK(bool(pool.member.units[pg].given_back) == !kept.count(pg));
-    if (kGoneAtOnce) CHECK(resident_pages(pool.member.bases[0], Arena::kHuge) * Arena::page_bytes() == kept.size() * sizeof(MemberPage));
+    // No id has run 0, so its part of the first page was never written.
+    const size_t unwritten = kRunSlots * sizeof(uint32_t) & ~(Arena::page_bytes() - 1);
+    if (kGoneAtOnce) CHECK(resident_pages(pool.member.bases[0], Arena::kHuge) * Arena::page_bytes() == kept.size() * sizeof(MemberPage) - unwritten);
 }
 
 TEST_CASE("memory: a group that emptied again goes back on its own time, not behind later ones") {
@@ -647,8 +649,7 @@ TEST_CASE("memory: the huge pages a shared arena asked for go back, for ids made
             // What ids quite alone hold is as much for each as a whole run of places, and takes its time to go.
             steps(w, size_t(peak * (1 << 20)) / Store::kGiveBackBytes);
             const double end = resident_mb();
-            MESSAGE((alone ? "100000 ids a run apart: " : "300000 ids in order: ") << peak << " MB, " << soon << " MB after the steps for 160 MB, " << end
-                                                                                   << " MB after the steps for all of it");
+            MESSAGE(ids.size() << " ids: " << peak << " MB, " << soon << " MB after the steps for 160 MB, " << end << " MB after the steps for all of it");
             CHECK(peak > 0);
             if (!alone) CHECK(soon == 0);
             CHECK(end == 0);
