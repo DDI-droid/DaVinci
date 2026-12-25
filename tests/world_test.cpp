@@ -512,6 +512,20 @@ INDEX_CASE("events: deleting a parent raises ParentGone for each child, also whe
     CHECK(!w->has_observer("listen"));
 }
 
+INDEX_CASE("events: what a handler wrote waits for the step's end under the handler's author") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Id mine = w->create(), handled = w->create();
+    for (Id e : {mine, handled}) w->set(e, t::Pos{});
+    w->on<ParentGone>([&](World& world, Id e, const ParentGone&) { world.write<t::Pos>(e)->x = 1; }, Author{0, 9});
+    w->step();
+    w->write<t::Pos>(mine)->x = 1;
+    w->emit(handled, ParentGone{});
+    w->dispatch();
+    std::map<uint64_t, uint16_t> by;
+    for (const Change& c : w->step_changes()) by[c.id.v] = c.author.agent;
+    CHECK(by == std::map<uint64_t, uint16_t>{{mine.v, 0}, {handled.v, 9}});
+}
+
 INDEX_CASE("query: chunks hand whole columns to bulk code and mark what they may write") {
     auto w = make_world(0, size_t(1) << 30, ix);
     for (int i = 0; i < 300; ++i) {

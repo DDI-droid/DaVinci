@@ -7,7 +7,7 @@
 # A contender ending in +huge gets huge pages from glibc (2.35 or newer); store+small does without the ones it asks for;
 # store+clang is our store built by clang++, as rustc's code comes from LLVM too; store+old is it called as RUST-ECS-BENCH called it;
 # store@<commit> is the store of that commit under this benchmark; store+shared is our store in an arena shared between processes, as a
-# board on a node has it, and store+shared+collapse the same with its pages gathered into huge ones after the load.
+# board on a node has it.
 # MODES picks from "main scale tree".
 # Everything it downloads, builds and writes stays in ./build. The result is build/report.md, the raw output build/raw.txt.
 set -euo pipefail
@@ -66,7 +66,6 @@ build() {
     fi
     if [[ " $CONTENDERS " == *" store+shared"* ]]; then
         $CXX -std=c++20 $FLAGS "${includes[@]}" -DSHARED_ARENA cpp/store.cpp "${objects[@]}" -o build/bin/store_shared
-        $CXX -std=c++20 $FLAGS "${includes[@]}" -DSHARED_ARENA -DCOLLAPSE cpp/store.cpp "${objects[@]}" -o build/bin/store_collapsed
     fi
     local contender at
     for contender in $CONTENDERS; do
@@ -113,7 +112,6 @@ program() { # contender, size -> program and variant
         store+clang) echo "$BUILD/bin/store_clang --variant default" ;;
         store+old) echo "$BUILD/bin/store_old --variant default" ;;
         store+shared) echo "$BUILD/bin/store_shared --variant default" ;;
-        store+shared+collapse) echo "$BUILD/bin/store_collapsed --variant default" ;;
         entt/*) echo "$BUILD/bin/entt$([ "$2" -le 1000000 ] || echo 64) --variant $variant" ;;
         *) echo "$BUILD/bin/$name --variant $variant" ;;
     esac

@@ -60,7 +60,7 @@ jobs:
       - name: Compare
         run: |
           commits=$(git log -1 --format=%B | sed -n 's/.*\[compare \(.*\)\].*/\1/p')
-          ROUNDS=7 FRAMES=200 MODES=main CONTENDERS="store ${{ runner.os == 'Linux' && 'store+shared store+shared+collapse' || '' }} $(printf 'store@%s ' $commits) hecs shipyard/default" ./run.sh 1000000
+          ROUNDS=7 FRAMES=200 MODES=main CONTENDERS="store ${{ runner.os == 'Linux' && 'store+shared' || '' }} $(printf 'store@%s ' $commits) hecs shipyard/default" ./run.sh 1000000
       - name: Summary
         if: always()
         run: cat build/report.md >> "$GITHUB_STEP_SUMMARY"
@@ -97,7 +97,7 @@ jobs:
           done
       - name: 1M
         run: |
-          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store+old ${{ runner.os == 'Linux' && 'store+shared store+shared+collapse store+clang' || '' }} prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
+          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store+old ${{ runner.os == 'Linux' && 'store+shared store+clang' || '' }} prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
           cp build/raw.txt results/1m.txt && cp build/report.md results/1m.md
       - name: Full boards
         if: env.FULL == 'true'

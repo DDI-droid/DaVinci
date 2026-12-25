@@ -505,6 +505,7 @@ void* Store::grow_array(void* p, uint64_t& reserved, size_t used, size_t need, s
         if (!reserved) return arena->realloc(p, need, align);
         q = arena->alloc(need, align);
     }
+    if (range) arena->ask_huge_pages(q, align_up(used, Arena::kHuge));
     if (used) std::memcpy(q, p, used);
     if (reserved) arena->release_range(p, reserved);
     else arena->free(p);
@@ -603,6 +604,7 @@ std::byte* Store::new_group(bool huge_pages) {
     if (void* r = arena->reserve_range(Arena::kHuge)) {
         if (!huge_pages) arena->no_huge_pages(r, Arena::kHuge);
         arena->zero(r, Arena::kHuge);
+        if (huge_pages) arena->ask_huge_pages(r, Arena::kHuge);
         return static_cast<std::byte*>(r);
     }
     void* p = arena->alloc(Arena::kHuge, std::min(Arena::page_bytes(), Arena::kMaxAlign));
@@ -731,7 +733,10 @@ uint32_t Store::table_push(uint32_t ti, Id id) {
     if (DV_UNLIKELY(t.rows == t.cap)) table_reserve(ti, t.rows + 1);
     uint32_t row = t.rows++;
     grew(arena, t, t.rows);
-    if (DV_UNLIKELY(row >> kRowBits == t.blocks.n)) add_block(ti);
+    if (DV_UNLIKELY(row >> kRowBits == t.blocks.n)) {
+        add_block(ti);
+        each_span(t, row, row + kBlockRows, [&](std::byte* p, size_t bytes) { arena->ask_huge_pages(p, bytes); });
+    }
     t.ids[row] = id;
     return row;
 }

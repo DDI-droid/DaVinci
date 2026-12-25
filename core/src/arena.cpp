@@ -362,6 +362,20 @@ void Arena::no_huge_pages(void* p, size_t n) {
 #endif
 }
 
+void Arena::ask_huge_pages(void* p, size_t n) {
+#if defined(__linux__) && defined(MADV_COLLAPSE)
+    if (!shared_) return;
+    for (auto *at = static_cast<volatile std::byte*>(p), *end = at + n; at < end; at += kHuge) {
+        // The kernel asks for one page to be there.
+        *at = *at;
+        madvise(const_cast<std::byte*>(at), kHuge, MADV_COLLAPSE);
+    }
+#else
+    (void)p;
+    (void)n;
+#endif
+}
+
 void Arena::zero(void* p, size_t n) {
     uintptr_t a = uintptr_t(p), e = a + n, from = align_up(a, page_size()), to = e & ~(page_size() - 1);
     if (to <= from) {

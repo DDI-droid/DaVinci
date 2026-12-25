@@ -292,7 +292,10 @@ struct ChangeMark {
     bool* block;
     char8_t bit;
     ChangeMark(MarkWord* marks, uint32_t i, bool* block) : byte(reinterpret_cast<char8_t*>(marks) + (i >> 3)), block(block), bit(char8_t(1u << (i & 7))) {}
-    DV_INLINE void set() const {}
+    DV_INLINE void set() const {
+        *byte |= bit;
+        *block = true;
+    }
 };
 
 // A sparse component's values; membership is found by the element's slot, in pages made when first used.
