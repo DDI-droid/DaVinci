@@ -479,7 +479,7 @@ void World::remove_observer(const std::string& name) {
         for (auto& [t, list] : *map)
             for (auto& o : list)
                 if (o->name == name) o->removed = observers_removed_ = true;
-    ++observers_version_;
+    ++turns_;
     if (!dispatching_) drop_removed();
 }
 
@@ -509,7 +509,7 @@ std::span<const LoggedOp> World::step_ops() {
 }
 
 void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step) {
-    std::memcpy(events_.add({t, uint32_t(size), id, step}), data, size);
+    std::memcpy(events_.add(t, uint32_t(size), step, id), data, size);
 }
 
 void World::collect(Author author) {
@@ -573,32 +573,34 @@ void World::run_observers(ObserverMap& map, TypeId t, Id id, const void* data) {
         if (!list[i]->removed) run(*list[i], id, data);
 }
 
-const std::byte* World::run_events(Observer& o, const std::byte* at, const std::byte* end) {
+const std::byte* World::run_events(Observer& o, const std::byte* at, const std::byte* end, size_t stride) {
     become(o.author);
-    at = o.events(*this, at, end);
+    at = o.events(*this, at, end, stride);
     flush();
     return at;
 }
 
 // In the order they were emitted. An observer alone with its type hears events in a row in one call; more take turns at each.
 void World::dispatch_events(const EventList& events) {
-    TypeId last = kNoType;
-    const Observers* list = nullptr;
-    for (const std::byte *at = events.begin(), *end = events.end(); at != end;) {
-        const EventList::Header h = EventList::header(at);
-        if (h.type != last) {
-            auto it = on_event_.find(h.type);
-            list = it == on_event_.end() ? nullptr : &it->second;
-            last = h.type;
+    const uint64_t outer = event_step_;
+    events.each_row([&](const EventList::Row& row, const std::byte* at, const std::byte* end) {
+        auto it = on_event_.find(row.type);
+        if (it == on_event_.end()) return;
+        const Observers& list = it->second;
+        const size_t stride = row.stride();
+        event_step_ = row.step;
+        while (at != end) {
+            const size_t n = list.size();
+            if (n == 1 && !list.front()->removed) {
+                at = run_events(*list.front(), at, end, stride);
+                continue;
+            }
+            for (size_t i = 0; i < n; ++i)
+                if (!list[i]->removed) run_events(*list[i], at, at + stride, stride);
+            at += stride;
         }
-        const std::byte* next = EventList::after(at, h);
-        const size_t n = list ? list->size() : 0;
-        if (n == 1 && !list->front()->removed) next = run_events(*list->front(), at, end);
-        for (size_t i = 0; n > 1 && i < n; ++i)
-            if (!(*list)[i]->removed) run_events(*(*list)[i], at, next);
-        at = next;
-    }
-    event_step_ = kNoEventStep;
+    });
+    event_step_ = outer;
 }
 
 // Cursors persist until step() clears the lists, so observers see each change and op once.

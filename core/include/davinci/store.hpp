@@ -318,6 +318,18 @@ struct Orphan {
     Id child, parent;
 };
 
+// Copies a value; the sizes components usually have become a move or two.
+DV_INLINE void copy_value(std::byte* to, const void* from, size_t n) {
+    switch (n) {
+    case 4: std::memcpy(to, from, 4); return;
+    case 8: std::memcpy(to, from, 8); return;
+    case 16: std::memcpy(to, from, 16); return;
+    case 24: std::memcpy(to, from, 24); return;
+    case 32: std::memcpy(to, from, 32); return;
+    default: std::memcpy(to, from, n);
+    }
+}
+
 // Sets the first n bits.
 inline void set_first(uint64_t* bits, uint32_t n) {
     std::fill_n(bits, n / 64, ~uint64_t(0));
@@ -571,14 +583,37 @@ struct Store {
     // Gives back what has held nothing for kIdleSteps; called once per board step.
     void give_back();
 
-    // The table for these components; a run of elements alike finds it at once.
-    uint32_t table_of(std::span<const ComponentValue> values);
-    uint32_t last_table = 1;
+    // The table for the components type_at(0) to type_at(n - 1); elements alike one after another find it at once.
+    template <class TypeAt> DV_INLINE uint32_t table_of(uint32_t n, TypeAt&& type_at) {
+        bool same = n == last_count;
+        for (uint32_t i = 0; same && i < n; ++i) same = type_at(i) == last_types[i];
+        if (DV_LIKELY(same)) return last_table;
+        std::vector<TypeId> types(n);
+        for (uint32_t i = 0; i < n; ++i) types[i] = type_at(i);
+        return find_table(types);
+    }
+    uint32_t find_table(std::vector<TypeId> types);
+    TypeId last_types[16] = {};
+    uint32_t last_count = UINT32_MAX, last_table = 0;
     // The place of a new element's row, linked and logged, its components still to be written and marked; 0 when the id is taken.
     uint32_t create_row(Id id, uint32_t table, Id parent);
+    // The first value of a component in a new row, zeros when none is given; false when the row's table lacks the type.
+    DV_INLINE bool put_new(uint32_t place, TypeId t, const void* value, size_t size) const {
+        const TypeBlocks& of = by_type.data[t];
+        const uint32_t block = place >> kBlockShift, row = place & kRowMask;
+        std::byte* values = of.values[block];
+        if (DV_UNLIKELY(!values)) return false;
+        if (!size) return true;
+        if (value) copy_value(values + size_t(row) * size, value, size);
+        else std::memset(values + size_t(row) * size, 0, size);
+        mark_in(of, block, row).set();
+        return true;
+    }
+    // Whether the next row makes the table's arrays move.
+    DV_INLINE bool full(uint32_t table) const { return tables[table].rows == tables[table].cap; }
     // The seat for a new id; its slot is 0 when the id is taken.
     Seat take_seat(Id id);
-    void free_seat(Id id);
+    void free_seat(Id id, Seat seat);
     // Arrays past this size grow in a reserved range instead of being copied.
     static constexpr size_t kHeapArray = size_t(256) << 10;
     void* grow_array(void* p, uint64_t& reserved, size_t used, size_t need, size_t align);
@@ -588,12 +623,14 @@ struct Store {
     uint32_t table_push(uint32_t table, Id id);
     void table_remove_row(uint32_t table, uint32_t row);
     void move_row(Id id, Seat seat, uint32_t to);
-    void pool_set_index(Pool& p, uint32_t s, uint32_t i);
+    // The first member of a pool in a page of slots makes the page.
+    MemberPage& member_page(Pool& p, uint32_t s);
     void pool_append(Pool& p, Id id, uint32_t s);
     void pool_remove(Pool& p, uint32_t s, uint32_t i);
     void attach(uint32_t s, Link& link, uint32_t parent, Link& parent_link);
     void detach(Link& link);
     void push_log(Op op, Id id, TypeId t = kNoType, Id other = {});
+    DV_NOINLINE void* add_held(Id id, TypeId t, const void* value);
 
 private:
     void start_run(IdSpan& span, Id id);

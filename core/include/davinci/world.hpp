@@ -175,37 +175,41 @@ uint32_t next_type_number();
 template <class T> inline const uint32_t type_number = next_type_number();
 } // namespace detail
 
-// Events one after another, each a header and its bytes padded to 8. Room is only written by the event that takes it.
+// Events one after another, each its element and its bytes padded to 8. Room is only written by the event that takes it.
 class EventList {
 public:
-    struct Header {
+    // Events of one type and step that follow each other, `stride` bytes apart, from byte `at` on.
+    struct Row {
         TypeId type;
         uint32_t size;
-        Id id;
         uint64_t step;
+        size_t at;
+        size_t stride() const { return sizeof(Id) + align_up(size, 8); }
     };
-    // Room for an event's bytes behind its header.
-    std::byte* add(const Header& h) {
-        size_t n = sizeof(Header) + align_up(h.size, 8);
+    // Room for an event's bytes behind its element.
+    DV_INLINE std::byte* add(TypeId type, uint32_t size, uint64_t step, Id id) {
+        if (DV_UNLIKELY(type != last_.type || size != last_.size || step != last_.step)) start_row(type, size, step);
+        const size_t n = last_.stride();
         if (DV_UNLIKELY(size_ + n > room_)) grow(size_ + n);
         std::byte* at = data_.get() + size_;
         size_ += n;
-        std::memcpy(at, &h, sizeof(h));
-        return at + sizeof(Header);
+        std::memcpy(at, &id, sizeof(id));
+        return at + sizeof(id);
     }
-    // Where the first event starts, and where the last ends.
-    const std::byte* begin() const { return data_.get(); }
-    const std::byte* end() const { return data_.get() + size_; }
-    static DV_INLINE Header header(const std::byte* event) {
-        Header h;
-        std::memcpy(&h, event, sizeof(h));
-        return h;
+    // f(row, where it starts, where it ends).
+    template <class F> void each_row(F&& f) const {
+        for (size_t i = 0; i < rows_.size(); ++i) f(rows_[i], data_.get() + rows_[i].at, data_.get() + (i + 1 < rows_.size() ? rows_[i + 1].at : size_));
     }
-    static DV_INLINE const std::byte* after(const std::byte* event, const Header& h) { return event + sizeof(Header) + align_up(h.size, 8); }
     bool empty() const { return !size_; }
-    void clear() { size_ = 0; }
+    void clear() {
+        size_ = 0;
+        rows_.clear();
+        last_ = kNone;
+    }
 
 private:
+    static constexpr Row kNone{kNoType, 0, 0, 0};
+    DV_NOINLINE void start_row(TypeId type, uint32_t size, uint64_t step) { rows_.push_back(last_ = {type, size, step, size_}); }
     void grow(size_t need) {
         size_t room = std::max(need, room_ * 2);
         auto bigger = std::make_unique_for_overwrite<std::byte[]>(room);
@@ -215,6 +219,8 @@ private:
     }
     std::unique_ptr<std::byte[]> data_;
     size_t size_ = 0, room_ = 0;
+    std::vector<Row> rows_;
+    Row last_ = kNone;
 };
 
 class QueryBase {
@@ -384,7 +390,7 @@ public:
     void on_raw(TypeId t, std::string name, ObserverFn fn, Author author = {}) { hear(t, std::move(name), std::move(fn), author); }
     void remove_observer(const std::string& name);
     bool has_observer(const std::string& name) const;
-    template <class E> void emit(Id id, const E& e) { std::memcpy(events_.add({type<E>(), sizeof(E), id, board_step()}), &e, sizeof(E)); }
+    template <class E> void emit(Id id, const E& e) { std::memcpy(events_.add(type<E>(), sizeof(E), board_step(), id), &e, sizeof(E)); }
     // f(World&, Id) when an element gains or loses T; f(World&, Id, const T&) when T changes.
     template <class T, class F> void on_add(F&& fn, Author author = {}) {
         observe(on_add_, type<T>(), [fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author);
@@ -438,7 +444,10 @@ public:
     }
     bool iterating() const { return iterating_ > 0; }
     Author author() const { return author_; }
-    void set_author(Author a) { author_ = a; }
+    void set_author(Author a) {
+        author_ = a;
+        ++turns_;
+    }
     // Problems that are not fatal, such as a type this world cannot bind; the default prints them.
     std::function<void(const std::string&)> on_error;
     void report(const char* fmt, ...);
@@ -454,9 +463,9 @@ private:
         bool enabled = true;
     };
     // One removed while observers run keeps its function until they are done, as it may be the one running.
-    // Hears events of one type that stand in a row, from `at` on. It returns where it stopped: at `end`, at another type, or
-    // behind an event after which the world has something to do first.
-    using EventsFn = std::function<const std::byte*(World&, const std::byte* at, const std::byte* end)>;
+    // Hears the events from `at` to `end`, `stride` bytes apart. It returns where it stopped: at `end`, or behind an event during
+    // which observers came or went, or the author changed.
+    using EventsFn = std::function<const std::byte*(World&, const std::byte* at, const std::byte* end, size_t stride)>;
     // One of events has `events`, any other `fn`.
     struct Observer {
         ObserverFn fn;
@@ -507,12 +516,12 @@ private:
     }
     // f(World&, Id, const void*) for each event of type t.
     template <class F> void hear(TypeId t, std::string name, F&& f, Author author) {
-        EventsFn events = [f = std::forward<F>(f)](World& w, const std::byte* at, const std::byte* end) { return w.hear_row(at, end, f); };
+        EventsFn events = [f = std::forward<F>(f)](World& w, const std::byte* at, const std::byte* end, size_t stride) { return w.hear_row(at, end, stride, f); };
         on_event_[t].push_back(std::make_unique<Observer>(Observer{{}, std::move(events), author, std::move(name)}));
-        ++observers_version_;
+        ++turns_;
     }
-    template <class F> const std::byte* hear_row(const std::byte* at, const std::byte* end, const F& f);
-    const std::byte* run_events(Observer& o, const std::byte* at, const std::byte* end);
+    template <class F> const std::byte* hear_row(const std::byte* at, const std::byte* end, size_t stride, const F& f);
+    const std::byte* run_events(Observer& o, const std::byte* at, const std::byte* end, size_t stride);
     void dispatch_events(const EventList& events);
     void run_observers(ObserverMap& map, TypeId t, Id id, const void* data);
     void run(Observer& o, Id id, const void* data) {
@@ -524,7 +533,7 @@ private:
     void become(Author author) {
         if (author == author_) return;
         collect(author_);
-        author_ = author;
+        set_author(author);
     }
     void drop_removed();
 
@@ -545,8 +554,8 @@ private:
     ObserverMap on_event_, on_add_, on_remove_, on_set_;
     int dispatching_ = 0;
     bool observers_removed_ = false;
-    // Rises as observers of events come and go.
-    uint32_t observers_version_ = 0;
+    // Rises as observers of events come and go and as the author changes.
+    uint32_t turns_ = 0;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
     bool deferred_ = false;
@@ -592,12 +601,25 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
 }
 
 template <class T, class... Ts> Id World::create(Id parent, const T& first, const Ts&... rest) {
-    const ComponentValue values[] = {{type<T>(), &first}, {type<Ts>(), &rest}...};
+    const TypeId types[] = {type<T>(), type<Ts>()...};
     bool bound = true;
-    for (const ComponentValue& v : values) bound &= !unbound(v.type);
+    for (TypeId t : types) bound &= t < s_->by_type.n;
     if (DV_LIKELY(bound && !deferred_ && !iterating_)) {
-        Id id = s_->new_id();
-        s_->create_with(id, parent, values);
+        const Id id = s_->new_id();
+        const uint32_t table = s_->table_of(1 + sizeof...(Ts), [&](uint32_t i) { return types[i]; });
+        if (DV_UNLIKELY(s_->full(table))) {
+            const ComponentValue values[] = {{type<T>(), &first}, {type<Ts>(), &rest}...};
+            s_->create_with(id, parent, values);
+            return id;
+        }
+        const uint32_t place = s_->create_row(id, table, parent);
+        const TypeId* t = types;
+        auto put = [&]<class V>(const V& value) {
+            if (!s_->put_new(place, *t, &value, detail::kStored<V>)) s_->add(id, *t, &value);
+            ++t;
+        };
+        put(first);
+        (put(rest), ...);
         return id;
     }
     Id id = create(parent);
@@ -606,17 +628,14 @@ template <class T, class... Ts> Id World::create(Id parent, const T& first, cons
     return id;
 }
 
-template <class F> const std::byte* World::hear_row(const std::byte* at, const std::byte* end, const F& f) {
-    const TypeId type = EventList::header(at).type;
-    const uint32_t observers = observers_version_;
-    const Author author = author_;
+template <class F> const std::byte* World::hear_row(const std::byte* at, const std::byte* end, size_t stride, const F& f) {
+    const uint32_t turn = turns_;
     do {
-        const EventList::Header h = EventList::header(at);
-        if (h.type != type) break;
-        event_step_ = h.step;
-        f(*this, h.id, at + sizeof(h));
-        at = EventList::after(at, h);
-    } while (at != end && cmds_.empty() && observers_version_ == observers && author_ == author);
+        Id id;
+        std::memcpy(&id, at, sizeof(id));
+        f(*this, id, at + sizeof(id));
+        at += stride;
+    } while (at != end && turns_ == turn);
     return at;
 }
 

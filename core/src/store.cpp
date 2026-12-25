@@ -14,16 +14,6 @@ namespace dv {
 namespace {
 
 // Values are small and of few sizes, so most copies need no call.
-DV_INLINE void copy_value(std::byte* to, const void* from, uint32_t n) {
-    switch (n) {
-    case 4: std::memcpy(to, from, 4); return;
-    case 8: std::memcpy(to, from, 8); return;
-    case 16: std::memcpy(to, from, 16); return;
-    case 24: std::memcpy(to, from, 24); return;
-    case 32: std::memcpy(to, from, 32); return;
-    default: std::memcpy(to, from, n);
-    }
-}
 
 template <class T> T* zeros(Arena* a, size_t n) {
     auto* p = static_cast<T*>(a->alloc(n * sizeof(T)));
@@ -830,15 +820,16 @@ Store::Seat Store::take_seat(Id id) {
 }
 
 // A run with nothing alive leaves its span, and a span with no runs goes.
-void Store::free_seat(Id id) {
-    IdSpan& span = spans.find(IdSpan::key(id));
-    uint32_t i = IdSpan::run_in(id), r = span.run[i];
-    span.places[i][id.v & kRunMask] = 0;
+void Store::free_seat(Id id, Seat seat) {
+    uint32_t r = seat.slot >> kRunBits;
+    *seat.place = 0;
     ++links_version;
     if (--runs[r].live) return;
     runs[r].first = Run::kFree;
     free_runs.insert(arena, r);
     unuse(pages, r << kRunBits >> kPageBits, Idle::Records, 0);
+    IdSpan& span = spans.find(IdSpan::key(id));
+    uint32_t i = IdSpan::run_in(id);
     span.places[i] = no_places;
     span.run[i] = 0;
     if (--span.used) return;
@@ -871,31 +862,19 @@ Id Store::create_in(uint32_t table, Id parent) {
     return id;
 }
 
-namespace {
-// The first value of a component in a new row; zeros when none is given.
-DV_INLINE void put_new(uint32_t place, const TypeBlocks& of, const void* value) {
-    if (!of.size) return;
-    uint32_t block = place >> kBlockShift, row = place & kRowMask;
-    std::byte* at = of.values[block] + size_t(row) * of.size;
-    if (value) copy_value(at, value, uint32_t(of.size));
-    else std::memset(at, 0, of.size);
-    Store::mark_in(of, block, row).set();
-}
-} // namespace
-
 bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     uint32_t place = create_row(id, table, parent);
     if (!place) return false;
+    set_next_counter(id.device(), id.counter() + 1);
     const Table& tb = tables[table];
-    for (uint32_t i = 0; i < tb.ntypes; ++i) put_new(place, by_type[tb.types[i]], nullptr);
+    for (uint32_t i = 0; i < tb.ntypes; ++i) put_new(place, tb.types[i], nullptr, tb.cols[i].elem);
     return true;
 }
 
 bool Store::create_with(Id id, Id parent, std::span<const ComponentValue> values) {
-    uint32_t table = table_of(values);
-    const Table& tb = tables[table];
+    uint32_t table = table_of(uint32_t(values.size()), [&](uint32_t i) { return values[i].type; });
     // The columns may move as they get room, and with them a value that stands in one, so such values are copied first.
-    if (DV_UNLIKELY(tb.rows == tb.cap)) {
+    if (DV_UNLIKELY(full(table))) {
         auto stands_here = [&](const ComponentValue& v) { return v.data && arena->owns(v.data) && v.type < meta.n; };
         if (std::any_of(values.begin(), values.end(), stands_here)) {
             std::vector<std::vector<std::byte>> held;
@@ -910,26 +889,19 @@ bool Store::create_with(Id id, Id parent, std::span<const ComponentValue> values
     }
     uint32_t place = create_row(id, table, parent);
     if (!place) return false;
-    for (const ComponentValue& v : values) {
-        if (DV_UNLIKELY(v.type >= by_type.n)) continue;
-        if (const TypeBlocks& of = by_type.data[v.type]; DV_LIKELY(of.values[place >> kBlockShift] != nullptr)) put_new(place, of, v.data);
-        else add(id, v.type, v.data);
-    }
+    set_next_counter(id.device(), id.counter() + 1);
+    for (const ComponentValue& v : values)
+        if (v.type < by_type.n && !put_new(place, v.type, v.data, meta[v.type].size)) add(id, v.type, v.data);
     return true;
 }
 
-uint32_t Store::table_of(std::span<const ComponentValue> values) {
-    const int16_t* column = col_index + size_t(last_table) * stride;
-    uint32_t n = 0;
-    bool same = true;
-    for (const ComponentValue& v : values) {
-        if (v.type < stride && column[v.type] >= 0) ++n;
-        else same &= v.type >= meta.n || meta[v.type].pool >= 0;
+uint32_t Store::find_table(std::vector<TypeId> types) {
+    last_count = UINT32_MAX;
+    if (types.size() <= std::size(last_types)) {
+        std::copy(types.begin(), types.end(), last_types);
+        last_count = uint32_t(types.size());
     }
-    if (DV_LIKELY(same && tables[last_table].ntypes == n)) return last_table;
-    std::vector<TypeId> types;
-    for (const ComponentValue& v : values)
-        if (v.type < meta.n && meta[v.type].pool < 0) types.push_back(v.type);
+    std::erase_if(types, [&](TypeId t) { return t >= meta.n || meta[t].pool >= 0; });
     std::sort(types.begin(), types.end());
     types.erase(std::unique(types.begin(), types.end()), types.end());
     return last_table = table_for(types.data(), uint32_t(types.size()));
@@ -942,7 +914,6 @@ uint32_t Store::create_row(Id id, uint32_t table, Id parent) {
     bool has_parent = *above.place != 0;
     Seat seat = take_seat(id);
     if (!seat.slot) return 0;
-    set_next_counter(id.device(), id.counter() + 1);
     uint32_t row = table_push(table, id);
     const Table& tb = tables[table];
     uint32_t place = *seat.place = row_place(tb, row);
@@ -984,7 +955,13 @@ void Store::destroy(Id id) {
         }
     table_remove_row(l.table, l.row);
     push_log(Op::Destroy, id, l.table, parent);
-    free_seat(id);
+    free_seat(id, seat);
+}
+
+// A value that stands in the arena could move as its new place is made.
+void* Store::add_held(Id id, TypeId t, const void* value) {
+    TempValue tmp;
+    return add(id, t, tmp.hold(value, meta[t].size));
 }
 
 void* Store::add(Id id, TypeId t, const void* value) {
@@ -993,10 +970,7 @@ void* Store::add(Id id, TypeId t, const void* value) {
     DV_CHECK(place, "store: add to a dead element");
     DV_CHECK(t < meta.n, "store: unknown type %u", t);
     const TypeMeta m = meta[t];
-    if (DV_UNLIKELY(value && m.size && arena->owns(value))) {
-        TempValue tmp;
-        return add(id, t, tmp.hold(value, m.size));
-    }
+    if (DV_UNLIKELY(value && m.size && arena->owns(value))) return add_held(id, t, value);
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
         int32_t at = place & kSparseMask ? pool_index_at(p, seat.slot) : -1;
@@ -1072,17 +1046,9 @@ void Store::mark(Id id, TypeId t) {
 }
 
 // Index + 1 of the element's value in the pool, 0 when absent; a membership page is made on first use.
-void Store::pool_set_index(Pool& p, uint32_t s, uint32_t i) {
-    uint32_t pg = s >> kPageBits;
-    MemberPage* m = p.member.get(pg);
-    if (!m) {
-        if (!i) return;
-        m = page_in(p.member, pg);
-    }
-    uint32_t& at = m->at[s & (kPageSlots - 1)];
-    if (!at && i) use(p.member, pg);
-    else if (at && !i) unuse(p.member, pg, Idle::Members, uint32_t(meta[p.type].pool));
-    at = i;
+MemberPage& Store::member_page(Pool& p, uint32_t s) {
+    MemberPage* m = p.member.get(s >> kPageBits);
+    return DV_LIKELY(m != nullptr) ? *m : *page_in(p.member, s >> kPageBits);
 }
 
 void Store::pool_append(Pool& p, Id id, uint32_t s) {
@@ -1099,7 +1065,9 @@ void Store::pool_append(Pool& p, Id id, uint32_t s) {
     uint32_t i = p.count++;
     grew(arena, p, p.count);
     p.owner[i] = id;
-    pool_set_index(p, s, i + 1);
+    // Written without a look at what stood there: that would wait for memory.
+    member_page(p, s).at[s & (kPageSlots - 1)] = i + 1;
+    use(p.member, s >> kPageBits);
 }
 
 void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
@@ -1109,11 +1077,13 @@ void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
         p.owner[i] = p.owner[last];
         if (get_bit(p.dirty, last)) p.mark(i).set();
         else p.dirty[i >> 6] &= ~(uint64_t(1) << (i & 63));
-        pool_set_index(p, seat_of(p.owner[i]).slot, i + 1);
+        uint32_t moved = seat_of(p.owner[i]).slot;
+        member_page(p, moved).at[moved & (kPageSlots - 1)] = i + 1;
     }
     p.dirty[last >> 6] &= ~(uint64_t(1) << (last & 63));
     p.count = last;
-    pool_set_index(p, s, 0);
+    member_page(p, s).at[s & (kPageSlots - 1)] = 0;
+    unuse(p.member, s >> kPageBits, Idle::Members, uint32_t(meta[p.type].pool));
     shrank(p, Idle::PoolTail, uint32_t(meta[p.type].pool), last);
 }
 
