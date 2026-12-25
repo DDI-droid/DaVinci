@@ -68,7 +68,7 @@ struct Bench {
         times[turn++].second.push_back(t.us() * 1000 / double(ids.size()));
     }
     template <class P> DV_NOINLINE float through(P place) const {
-        std::byte* const* values = v.s->by_type.data[v.cT].values;
+        std::byte* const* values = v.s->type_blocks(v.cT).values;
         float sum = 0;
         for (uint32_t i : ids) {
             uint32_t p = place(V1Store::id(i));

@@ -398,7 +398,7 @@ struct Store {
     Arena* arena = nullptr;
     uint16_t device = 0;
     uint64_t step = 0;
-    uint32_t any_dirty = 0;
+    bool any_dirty = false;
     // Device numbers the node has handed out; never goes down.
     uint32_t next_device = 1;
 
@@ -416,7 +416,8 @@ struct Store {
     uint32_t* no_places = nullptr;
     Vec<RowBlock> blocks;
     Vec<uint32_t> free_blocks;
-    // The arrays of every type a table has are this long; the other types share one of nothing.
+    // By type + 1, so kNoType comes first, which nothing has. The arrays of every type a table has are as long as block_cap; the
+    // other types share one of nothing.
     Vec<TypeBlocks> by_type;
     uint32_t block_cap = 0;
     std::byte** no_values = nullptr;
@@ -516,16 +517,17 @@ struct Store {
         return p ? id_at(p) : Id{};
     }
 
-    // The value of a component in a table, of a type registered with this size; null when it isn't in one or the element is gone.
+    // For a registered type or kNoType.
+    DV_INLINE TypeBlocks& type_blocks(TypeId t) const { return by_type.data[t + 1]; }
+    // The value of a component in a table, of a type with this size or kNoType; null when it isn't in one or the element is gone.
     DV_INLINE std::byte* get_placed(uint32_t place, TypeId t, size_t size) const {
-        std::byte* values = by_type.data[t].values[place >> kBlockShift];
+        std::byte* values = type_blocks(t).values[place >> kBlockShift];
         return DV_LIKELY(values != nullptr) ? values + size_t(place & kRowMask) * size : nullptr;
     }
-    DV_INLINE void* get(Id id, TypeId t) const { return t < by_type.n ? get_sized(id, t, by_type.data[t].size) : nullptr; }
-    // As get() for a registered type, by a caller that knows its size.
-    DV_INLINE void* get_sized(Id id, TypeId t, size_t size) const {
+    DV_INLINE void* get(Id id, TypeId t) const {
+        if (t >= meta.n) return nullptr;
         uint32_t place = place_of(id);
-        if (std::byte* v = get_placed(place, t, size); DV_LIKELY(v != nullptr)) return v;
+        if (std::byte* v = get_placed(place, t, type_blocks(t).size); DV_LIKELY(v != nullptr)) return v;
         return place & kSparseMask ? get_sparse(id, t) : nullptr;
     }
     [[gnu::pure]] void* get_sparse(Id id, TypeId t) const;
@@ -609,7 +611,7 @@ struct Store {
     uint32_t create_row(Id id, uint32_t table, Id parent);
     // The first value of a component in a new row, zeros when none is given; false when the row's table lacks the type.
     DV_INLINE bool put_new(uint32_t place, TypeId t, const void* value, size_t size) const {
-        const TypeBlocks& of = by_type.data[t];
+        const TypeBlocks& of = type_blocks(t);
         const uint32_t block = place >> kBlockShift, row = place & kRowMask;
         std::byte* values = of.values[block];
         if (DV_UNLIKELY(!values)) return false;
@@ -691,7 +693,7 @@ template <class F> DV_INLINE void take_blocks(bool* set, uint32_t n, F&& f) {
 }
 
 template <class F> void Store::drain_block(TypeId t, uint32_t block, F&& f) {
-    const TypeBlocks of = by_type.data[t];
+    const TypeBlocks of = type_blocks(t);
     // A freed block may have gone to a table without the type, or its last rows may be gone.
     if (!of.values[block]) return;
     const Table& tb = tables[blocks.data[block].table];
@@ -705,9 +707,9 @@ template <class F> void Store::drain_block(TypeId t, uint32_t block, F&& f) {
 // Marks past the last row or member are always clear.
 template <class F> void Store::drain_changes(F&& f) {
     if (!any_dirty) return;
-    any_dirty = 0;
-    for (TypeId t = 0; t < by_type.n; ++t)
-        if (bool* changed = by_type.data[t].changed) take_blocks(changed, uint32_t(blocks.n), [&](uint32_t block) { drain_block(t, block, f); });
+    any_dirty = false;
+    for (TypeId t = 0; t < meta.n; ++t)
+        if (bool* changed = type_blocks(t).changed) take_blocks(changed, uint32_t(blocks.n), [&](uint32_t block) { drain_block(t, block, f); });
     for (size_t pi = 0; pi < pools.n; ++pi) {
         Pool& p = pools[pi];
         take_blocks(p.changed, (p.count + kRowMask) >> kRowBits, [&](uint32_t block) {

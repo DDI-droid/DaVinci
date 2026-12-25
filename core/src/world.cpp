@@ -83,19 +83,17 @@ void World::report(const char* fmt, ...) {
 
 // A lookup by C++ type finds the board's entry for that name and layout, whatever storage it was registered with.
 TypeId World::meet(uint32_t key, TypeDesc (*describe_fn)()) const {
-    if (type_ids_[key] != kNoType) return type_ids_[key];
+    if (key < met_.size() && met_[key].type != kNoType) return met_[key].type;
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
     if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) return kNoType;
-    remember(key, describe_fn, t);
-    return t;
+    return remember(key, describe_fn, t);
 }
 
 TypeId World::resolve(uint32_t key, TypeDesc (*describe_fn)()) {
     if (TypeId t = meet(key, describe_fn); t != kNoType) return t;
     TypeDesc d = describe_fn();
-    remember(key, describe_fn, deferred_ ? queue_type(d, key) : component(d));
-    return type_ids_[key];
+    return remember(key, describe_fn, deferred_ ? queue_type(d, key) : component(d));
 }
 
 const void* World::get_first(Id id, uint32_t key, TypeDesc (*describe_fn)()) const { return s_->get(id, meet(key, describe_fn)); }
@@ -134,10 +132,12 @@ bool World::sized(TypeId t, uint32_t& size) const {
     return d != nullptr;
 }
 
-void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) const {
-    if (key >= describers_.size()) describers_.resize(key + 1, nullptr);
-    type_ids_[key] = t == kNoType ? placeholder(key) : t;
-    describers_[key] = describe_fn;
+TypeId World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) const {
+    if (key >= met_.size()) met_.resize(key + 1);
+    if (t == kNoType) t = placeholder(key);
+    type_ids_[key] = unbound(t) ? kNoType : t;
+    met_[key] = {describe_fn, t};
+    return t;
 }
 
 // A new layout for a name already in use becomes the next version, and this device's values are converted to it.
@@ -178,11 +178,11 @@ TypeId World::component(const TypeDesc& d) {
 }
 
 void World::rebind_types() {
-    for (uint32_t key = 0; key < describers_.size(); ++key) {
-        TypeId was = type_ids_[key];
+    for (uint32_t key = 0; key < met_.size(); ++key) {
+        TypeId was = met_[key].type;
         if (!unbound(was)) continue;
-        type_ids_[key] = kNoType;
-        TypeId now = resolve(key, describers_[key]);
+        met_[key].type = kNoType;
+        TypeId now = resolve(key, met_[key].describe);
         if (now != was) move_observers(was, now);
     }
 }
@@ -231,8 +231,8 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
         s_->types[from].next_version = kNoType;
         s_->types[to].flags |= kTypeDead;
-        for (uint32_t key = 0; key < describers_.size(); ++key)
-            if (type_ids_[key] == to) type_ids_[key] = placeholder(key);
+        for (uint32_t key = 0; key < met_.size(); ++key)
+            if (met_[key].type == to) remember(key, met_[key].describe, kNoType);
         return false;
     }
     for (size_t i = 0; i < ids.size(); ++i) {
@@ -359,7 +359,7 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
 
 void World::touch(Handle h, TypeId t) {
     s_->mark(h, t);
-    s_->any_dirty = 1;
+    s_->any_dirty = true;
 }
 
 Id World::copy(Id id) { return copy(id, parent(id)); }

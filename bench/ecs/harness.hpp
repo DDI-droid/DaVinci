@@ -171,9 +171,11 @@ struct Grid {
     void move(uint32_t id, float x, float y) {
         int c = cellIndex(x, y);
         if (uint32_t(c) == cellOf[id]) return;
+        // Its place is read once: C++ would read it again after a write, which may have changed it.
+        const uint32_t at = posInCell[id];
         auto& old = cells[cellOf[id]];
         uint32_t last = old.back();
-        old[posInCell[id]] = last; posInCell[last] = posInCell[id]; old.pop_back();
+        old[at] = last; posInCell[last] = at; old.pop_back();
         insert(id, c);
     }
     void query(float x0, float y0, float x1, float y1, std::vector<uint32_t>& out) const {

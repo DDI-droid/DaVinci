@@ -270,6 +270,7 @@ Store* Store::create(Arena* a, uint16_t device) {
     std::fill_n(s->spans.none->places, IdSpan::kRuns, s->no_places);
     s->spans.start(a);
     s->grow_blocks();
+    s->by_type.push(a, TypeBlocks{s->no_values, nullptr, nullptr, 0});
     s->kid_lists.push(a, Vec<uint32_t>{});
     s->runs.push(a, Run{});
     s->blocks.push(a, RowBlock{0, 0, &s->no_link});
@@ -404,7 +405,7 @@ uint32_t Store::table_for(const TypeId* sorted, uint32_t n) {
         for (uint32_t i = 0; i < n; ++i) {
             t.cols[i] = Column{};
             t.cols[i].elem = meta[sorted[i]].size;
-            own_blocks(by_type[sorted[i]]);
+            own_blocks(type_blocks(sorted[i]));
         }
     }
     tables.push(arena, t);
@@ -471,7 +472,7 @@ void Store::set_block(const Table& t, uint32_t k) {
     blocks[b].links = t.links + size_t(k) * kBlockRows;
     for (uint32_t i = 0; i < t.ntypes; ++i) {
         const Column& c = t.cols[i];
-        TypeBlocks& of = by_type[t.types[i]];
+        TypeBlocks& of = type_blocks(t.types[i]);
         of.values[b] = c.elem ? c.data + size_t(k) * kBlockRows * c.elem : tag_dummy;
         of.dirty[b] = c.dirty + size_t(k) * (kBlockRows / 64);
     }
@@ -745,7 +746,7 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
         unmark(c.dirty, last);
         if (row == last) continue;
         if (c.elem) copy_value(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
-        if (changed) mark_in(by_type[t.types[i]], block, row & kRowMask).set();
+        if (changed) mark_in(type_blocks(t.types[i]), block, row & kRowMask).set();
         else unmark(c.dirty, row);
     }
     if (row != last) {
@@ -758,7 +759,7 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
     // One empty block stays, so a row that comes and goes at a block's edge costs nothing.
     if (last + kBlockRows <= (t.blocks.n - 1) * kBlockRows) {
         uint32_t b = t.blocks.back();
-        for (uint32_t i = 0; i < t.ntypes; ++i) by_type[t.types[i]].values[b] = nullptr;
+        for (uint32_t i = 0; i < t.ntypes; ++i) type_blocks(t.types[i]).values[b] = nullptr;
         free_blocks.push(arena, b);
         t.blocks.pop();
     }
@@ -779,7 +780,7 @@ void Store::move_row(Id id, Seat seat, uint32_t to) {
         Column& dc = dst.cols[i];
         Column& sc = src.cols[si];
         if (dc.elem) copy_value(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
-        if (marked(sc.dirty, srow)) mark_in(by_type[t], dst.blocks[drow >> kRowBits], drow & kRowMask).set();
+        if (marked(sc.dirty, srow)) mark_in(type_blocks(t), dst.blocks[drow >> kRowBits], drow & kRowMask).set();
     }
     table_remove_row(from, srow);
     *seat.place = (*seat.place & kSparseMask) | row_place(dst, drow);
@@ -891,7 +892,7 @@ bool Store::create_with(Id id, Id parent, std::span<const ComponentValue> values
     if (!place) return false;
     set_next_counter(id.device(), id.counter() + 1);
     for (const ComponentValue& v : values)
-        if (v.type < by_type.n && !put_new(place, v.type, v.data, meta[v.type].size)) add(id, v.type, v.data);
+        if (v.type < meta.n && !put_new(place, v.type, v.data, meta[v.type].size)) add(id, v.type, v.data);
     return true;
 }
 
@@ -917,7 +918,7 @@ uint32_t Store::create_row(Id id, uint32_t table, Id parent) {
     uint32_t row = table_push(table, id);
     const Table& tb = tables[table];
     uint32_t place = *seat.place = row_place(tb, row);
-    if (tb.ntypes) any_dirty = 1;
+    if (tb.ntypes) any_dirty = true;
     tb.links[row] = Link{};
     if (has_parent) attach(seat.slot, tb.links[row], above.slot, link_of(*above.place));
     push_log(Op::Create, id, table, has_parent ? parent : Id{});
@@ -986,10 +987,10 @@ void* Store::add(Id id, TypeId t, const void* value) {
         if (value) copy_value(d, value, p.elem);
         else if (!had) std::memset(d, 0, p.elem);
         p.mark(uint32_t(at)).set();
-        any_dirty = 1;
+        any_dirty = true;
         return d;
     }
-    const TypeBlocks& of = by_type[t];
+    const TypeBlocks& of = type_blocks(t);
     bool had = of.values[place >> kBlockShift] != nullptr;
     if (!had) {
         move_row(id, seat, table_with(blocks[place >> kBlockShift].table, t));
@@ -1002,7 +1003,7 @@ void* Store::add(Id id, TypeId t, const void* value) {
     if (value) copy_value(d, value, m.size);
     else if (!had) std::memset(d, 0, m.size);
     mark_in(of, block, row).set();
-    any_dirty = 1;
+    any_dirty = true;
     return d;
 }
 
@@ -1022,7 +1023,7 @@ void Store::remove(Id id, TypeId t) {
         return;
     }
     uint32_t block = *seat.place >> kBlockShift;
-    if (!by_type[t].values[block]) return;
+    if (!type_blocks(t).values[block]) return;
     move_row(id, seat, table_without(blocks[block].table, t));
     push_log(Op::Remove, id, t);
 }
@@ -1036,13 +1037,13 @@ void Store::mark(Id id, TypeId t) {
         int32_t at = pool_index(p, id);
         if (at < 0) return;
         p.mark(uint32_t(at)).set();
-        any_dirty = 1;
+        any_dirty = true;
         return;
     }
     uint32_t place = place_of(id), block = place >> kBlockShift;
-    if (!by_type[t].values[block]) return;
-    mark_in(by_type[t], block, place & kRowMask).set();
-    any_dirty = 1;
+    if (!type_blocks(t).values[block]) return;
+    mark_in(type_blocks(t), block, place & kRowMask).set();
+    any_dirty = true;
 }
 
 // Index + 1 of the element's value in the pool, 0 when absent; a membership page is made on first use.
