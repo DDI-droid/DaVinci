@@ -156,10 +156,12 @@ struct Grid {
     static constexpr float kCell = kWorld / kDim;
     std::vector<std::vector<uint32_t>> cells;
     std::vector<uint32_t> cellOf, posInCell;
-    static int cellIndex(float x, float y) {
-        int cx = std::clamp(int(x / kCell), 0, kDim - 1), cy = std::clamp(int(y / kCell), 0, kDim - 1);
-        return cy * kDim + cx;
+    // By value: std::clamp works on addresses, and g++ puts the numbers in memory for it.
+    static int line(float v) {
+        int c = int(v / kCell);
+        return c < 0 ? 0 : c >= kDim ? kDim - 1 : c;
     }
+    static int cellIndex(float x, float y) { return line(y) * kDim + line(x); }
     void init(const std::vector<Transform>& tr) {
         cells.assign(kDim * kDim, {});
         cellOf.resize(tr.size()); posInCell.resize(tr.size());
@@ -176,8 +178,7 @@ struct Grid {
     }
     void query(float x0, float y0, float x1, float y1, std::vector<uint32_t>& out) const {
         out.clear();
-        int cx0 = std::clamp(int(x0 / kCell), 0, kDim - 1), cx1 = std::clamp(int(x1 / kCell), 0, kDim - 1);
-        int cy0 = std::clamp(int(y0 / kCell), 0, kDim - 1), cy1 = std::clamp(int(y1 / kCell), 0, kDim - 1);
+        int cx0 = line(x0), cx1 = line(x1), cy0 = line(y0), cy1 = line(y1);
         for (int cy = cy0; cy <= cy1; ++cy)
             for (int cx = cx0; cx <= cx1; ++cx) {
                 const auto& c = cells[cy * kDim + cx];
@@ -202,8 +203,13 @@ struct Bytes {
         std::memcpy(data.get() + size, &v, sizeof(T));
         size += sizeof(T);
     }
-    void putDelta(uint32_t id, const Transform& t) { put(id); put(t); }
-    void putSnap(uint32_t id, const Transform& t, const Bounds& b, const StrokeRef& s) { put(id); put(t); put(b); put(s); }
+    // A record goes in one piece. Field by field, C++ reads the buffer's address and size again after each, since a byte written may
+    // have changed them; Rust knows it hasn't.
+    struct Delta { uint32_t id; Transform t; };
+    struct Snap { uint32_t id; Transform t; Bounds b; StrokeRef s; };
+    static_assert(sizeof(Delta) == 28 && sizeof(Snap) == 52);
+    void putDelta(uint32_t id, const Transform& t) { put(Delta{id, t}); }
+    void putSnap(uint32_t id, const Transform& t, const Bounds& b, const StrokeRef& s) { put(Snap{id, t, b, s}); }
 };
 
 // Persistent fork-join pool for contenders without their own threading.
