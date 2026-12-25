@@ -1,10 +1,16 @@
 // DaVinci's store with bench/ecs/store_adapter.hpp as it is, plus the checks.
+#ifdef OLD_CALLS
+#include "old_calls.hpp"
+using Calls = OldCalls;
+#else
 #include "store_adapter.hpp"
+using Calls = V1Store;
+#endif
 
 #include "checked.hpp"
 
-struct ById : V1Store {
-    using V1Store::V1Store;
+struct ById : Calls {
+    using Calls::Calls;
     static constexpr bool kOwnQueries = true;
 
     Transform transform(uint32_t i) { return *at<Transform>(id(i), cT); }

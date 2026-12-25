@@ -80,6 +80,17 @@ template <class T> constexpr size_t kStored = [] {
     else return std::is_empty_v<T> ? size_t(0) : sizeof(T);
 }();
 
+// Writes, then marks what was written, also when a write throws.
+template <class Writes, class Mark> DV_INLINE void write_and_mark(Writes&& writes, Mark&& mark) {
+    try {
+        writes();
+    } catch (...) {
+        mark();
+        throw;
+    }
+    mark();
+}
+
 // One component's column in a table, its addresses read once so that a loop over the rows can be inlined and vectorised.
 template <class T> struct TableColumn {
     // Every row of a tag is the same place.
@@ -100,7 +111,7 @@ template <class T> struct TableColumn {
         uint32_t block = blocks[row >> kRowBits];
         return {dirty + (row >> 6), bit_of(row), changed + (block >> 6), bit_of(block)};
     }
-    void mark_all(uint32_t rows) const {
+    void mark_first(uint32_t rows) const {
         if constexpr (!std::is_const_v<T> && !kTag) {
             set_first(dirty, rows);
             for (uint32_t k = 0; k * kBlockRows < rows; ++k) changed[blocks[k] >> 6] |= bit_of(blocks[k]);
@@ -158,14 +169,10 @@ struct StructChange {
 };
 
 namespace detail {
-uint32_t next_type_key();
-// A C++ type's number in this process, given when it is first asked for; 0 until then.
-template <class T> inline constinit std::atomic<uint32_t> type_number{0};
-uint32_t number_type(std::atomic<uint32_t>& number);
-template <class T> DV_INLINE uint32_t type_key() {
-    uint32_t n = type_number<T>.load(std::memory_order_relaxed);
-    return DV_LIKELY(n != 0) ? n : number_type(type_number<T>);
-}
+constexpr uint32_t kMaxTypeNumbers = 1u << 16;
+uint32_t next_type_number();
+// A C++ type's number in this process, given before main runs or, in code compiled later, before that code runs.
+template <class T> inline const uint32_t type_number = next_type_number();
 } // namespace detail
 
 // Events one after another, each a header and its bytes padded to 8. Room is only written by the event that takes it.
@@ -307,7 +314,7 @@ public:
     void follow_registry(bool on) { follows_registry_ = on; }
     bool follows_registry() const { return follows_registry_; }
     // Forgets cached type numbers, after the registry is replaced.
-    void reset_types() { type_cache_.clear(); }
+
     // Types this world could not bind are looked up again after the registry grows; their observers move with them.
     void rebind_types();
     // Converts the values of an older layout to a newer one by field name; false if any cannot convert.
@@ -330,10 +337,8 @@ public:
     template <class T> bool add(Handle h) { return set_raw(h, type<T>(), nullptr); }
     template <class T> bool remove(Handle h) { return remove_raw(h, type<T>()); }
     template <class T> bool has(Handle h) { return s_->has(h, type<T>()); }
-    template <class T> DV_INLINE const T* get(Handle h) {
-        TypeId t = type<T>();
-        return static_cast<const T*>(t < s_->by_type.n ? s_->get_sized(h, t, detail::kStored<T>) : nullptr);
-    }
+    // Null when the element has no T. It registers nothing: no element has a type the board doesn't know.
+    template <class T> DV_INLINE const T* get(Handle h);
     template <class T> std::optional<T> read(Handle h) {
         const T* p = get<T>(h);
         return p ? std::optional<T>(*p) : std::nullopt;
@@ -472,10 +477,16 @@ private:
         bool has_value;
     };
 
-    template <class T> Mut<T> write_sparse(Handle h, TypeId t);
+    // As get() while this world hasn't met the type; pure, since all it notes is the type's number on the board.
+    [[gnu::pure, gnu::cold, gnu::noinline]] const void* get_first(Id id, uint32_t key, TypeDesc (*describe_fn)()) const;
+    // As write() for a sparse component, or for a type this world hasn't met.
+    template <class T> [[gnu::pure, gnu::noinline]] Mut<T> write_first(Handle h) const;
+    template <class T> DV_INLINE Mut<T> written(std::byte* v, TypeId t, uint32_t place) const;
     [[noreturn]] void no_component(TypeId t) const;
+    // The board's type for a C++ type, or kNoType when the board has none of that name and layout.
+    TypeId meet(uint32_t key, TypeDesc (*describe_fn)()) const;
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
-    void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
+    void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) const;
     TypeId placeholder(uint32_t key) const { return kUnboundBase + key; }
     bool dead(TypeId t) const { return t < s_->types.n && (s_->types[t].flags & kTypeDead); }
     // The board's type for this layout, else a placeholder whose registration is queued.
@@ -521,8 +532,9 @@ private:
     Arena* owned_arena_ = nullptr;
     std::unique_ptr<Payloads> payloads_;
     TypeId t_parent_gone_ = kNoType;
-    std::vector<TypeId> type_cache_;
-    std::vector<TypeDesc (*)()> describers_;
+    // The board's type for each C++ type by its number, kNoType until this world meets it; and how to describe those it met.
+    mutable std::vector<TypeId> type_ids_ = std::vector<TypeId>(detail::kMaxTypeNumbers, kNoType);
+    mutable std::vector<TypeDesc (*)()> describers_;
     uint64_t board_step_ = 0;
     std::atomic<uint64_t> durable_{~uint64_t(0)};
     bool durable_needed_ = false;
@@ -567,17 +579,16 @@ template <class T> TypeDesc describe_registered() {
 }
 
 template <class T> DV_INLINE TypeId World::type() {
-    uint32_t key = detail::type_key<T>();
-    if (DV_LIKELY(key < type_cache_.size() && type_cache_[key] != kNoType)) return type_cache_[key];
-    return resolve(key, &describe_registered<T>);
+    TypeId t = type_ids_[detail::type_number<T>];
+    return DV_LIKELY(t != kNoType) ? t : resolve(detail::type_number<T>, &describe_registered<T>);
 }
 
 template <class T> TypeId World::component(Storage storage, uint32_t flags) {
     TypeDesc d = describe<T>({}, storage);
     d.flags |= flags;
-    uint32_t key = detail::type_key<T>();
+    uint32_t key = detail::type_number<T>;
     remember(key, &describe_registered<T>, deferred_ ? bound_or_queued(d, key) : component(d));
-    return type_cache_[key];
+    return type_ids_[key];
 }
 
 template <class T, class... Ts> Id World::create(Id parent, const T& first, const Ts&... rest) {
@@ -609,21 +620,34 @@ template <class F> const std::byte* World::hear_row(const std::byte* at, const s
     return at;
 }
 
+template <class T> DV_INLINE const T* World::get(Handle h) {
+    TypeId t = type_ids_[detail::type_number<T>];
+    if (DV_LIKELY(t < s_->by_type.n)) return static_cast<const T*>(s_->get_sized(h, t, detail::kStored<T>));
+    return static_cast<const T*>(get_first(h, detail::type_number<T>, &describe_registered<T>));
+}
+
 template <class T> DV_INLINE Mut<T> World::write(Handle h) {
-    TypeId t = type<T>();
-    if (DV_UNLIKELY(t >= s_->by_type.n)) no_component(t);
-    uint32_t place = s_->place_of(h);
-    std::byte* v = s_->get_placed(place, t, detail::kStored<T>);
-    if (DV_UNLIKELY(!v)) return write_sparse<T>(h, t);
+    TypeId t = type_ids_[detail::type_number<T>];
+    if (DV_LIKELY(t < s_->by_type.n)) {
+        uint32_t place = s_->place_of(h);
+        if (std::byte* v = s_->get_placed(place, t, detail::kStored<T>); DV_LIKELY(v != nullptr)) return written<T>(v, t, place);
+    }
+    return write_first<T>(h);
+}
+
+template <class T> DV_INLINE Mut<T> World::written(std::byte* v, TypeId t, uint32_t place) const {
     return Mut<T>(reinterpret_cast<T*>(v), Store::mark_in(s_->by_type.data[t], place >> kBlockShift, place & kRowMask), &s_->any_dirty);
 }
 
-template <class T> Mut<T> World::write_sparse(Handle h, TypeId t) {
-    const TypeMeta m = s_->meta[t];
-    if (m.pool < 0) no_component(t);
-    const Pool& p = s_->pools[m.pool];
+template <class T> Mut<T> World::write_first(Handle h) const {
+    TypeId t = meet(detail::type_number<T>, &describe_registered<T>);
+    if (t >= s_->meta.n) no_component(t);
+    uint32_t place = s_->place_of(h);
+    if (std::byte* v = s_->get_placed(place, t, detail::kStored<T>)) return written<T>(v, t, place);
+    if (s_->meta[t].pool < 0) no_component(t);
+    const Pool& p = s_->pools[size_t(s_->meta[t].pool)];
     int32_t at = s_->pool_index(p, h);
-    if (DV_UNLIKELY(at < 0)) no_component(t);
+    if (at < 0) no_component(t);
     return Mut<T>(reinterpret_cast<T*>(p.data + size_t(at) * p.elem), p.mark(uint32_t(at)), &s_->any_dirty);
 }
 
@@ -672,8 +696,12 @@ template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
     if (!tables_only()) return run_sparse<false>(f);
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const Id* ids = tb.ids;
-        for (uint32_t row = 0; row < rows; ++row) f(Handle(ids[row]), cols.at(row)...);
-        (cols.mark_all(rows), ...);
+        uint32_t row = 0;
+        detail::write_and_mark(
+            [&] {
+                for (; row < rows; ++row) f(Handle(ids[row]), cols.at(row)...);
+            },
+            [&] { (cols.mark_first(std::min(row + 1, rows)), ...); });
     });
 }
 
@@ -690,8 +718,7 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
 template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
     DV_CHECK(tables_only(), "each_chunk: every component must be stored in tables");
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
-        f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...);
-        (cols.mark_all(rows), ...);
+        detail::write_and_mark([&] { f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...); }, [&] { (cols.mark_first(rows), ...); });
     });
 }
 
@@ -708,11 +735,18 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::each_
     if constexpr (Tracked && kWrites) {
         for (uint32_t i = 0; i < n; ++i) f(Handle(owners[i]), Mut<T>(&values[kTag ? 0 : i], p.mark(i), &s.any_dirty));
     } else {
-        for (uint32_t i = 0; i < n; ++i) f(Handle(owners[i]), values[kTag ? 0 : i]);
-        if (!kWrites || kTag || !n) return;
-        set_first(p.dirty, n);
-        set_first(p.summary, (n + 63) / 64);
-        s.any_dirty = 1;
+        uint32_t i = 0;
+        detail::write_and_mark(
+            [&] {
+                for (; i < n; ++i) f(Handle(owners[i]), values[kTag ? 0 : i]);
+            },
+            [&] {
+                if (!kWrites || kTag || !n) return;
+                uint32_t written = std::min(i + 1, n);
+                set_first(p.dirty, written);
+                set_first(p.summary, (written + 63) / 64);
+                s.any_dirty = 1;
+            });
     }
 }
 
@@ -756,12 +790,14 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
                 };
                 f(Handle(e), arg(std::integral_constant<size_t, I>{})...);
             } else {
-                f(Handle(e), *reinterpret_cast<Ts*>(ptr[I])...);
-                for (size_t k = 0; k < N; ++k) {
-                    if (!writable[k] || !s.by_type[ids_[k]].size) continue;
-                    mark(k).set();
-                    s.any_dirty = 1;
-                }
+                detail::write_and_mark([&] { f(Handle(e), *reinterpret_cast<Ts*>(ptr[I])...); },
+                                       [&] {
+                                           for (size_t k = 0; k < N; ++k) {
+                                               if (!writable[k] || !s.by_type[ids_[k]].size) continue;
+                                               mark(k).set();
+                                               s.any_dirty = 1;
+                                           }
+                                       });
             }
         }(std::index_sequence_for<Ts...>{});
     };

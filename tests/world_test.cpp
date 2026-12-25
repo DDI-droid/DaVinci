@@ -306,11 +306,11 @@ INDEX_CASE("query: over tables only, structural changes wait for the outermost i
 
     struct Stop {};
     const TypeId pos = w->type<t::Pos>();
-    Marks before_the_throw;
+    Marks written{{moving[0], pos}, {moving[1], pos}, {moving[2], pos}};
     w->query<const t::Pos>().each([&](Id e, const t::Pos&) {
-        if (!w->has<t::Vel>(e) && !w->has<t::Mass>(e) && e != still[0]) before_the_throw.push_back({e, pos});
+        if (!w->has<t::Vel>(e) && !w->has<t::Mass>(e) && e != still[0]) written.push_back({e, pos});
     });
-    std::sort(before_the_throw.begin(), before_the_throw.end());
+    std::sort(written.begin(), written.end());
     take_marks(*w);
     CHECK_THROWS_AS(w->query<t::Pos>().each([&](Id e, t::Pos& p) {
         p.y = 1;
@@ -320,7 +320,7 @@ INDEX_CASE("query: over tables only, structural changes wait for the outermost i
     CHECK(!w->iterating());
     CHECK(!w->alive(still[0]));
     CHECK(w->get<t::Pos>(moving[2])->y == 1);
-    CHECK(take_marks(*w) == before_the_throw);
+    CHECK(take_marks(*w) == written);
 
     CHECK_THROWS_AS(w->query<t::Pos>().each_tracked([&](Id e, Mut<t::Pos> p) {
         if (e == moving[0] || e == moving[2]) p->y = 2;
@@ -330,6 +330,59 @@ INDEX_CASE("query: over tables only, structural changes wait for the outermost i
     CHECK(!w->iterating());
     CHECK(!w->alive(moving[3]));
     CHECK(take_marks(*w) == Marks{{moving[0], pos}, {moving[2], pos}});
+}
+
+INDEX_CASE("types: a read registers nothing, and finds the component once something else has made its type") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Id e = w->create();
+    const size_t known = w->store().type_count();
+    CHECK(!w->get<t::Pos>(e));
+    CHECK(!w->get<t::Selected>(e));
+    CHECK(w->store().type_count() == known);
+    TypeId pos = w->component(describe<t::Pos>());
+    const t::Pos p{3, 4};
+    w->store().add(e, pos, &p);
+    w->write<t::Pos>(e)->y = 5;
+    CHECK(w->get<t::Pos>(e)->x == 3);
+    CHECK(w->get<t::Pos>(e)->y == 5);
+    CHECK(w->type<t::Pos>() == pos);
+}
+
+INDEX_CASE("query: what a loop wrote before it threw is marked, over tables, over sparse components and over both") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    std::vector<Id> all;
+    for (int i = 0; i < 200; ++i) {
+        all.push_back(w->create());
+        w->set(all.back(), t::Pos{0, 0});
+        w->set(all.back(), t::Selected{0});
+    }
+    struct Stop {};
+    const TypeId pos = w->type<t::Pos>(), selected = w->type<t::Selected>();
+    auto marks_of = [&](size_t n, std::initializer_list<TypeId> types) {
+        Marks m;
+        for (size_t i = 0; i < n; ++i)
+            for (TypeId t : types) m.push_back({all[i], t});
+        std::sort(m.begin(), m.end());
+        return m;
+    };
+    take_marks(*w);
+    int left = 100;
+    auto stop_at_the_100th = [&] {
+        if (--left == 0) throw Stop{};
+    };
+    CHECK_THROWS_AS(w->query<t::Pos>().each([&](Id, t::Pos& p) { p.x = 1, stop_at_the_100th(); }), Stop);
+    CHECK(take_marks(*w) == marks_of(100, {pos}));
+    left = 100;
+    CHECK_THROWS_AS(w->query<t::Selected>().each([&](Id, t::Selected& s) { s.by = 1, stop_at_the_100th(); }), Stop);
+    CHECK(take_marks(*w) == marks_of(100, {selected}));
+    left = 100;
+    CHECK_THROWS_AS((w->query<t::Pos, t::Selected>().each([&](Id, t::Pos& p, t::Selected&) { p.x = 2, stop_at_the_100th(); })), Stop);
+    CHECK(take_marks(*w) == marks_of(100, {pos, selected}));
+    CHECK_THROWS_AS(w->query<t::Pos>().each_chunk([&](size_t, const Id*, t::Pos* p) {
+        p[0].x = 3;
+        throw Stop{};
+    }), Stop);
+    CHECK(take_marks(*w) == marks_of(all.size(), {pos}));
 }
 
 INDEX_CASE("create: an id already in use is refused and changes nothing; a fresh id is past every one this device's ids reached") {

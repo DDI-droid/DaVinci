@@ -5,7 +5,7 @@
 #   ./run.sh 1000000 10000000       the first size is the main board and the trees; all sizes are scale boards
 # ROUNDS (3), FRAMES (500) and SCALE_FRAMES (100) change the length; CONTENDERS picks some, e.g. "store bevy/batch".
 # A contender ending in +huge gets huge pages from glibc (2.35 or newer); store+small does without the ones it asks for;
-# store+clang is our store built by clang++, as rustc's code comes from LLVM too.
+# store+clang is our store built by clang++, as rustc's code comes from LLVM too; store+old is it called as RUST-ECS-BENCH called it.
 # Everything it downloads, builds and writes stays in ./build. The result is build/report.md, the raw output build/raw.txt.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,7 +15,7 @@ SIZES=("$@")
 ROUNDS=${ROUNDS:-3}
 FRAMES=${FRAMES:-500}
 SCALE_FRAMES=${SCALE_FRAMES:-100}
-CONTENDERS=${CONTENDERS:-"store prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
+CONTENDERS=${CONTENDERS:-"store store+old prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
 CXX=${CXX:-g++}
 
 mkdir -p build/bin build/obj build/deps build/tmp
@@ -56,6 +56,7 @@ build() {
         objects+=("build/obj/$f.o")
     done
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "${objects[@]}" -o build/bin/store
+    $CXX -std=c++20 $FLAGS "${includes[@]}" -DOLD_CALLS cpp/store.cpp "${objects[@]}" -o build/bin/store_old
     if [[ " $CONTENDERS " == *" store+clang "* ]]; then
         clang++ -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "$ROOT"/core/src/{arena,store,world,payloads}.cpp build/obj/blake3*.o -o build/bin/store_clang
     fi
@@ -93,6 +94,7 @@ program() { # contender, size -> program and variant
         *+small) echo "env DV_NO_HUGEPAGES=1 $(program "${1%+small}" "$2")" ;;
         bevy/* | hecs | shipyard/*) echo "$BUILD/target/release/rust_$name --variant $variant" ;;
         store+clang) echo "$BUILD/bin/store_clang --variant default" ;;
+        store+old) echo "$BUILD/bin/store_old --variant default" ;;
         entt/*) echo "$BUILD/bin/entt$([ "$2" -le 1000000 ] || echo 64) --variant $variant" ;;
         *) echo "$BUILD/bin/$name --variant $variant" ;;
     esac

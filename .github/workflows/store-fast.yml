@@ -80,7 +80,7 @@ jobs:
           done
       - name: 1M
         run: |
-          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store ${{ runner.os == 'Linux' && 'store+clang' || '' }} prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
+          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store+old ${{ runner.os == 'Linux' && 'store+clang' || '' }} prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
           cp build/raw.txt results/1m.txt && cp build/report.md results/1m.md
       - name: Where our time goes
         if: runner.os == 'Linux'

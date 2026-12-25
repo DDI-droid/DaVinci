@@ -22,14 +22,11 @@ void fatal(const char* fmt, ...) {
 }
 
 namespace detail {
-uint32_t next_type_key() {
-    static std::atomic<uint32_t> n{1};
-    return n.fetch_add(1, std::memory_order_relaxed);
-}
-
-uint32_t number_type(std::atomic<uint32_t>& number) {
-    uint32_t none = 0, next = next_type_key();
-    return number.compare_exchange_strong(none, next, std::memory_order_relaxed) ? next : none;
+uint32_t next_type_number() {
+    static std::atomic<uint32_t> n{0};
+    uint32_t number = n.fetch_add(1, std::memory_order_relaxed);
+    DV_CHECK(number < kMaxTypeNumbers, "more than %u C++ types used as components in one process", kMaxTypeNumbers);
+    return number;
 }
 } // namespace detail
 
@@ -85,13 +82,23 @@ void World::report(const char* fmt, ...) {
 }
 
 // A lookup by C++ type finds the board's entry for that name and layout, whatever storage it was registered with.
-TypeId World::resolve(uint32_t key, TypeDesc (*describe_fn)()) {
+TypeId World::meet(uint32_t key, TypeDesc (*describe_fn)()) const {
+    if (type_ids_[key] != kNoType) return type_ids_[key];
     TypeDesc d = describe_fn();
     TypeId t = s_->find_type(d.name);
-    if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) t = deferred_ ? queue_type(d, key) : component(d);
+    if (t == kNoType || s_->type(t).layout_hash != layout_hash(d)) return kNoType;
     remember(key, describe_fn, t);
-    return type_cache_[key];
+    return t;
 }
+
+TypeId World::resolve(uint32_t key, TypeDesc (*describe_fn)()) {
+    if (TypeId t = meet(key, describe_fn); t != kNoType) return t;
+    TypeDesc d = describe_fn();
+    remember(key, describe_fn, deferred_ ? queue_type(d, key) : component(d));
+    return type_ids_[key];
+}
+
+const void* World::get_first(Id id, uint32_t key, TypeDesc (*describe_fn)()) const { return s_->get(id, meet(key, describe_fn)); }
 
 TypeId World::bound_or_queued(const TypeDesc& d, uint32_t key) {
     TypeId t = s_->find_type(d.name);
@@ -127,18 +134,17 @@ bool World::sized(TypeId t, uint32_t& size) const {
     return d != nullptr;
 }
 
-void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) {
-    if (key >= type_cache_.size()) {
-        type_cache_.resize(key + 1, kNoType);
-        describers_.resize(key + 1, nullptr);
-    }
-    type_cache_[key] = t == kNoType ? placeholder(key) : t;
+void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) const {
+    if (key >= describers_.size()) describers_.resize(key + 1, nullptr);
+    type_ids_[key] = t == kNoType ? placeholder(key) : t;
     describers_[key] = describe_fn;
 }
 
 // A new layout for a name already in use becomes the next version, and this device's values are converted to it.
 TypeId World::component(const TypeDesc& d) {
-    if (deferred_) return bound_or_queued(d, detail::next_type_key());
+    // Its placeholder is past those of the C++ types.
+    static std::atomic<uint32_t> next{detail::kMaxTypeNumbers};
+    if (deferred_) return bound_or_queued(d, next.fetch_add(1, std::memory_order_relaxed));
     TypeId latest = s_->find_type(d.name);
     if (follows_registry_ && !(d.flags & kTypeNoSync)) {
         if (latest != kNoType && s_->type(latest).layout_hash == layout_hash(d)) return latest;
@@ -172,10 +178,10 @@ TypeId World::component(const TypeDesc& d) {
 }
 
 void World::rebind_types() {
-    for (uint32_t key = 0; key < type_cache_.size(); ++key) {
-        TypeId was = type_cache_[key];
-        if (!unbound(was) || key >= describers_.size() || !describers_[key]) continue;
-        type_cache_[key] = kNoType;
+    for (uint32_t key = 0; key < describers_.size(); ++key) {
+        TypeId was = type_ids_[key];
+        if (!unbound(was)) continue;
+        type_ids_[key] = kNoType;
         TypeId now = resolve(key, describers_[key]);
         if (now != was) move_observers(was, now);
     }
@@ -225,8 +231,8 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
         s_->types[from].next_version = kNoType;
         s_->types[to].flags |= kTypeDead;
-        for (uint32_t key = 0; key < type_cache_.size(); ++key)
-            if (type_cache_[key] == to) type_cache_[key] = placeholder(key);
+        for (uint32_t key = 0; key < describers_.size(); ++key)
+            if (type_ids_[key] == to) type_ids_[key] = placeholder(key);
         return false;
     }
     for (size_t i = 0; i < ids.size(); ++i) {
