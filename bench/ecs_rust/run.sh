@@ -14,7 +14,7 @@ SIZES=("$@")
 ROUNDS=${ROUNDS:-3}
 FRAMES=${FRAMES:-500}
 SCALE_FRAMES=${SCALE_FRAMES:-100}
-CONTENDERS=${CONTENDERS:-"store store/handles prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list"}
+CONTENDERS=${CONTENDERS:-"store store/handles prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
 CXX=${CXX:-g++}
 
 mkdir -p build/bin build/obj build/deps build/tmp
@@ -38,6 +38,8 @@ fetch() { # name, repository, commit
 }
 
 build() {
+    fetch entt https://github.com/skypjack/entt.git b4e58bdd364ad72246c123a0c28538eab3252672
+    fetch flecs https://github.com/SanderMertens/flecs.git 6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402
     # The commits third_party/ pins; payloads.cpp needs BLAKE3, though nothing timed calls it, so its portable code does.
     fetch xxhash https://github.com/Cyan4973/xxHash.git e626a72bc2321cd320e953a0ccf1584cad60f363
     fetch blake3 https://github.com/BLAKE3-team/BLAKE3.git 3d2992d47ca48a023da9f20dd458d1dadc3ab895
@@ -55,6 +57,12 @@ build() {
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "${objects[@]}" -o build/bin/store
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/split.cpp "${objects[@]}" -o build/bin/split
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/prototype.cpp -o build/bin/prototype
+    $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/arrays.cpp -o build/bin/arrays
+    # EnTT's own ids hold 2^20 entities, so the 10M board gets its 64-bit ones.
+    $CXX -std=c++20 $FLAGS "${includes[@]}" -I"$BUILD/deps/entt/single_include" cpp/entt.cpp -o build/bin/entt
+    $CXX -std=c++20 $FLAGS "${includes[@]}" -I"$BUILD/deps/entt/single_include" -DENTT64 cpp/entt.cpp -o build/bin/entt64
+    $CXX -x c -std=gnu99 $FLAGS -c "$BUILD/deps/flecs/distr/flecs.c" -o build/obj/flecs.o
+    $CXX -std=c++20 $FLAGS "${includes[@]}" -I"$BUILD/deps/flecs/distr" cpp/flecs.cpp build/obj/flecs.o -o build/bin/flecs
     cargo build --release --locked
 }
 
@@ -71,22 +79,24 @@ machine() {
     $CXX --version | head -1
     rustc --version
     grep -A1 -E '^name = "(bevy_ecs|hecs|shipyard)"$' Cargo.lock | grep -E 'name|version' | paste - -
+    echo "EnTT 3.16.0, flecs 4.2.0"
 }
 
-program() { # contender -> program and variant
+program() { # contender, size -> program and variant
+    local name=${1%%/*} variant=default
+    [ "$name" = "$1" ] || variant=${1#*/}
     case $1 in
-        *+huge) echo "env GLIBC_TUNABLES=glibc.malloc.hugetlb=1 $(program "${1%+huge}")" ;;
-        *+small) echo "env DV_NO_HUGEPAGES=1 $(program "${1%+small}")" ;;
-        bevy/* | shipyard/*) echo "$BUILD/target/release/rust_${1%%/*} --variant ${1#*/}" ;;
-        hecs) echo "$BUILD/target/release/rust_hecs --variant default" ;;
-        */*) echo "$BUILD/bin/${1%%/*} --variant ${1#*/}" ;;
-        *) echo "$BUILD/bin/$1 --variant default" ;;
+        *+huge) echo "env GLIBC_TUNABLES=glibc.malloc.hugetlb=1 $(program "${1%+huge}" "$2")" ;;
+        *+small) echo "env DV_NO_HUGEPAGES=1 $(program "${1%+small}" "$2")" ;;
+        bevy/* | hecs | shipyard/*) echo "$BUILD/target/release/rust_$name --variant $variant" ;;
+        entt/*) echo "$BUILD/bin/entt$([ "$2" -le 1000000 ] || echo 64) --variant $variant" ;;
+        *) echo "$BUILD/bin/$name --variant $variant" ;;
     esac
 }
 
 run() { # contender, mode, size, frames, depth
     echo "RUN $1 $2 $3 $5"
-    $(program "$1") --mode "$2" --n "$3" --frames "$4" --depth "$5"
+    $(program "$1" "$3") --mode "$2" --n "$3" --frames "$4" --depth "$5"
 }
 
 # Each round starts one contender further on, so nobody always runs first.

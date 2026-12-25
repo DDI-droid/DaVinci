@@ -219,6 +219,7 @@ fn main() {
         println!("{line} {fastest} | {} | {} |", ratio(store), ratio(handles));
     }
 
+    println!("\nEnTT, flecs and the arrays tell the grid of each move themselves; the others go through a list of changes.");
     println!("\n## Checks against our store\n");
     println!("| Contender | Board | Equal | Different |\n|---|---|---|---|");
     let mut seen = Vec::new();

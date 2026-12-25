@@ -1,10 +1,29 @@
 // Where our store's time goes. Attach and detach, create and destroy, and new parents are rebuilt here from the store's
-// own functions, one part more at a time; the full pass runs through each way of iterating.
+// own functions, one part more at a time; events go to handlers that do more each time; the full pass runs through each
+// way of iterating.
 // Prints "PART <what> <entities> <p50 in us> <step>"; the parts of a kind are cumulative.
 #include "store_adapter.hpp"
 
 using dv::Handle;
 using dv::Op;
+
+// The harness's event again, for handlers that do less with it.
+struct UnheardEvent {
+    Id target;
+    float impulse;
+};
+struct IgnoredEvent {
+    Id target;
+    float impulse;
+};
+struct HandleEvent {
+    Id target;
+    float impulse;
+    uint32_t slot;
+};
+DV_FIELDS(UnheardEvent, target, impulse)
+DV_FIELDS(IgnoredEvent, target, impulse)
+DV_FIELDS(HandleEvent, target, impulse, slot)
 
 struct Split : V1Store {
     using V1Store::V1Store;
@@ -16,6 +35,10 @@ struct Split : V1Store {
         build(b);
         slots.resize(cfg.batch);
         ids.resize(cfg.batch);
+        world->on<IgnoredEvent>([](dv::World&, Id, const IgnoredEvent&) {});
+        world->on<HandleEvent>([this](dv::World&, Id, const HandleEvent& e) {
+            if (auto* v = static_cast<Velocity*>(s->get(Handle{e.target, e.slot}, cV))) v->vx += e.impulse;
+        });
         for (uint32_t i = 0; i < b.n; ++i) DV_CHECK(s->slot_of(id(i)) == i + 1, "element %u isn't in slot %u", i, i + 1);
     }
 
@@ -111,14 +134,24 @@ struct Split : V1Store {
         *static_cast<StrokeRef*>(s->get(e, cS)) = {0, 0};
     }
 
+    // Store::set_parent refuses an element's own descendant; the groups are elements too, so this happens here.
+    bool allowed(uint32_t slot, uint32_t parent) const {
+        const dv::Link& k = s->link_at(slot);
+        if (parent == slot || k.parent == parent) return false;
+        if (k.kids)
+            for (uint32_t a = parent; a; a = s->link_at(a).parent)
+                if (a == slot) return false;
+        return true;
+    }
     enum Reparent { kBoth, kMoved, kMovedLogged };
     template <Reparent Last> void reparentUpTo(const uint32_t* picked, const uint32_t* groups, uint32_t k) {
         uint64_t seen = 0;
         for (uint32_t i = 0; i < k; ++i) {
             uint32_t slot = s->slot_of(handle(picked[i])), parent = s->slot_of(handle(groups[i]));
-            seen += s->link_at(slot).parent;
+            if (!allowed(slot, parent)) continue;
+            ++seen;
             if constexpr (Last >= kMoved) {
-                s->detach(slot);
+                if (s->link_at(slot).parent) s->detach(slot);
                 s->attach(slot, parent);
             }
             if constexpr (Last >= kMovedLogged) s->push_log(Op::Parent, id(picked[i]), dv::kNoType, id(groups[i]));
@@ -129,6 +162,15 @@ struct Split : V1Store {
     void reparentByHandle(const uint32_t* picked, const uint32_t* groups, uint32_t k) {
         for (uint32_t i = 0; i < k; ++i) s->set_parent(handle(picked[i]), handle(groups[i]));
         dropLog();
+    }
+
+    template <class E> void emitAll(const uint32_t* targets, uint32_t k) {
+        for (uint32_t i = 0; i < k; ++i) {
+            E e{id(targets[i]), 0.5f};
+            if constexpr (std::is_same_v<E, HandleEvent>) e.slot = targets[i] + 1;
+            world->emit(e.target, e);
+        }
+        world->dispatch();
     }
 
     enum Pass { kColumns, kColumnsMarked, kOneAtATime, kRunTimeSizes };
@@ -162,7 +204,8 @@ int main(int argc, char** argv) {
     const uint32_t k = cfg.batch;
     Sampler sampler(cfg.n, 7);
     Rng rng(99);
-    std::vector<uint32_t> groups(k);
+    std::vector<uint32_t> groups(k), targets(k);
+    std::vector<float> impulses(k, 0.5f);
     struct Part { const char* what; const char* step; std::vector<double> us; };
     std::vector<Part> parts;
     auto forget = [&] { s.s->drain_changes([](Id, TypeId, const void*) {}); };
@@ -173,6 +216,7 @@ int main(int argc, char** argv) {
         auto time = [&](const char* what, const char* step, auto&& work) {
             const uint32_t* picked = sampler.take(k);
             for (uint32_t& g : groups) g = rng.below(cfg.groups);
+            for (uint32_t& t : targets) t = board.dynamicIds[rng.below(uint32_t(board.dynamicIds.size()))];
             s.passAll();
             Timer t;
             work(picked);
@@ -199,11 +243,16 @@ int main(int argc, char** argv) {
         time("create_destroy", "+ the caller's values", [&](const uint32_t*) { s.createDestroyUpTo<Split::kFilled>(k, rng); });
         time("create_destroy", "the store's create and destroy, by id", [&](const uint32_t*) { s.createDestroy(k, rng); });
 
-        time("new_parent", "both slots checked against the handles", [&](const uint32_t* p) { s.reparentUpTo<Split::kBoth>(p, groups.data(), k); });
+        time("new_parent", "both slots checked against the handles, and for a cycle", [&](const uint32_t* p) { s.reparentUpTo<Split::kBoth>(p, groups.data(), k); });
         time("new_parent", "+ out of one child list, into the other", [&](const uint32_t* p) { s.reparentUpTo<Split::kMoved>(p, groups.data(), k); });
         time("new_parent", "+ log", [&](const uint32_t* p) { s.reparentUpTo<Split::kMovedLogged>(p, groups.data(), k); });
         time("new_parent", "the store's set_parent, by handle", [&](const uint32_t* p) { s.reparentByHandle(p, groups.data(), k); });
         time("new_parent", "the store's set_parent, by id", [&](const uint32_t* p) { s.reparent(p, groups.data(), k); });
+
+        time("events", "10k emitted, nobody listening", [&](const uint32_t*) { s.emitAll<UnheardEvent>(targets.data(), k); });
+        time("events", "+ handed to a handler that does nothing", [&](const uint32_t*) { s.emitAll<IgnoredEvent>(targets.data(), k); });
+        time("events", "+ the velocity written, found by handle", [&](const uint32_t*) { s.emitAll<HandleEvent>(targets.data(), k); });
+        time("events", "the same, found by id", [&](const uint32_t*) { s.emitEvents(targets.data(), impulses.data(), k); });
 
         auto query = s.world->query<const Transform, Bounds>();
         time("full_pass", "columns", [&](const uint32_t*) { s.fullPass<Split::kColumns>(); });
