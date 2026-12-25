@@ -512,6 +512,11 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t st
 void World::collect(Author author) {
     if (author.device == kLocalDevice) author.device = s_->device;
     s_->drain_changes([&](Id id, TypeId t, const void*) { changes_.push_back({id, t, author}); });
+    collect_ops(author);
+}
+
+void World::collect_ops(Author author) {
+    if (author.device == kLocalDevice) author.device = s_->device;
     s_->drain_log([&](const StructOp& op) { ops_.push_back({op, author}); });
     if (!s_->orphans.n) return;
     if (t_parent_gone_ == kNoType) t_parent_gone_ = s_->find_type(Reflect<ParentGone>::name);
@@ -547,6 +552,7 @@ void World::step() {
     if (any) collect(cur);
     author_ = base;
     dispatch_observers();
+    collect(author_);
     author_ = base;
     // Publish hooks see this step's changes; whatever they change themselves goes out with the next step.
     published_changes_.clear();
@@ -655,7 +661,9 @@ void World::dispatch_observers() {
             HookFn h = observer_round_[i].second;
             if (h) h(*this);
         }
-        collect(author_);
+        // Written values are collected only for observers of them; otherwise their marks wait for the step's end.
+        if (on_set_.empty()) collect_ops(author_);
+        else collect(author_);
         if (changes_.size() + ops_.size() == before && events_.empty()) break;
     }
 }

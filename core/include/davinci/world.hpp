@@ -519,6 +519,7 @@ private:
     template <class F> const std::byte* hear_row(const std::byte* at, const std::byte* end, size_t stride, const F& f);
     const std::byte* run_events(Observer& o, const std::byte* at, const std::byte* end, size_t stride);
     void dispatch_events(const EventList& events);
+    void collect_ops(Author author);
     void run_observers(ObserverMap& map, TypeId t, Id id, const void* data);
     void run(Observer& o, Id id, const void* data) {
         become(o.author);
