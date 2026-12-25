@@ -120,7 +120,7 @@ struct Table {
 };
 
 // Ids made one after another share a run: 4096 local slots side by side, one for each id. Runs are reused lowest first.
-constexpr uint32_t kRunBits = 12;
+constexpr uint32_t kRunBits = 10;
 constexpr uint32_t kRunSlots = 1u << kRunBits;
 constexpr uint64_t kRunMask = kRunSlots - 1;
 constexpr uint32_t kPageBits = 12;
