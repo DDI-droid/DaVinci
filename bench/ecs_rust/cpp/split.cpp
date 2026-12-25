@@ -25,7 +25,8 @@ DV_FIELDS(UnheardEvent, target, impulse)
 DV_FIELDS(IgnoredEvent, target, impulse)
 DV_FIELDS(HandleEvent, target, impulse, slot)
 
-// Query::run's loop for two table components, copied from world.hpp without its sparse part, with the query's own fields.
+// Query::run and its visit for two components, copied from world.hpp so that parts of it can be left out one at a time.
+enum Without : unsigned { kNothing = 0, kIdAndSlot = 1, kPointerArrays = 2, kSparseBranches = 4, kColumnReads = 8 };
 struct CopiedQuery {
     static constexpr size_t N = 2;
     dv::Store* store;
@@ -34,41 +35,75 @@ struct CopiedQuery {
     std::vector<TypeId> sparseRequired, sparseExcluded;
     std::vector<uint32_t> matched;
 
-    // OnceATable: a table's columns and sizes are read once, not again for every row.
-    template <bool OnceATable, class F> __attribute__((noinline)) void run(F&& f) {
+    template <unsigned Left, class F> __attribute__((noinline)) void run(F&& f) {
         dv::Store& s = *store;
         constexpr std::array<bool, N> writable{false, true};
+        std::array<dv::Pool*, N> pools{};
+        for (size_t k = 0; k < N; ++k)
+            if (sparse[k]) pools[k] = &s.pools[size_t(s.meta[ids[k]].pool)];
         const bool checkSparse = !sparseRequired.empty() || !sparseExcluded.empty();
         std::byte* tag = s.tag_dummy;
-        auto visit = [&](dv::Table& tb, const std::array<dv::Column*, N>& cols, uint32_t row) {
-            Id e = tb.ids[row];
-            uint32_t slot = tb.slots[row];
-            std::array<std::byte*, N> at{};
-            for (size_t k = 0; k < N; ++k) {
-                if (sparse[k]) return;
-                at[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
+
+        struct Read { std::byte* data; size_t elem; };
+        auto visit = [&](dv::Table& tb, const std::array<dv::Column*, N>& cols, const std::array<Read, N>& read, uint32_t row) {
+            Id e;
+            uint32_t es = 0;
+            if constexpr (!(Left & kIdAndSlot)) {
+                e = tb.ids[row];
+                es = tb.slots[row];
             }
-            f(Handle{e, slot}, *reinterpret_cast<const Transform*>(at[0]), *reinterpret_cast<Bounds*>(at[1]));
-            for (size_t k = 0; k < N; ++k)
-                if (writable[k] && checkSparse && cols[k]->elem) dv::mark_bit(cols[k]->dirty, cols[k]->summary, row);
+            if constexpr (!(Left & kSparseBranches))
+                if (checkSparse)
+                    for (TypeId t : sparseExcluded)
+                        if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], es)) return;
+            auto place = [&](size_t k, std::byte*& ptr, int32_t& at) {
+                if ((Left & kSparseBranches) || !sparse[k]) {
+                    if constexpr (Left & kColumnReads) ptr = read[k].data + size_t(row) * read[k].elem;
+                    else ptr = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
+                    return true;
+                }
+                at = s.pool_index_at(*pools[k], es);
+                if (at < 0) return false;
+                ptr = pools[k]->elem ? pools[k]->data + size_t(at) * pools[k]->elem : tag;
+                return true;
+            };
+            auto mark = [&](size_t k, int32_t at) {
+                if ((Left & kSparseBranches) || !writable[k]) return;
+                if (sparse[k] && pools[k]->elem) {
+                    dv::mark_bit(pools[k]->dirty, pools[k]->summary, uint32_t(at));
+                    pools[k]->dirty_flag = 1;
+                    s.any_dirty = 1;
+                } else if (!sparse[k] && checkSparse && cols[k]->elem) {
+                    dv::mark_bit(cols[k]->dirty, cols[k]->summary, row);
+                    cols[k]->dirty_flag = tb.dirty_flag = s.any_dirty = 1;
+                }
+            };
+            if constexpr (Left & kPointerArrays) {
+                std::byte *from = nullptr, *to = nullptr;
+                int32_t fromAt = 0, toAt = 0;
+                if (!place(0, from, fromAt) || !place(1, to, toAt)) return;
+                f(Handle{e, es}, *reinterpret_cast<const Transform*>(from), *reinterpret_cast<Bounds*>(to));
+                mark(0, fromAt);
+                mark(1, toAt);
+            } else {
+                std::array<std::byte*, N> ptr{};
+                std::array<int32_t, N> at{};
+                for (size_t k = 0; k < N; ++k)
+                    if (!place(k, ptr[k], at[k])) return;
+                f(Handle{e, es}, *reinterpret_cast<const Transform*>(ptr[0]), *reinterpret_cast<Bounds*>(ptr[1]));
+                for (size_t k = 0; k < N; ++k) mark(k, at[k]);
+            }
         };
         for (uint32_t ti : matched) {
             dv::Table& tb = s.tables[ti];
-            std::array<dv::Column*, N> cols{};
-            for (size_t k = 0; k < N; ++k) cols[k] = &tb.cols[s.col_index[size_t(ti) * s.stride + ids[k]]];
             const uint32_t rows = tb.rows;
-            if constexpr (OnceATable) {
-                const std::byte* from = cols[0]->data;
-                std::byte* to = cols[1]->data;
-                const size_t fromSize = cols[0]->elem, toSize = cols[1]->elem;
-                const Id* ids = tb.ids;
-                const uint32_t* slots = tb.slots;
-                for (uint32_t row = 0; row < rows; ++row)
-                    f(Handle{ids[row], slots[row]}, *reinterpret_cast<const Transform*>(from + row * fromSize),
-                      *reinterpret_cast<Bounds*>(to + row * toSize));
-            } else {
-                for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row);
+            std::array<dv::Column*, N> cols{};
+            std::array<Read, N> read{};
+            for (size_t k = 0; k < N; ++k) {
+                cols[k] = &tb.cols[s.col_index[size_t(ti) * s.stride + ids[k]]];
+                read[k] = {cols[k]->data, cols[k]->elem};
             }
+            for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, read, row);
             dv::mark_all(cols[1]->dirty, cols[1]->summary, rows);
             cols[1]->dirty_flag = tb.dirty_flag = s.any_dirty = 1;
         }
@@ -133,7 +168,7 @@ struct Split : V1Store {
         dropLog();
     }
 
-    enum Create { kId, kSlots, kRow, kZeroed, kParent, kLogged, kFilled };
+    enum Create { kId, kIdEntry, kSlots, kRow, kZeroed, kParent, kLogged, kFilled };
     // Store::create_in and Store::destroy for an element with a parent and no children, up to and including one part.
     template <Create Last> void createDestroyUpTo(uint32_t k, Rng& r) {
         dv::Table& tb = s->tables[tTBS];
@@ -141,6 +176,10 @@ struct Split : V1Store {
         for (uint32_t i = 0; i < k; ++i) {
             Id e = s->new_id();
             seen += s->slot_of(e);
+            if constexpr (Last == kIdEntry) {
+                s->index.insert(s->arena, e.v, i + 1);
+                ids[i] = e;
+            }
             if constexpr (Last >= kSlots) {
                 uint32_t slot = s->take_slot(e);
                 slots[i] = slot;
@@ -166,6 +205,8 @@ struct Split : V1Store {
                 if constexpr (Last >= kFilled) fill(Handle{e, slot}, r);
             }
         }
+        if constexpr (Last == kIdEntry)
+            for (uint32_t i = 0; i < k; ++i) s->index.erase(s->arena, ids[i].v);
         if constexpr (Last >= kSlots)
             for (uint32_t i = 0; i < k; ++i) {
                 uint32_t slot = s->slot_of(Handle{ids[i], slots[i]});
@@ -212,6 +253,23 @@ struct Split : V1Store {
     void reparentByHandle(const uint32_t* picked, const uint32_t* groups, uint32_t k) {
         for (uint32_t i = 0; i < k; ++i) s->set_parent(handle(picked[i]), handle(groups[i]));
         dropLog();
+    }
+
+    enum Reading { kValueOnly, kRowRead, kSlotChecked, kByHandle, kById };
+    // Store::get of a Transform, from the value alone back to the lookup by id.
+    template <Reading Last> void readAll(const std::vector<uint32_t>& picked, const std::vector<const Transform*>& values) {
+        float sum = 0;
+        for (size_t i = 0; i < picked.size(); ++i) {
+            if constexpr (Last == kValueOnly) sum += values[i]->x;
+            else if constexpr (Last == kById) sum += static_cast<const Transform*>(s->get(id(picked[i]), cT))->x;
+            else if constexpr (Last == kByHandle) sum += static_cast<const Transform*>(s->get(handle(picked[i]), cT))->x;
+            else {
+                uint32_t slot = Last == kSlotChecked ? s->slot_of(handle(picked[i])) : picked[i] + 1;
+                const dv::Loc& l = s->loc_at(slot);
+                sum += reinterpret_cast<const Transform*>(s->col_base[size_t(l.table) * s->stride + cT])[l.row].x;
+            }
+        }
+        g_sink = sum;
     }
 
     // What the handlers do, in one loop without events.
@@ -261,6 +319,8 @@ int main(int argc, char** argv) {
     Rng rng(99);
     std::vector<uint32_t> groups(k), targets(k);
     std::vector<float> impulses(k, 0.5f);
+    std::vector<uint32_t> reads(100000);
+    std::vector<const Transform*> values(reads.size());
     struct Part { const char* what; const char* step; std::vector<double> us; };
     std::vector<Part> parts;
     auto forget = [&] { s.s->drain_changes([](Id, TypeId, const void*) {}); };
@@ -271,6 +331,12 @@ int main(int argc, char** argv) {
         auto time = [&](const char* what, const char* step, auto&& work) {
             const uint32_t* picked = sampler.take(k);
             for (uint32_t& g : groups) g = rng.below(cfg.groups);
+            // Picked by row, so that neither the id table nor the records are warm.
+            for (size_t i = 0; i < reads.size(); ++i) {
+                uint32_t row = rng.below(s.s->tables[s.tTBS].rows);
+                reads[i] = Split::idx(s.s->tables[s.tTBS].ids[row]);
+                values[i] = s.col<Transform>(s.tTBS, s.cT) + row;
+            }
             for (uint32_t& t : targets) t = board.dynamicIds[rng.below(uint32_t(board.dynamicIds.size()))];
             s.passAll();
             Timer t;
@@ -290,7 +356,8 @@ int main(int argc, char** argv) {
         time("attach_detach", "the store's add and remove, by id", [&](const uint32_t* p) { s.attachDetach(p, k); });
 
         time("create_destroy", "new id, looked up in the id table", [&](const uint32_t*) { s.createDestroyUpTo<Split::kId>(k, rng); });
-        time("create_destroy", "+ slot, record and id table entry", [&](const uint32_t*) { s.createDestroyUpTo<Split::kSlots>(k, rng); });
+        time("create_destroy", "+ its id table entry, in and out again", [&](const uint32_t*) { s.createDestroyUpTo<Split::kIdEntry>(k, rng); });
+        time("create_destroy", "+ slot and record", [&](const uint32_t*) { s.createDestroyUpTo<Split::kSlots>(k, rng); });
         time("create_destroy", "+ table row", [&](const uint32_t*) { s.createDestroyUpTo<Split::kRow>(k, rng); });
         time("create_destroy", "+ zeroed columns and change marks", [&](const uint32_t*) { s.createDestroyUpTo<Split::kZeroed>(k, rng); });
         time("create_destroy", "+ parent looked up by id, child list", [&](const uint32_t*) { s.createDestroyUpTo<Split::kParent>(k, rng); });
@@ -303,6 +370,12 @@ int main(int argc, char** argv) {
         time("new_parent", "+ log", [&](const uint32_t* p) { s.reparentUpTo<Split::kMovedLogged>(p, groups.data(), k); });
         time("new_parent", "the store's set_parent, by handle", [&](const uint32_t* p) { s.reparentByHandle(p, groups.data(), k); });
         time("new_parent", "the store's set_parent, by id", [&](const uint32_t* p) { s.reparent(p, groups.data(), k); });
+
+        time("reads", "100k values, their addresses known", [&](const uint32_t*) { s.readAll<Split::kValueOnly>(reads, values); });
+        time("reads", "+ table and row from the element's record", [&](const uint32_t*) { s.readAll<Split::kRowRead>(reads, values); });
+        time("reads", "+ slot checked against the handle", [&](const uint32_t*) { s.readAll<Split::kSlotChecked>(reads, values); });
+        time("reads", "the store's get, by handle", [&](const uint32_t*) { s.readAll<Split::kByHandle>(reads, values); });
+        time("reads", "the store's get, by id", [&](const uint32_t*) { s.readAll<Split::kById>(reads, values); });
 
         time("events", "10k emitted, nobody listening", [&](const uint32_t*) { s.emitAll<UnheardEvent>(targets.data(), k); });
         time("events", "+ handed to a handler that does nothing", [&](const uint32_t*) { s.emitAll<IgnoredEvent>(targets.data(), k); });
@@ -322,11 +395,16 @@ int main(int argc, char** argv) {
         });
         auto sparse = [&](TypeId t) { return s.s->meta[t].pool >= 0; };
         CopiedQuery copied{s.s, {s.cT, s.cB}, {sparse(s.cT), sparse(s.cB)}, {}, {}, s.passTables};
-        time("full_pass", "each's loop copied, columns and sizes read once a table", [&](const uint32_t*) {
-            copied.run<true>([](Id, const Transform& t, Bounds& b) { updateBounds(t, b); });
-        });
-        time("full_pass", "each's loop copied, everything read again for every row", [&](const uint32_t*) {
-            copied.run<false>([](Id, const Transform& t, Bounds& b) { updateBounds(t, b); });
+        auto step = [](Id, const Transform& t, Bounds& b) { updateBounds(t, b); };
+        time("full_pass", "each's loop copied", [&](const uint32_t*) { copied.run<kNothing>(step); });
+        time("full_pass", "the copy without reading each row's id and slot", [&](const uint32_t*) { copied.run<kIdAndSlot>(step); });
+        time("full_pass", "the copy without the two arrays per row", [&](const uint32_t*) { copied.run<kPointerArrays>(step); });
+        time("full_pass", "the copy without the sparse branches", [&](const uint32_t*) { copied.run<kSparseBranches>(step); });
+        time("full_pass", "the copy without reading column and size for every row", [&](const uint32_t*) { copied.run<kColumnReads>(step); });
+        time("full_pass", "the copy without sparse branches and arrays", [&](const uint32_t*) { copied.run<kSparseBranches | kPointerArrays>(step); });
+        time("full_pass", "the copy without sparse branches and column reads", [&](const uint32_t*) { copied.run<kSparseBranches | kColumnReads>(step); });
+        time("full_pass", "the copy without any of the four", [&](const uint32_t*) {
+            copied.run<kIdAndSlot | kPointerArrays | kSparseBranches | kColumnReads>(step);
         });
         time("full_pass", "the query's each", [&](const uint32_t*) { query.each([](Id, const Transform& t, Bounds& b) { updateBounds(t, b); }); });
         time("full_pass", "the query's each_tracked", [&](const uint32_t*) {
