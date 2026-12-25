@@ -668,7 +668,7 @@ inline Handle Kids::It::operator*() const { return k->s->id_at(k->list[i]); }
 
 // Clears the marks of a block of n values and calls f with the number of each that was marked. The marks are read out first and the
 // elements' ids asked for, since marks far apart make branches nobody can predict, and f would wait for each id alone.
-template <class F> DV_INLINE void visit_marked(MarkWord* marks, uint32_t n, const Id* ids, F&& f) {
+template <class F> DV_INLINE void visit_marked(MarkWord* marks, uint32_t n, F&& f) {
     uint16_t rows[kBlockRows], words[kBlockRows / 64];
     uint32_t count = 0, some = 0;
     for (uint32_t w = 0; w < (n + 63) / 64; ++w) {
@@ -677,7 +677,7 @@ template <class F> DV_INLINE void visit_marked(MarkWord* marks, uint32_t n, cons
     }
     for (uint32_t k = 0; k < some; ++k)
         for (uint64_t bits = std::exchange(marks[words[k]].bits, 0); bits; bits &= bits - 1) rows[count++] = uint16_t(words[k] * 64u + uint32_t(__builtin_ctzll(bits)));
-    for (uint32_t i = 0; i < count; ++i) __builtin_prefetch(ids + rows[i]);
+
     for (uint32_t i = 0; i < count; ++i) f(rows[i]);
 }
 
@@ -701,7 +701,7 @@ template <class F> void Store::drain_block(TypeId t, uint32_t block, F&& f) {
     if (first >= tb.rows) return;
     const Id* ids = tb.ids + first;
     std::byte* values = of.size ? of.values[block] : nullptr;
-    visit_marked(of.dirty[block], std::min(tb.rows - first, kBlockRows), ids, [&](uint32_t row) { f(ids[row], t, values + row * of.size); });
+    visit_marked(of.dirty[block], std::min(tb.rows - first, kBlockRows), [&](uint32_t row) { f(ids[row], t, values + row * of.size); });
 }
 
 // Marks past the last row or member are always clear.
@@ -717,7 +717,7 @@ template <class F> void Store::drain_changes(F&& f) {
             if (first >= p.count) return;
             const Id* owners = p.owner + first;
             std::byte* values = p.elem ? p.data + size_t(first) * p.elem : nullptr;
-            visit_marked(p.dirty + first / 64, std::min(p.count - first, kBlockRows), owners, [&](uint32_t i) { f(owners[i], p.type, values + size_t(i) * p.elem); });
+            visit_marked(p.dirty + first / 64, std::min(p.count - first, kBlockRows), [&](uint32_t i) { f(owners[i], p.type, values + size_t(i) * p.elem); });
         });
     }
 }
