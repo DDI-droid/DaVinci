@@ -23,8 +23,13 @@ void fatal(const char* fmt, ...) {
 
 namespace detail {
 uint32_t next_type_key() {
-    static std::atomic<uint32_t> n{0};
+    static std::atomic<uint32_t> n{1};
     return n.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint32_t number_type(std::atomic<uint32_t>& number) {
+    uint32_t none = 0, next = next_type_key();
+    return number.compare_exchange_strong(none, next, std::memory_order_relaxed) ? next : none;
 }
 } // namespace detail
 

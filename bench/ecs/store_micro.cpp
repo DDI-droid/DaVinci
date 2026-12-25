@@ -70,8 +70,7 @@ int main(int argc, char** argv) {
     TypeId tp = w->type<Pos>(), tb = w->type<Box>(), tm = w->type<Mark>();
     TypeId key[2] = {std::min(tp, tb), std::max(tp, tb)};
     uint32_t table = s.table_for(key, 2);
-    s.table_reserve(s.tables[table], n);
-    s.refresh_bases(table);
+    s.table_reserve(table, n);
     std::vector<Id> ids(n);
     std::mt19937 rng(1);
     for (uint32_t i = 0; i < n; ++i) {

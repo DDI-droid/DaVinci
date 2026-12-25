@@ -4,7 +4,8 @@
 #   ./run.sh 10000                  one small board for everything
 #   ./run.sh 1000000 10000000       the first size is the main board and the trees; all sizes are scale boards
 # ROUNDS (3), FRAMES (500) and SCALE_FRAMES (100) change the length; CONTENDERS picks some, e.g. "store bevy/batch".
-# A contender ending in +huge gets huge pages from glibc (2.35 or newer); store+small does without the ones it asks for.
+# A contender ending in +huge gets huge pages from glibc (2.35 or newer); store+small does without the ones it asks for;
+# store+clang is our store built by clang++, as rustc's code comes from LLVM too.
 # Everything it downloads, builds and writes stays in ./build. The result is build/report.md, the raw output build/raw.txt.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -55,6 +56,9 @@ build() {
         objects+=("build/obj/$f.o")
     done
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "${objects[@]}" -o build/bin/store
+    if [[ " $CONTENDERS " == *" store+clang "* ]]; then
+        clang++ -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "$ROOT"/core/src/{arena,store,world,payloads}.cpp build/obj/blake3*.o -o build/bin/store_clang
+    fi
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/prototype.cpp -o build/bin/prototype
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/arrays.cpp -o build/bin/arrays
     # EnTT's own ids hold 2^20 entities, so the 10M board gets its 64-bit ones.
@@ -88,6 +92,7 @@ program() { # contender, size -> program and variant
         *+huge) echo "env GLIBC_TUNABLES=glibc.malloc.hugetlb=1 $(program "${1%+huge}" "$2")" ;;
         *+small) echo "env DV_NO_HUGEPAGES=1 $(program "${1%+small}" "$2")" ;;
         bevy/* | hecs | shipyard/*) echo "$BUILD/target/release/rust_$name --variant $variant" ;;
+        store+clang) echo "$BUILD/bin/store_clang --variant default" ;;
         entt/*) echo "$BUILD/bin/entt$([ "$2" -le 1000000 ] || echo 64) --variant $variant" ;;
         *) echo "$BUILD/bin/$name --variant $variant" ;;
     esac

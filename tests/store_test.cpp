@@ -167,6 +167,9 @@ INDEX_CASE("copy: a subtree with fresh ids and remapped internal references") {
 TEST_CASE("id table: inserts and erases agree with a reference map while it grows, shrinks and moves") {
     Arena* a = Arena::create_private(size_t(1) << 30);
     IdSpans t;
+    IdSpan none{};
+    t.none = &none;
+    t.start(a);
     std::map<uint64_t, uint32_t> ref;
     std::vector<uint64_t> dead;
     std::mt19937_64 rng(5);
@@ -193,14 +196,13 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
         REQUIRE(t.used * 2 <= t.cap);
         if (t.old && round % 101 == 0) {
             ++checked_mid_resize;
-            for (auto [k, v] : ref) REQUIRE(t.find(k) == at(v));
-            for (size_t i = 0; i < dead.size(); i += 5) REQUIRE(!t.find(dead[i]));
+            for (auto [k, v] : ref) REQUIRE(&t.find(k) == at(v));
+            for (size_t i = 0; i < dead.size(); i += 5) REQUIRE(&t.find(dead[i]) == &none);
         }
         if (round % 997 == 0) {
             REQUIRE(t.live == ref.size());
-            for (auto [k, v] : ref) REQUIRE(t.find(k) == at(v));
-            REQUIRE(!t.find(Id(0, next + 5).v));
-            REQUIRE(!t.find(0));
+            for (auto [k, v] : ref) REQUIRE(&t.find(k) == at(v));
+            REQUIRE(&t.find(Id(0, next + 5).v) == &none);
             REQUIRE(t.bytes() <= std::max<size_t>(64, ref.size() * 8 + 64) * 4 * sizeof(IdSpans::Entry) + (size_t(1) << 20));
         }
     }

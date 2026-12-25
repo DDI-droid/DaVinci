@@ -21,6 +21,11 @@ DV_FIELDS(Velocity, vx, vy)
 DV_FIELDS(Mass, inv)
 DV_FIELDS(Highlight, r, g, b, a)
 DV_FIELDS(Spin, omega, phase)
+// What agent code compiles against for a type that is made at run time.
+struct RSpin {
+    float omega, phase;
+};
+DV_FIELDS(RSpin, omega, phase)
 DV_FIELDS(LocalT, t)
 DV_FIELDS(WorldT, t)
 
@@ -51,10 +56,7 @@ struct V1Store {
         std::sort(types.begin(), types.end());
         return s->table_for(types.data(), uint32_t(types.size()));
     }
-    void reserve(uint32_t t, size_t rows) {
-        s->table_reserve(s->tables[t], uint32_t(rows));
-        s->refresh_bases(t);
-    }
+    void reserve(uint32_t t, size_t rows) { s->table_reserve(t, uint32_t(rows)); }
     std::vector<uint32_t> tablesWith(std::initializer_list<TypeId> req) {
         std::vector<uint32_t> out;
         for (uint32_t ti = 1; ti < s->tables.n; ++ti) {
@@ -122,9 +124,7 @@ struct V1Store {
         for (uint32_t i = 0; i < b.groups; ++i) s->set_parent(id(i), id(b.parent[i]));
         dropLog();
         s->drain_changes([](Id, TypeId, const void*) {});
-        world->on<BenchEvent>([this](dv::World&, Id, const BenchEvent& e) {
-            if (auto* v = at<Velocity>(e.target, cV)) v->vx += e.impulse;
-        });
+        world->on<BenchEvent>([](dv::World& w, Id id, const BenchEvent& e) { w.write<Velocity>(id)->vx += e.impulse; });
         created.resize(cfg.batch);
         velTables = tablesWith({cT, cV});
         passTables = tablesWith({cT, cB});
@@ -202,7 +202,7 @@ struct V1Store {
     }
     float childrenSum(uint32_t g) {
         float sum = 0;
-        for (Id c : s->kids(id(g))) sum += at<Transform>(c, cT)->x;
+        for (Id c : world->kids(id(g))) sum += world->get<Transform>(c)->x;
         return sum;
     }
     void reparent(const uint32_t* ids, const uint32_t* gs, uint32_t k) {
@@ -211,7 +211,7 @@ struct V1Store {
     }
     float randomRead(const uint32_t* ids, uint32_t k) {
         float sum = 0;
-        for (uint32_t i = 0; i < k; ++i) sum += at<Transform>(id(ids[i]), cT)->x;
+        for (uint32_t i = 0; i < k; ++i) sum += world->get<Transform>(id(ids[i]))->x;
         return sum;
     }
     void moveFeed(const uint32_t* ids, uint32_t k, Grid& g) {
@@ -253,8 +253,7 @@ struct V1Store {
         for (uint32_t i = 0; i < k; ++i) s->add(id(ids[i]), cRSpin, &sp);
     }
     void rtIter() {
-        dv::Pool& p = s->pools[s->meta[cRSpin].pool];
-        for (uint32_t i = 0; i < p.count; ++i) spinStep(p.data + size_t(i) * p.elem);
+        world->query<RSpin>().each([](Id, RSpin& sp) { sp.phase += sp.omega * kDt; });
     }
     void ctRegister() {}
     void ctAttach(const uint32_t* ids, uint32_t k) {
@@ -262,9 +261,7 @@ struct V1Store {
         for (uint32_t i = 0; i < k; ++i) s->add(id(ids[i]), cSpin, &sp);
     }
     void ctIter() {
-        dv::Pool& p = s->pools[s->meta[cSpin].pool];
-        Spin* sp = reinterpret_cast<Spin*>(p.data);
-        for (uint32_t i = 0; i < p.count; ++i) sp[i].phase += sp[i].omega * kDt;
+        world->query<Spin>().each([](Id, Spin& sp) { sp.phase += sp.omega * kDt; });
     }
     void emitEvents(const uint32_t* targets, const float* imp, uint32_t k) {
         for (uint32_t i = 0; i < k; ++i) world->emit(id(targets[i]), BenchEvent{id(targets[i]), imp[i]});
