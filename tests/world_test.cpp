@@ -151,6 +151,217 @@ INDEX_CASE("query: structural changes inside iteration are deferred and applied 
     CHECK(w->query<t::Mass>().count() == 1);
 }
 
+namespace {
+template <class... Xs> struct Without {};
+template <class T> using TrackedArg = std::conditional_t<std::is_const_v<T>, T&, Mut<T>>;
+using Marks = std::vector<std::pair<Id, TypeId>>;
+
+// What changed since the last call, sorted.
+Marks take_marks(World& w) {
+    Marks out;
+    w.store().drain_changes([&](Id id, TypeId t, const void*) { out.push_back({id, t}); });
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// Entities over several tables, one with more rows than a summary word covers, some deleted so rows and pool entries moved.
+std::unique_ptr<World> mixed_world(Slots ix) {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    w->component<t::Mass>(Storage::Sparse);
+    std::vector<Id> ids;
+    for (int i = 0; i < 15000; ++i) {
+        Id e = w->create();
+        if (i % 7) w->set(e, t::Pos{float(i), 0});
+        if (i % 2) w->set(e, t::Vel{1, 2});
+        if (i % 5 == 0) w->add<t::Frozen>(e);
+        if (i % 3 == 0) w->set(e, t::Selected{uint32_t(i)});
+        if (i % 4 == 0) w->set(e, t::Mass{double(i)});
+        ids.push_back(e);
+    }
+    for (size_t i = 0; i < ids.size(); i += 11) w->destroy(ids[i]);
+    return w;
+}
+
+// What a query should visit, in order: every table's rows, or the smallest pool's owners when all it names is sparse.
+template <class... Ts, class... Xs> std::vector<Id> matching(World& w, Without<Xs...>) {
+    Store& s = w.store();
+    const Pool* smallest = nullptr;
+    bool in_tables = false;
+    for (TypeId t : {w.type<std::remove_const_t<Ts>>()...}) {
+        if (s.meta[t].pool < 0) {
+            in_tables = true;
+            continue;
+        }
+        const Pool& p = s.pools[size_t(s.meta[t].pool)];
+        if (!smallest || p.count < smallest->count) smallest = &p;
+    }
+    std::vector<Id> out;
+    if (in_tables)
+        for (size_t ti = 1; ti < s.tables.n; ++ti) out.insert(out.end(), s.tables[ti].ids, s.tables[ti].ids + s.tables[ti].rows);
+    else
+        out.assign(smallest->owner, smallest->owner + smallest->count);
+    std::erase_if(out, [&](Id e) { return !(w.has<std::remove_const_t<Ts>>(e) && ...) || (w.has<Xs>(e) || ...); });
+    return out;
+}
+
+template <class T> const T* reach(const Mut<T>& m, bool write) { return write ? &*m : &m.get(); }
+template <class T> const T* reach(const T& v, bool) { return &v; }
+
+// One query's visits and marks: each marks every value it may write, each_tracked what is written, here every third entity.
+template <class... Ts, class... Xs> void check_query(World& w, Without<Xs...> without) {
+    Store& s = w.store();
+    auto q = w.query<Ts...>();
+    (q.template without<Xs>(), ...);
+    const std::vector<Id> expected = matching<Ts...>(w, without);
+    REQUIRE(!expected.empty());
+    std::vector<Id> seen;
+    Marks marks;
+    size_t misplaced = 0;
+    auto expect_marks = [&](Id e, bool tags) {
+        for (auto [type, writable] : {std::pair<TypeId, bool>(w.type<std::remove_const_t<Ts>>(), !std::is_const_v<Ts>)...})
+            if (writable && (tags || s.type(type).size)) marks.push_back({e, type});
+    };
+
+    take_marks(w);
+    q.each([&](Handle h, Ts&... v) {
+        misplaced += s.id_at(h.slot) != h.id || ((&v != w.get<std::remove_const_t<Ts>>(h)) || ...);
+        expect_marks(h.id, false);
+        seen.push_back(h.id);
+    });
+    std::sort(marks.begin(), marks.end());
+    CHECK(seen == expected);
+    CHECK(misplaced == 0);
+    CHECK(take_marks(w) == marks);
+
+    seen.clear();
+    marks.clear();
+    q.each_tracked([&](Handle h, TrackedArg<Ts>... v) {
+        const bool write = seen.size() % 3 == 0;
+        misplaced += s.id_at(h.slot) != h.id || ((reach(v, write) != w.get<std::remove_const_t<Ts>>(h)) || ...);
+        if (write) expect_marks(h.id, true);
+        seen.push_back(h.id);
+    });
+    std::sort(marks.begin(), marks.end());
+    CHECK(seen == expected);
+    CHECK(misplaced == 0);
+    CHECK(take_marks(w) == marks);
+}
+} // namespace
+
+INDEX_CASE("query: every kind visits the entities that match, in order, and marks exactly those it should") {
+    auto w = mixed_world(ix);
+    SUBCASE("tables only") {
+        check_query<t::Pos, const t::Vel>(*w, Without<>{});
+        check_query<const t::Pos, const t::Vel>(*w, Without<>{});
+        check_query<t::Pos, t::Frozen>(*w, Without<>{});
+        check_query<const t::Pos, const t::Frozen>(*w, Without<>{});
+        check_query<t::Pos, const t::Vel>(*w, Without<t::Frozen>{});
+    }
+    SUBCASE("tables and a sparse component, required or excluded") {
+        check_query<t::Pos, t::Selected>(*w, Without<>{});
+        check_query<const t::Pos, const t::Selected>(*w, Without<>{});
+        check_query<t::Pos, const t::Selected>(*w, Without<t::Frozen>{});
+        check_query<t::Pos, const t::Vel>(*w, Without<t::Selected>{});
+        check_query<t::Pos, t::Selected>(*w, Without<t::Mass>{});
+    }
+    SUBCASE("sparse only") {
+        check_query<t::Selected>(*w, Without<>{});
+        check_query<const t::Selected, t::Mass>(*w, Without<>{});
+        check_query<t::Mass>(*w, Without<t::Selected>{});
+        check_query<const t::Selected>(*w, Without<t::Pos>{});
+    }
+}
+
+INDEX_CASE("query: over tables only, structural changes wait for the outermost iteration and are applied also when it throws") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    std::vector<Id> still, moving;
+    for (int i = 0; i < 100; ++i) {
+        still.push_back(w->create());
+        w->set(still.back(), t::Pos{float(i), 0});
+    }
+    for (int i = 0; i < 100; ++i) {
+        moving.push_back(w->create());
+        w->set(moving.back(), t::Pos{float(i), 0});
+        w->set(moving.back(), t::Vel{1, 2});
+    }
+    Id made;
+    size_t visited = 0;
+    w->query<t::Pos>().each([&](Id e, t::Pos&) {
+        ++visited;
+        if (e != still[0]) return;
+        w->query<t::Vel>().each([&](Id mover, t::Vel&) {
+            if (mover != moving[0]) return;
+            made = w->create(e);
+            w->set(made, t::Pos{7, 7});
+            w->destroy(still[1]);
+            w->set(still[2], t::Mass{1});
+        });
+        CHECK(!w->alive(made));
+        CHECK(w->alive(still[1]));
+        CHECK(!w->has<t::Mass>(still[2]));
+    });
+    CHECK(visited == 200);
+    CHECK(w->parent(made) == still[0]);
+    CHECK(w->has<t::Pos>(made));
+    CHECK(!w->alive(still[1]));
+    CHECK(w->has<t::Mass>(still[2]));
+
+    struct Stop {};
+    const TypeId pos = w->type<t::Pos>();
+    Marks before_the_throw;
+    w->query<const t::Pos>().each([&](Id e, const t::Pos&) {
+        if (!w->has<t::Vel>(e) && !w->has<t::Mass>(e) && e != still[0]) before_the_throw.push_back({e, pos});
+    });
+    std::sort(before_the_throw.begin(), before_the_throw.end());
+    take_marks(*w);
+    CHECK_THROWS_AS(w->query<t::Pos>().each([&](Id e, t::Pos& p) {
+        p.y = 1;
+        if (e == moving[0]) w->destroy(still[0]);
+        if (e == moving[2]) throw Stop{};
+    }), Stop);
+    CHECK(!w->iterating());
+    CHECK(!w->alive(still[0]));
+    CHECK(w->get<t::Pos>(moving[2])->y == 1);
+    CHECK(take_marks(*w) == before_the_throw);
+
+    CHECK_THROWS_AS(w->query<t::Pos>().each_tracked([&](Id e, Mut<t::Pos> p) {
+        if (e == moving[0] || e == moving[2]) p->y = 2;
+        if (e == moving[1]) w->destroy(moving[3]);
+        if (e == moving[2]) throw Stop{};
+    }), Stop);
+    CHECK(!w->iterating());
+    CHECK(!w->alive(moving[3]));
+    CHECK(take_marks(*w) == Marks{{moving[0], pos}, {moving[2], pos}});
+}
+
+INDEX_CASE("create: an id already in use is refused and changes nothing; a fresh id is past every one this device's ids reached") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Store& s = w->store();
+    const TypeId pos = w->type<t::Pos>();
+    const uint32_t table = s.table_for(&pos, 1);
+    const Id parent = s.create(), made = s.create(parent), placed = s.create_in(table, parent), sent(0, 5000), foreign(7, 9000);
+    REQUIRE(s.create_with_id(sent, parent));
+    REQUIRE(s.create_in_with_id(foreign, table, parent));
+    s.drain_log([](const StructOp&) {});
+    for (Id taken : {made, placed, sent, foreign}) {
+        const uint32_t slot = s.slot_of(taken);
+        CHECK(!s.create_with_id(taken));
+        CHECK(!s.create_in_with_id(taken, table));
+        CHECK(!w->create_with_id(taken));
+        CHECK(s.slot_of(taken) == slot);
+        CHECK(s.parent(taken) == parent);
+    }
+    CHECK(s.log.n == 0);
+    CHECK(s.kids(parent).size() == 4);
+
+    CHECK(s.create(parent) == Id(0, 5001));
+    CHECK(s.create_in(table, parent) == Id(0, 5002));
+    CHECK(s.create_with_id(Id(0, 5003), parent));
+    CHECK(s.create(parent) == Id(0, 5004));
+    CHECK(!s.create_with_id(Id(0, 5002)));
+    CHECK(s.kids(parent).size() == 8);
+}
+
 INDEX_CASE("step: systems in order, observers after, publish with authors") {
     auto w = make_world(0, size_t(1) << 30, ix);
     std::vector<std::string> order;
