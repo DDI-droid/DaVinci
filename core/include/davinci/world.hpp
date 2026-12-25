@@ -3,7 +3,6 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
-#include <deque>
 #include <functional>
 #include <map>
 #include <tuple>
@@ -130,6 +129,48 @@ template <class T> uint32_t type_key() {
 }
 } // namespace detail
 
+// Events one after another, each a header and its bytes padded to 8. Room is only written by the event that takes it.
+class EventList {
+public:
+    struct Header {
+        TypeId type;
+        uint32_t size;
+        Id id;
+        uint64_t step;
+    };
+    // Room for an event's bytes behind its header.
+    std::byte* add(const Header& h) {
+        size_t n = sizeof(Header) + align_up(h.size, 8);
+        if (DV_UNLIKELY(size_ + n > room_)) grow(size_ + n);
+        std::byte* at = data_.get() + size_;
+        size_ += n;
+        std::memcpy(at, &h, sizeof(h));
+        return at + sizeof(Header);
+    }
+    // Calls f(header, bytes) for each event in order.
+    template <class F> void each(F&& f) const {
+        for (size_t at = 0; at < size_;) {
+            Header h;
+            std::memcpy(&h, data_.get() + at, sizeof(h));
+            f(static_cast<const Header&>(h), static_cast<const std::byte*>(data_.get() + at + sizeof(Header)));
+            at += sizeof(Header) + align_up(h.size, 8);
+        }
+    }
+    bool empty() const { return !size_; }
+    void clear() { size_ = 0; }
+
+private:
+    void grow(size_t need) {
+        size_t room = std::max(need, room_ * 2);
+        auto bigger = std::make_unique_for_overwrite<std::byte[]>(room);
+        if (size_) std::memcpy(bigger.get(), data_.get(), size_);
+        data_ = std::move(bigger);
+        room_ = room;
+    }
+    std::unique_ptr<std::byte[]> data_;
+    size_t size_ = 0, room_ = 0;
+};
+
 class QueryBase {
 public:
     size_t count();
@@ -222,6 +263,8 @@ public:
     bool convert_values(TypeId from, TypeId to);
 
     Id create(Id parent = {});
+    // A new element with these components: create() and a set() for each, written once and in their place.
+    template <class T, class... Ts> Id create(Id parent, const T& first, const Ts&... rest);
     // As create(), with an id reserved elsewhere; false if the id is taken.
     bool create_with_id(Id id, Id parent = {});
 
@@ -275,29 +318,29 @@ public:
     using ObserverFn = std::function<void(World&, Id, const void*)>;
     // f(World&, Id, const E&) for each event of type E emitted this step.
     template <class E, class F> void on(F&& fn, Author author = {}) {
-        on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, {}});
+        observe(on_event_, type<E>(), [fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author);
     }
     // A named observer, which code can remove (and so replace) by name.
     template <class E, class F> void on(const std::string& name, F&& fn, Author author = {}) {
-        on_event_[type<E>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, name});
+        observe(on_event_, type<E>(), [fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const E*>(d)); }, author, name);
     }
     // A named observer of events of type t, for code that knows the type only by its number (the board's agent code).
-    void on_raw(TypeId t, std::string name, ObserverFn fn, Author author = {}) { on_event_[t].push_back({std::move(fn), author, std::move(name)}); }
+    void on_raw(TypeId t, std::string name, ObserverFn fn, Author author = {}) { observe(on_event_, t, std::move(fn), author, std::move(name)); }
     void remove_observer(const std::string& name);
     bool has_observer(const std::string& name) const;
-    template <class E> void emit(Id id, const E& e) { emit_raw(type<E>(), id, &e, sizeof(E)); }
+    template <class E> void emit(Id id, const E& e) { std::memcpy(events_.add({type<E>(), sizeof(E), id, board_step()}), &e, sizeof(E)); }
     // f(World&, Id) when an element gains or loses T; f(World&, Id, const T&) when T changes.
     template <class T, class F> void on_add(F&& fn, Author author = {}) {
-        on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
+        observe(on_add_, type<T>(), [fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author);
     }
     template <class T, class F> void on_add(const std::string& name, F&& fn, Author author = {}) {
-        on_add_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, name});
+        observe(on_add_, type<T>(), [fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, name);
     }
     template <class T, class F> void on_remove(F&& fn, Author author = {}) {
-        on_remove_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author, {}});
+        observe(on_remove_, type<T>(), [fn = std::forward<F>(fn)](World& w, Id id, const void*) { fn(w, id); }, author);
     }
     template <class T, class F> void on_set(F&& fn, Author author = {}) {
-        on_set_[type<T>()].push_back({[fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const T*>(d)); }, author, {}});
+        observe(on_set_, type<T>(), [fn = std::forward<F>(fn)](World& w, Id id, const void* d) { fn(w, id, *static_cast<const T*>(d)); }, author);
     }
     // An event is tagged with the board step it was sent at: now for one emitted here, else its sender's.
     void emit_raw(TypeId t, Id id, const void* data, size_t size) { emit_raw(t, id, data, size, board_step()); }
@@ -354,11 +397,16 @@ private:
         Author author;
         bool enabled = true;
     };
+    // One removed while observers run keeps its function until they are done, as it may be the one running.
     struct Observer {
         ObserverFn fn;
         Author author;
         std::string name;
+        bool removed = false;
     };
+    // Observers stay where they are as others join, so a running one never moves.
+    using Observers = std::vector<std::unique_ptr<Observer>>;
+    using ObserverMap = std::unordered_map<TypeId, Observers>;
     enum class CmdKind : uint8_t { Create, Destroy, Set, Remove, Parent, Copy, Reshape };
     struct Cmd {
         CmdKind kind;
@@ -367,14 +415,8 @@ private:
         uint32_t off, size;
         bool has_value;
     };
-    // Events pack as header + 8-aligned payload; handlers emit into events_ while events_work_ is read.
-    struct EventHdr {
-        TypeId type;
-        uint32_t size;
-        Id id;
-        uint64_t step;
-    };
 
+    [[noreturn]] void no_component(TypeId t) const;
     TypeId resolve(uint32_t key, TypeDesc (*describe_fn)());
     void remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t);
     TypeId placeholder(uint32_t key) const { return kUnboundBase + key; }
@@ -392,8 +434,20 @@ private:
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     void apply_commands();
     void dispatch_observers();
-    void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
-    void run_list(std::deque<Observer>& list, Id id, const void* data);
+    void observe(ObserverMap& map, TypeId t, ObserverFn fn, Author author, std::string name = {}) {
+        map[t].push_back(std::make_unique<Observer>(Observer{std::move(fn), author, std::move(name)}));
+    }
+    void run_observers(ObserverMap& map, TypeId t, Id id, const void* data);
+    void run_list(const Observers& list, Id id, const void* data);
+    void run(Observer& o, Id id, const void* data) {
+        if (!(o.author == author_)) {
+            collect(author_);
+            author_ = o.author;
+        }
+        o.fn(*this, id, data);
+        flush();
+    }
+    void drop_removed();
 
     Store* s_;
     Arena* owned_arena_ = nullptr;
@@ -408,7 +462,9 @@ private:
     std::condition_variable session_cv_;
     uint64_t session_step_ = ~uint64_t(0);
     std::vector<std::shared_ptr<System>> systems_;
-    std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
+    ObserverMap on_event_, on_add_, on_remove_, on_set_;
+    int dispatching_ = 0;
+    bool observers_removed_ = false;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
     bool deferred_ = false;
@@ -416,7 +472,8 @@ private:
     // Each queued type's placeholder and its Register in structure_.
     std::vector<std::pair<TypeId, size_t>> queued_types_;
     std::vector<std::vector<std::byte>> reshape_defaults_;
-    std::vector<std::byte> events_, events_work_;
+    // Handlers emit into events_ while events_work_ is read.
+    EventList events_, events_work_;
     uint64_t event_step_ = kNoEventStep;
     std::vector<Change> changes_, published_changes_;
     std::vector<LoggedOp> ops_, published_ops_;
@@ -453,22 +510,34 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
     return type_cache_[key];
 }
 
+template <class T, class... Ts> Id World::create(Id parent, const T& first, const Ts&... rest) {
+    const ComponentValue values[] = {{type<T>(), &first}, {type<Ts>(), &rest}...};
+    if (!deferred_ && !iterating_ && !unbound(type<T>()) && !(unbound(type<Ts>()) || ...)) {
+        Id id = s_->new_id();
+        s_->create_with(id, parent, values);
+        return id;
+    }
+    Id id = create(parent);
+    set(id, first);
+    (set(id, rest), ...);
+    return id;
+}
+
 // One lookup: the element's slot finds its row and its pool entry.
 template <class T> Mut<T> World::write(Handle h) {
     TypeId t = type<T>();
     uint32_t s = s_->slot_of(h);
-    const char* name = t < s_->meta.n ? s_->type(t).name.p : "unbound type";
-    DV_CHECK(s && t < s_->meta.n, "write: element has no %s", name);
+    if (DV_UNLIKELY(!s || t >= s_->meta.n)) no_component(t);
     const TypeMeta m = s_->meta[t];
     if (m.pool >= 0) {
         Pool& p = s_->pools[m.pool];
         int32_t at = s_->pool_index_at(p, s);
-        DV_CHECK(at >= 0, "write: element has no %s", name);
+        if (DV_UNLIKELY(at < 0)) no_component(t);
         return Mut<T>(reinterpret_cast<T*>(p.data + size_t(at) * p.elem), p.dirty, p.summary, uint32_t(at), &p.dirty_flag, nullptr, &s_->any_dirty);
     }
     const Loc r = s_->loc_at(s);
     int16_t ci = s_->col_index[size_t(r.table) * s_->stride + t];
-    DV_CHECK(ci >= 0, "write: element has no %s", name);
+    if (DV_UNLIKELY(ci < 0)) no_component(t);
     Table& tb = s_->tables[r.table];
     Column& c = tb.cols[ci];
     return Mut<T>(reinterpret_cast<T*>(c.data + size_t(r.row) * c.elem), c.dirty, c.summary, r.row, &c.dirty_flag, &tb.dirty_flag, &s_->any_dirty);

@@ -13,6 +13,18 @@ namespace dv {
 
 namespace {
 
+// Values are small and of few sizes, so most copies need no call.
+DV_INLINE void copy_value(std::byte* to, const void* from, uint32_t n) {
+    switch (n) {
+    case 4: std::memcpy(to, from, 4); return;
+    case 8: std::memcpy(to, from, 8); return;
+    case 16: std::memcpy(to, from, 16); return;
+    case 24: std::memcpy(to, from, 24); return;
+    case 32: std::memcpy(to, from, 32); return;
+    default: std::memcpy(to, from, n);
+    }
+}
+
 // Holds a copy of a value that points into the arena, which a reallocation during the write could move.
 struct TempValue {
     alignas(16) std::byte small[256];
@@ -700,7 +712,7 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
     if (row != last) {
         for (uint32_t i = 0; i < t.ntypes; ++i) {
             Column& c = t.cols[i];
-            if (c.elem) std::memcpy(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
+            if (c.elem) copy_value(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
             if (get_bit(c.dirty, last)) mark_bit(c.dirty, c.summary, row);
             else c.dirty[row >> 6] &= ~(uint64_t(1) << (row & 63));
         }
@@ -733,7 +745,7 @@ void Store::move_row(uint32_t s, uint32_t to) {
         if (si < 0) continue;
         Column& dc = dst.cols[i];
         Column& sc = src.cols[si];
-        if (dc.elem) std::memcpy(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
+        if (dc.elem) copy_value(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
         if (get_bit(sc.dirty, srow)) {
             mark_bit(dc.dirty, dc.summary, drow);
             dc.dirty_flag = 1;
@@ -810,17 +822,72 @@ Id Store::create_in(uint32_t table, Id parent) {
 }
 
 bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
+    uint32_t row;
+    if (!create_row(id, table, parent, row)) return false;
+    const Table& tb = tables[table];
+    for (uint32_t i = 0; i < tb.ntypes; ++i)
+        if (const Column& c = tb.cols[i]; c.elem) std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
+    return true;
+}
+
+bool Store::create_with(Id id, Id parent, std::span<const ComponentValue> values) {
+    // A value that stands in the arena could move as the row is made, so it is copied first.
+    if (std::any_of(values.begin(), values.end(), [&](const ComponentValue& v) { return v.data && arena->owns(v.data); })) {
+        std::vector<std::vector<std::byte>> held;
+        std::vector<ComponentValue> copies(values.begin(), values.end());
+        for (ComponentValue& v : copies) {
+            auto* p = static_cast<const std::byte*>(v.data);
+            if (!p || v.type >= meta.n || !arena->owns(p)) continue;
+            v.data = held.emplace_back(p, p + meta[v.type].size).data();
+        }
+        return create_with(id, parent, copies);
+    }
+    uint32_t table = table_of(values), row;
+    uint32_t s = create_row(id, table, parent, row);
+    if (!s) return false;
+    const Table& tb = tables[table];
+    for (const ComponentValue& v : values) {
+        if (v.type >= meta.n) continue;
+        if (meta[v.type].pool >= 0) {
+            add(Handle{id, s}, v.type, v.data);
+            continue;
+        }
+        const Column& c = tb.cols[col_index[size_t(table) * stride + v.type]];
+        if (!c.elem) continue;
+        if (v.data) copy_value(c.data + size_t(row) * c.elem, v.data, c.elem);
+        else std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
+    }
+    return true;
+}
+
+uint32_t Store::table_of(std::span<const ComponentValue> values) {
+    uint32_t n = 0;
+    bool same = true;
+    for (const ComponentValue& v : values) {
+        if (v.type >= meta.n || meta[v.type].pool >= 0) continue;
+        ++n;
+        same &= table_has(last_table, v.type);
+    }
+    if (same && tables[last_table].ntypes == n) return last_table;
+    std::vector<TypeId> types;
+    for (const ComponentValue& v : values)
+        if (v.type < meta.n && meta[v.type].pool < 0) types.push_back(v.type);
+    std::sort(types.begin(), types.end());
+    types.erase(std::unique(types.begin(), types.end()), types.end());
+    return last_table = table_for(types.data(), uint32_t(types.size()));
+}
+
+uint32_t Store::create_row(Id id, uint32_t table, Id parent, uint32_t& row) {
     DV_CHECK(id.counter() != 0 && table > 0 && table < tables.n, "store: bad create");
     uint32_t s = take_slot(id);
-    if (!s) return false;
+    if (!s) return 0;
     set_next_counter(id.device(), id.counter() + 1);
-    uint32_t row = table_push(table, s);
+    row = table_push(table, s);
     Table& tb = tables[table];
     set_place(s, tb, row);
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
         Column& c = tb.cols[i];
         if (!c.elem) continue;
-        std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
         mark_bit(c.dirty, c.summary, row);
         c.dirty_flag = 1;
     }
@@ -833,7 +900,7 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     uint32_t ps = !parent || parent == id ? 0 : slot_of(parent);
     if (ps) attach(s, tb.links[row], ps);
     push_log(Op::Create, id, table, ps ? parent : Id{});
-    return true;
+    return s;
 }
 
 void Store::destroy(Handle h) {
@@ -889,7 +956,7 @@ void* Store::add(Handle h, TypeId t, const void* value) {
             push_log(Op::Add, id, t);
         }
         if (!p.elem) return tag_dummy;
-        if (value) std::memcpy(d, value, p.elem);
+        if (value) copy_value(d, value, p.elem);
         else if (!had) std::memset(d, 0, p.elem);
         mark_bit(p.dirty, p.summary, uint32_t(at));
         p.dirty_flag = 1;
@@ -907,7 +974,7 @@ void* Store::add(Handle h, TypeId t, const void* value) {
     if (!had) push_log(Op::Add, id, t);
     if (!c.elem) return tag_dummy;
     std::byte* d = c.data + size_t(l.row) * c.elem;
-    if (value) std::memcpy(d, value, c.elem);
+    if (value) copy_value(d, value, c.elem);
     else if (!had) std::memset(d, 0, c.elem);
     mark_bit(c.dirty, c.summary, l.row);
     c.dirty_flag = 1;
@@ -999,7 +1066,7 @@ void Store::pool_remove(Pool& p, uint32_t i) {
     uint32_t last = p.count - 1;
     uint32_t gone = p.owner_slot[i];
     if (i != last) {
-        if (p.elem) std::memcpy(p.data + size_t(i) * p.elem, p.data + size_t(last) * p.elem, p.elem);
+        if (p.elem) copy_value(p.data + size_t(i) * p.elem, p.data + size_t(last) * p.elem, p.elem);
         p.owner[i] = p.owner[last];
         p.owner_slot[i] = p.owner_slot[last];
         if (get_bit(p.dirty, last)) mark_bit(p.dirty, p.summary, i);

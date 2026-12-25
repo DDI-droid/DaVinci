@@ -2,7 +2,9 @@
 
 #include "index_cases.hpp"
 
+#include <map>
 #include <set>
+#include <string>
 
 #include "davinci/framework.hpp"
 #include "test_components.hpp"
@@ -420,4 +422,69 @@ TEST_CASE("observer rounds: an observer registered by type number hears its type
     w->emit(e, t::Hit{5});
     w->step();
     CHECK(heard == std::vector<float>{4});
+}
+
+INDEX_CASE("create: with its components an element is as if made and then given each, but written once and in its table") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Store& s = w->store();
+    Id parent = w->create();
+    std::vector<Id> added;
+    w->on_add<t::Vel>([&](World&, Id id) { added.push_back(id); });
+    w->step();
+    Id a = w->create(parent, t::Pos{1, 2}, t::Vel{3, 4}, t::Selected{5}, t::Frozen{});
+    Id b = w->create(parent);
+    w->set(b, t::Vel{3, 4});
+    w->set(b, t::Frozen{});
+    w->set(b, t::Selected{5});
+    w->set(b, t::Pos{1, 2});
+    CHECK(s.loc(a)->table == s.loc(b)->table);
+    for (Id e : {a, b}) {
+        CHECK(w->parent(e) == parent);
+        CHECK(w->get<t::Pos>(e)->y == 2);
+        CHECK(w->get<t::Vel>(e)->x == 3);
+        CHECK(w->get<t::Selected>(e)->by == 5);
+        CHECK(w->has<t::Frozen>(e));
+    }
+    std::map<uint64_t, std::set<TypeId>> changed;
+    for (const Change& c : w->step_changes()) changed[c.id.v].insert(c.type);
+    CHECK(changed[a.v] == changed[b.v]);
+    CHECK(changed[a.v].size() == 3);
+    w->step();
+    CHECK(added == std::vector<Id>{a, b});
+
+    // A value read from another element may move as the new row is made.
+    for (int i = 0; i < 300; ++i) {
+        Id c = w->create(a, *w->get<t::Pos>(a), *w->get<t::Selected>(a));
+        REQUIRE(w->get<t::Pos>(c)->y == 2);
+        REQUIRE(w->get<t::Selected>(c)->by == 5);
+    }
+    // Inside a query it is made when the query ends, as create() is.
+    Id late;
+    w->query<const t::Vel>().each([&](Id, const t::Vel&) {
+        if (!late) late = w->create(parent, t::Pos{7, 7}, t::Selected{8});
+        CHECK(!w->alive(late));
+    });
+    CHECK(w->get<t::Pos>(late)->x == 7);
+    CHECK(w->get<t::Selected>(late)->by == 8);
+}
+
+INDEX_CASE("events: an observer that removes itself or another while it runs ends safely, and one added hears the next event") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Id e = w->create();
+    std::string heard;
+    std::string kept(100, 'k');
+    w->on<t::Hit>("self", [&heard, kept](World& w, Id, const t::Hit&) {
+        w.remove_observer("self");
+        w.remove_observer("other");
+        w.on<t::Hit>("new", [&heard](World&, Id, const t::Hit&) { heard += "n"; });
+        heard += kept.size() == 100 ? "s" : "?";
+    });
+    w->on<t::Hit>("other", [&heard](World&, Id, const t::Hit&) { heard += "o"; });
+    w->emit(e, t::Hit{});
+    w->emit(e, t::Hit{});
+    w->dispatch();
+    CHECK(heard == "sn");
+    CHECK(!w->has_observer("self"));
+    CHECK(!w->has_observer("other"));
+    CHECK(w->has_observer("new"));
 }

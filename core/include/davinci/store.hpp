@@ -311,6 +311,12 @@ struct StructOp {
     Id other;
 };
 
+// A component of an element being made; without data it starts as zeros.
+struct ComponentValue {
+    TypeId type;
+    const void* data;
+};
+
 struct TypeMeta {
     uint32_t size;
     int32_t pool;
@@ -406,6 +412,8 @@ struct Store {
     Id new_id();
     Id create(Id parent = {});
     bool create_with_id(Id id, Id parent = {});
+    // Creates an element with these components, each named once and written where it stays; types unknown here are left out.
+    bool create_with(Id id, Id parent, std::span<const ComponentValue> values);
     // Creates an element directly in a table (from table_for), components zeroed and marked changed.
     Id create_in(uint32_t table, Id parent = {});
     bool create_in_with_id(Id id, uint32_t table, Id parent = {});
@@ -545,6 +553,11 @@ struct Store {
     // Gives back what has held nothing for kIdleSteps; called once per board step.
     void give_back();
 
+    // The table for these components; a run of elements alike finds it at once.
+    uint32_t table_of(std::span<const ComponentValue> values);
+    uint32_t last_table = 1;
+    // A new element's row, linked, logged and marked, its components still to be written; its slot is 0 when the id is taken.
+    uint32_t create_row(Id id, uint32_t table, Id parent, uint32_t& row);
     // The slot for a new id, or 0 when the id is taken.
     uint32_t take_slot(Id id);
     void free_slot(uint32_t s);

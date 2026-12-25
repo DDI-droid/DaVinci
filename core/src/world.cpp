@@ -180,10 +180,10 @@ void World::move_observers(TypeId from, TypeId to) {
     for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_}) {
         auto it = map->find(from);
         if (it == map->end()) continue;
-        std::deque<Observer> moving = std::move(it->second);
+        Observers moving = std::move(it->second);
         map->erase(it);
-        std::deque<Observer>& dst = (*map)[to];
-        for (Observer& o : moving) dst.push_back(std::move(o));
+        Observers& dst = (*map)[to];
+        for (auto& o : moving) dst.push_back(std::move(o));
     }
 }
 
@@ -230,6 +230,8 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
     }
     return true;
 }
+
+void World::no_component(TypeId t) const { fatal("write: element has no %s", t < s_->meta.n ? s_->type(t).name.p : "unbound type"); }
 
 Id World::create(Id parent) {
     if (!deferred_ && !iterating_) return s_->create(parent);
@@ -465,18 +467,23 @@ void World::run_system(const std::string& name) {
 void World::remove_observer(const std::string& name) {
     for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_})
         for (auto& [t, list] : *map)
-            for (Observer& o : list)
-                if (o.name == name) {
-                    o.fn = nullptr;
-                    o.name.clear();
-                }
+            for (auto& o : list)
+                if (o->name == name) o->removed = observers_removed_ = true;
+    if (!dispatching_) drop_removed();
+}
+
+void World::drop_removed() {
+    if (!observers_removed_) return;
+    observers_removed_ = false;
+    for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_})
+        for (auto& [t, list] : *map) std::erase_if(list, [](const auto& o) { return o->removed; });
 }
 
 bool World::has_observer(const std::string& name) const {
     for (auto* map : {&on_event_, &on_add_, &on_remove_, &on_set_})
         for (auto& [t, list] : *map)
-            for (const Observer& o : list)
-                if (o.fn && o.name == name) return true;
+            for (const auto& o : list)
+                if (!o->removed && o->name == name) return true;
     return false;
 }
 
@@ -491,11 +498,7 @@ std::span<const LoggedOp> World::step_ops() {
 }
 
 void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t step) {
-    size_t at = events_.size(), padded = align_up(size, 8);
-    events_.resize(at + sizeof(EventHdr) + padded);
-    EventHdr h{t, uint32_t(size), id, step};
-    std::memcpy(events_.data() + at, &h, sizeof(h));
-    std::memcpy(events_.data() + at + sizeof(EventHdr), data, size);
+    std::memcpy(events_.add({t, uint32_t(size), id, step}), data, size);
 }
 
 void World::collect(Author author) {
@@ -552,21 +555,12 @@ void World::step() {
 }
 
 // Changes are collected only when the next observer's author differs, so each change keeps its author.
-void World::run_list(std::deque<Observer>& list, Id id, const void* data) {
-    for (size_t i = 0, n = list.size(); i < n; ++i) {
-        const Observer& o = list[i];
-        if (!o.fn) continue;
-        if (!(o.author == author_)) {
-            collect(author_);
-            author_ = o.author;
-        }
-        ObserverFn fn = o.fn;
-        fn(*this, id, data);
-        flush();
-    }
+void World::run_list(const Observers& list, Id id, const void* data) {
+    for (size_t i = 0, n = list.size(); i < n; ++i)
+        if (!list[i]->removed) run(*list[i], id, data);
 }
 
-void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data) {
+void World::run_observers(ObserverMap& map, TypeId t, Id id, const void* data) {
     auto it = map.find(t);
     if (it != map.end()) run_list(it->second, id, data);
 }
@@ -579,6 +573,13 @@ void World::dispatch_observers() {
         seen_changes_ = changes_.size();
         return;
     }
+    struct Dispatching {
+        World* w;
+        explicit Dispatching(World* w) : w(w) { ++w->dispatching_; }
+        ~Dispatching() {
+            if (--w->dispatching_ == 0) w->drop_removed();
+        }
+    } guard(this);
     size_t& ci = seen_changes_;
     size_t& oi = seen_ops_;
     for (int round = 0; round < 64; ++round) {
@@ -600,41 +601,29 @@ void World::dispatch_observers() {
                 Change c = changes_[ci];
                 auto it = on_set_.find(c.type);
                 if (it == on_set_.end()) continue;
-                std::deque<Observer>& list = it->second;
+                const Observers& list = it->second;
                 for (size_t i = 0, n = list.size(); i < n; ++i) {
                     const void* d = s_->get(c.id, c.type);
                     if (!d) break;
-                    const Observer& o = list[i];
-                    if (!o.fn) continue;
-                    if (!(o.author == author_)) {
-                        collect(author_);
-                        author_ = o.author;
-                    }
-                    ObserverFn fn = o.fn;
-                    fn(*this, c.id, d);
-                    flush();
+                    if (!list[i]->removed) run(*list[i], c.id, d);
                 }
             }
         ci = changes_.size();
         events_work_.clear();
-        events_work_.swap(events_);
+        std::swap(events_work_, events_);
         TypeId last_type = kNoType;
-        std::deque<Observer>* list = nullptr;
-        for (size_t at = 0; at < events_work_.size();) {
-            EventHdr h;
-            std::memcpy(&h, events_work_.data() + at, sizeof(h));
-            const std::byte* payload = events_work_.data() + at + sizeof(EventHdr);
-            at += sizeof(EventHdr) + align_up(h.size, 8);
+        const Observers* list = nullptr;
+        events_work_.each([&](const EventList::Header& h, const std::byte* bytes) {
             if (h.type != last_type) {
                 auto it = on_event_.find(h.type);
                 list = it == on_event_.end() ? nullptr : &it->second;
                 last_type = h.type;
             }
-            if (!list) continue;
+            if (!list) return;
             event_step_ = h.step;
-            run_list(*list, h.id, payload);
-            event_step_ = kNoEventStep;
-        }
+            run_list(*list, h.id, bytes);
+        });
+        event_step_ = kNoEventStep;
         events_work_.clear();
         for (size_t i = 0; i < observer_round_.size(); ++i) {
             HookFn h = observer_round_[i].second;
