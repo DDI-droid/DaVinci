@@ -679,14 +679,18 @@ inline bool Kids::current() const { return s && s->links_version == version; }
 inline Handle Kids::It::operator*() const { return k->s->id_at(k->list[i]); }
 
 
-// Clears the marks of a block of n values and calls f with the number of each that was marked.
-template <class F> DV_INLINE void visit_marked(uint64_t* marks, uint32_t n, F&& f) {
-    for (uint32_t w = 0; w < (n + 63) / 64; ++w) {
-        uint64_t bits = marks[w];
-        if (!bits) continue;
-        marks[w] = 0;
-        for (; bits; bits &= bits - 1) f(w * 64 + uint32_t(__builtin_ctzll(bits)));
-    }
+// Clears the marks of a block of n values and calls f with the number of each that was marked. Marks far apart are read out first and
+// the elements' ids asked for, or f would wait for each id alone; ids side by side come by themselves.
+template <class F> DV_INLINE void visit_marked(uint64_t* marks, uint32_t n, const Id* ids, F&& f) {
+    uint16_t rows[kBlockRows];
+    uint32_t count = 0;
+    for (uint32_t w = 0; w < (n + 63) / 64; ++w)
+        if (marks[w])
+            for (uint64_t bits = std::exchange(marks[w], 0); bits; bits &= bits - 1) rows[count++] = uint16_t(w * 64 + uint32_t(__builtin_ctzll(bits)));
+    constexpr uint32_t kIdsInLine = 64 / sizeof(Id);
+    if (count < n / kIdsInLine)
+        for (uint32_t i = 0; i < count; ++i) __builtin_prefetch(ids + rows[i]);
+    for (uint32_t i = 0; i < count; ++i) f(rows[i]);
 }
 
 // Clears the first n and calls f with the number of each that was set; there is room for a multiple of 8.
@@ -709,7 +713,7 @@ template <class F> void Store::drain_block(TypeId t, uint32_t block, F&& f) {
     if (first >= tb.rows) return;
     const Id* ids = tb.ids + first;
     std::byte* values = of.size ? of.values[block] : nullptr;
-    visit_marked(of.dirty[block], std::min(tb.rows - first, kBlockRows), [&](uint32_t row) { f(ids[row], t, values + row * of.size); });
+    visit_marked(of.dirty[block], std::min(tb.rows - first, kBlockRows), ids, [&](uint32_t row) { f(ids[row], t, values + row * of.size); });
 }
 
 // Marks past the last row or member are always clear.
@@ -726,7 +730,7 @@ template <class F> void Store::drain_changes(F&& f) {
             if (first >= p.count) return;
             const Id* owners = p.owner + first;
             std::byte* values = p.elem ? p.data + size_t(first) * p.elem : nullptr;
-            visit_marked(p.dirty + first / 64, std::min(p.count - first, kBlockRows), [&](uint32_t i) { f(owners[i], p.type, values + size_t(i) * p.elem); });
+            visit_marked(p.dirty + first / 64, std::min(p.count - first, kBlockRows), owners, [&](uint32_t i) { f(owners[i], p.type, values + size_t(i) * p.elem); });
         });
     }
 }
