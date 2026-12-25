@@ -1,0 +1,46 @@
+name: rust-ecs
+
+# Measurement only: our store beside Rust's ECS libraries. [full] in the commit message runs the 1M and 10M boards.
+on:
+  push:
+    branches: [bench/rust-ecs]
+
+env:
+  RUST: 1.101.0
+  FULL: ${{ contains(github.event.head_commit.message, '[full]') }}
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: bench/ecs_rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - name: Lock the crates, when they aren't yet
+        run: "[ -f Cargo.lock ] || cargo generate-lockfile"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: cargo-lock
+          path: bench/ecs_rust/Cargo.lock
+      - name: Small boards
+        run: ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh 10000 && cp build/report.md small.md && ROUNDS=1 FRAMES=40 SCALE_FRAMES=20 ./run.sh 100000 && cat small.md build/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Full boards
+        if: env.FULL == 'true'
+        run: ./run.sh 1000000 10000000 && cat build/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-ecs-${{ matrix.os }}
+          path: |
+            bench/ecs_rust/build/raw.txt
+            bench/ecs_rust/build/report.md

@@ -1,0 +1,27 @@
+[package]
+name = "ecs_rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rust_bevy"
+path = "src/bevy.rs"
+
+[[bin]]
+name = "rust_report"
+path = "src/report.rs"
+
+[dependencies]
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "async_executor"] }
+hecs = "=0.11.4"
+shipyard = { version = "=0.11.5", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"
+
+[workspace]
