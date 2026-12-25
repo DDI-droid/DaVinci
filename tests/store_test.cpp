@@ -494,7 +494,10 @@ INDEX_CASE("model check: random operations agree with a reference model") {
             if (w->set_parent(e, p)) ref[e.v].parent = p;
         }
         if (round % 5000 == 0 || round == 59999) {
-            REQUIRE(s.index.live == ref.size());
+            REQUIRE(live_elements(s) == ref.size());
+            std::set<uint64_t> runs;
+            for (auto& [raw, r] : ref) runs.insert(id_run(Id{raw}));
+            REQUIRE(s.index.live == runs.size());
             std::map<uint64_t, std::set<uint64_t>> kids_of;
             for (auto& [raw, r] : ref)
                 if (r.parent) kids_of[r.parent.v].insert(raw);
@@ -593,13 +596,14 @@ INDEX_CASE("types: converting between integer and float fields keeps integers ex
 TEST_CASE("hierarchy: a kids range kept past a change ends instead of yielding other elements") {
     auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();
+    Apart apart;
     Id p = w->create();
-    Id a = w->create(p), b = w->create(p);
+    Id a = apart(*w, p), b = apart(*w, p);
     Kids ks = s.kids(p);
     CHECK(ks.size() == 2);
     uint32_t bslot = s.handle(b).slot;
     w->destroy(b);
-    Id c = w->create();
+    Id c = apart(*w);
     CHECK(s.handle(c).slot == bslot);
     size_t seen = 0;
     for (Handle h : ks) {
@@ -644,7 +648,8 @@ TEST_CASE("hierarchy: children() visits each child once when the callback delete
 TEST_CASE("hierarchy: children() stops when the callback deletes the parent, even when its slot is reused") {
     auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();
-    Id p = w->create();
+    Apart apart;
+    Id p = apart(*w);
     for (int i = 0; i < 4; ++i) w->create(p);
     uint32_t pslot = s.handle(p).slot;
     int seen = 0;
@@ -652,7 +657,7 @@ TEST_CASE("hierarchy: children() stops when the callback deletes the parent, eve
     s.children(p, [&](Handle) {
         if (++seen > 1) return;
         s.destroy(p);
-        q = w->create();
+        q = apart(*w);
         for (int i = 0; i < 3; ++i) w->create(q);
     });
     CHECK(s.handle(q).slot == pslot);

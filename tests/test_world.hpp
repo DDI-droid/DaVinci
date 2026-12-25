@@ -36,9 +36,9 @@ inline uint64_t id_run(dv::Id id) { return id.v >> dv::kRunBits; }
 // Makes elements whose ids are a run apart, so each has a run of slots, and an entry in the id table, to itself.
 struct Apart {
     uint64_t made = 0;
-    dv::Id operator()(dv::World& w) {
+    dv::Id operator()(dv::World& w, dv::Id parent = {}) {
         dv::Id id(77, ++made * dv::kRunSlots);
-        w.create_with_id(id);
+        w.create_with_id(id, parent);
         return id;
     }
 };
