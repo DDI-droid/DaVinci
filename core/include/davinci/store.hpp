@@ -618,7 +618,6 @@ struct Store {
         if (!size) return true;
         if (value) copy_value(values + size_t(row) * size, value, size);
         else std::memset(values + size_t(row) * size, 0, size);
-        mark_in(of, block, row).set();
         return true;
     }
     // Whether the next row makes the table's arrays move.
