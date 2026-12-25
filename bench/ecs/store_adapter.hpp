@@ -98,18 +98,28 @@ struct V1Store {
         Rng r(3);
         for (uint32_t i = 0; i < b.n; ++i) {
             int k = (b.flags[i] & Board::kVel ? 1 : 0) | (b.flags[i] & Board::kMass ? 2 : 0);
-            Id e = s->create_in(tab[k]);
-            *at<Transform>(e, cT) = b.tr[i];
-            updateBounds(b.tr[i], *at<Bounds>(e, cB));
-            *at<StrokeRef>(e, cS) = {uint32_t(i), 0};
-            if (k & 1) *at<Velocity>(e, cV) = {r.unit(), r.unit()};
-            if (k & 2) *at<Mass>(e, cM) = {0.5f + r.unit()};
+            // As in a save, an element comes after its parent; only the groups' own parents may come later.
+            Id parent = i < b.groups ? Id{} : id(b.parent[i]);
+            Bounds bounds;
+            updateBounds(b.tr[i], bounds);
+            StrokeRef stroke{i, 0};
+            Velocity v{};
+            Mass m{};
+            if (k & 1) v = {r.unit(), r.unit()};
+            if (k & 2) m = {0.5f + r.unit()};
+            Id e;
+            if (k == 0) e = world->create(parent, b.tr[i], bounds, stroke);
+            else if (k == 1) e = world->create(parent, b.tr[i], bounds, stroke, v);
+            else if (k == 2) e = world->create(parent, b.tr[i], bounds, stroke, m);
+            else e = world->create(parent, b.tr[i], bounds, stroke, v, m);
             forEachExtra(b.combo[i], [&](auto N) {
-                float v = float(N);
-                s->add(e, cX[N], &v);
+                float x = float(N);
+                s->add(e, cX[N], &x);
             });
+            // As save.cpp does when it loads.
+            if (s->log.n >= dv::Store::kLogKeep / 2) dropLog();
         }
-        for (uint32_t i = 0; i < b.n; ++i) s->set_parent(id(i), id(b.parent[i]));
+        for (uint32_t i = 0; i < b.groups; ++i) s->set_parent(id(i), id(b.parent[i]));
         dropLog();
         s->drain_changes([](Id, TypeId, const void*) {});
         world->on<BenchEvent>([this](dv::World&, Id, const BenchEvent& e) {
@@ -182,12 +192,10 @@ struct V1Store {
     }
     void createDestroy(uint32_t k, Rng& r) {
         for (uint32_t i = 0; i < k; ++i) {
-            Id e = s->create_in(tTBS, id(i % cfg.groups));
             Transform tr = makeTransform(r);
-            *at<Transform>(e, cT) = tr;
-            updateBounds(tr, *at<Bounds>(e, cB));
-            *at<StrokeRef>(e, cS) = {0, 0};
-            created[i] = e;
+            Bounds bounds;
+            updateBounds(tr, bounds);
+            created[i] = world->create(id(i % cfg.groups), tr, bounds, StrokeRef{0, 0});
         }
         for (uint32_t i = 0; i < k; ++i) s->destroy(created[i]);
         dropLog();
@@ -207,11 +215,7 @@ struct V1Store {
         return sum;
     }
     void moveFeed(const uint32_t* ids, uint32_t k, Grid& g) {
-        for (uint32_t i = 0; i < k; ++i) {
-            Id e = id(ids[i]);
-            moveStep(*at<Transform>(e, cT));
-            s->mark(e, cT);
-        }
+        for (uint32_t i = 0; i < k; ++i) moveStep(*world->write<Transform>(id(ids[i])));
         s->drain_changes([&](Id e, TypeId t, const void* v) {
             if (t != cT) return;
             auto* tr = static_cast<const Transform*>(v);
@@ -219,11 +223,7 @@ struct V1Store {
         });
     }
     void trackedWrite(const uint32_t* ids, uint32_t k) {
-        for (uint32_t i = 0; i < k; ++i) {
-            Id e = id(ids[i]);
-            at<Transform>(e, cT)->x += 1;
-            s->mark(e, cT);
-        }
+        for (uint32_t i = 0; i < k; ++i) world->write<Transform>(id(ids[i]))->x += 1;
     }
     void collectDelta(Bytes& out) {
         s->drain_changes([&](Id e, TypeId t, const void* v) {

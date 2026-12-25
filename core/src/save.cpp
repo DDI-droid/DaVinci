@@ -574,14 +574,19 @@ Loaded load_until(const std::string& dir, uint64_t until, const std::function<st
         error = "type " + d.name + " does not land on its saved number";
         return false;
     };
+    std::vector<ComponentValue> values;
     SnapshotReader snap;
     snap.type = add_type;
     snap.counter = [&](uint16_t d, uint64_t next) { s.set_next_counter(d, next); };
     snap.next_device = [&](uint32_t nd) { s.next_device = std::max(s.next_device, nd); };
     snap.element = [&](Id id, Id parent, std::span<const std::pair<TypeId, std::span<const std::byte>>> comps) {
-        if (!s.alive(id)) s.create_with_id(id, s.alive(parent) ? parent : Id{});
+        values.clear();
         for (auto& [t, v] : comps)
-            if (t < s.meta.n && v.size() == s.meta[t].size) s.add(id, t, v.empty() ? nullptr : v.data());
+            if (t < s.meta.n && v.size() == s.meta[t].size) values.push_back({t, v.empty() ? nullptr : v.data()});
+        if (!s.create_with(id, parent, values))
+            for (const ComponentValue& v : values) s.add(id, v.type, v.data);
+        // Nothing reads a load's changes, so their log is dropped as it grows.
+        if (s.log.n >= Store::kLogKeep / 2) s.drain_log([](const StructOp&) {});
     };
     if (!snap.read(snap_path(dir, snaps.back()))) {
         out.error = error.empty() ? "cannot read the snapshot in " + dir : error;

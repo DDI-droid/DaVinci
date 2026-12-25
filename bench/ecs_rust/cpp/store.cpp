@@ -28,7 +28,6 @@ struct ById : V1Store {
 struct ByHandle : ById {
     using ById::ById;
     using Handle = dv::Handle;
-    std::vector<Handle> made;
 
     std::string name() const { return "davinci_store_handles"; }
     // A fresh world gives the first ids the first runs of slots, in order.
@@ -41,7 +40,6 @@ struct ByHandle : ById {
     void build(const Board& b) {
         ById::build(b);
         slotsAreInOrder(b.n);
-        made.resize(cfg.batch);
     }
     void attachDetach(const uint32_t* ids, uint32_t k) {
         Highlight h{1, 1, 0, 1};
@@ -55,18 +53,6 @@ struct ByHandle : ById {
     }
     void detachOne(uint32_t i) {
         s->remove(handle(i), cHL);
-        dropLog();
-    }
-    void createDestroy(uint32_t k, Rng& r) {
-        for (uint32_t i = 0; i < k; ++i) {
-            Handle e = s->handle(s->create_in(tTBS, id(i % cfg.groups)));
-            Transform tr = makeTransform(r);
-            *of<Transform>(e, cT) = tr;
-            updateBounds(tr, *of<Bounds>(e, cB));
-            *of<StrokeRef>(e, cS) = {0, 0};
-            made[i] = e;
-        }
-        for (uint32_t i = 0; i < k; ++i) s->destroy(made[i]);
         dropLog();
     }
     float childrenSum(uint32_t g) {
@@ -84,11 +70,7 @@ struct ByHandle : ById {
         return sum;
     }
     void moveFeed(const uint32_t* ids, uint32_t k, Grid& g) {
-        for (uint32_t i = 0; i < k; ++i) {
-            Handle e = handle(ids[i]);
-            moveStep(*of<Transform>(e, cT));
-            s->mark(e, cT);
-        }
+        for (uint32_t i = 0; i < k; ++i) moveStep(*world->write<Transform>(handle(ids[i])));
         s->drain_changes([&](Id e, TypeId t, const void* v) {
             if (t != cT) return;
             auto* tr = static_cast<const Transform*>(v);
@@ -96,11 +78,7 @@ struct ByHandle : ById {
         });
     }
     void trackedWrite(const uint32_t* ids, uint32_t k) {
-        for (uint32_t i = 0; i < k; ++i) {
-            Handle e = handle(ids[i]);
-            of<Transform>(e, cT)->x += 1;
-            s->mark(e, cT);
-        }
+        for (uint32_t i = 0; i < k; ++i) world->write<Transform>(handle(ids[i]))->x += 1;
     }
     void rtAttach(const uint32_t* ids, uint32_t k) {
         Spin sp{1, 0};
