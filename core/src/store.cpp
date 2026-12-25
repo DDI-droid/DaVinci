@@ -460,7 +460,7 @@ void Store::grow_blocks() {
         }
         grow_zeroed(arena, of.values, block_cap, cap);
         grow_zeroed(arena, of.dirty, block_cap, cap);
-        grow_zeroed(arena, of.changed, block_cap / 64, cap / 64);
+        grow_zeroed(arena, of.changed, block_cap, cap);
     }
     arena->free(no_values);
     no_values = nothing;
@@ -472,7 +472,7 @@ void Store::own_blocks(TypeBlocks& of) {
     if (of.values != no_values) return;
     of.values = zeros<std::byte*>(arena, block_cap);
     of.dirty = zeros<uint64_t*>(arena, block_cap);
-    of.changed = zeros<uint64_t>(arena, block_cap / 64);
+    of.changed = zeros<bool>(arena, block_cap);
 }
 
 // Where the links, values and marks of the table's k-th block of rows are.
@@ -1091,7 +1091,8 @@ void Store::pool_append(Pool& p, Id id, uint32_t s) {
         if (p.elem) p.data = static_cast<std::byte*>(grow_array(p.data, p.data_reserved, size_t(p.count) * p.elem, size_t(nc) * p.elem, 64));
         p.owner = static_cast<Id*>(grow_array(p.owner, p.owner_reserved, size_t(p.count) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
         grow_zeroed(arena, p.dirty, p.cap / 64, nc / 64);
-        grow_zeroed(arena, p.summary, (p.cap + 4095) / 4096, (nc + 4095) / 4096);
+        auto blocks_of = [](uint32_t cap) { return align_up((cap + kRowMask) >> kRowBits, 8); };
+        grow_zeroed(arena, p.changed, blocks_of(p.cap), blocks_of(nc));
         p.cap = nc;
         p.tail.ranged = any_range(p);
     }

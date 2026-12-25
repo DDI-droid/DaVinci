@@ -4,6 +4,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "davinci/containers.hpp"
@@ -162,12 +163,12 @@ struct RowBlock {
     Link* links = nullptr;
 };
 
-// One type by block: its values, the bits of those that changed, and which blocks have such bits. A block whose table lacks the
+// One type by block: its values, a bit for each that changed, and which blocks have such bits. A block whose table lacks the
 // type has no values.
 struct TypeBlocks {
     std::byte** values = nullptr;
     uint64_t** dirty = nullptr;
-    uint64_t* changed = nullptr;
+    bool* changed = nullptr;
     uint64_t size = 0;
 };
 
@@ -277,15 +278,15 @@ private:
 
 constexpr uint64_t bit_of(uint32_t i) { return uint64_t(1) << (i & 63); }
 
-// Where a value is marked changed: its own bit, and the bit of the 64 or 1024 values it is among.
+// Where a value is marked changed: its own bit, and the 1024 values it is among. Those are only written, since reading them back
+// would make each write wait for the one before.
 struct ChangeMark {
     uint64_t* word;
     uint64_t bit;
-    uint64_t* group;
-    uint64_t group_bit;
+    bool* block;
     DV_INLINE void set() const {
         *word |= bit;
-        *group |= group_bit;
+        *block = true;
     }
 };
 
@@ -296,12 +297,12 @@ struct Pool {
     std::byte* data = nullptr;
     Id* owner = nullptr;
     uint64_t data_reserved = 0, owner_reserved = 0;
+    // As in a table, a bit for each value that changed, and which blocks of 1024 have such bits.
     uint64_t* dirty = nullptr;
-    // A bit for each word of `dirty`.
-    uint64_t* summary = nullptr;
+    bool* changed = nullptr;
     MemberPages member;
     Tail tail;
-    DV_INLINE ChangeMark mark(uint32_t i) const { return {dirty + (i >> 6), bit_of(i), summary + (i >> 12), bit_of(i >> 6)}; }
+    DV_INLINE ChangeMark mark(uint32_t i) const { return {dirty + (i >> 6), bit_of(i), changed + (i >> kRowBits)}; }
 };
 
 // Memory that went unused at `step`: a unit of record or membership pages, or the arrays of a table or pool.
@@ -508,7 +509,7 @@ struct Store {
     [[gnu::pure]] void* get_sparse(Id id, TypeId t) const;
     // Where a value in a block is marked changed.
     DV_INLINE static ChangeMark mark_in(const TypeBlocks& of, uint32_t block, uint32_t row) {
-        return {of.dirty[block] + (row >> 6), bit_of(row), of.changed + (block >> 6), bit_of(block)};
+        return {of.dirty[block] + (row >> 6), bit_of(row), of.changed + block};
     }
     bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
 
@@ -627,6 +628,17 @@ template <class F> DV_INLINE void take_bits(uint64_t* words, uint32_t n, F&& f) 
     }
 }
 
+// Clears the first n and calls f with the number of each that was set; there is room for a multiple of 8.
+template <class F> DV_INLINE void take_blocks(bool* set, uint32_t n, F&& f) {
+    for (uint32_t i = 0; i < n; i += 8) {
+        uint64_t eight;
+        std::memcpy(&eight, set + i, 8);
+        if (!eight) continue;
+        for (uint32_t k = i; k < i + 8; ++k)
+            if (std::exchange(set[k], false)) f(k);
+    }
+}
+
 template <class F> void Store::drain_block(TypeId t, uint32_t block, F&& f) {
     const TypeBlocks of = by_type.data[t];
     // A freed block may have gone to a table without the type, or its last rows may be gone.
@@ -644,11 +656,14 @@ template <class F> void Store::drain_changes(F&& f) {
     if (!any_dirty) return;
     any_dirty = 0;
     for (TypeId t = 0; t < by_type.n; ++t)
-        if (uint64_t* changed = by_type.data[t].changed) take_bits(changed, uint32_t(blocks.n + 63) / 64, [&](uint32_t block) { drain_block(t, block, f); });
+        if (bool* changed = by_type.data[t].changed) take_blocks(changed, uint32_t(blocks.n), [&](uint32_t block) { drain_block(t, block, f); });
     for (size_t pi = 0; pi < pools.n; ++pi) {
         Pool& p = pools[pi];
-        take_bits(p.summary, (p.count + 4095) / 4096, [&](uint32_t w) {
-            take_bits(p.dirty + w, 1, [&](uint32_t bit) {
+        const uint32_t words = (p.count + 63) / 64;
+        take_blocks(p.changed, (p.count + kRowMask) >> kRowBits, [&](uint32_t block) {
+            const uint32_t w = block * (kBlockRows / 64);
+            if (w >= words) return;
+            take_bits(p.dirty + w, std::min(words - w, kBlockRows / 64), [&](uint32_t bit) {
                 uint32_t i = w * 64 + bit;
                 f(p.owner[i], p.type, p.elem ? p.data + size_t(i) * p.elem : nullptr);
             });

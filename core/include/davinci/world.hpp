@@ -109,12 +109,12 @@ template <class T> struct TableColumn {
     }
     DV_INLINE ChangeMark mark(uint32_t row) const {
         uint32_t block = blocks[row >> kRowBits];
-        return {dirty + (row >> 6), bit_of(row), changed + (block >> 6), bit_of(block)};
+        return {dirty + (row >> 6), bit_of(row), changed + block};
     }
     void mark_first(uint32_t rows) const {
         if constexpr (!std::is_const_v<T> && !kTag) {
             set_first(dirty, rows);
-            for (uint32_t k = 0; k * kBlockRows < rows; ++k) changed[blocks[k] >> 6] |= bit_of(blocks[k]);
+            for (uint32_t k = 0; k * kBlockRows < rows; ++k) changed[blocks[k]] = true;
             *any = 1;
         }
     }
@@ -122,7 +122,7 @@ template <class T> struct TableColumn {
     T* values = nullptr;
     uint64_t* dirty = nullptr;
     const uint32_t* blocks = nullptr;
-    uint64_t* changed = nullptr;
+    bool* changed = nullptr;
     uint32_t* any = nullptr;
 };
 } // namespace detail
@@ -744,7 +744,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::each_
                 if (!kWrites || kTag || !n) return;
                 uint32_t written = std::min(i + 1, n);
                 set_first(p.dirty, written);
-                set_first(p.summary, (written + 63) / 64);
+                std::fill_n(p.changed, (written + kRowMask) >> kRowBits, true);
                 s.any_dirty = 1;
             });
     }
