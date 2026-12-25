@@ -80,6 +80,44 @@ private:
     uint32_t* any_;
 };
 
+namespace detail {
+// One component's column in a table, its addresses read once so that a loop over the rows can be inlined and vectorised.
+template <class T> struct TableColumn {
+    // A tag has no bytes: every row is the same place.
+    static constexpr bool kTag = [] {
+        using C = std::remove_const_t<T>;
+        if constexpr (HasReflect<C>::value) return Reflect<C>::tag;
+        else return std::is_empty_v<C>;
+    }();
+
+    TableColumn(Store& s, Table& t, Column& c)
+        : values(reinterpret_cast<T*>(c.elem ? c.data : s.tag_dummy)), dirty(c.dirty), summary(c.summary), col_flag(&c.dirty_flag),
+          table_flag(&t.dirty_flag), any(&s.any_dirty) {}
+
+    DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
+    // The row's value as each_tracked hands it out.
+    DV_INLINE decltype(auto) tracked(uint32_t row) const {
+        if constexpr (std::is_const_v<T>) return at(row);
+        else return Mut<T>(&at(row), dirty, summary, row, col_flag, table_flag, any);
+    }
+    void mark(uint32_t rows) const {
+        if constexpr (!std::is_const_v<T> && !kTag) {
+            mark_all(dirty, summary, rows);
+            *col_flag = 1;
+            *table_flag = 1;
+            *any = 1;
+        }
+    }
+
+    T* values;
+    uint64_t* dirty;
+    uint64_t* summary;
+    uint32_t* col_flag;
+    uint32_t* table_flag;
+    uint32_t* any;
+};
+} // namespace detail
+
 class World;
 class Payloads;
 
@@ -204,7 +242,10 @@ private:
     friend class World;
     Query(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req, std::array<TypeId, N> ids, std::array<bool, N> sparse)
         : QueryBase(w, std::move(table_req), std::move(sparse_req)), ids_(ids), sparse_(sparse) {}
-    template <bool Tracked, class F> void run(F&& f);
+    bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
+    // f(table, rows, detail::TableColumn<Ts>...) for each matching table that has rows.
+    template <class F> void each_table(F&& f);
+    template <bool Tracked, class F> void run_sparse(F&& f);
     std::array<TypeId, N> ids_;
     std::array<bool, N> sparse_;
 };
@@ -562,13 +603,11 @@ template <class... Ts> template <class X> Query<Ts...>& Query<Ts...>::without() 
     return *this;
 }
 
-template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) { run<false>(std::forward<F>(f)); }
-template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f) { run<true>(std::forward<F>(f)); }
-
-template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
-    DV_CHECK(sparse_req_.empty() && sparse_excl_.empty(), "each_chunk: every component must be stored in tables");
+// Finds each table's columns once, before its first row, so the loops below look nothing up.
+template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
     refresh();
     Store& s = *w_->s_;
+    // Structural changes made inside f are applied when the outermost iteration ends, even if f throws.
     struct Iterating {
         World* w;
         explicit Iterating(World* w) : w(w) { ++w->iterating_; }
@@ -576,27 +615,45 @@ template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
             if (--w->iterating_ == 0) w->flush();
         }
     } guard(w_);
-    constexpr std::array<bool, N> writable{!std::is_const_v<Ts>...};
     for (uint32_t ti : matched_) {
         Table& tb = s.tables[ti];
-        uint32_t rows = tb.rows;
-        if (!rows) continue;
-        std::array<Column*, N> cols{};
-        for (size_t k = 0; k < N; ++k) cols[k] = &tb.cols[s.col_index[size_t(ti) * s.stride + ids_[k]]];
+        if (!tb.rows) continue;
+        const int16_t* at = s.col_index + size_t(ti) * s.stride;
         [&]<size_t... I>(std::index_sequence<I...>) {
-            f(size_t(rows), static_cast<const Id*>(tb.ids), reinterpret_cast<Ts*>(cols[I]->elem ? cols[I]->data : s.tag_dummy)...);
+            f(tb, tb.rows, detail::TableColumn<Ts>(s, tb, tb.cols[at[ids_[I]]])...);
         }(std::index_sequence_for<Ts...>{});
-        for (size_t k = 0; k < N; ++k) {
-            if (!writable[k] || !cols[k]->elem) continue;
-            mark_range(cols[k]->dirty, cols[k]->summary, 0, rows);
-            cols[k]->dirty_flag = 1;
-            tb.dirty_flag = 1;
-            s.any_dirty = 1;
-        }
     }
 }
 
-template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F&& f) {
+template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
+    if (!tables_only()) return run_sparse<false>(f);
+    each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
+        const Id* ids = tb.ids;
+        const uint32_t* slots = tb.slots;
+        for (uint32_t row = 0; row < rows; ++row) f(Handle{ids[row], slots[row]}, cols.at(row)...);
+        (cols.mark(rows), ...);
+    });
+}
+
+template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f) {
+    if (!tables_only()) return run_sparse<true>(f);
+    each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
+        const Id* ids = tb.ids;
+        const uint32_t* slots = tb.slots;
+        for (uint32_t row = 0; row < rows; ++row) f(Handle{ids[row], slots[row]}, cols.tracked(row)...);
+    });
+}
+
+template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
+    DV_CHECK(tables_only(), "each_chunk: every component must be stored in tables");
+    each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
+        f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...);
+        (cols.mark(rows), ...);
+    });
+}
+
+// A sparse component or exclusion is looked up for every entity.
+template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_sparse(F&& f) {
     refresh();
     Store& s = *w_->s_;
     // Structural changes made inside f are applied when the outermost iteration ends, even if f throws.
@@ -611,7 +668,6 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
     std::array<Pool*, N> pools{};
     for (size_t k = 0; k < N; ++k)
         if (sparse_[k]) pools[k] = &s.pools[size_t(s.meta[ids_[k]].pool)];
-    const bool check_sparse = !sparse_req_.empty() || !sparse_excl_.empty();
     std::byte* tag = s.tag_dummy;
 
     // Visits one element, unless a sparse requirement or exclusion rules it out.
@@ -620,10 +676,8 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
         uint32_t es = tb.slots[row];
         std::array<std::byte*, N> ptr{};
         std::array<int32_t, N> at{};
-        if (check_sparse) {
-            for (TypeId t : sparse_excl_)
-                if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], es)) return;
-        }
+        for (TypeId t : sparse_excl_)
+            if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], es)) return;
         for (size_t k = 0; k < N; ++k) {
             if (!sparse_[k]) {
                 ptr[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
@@ -657,7 +711,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
                         mark_bit(pools[k]->dirty, pools[k]->summary, uint32_t(at[k]));
                         pools[k]->dirty_flag = 1;
                         s.any_dirty = 1;
-                    } else if (!sparse_[k] && check_sparse && cols[k]->elem) {
+                    } else if (!sparse_[k] && cols[k]->elem) {
                         mark_bit(cols[k]->dirty, cols[k]->summary, row);
                         cols[k]->dirty_flag = 1;
                         tb.dirty_flag = 1;
@@ -694,17 +748,6 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run(F
             if (!rows) continue;
             auto cols = columns(ti);
             for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row);
-            if constexpr (!Tracked) {
-                // Every row was visited, so whole columns are marked at once.
-                for (size_t k = 0; k < N && !check_sparse; ++k) {
-                    if (!writable[k] || sparse_[k] || !cols[k]->elem) continue;
-                    Column* c = cols[k];
-                    mark_all(c->dirty, c->summary, rows);
-                    c->dirty_flag = 1;
-                    tb.dirty_flag = 1;
-                    s.any_dirty = 1;
-                }
-            }
         }
     }
 }
