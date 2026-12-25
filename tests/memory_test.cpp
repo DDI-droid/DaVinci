@@ -298,7 +298,7 @@ TEST_CASE("memory: a tail goes back only above the most entries it held through 
 TEST_CASE("memory: a dropped id table waits the idle steps, then goes back within the budget, from a range or the heap") {
     auto check = [](World& w) {
         Store& s = w.store();
-        Apart apart{kSpanIds};
+        Apart apart;
         std::vector<Id> ids;
         for (int i = 0; i < 100000; ++i) ids.push_back(apart(w));
         w.step();
@@ -339,7 +339,7 @@ TEST_CASE("memory: the id table shrinks to fit as a board is cleared, a few buck
     for (uint32_t survivors : {0u, 10u, 5000u}) {
         auto w = test_world(0);
         Store& s = w->store();
-        Apart apart{kSpanIds};
+        Apart apart;
         std::vector<Id> ids;
         for (int i = 0; i < 200000; ++i) ids.push_back(apart(*w));
         std::shuffle(ids.begin(), ids.end(), std::mt19937(survivors));
@@ -363,7 +363,7 @@ TEST_CASE("memory: the id table shrinks to fit as a board is cleared, a few buck
 TEST_CASE("memory: a shrink the deletes left unfinished ends on idle steps, within the budget") {
     auto w = test_world(0);
     Store& s = w->store();
-    Apart apart{kSpanIds};
+    Apart apart;
     std::vector<Id> ids;
     for (int i = 0; i < 200000; ++i) ids.push_back(apart(*w));
     w->step();
@@ -387,7 +387,7 @@ TEST_CASE("memory: a shrink the deletes left unfinished ends on idle steps, with
 TEST_CASE("memory: a board that grows again within the idle steps reuses the id tables still waiting") {
     auto w = test_world(0);
     Store& s = w->store();
-    Apart apart{kSpanIds};
+    Apart apart;
     auto grow = [&] {
         std::vector<Id> ids;
         for (int i = 0; i < 200000; ++i) ids.push_back(apart(*w));
@@ -622,7 +622,7 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
     if (test_slots() == Slots::Recycled) recycle(*store);
     {
         World w(store);
-        Apart apart{kSpanIds};
+        Apart apart;
         std::vector<Id> ids;
         for (int i = 0; i < 100000; ++i) {
             Id e = apart(w);

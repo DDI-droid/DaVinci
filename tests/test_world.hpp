@@ -32,15 +32,12 @@ inline size_t live_elements(const dv::Store& s) {
 
 inline uint32_t run_of(const dv::Store& s, dv::Id id) { return s.slot_of(id) >> dv::kRunBits; }
 inline uint64_t id_run(dv::Id id) { return id.v >> dv::kRunBits; }
-// The ids whose runs share an entry in the id table.
-constexpr uint64_t kSpanIds = uint64_t(dv::kRunSlots) * dv::IdSpan::kRuns;
 
-// Makes elements whose ids are a run apart, so each has a run of slots to itself; a whole span apart, an entry in the id table too.
+// Makes elements whose ids are a run apart, so each has a run of slots and an entry in the id table to itself.
 struct Apart {
-    uint64_t by = dv::kRunSlots;
     uint64_t made = 0;
     dv::Id operator()(dv::World& w, dv::Id parent = {}) {
-        dv::Id id(77, ++made * by);
+        dv::Id id(77, ++made * dv::kRunSlots);
         w.create_with_id(id, parent);
         return id;
     }

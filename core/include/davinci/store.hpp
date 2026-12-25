@@ -119,8 +119,8 @@ struct Table {
     Tail tail;
 };
 
-// Ids made one after another share a run: 256 local slots side by side, one for each id. Runs are reused lowest first.
-constexpr uint32_t kRunBits = 8;
+// Ids made one after another share a run: 4096 local slots side by side, one for each id. Runs are reused lowest first.
+constexpr uint32_t kRunBits = 12;
 constexpr uint32_t kRunSlots = 1u << kRunBits;
 constexpr uint64_t kRunMask = kRunSlots - 1;
 constexpr uint32_t kPageBits = 12;
@@ -133,15 +133,6 @@ struct Run {
     uint32_t live = 0;
 };
 
-// The 16 runs of 4096 ids made one after another: where each one's places are, and its number. A run with nothing alive leads to zeros.
-struct IdSpan {
-    static constexpr uint32_t kBits = 4, kRuns = 1u << kBits;
-    uint32_t* places[kRuns];
-    uint32_t run[kRuns];
-    uint32_t used;
-    static DV_INLINE uint32_t run_in(Id id) { return uint32_t(id.v >> kRunBits) & (kRuns - 1); }
-    static DV_INLINE uint64_t key(Id id) { return (id.v >> (kRunBits + kBits)) + 1; }
-};
 
 // An element as queries and child lists hand it out: its id.
 struct Handle {
@@ -214,24 +205,26 @@ template <class P, bool HugePages, uint32_t UnitPages> struct SlotPages {
 using RecPages = SlotPages<RecPage, true, uint32_t(Arena::kHuge / sizeof(RecPage))>;
 using MemberPages = SlotPages<MemberPage, false, 1>;
 
-// An id table entry: a span of ids and where it is; no address marks an entry gone from a table being drained.
-struct IdEntry {
+// An id table entry: the ids of a run, where their places are, and its number; no places mark an entry gone from a table being drained.
+struct alignas(32) IdEntry {
     using Key = uint64_t;
     static constexpr bool kPlain = true;
     uint64_t key;
-    IdSpan* span;
+    uint32_t* places;
+    uint32_t run;
     static bool empty(const IdEntry& e) { return !e.key; }
-    static bool full(const IdEntry& e) { return e.span; }
+    static bool full(const IdEntry& e) { return e.places; }
     static uint64_t key_of(const IdEntry& e) { return e.key; }
-    // Spans come one after another, and a multiply by the golden ratio spreads those evenly.
+    // Runs of ids come one after another, and a multiply by the golden ratio spreads those evenly.
     static constexpr uint64_t kGolden = 0x9E3779B97F4A7C15ull;
     static DV_INLINE uint64_t hash(uint64_t k) { return k * kGolden >> 32; }
-    void make(uint64_t k, IdSpan* s) {
+    void make(uint64_t k, uint32_t* p, uint32_t r) {
         key = k;
-        span = s;
+        places = p;
+        run = r;
     }
     static void transfer(IdEntry& to, const IdEntry& from) { to = from; }
-    static void bury(IdEntry& e) { e.span = nullptr; }
+    static void bury(IdEntry& e) { e.places = nullptr; }
     static void destroy(IdEntry& e) { e = {}; }
     static void shift(IdEntry& to, IdEntry& from) {
         to = from;
@@ -239,7 +232,7 @@ struct IdEntry {
     }
 };
 
-// Spans of ids by key: SteadyCore over arena tables, whose dropped tables wait their idle steps and go back within a budget.
+// Runs by the ids in them: SteadyCore over arena tables, whose dropped tables wait their idle steps and go back within a budget.
 struct IdSpans : SteadyCore<IdEntry> {
     using Entry = IdEntry;
     // On an idle step a bucket moved costs this many bytes of the give-back budget, about the same time.
@@ -254,20 +247,21 @@ struct IdSpans : SteadyCore<IdEntry> {
     };
     static constexpr uint64_t kUnstamped = ~uint64_t(0);
     Fifo<Dropped> dropped;
-    // What an id with nothing alive near it finds: a span whose places are all zero.
-    IdSpan* none = nullptr;
+    // What an id with nothing alive near it finds: places that are all zero.
+    Entry none{};
 
     // Makes the first table; nothing is looked up before.
     void start(Arena* a);
     // Nearly every key stands in its own bucket, so that one is looked at first.
-    DV_INLINE IdSpan& find(uint64_t key) const {
+    DV_INLINE const Entry& find(uint64_t key) const {
         // The bucket of hash(key), its distance taken from the product in bytes, which saves two steps of every read by id.
-        static_assert(sizeof(Entry) == 16);
-        const uint64_t bytes = key * Entry::kGolden >> 28 & (cap - 1) * sizeof(Entry);
+        static_assert(sizeof(Entry) == 32);
+        const uint64_t bytes = key * Entry::kGolden >> 27 & (cap - 1) * sizeof(Entry);
         const Entry& e = *reinterpret_cast<const Entry*>(reinterpret_cast<const std::byte*>(tab) + bytes);
-        return DV_LIKELY(e.key == key) ? *e.span : search(key);
+        return DV_LIKELY(e.key == key) ? e : search(key);
     }
-    void insert(Arena* a, uint64_t key, IdSpan* span);
+    static DV_INLINE uint64_t key(Id id) { return (id.v >> kRunBits) + 1; }
+    const Entry& insert(Arena* a, uint64_t key, uint32_t* places, uint32_t run);
     void erase(Arena* a, uint64_t key);
     // Gives back, oldest first, tables dropped `wait` steps before `now`, in huge pages within the budget.
     Released release_dropped(Arena* a, uint64_t now, uint64_t wait, size_t& budget);
@@ -284,7 +278,7 @@ struct IdSpans : SteadyCore<IdEntry> {
     };
 
 private:
-    [[gnu::pure, gnu::cold, gnu::noinline]] IdSpan& search(uint64_t key) const;
+    [[gnu::pure, gnu::cold, gnu::noinline]] const Entry& search(uint64_t key) const;
     Entry* take_dropped(uint64_t cap);
 };
 
@@ -488,12 +482,12 @@ struct Store {
         uint32_t slot;
     };
     DV_INLINE Seat seat_of(Id id) const {
-        const IdSpan& span = spans.find(IdSpan::key(id));
-        uint32_t r = IdSpan::run_in(id), low = uint32_t(id.v & kRunMask);
-        return {&span.places[r][low], span.run[r] << kRunBits | low};
+        const IdSpans::Entry& e = spans.find(IdSpans::key(id));
+        uint32_t low = uint32_t(id.v & kRunMask);
+        return {&e.places[low], e.run << kRunBits | low};
     }
     // Where a live element's row is, or 0.
-    DV_INLINE uint32_t place_of(Id id) const { return spans.find(IdSpan::key(id)).places[IdSpan::run_in(id)][id.v & kRunMask]; }
+    DV_INLINE uint32_t place_of(Id id) const { return spans.find(IdSpans::key(id)).places[id.v & kRunMask]; }
     // A live element's slot, or 0.
     DV_INLINE uint32_t slot_of(Id id) const {
         Seat seat = seat_of(id);
@@ -649,7 +643,7 @@ struct Store {
     DV_NOINLINE void* add_held(Id id, TypeId t, const void* value);
 
 private:
-    void start_run(IdSpan& span, Id id);
+    const IdSpans::Entry& start_run(Id id);
     void grow_blocks();
     void own_blocks(TypeBlocks& of);
     void add_block(uint32_t table);

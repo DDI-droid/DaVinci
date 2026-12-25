@@ -48,10 +48,16 @@ private:
     void gatherPages() const {
         const size_t huge = size_t(2) << 20, page = size_t(sysconf(_SC_PAGESIZE));
         auto* base = reinterpret_cast<std::byte*>(s->arena);
+        std::vector<std::byte*> begun;
+        Timer find;
         for (size_t at = 0; at < s->arena->reserved(); at += huge) {
             unsigned char present = 0;
-            if (mincore(base + at, page, &present) == 0 && (present & 1)) madvise(base + at, huge, MADV_COLLAPSE);
+            if (mincore(base + at, page, &present) == 0 && (present & 1)) begun.push_back(base + at);
         }
+        std::printf("SCALAR %s collapse_find_ms %.2f\n", name().c_str(), find.us() / 1000);
+        Timer gather;
+        for (std::byte* p : begun) madvise(p, huge, MADV_COLLAPSE);
+        std::printf("SCALAR %s collapse_gather_ms %.2f\n", name().c_str(), gather.us() / 1000);
     }
 #endif
     // How much of the arena is in memory, and how much of that in huge pages; only Linux tells.

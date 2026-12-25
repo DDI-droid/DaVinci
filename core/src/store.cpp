@@ -186,9 +186,9 @@ bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, 
     return true;
 }
 
-void IdSpans::insert(Arena* a, uint64_t key, IdSpan* span) {
+const IdSpans::Entry& IdSpans::insert(Arena* a, uint64_t key, uint32_t* places, uint32_t run) {
     Tables t{a, *this};
-    SteadyCore::insert(t, key, span);
+    return SteadyCore::insert(t, key, places, run);
 }
 
 void IdSpans::start(Arena* a) {
@@ -196,9 +196,9 @@ void IdSpans::start(Arena* a) {
     tab = Tables{a, *this}.make(cap);
 }
 
-IdSpan& IdSpans::search(uint64_t key) const {
+const IdSpans::Entry& IdSpans::search(uint64_t key) const {
     const Entry* e = entry(key);
-    return e ? *e->span : *none;
+    return e ? *e : none;
 }
 
 void IdSpans::erase(Arena* a, uint64_t key) {
@@ -266,8 +266,7 @@ Store* Store::create(Arena* a, uint16_t device) {
     s->ensure_table_cap(16);
     s->tables.push(a, Table{});
     s->no_places = zeros<uint32_t>(a, kRunSlots);
-    s->spans.none = zeros<IdSpan>(a, 1);
-    std::fill_n(s->spans.none->places, IdSpan::kRuns, s->no_places);
+    s->spans.none.places = s->no_places;
     s->spans.start(a);
     s->grow_blocks();
     s->by_type.push(a, TypeBlocks{s->no_values, nullptr, nullptr, 0});
@@ -787,7 +786,7 @@ void Store::move_row(Id id, Seat seat, uint32_t to) {
 }
 
 // The lowest free run is reused first, so live elements pack low and the pages above them empty and go back.
-void Store::start_run(IdSpan& span, Id id) {
+const IdSpans::Entry& Store::start_run(Id id) {
     uint32_t r;
     if (uint64_t low = free_runs.lowest(); low != LowBits::kNone) {
         r = uint32_t(low);
@@ -801,26 +800,19 @@ void Store::start_run(IdSpan& span, Id id) {
     if (!pages.get(pg)) page_in(pages, pg);
     use(pages, pg);
     runs[r].first = id.v & ~kRunMask;
-    span.places[IdSpan::run_in(id)] = &place_at(r << kRunBits);
-    span.run[IdSpan::run_in(id)] = r;
-    ++span.used;
+    return spans.insert(arena, IdSpans::key(id), &place_at(r << kRunBits), r);
 }
 
 Store::Seat Store::take_seat(Id id) {
-    IdSpan* span = &spans.find(IdSpan::key(id));
-    if (DV_UNLIKELY(span == spans.none)) {
-        span = static_cast<IdSpan*>(arena->alloc(sizeof(IdSpan)));
-        *span = *spans.none;
-        spans.insert(arena, IdSpan::key(id), span);
-    }
-    uint32_t i = IdSpan::run_in(id), low = uint32_t(id.v & kRunMask);
-    if (DV_UNLIKELY(!span->run[i])) start_run(*span, id);
-    if (span->places[i][low]) return {};
-    ++runs[span->run[i]].live;
-    return {&span->places[i][low], span->run[i] << kRunBits | low};
+    const IdSpans::Entry* e = &spans.find(IdSpans::key(id));
+    if (DV_UNLIKELY(!e->run)) e = &start_run(id);
+    uint32_t low = uint32_t(id.v & kRunMask);
+    if (e->places[low]) return {};
+    ++runs[e->run].live;
+    return {&e->places[low], e->run << kRunBits | low};
 }
 
-// A run with nothing alive leaves its span, and a span with no runs goes.
+// A run with nothing alive leaves the id table.
 void Store::free_seat(Id id, Seat seat) {
     uint32_t r = seat.slot >> kRunBits;
     *seat.place = 0;
@@ -829,13 +821,7 @@ void Store::free_seat(Id id, Seat seat) {
     runs[r].first = Run::kFree;
     free_runs.insert(arena, r);
     unuse(pages, r << kRunBits >> kPageBits, Idle::Records, 0);
-    IdSpan& span = spans.find(IdSpan::key(id));
-    uint32_t i = IdSpan::run_in(id);
-    span.places[i] = no_places;
-    span.run[i] = 0;
-    if (--span.used) return;
-    spans.erase(arena, IdSpan::key(id));
-    arena->free(&span);
+    spans.erase(arena, IdSpans::key(id));
 }
 
 Id Store::new_id() {

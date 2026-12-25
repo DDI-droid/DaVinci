@@ -41,7 +41,8 @@ INDEX_CASE("query: table and sparse components, exclusions") {
 INDEX_CASE("query: results name their element, which is found as long as it lives and never again") {
     auto w = make_world(0, size_t(1) << 30, ix);
     std::vector<Id> ids;
-    for (int i = 0; i < 300; ++i) {
+    // Enough for two runs of ids.
+    for (uint32_t i = 0; i < kRunSlots + 300; ++i) {
         ids.push_back(w->create());
         w->set(ids.back(), t::Pos{float(i), 0});
         if (i % 3 == 0) w->set(ids.back(), t::Selected{uint32_t(i)});
@@ -57,7 +58,7 @@ INDEX_CASE("query: results name their element, which is found as long as it live
         CHECK(w->get<t::Selected>(h) == &s);
         ++sparse;
     });
-    CHECK(sparse == 100);
+    CHECK(sparse == (ids.size() + 2) / 3);
     // The first run of slots empties, then serves other ids.
     const Store& s = w->store();
     uint32_t run = run_of(s, seen[0]);

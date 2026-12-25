@@ -167,13 +167,14 @@ INDEX_CASE("copy: a subtree with fresh ids and remapped internal references") {
 TEST_CASE("id table: inserts and erases agree with a reference map while it grows, shrinks and moves") {
     Arena* a = Arena::create_private(size_t(1) << 30);
     IdSpans t;
-    IdSpan none{};
-    t.none = &none;
+    uint32_t none = 0;
+    t.none.places = &none;
     t.start(a);
     std::map<uint64_t, uint32_t> ref;
     std::vector<uint64_t> dead;
     std::mt19937_64 rng(5);
-    auto at = [](uint32_t n) { return reinterpret_cast<IdSpan*>(uintptr_t(n) * alignof(IdSpan)); };
+    auto at = [](uint32_t n) { return reinterpret_cast<uint32_t*>(uintptr_t(n) * alignof(uint32_t)); };
+    auto found = [&](uint64_t key, uint32_t n) { return t.find(key).places == at(n) && t.find(key).run == n; };
     uint64_t next = 1;
     size_t checked_mid_resize = 0;
     for (int round = 0; round < 400000; ++round) {
@@ -184,7 +185,7 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
                 key = dead.back();
                 dead.pop_back();
             }
-            t.insert(a, key, at(uint32_t(next)));
+            t.insert(a, key, at(uint32_t(next)), uint32_t(next));
             ref[key] = uint32_t(next);
         } else {
             auto it = ref.lower_bound(rng());
@@ -196,13 +197,13 @@ TEST_CASE("id table: inserts and erases agree with a reference map while it grow
         REQUIRE(t.used * 2 <= t.cap);
         if (t.old && round % 101 == 0) {
             ++checked_mid_resize;
-            for (auto [k, v] : ref) REQUIRE(&t.find(k) == at(v));
-            for (size_t i = 0; i < dead.size(); i += 5) REQUIRE(&t.find(dead[i]) == &none);
+            for (auto [k, v] : ref) REQUIRE(found(k, v));
+            for (size_t i = 0; i < dead.size(); i += 5) REQUIRE(t.find(dead[i]).places == &none);
         }
         if (round % 997 == 0) {
             REQUIRE(t.live == ref.size());
-            for (auto [k, v] : ref) REQUIRE(&t.find(k) == at(v));
-            REQUIRE(&t.find(Id(0, next + 5).v) == &none);
+            for (auto [k, v] : ref) REQUIRE(found(k, v));
+            REQUIRE(t.find(Id(0, next + 5).v).places == &none);
             REQUIRE(t.bytes() <= std::max<size_t>(64, ref.size() * 8 + 64) * 4 * sizeof(IdSpans::Entry) + (size_t(1) << 20));
         }
     }
@@ -289,7 +290,7 @@ TEST_CASE("records: runs of slots are recycled, a slot is its element's for as l
     for (int i = 0; i < 40000; ++i) w->destroy(w->create());
     CHECK(s.slot_of(ids[10]) == early);
     CHECK(s.runs.n <= 20000 / kRunSlots + 4);
-    Apart apart{kSpanIds};
+    Apart apart;
     for (int i = 0; i < 2000; ++i) ids.push_back(apart(*w));
     size_t full = s.spans.bytes();
     for (Id e : ids) w->destroy(e);
@@ -498,13 +499,10 @@ INDEX_CASE("model check: random operations agree with a reference model") {
         }
         if (round % 5000 == 0 || round == 59999) {
             REQUIRE(live_elements(s) == ref.size());
-            std::set<uint64_t> runs, spans;
-            for (auto& [raw, r] : ref) {
-                runs.insert(id_run(Id{raw}));
-                spans.insert(IdSpan::key(Id{raw}));
-            }
+            std::set<uint64_t> runs;
+            for (auto& [raw, r] : ref) runs.insert(id_run(Id{raw}));
             REQUIRE(size_t(std::count_if(s.runs.begin(), s.runs.end(), [](const Run& r) { return r.live > 0; })) == runs.size());
-            REQUIRE(s.spans.live == spans.size());
+            REQUIRE(s.spans.live == runs.size());
             std::map<uint64_t, std::set<uint64_t>> kids_of;
             for (auto& [raw, r] : ref)
                 if (r.parent) kids_of[r.parent.v].insert(raw);
