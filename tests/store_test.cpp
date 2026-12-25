@@ -339,7 +339,7 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     s.destroy(ids[1]);
     Id fresh(77, 1);
     REQUIRE(s.create_with_id(fresh));
-    CHECK(s.handle(fresh).slot >> kRunBits == gone.slot >> kRunBits);
+    CHECK(run_of(s.handle(fresh)) == run_of(gone));
     CHECK(!s.alive(gone));
     CHECK(!s.get(gone, pos));
 

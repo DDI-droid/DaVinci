@@ -64,16 +64,21 @@ template <class T> struct Paged {
     T& operator[](uint32_t i) const { return at[i / kPer][i % kPer]; }
 };
 
-struct Table8 {
-    SteadyCore<IdEntry> core;
+// The numbers of runs come one after another; a multiply spreads them evenly, so few share a bucket.
+struct SpreadEntry : IdEntry {
+    static uint64_t hash(uint64_t k) { return (k * 0x9E3779B97F4A7C15ull) >> 40; }
+};
+
+template <class E> struct Hashed {
+    SteadyCore<E> core;
     HeapTables heap;
     uint32_t find(uint64_t k) const {
-        const IdEntry* e = core.entry(k);
+        const E* e = core.entry(k);
         return e ? e->slot : 0;
     }
-    void insert(uint64_t k, uint32_t v) { core.insert(SteadyHeap<IdEntry>{heap}, k, v); }
-    void erase(uint64_t k) { core.erase(SteadyHeap<IdEntry>{heap}, k); }
-    ~Table8() { core.clear(SteadyHeap<IdEntry>{heap}); }
+    void insert(uint64_t k, uint32_t v) { core.insert(SteadyHeap<E>{heap}, k, v); }
+    void erase(uint64_t k) { core.erase(SteadyHeap<E>{heap}, k); }
+    ~Hashed() { core.clear(SteadyHeap<E>{heap}); }
 };
 
 // Rows in blocks of 1024, so a row's place is four bytes: the block and the row inside it. Block 0 belongs to no table.
@@ -100,7 +105,7 @@ struct Blocks {
 struct PerId {
     static std::string name() { return "an entry per id (today)"; }
     PagePool pool;
-    Table8 index;
+    Hashed<IdEntry> index;
     Paged<Id> ids{pool};
     Paged<Loc> locs{pool};
     std::vector<uint32_t> free;
@@ -130,10 +135,10 @@ struct PerId {
 };
 
 // Ids made one after another share one entry: `Run` of them stand side by side, each with its row, in 4 or 8 bytes.
-template <uint32_t Run, class Place> struct Runs {
-    static std::string name() { return "an entry per " + std::to_string(Run) + " ids, " + std::to_string(sizeof(Place)) + " B each"; }
+template <uint32_t Run, class Place, class Entry = IdEntry> struct Runs {
+    static std::string name() { return "an entry per " + std::to_string(Run) + " ids, " + std::to_string(sizeof(Place)) + " B each" + (std::is_same_v<Entry, IdEntry> ? "" : ", spread"); }
     PagePool pool;
-    Table8 index;
+    Hashed<Entry> index;
     Paged<Place> places{pool};
     std::vector<uint64_t> first{0};
     std::vector<uint32_t> live{0}, free;
@@ -180,31 +185,117 @@ template <uint32_t Run, class Place> struct Runs {
     size_t bytes() const { return pool.used + index.core.bytes() + first.size() * 12 + blocks.all.size() * 12; }
 };
 
-// The runs hold a slot, and the slot its row: one step more, but the slots stay packed whatever ids are gone.
-template <uint32_t Run> struct RunsToSlots {
-    static std::string name() { return "an entry per " + std::to_string(Run) + " ids, then a slot"; }
-    Runs<Run, uint32_t> runs;
-    PagePool pool;
-    Paged<Loc> locs{pool};
+// No hash: each device has a tree of nodes over its counter, 1024 wide, as a page table over addresses. Nodes with nothing alive go.
+struct Radix {
+    static constexpr uint32_t kBits = 10, kWide = 1u << kBits;
+    struct Node {
+        uint32_t at[kWide];
+        uint32_t used;
+    };
+    struct Root {
+        uint32_t node = 0, levels = 0;
+    };
+    std::vector<Node*> nodes{new Node{}};
     std::vector<uint32_t> free;
-    uint32_t next = 1;
-    uint32_t& slot(Id id) const { return runs.places[runs.slot(id)]; }
-    Loc loc(Id id) const { return locs[slot(id)]; }
-    void set(Id id, Loc l) { locs[slot(id)] = l; }
+    std::vector<Root> roots = std::vector<Root>(8);
+    size_t in_use = 1;
+    ~Radix() {
+        for (Node* n : nodes) delete n;
+    }
+    uint32_t make() {
+        ++in_use;
+        if (free.empty()) {
+            nodes.push_back(new Node{});
+            return uint32_t(nodes.size() - 1);
+        }
+        uint32_t n = free.back();
+        free.pop_back();
+        return n;
+    }
+    uint32_t find(uint32_t device, uint64_t k) const {
+        const Root& r = roots[device];
+        if (k >> (kBits * r.levels)) return 0;
+        uint32_t n = r.node;
+        for (uint32_t l = r.levels; l-- > 0;) n = nodes[n]->at[k >> (kBits * l) & (kWide - 1)];
+        return n;
+    }
+    void insert(uint32_t device, uint64_t k, uint32_t v) {
+        Root& r = roots[device];
+        while (!r.levels || k >> (kBits * r.levels)) {
+            uint32_t up = make();
+            nodes[up]->at[0] = r.node;
+            nodes[up]->used = r.node != 0;
+            r = {up, r.levels + 1};
+        }
+        uint32_t n = r.node;
+        for (uint32_t l = r.levels; l-- > 1;) {
+            uint32_t at = uint32_t(k >> (kBits * l) & (kWide - 1));
+            if (!nodes[n]->at[at]) {
+                uint32_t down = make();
+                nodes[n]->at[at] = down;
+                ++nodes[n]->used;
+            }
+            n = nodes[n]->at[at];
+        }
+        nodes[n]->at[k & (kWide - 1)] = v;
+        ++nodes[n]->used;
+    }
+    void erase(uint32_t device, uint64_t k) {
+        Root& r = roots[device];
+        uint32_t path[8], n = r.node;
+        for (uint32_t l = r.levels; l-- > 0;) {
+            path[l] = n;
+            n = nodes[n]->at[k >> (kBits * l) & (kWide - 1)];
+        }
+        for (uint32_t l = 0; l < r.levels; ++l) {
+            Node& at = *nodes[path[l]];
+            at.at[k >> (kBits * l) & (kWide - 1)] = 0;
+            if (--at.used) return;
+            free.push_back(path[l]);
+            --in_use;
+        }
+        r = {};
+    }
+    size_t bytes() const { return in_use * sizeof(Node); }
+};
+
+template <uint32_t Run> struct Tree {
+    static std::string name() { return "a tree over the counter, runs of " + std::to_string(Run) + ", 4 B each"; }
+    PagePool pool;
+    Radix index;
+    Paged<uint32_t> places{pool};
+    std::vector<uint32_t> live{0}, free;
+    Blocks blocks;
+    static uint64_t key(Id id) { return id.counter() / Run; }
+    uint32_t slot(Id id) const { return index.find(id.device(), key(id)) * Run | uint32_t(id.v & (Run - 1)); }
+    Loc loc(Id id) const {
+        uint32_t r = index.find(id.device(), key(id));
+        return r ? blocks.loc(places[r * Run | uint32_t(id.v & (Run - 1))]) : Loc{};
+    }
     void add(Id id, Loc l) {
-        uint32_t s = next;
-        if (free.empty()) ++next;
-        else s = free.back(), free.pop_back();
-        locs.ensure(s);
-        locs[s] = l;
-        runs.add(id, Loc{});
-        slot(id) = s;
+        uint32_t r = index.find(id.device(), key(id));
+        if (!r) {
+            if (free.empty()) {
+                r = uint32_t(live.size());
+                live.push_back(0);
+            } else {
+                r = free.back();
+                free.pop_back();
+            }
+            places.ensure(r * Run + Run - 1);
+            index.insert(id.device(), key(id), r);
+        }
+        ++live[r];
+        places[r * Run | uint32_t(id.v & (Run - 1))] = blocks.place(l);
     }
     void remove(Id id) {
-        free.push_back(slot(id));
-        runs.remove(id);
+        uint32_t r = index.find(id.device(), key(id));
+        places[r * Run | uint32_t(id.v & (Run - 1))] = 0;
+        if (--live[r]) return;
+        index.erase(id.device(), key(id));
+        free.push_back(r);
     }
-    size_t bytes() const { return pool.used + runs.bytes(); }
+    size_t bytes() const { return pool.used + index.bytes() + live.size() * 12 + blocks.all.size() * 12; }
 };
 
 // As hecs: the id holds an index into 12-byte records; it reuses indexes, which our ids can't. Only for comparison.
@@ -254,7 +345,11 @@ double p50(std::vector<double> v) {
     return v[v.size() / 2];
 }
 
-template <class C> void time_it(uint32_t n) {
+struct Times {
+    double read = 1e9, few = 1e9, churn = 1e9, bytes = 0;
+};
+
+template <class C> void time_it(uint32_t n, Times& best) {
     C c;
     std::vector<Value> rows(size_t(n) + 20000);
     for (size_t i = 0; i < rows.size(); ++i) rows[i].x = float(i % 7);
@@ -285,7 +380,7 @@ template <class C> void time_it(uint32_t n) {
         churn.push_back(now_us() - t);
         next += 10000;
     }
-    std::printf("| %s | %.2f | %.2f | %.1f | %.1f |\n", C::name().c_str(), p50(read) / 100, p50(few) / 7, p50(churn) / 10, double(c.bytes()) / n);
+    best = {std::min(best.read, p50(read) / 100), std::min(best.few, p50(few) / 7), std::min(best.churn, p50(churn) / 10), double(c.bytes()) / n};
 }
 
 // Every `per`-th id stays; the ones between are deleted some steps later, as the pieces of an ink stroke are.
@@ -309,8 +404,14 @@ template <class C> double bytes_after(uint32_t live, uint32_t per) {
 }
 
 template <class... C> void all(uint32_t n) {
+    std::vector<Times> best(sizeof...(C));
+    for (int round = 0; round < 3; ++round) {
+        size_t i = 0;
+        (time_it<C>(n, best[i++]), ...);
+    }
     std::printf("| Way | read 100k at random, ns each | read 7k at random, ns each | add and delete, ns each pair | bytes per id |\n|---|---|---|---|---|\n");
-    (time_it<C>(n), ...);
+    size_t i = 0;
+    ((std::printf("| %s | %.2f | %.2f | %.1f | %.1f |\n", C::name().c_str(), best[i].read, best[i].few, best[i].churn, best[i].bytes), ++i), ...);
 }
 
 template <class... C> void memory() {
@@ -323,7 +424,7 @@ template <class... C> void memory() {
 int main(int argc, char** argv) {
     uint32_t n = argc > 1 ? uint32_t(std::atoi(argv[1])) : 1000000;
     std::printf("%u ids\n\n", n);
-    all<PerId, Runs<16, uint32_t>, Runs<64, uint32_t>, Runs<64, Loc>, Runs<256, uint32_t>, Runs<256, Loc>, Runs<1024, uint32_t>, RunsToSlots<64>, Records12, Sparse8>(n);
-    memory<PerId, Runs<16, uint32_t>, Runs<64, uint32_t>, Runs<64, Loc>, Runs<256, uint32_t>, Runs<256, Loc>, Runs<1024, uint32_t>, RunsToSlots<64>>();
+    all<PerId, Runs<64, uint32_t>, Runs<64, uint32_t, SpreadEntry>, Runs<256, uint32_t>, Runs<256, uint32_t, SpreadEntry>, Tree<64>, Tree<256>, Records12, Sparse8>(n);
+    memory<PerId, Runs<64, uint32_t>, Runs<64, uint32_t, SpreadEntry>, Runs<256, uint32_t>, Runs<256, uint32_t, SpreadEntry>, Tree<64>, Tree<256>>();
     return g_sink == 12345.f;
 }

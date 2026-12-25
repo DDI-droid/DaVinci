@@ -30,6 +30,9 @@ inline size_t live_elements(const dv::Store& s) {
     return n;
 }
 
+inline uint32_t run_of(dv::Handle h) { return h.slot >> dv::kRunBits; }
+inline uint64_t id_run(dv::Id id) { return id.v >> dv::kRunBits; }
+
 // Makes elements whose ids are a run apart, so each has a run of slots, and an entry in the id table, to itself.
 struct Apart {
     uint64_t made = 0;

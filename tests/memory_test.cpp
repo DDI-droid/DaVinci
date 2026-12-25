@@ -123,7 +123,7 @@ TEST_CASE("memory: a new run of ids takes the lowest free run of slots, so live 
     auto create = [&] {
         uint32_t expect = free.empty() ? uint32_t(s.runs.n) : *free.begin();
         Id e = apart(*w);
-        CHECK(s.handle(e).slot >> kRunBits == expect);
+        CHECK(run_of(s.handle(e)) == expect);
         free.erase(expect);
         return e;
     };
@@ -131,7 +131,7 @@ TEST_CASE("memory: a new run of ids takes the lowest free run of slots, so live 
     for (int i = 0; i < 20000; ++i) ids.push_back(create());
     std::shuffle(ids.begin(), ids.end(), std::mt19937(11));
     for (int i = 0; i < 10000; ++i) {
-        free.insert(s.handle(ids[size_t(i)]).slot >> kRunBits);
+        free.insert(run_of(s.handle(ids[size_t(i)])));
         w->destroy(ids[size_t(i)]);
     }
     size_t top = s.runs.n;
@@ -145,18 +145,18 @@ TEST_CASE("memory: the ids of a run stand side by side in one run of slots, whic
     Store& s = w->store();
     std::vector<Id> ids;
     for (uint32_t i = 0; i < 3 * kRunSlots; ++i) ids.push_back(w->create());
-    std::map<uint64_t, uint32_t> run_of;
+    std::map<uint64_t, uint32_t> runs;
     for (Id e : ids) {
         Handle h = s.handle(e);
         CHECK((h.slot & kRunMask) == (e.v & kRunMask));
         CHECK(s.id_at(h.slot) == e);
-        CHECK(run_of.try_emplace(e.v >> kRunBits, h.slot >> kRunBits).first->second == h.slot >> kRunBits);
+        CHECK(runs.try_emplace(id_run(e), run_of(h)).first->second == run_of(h));
     }
-    CHECK(run_of.size() == 4);
+    CHECK(runs.size() == 4);
     std::vector<Id> second;
     for (Id e : ids)
-        if (e.v >> kRunBits == 1) second.push_back(e);
-    uint32_t run = s.handle(second[0]).slot >> kRunBits;
+        if (id_run(e) == 1) second.push_back(e);
+    uint32_t run = run_of(s.handle(second[0]));
     size_t entries = s.index.live;
     for (size_t i = 0; i + 1 < second.size(); ++i) w->destroy(second[i]);
     CHECK(s.runs[run].live == 1);
@@ -165,7 +165,7 @@ TEST_CASE("memory: the ids of a run stand side by side in one run of slots, whic
     w->destroy(second.back());
     CHECK(!s.runs[run].live);
     CHECK(s.index.live == entries - 1);
-    for (Id e : ids) CHECK(w->alive(e) == (e.v >> kRunBits != 1));
+    for (Id e : ids) CHECK(w->alive(e) == (id_run(e) != 1));
 }
 
 TEST_CASE("memory: a board cleared after a peak gives back records, memberships and tails, and grows again in the same place") {
@@ -658,7 +658,7 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
         CHECK(WEXITSTATUS(status) == 0);
         Id e = w.create();
         CHECK(w.alive(e));
-        CHECK(store->handle(e).slot >> kRunBits == 1);
+        CHECK(run_of(store->handle(e)) == 1);
     }
     Arena::destroy(a);
     close(fd);
