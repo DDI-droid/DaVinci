@@ -6,7 +6,9 @@
 # ROUNDS (3), FRAMES (500) and SCALE_FRAMES (100) change the length; CONTENDERS picks some, e.g. "store bevy/batch".
 # A contender ending in +huge gets huge pages from glibc (2.35 or newer); store+small does without the ones it asks for;
 # store+clang is our store built by clang++, as rustc's code comes from LLVM too; store+old is it called as RUST-ECS-BENCH called it;
-# store@<commit> is the store of that commit under this benchmark. MODES picks from "main scale tree".
+# store@<commit> is the store of that commit under this benchmark; store+shared is our store in an arena shared between processes, as a
+# board on a node has it, and store+shared+collapse the same with its pages gathered into huge ones after the load.
+# MODES picks from "main scale tree".
 # Everything it downloads, builds and writes stays in ./build. The result is build/report.md, the raw output build/raw.txt.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -62,6 +64,10 @@ build() {
     if [[ " $CONTENDERS " == *" store+clang "* ]]; then
         clang++ -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "$ROOT"/core/src/{arena,store,world,payloads}.cpp build/obj/blake3*.o -o build/bin/store_clang
     fi
+    if [[ " $CONTENDERS " == *" store+shared"* ]]; then
+        $CXX -std=c++20 $FLAGS "${includes[@]}" -DSHARED_ARENA cpp/store.cpp "${objects[@]}" -o build/bin/store_shared
+        $CXX -std=c++20 $FLAGS "${includes[@]}" -DSHARED_ARENA -DCOLLAPSE cpp/store.cpp "${objects[@]}" -o build/bin/store_collapsed
+    fi
     local contender at
     for contender in $CONTENDERS; do
         [[ $contender == store@* ]] || continue
@@ -86,6 +92,7 @@ machine() {
         grep -m1 "model name" /proc/cpuinfo || true
         grep MemTotal /proc/meminfo
         echo "transparent huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo unknown)"
+        echo "the same for shared memory: $(cat /sys/kernel/mm/transparent_hugepage/shmem_enabled 2>/dev/null || echo unknown)"
     else
         sysctl -n machdep.cpu.brand_string hw.memsize
     fi
@@ -105,6 +112,8 @@ program() { # contender, size -> program and variant
         bevy/* | hecs | shipyard/*) echo "$BUILD/target/release/rust_$name --variant $variant" ;;
         store+clang) echo "$BUILD/bin/store_clang --variant default" ;;
         store+old) echo "$BUILD/bin/store_old --variant default" ;;
+        store+shared) echo "$BUILD/bin/store_shared --variant default" ;;
+        store+shared+collapse) echo "$BUILD/bin/store_collapsed --variant default" ;;
         entt/*) echo "$BUILD/bin/entt$([ "$2" -le 1000000 ] || echo 64) --variant $variant" ;;
         *) echo "$BUILD/bin/$name --variant $variant" ;;
     esac

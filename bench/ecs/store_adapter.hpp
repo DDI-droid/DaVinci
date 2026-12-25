@@ -29,6 +29,19 @@ DV_FIELDS(RSpin, omega, phase)
 DV_FIELDS(LocalT, t)
 DV_FIELDS(WorldT, t)
 
+// A board on a node lives in an arena shared between processes, made as node/agent/shared_world.cpp does; SHARED_ARENA measures that.
+inline std::unique_ptr<dv::World> makeWorld() {
+    const size_t reserve = size_t(64) << 30;
+#ifdef SHARED_ARENA
+    int fd = -1;
+    dv::Arena* a = dv::Arena::create_shared(reserve, reinterpret_cast<void*>(uintptr_t(0x200000000000)), &fd);
+    a->root = dv::Store::create(a, 0);
+    return std::make_unique<dv::World>(static_cast<dv::Store*>(a->root));
+#else
+    return dv::World::create(0, reserve);
+#endif
+}
+
 struct V1Store {
     const Config& cfg;
     std::unique_ptr<dv::World> world;
@@ -39,7 +52,7 @@ struct V1Store {
     std::vector<Id> created;
     std::vector<uint32_t> velTables, passTables, q3Tables;
 
-    explicit V1Store(const Config& c) : cfg(c), world(dv::World::create(0, size_t(64) << 30)), s(&world->store()) {}
+    explicit V1Store(const Config& c) : cfg(c), world(makeWorld()), s(&world->store()) {}
     std::string name() const { return "davinci_store_v1"; }
     std::string info() const {
         return "tables=" + std::to_string(s->tables.n) + " pools=" + std::to_string(s->pools.n) +

@@ -53,7 +53,7 @@ jobs:
       - name: Compare
         run: |
           commits=$(git log -1 --format=%B | sed -n 's/.*\[compare \(.*\)\].*/\1/p')
-          ROUNDS=7 FRAMES=200 MODES=main CONTENDERS="store $(printf 'store@%s ' $commits) hecs shipyard/default" ./run.sh 1000000
+          ROUNDS=7 FRAMES=200 MODES=main CONTENDERS="store ${{ runner.os == 'Linux' && 'store+shared store+shared+collapse' || '' }} $(printf 'store@%s ' $commits) hecs shipyard/default" ./run.sh 1000000
       - name: Summary
         if: always()
         run: cat build/report.md >> "$GITHUB_STEP_SUMMARY"
@@ -90,17 +90,8 @@ jobs:
           done
       - name: 1M
         run: |
-          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store+old ${{ runner.os == 'Linux' && 'store+clang' || '' }} prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
+          ROUNDS=3 FRAMES=200 SCALE_FRAMES=60 CONTENDERS="store store+old ${{ runner.os == 'Linux' && 'store+shared store+shared+collapse store+clang' || '' }} prototype bevy/default bevy/batch hecs shipyard/default shipyard/list" ./run.sh 1000000
           cp build/raw.txt results/1m.txt && cp build/report.md results/1m.md
-      - name: Where our time goes
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        run: |
-          sudo apt-get install -y linux-tools-$(uname -r) > /dev/null
-          sudo sysctl -q kernel.perf_event_paranoid=-1
-          perf record -q -e cpu-clock -F 5000 -o build/perf.data build/bin/store --mode main --n 1000000 --frames 300 > /dev/null
-          perf report -i build/perf.data --stdio -s symbol 2> /dev/null | sed -n 1,60p > results/profile.txt
-          perf annotate -i build/perf.data --percent-limit 0.5 --stdio -l -M intel 2> /dev/null >> results/profile.txt
       - name: Full boards
         if: env.FULL == 'true'
         run: ./run.sh 1000000 10000000 && cp build/raw.txt results/full.txt && cp build/report.md results/full.md
