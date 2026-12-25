@@ -697,3 +697,35 @@ INDEX_CASE("events: an observer that removes itself or another while it runs end
     CHECK(!w->has_observer("other"));
     CHECK(w->has_observer("new"));
 }
+
+INDEX_CASE("events: observers take turns at each event, and each event keeps its step") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Id e = w->create();
+    std::string heard;
+    auto emit_two = [&] {
+        for (int i = 1; i <= 2; ++i) {
+            t::Hit h{float(i)};
+            w->emit_raw(w->type<t::Hit>(), e, &h, sizeof(h), uint64_t(i * 10));
+        }
+        w->dispatch();
+        return std::exchange(heard, {});
+    };
+    w->on<t::Hit>("a", [&heard](World& w, Id, const t::Hit& h) { heard += "a" + std::to_string(int(h.force)) + "@" + std::to_string(w.event_step()) + " "; });
+    CHECK(emit_two() == "a1@10 a2@20 ");
+    w->on<t::Hit>("b", [&heard](World&, Id, const t::Hit& h) { heard += "b" + std::to_string(int(h.force)) + " "; });
+    CHECK(emit_two() == "a1@10 b1 a2@20 b2 ");
+}
+
+INDEX_CASE("events: an observer that joins hears the rest of the row, and one that dispatches loses none of it") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Id e = w->create();
+    std::string heard;
+    w->on<t::Hit>("first", [&heard](World& w, Id, const t::Hit& h) {
+        heard += std::to_string(int(h.force));
+        if (h.force == 1) w.dispatch();
+        if (h.force == 2) w.on<t::Hit>("late", [&heard](World&, Id, const t::Hit&) { heard += "l"; });
+    });
+    for (int i = 1; i <= 4; ++i) w->emit(e, t::Hit{float(i)});
+    w->dispatch();
+    CHECK(heard == "123l4l");
+}

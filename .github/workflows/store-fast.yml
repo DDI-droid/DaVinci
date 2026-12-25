@@ -31,7 +31,32 @@ jobs:
       - name: Test on recycled slots
         run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
 
+  # [reads] in the commit message: which of two changes made reads by id slower, and where the time of one goes.
+  reads:
+    if: contains(github.event.head_commit.message, '[reads]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - run: |
+          set -o pipefail
+          bench/ecs_rust/reads.sh | tee reads.txt
+          { echo '```'; cat reads.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reads-${{ matrix.os }}
+          path: reads.txt
+
   measure:
+    if: ${{ !contains(github.event.head_commit.message, '[reads]') }}
     strategy:
       fail-fast: false
       matrix:
