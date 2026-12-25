@@ -427,9 +427,19 @@ TEST_CASE("memory: membership pages go back one by one around scattered members 
     }
     steps(*w, settle_steps(size_t(16) << 20));
     for (uint32_t pg = 0; pg < pool.member.units.n; ++pg) CHECK(bool(pool.member.units[pg].given_back) == !kept.count(pg));
-    // No id has run 0, so its part of the first page was never written.
+    // No id has run 0, so its part of the first page was never written; every other part of a kept page is there.
     const size_t unwritten = kRunSlots * sizeof(uint32_t) & ~(Arena::page_bytes() - 1);
-    if (kGoneAtOnce) CHECK(resident_pages(pool.member.bases[0], Arena::kHuge) * Arena::page_bytes() == kept.size() * sizeof(MemberPage) - unwritten);
+    if (kGoneAtOnce) {
+        CHECK(resident_pages(pool.member.bases[0], Arena::kHuge) * Arena::page_bytes() == kept.size() * sizeof(MemberPage) - unwritten);
+        CHECK(resident_pages(pool.member.bases[0], unwritten) == 0);
+    }
+    size_t found = 0;
+    for (size_t i = 0; i < ids.size(); ++i)
+        if (const auto* member = w->get<t::Selected>(ids[i])) {
+            CHECK(member->by == uint32_t(i));
+            ++found;
+        }
+    CHECK(found == kept.size());
 }
 
 TEST_CASE("memory: a group that emptied again goes back on its own time, not behind later ones") {
