@@ -663,6 +663,9 @@ void World::dispatch_observers() {
     }
 }
 
+QueryBase::QueryBase(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req)
+    : w_(w), table_req_(std::move(table_req)), sparse_req_(std::move(sparse_req)) {}
+
 void QueryBase::refresh() {
     Store& s = *w_->s_;
     for (; seen_ < s.tables.n; ++seen_)

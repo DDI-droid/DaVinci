@@ -5,7 +5,8 @@
 #   ./run.sh 1000000 10000000       the first size is the main board and the trees; all sizes are scale boards
 # ROUNDS (3), FRAMES (500) and SCALE_FRAMES (100) change the length; CONTENDERS picks some, e.g. "store bevy/batch".
 # A contender ending in +huge gets huge pages from glibc (2.35 or newer); store+small does without the ones it asks for;
-# store+clang is our store built by clang++, as rustc's code comes from LLVM too; store+old is it called as RUST-ECS-BENCH called it.
+# store+clang is our store built by clang++, as rustc's code comes from LLVM too; store+old is it called as RUST-ECS-BENCH called it;
+# store@<commit> is the store of that commit under this benchmark. MODES picks from "main scale tree".
 # Everything it downloads, builds and writes stays in ./build. The result is build/report.md, the raw output build/raw.txt.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -14,6 +15,7 @@ SIZES=("$@")
 [ $# -gt 0 ] || SIZES=(1000000 10000000)
 ROUNDS=${ROUNDS:-3}
 FRAMES=${FRAMES:-500}
+MODES=${MODES:-"main scale tree"}
 SCALE_FRAMES=${SCALE_FRAMES:-100}
 CONTENDERS=${CONTENDERS:-"store store+old prototype bevy/default bevy/batch bevy/commands hecs shipyard/default shipyard/list entt/default entt/group flecs/parent_imm_traits flecs/childof_imm arrays"}
 CXX=${CXX:-g++}
@@ -60,6 +62,14 @@ build() {
     if [[ " $CONTENDERS " == *" store+clang "* ]]; then
         clang++ -std=c++20 $FLAGS "${includes[@]}" cpp/store.cpp "$ROOT"/core/src/{arena,store,world,payloads}.cpp build/obj/blake3*.o -o build/bin/store_clang
     fi
+    local contender at
+    for contender in $CONTENDERS; do
+        [[ $contender == store@* ]] || continue
+        at=$BUILD/at/${contender#store@}
+        [ -d "$at" ] || git worktree add -f --detach "$at" "${contender#store@}"
+        $CXX -std=c++20 $FLAGS -I"$ROOT/bench/ecs" -I"$at/core/include" "${includes[@]:2}" cpp/store.cpp "$at"/core/src/{arena,store,world,payloads}.cpp \
+            build/obj/blake3*.o -o "build/bin/$contender"
+    done
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/prototype.cpp -o build/bin/prototype
     $CXX -std=c++20 $FLAGS "${includes[@]}" cpp/arrays.cpp -o build/bin/arrays
     # EnTT's own ids hold 2^20 entities, so the 10M board gets its 64-bit ones.
@@ -118,9 +128,9 @@ build
 {
     machine
     for ((round = 0; round < ROUNDS; round++)); do
-        by_turns "$round" main "${SIZES[0]}" "$FRAMES" 1
-        for n in "${SIZES[@]}"; do by_turns "$round" scale "$n" "$SCALE_FRAMES" 1; done
-        for depth in 1 5 10; do by_turns "$round" tree "${SIZES[0]}" "$SCALE_FRAMES" "$depth"; done
+        [[ $MODES != *main* ]] || by_turns "$round" main "${SIZES[0]}" "$FRAMES" 1
+        [[ $MODES != *scale* ]] || for n in "${SIZES[@]}"; do by_turns "$round" scale "$n" "$SCALE_FRAMES" 1; done
+        [[ $MODES != *tree* ]] || for depth in 1 5 10; do by_turns "$round" tree "${SIZES[0]}" "$SCALE_FRAMES" "$depth"; done
     done
 } | tee build/raw.txt
 {

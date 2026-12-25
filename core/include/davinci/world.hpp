@@ -223,26 +223,12 @@ private:
     Row last_ = kNone;
 };
 
-// The component types a query asks for or rules out; kept in the query, so making one takes no memory from the heap.
-struct TypeList {
-    static constexpr size_t kMost = 16;
-    void push_back(TypeId t) {
-        DV_CHECK(n < kMost, "query: more than %zu components", kMost);
-        types[n++] = t;
-    }
-    const TypeId* begin() const { return types; }
-    const TypeId* end() const { return types + n; }
-    bool empty() const { return !n; }
-    TypeId types[kMost] = {};
-    uint32_t n = 0;
-};
-
 class QueryBase {
 public:
     size_t count();
 
 protected:
-    explicit QueryBase(World* w) : w_(w) {}
+    QueryBase(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req);
     void refresh();
     bool matches(uint32_t table) const;
     // While it stands, structural changes wait; they are applied when the outermost iteration ends, even if a visit throws.
@@ -253,7 +239,7 @@ protected:
     };
 
     World* w_;
-    TypeList table_req_, sparse_req_, table_excl_, sparse_excl_;
+    std::vector<TypeId> table_req_, sparse_req_, table_excl_, sparse_excl_;
     std::vector<uint32_t> matched_;
     size_t seen_ = 0;
     friend class World;
@@ -274,7 +260,8 @@ public:
 
 private:
     friend class World;
-    Query(World* w, std::array<TypeId, N> ids);
+    Query(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req, std::array<TypeId, N> ids, std::array<bool, N> sparse)
+        : QueryBase(w, std::move(table_req), std::move(sparse_req)), ids_(ids), sparse_(sparse) {}
     bool tables_only() const { return sparse_req_.empty() && sparse_excl_.empty(); }
     // Whether its one component is sparse and it excludes nothing.
     bool one_pool() const { return sparse_[0] && sparse_excl_.empty() && table_excl_.empty(); }
@@ -688,15 +675,14 @@ template <class T> Mut<T> World::write_first(Handle h) const {
 }
 
 template <class... Ts> Query<Ts...> World::query() {
-    return Query<Ts...>(this, std::array<TypeId, sizeof...(Ts)>{type<std::remove_const_t<Ts>>()...});
-}
-
-template <class... Ts> Query<Ts...>::Query(World* w, std::array<TypeId, N> ids) : QueryBase(w), ids_(ids) {
-    const Store& s = *w->s_;
-    for (size_t i = 0; i < N; ++i) {
-        sparse_[i] = ids[i] < s.meta.n && s.meta[ids[i]].pool >= 0;
-        (sparse_[i] ? sparse_req_ : table_req_).push_back(ids[i]);
+    std::array<TypeId, sizeof...(Ts)> ids{type<std::remove_const_t<Ts>>()...};
+    std::array<bool, sizeof...(Ts)> sparse{};
+    std::vector<TypeId> table_req, sparse_req;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        sparse[i] = ids[i] < s_->meta.n && s_->meta[ids[i]].pool >= 0;
+        (sparse[i] ? sparse_req : table_req).push_back(ids[i]);
     }
+    return Query<Ts...>(this, std::move(table_req), std::move(sparse_req), ids, sparse);
 }
 
 template <class... Ts> template <class X> Query<Ts...>& Query<Ts...>::without() {
