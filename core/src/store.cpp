@@ -739,11 +739,15 @@ uint32_t Store::table_push(uint32_t ti, Id id) {
 
 void Store::table_remove_row(uint32_t ti, uint32_t row) {
     Table& t = tables[ti];
-    uint32_t last = t.rows - 1;
+    uint32_t last = t.rows - 1, block = t.blocks[row >> kRowBits];
     for (uint32_t i = 0; i < t.ntypes; ++i) {
         Column& c = t.cols[i];
+        bool changed = marked(c.dirty, last);
+        unmark(c.dirty, last);
         if (row == last) continue;
         if (c.elem) copy_value(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
+        if (changed) mark_in(type_blocks(t.types[i]), block, row & kRowMask).set();
+        else unmark(c.dirty, row);
     }
     if (row != last) {
         t.ids[row] = t.ids[last];
@@ -1207,6 +1211,6 @@ Id Store::copy(Id src, Id parent, Id root) {
     return fresh[0];
 }
 
-void Store::push_log(Op, Id, TypeId, Id) {}
+void Store::push_log(Op op, Id id, TypeId t, Id other) { log.push(arena, StructOp{op, t, id, other}); }
 
 } // namespace dv

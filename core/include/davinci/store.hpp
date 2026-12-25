@@ -224,7 +224,8 @@ struct IdEntry {
     static bool full(const IdEntry& e) { return e.span; }
     static uint64_t key_of(const IdEntry& e) { return e.key; }
     // Spans come one after another, and a multiply by the golden ratio spreads those evenly.
-    static DV_INLINE uint64_t hash(uint64_t k) { return (k * 0x9E3779B97F4A7C15ull) >> 32; }
+    static constexpr uint64_t kGolden = 0x9E3779B97F4A7C15ull;
+    static DV_INLINE uint64_t hash(uint64_t k) { return k * kGolden >> 32; }
     void make(uint64_t k, IdSpan* s) {
         key = k;
         span = s;
@@ -260,7 +261,10 @@ struct IdSpans : SteadyCore<IdEntry> {
     void start(Arena* a);
     // Nearly every key stands in its own bucket, so that one is looked at first.
     DV_INLINE IdSpan& find(uint64_t key) const {
-        const Entry& e = tab[Entry::hash(key) & (cap - 1)];
+        // The bucket of hash(key), its distance taken from the product in bytes, which saves two steps of every read by id.
+        static_assert(sizeof(Entry) == 16);
+        const uint64_t bytes = key * Entry::kGolden >> 28 & (cap - 1) * sizeof(Entry);
+        const Entry& e = *reinterpret_cast<const Entry*>(reinterpret_cast<const std::byte*>(tab) + bytes);
         return DV_LIKELY(e.key == key) ? *e.span : search(key);
     }
     void insert(Arena* a, uint64_t key, IdSpan* span);
@@ -618,6 +622,7 @@ struct Store {
         if (!size) return true;
         if (value) copy_value(values + size_t(row) * size, value, size);
         else std::memset(values + size_t(row) * size, 0, size);
+        mark_in(of, block, row).set();
         return true;
     }
     // Whether the next row makes the table's arrays move.
