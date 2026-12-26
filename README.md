@@ -44,7 +44,7 @@ They need:
 - The C++ library every distribution installs with its package manager, from GCC 8 or newer. Only the shader compiler, Slang, uses it.
 
 Ubuntu 20.04, Debian 11, Fedora, Arch, openSUSE Leap 15.3, RHEL 9 and its relatives, WSL 2, and anything newer have all three.
-RHEL 8 and its relatives do not: their own kernel, 4.18, has no `pidfd_open`.
+RHEL 8 and its relatives, and Debian 10, do not: their own kernels, 4.18 and 4.19, have no `pidfd_open`.
 
 The node prints a link and its QR code: scan it with the iPad's camera to pair, once for all your boards. It takes UDP port 7700, and 5353 for Bonjour.
 Its key is the same for every board you open: `node.key` and `node.crt` in `~/.local/share/davinci`, or in `$XDG_DATA_HOME/davinci` when that is set.
@@ -68,4 +68,11 @@ in `%UserProfile%\.wslconfig`, then `wsl --shutdown`, and once, in an administra
 
 ```
 New-NetFirewallHyperVRule -Name DaVinci -DisplayName DaVinci -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts 7700,5353
+```
+
+On RHEL 9 and its relatives, and on openSUSE, the firewall keeps the iPad out until you open both ports, once:
+
+```
+sudo firewall-cmd --permanent --add-port=7700/udp --add-port=5353/udp
+sudo firewall-cmd --reload
 ```
