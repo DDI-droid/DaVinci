@@ -2,6 +2,8 @@
 
 #include <xxhash.h>
 
+#include "davinci/kept.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -284,6 +286,22 @@ void Store::adopt_deliveries(TypeId t, const TypeDesc& d) {
             }
 }
 
+// The runs of bytes between the fields, before the first and after the last.
+static std::vector<Gap> gaps_of(const TypeDesc& d) {
+    std::vector<Gap> gaps;
+    std::vector<std::pair<uint32_t, uint32_t>> used;
+    for (const FieldDesc& f : d.fields) used.push_back({f.offset, f.offset + f.size * f.count});
+    if (used.empty()) return gaps;
+    std::sort(used.begin(), used.end());
+    used.push_back({d.size, d.size});
+    uint32_t at = 0;
+    for (const auto& [from, to] : used) {
+        if (from > at) gaps.push_back({at, from - at});
+        at = std::max(at, to);
+    }
+    return gaps;
+}
+
 TypeId Store::register_type(const TypeDesc& desc) {
     uint64_t h = XXH3_64bits(desc.name.data(), desc.name.size());
     uint64_t lh = layout_hash(desc);
@@ -304,6 +322,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
     ti.storage = d.storage;
     ti.layout_hash = lh;
     for (const FieldDesc& f : d.fields) ti.fields.push(arena, FieldInfo{Str::make(arena, f.name), f.offset, f.size, f.count, f.kind, f.delivery});
+    for (const Gap& g : gaps_of(d)) ti.gaps.push(arena, g);
     if (d.defaults.size() == d.size)
         for (std::byte b : d.defaults) ti.defaults.push(arena, b);
     if (d.storage == Storage::Sparse) {
@@ -704,6 +723,11 @@ uint32_t Store::table_push(uint32_t ti, Id id, Link link) {
 void Store::table_remove_row(uint32_t ti, uint32_t row) {
     Table& t = tables[ti];
     uint32_t last = t.rows - 1;
+    if constexpr (kWay == Way::AtCollect)
+        for (uint32_t r : {row, last}) {
+            const uint32_t place = place_at_row(t, r);
+            for (uint32_t i = 0; i < t.ntypes; ++i) unsee(t.types[i], place >> kBlockShift, place & kRowMask);
+        }
     if (row != last) {
         const uint32_t to = place_at_row(t, row);
         for (uint32_t i = 0; i < t.ntypes; ++i) {
@@ -738,6 +762,8 @@ void Store::move_row(Id id, Seat seat, uint32_t to) {
         if (si < 0) continue;
         const Column& dc = dst.cols[i];
         const Column& sc = src.cols[si];
+        const uint32_t was = place_at_row(src, srow);
+        unsee(t, was >> kBlockShift, was & kRowMask);
         if (dc.elem) std::memcpy(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
         if (get_bit(sc.dirty, srow)) {
             set_bit(dc.dirty, drow);
@@ -936,6 +962,44 @@ void Store::mark(Id id, TypeId t) {
     }
 }
 
+void Store::see(TypeId t, uint32_t block, uint32_t word, uint64_t rows) {
+    if (t >= seen.n) seen.resize(arena, size_t(t) + 1, {});
+    if (block >= seen[t].n) seen[t].resize(arena, size_t(block) + 1, {});
+    Seen& s = seen[t][block];
+    const uint32_t size = meta[t].size;
+    if (!s.values) s.values = static_cast<std::byte*>(arena->alloc(size_t(kBlockRows) * size));
+    const TypeBlock now = values_in(t, block);
+    const uint64_t missing = rows & ~s.known[word] & ~now.dirty[word];
+    if (!missing) return;
+    const size_t at = size_t(word) * 64 * size;
+    copy_rows(s.values + at, now.values + at, size, missing);
+    s.known[word] |= missing;
+}
+
+void Store::unsee(Seen& s, TypeId t, uint32_t block, uint32_t row) {
+    if (!get_bit(s.known, row)) return;
+    const TypeBlock now = values_in(t, block);
+    const uint32_t word = row / 64;
+    const uint64_t bit = uint64_t(1) << (row & 63);
+    const size_t at = size_t(word) * 64 * meta[t].size;
+    if (get_bit(now.dirty, row) && !really_changed(types[t], s.values + at, now.values + at, bit)) clear_bit(now.dirty, row);
+    clear_bit(s.known, row);
+}
+
+void Store::keep_real(Seen& s, TypeId t, uint32_t block, uint32_t rows) {
+    const TypeBlock now = values_in(t, block);
+    const uint32_t size = meta[t].size;
+    for (uint32_t word = 0; word < bit_words(rows); ++word) {
+        const uint64_t marked = now.dirty[word], known = marked & s.known[word];
+        if (!marked) continue;
+        const size_t at = size_t(word) * 64 * size;
+        const uint64_t changed = (marked & ~known) | (known ? really_changed(types[t], s.values + at, now.values + at, known) : 0);
+        copy_rows(s.values + at, now.values + at, size, changed);
+        s.known[word] |= marked;
+        now.dirty[word] = changed;
+    }
+}
+
 void Store::mark_rows(const Table& tb, TypeId t, uint32_t n) {
     each_block(tb, n, [&](uint32_t, uint32_t place, uint32_t rows) {
         const uint32_t block = place >> kBlockShift;
@@ -983,6 +1047,8 @@ std::byte* Store::pool_append(Pool& p, Id id, uint32_t s) {
 
 void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
     uint32_t last = p.count - 1;
+    unsee(p.type, i >> kRowBits, i & kRowMask);
+    unsee(p.type, last >> kRowBits, last & kRowMask);
     if (i != last) {
         if (p.elem) std::memcpy(p.data + size_t(i) * p.elem, p.data + size_t(last) * p.elem, p.elem);
         p.owner[i] = p.owner[last];

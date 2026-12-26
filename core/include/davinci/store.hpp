@@ -10,6 +10,7 @@
 #include "davinci/containers.hpp"
 #include "davinci/reflect.hpp"
 #include "davinci/steady.hpp"
+#include "davinci/way.hpp"
 
 namespace dv {
 
@@ -34,6 +35,11 @@ struct FieldInfo {
     Delivery delivery = Delivery::Pulled;
 };
 
+// A run of a value's bytes that belong to no field, such as what the compiler leaves between two of them.
+struct Gap {
+    uint32_t offset = 0, size = 0;
+};
+
 struct TypeInfo {
     Str name;
     Str source;
@@ -42,6 +48,8 @@ struct TypeInfo {
     int32_t pool = -1;
     uint64_t layout_hash = 0;
     Vec<FieldInfo> fields;
+    // In order; none for a type that names no fields.
+    Vec<Gap> gaps;
     Vec<std::byte> defaults;
     TypeId next_version = kNoType;
     // The registry revision of the last change to this entry that is not a new layout.
@@ -317,6 +325,12 @@ struct TypeBlock {
     uint64_t* dirty;
 };
 
+// The values of a block as they were last collected, and which rows have one: kept for what agents' code was handed to write.
+struct Seen {
+    std::byte* values = nullptr;
+    uint64_t known[kBlockRows / 64] = {};
+};
+
 struct TypeMeta {
     uint32_t size;
     // Of a sparse type; the others have their values in tables, by block.
@@ -362,6 +376,8 @@ struct Store {
 
     Vec<TypeInfo> types;
     Vec<TypeMeta> meta;
+    // By type and block, where collecting compares.
+    Vec<Vec<Seen>> seen;
     // A bit for each type with a value written this step.
     Vec<uint64_t> changed_types;
     HashIndex type_by_name;
@@ -516,6 +532,29 @@ struct Store {
     void remove(Id id, TypeId t) { remove(id, seat_of(id), t); }
     void remove(Id id, Seat seat, TypeId t);
 
+    // A type's values and marks in a block of rows, or in 1,024 members of its pool.
+    TypeBlock values_in(TypeId t, uint32_t block) const {
+        const TypeMeta& m = meta.data[t];
+        if (m.pool < 0) return m.blocks[block];
+        const Pool& p = pools[size_t(m.pool)];
+        return {p.data + (size_t(block) << kRowBits) * p.elem, p.dirty + (size_t(block) << kRowBits) / 64};
+    }
+    DV_INLINE Seen* seen_in(TypeId t, uint32_t block) const {
+        if (t >= seen.n || block >= seen.data[t].n) return nullptr;
+        Seen& s = seen.data[t].data[block];
+        return s.values ? &s : nullptr;
+    }
+    // Before agents' code writes these rows of a word of marks: copies those without a copy, unless they are marked already.
+    void see(TypeId t, uint32_t block, uint32_t word, uint64_t rows);
+    // Before a row's value moves or goes: its mark stays only if it really changed, and its copy is forgotten.
+    DV_INLINE void unsee(TypeId t, uint32_t block, uint32_t row) {
+        if constexpr (kWay == Way::AtCollect)
+            if (Seen* s = seen_in(t, block)) unsee(*s, t, block, row);
+    }
+    void unsee(Seen& s, TypeId t, uint32_t block, uint32_t row);
+    // Leaves only the marks of rows that really changed, whose copies become their values now.
+    void keep_real(Seen& s, TypeId t, uint32_t block, uint32_t rows);
+
     // Every write marks three things: the value, its block and its type.
     void mark(Id id, TypeId t);
     DV_INLINE void mark_placed(uint32_t place, TypeId t) { mark_row(place >> kBlockShift, place & kRowMask, t); }
@@ -660,12 +699,17 @@ DV_INLINE uint32_t rows_in_block(uint32_t n, uint32_t first) { return n > first 
 } // namespace detail
 
 template <class F> void Store::drain_changes(F&& f) {
+    const auto compare = [&](TypeId t, uint32_t block, uint32_t rows) {
+        if constexpr (kWay == Way::AtCollect)
+            if (Seen* s = seen_in(t, block)) keep_real(*s, t, block, rows);
+    };
     detail::take_bits(changed_types.data, meta.n, [&](TypeId t) {
         const TypeMeta m = meta[t];
         if (m.pool >= 0) {
             const Pool& p = pools[size_t(m.pool)];
             detail::take_bits(m.changed, pool_blocks(p.cap), [&](uint32_t block) {
                 const uint32_t first = block << kRowBits;
+                compare(t, block, detail::rows_in_block(p.count, first));
                 detail::take_bits(p.dirty + first / 64, detail::rows_in_block(p.count, first), [&](uint32_t i) {
                     f(p.owner[first + i], t, p.elem ? p.data + size_t(first + i) * p.elem : nullptr);
                 });
@@ -675,6 +719,7 @@ template <class F> void Store::drain_changes(F&& f) {
         detail::take_bits(m.changed, blocks.n, [&](uint32_t block) {
             const uint32_t first = blocks[block].row;
             const Table& tb = tables[blocks[block].table];
+            compare(t, block, detail::rows_in_block(tb.rows, first));
             const Id* ids = tb.ids + first;
             const std::byte* values = m.blocks[block].values;
             detail::take_bits(m.blocks[block].dirty, detail::rows_in_block(tb.rows, first), [&](uint32_t row) { f(ids[row], t, m.size ? values + size_t(row) * m.size : nullptr); });

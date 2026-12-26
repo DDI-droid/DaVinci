@@ -10,13 +10,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The user's case fails on main's code and passes with each way, which also pass the suites that were there.
   test:
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        way: [main, 1, 2, 3]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +31,24 @@ jobs:
           sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
       - name: Build
         run: |
+          bash bench/changes/variant.sh ${{ matrix.way }} "$RUNNER_TEMP/tree"
+          cd "$RUNNER_TEMP/tree"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
-          cmake --build build --target dv_board_process_tests
+          cmake --build build --target dv_board_process_tests dv_tests
+      - name: Main refuses the drag
+        if: matrix.way == 'main'
+        run: |
+          cd "$RUNNER_TEMP/tree"
+          ./build/tests/agent/dv_board_process_tests "-tc=a drag beside a loop:*,kept pointer:*" | tee out.txt || true
+          grep -q "CHECK( refused == 0 ) is NOT correct" out.txt
       - name: Only real changes count
-        run: ./build/tests/agent/dv_board_process_tests --duration=true "-tc=real changes:*,kept pointer:*,a drag beside a loop:*"
+        if: matrix.way != 'main'
+        run: |
+          cd "$RUNNER_TEMP/tree"
+          ./build/tests/agent/dv_board_process_tests --duration=true "-tc=real changes:*,kept pointer:*,a drag beside a loop:*"
+      - name: The core's tests
+        if: ${{ !cancelled() && matrix.way != 'main' }}
+        run: cd "$RUNNER_TEMP/tree" && ./build/tests/dv_tests
+      - name: Agent code's tests
+        if: ${{ !cancelled() && matrix.way != 'main' }}
+        run: cd "$RUNNER_TEMP/tree" && timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
