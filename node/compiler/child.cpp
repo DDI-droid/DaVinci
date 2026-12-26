@@ -84,6 +84,8 @@ std::vector<std::byte> Child::run(milliseconds deadline, const std::function<voi
     if (child == 0) {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         if (getppid() != parent) _exit(1);
+        // A dump of all it shares with its parent would hold up the news of a crash by seconds.
+        prctl(PR_SET_DUMPABLE, 0);
         close_all_but(ends[1]);
         work([&](std::span<const std::byte> answer) {
             write_all(ends[1], answer);
