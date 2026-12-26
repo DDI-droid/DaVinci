@@ -1,22 +1,23 @@
 name: store-1
 
-# Measurement only, never merged: what lone entities hold in main's store and in the measured one, and the honest check on the latter.
+# Measurement only, never merged: main's store and the one of PR #39, timed by turns on one machine, and what lone entities hold in each.
 on:
   push:
     branches: [bench/store-1]
 
 env:
   BEFORE: 678652d7a6a9ef13ffdbd86b9fbd1ebe96c45e10
-  AFTER: 2c2e4b87e8d1ee4c3060ccc907ad5c3b417ab38b
+  AFTER: 4e2c8b64f80c0072d5f382f5721d3095a594a3b5
 
 jobs:
-  memory:
+  compare:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest]
+        what: [time, memory]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -34,34 +35,30 @@ jobs:
           ref: ${{ env.AFTER }}
           path: after
           submodules: recursive
-      - name: The commits compared
+      - name: The commits and the machine
         run: |
           git -C before log --oneline -1
           git -C after log --oneline -1
-          [[ $(git -C before rev-parse HEAD) == "$BEFORE" ]]
-      - name: Build
+          [[ $(git -C before rev-parse HEAD) == "$BEFORE" && $(git -C after rev-parse HEAD) == "$AFTER" ]]
+          if command -v lscpu >/dev/null; then lscpu | grep -E "Model name|L2|L3"; else sysctl -n machdep.cpu.brand_string; fi
+      - name: Time by turns
+        if: matrix.what == 'time'
+        run: |
+          bash probe/bench/store_1/run.sh
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Bytes per entity
+        if: matrix.what == 'memory'
         run: |
           for v in before after; do
             cp probe/bench/ids/lone_ids.cpp $v/bench/ids/store_ids.cpp
             cmake -S $v -B $v/build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
             cmake --build $v/build --target bench_store_ids -j 4
           done
-      - name: Main
-        run: ./before/build/bench/bench_store_ids
-      - name: Runs of 1,024 ids
-        run: ./after/build/bench/bench_store_ids
-
-  honest-check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
+          for v in before after; do echo "== $v"; ./$v/build/bench/bench_store_ids; done
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.what == 'time'
         with:
-          submodules: recursive
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_NODE=OFF -DDV_BUILD_TESTS=ON -DDV_BUILD_BENCH=OFF
-      - name: Build
-        run: cmake --build build -j 4 --target dv_tests
-      - name: Scattered ids, with the places and memberships counted
-        run: |
-          ./build/tests/dv_tests -tc="records: scattered*"
+          name: store-1-${{ matrix.os }}
+          path: |
+            out/*.txt
+            report.md

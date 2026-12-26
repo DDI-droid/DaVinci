@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include "davinci/arena.hpp"
@@ -156,7 +157,7 @@ void peak(uint64_t keep, bool sparse) {
 
 int main() {
     setenv("DV_NO_HUGEPAGES", "1", 1);
-    std::printf("page %zu, places page %zu, membership page %zu\n", Arena::page_bytes(), sizeof(RecPage), sizeof(MemberPage));
+    std::printf("page %zu, places page %zu, membership page %zu\n", Arena::page_bytes(), sizeof(**std::declval<Store&>().pages.at.data), sizeof(MemberPage));
     std::printf("%-58s %8s | %10s %10s %10s %10s | %10s | %10s | %8s\n", "bytes per entity", "entities", "heap", "places", "members", "arrays", "total",
                 "resident", "total MB");
     for (bool sparse : {false, true}) {

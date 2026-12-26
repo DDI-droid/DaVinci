@@ -21,38 +21,25 @@ DV_FIELDS(Velocity, vx, vy)
 DV_FIELDS(Mass, inv)
 DV_FIELDS(Highlight, r, g, b, a)
 DV_FIELDS(Spin, omega, phase)
-// What agent code compiles against for a type that is made at run time.
-struct RSpin {
-    float omega, phase;
+// One entity in ten is picked, for the queries that mix a table's components with a sparse one.
+struct Picked {
+    uint32_t by;
 };
-DV_FIELDS(RSpin, omega, phase)
+DV_FIELDS(Picked, by)
 DV_FIELDS(LocalT, t)
 DV_FIELDS(WorldT, t)
-
-// A board on a node lives in an arena shared between processes, made as node/agent/shared_world.cpp does; SHARED_ARENA measures that.
-inline std::unique_ptr<dv::World> makeWorld() {
-    const size_t reserve = size_t(64) << 30;
-#ifdef SHARED_ARENA
-    int fd = -1;
-    dv::Arena* a = dv::Arena::create_shared(reserve, reinterpret_cast<void*>(uintptr_t(0x200000000000)), &fd);
-    a->root = dv::Store::create(a, 0);
-    return std::make_unique<dv::World>(static_cast<dv::Store*>(a->root));
-#else
-    return dv::World::create(0, reserve);
-#endif
-}
 
 struct V1Store {
     const Config& cfg;
     std::unique_ptr<dv::World> world;
     dv::Store* s;
-    TypeId cT = 0, cB = 0, cS = 0, cV = 0, cM = 0, cHL = 0, cSpin = 0, cRSpin = 0, cL = 0, cW = 0;
+    TypeId cT = 0, cB = 0, cS = 0, cV = 0, cM = 0, cHL = 0, cSpin = 0, cRSpin = 0, cL = 0, cW = 0, cPicked = 0;
     std::array<TypeId, kExtras> cX{};
     uint32_t tTBS = 0;
     std::vector<Id> created;
     std::vector<uint32_t> velTables, passTables, q3Tables;
 
-    explicit V1Store(const Config& c) : cfg(c), world(makeWorld()), s(&world->store()) {}
+    explicit V1Store(const Config& c) : cfg(c), world(dv::World::create(0, size_t(64) << 30)), s(&world->store()) {}
     std::string name() const { return "davinci_store_v1"; }
     std::string info() const {
         return "tables=" + std::to_string(s->tables.n) + " pools=" + std::to_string(s->pools.n) +
@@ -69,7 +56,10 @@ struct V1Store {
         std::sort(types.begin(), types.end());
         return s->table_for(types.data(), uint32_t(types.size()));
     }
-    void reserve(uint32_t t, size_t rows) { s->table_reserve(t, uint32_t(rows)); }
+    void reserve(uint32_t t, size_t rows) {
+        s->table_reserve(s->tables[t], uint32_t(rows));
+        s->refresh_bases(t);
+    }
     std::vector<uint32_t> tablesWith(std::initializer_list<TypeId> req) {
         std::vector<uint32_t> out;
         for (uint32_t ti = 1; ti < s->tables.n; ++ti) {
@@ -91,6 +81,7 @@ struct V1Store {
         cM = reg<Mass>("Mass", Storage::Table);
         cHL = reg<Highlight>("Highlight", Storage::Sparse);
         cSpin = reg<Spin>("Spin", Storage::Sparse);
+        cPicked = reg<Picked>("Picked", Storage::Sparse);
         for (int i = 0; i < kExtras; ++i) {
             dv::TypeDesc d = dv::describe<float>("Extra" + std::to_string(i), Storage::Sparse);
             cX[size_t(i)] = world->component(d);
@@ -113,31 +104,27 @@ struct V1Store {
         Rng r(3);
         for (uint32_t i = 0; i < b.n; ++i) {
             int k = (b.flags[i] & Board::kVel ? 1 : 0) | (b.flags[i] & Board::kMass ? 2 : 0);
-            // As in a save, an element comes after its parent; only the groups' own parents may come later.
-            Id parent = i < b.groups ? Id{} : id(b.parent[i]);
-            Bounds bounds;
-            updateBounds(b.tr[i], bounds);
-            StrokeRef stroke{i, 0};
-            Velocity v{};
-            Mass m{};
-            if (k & 1) v = {r.unit(), r.unit()};
-            if (k & 2) m = {0.5f + r.unit()};
-            Id e;
-            if (k == 0) e = world->create(parent, b.tr[i], bounds, stroke);
-            else if (k == 1) e = world->create(parent, b.tr[i], bounds, stroke, v);
-            else if (k == 2) e = world->create(parent, b.tr[i], bounds, stroke, m);
-            else e = world->create(parent, b.tr[i], bounds, stroke, v, m);
+            Id e = s->create_in(tab[k]);
+            *at<Transform>(e, cT) = b.tr[i];
+            updateBounds(b.tr[i], *at<Bounds>(e, cB));
+            *at<StrokeRef>(e, cS) = {uint32_t(i), 0};
+            if (k & 1) *at<Velocity>(e, cV) = {r.unit(), r.unit()};
+            if (k & 2) *at<Mass>(e, cM) = {0.5f + r.unit()};
             forEachExtra(b.combo[i], [&](auto N) {
-                float x = float(N);
-                s->add(e, cX[N], &x);
+                float v = float(N);
+                s->add(e, cX[N], &v);
             });
-            // As save.cpp does when it loads.
-            if (s->log.n >= dv::Store::kLogKeep / 2) dropLog();
         }
-        for (uint32_t i = 0; i < b.groups; ++i) s->set_parent(id(i), id(b.parent[i]));
+        for (uint32_t i = 0; i < b.n; ++i) s->set_parent(id(i), id(b.parent[i]));
+        for (uint32_t i = 0; i < b.n; i += 10) {
+            const Picked p{i};
+            s->add(id(i), cPicked, &p);
+        }
         dropLog();
         s->drain_changes([](Id, TypeId, const void*) {});
-        world->on<BenchEvent>([](dv::World& w, Id id, const BenchEvent& e) { w.write<Velocity>(id)->vx += e.impulse; });
+        world->on<BenchEvent>([this](dv::World&, Id, const BenchEvent& e) {
+            if (auto* v = at<Velocity>(e.target, cV)) v->vx += e.impulse;
+        });
         created.resize(cfg.batch);
         velTables = tablesWith({cT, cV});
         passTables = tablesWith({cT, cB});
@@ -188,6 +175,22 @@ struct V1Store {
             if (rec) st.add("api_b_full_pass_query", t.us());
             clear();
         }
+        {
+            auto q = world->query<const Transform, const Picked>();
+            float sum = 0;
+            Timer t;
+            q.each([&](Id, const Transform& tr, const Picked&) { sum += tr.x; });
+            g_sink = sum;
+            if (rec) st.add("mixed_table_and_sparse_query", t.us());
+        }
+        {
+            auto q = world->query<const Picked>();
+            uint32_t sum = 0;
+            Timer t;
+            q.each([&](Id, const Picked& p) { sum += p.by; });
+            g_sink = float(sum);
+            if (rec) st.add("sparse_only_query", t.us());
+        }
     }
     void attachDetach(const uint32_t* ids, uint32_t k) {
         Highlight h{1, 1, 0, 1};
@@ -205,17 +208,19 @@ struct V1Store {
     }
     void createDestroy(uint32_t k, Rng& r) {
         for (uint32_t i = 0; i < k; ++i) {
+            Id e = s->create_in(tTBS, id(i % cfg.groups));
             Transform tr = makeTransform(r);
-            Bounds bounds;
-            updateBounds(tr, bounds);
-            created[i] = world->create(id(i % cfg.groups), tr, bounds, StrokeRef{0, 0});
+            *at<Transform>(e, cT) = tr;
+            updateBounds(tr, *at<Bounds>(e, cB));
+            *at<StrokeRef>(e, cS) = {0, 0};
+            created[i] = e;
         }
         for (uint32_t i = 0; i < k; ++i) s->destroy(created[i]);
         dropLog();
     }
     float childrenSum(uint32_t g) {
         float sum = 0;
-        for (Id c : world->kids(id(g))) sum += world->get<Transform>(c)->x;
+        for (Id c : s->kids(id(g))) sum += at<Transform>(c, cT)->x;
         return sum;
     }
     void reparent(const uint32_t* ids, const uint32_t* gs, uint32_t k) {
@@ -224,11 +229,15 @@ struct V1Store {
     }
     float randomRead(const uint32_t* ids, uint32_t k) {
         float sum = 0;
-        for (uint32_t i = 0; i < k; ++i) sum += world->get<Transform>(id(ids[i]))->x;
+        for (uint32_t i = 0; i < k; ++i) sum += at<Transform>(id(ids[i]), cT)->x;
         return sum;
     }
     void moveFeed(const uint32_t* ids, uint32_t k, Grid& g) {
-        for (uint32_t i = 0; i < k; ++i) moveStep(*world->write<Transform>(id(ids[i])));
+        for (uint32_t i = 0; i < k; ++i) {
+            Id e = id(ids[i]);
+            moveStep(*at<Transform>(e, cT));
+            s->mark(e, cT);
+        }
         s->drain_changes([&](Id e, TypeId t, const void* v) {
             if (t != cT) return;
             auto* tr = static_cast<const Transform*>(v);
@@ -236,7 +245,11 @@ struct V1Store {
         });
     }
     void trackedWrite(const uint32_t* ids, uint32_t k) {
-        for (uint32_t i = 0; i < k; ++i) world->write<Transform>(id(ids[i]))->x += 1;
+        for (uint32_t i = 0; i < k; ++i) {
+            Id e = id(ids[i]);
+            at<Transform>(e, cT)->x += 1;
+            s->mark(e, cT);
+        }
     }
     void collectDelta(Bytes& out) {
         s->drain_changes([&](Id e, TypeId t, const void* v) {
@@ -266,7 +279,8 @@ struct V1Store {
         for (uint32_t i = 0; i < k; ++i) s->add(id(ids[i]), cRSpin, &sp);
     }
     void rtIter() {
-        world->query<RSpin>().each([](Id, RSpin& sp) { sp.phase += sp.omega * kDt; });
+        dv::Pool& p = s->pools[s->meta[cRSpin].pool];
+        for (uint32_t i = 0; i < p.count; ++i) spinStep(p.data + size_t(i) * p.elem);
     }
     void ctRegister() {}
     void ctAttach(const uint32_t* ids, uint32_t k) {
@@ -274,7 +288,9 @@ struct V1Store {
         for (uint32_t i = 0; i < k; ++i) s->add(id(ids[i]), cSpin, &sp);
     }
     void ctIter() {
-        world->query<Spin>().each([](Id, Spin& sp) { sp.phase += sp.omega * kDt; });
+        dv::Pool& p = s->pools[s->meta[cSpin].pool];
+        Spin* sp = reinterpret_cast<Spin*>(p.data);
+        for (uint32_t i = 0; i < p.count; ++i) sp[i].phase += sp[i].omega * kDt;
     }
     void emitEvents(const uint32_t* targets, const float* imp, uint32_t k) {
         for (uint32_t i = 0; i < k; ++i) world->emit(id(targets[i]), BenchEvent{id(targets[i]), imp[i]});
@@ -321,9 +337,9 @@ struct V1Store {
             WorldT* wt = col<WorldT>(ti, cW);
             const dv::Table& tb = s->tables[ti];
             for (uint32_t r = 0; r < tb.rows; ++r) {
-                uint32_t p = tb.links[r].parent;
+                Id p = s->parent(tb.ids[r]);
                 if (!p) wt[r].t = l[r].t;
-                else compose(reinterpret_cast<const WorldT*>(s->get_placed(s->place_at(p), cW, sizeof(WorldT)))->t, l[r].t, wt[r].t);
+                else compose(at<WorldT>(p, cW)->t, l[r].t, wt[r].t);
             }
         }
     }
