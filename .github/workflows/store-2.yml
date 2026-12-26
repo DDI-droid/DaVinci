@@ -469,8 +469,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        take: [1, 2, 3, 4, 5]
-    runs-on: ubuntu-24.04
+        include:
+          - {os: ubuntu-24.04, take: 1}
+          - {os: ubuntu-24.04, take: 2}
+          - {os: ubuntu-24.04, take: 3}
+          - {os: ubuntu-24.04, take: 4}
+          - {os: macos-latest, take: 5}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -487,22 +495,24 @@ jobs:
           submodules: recursive
       - run: |
           mkdir -p asm out
-          lscpu | grep "Model name" | tee asm/report.md
-          for v in split direct direct_always; do cp -r after $v; (cd $v && patch -p1 < ../probe/bench/store_2/$v.patch); done
-          for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -c after/third_party/BLAKE3/c/$f.c -o b-$f.o; done
-          for v in before after split direct direct_always; do
+          if command -v lscpu >/dev/null; then lscpu | grep "Model name"; else echo "Model name: Apple M1 CPU"; fi | tee asm/report.md
+          AGENT="clang++-18 -O2" CORE="g++ -O3 -march=native"
+          [ "$(uname)" = Linux ] || { AGENT="clang++ -O2"; CORE="clang++ -O3 -mcpu=native"; }
+          for v in direct direct_rows; do cp -r after $v; (cd $v && patch -p1 < ../probe/bench/store_2/$v.patch); done
+          for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -DBLAKE3_USE_NEON=0 -c after/third_party/BLAKE3/c/$f.c -o b-$f.o; done
+          for v in before after direct direct_rows; do
             I="-std=c++20 -DNDEBUG -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -Iprobe/bench/store_2 -DXXH_INLINE_ALL"
-            for f in arena store world payloads; do g++ $I -O3 -march=native -c $v/core/src/$f.cpp -o $v-$f.o; done
-            clang++-18 $I -O2 -S probe/bench/store_2/asm.cpp -o asm/$v.clang.s
-            clang++-18 $I -O2 probe/bench/store_2/kinds.cpp $v-*.o b-*.o -pthread -o kinds-clang-$v
-            g++ $I -O3 -march=native -S probe/bench/store_2/asm.cpp -o asm/$v.gcc.s
-            g++ $I -O3 -march=native probe/bench/store_2/kinds.cpp $v-*.o b-*.o -pthread -o kinds-gcc-$v
+            for f in arena store world payloads; do $CORE $I -c $v/core/src/$f.cpp -o $v-$f.o; done
+            $AGENT $I -S probe/bench/store_2/asm.cpp -o asm/$v.agent.s
+            $AGENT $I probe/bench/store_2/kinds.cpp $v-*.o b-*.o -pthread -o kinds-agent-$v
+            $CORE $I -S probe/bench/store_2/asm.cpp -o asm/$v.core.s
+            $CORE $I probe/bench/store_2/kinds.cpp $v-*.o b-*.o -pthread -o kinds-core-$v
           done
           for round in 0 1 2 3 4 5 6; do for n in 10000 100000; do
-            turns="before after split direct direct_always"; [ $((round % 2)) = 0 ] || turns="direct_always direct split after before"
+            turns="before after direct direct_rows"; [ $((round % 2)) = 0 ] || turns="direct_rows direct after before"
             for v in $turns; do
-              ./kinds-clang-$v $n plain 40 | sed 's/store /store clang_/' > out/kinds-$n-$v-$round.txt
-              ./kinds-gcc-$v $n plain 40 | sed 's/store /store gcc_/' >> out/kinds-$n-$v-$round.txt
+              ./kinds-agent-$v $n plain 40 | sed 's/store /store agent_/' > out/kinds-$n-$v-$round.txt
+              ./kinds-core-$v $n plain 40 | sed 's/store /store core_/' >> out/kinds-$n-$v-$round.txt
             done
           done; done
           python3 probe/bench/store_2/beside.py out | tee -a asm/report.md

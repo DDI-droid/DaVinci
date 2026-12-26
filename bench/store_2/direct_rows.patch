@@ -1,5 +1,5 @@
 diff --git a/core/include/davinci/store.hpp b/core/include/davinci/store.hpp
-index db6b3a6..20d0225 100644
+index db6b3a6..a9b9780 100644
 --- a/core/include/davinci/store.hpp
 +++ b/core/include/davinci/store.hpp
 @@ -518,9 +518,10 @@ struct Store {
@@ -16,19 +16,8 @@ index db6b3a6..20d0225 100644
          mark_block(block, t);
      }
      DV_INLINE void mark_member(Pool& p, uint32_t i) {
-@@ -529,9 +530,7 @@ struct Store {
-     }
-     // A marked block's type is marked too, so only a block's first write in a step sets anything.
-     DV_INLINE void mark_block(uint32_t block, TypeId t) {
--        uint64_t* changed = meta.data[t].changed;
--        if (get_bit(changed, block)) return;
--        set_bit(changed, block);
-+        set_bit(meta.data[t].changed, block);
-         set_bit(changed_types.data, t);
-     }
-     // Marks a type's values in the first n rows of a table.
 diff --git a/core/include/davinci/world.hpp b/core/include/davinci/world.hpp
-index 9fa2bf6..ab2718d 100644
+index 9fa2bf6..82e87b1 100644
 --- a/core/include/davinci/world.hpp
 +++ b/core/include/davinci/world.hpp
 @@ -53,9 +53,11 @@ template <class T> struct ComponentTraits {
@@ -66,15 +55,18 @@ index 9fa2bf6..ab2718d 100644
  };
  
  namespace detail {
-@@ -104,9 +106,9 @@ template <class T> struct TableColumn {
+@@ -103,10 +105,10 @@ template <class T> struct TableColumn {
+         : values(reinterpret_cast<T*>(t.cols[column].elem ? t.cols[column].data : s.tag_dummy)), store(&s), table(&t), type(t.types[column]) {}
  
      DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
-     // The row's value as each_tracked hands it out.
+-    // The row's value as each_tracked hands it out.
 -    DV_INLINE decltype(auto) tracked(uint32_t row, uint32_t place) const {
-+    DV_INLINE decltype(auto) tracked(uint32_t row, uint32_t block) const {
-         if constexpr (std::is_const_v<T>) return at(row);
+-        if constexpr (std::is_const_v<T>) return at(row);
 -        else return Mut<T>(&at(row), store, type, place);
-+        else return Mut<T>(&at(row), store, type, block, row & kRowMask);
++    // The value as each_tracked hands it out, in a row of the block whose first row is this one.
++    DV_INLINE decltype(auto) tracked(uint32_t first, uint32_t block, uint32_t row) const {
++        if constexpr (std::is_const_v<T>) return at(first + row);
++        else return Mut<T>(&at(first + row), store, type, block, row);
      }
      void mark(uint32_t rows) const {
          if constexpr (kWrites<T>) store->mark_rows(*table, type, rows);
@@ -98,7 +90,7 @@ index 9fa2bf6..ab2718d 100644
          each_block(tb, rows, [&](uint32_t first, uint32_t place, uint32_t n) {
 -            for (uint32_t i = 0; i < n; ++i) f(Handle(ids[first + i]), cols.tracked(first + i, place + i)...);
 +            const uint32_t block = place >> kBlockShift;
-+            for (uint32_t row = first; row < first + n; ++row) f(Handle(ids[row]), cols.tracked(row, block)...);
++            for (uint32_t row = 0; row < n; ++row) f(Handle(ids[first + row]), cols.tracked(first, block, row)...);
          });
      });
  }
