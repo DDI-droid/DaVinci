@@ -764,8 +764,7 @@ Store::Seat Store::take_seat(Id id) {
     const IdEntry& known = id_table.find(IdRuns::key(id));
     const IdEntry& e = known.run ? known : start_run(id);
     ++runs[e.run].live;
-    const uint32_t low = uint32_t(id.v) & kRunMask;
-    return {&e.places[low], e.run << kRunBits | low};
+    return seat_in(e, id);
 }
 
 // A run whose last entity is gone leaves the id table.
@@ -1041,7 +1040,8 @@ void Store::detach(Link& link) {
 bool Store::set_parent(Id id, Id parent) {
     const Seat seat = seat_of(id);
     if (!*seat.place) return false;
-    const uint32_t ps = slot_of(parent);
+    const Seat above = seat_of(parent);
+    const uint32_t ps = *above.place ? above.slot : 0;
     if (parent && (!ps || ps == seat.slot)) return false;
     Link& k = link_of(*seat.place);
     if (k.parent == ps) return true;
@@ -1050,7 +1050,7 @@ bool Store::set_parent(Id id, Id parent) {
         for (uint32_t a = ps; a; a = link_at(a).parent)
             if (a == seat.slot) return false;
     if (k.parent) detach(k);
-    if (ps) attach(seat.slot, k, ps, link_at(ps));
+    if (ps) attach(seat.slot, k, ps, link_of(*above.place));
     push_log(Op::Parent, id, kNoType, parent);
     return true;
 }

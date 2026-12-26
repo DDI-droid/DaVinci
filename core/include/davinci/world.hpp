@@ -599,9 +599,8 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     std::byte* tag = s.tag_dummy;
 
     // Visits one entity, unless a sparse requirement or exclusion rules it out.
-    auto visit = [&](Table& tb, const std::array<Column*, N>& cols, uint32_t row) {
+    auto visit = [&](Table& tb, const std::array<Column*, N>& cols, uint32_t row, uint32_t es) {
         const Handle e = tb.ids[row];
-        const uint32_t es = s.seat_of(e).slot;
         std::array<std::byte*, N> ptr{};
         std::array<int32_t, N> at{};
         for (TypeId t : sparse_excl_)
@@ -657,6 +656,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
         return cols;
     };
 
+    Store::Seats seats{s};
     if (table_req_.empty() && !sparse_req_.empty()) {
         // Only sparse components: walk the smallest pool's owners.
         Pool* smallest = nullptr;
@@ -665,9 +665,10 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
             if (!smallest || p->count < smallest->count) smallest = p;
         }
         for (uint32_t i = 0; i < smallest->count; ++i) {
-            const Loc r = *s.loc(smallest->owner[i]);
+            const Store::Seat seat = seats(smallest->owner[i]);
+            const Loc r = s.loc_of(*seat.place);
             if (!matches(r.table)) continue;
-            visit(s.tables[r.table], columns(r.table), r.row);
+            visit(s.tables[r.table], columns(r.table), r.row, seat.slot);
         }
     } else {
         for (uint32_t ti : matched_) {
@@ -675,7 +676,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
             uint32_t rows = tb.rows;
             if (!rows) continue;
             auto cols = columns(ti);
-            for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row);
+            for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row, seats(tb.ids[row]).slot);
         }
     }
 }
