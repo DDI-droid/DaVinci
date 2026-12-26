@@ -51,8 +51,10 @@ public:
         double made_ms = 0, ready_ms = 0;
         Memory before, both, after;
     };
-    Renewal renew() {
-        Frame f = child_.ask(kRenew);
+    Renewal renew(bool at_once) {
+        Writer w;
+        w.u32(at_once);
+        Frame f = child_.ask(kRenew, w);
         Reader r(f.body);
         Renewal n;
         n.made_ms = double(r.u64()) / 1e6;
@@ -317,6 +319,22 @@ void prove_safety(Way way) {
           "a function defined nowhere is refused while compiling: " + missing.diagnostics.substr(0, missing.diagnostics.find('\n')));
 }
 
+void renew_often(Way way, Compiler& compiler, bool at_once) {
+    std::vector<double> made, ready, before, both, after;
+    for (int i = 0; i < 9; ++i) {
+        Compiler::Renewal n = compiler.renew(at_once);
+        made.push_back(n.made_ms);
+        ready.push_back(n.ready_ms);
+        before.push_back(mb(n.before.resident));
+        both.push_back(mb(n.both.resident));
+        after.push_back(mb(n.after.resident));
+    }
+    const char* how = at_once ? "at_once" : "one_by_one";
+    std::printf("RESULT renewal way=%s %s start_ms=%s ready_ms=%s\n", name_of(way), how, text(made).c_str(), text(ready).c_str());
+    std::printf("RESULT renewal_memory way=%s %s before_mb=%s both_mb=%s after_mb=%s first_after=%.1f last_after=%.1f\n", name_of(way), how,
+                text(before).c_str(), text(both).c_str(), text(after).c_str(), after.front(), after.back());
+}
+
 void prove_renewal(Way way) {
     std::printf("\n%s: 6. a broken session, on a board of 100 snippets\n", name_of(way));
     Compiler compiler(way);
@@ -328,23 +346,12 @@ void prove_renewal(Way way) {
     check(p.load(codes).error.empty(), "100 snippets load");
     CompiledCode broken = compiler.compile(snippets::damaging());
     check(!broken.ok && broken.damaged, "the next one breaks the session");
-    std::vector<double> made, ready, before, both, after;
-    for (int i = 0; i < 9; ++i) {
-        Compiler::Renewal n = compiler.renew();
-        made.push_back(n.made_ms);
-        ready.push_back(n.ready_ms);
-        before.push_back(mb(n.before.resident));
-        both.push_back(mb(n.both.resident));
-        after.push_back(mb(n.after.resident));
-    }
+    for (bool at_once : {false, true}) renew_often(way, compiler, at_once);
     CompiledCode next = compiler.compile(snippets::after_renewal());
     check(next.ok, "the fresh session compiles code that uses the board's earlier code" + (next.ok ? "" : ": " + next.diagnostics));
     std::string error = p.load(next).error;
     CodeProcess::Called c = p.call("dv_after_renewal");
     check(error.empty() && c.value == 1360, "that code finds the earlier code in the process that kept running (" + error + std::to_string(c.value) + ")");
-    std::printf("RESULT renewal way=%s start_ms=%s ready_ms=%s\n", name_of(way), text(made).c_str(), text(ready).c_str());
-    std::printf("RESULT renewal_memory way=%s before_mb=%s both_mb=%s after_mb=%s first_after=%.1f last_after=%.1f\n", name_of(way), text(before).c_str(),
-                text(both).c_str(), text(after).c_str(), after.front(), after.back());
 }
 
 std::vector<CompiledCode> compile_all(Compiler& compiler, const std::vector<std::string>& sources) {

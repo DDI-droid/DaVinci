@@ -159,6 +159,16 @@ public:
     // Takes a snippet that compiled before into this session, for its names; no code is made for it.
     bool declare(const Snippet& s) { return parse(s, split_includes(s.source, s.number), nullptr, nullptr); }
 
+    // Takes in a whole board as one text, already split and nested.
+    bool declare(const std::string& text, const std::string& path) {
+        path_ = path;
+        return input(text, nullptr) != nullptr;
+    }
+
+    // What Clang was given for the last snippet, and the namespace it left open to later ones.
+    const std::string& text() const { return text_; }
+    const std::string& path() const { return path_; }
+
     CompiledCode compile(const Snippet& s, Names& names, uint64_t received) {
         CompiledCode c;
         c.number = s.number;
@@ -222,15 +232,22 @@ private:
 
     // Parses a snippet as today's engine does: its includes, then its body in its own nested namespace, then its statements.
     bool parse(const Snippet& s, const Split& split, Modules* parts, std::vector<Record>* records) {
+        text_ = split.includes;
         if (!split.includes.empty() && !input(split.includes, parts)) return false;
         std::string ns = path_ + "::" + kSnippetPrefix + std::to_string(s.number);
         std::string head = "namespace " + ns + " {\n#line 1 \"snippet-" + std::to_string(s.number) + "\"\n";
-        const clang::TranslationUnitDecl* body = input(head + split.body + "\n}\n", parts);
+        const std::string nested = head + split.body + "\n}\n";
+        text_ += "\n" + nested;
+        const clang::TranslationUnitDecl* body = input(nested, parts);
         if (!body) return false;
         const clang::CompilerInstance& ci = *interp_->getCompilerInstance();
         if (records) collect_records(ci.getASTContext(), body, *records);
         std::vector<StatementSpan> statements = top_level_statements(ci, body, head.size(), split.body);
-        if (!statements.empty() && !input(head + statements_as_initializers(split.body, statements) + "\n}\n", parts)) return false;
+        if (!statements.empty()) {
+            const std::string initializers = head + statements_as_initializers(split.body, statements) + "\n}\n";
+            text_ += initializers;
+            if (!input(initializers, parts)) return false;
+        }
         path_ = ns;
         return true;
     }
@@ -284,7 +301,13 @@ private:
     std::string diag_;
     llvm::raw_string_ostream diag_os_{diag_};
     std::unique_ptr<clang::Interpreter> interp_;
-    std::string path_{kSessionNs};
+    std::string path_{kSessionNs}, text_;
+};
+
+// The snippets that compiled: each as written, and all of them as Clang was given them.
+struct Good {
+    std::vector<Snippet> snippets;
+    std::string text, path;
 };
 
 Options parse_options(int argc, char** argv) {
@@ -306,14 +329,16 @@ Options parse_options(int argc, char** argv) {
     return o;
 }
 
-// A fresh session beside the old one takes the board's sources in and replaces it.
-void renew(std::unique_ptr<Session>& session, const Options& o, const std::vector<Snippet>& good, Writer& out) {
+// A fresh session beside the old one takes the board's sources in, one by one or at once, and replaces it.
+void renew(std::unique_ptr<Session>& session, const Options& o, const Good& good, bool at_once, Writer& out) {
     Memory before = memory_now();
     uint64_t from = now_ns();
     auto fresh = std::make_unique<Session>(o);
     uint64_t made = now_ns();
-    for (const Snippet& s : good)
-        if (!fresh->declare(s)) fail("a snippet that compiled before no longer does");
+    bool taken = !at_once || fresh->declare(good.text, good.path);
+    if (!at_once)
+        for (const Snippet& s : good.snippets) taken = taken && fresh->declare(s);
+    if (!taken) fail("a snippet that compiled before no longer does");
     uint64_t ready = now_ns();
     Memory both = memory_now();
     session = std::move(fresh);
@@ -333,7 +358,7 @@ int main(int argc, char** argv) {
     Options options = parse_options(argc, argv);
     Names names(options.exports);
     auto session = std::make_unique<Session>(options);
-    std::vector<Snippet> good;
+    Good good;
     Writer ready;
     ready.put(memory_now());
     ready.u64(now_ns());
@@ -347,10 +372,14 @@ int main(int argc, char** argv) {
         if (f.kind == kCompile) {
             Snippet s{r.u32(), r.str()};
             CompiledCode c = session->compile(s, names, received);
-            if (c.ok) good.push_back(s);
+            if (c.ok) {
+                good.snippets.push_back(s);
+                good.text += session->text();
+                good.path = session->path();
+            }
             put(out, c);
         } else if (f.kind == kRenew) {
-            renew(session, options, good, out);
+            renew(session, options, good, r.u32() != 0, out);
         } else if (f.kind == kCombine) {
             // Every object in one library, for a restart.
             std::vector<Bytes> parts(size_t(r.var()));
