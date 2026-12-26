@@ -571,6 +571,35 @@ TEST_CASE("gestures: taps, double taps and long presses, as data on the element"
     CHECK(b.gestures[0].second.kind == GestureKind::LongPress);
 }
 
+TEST_CASE("gestures: with Pencil-only off, one finger's tap on an entity that asks for taps is a tap and leaves no stroke") {
+    Board b;
+    b.let_fingers_draw();
+    Id e = b.box(0, 0, 10, 10);
+    Gestures g;
+    g.kinds = gesture_bit(GestureKind::Tap);
+    b.w->set(e, g);
+    b.settle();
+    b.feed(pointer(1, Phase::Down, 5, 5));
+    CHECK(count_strokes(*b.w) == 1);
+    b.feed(pointer(1, Phase::Up, 5, 5));
+    REQUIRE(b.gestures.size() == 1);
+    CHECK(b.gestures[0].first == e);
+    CHECK(b.gestures[0].second.kind == GestureKind::Tap);
+    CHECK(count_strokes(*b.w) == 0);
+}
+
+TEST_CASE("gestures: one tap on an entity that asks only for double taps raises nothing") {
+    Board b;
+    Id e = b.box(0, 0, 10, 10);
+    Gestures g;
+    g.kinds = gesture_bit(GestureKind::DoubleTap);
+    b.w->set(e, g);
+    b.settle();
+    b.feed(pointer(1, Phase::Down, 5, 5));
+    b.feed(pointer(1, Phase::Up, 5, 5));
+    CHECK(b.gestures.empty());
+}
+
 TEST_CASE("gestures: a pinch on an element that keeps board navigation out reports its scale") {
     Board b;
     Id e = b.box(0, 0, 400, 400);
