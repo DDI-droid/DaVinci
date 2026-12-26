@@ -310,3 +310,37 @@ jobs:
           docker network disconnect first moving
           docker network connect second moving
           found_on second
+
+  # bench's saving board of a million strokes, main and the four phases by turns, the first of a pair changing.
+  packs:
+    if: contains(github.event.head_commit.message, '[packs]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - run: |
+          for v in before after; do
+            cmake -S $v -B build-$v -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF > /dev/null
+            cmake --build build-$v --target bench_packs -j 4
+          done
+      - run: |
+          set -o pipefail
+          for order in "before after" "after before" "before after" "after before"; do
+            for v in $order; do
+              echo "== $v" | tee -a packs.txt
+              ./build-$v/bench/bench_packs --strokes 1000000 | tee -a packs.txt
+            done
+          done
