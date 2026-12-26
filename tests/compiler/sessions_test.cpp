@@ -62,6 +62,23 @@ TEST_CASE("session: a snippet's own statements use the same static names as its 
                   "extern \"C\" long dv_made() { return made * 10 + one.n; }\none.n = 5;\n", "dv_made") == 15);
 }
 
+TEST_CASE("session: later code finds a static variable as it was left, and never makes it again") {
+    TwoProcesses both;
+    REQUIRE(both.add("#include <map>\n#include <string>\nint made = 0, asked = 0;\nstruct Made { int n = 0; Made() { ++made; } };\nstatic Made one;\n"
+                     "static std::map<std::string, int> counts;\nnamespace { std::map<std::string, int> hidden; }\n"
+                     "int ask() { ++asked; return 7; }\nstatic const int answer = ask();\nstatic int unused_yet = 3;\nint copied = 0;\n"
+                     "extern \"C\" long dv_first() { return made * 1000 + one.n * 100 + long(counts.size() + hidden.size()) * 10 + copied; }\n"
+                     "one.n = 5;\ncounts[\"first\"] = 1;\nhidden[\"first\"] = 1;\ncopied = answer;\n") == "");
+    CHECK(both.code->call("dv_first") == 1527);
+    REQUIRE(both.add("extern \"C\" long dv_later() { return made * 1000 + one.n * 100 + long(counts.size() + hidden.size()) * 10 + answer; }\n"
+                     "extern \"C\" long dv_asked() { return asked; }\n"
+                     "counts[\"second\"] = 2;\nhidden[\"second\"] = 2;\n++unused_yet;\n") == "");
+    CHECK(both.code->call("dv_later") == 1547);
+    CHECK(both.code->call("dv_asked") == 1);
+    REQUIRE(both.add("extern \"C\" long dv_unused_yet() { return unused_yet + long(counts.size()); }\n") == "");
+    CHECK(both.code->call("dv_unused_yet") == 6);
+}
+
 TEST_CASE("session: a system uses its snippet's static names") {
     TwoProcesses both;
     REQUIRE(both.add("#include \"compiler/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include <vector>\n"
@@ -86,6 +103,13 @@ TEST_CASE("session: who notifies ends a timed wait at once") {
                      "    return waited_ms([](auto& told, auto& lock, auto done) { told.wait_until(lock, std::chrono::system_clock::now() + 10s, done); });\n}\n") == "");
     CHECK(both.code->call("dv_wait_for") < 1000);
     CHECK(both.code->call("dv_wait_until") < 1000);
+}
+
+TEST_CASE("session: a C function that came in a newer version is the one its header describes") {
+    TwoProcesses both;
+    REQUIRE(both.add("#include <cstdlib>\nextern \"C\" long dv_real_path() {\n    char* path = realpath(\"/\", nullptr);\n"
+                     "    const bool found = path && path[0] == '/';\n    std::free(path);\n    return found;\n}\n") == "");
+    CHECK(both.code->call("dv_real_path") == 1);
 }
 
 TEST_CASE("session: std::async and thread_local work") {
