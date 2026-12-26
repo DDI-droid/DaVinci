@@ -1,0 +1,45 @@
+name: compiled-code
+
+# Agents' C++ compiled in one process and run in another: a measurement on this branch only.
+on:
+  push:
+    branches: [bench/compiled-code]
+
+concurrency:
+  group: compiled-code
+  cancel-in-progress: true
+
+jobs:
+  here:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Machine
+        run: |
+          lscpu | grep -E 'Architecture|Model name|^CPU\(s\)|L2|L3'
+          free -g | head -2
+          ulimit -Hn
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build clang-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev \
+            liblld-18-dev liblld-18 zlib1g-dev libzstd-dev libtinfo-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
+      - name: Build
+        run: cmake --build build --target board
+      - name: Sizes
+        run: ls -l build/compiled_code/ build/node/agent/libdv_clang.so
+      - name: Prove
+        run: |
+          set -o pipefail
+          ./build/compiled_code/board prove 2>&1 | tee prove-${{ matrix.os }}.txt

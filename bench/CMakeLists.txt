@@ -93,3 +93,8 @@ if(TARGET dv_quic)
   target_include_directories(d1_streams PRIVATE $<TARGET_PROPERTY:picoquic-core,INCLUDE_DIRECTORIES>)
   target_link_libraries(d1_streams PRIVATE picoquic-core OpenSSL::SSL OpenSSL::Crypto)
 endif()
+
+# Agents' code compiled in one process and run in another.
+if(TARGET dv_board_process)
+  add_subdirectory(compiled_code)
+endif()
