@@ -136,6 +136,8 @@ private:
         // On the main node the machine's last step read; on a machine how far the main node had read its steps when it joined.
         uint64_t read = 0;
         uint64_t told_applied = 0, told_saved = 0, last_send = 0, summary_at = 0;
+        // On the main node, what its save says it had done and held back of the machine's as this run began.
+        SyncCursor resumed;
         // On the main node, whether it decided more of the machine's changes since it last said how far it read them.
         bool untold = false;
         // On the main node the machine's session; on a machine the main node's done mark as it joined, and its last step handed to the link.
@@ -267,7 +269,7 @@ private:
     uint64_t place_step(Id id) const;
     uint64_t value_step(Id id, TypeId t) const;
     uint64_t any_step(Id id) const;
-    bool seen_deleted(Id id) const;
+    bool seen_deleted(const Peer& p, Id id) const;
 
     // A machine: taking the main node's copy, with its own pending changes on top.
     void apply_step(Peer& p, StepIn& s);
@@ -368,7 +370,7 @@ private:
     uint64_t payload_bytes_ = 0;
     ValueSteps value_steps_;
     ChangeIndex changes_;
-    // The main node's next number for each device as this run began, from its save: every id below it it had, so one absent is deleted.
+    // The main node's next number for each device as this run began, from its save: every id below it it had, so one absent and not held back is deleted.
     std::vector<uint64_t> first_next_;
     BucketIndex index_;
     ListCache lists_;
