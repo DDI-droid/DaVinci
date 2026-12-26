@@ -25,6 +25,11 @@ endif()
 add_library(dv_compiler STATIC
   child.cpp
   compiler.cpp
+  layout.cpp
+  library.cpp
+  names.cpp
+  session.cpp
+  text.cpp
 )
 target_include_directories(dv_compiler SYSTEM PRIVATE ${DV_LLVM_INCLUDE})
 target_link_libraries(dv_compiler PUBLIC dv_code PRIVATE dv_warnings)
