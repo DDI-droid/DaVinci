@@ -21,12 +21,17 @@ namespace {
 // The session's namespace as it stands in a mangled name.
 constexpr llvm::StringLiteral kMangledSession = "4__dv";
 
-// A static variable's name leaves its part and its library; the session's namespaces keep it unique.
-void share_statics(llvm::Module& m) {
+// A snippet's variables are known by name to all other parts, and a part that didn't make one knows nothing but its name.
+void share_variables(llvm::Module& m) {
     for (llvm::GlobalVariable& g : m.globals()) {
-        if (!is_static(g)) continue;
-        g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
-        g.setDSOLocal(false);
+        if (g.hasAvailableExternallyLinkage()) {
+            // Clang writes zero here for a value it can't know.
+            g.setInitializer(nullptr);
+            g.setLinkage(llvm::GlobalValue::ExternalLinkage);
+        } else if (g.hasInternalLinkage() && g.getName().contains(kMangledSession)) {
+            g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
+            g.setDSOLocal(false);
+        }
     }
 }
 
@@ -83,13 +88,13 @@ std::string link(int object, int library, const std::vector<std::string>& agains
 
 } // namespace
 
-bool is_static(const llvm::GlobalVariable& g) { return g.hasInternalLinkage() && !g.isDeclaration() && g.getName().contains(kMangledSession); }
-
 std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code) {
-    for (const std::unique_ptr<llvm::Module>& part : parts) share_statics(*part);
+    for (const std::unique_ptr<llvm::Module>& part : parts) share_variables(*part);
     llvm::Module& m = *parts.front();
     for (size_t i = 1; i < parts.size(); ++i)
         if (llvm::Linker::linkModules(m, std::move(parts[i]))) return "error: the snippet's parts don't fit together\n";
+    // Clang's list of all it made unasked; what matters of it is known by name now.
+    if (llvm::GlobalVariable* made = m.getGlobalVariable("llvm.compiler.used")) made->eraseFromParent();
     code.start = "dv_start_" + std::to_string(code.number);
     leave_out_known(m, names);
     add_start(m, code.start);

@@ -1,13 +1,11 @@
 #include "compiler/session.hpp"
 
 #include <clang/AST/ExternalASTSource.h>
-#include <clang/AST/Mangle.h>
 #include <clang/Basic/DiagnosticIDs.h>
 #include <clang/Basic/SourceManager.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/Lexer.h>
-#include <llvm/ADT/StringSet.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 
@@ -97,22 +95,15 @@ public:
     }
 };
 
-// The static variables made so far. Clang would make one again, constructor and all, in every later part that uses it.
-class Session::Statics final : public clang::ExternalASTSource {
+// Tells Clang that a snippet's variable is made in the part that declares it, for all others.
+class Session::Variables final : public clang::ExternalASTSource {
 public:
-    void add(const llvm::Module& part) {
-        for (const llvm::GlobalVariable& g : part.globals())
-            if (is_static(g) && !g.isThreadLocal()) made_.insert(g.getName());
-    }
-
     ExtKind hasExternalDefinitions(const clang::Decl* d) override {
-        const auto* variable = llvm::dyn_cast<clang::VarDecl>(d);
-        if (!variable || !variable->isFileVarDecl() || variable->isExternallyVisible()) return EK_ReplyHazy;
-        return made_.contains(clang::ASTNameGenerator(variable->getASTContext()).getName(variable)) ? EK_Always : EK_ReplyHazy;
+        const auto* v = llvm::dyn_cast<clang::VarDecl>(d);
+        if (!v || !v->isFileVarDecl() || v->getTLSKind() || clang::isTemplateInstantiation(v->getTemplateSpecializationKind())) return EK_ReplyHazy;
+        if (!llvm::StringRef(v->getQualifiedNameAsString()).starts_with(kSessionNs)) return EK_ReplyHazy;
+        return v->getTranslationUnitDecl() == v->getASTContext().getTranslationUnitDecl() ? EK_Never : EK_Always;
     }
-
-private:
-    llvm::StringSet<> made_;
 };
 
 std::unique_ptr<Session> Session::open(const Settings& settings, std::string* error) {
@@ -140,8 +131,7 @@ std::unique_ptr<Session> Session::open(const Settings& settings, std::string* er
     auto interpreter = clang::Interpreter::create(std::move(*ci));
     if (!interpreter) return failed(interpreter.takeError());
     session->clang_ = std::move(*interpreter);
-    session->statics_ = new Statics;
-    session->clang_->getCompilerInstance()->getASTContext().setExternalSource(session->statics_);
+    session->clang_->getCompilerInstance()->getASTContext().setExternalSource(new Variables);
     return session;
 }
 
@@ -179,9 +169,12 @@ bool Session::parse(uint32_t number, std::string_view source, Modules* parts, st
     if (!split_.includes.empty() && !input(split_.includes, parts)) return false;
     const std::string path = path_ + "::" + kSnippetPrefix + std::to_string(number);
     const std::string head = "namespace " + path + " {\n#line 1 \"" + file_name(number) + "\"\n";
+    clang::CompilerInstance& ci = *clang_->getCompilerInstance();
+    // Clang puts off a variable the body doesn't use, but it belongs with the ones around it.
+    ci.getCodeGenOpts().KeepPersistentStorageVariables = true;
     const clang::TranslationUnitDecl* body = input(head + split_.body + "\n}\n", parts);
+    ci.getCodeGenOpts().KeepPersistentStorageVariables = false;
     if (!body) return false;
-    const clang::CompilerInstance& ci = *clang_->getCompilerInstance();
     if (records) *records = records_in(ci.getASTContext(), body);
     const std::vector<StatementSpan> statements = top_level_statements(ci, body, head.size(), split_.body);
     if (!statements.empty() && !input(head + statements_as_initializers(split_.body, statements) + "\n}\n", parts)) return false;
@@ -197,7 +190,6 @@ const clang::TranslationUnitDecl* Session::input(const std::string& code, Module
         if (said_.empty()) said_ = why + "\n";
         return nullptr;
     }
-    statics_->add(*part->TheModule);
     if (parts) parts->push_back(std::move(part->TheModule));
     else part->TheModule.reset();
     return part->TUPart;
