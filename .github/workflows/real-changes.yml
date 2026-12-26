@@ -1,0 +1,34 @@
+name: real-changes
+
+# Ways to count only real changes in agents' code: a measurement on this branch only, never merged.
+on:
+  push:
+    branches: [bench/real-changes]
+
+concurrency:
+  group: real-changes
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build --target dv_board_process_tests
+      - name: Only real changes count
+        run: ./build/tests/agent/dv_board_process_tests --duration=true "-tc=real changes:*,kept pointer:*,a drag beside a loop:*"
