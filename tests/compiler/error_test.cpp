@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include "snippets.hpp"
 #include "two_processes.hpp"
 
@@ -42,9 +44,28 @@ std::vector<Failing> ordinary() {
     };
 }
 
-// Clang 18 asks for the rest of these for ever.
+// More errors than Clang reports, each on a line of its own.
+std::string many_errors(const std::string& line) {
+    std::string all;
+    for (int i = 0; i < 25; ++i) all += "int g" + std::to_string(i) + "() { return " + line + "; }\n";
+    return all;
+}
+
+// Two hundred lines without the brace that ends their first function, and where that one began.
+Failing large_unclosed() {
+    std::string source = snippets::large(0);
+    const size_t begin = source.find("inline Vec limited"), open = source.find('{', begin), end = source.find("\n}\n", open);
+    source.erase(end + 1, 2);
+    const auto line = 1 + std::count(source.begin(), source.begin() + ptrdiff_t(open), '\n');
+    return {"a brace too few near the top of a long snippet", source,
+            {":" + std::to_string(line) + ":" + std::to_string(open - begin + 1) + ": error: this '{' is never closed"}};
+}
+
+// Clang 18 asks for the rest of these for ever, or gives up before their end.
 std::vector<Failing> unclosed() {
     return {
+        {"a brace too few before more errors than Clang reports", "int f() {\n" + many_errors("1"), {":1:9: error: this '{' is never closed", "too many errors"}},
+        large_unclosed(),
         {"a brace too few", "int unclosed() {\n    if (true) {\n        return 1;\n}\n", {":1:16: error: this '{' is never closed"}},
         {"a parenthesis too few", "int broken( {\n", {":1:11: error: this '(' is never closed", ":1:13: error: this '{' is never closed"}},
         {"a parenthesis too few inside a call", "int f() {\n    if (twice(larger(1, 2) > 3) {\n        return 1;\n    }\n    return 0;\n}\n", {":2:8:"}},
@@ -89,6 +110,13 @@ void check_all(const std::vector<Failing>& all) {
 TEST_CASE("error: Clang's own message comes back, and the session is as it was") { check_all(ordinary()); }
 
 TEST_CASE("error: a brace or parenthesis that isn't closed is said, with its line") { check_all(unclosed()); }
+
+TEST_CASE("error: more errors than Clang reports, with every bracket closed, say nothing about brackets") {
+    const Compiled c = open_compiler()->compile(many_errors("no_such_name"));
+    CHECK_FALSE(c.ok);
+    CHECK(c.diagnostics.find("too many errors") != std::string::npos);
+    CHECK(c.diagnostics.find("never closed") == std::string::npos);
+}
 
 TEST_CASE("error: a crash of Clang stays in the child") { check_all(crashes()); }
 
