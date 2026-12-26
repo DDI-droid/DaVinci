@@ -304,13 +304,13 @@ TEST_CASE("records: runs of slots are recycled, a slot is its entity's for as lo
     CHECK(s.runs.n <= 20000 / kRunSlots + 4);
     Apart apart;
     for (int i = 0; i < 2000; ++i) ids.push_back(apart(*w));
-    size_t full = s.index.bytes();
+    size_t full = s.id_table.bytes();
     for (Id e : ids) w->destroy(e);
     s.drain_log([](const StructOp&) {});
-    CHECK(s.index.live == 0);
-    CHECK(s.index.bytes() < full);
+    CHECK(s.id_table.live == 0);
+    CHECK(s.id_table.bytes() < full);
     for (int i = 0; i < 2000; ++i) w->destroy(w->create());
-    CHECK(s.index.bytes() <= 64 * sizeof(IdRuns::Entry));
+    CHECK(s.id_table.bytes() <= 64 * sizeof(IdRuns::Entry));
     CHECK(!s.alive(Id{}));
     CHECK(!w->alive(ids[10]));
     CHECK(!w->alive(ids.back()));
@@ -369,7 +369,7 @@ TEST_CASE("records: scattered ids from many devices, and sparse membership by sl
     for (size_t i = 3; i < ids.size(); i += 2) s.destroy(ids[i]);
     s.destroy(ids[0]);
     s.destroy(fresh);
-    CHECK(s.index.live == 0);
+    CHECK(s.id_table.live == 0);
     CHECK(s.pools[size_t(s.meta[sel].pool)].count == 0);
 }
 
@@ -576,11 +576,11 @@ INDEX_CASE("model check: random operations agree with a reference model") {
             if (w->set_parent(e, p)) ref[e.v].parent = p;
         }
         if (round % 5000 == 0 || round == 59999) {
-            REQUIRE(live_entities(s) == ref.size());
+            REQUIRE(s.live_entities() == ref.size());
             std::map<uint64_t, uint32_t> runs;
             for (auto& [raw, r] : ref) ++runs[id_run(Id{raw})];
-            REQUIRE(s.index.live == runs.size());
-            for (auto& [run, live] : runs) REQUIRE(s.runs[s.index.find(IdRuns::key(Id{run * kRunSlots})).run].live == live);
+            REQUIRE(s.id_table.live == runs.size());
+            for (auto& [run, live] : runs) REQUIRE(s.runs[s.id_table.find(IdRuns::key(Id{run * kRunSlots})).run].live == live);
             std::map<uint64_t, std::set<uint64_t>> kids_of;
             for (auto& [raw, r] : ref)
                 if (r.parent) kids_of[r.parent.v].insert(raw);
