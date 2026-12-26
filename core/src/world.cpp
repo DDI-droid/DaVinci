@@ -4,7 +4,6 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-#include <iterator>
 
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
@@ -422,79 +421,76 @@ void library_system(World& w, const std::string& name, World::SystemFn fn) {
     w.system(own->first, name, std::move(fn));
 }
 
-std::vector<std::shared_ptr<World::System>>::iterator World::find_system(const std::string& name) {
-    return std::find_if(systems_.begin(), systems_.end(), [&](const auto& s) { return s->name == name; });
+World::SystemList::const_iterator World::find_system(const std::string& name) const {
+    return std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->name == name; });
 }
 
-void World::add_system(std::vector<std::shared_ptr<System>>::iterator at, System s) {
+void World::add_system(SystemList::const_iterator at, System s) {
     DV_CHECK(!has_system(s.name), "system %s already exists", s.name.c_str());
-    systems_.insert(at, std::make_shared<System>(std::move(s)));
+    auto next = std::make_shared<SystemList>(systems_->begin(), at);
+    next->push_back(std::make_shared<System>(std::move(s)));
+    next->insert(next->end(), at, systems_->end());
+    systems_ = std::move(next);
 }
 
 void World::system(std::string name, SystemFn fn, Author author) { system(Phase::Systems, std::move(name), std::move(fn), author); }
 
 void World::system(Phase phase, std::string name, SystemFn fn, Author author) {
-    const auto agents = std::find_if(systems_.begin(), systems_.end(), [&](const auto& s) { return s->agents && s->phase == phase; });
+    const auto agents = std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->agents && s->phase == phase; });
     add_system(agents, {std::move(name), std::move(fn), author, phase});
 }
 
 void World::agent_system(std::string name, SystemFn fn, Author author) {
-    add_system(systems_.end(), {std::move(name), std::move(fn), author, Phase::Systems, true});
+    add_system(systems_->end(), {std::move(name), std::move(fn), author, Phase::Systems, true});
 }
 
 void World::system_before(const std::string& before, std::string name, SystemFn fn, Author author) {
     const auto at = find_system(before);
-    if (at == systems_.end()) return system(std::move(name), std::move(fn), author);
+    if (at == systems_->end()) return system(std::move(name), std::move(fn), author);
     add_system(at, {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
 }
 
 void World::system_after(const std::string& after, std::string name, SystemFn fn, Author author) {
     const auto at = find_system(after);
-    if (at == systems_.end()) return add_system(systems_.begin(), {std::move(name), std::move(fn), author});
+    if (at == systems_->end()) return add_system(systems_->begin(), {std::move(name), std::move(fn), author});
     add_system(std::next(at), {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
 }
 
 void World::replace_system(const std::string& name, SystemFn fn) {
-    for (auto& s : systems_)
-        if (s->name == name) {
-            auto copy = std::make_shared<System>(*s);
-            copy->fn = std::move(fn);
-            s = copy;
-            return;
-        }
-    fatal("no system named %s", name.c_str());
+    const auto at = find_system(name);
+    DV_CHECK(at != systems_->end(), "no system named %s", name.c_str());
+    auto replaced = std::make_shared<System>(**at);
+    replaced->fn = std::move(fn);
+    auto next = std::make_shared<SystemList>(*systems_);
+    (*next)[size_t(at - systems_->begin())] = std::move(replaced);
+    systems_ = std::move(next);
 }
 
 void World::enable_system(const std::string& name, bool on) {
-    for (auto& s : systems_)
-        if (s->name == name) s->enabled = on;
+    if (const auto at = find_system(name); at != systems_->end()) (*at)->enabled = on;
 }
 
 // Off as well, so a step that is running skips it.
 void World::remove_system(const std::string& name) {
     enable_system(name, false);
-    systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == name; }), systems_.end());
+    auto next = std::make_shared<SystemList>(*systems_);
+    std::erase_if(*next, [&](const auto& s) { return s->name == name; });
+    systems_ = std::move(next);
 }
 
-bool World::has_system(const std::string& name) const {
-    for (auto& s : systems_)
-        if (s->name == name) return true;
-    return false;
-}
+bool World::has_system(const std::string& name) const { return find_system(name) != systems_->end(); }
 
 void World::run_system(const std::string& name) {
-    for (auto& sp : systems_) {
-        if (sp->name != name || !sp->enabled) continue;
-        std::shared_ptr<System> sys = sp;
-        Author prev = author_;
-        collect(prev);
-        author_ = sys->author;
-        sys->fn(*this);
-        flush();
-        collect(sys->author);
-        author_ = prev;
-        return;
-    }
+    const auto at = find_system(name);
+    if (at == systems_->end() || !(*at)->enabled) return;
+    const std::shared_ptr<System> sys = *at;
+    Author prev = author_;
+    collect(prev);
+    author_ = sys->author;
+    sys->fn(*this);
+    flush();
+    collect(sys->author);
+    author_ = prev;
 }
 
 void World::remove_observer(const std::string& name) {
@@ -554,13 +550,12 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
-// From a snapshot of the phase, so a system added meanwhile waits for the phase to run again.
+// A system added meanwhile waits for the phase to run again; one removed or switched off is skipped.
 void World::run_phase(Phase phase) {
-    std::vector<std::shared_ptr<System>> run;
-    std::copy_if(systems_.begin(), systems_.end(), std::back_inserter(run), [&](const auto& s) { return s->phase == phase; });
+    const std::shared_ptr<const SystemList> run = systems_;
     const Author own = author_;
-    for (const auto& s : run) {
-        if (!s->enabled) continue;
+    for (const auto& s : *run) {
+        if (s->phase != phase || !s->enabled) continue;
         write_as(s->author);
         s->fn(*this);
         flush();
@@ -607,7 +602,7 @@ void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map,
 
 // Cursors persist until step() clears the lists, so observers see each change and op once.
 void World::dispatch_observers() {
-    const bool rounds = std::any_of(systems_.begin(), systems_.end(), [](const auto& s) { return s->phase == Phase::Observers; });
+    const bool rounds = std::any_of(systems_->begin(), systems_->end(), [](const auto& s) { return s->phase == Phase::Observers; });
     if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty() && !rounds) {
         events_.clear();
         seen_ops_ = ops_.size();
