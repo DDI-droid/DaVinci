@@ -183,6 +183,19 @@ TEST_CASE("render colour: an image larger than a texture is refused from its hea
     }
 }
 
+TEST_CASE("render colour: the Display P3 primaries, given as extended sRGB below 0 and above 1, come out as themselves") {
+    const std::pair<Vec4, Vec3> primaries[] = {{{1.093066f, -0.226742f, -0.150135f, 1}, {1, 0, 0}},
+                                               {{-0.511605f, 1.018266f, -0.310675f, 1}, {0, 1, 0}},
+                                               {{0, 0, 1.042022f, 1}, {0, 0, 1}}};
+    for (const auto& [extended, primary] : primaries) {
+        Vec4 got = working_colour(extended);
+        INFO(got.x << " " << got.y << " " << got.z);
+        CHECK(std::abs(got.x - primary.x) < 1e-4);
+        CHECK(std::abs(got.y - primary.y) < 1e-4);
+        CHECK(std::abs(got.z - primary.z) < 1e-4);
+    }
+}
+
 TEST_CASE("render colour: a component's sRGB colour becomes premultiplied linear Display P3") {
     Vec4 black = working_colour({0, 0, 0, 1});
     CHECK(black.x == 0);
