@@ -122,7 +122,9 @@ std::unique_ptr<Session> Session::open(const Settings& settings, std::string* er
     return session;
 }
 
-std::string Session::take(uint32_t number, std::string_view source) { return parse(number, source, nullptr, nullptr) ? std::string() : messages(); }
+std::string Session::take(uint32_t number, std::string_view source) {
+    return parse(number, source, nullptr, nullptr) ? std::string() : messages(false);
+}
 
 Compiled Session::compile(uint32_t number, std::string_view source, const Names& names) {
     Compiled c;
@@ -135,13 +137,13 @@ Compiled Session::compile(uint32_t number, std::string_view source, const Names&
         said_ += problem;
         c.ok = problem.empty() && !ci.getDiagnostics().hasErrorOccurred();
     }
-    c.diagnostics = messages();
+    c.diagnostics = messages(false);
     if (!c.ok) c.code = {};
     return c;
 }
 
 void Session::at_error_limit(std::function<void(const std::string&)> answer) {
-    messages_->at_limit = [this, answer = std::move(answer)] { answer(messages()); };
+    messages_->at_limit = [this, answer = std::move(answer)] { answer(messages(true)); };
 }
 
 // The includes at global scope, then the body in a namespace of its own, then its statements, which run after its initializers.
@@ -178,9 +180,9 @@ const clang::TranslationUnitDecl* Session::input(const std::string& code, Module
 }
 
 // What Clang said about the last snippet; where its brackets don't pair up, which ones they are says more.
-std::string Session::messages() const {
+std::string Session::messages(bool at_limit) const {
     const size_t at = std::min(said_.find(kPastTheEnd), said_.find(kExtraBrace));
-    if (at == std::string::npos) return readable(said_);
+    if (at == std::string::npos && !at_limit) return readable(said_);
     const std::string before = said_.substr(0, said_.rfind('\n', at) + 1);
     const std::string said = before + unpaired_brackets(split_.body, number_, clang_->getCompilerInstance()->getLangOpts());
     return readable(said.find("error:") == std::string::npos ? said_ : said);

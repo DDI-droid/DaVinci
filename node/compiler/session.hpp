@@ -25,7 +25,7 @@ public:
     std::string take(uint32_t number, std::string_view source);
     // Makes a snippet's code. It leaves this session unfit for more, so it belongs in a forked child.
     Compiled compile(uint32_t number, std::string_view source, const Names& names);
-    // At its limit of errors Clang 18 goes on for ever if a brace isn't closed, so `answer` gets what there is to say and doesn't return.
+    // Past its limit of errors Clang 18 may go on for ever, so `answer` must not return.
     void at_error_limit(std::function<void(const std::string&)> answer);
 
 private:
@@ -34,7 +34,7 @@ private:
 
     bool parse(uint32_t number, std::string_view source, Modules* parts, std::vector<Record>* records);
     const clang::TranslationUnitDecl* input(const std::string& code, Modules* parts);
-    std::string messages() const;
+    std::string messages(bool at_limit) const;
 
     std::string said_;
     llvm::raw_string_ostream said_stream_{said_};
