@@ -105,6 +105,18 @@ TEST_CASE("session: who notifies ends a timed wait at once") {
     CHECK(both.code->call("dv_wait_until") < 1000);
 }
 
+TEST_CASE("session: a timed wait ends at once also in a snippet that starts no thread") {
+    TwoProcesses both;
+    REQUIRE(both.add("#include <chrono>\n#include <condition_variable>\n#include <mutex>\n#include <thread>\n"
+                     "std::mutex mutex;\nstd::condition_variable told;\nbool done = false;\n"
+                     "void notify_soon() {\n    std::thread([] {\n        std::this_thread::sleep_for(std::chrono::milliseconds(50));\n"
+                     "        std::lock_guard hold(mutex);\n        done = true;\n        told.notify_one();\n    }).detach();\n}\n") == "");
+    REQUIRE(both.add("extern \"C\" long dv_waited() {\n    notify_soon();\n    const auto from = std::chrono::steady_clock::now();\n"
+                     "    std::unique_lock lock(mutex);\n    told.wait_for(lock, std::chrono::seconds(10), [] { return done; });\n"
+                     "    return long((std::chrono::steady_clock::now() - from) / std::chrono::milliseconds(1));\n}\n") == "");
+    CHECK(both.code->call("dv_waited") < 1000);
+}
+
 TEST_CASE("session: a C function that came in a newer version is the one its header describes") {
     TwoProcesses both;
     REQUIRE(both.add("#include <cstdlib>\nextern \"C\" long dv_real_path() {\n    char* path = realpath(\"/\", nullptr);\n"
