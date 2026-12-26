@@ -51,13 +51,16 @@ TEST_CASE("agent system: runs every board step as one turn, at its place among t
     CHECK(b.board_process_controller->systems().behavior("grow") == r.registered.systems[0].behavior);
     CHECK(b.world->has_system("grow"));
 
-    std::vector<float> after;
+    std::vector<float> after, later;
     b.world->system_after("grow", "test.after", [&](World&) { after.push_back(b.count()); });
+    // One of the board's own added later still runs before the agent's.
+    b.world->system("test.later", [&](World&) { later.push_back(b.count()); });
     b.before.clear();
     for (int i = 0; i < 5; ++i) b.step();
     REQUIRE(b.before.size() == 5);
     REQUIRE(after.size() == 5);
     for (size_t i = 0; i < 5; ++i) CHECK(after[i] == b.before[i] + 1);
+    CHECK(later == b.before);
 }
 
 TEST_CASE("agent system: a later snippet's code for the same name takes over at the next step, in the same place") {

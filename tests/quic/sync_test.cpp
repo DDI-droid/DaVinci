@@ -2928,6 +2928,39 @@ TEST_CASE("sync: with dv.sync.send replaced by code that does nothing nothing go
     one_way(t.x, t.main, 5);
 }
 
+TEST_CASE("sync: what an iPad changes in every step while its dv.sync.send is off doesn't hide its next change once sending is back") {
+    Two t;
+    const Id e = make(t.w(), t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(t.xw(), e) == 1; }));
+    int32_t last = 1;
+    const auto change_and_step = [&] {
+        t.xw().set(e, Note{++last});
+        t.forest.step();
+    };
+    t.xw().enable_system("dv.sync.send", false);
+    for (int i = 0; i < 10; ++i) change_and_step();
+    t.xw().enable_system("dv.sync.send", true);
+    change_and_step();
+    CHECK(t.forest.until([&] { return note_of(t.w(), e) == last; }));
+}
+
+TEST_CASE("sync: a change the main node makes while its dv.sync.send is off still wins over an iPad's that hadn't seen it") {
+    Two t;
+    std::vector<Id> many;
+    for (int i = 0; i < 20; ++i) many.push_back(make(t.w(), t.xe, 1));
+    const Id e = make(t.w(), t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(t.xw(), e) == 1; }));
+    t.w().enable_system("dv.sync.send", false);
+    for (Id id : many) t.w().set(id, Note{2});
+    t.forest.step();
+    t.w().set(e, Note{2});
+    t.forest.step();
+    t.xw().set(e, Note{3});
+    t.w().enable_system("dv.sync.send", true);
+    CHECK(t.forest.until([&] { return note_of(t.xw(), e) == 2; }));
+    CHECK(note_of(t.w(), e) == 2);
+}
+
 TEST_CASE("sync speed: a change reaches the other side within one sender step and the network and one receiver step") {
     constexpr int kSamples = 300;
     constexpr double kStepMs = 1000.0 / 60;

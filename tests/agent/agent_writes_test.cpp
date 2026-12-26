@@ -463,9 +463,13 @@ struct NodeParts {
     std::unique_ptr<BoardProcessController> controller;
     std::unique_ptr<pairing::Invitation> invitation;
 
-    NodeParts() {
+    explicit NodeParts(bool saver_before_payloads = false) {
         quic_test::Start start;
         start.world = board_world(*shared);
+        if (saver_before_payloads) {
+            open_saver(*start.world);
+            REQUIRE_FALSE(start.world->has_system("dv.payloads"));
+        }
         main = quic_test::main_node("phases-main", std::move(start));
         main.sync.reset();
         main.world->system("test.systems", [](World&) {});
@@ -482,7 +486,7 @@ struct NodeParts {
         library = std::make_unique<board::Library>(*main.world);
         library->open();
     }
-    void open_saver() { saver = std::make_unique<save::Saver>(*main.world, dir.path + "/board", 1); }
+    void open_saver(World& w) { saver = std::make_unique<save::Saver>(w, dir.path + "/board", 1); }
     void open_sync() {
         sync::SyncConfig config;
         config.main = true;
@@ -510,14 +514,14 @@ TEST_CASE("phases: the parts of a node's step run in one order, whichever is ope
     NodeParts n;
     SUBCASE("as the node opens them") {
         n.open_library();
-        n.open_saver();
+        n.open_saver(*n.main.world);
         n.open_sync();
         n.open_code_process();
         n.open_pairing();
     }
     SUBCASE("as the tests open them: sync, then the saver, then the library") {
         n.open_sync();
-        n.open_saver();
+        n.open_saver(*n.main.world);
         n.open_library();
         n.open_pairing();
         n.open_code_process();
@@ -526,9 +530,18 @@ TEST_CASE("phases: the parts of a node's step run in one order, whichever is ope
         n.open_pairing();
         n.open_code_process();
         n.open_sync();
-        n.open_saver();
+        n.open_saver(*n.main.world);
         n.open_library();
     }
+    CHECK(joined(order_of(*n.main.world, kNodeOrder)) == joined(kNodeOrder));
+}
+
+TEST_CASE("phases: a saver opened before payloads are first used still runs after them") {
+    NodeParts n(true);
+    n.open_library();
+    n.open_sync();
+    n.open_code_process();
+    n.open_pairing();
     CHECK(joined(order_of(*n.main.world, kNodeOrder)) == joined(kNodeOrder));
 }
 
