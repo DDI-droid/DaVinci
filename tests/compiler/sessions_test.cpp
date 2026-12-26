@@ -41,6 +41,53 @@ TEST_CASE("session: static and inline names are one for every snippet, and are m
     CHECK(both.code->call("dv_static_function") == 2002);
 }
 
+TEST_CASE("session: a snippet's own statements use the same static names as its functions") {
+    TwoProcesses both;
+    // What the function returns once the snippet has started.
+    const auto returns = [&](const std::string& source, const std::string& function) {
+        const std::string problem = both.add(source);
+        CHECK(problem == "");
+        return problem.empty() ? both.code->call(function) : -1;
+    };
+    CHECK(returns("static int number = 1;\nextern \"C\" long dv_number() { return number; }\nnumber = 4;\n", "dv_number") == 4);
+    CHECK(returns("#include <string>\nstatic int total = 1;\nstatic std::string text = \"a\";\n"
+                  "extern \"C\" long dv_total() { return total * 10 + long(text.size()); }\ntotal = 4;\ntext += \"bc\";\n", "dv_total") == 43);
+    CHECK(returns("#include <string>\nnamespace { int hidden = 1; std::string hidden_text = \"a\"; }\n"
+                  "extern \"C\" long dv_hidden_total() { return hidden * 10 + long(hidden_text.size()); }\nhidden = 4;\nhidden_text += \"bc\";\n",
+                  "dv_hidden_total") == 43);
+    CHECK(returns("static int count_up() { static int n = 0; return ++n; }\nextern \"C\" long dv_counted() { return count_up(); }\n"
+                  "count_up();\ncount_up();\n", "dv_counted") == 3);
+    // Made once, although two pieces of the snippet use it.
+    CHECK(returns("int made = 0;\nstruct Made { int n = 0; Made() { ++made; } };\nstatic Made one;\n"
+                  "extern \"C\" long dv_made() { return made * 10 + one.n; }\none.n = 5;\n", "dv_made") == 15);
+}
+
+TEST_CASE("session: a system uses its snippet's static names") {
+    TwoProcesses both;
+    REQUIRE(both.add("#include \"compiler/api.hpp\"\n#include \"davinci/framework.hpp\"\n#include <vector>\n"
+                   "static long ran = 0;\nstatic std::vector<dv::Id> seen;\nnamespace { long hidden_ran = 0; }\n"
+                   "extern \"C\" long dv_ran() { return ran * 100 + hidden_ran * 10 + long(seen.size()); }\n"
+                   "test::system(\"look\", [](dv::World& w) {\n    ++ran;\n    ++hidden_ran;\n"
+                   "    w.query<const dv::Placement>().each([](dv::Id id, const dv::Placement&) { seen.push_back(id); });\n});\n") == "");
+    both.code->run("look");
+    CHECK(both.code->call("dv_ran") == 113);
+}
+
+TEST_CASE("session: who notifies ends a timed wait at once") {
+    TwoProcesses both;
+    REQUIRE(both.add("#include <chrono>\n#include <condition_variable>\n#include <mutex>\n#include <thread>\nusing namespace std::chrono_literals;\n"
+                     "template <class Wait> long waited_ms(Wait wait) {\n    std::mutex mutex;\n    std::condition_variable told;\n    bool done = false;\n"
+                     "    std::thread other([&] {\n        std::this_thread::sleep_for(50ms);\n        std::lock_guard hold(mutex);\n        done = true;\n"
+                     "        told.notify_one();\n    });\n    const auto from = std::chrono::steady_clock::now();\n    std::unique_lock lock(mutex);\n"
+                     "    wait(told, lock, [&] { return done; });\n    lock.unlock();\n    other.join();\n"
+                     "    return long((std::chrono::steady_clock::now() - from) / 1ms);\n}\n"
+                     "extern \"C\" long dv_wait_for() {\n    return waited_ms([](auto& told, auto& lock, auto done) { told.wait_for(lock, 10s, done); });\n}\n"
+                     "extern \"C\" long dv_wait_until() {\n"
+                     "    return waited_ms([](auto& told, auto& lock, auto done) { told.wait_until(lock, std::chrono::system_clock::now() + 10s, done); });\n}\n") == "");
+    CHECK(both.code->call("dv_wait_for") < 1000);
+    CHECK(both.code->call("dv_wait_until") < 1000);
+}
+
 TEST_CASE("session: std::async and thread_local work") {
     TwoProcesses both;
     REQUIRE(both.add("#include <future>\nthread_local int per_thread = 3;\n"

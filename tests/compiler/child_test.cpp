@@ -10,6 +10,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 
 #include "other_threads.hpp"
@@ -96,6 +97,18 @@ TEST_CASE("child: it holds nothing of its parent's open but its answer") {
     std::multiset<std::string> open;
     for (std::string line; std::getline(lines, line);) open.insert(line);
     CHECK(open == std::multiset<std::string>{"/dev/null", "/dev/null", "/dev/null", "a pipe", "this list"});
+}
+
+TEST_CASE("child: what its work throws ends it") {
+    dv::compiler::Child child;
+    std::string problem;
+    try {
+        child.run(10s, [](const dv::compiler::Child::Answer&) { throw std::runtime_error("thrown by the work"); }, &problem);
+    } catch (const std::runtime_error&) {
+        // Only the forked process gets here, and it must not run the other tests.
+        _exit(0);
+    }
+    CHECK(problem == "the compiler crashed on this code (Aborted)\n");
 }
 
 TEST_CASE("child: it ends with its parent") {

@@ -116,7 +116,11 @@ jobs:
           strip --strip-unneeded -o sizes/today build/node/agent/libdv_clang.so
           gzip -k sizes/*
           ls -l sizes
-      - name: Tests on glibc 2.28
+      - name: Tests on glibc 2.28, and on a newer one with the same headers
         run: |
-          docker run --rm -v "$PWD:$PWD:ro" -v "$BASE:$BASE:ro" -w "$PWD" almalinux:8 \
-            sh -c 'ldd --version 2>&1 | head -n 1; timeout 1200 ./build/tests/compiler/dv_compiler_tests --duration=true'
+          status=0
+          for system in almalinux:8 ubuntu:24.04; do
+            docker run --rm -v "$PWD:$PWD:ro" -v "$BASE:$BASE:ro" -w "$PWD" $system \
+              sh -c 'ldd --version 2>&1 | head -n 1; timeout 1200 ./build/tests/compiler/dv_compiler_tests --duration=true' || status=1
+          done
+          exit $status
