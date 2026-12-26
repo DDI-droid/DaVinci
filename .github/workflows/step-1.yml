@@ -164,3 +164,149 @@ jobs:
             done
           done
           cat paced.txt >> "$GITHUB_STEP_SUMMARY"
+
+  # ci's job for the real node program, which stops at the agent tests on the branch itself; it uploads nothing.
+  node-programs:
+    name: node-programs placed (${{ matrix.arch }})
+    if: contains(github.event.head_commit.message, '[node]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            slang: x86_64
+            slang_sha256: 1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42
+            systems: ubuntu:20.04 ubuntu:24.04 debian:12 fedora:latest almalinux:8 almalinux:9 archlinux:latest opensuse/leap:15.6
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            slang: aarch64
+            slang_sha256: 49fe1da81ff0b18050644c0cf353150ed5cdd7403c047a22b59f3f54b950a547
+            systems: ubuntu:24.04 debian:12 fedora:latest almalinux:9
+    env:
+      SLANG_VERSION: "2026.23.1"
+      PROGRAMS: davinci-node-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          submodules: recursive
+      - name: The one test hook moved, in this checkout only
+        run: |
+          sed -i 's/b.world->system("test.after", /b.world->system_after("grow", "test.after", /' tests/agent/systems_test.cpp
+          git diff
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools
+      - name: Slang
+        run: |
+          curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-${{ matrix.slang }}-glibc-2.28.tar.gz"
+          echo "${{ matrix.slang_sha256 }}  slang.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/slang" && tar xzf slang.tar.gz -C "$RUNNER_TEMP/slang"
+      - name: OpenSSL kept from an earlier run
+        uses: actions/cache@v4
+        with:
+          path: ~/openssl-any-linux
+          key: openssl-any-linux-${{ matrix.arch }}-${{ hashFiles('.github/apple/openssl.sh', '.github/any-linux/base.sh', format('.github/any-linux/packages-{0}.txt', matrix.arch)) }}
+      - name: The old base
+        run: bash .github/any-linux/base.sh ${{ matrix.arch }} "$RUNNER_TEMP/base" "$HOME/openssl-any-linux"
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$RUNNER_TEMP/base" "-DDV_BASE_OPENSSL=$HOME/openssl-any-linux"
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
+      - name: Build
+        run: |
+          cmake --build build -j 4 --target davinci-node davinci-clang davinci-board-process dv_board_process_tests
+          cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
+          mkdir build/node/agent/lib
+          cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
+          ldd build/tests/agent/dv_test_board_process | grep "$PWD/build/node/agent/lib/libstdc++.so.6"
+      # On the archive's own LLVM, headers and C++ library, and with the scene.
+      - name: Agent code, and an iPad's first use
+        run: timeout 900 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+      - name: Gather the programs with what they read
+        run: |
+          mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
+          cp build/node/davinci-node build/node/agent/davinci-clang build/node/agent/davinci-board-process build/node/agent/libdv_clang.so "$PROGRAMS"
+          cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
+          cp build/node/agent/lib/* "$PROGRAMS/lib"
+          cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
+          cp -r build/node/shaders "$PROGRAMS"
+          cp -r core/include/davinci "$PROGRAMS/include"
+          cp node/agent/*.hpp "$PROGRAMS/include/agent"
+          cp assets/fonts/InterVariable*.ttf "$PROGRAMS/fonts"
+          cp assets/fonts/LICENSE-Inter.txt "$PROGRAMS/licenses"
+          cp "$RUNNER_TEMP/slang/LICENSE" "$PROGRAMS/licenses/slang-LICENSE"
+          cp "$RUNNER_TEMP"/base/licenses/* "$PROGRAMS/licenses"
+          for f in third_party/*/LICENSE* third_party/*/COPYING*; do
+            if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
+          done
+          find "$PROGRAMS" "$PROGRAMS/lib" -maxdepth 1 -type f -exec strip --strip-debug {} +
+          strip --strip-unneeded "$PROGRAMS/libdv_clang.so"
+          tar czf "$PROGRAMS.tar.gz" "$PROGRAMS"
+          ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
+      - name: Every file asks only for what a glibc 2.28 system has
+        run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
+      - name: A system with a much newer g++
+        run: |
+          docker run --name newer-gcc fedora:latest dnf install -y -q gcc-c++ > /dev/null
+          docker commit newer-gcc fedora-with-newer-gcc
+      - name: The node starts and agent code runs on clean systems
+        run: bash .github/any-linux/try_containers.sh "$PROGRAMS.tar.gz" ${{ matrix.systems }} fedora-with-newer-gcc
+      # The README's commands, in a container with nothing of the build; a terminal, so the node prints its QR code.
+      - name: Run them on a clean Ubuntu 24.04
+        run: |
+          docker run -d --name clean --network host -v "$PWD/$PROGRAMS.tar.gz:/root/$PROGRAMS.tar.gz:ro" -w /root ubuntu:24.04 sleep infinity
+          docker exec clean tar xzf "$PROGRAMS.tar.gz"
+          docker exec -d clean script -qfec "./$PROGRAMS/davinci-node --board /root/board --all-interfaces" /root/node.log
+          for i in $(seq 60); do
+            if docker exec clean grep -qs davinci://join node.log && docker exec clean "./$PROGRAMS/davinci-clang" --board board --status | grep attached; then break; fi
+            sleep 1
+          done
+          docker exec clean cat node.log | tee node.log
+      - name: Agent code compiles and runs there
+        run: |
+          printf '%s\n' '#include "agent/api.hpp"' '#include "davinci/lib/ink.hpp"' '#include "davinci/lib/text.hpp"' \
+            'dv::board_process::once([](dv::World&) { dv::board_process::print("hello from the board process\n"); });' > hello.cpp
+          docker exec -i clean "./$PROGRAMS/davinci-clang" --board board < hello.cpp | tee hello.txt
+          grep "hello from the board process" hello.txt
+      - name: A scanner reads the QR code, and another Bonjour implementation finds the node
+        run: |
+          link=$(grep -ao 'davinci://join[^[:space:]]*' node.log | head -1)
+          python3 .github/qr_image.py < node.log > qr.pgm
+          test "$(zbarimg --raw -q qr.pgm)" = "$link"
+          sudo systemctl start avahi-daemon
+          for i in $(seq 10); do
+            avahi-browse -rpt _davinci._udp > browse.txt || true
+            if grep -q "key=${link##*key=}" browse.txt; then break; fi
+            sleep 1
+          done
+          cat browse.txt
+          address=${link#*address=}
+          grep "key=${link##*key=}" browse.txt | grep "${address%%:*}"
+      # The node moves from one network to another while it runs.
+      - name: Its address changes, and Bonjour and a new link give the new one
+        run: |
+          docker commit clean installed > /dev/null
+          docker network create first && docker network create second
+          docker run -d --name moving --network first -w /root installed "./$PROGRAMS/davinci-node" --board /root/moving --all-interfaces
+          found_on() {
+            address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$1\").IPAddress}}" moving)
+            for i in $(seq 20); do
+              link=$(docker logs moving 2>&1 | grep -o "davinci://join?address=$address:7700&key=.*" | tail -1)
+              avahi-browse -rpt _davinci._udp > browse.txt || true
+              if [ -n "$link" ] && grep "key=${link##*key=}" browse.txt | grep ";$address;7700;"; then return 0; fi
+              sleep 1
+            done
+            docker logs moving
+            cat browse.txt
+            return 1
+          }
+          found_on first
+          docker network disconnect first moving
+          docker network connect second moving
+          found_on second
