@@ -99,10 +99,11 @@ TEST_CASE("child: it holds nothing of its parent's open but its answer") {
 }
 
 TEST_CASE("child: it ends with its parent") {
-    // A process whose child would compile for longer than this test waits.
+    // A process whose only child would compile for longer than this test waits.
+    std::unique_ptr<Compiler> compiler = open_compiler();
     const pid_t compiling = fork();
     if (compiling == 0) {
-        open_compiler()->compile(snippets::endless());
+        compiler->compile(snippets::endless());
         _exit(0);
     }
     pid_t child = 0;
