@@ -68,10 +68,9 @@ struct TypeDesc {
 // A growing array is a heap block while small, then a reserved range (its size kept here, 0 in the heap).
 struct Column {
     std::byte* data = nullptr;
+    // A bit for each row written this step; those past the last row are clear.
     uint64_t* dirty = nullptr;
-    uint64_t* summary = nullptr;
     uint32_t elem = 0;
-    uint32_t dirty_flag = 0;
     uint64_t reserved = 0;
 };
 
@@ -105,7 +104,7 @@ struct Table {
     Id* ids = nullptr;
     Link* links = nullptr;
     uint64_t ids_reserved = 0, links_reserved = 0;
-    uint32_t ntypes = 0, rows = 0, cap = 0, dirty_flag = 0;
+    uint32_t ntypes = 0, rows = 0, cap = 0;
     // The number of each block of rows there is room for.
     Vec<uint32_t> blocks;
     uint64_t key_hash = 0;
@@ -152,6 +151,8 @@ struct RowBlock {
     uint32_t table = 0, row = 0;
     Link* links = nullptr;
 };
+
+DV_INLINE uint32_t place_at_row(const Table& t, uint32_t row) { return t.blocks[row >> kRowBits] << kBlockShift | (row & kRowMask); }
 
 // The place of each slot; pages never move, so a place's address holds for as long as its run has an entity.
 struct PlacePage {
@@ -264,12 +265,13 @@ private:
 // A sparse component's values; membership is found by the entity's slot, in pages made when first used.
 struct Pool {
     TypeId type = kNoType;
-    uint32_t elem = 0, count = 0, cap = 0, dirty_flag = 0;
+    uint32_t elem = 0, count = 0, cap = 0;
     std::byte* data = nullptr;
     Id* owner = nullptr;
     uint64_t data_reserved = 0, owner_reserved = 0;
+    // As a column's, and a flag for each 1,024 members with a value written this step, a multiple of eight of them.
     uint64_t* dirty = nullptr;
-    uint64_t* summary = nullptr;
+    bool* changed = nullptr;
     MemberPages member;
     Tail tail;
 };
@@ -287,18 +289,9 @@ struct Orphan {
     Id child, parent;
 };
 
-DV_INLINE void mark_bit(uint64_t* bits, uint64_t* summary, uint32_t i) {
-    bits[i >> 6] |= uint64_t(1) << (i & 63);
-    summary[i >> 12] |= uint64_t(1) << ((i >> 6) & 63);
-}
-
-inline void mark_all(uint64_t* bits, uint64_t* summary, uint32_t n) {
-    uint32_t full = n / 64, words = (n + 63) / 64;
-    for (uint32_t i = 0; i < full; ++i) bits[i] = ~uint64_t(0);
-    if (n & 63) bits[full] |= (uint64_t(1) << (n & 63)) - 1;
-    for (uint32_t i = 0; i < words / 64; ++i) summary[i] = ~uint64_t(0);
-    if (words & 63) summary[words / 64] |= (uint64_t(1) << (words & 63)) - 1;
-}
+DV_INLINE bool get_bit(const uint64_t* bits, uint32_t i) { return bits[i >> 6] >> (i & 63) & 1; }
+DV_INLINE void set_bit(uint64_t* bits, uint32_t i) { bits[i >> 6] |= uint64_t(1) << (i & 63); }
+DV_INLINE void clear_bit(uint64_t* bits, uint32_t i) { bits[i >> 6] &= ~(uint64_t(1) << (i & 63)); }
 
 enum class Op : uint8_t { Create, Destroy, Add, Remove, Parent };
 
@@ -310,9 +303,18 @@ struct StructOp {
     Id other;
 };
 
+// A type's values in one block of rows and the marks of those rows; both null when the block's table has no such type.
+struct TypeBlock {
+    std::byte* values;
+    uint64_t* dirty;
+};
+
+// A type's size, its pool when it is sparse, and what it has in tables, by block: values, and a flag when one was written this step.
 struct TypeMeta {
     uint32_t size;
     int32_t pool;
+    TypeBlock* blocks = nullptr;
+    bool* changed = nullptr;
 };
 
 struct Store;
@@ -346,12 +348,13 @@ struct Store {
     Arena* arena = nullptr;
     uint16_t device = 0;
     uint64_t step = 0;
-    uint32_t any_dirty = 0;
     // Device numbers the node has handed out; never goes down.
     uint32_t next_device = 1;
 
     Vec<TypeInfo> types;
     Vec<TypeMeta> meta;
+    // A flag for each type with a value written this step, and those past the last type to a multiple of eight.
+    Vec<bool> changed_in_tables, changed_in_pools;
     HashIndex type_by_name;
     StableVec<Table> tables;
     HashIndex table_by_key;
@@ -361,13 +364,14 @@ struct Store {
     LowBits free_runs;
     IdRuns id_table;
     Vec<RowBlock> blocks;
+    // How many blocks each type in a table has room for, a multiple of eight.
+    uint32_t block_cap = 16;
     // The links of block 0, those of an entity that is not there.
     Link no_link;
     // Memory that went unused, in step order, waiting for give_back; at most one entry per unit, table or pool.
     Fifo<Idle> idle;
     // The next counter of each device; restoring and receiving only ever raise it.
     Vec<uint64_t> next_counters;
-    std::byte** col_base = nullptr;
     int16_t* col_index = nullptr;
     uint32_t stride = 0, table_cap = 0;
     Vec<StructOp> log;
@@ -479,17 +483,21 @@ struct Store {
         return s ? id_at(s) : Id{};
     }
 
-    // Table components resolve through col_base in one lookup; sparse and absent types take the slow path.
+    // The value of a registered type in the row at a place, straight from the type's blocks; null when that table has no such type.
+    DV_INLINE std::byte* placed(uint32_t place, TypeId t, uint32_t size) const {
+        const TypeBlock* of_type = meta.data[t].blocks;
+        std::byte* values = of_type ? of_type[place >> kBlockShift].values : nullptr;
+        return values ? values + size_t(place & kRowMask) * size : nullptr;
+    }
     DV_INLINE void* get(Id id, TypeId t) const { return get(seat_of(id), t); }
-    DV_INLINE void* get(Seat seat, TypeId t) const {
-        if (DV_UNLIKELY(t >= stride)) return nullptr;
-        const Loc l = loc_of(*seat.place);
-        std::byte* b = col_base[size_t(l.table) * stride + t];
-        if (DV_LIKELY(b != nullptr)) return b + size_t(l.row) * meta.data[t].size;
+    DV_INLINE void* get(Seat seat, TypeId t) const { return t < meta.n ? get(seat, t, meta.data[t].size) : nullptr; }
+    DV_INLINE void* get(Seat seat, TypeId t, uint32_t size) const {
+        std::byte* v = placed(*seat.place, t, size);
+        if (DV_LIKELY(v != nullptr)) return v;
         return *seat.place & kSparseMask ? get_sparse(seat.slot, t) : nullptr;
     }
     void* get_sparse(uint32_t s, TypeId t) const {
-        if (t >= meta.n || meta.data[t].pool < 0) return nullptr;
+        if (meta.data[t].pool < 0) return nullptr;
         return pool_get_at(pools[size_t(meta.data[t].pool)], s);
     }
     bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
@@ -498,7 +506,23 @@ struct Store {
     void* add(Id id, Seat seat, TypeId t, const void* value);
     void remove(Id id, TypeId t) { remove(id, seat_of(id), t); }
     void remove(Id id, Seat seat, TypeId t);
+
+    // Every write ends in one of these three: the value's own mark, its block's and its type's.
     void mark(Id id, TypeId t);
+    DV_INLINE void mark_placed(uint32_t place, TypeId t) {
+        const TypeMeta& m = meta.data[t];
+        const uint32_t block = place >> kBlockShift;
+        set_bit(m.blocks[block].dirty, place & kRowMask);
+        m.changed[block] = true;
+        changed_in_tables.data[t] = true;
+    }
+    DV_INLINE void mark_member(Pool& p, uint32_t i) {
+        set_bit(p.dirty, i);
+        p.changed[i >> kRowBits] = true;
+        changed_in_pools.data[p.type] = true;
+    }
+    // Marks a type's values in the first n rows of a table.
+    void mark_rows(const Table& tb, TypeId t, uint32_t n);
 
     bool set_parent(Id id, Id parent);
     Kids kids(Id id) const { return kids(seat_of(id)); }
@@ -518,7 +542,7 @@ struct Store {
 
     Id copy(Id src, Id parent, Id root = {});
 
-    // Calls f(id, type, value) for every component changed since the last drain, then clears the marks.
+    // Calls f(id, type, value) for every value written since the last drain, type by type, tables before pools, and clears the marks.
     template <class F> void drain_changes(F&& f);
     template <class F> void drain_log(F&& f) {
         for (size_t i = 0; i < log.n; ++i) f(log.data[i]);
@@ -533,10 +557,12 @@ struct Store {
         return m ? int32_t(m->at[s & (kPageSlots - 1)]) - 1 : -1;
     }
     DV_INLINE int32_t pool_index(const Pool& p, Id id) const { return pool_index_at(p, seat_of(id).slot); }
+    DV_INLINE std::byte* pool_at(const Pool& p, uint32_t i) const {
+        return p.elem ? p.data + size_t(i) * p.elem : const_cast<std::byte*>(tag_dummy);
+    }
     DV_INLINE void* pool_get_at(const Pool& p, uint32_t s) const {
         int32_t i = pool_index_at(p, s);
-        if (i < 0) return nullptr;
-        return p.elem ? p.data + size_t(i) * p.elem : const_cast<std::byte*>(tag_dummy);
+        return i < 0 ? nullptr : pool_at(p, uint32_t(i));
     }
     DV_INLINE void* pool_get(const Pool& p, Id id) const { return pool_get_at(p, seat_of(id).slot); }
 
@@ -562,7 +588,8 @@ struct Store {
     void* grow_array(void* p, uint64_t& reserved, size_t used, size_t need, size_t align);
     void ensure_stride(uint32_t ntypes);
     void ensure_table_cap(uint32_t n);
-    // Where a table's columns and links are, after its arrays moved or got room.
+    void ensure_block_cap(uint32_t n);
+    // Where the values, marks and links of a table's blocks are, after its arrays moved or got room.
     void refresh_bases(uint32_t table);
     void table_reserve(Table& t, uint32_t rows);
     // The place of a new row.
@@ -579,6 +606,8 @@ struct Store {
 private:
     // Puts an entity in a table under an id nothing holds: one just made, or one looked up first.
     void place(Id id, uint32_t table, Id parent);
+    // Room for the blocks from one count to another, those of tables without the type.
+    void add_blocks(TypeMeta& m, uint32_t from, uint32_t to);
     const IdEntry& start_run(Id id);
     template <class SP> auto page_in(SP& sp, uint32_t pg);
     template <class SP> DV_INLINE void use(SP& sp, uint32_t pg) { ++sp.units.data[pg / sp.kUnitPages].used; }
@@ -596,45 +625,52 @@ inline Handle Kids::It::operator*() const {
     return k->current() ? Handle(k->s->id_at(k->list[i])) : Handle();
 }
 
-static inline bool get_bit(const uint64_t* bits, uint32_t i) { return bits[i >> 6] >> (i & 63) & 1; }
+namespace detail {
+// Clears each of the first n flags that is set and calls f(i) for it, looking at eight together; there are a multiple of eight.
+template <class F> DV_INLINE void take_flags(bool* flags, size_t n, F&& f) {
+    for (size_t at = 0; at < n; at += 8) {
+        uint64_t eight;
+        std::memcpy(&eight, flags + at, sizeof(eight));
+        for (; eight; eight &= eight - 1) {
+            const size_t i = at + size_t(std::countr_zero(eight)) / 8;
+            flags[i] = false;
+            f(uint32_t(i));
+        }
+    }
+}
+
+// The same for the first n of a block's bits.
+template <class F> DV_INLINE void take_bits(uint64_t* bits, uint32_t n, F&& f) {
+    for (uint32_t at = 0; at < n; at += 64) {
+        uint64_t word = bits[at / 64];
+        if (!word) continue;
+        bits[at / 64] = 0;
+        for (; word; word &= word - 1) f(at + uint32_t(std::countr_zero(word)));
+    }
+}
+} // namespace detail
 
 template <class F> void Store::drain_changes(F&& f) {
-    if (!any_dirty) return;
-    any_dirty = 0;
-    auto drain = [&](uint64_t* bits, uint64_t* summary, uint32_t n, auto&& each) {
-        for (uint32_t sw = 0, nsw = (n + 4095) / 4096; sw < nsw; ++sw) {
-            uint64_t words = summary[sw];
-            summary[sw] = 0;
-            while (words) {
-                uint32_t w = sw * 64 + uint32_t(__builtin_ctzll(words));
-                words &= words - 1;
-                uint64_t b = bits[w];
-                bits[w] = 0;
-                while (b) {
-                    uint32_t i = w * 64 + uint32_t(__builtin_ctzll(b));
-                    b &= b - 1;
-                    if (i < n) each(i);
-                }
-            }
-        }
-    };
-    for (size_t ti = 1; ti < tables.n; ++ti) {
-        Table& t = tables[ti];
-        if (!t.dirty_flag) continue;
-        t.dirty_flag = 0;
-        for (uint32_t c = 0; c < t.ntypes; ++c) {
-            Column& col = t.cols[c];
-            if (!col.dirty_flag) continue;
-            col.dirty_flag = 0;
-            drain(col.dirty, col.summary, t.rows, [&](uint32_t row) { f(t.ids[row], t.types[c], col.elem ? col.data + size_t(row) * col.elem : nullptr); });
-        }
-    }
-    for (size_t pi = 0; pi < pools.n; ++pi) {
-        Pool& p = pools[pi];
-        if (!p.dirty_flag) continue;
-        p.dirty_flag = 0;
-        drain(p.dirty, p.summary, p.count, [&](uint32_t s) { f(p.owner[s], p.type, p.elem ? p.data + size_t(s) * p.elem : nullptr); });
-    }
+    detail::take_flags(changed_in_tables.data, changed_in_tables.n, [&](TypeId t) {
+        const TypeMeta m = meta[t];
+        detail::take_flags(m.changed, blocks.n, [&](uint32_t block) {
+            const uint32_t first = blocks[block].row;
+            const Table& tb = tables[blocks[block].table];
+            const uint32_t rows = tb.rows > first ? std::min(tb.rows - first, kBlockRows) : 0;
+            const Id* ids = tb.ids + first;
+            const std::byte* values = m.blocks[block].values;
+            detail::take_bits(m.blocks[block].dirty, rows, [&](uint32_t row) { f(ids[row], t, m.size ? values + size_t(row) * m.size : nullptr); });
+        });
+    });
+    detail::take_flags(changed_in_pools.data, changed_in_pools.n, [&](TypeId t) {
+        const Pool& p = pools[size_t(meta[t].pool)];
+        detail::take_flags(p.changed, (size_t(p.count) + kRowMask) >> kRowBits, [&](uint32_t block) {
+            const uint32_t first = block << kRowBits;
+            detail::take_bits(p.dirty + first / 64, std::min(p.count - first, kBlockRows), [&](uint32_t i) {
+                f(p.owner[first + i], t, p.elem ? p.data + size_t(first + i) * p.elem : nullptr);
+            });
+        });
+    });
 }
 
 uint64_t layout_hash(const TypeDesc& d);
