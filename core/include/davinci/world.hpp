@@ -71,8 +71,10 @@ public:
 
 private:
     void touch() const {
-        if (kept_) kept_->row(type_, block_, at_ & kRowMask);
-        if (!marks_visited(kept_)) return;
+        if (DV_UNLIKELY(kept_ != nullptr)) {
+            kept_->row(type_, block_, at_ & kRowMask);
+            if constexpr (kWay != Way::AtCollect) return;
+        }
         set_bit(dirty_, at_);
         store_->mark_block(block_, type_);
     }
@@ -285,7 +287,7 @@ public:
     void set_deferred(bool on);
     bool deferred() const { return deferred_; }
     // Agents' code's copies of what it was handed to write; none in the process that owns the store.
-    Kept* kept() { return deferred_ ? &kept_ : nullptr; }
+    Kept* kept() { return keeping_; }
     // At a turn's end: marks the values agents' code left different.
     void settle() { kept_.settle_all(); }
     // The queued changes, leaving none, at a turn's end.
@@ -459,6 +461,7 @@ private:
 
     Store* s_;
     Kept kept_{s_};
+    Kept* keeping_ = nullptr;
     Arena* owned_arena_ = nullptr;
     std::unique_ptr<Payloads> payloads_;
     TypeId t_parent_gone_ = kNoType;

@@ -256,6 +256,7 @@ void World::set_deferred(bool on) {
     flush();
     settle();
     deferred_ = on;
+    keeping_ = on ? &kept_ : nullptr;
 }
 
 std::vector<StructChange> World::take_structure() {

@@ -54,6 +54,39 @@ jobs:
         if: ${{ !cancelled() && matrix.way != 'main' }}
         run: cd "$RUNNER_TEMP/tree" && timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
 
+  sanitizers:
+    if: contains(github.event.head_commit.message, '[sanitize]')
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Build
+        run: |
+          bash bench/changes/variant.sh ${{ matrix.way }} "$RUNNER_TEMP/tree"
+          cd "$RUNNER_TEMP/tree"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON \
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined" \
+            "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
+          cmake --build build --target dv_board_process_tests
+      - name: Only real changes count
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: cd "$RUNNER_TEMP/tree" && ./build/tests/agent/dv_board_process_tests --duration=true "-tc=real changes:*,kept pointer:*,a drag beside a loop:*,agent writes:*"
+
   # Main's code and the three ways, built apart and asked for the same things by turns on one machine.
   measure:
     if: contains(github.event.head_commit.message, 'measure]')
@@ -64,7 +97,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
-      ROUNDS: ${{ contains(github.event.head_commit.message, '[try measure]') && 2 || 11 }}
+      SESSIONS: ${{ contains(github.event.head_commit.message, '[try measure]') && 1 || 4 }}
+      ROUNDS: ${{ contains(github.event.head_commit.message, '[try measure]') && 2 || 3 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,6 +119,8 @@ jobs:
         run: |
           lscpu | grep -E 'Architecture|Model name|^CPU\(s\)|L2|L3' | tee tables.md
           for way in main 1 2 3; do programs="$programs $way=$RUNNER_TEMP/way-$way/build/bench/bench_changes"; done
+          # Main twice: how far apart two runs of the same program are.
+          programs="$programs main-again=$RUNNER_TEMP/way-main/build/bench/bench_changes"
           python3 bench/changes/measure.py $programs >> tables.md
           cat tables.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
