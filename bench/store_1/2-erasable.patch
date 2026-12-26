@@ -1,0 +1,40 @@
+From 023e1792a32bbbe9127d5b087d7546b3f0a9a189 Mon Sep 17 00:00:00 2001
+From: DDI-droid <DDI-droid@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 16:50:08 +0530
+Subject: [PATCH] Erasable stands in the tables, since a stroke keeps it for
+ life
+
+Sparse pools are for components that come and go. A stroke's membership of one took 4 bytes for every id of its run.
+---
+ core/include/davinci/lib/interact.hpp | 1 -
+ core/src/lib/interact.cpp             | 2 +-
+ 2 files changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/core/include/davinci/lib/interact.hpp b/core/include/davinci/lib/interact.hpp
+index fa254ba..6283734 100644
+--- a/core/include/davinci/lib/interact.hpp
++++ b/core/include/davinci/lib/interact.hpp
+@@ -194,7 +194,6 @@ DV_SPARSE(dv::input::Rotatable)
+ DV_TAG(dv::input::Inkable)
+ DV_SPARSE(dv::input::Inkable)
+ DV_FIELDS(dv::input::Erasable, whole, cut, pad)
+-DV_SPARSE(dv::input::Erasable)
+ DV_FIELDS(dv::input::ObjectEraser, radius, pad, writes)
+ DV_SPARSE(dv::input::ObjectEraser)
+ DV_FIELDS(dv::input::ActiveTool, tool)
+diff --git a/core/src/lib/interact.cpp b/core/src/lib/interact.cpp
+index b5b3700..4c91059 100644
+--- a/core/src/lib/interact.cpp
++++ b/core/src/lib/interact.cpp
+@@ -661,7 +661,7 @@ void register_types(World& w) {
+     w.component<Resizable>(Storage::Sparse);
+     w.component<Rotatable>(Storage::Sparse);
+     w.component<Inkable>(Storage::Sparse);
+-    w.component<Erasable>(Storage::Sparse);
++    w.component<Erasable>(Storage::Table);
+     w.component<ObjectEraser>(Storage::Sparse);
+     w.component<ActiveTool>(Storage::Sparse);
+ }
+-- 
+2.52.0.windows.1
+

@@ -1,0 +1,48 @@
+From 598599c0dfce843975ccc664c9627338882359e2 Mon Sep 17 00:00:00 2001
+From: DDI-droid <DDI-droid@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 16:50:07 +0530
+Subject: [PATCH] Tests first: a finished stroke has no sparse component
+
+---
+ tests/memory_test.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/tests/memory_test.cpp b/tests/memory_test.cpp
+index 0e0e4fb..0caa3b3 100644
+--- a/tests/memory_test.cpp
++++ b/tests/memory_test.cpp
+@@ -14,6 +14,9 @@
+ #include <doctest/doctest.h>
+ 
+ #include "davinci/framework.hpp"
++#include "davinci/lib/board.hpp"
++#include "davinci/lib/ink.hpp"
++#include "davinci/lib/interact.hpp"
+ #include "davinci/save.hpp"
+ #include "scratch_dir.hpp"
+ #include "test_components.hpp"
+@@ -207,6 +210,21 @@ TEST_CASE("memory: an entity takes half of what it took, no more than before whe
+     }
+ }
+ 
++TEST_CASE("memory: a finished stroke, which erasers may erase, has no sparse component, so no membership of its run stays") {
++    auto w = test_world(0);
++    board::Library lib(*w);
++    const Id stroke = ink::begin(*w, {}, {}, {}, lib.open());
++    const ink::Sample line[] = {{0, 0}, {10, 5}, {20, 5}};
++    ink::add(*w, stroke, line);
++    CHECK(w->store().may_have_sparse(stroke));
++    ink::end(*w, stroke);
++    steps(*w, 3);
++    REQUIRE(w->get<ink::Stroke>(stroke));
++    REQUIRE(w->get<ink::Stroke>(stroke)->complete);
++    CHECK(w->has<input::Erasable>(stroke));
++    CHECK(!w->store().may_have_sparse(stroke));
++}
++
+ TEST_CASE("memory: a board cleared after a peak gives back places, memberships and tails, and grows again in the same place") {
+     auto w = test_world(0);
+     Store& s = w->store();
+-- 
+2.52.0.windows.1
+

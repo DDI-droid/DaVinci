@@ -2,7 +2,7 @@
 import glob, statistics, sys
 
 folder, versions = sys.argv[1], sys.argv[2:]
-for part, unit in (("walk", "us per step"), ("set", "ns per set")):
+for part, unit in (("walk", "us per step"), ("set", "ns per set"), ("stroke", "ns per stroke")):
     rounds = {}
     for v in versions:
         for path in sorted(glob.glob(f"{folder}/{part}-{v}-*.txt")):
@@ -10,6 +10,7 @@ for part, unit in (("walk", "us per step"), ("set", "ns per set")):
                 if line.startswith("RESULT "):
                     board, row, value = line[7:].rstrip().split(";")
                     rounds.setdefault((board, row), {}).setdefault(v, []).append(float(value))
+    if not rounds: continue
     print(f"\n| {unit} | | " + " | ".join(versions) + " |\n|---|---|" + "---|" * len(versions))
     for (board, row), by in rounds.items():
         first = statistics.median(by[versions[0]])

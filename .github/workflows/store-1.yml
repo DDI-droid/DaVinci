@@ -11,6 +11,150 @@ env:
   NOW: 42a850e0fca7e9c9ec5c876e1b9ba233901fdf99
 
 jobs:
+  # What a real stroke takes in the store, in bytes and in time.
+  stroke-bytes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        keep: [1, 9]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MAIN }}
+          path: main
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          path: sparse
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          path: tables
+          submodules: recursive
+      - name: Build main, this PR, and this PR with Erasable in the tables
+        run: |
+          git -C tables apply ../probe/bench/store_1/2-erasable.patch
+          git -C tables diff --stat
+          if command -v lscpu >/dev/null; then lscpu | grep -E "Model name|L2|L3"; else sysctl -n machdep.cpu.brand_string; fi
+          for v in main sparse tables; do
+            git -C $v log --oneline -1
+            cp probe/bench/store_1/strokes.cpp $v/bench/ids/store_ids.cpp
+            cmake -S $v -B $v/build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
+            cmake --build $v/build --target bench_store_ids -j 4
+          done
+      - run: |
+          for v in main sparse tables; do echo "== $v"; ./$v/build/bench/bench_store_ids ${{ matrix.keep }}; done
+
+  stroke-time:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MAIN }}
+          path: main
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          path: sparse
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          path: tables
+          submodules: recursive
+      - name: Build main, this PR, and this PR with Erasable in the tables
+        run: |
+          git -C tables apply ../probe/bench/store_1/2-erasable.patch
+          git -C tables diff --stat
+          if command -v lscpu >/dev/null; then lscpu | grep -E "Model name|L2|L3"; else sysctl -n machdep.cpu.brand_string; fi
+          for v in main sparse tables; do
+            git -C $v log --oneline -1
+            cp probe/bench/store_1/strokes.cpp $v/bench/ids/store_ids.cpp
+            cmake -S $v -B $v/build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
+            cmake --build $v/build --target bench_store_ids -j 4
+          done
+      - run: |
+          bash probe/bench/store_1/strokes.sh main sparse tables
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stroke-${{ matrix.os }}
+          path: |
+            out/*.txt
+            report.md
+
+  # The new test without the change, then every test with it.
+  stroke-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          path: tree
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - run: sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+      - name: The new test without the change
+        working-directory: tree
+        run: |
+          git log --oneline -1
+          git apply ../probe/bench/store_1/1-test.patch
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
+          cmake --build build --target dv_tests
+          ./build/tests/dv_tests -tc="memory: a finished stroke*" && exit 1 || echo "RED as it should be"
+      - name: Build with the change
+        working-directory: tree
+        run: |
+          git apply ../probe/bench/store_1/2-erasable.patch
+          cmake --build build
+      - name: Test
+        working-directory: tree
+        run: ./build/tests/dv_tests
+      - name: Test on recycled slots
+        if: ${{ !cancelled() }}
+        working-directory: tree
+        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests
+      - name: Sync over QUIC
+        if: ${{ !cancelled() }}
+        working-directory: tree
+        run: timeout 1200 ./build/tests/quic/dv_quic_tests
+      - name: Agent code
+        if: ${{ !cancelled() }}
+        working-directory: tree
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+      - name: Agent code on recycled slots
+        if: ${{ !cancelled() }}
+        working-directory: tree
+        run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+
   # A sync test that fails now and then on main: do the changes it misses after 50 steps come later, or never?
   late:
     if: github.event_name == 'workflow_dispatch'
@@ -84,6 +228,7 @@ jobs:
 
   # The table of the PR: bench/ecs on main's store and on this one, by turns.
   time:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
