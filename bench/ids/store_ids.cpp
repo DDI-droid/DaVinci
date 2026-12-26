@@ -194,7 +194,7 @@ struct Bench {
 
     // The way from an id to its row, its parent and its children, and to its sparse components.
     size_t index_bytes() const {
-        size_t b = s->index.bytes() + s->runs.cap * sizeof(Run) + s->blocks.cap * sizeof(RowBlock);
+        size_t b = s->id_table.bytes() + s->runs.cap * sizeof(IdRun) + s->blocks.cap * sizeof(RowBlock);
         for (PlacePage* p : s->pages.at) b += p ? sizeof(PlacePage) : 0;
         for (size_t i = 0; i < s->tables.n; ++i) b += s->tables[i].rows * sizeof(Link);
         for (const Vec<uint64_t>& l : s->free_runs.level) b += l.cap * sizeof(uint64_t);
@@ -285,11 +285,7 @@ int main(int argc, char** argv) {
                                         double(b.dirty.size()), 2.0 * kStepIds};
         std::printf("%-28s %10s\n", "p50 ns per op", "store");
         for (int w = 0; w < kWorkCount; ++w) std::printf("%-28s %10.1f\n", kName[w], median(t[size_t(w)]) * 1000 / ops[w]);
-        auto bytes_each = [&] {
-            size_t live = 0;
-            for (size_t i = 0; i < b.s->tables.n; ++i) live += b.s->tables[i].rows;
-            return double(b.index_bytes()) / double(live);
-        };
+        auto bytes_each = [&] { return double(b.index_bytes()) / double(b.s->live_entities()); };
         std::printf("index bytes per live entity: %.1f", bytes_each());
         Timer st;
         uint64_t done = 0;
@@ -298,7 +294,7 @@ int main(int argc, char** argv) {
             b.quiet();
         }
         std::printf(", after %llu more ids created and deleted: %.1f (runs in use %zu, id table %.2f MB)\n", (unsigned long long)done, bytes_each(),
-                    size_t(b.s->index.live), double(b.s->index.bytes()) / 1e6);
+                    size_t(b.s->id_table.live), double(b.s->id_table.bytes()) / 1e6);
     }
     return 0;
 }
