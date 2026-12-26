@@ -709,8 +709,12 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
         for (uint32_t i = 0; i < t.ntypes; ++i) {
             const Column& c = t.cols[i];
             if (c.elem) std::memcpy(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
-            if (get_bit(c.dirty, last)) mark_placed(to, t.types[i]);
-            else clear_bit(c.dirty, row);
+            if (get_bit(c.dirty, last)) {
+                set_bit(c.dirty, row);
+                mark_block(to >> kBlockShift, t.types[i]);
+            } else {
+                clear_bit(c.dirty, row);
+            }
         }
         t.ids[row] = t.ids[last];
         t.links[row] = t.links[last];
@@ -735,7 +739,10 @@ void Store::move_row(Id id, Seat seat, uint32_t to) {
         const Column& dc = dst.cols[i];
         const Column& sc = src.cols[si];
         if (dc.elem) std::memcpy(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
-        if (get_bit(sc.dirty, srow)) mark_placed(place, t);
+        if (get_bit(sc.dirty, srow)) {
+            set_bit(dc.dirty, drow);
+            mark_block(place >> kBlockShift, t);
+        }
     }
     table_remove_row(from, srow);
     *seat.place = (*seat.place & kSparseMask) | place;
@@ -817,7 +824,8 @@ void Store::place(Id id, uint32_t table, Id parent) {
         const Column& c = tb.cols[i];
         if (!c.elem) continue;
         std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
-        mark_placed(at, tb.types[i]);
+        set_bit(c.dirty, row);
+        mark_block(at >> kBlockShift, tb.types[i]);
     }
     // A new entity has no children, so no parent but itself can close a cycle.
     const Seat above = seat_of(parent);
@@ -929,13 +937,11 @@ void Store::mark(Id id, TypeId t) {
 }
 
 void Store::mark_rows(const Table& tb, TypeId t, uint32_t n) {
-    const TypeMeta& m = meta[t];
     each_block(tb, n, [&](uint32_t, uint32_t place, uint32_t rows) {
         const uint32_t block = place >> kBlockShift;
-        uint64_t* dirty = m.blocks[block].dirty;
+        uint64_t* dirty = meta[t].blocks[block].dirty;
         for (uint32_t at = 0; at < rows; at += 64) dirty[at / 64] |= ~uint64_t(0) >> (64 - std::min(rows - at, 64u));
-        m.changed[block] = true;
-        changed_types[t] = true;
+        mark_block(block, t);
     });
 }
 
