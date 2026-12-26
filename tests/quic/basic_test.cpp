@@ -174,11 +174,10 @@ TEST_CASE("quic: a peer that dials again with the same key replaces its inbound 
     REQUIRE(pair.wait(
         [&] {
             again_side.pump();
-            return again_side.ups >= 1 && pair.client_side->downs >= 1;
+            return again_side.ups >= 1 && pair.server_side->ups >= 2 && pair.client_side->downs >= 1;
         },
         10000));
     CHECK(server_holds(pair, 1));
-    CHECK(pair.server_side->ups >= 2);
     Record record = data_record(2, 1, 64 * kKiB);
     const SendResult sent = again.send(Pair::kLink, std::span<const Record>(&record, 1));
     REQUIRE(sent.code == SendCode::Accepted);
