@@ -254,11 +254,11 @@ Store* Store::create(Arena* a, uint16_t device) {
     s->ensure_table_cap(16);
     s->tables.push(a, Table{});
     s->kid_lists.push(a, Vec<uint32_t>{});
-    s->runs.push(a, Run{});
+    s->runs.push(a, IdRun{});
     s->blocks.push(a, RowBlock{0, 0, &s->no_link});
     auto* no_places = static_cast<uint32_t*>(a->alloc(kRunSlots * sizeof(uint32_t)));
     std::fill_n(no_places, kRunSlots, 0u);
-    s->index.start(a, no_places);
+    s->id_table.start(a, no_places);
     uint32_t empty = s->table_for(nullptr, 0);
     DV_CHECK(empty == 1, "store: empty table must be table 1");
     return s;
@@ -651,8 +651,8 @@ Released Store::release(const Idle& e, size_t& budget) {
 
 void Store::give_back() {
     size_t budget = kGiveBackBytes;
-    if (index.release_dropped(arena, step, kIdleSteps, budget) == Released::Short) return;
-    if (index.settle(arena, budget) == Released::Short) return;
+    if (id_table.release_dropped(arena, step, kIdleSteps, budget) == Released::Short) return;
+    if (id_table.settle(arena, budget) == Released::Short) return;
     for (size_t looked = 0; !idle.empty() && looked < kGiveBackLooks; ++looked) {
         Idle e = idle.front();
         if (e.step + kIdleSteps > step || release(e, budget) == Released::Short) return;
@@ -751,17 +751,17 @@ const IdEntry& Store::start_run(Id id) {
     } else {
         DV_CHECK(runs.n <= UINT32_MAX >> kRunBits, "store: out of slots");
         r = uint32_t(runs.n);
-        runs.push(arena, Run{});
+        runs.push(arena, IdRun{});
     }
     const uint32_t s = r << kRunBits, pg = s >> kPageBits;
     if (!pages.get(pg)) page_in(pages, pg);
     use(pages, pg);
     runs[r].first = Id(id.v & ~uint64_t(kRunMask));
-    return index.insert(arena, IdRuns::key(id), &place_at(s), r);
+    return id_table.insert(arena, IdRuns::key(id), &place_at(s), r);
 }
 
 Store::Seat Store::take_seat(Id id) {
-    const IdEntry& known = index.find(IdRuns::key(id));
+    const IdEntry& known = id_table.find(IdRuns::key(id));
     const IdEntry& e = known.run ? known : start_run(id);
     ++runs[e.run].live;
     const uint32_t low = uint32_t(id.v) & kRunMask;
@@ -774,7 +774,7 @@ void Store::free_seat(Id id, Seat seat) {
     *seat.place = 0;
     ++links_version;
     if (--runs[r].live) return;
-    index.erase(arena, IdRuns::key(id));
+    id_table.erase(arena, IdRuns::key(id));
     free_runs.insert(arena, r);
     unuse(pages, seat.slot >> kPageBits, Idle::Places, 0);
 }

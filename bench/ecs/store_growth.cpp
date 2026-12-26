@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
     std::printf("growth (ms): worst step %.2f, next worst %.2f %.2f %.2f, p99 %.2f, median %.3f\n", worst[0] / 1000, worst[1] / 1000,
                 worst[2] / 1000, worst[3] / 1000, pct(steps, 0.99) / 1000, median(steps) / 1000);
     std::printf("rows when the four worst steps ended: %u %u %u %u; id table %.1f MB\n", rows_at[order[0]], rows_at[order[1]], rows_at[order[2]],
-                rows_at[order[3]], double(s->index.bytes()) / 1e6);
+                rows_at[order[3]], double(s->id_table.bytes()) / 1e6);
 
     const Table& tb = s->tables[table];
     auto column = [&](TypeId t) { return tb.cols[s->col_index[size_t(table) * s->stride + t]].data; };

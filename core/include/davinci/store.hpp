@@ -121,7 +121,7 @@ constexpr uint32_t kPageBits = 12;
 constexpr uint32_t kPageSlots = 1u << kPageBits;
 
 // The id of a run's first slot and how many of its ids are alive. Run 0 is never used, so slot 0 means none.
-struct Run {
+struct IdRun {
     Id first;
     uint32_t live = 0;
 };
@@ -357,9 +357,9 @@ struct Store {
     HashIndex table_by_key;
     StableVec<Pool> pools;
     PlacePages pages;
-    Vec<Run> runs;
+    Vec<IdRun> runs;
     LowBits free_runs;
-    IdRuns index;
+    IdRuns id_table;
     Vec<RowBlock> blocks;
     // The links of block 0, those of an entity that is not there.
     Link no_link;
@@ -425,7 +425,7 @@ struct Store {
     };
     // The place there is 0 when the entity is not alive.
     DV_INLINE Seat seat_of(Id id) const {
-        const IdEntry& e = index.find(IdRuns::key(id));
+        const IdEntry& e = id_table.find(IdRuns::key(id));
         const uint32_t low = uint32_t(id.v) & kRunMask;
         return {&e.places[low], e.run << kRunBits | low};
     }
@@ -451,6 +451,11 @@ struct Store {
         return place ? std::optional(loc_of(place)) : std::nullopt;
     }
     DV_INLINE bool alive(Id id) const { return place_of(id) != 0; }
+    size_t live_entities() const {
+        size_t n = 0;
+        for (size_t t = 0; t < tables.n; ++t) n += tables[t].rows;
+        return n;
+    }
     // False when the entity has no sparse component; after seven at once it stays true.
     DV_INLINE bool may_have_sparse(Id id) const { return place_of(id) & kSparseMask; }
     Id parent(Id id) const {
