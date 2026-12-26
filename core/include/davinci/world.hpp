@@ -98,7 +98,7 @@ template <class T> struct TableColumn {
     static constexpr bool kTag = is_tag<std::remove_const_t<T>>();
 
     TableColumn(Store& s, const Table& t, uint32_t column)
-        : values(reinterpret_cast<T*>(kTag ? s.tag_dummy : t.cols[column].data)), store(&s), table(&t), type(t.types[column]) {}
+        : values(reinterpret_cast<T*>(t.cols[column].elem ? t.cols[column].data : s.tag_dummy)), store(&s), table(&t), type(t.types[column]) {}
 
     DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
     // The row's value as each_tracked hands it out.
@@ -601,8 +601,8 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     for (size_t k = 0; k < N; ++k)
         if (sparse_[k]) pools[k] = &s.pools[size_t(s.meta[ids_[k]].pool)];
 
-    // Visits one entity, unless a sparse requirement or exclusion rules it out.
-    auto visit = [&](Handle e, uint32_t place, uint32_t slot) {
+    // Visits one entity, unless a sparse requirement or exclusion rules it out; inlined, since both walks below call it for every row.
+    auto visit = [&](Handle e, uint32_t place, uint32_t slot) __attribute__((always_inline)) {
         // Each value, and what it is marked by: its index in a pool, or the entity's place.
         std::array<std::byte*, N> ptr{};
         std::array<uint32_t, N> at{};
