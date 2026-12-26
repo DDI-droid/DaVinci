@@ -4,9 +4,11 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <filesystem>
 #include <stdexcept>
 
@@ -47,6 +49,11 @@ public:
         at_start_ = r.get<Memory>();
         ready_ = r.u64();
     }
+    // Asking for something throws when the answer takes longer.
+    void give_up_after(int seconds) {
+        timeval limit{seconds, 0};
+        setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+    }
     ~Child() {
         close(socket_);
         if (!pid_) return;
@@ -72,7 +79,9 @@ public:
 private:
     Frame receive() {
         Frame f;
+        errno = 0;
         if (recv_frame(socket_, f)) return f;
+        if (errno == EAGAIN) throw std::runtime_error("no answer in time");
         int status = 0;
         waitpid(pid_, &status, 0);
         pid_ = 0;

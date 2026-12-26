@@ -38,6 +38,7 @@ Options parse_options(int argc, char** argv) {
         else if (a == "--after") o.after = after_named(argv[++i]);
         else if (a == "--others") o.others = true;
         else if (a == "--keep-files") o.keep_files = true;
+        else if (a == "--deadline") o.deadline = std::atoi(argv[++i]);
         else fail("compile_code: unknown argument " + a);
     }
     std::string scratch = "/dev/shm/dv-link-XXXXXX";
@@ -49,7 +50,7 @@ Options parse_options(int argc, char** argv) {
 // The board's compiler: one session, what its snippets may use, and what happens after one that fails.
 class Server {
 public:
-    explicit Server(const Options& o) : options_(o), names_(o.exports), session_(std::make_unique<Session>(o)), first_(o.keep_files) {
+    explicit Server(const Options& o) : options_(o), names_(o.exports), session_(std::make_unique<Session>(o)), first_(o.deadline, o.keep_files) {
         if (o.after == After::Spare) spare_ = std::make_unique<Spare>(o);
     }
 
@@ -57,8 +58,8 @@ public:
         last_ = s;
         CompiledCode c;
         c.ok = true;
-        if (options_.after == After::ParseFirst) c = first_.run(s.number, [&] { return session_->try_out(s, received); });
-        if (options_.after == After::Child) c = first_.run(s.number, [&] { return session_->compile(s, names_, received); });
+        if (options_.after == After::ParseFirst) c = in_child(s, [&] { return session_->try_out(s, received); });
+        if (options_.after == After::Child) c = in_child(s, [&] { return session_->compile(s, names_, received); });
         else if (c.ok) c = session_->compile(s, names_, received);
         damaged_ = c.damaged;
         defines_.strong = c.strong;
@@ -128,6 +129,16 @@ public:
     }
 
 private:
+    template <class F> CompiledCode in_child(const Snippet& s, F&& compile) {
+        return first_.run(s.number, [&](const auto& answer) {
+            session_->when_too_many_errors([&](const std::string& messages) {
+                CompiledCode c;
+                c.diagnostics = messages;
+                answer(c);
+            });
+            return compile();
+        });
+    }
     void declare(const Snippet& s) {
         if (!session_->declare(s)) fail("the session does not take a good snippet");
     }

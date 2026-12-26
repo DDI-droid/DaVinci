@@ -1,4 +1,5 @@
 #pragma once
+#include <poll.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -28,9 +29,9 @@ inline void close_all_but(int kept) {
 
 class TryFirst {
 public:
-    explicit TryFirst(bool keep_files) : keep_files_(keep_files) {}
+    TryFirst(int deadline_ms, bool keep_files) : deadline_ms_(deadline_ms), keep_files_(keep_files) {}
 
-    // What `compile` answers in a child of this process, or how the child died.
+    // What `compile` answers in a child of this process, or why there is no answer; it may also answer early, from inside Clang.
     template <class F> CompiledCode run(uint32_t number, F&& compile) {
         // The child before this one is gone or ending by itself.
         if (child_) waitpid(child_, nullptr, 0);
@@ -42,19 +43,25 @@ public:
         if (child_ == 0) {
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             if (!keep_files_) close_all_but(ends[1]);
-            Writer w;
-            put_with_names(w, compile());
-            dv::board_process::send_frame(ends[1], kCompile, w.buf());
-            _exit(0);
+            auto answer = [&](const CompiledCode& c) {
+                Writer w;
+                put_with_names(w, c);
+                dv::board_process::send_frame(ends[1], kCompile, w.buf());
+                _exit(0);
+            };
+            answer(compile(answer));
         }
         close(ends[1]);
+        pollfd answered{ends[0], POLLIN, 0};
+        const bool late = poll(&answered, 1, deadline_ms_) == 0;
+        if (late) kill(child_, SIGKILL);
         dv::board_process::Frame f;
         CompiledCode c;
         if (dv::board_process::recv_frame(ends[0], f)) {
             Reader r(f.body);
             c = get_with_names(r);
         } else {
-            c.diagnostics = how_it_died();
+            c.diagnostics = late ? "the compiler didn't finish within " + std::to_string(deadline_ms_) + " ms\n" : how_it_died();
         }
         close(ends[0]);
         c.number = number;
@@ -71,6 +78,7 @@ private:
         return std::string("the compiler crashed on this code (") + (WIFSIGNALED(status) ? strsignal(WTERMSIG(status)) : "it gave up") + ")\n";
     }
 
+    int deadline_ms_;
     bool keep_files_;
     pid_t child_ = 0;
 };

@@ -40,7 +40,6 @@ std::vector<Need> needs() {
     const std::string matches = "    return std::regex_match(\"aaa\", std::regex(\"a+\"));";
     return {
         {"earlier names, after a name that doesn't exist", "#include <set>\n" + broken, "no_such_name", uses_earlier(), kEarlier},
-        {"earlier names, after a brace too few", "int unclosed() {\n    if (true) {\n        return 1;\n}\n", "expected '}'", uses_earlier(), kEarlier},
         {"earlier names, after a brace too many", "int shut() { return 1; }\n}\nint outside = 2;\n", "extraneous closing brace", uses_earlier(), kEarlier},
         {"earlier names, after a header that doesn't exist", "#include <no_such_header.h>\nint fine = 1;\n", "file not found", uses_earlier(), kEarlier},
         {"earlier names, after std::sort over a list",
@@ -56,9 +55,21 @@ std::vector<Need> needs() {
     };
 }
 
-// The compiler itself gives up on these.
-std::vector<Need> crashes() {
+// Clang 18 never comes back from these.
+std::vector<Need> endless() {
     return {
+        {"earlier names, after a brace too few", "int unclosed() {\n    if (true) {\n        return 1;\n}\n", "error", uses_earlier(), kEarlier},
+        {"earlier names, after a parenthesis too few", "int broken( {\n", "error", uses_earlier(), kEarlier},
+    };
+}
+
+// The compiler itself fails on these, or takes hours.
+std::vector<Need> beyond_it() {
+    const std::string paths = "template <int Depth, long Path> struct Paths {\n"
+                              "    static constexpr long value = Paths<Depth - 1, Path * 2>::value + Paths<Depth - 1, Path * 2 + 1>::value;\n};\n"
+                              "template <long Path> struct Paths<0, Path> {\n    static constexpr long value = 1;\n};\nlong all_paths = Paths<40, 0>::value;\n";
+    return {
+        {"earlier names, after a million million templates", paths, "didn't finish within", uses_earlier(), kEarlier},
         {"earlier names, after code that crashes Clang", "#pragma clang __debug crash\nint fine = 1;\n", "the compiler crashed", uses_earlier(), kEarlier},
         {"earlier names, after a fatal error in LLVM", "#pragma clang __debug llvm_fatal_error\nint fine = 1;\n", "the compiler crashed", uses_earlier(), kEarlier},
     };
@@ -87,10 +98,13 @@ struct Next {
 };
 
 Next after_failing(const std::string& way, const std::vector<std::string>& failing, const Need& n, const Codes& board) try {
-    Compiler compiler(way);
+    Compiler compiler(way, {"--deadline", "5000"});
+    compiler.child().give_up_after(20);
     compiler.take(board);
     for (const std::string& source : failing) {
+        uint64_t sent = now_ns();
         CompiledCode c = compiler.compile(source);
+        std::printf("          %.0f ms: %s\n", double(now_ns() - sent) / 1e6, first_line(c.diagnostics).c_str());
         if (c.ok) return {"the failing snippet compiled"};
         if (c.diagnostics.find(n.said) == std::string::npos) return {"the error only says: " + first_line(c.diagnostics)};
     }
@@ -188,15 +202,16 @@ Made make_beside(const std::vector<std::string>& more, const Codes& board) {
     compiler.take(board);
     Made m;
     for (int i = 0; i < kSnippets; ++i) {
-        if (compiler.compile(snippets::damaging()).ok) fail("the failing snippet compiled");
+        const CompiledCode bad = compiler.compile(snippets::damaging());
+        if (bad.ok) fail("the failing snippet compiled");
         uint64_t from = now_ns();
         CompiledCode c = compiler.compile(snippets::small(i));
         m.ms.push_back(double(now_ns() - from) / 1e6);
         if (!c.ok) fail(c.diagnostics);
         compiler.started(true);
         m.libraries.push_back(c.library);
-        m.least_threads = std::min(m.least_threads, c.threads);
-        m.most_threads = std::max(m.most_threads, c.threads);
+        m.least_threads = std::min({m.least_threads, bad.threads, c.threads});
+        m.most_threads = std::max({m.most_threads, bad.threads, c.threads});
     }
     if (!more.empty()) {
         Frame f = compiler.child().ask(kOthers);
@@ -230,11 +245,14 @@ Codes compile_board(const std::vector<std::string>& sources) {
 int prove() {
     const Codes board = compile_board(snippets::proofs());
     prove_errors("child", true, board);
-    prove_next("child", crashes(), true, board);
+    prove_next("child", endless(), true, board);
+    prove_next("child", beyond_it(), true, board);
     prove_starts("child", board);
     prove_beside_threads(board);
     for (const char* way : {"parse_first", "spare", "renew"}) prove_errors(way, true, board);
     prove_starts("spare", board);
+    std::printf("\nspare: what Clang never comes back from\n");
+    prove_next("spare", endless(), false, board);
     for (const char* way : {"nothing", "undo", "mend"}) prove_errors(way, false, board);
     return g_failed;
 }

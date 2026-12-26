@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <set>
 #include <unordered_set>
@@ -59,6 +60,8 @@ struct Options {
     bool others = false;
     // A forked child keeps every file and connection open, to show why it must not.
     bool keep_files = false;
+    // How long a forked child may take, in milliseconds.
+    int deadline = 30000;
     std::string scratch;
 };
 
@@ -165,6 +168,18 @@ private:
     std::unordered_set<std::string> known_, strong_;
 };
 
+// Clang's messages as text. With a brace missing, Clang 18 asks for the rest of the snippet forever, so its limit on errors is the end.
+class Messages final : public clang::TextDiagnosticPrinter {
+public:
+    using clang::TextDiagnosticPrinter::TextDiagnosticPrinter;
+    std::function<void()> when_too_many;
+
+    void HandleDiagnostic(clang::DiagnosticsEngine::Level level, const clang::Diagnostic& message) override {
+        clang::TextDiagnosticPrinter::HandleDiagnostic(level, message);
+        if (message.getID() == clang::diag::fatal_too_many_errors && when_too_many) when_too_many();
+    }
+};
+
 // One Clang-REPL session that never has an execution engine.
 class Session {
 public:
@@ -180,7 +195,8 @@ public:
         clang::IncrementalCompilerBuilder builder;
         builder.SetCompilerArgs(argv);
         std::unique_ptr<clang::CompilerInstance> ci = must(builder.CreateCpp());
-        ci->getDiagnostics().setClient(new clang::TextDiagnosticPrinter(diag_os_, &ci->getDiagnosticOpts()), true);
+        messages_ = new Messages(diag_os_, &ci->getDiagnosticOpts());
+        ci->getDiagnostics().setClient(messages_, true);
         // Parsing makes plain code; it is optimized once, when all of a snippet is in one module.
         ci->getCodeGenOpts().DisableLLVMPasses = 1;
         interp_ = must(clang::Interpreter::create(std::move(ci)));
@@ -205,6 +221,11 @@ public:
         c.ok = declare(s);
         c.diagnostics = readable(diag_);
         return c;
+    }
+
+    // Called with the messages so far when Clang has reported all the errors it will.
+    void when_too_many_errors(std::function<void(const std::string&)> then) {
+        messages_->when_too_many = [this, then = std::move(then)] { then(readable(diag_)); };
     }
 
     // Clang takes out every input of the snippet that failed, the one it failed on included.
@@ -377,6 +398,8 @@ private:
     Options options_;
     std::string diag_;
     llvm::raw_string_ostream diag_os_{diag_};
+    // Clang owns it.
+    Messages* messages_ = nullptr;
     std::unique_ptr<clang::Interpreter> interp_;
     std::string path_{kSessionNs}, text_;
     // How many inputs the last snippet was given to Clang as.
