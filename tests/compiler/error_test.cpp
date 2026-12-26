@@ -54,7 +54,7 @@ std::vector<Failing> unclosed() {
         {"a lambda without its end", "auto open = [] {\n    return twice(2);\n;\n", {":1:16: error: this '{' is never closed"}},
         {"a namespace without its end, after an error of its own", "namespace open {\nint x = no_such_name;\n",
          {":2:9: error: use of undeclared identifier", ":1:16: error: this '{' is never closed"}},
-        {"a comment without its end", "int fine = 1;\n/* never closed\nint x = 2;\n", {":2:1: error: unterminated /* comment"}},
+        {"a comment without its end", "int fine = 1;\n/" "* never closed\nint x = 2;\n", {":2:1: error: unterminated /" "* comment"}},
     };
 }
 
