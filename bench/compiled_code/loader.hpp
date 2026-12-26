@@ -13,6 +13,8 @@ public:
     virtual ~Loader() = default;
     // The function that runs the snippet's top-level code; null with the reason in `error`.
     virtual Start* load(CompiledCode& code, std::string* error) = 0;
+    // The code loaded last has started, so later code may use what it defines.
+    virtual void started() {}
     virtual void* symbol(const std::string& name) = 0;
 };
 

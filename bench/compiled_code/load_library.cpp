@@ -31,14 +31,24 @@ public:
         int fd = fcntl(file, F_DUPFD_CLOEXEC, g_next_fd);
         g_next_fd = fd + 1;
         close(file);
-        void* library = dlopen(("/proc/self/fd/" + std::to_string(fd)).c_str(), RTLD_NOW | RTLD_GLOBAL);
+        path_ = "/proc/self/fd/" + std::to_string(fd);
+        void* library = dlopen(path_.c_str(), RTLD_NOW | RTLD_GLOBAL);
         close(fd);
         void* start = library ? dlsym(library, code.start.c_str()) : nullptr;
         if (!start) *error = dlerror();
         return reinterpret_cast<Start*>(start);
     }
 
+    // Only now does its library join the scope later ones are bound in, so code that failed to start leaves no name there.
+    void started() override {
+        if (!path_.empty()) dlopen(path_.c_str(), RTLD_NOW | RTLD_GLOBAL | RTLD_NOLOAD);
+        path_.clear();
+    }
+
     void* symbol(const std::string& name) override { return dlsym(RTLD_DEFAULT, name.c_str()); }
+
+private:
+    std::string path_;
 };
 
 } // namespace

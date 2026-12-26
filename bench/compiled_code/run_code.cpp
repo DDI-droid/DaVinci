@@ -49,6 +49,7 @@ std::string load(Loader& loader, CompiledCode& code, uint64_t* linked, std::vect
         Behaviors::get().drop();
         return error;
     }
+    loader.started();
     keep_records(code.records);
     for (SystemEntry& s : Behaviors::get().commit().systems) systems->push_back(std::move(s));
     return {};

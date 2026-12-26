@@ -1,0 +1,127 @@
+name: compile-errors
+
+# What a compile error costs the next compile, in the process that compiles agents' C++: a measurement on this branch only.
+on:
+  push:
+    branches: [bench/compile-errors]
+
+concurrency:
+  group: compile-errors
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {arch: x64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build clang-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev \
+            liblld-18-dev liblld-18 zlib1g-dev libzstd-dev libtinfo-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
+      - name: Build
+        run: cmake --build build --target board errors -- -k 0
+      - name: What the snippet after an error can count on
+        run: |
+          set -o pipefail
+          timeout 1800 ./build/compiled_code/errors prove 2>&1 | tee errors-${{ matrix.arch }}.txt
+      - name: The proofs of bench/compiled-code, now that a library's names count only once it has started
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          timeout 1200 ./build/compiled_code/board prove 2>&1 | tee board-${{ matrix.arch }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proofs-${{ matrix.arch }}
+          path: |
+            errors-${{ matrix.arch }}.txt
+            board-${{ matrix.arch }}.txt
+
+  measure:
+    needs: prove
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {arch: x64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Machine
+        run: |
+          lscpu | grep -E 'Architecture|Model name|^CPU\(s\)|L2|L3' | tee measure-${{ matrix.arch }}.txt
+          free -m | head -2 | tee -a measure-${{ matrix.arch }}.txt
+          cat /sys/kernel/mm/transparent_hugepage/enabled | tee -a measure-${{ matrix.arch }}.txt
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build clang-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev \
+            liblld-18-dev liblld-18 zlib1g-dev libzstd-dev libtinfo-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
+      - name: Build
+        run: cmake --build build --target errors
+      - name: Measure
+        run: |
+          set -o pipefail
+          ./build/compiled_code/errors measure 10 100 300 2>&1 | tee -a measure-${{ matrix.arch }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measures-${{ matrix.arch }}
+          path: measure-${{ matrix.arch }}.txt
+
+  # On what the any-Linux archive is built with: glibc 2.28, GCC 13.3, conda-forge's LLVM, and lld from the same release.
+  any-linux:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OPENSSL: /home/runner/no-openssl
+      BASE: /home/runner/base
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The old base, with lld and without OpenSSL, which nothing here uses
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build
+          echo '822b7b98ac46dcb52e933f8214845d08ea4571bb6f39565daf1440eb2e0580d7  linux-64/lld-18.1.8-hef48ded_1.conda' >> .github/any-linux/packages-x64.txt
+          mkdir -p "$OPENSSL/lib" && touch "$OPENSSL/lib/libcrypto.a" "$OPENSSL/LICENSE.txt"
+          bash .github/any-linux/base.sh x64 "$BASE" "$OPENSSL"
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$BASE" "-DDV_BASE_OPENSSL=$OPENSSL"
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_BOARD_PROCESS=ON
+      - name: Build
+        run: |
+          cmake --build build --target errors
+          mkdir -p build/compiled_code/lib
+          cp -L "$BASE"/lib/libstdc++.so.6 "$BASE"/lib/libgcc_s.so.1 build/compiled_code/lib
+      - name: What the snippet after an error can count on, on glibc 2.28
+        run: |
+          docker run --rm -v "$PWD:$PWD:ro" -v "$BASE:$BASE:ro" -w "$PWD" almalinux:8 \
+            sh -c 'ldd --version 2>&1 | head -n 1; timeout 1800 ./build/compiled_code/errors prove'
