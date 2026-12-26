@@ -2357,6 +2357,111 @@ TEST_CASE("sync: the main node says it saved a machine's step only once every ch
     CHECK(x.world->parent(late) == xe);
 }
 
+TEST_CASE("sync: deletes stick across the main node's restart from its save while it holds an upload: what it deleted meanwhile does not come back, whether or not the machine had heard, and the upload arrives") {
+    ScratchDir dir;
+    const Tune short_idle = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+    const std::vector<std::byte> outline = bytes(2000, 9);
+    bool heard = false;
+    SUBCASE("the machine heard of the delete") { heard = true; }
+    SUBCASE("the machine was cut off before the delete") {}
+    std::string address;
+    std::unique_ptr<UdpRelay> relay;
+    Machine x;
+    Id xe, before, late, kept, gone;
+    {
+        Start main_start;
+        main_start.sync.timing.pull_wait = 10;
+        Machine main = main_with_types(std::move(main_start));
+        World& w = *main.world;
+        dv::save::Saver saver(w, dir.path, 9);
+        address = address_of(*main.stack);
+        relay = std::make_unique<UdpRelay>(address);
+        Start x_start;
+        x_start.tune = short_idle;
+        x_start.main_address = relay->address();
+        x = joining("n4-x", dv::MachineKind::IPad, main, std::move(x_start));
+        Forest forest{main, {&x}};
+        xe = join(forest, x);
+        before = make(*x.world, xe, 1);
+        REQUIRE(forest.until([&] { return note_of(w, before) == 1; }));
+        // The machine names bytes it puts only after the main node started again, so the main node holds the create while it takes the machine's later ones.
+        late = x.world->create(xe);
+        REQUIRE(late);
+        x.world->set(late, Shape{dv::content_hash(outline.data(), outline.size())});
+        REQUIRE(forest.until([&] { return main.sync->held() == 1; }));
+        kept = make(*x.world, xe, 2);
+        gone = make(*x.world, xe, 3);
+        REQUIRE(forest.until([&] { return note_of(w, kept) == 2 && note_of(w, gone) == 3; }));
+        if (!heard) relay->block(true);
+        REQUIRE(w.destroy(gone));
+        if (heard) REQUIRE(forest.until([&] { return !x.world->alive(gone); }));
+        forest.run(10);
+        saver.flush();
+        forest.run(20);
+        CHECK(x.world->alive(gone) == !heard);
+        CHECK(main.sync->held() == 1);
+        CHECK(!w.alive(late));
+    }
+    relay->block(false);
+    dv::save::Loaded loaded = dv::save::load(dir.path);
+    REQUIRE(loaded.world);
+    CHECK(!loaded.world->alive(gone));
+    Start restart;
+    restart.listen = address;
+    restart.world = std::move(loaded.world);
+    restart.sync.timing.pull_wait = 10;
+    Machine main = main_node("n4-main", std::move(restart));
+    World& w = *main.world;
+    Forest forest{main, {&x}};
+    bool made_again = false;
+    auto until = [&](auto&& done, int timeout_ms) {
+        return forest.until([&] {
+            made_again = made_again || w.alive(gone);
+            return done();
+        }, timeout_ms);
+    };
+    REQUIRE(until([&] { return main.sync->joined(xe) && x.sync->joined() && x.sync->run() == main.sync->run(); }, 4 * kJoinMs));
+    x.world->payloads().put(outline.data(), outline.size(), x.world->step_number());
+    REQUIRE(until([&] { return w.alive(late) && x.sync->outbox() == 0; }, kJoinMs));
+    forest.run(20);
+    CHECK(!made_again);
+    for (World* side : {&w, x.world.get()}) {
+        CHECK(!side->alive(gone));
+        CHECK(note_of(*side, before) == 1);
+        CHECK(note_of(*side, kept) == 2);
+        REQUIRE(side->alive(late));
+        CHECK(side->parent(late) == xe);
+    }
+}
+
+TEST_CASE("sync: a cursor says which ids the main node holds back, exactly in up to 8 ranges; beyond that the closest join, so none held back ever counts as deleted") {
+    auto held = [](const std::vector<uint64_t>& counters) {
+        dv::SyncCursor cursor;
+        dv::sync::set_held(cursor, counters);
+        for (uint64_t n : counters) {
+            INFO("held back: " << n);
+            CHECK(dv::sync::is_held(cursor, n));
+        }
+        return [cursor](uint64_t n) { return dv::sync::is_held(cursor, n); };
+    };
+    CHECK(!held({})(1));
+
+    const auto uploads = held({12, 31, 10, 30, 11});
+    for (uint64_t n : {1u, 9u, 13u, 29u, 32u}) CHECK(!uploads(n));
+
+    const auto eight = held({10, 20, 30, 40, 50, 60, 70, 80});
+    for (uint64_t n : {9u, 11u, 15u, 45u, 79u, 81u}) CHECK(!eight(n));
+
+    // Of these ten, 200 and 202 lie closest, then 400 and 405.
+    const auto ten = held({800, 100, 200, 202, 300, 400, 405, 500, 600, 700});
+    for (uint64_t n : {201u, 401u, 404u}) CHECK(ten(n));
+    for (uint64_t n : {99u, 101u, 199u, 203u, 299u, 301u, 399u, 406u, 499u, 501u, 799u, 801u}) CHECK(!ten(n));
+
+    std::vector<uint64_t> every_other;
+    for (uint64_t n = 1; n < 400; n += 2) every_other.push_back(n);
+    CHECK(!held(every_other)(400));
+}
+
 TEST_CASE("sync: deletes stick through a hold: a create held for its payload never shows once its maker deleted it, even arriving again; one held while later ones went in shows") {
     Start main_start;
     main_start.sync.timing.pull_wait = 10;
