@@ -93,6 +93,11 @@ struct Board : Rig {
         w->set(viewer, ActiveTool{t});
         return t;
     }
+    void let_fingers_draw() {
+        RouterSettings s = router->settings();
+        s.pencil_only_draws = false;
+        router->set_settings(s);
+    }
 };
 
 // The rig as an iPad's world: no root, its first element the machine's own, and the board element pairing makes under it.
@@ -454,6 +459,21 @@ TEST_CASE("ink: the Pencil starts a stroke at touch-down; fingers draw only with
     Input second = pointer(4, Phase::Down, 400, 300);
     b.feed(second);
     CHECK(count_strokes(*b.w) == 1);
+}
+
+TEST_CASE("ink: with Pencil-only off, a line drawn with one finger stays when the finger lifts, complete and with its samples") {
+    Board b;
+    b.let_fingers_draw();
+    b.feed(pointer(1, Phase::Down, 10, 10));
+    for (int i = 1; i <= 20; ++i) b.feed(pointer(1, Phase::Move, 10 + i * 3, 10 + i));
+    b.feed(pointer(1, Phase::Up, 70, 30));
+    for (int i = 0; i < 3; ++i) b.settle();
+    REQUIRE(count_strokes(*b.w) == 1);
+    b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke& s) {
+        CHECK(s.complete);
+        CHECK(s.nsamples == 22);
+        CHECK(ink::samples(*b.w, id).size() == 22);
+    });
 }
 
 TEST_CASE("navigation: one finger pans the viewer's camera, two zoom about the board point under them") {
