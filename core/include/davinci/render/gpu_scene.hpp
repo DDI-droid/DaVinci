@@ -123,7 +123,8 @@ private:
 
     World& w_;
     const order::Index& order_index_;
-    uint64_t hook_ = 0;
+    // The system that follows the world for this scene; a second scene of the world has one of its own, "dv.scene.2".
+    std::string system_ = "dv.scene";
     std::map<std::string, Maker> makers_;
     std::unordered_set<TypeId> watched_;
     std::unordered_map<uint64_t, Member> members_;

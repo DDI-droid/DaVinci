@@ -115,7 +115,6 @@ private:
     // Each type's save_every, found by name as types appear; and the values waiting for it.
     std::vector<uint64_t> every_;
     std::unordered_map<HeldKey, Held, HeldKeyHash> held_;
-    uint64_t hook_ = 0;
     std::unique_ptr<Disk> disk_;
 };
 

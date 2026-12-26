@@ -55,7 +55,7 @@ struct Judged {
 void set_held(SyncCursor& cursor, std::vector<uint64_t> counters);
 bool is_held(const SyncCursor& cursor, uint64_t counter);
 
-// The library's sync: the system dv.sync applies what arrived, right after dv.network; an end-of-step hook sends this step's changes.
+// The library's sync: the system dv.sync applies what arrived, right after dv.network; dv.sync.send sends this step's changes at its end.
 class TreeSync {
 public:
     TreeSync(World& w, net::Links& links, SyncConfig config = {});
@@ -95,6 +95,8 @@ public:
     void want(Hash128 h);
     // Returns once the session file is on disk.
     void flush_storage();
+    // What dv.sync and dv.sync.send run, for code that replaces one of them and puts it back.
+    void step();
     void publish();
     // What this side's sync knows of each peer, for reports.
     std::string describe() const;
@@ -207,8 +209,6 @@ private:
         std::vector<std::byte> body;
     };
 
-    void step(World& w);
-    void publish(std::span<const Change> changes, std::span<const LoggedOp> ops);
     std::vector<Peer*> joined_peers();
     void find_peers();
     void know_machine(Id machine);
@@ -333,7 +333,7 @@ private:
     net::Links& links_;
     SyncConfig config_;
     uint64_t other_board_ = 0;
-    uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0, publish_hook_ = 0, round_hook_ = 0;
+    uint64_t run_ = 0, session_ = 0, seq_offset_ = 0, repairs_ = 0;
     // The main node: the first step of this run. A machine: the last main-node step whose changes its tree held as this step began.
     uint64_t began_ = 0, step_seen_ = 0;
     // The main node: the first machine step the frames now read may be from.

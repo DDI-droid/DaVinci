@@ -18,7 +18,7 @@ public:
     SystemTurns(const SystemTurns&) = delete;
     SystemTurns& operator=(const SystemTurns&) = delete;
 
-    // A compile's systems: a new name joins the end of the order; a known one runs its new behavior from the next turn.
+    // A compile's systems: a new name runs last in Systems, after all of DaVinci's own; a known one runs its new behavior from the next turn.
     void add(const std::vector<SystemEntry>& systems, uint16_t agent);
     // What a process that loaded the session registered: those systems stay or join, any other leaves the order.
     void loaded(const std::vector<SystemEntry>& systems);

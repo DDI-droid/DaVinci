@@ -82,7 +82,8 @@ private:
     World& w_;
     Id root_;
     TypeId t_place_ = kNoType, t_world_ = kNoType, t_bounds_ = kNoType;
-    uint64_t hook_ = 0, text_hook_ = 0, order_hook_ = 0;
+    // Whether this library's systems are the world's, which a second library on it leaves alone.
+    bool installed_ = false;
     std::unordered_set<uint64_t> bounds_waiting_;
     // Payload arrivals when waiting bounds were last tried.
     uint64_t arrivals_seen_ = 0;

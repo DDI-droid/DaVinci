@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
@@ -394,25 +395,63 @@ void World::apply_commands() {
     }
 }
 
-void World::system(std::string name, SystemFn fn, Author author) {
-    DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
-    systems_.push_back(std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
+namespace {
+// DaVinci's own systems outside Systems, in the order they run.
+constexpr std::pair<World::Phase, const char*> kLibraryOrder[] = {
+    {World::Phase::Receive, "dv.code_process"},
+    {World::Phase::Receive, "dv.pairing"},
+    {World::Phase::Receive, "dv.order.made"},
+    {World::Phase::Receive, "dv.network"},
+    {World::Phase::Receive, "dv.sync"},
+    {World::Phase::Observers, "dv.sync.stamp"},
+    {World::Phase::Observers, "dv.code_process.observers"},
+    {World::Phase::Publish, "dv.payloads"},
+    {World::Phase::Publish, "dv.text.changed"},
+    {World::Phase::Publish, "dv.derive"},
+    {World::Phase::Publish, "dv.save"},
+    {World::Phase::Publish, "dv.sync.send"},
+    {World::Phase::Publish, "dv.scene"},
+};
+} // namespace
+
+void library_system(World& w, const std::string& name, World::SystemFn fn) {
+    const auto* own = std::find_if(std::begin(kLibraryOrder), std::end(kLibraryOrder), [&](const auto& s) { return s.second == name; });
+    DV_CHECK(own != std::end(kLibraryOrder), "system %s has no place in the step", name.c_str());
+    for (const auto* later = own + 1; later != std::end(kLibraryOrder) && later->first == own->first; ++later)
+        if (w.has_system(later->second)) return w.system_before(later->second, name, std::move(fn));
+    w.system(own->first, name, std::move(fn));
 }
 
-void World::system(Phase, std::string name, SystemFn fn, Author author) { system(std::move(name), std::move(fn), author); }
+std::vector<std::shared_ptr<World::System>>::iterator World::find_system(const std::string& name) {
+    return std::find_if(systems_.begin(), systems_.end(), [&](const auto& s) { return s->name == name; });
+}
 
-void World::agent_system(std::string name, SystemFn fn, Author author) { system(std::move(name), std::move(fn), author); }
+void World::add_system(std::vector<std::shared_ptr<System>>::iterator at, System s) {
+    DV_CHECK(!has_system(s.name), "system %s already exists", s.name.c_str());
+    systems_.insert(at, std::make_shared<System>(std::move(s)));
+}
+
+void World::system(std::string name, SystemFn fn, Author author) { system(Phase::Systems, std::move(name), std::move(fn), author); }
+
+void World::system(Phase phase, std::string name, SystemFn fn, Author author) {
+    const auto agents = std::find_if(systems_.begin(), systems_.end(), [&](const auto& s) { return s->agents && s->phase == phase; });
+    add_system(agents, {std::move(name), std::move(fn), author, phase});
+}
+
+void World::agent_system(std::string name, SystemFn fn, Author author) {
+    add_system(systems_.end(), {std::move(name), std::move(fn), author, Phase::Systems, true});
+}
 
 void World::system_before(const std::string& before, std::string name, SystemFn fn, Author author) {
-    DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
-    auto it = std::find_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == before; });
-    systems_.insert(it, std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
+    const auto at = find_system(before);
+    if (at == systems_.end()) return system(std::move(name), std::move(fn), author);
+    add_system(at, {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
 }
 
 void World::system_after(const std::string& after, std::string name, SystemFn fn, Author author) {
-    DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
-    auto it = std::find_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == after; });
-    systems_.insert(it == systems_.end() ? systems_.begin() : std::next(it), std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
+    const auto at = find_system(after);
+    if (at == systems_.end()) return add_system(systems_.begin(), {std::move(name), std::move(fn), author});
+    add_system(std::next(at), {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
 }
 
 void World::replace_system(const std::string& name, SystemFn fn) {
@@ -431,15 +470,9 @@ void World::enable_system(const std::string& name, bool on) {
         if (s->name == name) s->enabled = on;
 }
 
-void World::remove_hook(uint64_t id) {
-    for (auto* hooks : {&step_begin_, &observer_round_})
-        for (auto& [hid, fn] : *hooks)
-            if (hid == id) fn = nullptr;
-    for (auto& [hid, fn] : publish_)
-        if (hid == id) fn = nullptr;
-}
-
+// Off as well, so a step that is running skips it.
 void World::remove_system(const std::string& name) {
+    enable_system(name, false);
     systems_.erase(std::remove_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == name; }), systems_.end());
 }
 
@@ -483,11 +516,13 @@ bool World::has_observer(const std::string& name) const {
 }
 
 std::span<const Change> World::step_changes() {
+    if (publishing_) return published_changes_;
     collect(author_);
     return changes_;
 }
 
 std::span<const LoggedOp> World::step_ops() {
+    if (publishing_) return published_ops_;
     collect(author_);
     return ops_;
 }
@@ -512,56 +547,53 @@ void World::collect(Author author) {
     });
 }
 
-// Systems run from a snapshot of the list, so systems added during a step start next step.
-void World::step() {
-    Author base = author_;
-    // Changes made since the last step belong to the world's own author, before any hook applies others' changes.
-    collect(base);
-    for (size_t i = 0; i < step_begin_.size(); ++i) {
-        HookFn h = step_begin_[i].second;
-        if (h) h(*this);
-    }
-    author_ = base;
-    collect(base);
-    std::vector<std::shared_ptr<System>> run = systems_;
-    bool any = false;
-    Author cur = base;
-    for (auto& sys : run) {
-        if (!sys->enabled) continue;
-        if (any && !(sys->author == cur)) collect(cur);
-        cur = sys->author;
-        any = true;
-        author_ = cur;
-        sys->fn(*this);
+// Collects only when the author changes, so each change keeps its own.
+void World::write_as(Author author) {
+    if (author == author_) return;
+    collect(author_);
+    author_ = author;
+}
+
+// From a snapshot of the phase, so a system added meanwhile waits for the phase to run again.
+void World::run_phase(Phase phase) {
+    std::vector<std::shared_ptr<System>> run;
+    std::copy_if(systems_.begin(), systems_.end(), std::back_inserter(run), [&](const auto& s) { return s->phase == phase; });
+    const Author own = author_;
+    for (const auto& s : run) {
+        if (!s->enabled) continue;
+        write_as(s->author);
+        s->fn(*this);
         flush();
     }
-    if (any) collect(cur);
-    author_ = base;
+    write_as(own);
+}
+
+// Changes made since the last step are the world's own author's.
+void World::step() {
+    const Author own = author_;
+    run_phase(Phase::Receive);
+    collect(own);
+    run_phase(Phase::Systems);
+    collect(own);
     dispatch_observers();
-    author_ = base;
-    // Publish hooks see this step's changes; whatever they change themselves goes out with the next step.
+    author_ = own;
     published_changes_.clear();
     published_ops_.clear();
     published_changes_.swap(changes_);
     published_ops_.swap(ops_);
     seen_ops_ = seen_changes_ = 0;
-    for (size_t i = 0; i < publish_.size(); ++i) {
-        PublishFn p = publish_[i].second;
-        if (p) p(*this, published_changes_, published_ops_);
-    }
+    publishing_ = true;
+    run_phase(Phase::Publish);
+    publishing_ = false;
     s_->give_back();
     ++s_->step;
 }
 
-// Changes are collected only when the next observer's author differs, so each change keeps its author.
 void World::run_list(std::deque<Observer>& list, Id id, const void* data) {
     for (size_t i = 0, n = list.size(); i < n; ++i) {
         const Observer& o = list[i];
         if (!o.fn) continue;
-        if (!(o.author == author_)) {
-            collect(author_);
-            author_ = o.author;
-        }
+        write_as(o.author);
         ObserverFn fn = o.fn;
         fn(*this, id, data);
         flush();
@@ -575,7 +607,8 @@ void World::run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map,
 
 // Cursors persist until step() clears the lists, so observers see each change and op once.
 void World::dispatch_observers() {
-    if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty() && observer_round_.empty()) {
+    const bool rounds = std::any_of(systems_.begin(), systems_.end(), [](const auto& s) { return s->phase == Phase::Observers; });
+    if (on_add_.empty() && on_remove_.empty() && on_set_.empty() && on_event_.empty() && !rounds) {
         events_.clear();
         seen_ops_ = ops_.size();
         seen_changes_ = changes_.size();
@@ -608,10 +641,7 @@ void World::dispatch_observers() {
                     if (!d) break;
                     const Observer& o = list[i];
                     if (!o.fn) continue;
-                    if (!(o.author == author_)) {
-                        collect(author_);
-                        author_ = o.author;
-                    }
+                    write_as(o.author);
                     ObserverFn fn = o.fn;
                     fn(*this, c.id, d);
                     flush();
@@ -638,10 +668,7 @@ void World::dispatch_observers() {
             event_step_ = kNoEventStep;
         }
         events_work_.clear();
-        for (size_t i = 0; i < observer_round_.size(); ++i) {
-            HookFn h = observer_round_[i].second;
-            if (h) h(*this);
-        }
+        run_phase(Phase::Observers);
         collect(author_);
         if (changes_.size() + ops_.size() == before && events_.empty()) break;
     }

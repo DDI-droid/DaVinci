@@ -58,7 +58,6 @@ struct AgentBoard {
     float count(Id e = {}) { return world->get<StepRate>(e ? e : counted)->hz; }
 
     void step() {
-        board_process_controller->poll();
         world->step();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }

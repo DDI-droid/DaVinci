@@ -189,7 +189,10 @@ Invitation::Invitation(World& w, std::string key, std::function<std::string()> w
     : w_(w), key_(std::move(key)), named_(named), where_(std::move(where)), show_(std::move(show)) {
     if (!named_.empty()) show_(link(named_, key_));
     move_to(where_());
+    library_system(w_, "dv.pairing", [this](World&) { poll(); });
 }
+
+Invitation::~Invitation() { w_.remove_system("dv.pairing"); }
 
 void Invitation::move_to(const std::string& address) {
     address_ = address;

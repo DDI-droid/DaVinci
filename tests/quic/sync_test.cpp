@@ -96,8 +96,8 @@ TEST_CASE("sync: each machine's tree and the main node's copy of it stay the sam
     w.system("n4.watch", [&](World& world) {
         if (!seen_by_system && watched && note_of(world, watched) == 10) seen_by_system = world.step_number();
     });
-    w.on_publish([&](World& world, std::span<const dv::Change> changes, std::span<const dv::LoggedOp>) {
-        for (const dv::Change& c : changes)
+    w.system(World::Phase::Publish, "n4.published", [&](World& world) {
+        for (const dv::Change& c : world.step_changes())
             if (!seen_in_publish && c.id == watched && c.type == world.type<Note>()) seen_in_publish = world.step_number();
     });
 

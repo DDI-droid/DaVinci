@@ -45,16 +45,18 @@ private:
     void unwatch_unheard();
     void hear(TypeId t, Id id, const void* event);
     void round();
+    void tell(std::vector<Heard> heard);
     bool turn(const ObserverRound& call);
     void finish(const ObserverRound& call, std::span<const std::byte> answer);
 
     World& w_;
     Host& host_;
-    uint64_t hook_;
     // In the order they were registered, which is the order they hear an event in.
     std::vector<Observer> observers_;
     std::set<TypeId> watched_;
     std::vector<Heard> heard_;
+    // The author of the watch that heard last, as whom what the observers left is written.
+    Author heard_by_;
 };
 
 } // namespace dv::board_process

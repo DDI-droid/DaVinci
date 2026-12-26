@@ -779,7 +779,10 @@ INDEX_CASE("step: systems in order, observers after, publish with authors") {
     w->on_set<t::Pos>([&](World&, Id, const t::Pos&) { ++set_seen; });
     w->on_add<t::Mass>([&](World&, Id) { ++added; });
     std::vector<Change> last;
-    w->on_publish([&](World&, std::span<const Change> ch, std::span<const LoggedOp>) { last.assign(ch.begin(), ch.end()); });
+    w->system(World::Phase::Publish, "last", [&](World& wd) {
+        const auto ch = wd.step_changes();
+        last.assign(ch.begin(), ch.end());
+    });
     w->step();
     CHECK(order == std::vector<std::string>{"gravity", "hits", "move"});
     bool vel_by_7 = false, pos_by_8 = false;

@@ -238,7 +238,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         run_ = random64();
         began_ = w_.step_number();
         first_next_.assign(s_.next_counters.begin(), s_.next_counters.end());
-        round_hook_ = w_.on_observer_round([this](World&) { stamp_main(); });
+        library_system(w_, "dv.sync.stamp", [this](World&) { stamp_main(); });
     } else {
         w_.follow_registry(true);
         s_.wire_mapped = true;
@@ -259,14 +259,12 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         return false;
     };
     links_.handle(net::TrafficKind::State, [this](net::Arrival&& a) { inbox_.push_back(std::move(a)); });
-    w_.system_after("dv.network", "dv.sync", [this](World& world) { step(world); });
-    publish_hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+    library_system(w_, "dv.sync", [this](World&) { step(); });
+    library_system(w_, "dv.sync.send", [this](World&) { publish(); });
 }
 
 TreeSync::~TreeSync() {
-    w_.remove_system("dv.sync");
-    w_.remove_hook(publish_hook_);
-    if (round_hook_) w_.remove_hook(round_hook_);
+    for (const char* name : {"dv.sync", "dv.sync.stamp", "dv.sync.send"}) w_.remove_system(name);
     links_.handle(net::TrafficKind::State, {});
     w_.payloads().backing = local_backing_;
     w_.payloads().local = local_backing_;
@@ -411,7 +409,7 @@ uint64_t TreeSync::any_step(Id id) const {
 }
 
 // What arrived is applied before this step's systems run, as the other side's author.
-void TreeSync::step(World&) {
+void TreeSync::step() {
     own_author_ = w_.author();
     w_.collect(own_author_);
     // Changes made since the last step were made with what the tree held then, before a delete among them ends a wait.
@@ -2142,10 +2140,10 @@ bool TreeSync::restored_names(Hash128 h) {
     return false;
 }
 
-void TreeSync::publish() { publish(w_.step_changes(), w_.step_ops()); }
-
 // End of step: this step's changes go to each peer whose tree they touch, then whatever waits to go out.
-void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
+void TreeSync::publish() {
+    const std::span<const Change> changes = w_.step_changes();
+    const std::span<const LoggedOp> ops = w_.step_ops();
     const uint64_t now = w_.step_number();
     for (const LoggedOp& o : ops)
         if (o.op.op == Op::Create) index_.add(o.op.id);

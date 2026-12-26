@@ -253,10 +253,7 @@ public:
 private:
     Host& host() { return controller_->host(); }
     const bench::Load& load() { return *world_->get<bench::Load>(load_); }
-    void step() {
-        controller_->poll();
-        world_->step();
-    }
+    void step() { world_->step(); }
     template <class F> void step_until(F&& done) {
         auto until = std::chrono::steady_clock::now() + kAttachPatience;
         while (!done()) {

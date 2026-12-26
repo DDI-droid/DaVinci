@@ -327,6 +327,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", why.c_str());
         return 1;
     }
+    if (refusal) library_system(*world, "dv.code_process", [&refusal](World&) { refusal->poll(); });
 #endif
     const std::vector<std::string> addresses = stack.local_addresses();
     std::printf("listening on %s#%s, %.0f steps a second, run %016llx\n", addresses.empty() ? "nowhere" : addresses.front().c_str(), stack.key().c_str(),
@@ -343,11 +344,6 @@ int main(int argc, char** argv) {
 
     auto next = std::chrono::steady_clock::now();
     while (!g_stop) {
-#if DV_BOARD_PROCESS
-        if (board_process_controller) board_process_controller->poll();
-        if (refusal) refusal->poll();
-#endif
-        if (invitation) invitation->poll();
         world->step();
         float hz = std::max(1.0f, rate());
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / hz));

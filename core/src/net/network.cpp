@@ -99,7 +99,7 @@ Network::Network(World& w, QuicStack& stack, NetworkConfig config) : w_(w), stac
         // A world kept from before holds this machine's element already, so what is done before the first step is done in its tree.
         find_machine(w_);
     }
-    w_.system_after({}, "dv.network", [this](World& w) { step(w); });
+    library_system(w_, "dv.network", [this](World& w) { step(w); });
 }
 
 Network::~Network() { w_.remove_system("dv.network"); }

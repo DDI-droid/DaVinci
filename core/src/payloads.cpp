@@ -126,11 +126,11 @@ size_t Payloads::sweep(uint64_t step, uint64_t grace) {
 }
 
 Payloads::~Payloads() {
-    if (tracked_) tracked_->remove_hook(hook_);
+    if (tracked_) tracked_->remove_system("dv.payloads");
 }
 
 void Payloads::track(World& w) {
-    if (tracked_) tracked_->remove_hook(hook_);
+    if (tracked_) tracked_->remove_system("dv.payloads");
     tracked_ = &w;
     Store& s = w.store();
     held_.clear();
@@ -143,7 +143,7 @@ void Payloads::track(World& w) {
     map_.for_each([&](const Hash128& h, const Entry& e) {
         if (!e.refs) unreferenced_.insert(h);
     });
-    hook_ = w.on_publish([this](World& wd, std::span<const Change> c, std::span<const LoggedOp> o) { observe(wd, c, o); });
+    library_system(w, "dv.payloads", [this](World& wd) { observe(wd, wd.step_changes(), wd.step_ops()); });
 }
 
 // Allocates nothing when the element's references of type t did not change.

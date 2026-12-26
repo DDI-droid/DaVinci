@@ -24,7 +24,7 @@ void SystemTurns::add(const std::vector<SystemEntry>& systems, uint16_t agent) {
             continue;
         }
         systems_[s.name] = Entry{s.behavior, {}};
-        w_.system(s.name, [this, name = s.name](World&) { run(name); }, Author{kLocalDevice, agent});
+        w_.agent_system(s.name, [this, name = s.name](World&) { run(name); }, Author{kLocalDevice, agent});
     }
 }
 

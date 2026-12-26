@@ -340,10 +340,10 @@ TEST_CASE("agent writes: loops over queries in agent code mark what they wrote, 
     for (size_t i = 0; i < all.size(); i += 3) every_third.push_back(all[i]);
     std::sort(all.begin(), all.end());
     std::sort(every_third.begin(), every_third.end());
-    w.on_publish([&](World& wd, std::span<const Change> changes, std::span<const LoggedOp>) {
+    w.system(World::Phase::Publish, "test.marks", [&](World& wd) {
         spun.clear();
         rated.clear();
-        for (const Change& c : changes) {
+        for (const Change& c : wd.step_changes()) {
             if (c.type == wd.store().find_type("Spin")) spun.push_back(c.id);
             if (c.type == wd.type<StepRate>()) rated.push_back(c.id);
         }
@@ -499,7 +499,7 @@ struct NodeParts {
 };
 
 const Names kNodeOrder = {
-    "dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "test.systems", "dv.sync.stamp", "dv.code_process.observers", "test.observers",
+    "dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "test.systems", "test.observers", "dv.sync.stamp", "dv.code_process.observers",
     "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send",
 };
 const Names kPadOrder = {"dv.order.made", "dv.network", "dv.sync", "dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send", "dv.scene"};

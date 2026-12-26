@@ -309,15 +309,21 @@ public:
     template <class... Ts> Query<Ts...> query();
 
     using SystemFn = std::function<void(World&)>;
+    // A step's four parts, in this order; a system in Observers runs once a round, before the round's changes are collected.
     enum class Phase : uint8_t { Receive, Systems, Observers, Publish };
+    // Last in Systems, before agents' code.
     void system(std::string name, SystemFn fn, Author author = {});
+    // Last in the phase.
     void system(Phase phase, std::string name, SystemFn fn, Author author = {});
+    // Agents' code: in Systems after all of DaVinci's own, also after one added later.
     void agent_system(std::string name, SystemFn fn, Author author = {});
+    // Before the named system in its phase, or last in Systems when no system has that name.
     void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {});
-    // After the named system, or first when no system has that name.
+    // After the named system in its phase, or first in Systems when no system has that name.
     void system_after(const std::string& after, std::string name, SystemFn fn, Author author = {});
     void replace_system(const std::string& name, SystemFn fn);
     void enable_system(const std::string& name, bool on);
+    void remove_system(const std::string& name);
     bool has_system(const std::string& name) const;
     // Runs a named system now, as its author.
     void run_system(const std::string& name);
@@ -358,30 +364,11 @@ public:
     // What event_step() names while code outside dispatch delivers one event (the board process); kNoEventStep clears it.
     void set_event_step(uint64_t step) { event_step_ = step; }
 
-    using PublishFn = std::function<void(World&, std::span<const Change>, std::span<const LoggedOp>)>;
-    using HookFn = std::function<void(World&)>;
-    // Hooks return an id; whoever registered one removes it before it goes away.
-    uint64_t on_publish(PublishFn fn) {
-        publish_.push_back({++next_hook_, std::move(fn)});
-        return next_hook_;
-    }
-    uint64_t on_step_begin(HookFn fn) {
-        step_begin_.push_back({++next_hook_, std::move(fn)});
-        return next_hook_;
-    }
-    // Runs once per observer round, before its changes are collected, so what it emits is heard next round.
-    uint64_t on_observer_round(HookFn fn) {
-        observer_round_.push_back({++next_hook_, std::move(fn)});
-        return next_hook_;
-    }
-    void remove_hook(uint64_t id);
-    void remove_system(const std::string& name);
-
-    // Order inside a step: incoming changes (step-begin hooks), systems in registered order, observers, publish.
+    // Runs the four phases; what a system changes in Publish goes out with the next step.
     void step();
     void dispatch() { dispatch_observers(); }
     void collect(Author author);
-    // This step's changes and structural ops so far, pending ones collected first.
+    // This step's changes and structural ops so far, pending ones collected first; in Publish the step's final lists.
     std::span<const Change> step_changes();
     std::span<const LoggedOp> step_ops();
     void flush() {
@@ -402,6 +389,8 @@ private:
         std::string name;
         SystemFn fn;
         Author author;
+        Phase phase = Phase::Systems;
+        bool agents = false;
         bool enabled = true;
     };
     struct Observer {
@@ -441,6 +430,10 @@ private:
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     void apply_commands();
+    std::vector<std::shared_ptr<System>>::iterator find_system(const std::string& name);
+    void add_system(std::vector<std::shared_ptr<System>>::iterator at, System s);
+    void run_phase(Phase phase);
+    void write_as(Author author);
     void dispatch_observers();
     void run_observers(std::unordered_map<TypeId, std::deque<Observer>>& map, TypeId t, Id id, const void* data);
     void run_list(std::deque<Observer>& list, Id id, const void* data);
@@ -472,13 +465,14 @@ private:
     std::vector<Change> changes_, published_changes_;
     std::vector<LoggedOp> ops_, published_ops_;
     size_t seen_changes_ = 0, seen_ops_ = 0;
-    std::vector<std::pair<uint64_t, PublishFn>> publish_;
-    std::vector<std::pair<uint64_t, HookFn>> step_begin_, observer_round_;
-    uint64_t next_hook_ = 0;
+    bool publishing_ = false;
     int iterating_ = 0;
     bool follows_registry_ = false;
     Author author_;
 };
+
+// One of DaVinci's own systems in Receive, Observers or Publish, at its fixed place there whatever is opened first.
+void library_system(World& w, const std::string& name, World::SystemFn fn);
 
 template <class T> TypeDesc describe_default() {
     return describe<T>({}, ComponentTraits<T>::storage);
