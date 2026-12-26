@@ -1,0 +1,105 @@
+name: store-2
+
+# Measurement only, never merged: main's store and the one with marks by block, by turns on one machine.
+on:
+  push:
+    branches: [bench/store-2]
+
+env:
+  BEFORE: 48802e16cf07f5997e63fe439712d812cd8b7c5a
+  AFTER: b3afa4afee662b1aeac9a6e1234e26cf16787894
+
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+        what: [store, kinds, ids]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: The commits and the machine
+        run: |
+          for v in before after; do git -C $v log --oneline -1; done
+          if command -v lscpu >/dev/null; then lscpu | grep -E "Model name|L1d|L2|L3"; else sysctl -n machdep.cpu.brand_string; fi
+      - run: |
+          bash probe/bench/store_2/run.sh ${{ matrix.what }}
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: time-${{ matrix.what }}-${{ matrix.os }}
+          path: |
+            out/*.txt
+            report.md
+            bytes.txt
+
+  # The same loops in the core and in Clang-REPL's code.
+  repl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Build
+        run: |
+          for v in before after; do
+            cp probe/bench/store_2/repl.cpp $v/bench/agent/handoff.cpp
+            cp probe/bench/store_2/*.inc $v/bench/agent/
+            cmake -S $v -B $v/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
+            cmake --build $v/build --target bench_board_process_handoff
+          done
+      - name: By turns
+        run: |
+          mkdir -p out
+          lscpu | grep "Model name"
+          for round in 0 1 2 3 4 5 6; do
+            turns="before after"; [ $((round % 2)) = 0 ] || turns="after before"
+            for n in 10000 100000 1000000; do
+              for v in $turns; do
+                ./$v/build/bench/bench_board_process_handoff $(find $v/build -name 'libdv_clang.so') probe/bench/store_2/repl_structs.inc probe/bench/store_2/repl_loops.inc $n > out/repl-$n-$v-$round.txt
+              done
+            done
+          done
+          python3 probe/bench/store_2/report.py out | tee report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: time-repl
+          path: |
+            out/*.txt
+            report.md
