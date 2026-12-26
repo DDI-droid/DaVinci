@@ -821,9 +821,9 @@ TEST_CASE("routing: the escape gesture sees every touch, even ones a hook takes,
     r.feed(pointer(4, Phase::Down, 5, 5));
     CHECK(r.raw_phases(game).size() == 6);
     CHECK(std::count(log.begin(), log.end(), "a lost") == 3);
-    REQUIRE(r.gestures.size() == 1);
-    CHECK(r.gestures[0].first == r.viewer);
-    CHECK(r.gestures[0].second.kind == GestureKind::Escape);
+    REQUIRE(r.raised<dv::input::Escape>().size() == 1);
+    CHECK(r.raised<dv::input::Escape>()[0].first == r.viewer);
+    CHECK(r.raised_count() == 1);
     r.feed(pointer(1, Phase::Move, 6, 5));
     CHECK(r.raw_phases(game).size() == 6);
 }
@@ -1069,23 +1069,23 @@ TEST_CASE("routing: an unknown custom shape is handed to node-side resolution") 
     CHECK(r.raw.empty());
 }
 
-TEST_CASE("routing: records for an element in another machine's tree go out on the stream; events go through send_event") {
+TEST_CASE("routing: records for an element in another machine's tree go out on the stream; events are raised here") {
     Rig r;
     Id theirs = r.box(0, 0, 10, 10, r.other_machine());
     r.raw_input(theirs);
     r.settle();
-    std::vector<Id> sent;
-    r.router->send_event = [&](Id e, TypeId, const void*, size_t) { sent.push_back(e); };
     r.feed(pointer(1, Phase::Down, 5, 5));
     r.feed(pointer(1, Phase::Up, 5, 5));
     CHECK(r.raw.empty());
     auto out = all_of(r.router->outgoing());
     REQUIRE(out.size() == 2);
     CHECK(out[0].target == theirs);
-    Gesture g;
-    r.router->raise(theirs, g);
-    r.router->raise(r.viewer, g);
-    CHECK(sent == std::vector<Id>{theirs});
+    r.router->raise(theirs, Tap{});
+    r.router->raise(r.viewer, Tap{});
+    r.w->dispatch();
+    REQUIRE(r.raised<Tap>().size() == 2);
+    CHECK(r.raised<Tap>()[0].first == theirs);
+    CHECK(r.raised<Tap>()[1].first == r.viewer);
 
     r.router->may_change = [&](World&, Id e) { return e != theirs; };
     r.feed(pointer(2, Phase::Down, 5, 5));

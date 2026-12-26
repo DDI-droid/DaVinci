@@ -5,7 +5,9 @@
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
+#include "davinci/save.hpp"
 #include "input_rig.hpp"
+#include "scratch_dir.hpp"
 
 using namespace input_rig;
 using ink_input::Cut;
@@ -60,13 +62,11 @@ struct Board : Rig {
     FakeHolds holds{*w};
     std::vector<std::pair<Id, Interaction>> phases;
     std::vector<std::pair<Id, Cut>> cuts;
-    std::vector<std::pair<Id, TypeId>> sent;
     Board() {
         install(*router, holds);
         ink_input::install(*router, holds);
         w->on<Interaction>([this](World&, Id id, const Interaction& e) { phases.push_back({id, e}); });
         w->on<Cut>([this](World&, Id id, const Cut& c) { cuts.push_back({id, c}); });
-        router->send_event = [this](Id e, TypeId t, const void*, size_t) { sent.push_back({e, t}); };
         settle();
     }
     std::vector<Stage> stages(Id e) const {
@@ -116,6 +116,12 @@ struct OnIPad : Board {
         w->follow_registry(true);
     }
 };
+
+template <class E> std::vector<Stage> stages_of(const Raised<E>& raised) {
+    std::vector<Stage> out;
+    for (const auto& [id, e] : raised) out.push_back(e.stage);
+    return out;
+}
 
 size_t count_strokes(World& w) { return w.query<const ink::Stroke>().count(); }
 
@@ -336,25 +342,98 @@ TEST_CASE("interactions: a hold claimed at touch-down is given up when another g
     b.feed(pointer(1, Phase::Up, 5, 5));
     CHECK(b.holds.cancelled == std::vector<uint64_t>{1});
     CHECK(b.phases.empty());
-    REQUIRE(b.gestures.size() == 1);
-    CHECK(b.gestures[0].second.kind == GestureKind::Tap);
+    CHECK(b.raised<Tap>().size() == 1);
+    CHECK(b.raised_count() == 1);
 }
 
-TEST_CASE("interactions: a response that runs on the node takes no hold and sends drag gestures to the machine whose tree holds the element") {
+TEST_CASE("interactions: a response that runs on the node takes no hold and raises the gesture's own event, here also for an entity in another machine's tree") {
     Board b;
-    Id e = b.box(0, 0, 10, 10, b.other_machine());
+    const Id theirs = b.box(0, 0, 10, 10, b.other_machine());
     Draggable d;
     d.runs = RunsOn::Node;
-    b.w->set(e, d);
+    b.w->set(theirs, d);
+    const Id card = b.box(200, 0, 100, 100);
+    const Id corner = b.box(100, 100, 10, 10, card);
+    Resizable r;
+    r.runs = RunsOn::Node;
+    b.w->set(corner, r);
+    const Id turner = b.box(-20, 0, 10, 10, card);
+    Rotatable t;
+    t.runs = RunsOn::Node;
+    b.w->set(turner, t);
     b.settle();
     b.drag(1, {5, 5}, {50, 5});
+    b.drag(2, {305, 105}, {355, 115});
+    b.drag(3, {185, 5}, {185, 55});
     CHECK(b.holds.holds.empty());
-    CHECK(b.pos(e).x == 0);
-    std::vector<TypeId> kinds;
-    for (auto& [id, t] : b.sent)
-        if (id == e) kinds.push_back(t);
-    CHECK(kinds.size() == 3);
-    CHECK(kinds[0] == b.w->type<Gesture>());
+    CHECK(b.phases.empty());
+    CHECK(b.pos(theirs).x == 0);
+    CHECK(b.pos(card).x == 200);
+    const std::vector<Stage> whole{Stage::Began, Stage::Changed, Stage::Ended};
+    REQUIRE(stages_of(b.raised<Drag>()) == whole);
+    CHECK(b.raised<Drag>()[2].first == theirs);
+    CHECK(b.raised<Drag>()[2].second.at.x == 50);
+    CHECK(b.raised<Drag>()[2].second.translation.x == 45);
+    REQUIRE(stages_of(b.raised<Resize>()) == whole);
+    CHECK(b.raised<Resize>()[2].first == corner);
+    CHECK(b.raised<Resize>()[2].second.translation.y == 10);
+    REQUIRE(stages_of(b.raised<Rotate>()) == whole);
+    CHECK(b.raised<Rotate>()[2].first == turner);
+    CHECK(b.raised<Rotate>()[2].second.at.y == 55);
+    CHECK(b.raised_count() == 9);
+}
+
+TEST_CASE("held: an entity a finger drags, resizes or turns carries the viewer of its iPad from when that begins until it ends, is cancelled or is refused") {
+    struct Touch {
+        Id target;
+        Vec2d at;
+        Stage last;
+    };
+    Board b;
+    const Id dragged = b.box(0, 0, 100, 100);
+    b.w->set(dragged, Draggable{});
+    const Id resized = b.box(300, 0, 100, 100);
+    const Id corner = b.box(100, 100, 10, 10, resized);
+    b.w->set(corner, Resizable{});
+    const Id turned = b.box(0, 300, 100, 100);
+    b.w->set(b.box(100, 0, 10, 10, turned), Rotatable{});
+    b.settle();
+    PointerId finger = 0;
+    for (const Touch& t : {Touch{dragged, {50, 50}, Stage::Ended}, Touch{resized, {405, 105}, Stage::Cancelled}, Touch{turned, {105, 305}, Stage::Refused}}) {
+        ++finger;
+        CAPTURE(finger);
+        b.feed(pointer(finger, Phase::Down, t.at.x, t.at.y));
+        b.feed(pointer(finger, Phase::Move, t.at.x + 5, t.at.y));
+        CHECK_FALSE(b.w->has<Held>(t.target));
+        b.feed(pointer(finger, Phase::Move, t.at.x + 30, t.at.y));
+        REQUIRE(b.w->has<Held>(t.target));
+        CHECK(b.w->get<Held>(t.target)->viewer == b.viewer);
+        if (t.last == Stage::Refused) b.holds.refuse(finger);
+        const Phase phase = t.last == Stage::Ended ? Phase::Up : t.last == Stage::Cancelled ? Phase::Cancel : Phase::Move;
+        b.feed(pointer(finger, phase, t.at.x + 40, t.at.y));
+        CHECK(b.stages(t.target).back() == t.last);
+        CHECK_FALSE(b.w->has<Held>(t.target));
+    }
+    CHECK_FALSE(b.w->has<Held>(corner));
+}
+
+TEST_CASE("held: the mark syncs, and is neither copied with its entity nor saved") {
+    ScratchDir dir;
+    Board b;
+    CHECK((b.w->store().type(b.w->type<Held>()).flags & kTypeNoSync) == 0);
+    Id e;
+    {
+        save::Saver saver(*b.w, dir.path, 1);
+        e = b.box(0, 0, 10, 10);
+        b.w->set(e, Held{b.viewer});
+        CHECK_FALSE(b.w->has<Held>(b.w->copy(e)));
+        b.settle();
+        saver.flush();
+    }
+    const save::Loaded saved = save::load(dir.path, size_t(1) << 30);
+    REQUIRE(saved.world);
+    CHECK(saved.world->has<Placement>(e));
+    CHECK_FALSE(saved.world->has<Held>(e));
 }
 
 TEST_CASE("erasers: an object eraser deletes the Erasable elements on its path and leaves the rest") {
@@ -397,7 +476,7 @@ TEST_CASE("erasers: ready-made ink is Erasable by default, so an object eraser d
     CHECK_FALSE(b.w->alive(made));
 }
 
-TEST_CASE("erasers: a partial eraser sends a cut to each stroke in another machine's tree, applied here for its own") {
+TEST_CASE("erasers: a partial eraser raises a cut on each Erasable entity it reaches, here also for one in another machine's tree") {
     Board b;
     Id mine = b.box(0, 0, 10, 10);
     b.w->set(mine, Erasable{});
@@ -409,7 +488,7 @@ TEST_CASE("erasers: a partial eraser sends a cut to each stroke in another machi
     CHECK(b.cuts[0].first == mine);
     CHECK(b.cuts[0].second.viewer == b.viewer);
     CHECK(b.w->alive(mine));
-    CHECK(std::any_of(b.sent.begin(), b.sent.end(), [&](auto& s) { return s.first == theirs && s.second == b.w->type<Cut>(); }));
+    CHECK(std::any_of(b.cuts.begin(), b.cuts.end(), [&](auto& c) { return c.first == theirs; }));
 }
 
 TEST_CASE("erasers: a partial eraser drawn across this iPad's own stroke splits it into the pieces outside its path") {
@@ -568,7 +647,82 @@ TEST_CASE("navigation: rotating a screen rebases an active pan without a jump") 
     CHECK(b.w->get<ViewState>(b.viewer)->camera.x == doctest::Approx(-60));
 }
 
-TEST_CASE("gestures: taps, double taps and long presses, as data on the element") {
+TEST_CASE("gestures: each kind an entity asks for raises its own event with its own fields, and no other") {
+    Board b;
+    const Id e = b.box(0, 0, 400, 400);
+    const auto ask = [&](GestureKind kind) {
+        b.w->set(e, Gestures{gesture_bit(kind)});
+        b.settle();
+        b.forget_gestures();
+    };
+    const auto check_alone = [&](const auto& raised) {
+        REQUIRE(!raised.empty());
+        CHECK(raised.size() == b.raised_count());
+        for (const auto& [entity, event] : raised) {
+            CHECK(entity == e);
+            CHECK(event.viewer == b.viewer);
+            CHECK(event.step == b.router->screen_step());
+        }
+    };
+    const auto tap = [&](PointerId id) {
+        b.feed(pointer(id, Phase::Down, 10, 20));
+        b.feed(pointer(id, Phase::Up, 10, 20));
+    };
+    ask(GestureKind::Tap);
+    tap(1);
+    check_alone(b.raised<Tap>());
+    CHECK(b.raised<Tap>().size() == 1);
+    CHECK(b.raised<Tap>()[0].second.at.x == 10);
+    CHECK(b.raised<Tap>()[0].second.at.y == 20);
+
+    ask(GestureKind::DoubleTap);
+    tap(2);
+    tap(3);
+    check_alone(b.raised<DoubleTap>());
+    CHECK(b.raised<DoubleTap>().size() == 1);
+    CHECK(b.raised<DoubleTap>()[0].second.at.x == 10);
+
+    ask(GestureKind::LongPress);
+    b.feed(pointer(4, Phase::Down, 10, 20));
+    b.router->tick(600'000'000);
+    b.w->dispatch();
+    check_alone(b.raised<LongPress>());
+    b.feed(pointer(4, Phase::Up, 10, 20));
+    CHECK(b.raised<LongPress>().size() == 1);
+    CHECK(b.raised<LongPress>()[0].second.at.x == 10);
+
+    ask(GestureKind::Drag);
+    b.drag(5, {10, 20}, {50, 80});
+    check_alone(b.raised<Drag>());
+    CHECK(stages_of(b.raised<Drag>()) == std::vector<Stage>{Stage::Began, Stage::Changed, Stage::Ended});
+    CHECK(b.raised<Drag>().back().second.at.x == 50);
+    CHECK(b.raised<Drag>().back().second.translation.x == 40);
+    CHECK(b.raised<Drag>().back().second.translation.y == 60);
+
+    b.w->set(e, HandlesGestures{gesture_bit(GestureKind::Navigate)});
+    const auto two_fingers = [&](PointerId first, Vec2d to) {
+        b.feed(pointer(first, Phase::Down, 100, 100));
+        b.feed(pointer(first + 1, Phase::Down, 200, 100));
+        b.feed(pointer(first + 1, Phase::Move, to.x, to.y));
+        b.feed(pointer(first + 1, Phase::Up, to.x, to.y));
+        b.feed(pointer(first, Phase::Up, 100, 100));
+    };
+    ask(GestureKind::Pinch);
+    two_fingers(6, {300, 100});
+    check_alone(b.raised<Pinch>());
+    CHECK(b.raised<Pinch>().front().second.stage == Stage::Began);
+    CHECK(b.raised<Pinch>().back().second.stage == Stage::Ended);
+    CHECK(b.raised<Pinch>().back().second.scale == doctest::Approx(2));
+
+    ask(GestureKind::Rotate);
+    two_fingers(8, {100, 200});
+    check_alone(b.raised<Rotate>());
+    CHECK(b.raised<Rotate>().front().second.stage == Stage::Began);
+    CHECK(b.raised<Rotate>().back().second.stage == Stage::Ended);
+    CHECK(b.raised<Rotate>().back().second.rotation == doctest::Approx(M_PI / 2));
+}
+
+TEST_CASE("gestures: taps, double taps and long presses, as events on the entity") {
     Board b;
     Id e = b.box(0, 0, 10, 10);
     Gestures g;
@@ -584,29 +738,29 @@ TEST_CASE("gestures: taps, double taps and long presses, as data on the element"
     b.feed(at(1, Phase::Up, 50));
     b.feed(at(2, Phase::Down, 150));
     b.feed(at(2, Phase::Up, 200));
-    REQUIRE(b.gestures.size() == 1);
-    CHECK(b.gestures[0].second.kind == GestureKind::DoubleTap);
+    CHECK(b.raised<DoubleTap>().size() == 1);
+    CHECK(b.raised_count() == 1);
 
-    b.gestures.clear();
+    b.forget_gestures();
     b.feed(at(3, Phase::Down, 1000));
     b.feed(at(3, Phase::Up, 1050));
-    CHECK(b.gestures.empty());
+    CHECK(b.raised_count() == 0);
     b.router->tick(1500'000'000);
     b.w->dispatch();
-    REQUIRE(b.gestures.size() == 1);
-    CHECK(b.gestures[0].second.kind == GestureKind::Tap);
+    CHECK(b.raised<Tap>().size() == 1);
+    CHECK(b.raised_count() == 1);
 
-    b.gestures.clear();
+    b.forget_gestures();
     g.kinds = gesture_bit(GestureKind::LongPress);
     b.w->set(e, g);
     b.settle();
     b.feed(at(4, Phase::Down, 2000));
     b.router->tick(2300'000'000);
-    CHECK(b.gestures.empty());
+    CHECK(b.raised_count() == 0);
     b.router->tick(2600'000'000);
     b.w->dispatch();
-    REQUIRE(b.gestures.size() == 1);
-    CHECK(b.gestures[0].second.kind == GestureKind::LongPress);
+    CHECK(b.raised<LongPress>().size() == 1);
+    CHECK(b.raised_count() == 1);
 }
 
 TEST_CASE("gestures: with Pencil-only off, one finger's tap on an entity that asks for taps is a tap and leaves no stroke") {
@@ -620,9 +774,9 @@ TEST_CASE("gestures: with Pencil-only off, one finger's tap on an entity that as
     b.feed(pointer(1, Phase::Down, 5, 5));
     CHECK(count_strokes(*b.w) == 1);
     b.feed(pointer(1, Phase::Up, 5, 5));
-    REQUIRE(b.gestures.size() == 1);
-    CHECK(b.gestures[0].first == e);
-    CHECK(b.gestures[0].second.kind == GestureKind::Tap);
+    REQUIRE(b.raised<Tap>().size() == 1);
+    CHECK(b.raised<Tap>()[0].first == e);
+    CHECK(b.raised_count() == 1);
     CHECK(count_strokes(*b.w) == 0);
 }
 
@@ -635,7 +789,7 @@ TEST_CASE("gestures: one tap on an entity that asks only for double taps raises 
     b.settle();
     b.feed(pointer(1, Phase::Down, 5, 5));
     b.feed(pointer(1, Phase::Up, 5, 5));
-    CHECK(b.gestures.empty());
+    CHECK(b.raised_count() == 0);
 }
 
 TEST_CASE("gestures: a pinch on an element that keeps board navigation out reports its scale") {
@@ -649,10 +803,10 @@ TEST_CASE("gestures: a pinch on an element that keeps board navigation out repor
     b.feed(pointer(1, Phase::Down, 100, 100));
     b.feed(pointer(2, Phase::Down, 200, 100));
     b.feed(pointer(2, Phase::Move, 300, 100));
-    REQUIRE(!b.gestures.empty());
-    CHECK(b.gestures.front().second.stage == Stage::Began);
-    CHECK(b.gestures.back().second.kind == GestureKind::Pinch);
-    CHECK(b.gestures.back().second.scale == doctest::Approx(2));
+    REQUIRE(!b.raised<Pinch>().empty());
+    CHECK(b.raised<Pinch>().front().second.stage == Stage::Began);
+    CHECK(b.raised<Pinch>().back().second.scale == doctest::Approx(2));
+    CHECK(b.raised_count() == b.raised<Pinch>().size());
     CHECK(b.w->get<ViewState>(b.viewer)->zoom == 1);
 }
 
@@ -670,10 +824,10 @@ TEST_CASE("gestures: with Pencil-only off, two fingers' pinch on an entity that 
     b.feed(pointer(2, Phase::Move, 300, 100));
     b.feed(pointer(2, Phase::Up, 300, 100));
     b.feed(pointer(1, Phase::Up, 100, 100));
-    REQUIRE(!b.gestures.empty());
-    CHECK(b.gestures.front().second.stage == Stage::Began);
-    CHECK(b.gestures.back().second.stage == Stage::Ended);
-    CHECK(b.gestures.back().second.scale == doctest::Approx(2));
+    REQUIRE(!b.raised<Pinch>().empty());
+    CHECK(b.raised<Pinch>().front().second.stage == Stage::Began);
+    CHECK(b.raised<Pinch>().back().second.stage == Stage::Ended);
+    CHECK(b.raised<Pinch>().back().second.scale == doctest::Approx(2));
     CHECK(b.w->get<ViewState>(b.viewer)->zoom == 1);
     CHECK(count_strokes(*b.w) == 0);
 }
@@ -691,12 +845,12 @@ TEST_CASE("escape: a finger swiped in from the left edge leaves anything, raisin
     b.feed(pointer(3, Phase::Move, 150, 100, Source::Pencil));
     b.feed(pointer(4, Phase::Down, 10, 400));
     b.feed(pointer(4, Phase::Move, 40, 300));
-    CHECK(b.gestures.empty());
+    CHECK(b.raised_count() == 0);
     b.feed(pointer(5, Phase::Down, 10, 200));
     b.feed(pointer(5, Phase::Move, 100, 210));
-    REQUIRE(b.gestures.size() == 1);
-    CHECK(b.gestures[0].first == b.viewer);
-    CHECK(b.gestures[0].second.kind == GestureKind::Escape);
+    REQUIRE(b.raised<Escape>().size() == 1);
+    CHECK(b.raised<Escape>()[0].first == b.viewer);
+    CHECK(b.raised_count() == 1);
     std::vector<Phase> seen = b.raw_phases(game);
     CHECK(std::count(seen.begin(), seen.end(), Phase::Cancel) == 5);
     b.feed(pointer(1, Phase::Move, 310, 300));

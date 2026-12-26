@@ -6,6 +6,7 @@ add_executable(dv_quic_tests
   basic_test.cpp
   board_id_test.cpp
   fit_test.cpp
+  held_test.cpp
   interop_test.cpp
   network_test.cpp
   pause_test.cpp

@@ -62,11 +62,7 @@ void swipe_escape(Rig& r, PointerId id) {
     r.feed(pointer(id, Phase::Move, 120, 50));
 }
 
-bool escaped(Rig& r) {
-    for (auto& [e, g] : r.gestures)
-        if (g.kind == GestureKind::Escape) return true;
-    return false;
-}
+bool escaped(Rig& r) { return !r.raised<Escape>().empty(); }
 
 std::vector<Input> all_out(Rig& r) {
     std::span<const Input> kept = r.router->outgoing().after(0);
@@ -139,7 +135,7 @@ TEST_CASE("review: escape also cancels a held double-tap arena, so taps across i
     r.feed(pointer(2, Phase::Up, 120, 50));
     r.feed(pointer(3, Phase::Down, 120, 120));
     r.feed(pointer(3, Phase::Up, 120, 120));
-    for (auto& [id, gg] : r.gestures) CHECK(gg.kind != GestureKind::DoubleTap);
+    CHECK(r.raised<DoubleTap>().empty());
 }
 
 TEST_CASE("review P11: a touch waiting for content goes to the node by the clock while the board step stalls") {
@@ -251,7 +247,7 @@ TEST_CASE("review P4: once a long press wins, its element's raw stream ends in a
         r.feed(pointer(1, Phase::Up, 51, 50));
         std::vector<Phase> raw = r.raw_phases(e);
         CHECK(raw == std::vector<Phase>{Phase::Down, Phase::Cancel});
-        CHECK(std::any_of(r.gestures.begin(), r.gestures.end(), [](auto& x) { return x.second.kind == GestureKind::LongPress; }));
+        CHECK(r.raised<LongPress>().size() == 1);
     }
 }
 
@@ -698,6 +694,9 @@ TEST_CASE("holds: a second hold on a component another hold of this iPad writes 
     bool refused = false;
     for (auto& [id, e] : r.phases) refused = refused || (id == target && e.kind == GestureKind::Resize && e.stage == Stage::Refused);
     CHECK(refused);
+    // The refused second finger leaves the first one's mark.
+    REQUIRE(r.w->has<Held>(target));
+    CHECK(r.w->get<Held>(target)->viewer == r.viewer);
 }
 
 TEST_CASE("arena: a recognizer that lost hears nothing more of that pointer") {

@@ -47,6 +47,72 @@ struct Gesture {
     float rotation = 0;
 };
 
+// Each gesture is raised on its entity as the event of its name: at is where the finger is on the board, step the one on screen, viewer the iPad's.
+struct Tap {
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+};
+
+struct DoubleTap {
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+};
+
+// Raised while the finger is still down.
+struct LongPress {
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+};
+
+// How far the finger moved since it went down.
+struct Drag {
+    Stage stage = Stage::Began;
+    uint8_t pad[7] = {};
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+    Vec2d translation;
+};
+
+// A drag on a Resizable handle whose response runs on the node.
+struct Resize {
+    Stage stage = Stage::Began;
+    uint8_t pad[7] = {};
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+    Vec2d translation;
+};
+
+// How many times further apart the two fingers are than when they went down.
+struct Pinch {
+    Stage stage = Stage::Began;
+    uint8_t pad[3] = {};
+    float scale = 1;
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+};
+
+// The angle in radians the two fingers turned since they went down; a Rotatable handle whose response runs on the node says only at.
+struct Rotate {
+    Stage stage = Stage::Began;
+    uint8_t pad[3] = {};
+    float rotation = 0;
+    uint64_t step = 0;
+    Id viewer;
+    Vec2d at;
+};
+
+// Raised on the iPad's viewer once the escape gesture has cancelled every pointer.
+struct Escape {
+    uint64_t step = 0;
+    Id viewer;
+};
+
 // The element this iPad's keys and gamepads go to, on the iPad's own viewer element.
 struct Focus {
     Id element;
@@ -363,6 +429,22 @@ DV_FIELDS(dv::input::HandlesGestures, gestures)
 DV_SPARSE(dv::input::HandlesGestures)
 DV_FIELDS(dv::input::Gesture, kind, stage, pointers, pad, pad2, step, viewer, at, translation, scale, rotation)
 DV_LOCAL(dv::input::Gesture)
+DV_FIELDS(dv::input::Tap, step, viewer, at)
+DV_LOCAL(dv::input::Tap)
+DV_FIELDS(dv::input::DoubleTap, step, viewer, at)
+DV_LOCAL(dv::input::DoubleTap)
+DV_FIELDS(dv::input::LongPress, step, viewer, at)
+DV_LOCAL(dv::input::LongPress)
+DV_FIELDS(dv::input::Drag, stage, pad, step, viewer, at, translation)
+DV_LOCAL(dv::input::Drag)
+DV_FIELDS(dv::input::Resize, stage, pad, step, viewer, at, translation)
+DV_LOCAL(dv::input::Resize)
+DV_FIELDS(dv::input::Pinch, stage, pad, scale, step, viewer, at)
+DV_LOCAL(dv::input::Pinch)
+DV_FIELDS(dv::input::Rotate, stage, pad, rotation, step, viewer, at)
+DV_LOCAL(dv::input::Rotate)
+DV_FIELDS(dv::input::Escape, step, viewer)
+DV_LOCAL(dv::input::Escape)
 DV_FIELDS(dv::input::Focus, element)
 DV_SPARSE(dv::input::Focus)
 DV_FIELDS(dv::input::ActionContext, priority, enabled, sink, scope, pad, bindings)

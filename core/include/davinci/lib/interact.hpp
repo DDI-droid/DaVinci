@@ -81,6 +81,11 @@ struct Interaction {
     Id handle;
 };
 
+// On an entity a finger drags, resizes or turns, until it lets go: the viewer of that finger's iPad. Agents' code leaves the entity alone meanwhile.
+struct Held {
+    Id viewer;
+};
+
 enum class HoldState : uint8_t { Pending, Granted, Refused, Ended };
 
 // How a hold is claimed, written and ended. The sync layer provides the networked one (stage 2b).
@@ -200,3 +205,5 @@ DV_FIELDS(dv::input::ActiveTool, tool)
 DV_SPARSE(dv::input::ActiveTool)
 DV_FIELDS(dv::input::Interaction, kind, stage, pad, step, hold, viewer, handle)
 DV_LOCAL(dv::input::Interaction)
+DV_FIELDS(dv::input::Held, viewer)
+DV_SPARSE(dv::input::Held)
