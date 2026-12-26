@@ -462,3 +462,52 @@ jobs:
           path: |
             out/*.txt
             report.md
+
+  # Ways for a tracked write to find its marks, built as the core and as Clang-REPL's code are, on several machines.
+  tracked:
+    if: contains(github.event.head_commit.message, '[tracked]')
+    strategy:
+      fail-fast: false
+      matrix:
+        take: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - run: |
+          mkdir -p asm out
+          lscpu | grep "Model name" | tee asm/report.md
+          for v in split direct direct_always; do cp -r after $v; (cd $v && patch -p1 < ../probe/bench/store_2/$v.patch); done
+          for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -c after/third_party/BLAKE3/c/$f.c -o b-$f.o; done
+          for v in before after split direct direct_always; do
+            I="-std=c++20 -DNDEBUG -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -Iprobe/bench/store_2 -DXXH_INLINE_ALL"
+            for f in arena store world payloads; do g++ $I -O3 -march=native -c $v/core/src/$f.cpp -o $v-$f.o; done
+            clang++-18 $I -O2 -S probe/bench/store_2/asm.cpp -o asm/$v.clang.s
+            clang++-18 $I -O2 probe/bench/store_2/kinds.cpp $v-*.o b-*.o -pthread -o kinds-clang-$v
+            g++ $I -O3 -march=native -S probe/bench/store_2/asm.cpp -o asm/$v.gcc.s
+            g++ $I -O3 -march=native probe/bench/store_2/kinds.cpp $v-*.o b-*.o -pthread -o kinds-gcc-$v
+          done
+          for round in 0 1 2 3 4 5 6; do for n in 10000 100000; do
+            turns="before after split direct direct_always"; [ $((round % 2)) = 0 ] || turns="direct_always direct split after before"
+            for v in $turns; do
+              ./kinds-clang-$v $n plain 40 | sed 's/store /store clang_/' > out/kinds-$n-$v-$round.txt
+              ./kinds-gcc-$v $n plain 40 | sed 's/store /store gcc_/' >> out/kinds-$n-$v-$round.txt
+            done
+          done; done
+          python3 probe/bench/store_2/beside.py out | tee -a asm/report.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tracked-${{ matrix.take }}
+          path: asm

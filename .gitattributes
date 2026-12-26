@@ -1,1 +1,1 @@
-bench/store_2/bits.patch -text
+bench/store_2/*.patch -text
