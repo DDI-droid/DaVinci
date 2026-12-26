@@ -55,6 +55,22 @@ bool read_all(int fd, milliseconds limit, std::vector<std::byte>& bytes) {
     }
 }
 
+// The forked process: it does the work, answers and ends. What it throws ends it too, or it would go on beside its parent.
+[[noreturn]] void run_in_child(pid_t parent, int out, const std::function<void(const Child::Answer&)>& work) noexcept {
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (getppid() != parent) _exit(1);
+    // A dump of all it shares with its parent would hold up the news of a crash by seconds.
+    prctl(PR_SET_DUMPABLE, 0);
+    close_all_but(out);
+    work([&](std::span<const std::byte> answer) {
+        write_all(out, answer);
+        // This process's memory takes a while to go, and the parent need not wait for that.
+        close(out);
+        _exit(0);
+    });
+    _exit(1);
+}
+
 } // namespace
 
 Child::~Child() {
@@ -81,20 +97,7 @@ std::vector<std::byte> Child::run(milliseconds deadline, const std::function<voi
         close(ends[1]);
         return {};
     }
-    if (child == 0) {
-        prctl(PR_SET_PDEATHSIG, SIGKILL);
-        if (getppid() != parent) _exit(1);
-        // A dump of all it shares with its parent would hold up the news of a crash by seconds.
-        prctl(PR_SET_DUMPABLE, 0);
-        close_all_but(ends[1]);
-        work([&](std::span<const std::byte> answer) {
-            write_all(ends[1], answer);
-            // This process's memory takes a while to go, and the parent need not wait for that.
-            close(ends[1]);
-            _exit(0);
-        });
-        _exit(1);
-    }
+    if (child == 0) run_in_child(parent, ends[1], work);
     pid_ = child;
     close(ends[1]);
     std::vector<std::byte> answer;
