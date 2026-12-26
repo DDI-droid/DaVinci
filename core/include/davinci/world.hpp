@@ -393,6 +393,7 @@ private:
         bool agents = false;
         bool enabled = true;
     };
+    using SystemList = std::vector<std::shared_ptr<System>>;
     struct Observer {
         ObserverFn fn;
         Author author;
@@ -430,8 +431,8 @@ private:
     void move_observers(TypeId from, TypeId to);
     bool reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaults);
     void apply_commands();
-    std::vector<std::shared_ptr<System>>::iterator find_system(const std::string& name);
-    void add_system(std::vector<std::shared_ptr<System>>::iterator at, System s);
+    SystemList::const_iterator find_system(const std::string& name) const;
+    void add_system(SystemList::const_iterator at, System s);
     void run_phase(Phase phase);
     void write_as(Author author);
     void dispatch_observers();
@@ -451,7 +452,8 @@ private:
     std::mutex session_m_;
     std::condition_variable session_cv_;
     uint64_t session_step_ = ~uint64_t(0);
-    std::vector<std::shared_ptr<System>> systems_;
+    // Replaced when a system comes or goes, never changed, so a running phase goes on with the list it began with.
+    std::shared_ptr<const SystemList> systems_ = std::make_shared<SystemList>();
     std::unordered_map<TypeId, std::deque<Observer>> on_event_, on_add_, on_remove_, on_set_;
     std::vector<Cmd> cmds_;
     std::vector<std::byte> cmd_data_;
