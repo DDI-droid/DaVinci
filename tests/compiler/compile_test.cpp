@@ -1,0 +1,177 @@
+#include <doctest/doctest.h>
+
+#include <fstream>
+#include <iterator>
+
+#include "davinci/world.hpp"
+#include "scratch_dir.hpp"
+#include "two_processes.hpp"
+
+using namespace test;
+using dv::describe;
+using dv::kTypeTag;
+using dv::layout_hash;
+using dv::TypeDesc;
+
+namespace {
+
+const TypeDesc* record(const Code& c, const std::string& name) {
+    for (const Record& r : c.records)
+        if (r.desc.name == name) return &r.desc;
+    return nullptr;
+}
+
+std::string read_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+} // namespace
+
+// The same definitions compiled by the host compiler, described through DV_FIELDS, and given to Clang-REPL as text.
+#define PROBE_TYPES                                    \
+    enum class ProbeKind : uint16_t { Small, Large };  \
+    struct ProbeInner {                                \
+        int8_t a;                                      \
+        double b;                                      \
+    };                                                 \
+    struct Probe {                                     \
+        float f;                                       \
+        double d3[3];                                  \
+        bool live;                                     \
+        uint16_t tag;                                  \
+        int64_t big;                                   \
+        char name[5];                                  \
+        unsigned char raw;                             \
+        dv::Id who;                                    \
+        dv::Hash128 shape;                             \
+        dv::Vec3 at;                                   \
+        dv::Vec2d uv;                                  \
+        ProbeInner inner;                              \
+        ProbeKind kind;                                \
+        ProbeInner pair[2];                            \
+    };
+#define PROBE_TEXT_(...) #__VA_ARGS__
+#define PROBE_TEXT(x) PROBE_TEXT_(x)
+
+namespace host_probe {
+PROBE_TYPES
+} // namespace host_probe
+DV_FIELDS(host_probe::ProbeInner, a, b)
+DV_FIELDS(host_probe::Probe, f, d3, live, tag, big, name, raw, who, shape, at, uv, inner, kind, pair)
+
+TEST_CASE("compile: a snippet is compiled at -O2 and runs natively in the other process") {
+    TwoProcesses both;
+    REQUIRE(both.add("#ifndef __OPTIMIZE__\n#error not optimized\n#endif\n"
+                     "extern \"C\" long dv_sum() { volatile int n = 100; long s = 0; for (int i = 1; i <= n; ++i) s += i; return s; }\n") == "");
+    CHECK(both.code->call("dv_sum") == 5050);
+}
+
+TEST_CASE("compile: the side that compiles never runs a snippet, and the side that runs it has no LLVM") {
+    TwoProcesses both;
+    const ScratchDir dir;
+    const std::string initializer = dir.path + "/initializer", statement = dir.path + "/statement";
+    const Compiled c = both.compiler->compile("#include <cstdio>\n#include <unistd.h>\n"
+                                              "int leave(const char* path) { return std::fclose(std::fopen(path, \"w\")); }\n"
+                                              "int first = leave(\"" + initializer + "\");\n"
+                                              "leave(\"" + statement + "\");\n"
+                                              "long ran_in = getpid();\nextern \"C\" long dv_ran_in() { return ran_in; }\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    CHECK_FALSE(std::filesystem::exists(initializer));
+    CHECK_FALSE(std::filesystem::exists(statement));
+    REQUIRE(both.code->start(c.code).what == "");
+    CHECK(std::filesystem::exists(initializer));
+    CHECK(std::filesystem::exists(statement));
+    CHECK(both.code->call("dv_ran_in") == both.code->pid());
+
+    const std::vector<std::string> files = both.code->files();
+    REQUIRE(files.size() > 1);
+    for (const std::string& file : files) CHECK_MESSAGE(read_file(file).find("_ZN4llvm") == std::string::npos, file);
+}
+
+TEST_CASE("compile: a snippet's top-level statements run after its initializers, in order") {
+    TwoProcesses both;
+    REQUIRE(both.add("extern \"C\" int dv_seen = 0;\nextern \"C\" long dv_order() { return dv_seen; }\n") == "");
+    REQUIRE(both.add("dv_seen = dv_seen * 10 + 1;\n"
+                     "int mid = (dv_seen = dv_seen * 10 + 2, 0);\n"
+                     "for (int i = 0; i < 3; ++i) { dv_seen += 0; }\n"
+                     "if (dv_seen > 0) dv_seen = dv_seen * 10 + 3;\n") == "");
+    CHECK(both.code->call("dv_order") == 213);
+    // A statement's error keeps its own line.
+    CHECK(both.add("int fine = 1;\n\nno_such_function();\n").find(":3:") != std::string::npos);
+}
+
+TEST_CASE("compile: #include lines are compiled at global scope") {
+    TwoProcesses both;
+    REQUIRE(both.add("#include <vector>\nextern \"C\" long dv_vector_size() { std::vector<int> v{1, 2, 3}; return long(v.size()); }\n") == "");
+    CHECK(both.code->call("dv_vector_size") == 3);
+}
+
+TEST_CASE("compile: a later definition hides the earlier one; code compiled before keeps its own") {
+    TwoProcesses both;
+    REQUIRE(both.add("struct Velocity { float x, y; };\nint twice(int x) { return 2 * x; }\n"
+                     "extern \"C\" long dv_before() { return long(sizeof(Velocity)) * 100 + twice(1); }\n") == "");
+    REQUIRE(both.add("struct Velocity { float x, y, z; int hits; };\nint twice(int x) { return 20 * x; }\n") == "");
+    REQUIRE(both.add("extern \"C\" long dv_after() { Velocity v{}; return long(sizeof(v)) * 100 + twice(1); }\n") == "");
+    CHECK(both.code->call("dv_before") == 802);
+    CHECK(both.code->call("dv_after") == 1620);
+
+    const TypeDesc* v1 = record(both.kept[0], "Velocity");
+    const TypeDesc* v2 = record(both.kept[1], "Velocity");
+    REQUIRE(v1);
+    REQUIRE(v2);
+    CHECK(v1->fields.size() == 2);
+    CHECK(v2->fields.size() == 4);
+    CHECK(layout_hash(*v1) != layout_hash(*v2));
+}
+
+TEST_CASE("compile: a component's layout is read from the compiler and matches the host's reflection exactly") {
+    const Compiled c = open_compiler()->compile("#include \"davinci/base.hpp\"\n" PROBE_TEXT(PROBE_TYPES) "\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    const TypeDesc* got = record(c.code, "Probe");
+    REQUIRE(got);
+    TypeDesc want = describe<host_probe::Probe>();
+    CHECK(got->size == want.size);
+    CHECK(got->align == want.align);
+    REQUIRE(got->fields.size() == want.fields.size());
+    for (size_t i = 0; i < want.fields.size(); ++i) {
+        CAPTURE(want.fields[i].name);
+        CHECK(got->fields[i].name == want.fields[i].name);
+        CHECK(got->fields[i].offset == want.fields[i].offset);
+        CHECK(got->fields[i].size == want.fields[i].size);
+        CHECK(got->fields[i].count == want.fields[i].count);
+        CHECK(got->fields[i].kind == want.fields[i].kind);
+    }
+    want.name = got->name;
+    CHECK(layout_hash(*got) == layout_hash(want));
+    CHECK(record(c.code, "ProbeInner"));
+}
+
+TEST_CASE("compile: only plain data can be a component; an empty struct is a tag; names keep their own namespaces") {
+    const Compiled c = open_compiler()->compile(
+        "#include <string>\nstruct Named { std::string s; };\nstruct Selected {};\nnamespace phys { struct Spin { float rate; }; }\n"
+        "struct Base { virtual ~Base() = default; };\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    CHECK_FALSE(record(c.code, "Named"));
+    CHECK_FALSE(record(c.code, "Base"));
+    const TypeDesc* tag = record(c.code, "Selected");
+    REQUIRE(tag);
+    CHECK(tag->size == 0);
+    CHECK((tag->flags & kTypeTag));
+    const TypeDesc* spin = record(c.code, "phys::Spin");
+    REQUIRE(spin);
+    CHECK(spin->source == "struct Spin { float rate; }");
+    // The C++ name keeps the session's namespaces, as the compiler spells the type in a template's signature.
+    for (const Record& r : c.code.records) {
+        CHECK(r.cxx_name.starts_with("__dv::s"));
+        CHECK(r.cxx_name.ends_with("::" + r.desc.name));
+    }
+}
+
+TEST_CASE("compile: #include lines go at the top of a snippet, never moved out of code or an #if around them") {
+    TwoProcesses both;
+    CHECK(both.add("int before_include = 1;\n#include <cmath>\n").find(":2: #include lines go at the top") != std::string::npos);
+    CHECK(both.add("#if 1\n#include <cmath>\n#endif\n").find(":2: #include lines go at the top") != std::string::npos);
+    REQUIRE(both.add("// a comment first\n\n#include <cmath>\nextern \"C\" long dv_leading() { return long(std::sqrt(16.0)); }\n") == "");
+    CHECK(both.code->call("dv_leading") == 4);
+}

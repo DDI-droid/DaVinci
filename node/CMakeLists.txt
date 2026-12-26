@@ -83,6 +83,7 @@ if(DV_BUILD_BOARD_PROCESS)
     add_dependencies(davinci-node davinci-board-process davinci-clang)
   endif()
 endif()
+add_subdirectory(compiler)
 
 # The shader compiler: Slang, then SPIRV-Cross for Metal source. Both versions are pinned; every shader record names them.
 set(DV_SLANG_DIR "" CACHE PATH "A Slang release unpacked here (it holds lib64/cmake/slang)")
