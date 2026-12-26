@@ -410,6 +410,8 @@ uint64_t TreeSync::any_step(Id id) const {
 
 // What arrived is applied before this step's systems run, as the other side's author.
 void TreeSync::step() {
+    // The world's lists begin again each step, also after one whose publish() was switched off.
+    stamped_changes_ = stamped_ops_ = 0;
     own_author_ = w_.author();
     w_.collect(own_author_);
     // Changes made since the last step were made with what the tree held then, before a delete among them ends a wait.
