@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 env:
-  BEFORE: 48802e16cf07f5997e63fe439712d812cd8b7c5a
-  AFTER: 6516558fc1c880cdd36e86f422833158a62ce4a0
+  BEFORE: 4e910daf4226e7f3c6da6d4382d4909611b6dc62
+  AFTER: 66ba26a3863e3ba0e8ce0edc3452624c3bac5e3f
 
 jobs:
   time:
@@ -255,7 +255,7 @@ jobs:
           name: code
           path: code
 
-  # Creating, deleting, adding and removing, on several machines: main, the version before the last, this one, and one that marks through the column.
+  # Creating, deleting, adding and removing, on several machines: main and this one.
   rows:
     if: contains(github.event.head_commit.message, '[rows]')
     strategy:
@@ -283,24 +283,17 @@ jobs:
           submodules: recursive
       - uses: actions/checkout@v4
         with:
-          ref: 6a71005463512299ee2073141ec3bd274ab0c576
-          path: last
-          submodules: recursive
-      - uses: actions/checkout@v4
-        with:
           ref: ${{ env.AFTER }}
           path: after
           submodules: recursive
       - run: |
-          cp -r after direct
-          python3 probe/bench/store_2/direct.py direct
           if command -v lscpu >/dev/null; then lscpu | grep "Model name"; else sysctl -n machdep.cpu.brand_string; fi | tee report.md
           mkdir -p out
           case $(uname -m) in
             arm64) CXX=clang++ FLAGS="-O3 -mcpu=native" ;;
             *) CXX=g++ FLAGS="-O3 -march=native" ;;
           esac
-          for v in before last after direct; do
+          for v in before after; do
             objects=()
             for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -DBLAKE3_USE_NEON=0 -c $v/third_party/BLAKE3/c/$f.c -o out/$v-$f.o; objects+=("out/$v-$f.o"); done
             I="-std=c++20 $FLAGS -DNDEBUG -pthread -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -DXXH_INLINE_ALL"
@@ -309,8 +302,8 @@ jobs:
             $CXX $I probe/bench/store_2/kinds.cpp "${objects[@]}" -o kinds-$v
             $CXX $I $v/bench/ids/store_ids.cpp "${objects[@]}" -o ids-$v
           done
-          for round in 0 1 2 3 4 5 6 7 8 9 10; do for n in 10000 100000; do
-            turns="before last after direct"; [ $((round % 2)) = 0 ] || turns="direct after last before"
+          for round in $(seq 0 20); do for n in 10000 100000; do
+            turns="before after"; [ $((round % 2)) = 0 ] || turns="after before"
             for v in $turns; do
               ./store-$v --mode main --n $n --frames 60 | grep "RESULT.*\(attach\|create\|reparent\|events\|delta\)" > out/r-$n-$v-$round.txt
               ./kinds-$v $n plain 30 | grep "collect\|idle\|add_and\|_by_id" >> out/r-$n-$v-$round.txt
