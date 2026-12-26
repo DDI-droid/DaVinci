@@ -36,7 +36,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
       - name: Build
-        run: cmake --build build --target board
+        run: cmake --build build --target board -- -k 0
       - name: Sizes
         run: ls -l build/compiled_code/ build/node/agent/libdv_clang.so
       - name: Prove

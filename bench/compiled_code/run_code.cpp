@@ -55,7 +55,7 @@ std::string load(Loader& loader, CompiledCode& code, uint64_t* linked, std::vect
 }
 
 void send(uint32_t kind, const Writer& w) {
-    if (!send_frame(kControlFd, kind, w.buf())) std::_Exit(0);
+    if (!send_frame(kSocketFd, kind, w.buf())) std::_Exit(0);
 }
 
 void send_memory(uint32_t kind) {
@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
     Way way = Way(std::atoi(argv[1]));
     std::string error;
     WorldPlace place{uintptr_t(std::strtoull(argv[3], nullptr, 16)), kReserve};
-    std::unique_ptr<SharedWorld> shared = SharedWorld::map(kWorldFd, place, &error);
+    std::unique_ptr<SharedWorld> shared = SharedWorld::map(kSharedFd, place, &error);
     if (!shared) fail(error);
     std::unique_ptr<dv::World> world = shared->make_world();
     TurnCommands commands(*world);
@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
     send_memory(kReady);
 
     Frame f;
-    while (recv_frame(kControlFd, f)) {
+    while (recv_frame(kSocketFd, f)) {
         uint64_t received = now_ns();
         Reader r(f.body);
         Writer out;

@@ -26,7 +26,7 @@ enum class Way : uint8_t { Object, Library, Today };
 inline const char* name_of(Way w) { return w == Way::Object ? "object" : w == Way::Library ? "library" : "today"; }
 
 // The descriptors both kinds of process start with.
-constexpr int kControlFd = 3, kWorldFd = 4;
+constexpr int kSocketFd = 3, kSharedFd = 4;
 constexpr size_t kReserve = size_t(64) << 30;
 
 enum : uint32_t { kReady = 1, kCompile, kRenew, kCombine, kLoad, kRun, kCall, kTime, kMemory };

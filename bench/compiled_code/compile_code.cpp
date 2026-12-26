@@ -337,10 +337,10 @@ int main(int argc, char** argv) {
     Writer ready;
     ready.put(memory_now());
     ready.u64(now_ns());
-    send_frame(kControlFd, kReady, ready.buf());
+    send_frame(kSocketFd, kReady, ready.buf());
 
     Frame f;
-    while (recv_frame(kControlFd, f)) {
+    while (recv_frame(kSocketFd, f)) {
         uint64_t received = now_ns();
         Reader r(f.body);
         Writer out;
@@ -367,7 +367,7 @@ int main(int argc, char** argv) {
         } else if (f.kind == kMemory) {
             out.put(memory_now());
         }
-        send_frame(kControlFd, f.kind, out.buf());
+        send_frame(kSocketFd, f.kind, out.buf());
     }
     rmdir(options.scratch.c_str());
     std::_Exit(0);
