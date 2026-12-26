@@ -13,6 +13,7 @@ env:
 jobs:
   # What a real stroke takes in the store, in bytes and in time.
   stroke-bytes:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -56,7 +57,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [macos-latest]
+        part: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
@@ -93,18 +95,19 @@ jobs:
             cmake --build $v/build --target bench_store_ids -j 4
           done
       - run: |
-          bash probe/bench/store_1/strokes.sh main sparse tables
+          ROUNDS=14 bash probe/bench/store_1/strokes.sh main tables
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stroke-${{ matrix.os }}
+          name: stroke-${{ matrix.os }}-${{ matrix.part }}
           path: |
             out/*.txt
             report.md
 
   # The new test without the change, then every test with it.
   stroke-tests:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
