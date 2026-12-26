@@ -22,6 +22,7 @@ add_executable(dv_compiler_tests
   speed_test.cpp
   start_test.cpp
   two_processes.cpp
+  variables_test.cpp
 )
 target_include_directories(dv_compiler_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_link_libraries(dv_compiler_tests PRIVATE dv_compiler dv_doctest dv_warnings)
