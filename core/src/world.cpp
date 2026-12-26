@@ -254,12 +254,12 @@ void World::create_later(Id id, Id parent) {
 void World::set_deferred(bool on) {
     DV_CHECK(!iterating_, "set_deferred: not while a query iterates");
     flush();
-    kept_.settle_all();
+    settle();
     deferred_ = on;
 }
 
 std::vector<StructChange> World::take_structure() {
-    kept_.settle_all();
+    settle();
     queued_types_.clear();
     return std::exchange(structure_, {});
 }

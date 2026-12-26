@@ -286,7 +286,9 @@ public:
     bool deferred() const { return deferred_; }
     // Agents' code's copies of what it was handed to write; none in the process that owns the store.
     Kept* kept() { return deferred_ ? &kept_ : nullptr; }
-    // The queued changes, leaving none; the values agents' code left different are marked.
+    // At a turn's end: marks the values agents' code left different.
+    void settle() { kept_.settle_all(); }
+    // The queued changes, leaving none, at a turn's end.
     std::vector<StructChange> take_structure();
     bool destroy(Handle h);
     bool alive(Handle h) const { return s_->alive(h); }

@@ -74,6 +74,17 @@ if(TARGET dv_board_process)
   add_dependencies(bench_board_process_handoff dv_clang)
 endif()
 
+# Counting only what agents' code really changed: a node with sync and saving on, an iPad over QUIC and its own code process.
+if(TARGET dv_board_process AND TARGET dv_quic)
+  add_executable(bench_changes changes/changes.cpp ${PROJECT_SOURCE_DIR}/tests/quic/support.cpp)
+  target_link_libraries(bench_changes PRIVATE dv_board_process dv_quic dv_doctest)
+  target_link_options(bench_changes PRIVATE "LINKER:--whole-archive" "$<TARGET_FILE:dv_core>" "LINKER:--no-whole-archive")
+  set_target_properties(bench_changes PROPERTIES ENABLE_EXPORTS ON)
+  target_include_directories(bench_changes PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+  target_compile_definitions(bench_changes PRIVATE DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>" DV_BENCH_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/changes/jobs.hpp")
+  add_dependencies(bench_changes dv_clang)
+endif()
+
 # The QUIC benchmark between two network namespaces on CI, built when the transport is.
 if(TARGET dv_quic)
   add_executable(quic_bench quic/quic_bench.cpp)
