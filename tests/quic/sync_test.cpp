@@ -1093,6 +1093,12 @@ TEST_CASE("sync: what a machine changes in the step it joins again in stays, ove
     REQUIRE(forest.until([&] { return x.sync->joined(); }));
     REQUIRE(deleted < made.size());
     REQUIRE(forest.until([&] { return w.alive(made.back()); }));
+    CHECK(forest.until([&] {
+        for (size_t i = 0; i < made.size(); ++i)
+            if (xw.alive(made[i]) != (i >= deleted) || w.alive(made[i]) != (i >= deleted)) return false;
+        return note_of(xw, kept) == last && note_of(w, kept) == last;
+    }));
+    // What comes back late still fails.
     forest.run(50);
     xw.remove_system("n4.edit");
     CHECK(note_of(xw, kept) == last);
