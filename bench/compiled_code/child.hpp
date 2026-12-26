@@ -86,12 +86,16 @@ private:
     Memory at_start_;
 };
 
+// Loaded for itself only, so its symbols are nobody else's: a loader, today's engine, or a snippet's own library.
+inline bool loaded_apart(std::string_view path) { return path.starts_with("/proc/") || path.find("/libdv_") != std::string_view::npos; }
+
 // The files whose symbols agents' code may use: the program that runs it, and the system libraries, which this process uses too.
 inline std::vector<std::string> exporting_files(const std::string& program) {
     std::vector<std::string> files = {program};
     dl_iterate_phdr(
         [](dl_phdr_info* info, size_t, void* out) {
-            if (info->dlpi_name && info->dlpi_name[0] == '/') static_cast<std::vector<std::string>*>(out)->push_back(info->dlpi_name);
+            std::string_view path = info->dlpi_name ? info->dlpi_name : "";
+            if (path.starts_with("/") && !loaded_apart(path)) static_cast<std::vector<std::string>*>(out)->emplace_back(path);
             return 0;
         },
         &files);

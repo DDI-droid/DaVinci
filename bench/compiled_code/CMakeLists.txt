@@ -72,7 +72,7 @@ target_compile_definitions(dv_split_object PRIVATE DV_SPLIT_OBJECT=1)
 add_custom_target(split_engines DEPENDS dv_split_object dv_split_library)
 
 if(DV_CARRY_LIBRARIES)
-  foreach(program compile_code run_code board)
+  foreach(program compile_code run_code board dv_load_object)
     target_link_libraries(${program} PRIVATE pthread dl rt util m)
     target_link_options(${program} PRIVATE LINKER:--disable-new-dtags)
     set_target_properties(${program} PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN/lib")

@@ -112,6 +112,8 @@ public:
             std::string name = name_of(s);
             if (flags & Ref::SF_Undefined) {
                 if (!(flags & Ref::SF_Weak) && !known_.contains(name) && !kLinkers.contains(name)) wrong += "not defined anywhere: " + name + "\n";
+            } else if (flags & Ref::SF_Hidden) {
+                // Each piece of code keeps its own.
             } else if (flags & Ref::SF_Weak) {
                 weak.push_back(name);
             } else {
@@ -284,7 +286,8 @@ private:
         for (llvm::GlobalObject& g : m.global_objects()) {
             // Each object is linked as a whole, so nothing needs a group.
             g.setComdat(nullptr);
-            if (g.isDeclaration() || !g.isWeakForLinker() || g.isThreadLocal() || aliased.contains(&g) || !names.known(g.getName().str())) continue;
+            if (g.isDeclaration() || !g.isWeakForLinker() || !g.hasDefaultVisibility() || g.isThreadLocal() || aliased.contains(&g)) continue;
+            if (!names.known(g.getName().str())) continue;
             g.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
         }
     }
