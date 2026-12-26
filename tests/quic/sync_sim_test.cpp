@@ -520,7 +520,7 @@ std::string Sim::run() {
     return {};
 }
 
-// A machine names bytes it puts only at the end: while the main node holds that element, changes go on without faults and everything else still settles.
+// A machine names bytes it puts only at the end: while the main node holds that entity, changes go on without faults and everything else still settles.
 std::string Sim::uploading() {
     Member& x = *members_[0];
     World& xw = *x.m.world;
@@ -547,7 +547,7 @@ std::string Sim::uploading() {
                 first = d.first.empty() ? slow.v : d.first.front();
                 return false;
             }
-            left = "the main node holds changes to " + std::to_string(main_.sync->held()) + " elements, not one";
+            left = "the main node holds changes to " + std::to_string(main_.sync->held()) + " entities, not one";
             first = slow.v;
             return main_.sync->held() == 1;
         },
