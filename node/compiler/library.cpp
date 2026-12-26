@@ -1,0 +1,110 @@
+#include "compiler/library.hpp"
+
+#include <clang/CodeGen/BackendUtil.h>
+#include <lld/Common/Driver.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/Linker/Linker.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/raw_ostream.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <set>
+
+LLD_HAS_DRIVER(elf)
+
+namespace dv::compiler {
+
+namespace {
+
+// The session's namespace as it stands in a mangled name.
+constexpr llvm::StringLiteral kMangledSession = "4__dv";
+
+// A static variable is one variable for later snippets too, so its name leaves the library; the session's namespaces keep it unique.
+void share_statics(llvm::Module& m) {
+    for (llvm::GlobalVariable& g : m.globals()) {
+        if (!g.hasInternalLinkage() || g.isDeclaration() || !g.getName().contains(kMangledSession)) continue;
+        g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
+        g.setDSOLocal(false);
+    }
+}
+
+// Inline code that exists already is used from there; the optimizer still sees its body.
+void leave_out_known(llvm::Module& m, const Names& names) {
+    std::set<const llvm::GlobalObject*> aliased;
+    for (const llvm::GlobalAlias& a : m.aliases()) aliased.insert(a.getAliaseeObject());
+    for (llvm::GlobalObject& g : m.global_objects()) {
+        // The library is one object, so nothing needs a group.
+        g.setComdat(nullptr);
+        if (g.isDeclaration() || !g.isWeakForLinker() || !g.hasDefaultVisibility() || g.isThreadLocal() || aliased.contains(&g)) continue;
+        if (names.has(g.getName())) g.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+    }
+}
+
+// One function that runs the snippet's initializers in order, in place of the list a loader runs by itself.
+void add_start(llvm::Module& m, const std::string& name) {
+    auto* type = llvm::FunctionType::get(llvm::Type::getVoidTy(m.getContext()), false);
+    auto* start = llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage, name, m);
+    llvm::IRBuilder<> code(llvm::BasicBlock::Create(m.getContext(), "", start));
+    if (llvm::GlobalVariable* list = m.getGlobalVariable("llvm.global_ctors")) {
+        for (llvm::Value* entry : llvm::cast<llvm::ConstantArray>(list->getInitializer())->operands())
+            code.CreateCall(type, llvm::cast<llvm::ConstantStruct>(entry)->getOperand(1));
+        list->eraseFromParent();
+    }
+    code.CreateRetVoid();
+}
+
+// Clang's own optimizer and code generator, for its own target.
+void write_object(clang::CompilerInstance& ci, llvm::Module& m, int file) {
+    clang::CodeGenOptions options = ci.getCodeGenOpts();
+    options.DisableLLVMPasses = false;
+    clang::EmitBackendOutput(ci.getDiagnostics(), ci.getHeaderSearchOpts(), options, ci.getTargetOpts(), ci.getLangOpts(),
+                             ci.getTarget().getDataLayoutString(), &m, clang::Backend_EmitObj, &ci.getVirtualFileSystem(),
+                             std::make_unique<llvm::raw_fd_ostream>(file, /*shouldClose=*/false));
+}
+
+std::string path_of(int file) { return "/proc/self/fd/" + std::to_string(file); }
+
+// lld, inside this process, from one file in memory to another. The problem, or empty.
+std::string link(int object, int library) {
+    // To its standard output lld writes without a temporary file, and the child that compiles uses that for nothing else.
+    dup2(library, STDOUT_FILENO);
+    const std::string from = path_of(object);
+    const char* args[] = {"ld.lld", "-shared", "--threads=1", "--hash-style=gnu", "--eh-frame-hdr", "--build-id=none", "--strip-all",
+                          "-Bsymbolic-non-weak-functions", "-z", "norelro", "-o", "-", from.c_str()};
+    std::string said;
+    llvm::raw_string_ostream out(said);
+    const lld::DriverDef drivers[] = {{lld::Gnu, &lld::elf::link}};
+    return lld::lldMain(args, out, out, drivers).retCode == 0 ? std::string() : out.str();
+}
+
+} // namespace
+
+std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code) {
+    llvm::Module& m = *parts.front();
+    for (size_t i = 1; i < parts.size(); ++i)
+        if (llvm::Linker::linkModules(m, std::move(parts[i]))) return "error: the snippet's parts don't fit together\n";
+    code.start = "dv_start_" + std::to_string(code.number);
+    share_statics(m);
+    leave_out_known(m, names);
+    add_start(m, code.start);
+
+    const int object = memfd_create("object", MFD_CLOEXEC), library = memfd_create("library", MFD_CLOEXEC);
+    write_object(ci, m, object);
+    // Clang has said what is wrong.
+    if (ci.getDiagnostics().hasErrorOccurred()) return "";
+    if (std::string problem = link(object, library); !problem.empty()) return problem;
+    const auto bytes = llvm::cantFail(llvm::errorOrToExpected(llvm::MemoryBuffer::getFile(path_of(library))));
+    const auto* data = reinterpret_cast<const std::byte*>(bytes->getBufferStart());
+    code.library.assign(data, data + bytes->getBufferSize());
+
+    Symbols symbols = llvm::cantFail(symbols_of(bytes->getMemBufferRef()));
+    std::string problem;
+    for (const std::string& name : symbols.needed)
+        if (!names.has(name)) problem += "error: " + name + " is not defined anywhere\n";
+    code.names = std::move(symbols.defined);
+    return problem;
+}
+
+} // namespace dv::compiler
