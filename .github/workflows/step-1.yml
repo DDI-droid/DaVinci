@@ -8,7 +8,7 @@ on:
 
 env:
   BEFORE: 3575a7c152b1ce43813884b3a18c5dd893f9898e
-  AFTER: b02d4971ffb1ee6f4f60f918be8ebe4270be8ff2
+  AFTER: df9d72de54b7b10d39115283649a4fec3480c29c
 
 jobs:
   time:
@@ -391,3 +391,29 @@ jobs:
               ./build-$v/bench/bench_packs --strokes 1000000 | tee -a packs.txt
             done
           done
+
+  # The new agent tests against code changed back in this checkout: each must fail.
+  mutants:
+    if: contains(github.event.head_commit.message, '[mutants]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - run: |
+          sed -i 's/w_.agent_system(s.name, /w_.system(s.name, /' after/node/agent/system_turns.cpp
+          sed -i 's/library_system(w, "dv.payloads", /w.system(World::Phase::Publish, "dv.payloads", /' after/core/src/payloads.cpp
+          git -C after diff
+          test "$(git -C after diff --name-only | wc -l)" = 2
+          cmake -S after -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON > /dev/null
+          cmake --build build --target dv_board_process_tests
+          ! ./build/tests/agent/dv_board_process_tests -tc="agent system: runs every board step*"
+          ! ./build/tests/agent/dv_board_process_tests -tc="phases: a saver opened before payloads*"
