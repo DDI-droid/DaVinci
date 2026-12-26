@@ -67,12 +67,14 @@ void write_object(clang::CompilerInstance& ci, llvm::Module& m, int file) {
 std::string path_of(int file) { return "/proc/self/fd/" + std::to_string(file); }
 
 // lld, inside this process, from one file in memory to another. The problem, or empty.
-std::string link(int object, int library) {
+std::string link(int object, int library, const std::vector<std::string>& against) {
     // To its standard output lld writes without a temporary file, and the child that compiles uses that for nothing else.
     dup2(library, STDOUT_FILENO);
     const std::string from = path_of(object);
-    const char* args[] = {"ld.lld", "-shared", "--threads=1", "--hash-style=gnu", "--eh-frame-hdr", "--build-id=none", "--strip-all",
-                          "-Bsymbolic-non-weak-functions", "-z", "norelro", "-o", "-", from.c_str()};
+    std::vector<const char*> args = {"ld.lld", "-shared", "--threads=1", "--hash-style=gnu", "--eh-frame-hdr", "--build-id=none", "--strip-all",
+                                     "-Bsymbolic-non-weak-functions", "-z", "norelro", "-o", "-", from.c_str(), "--as-needed"};
+    // They give each name its version, as in any program; without one the system's loader takes the oldest.
+    for (const std::string& file : against) args.push_back(file.c_str());
     std::string said;
     llvm::raw_string_ostream out(said);
     const lld::DriverDef drivers[] = {{lld::Gnu, &lld::elf::link}};
@@ -94,7 +96,7 @@ std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_pt
     write_object(ci, m, object);
     // Clang has said what is wrong.
     if (ci.getDiagnostics().hasErrorOccurred()) return "";
-    if (std::string problem = link(object, library); !problem.empty()) return problem;
+    if (std::string problem = link(object, library, names.libraries()); !problem.empty()) return problem;
     const auto bytes = llvm::cantFail(llvm::errorOrToExpected(llvm::MemoryBuffer::getFile(path_of(library))));
     const auto* data = reinterpret_cast<const std::byte*>(bytes->getBufferStart());
     code.library.assign(data, data + bytes->getBufferSize());

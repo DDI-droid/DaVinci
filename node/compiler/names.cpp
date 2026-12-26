@@ -9,8 +9,12 @@ llvm::Expected<Symbols> symbols_of(llvm::MemoryBufferRef file) {
     using llvm::object::SymbolRef;
     auto object = llvm::object::ObjectFile::createObjectFile(file);
     if (!object) return object.takeError();
+    const auto& elf = llvm::cast<llvm::object::ELF64LEObjectFile>(**object);
+    auto entries = elf.getELFFile().dynamicEntries();
+    if (!entries) return entries.takeError();
     Symbols all;
-    for (const SymbolRef& s : llvm::cast<llvm::object::ELFObjectFileBase>(**object).getDynamicSymbolIterators()) {
+    for (const auto& entry : *entries) all.library |= entry.getTag() == llvm::ELF::DT_SONAME;
+    for (const SymbolRef& s : elf.getDynamicSymbolIterators()) {
         const uint32_t flags = llvm::cantFail(s.getFlags());
         const bool elsewhere = flags & SymbolRef::SF_Undefined;
         if (elsewhere && (flags & SymbolRef::SF_Weak)) continue;
@@ -25,6 +29,7 @@ std::string Names::add_exports(const std::string& file) {
     llvm::Expected<Symbols> symbols = symbols_of((*bytes)->getMemBufferRef());
     if (!symbols) return file + ": " + llvm::toString(symbols.takeError());
     add(symbols->defined);
+    if (symbols->library) libraries_.push_back(file);
     return {};
 }
 

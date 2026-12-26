@@ -11,6 +11,8 @@ namespace dv::compiler {
 // What a program or library defines for others, and what it can't do without from them.
 struct Symbols {
     std::vector<std::string> defined, needed;
+    // Whether other code can be linked against it; a program can't be.
+    bool library = false;
 };
 llvm::Expected<Symbols> symbols_of(llvm::MemoryBufferRef file);
 
@@ -21,9 +23,12 @@ public:
     std::string add_exports(const std::string& file);
     void add(const std::vector<std::string>& names);
     bool has(llvm::StringRef name) const { return names_.contains(name); }
+    // The files of the libraries that export some of them.
+    const std::vector<std::string>& libraries() const { return libraries_; }
 
 private:
     llvm::StringSet<> names_;
+    std::vector<std::string> libraries_;
 };
 
 } // namespace dv::compiler
