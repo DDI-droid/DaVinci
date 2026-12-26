@@ -312,7 +312,7 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     auto w = World::create(0, size_t(1) << 30);
     Store& s = w->store();
     TypeId pos = w->type<t::Pos>(), sel = w->type<t::Selected>();
-    size_t before = s.arena->used();
+    size_t before = held_bytes(s);
     std::vector<Id> ids;
     for (uint16_t d = 1; d <= 40; ++d)
         for (uint64_t k = 1; k <= 50; ++k) ids.push_back(Id(d, k * 1000003ull * d));
@@ -325,7 +325,7 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     }
     s.drain_log([](const StructOp&) {});
     s.drain_changes([](Id, TypeId, const void*) {});
-    CHECK(s.arena->used() - before < (size_t(1) << 20));
+    CHECK(held_bytes(s) - before < (size_t(1) << 20));
     for (Id id : ids) {
         REQUIRE(w->alive(id));
         CHECK(w->get<t::Pos>(id)->x == float(id.counter() % 97));
