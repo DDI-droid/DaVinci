@@ -30,6 +30,7 @@ public:
 
 private:
     class Messages;
+    class Statics;
     using Modules = std::vector<std::unique_ptr<llvm::Module>>;
 
     bool parse(uint32_t number, std::string_view source, Modules* parts, std::vector<Record>* records);
@@ -38,8 +39,9 @@ private:
 
     std::string said_;
     llvm::raw_string_ostream said_stream_{said_};
-    // Clang owns it.
+    // Clang owns these two.
     Messages* messages_ = nullptr;
+    Statics* statics_ = nullptr;
     std::unique_ptr<clang::Interpreter> clang_;
     // The namespace the next snippet nests in.
     std::string path_{kSessionNs};

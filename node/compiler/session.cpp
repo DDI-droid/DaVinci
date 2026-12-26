@@ -1,10 +1,13 @@
 #include "compiler/session.hpp"
 
+#include <clang/AST/ExternalASTSource.h>
+#include <clang/AST/Mangle.h>
 #include <clang/Basic/DiagnosticIDs.h>
 #include <clang/Basic/SourceManager.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/Lexer.h>
+#include <llvm/ADT/StringSet.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 
@@ -94,6 +97,24 @@ public:
     }
 };
 
+// The static variables made so far. Clang would make one again, constructor and all, in every later part that uses it.
+class Session::Statics final : public clang::ExternalASTSource {
+public:
+    void add(const llvm::Module& part) {
+        for (const llvm::GlobalVariable& g : part.globals())
+            if (is_static(g) && !g.isThreadLocal()) made_.insert(g.getName());
+    }
+
+    ExtKind hasExternalDefinitions(const clang::Decl* d) override {
+        const auto* variable = llvm::dyn_cast<clang::VarDecl>(d);
+        if (!variable || !variable->isFileVarDecl() || variable->isExternallyVisible()) return EK_ReplyHazy;
+        return made_.contains(clang::ASTNameGenerator(variable->getASTContext()).getName(variable)) ? EK_Always : EK_ReplyHazy;
+    }
+
+private:
+    llvm::StringSet<> made_;
+};
+
 std::unique_ptr<Session> Session::open(const Settings& settings, std::string* error) {
     init_llvm();
     std::vector<std::string> args = {"-std=c++20", "-O2", "-fPIC", "-resource-dir", settings.resource_dir};
@@ -119,6 +140,8 @@ std::unique_ptr<Session> Session::open(const Settings& settings, std::string* er
     auto interpreter = clang::Interpreter::create(std::move(*ci));
     if (!interpreter) return failed(interpreter.takeError());
     session->clang_ = std::move(*interpreter);
+    session->statics_ = new Statics;
+    session->clang_->getCompilerInstance()->getASTContext().setExternalSource(session->statics_);
     return session;
 }
 
@@ -174,6 +197,7 @@ const clang::TranslationUnitDecl* Session::input(const std::string& code, Module
         if (said_.empty()) said_ = why + "\n";
         return nullptr;
     }
+    statics_->add(*part->TheModule);
     if (parts) parts->push_back(std::move(part->TheModule));
     else part->TheModule.reset();
     return part->TUPart;
