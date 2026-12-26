@@ -51,14 +51,15 @@ std::string many_errors(const std::string& line) {
     return all;
 }
 
-// Two hundred lines without the brace that ends their first function, and where that one began.
+// A long snippet with a brace too few in its first function: the namespace's own closes that, so the namespace is left open.
 Failing large_unclosed() {
     std::string source = snippets::large(0);
-    const size_t begin = source.find("inline Vec limited"), open = source.find('{', begin), end = source.find("\n}\n", open);
-    source.erase(end + 1, 2);
-    const auto line = 1 + std::count(source.begin(), source.begin() + ptrdiff_t(open), '\n');
+    source.erase(source.find("\n}\n", source.find("inline Vec limited")) + 1, 2);
+    const std::string around = "namespace boids0 {";
+    const size_t begin = source.find(around);
+    const auto line = 1 + std::count(source.begin(), source.begin() + ptrdiff_t(begin), '\n');
     return {"a brace too few near the top of a long snippet", source,
-            {":" + std::to_string(line) + ":" + std::to_string(open - begin + 1) + ": error: this '{' is never closed"}};
+            {":" + std::to_string(line) + ":" + std::to_string(around.size()) + ": error: this '{' is never closed"}};
 }
 
 // Clang 18 asks for the rest of these for ever, or gives up before their end.
