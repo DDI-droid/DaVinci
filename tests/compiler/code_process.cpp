@@ -68,6 +68,8 @@ void test::system(std::string name, std::function<void(dv::World&)> fn) { g_star
 
 int main(int, char** argv) {
     prctl(PR_SET_PDEATHSIG, SIGKILL);
+    // As the node's own process for agents' code: a dump of the world would hold up the news of a crash by seconds.
+    prctl(PR_SET_DUMPABLE, 0);
     const int socket = std::atoi(argv[1]);
     dv::set_compiled_layouts(layout_of);
     dv::World& world = *dv::World::create(0, size_t(1) << 32).release();

@@ -7,6 +7,9 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <set>
+#include <span>
+#include <sstream>
 #include <thread>
 
 #include "other_threads.hpp"
@@ -50,15 +53,6 @@ pid_t child_of(pid_t process) {
     return child;
 }
 
-// What a process has open, by descriptor.
-std::vector<std::string> open_files(pid_t process) {
-    std::vector<std::string> all;
-    std::error_code gone;
-    for (const auto& file : std::filesystem::directory_iterator("/proc/" + std::to_string(process) + "/fd", gone))
-        all.push_back(std::filesystem::read_symlink(file.path(), gone).string());
-    return all;
-}
-
 // Ended, though whoever inherited it may not have asked how.
 bool ended(pid_t process) {
     std::ifstream stat("/proc/" + std::to_string(process) + "/stat");
@@ -78,21 +72,41 @@ TEST_CASE("child: beside threads that wait and stream, the same code comes out, 
     CHECK(others.slowest_close() < 100ms);
 }
 
-TEST_CASE("child: it holds nothing of its parent's open but its answer, and ends with its parent") {
-    // A process that compiles for long, so that its child can be looked at.
+TEST_CASE("child: it holds nothing of its parent's open but its answer") {
+    // One this process doesn't close when it starts another program.
+    int held[2];
+    REQUIRE(pipe(held) == 0);
+    dv::compiler::Child child;
+    std::string problem;
+    const std::vector<std::byte> answer = child.run(
+        10s,
+        [](const dv::compiler::Child::Answer& tell) {
+            std::string all;
+            for (const auto& file : std::filesystem::directory_iterator("/proc/self/fd")) {
+                const std::string open = std::filesystem::read_symlink(file.path()).string();
+                all += open.starts_with("pipe:") ? "a pipe\n" : open.ends_with("/fd") ? "this list\n" : open + "\n";
+            }
+            tell(std::as_bytes(std::span(all)));
+        },
+        &problem);
+    close(held[0]);
+    close(held[1]);
+    CHECK(problem == "");
+    std::istringstream lines(std::string(reinterpret_cast<const char*>(answer.data()), answer.size()));
+    std::multiset<std::string> open;
+    for (std::string line; std::getline(lines, line);) open.insert(line);
+    CHECK(open == std::multiset<std::string>{"/dev/null", "/dev/null", "/dev/null", "a pipe", "this list"});
+}
+
+TEST_CASE("child: it ends with its parent") {
+    // A process whose child would compile for longer than this test waits.
     const pid_t compiling = fork();
     if (compiling == 0) {
         open_compiler()->compile(snippets::endless());
         _exit(0);
     }
-    const auto is_child_ready = [&] {
-        const pid_t child = child_of(compiling);
-        std::vector<std::string> files = child ? open_files(child) : std::vector<std::string>();
-        const auto pipes = std::erase_if(files, [](const std::string& file) { return file.starts_with("pipe:"); });
-        return pipes == 1 && files == std::vector<std::string>(3, "/dev/null");
-    };
-    CHECK(within(20s, is_child_ready));
-    const pid_t child = child_of(compiling);
+    pid_t child = 0;
+    CHECK(within(20s, [&] { return (child = child_of(compiling)) != 0; }));
     kill(compiling, SIGKILL);
     waitpid(compiling, nullptr, 0);
     REQUIRE(child != 0);
