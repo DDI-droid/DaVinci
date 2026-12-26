@@ -32,7 +32,7 @@ public:
         g_next_fd = fd + 1;
         close(file);
         path_ = "/proc/self/fd/" + std::to_string(fd);
-        void* library = dlopen(path_.c_str(), RTLD_NOW | RTLD_GLOBAL);
+        void* library = dlopen(path_.c_str(), RTLD_NOW | RTLD_LOCAL);
         close(fd);
         void* start = library ? dlsym(library, code.start.c_str()) : nullptr;
         if (!start) *error = dlerror();

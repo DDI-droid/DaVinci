@@ -75,7 +75,11 @@ std::vector<Need> beyond_it() {
     };
 }
 
-std::string first_line(const std::string& s) { return s.substr(0, s.find('\n')).substr(0, 200); }
+// The first line that says what is wrong, without the files it was included from.
+std::string first_line(const std::string& s) {
+    size_t error = s.find("error:"), from = error == std::string::npos ? 0 : s.rfind('\n', error) + 1;
+    return s.substr(from, s.find('\n', from) - from).substr(0, 200);
+}
 
 // The library a session makes of a snippet when none before it failed; `skipped` numbers were used by others.
 const Bytes& made_without_errors(const std::string& source, uint32_t skipped, const Codes& board) {
