@@ -131,6 +131,10 @@ Reader body_of(std::span<const std::byte> whole) { return Reader(whole.data() + 
 
 } // namespace
 
+void set_held(SyncCursor&, std::vector<uint64_t>) {}
+
+bool is_held(const SyncCursor&, uint64_t) { return false; }
+
 // Writes the session file off the step thread, a newer state replacing one not yet written; tells the world which step the file covers, and the sync which step numbers it reserves.
 struct TreeSync::Disk {
     std::string path;
