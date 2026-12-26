@@ -11,18 +11,18 @@ env:
   NOW: 7226be21fdd5a7d1edc5d0c164d07b8b801a52bf
 
 jobs:
-  # One sync test that failed once under the thread sanitizer, many times on each store, alone and beside busy cores.
-  again:
+  # A sync test that fails now and then on main: do the changes it misses after 50 steps come later, or never?
+  late:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        store: [main, reviewed, now]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.store == 'main' && env.MAIN || matrix.store == 'reviewed' && env.REVIEWED || env.NOW }}
+          ref: 4794be4
           submodules: recursive
       - name: Toolchain
         run: |
@@ -30,6 +30,11 @@ jobs:
           sudo apt-get update -qq -o Acquire::Retries=3
           sudo apt-get install -y -qq ninja-build libssl-dev
       - run: sudo sysctl -w vm.mmap_rnd_bits=28 net.core.rmem_max=33554432 net.core.wmem_max=33554432
+      - name: The test tells what it misses and waits for it
+        run: |
+          perl -0pi -e 's/(    forest\.run\(50\);\n)(    xw\.remove_system\("n4\.edit"\);)/$1    if (note_of(w, kept) != last) {\n        const int there = note_of(w, kept);\n        const bool came = forest.until([&] { return note_of(w, kept) == last; }, 20000);\n        std::printf("LATE after 50 steps the main node had %d of %d; later: %s, outbox %zu\\n", there, last, came ? "came" : "never came", size_t(x.sync->outbox()));\n    }\n$2/' tests/quic/sync_test.cpp
+          git diff --stat
+          grep -q "LATE after" tests/quic/sync_test.cpp
       - name: Build
         run: |
           git log --oneline -1
@@ -37,18 +42,12 @@ jobs:
           cmake --build build --target dv_quic_tests -- -k 0
       - name: The test again and again
         run: |
-          run() {
-            local failed=0
-            for i in $(seq 1 300); do
-              TSAN_OPTIONS=halt_on_error=1 timeout 120 ./build/tests/quic/dv_quic_tests -tc="sync: what a machine changes in the step it joins again in stays*" > again-$i.txt 2>&1 || { failed=$((failed + 1)); cp again-$i.txt failed-$1-$i.txt; }
-            done
-            echo "RESULT ${{ matrix.store }}, $1: $failed of 300 failed"
-          }
-          run alone
-          for i in 1 2 3 4 5 6; do (while :; do :; done) & done
-          run "beside six busy loops"
-          kill $(jobs -p) || true
-          for f in $(ls failed-* 2>/dev/null | head -4); do echo "== $f"; grep -E "ERROR|values|test cases" "$f" | head -12; done
+          for i in $(seq 1 700); do
+            TSAN_OPTIONS=halt_on_error=1 timeout 120 ./build/tests/quic/dv_quic_tests -tc="sync: what a machine changes in the step it joins again in stays*" > out.txt 2>&1 || echo "failed $i"
+            grep LATE out.txt || true
+          done
+          echo "RESULT part ${{ matrix.part }} done"
+
   # The steps of ci's linux job that don't run once its first test step is red, without the one test whose limit waits for an answer.
   everything-else:
     if: github.event_name == 'workflow_dispatch'
