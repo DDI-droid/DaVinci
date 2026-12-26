@@ -76,6 +76,13 @@ struct Table {
         router->feed(in);
         pw().dispatch();
     }
+    // The finger drags the ball a first bit, until the main node knows.
+    void grab() {
+        const Vec2d ball_at = at(pw());
+        touch(Phase::Down, {ball_at.x + kBall / 2, ball_at.y + kBall / 2});
+        touch(Phase::Move, {ball_at.x + kBall, ball_at.y + kBall / 2});
+        REQUIRE(forest.until([&] { return w().has<Held>(ball); }));
+    }
 };
 
 TEST_CASE("held: a ball that main-node code moves stays under the finger that drags it, on both sides, and moves on by itself once the finger lifts") {
@@ -102,14 +109,24 @@ TEST_CASE("held: a ball that main-node code moves stays under the finger that dr
     CHECK_FALSE(t.w().has<Held>(t.ball));
 }
 
+TEST_CASE("held: the mark stops nobody: main-node code that moves a held ball anyway still wins") {
+    Table t;
+    t.grab();
+    Placement pushed = *t.w().get<Placement>(t.ball);
+    pushed.pos = {-300, 700, 0};
+    t.w().set(t.ball, pushed);
+    CHECK(t.forest.until([&] { return t.is_at(t.pw(), {-300, 700}); }));
+    t.forest.run(30);
+    CHECK(t.is_at(t.w(), {-300, 700}));
+    CHECK(t.is_at(t.pw(), {-300, 700}));
+    CHECK(t.pw().has<Held>(t.ball));
+}
+
 TEST_CASE("held: when an iPad's link goes down in the middle of a drag, the main node takes the mark off what that iPad held, and off nothing else") {
     Table t;
     const Id other = t.w().create();
     t.w().set(other, Held{other});
-    const Vec2d ball = t.at(t.pw());
-    t.touch(Phase::Down, {ball.x + kBall / 2, ball.y + kBall / 2});
-    t.touch(Phase::Move, {ball.x + kBall, ball.y + kBall / 2});
-    REQUIRE(t.forest.until([&] { return t.w().has<Held>(t.ball); }));
+    t.grab();
     t.pad.stack->pause();
     CHECK(wait_until(
         [&] {
