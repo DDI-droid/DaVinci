@@ -8,7 +8,7 @@ on:
 
 env:
   BEFORE: 3575a7c152b1ce43813884b3a18c5dd893f9898e
-  AFTER: df9d72de54b7b10d39115283649a4fec3480c29c
+  AFTER: dd36653d3acb84095885104e2f1eb1d599be5568
 
 jobs:
   time:
@@ -417,3 +417,45 @@ jobs:
           cmake --build build --target dv_board_process_tests
           ! ./build/tests/agent/dv_board_process_tests -tc="agent system: runs every board step*"
           ! ./build/tests/agent/dv_board_process_tests -tc="phases: a saver opened before payloads*"
+
+  # One agent system in the step, 25 turns against main, the first of a pair changing; the bench's other row is left out in both checkouts.
+  one-agent:
+    if: contains(github.event.head_commit.message, '[one-agent]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - run: |
+          for v in before after; do
+            sed -i 's/asked = {{1, 0, 100}, {100, 30, 0}};/asked = {{1, 0, 100}};/' $v/bench/agent/handoff.cpp
+            grep -q 'asked = {{1, 0, 100}};' $v/bench/agent/handoff.cpp
+            cmake -S $v -B build-$v -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF > /dev/null
+            cmake --build build-$v --target bench_board_process_handoff
+          done
+      - run: |
+          for i in $(seq 25); do
+            order="before after"
+            if [ $((i % 2)) = 0 ]; then order="after before"; fi
+            for v in $order; do
+              echo "== $v, turn $i"
+              ./build-$v/bench/bench_board_process_handoff --engine build-$v/node/agent/libdv_clang.so --paced
+            done
+          done
