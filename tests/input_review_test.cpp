@@ -18,7 +18,7 @@ namespace {
 
 size_t kids(Rig& r) {
     size_t n = 0;
-    for (Handle c : r.w->store().kids(r.w->handle(r.root))) {
+    for (Handle c : r.w->store().kids(r.root)) {
         (void)c;
         ++n;
     }
@@ -359,7 +359,7 @@ TEST_CASE("review P15 and P16: reparenting moves an element's hit box, and delet
     Id far = r.box(1000, 0, 10, 10);
     Id e = r.box(0, 0, 10, 10);
     r.settle();
-    r.w->set_parent(r.w->handle(e), r.w->handle(far));
+    r.w->set_parent(e, far);
     r.settle();
     CHECK(r.hit(5, 5).empty());
     CHECK(r.hit(1005, 5).size() == 1);

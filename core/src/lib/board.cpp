@@ -194,7 +194,7 @@ Library::~Library() {
 void Library::update_subtree(Id id) {
     Store& s = w_.store();
     if (t_place_ >= s.meta.n || t_world_ >= s.meta.n) return;
-    std::vector<Handle> stack{s.handle(id)};
+    std::vector<Handle> stack{id};
     while (!stack.empty()) {
         Handle e = stack.back();
         stack.pop_back();

@@ -149,11 +149,11 @@ std::vector<uint64_t> journals_in(const std::string& dir) { return list_steps(di
 bool saved_type(const Store& s, TypeId t) { return t < s.type_count() && !(s.type(t).flags & kTypeNoSave); }
 
 std::vector<TypeId> saved_types_of(const Store& s, Id id) {
-    const Loc* l = s.loc(id);
+    const auto l = s.loc(id);
     std::vector<TypeId> types;
     for (uint32_t i = 0; i < s.tables[l->table].ntypes; ++i)
         if (saved_type(s, s.tables[l->table].types[i])) types.push_back(s.tables[l->table].types[i]);
-    if (s.link(id)->nsparse)
+    if (s.may_have_sparse(id))
         for (size_t pi = 0; pi < s.pools.n; ++pi)
             if (s.pool_get(s.pools[pi], id) && saved_type(s, s.pools[pi].type)) types.push_back(s.pools[pi].type);
     std::sort(types.begin(), types.end());
