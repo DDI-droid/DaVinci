@@ -337,8 +337,8 @@ TEST_CASE("records: scattered ids from many devices, and sparse membership by sl
     }
     s.drain_log([](const StructOp&) {});
     s.drain_changes([](Id, TypeId, const void*) {});
-    // Each of these ids has a run to itself, for which nothing is allowed beyond the 1 MB.
-    constexpr size_t kAllowedPerRun = 0;
+    // Each of these ids has a run to itself: 4 KB of places and 4 KB of memberships beside the 1 MB.
+    constexpr size_t kAllowedPerRun = 8192;
     CHECK(held_bytes(s) - before < (size_t(1) << 20) + ids.size() * kAllowedPerRun);
     for (Id id : ids) {
         REQUIRE(w->alive(id));
