@@ -425,18 +425,23 @@ struct Store {
     };
     static DV_INLINE Seat seat_in(const IdEntry& e, Id id) {
         const uint32_t low = uint32_t(id.v) & kRunMask;
-        return {&e.places[low], e.run << kRunBits | low};
+        return {e.places + low, e.run << kRunBits | low};
     }
     // The place there is 0 when the entity is not alive.
     DV_INLINE Seat seat_of(Id id) const { return seat_in(id_table.find(IdRuns::key(id)), id); }
     // Seats of ids met one after another, where a run is looked up only when it changes; good until an entity is destroyed.
     struct Seats {
         const Store& s;
-        IdEntry last{};
+        // The run last met: its first id, none at first, and that id's seat.
+        uint64_t first = ~uint64_t(0);
+        Seat seat{};
         DV_INLINE Seat operator()(Id id) {
-            const uint64_t key = IdRuns::key(id);
-            if (key != last.key) last = s.id_table.find(key);
-            return seat_in(last, id);
+            if (DV_UNLIKELY((id.v ^ first) >= kRunSlots)) {
+                first = id.v & ~uint64_t(kRunMask);
+                seat = s.seat_of(Id(first));
+            }
+            const uint32_t low = uint32_t(id.v ^ first);
+            return {seat.place + low, seat.slot + low};
         }
     };
     DV_INLINE uint32_t place_of(Id id) const { return *seat_of(id).place; }
