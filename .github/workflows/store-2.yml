@@ -8,7 +8,7 @@ on:
 
 env:
   BEFORE: 4e910daf4226e7f3c6da6d4382d4909611b6dc62
-  AFTER: 7e58905ac679c251e3b08d7057f7867c15ace094
+  AFTER: d9916a17e49f5b3d0375c567c29728bdfa6888a9
 
 jobs:
   time:
@@ -358,9 +358,9 @@ jobs:
             out/*.txt
             report.md
 
-  # The block's and the type's marks as bytes or as bits, beside main, on several machines.
-  bits:
-    if: contains(github.event.head_commit.message, '[bits]')
+  # Everything on several machines: main and this one.
+  all:
+    if: contains(github.event.head_commit.message, '[all]')
     strategy:
       fail-fast: false
       matrix:
@@ -391,15 +391,13 @@ jobs:
           path: after
           submodules: recursive
       - run: |
-          cp -r after bits
-          (cd bits && patch -p1 < ../probe/bench/store_2/bits.patch)
           if command -v lscpu >/dev/null; then lscpu | grep "Model name"; else sysctl -n machdep.cpu.brand_string; fi | tee report.md
           mkdir -p out
           case $(uname -m) in
             arm64) CXX=clang++ FLAGS="-O3 -mcpu=native" ;;
             *) CXX=g++ FLAGS="-O3 -march=native" ;;
           esac
-          for v in before after bits; do
+          for v in before after; do
             objects=()
             for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -DBLAKE3_USE_NEON=0 -c $v/third_party/BLAKE3/c/$f.c -o out/$v-$f.o; objects+=("out/$v-$f.o"); done
             I="-std=c++20 $FLAGS -DNDEBUG -pthread -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -DXXH_INLINE_ALL"
@@ -409,10 +407,11 @@ jobs:
             $CXX $I $v/bench/ids/store_ids.cpp "${objects[@]}" -o ids-$v
           done
           for round in $(seq 0 10); do for n in 10000 100000 1000000; do
-            turns="before after bits"; [ $((round % 2)) = 0 ] || turns="bits after before"
+            turns="before after"; [ $((round % 2)) = 0 ] || turns="after before"
             for v in $turns; do
               ./store-$v --mode main --n $n --frames 60 | grep RESULT > out/r-$n-$v-$round.txt
               ./kinds-$v $n plain 20 >> out/r-$n-$v-$round.txt
+              ./kinds-$v $n ink 20 | sed 's/store /store ink_/' >> out/r-$n-$v-$round.txt
               ./ids-$v --n $n --sustain 0 --frames 20 | awk '/== the store/{b=$4} /attach|create|collect|transforms/ && $NF ~ /^[0-9.]+$/{k=$0; sub(/ +[0-9.]+$/, "", k); gsub(/[ +]/, "_", k); print "RESULT store ids_" b "_" k " p50_us=" $NF}' >> out/r-$n-$v-$round.txt
             done
           done; done
@@ -420,7 +419,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bits-${{ matrix.os }}-${{ matrix.take }}
+          name: all-${{ matrix.os }}-${{ matrix.take }}
           path: report.md
 
   # By id, many rounds on several machines.
