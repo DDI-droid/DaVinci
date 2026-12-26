@@ -286,12 +286,7 @@ void Router::escape() {
         squeeze_.reset();
     }
     release_held_keys();
-    Gesture g;
-    g.kind = GestureKind::Escape;
-    g.stage = Stage::Ended;
-    g.step = screen_step_;
-    g.viewer = viewer_;
-    raise(viewer_, g);
+    raise(viewer_, Escape{screen_step_, viewer_});
     retire_recognizers();
 }
 
@@ -348,12 +343,6 @@ void Router::focus(Id element) {
 Id Router::focused() const {
     const Focus* f = w_.get<Focus>(viewer_);
     return f && w_.alive(f->element) ? f->element : Id{};
-}
-
-void Router::raise_raw(Id element, TypeId t, const void* data, size_t size) {
-    if (!w_.alive(element) || (may_change && !may_change(w_, element))) return;
-    if (machines::in_own_tree(w_, element) || !send_event) w_.emit_raw(t, element, data, size);
-    else send_event(element, t, data, size);
 }
 
 bool Router::deliver_to(Id element, Input in) {

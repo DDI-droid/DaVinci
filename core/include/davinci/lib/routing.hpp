@@ -23,7 +23,7 @@ struct HandlesGestures {
     uint32_t gestures = 0;
 };
 
-// The gestures an element asks the built-in recognizers for; each one recognized is raised on it as a Gesture event.
+// The gestures an entity asks the built-in recognizers for; each one recognized is raised on it as the event of its name.
 struct Gestures {
     uint32_t kinds = 0;
     uint32_t pad = 0;
@@ -31,21 +31,6 @@ struct Gestures {
 
 // Stages of a gesture or an interaction: began, changed, ended, cancelled, or refused before it began.
 enum class Stage : uint8_t { Began, Changed, Ended, Cancelled, Refused };
-
-// A recognized gesture on an element. Discrete gestures (taps, long press) arrive as Ended only.
-struct Gesture {
-    GestureKind kind = GestureKind::Tap;
-    Stage stage = Stage::Began;
-    uint8_t pointers = 0;
-    uint8_t pad = 0;
-    uint32_t pad2 = 0;
-    uint64_t step = 0;
-    Id viewer;
-    Vec2d at;
-    Vec2d translation;
-    float scale = 1;
-    float rotation = 0;
-};
 
 // Each gesture is raised on its entity as the event of its name: at is where the finger is on the board, step the one on screen, viewer the iPad's.
 struct Tap {
@@ -310,16 +295,15 @@ public:
     void escape();
     Arena& arena() { return arena_; }
 
-    // Raises an event on the element where its machine runs code: here, or through send_event.
-    template <class E> void raise(Id element, const E& e) { raise_raw(element, w_.type<E>(), &e, sizeof(E)); }
-    void raise_raw(Id element, TypeId t, const void* data, size_t size);
+    // Raises an event on an entity this iPad may change, heard in this world only.
+    template <class E> void raise(Id entity, const E& e) {
+        if (w_.alive(entity) && (!may_change || may_change(w_, entity))) w_.emit(entity, e);
+    }
 
     // Parts code or other milestones provide; each default suits one device with everything loaded. Whether code lets this device change the element.
     std::function<bool(World&, Id)> may_change;
     // Board streaming: is the detail of this region loaded (M5). Default: yes.
     std::function<bool(const Box2&)> loaded;
-    // Events to an element in another machine's tree (the outgoing path, N5). Default: raised here.
-    std::function<void(Id, TypeId, const void*, size_t)> send_event;
 
 private:
     // What a press set going, undone when it ends: an action to release, or an input to end on an element.
@@ -427,8 +411,6 @@ DV_FIELDS(dv::input::Gestures, kinds, pad)
 DV_SPARSE(dv::input::Gestures)
 DV_FIELDS(dv::input::HandlesGestures, gestures)
 DV_SPARSE(dv::input::HandlesGestures)
-DV_FIELDS(dv::input::Gesture, kind, stage, pointers, pad, pad2, step, viewer, at, translation, scale, rotation)
-DV_LOCAL(dv::input::Gesture)
 DV_FIELDS(dv::input::Tap, step, viewer, at)
 DV_LOCAL(dv::input::Tap)
 DV_FIELDS(dv::input::DoubleTap, step, viewer, at)

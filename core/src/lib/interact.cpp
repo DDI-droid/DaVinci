@@ -40,7 +40,7 @@ WorldPlacement placement_of(World& w, Id id) {
 
 bool is_pointer(const Input& in) { return in.kind == Kind::Pointer && !(in.flags & kPredicted); }
 
-// A refusal is told only on this iPad, so it reaches elements this iPad may not change.
+// A refusal is raised also on an entity this iPad may not change.
 template <class E> void raise_phase(Router& r, Id element, const E& e, Stage s) {
     if (s == Stage::Refused) r.world().emit(element, e);
     else r.raise(element, e);
@@ -241,18 +241,14 @@ private:
         raise_interaction(*router, target_, kind_, s, hold_, target_ == element.id ? Id{} : element.id);
     }
 
-    // With RunsOn::Node the gesture is raised where the entity's machine runs code, and code there writes the result.
+    // With RunsOn::Node only the gesture is raised, and code writes the result.
     void gesture(Stage s, const Input& in) {
         if (s == Stage::Changed && moved_ && in.at.x == last_.at.x && in.at.y == last_.at.y) return;
-        Gesture g;
-        g.kind = kind_;
-        g.stage = s;
-        g.pointers = 1;
-        g.step = in.step;
-        g.viewer = router->viewer();
-        g.at = in.at;
-        g.translation = {in.at.x - down_.at.x, in.at.y - down_.at.y};
-        raise_phase(*router, element, g, s);
+        const Id viewer = router->viewer();
+        const Vec2d moved{in.at.x - down_.at.x, in.at.y - down_.at.y};
+        if (kind_ == GestureKind::Drag) raise_phase(*router, element, Drag{s, {}, in.step, viewer, in.at, moved}, s);
+        else if (kind_ == GestureKind::Resize) raise_phase(*router, element, Resize{s, {}, in.step, viewer, in.at, moved}, s);
+        else raise_phase(*router, element, Rotate{s, {}, 0, in.step, viewer, in.at}, s);
         last_ = in;
         moved_ = true;
     }
@@ -473,17 +469,14 @@ public:
     void won(PointerId) override {
         if (fired_) return;
         fired_ = true;
-        Gesture g;
-        g.kind = kind_;
-        g.stage = Stage::Ended;
-        g.pointers = 1;
-        g.step = down_.step;
-        g.viewer = router->viewer();
-        g.at = down_.at;
-        router->raise(element, g);
+        if (kind_ == GestureKind::Tap) raise<Tap>();
+        else if (kind_ == GestureKind::DoubleTap) raise<DoubleTap>();
+        else raise<LongPress>();
     }
 
 private:
+    template <class E> void raise() { router->raise(element, E{down_.step, router->viewer(), down_.at}); }
+
     void fail() {
         if (first_) reject(*first_);
         if (second_) reject(*second_);
@@ -545,23 +538,19 @@ public:
 
 private:
     void raise(Stage s, const Input& in) {
-        Gesture g;
-        g.kind = kind_;
-        g.stage = s;
-        g.pointers = uint8_t(points_.size());
-        g.step = in.step;
-        g.viewer = router->viewer();
-        g.at = in.at;
+        const Id viewer = router->viewer();
         auto [d0, d1] = points_.begin()->second;
-        g.translation = {d1.at.x - d0.at.x, d1.at.y - d0.at.y};
+        if (kind_ == GestureKind::Drag) return router->raise(element, Drag{s, {}, in.step, viewer, in.at, {d1.at.x - d0.at.x, d1.at.y - d0.at.y}});
+        float scale = 1, rotation = 0;
         if (points_.size() == kTwoFingers) {
             auto [e0, e1] = std::next(points_.begin())->second;
             Vec2d a0{e0.at.x - d0.at.x, e0.at.y - d0.at.y}, a1{e1.at.x - d1.at.x, e1.at.y - d1.at.y};
             double l0 = std::hypot(a0.x, a0.y);
-            g.scale = l0 > kTiny ? float(std::hypot(a1.x, a1.y) / l0) : 1.f;
-            g.rotation = float(std::atan2(a1.y, a1.x) - std::atan2(a0.y, a0.x));
+            scale = l0 > kTiny ? float(std::hypot(a1.x, a1.y) / l0) : 1.f;
+            rotation = float(std::atan2(a1.y, a1.x) - std::atan2(a0.y, a0.x));
         }
-        router->raise(element, g);
+        if (kind_ == GestureKind::Pinch) router->raise(element, Pinch{s, {}, scale, in.step, viewer, in.at});
+        else router->raise(element, Rotate{s, {}, rotation, in.step, viewer, in.at});
     }
 
     GestureKind kind_;
@@ -654,7 +643,14 @@ uint64_t PathTool::one_touch(Id e, Hash128 writes) {
 
 void register_types(World& w) {
     w.component<Input>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<Gesture>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<Tap>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<DoubleTap>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<LongPress>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<Drag>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<Resize>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<Pinch>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<Rotate>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<Escape>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Action>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Interaction>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Held>(Storage::Sparse);
