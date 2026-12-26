@@ -344,3 +344,50 @@ jobs:
               ./build-$v/bench/bench_packs --strokes 1000000 | tee -a packs.txt
             done
           done
+
+  # Main's own code with the payloads touched before the saver opens, as node/main.cpp does, against main as it is and the four phases.
+  packs-order:
+    if: contains(github.event.head_commit.message, '[packs-order]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: touched
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - run: |
+          python3 - <<'PY'
+          path = "touched/bench/save/payload_packs.cpp"
+          text = open(path).read()
+          line = "    auto saver = std::make_unique<dv::save::Saver>"
+          assert text.count(line) == 1
+          open(path, "w").write(text.replace(line, "    w->payloads();\n" + line))
+          PY
+          git -C touched diff
+          for v in before touched after; do
+            cmake -S $v -B build-$v -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF > /dev/null
+            cmake --build build-$v --target bench_packs -j 4
+          done
+      - run: |
+          set -o pipefail
+          for order in "touched after before" "after touched" "touched after" "after touched"; do
+            for v in $order; do
+              echo "== $v" | tee -a packs.txt
+              ./build-$v/bench/bench_packs --strokes 1000000 | tee -a packs.txt
+            done
+          done
