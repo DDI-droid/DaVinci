@@ -359,7 +359,7 @@ struct Store {
     Vec<TypeInfo> types;
     Vec<TypeMeta> meta;
     // A flag for each type with a value written this step, and those past the last type to a multiple of eight.
-    Vec<bool> changed_in_tables, changed_in_pools;
+    Vec<bool> changed_types;
     HashIndex type_by_name;
     StableVec<Table> tables;
     HashIndex table_by_key;
@@ -519,12 +519,12 @@ struct Store {
         const uint32_t block = place >> kBlockShift;
         set_bit(m.blocks[block].dirty, place & kRowMask);
         m.changed[block] = true;
-        changed_in_tables.data[t] = true;
+        changed_types.data[t] = true;
     }
     DV_INLINE void mark_member(Pool& p, uint32_t i) {
         set_bit(p.dirty, i);
         p.changed[i >> kRowBits] = true;
-        changed_in_pools.data[p.type] = true;
+        changed_types.data[p.type] = true;
     }
     // Marks a type's values in the first n rows of a table.
     void mark_rows(const Table& tb, TypeId t, uint32_t n);
@@ -547,7 +547,7 @@ struct Store {
 
     Id copy(Id src, Id parent, Id root = {});
 
-    // Calls f(id, type, value) for every value written since the last drain, type by type, tables before pools, and clears the marks.
+    // Calls f(id, type, value) for every value written since the last drain, type by type, and clears the marks.
     template <class F> void drain_changes(F&& f);
     template <class F> void drain_log(F&& f) {
         for (size_t i = 0; i < log.n; ++i) f(log.data[i]);
@@ -658,8 +658,18 @@ template <class F> DV_INLINE void take_bits(uint64_t* bits, uint32_t n, F&& f) {
 } // namespace detail
 
 template <class F> void Store::drain_changes(F&& f) {
-    detail::take_flags(changed_in_tables.data, changed_in_tables.n, [&](TypeId t) {
+    detail::take_flags(changed_types.data, changed_types.n, [&](TypeId t) {
         const TypeMeta m = meta[t];
+        if (m.pool >= 0) {
+            const Pool& p = pools[size_t(m.pool)];
+            detail::take_flags(p.changed, (size_t(p.count) + kRowMask) >> kRowBits, [&](uint32_t block) {
+                const uint32_t first = block << kRowBits;
+                detail::take_bits(p.dirty + first / 64, std::min(p.count - first, kBlockRows), [&](uint32_t i) {
+                    f(p.owner[first + i], t, p.elem ? p.data + size_t(first + i) * p.elem : nullptr);
+                });
+            });
+            return;
+        }
         detail::take_flags(m.changed, blocks.n, [&](uint32_t block) {
             const uint32_t first = blocks[block].row;
             const Table& tb = tables[blocks[block].table];
@@ -667,15 +677,6 @@ template <class F> void Store::drain_changes(F&& f) {
             const Id* ids = tb.ids + first;
             const std::byte* values = m.blocks[block].values;
             detail::take_bits(m.blocks[block].dirty, rows, [&](uint32_t row) { f(ids[row], t, m.size ? values + size_t(row) * m.size : nullptr); });
-        });
-    });
-    detail::take_flags(changed_in_pools.data, changed_in_pools.n, [&](TypeId t) {
-        const Pool& p = pools[size_t(meta[t].pool)];
-        detail::take_flags(p.changed, (size_t(p.count) + kRowMask) >> kRowBits, [&](uint32_t block) {
-            const uint32_t first = block << kRowBits;
-            detail::take_bits(p.dirty + first / 64, std::min(p.count - first, kBlockRows), [&](uint32_t i) {
-                f(p.owner[first + i], t, p.elem ? p.data + size_t(first + i) * p.elem : nullptr);
-            });
         });
     });
 }
