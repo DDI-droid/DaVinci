@@ -13,7 +13,6 @@ env:
 jobs:
   # A sync test that fails now and then on main: do the changes it misses after 50 steps come later, or never?
   late:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -23,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 4794be4
+          ref: 4794be404d0d250ba94e591cef1e6026b5c105ed
           submodules: recursive
       - name: Toolchain
         run: |
@@ -84,6 +83,7 @@ jobs:
 
   # What ink leaves, at sizes where main's id table is more and less full.
   sizes:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
