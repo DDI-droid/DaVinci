@@ -7,11 +7,12 @@ on:
 
 env:
   BEFORE: 678652d7a6a9ef13ffdbd86b9fbd1ebe96c45e10
-  AFTER: 254818395887b75f9ac33eb53d5042a4b63014dd
+  AFTER: 25bbd89e59224801dea6190a6881187793eb7438
 
 jobs:
   # The steps of ci's linux job that don't run once its first test step is red, without the one test whose limit waits for an answer.
   everything-else:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -47,7 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest]
-        what: [time, memory]
+        what: [handles]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -78,6 +79,11 @@ jobs:
         run: |
           bash probe/bench/store_1/run.sh
           cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: By handle, as main could
+        if: matrix.what == 'handles'
+        run: |
+          bash probe/bench/store_1/by_handle.sh
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Bytes per entity
         if: matrix.what == 'memory'
         run: |
@@ -88,7 +94,7 @@ jobs:
           done
           for v in before after; do echo "== $v"; ./$v/build/bench/bench_store_ids; done
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.what == 'time'
+        if: always() && matrix.what != 'memory'
         with:
           name: store-1-${{ matrix.os }}
           path: |
