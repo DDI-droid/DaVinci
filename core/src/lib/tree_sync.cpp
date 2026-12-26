@@ -1168,27 +1168,31 @@ void TreeSync::keep_value(Id id, TypeId wire, const std::vector<std::byte>* valu
     k.values.emplace_back(wire, std::move(v));
 }
 
-// The main node's changes kept beside the machine's own apply once those are done or refused.
+// The main node's changes kept beside the machine's own apply once those are done or refused: places first, again while one went in that another may wait for, then deletes, so what it moved out of a deleted entity stays.
 void TreeSync::apply_kept() {
-    for (auto it = kept_.begin(); it != kept_.end();) {
-        const Id id(it->first);
-        Kept& k = it->second;
-        if ((k.place || k.gone) && !own_place(id) && !(k.gone && own_under(id))) {
-            bool done = true;
-            if (k.gone) {
-                drop_hidden(id);
-                if (s_.alive(id)) destroy_tree(id);
-            } else if (const auto hid = hidden_.find(id.v); hid != hidden_.end() && *k.place) {
+    for (bool again = true; again;) {
+        again = false;
+        for (auto& [v, k] : kept_) {
+            const Id id(v);
+            if (!k.place || own_place(id)) continue;
+            if (const auto hid = hidden_.find(v); hid != hidden_.end() && *k.place) {
                 hid->second.parent = *k.place;
                 show(id);
             } else if (s_.alive(id) && *k.place && s_.parent(id) != *k.place) {
-                if (s_.alive(*k.place)) done = s_.set_parent(id, *k.place);
-                else hide(id, *k.place);
+                if (!s_.alive(*k.place)) hide(id, *k.place);
+                else if (!s_.set_parent(id, *k.place)) continue;
             }
-            if (done) {
-                k.place.reset();
-                k.gone = false;
-            }
+            k.place.reset();
+            again = true;
+        }
+    }
+    for (auto it = kept_.begin(); it != kept_.end();) {
+        const Id id(it->first);
+        Kept& k = it->second;
+        if (k.gone && !own_place(id) && !own_under(id)) {
+            drop_hidden(id);
+            if (s_.alive(id)) destroy_tree(id);
+            k.gone = false;
         }
         std::erase_if(k.values, [&](const auto& v) {
             if (own_value(id, v.first)) return false;
