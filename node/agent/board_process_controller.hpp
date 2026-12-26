@@ -16,7 +16,8 @@ public:
     // Starts the board process with the board's saved session; null with the reason when the CLI socket fails.
     static std::unique_ptr<BoardProcessController> open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                             std::string* error);
-    // Once a step, before the step runs.
+    ~BoardProcessController();
+    // The system dv.code_process runs this as each step begins, so what a compile added runs in that step's Systems.
     void poll();
     Host& host() { return host_; }
     const SystemTurns& systems() const { return systems_; }
@@ -25,6 +26,7 @@ public:
 private:
     BoardProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings);
 
+    World& w_;
     SessionRecord record_;
     Host host_;
     SystemTurns systems_;

@@ -48,15 +48,14 @@ struct Board {
 // Counts Placement writes, to see how many keys a move rewrites.
 struct Writes {
     World& w;
-    uint64_t hook;
     size_t placements = 0;
     explicit Writes(World& world) : w(world) {
-        hook = w.on_publish([this](World& world, std::span<const Change> changes, std::span<const LoggedOp>) {
-            for (const Change& c : changes)
+        w.system(World::Phase::Publish, "test.writes", [this](World& world) {
+            for (const Change& c : world.step_changes())
                 if (c.type == world.type<Placement>()) ++placements;
         });
     }
-    ~Writes() { w.remove_hook(hook); }
+    ~Writes() { w.remove_system("test.writes"); }
 };
 
 } // namespace
@@ -99,12 +98,12 @@ TEST_CASE("order: an element made by a system after the library's takes its key 
         w.set(made, Placement{});
     });
     Key published = 0;
-    uint64_t hook = b.w->on_publish([&](World& w, std::span<const Change>, std::span<const LoggedOp>) {
+    b.w->system(World::Phase::Publish, "test.published", [&](World& w) {
         if (made && !published) published = order::key_of(*w.get<Placement>(made));
     });
     b.w->step();
     CHECK(published != 0);
-    b.w->remove_hook(hook);
+    b.w->remove_system("test.published");
 }
 
 TEST_CASE("order: moving an element writes only its own key, to the back as to the front, however often") {

@@ -26,10 +26,14 @@ void ItemBuilder::image(Vec4 rect, Vec4 color) {
 }
 
 GpuScene::GpuScene(World& w, const order::Index& order) : w_(w), order_index_(order), pools_(std::make_unique<Pools>()) {
-    hook_ = w_.on_publish([this](World&, std::span<const Change> changes, std::span<const LoggedOp> ops) { observe(changes, ops); });
+    const auto follow = [this](World& w) { observe(w.step_changes(), w.step_ops()); };
+    const bool first = !w_.has_system(system_);
+    for (int n = 2; w_.has_system(system_); ++n) system_ = "dv.scene." + std::to_string(n);
+    if (first) library_system(w_, system_, follow);
+    else w_.system(World::Phase::Publish, system_, follow);
 }
 
-GpuScene::~GpuScene() { w_.remove_hook(hook_); }
+GpuScene::~GpuScene() { w_.remove_system(system_); }
 
 void GpuScene::add_maker(std::string type, ItemMaker maker, std::vector<std::string> also) {
     makers_[std::move(type)] = {std::move(maker), std::move(also)};

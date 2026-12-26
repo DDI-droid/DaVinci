@@ -19,10 +19,12 @@ std::string watch_name(TypeId t) { return "agent code's observers of type " + st
 
 } // namespace
 
-ObserverTurns::ObserverTurns(World& w, Host& host) : w_(w), host_(host), hook_(w.on_observer_round([this](World&) { round(); })) {}
+ObserverTurns::ObserverTurns(World& w, Host& host) : w_(w), host_(host) {
+    library_system(w_, "dv.code_process.observers", [this](World&) { round(); });
+}
 
 ObserverTurns::~ObserverTurns() {
-    w_.remove_hook(hook_);
+    w_.remove_system("dv.code_process.observers");
     for (TypeId t : watched_) w_.remove_observer(watch_name(t));
 }
 
@@ -79,14 +81,25 @@ void ObserverTurns::unwatch_unheard() {
 void ObserverTurns::hear(TypeId t, Id id, const void* event) {
     auto* p = static_cast<const std::byte*>(event);
     heard_.push_back({t, id, w_.event_step(), std::vector<std::byte>(p, p + w_.store().type(t).size)});
+    heard_by_ = w_.author();
 }
 
-// Without a board process observers go on without agent code's; a round too big for one message goes in several.
+// Without a board process observers go on without agent code's.
 void ObserverTurns::round() {
     if (heard_.empty()) return;
     std::vector<Heard> heard = std::move(heard_);
     heard_.clear();
     if (!host_.attached()) return;
+    const Author own = w_.author();
+    w_.collect(own);
+    w_.set_author(heard_by_);
+    tell(std::move(heard));
+    w_.collect(heard_by_);
+    w_.set_author(own);
+}
+
+// A round too big for one message goes in several.
+void ObserverTurns::tell(std::vector<Heard> heard) {
     ObserverRound call;
     size_t bytes = kRoundOverhead;
     for (Heard& h : heard) {

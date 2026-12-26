@@ -111,7 +111,6 @@ private:
     size_t bytes_ = 0;
     uint64_t arrivals_ = 0;
     World* tracked_ = nullptr;
-    uint64_t hook_ = 0;
 };
 
 } // namespace dv

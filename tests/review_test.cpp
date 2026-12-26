@@ -81,7 +81,10 @@ TEST_CASE("review: authors return to the world's author after systems and observ
     w->on_set<t::Vel>([](World&, Id, const t::Vel&) {}, Author{0, 9});
     w->step();
     std::vector<Change> last;
-    w->on_publish([&](World&, std::span<const Change> ch, std::span<const LoggedOp>) { last.assign(ch.begin(), ch.end()); });
+    w->system(World::Phase::Publish, "last", [&](World& wd) {
+        const auto ch = wd.step_changes();
+        last.assign(ch.begin(), ch.end());
+    });
     w->set(e, t::Pos{2, 2});
     w->step();
     bool pos_by_user = false;

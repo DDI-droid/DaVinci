@@ -74,15 +74,16 @@ bool set_language(Style& s, std::string_view bcp47) {
     return true;
 }
 
-uint64_t install(World& w) {
-    if (w.has_system("dv.text.layout")) return 0;
+bool install(World& w) {
+    if (w.has_system("dv.text.layout")) return false;
     auto pending = std::make_shared<Pending>();
     w.query<const Text>().each([&](Id id, const Text&) { pending->insert(id.v); });
     w.system("dv.text.layout", [pending](World& w) {
         note_changes(w, w.step_changes(), w.step_ops(), *pending);
         lay_out_pending(w, *pending);
     });
-    return w.on_publish([pending](World& w, std::span<const Change> c, std::span<const LoggedOp> o) { note_changes(w, c, o, *pending); });
+    library_system(w, "dv.text.changed", [pending](World& w) { note_changes(w, w.step_changes(), w.step_ops(), *pending); });
+    return true;
 }
 
 Hash128 add_font(World& w, const void* data, size_t n) { return w.payloads().put(data, n, w.step_number()); }

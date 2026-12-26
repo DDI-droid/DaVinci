@@ -55,7 +55,7 @@ namespace board {
 
 namespace {
 
-const char* const kSystems[] = {"dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock"};
+const char* const kSystems[] = {"dv.order.made", "dv.lifetime", "dv.text.layout", "dv.ink.shape", "dv.video.clock", "dv.text.changed", "dv.derive"};
 const char* const kObservers[] = {"dv.parent_gone", "dv.order"};
 
 // Deletes a still-orphaned child with its descendants.
@@ -162,9 +162,9 @@ Id Library::open() {
             if (l.expires_step <= now && machines::in_own_tree(w, id)) w.destroy(id);
         });
     });
-    text_hook_ = text::install(w_);
+    text::install(w_);
     w_.on_add<Placement>("dv.order", [this](World& w, Id id) { assign_order_key(w, id); });
-    order_hook_ = w_.on_step_begin([this](World& w) {
+    library_system(w_, "dv.order.made", [this](World& w) {
         const TypeId placement = w.type<Placement>();
         for (const LoggedOp& made : w.step_ops())
             if (made.op.op == Op::Create || (made.op.op == Op::Add && made.op.type == placement)) assign_order_key(w, made.op.id);
@@ -177,16 +177,14 @@ Id Library::open() {
     derive_bounds([](World& w) { return w.type<image::Image>(); }, image::bounds);
     derive_bounds([](World& w) { return w.type<model::Model>(); }, model::bounds);
     ink_input::register_hits(*picking_);
-    hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+    library_system(w_, "dv.derive", [this](World& w) { publish(w.step_changes(), w.step_ops()); });
+    installed_ = true;
     update_all();
     return root_;
 }
 
 Library::~Library() {
-    if (!hook_) return;
-    w_.remove_hook(hook_);
-    w_.remove_hook(text_hook_);
-    w_.remove_hook(order_hook_);
+    if (!installed_) return;
     for (const char* name : kSystems) w_.remove_system(name);
     for (const char* name : kObservers) w_.remove_observer(name);
 }

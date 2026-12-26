@@ -1133,7 +1133,7 @@ Saver::Saver(World& w, std::string dir, uint64_t board_id, Config config)
     disk_->on_durable = [w = &w_](uint64_t step) { w->set_durable_step(step); };
     disk_->writer = std::thread([d = disk_.get()] { d->writer_loop(); });
     disk_->compactor = std::thread([d = disk_.get()] { d->compactor_loop(); });
-    hook_ = w_.on_publish([this](World&, std::span<const Change> c, std::span<const LoggedOp> o) { publish(c, o); });
+    library_system(w_, "dv.save", [this](World& w) { publish(w.step_changes(), w.step_ops()); });
 }
 
 // Under the board's lock: the crash check, the packs readied for writing, then the history.
@@ -1187,7 +1187,7 @@ void Saver::continue_history(bool crashed, bool damaged) {
 }
 
 Saver::~Saver() {
-    w_.remove_hook(hook_);
+    w_.remove_system("dv.save");
     // A clean stop writes what the save rate still held, as one more record of the last step.
     if (!held_.empty() && saving()) record(w_.store().step, {}, {}, true);
     flush();

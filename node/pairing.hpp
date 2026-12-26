@@ -41,7 +41,10 @@ private:
 class Invitation {
 public:
     Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string& named = {});
-    // Follows the main node's Addresses, and answers the Bonjour questions that have come.
+    ~Invitation();
+    Invitation(const Invitation&) = delete;
+    Invitation& operator=(const Invitation&) = delete;
+    // Follows the main node's Addresses, and answers the Bonjour questions that have come; the system dv.pairing runs it as each step begins.
     void poll();
 
 private:

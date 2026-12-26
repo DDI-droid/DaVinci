@@ -468,9 +468,8 @@ TEST_CASE("text: its own install lays out changed texts each step, without the b
     std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
     register_framework(*w);
     text::register_types(*w);
-    const uint64_t hook = text::install(*w);
-    CHECK(hook != 0);
-    CHECK(text::install(*w) == 0);
+    CHECK(text::install(*w));
+    CHECK_FALSE(text::install(*w));
     const Hash128 font = add_font_bytes(*w, read_asset("fonts/InterVariable.ttf"));
     Id id = w->create();
     text::Text t;
@@ -482,7 +481,6 @@ TEST_CASE("text: its own install lays out changed texts each step, without the b
     w->set(id, t);
     w->step();
     CHECK(text::glyph_runs(*w, id).glyphs.size() == 2);
-    w->remove_hook(hook);
 }
 
 TEST_CASE("text: a paragraph whose every glyph HarfBuzz deletes is an empty line") {
