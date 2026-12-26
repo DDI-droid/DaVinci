@@ -520,3 +520,81 @@ jobs:
         with:
           name: tracked-${{ matrix.take }}
           path: asm
+
+  # The same programs with only their code moved (p) or only their data moved (s), for main, the version before this one and this one.
+  place:
+    if: contains(github.event.head_commit.message, '[place]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, take: 1}
+          - {os: ubuntu-24.04, take: 2}
+          - {os: ubuntu-24.04, take: 3}
+          - {os: ubuntu-24.04, take: 4}
+          - {os: ubuntu-24.04, take: 5}
+          - {os: macos-latest, take: 1}
+          - {os: macos-latest, take: 2}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: 7e58905ac679c251e3b08d7057f7867c15ace094
+          path: middle
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - run: |
+          if command -v lscpu >/dev/null; then lscpu | grep "Model name"; else sysctl -n machdep.cpu.brand_string; fi | tee report.md
+          mkdir -p code small large
+          case $(uname -m) in
+            arm64) CXX=clang++ FLAGS="-O3 -mcpu=native" ;;
+            *) CXX=g++ FLAGS="-O3 -march=native" ;;
+          esac
+          for v in before middle after; do
+            objects=()
+            for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -DBLAKE3_USE_NEON=0 -c $v/third_party/BLAKE3/c/$f.c -o code/$v-$f.o; objects+=("code/$v-$f.o"); done
+            I="-std=c++20 $FLAGS -DNDEBUG -pthread -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -DXXH_INLINE_ALL"
+            for f in arena store world payloads; do $CXX $I -c $v/core/src/$f.cpp -o code/$v-$f.o; objects+=("code/$v-$f.o"); done
+            for pad in 0 16 32 48 4112; do
+              $CXX $I -DPAD=$pad -include probe/bench/store_2/pad.h -Iprobe/bench/store_2/ecs probe/bench/store_2/ecs/bench_store.cpp "${objects[@]}" -o code/store-$v-$pad &
+              $CXX $I -DPAD=$pad -include probe/bench/store_2/pad.h probe/bench/store_2/kinds.cpp "${objects[@]}" -o code/kinds-$v-$pad &
+              wait
+            done
+          done
+          rows="velocity|mixed_table|children_per|c_query|full_pass|bulk"
+          for round in 0 1 2 3 4 5 6; do
+            for pad in 0 16 32 48 4112; do for v in before middle after; do
+              { ./code/store-$v-$pad --mode main --n 10000 --frames 60 | grep RESULT | grep -E "$rows"; ./code/kinds-$v-$pad 10000 plain 20 | grep -E "each_|mixed|sparse"; } > small/r-10000-$v.p$pad-$round.txt
+            done; done
+            for shift in 1000 5000 20000 70000; do for v in before middle after; do
+              { SHIFT=$shift ./code/store-$v-0 --mode main --n 10000 --frames 60 | tee place.txt | grep RESULT | grep -E "$rows"; SHIFT=$shift ./code/kinds-$v-0 10000 plain 20 | grep -E "each_|mixed|sparse"; } > small/r-10000-$v.s$shift-$round.txt
+              [ $round = 0 ] && { echo "$v, moved $shift"; grep VELOCITY place.txt; } >> places.txt
+            done; done
+          done
+          for round in 0 1 2; do for shift in 0 5000 70000 1100000; do for v in before middle after; do
+            SHIFT=$shift ./code/store-$v-0 --mode main --n 1000000 --frames 40 | grep RESULT | grep -E "$rows" > large/r-1000000-$v.s$shift-$round.txt
+          done; done; done
+          python3 probe/bench/store_2/beside.py small | tee -a report.md
+          python3 probe/bench/store_2/beside.py large | tee -a report.md
+          cat places.txt | tee -a report.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: place-${{ matrix.os }}-${{ matrix.take }}
+          path: report.md

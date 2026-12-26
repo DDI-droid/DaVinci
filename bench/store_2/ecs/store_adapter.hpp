@@ -99,6 +99,8 @@ struct V1Store {
 
     void build(const Board& b) {
         registerBase();
+        // Moves the board's data in the arena, to see what its place does.
+        if (const char* shift = std::getenv("SHIFT")) s->arena->alloc(std::strtoull(shift, nullptr, 10));
         size_t counts[4] = {0, 0, 0, 0};
         for (uint32_t i = 0; i < b.n; ++i) counts[(b.flags[i] & Board::kVel ? 1 : 0) | (b.flags[i] & Board::kMass ? 2 : 0)]++;
         uint32_t tab[4];
@@ -138,6 +140,9 @@ struct V1Store {
         velTables = tablesWith({cT, cV});
         passTables = tablesWith({cT, cB});
         q3Tables = tablesWith({cT, cV, cM});
+        for (uint32_t ti : velTables)
+            std::printf("VELOCITY table %u: %u rows, places at %llu, speeds at %llu bytes into a 16 KB page\n", ti, s->tables[ti].rows,
+                        (unsigned long long)(uintptr_t(col<Transform>(ti, cT)) % 16384), (unsigned long long)(uintptr_t(col<Velocity>(ti, cV)) % 16384));
     }
 
     void sysVelocity() {

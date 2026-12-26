@@ -64,6 +64,7 @@ struct Bench {
     bool record = false;
 
     Bench(uint32_t n, bool ink) {
+        if (const char* shift = std::getenv("SHIFT")) s.arena->alloc(std::strtoull(shift, nullptr, 10));
         const TypeId place = w.type<Place>(), box = w.type<Box>(), speed = w.type<Speed>(), locked = w.type<Locked>();
         auto table = [&](std::vector<TypeId> t) {
             std::sort(t.begin(), t.end());
