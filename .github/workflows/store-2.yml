@@ -135,13 +135,20 @@ jobs:
           for v in $(ls variants); do
             core=after; [ $v = before ] && core=before
             flags="-std=c++20 -O2 -DNDEBUG -Ivariants/$v/core/include -I$core/third_party/xxhash -I$core/third_party/BLAKE3/c -Iprobe/bench/store_2 -DXXH_INLINE_ALL"
-            clang++-18 $flags -Rpass=vectorize -Rpass-missed=vectorize -Rpass-analysis=loop-vectorize -S probe/bench/store_2/asm.cpp -o asm/$v.s 2> asm/$v.remarks.txt
-            clang++-18 $flags probe/bench/store_2/kinds.cpp $core-*.o b-*.o -pthread -o kinds-$v
+            clang++-18 $flags -S probe/bench/store_2/asm.cpp -o asm/$v.clang.s
+            clang++-18 $flags probe/bench/store_2/kinds.cpp $core-*.o b-*.o -pthread -o kinds-clang-$v
+            flags="${flags/-O2/-O3} -march=native"
+            g++ $flags -S probe/bench/store_2/asm.cpp -o asm/$v.gcc.s
+            g++ $flags probe/bench/store_2/kinds.cpp $core-*.o b-*.o -pthread -o kinds-gcc-$v
+            g++ $flags -Iprobe/bench/store_2/ecs probe/bench/store_2/ecs/bench_store.cpp $core-*.o b-*.o -pthread -o store-$v
           done
           for round in 0 1 2 3 4 5 6; do for n in 10000 100000; do for v in $(ls variants | { [ $((round % 2)) = 0 ] && cat || tac; }); do
-            ./kinds-$v $n plain 60 > out/kinds-$n-$v-$round.txt
+            ./kinds-clang-$v $n plain 60 | sed 's/store /store clang_/' > out/kinds-$n-$v-$round.txt
+            ./kinds-gcc-$v $n plain 60 | sed 's/store /store gcc_/' >> out/kinds-$n-$v-$round.txt
+            ./store-$v --mode main --n $n --frames 100 | grep "RESULT.*query" >> out/kinds-$n-$v-$round.txt
           done; done; done
-          python3 probe/bench/store_2/beside.py out | tee asm/report.md
+          lscpu | grep "Model name" | tee asm/report.md
+          python3 probe/bench/store_2/beside.py out | tee -a asm/report.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
