@@ -21,10 +21,10 @@ namespace {
 // The session's namespace as it stands in a mangled name.
 constexpr llvm::StringLiteral kMangledSession = "4__dv";
 
-// A static variable is one variable for later snippets too, so its name leaves the library; the session's namespaces keep it unique.
+// A static variable's name leaves its part and its library; the session's namespaces keep it unique.
 void share_statics(llvm::Module& m) {
     for (llvm::GlobalVariable& g : m.globals()) {
-        if (!g.hasInternalLinkage() || g.isDeclaration() || !g.getName().contains(kMangledSession)) continue;
+        if (!is_static(g)) continue;
         g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
         g.setDSOLocal(false);
     }
@@ -83,12 +83,14 @@ std::string link(int object, int library, const std::vector<std::string>& agains
 
 } // namespace
 
+bool is_static(const llvm::GlobalVariable& g) { return g.hasInternalLinkage() && !g.isDeclaration() && g.getName().contains(kMangledSession); }
+
 std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code) {
+    for (const std::unique_ptr<llvm::Module>& part : parts) share_statics(*part);
     llvm::Module& m = *parts.front();
     for (size_t i = 1; i < parts.size(); ++i)
         if (llvm::Linker::linkModules(m, std::move(parts[i]))) return "error: the snippet's parts don't fit together\n";
     code.start = "dv_start_" + std::to_string(code.number);
-    share_statics(m);
     leave_out_known(m, names);
     add_start(m, code.start);
 
