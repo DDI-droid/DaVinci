@@ -319,7 +319,9 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     }
     s.drain_log([](const StructOp&) {});
     s.drain_changes([](Id, TypeId, const void*) {});
-    CHECK(held_bytes(s) - before < (size_t(1) << 20));
+    // Each of these ids has a run to itself, for which nothing is allowed beyond the 1 MB.
+    constexpr size_t kAllowedPerRun = 0;
+    CHECK(held_bytes(s) - before < (size_t(1) << 20) + ids.size() * kAllowedPerRun);
     for (Id id : ids) {
         REQUIRE(w->alive(id));
         CHECK(w->get<t::Pos>(id)->x == float(id.counter() % 97));
@@ -353,6 +355,45 @@ TEST_CASE("records: scattered ids from many devices, handles, and sparse members
     s.destroy(fresh);
     CHECK(s.index.live == 0);
     CHECK(s.pools[size_t(s.meta[sel].pool)].count == 0);
+}
+
+INDEX_CASE("ids: one nobody made, a deleted one and one of another machine are not there, also beside live ones") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Store& s = w->store();
+    const TypeId pos = w->type<t::Pos>(), sel = w->type<t::Selected>();
+    const Id parent = w->create(), gone = w->create(parent), last = w->create(parent);
+    for (Id e : {parent, gone, last}) {
+        w->set(e, t::Pos{1, 2});
+        w->set(e, t::Selected{3});
+    }
+    w->destroy(gone);
+    s.drain_log([](const StructOp&) {});
+    s.drain_changes([](Id, TypeId, const void*) {});
+    const Id unknown(0, last.counter() + 1), far(0, last.counter() + 10 * kRunSlots), elsewhere(5, last.counter());
+    for (Id e : {gone, unknown, far, elsewhere, Id{}}) {
+        CAPTURE(e.v);
+        CHECK(!w->alive(e));
+        CHECK(!s.slot_of(e));
+        CHECK(!s.loc(e));
+        CHECK(w->parent(e) == Id{});
+        CHECK(w->kids(e).empty());
+        for (TypeId t : {pos, sel}) {
+            CHECK(!s.get(e, t));
+            CHECK(!s.has(e, t));
+            s.mark(e, t);
+            s.remove(e, t);
+        }
+        CHECK(!w->set_parent(e, parent));
+        s.destroy(e);
+    }
+    CHECK(!w->set_parent(last, gone));
+    CHECK(s.log.n == 0);
+    size_t changes = 0;
+    s.drain_changes([&](Id, TypeId, const void*) { ++changes; });
+    CHECK(changes == 0);
+    CHECK(w->kids(parent).size() == 1);
+    CHECK(w->get<t::Pos>(last)->y == 2);
+    CHECK(w->get<t::Selected>(last)->by == 3);
 }
 
 INDEX_CASE("changes: collecting a few changes among many rows finds exactly those") {

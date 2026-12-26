@@ -36,6 +36,13 @@ INDEX_CASE("query: table and sparse components, exclusions") {
     CHECK(sum == 0 + 10 + 20 + 30 + 40 + 50 + 60 + 70 + 80 + 90);
 }
 
+template <class W> concept LooksUpHandles = requires(const W& w, Id id) { w.handle(id); };
+
+TEST_CASE("handles: a handle is an entity's id and nothing more, so none is looked up") {
+    CHECK(sizeof(Handle) == sizeof(Id));
+    CHECK(!LooksUpHandles<World>);
+}
+
 INDEX_CASE("query: results carry handles that find their element without the id table") {
     auto w = make_world(0, size_t(1) << 30, ix);
     std::vector<Id> ids;

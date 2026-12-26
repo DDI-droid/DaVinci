@@ -111,6 +111,11 @@ DV_INLINE uint64_t mix_id(uint64_t x) {
     return x;
 }
 
+// Ids made one after another share a run of this many.
+constexpr uint32_t kRunBits = 10;
+constexpr uint32_t kRunSlots = 1u << kRunBits;
+constexpr uint32_t kRunMask = kRunSlots - 1;
+
 // An element's records live in local slots, recycled lowest first; slot 0 is never used, so 0 means none.
 constexpr uint32_t kPageBits = 12;
 constexpr uint32_t kPageSlots = 1u << kPageBits;

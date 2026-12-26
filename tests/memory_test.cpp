@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <map>
 #include <random>
 #include <set>
 #include <sstream>
@@ -137,9 +138,70 @@ TEST_CASE("memory: new elements take the lowest free slots, so live elements pac
     CHECK(free.empty());
 }
 
+TEST_CASE("memory: the ids of a run stand side by side until the last of them is gone, and free runs are used again lowest first") {
+    auto w = test_world(0);
+    Store& s = w->store();
+    std::vector<Id> ids;
+    for (uint32_t i = 1; i < 4 * kRunSlots; ++i) ids.push_back(w->create());
+    std::map<uint64_t, uint32_t> run_at;
+    for (Id e : ids) {
+        const uint32_t slot = s.slot_of(e);
+        REQUIRE((slot & kRunMask) == (e.v & kRunMask));
+        REQUIRE(s.id_at(slot) == e);
+        REQUIRE(run_at.try_emplace(id_run(e), slot_run(s, e)).first->second == slot_run(s, e));
+    }
+    REQUIRE(run_at.size() == 4);
+
+    const Id last(0, 2 * kRunSlots - 1);
+    REQUIRE(id_run(last) == 1);
+    for (Id e : ids)
+        if (id_run(e) == 2 || (id_run(e) == 1 && e != last)) w->destroy(e);
+    Apart apart;
+    const Id first = apart(*w), second = apart(*w);
+    CHECK(slot_run(s, first) == run_at[2]);
+    CHECK(slot_run(s, second) != run_at[1]);
+    CHECK(w->alive(last));
+    CHECK(slot_run(s, last) == run_at[1]);
+    w->destroy(last);
+    CHECK(slot_run(s, apart(*w)) == run_at[1]);
+    for (Id e : ids) CHECK(w->alive(e) == (id_run(e) == 0 || id_run(e) == 3));
+}
+
+TEST_CASE("memory: an entity takes half of what it took, no more than before when one id in nine stays, and gives it back") {
+    for (const uint32_t keep : {1u, 9u}) {
+        CAPTURE(keep);
+        // Before ids stood in runs these were 118 and 125.
+        const size_t limit = keep == 1 ? 64 : 125;
+        auto w = test_world(0);
+        Store& s = w->store();
+        const size_t before = held_bytes(s);
+        std::vector<Id> staying, going;
+        while (staying.size() < 20000) {
+            std::vector<Id> next;
+            for (int i = 0; i < 1000; ++i) {
+                const Id e = w->create();
+                w->set(e, t::Pos{});
+                (e.counter() % keep ? next : staying).push_back(e);
+            }
+            for (Id e : going) w->destroy(e);
+            going.swap(next);
+            w->step();
+        }
+        for (Id e : going) w->destroy(e);
+        steps(*w, settle_steps(size_t(64) << 20));
+        const size_t held = held_bytes(s);
+        MESSAGE("1 in " << keep << " stays: " << (held - before) / staying.size() << " bytes per entity");
+        CHECK(held <= before + limit * staying.size());
+        for (Id e : staying) w->destroy(e);
+        steps(*w, settle_steps(size_t(64) << 20));
+        CHECK(held_bytes(s) <= before + (size_t(1) << 20));
+    }
+}
+
 TEST_CASE("memory: a board cleared after a peak gives back records, memberships and tails, and grows again in the same place") {
     auto w = test_world(0);
     Store& s = w->store();
+    const size_t empty = held_bytes(s);
     TypeId big = w->type<t::Big>(), sel = w->type<t::Selected>();
     constexpr int kN = 100000;
     auto grow = [&] {
@@ -175,6 +237,7 @@ TEST_CASE("memory: a board cleared after a peak gives back records, memberships 
     for (const PageUnit& u : pool.member.units) CHECK(u.given_back == 1);
     CHECK(s.index.dropped.empty());
     CHECK(s.idle.empty());
+    CHECK(held_bytes(s) <= empty + (size_t(1) << 20));
     if (kGoneAtOnce) {
         for (std::byte* b : s.pages.bases) CHECK(resident_pages(b, Arena::kHuge) == 0);
         for (std::byte* b : pool.member.bases)
