@@ -399,6 +399,10 @@ void World::system(std::string name, SystemFn fn, Author author) {
     systems_.push_back(std::make_shared<System>(System{std::move(name), std::move(fn), author, true}));
 }
 
+void World::system(Phase, std::string name, SystemFn fn, Author author) { system(std::move(name), std::move(fn), author); }
+
+void World::agent_system(std::string name, SystemFn fn, Author author) { system(std::move(name), std::move(fn), author); }
+
 void World::system_before(const std::string& before, std::string name, SystemFn fn, Author author) {
     DV_CHECK(!has_system(name), "system %s already exists", name.c_str());
     auto it = std::find_if(systems_.begin(), systems_.end(), [&](auto& s) { return s->name == before; });

@@ -961,7 +961,7 @@ INDEX_CASE("query: a query that writes visits every element, whichever device ma
     }
 }
 
-TEST_CASE("observer rounds: a round hook runs once a round, after its observers and before its changes are collected") {
+TEST_CASE("observer rounds: a system in Observers runs once a round, after its observers and before its changes are collected") {
     auto w = test_world(0, size_t(1) << 30);
     Id e = w->create();
     w->set(e, t::Pos{0, 0});
@@ -970,9 +970,9 @@ TEST_CASE("observer rounds: a round hook runs once a round, after its observers 
     w->on<t::Hit>([&](World&, Id, const t::Hit& h) { order.push_back("hit " + std::to_string(int(h.force))); });
     w->on_set<t::Pos>([&](World&, Id, const t::Pos& p) { order.push_back("pos " + std::to_string(int(p.x))); });
     int rounds = 0;
-    uint64_t hook = w->on_observer_round([&](World& world) {
+    w->system(World::Phase::Observers, "round", [&](World& world) {
         order.push_back("round");
-        // What the hook changes and emits is heard in the next round.
+        // What the system changes and emits is heard in the next round.
         if (++rounds == 1) {
             world.write<t::Pos>(e)->x = 5;
             world.emit(e, t::Hit{2});
@@ -982,7 +982,7 @@ TEST_CASE("observer rounds: a round hook runs once a round, after its observers 
     w->step();
     CHECK(order == std::vector<std::string>{"hit 1", "round", "pos 5", "hit 2", "round"});
 
-    w->remove_hook(hook);
+    w->remove_system("round");
     order.clear();
     w->emit(e, t::Hit{3});
     w->step();
@@ -990,10 +990,10 @@ TEST_CASE("observer rounds: a round hook runs once a round, after its observers 
     CHECK(rounds == 2);
 }
 
-TEST_CASE("observer rounds: a round hook alone still gets its rounds") {
+TEST_CASE("observer rounds: a system in Observers alone still gets its rounds") {
     auto w = test_world(0, size_t(1) << 30);
     int rounds = 0;
-    w->on_observer_round([&](World&) { ++rounds; });
+    w->system(World::Phase::Observers, "round", [&](World&) { ++rounds; });
     w->step();
     CHECK(rounds == 1);
 }
@@ -1025,4 +1025,139 @@ TEST_CASE("observer rounds: an observer registered by type number hears its type
     w->emit(e, t::Hit{5});
     w->step();
     CHECK(heard == std::vector<float>{4});
+}
+
+namespace {
+using Phase = World::Phase;
+
+// Systems that note when they ran.
+struct Ran {
+    std::unique_ptr<World> w = test_world(0, size_t(1) << 30);
+    std::vector<std::string> order;
+
+    World::SystemFn note(const std::string& name) {
+        return [this, name](World&) { order.push_back(name); };
+    }
+    std::vector<std::string> step() {
+        order.clear();
+        w->step();
+        return order;
+    }
+};
+
+using Names = std::vector<std::string>;
+} // namespace
+
+TEST_CASE("phases: Receive, Systems, Observers, Publish run in that order, each in the order of adding") {
+    Ran b;
+    b.w->system(Phase::Publish, "publish", b.note("publish"));
+    b.w->system(Phase::Publish, "publish 2", b.note("publish 2"));
+    b.w->system(Phase::Observers, "observers", b.note("observers"));
+    b.w->system(Phase::Observers, "observers 2", b.note("observers 2"));
+    b.w->system("systems", b.note("systems"));
+    b.w->system(Phase::Systems, "systems 2", b.note("systems 2"));
+    b.w->system(Phase::Receive, "receive", b.note("receive"));
+    b.w->system(Phase::Receive, "receive 2", b.note("receive 2"));
+    CHECK(b.step() == Names{"receive", "receive 2", "systems", "systems 2", "observers", "observers 2", "publish", "publish 2"});
+}
+
+TEST_CASE("phases: a system placed before or after another joins that one's phase; beside a name that is not there it goes last or first in Systems") {
+    Ran b;
+    b.w->system("systems", b.note("systems"));
+    b.w->system(Phase::Publish, "publish", b.note("publish"));
+    b.w->system(Phase::Receive, "receive", b.note("receive"));
+    b.w->system_before("publish", "before publish", b.note("before publish"));
+    b.w->system_after("receive", "after receive", b.note("after receive"));
+    b.w->system_before("gone", "last", b.note("last"));
+    b.w->system_after("gone", "first", b.note("first"));
+    CHECK(b.step() == Names{"receive", "after receive", "first", "systems", "last", "before publish", "publish"});
+}
+
+TEST_CASE("phases: a change made in Publish goes out with the next step, once, with its author") {
+    auto w = test_world(0, size_t(1) << 30);
+    const Id e = w->create();
+    w->set(e, t::Pos{0, 0});
+    w->step();
+    Id made;
+    w->system(Phase::Publish, "late", [&](World& wd) {
+        if (made) return;
+        wd.write<t::Pos>(e)->x = 5;
+        made = wd.create(e);
+    }, Author{0, 7});
+    std::vector<std::vector<Change>> changes;
+    std::vector<std::vector<LoggedOp>> ops;
+    w->system(Phase::Publish, "out", [&](World& wd) {
+        const auto c = wd.step_changes();
+        const auto o = wd.step_ops();
+        changes.emplace_back(c.begin(), c.end());
+        ops.emplace_back(o.begin(), o.end());
+    });
+    for (int i = 0; i < 3; ++i) w->step();
+    CHECK(changes[0].empty());
+    CHECK(ops[0].empty());
+    REQUIRE(changes[1].size() == 1);
+    CHECK(changes[1][0].id == e);
+    CHECK(changes[1][0].author == Author{0, 7});
+    REQUIRE(ops[1].size() == 1);
+    CHECK(ops[1][0].op.id == made);
+    CHECK(ops[1][0].author == Author{0, 7});
+    CHECK(changes[2].empty());
+    CHECK(ops[2].empty());
+}
+
+TEST_CASE("phases: each change keeps its author, whichever phase its system is in") {
+    auto w = test_world(0, size_t(1) << 30);
+    std::map<uint64_t, uint16_t> by;
+    const auto writer = [&](Phase phase, const std::string& name, uint16_t agent) {
+        const Id e = w->create();
+        w->set(e, t::Pos{0, 0});
+        by[e.v] = agent;
+        w->system(phase, name, [e](World& wd) {
+            if (wd.get<t::Pos>(e)->x < 1) wd.write<t::Pos>(e)->x += 1;
+        }, Author{0, agent});
+    };
+    writer(Phase::Receive, "receive", 1);
+    writer(Phase::Systems, "systems", 2);
+    writer(Phase::Observers, "observers", 3);
+    writer(Phase::Publish, "publish", 4);
+    std::map<uint64_t, uint16_t> last;
+    w->system(Phase::Publish, "out", [&](World& wd) {
+        for (const Change& c : wd.step_changes()) last[c.id.v] = c.author.agent;
+    });
+    w->step();
+    w->step();
+    CHECK(last == by);
+    CHECK(w->author() == Author{});
+}
+
+TEST_CASE("phases: an agent's system runs after a library system added later, and system_before keeps its place") {
+    Ran b;
+    b.w->system("ours", b.note("ours"));
+    b.w->agent_system("agent", b.note("agent"), Author{0, 7});
+    b.w->system_before("ours", "agent before ours", b.note("agent before ours"), Author{0, 7});
+    b.w->agent_system("agent 2", b.note("agent 2"));
+    b.w->system("ours later", b.note("ours later"));
+    b.w->system_before("gone", "ours last", b.note("ours last"));
+    CHECK(b.step() == Names{"agent before ours", "ours", "ours later", "ours last", "agent", "agent 2"});
+    b.w->system_after("agent", "beside agent", b.note("beside agent"));
+    b.w->system("ours latest", b.note("ours latest"));
+    CHECK(b.step() == Names{"agent before ours", "ours", "ours later", "ours last", "ours latest", "agent", "beside agent", "agent 2"});
+}
+
+TEST_CASE("phases: a system added in Receive runs in that step's Systems, and a removed one doesn't run again in the step") {
+    Ran b;
+    b.w->system("changes the list", [&](World& w) {
+        b.order.push_back("changes the list");
+        w.remove_system("next");
+        if (!w.has_system("next step's")) w.system("next step's", b.note("next step's"));
+    });
+    b.w->system("next", b.note("next"));
+    b.w->system("gone", b.note("gone"));
+    b.w->system(Phase::Receive, "receive", [&](World& w) {
+        b.order.push_back("receive");
+        w.remove_system("gone");
+        if (!w.has_system("added")) w.system("added", b.note("added"));
+    });
+    CHECK(b.step() == Names{"receive", "changes the list", "added"});
+    CHECK(b.step() == Names{"receive", "changes the list", "added", "next step's"});
 }

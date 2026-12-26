@@ -2900,6 +2900,34 @@ TEST_CASE("sync: a type the main node reshapes is converted on both sides, and e
     CHECK(converted(xw, i1));
 }
 
+TEST_CASE("sync: with dv.sync.send replaced by code that does nothing nothing goes out, and with dv.sync off nothing is taken in; once the real one is back later changes arrive, both ways") {
+    Two t;
+    const Id e = make(t.w(), t.xe, 1);
+    REQUIRE(t.forest.until([&] { return note_of(t.xw(), e) == 1; }));
+    REQUIRE(t.w().has_system("dv.sync.send"));
+    REQUIRE(t.xw().has_system("dv.sync.send"));
+    constexpr int kQuiet = 100;
+    const auto one_way = [&](Machine& from, Machine& to, int32_t before) {
+        from.world->replace_system("dv.sync.send", [](World&) {});
+        from.world->set(e, Note{before + 1});
+        t.forest.run(kQuiet);
+        CHECK(note_of(*to.world, e) == before);
+        from.world->replace_system("dv.sync.send", [&from](World&) { from.sync->publish(); });
+        from.world->set(e, Note{before + 2});
+        REQUIRE(t.forest.until([&] { return note_of(*to.world, e) == before + 2; }));
+
+        to.world->enable_system("dv.sync", false);
+        from.world->set(e, Note{before + 3});
+        t.forest.run(kQuiet);
+        CHECK(note_of(*to.world, e) == before + 2);
+        to.world->enable_system("dv.sync", true);
+        from.world->set(e, Note{before + 4});
+        REQUIRE(t.forest.until([&] { return note_of(*to.world, e) == before + 4; }));
+    };
+    one_way(t.main, t.x, 1);
+    one_way(t.x, t.main, 5);
+}
+
 TEST_CASE("sync speed: a change reaches the other side within one sender step and the network and one receiver step") {
     constexpr int kSamples = 300;
     constexpr double kStepMs = 1000.0 / 60;
