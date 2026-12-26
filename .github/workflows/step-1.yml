@@ -1,0 +1,99 @@
+name: step-1
+
+# Measurement only, never merged: a step of main and of four phases, by turns on one machine.
+on:
+  push:
+    branches: [bench/step-1]
+  workflow_dispatch:
+
+env:
+  BEFORE: 5d143d5d54e9e987d2388864625e545fe6db945c
+  AFTER: 998bd1945c4a8c6d9ea927eace18e4191a72b00f
+
+jobs:
+  time:
+    if: contains(github.event.head_commit.message, '[time]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - name: The commits and the machine
+        run: |
+          for v in before after; do git -C $v log --oneline -1; done
+          lscpu | grep -E "Model name|L1d|L2|L3"
+      - name: By turns
+        run: |
+          bash probe/bench/step_1/run.sh
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+  # What becomes of changes made while dv.sync.send is off.
+  gap:
+    if: contains(github.event.head_commit.message, '[gap]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev
+      - run: |
+          cat probe/bench/step_1/gap_test.inc >> after/tests/quic/sync_test.cpp
+          cmake -S after -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=OFF -DDV_BUILD_BOARD_PROCESS=OFF -DDV_BUILD_QUIC=ON > /dev/null
+          cmake --build build --target dv_quic_tests
+          sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+          ./build/tests/quic/dv_quic_tests -tc="probe:*"
+
+  # Whose changes agents' systems and observers make on main, as the new test asks of the four phases.
+  authors:
+    if: contains(github.event.head_commit.message, '[authors]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - run: |
+          cat probe/bench/step_1/authors_test.inc >> before/tests/agent/agent_writes_test.cpp
+          cmake -S before -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON > /dev/null
+          cmake --build build --target dv_board_process_tests
+          ./build/tests/agent/dv_board_process_tests -tc="probe:*"
