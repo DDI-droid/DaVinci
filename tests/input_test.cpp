@@ -1069,7 +1069,7 @@ TEST_CASE("routing: an unknown custom shape is handed to node-side resolution") 
     CHECK(r.raw.empty());
 }
 
-TEST_CASE("routing: records for an element in another machine's tree go out on the stream; events are raised here") {
+TEST_CASE("routing: records for an entity in another machine's tree go out on the stream; events are raised here") {
     Rig r;
     Id theirs = r.box(0, 0, 10, 10, r.other_machine());
     r.raw_input(theirs);
