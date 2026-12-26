@@ -108,6 +108,7 @@ jobs:
             report.md
 
   asm:
+    if: contains(github.event.head_commit.message, '[loops]')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -146,3 +147,65 @@ jobs:
         with:
           name: asm
           path: asm
+
+  # How long the longest turns of the iPad app's first use take, on the machine where one ran past its second.
+  turns:
+    if: contains(github.event.head_commit.message, '[turns]')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      SLANG_VERSION: "2026.23.1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build avahi-daemon avahi-utils zbar-tools
+      - name: Slang
+        run: |
+          curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-aarch64-glibc-2.28.tar.gz"
+          echo "49fe1da81ff0b18050644c0cf353150ed5cdd7403c047a22b59f3f54b950a547  slang.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/slang" && tar xzf slang.tar.gz -C "$RUNNER_TEMP/slang"
+      - name: Build
+        run: |
+          (cd before && bash .github/any-linux/base.sh arm64 "$RUNNER_TEMP/base" "$HOME/openssl-any-linux")
+          for v in before after; do
+            python3 probe/bench/store_2/log_turns.py $v
+            cd $v
+            cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/any-linux.cmake "-DDV_BASE=$RUNNER_TEMP/base" "-DDV_BASE_OPENSSL=$HOME/openssl-any-linux" \
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_BOARD_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
+            cmake --build build -j 4 --target davinci-node davinci-clang davinci-board-process dv_board_process_tests
+            cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
+            mkdir -p build/node/agent/lib
+            cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
+            cd ..
+          done
+      - name: By turns
+        run: |
+          for round in $(seq 1 30); do
+            turns="before after"; [ $((round % 2)) = 0 ] || turns="after before"
+            for v in $turns; do
+              rm -f /tmp/turns.txt
+              (cd $v && timeout 300 ./build/tests/agent/dv_board_process_tests -tc="app: agent code sent*" --duration=true) > run.txt 2>&1 && ok=passed || ok=FAILED
+              echo "$v $round $ok: turns over 5 ms: $(cat /tmp/turns.txt 2>/dev/null); $(grep -o "^[0-9.]* s: app" run.txt)"
+              [ $ok = passed ] || grep -A3 "ERROR" run.txt
+            done
+          done | tee turns.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: turns
+          path: turns.txt
