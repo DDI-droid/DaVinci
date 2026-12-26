@@ -461,11 +461,13 @@ TEST_CASE("sync: an iPad follows its tree through a peak, a clear and growing ag
     const size_t base = live_entities(ipad);
     grow(1);
     REQUIRE(forest.until([&] { return live_entities(ipad) == base + ids.size(); }, 4 * kJoinMs));
+    // The entities from before the peak are in the first group of places; the peak filled a second and began a third.
+    REQUIRE(ipad.pages.units.n == 3);
     for (Id e : ids) w.destroy(e);
     ids.clear();
     REQUIRE(forest.until([&] { return live_entities(ipad) == base; }, 4 * kJoinMs));
     forest.run(int(dv::Store::kIdleSteps + (size_t(32) << 20) / dv::Store::kGiveBackBytes + 8));
-    CHECK(ipad.pages.units[1].given_back);
+    for (size_t group = 0; group < 3; ++group) CHECK(bool(ipad.pages.units[group].given_back) == (group > 0));
     grow(2);
     REQUIRE(forest.until([&] { return live_entities(ipad) == base + ids.size(); }, 4 * kJoinMs));
     for (size_t i = 0; i < ids.size(); ++i) {

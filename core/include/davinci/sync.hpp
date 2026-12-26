@@ -162,10 +162,10 @@ private:
 // Calls f(type, data, size) per synced component of id that the wire numbers, in wire order.
 template <class F> void each_component(World& w, Id id, F&& f) {
     Store& s = w.store();
-    Loc* l = s.loc(id);
+    const auto l = s.loc(id);
     if (!l) return;
     std::vector<TypeId> types(s.tables[l->table].types, s.tables[l->table].types + s.tables[l->table].ntypes);
-    if (s.link(id)->nsparse)
+    if (s.may_have_sparse(id))
         for (size_t pi = 0; pi < s.pools.n; ++pi)
             if (s.pool_get(s.pools[pi], id)) types.push_back(s.pools[pi].type);
     if (s.wire_mapped) std::sort(types.begin(), types.end(), [&](TypeId a, TypeId b) { return s.to_wire(a) < s.to_wire(b); });

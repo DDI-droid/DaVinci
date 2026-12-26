@@ -44,7 +44,7 @@ private:
     struct Fbox {
         float lo[2], hi[2];
     };
-    // A leaf's link is its element id and its meta holds the slot hint; an inner node's link holds both children.
+    // A leaf's link is its entity's id; an inner node's holds both children, and its meta its height.
     struct Node {
         Fbox box;
         int32_t parent = -1;
@@ -100,7 +100,7 @@ template <class F> void SpatialIndex::query(const Box2& box, F&& f) const {
         const Node& node = nodes_[size_t(n)];
         if (!touches(node.box, q)) continue;
         if (node.meta & kLeaf) {
-            f(Handle{Id(node.link), node.meta & kHeightMask});
+            f(Handle(Id(node.link)));
             continue;
         }
         DV_CHECK(depth + 2 <= kMaxStack, "spatial index deeper than its query stack");

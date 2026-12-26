@@ -71,7 +71,7 @@ void GpuScene::observe(std::span<const Change> changes, std::span<const LoggedOp
 const ItemMaker* GpuScene::maker_for(Id id) const {
     const Store& s = w_.store();
     for (const auto& [type, maker] : makers_)
-        if (TypeId t = s.find_type(type); t != kNoType && s.has(s.handle(id), t)) return &maker.make;
+        if (TypeId t = s.find_type(type); t != kNoType && s.has(id, t)) return &maker.make;
     return nullptr;
 }
 
@@ -95,7 +95,7 @@ void GpuScene::update(uint32_t methods) {
     const Store& s = w_.store();
     for (uint64_t v : std::exchange(moved_, {})) {
         if (!w_.alive(Id(v))) continue;
-        std::vector<Handle> subtree{s.handle(Id(v))};
+        std::vector<Handle> subtree{Id(v)};
         while (!subtree.empty()) {
             Handle h = subtree.back();
             subtree.pop_back();

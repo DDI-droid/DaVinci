@@ -403,7 +403,7 @@ TEST_CASE("spatial index: queries match a brute force check through inserts, mov
                 double dx = size(rng) / 10;
                 b = {{old.min.x + dx, old.min.y}, {old.max.x + dx, old.max.y}};
             }
-            index.place(Handle{Id(id), uint32_t(id)}, b);
+            index.place(Id(id), b);
             truth[id] = b;
         } else if (op < 9) {
             index.remove(Id(id));
@@ -417,7 +417,7 @@ TEST_CASE("spatial index: queries match a brute force check through inserts, mov
         size_t wrong = 0;
         index.query(q, [&](Handle h) {
             found.insert(h.id.v);
-            wrong += h.slot != uint32_t(h.id.v) || !truth.count(h.id.v);
+            wrong += !truth.count(h.id.v);
         });
         for (auto& [k, b] : truth) wrong += b.overlaps(q) && !found.count(k);
         REQUIRE(wrong == 0);
@@ -432,7 +432,7 @@ TEST_CASE("spatial index: a bulk rebuild of many boxes stays shallow and exact")
     SpatialIndex index;
     for (uint64_t i = 1; i <= 20000; ++i) {
         double x = double(i % 200) * 10, y = double(i / 200) * 10;
-        index.place(Handle{Id(i), 0}, {{x, y}, {x + 5, y + 5}});
+        index.place(Id(i), {{x, y}, {x + 5, y + 5}});
     }
     index.rebuild();
     CHECK(index.valid());
