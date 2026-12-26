@@ -99,6 +99,7 @@ Vec3 Mat3::apply(Vec3 v) const {
 Mat3 conversion(const Primaries& from, const Primaries& to) { return multiply(inverse(to_xyz(to)), to_xyz(from)); }
 
 float srgb_to_linear(float e) {
+    if (e < 0) return -srgb_to_linear(-e);
     if (e <= kSrgbBreak) return e / kSrgbLinearSlope;
     return float(power((double(e) + kSrgbOffset) / (1.0 + kSrgbOffset), kSrgbGamma));
 }
