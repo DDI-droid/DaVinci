@@ -102,9 +102,9 @@ template <class T> struct TableColumn {
 
     DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
     // The row's value as each_tracked hands it out.
-    DV_INLINE decltype(auto) tracked(uint32_t row) const {
+    DV_INLINE decltype(auto) tracked(uint32_t row, uint32_t place) const {
         if constexpr (std::is_const_v<T>) return at(row);
-        else return Mut<T>(&at(row), store, type, place_at_row(*table, row));
+        else return Mut<T>(&at(row), store, type, place);
     }
     void mark(uint32_t rows) const {
         if constexpr (!std::is_const_v<T> && !kTag) store->mark_rows(*table, type, rows);
@@ -567,7 +567,9 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
     if (!tables_only()) return run_sparse<true>(f);
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const Id* ids = tb.ids;
-        for (uint32_t row = 0; row < rows; ++row) f(Handle(ids[row]), cols.tracked(row)...);
+        each_block(tb, rows, [&](uint32_t first, uint32_t place, uint32_t n) {
+            for (uint32_t i = 0; i < n; ++i) f(Handle(ids[first + i]), cols.tracked(first + i, place + i)...);
+        });
     });
 }
 
@@ -591,8 +593,11 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
             if (--w->iterating_ == 0) w->flush();
         }
     } guard(w_);
+    constexpr std::array<uint32_t, N> sizes{detail::kStoredSize<std::remove_const_t<Ts>>...};
     constexpr std::array<bool, N> writes{(!std::is_const_v<Ts> && !detail::is_tag<std::remove_const_t<Ts>>())...};
     std::array<Pool*, N> pools{};
+    // The values of each type in tables, in the block that is walked.
+    std::array<std::byte*, N> values{};
     for (size_t k = 0; k < N; ++k)
         if (sparse_[k]) pools[k] = &s.pools[size_t(s.meta[ids_[k]].pool)];
 
@@ -606,7 +611,7 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
         for (size_t k = 0; k < N; ++k) {
             if (!sparse_[k]) {
                 at[k] = place;
-                ptr[k] = s.placed(place, ids_[k], s.meta[ids_[k]].size);
+                ptr[k] = values[k] + size_t(place & kRowMask) * sizes[k];
                 continue;
             }
             const int32_t i = s.pool_index_at(*pools[k], slot);
@@ -652,7 +657,11 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
     } else {
         for (uint32_t ti : matched_) {
             const Table& tb = s.tables[ti];
-            for (uint32_t row = 0, rows = tb.rows; row < rows; ++row) visit(tb.ids[row], place_at_row(tb, row), seats(tb.ids[row]).slot);
+            each_block(tb, tb.rows, [&](uint32_t first, uint32_t place, uint32_t n) {
+                for (size_t k = 0; k < N; ++k)
+                    if (!sparse_[k]) values[k] = s.meta[ids_[k]].blocks[place >> kBlockShift].values;
+                for (uint32_t i = 0; i < n; ++i) visit(tb.ids[first + i], place + i, seats(tb.ids[first + i]).slot);
+            });
         }
     }
 }

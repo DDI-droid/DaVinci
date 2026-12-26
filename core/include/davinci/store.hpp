@@ -154,6 +154,11 @@ struct RowBlock {
 
 DV_INLINE uint32_t place_at_row(const Table& t, uint32_t row) { return t.blocks[row >> kRowBits] << kBlockShift | (row & kRowMask); }
 
+// Calls f(first, place, count) for each block that a table's first n rows stand in, with the place of its first row.
+template <class F> DV_INLINE void each_block(const Table& t, uint32_t n, F&& f) {
+    for (uint32_t first = 0; first < n; first += kBlockRows) f(first, place_at_row(t, first), std::min(n - first, kBlockRows));
+}
+
 // The place of each slot; pages never move, so a place's address holds for as long as its run has an entity.
 struct PlacePage {
     uint32_t at[kPageSlots];
@@ -639,13 +644,15 @@ template <class F> DV_INLINE void take_flags(bool* flags, size_t n, F&& f) {
     }
 }
 
-// The same for the first n of a block's bits.
+// The same for the first n of a block's bits; which words have any is found without a branch, since any of them may.
 template <class F> DV_INLINE void take_bits(uint64_t* bits, uint32_t n, F&& f) {
-    for (uint32_t at = 0; at < n; at += 64) {
-        uint64_t word = bits[at / 64];
-        if (!word) continue;
-        bits[at / 64] = 0;
-        for (; word; word &= word - 1) f(at + uint32_t(std::countr_zero(word)));
+    uint32_t words = 0;
+    for (uint32_t w = 0; w * 64 < n; ++w) words |= uint32_t(bits[w] != 0) << w;
+    for (; words; words &= words - 1) {
+        const uint32_t w = uint32_t(std::countr_zero(words));
+        uint64_t word = bits[w];
+        bits[w] = 0;
+        for (; word; word &= word - 1) f(w * 64 + uint32_t(std::countr_zero(word)));
     }
 }
 } // namespace detail
