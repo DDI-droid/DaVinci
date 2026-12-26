@@ -34,7 +34,7 @@ constexpr Vec2 kScreen{800, 600};
 std::vector<Id> boards(World& w, Id machine) {
     std::vector<Id> out;
     if (w.alive(machine))
-        w.children(w.handle(machine), [&](dv::Handle kid) {
+        w.children(machine, [&](dv::Handle kid) {
             if (w.has<input::Inkable>(kid.id)) out.push_back(kid.id);
         });
     return out;
