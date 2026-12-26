@@ -591,6 +591,12 @@ template <class T> Router::TypeGetter type_getter() {
     return [](World& w) { return w.type<T>(); };
 }
 
+// A finger's next move marks the entity again if a second finger's refused gesture took the mark off.
+void mark_held(World& w, Id entity, const Interaction& e) {
+    if (e.stage != Stage::Began && e.stage != Stage::Changed) w.remove<Held>(entity);
+    else if (!w.has<Held>(entity)) w.set(entity, Held{e.viewer});
+}
+
 } // namespace
 
 bool draws_with(const RouterSettings& s, Source source) {
@@ -653,7 +659,7 @@ void register_types(World& w) {
     w.component<Escape>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Action>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Interaction>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
-    w.component<Held>(Storage::Sparse);
+    w.component<Held>(Storage::Sparse, kTypeNoSave | kTypeNoCopy);
     w.component<HitShape>(Storage::Sparse);
     w.component<HandlesGestures>(Storage::Sparse);
     w.component<HitHistory>(Storage::Sparse);
@@ -746,6 +752,8 @@ void install(Router& router, Holds& holds, InteractSettings settings) {
     router.reserve_escape([edge = settings.escape_edge, travel = settings.escape_travel](Router&, Handle) {
         return std::make_unique<EscapeSwipe>(edge, travel);
     });
+    World& w = router.world();
+    if (!w.has_observer("dv.held")) w.on<Interaction>("dv.held", mark_held);
 }
 
 } // namespace dv::input
