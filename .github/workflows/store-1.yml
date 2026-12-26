@@ -8,6 +8,7 @@ on:
 env:
   BEFORE: 678652d7a6a9ef13ffdbd86b9fbd1ebe96c45e10
   AFTER: 25bbd89e59224801dea6190a6881187793eb7438
+  ALL: 2c2e4b87e8d1ee4c3060ccc907ad5c3b417ab38b
 
 jobs:
   # The steps of ci's linux job that don't run once its first test step is red, without the one test whose limit waits for an answer.
@@ -67,6 +68,11 @@ jobs:
         with:
           ref: ${{ env.AFTER }}
           path: after
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALL }}
+          path: all
           submodules: recursive
       - name: The commits and the machine
         run: |

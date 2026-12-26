@@ -1,4 +1,4 @@
-# Medians of the rounds of by_handle.sh: main by id and by handle, and the new store by id.
+# Medians of the rounds of by_handle.sh: main by id and by handle, the new store by id, and the branch with all five parts by id.
 import glob, re, statistics, sys
 
 rounds = {}
@@ -13,8 +13,8 @@ def cell(key):
     times = rounds.get(key)
     return f"{statistics.median(times):.1f} ({min(times):.1f} to {max(times):.1f})" if times else ""
 
-print("| entities | board | ns per op | main | now |\n|---|---|---|---|---|")
+print("| entities | board | ns per op | main | now | all five parts |\n|---|---|---|---|---|---|")
 for n, board, row, version in sorted(rounds):
     if version == "before":
         now = row.replace("by handle", "by id, cold" if row.startswith("read") else "by id")
-        print(f"| {n} | {board} | {row} | {cell((n, board, row, 'before'))} | {cell((n, board, now, 'after'))} |")
+        print(f"| {n} | {board} | {row} | {cell((n, board, row, 'before'))} | {cell((n, board, now, 'after'))} | {cell((n, board, now, 'all'))} |")
