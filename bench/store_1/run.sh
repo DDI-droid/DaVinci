@@ -16,18 +16,16 @@ for v in before after; do
     done
     includes=(-Iprobe/bench/ecs -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -DXXH_INLINE_ALL)
     $CXX -std=c++20 $FLAGS "${includes[@]}" probe/bench/ecs/bench_store.cpp $v/core/src/{arena,store,world,payloads}.cpp "${objects[@]}" -o out/store-$v
-    $CXX -std=c++20 $FLAGS -falign-functions=64 -falign-loops=64 "${includes[@]}" probe/bench/ecs/bench_store.cpp $v/core/src/{arena,store,world,payloads}.cpp "${objects[@]}" -o out/aligned-$v
     $CXX -std=c++20 $FLAGS "${includes[@]}" $v/bench/ecs/store_growth.cpp $v/core/src/{arena,store,world,payloads}.cpp "${objects[@]}" -o out/growth-$v
 done
 for ((round = 0; round < ROUNDS; round++)); do
     turns=(before after)
     ((round % 2 == 0)) || turns=(after before)
     for n in 8000 10000 12000 100000 1000000; do
-        for v in "${turns[@]}"; do ./out/store-$v --mode main --n $n --frames 200 | tee out/main-$n-$v-$round.txt >/dev/null; done
+        for v in "${turns[@]}"; do ./out/store-$v --mode main --n $n --frames 200 > out/main-$n-$v-$round.txt; done
     done
-    # The same code with its loops placed alike, to tell what the store does from where the compiler put a loop.
-    for v in "${turns[@]}"; do ./out/aligned-$v --mode main --n 10000 --frames 200 > out/aligned-10000-$v-$round.txt; done
     for v in "${turns[@]}"; do ./out/store-$v --mode tree --n 1000000 --frames 40 --depth 5 > out/tree-1000000-$v-$round.txt; done
     if ((round < 3)); then for v in "${turns[@]}"; do ./out/growth-$v > out/growth-$v-$round.txt; done; fi
 done
 python3 probe/bench/store_1/report.py out | tee report.md
+grep WHERE out/main-10000-*-[01].txt

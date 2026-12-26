@@ -42,6 +42,15 @@ struct V1Store {
     explicit V1Store(const Config& c) : cfg(c), world(dv::World::create(0, size_t(64) << 30)), s(&world->store()) {}
     std::string name() const { return "davinci_store_v1"; }
     std::string info() const {
+        const dv::Table& tb = s->tables[tTBS];
+        auto where = [&](const char* what, const void* at) {
+            const uintptr_t from = uintptr_t(at) - uintptr_t(s->arena);
+            std::printf("WHERE %s %s: %llu KB into the arena, %llu into its page\n", name().c_str(), what, (unsigned long long)(from >> 10),
+                        (unsigned long long)(uintptr_t(at) % 4096));
+        };
+        where("ids", tb.ids);
+        for (uint32_t i = 0; i < tb.ntypes; ++i) where(s->type(tb.types[i]).name.p, tb.cols[i].data);
+        std::printf("WHERE %s rows %u, room for %u\n", name().c_str(), tb.rows, tb.cap);
         return "tables=" + std::to_string(s->tables.n) + " pools=" + std::to_string(s->pools.n) +
                " arena_used_mb=" + std::to_string(s->arena->used() >> 20) + " arena_heap_mb=" + std::to_string(s->arena->heap_size() >> 20);
     }
@@ -191,7 +200,38 @@ struct V1Store {
             g_sink = float(sum);
             if (rec) st.add("sparse_only_query", t.us());
         }
+        if (rec && cfg.n <= 12000) timeSnapshots(st);
     }
+    // The snapshot's loop on plain arrays: one function, so the same machine code whatever store is around it.
+    [[gnu::noinline]] static uint8_t* copyRows(uint8_t* to, const Id* ids, const Transform* tr, const Bounds* bd, const StrokeRef* sr, uint32_t rows) {
+        for (uint32_t i = 0; i < rows; ++i, to += 52) {
+            const uint32_t e = idx(ids[i]);
+            std::memcpy(to, &e, 4);
+            std::memcpy(to + 4, &tr[i], 24);
+            std::memcpy(to + 28, &bd[i], 16);
+            std::memcpy(to + 44, &sr[i], 8);
+        }
+        return to;
+    }
+    void timeSnapshots(Stats& st) {
+        rowsOut.resize(size_t(cfg.n) * 56 + 4096);
+        Timer t;
+        uint8_t* to = rowsOut.data();
+        for (uint32_t ti : tablesWith({cT, cB, cS})) {
+            const dv::Table& tb = s->tables[ti];
+            to = copyRows(to, tb.ids, col<Transform>(ti, cT), col<Bounds>(ti, cB), col<StrokeRef>(ti, cS), tb.rows);
+        }
+        st.add("snapshot_one_function", t.us());
+        std::copy_n(s->tables[tTBS].ids, s->tables[tTBS].rows, idsCopy.begin());
+        Timer t2;
+        copyRows(rowsOut.data(), idsCopy.data(), col<Transform>(tTBS, cT), col<Bounds>(tTBS, cB), col<StrokeRef>(tTBS, cS), s->tables[tTBS].rows);
+        st.add("snapshot_first_table_ids_elsewhere", t2.us());
+        Timer t3;
+        copyRows(rowsOut.data(), s->tables[tTBS].ids, col<Transform>(tTBS, cT), col<Bounds>(tTBS, cB), col<StrokeRef>(tTBS, cS), s->tables[tTBS].rows);
+        st.add("snapshot_first_table", t3.us());
+    }
+    std::vector<uint8_t> rowsOut;
+    std::vector<Id> idsCopy = std::vector<Id>(20000);
     void attachDetach(const uint32_t* ids, uint32_t k) {
         Highlight h{1, 1, 0, 1};
         for (uint32_t i = 0; i < k; ++i) s->add(id(ids[i]), cHL, &h);
