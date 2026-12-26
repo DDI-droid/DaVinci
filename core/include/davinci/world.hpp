@@ -53,8 +53,9 @@ template <class T> struct ComponentTraits {
 // Write access that marks the component changed when it is written through.
 template <class T> class Mut {
 public:
-    Mut(T* p, uint64_t* bits, uint64_t* summary, uint32_t index, uint32_t* col_flag, uint32_t* table_flag, uint32_t* any)
-        : p_(p), bits_(bits), summary_(summary), index_(index), col_flag_(col_flag), table_flag_(table_flag), any_(any) {}
+    // The value at an entity's place in the tables, or at an index in a pool.
+    Mut(T* p, Store* s, TypeId type, uint32_t place) : p_(p), store_(s), type_(type), at_(place) {}
+    Mut(T* p, Store* s, Pool* pool, uint32_t index) : p_(p), store_(s), pool_(pool), at_(index) {}
     T* operator->() const {
         touch();
         return p_;
@@ -67,55 +68,52 @@ public:
 
 private:
     void touch() const {
-        mark_bit(bits_, summary_, index_);
-        *col_flag_ = 1;
-        if (table_flag_) *table_flag_ = 1;
-        *any_ = 1;
+        if (pool_) store_->mark_member(*pool_, at_);
+        else store_->mark_placed(at_, type_);
     }
     T* p_;
-    uint64_t* bits_;
-    uint64_t* summary_;
-    uint32_t index_;
-    uint32_t* col_flag_;
-    uint32_t* table_flag_;
-    uint32_t* any_;
+    Store* store_;
+    Pool* pool_ = nullptr;
+    TypeId type_ = kNoType;
+    uint32_t at_;
 };
 
 namespace detail {
-// One component's column in a table, its addresses read once so that a loop over the rows can be inlined and vectorised.
-template <class T> struct TableColumn {
-    // A tag has no bytes: every row is the same place.
-    static constexpr bool kTag = [] {
-        using C = std::remove_const_t<T>;
-        if constexpr (HasReflect<C>::value) return Reflect<C>::tag;
-        else return std::is_empty_v<C>;
-    }();
+// A tag has no bytes in the store: every entity's is the same place.
+template <class T> constexpr bool is_tag() {
+    if constexpr (HasReflect<T>::value) return Reflect<T>::tag;
+    else return std::is_empty_v<T>;
+}
+template <class T> inline constexpr uint32_t kStoredSize = is_tag<T>() ? 0 : uint32_t(sizeof(T));
 
-    TableColumn(Store& s, Table& t, Column& c)
-        : values(reinterpret_cast<T*>(c.elem ? c.data : s.tag_dummy)), dirty(c.dirty), summary(c.summary), col_flag(&c.dirty_flag),
-          table_flag(&t.dirty_flag), any(&s.any_dirty) {}
+// Runs f when a loop ends, also when code in it throws.
+template <class F> struct AtEnd {
+    F f;
+    explicit AtEnd(F run) : f(std::move(run)) {}
+    ~AtEnd() { f(); }
+};
+
+// One component's column in a table, its address read once so that a loop over the rows can be inlined and vectorised.
+template <class T> struct TableColumn {
+    static constexpr bool kTag = is_tag<std::remove_const_t<T>>();
+
+    TableColumn(Store& s, const Table& t, uint32_t column)
+        : values(reinterpret_cast<T*>(kTag ? s.tag_dummy : t.cols[column].data)), store(&s), table(&t), type(t.types[column]) {}
 
     DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
     // The row's value as each_tracked hands it out.
     DV_INLINE decltype(auto) tracked(uint32_t row) const {
         if constexpr (std::is_const_v<T>) return at(row);
-        else return Mut<T>(&at(row), dirty, summary, row, col_flag, table_flag, any);
+        else return Mut<T>(&at(row), store, type, place_at_row(*table, row));
     }
     void mark(uint32_t rows) const {
-        if constexpr (!std::is_const_v<T> && !kTag) {
-            mark_all(dirty, summary, rows);
-            *col_flag = 1;
-            *table_flag = 1;
-            *any = 1;
-        }
+        if constexpr (!std::is_const_v<T> && !kTag) store->mark_rows(*table, type, rows);
     }
 
     T* values;
-    uint64_t* dirty;
-    uint64_t* summary;
-    uint32_t* col_flag;
-    uint32_t* table_flag;
-    uint32_t* any;
+    Store* store;
+    const Table* table;
+    TypeId type;
 };
 } // namespace detail
 
@@ -161,6 +159,8 @@ struct StructChange {
 };
 
 namespace detail {
+// How many C++ component types a process can number, so that a world finds each in one step.
+constexpr uint32_t kMaxTypeKeys = 1u << 16;
 uint32_t next_type_key();
 template <class T> uint32_t type_key() {
     static const uint32_t key = next_type_key();
@@ -256,7 +256,7 @@ public:
     void follow_registry(bool on) { follows_registry_ = on; }
     bool follows_registry() const { return follows_registry_; }
     // Forgets cached type numbers, after the registry is replaced.
-    void reset_types() { type_cache_.clear(); }
+    void reset_types() { std::fill(type_cache_.begin(), type_cache_.end(), kNoType); }
     // Types this world could not bind are looked up again after the registry grows; their observers move with them.
     void rebind_types();
     // Converts the values of an older layout to a newer one by field name; false if any cannot convert.
@@ -277,7 +277,10 @@ public:
     template <class T> bool add(Handle h) { return set_raw(h, type<T>(), nullptr); }
     template <class T> bool remove(Handle h) { return remove_raw(h, type<T>()); }
     template <class T> bool has(Handle h) { return s_->has(h, type<T>()); }
-    template <class T> const T* get(Handle h) { return static_cast<const T*>(s_->get(h, type<T>())); }
+    template <class T> const T* get(Handle h) {
+        const TypeId t = type<T>();
+        return t < s_->meta.n ? static_cast<const T*>(s_->get(s_->seat_of(h), t, detail::kStoredSize<T>)) : nullptr;
+    }
     template <class T> std::optional<T> read(Handle h) {
         const T* p = get<T>(h);
         return p ? std::optional<T>(*p) : std::nullopt;
@@ -439,7 +442,8 @@ private:
     Arena* owned_arena_ = nullptr;
     std::unique_ptr<Payloads> payloads_;
     TypeId t_parent_gone_ = kNoType;
-    std::vector<TypeId> type_cache_;
+    // By a C++ type's number, its type here, kNoType until first met; never resized.
+    std::vector<TypeId> type_cache_ = std::vector<TypeId>(detail::kMaxTypeKeys, kNoType);
     std::vector<TypeDesc (*)()> describers_;
     uint64_t board_step_ = 0;
     std::atomic<uint64_t> durable_{~uint64_t(0)};
@@ -480,9 +484,9 @@ template <class T> TypeDesc describe_registered() {
 }
 
 template <class T> TypeId World::type() {
-    uint32_t key = detail::type_key<T>();
-    if (DV_LIKELY(key < type_cache_.size() && type_cache_[key] != kNoType)) return type_cache_[key];
-    return resolve(key, &describe_registered<T>);
+    const uint32_t key = detail::type_key<T>();
+    const TypeId t = type_cache_[key];
+    return DV_LIKELY(t != kNoType) ? t : resolve(key, &describe_registered<T>);
 }
 
 template <class T> TypeId World::component(Storage storage, uint32_t flags) {
@@ -495,23 +499,14 @@ template <class T> TypeId World::component(Storage storage, uint32_t flags) {
 
 // One lookup: the entity's seat finds its row and its pool entry.
 template <class T> Mut<T> World::write(Handle h) {
-    TypeId t = type<T>();
+    const TypeId t = type<T>();
+    DV_CHECK(t < s_->meta.n, "write: entity has no unbound type");
     const Store::Seat seat = s_->seat_of(h);
-    const char* name = t < s_->meta.n ? s_->type(t).name.p : "unbound type";
-    DV_CHECK(*seat.place && t < s_->meta.n, "write: entity has no %s", name);
-    const TypeMeta m = s_->meta[t];
-    if (m.pool >= 0) {
-        Pool& p = s_->pools[m.pool];
-        int32_t at = s_->pool_index_at(p, seat.slot);
-        DV_CHECK(at >= 0, "write: entity has no %s", name);
-        return Mut<T>(reinterpret_cast<T*>(p.data + size_t(at) * p.elem), p.dirty, p.summary, uint32_t(at), &p.dirty_flag, nullptr, &s_->any_dirty);
-    }
-    const Loc r = s_->loc_of(*seat.place);
-    int16_t ci = s_->col_index[size_t(r.table) * s_->stride + t];
-    DV_CHECK(ci >= 0, "write: entity has no %s", name);
-    Table& tb = s_->tables[r.table];
-    Column& c = tb.cols[ci];
-    return Mut<T>(reinterpret_cast<T*>(c.data + size_t(r.row) * c.elem), c.dirty, c.summary, r.row, &c.dirty_flag, &tb.dirty_flag, &s_->any_dirty);
+    if (std::byte* v = s_->placed(*seat.place, t, detail::kStoredSize<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, *seat.place);
+    Pool* p = s_->meta[t].pool >= 0 ? &s_->pools[size_t(s_->meta[t].pool)] : nullptr;
+    const int32_t at = p ? s_->pool_index_at(*p, seat.slot) : -1;
+    DV_CHECK(at >= 0, "write: entity has no %s", s_->type(t).name.p);
+    return Mut<T>(reinterpret_cast<T*>(s_->pool_at(*p, uint32_t(at))), s_, p, uint32_t(at));
 }
 
 template <class... Ts> Query<Ts...> World::query() {
@@ -550,7 +545,7 @@ template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
         if (!tb.rows) continue;
         const int16_t* at = s.col_index + size_t(ti) * s.stride;
         [&]<size_t... I>(std::index_sequence<I...>) {
-            f(tb, tb.rows, detail::TableColumn<Ts>(s, tb, tb.cols[at[ids_[I]]])...);
+            f(tb, tb.rows, detail::TableColumn<Ts>(s, tb, uint32_t(at[ids_[I]]))...);
         }(std::index_sequence_for<Ts...>{});
     }
 }
@@ -559,8 +554,12 @@ template <class... Ts> template <class F> void Query<Ts...>::each(F&& f) {
     if (!tables_only()) return run_sparse<false>(f);
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const Id* ids = tb.ids;
-        for (uint32_t row = 0; row < rows; ++row) f(Handle(ids[row]), cols.at(row)...);
-        (cols.mark(rows), ...);
+        uint32_t reached = 0;
+        const detail::AtEnd marks([&] { (cols.mark(reached), ...); });
+        while (reached < rows) {
+            const uint32_t row = reached++;
+            f(Handle(ids[row]), cols.at(row)...);
+        }
     });
 }
 
@@ -575,8 +574,8 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
 template <class... Ts> template <class F> void Query<Ts...>::each_chunk(F&& f) {
     DV_CHECK(tables_only(), "each_chunk: every component must be stored in tables");
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
+        const detail::AtEnd marks([&] { (cols.mark(rows), ...); });
         f(size_t(rows), static_cast<const Id*>(tb.ids), cols.values...);
-        (cols.mark(rows), ...);
     });
 }
 
@@ -592,68 +591,49 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
             if (--w->iterating_ == 0) w->flush();
         }
     } guard(w_);
-    constexpr std::array<bool, N> writable{!std::is_const_v<Ts>...};
+    constexpr std::array<bool, N> writes{(!std::is_const_v<Ts> && !detail::is_tag<std::remove_const_t<Ts>>())...};
     std::array<Pool*, N> pools{};
     for (size_t k = 0; k < N; ++k)
         if (sparse_[k]) pools[k] = &s.pools[size_t(s.meta[ids_[k]].pool)];
-    std::byte* tag = s.tag_dummy;
 
     // Visits one entity, unless a sparse requirement or exclusion rules it out.
-    auto visit = [&](Table& tb, const std::array<Column*, N>& cols, uint32_t row, uint32_t es) {
-        const Handle e = tb.ids[row];
+    auto visit = [&](Handle e, uint32_t place, uint32_t slot) {
+        // Each value, and what it is marked by: its index in a pool, or the entity's place.
         std::array<std::byte*, N> ptr{};
-        std::array<int32_t, N> at{};
+        std::array<uint32_t, N> at{};
         for (TypeId t : sparse_excl_)
-            if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], es)) return;
+            if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], slot)) return;
         for (size_t k = 0; k < N; ++k) {
             if (!sparse_[k]) {
-                ptr[k] = cols[k]->elem ? cols[k]->data + size_t(row) * cols[k]->elem : tag;
+                at[k] = place;
+                ptr[k] = s.placed(place, ids_[k], s.meta[ids_[k]].size);
                 continue;
             }
-            int32_t i = s.pool_index_at(*pools[k], es);
+            const int32_t i = s.pool_index_at(*pools[k], slot);
             if (i < 0) return;
-            at[k] = i;
-            ptr[k] = pools[k]->elem ? pools[k]->data + size_t(i) * pools[k]->elem : tag;
+            at[k] = uint32_t(i);
+            ptr[k] = s.pool_at(*pools[k], at[k]);
         }
         [&]<size_t... I>(std::index_sequence<I...>) {
             if constexpr (Tracked) {
                 auto arg = [&]<size_t K>(std::integral_constant<size_t, K>) -> decltype(auto) {
                     using T = std::tuple_element_t<K, std::tuple<Ts...>>;
-                    if constexpr (std::is_const_v<T>) {
-                        return static_cast<const T&>(*reinterpret_cast<T*>(ptr[K]));
-                    } else if (sparse_[K]) {
-                        Pool* p = pools[K];
-                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), p->dirty, p->summary, uint32_t(at[K]), &p->dirty_flag, nullptr, &s.any_dirty);
-                    } else {
-                        Column* c = cols[K];
-                        return Mut<T>(reinterpret_cast<T*>(ptr[K]), c->dirty, c->summary, row, &c->dirty_flag, &tb.dirty_flag, &s.any_dirty);
-                    }
+                    T* value = reinterpret_cast<T*>(ptr[K]);
+                    if constexpr (std::is_const_v<T>) return static_cast<T&>(*value);
+                    else return sparse_[K] ? Mut<T>(value, &s, pools[K], at[K]) : Mut<T>(value, &s, ids_[K], at[K]);
                 };
                 f(e, arg(std::integral_constant<size_t, I>{})...);
             } else {
-                f(e, *reinterpret_cast<Ts*>(ptr[I])...);
-                for (size_t k = 0; k < N; ++k) {
-                    if (!writable[k]) continue;
-                    if (sparse_[k] && pools[k]->elem) {
-                        mark_bit(pools[k]->dirty, pools[k]->summary, uint32_t(at[k]));
-                        pools[k]->dirty_flag = 1;
-                        s.any_dirty = 1;
-                    } else if (!sparse_[k] && cols[k]->elem) {
-                        mark_bit(cols[k]->dirty, cols[k]->summary, row);
-                        cols[k]->dirty_flag = 1;
-                        tb.dirty_flag = 1;
-                        s.any_dirty = 1;
+                const detail::AtEnd marks([&] {
+                    for (size_t k = 0; k < N; ++k) {
+                        if (!writes[k]) continue;
+                        if (sparse_[k]) s.mark_member(*pools[k], at[k]);
+                        else s.mark_placed(at[k], ids_[k]);
                     }
-                }
+                });
+                f(e, *reinterpret_cast<Ts*>(ptr[I])...);
             }
         }(std::index_sequence_for<Ts...>{});
-    };
-    auto columns = [&](uint32_t ti) {
-        std::array<Column*, N> cols{};
-        Table& tb = s.tables[ti];
-        for (size_t k = 0; k < N; ++k)
-            if (!sparse_[k]) cols[k] = &tb.cols[s.col_index[size_t(ti) * s.stride + ids_[k]]];
-        return cols;
     };
 
     Store::Seats seats{s};
@@ -665,18 +645,14 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
             if (!smallest || p->count < smallest->count) smallest = p;
         }
         for (uint32_t i = 0; i < smallest->count; ++i) {
-            const Store::Seat seat = seats(smallest->owner[i]);
-            const Loc r = s.loc_of(*seat.place);
-            if (!matches(r.table)) continue;
-            visit(s.tables[r.table], columns(r.table), r.row, seat.slot);
+            const Id e = smallest->owner[i];
+            const Store::Seat seat = seats(e);
+            if (matches(s.loc_of(*seat.place).table)) visit(e, *seat.place, seat.slot);
         }
     } else {
         for (uint32_t ti : matched_) {
-            Table& tb = s.tables[ti];
-            uint32_t rows = tb.rows;
-            if (!rows) continue;
-            auto cols = columns(ti);
-            for (uint32_t row = 0; row < rows; ++row) visit(tb, cols, row, seats(tb.ids[row]).slot);
+            const Table& tb = s.tables[ti];
+            for (uint32_t row = 0, rows = tb.rows; row < rows; ++row) visit(tb.ids[row], place_at_row(tb, row), seats(tb.ids[row]).slot);
         }
     }
 }

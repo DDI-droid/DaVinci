@@ -315,6 +315,8 @@ TypeId Store::register_type(const TypeDesc& desc) {
     }
     types.push(arena, ti);
     meta.push(arena, TypeMeta{d.size, ti.pool});
+    changed_in_tables.resize(arena, align_up(meta.n, 8), false);
+    changed_in_pools.resize(arena, align_up(meta.n, 8), false);
     type_by_name.insert(arena, h, id);
     if (has_prev && types[prev].version < d.version) types[prev].next_version = id;
     ensure_stride(uint32_t(types.n));
@@ -347,20 +349,11 @@ void Store::ensure_stride(uint32_t ntypes) {
     uint32_t ns = stride ? stride : 64;
     while (ns < ntypes) ns *= 2;
     size_t cells = size_t(table_cap) * ns;
-    auto* nb = static_cast<std::byte**>(arena->alloc(cells * sizeof(std::byte*) + 16));
     auto* ni = static_cast<int16_t*>(arena->alloc(cells * sizeof(int16_t) + 16));
-    for (size_t i = 0; i < cells; ++i) {
-        nb[i] = nullptr;
-        ni[i] = -1;
-    }
+    for (size_t i = 0; i < cells; ++i) ni[i] = -1;
     for (uint32_t t = 0; t < table_cap && stride; ++t)
-        for (uint32_t c = 0; c < stride; ++c) {
-            nb[size_t(t) * ns + c] = col_base[size_t(t) * stride + c];
-            ni[size_t(t) * ns + c] = col_index[size_t(t) * stride + c];
-        }
-    arena->free(col_base);
+        for (uint32_t c = 0; c < stride; ++c) ni[size_t(t) * ns + c] = col_index[size_t(t) * stride + c];
     arena->free(col_index);
-    col_base = nb;
     col_index = ni;
     stride = ns;
 }
@@ -370,18 +363,27 @@ void Store::ensure_table_cap(uint32_t n) {
     uint32_t nc = table_cap ? table_cap : 16;
     while (nc < n) nc *= 2;
     size_t cells = size_t(nc) * stride;
-    auto* nb = static_cast<std::byte**>(arena->alloc(cells * sizeof(std::byte*) + 16));
     auto* ni = static_cast<int16_t*>(arena->alloc(cells * sizeof(int16_t) + 16));
     size_t old = size_t(table_cap) * stride;
-    for (size_t i = 0; i < cells; ++i) {
-        nb[i] = i < old ? col_base[i] : nullptr;
-        ni[i] = i < old ? col_index[i] : int16_t(-1);
-    }
-    arena->free(col_base);
+    for (size_t i = 0; i < cells; ++i) ni[i] = i < old ? col_index[i] : int16_t(-1);
     arena->free(col_index);
-    col_base = nb;
     col_index = ni;
     table_cap = nc;
+}
+
+void Store::ensure_block_cap(uint32_t n) {
+    if (n <= block_cap) return;
+    const uint32_t cap = std::bit_ceil(n);
+    for (TypeMeta& m : meta)
+        if (m.blocks) add_blocks(m, block_cap, cap);
+    block_cap = cap;
+}
+
+void Store::add_blocks(TypeMeta& m, uint32_t from, uint32_t to) {
+    m.blocks = static_cast<TypeBlock*>(arena->realloc(m.blocks, to * sizeof(TypeBlock)));
+    std::fill(m.blocks + from, m.blocks + to, TypeBlock{});
+    m.changed = static_cast<bool*>(arena->realloc(m.changed, to * sizeof(bool)));
+    std::fill(m.changed + from, m.changed + to, false);
 }
 
 uint32_t Store::table_for(const TypeId* sorted, uint32_t n) {
@@ -408,7 +410,10 @@ uint32_t Store::table_for(const TypeId* sorted, uint32_t n) {
         }
     }
     tables.push(arena, t);
-    for (uint32_t i = 0; i < n; ++i) col_index[size_t(idx) * stride + sorted[i]] = int16_t(i);
+    for (uint32_t i = 0; i < n; ++i) {
+        col_index[size_t(idx) * stride + sorted[i]] = int16_t(i);
+        if (TypeMeta& m = meta[sorted[i]]; !m.blocks) add_blocks(m, 0, block_cap);
+    }
     table_by_key.insert(arena, h, idx);
     return idx;
 }
@@ -441,13 +446,20 @@ uint32_t Store::table_without(uint32_t from, TypeId rem) {
 
 void Store::refresh_bases(uint32_t ti) {
     Table& t = tables[ti];
-    for (uint32_t i = 0; i < t.ntypes; ++i) col_base[size_t(ti) * stride + t.types[i]] = t.cols[i].elem ? t.cols[i].data : tag_dummy;
     for (uint32_t row = uint32_t(t.blocks.n) * kBlockRows; row < t.cap; row += kBlockRows) {
         DV_CHECK(blocks.n <= UINT32_MAX >> kBlockShift, "store: out of row blocks");
         t.blocks.push(arena, uint32_t(blocks.n));
         blocks.push(arena, RowBlock{ti, row, nullptr});
     }
-    for (uint32_t b : t.blocks) blocks[b].links = t.links + blocks[b].row;
+    ensure_block_cap(uint32_t(blocks.n));
+    for (uint32_t b : t.blocks) {
+        const uint32_t row = blocks[b].row;
+        blocks[b].links = t.links + row;
+        for (uint32_t i = 0; i < t.ntypes; ++i) {
+            const Column& c = t.cols[i];
+            meta[t.types[i]].blocks[b] = {c.elem ? c.data + size_t(row) * c.elem : tag_dummy, c.dirty + row / 64};
+        }
+    }
 }
 
 // A heap block while small; past kHeapArray it moves once into a large range and from then on only commits pages.
@@ -666,22 +678,16 @@ void Store::table_reserve(Table& t, uint32_t rows) {
     while (nc < rows) nc *= 2;
     t.ids = static_cast<Id*>(grow_array(t.ids, t.ids_reserved, size_t(t.rows) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
     t.links = static_cast<Link*>(grow_array(t.links, t.links_reserved, size_t(t.rows) * sizeof(Link), size_t(nc) * sizeof(Link), 16));
-    size_t ow = t.cap / 64, nw = nc / 64, os = (ow + 63) / 64, ns = (nw + 63) / 64;
+    size_t ow = t.cap / 64, nw = nc / 64;
     for (uint32_t i = 0; i < t.ntypes; ++i) {
         Column& c = t.cols[i];
         if (c.elem) c.data = static_cast<std::byte*>(grow_array(c.data, c.reserved, size_t(t.rows) * c.elem, size_t(nc) * c.elem, 64));
         c.dirty = static_cast<uint64_t*>(arena->realloc(c.dirty, nw * sizeof(uint64_t)));
         std::memset(c.dirty + ow, 0, (nw - ow) * sizeof(uint64_t));
-        c.summary = static_cast<uint64_t*>(arena->realloc(c.summary, ns * sizeof(uint64_t)));
-        std::memset(c.summary + os, 0, (ns - os) * sizeof(uint64_t));
     }
     t.cap = nc;
     t.tail.ranged = any_range(t);
 }
-
-namespace {
-uint32_t place_at_row(const Table& t, uint32_t row) { return t.blocks[row >> kRowBits] << kBlockShift | (row & kRowMask); }
-} // namespace
 
 uint32_t Store::table_push(uint32_t ti, Id id, Link link) {
     Table& t = tables[ti];
@@ -693,8 +699,6 @@ uint32_t Store::table_push(uint32_t ti, Id id, Link link) {
     grew(arena, t, t.rows);
     t.ids[row] = id;
     t.links[row] = link;
-    uint64_t clear = ~(uint64_t(1) << (row & 63));
-    for (uint32_t i = 0; i < t.ntypes; ++i) t.cols[i].dirty[row >> 6] &= clear;
     return place_at_row(t, row);
 }
 
@@ -702,19 +706,19 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
     Table& t = tables[ti];
     uint32_t last = t.rows - 1;
     if (row != last) {
+        const uint32_t to = place_at_row(t, row);
         for (uint32_t i = 0; i < t.ntypes; ++i) {
-            Column& c = t.cols[i];
+            const Column& c = t.cols[i];
             if (c.elem) std::memcpy(c.data + size_t(row) * c.elem, c.data + size_t(last) * c.elem, c.elem);
-            if (get_bit(c.dirty, last)) mark_bit(c.dirty, c.summary, row);
-            else c.dirty[row >> 6] &= ~(uint64_t(1) << (row & 63));
+            if (get_bit(c.dirty, last)) mark_placed(to, t.types[i]);
+            else clear_bit(c.dirty, row);
         }
         t.ids[row] = t.ids[last];
         t.links[row] = t.links[last];
         uint32_t& place = *seat_of(t.ids[row]).place;
-        place = (place & kSparseMask) | place_at_row(t, row);
+        place = (place & kSparseMask) | to;
     }
-    uint64_t clear = ~(uint64_t(1) << (last & 63));
-    for (uint32_t i = 0; i < t.ntypes; ++i) t.cols[i].dirty[last >> 6] &= clear;
+    for (uint32_t i = 0; i < t.ntypes; ++i) clear_bit(t.cols[i].dirty, last);
     t.rows = last;
     shrank(t, Idle::TableTail, ti, last);
 }
@@ -729,14 +733,10 @@ void Store::move_row(Id id, Seat seat, uint32_t to) {
         TypeId t = dst.types[i];
         int16_t si = col_index[size_t(from) * stride + t];
         if (si < 0) continue;
-        Column& dc = dst.cols[i];
-        Column& sc = src.cols[si];
+        const Column& dc = dst.cols[i];
+        const Column& sc = src.cols[si];
         if (dc.elem) std::memcpy(dc.data + size_t(drow) * dc.elem, sc.data + size_t(srow) * sc.elem, dc.elem);
-        if (get_bit(sc.dirty, srow)) {
-            mark_bit(dc.dirty, dc.summary, drow);
-            dc.dirty_flag = 1;
-            dst.dirty_flag = 1;
-        }
+        if (get_bit(sc.dirty, srow)) mark_placed(place, t);
     }
     table_remove_row(from, srow);
     *seat.place = (*seat.place & kSparseMask) | place;
@@ -814,15 +814,10 @@ void Store::place(Id id, uint32_t table, Id parent) {
     Table& tb = tables[table];
     const uint32_t row = tb.rows - 1;
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
-        Column& c = tb.cols[i];
+        const Column& c = tb.cols[i];
         if (!c.elem) continue;
         std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
-        mark_bit(c.dirty, c.summary, row);
-        c.dirty_flag = 1;
-    }
-    if (tb.ntypes) {
-        tb.dirty_flag = 1;
-        any_dirty = 1;
+        mark_placed(*seat.place, tb.types[i]);
     }
     // A new entity has no children, so no parent but itself can close a cycle.
     const Seat above = seat_of(parent);
@@ -884,28 +879,20 @@ void* Store::add(Id id, Seat seat, TypeId t, const void* value) {
         if (!p.elem) return tag_dummy;
         if (value) std::memcpy(d, value, p.elem);
         else if (!had) std::memset(d, 0, p.elem);
-        mark_bit(p.dirty, p.summary, uint32_t(at));
-        p.dirty_flag = 1;
-        any_dirty = 1;
+        mark_member(p, uint32_t(at));
         return d;
     }
-    Loc l = loc_of(*seat.place);
-    bool had = table_has(l.table, t);
+    std::byte* d = placed(*seat.place, t, m.size);
+    const bool had = d != nullptr;
     if (!had) {
-        move_row(id, seat, table_with(l.table, t));
-        l = loc_of(*seat.place);
+        move_row(id, seat, table_with(loc_of(*seat.place).table, t));
+        d = placed(*seat.place, t, m.size);
+        push_log(Op::Add, id, t);
     }
-    Table& tb = tables[l.table];
-    Column& c = tb.cols[col_index[size_t(l.table) * stride + t]];
-    if (!had) push_log(Op::Add, id, t);
-    if (!c.elem) return tag_dummy;
-    std::byte* d = c.data + size_t(l.row) * c.elem;
-    if (value) std::memcpy(d, value, c.elem);
-    else if (!had) std::memset(d, 0, c.elem);
-    mark_bit(c.dirty, c.summary, l.row);
-    c.dirty_flag = 1;
-    tb.dirty_flag = 1;
-    any_dirty = 1;
+    if (!m.size) return d;
+    if (value) std::memcpy(d, value, m.size);
+    else if (!had) std::memset(d, 0, m.size);
+    mark_placed(*seat.place, t);
     return d;
 }
 
@@ -935,20 +922,22 @@ void Store::mark(Id id, TypeId t) {
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
         int32_t at = pool_index_at(p, seat.slot);
-        if (at < 0) return;
-        mark_bit(p.dirty, p.summary, uint32_t(at));
-        p.dirty_flag = 1;
-        any_dirty = 1;
-        return;
+        if (at >= 0) mark_member(p, uint32_t(at));
+    } else if (placed(*seat.place, t, m.size)) {
+        mark_placed(*seat.place, t);
     }
-    const Loc l = loc_of(*seat.place);
-    int16_t ci = col_index[size_t(l.table) * stride + t];
-    if (ci < 0) return;
-    Table& tb = tables[l.table];
-    mark_bit(tb.cols[ci].dirty, tb.cols[ci].summary, l.row);
-    tb.cols[ci].dirty_flag = 1;
-    tb.dirty_flag = 1;
-    any_dirty = 1;
+}
+
+void Store::mark_rows(const Table& tb, TypeId t, uint32_t n) {
+    const TypeMeta& m = meta[t];
+    for (uint32_t first = 0; first < n; first += kBlockRows) {
+        const uint32_t block = tb.blocks[first >> kRowBits], rows = std::min(n - first, kBlockRows);
+        uint64_t* dirty = m.blocks[block].dirty;
+        std::fill_n(dirty, rows / 64, ~uint64_t(0));
+        if (rows & 63) dirty[rows / 64] |= (uint64_t(1) << (rows & 63)) - 1;
+        m.changed[block] = true;
+        changed_in_tables[t] = true;
+    }
 }
 
 // Index + 1 of the entity's value in the pool, 0 when absent; a membership page is made on first use.
@@ -965,6 +954,10 @@ void Store::pool_set_index(Pool& p, uint32_t s, uint32_t i) {
     at = i;
 }
 
+namespace {
+size_t member_flags(uint32_t cap) { return align_up((size_t(cap) + kRowMask) >> kRowBits, 8); }
+} // namespace
+
 std::byte* Store::pool_append(Pool& p, Id id, uint32_t s) {
     if (p.count == p.cap) {
         uint32_t nc = p.cap ? p.cap * 2 : 64;
@@ -972,16 +965,14 @@ std::byte* Store::pool_append(Pool& p, Id id, uint32_t s) {
         p.owner = static_cast<Id*>(grow_array(p.owner, p.owner_reserved, size_t(p.count) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
         p.dirty = static_cast<uint64_t*>(arena->realloc(p.dirty, size_t(nc / 64) * sizeof(uint64_t)));
         std::memset(p.dirty + p.cap / 64, 0, size_t(nc / 64 - p.cap / 64) * sizeof(uint64_t));
-        size_t os = (p.cap / 64 + 63) / 64, ns = (nc / 64 + 63) / 64;
-        p.summary = static_cast<uint64_t*>(arena->realloc(p.summary, ns * sizeof(uint64_t)));
-        std::memset(p.summary + os, 0, (ns - os) * sizeof(uint64_t));
+        p.changed = static_cast<bool*>(arena->realloc(p.changed, member_flags(nc)));
+        std::fill(p.changed + member_flags(p.cap), p.changed + member_flags(nc), false);
         p.cap = nc;
         p.tail.ranged = any_range(p);
     }
     uint32_t i = p.count++;
     grew(arena, p, p.count);
     p.owner[i] = id;
-    p.dirty[i >> 6] &= ~(uint64_t(1) << (i & 63));
     pool_set_index(p, s, i + 1);
     return p.elem ? p.data + size_t(i) * p.elem : nullptr;
 }
@@ -991,11 +982,11 @@ void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
     if (i != last) {
         if (p.elem) std::memcpy(p.data + size_t(i) * p.elem, p.data + size_t(last) * p.elem, p.elem);
         p.owner[i] = p.owner[last];
-        if (get_bit(p.dirty, last)) mark_bit(p.dirty, p.summary, i);
-        else p.dirty[i >> 6] &= ~(uint64_t(1) << (i & 63));
+        if (get_bit(p.dirty, last)) mark_member(p, i);
+        else clear_bit(p.dirty, i);
         pool_set_index(p, seat_of(p.owner[i]).slot, i + 1);
     }
-    p.dirty[last >> 6] &= ~(uint64_t(1) << (last & 63));
+    clear_bit(p.dirty, last);
     p.count = last;
     pool_set_index(p, s, 0);
     shrank(p, Idle::PoolTail, uint32_t(meta[p.type].pool), last);

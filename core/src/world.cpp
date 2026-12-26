@@ -24,7 +24,9 @@ void fatal(const char* fmt, ...) {
 namespace detail {
 uint32_t next_type_key() {
     static std::atomic<uint32_t> n{0};
-    return n.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t key = n.fetch_add(1, std::memory_order_relaxed);
+    DV_CHECK(key < kMaxTypeKeys, "more than %u C++ component types in one process", kMaxTypeKeys);
+    return key;
 }
 } // namespace detail
 
@@ -123,17 +125,16 @@ bool World::sized(TypeId t, uint32_t& size) const {
 }
 
 void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) {
-    if (key >= type_cache_.size()) {
-        type_cache_.resize(key + 1, kNoType);
-        describers_.resize(key + 1, nullptr);
-    }
+    if (key >= describers_.size()) describers_.resize(key + 1, nullptr);
     type_cache_[key] = t == kNoType ? placeholder(key) : t;
     describers_[key] = describe_fn;
 }
 
 // A new layout for a name already in use becomes the next version, and this device's values are converted to it.
 TypeId World::component(const TypeDesc& d) {
-    if (deferred_) return bound_or_queued(d, detail::next_type_key());
+    // A placeholder for a description stands past those of the C++ types.
+    static std::atomic<uint32_t> described{detail::kMaxTypeKeys};
+    if (deferred_) return bound_or_queued(d, described.fetch_add(1, std::memory_order_relaxed));
     TypeId latest = s_->find_type(d.name);
     if (follows_registry_ && !(d.flags & kTypeNoSync)) {
         if (latest != kNoType && s_->type(latest).layout_hash == layout_hash(d)) return latest;
@@ -167,9 +168,9 @@ TypeId World::component(const TypeDesc& d) {
 }
 
 void World::rebind_types() {
-    for (uint32_t key = 0; key < type_cache_.size(); ++key) {
+    for (uint32_t key = 0; key < describers_.size(); ++key) {
         TypeId was = type_cache_[key];
-        if (!unbound(was) || key >= describers_.size() || !describers_[key]) continue;
+        if (!unbound(was) || !describers_[key]) continue;
         type_cache_[key] = kNoType;
         TypeId now = resolve(key, describers_[key]);
         if (now != was) move_observers(was, now);
@@ -220,7 +221,7 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
         s_->types[from].next_version = kNoType;
         s_->types[to].flags |= kTypeDead;
-        for (uint32_t key = 0; key < type_cache_.size(); ++key)
+        for (uint32_t key = 0; key < describers_.size(); ++key)
             if (type_cache_[key] == to) type_cache_[key] = placeholder(key);
         return false;
     }
@@ -345,10 +346,7 @@ void World::set_delivery(TypeId t, std::string_view field, Delivery d) {
     s_->set_delivery(t, field, d);
 }
 
-void World::touch(Handle h, TypeId t) {
-    s_->mark(h, t);
-    s_->any_dirty = 1;
-}
+void World::touch(Handle h, TypeId t) { s_->mark(h, t); }
 
 Id World::copy(Id id) { return copy(id, parent(id)); }
 
