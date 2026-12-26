@@ -109,28 +109,33 @@ std::string readable(std::string_view text) {
     return without_session(out);
 }
 
-std::string never_closed(const std::string& body, uint32_t number, const clang::LangOptions& language) {
-    struct Open {
+std::string unpaired_brackets(const std::string& body, uint32_t number, const clang::LangOptions& language) {
+    struct Place {
         char bracket;
         size_t at;
     };
-    std::vector<Open> open, forgotten;
+    std::vector<Place> open, unpaired;
     clang::Lexer lexer(clang::SourceLocation(), language, body.data(), body.data(), body.data() + body.size());
     for (clang::Token t; lexer.LexFromRawLexer(t), t.isNot(clang::tok::eof);) {
-        if (const char bracket = opened_by(t)) open.push_back({bracket, lexer.getCurrentBufferOffset() - t.getLength()});
-        const auto partner = std::find_if(open.rbegin(), open.rend(), [&](const Open& o) { return o.bracket == closed_by(t); });
-        if (partner == open.rend()) continue;
+        const size_t at = lexer.getCurrentBufferOffset() - t.getLength();
+        if (const char bracket = opened_by(t)) open.push_back({bracket, at});
+        const auto partner = std::find_if(open.rbegin(), open.rend(), [&](const Place& o) { return o.bracket == closed_by(t); });
+        if (partner == open.rend()) {
+            if (t.is(clang::tok::r_brace)) unpaired.push_back({'}', at});
+            continue;
+        }
         // Whatever was opened after its partner was forgotten.
-        forgotten.insert(forgotten.end(), partner.base(), open.end());
+        unpaired.insert(unpaired.end(), partner.base(), open.end());
         open.erase(partner.base() - 1, open.end());
     }
-    forgotten.insert(forgotten.end(), open.begin(), open.end());
-    std::sort(forgotten.begin(), forgotten.end(), [](const Open& a, const Open& b) { return a.at < b.at; });
+    unpaired.insert(unpaired.end(), open.begin(), open.end());
+    std::sort(unpaired.begin(), unpaired.end(), [](const Place& a, const Place& b) { return a.at < b.at; });
     std::string errors;
-    for (const Open& o : forgotten) {
-        const auto line = 1 + std::count(body.begin(), body.begin() + ptrdiff_t(o.at), '\n');
-        const size_t line_start = body.rfind('\n', o.at) + 1;
-        errors += file_name(number) + ":" + std::to_string(line) + ":" + std::to_string(o.at - line_start + 1) + ": error: this '" + o.bracket + "' is never closed\n";
+    for (const Place& p : unpaired) {
+        const auto line = 1 + std::count(body.begin(), body.begin() + ptrdiff_t(p.at), '\n');
+        const size_t line_start = body.rfind('\n', p.at) + 1;
+        errors += file_name(number) + ":" + std::to_string(line) + ":" + std::to_string(p.at - line_start + 1) + ": error: ";
+        errors += p.bracket == '}' ? "extraneous closing brace ('}')\n" : std::string("this '") + p.bracket + "' is never closed\n";
     }
     return errors;
 }
