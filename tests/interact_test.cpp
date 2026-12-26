@@ -476,6 +476,28 @@ TEST_CASE("ink: with Pencil-only off, a line drawn with one finger stays when th
     });
 }
 
+TEST_CASE("ink: a Pencil line that starts on an entity asking for a pinch or a rotation stays when the Pencil lifts, complete and with its samples") {
+    for (GestureKind kind : {GestureKind::Pinch, GestureKind::Rotate}) {
+        CAPTURE(int(kind));
+        Board b;
+        Id e = b.box(0, 0, 100, 100);
+        Gestures g;
+        g.kinds = gesture_bit(kind);
+        b.w->set(e, g);
+        b.settle();
+        b.feed(pointer(1, Phase::Down, 10, 10, Source::Pencil));
+        for (int i = 1; i <= 20; ++i) b.feed(pointer(1, Phase::Move, 10 + i * 3, 10 + i, Source::Pencil));
+        b.feed(pointer(1, Phase::Up, 70, 30, Source::Pencil));
+        for (int i = 0; i < 3; ++i) b.settle();
+        CHECK(count_strokes(*b.w) == 1);
+        b.w->query<const ink::Stroke>().each([&](Id id, const ink::Stroke& s) {
+            CHECK(s.complete);
+            CHECK(s.nsamples == 22);
+            CHECK(ink::samples(*b.w, id).size() == 22);
+        });
+    }
+}
+
 TEST_CASE("navigation: one finger pans the viewer's camera, two zoom about the board point under them") {
     Board b;
     Input down = pointer(1, Phase::Down, 0, 0);
