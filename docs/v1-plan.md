@@ -667,7 +667,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     kept only if the snippet compiled; its event type is described from the compiler once the snippet compiled and
     registered on the board as agent code's types are. On the node, the board's world observes each such type, and
     what one round of the board's observers heard goes to the board process as one turn at the round's end (the
-    core's on_observer_round), so what the observers change or send is heard in the next round of the same step. Each
+    system `dv.code_process.observers`), so what the observers change or send is heard in the next round of the same step. Each
     observer runs named as running, so a crash disables it, with event_step() the step the event was sent at; one
     that throws is told once. Notices such as WriteDropped are ordinary events to it.
   - The board process ends with the main process through a pidfd on it, watched by its own thread, so which node thread

@@ -29,7 +29,7 @@ inline constexpr std::size_t kFirstMessageBytes = 42;
 
 class Network final : public Links {
 public:
-    // Registers the system "dv.network" first on the world; the stack must outlive this object.
+    // Registers the system "dv.network" in Receive, right before "dv.sync"; the stack must outlive this object.
     Network(World& w, QuicStack& stack, NetworkConfig config);
     ~Network() override;
     Network(const Network&) = delete;

@@ -52,7 +52,7 @@ TEST_CASE("agent system: runs every board step as one turn, at its place among t
     CHECK(b.world->has_system("grow"));
 
     std::vector<float> after;
-    b.world->system("test.after", [&](World&) { after.push_back(b.count()); });
+    b.world->system_after("grow", "test.after", [&](World&) { after.push_back(b.count()); });
     b.before.clear();
     for (int i = 0; i < 5; ++i) b.step();
     REQUIRE(b.before.size() == 5);
@@ -66,7 +66,7 @@ TEST_CASE("agent system: a later snippet's code for the same name takes over at 
     CompileResult one = b.compile(system_snippet("grow", b.counted, "r->hz += 1;"));
     REQUIRE_MESSAGE(one.ok, one.diagnostics);
     std::vector<float> after;
-    b.world->system("test.after", [&](World&) { after.push_back(b.count()); });
+    b.world->system_after("grow", "test.after", [&](World&) { after.push_back(b.count()); });
     CompileResult ten = b.compile(system_snippet("grow", b.counted, "r->hz += 10;"));
     REQUIRE_MESSAGE(ten.ok, ten.diagnostics);
     REQUIRE(ten.registered.systems.size() == 1);
