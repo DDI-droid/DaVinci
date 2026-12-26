@@ -865,8 +865,7 @@ void Store::destroy(Id id) {
     free_seat(id, seat);
 }
 
-void* Store::add(Id id, TypeId t, const void* value) {
-    const Seat seat = seat_of(id);
+void* Store::add(Id id, Seat seat, TypeId t, const void* value) {
     DV_CHECK(*seat.place, "store: add to a dead entity");
     DV_CHECK(t < meta.n, "store: unknown type %u", t);
     const TypeMeta m = meta[t];
@@ -910,8 +909,7 @@ void* Store::add(Id id, TypeId t, const void* value) {
     return d;
 }
 
-void Store::remove(Id id, TypeId t) {
-    const Seat seat = seat_of(id);
+void Store::remove(Id id, Seat seat, TypeId t) {
     if (!*seat.place || t >= meta.n) return;
     const TypeMeta m = meta[t];
     if (m.pool >= 0) {

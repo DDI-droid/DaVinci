@@ -473,17 +473,16 @@ struct Store {
     }
     // False when the entity has no sparse component; after seven at once it stays true.
     DV_INLINE bool may_have_sparse(Id id) const { return place_of(id) & kSparseMask; }
-    Id parent(Seat) const { return {}; }
-    Id parent(Id id) const {
-        const uint32_t s = link_of(place_of(id)).parent;
+    Id parent(Id id) const { return parent(seat_of(id)); }
+    Id parent(Seat seat) const {
+        const uint32_t s = link_of(*seat.place).parent;
         return s ? id_at(s) : Id{};
     }
 
     // Table components resolve through col_base in one lookup; sparse and absent types take the slow path.
-    void* get(Seat, TypeId) const { return nullptr; }
-    DV_INLINE void* get(Id id, TypeId t) const {
+    DV_INLINE void* get(Id id, TypeId t) const { return get(seat_of(id), t); }
+    DV_INLINE void* get(Seat seat, TypeId t) const {
         if (DV_UNLIKELY(t >= stride)) return nullptr;
-        const Seat seat = seat_of(id);
         const Loc l = loc_of(*seat.place);
         std::byte* b = col_base[size_t(l.table) * stride + t];
         if (DV_LIKELY(b != nullptr)) return b + size_t(l.row) * meta.data[t].size;
@@ -495,16 +494,16 @@ struct Store {
     }
     bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
 
-    void* add(Id, Seat, TypeId, const void*) { return nullptr; }
-    void remove(Id, Seat, TypeId) {}
-    void* add(Id id, TypeId t, const void* value);
-    void remove(Id id, TypeId t);
+    void* add(Id id, TypeId t, const void* value) { return add(id, seat_of(id), t, value); }
+    void* add(Id id, Seat seat, TypeId t, const void* value);
+    void remove(Id id, TypeId t) { remove(id, seat_of(id), t); }
+    void remove(Id id, Seat seat, TypeId t);
     void mark(Id id, TypeId t);
 
     bool set_parent(Id id, Id parent);
-    Kids kids(Seat) const { return {}; }
-    Kids kids(Id id) const {
-        const Vec<uint32_t>& v = kid_lists.data[link_of(place_of(id)).kids];
+    Kids kids(Id id) const { return kids(seat_of(id)); }
+    Kids kids(Seat seat) const {
+        const Vec<uint32_t>& v = kid_lists.data[link_of(*seat.place).kids];
         return {this, v.data, uint32_t(v.n), links_version};
     }
     // Visits, last to first, the children there when it starts that are still children when reached, so f may change anything.
