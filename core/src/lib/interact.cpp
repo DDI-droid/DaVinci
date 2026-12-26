@@ -570,9 +570,9 @@ private:
 };
 
 // The library's escape: one finger swiped in from the left edge, which iPadOS leaves to apps (Moonlight, OpenParsec).
-class Escape : public Recognizer {
+class EscapeSwipe : public Recognizer {
 public:
-    Escape(float edge, float travel) : edge_(edge), travel_(travel) {}
+    EscapeSwipe(float edge, float travel) : edge_(edge), travel_(travel) {}
     GestureKind kind() const override { return GestureKind::Escape; }
     bool admit(const Input& down) override {
         std::optional<Source> category = source_category(router->world(), down.source);
@@ -657,6 +657,7 @@ void register_types(World& w) {
     w.component<Gesture>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Action>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<Interaction>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
+    w.component<Held>(Storage::Sparse);
     w.component<HitShape>(Storage::Sparse);
     w.component<HandlesGestures>(Storage::Sparse);
     w.component<HitHistory>(Storage::Sparse);
@@ -747,7 +748,7 @@ void install(Router& router, Holds& holds, InteractSettings settings) {
     router.recognize("dv.erase", machines::own_board_type, [&holds](Router&, Handle) { return std::make_unique<WholeEraser>(holds); });
     router.recognize("dv.navigate", machines::own_board_type, [](Router&, Handle) { return std::make_unique<Navigate>(); });
     router.reserve_escape([edge = settings.escape_edge, travel = settings.escape_travel](Router&, Handle) {
-        return std::make_unique<Escape>(edge, travel);
+        return std::make_unique<EscapeSwipe>(edge, travel);
     });
 }
 

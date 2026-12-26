@@ -1,5 +1,7 @@
 #pragma once
 #include <memory>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "davinci/lib/interact.hpp"
@@ -38,6 +40,9 @@ inline Input key(uint32_t code, Phase phase, Source source = Source::Keyboard) {
     return in;
 }
 
+// The events of one type raised so far, each with its entity.
+template <class E> using Raised = std::vector<std::pair<Id, E>>;
+
 struct Rig {
     std::unique_ptr<World> w = test_world(kIPad, size_t(1) << 30);
     board::Library lib{*w};
@@ -47,7 +52,7 @@ struct Rig {
     Id screen;
     std::unique_ptr<Router> router;
     std::vector<std::pair<Id, Input>> raw;
-    std::vector<std::pair<Id, Gesture>> gestures;
+    std::tuple<Raised<Tap>, Raised<DoubleTap>, Raised<LongPress>, Raised<Drag>, Raised<Resize>, Raised<Pinch>, Raised<Rotate>, Raised<Escape>> gestures;
     std::vector<std::pair<Id, Action>> actions;
 
     Rig() {
@@ -70,11 +75,22 @@ struct Rig {
         w->set(viewer, ViewState{});
         w->set(screen, ScreenView{viewer});
         w->on<Input>([this](World&, Id id, const Input& in) { raw.push_back({id, in}); });
-        w->on<Gesture>([this](World&, Id id, const Gesture& g) { gestures.push_back({id, g}); });
+        std::apply([this](auto&... each) { (record(each), ...); }, gestures);
         w->on<Action>([this](World&, Id id, const Action& a) { actions.push_back({id, a}); });
         settle();
         router = std::make_unique<Router>(*w, lib.picking(), viewer);
         router->on_screen(shown(), 1);
+    }
+    template <class E> void record(Raised<E>& list) {
+        w->on<E>([&list](World&, Id id, const E& e) { list.push_back({id, e}); });
+    }
+    template <class E> const Raised<E>& raised() const { return std::get<Raised<E>>(gestures); }
+    // How many gestures were raised, whatever their type.
+    size_t raised_count() const {
+        return std::apply([](const auto&... each) { return (each.size() + ...); }, gestures);
+    }
+    void forget_gestures() {
+        std::apply([](auto&... each) { (each.clear(), ...); }, gestures);
     }
     Id box(double x, double y, float width, float height, Id parent = {}, int32_t layer = 0) {
         Id e = w->create(parent ? parent : root);
