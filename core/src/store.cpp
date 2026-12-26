@@ -315,8 +315,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
     }
     types.push(arena, ti);
     meta.push(arena, TypeMeta{d.size, ti.pool});
-    changed_in_tables.resize(arena, align_up(meta.n, 8), false);
-    changed_in_pools.resize(arena, align_up(meta.n, 8), false);
+    changed_types.resize(arena, align_up(meta.n, 8), false);
     type_by_name.insert(arena, h, id);
     if (has_prev && types[prev].version < d.version) types[prev].next_version = id;
     ensure_stride(uint32_t(types.n));
@@ -810,14 +809,15 @@ bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
 
 void Store::place(Id id, uint32_t table, Id parent) {
     const Seat seat = take_seat(id);
-    *seat.place = table_push(table, id, Link{});
+    const uint32_t at = table_push(table, id, Link{});
+    *seat.place = at;
     Table& tb = tables[table];
     const uint32_t row = tb.rows - 1;
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
         const Column& c = tb.cols[i];
         if (!c.elem) continue;
         std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
-        mark_placed(*seat.place, tb.types[i]);
+        mark_placed(at, tb.types[i]);
     }
     // A new entity has no children, so no parent but itself can close a cycle.
     const Seat above = seat_of(parent);
@@ -863,7 +863,7 @@ void Store::destroy(Id id) {
 void* Store::add(Id id, Seat seat, TypeId t, const void* value) {
     DV_CHECK(*seat.place, "store: add to a dead entity");
     DV_CHECK(t < meta.n, "store: unknown type %u", t);
-    const TypeMeta m = meta[t];
+    const TypeMeta& m = meta[t];
     TempValue tmp;
     if (value && m.size && arena->owns(value)) value = tmp.hold(value, m.size);
     if (m.pool >= 0) {
@@ -898,7 +898,7 @@ void* Store::add(Id id, Seat seat, TypeId t, const void* value) {
 
 void Store::remove(Id id, Seat seat, TypeId t) {
     if (!*seat.place || t >= meta.n) return;
-    const TypeMeta m = meta[t];
+    const TypeMeta& m = meta[t];
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
         int32_t at = pool_index_at(p, seat.slot);
@@ -917,7 +917,7 @@ void Store::remove(Id id, Seat seat, TypeId t) {
 void Store::mark(Id id, TypeId t) {
     const Seat seat = seat_of(id);
     if (!*seat.place || t >= meta.n) return;
-    const TypeMeta m = meta[t];
+    const TypeMeta& m = meta[t];
     if (!m.size) return;
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
@@ -935,7 +935,7 @@ void Store::mark_rows(const Table& tb, TypeId t, uint32_t n) {
         uint64_t* dirty = m.blocks[block].dirty;
         for (uint32_t at = 0; at < rows; at += 64) dirty[at / 64] |= ~uint64_t(0) >> (64 - std::min(rows - at, 64u));
         m.changed[block] = true;
-        changed_in_tables[t] = true;
+        changed_types[t] = true;
     });
 }
 
