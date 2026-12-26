@@ -77,7 +77,7 @@ std::string link(int object, int library, const std::vector<std::string>& agains
     dup2(library, STDOUT_FILENO);
     const std::string from = path_of(object);
     std::vector<const char*> args = {"ld.lld", "-shared", "--threads=1", "--hash-style=gnu", "--eh-frame-hdr", "--build-id=none", "--strip-all",
-                                     "-Bsymbolic-non-weak-functions", "-z", "norelro", "-o", "-", from.c_str(), "--as-needed"};
+                                     "-Bsymbolic-non-weak-functions", "-z", "norelro", "-o", "-", from.c_str()};
     // They give each name its version, as in any program; without one the system's loader takes the oldest.
     for (const std::string& file : against) args.push_back(file.c_str());
     std::string said;
