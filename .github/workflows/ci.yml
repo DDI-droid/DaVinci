@@ -442,12 +442,12 @@ jobs:
             runner: ubuntu-24.04
             slang: x86_64
             slang_sha256: 1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42
-            systems: ubuntu:20.04 ubuntu:24.04 debian:12 fedora:latest almalinux:8 archlinux:latest opensuse/leap:15.6
+            systems: ubuntu:20.04 ubuntu:24.04 debian:12 fedora:latest almalinux:8 almalinux:9 archlinux:latest opensuse/leap:15.6
           - arch: arm64
             runner: ubuntu-24.04-arm
             slang: aarch64
             slang_sha256: 49fe1da81ff0b18050644c0cf353150ed5cdd7403c047a22b59f3f54b950a547
-            systems: ubuntu:24.04 debian:12 fedora:latest
+            systems: ubuntu:24.04 debian:12 fedora:latest almalinux:9
     env:
       SLANG_VERSION: "2026.23.1"
       PROGRAMS: davinci-node-linux-${{ matrix.arch }}
@@ -480,14 +480,18 @@ jobs:
         run: |
           cmake --build build -j 4 --target davinci-node davinci-clang davinci-board-process dv_board_process_tests
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
-      - name: An iPad's first use, with the scene
-        run: timeout 900 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true "-tc=app:*,pairing:*"
+          mkdir build/node/agent/lib
+          cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
+          ldd build/tests/agent/dv_test_board_process | grep "$PWD/build/node/agent/lib/libstdc++.so.6"
+      # On the archive's own LLVM, headers and C++ library, and with the scene.
+      - name: Agent code, and an iPad's first use
+        run: timeout 900 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
       - name: Gather the programs with what they read
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
           cp build/node/davinci-node build/node/agent/davinci-clang build/node/agent/davinci-board-process build/node/agent/libdv_clang.so "$PROGRAMS"
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
-          cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 "$PROGRAMS/lib"
+          cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
           cp -r build/node/shaders "$PROGRAMS"
           cp -r core/include/davinci "$PROGRAMS/include"

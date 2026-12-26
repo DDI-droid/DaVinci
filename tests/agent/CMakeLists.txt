@@ -33,4 +33,8 @@ target_compile_definitions(dv_board_process_tests PRIVATE DV_TEST_BOARD_PROCESS=
                                                   DV_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets" DV_TESTS_DIR="${PROJECT_SOURCE_DIR}/tests"
                                                   DV_BOARD_PROCESS_BIN="$<TARGET_FILE:davinci-board-process>")
 add_dependencies(dv_board_process_tests dv_test_board_process dv_clang davinci-clang davinci-node davinci-board-process)
+# Both load Clang and agent code, so they run with the C++ library carried beside the board process, as it does.
+if(DV_CARRY_LIBRARIES)
+  set_target_properties(dv_test_board_process dv_board_process_tests PROPERTIES BUILD_RPATH $<TARGET_FILE_DIR:davinci-board-process>/lib)
+endif()
 add_test(NAME dv_board_process_tests COMMAND dv_board_process_tests)
