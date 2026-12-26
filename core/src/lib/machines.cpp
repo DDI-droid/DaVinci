@@ -91,11 +91,22 @@ void keep_ends(World& w) {
     }
 }
 
+// A machine whose link to the main node is down holds nothing.
+void let_go(World& w, Id end, const ConnectionState& link) {
+    const Connection* c = w.get<Connection>(end);
+    if (!c || link.status == ConnectionStatus::Up || w.parent(end) != kMainMachine) return;
+    const Id machine = c->peer;
+    w.query<const input::Held>().each([&](Id entity, const input::Held& held) {
+        if (machine_of(w, held.viewer) == machine) w.remove<input::Held>(entity);
+    });
+}
+
 } // namespace
 
 void install(World& w) {
     if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", [](World& w, Id, const MachineArrived& arrival) { pair(w, arrival); });
     if (!w.has_system("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
+    w.on_set<ConnectionState>(let_go);
 }
 
 Id pair(World& w, const MachineArrived& arrival) {
