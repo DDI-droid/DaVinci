@@ -197,8 +197,12 @@ TEST_CASE("memory: an entity takes half of what it took, no more than before whe
         const size_t held = held_bytes(s);
         MESSAGE("1 in " << keep << " stays: " << (held - before) / staying.size() << " bytes per entity");
         CHECK(held <= before + limit * staying.size());
-        for (Id e : staying) w->destroy(e);
-        steps(*w, settle_steps(size_t(64) << 20));
+        for (size_t i = 0; i < staying.size(); ++i) {
+            w->destroy(staying[i]);
+            if (i % 1000 == 999) w->step();
+        }
+        // A tail already waiting goes back in two turns.
+        steps(*w, 2 * settle_steps(size_t(64) << 20));
         CHECK(held_bytes(s) <= before + (size_t(1) << 20));
     }
 }
