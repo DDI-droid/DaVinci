@@ -181,8 +181,9 @@ const clang::TranslationUnitDecl* Session::input(const std::string& code, Module
 std::string Session::messages() const {
     const size_t at = std::min(said_.find(kPastTheEnd), said_.find(kExtraBrace));
     if (at == std::string::npos) return readable(said_);
-    const std::string unpaired = unpaired_brackets(split_.body, number_, clang_->getCompilerInstance()->getLangOpts());
-    return readable(unpaired.empty() ? said_ : said_.substr(0, said_.rfind('\n', at) + 1) + unpaired);
+    const std::string before = said_.substr(0, said_.rfind('\n', at) + 1);
+    const std::string said = before + unpaired_brackets(split_.body, number_, clang_->getCompilerInstance()->getLangOpts());
+    return readable(said.find("error:") == std::string::npos ? said_ : said);
 }
 
 } // namespace dv::compiler
