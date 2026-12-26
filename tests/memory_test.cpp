@@ -685,10 +685,10 @@ TEST_CASE("memory: on a shared arena the pages that go back are gone for every p
         CHECK(resident_pages(col, col_bytes) > 0);
         for (Id e : ids) w.destroy(e);
         w.step();
-        REQUIRE(!store->index.dropped.empty());
-        CHECK(resident_pages(store->index.dropped.front().t, store->index.dropped.front().bytes) > 0);
+        REQUIRE(!store->id_table.dropped.empty());
+        CHECK(resident_pages(store->id_table.dropped.front().t, store->id_table.dropped.front().bytes) > 0);
         steps(w, settle_steps(size_t(160) << 20));
-        CHECK(store->index.dropped.empty());
+        CHECK(store->id_table.dropped.empty());
         CHECK(resident_pages(col, col_bytes) == 0);
         for (std::byte* b : store->pages.bases) CHECK(resident_pages(b, Arena::kHuge) == 0);
         for (std::byte* b : pool_of(w, w.type<t::Selected>()).member.bases) CHECK(resident_pages(b, Arena::kHuge) == 0);
