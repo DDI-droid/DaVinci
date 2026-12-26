@@ -418,7 +418,7 @@ struct Store {
     void set_next_counter(uint16_t device, uint64_t next);
     uint64_t next_counter(uint16_t device) const { return device < next_counters.n ? next_counters[device] : 1; }
 
-    // Where an id's place is kept, and its slot, the short number its parent, children and pools know it by.
+    // Where an id's place is kept, and its slot, the short number its parent, children and pools know it by; good while the entity lives.
     struct Seat {
         uint32_t* place;
         uint32_t slot;
@@ -473,12 +473,14 @@ struct Store {
     }
     // False when the entity has no sparse component; after seven at once it stays true.
     DV_INLINE bool may_have_sparse(Id id) const { return place_of(id) & kSparseMask; }
+    Id parent(Seat) const { return {}; }
     Id parent(Id id) const {
         const uint32_t s = link_of(place_of(id)).parent;
         return s ? id_at(s) : Id{};
     }
 
     // Table components resolve through col_base in one lookup; sparse and absent types take the slow path.
+    void* get(Seat, TypeId) const { return nullptr; }
     DV_INLINE void* get(Id id, TypeId t) const {
         if (DV_UNLIKELY(t >= stride)) return nullptr;
         const Seat seat = seat_of(id);
@@ -493,11 +495,14 @@ struct Store {
     }
     bool has(Id id, TypeId t) const { return get(id, t) != nullptr; }
 
+    void* add(Id, Seat, TypeId, const void*) { return nullptr; }
+    void remove(Id, Seat, TypeId) {}
     void* add(Id id, TypeId t, const void* value);
     void remove(Id id, TypeId t);
     void mark(Id id, TypeId t);
 
     bool set_parent(Id id, Id parent);
+    Kids kids(Seat) const { return {}; }
     Kids kids(Id id) const {
         const Vec<uint32_t>& v = kid_lists.data[link_of(place_of(id)).kids];
         return {this, v.data, uint32_t(v.n), links_version};

@@ -398,6 +398,49 @@ INDEX_CASE("sparse: an entity with more sparse components than its place counts 
     CHECK(!s.may_have_sparse(bare));
 }
 
+INDEX_CASE("seats: one found once reads and changes its entity wherever its row goes, and has nothing once the entity is gone") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Store& s = w->store();
+    const TypeId pos = w->type<t::Pos>(), vel = w->type<t::Vel>(), sel = w->type<t::Selected>();
+    const Id parent = w->create(), first = w->create(), e = w->create(parent), kid = w->create(e);
+    for (Id x : {parent, first, e}) w->set(x, t::Pos{float(x.counter()), 0});
+    w->set(first, t::Vel{1, 2});
+    const Store::Seat seat = s.seat_of(e);
+    auto x_of = [&] { return s.get(seat, pos) ? static_cast<const t::Pos*>(s.get(seat, pos))->x : -1; };
+    CHECK(x_of() == float(e.counter()));
+
+    const t::Vel v{3, 4};
+    s.add(e, seat, vel, &v);
+    REQUIRE(w->has<t::Vel>(e));
+    CHECK(w->get<t::Vel>(e)->y == 4);
+    CHECK(s.get(seat, vel) == s.get(e, vel));
+    CHECK(x_of() == float(e.counter()));
+    // The row of e takes the one its neighbour leaves.
+    w->destroy(first);
+    CHECK(s.get(seat, vel) == s.get(e, vel));
+    CHECK(x_of() == float(e.counter()));
+
+    const t::Selected by{7};
+    CHECK(!s.get(seat, sel));
+    s.add(e, seat, sel, &by);
+    REQUIRE(w->has<t::Selected>(e));
+    CHECK(s.get(seat, sel) == s.get(e, sel));
+    s.remove(e, seat, sel);
+    s.remove(e, seat, vel);
+    CHECK(!w->has<t::Selected>(e));
+    CHECK(!w->has<t::Vel>(e));
+    CHECK(x_of() == float(e.counter()));
+
+    CHECK(s.parent(seat) == parent);
+    REQUIRE(s.kids(seat).size() == 1);
+    CHECK((*s.kids(seat).begin()).id == kid);
+    w->destroy(e);
+    const Store::Seat gone = s.seat_of(e);
+    CHECK(!s.get(gone, pos));
+    CHECK(!s.parent(gone));
+    CHECK(s.kids(gone).empty());
+}
+
 INDEX_CASE("ids: one nobody made, a deleted one and one of another machine are not there, also beside live ones") {
     auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();
@@ -424,6 +467,7 @@ INDEX_CASE("ids: one nobody made, a deleted one and one of another machine are n
             s.mark(e, t);
             s.remove(e, t);
         }
+        CHECK(!w->set(e, t::Pos{5, 6}));
         CHECK(!w->set_parent(e, parent));
         s.destroy(e);
     }
