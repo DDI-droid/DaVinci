@@ -159,13 +159,13 @@ struct LiveSync {
 // Marks the board's root, which holds the board's settings.
 struct Root {};
 
-// On a machine's element, saved with its world and never synced: the other side's run and the last of its steps this world holds; on the main node also the lowest id number of the machine's elements it holds back.
+// On a machine's entity, saved, never synced: how far this world holds the other side's steps, and the ranges of ids the main node holds back.
 struct SyncCursor {
     uint64_t run = 0;
     uint64_t step = 0;
-    uint64_t held = 0;
     uint64_t held_first[8] = {};
     uint64_t held_last[8] = {};
+    bool operator==(const SyncCursor&) const = default;
 };
 
 // On the main node, on an element of a machine's tree, saved and never synced: the step of the main node's last change to its place and to each component; older component changes fold into rest.
@@ -264,7 +264,7 @@ DV_SPARSE(dv::GpuFeatures)
 DV_FIELDS(dv::LiveSync, rate_hz, precision, types)
 DV_DELIVERY(dv::LiveSync, ::dv::Delivery::Pushed, types)
 DV_SPARSE(dv::LiveSync)
-DV_FIELDS(dv::SyncCursor, run, step, held, held_first, held_last)
+DV_FIELDS(dv::SyncCursor, run, step, held_first, held_last)
 DV_FIELDS(dv::MainChanges, place, rest, types, steps)
 DV_SPARSE_LOCAL_SAVED(dv::MainChanges)
 DV_FIELDS(dv::BoardJoined, step)

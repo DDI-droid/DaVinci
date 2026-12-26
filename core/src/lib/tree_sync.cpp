@@ -35,6 +35,7 @@ constexpr size_t kUnsentMerge = 64;
 // Step numbers a machine reserves in its session file at a time; it reserves the next block once half is used.
 constexpr uint64_t kStepBlock = uint64_t(1) << 16;
 constexpr size_t kMainSlots = sizeof(MainChanges::types) / sizeof(MainChanges::types[0]);
+constexpr size_t kHeldRanges = sizeof(SyncCursor::held_first) / sizeof(SyncCursor::held_first[0]);
 
 bool is_change(Msg k) { return k == Msg::Create || k == Msg::Destroy || k == Msg::Parent || k == Msg::Set || k == Msg::Remove; }
 
@@ -131,9 +132,34 @@ Reader body_of(std::span<const std::byte> whole) { return Reader(whole.data() + 
 
 } // namespace
 
-void set_held(SyncCursor&, std::vector<uint64_t>) {}
+// The widest gaps stay between the ranges, so the closest join.
+void set_held(SyncCursor& cursor, std::vector<uint64_t> counters) {
+    cursor = {cursor.run, cursor.step};
+    if (counters.empty()) return;
+    std::sort(counters.begin(), counters.end());
+    auto gap = [&](size_t i) { return counters[i] - counters[i - 1]; };
+    std::vector<size_t> starts;
+    for (size_t i = 1; i < counters.size(); ++i)
+        if (gap(i) > 1) starts.push_back(i);
+    if (starts.size() >= kHeldRanges) {
+        std::nth_element(starts.begin(), starts.begin() + (kHeldRanges - 1), starts.end(), [&](size_t a, size_t b) { return gap(a) > gap(b); });
+        starts.resize(kHeldRanges - 1);
+        std::sort(starts.begin(), starts.end());
+    }
+    size_t range = 0;
+    cursor.held_first[0] = counters.front();
+    for (size_t i : starts) {
+        cursor.held_last[range++] = counters[i - 1];
+        cursor.held_first[range] = counters[i];
+    }
+    cursor.held_last[range] = counters.back();
+}
 
-bool is_held(const SyncCursor&, uint64_t) { return false; }
+bool is_held(const SyncCursor& cursor, uint64_t counter) {
+    for (size_t i = 0; i < kHeldRanges; ++i)
+        if (cursor.held_first[i] <= counter && counter <= cursor.held_last[i]) return true;
+    return false;
+}
 
 // Writes the session file off the step thread, a newer state replacing one not yet written; tells the world which step the file covers, and the sync which step numbers it reserves.
 struct TreeSync::Disk {
@@ -357,10 +383,10 @@ uint64_t TreeSync::seen() const {
     return s;
 }
 
-// Ids are never reused, so an element the main node saw deleted is never made again: one deleted within the catch-up window, or before this run.
-bool TreeSync::seen_deleted(Id id) const {
+// Ids are never reused: an absent one the main node had before, and did not hold back, is an entity it deleted.
+bool TreeSync::seen_deleted(const Peer& p, Id id) const {
     if (!id.counter() || s_.alive(id) || waiting_.count(id.v)) return false;
-    return changes_.was_deleted(id) || (id.device() < first_next_.size() && id.counter() < first_next_[id.device()]);
+    return changes_.was_deleted(id) || (id.device() < first_next_.size() && id.counter() < first_next_[id.device()] && !is_held(p.resumed, id.counter()));
 }
 
 uint64_t TreeSync::place_step(Id id) const {
@@ -470,11 +496,9 @@ void TreeSync::find_peers() {
                 slot = std::make_unique<Peer>();
                 slot->machine = machine;
                 if (const SyncCursor* cursor = w_.get<SyncCursor>(machine)) {
+                    slot->resumed = *cursor;
                     slot->session = cursor->run;
                     slot->applied = slot->read = slot->saved = cursor->step;
-                    // Its elements held back as the main node stopped were never made here; they come again.
-                    const uint16_t device = machine.device();
-                    if (cursor->held && device < first_next_.size()) first_next_[device] = std::min(first_next_[device], cursor->held);
                 }
             }
             Peer& p = *slot;
@@ -954,7 +978,7 @@ void TreeSync::apply_step(Peer& p, StepIn& s) {
         each_batch_frame(s.frames, [&](size_t, size_t, Msg kind, Reader& fr) {
             if (kind == Msg::Create) snapshot_->set(fr.id(), true);
         });
-    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{run_, s.step, 0});
+    if (s_.alive(p.machine)) w_.set(p.machine, SyncCursor{run_, s.step});
 }
 
 // The main node said how far it read this machine's changes: every one through there is decided and no longer pending, an earlier one still held or not, and what was kept beside those applies.
@@ -1456,7 +1480,7 @@ void TreeSync::take_create(Peer& p, uint64_t step, uint64_t applied, Id id, std:
         if (id == p.machine || id.device() != p.machine.device() || (s_.alive(parent) && !in_tree(p, parent)))
             return (void)w_.report("sync: machine %u changed %llx outside its own tree; not taken", unsigned(p.machine.device()), (unsigned long long)id.v);
         // Deletes stick: an element the main node saw deleted is not made again, and the machine is told it is deleted.
-        if (seen_deleted(id)) {
+        if (seen_deleted(p, id)) {
             w_.report("sync: machine %u made again %llx, which was deleted; not taken", unsigned(p.machine.device()), (unsigned long long)id.v);
             judged(p, step, applied, Msg::Create, id, Judged::Why::MadeAgain, parent);
             return answer(p, id, false);
@@ -1664,22 +1688,26 @@ void TreeSync::drop_holds(Peer& p) {
     std::erase_if(waiting_, [&](const auto& e) { return e.second.peer == p.machine.v; });
 }
 
-// The machine's steps done: every one read, except from the first whose change is still held; saved with the forest with the lowest id it holds back.
+// The machine's steps done: every one read, except from the first whose change is still held; saved with the forest with the ids it holds back.
 void TreeSync::update_done(Peer& p) {
     p.untold = true;
-    uint64_t done = p.read, floor = 0;
+    uint64_t done = p.read;
+    std::vector<uint64_t> held;
     for (const auto& [v, wt] : waiting_) {
         if (wt.peer != p.machine.v || wt.frames.empty()) continue;
         done = std::min(done, wt.frames.front().from - 1);
         const Id id(v);
-        if (!s_.alive(id) && id.device() == p.machine.device()) floor = floor ? std::min(floor, id.counter()) : id.counter();
+        if (!s_.alive(id) && id.device() == p.machine.device()) held.push_back(id.counter());
     }
-    const SyncCursor* had = s_.alive(p.machine) ? w_.get<SyncCursor>(p.machine) : nullptr;
     if (done != p.applied) {
         p.applied = done;
         p.applied_at.emplace_back(w_.step_number(), done);
     }
-    if (s_.alive(p.machine) && (!had || had->run != p.session || had->step != done || had->held != floor)) w_.set(p.machine, SyncCursor{p.session, done, floor});
+    if (!s_.alive(p.machine)) return;
+    SyncCursor cursor{p.session, done};
+    set_held(cursor, std::move(held));
+    const SyncCursor* had = w_.get<SyncCursor>(p.machine);
+    if (!had || *had != cursor) w_.set(p.machine, cursor);
 }
 
 // Main-node changes to the machines' trees, stamped with their step as they are made, so a machine's change made before it had them is refused; saved with the forest in that step.
