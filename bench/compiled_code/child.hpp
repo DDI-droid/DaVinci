@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <stdexcept>
 
 #include "code.hpp"
 
@@ -20,7 +21,7 @@ using dv::board_process::send_frame;
 
 inline std::string beside(const char* name) { return (std::filesystem::read_symlink("/proc/self/exe").parent_path() / name).string(); }
 
-// Another process of this machine, spoken to over a socket; this one ends when it dies unasked.
+// Another process of this machine, spoken to over a socket; speaking to it throws when it died.
 class Child {
 public:
     Child(std::string program, std::vector<std::string> args, int world) : name_(program) {
@@ -48,6 +49,7 @@ public:
     }
     ~Child() {
         close(socket_);
+        if (!pid_) return;
         kill(pid_, SIGKILL);
         waitpid(pid_, nullptr, 0);
     }
@@ -73,7 +75,8 @@ private:
         if (recv_frame(socket_, f)) return f;
         int status = 0;
         waitpid(pid_, &status, 0);
-        fail(name_ + " died: " + (WIFSIGNALED(status) ? strsignal(WTERMSIG(status)) : "exit " + std::to_string(WEXITSTATUS(status))));
+        pid_ = 0;
+        throw std::runtime_error(name_ + " died: " + (WIFSIGNALED(status) ? strsignal(WTERMSIG(status)) : "exit " + std::to_string(WEXITSTATUS(status))));
     }
 
     std::string name_;
@@ -95,8 +98,10 @@ inline std::vector<std::string> exporting_files(const std::string& program) {
     return files;
 }
 
-inline std::vector<std::string> compiler_args(const std::string& program, bool object, bool library, const std::vector<std::string>& other_machine = {}) {
+inline std::vector<std::string> compiler_args(const std::string& program, bool object, bool library, bool once,
+                                              const std::vector<std::string>& other_machine = {}) {
     std::vector<std::string> args;
+    if (once) args.push_back("--once");
     if (object) args.push_back("--object");
     if (library) args.push_back("--library");
     // ORC's linker has no thread-local storage of its own without LLVM's runtime library; today's JIT asks for the same.

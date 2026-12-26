@@ -401,6 +401,41 @@ std::vector<Extra> extras() {
     };
 }
 
+std::string deep(int n) {
+    // What each holds while it throws differs, and so do the inline functions its code brings.
+    static constexpr const char* kHeld[] = {"std::map<int, std::string> held{{@, std::string(40, 'a')}}", "std::unordered_map<std::string, double> held{{\"held\", @}}",
+                                            "std::vector<std::string> held(@ + 1, std::string(50, 'b'))",
+                                            "std::optional<std::vector<double>> held(std::vector<double>(@ + 1))"};
+    std::string before = n == 0 ? "throw std::length_error(\"\")" : numbered("deep@(from)", n - 1);
+    std::string caught = n == 0 ? "std::length_error" : numbered("Deep@", n - 1);
+    std::string text = R"(#include <cstring>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+struct Deep@ : std::runtime_error { using std::runtime_error::runtime_error; };
+
+void deep@(int64_t from) {
+    HELD;
+    try { BEFORE; }
+    catch (const CAUGHT& e) { throw Deep@(std::string(e.what()) + "."); }
+}
+
+extern "C" int64_t dv_deep@() {
+    try { deep@(0); }
+    catch (const std::exception& e) { return int64_t(std::strlen(e.what())); }
+    return -1;
+}
+)";
+    text.replace(text.find("HELD"), 4, kHeld[n % 4]);
+    text.replace(text.find("BEFORE"), 6, before);
+    text.replace(text.find("CAUGHT"), 6, caught);
+    return numbered(text, n);
+}
+
 std::string after_renewal() {
     return "extern \"C\" int64_t dv_after_renewal() { return count_up() * 1000 + twice(1) * 100 + sides_of(Hexagon{}) * 10 + int64_t(speed7(0)); }\n";
 }

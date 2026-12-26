@@ -7,6 +7,8 @@
 #include <llvm/ExecutionEngine/Orc/TaskDispatch.h>
 #include <llvm/Support/MemoryBuffer.h>
 
+#include <cstdlib>
+
 #include "loader.hpp"
 
 extern "C" __attribute__((visibility("hidden"))) void* __dso_handle;
@@ -18,12 +20,31 @@ namespace {
 using namespace llvm;
 using namespace llvm::orc;
 
+// LLVM 18 aligns each unwind record as the whole section; one dropped with a duplicate function leaves zeros, where the unwinder stops reading.
+class UnwindRecordsTouch final : public ObjectLinkingLayer::Plugin {
+public:
+    void modifyPassConfig(MaterializationResponsibility&, jitlink::LinkGraph&, jitlink::PassConfiguration& passes) override {
+        passes.PrePrunePasses.push_back([](jitlink::LinkGraph& g) {
+            if (jitlink::Section* records = g.findSectionByName(".eh_frame"))
+                for (jitlink::Block* b : records->blocks()) {
+                    b->setAlignmentOffset(0);
+                    b->setAlignment(4);
+                }
+            return Error::success();
+        });
+    }
+    Error notifyFailed(MaterializationResponsibility&) override { return Error::success(); }
+    Error notifyRemovingResources(JITDylib&, ResourceKey) override { return Error::success(); }
+    void notifyTransferringResources(JITDylib&, ResourceKey, ResourceKey) override {}
+};
+
 class ObjectLoader final : public Loader {
 public:
     ObjectLoader()
         : session_(cantFail(SelfExecutorProcessControl::Create(nullptr, std::make_unique<InPlaceTaskDispatcher>()))), layer_(session_),
           board_(session_.createBareJITDylib("board")) {
         session_.setErrorReporter([this](Error e) { errors_ += toString(std::move(e)) + "\n"; });
+        if (!std::getenv(kLlvmAsItIs)) layer_.addPlugin(std::make_unique<UnwindRecordsTouch>());
         layer_.addPlugin(std::make_unique<EHFrameRegistrationPlugin>(session_, std::make_unique<jitlink::InProcessEHFrameRegistrar>()));
         board_.addGenerator(cantFail(DynamicLibrarySearchGenerator::GetForCurrentProcess('\0')));
         SymbolMap own;

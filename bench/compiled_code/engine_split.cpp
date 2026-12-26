@@ -27,7 +27,7 @@ std::unique_ptr<code::Loader> make_loader() {
 class SplitEngine final : public dv::board_process::Engine {
 public:
     SplitEngine()
-        : compiler_(DV_COMPILE_CODE, code::compiler_args(std::filesystem::read_symlink("/proc/self/exe").string(), !kLibrary, kLibrary), -1),
+        : compiler_(DV_COMPILE_CODE, code::compiler_args(std::filesystem::read_symlink("/proc/self/exe").string(), !kLibrary, kLibrary, true), -1),
           loader_(make_loader().release()) {}
 
     Compiled compile(std::string_view source) override {

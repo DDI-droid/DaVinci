@@ -35,6 +35,8 @@ struct Options {
     // Programs and libraries whose symbols agents' code may use; with none, nothing is checked.
     std::vector<std::string> exports;
     bool object = false, library = false, other_machine = false;
+    // Leaves out what an earlier snippet or the running program defines already, as today's JIT does.
+    bool once = false;
     std::string scratch;
 };
 
@@ -98,7 +100,6 @@ public:
 
     // What is missing or defined twice, as the linker today would say it; a sound object's names are kept for later snippets.
     std::string add(const Bytes& object) {
-        if (!checks_) return {};
         auto file = llvm::object::ObjectFile::createObjectFile(
             llvm::MemoryBufferRef(llvm::StringRef(reinterpret_cast<const char*>(object.data()), object.size()), "snippet"));
         if (!file) return llvm::toString(file.takeError());
@@ -118,12 +119,14 @@ public:
                 strong.push_back(name);
             }
         }
-        if (!wrong.empty()) return wrong;
+        if (checks_ && !wrong.empty()) return wrong;
         known_.insert(strong.begin(), strong.end());
         known_.insert(weak.begin(), weak.end());
         strong_.insert(strong.begin(), strong.end());
         return {};
     }
+
+    bool known(const std::string& name) const { return known_.contains(name); }
 
 private:
     // What the linker itself provides.
@@ -188,6 +191,7 @@ public:
         for (size_t i = 1; i < parts.size(); ++i)
             if (llvm::Linker::linkModules(m, std::move(parts[i]))) return failed(c);
         share_statics(m);
+        if (options_.once) leave_out_known(m, names);
         c.start = add_start(m, s.number);
         backend(m, clang::Backend_EmitNothing, nullptr);
         c.stamps.optimized = now_ns();
@@ -273,6 +277,18 @@ private:
         }
     }
 
+    // Inline code that exists already is used from there; the optimizer still sees its body.
+    static void leave_out_known(llvm::Module& m, const Names& names) {
+        std::set<const llvm::GlobalObject*> aliased;
+        for (const llvm::GlobalAlias& a : m.aliases()) aliased.insert(a.getAliaseeObject());
+        for (llvm::GlobalObject& g : m.global_objects()) {
+            // Each object is linked as a whole, so nothing needs a group.
+            g.setComdat(nullptr);
+            if (g.isDeclaration() || !g.isWeakForLinker() || g.isThreadLocal() || aliased.contains(&g) || !names.known(g.getName().str())) continue;
+            g.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+        }
+    }
+
     // One function that runs the snippet's initializers in order, in place of the list a loader runs by itself.
     static std::string add_start(llvm::Module& m, uint32_t number) {
         std::string name = "dv_start_" + std::to_string(number);
@@ -318,6 +334,7 @@ Options parse_options(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--object") o.object = true;
         else if (a == "--library") o.library = true;
+        else if (a == "--once") o.once = true;
         else if (a == "--other-machine") o.other_machine = true;
         else if (a == "--clang") o.clang.push_back(argv[++i]);
         else if (a == "--exports") o.exports.push_back(argv[++i]);

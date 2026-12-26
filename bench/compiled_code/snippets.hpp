@@ -13,6 +13,8 @@ struct Extra {
     long value;
 };
 std::vector<Extra> extras();
+// Catches what the snippet before throws and throws its own; dv_deep<n> is how many caught, from the first to this one.
+std::string deep(int n);
 // Uses what the proofs' first snippets defined, for a session made afresh.
 std::string after_renewal();
 // Its initializer and its top-level statement each leave a file named after the process they run in.

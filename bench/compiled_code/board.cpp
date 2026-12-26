@@ -7,10 +7,12 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 
 #include "agent/turn_commands.hpp"
 #include "child.hpp"
 #include "davinci/framework.hpp"
+#include "loader.hpp"
 #include "loop.hpp"
 #include "snippets.hpp"
 
@@ -19,6 +21,16 @@ namespace {
 using namespace code;
 using namespace dv::board_process;
 using dv::Id;
+
+// A way with what each piece of code carries: only what isn't defined yet, or every definition it uses.
+struct Variant {
+    const char* name;
+    Way way;
+    bool once;
+    bool today() const { return way == Way::Today; }
+};
+constexpr Variant kObject{"object", Way::Object, true}, kLibrary{"library", Way::Library, true}, kToday{"today", Way::Today, false};
+constexpr Variant kObjectWhole{"object_whole", Way::Object, false}, kLibraryWhole{"library_whole", Way::Library, false};
 
 int g_failed = 0;
 
@@ -30,9 +42,10 @@ void check(bool ok, const std::string& what, bool needed = true) {
 
 class Compiler {
 public:
-    Compiler(bool object, bool library, const std::vector<std::string>& other_machine = {})
-        : child_(beside("compile_code"), compiler_args(beside("run_code"), object, library, other_machine), -1) {}
-    explicit Compiler(Way way) : Compiler(way == Way::Object, way == Way::Library) {}
+    Compiler(bool object, bool library, bool once, const std::vector<std::string>& other_machine = {})
+        : child_(beside("compile_code"), compiler_args(beside("run_code"), object, library, once, other_machine), -1) {}
+    explicit Compiler(const Variant& v, const std::vector<std::string>& other_machine = {})
+        : Compiler(v.way == Way::Object, v.way == Way::Library, v.once, other_machine) {}
 
     CompiledCode compile(const std::string& source) {
         Writer w;
@@ -211,11 +224,11 @@ double mb(uint64_t bytes) { return double(bytes) / 1048576; }
 // The layout the first way gave each type, which every other way must give too.
 std::map<std::string, uint64_t> g_layouts;
 
-void prove_running(Way way, const std::vector<CompiledCode>& codes) {
-    const bool needed = way != Way::Today;
-    std::printf("\n%s: compiled elsewhere, run here\n", name_of(way));
+void prove_running(const Variant& v, const std::vector<CompiledCode>& codes) {
+    const bool needed = !v.today();
+    std::printf("\n%s: compiled elsewhere, run here\n", v.name);
     Board b(3);
-    CodeProcess p(way, b);
+    CodeProcess p(v.way, b);
     std::map<std::string, uint64_t> systems;
     for (const CompiledCode& c : codes) {
         CodeProcess::Loaded l = p.load(c);
@@ -285,27 +298,27 @@ void prove_running(Way way, const std::vector<CompiledCode>& codes) {
 }
 
 // What a way does with parts of the language and library that lean on the loader; reported, not required.
-void try_extras(Way way) {
-    std::printf("\n%s: what else works\n", name_of(way));
+void try_extras(const Variant& v) {
+    std::printf("\n%s: what else works\n", v.name);
     for (const snippets::Extra& x : snippets::extras()) {
         Board b(1);
-        CodeProcess p(way, b);
+        CodeProcess p(v.way, b);
         CompiledCode c;
         c.source = x.source;
-        if (way != Way::Today) c = Compiler(way).compile(x.source);
+        if (!v.today()) c = Compiler(v).compile(x.source);
         std::string error = c.diagnostics;
-        if (way == Way::Today || c.ok) error = p.load(c).error;
+        if (v.today() || c.ok) error = p.load(c).error;
         CodeProcess::Called called;
         if (error.empty()) called = p.call(x.symbol);
         check(error.empty() && called.threw.empty() && called.value == x.value, x.name + (error.empty() ? called.threw : ": " + error.substr(0, 300)), false);
     }
 }
 
-void prove_safety(Way way) {
-    std::printf("\n%s: the compiling process runs nothing, and tells what is wrong at once\n", name_of(way));
-    Compiler compiler(way);
+void prove_safety(const Variant& v) {
+    std::printf("\n%s: the compiling process runs nothing, and tells what is wrong at once\n", v.name);
+    Compiler compiler(v);
     Board b(1);
-    CodeProcess p(way, b);
+    CodeProcess p(v.way, b);
     auto left = [](const char* what, pid_t pid) { return std::filesystem::exists(std::string("/tmp/dv-ran-") + what + std::to_string(pid)); };
     CodeProcess::Loaded l = p.load(compiler.must_compile(snippets::leaves_a_file()));
     check(l.error.empty() && !left("initializer-", compiler.child().pid()) && !left("statement-", compiler.child().pid()),
@@ -314,14 +327,14 @@ void prove_safety(Way way) {
     check(p.load(compiler.must_compile(snippets::throws_at_start())).error == "thrown at start", "top-level code that throws is an error, not a crash");
     CompiledCode first = compiler.must_compile(snippets::defines_again()), second = compiler.compile(snippets::defines_again());
     check(!second.ok && second.diagnostics.find("dv_again") != std::string::npos, "a function defined twice is refused while compiling");
-    CompiledCode missing = Compiler(way).compile(snippets::missing());
+    CompiledCode missing = Compiler(v).compile(snippets::missing());
     check(!missing.ok && missing.damaged && missing.diagnostics.find("never_defined") != std::string::npos,
           "a function defined nowhere is refused while compiling: " + missing.diagnostics.substr(0, missing.diagnostics.find('\n')));
 }
 
-void renew_often(Way way, Compiler& compiler, bool at_once) {
+void renew_often(const Variant& v, Compiler& compiler, bool at_once, int rounds) {
     std::vector<double> made, ready, before, both, after;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < rounds; ++i) {
         Compiler::Renewal n = compiler.renew(at_once);
         made.push_back(n.made_ms);
         ready.push_back(n.ready_ms);
@@ -330,23 +343,24 @@ void renew_often(Way way, Compiler& compiler, bool at_once) {
         after.push_back(mb(n.after.resident));
     }
     const char* how = at_once ? "at_once" : "one_by_one";
-    std::printf("RESULT renewal way=%s %s start_ms=%s ready_ms=%s\n", name_of(way), how, text(made).c_str(), text(ready).c_str());
-    std::printf("RESULT renewal_memory way=%s %s before_mb=%s both_mb=%s after_mb=%s first_after=%.1f last_after=%.1f\n", name_of(way), how,
+    std::printf("RESULT renewal way=%s %s start_ms=%s ready_ms=%s\n", v.name, how, text(made).c_str(), text(ready).c_str());
+    std::printf("RESULT renewal_memory way=%s %s before_mb=%s both_mb=%s after_mb=%s first_after=%.1f last_after=%.1f\n", v.name, how,
                 text(before).c_str(), text(both).c_str(), text(after).c_str(), after.front(), after.back());
 }
 
-void prove_renewal(Way way) {
-    std::printf("\n%s: 6. a broken session, on a board of 100 snippets\n", name_of(way));
-    Compiler compiler(way);
+void prove_renewal(const Variant& v) {
+    std::printf("\n%s: 6. a broken session, on a board of 100 snippets\n", v.name);
+    Compiler compiler(v);
     std::vector<CompiledCode> codes;
     for (const std::string& s : snippets::proofs()) codes.push_back(compiler.must_compile(s));
     for (int i = 0; codes.size() < 100; ++i) codes.push_back(compiler.must_compile(snippets::board(i)));
     Board b(3);
-    CodeProcess p(way, b);
+    CodeProcess p(v.way, b);
     check(p.load(codes).error.empty(), "100 snippets load");
     CompiledCode broken = compiler.compile(snippets::damaging());
     check(!broken.ok && broken.damaged, "the next one breaks the session");
-    for (bool at_once : {false, true}) renew_often(way, compiler, at_once);
+    // A session is the same in both ways, so one of them is timed.
+    for (bool at_once : {false, true}) renew_often(v, compiler, at_once, v.way == Way::Library ? 7 : 1);
     CompiledCode next = compiler.compile(snippets::after_renewal());
     check(next.ok, "the fresh session compiles code that uses the board's earlier code" + (next.ok ? "" : ": " + next.diagnostics));
     std::string error = p.load(next).error;
@@ -369,69 +383,105 @@ std::vector<CompiledCode> sources_only(const std::vector<std::string>& sources) 
     return codes;
 }
 
-int prove() {
-    for (Way way : {Way::Object, Way::Library}) {
-        Compiler compiler(way);
-        prove_running(way, compile_all(compiler, snippets::proofs()));
-        prove_safety(way);
-        prove_renewal(way);
-        try_extras(way);
+// How many of the snippets, each throwing through the ones before it, still catch what they should.
+int depth_reached(const Variant& v, const std::vector<CompiledCode>& codes) {
+    Board b(1);
+    CodeProcess p(v.way, b);
+    if (std::string error = p.load(codes).error; !error.empty()) fail(error);
+    int reached = 0;
+    try {
+        while (reached < int(codes.size()) && p.call("dv_deep" + std::to_string(reached)).value == reached + 1) ++reached;
+    } catch (const std::runtime_error& e) {
+        std::printf("          %s at %d\n", e.what(), reached);
     }
-    prove_running(Way::Today, sources_only(snippets::proofs()));
-    try_extras(Way::Today);
+    return reached;
+}
+
+void prove_unwinding(const Variant& v) {
+    constexpr int kDeep = 40;
+    std::vector<std::string> sources;
+    for (int i = 0; i < kDeep; ++i) sources.push_back(snippets::deep(i));
+    Compiler compiler(v);
+    std::vector<CompiledCode> codes = compile_all(compiler, sources);
+    auto tell = [&](const char* how, bool needed) {
+        int reached = depth_reached(v, codes);
+        check(reached == kDeep, std::string("exceptions thrown and caught through ") + std::to_string(reached) + " of 40 snippets' code" + how, needed);
+    };
+    tell("", true);
+    if (v.way != Way::Object) return;
+    setenv(kLlvmAsItIs, "1", 1);
+    tell(", with LLVM's linking left as it is", false);
+    unsetenv(kLlvmAsItIs);
+}
+
+int prove() {
+    for (const Variant& v : {kObject, kLibrary, kObjectWhole, kLibraryWhole}) {
+        Compiler compiler(v);
+        prove_running(v, compile_all(compiler, snippets::proofs()));
+        prove_unwinding(v);
+    }
+    for (const Variant& v : {kObject, kLibrary}) {
+        prove_safety(v);
+        prove_renewal(v);
+        try_extras(v);
+    }
+    prove_running(kToday, sources_only(snippets::proofs()));
+    try_extras(kToday);
     return g_failed;
 }
 
-// From source to the first run, each way with a session of its own, taking turns.
+// From source to the first run, each variant with a session of its own, taking turns.
 void measure_first_run(const char* what, std::string (*make)(int), int rounds) {
     constexpr int kWarm = 5;
+    struct Measured {
+        const Variant& v;
+        std::unique_ptr<Compiler> compiler;
+        std::unique_ptr<CodeProcess> process;
+        std::map<std::string, std::vector<double>> times;
+    };
     Board b(3);
-    std::map<Way, std::unique_ptr<Compiler>> compilers;
-    std::map<Way, std::unique_ptr<CodeProcess>> processes;
-    std::map<Way, std::map<std::string, std::vector<double>>> times;
-    for (Way way : {Way::Object, Way::Library, Way::Today}) {
-        if (way != Way::Today) compilers[way] = std::make_unique<Compiler>(way);
-        processes[way] = std::make_unique<CodeProcess>(way, b);
-    }
+    std::vector<Measured> all;
+    for (const Variant* v : {&kObject, &kLibrary, &kObjectWhole, &kLibraryWhole, &kToday})
+        all.push_back({*v, v->today() ? nullptr : std::make_unique<Compiler>(*v), std::make_unique<CodeProcess>(v->way, b), {}});
     for (int i = 0; i < kWarm + rounds; ++i)
-        for (Way way : {Way::Object, Way::Library, Way::Today}) {
+        for (Measured& m : all) {
             std::string source = make(i);
             uint64_t from = now_ns(), began = 0;
             CompiledCode c;
             c.source = source;
-            if (way != Way::Today) c = compilers[way]->must_compile(source);
-            CodeProcess::Loaded l = processes[way]->load(c);
+            if (m.compiler) c = m.compiler->must_compile(source);
+            CodeProcess::Loaded l = m.process->load(c);
             if (!l.error.empty()) fail(l.error);
-            processes[way]->run(l.systems.front().behavior, &began);
+            m.process->run(l.systems.front().behavior, &began);
             if (i < kWarm) {
-                if (i == 0) std::printf("RESULT first_snippet_of_a_session %s way=%s ms=%.1f\n", what, name_of(way), double(began - from) / 1e6);
+                if (i == 0) std::printf("RESULT first_snippet_of_a_session %s way=%s ms=%.1f\n", what, m.v.name, double(began - from) / 1e6);
                 continue;
             }
-            auto add = [&](const char* stage, uint64_t a, uint64_t z) { times[way][stage].push_back(double(z - a) / 1e6); };
+            auto add = [&](const char* stage, uint64_t a, uint64_t z) { m.times[stage].push_back(double(z - a) / 1e6); };
             add("9_all", from, began);
-            if (way == Way::Today) continue;
+            if (!m.compiler) continue;
             const Stamps& s = c.stamps;
             add("1_parse", s.received, s.parsed);
             add("2_optimize", s.parsed, s.optimized);
             add("3_machine_code", s.optimized, s.emitted);
             add("4_names", s.emitted, s.checked);
             add("5_link", s.checked, s.linked);
-            times[way]["6_transfer"].push_back(double((s.received - from) + (l.received - s.linked)) / 1e6);
+            m.times["6_transfer"].push_back(double((s.received - from) + (l.received - s.linked)) / 1e6);
             add("7_load", l.received, l.linked);
             add("8_start", l.linked, l.started);
-            times[way]["object_or_library_bytes"].push_back(double(c.object.size() + c.library.size()));
+            m.times["bytes"].push_back(double(c.object.size() + c.library.size()));
         }
-    for (const auto& [way, stages] : times)
-        for (const auto& [stage, v] : stages) std::printf("RESULT first_run %s way=%s %s=%s\n", what, name_of(way), stage.c_str(), text(v, 2).c_str());
+    for (const Measured& m : all)
+        for (const auto& [stage, v] : m.times) std::printf("RESULT first_run %s way=%s %s=%s\n", what, m.v.name, stage.c_str(), text(v, 2).c_str());
     std::fflush(stdout);
 }
 
 // What a process that lost everything needs to run its board again, from its start to the first system's run.
-void measure_restart(Way way, const char* label, Board& b, const std::vector<CompiledCode>& codes, int rounds) {
+void measure_restart(const Variant& v, const char* label, Board& b, const std::vector<CompiledCode>& codes, int rounds) {
     std::vector<double> all, ready;
     std::vector<double> resident, own;
     for (int i = 0; i < rounds; ++i) {
-        CodeProcess p(way, b);
+        CodeProcess p(v.way, b);
         CodeProcess::Loaded l = p.load(codes);
         if (!l.error.empty()) fail(l.error);
         uint64_t began = 0;
@@ -451,7 +501,7 @@ void measure_restarts(int most) {
     Board b(3);
     std::vector<std::string> sources;
     for (int i = 0; i < most; ++i) sources.push_back(snippets::board(i));
-    Compiler compiler(true, true);
+    Compiler compiler(true, true, true);
     std::vector<CompiledCode> codes;
     std::vector<double> compile_ms, bytes_object, bytes_library;
     for (const std::string& s : sources) {
@@ -467,12 +517,12 @@ void measure_restarts(int most) {
                     text(objects, 0).c_str(), text(libraries, 0).c_str(), mb(compiler.child().memory().resident));
         std::fflush(stdout);
     }
-    for (int n : {0, 1, 100, most}) {
+    for (int n : std::set<int>{0, 1, 100, most}) {
         std::vector<CompiledCode> objects(codes.begin(), codes.begin() + n), libraries = objects;
         for (CompiledCode& c : objects) c.library.clear();
         for (CompiledCode& c : libraries) c.object.clear();
-        measure_restart(Way::Object, "object", b, objects, 9);
-        measure_restart(Way::Library, "library", b, libraries, 9);
+        measure_restart(kObject, "object", b, objects, 9);
+        measure_restart(kLibrary, "library", b, libraries, 9);
         if (n) {
             // Every object in one library: its first snippet carries it, and each start function is still called in order.
             double ms = 0;
@@ -481,10 +531,13 @@ void measure_restarts(int most) {
             std::printf("RESULT combine snippets=%d link_ms=%.1f bytes=%zu\n", n, ms, all.size());
             for (CompiledCode& c : one) c.library.clear();
             one.front().library = std::move(all);
-            measure_restart(Way::Library, "one_library", b, one, 9);
+            measure_restart(kLibrary, "one_library", b, one, 9);
         }
-        std::vector<std::string> some(sources.begin(), sources.begin() + n);
-        measure_restart(Way::Today, "today", b, sources_only(some), n > 100 ? 1 : 9);
+        double again = 0;
+        for (int i = 0; i < n; ++i) again += compile_ms[size_t(i)];
+        std::printf("RESULT compile_again snippets=%d ms=%.0f\n", n, again);
+        // A thousand would take today's process many minutes; the line above says about how many.
+        if (n <= 100) measure_restart(kToday, "today", b, sources_only({sources.begin(), sources.begin() + n}), 7);
     }
 }
 
@@ -494,16 +547,16 @@ void measure_loops() {
     for (Id e : b.things) b.world->set(e, bench::Glide{1, 2, 3, 0});
     b.world->step();
     std::vector<std::pair<std::string, std::vector<double>>> rows;
-    for (Way way : {Way::Object, Way::Library, Way::Today}) {
-        CodeProcess p(way, b);
+    for (const Variant& v : {kObject, kLibrary, kToday}) {
+        CodeProcess p(v.way, b);
         CompiledCode c;
         c.source = snippets::loops();
-        if (way != Way::Today) c = Compiler(way).must_compile(c.source);
+        if (!v.today()) c = Compiler(v).must_compile(c.source);
         if (std::string error = p.load(c).error; !error.empty()) fail(error);
         for (const char* loop : {"glide", "touch"}) {
-            rows.emplace_back(std::string(loop) + " way=" + name_of(way), p.time(std::string("dv_snippet_") + loop, kRounds));
+            rows.emplace_back(std::string(loop) + " way=" + v.name, p.time(std::string("dv_snippet_") + loop, kRounds));
             for (const char* compiler : {"program", "clang"})
-                rows.emplace_back(std::string(loop) + " in_the_program_by=" + compiler + " beside=" + name_of(way),
+                rows.emplace_back(std::string(loop) + " in_the_program_by=" + compiler + " beside=" + v.name,
                                   p.time(std::string("dv_") + loop + "_" + compiler, kRounds));
         }
     }
@@ -513,8 +566,8 @@ void measure_loops() {
 
 int measure(int most) {
     measure_loops();
-    measure_first_run("small", snippets::small, 21);
-    measure_first_run("large", snippets::large, 21);
+    measure_first_run("small", snippets::small, 15);
+    measure_first_run("large", snippets::large, 15);
     measure_restarts(most);
     return 0;
 }
@@ -522,8 +575,8 @@ int measure(int most) {
 // Compiles the proofs for another processor and keeps them in a file.
 int compile_for(const std::string& path, const std::vector<std::string>& clang) {
     Writer w;
-    for (Way way : {Way::Object, Way::Library}) {
-        Compiler compiler(way == Way::Object, way == Way::Library, clang);
+    for (const Variant& v : {kObject, kLibrary}) {
+        Compiler compiler(v, clang);
         std::vector<CompiledCode> codes = compile_all(compiler, snippets::proofs());
         w.var(codes.size());
         for (const CompiledCode& c : codes) put(w, c);
@@ -537,18 +590,18 @@ int run_from(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     std::string s{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     Reader r(reinterpret_cast<const std::byte*>(s.data()), s.size());
-    for (Way way : {Way::Object, Way::Library}) {
+    for (const Variant& v : {kObject, kLibrary}) {
         std::vector<CompiledCode> codes(size_t(r.var()));
         for (CompiledCode& c : codes) c = get_code(r);
         if (codes.empty()) fail("no code in " + path);
-        prove_running(way, codes);
+        prove_running(v, codes);
     }
     return g_failed;
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     std::vector<std::string> args(argv + 1, argv + argc);
     int result = 1;
     if (args.size() == 1 && args[0] == "prove") result = prove();
@@ -558,4 +611,8 @@ int main(int argc, char** argv) {
     else fail("usage: board prove | measure SNIPPETS | compile-for FILE CLANG_ARGUMENT... | run-from FILE");
     std::printf(result ? "\n%d checks failed\n" : "\ndone\n", result);
     return result != 0;
+} catch (const std::exception& e) {
+    std::fflush(stdout);
+    std::fprintf(stderr, "%s\n", e.what());
+    return 1;
 }

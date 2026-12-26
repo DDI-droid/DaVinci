@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The proofs, the measurements, and the proofs' code for the other kind of processor.
+  # The proofs, and the proofs' code for the other kind of processor.
   here:
     strategy:
       fail-fast: false
@@ -55,15 +55,11 @@ jobs:
         with:
           name: programs-${{ matrix.arch }}
           path: programs
-      - name: Measure
-        run: |
-          set -o pipefail
-          ./build/compiled_code/board measure 1000 2>&1 | tee measure-${{ matrix.arch }}.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: results-${{ matrix.arch }}
-          path: '*-${{ matrix.arch }}.txt'
+          name: proofs-${{ matrix.arch }}
+          path: prove-${{ matrix.arch }}.txt
 
   # What one kind of processor compiled for the other really runs there.
   there:
@@ -138,7 +134,7 @@ jobs:
 
   # Main's own agent tests, with the engine in their processes replaced by one that compiles in another process.
   agent-tests:
-    needs: any-linux
+    needs: there
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -166,3 +162,43 @@ jobs:
         run: |
           cp build/compiled_code/libdv_split_library.so build/node/agent/libdv_clang.so
           timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+
+  measure:
+    needs: [any-linux, agent-tests]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {arch: x64, runner: ubuntu-24.04, snippets: 1000}
+          - {arch: arm64, runner: ubuntu-24.04-arm, snippets: 100}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Machine
+        run: |
+          lscpu | grep -E 'Architecture|Model name|^CPU\(s\)|L2|L3' | tee measure-${{ matrix.arch }}.txt
+          free -g | head -2
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build clang-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev \
+            liblld-18-dev liblld-18 zlib1g-dev libzstd-dev libtinfo-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
+      - name: Build
+        run: cmake --build build --target board
+      - name: Measure
+        run: |
+          set -o pipefail
+          ./build/compiled_code/board measure ${{ matrix.snippets }} 2>&1 | tee -a measure-${{ matrix.arch }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measures-${{ matrix.arch }}
+          path: measure-${{ matrix.arch }}.txt
