@@ -8,7 +8,7 @@ on:
 
 env:
   BEFORE: 5d143d5d54e9e987d2388864625e545fe6db945c
-  AFTER: 998bd1945c4a8c6d9ea927eace18e4191a72b00f
+  AFTER: 475541f0b3803be5ce54e848d06a0b708186383f
 
 jobs:
   time:
@@ -44,7 +44,7 @@ jobs:
           lscpu | grep -E "Model name|L1d|L2|L3"
       - name: By turns
         run: |
-          bash probe/bench/step_1/run.sh
+          bash probe/bench/step_1/run.sh 25
           cat report.md >> "$GITHUB_STEP_SUMMARY"
 
   # What becomes of changes made while dv.sync.send is off.
@@ -97,3 +97,31 @@ jobs:
           cmake -S before -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON > /dev/null
           cmake --build build --target dv_board_process_tests
           ./build/tests/agent/dv_board_process_tests -tc="probe:*"
+
+  # The agent code tests with the one hook systems_test.cpp needs moved, changed in this checkout only.
+  placed:
+    if: contains(github.event.head_commit.message, '[placed]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - run: |
+          sed -i 's/b.world->system("test.after", /b.world->system_after("grow", "test.after", /' after/tests/agent/systems_test.cpp
+          git -C after diff
+          cmake -S after -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON > /dev/null
+          cmake --build build --target dv_board_process_tests
+          timeout 1200 ./build/tests/agent/dv_board_process_tests
+          DV_TEST_SLOTS=recycled timeout 1200 ./build/tests/agent/dv_board_process_tests
