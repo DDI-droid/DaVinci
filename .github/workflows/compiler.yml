@@ -70,7 +70,7 @@ jobs:
           if ls "$RUNNER_TEMP"/found* > /dev/null 2>&1; then head -n 80 "$RUNNER_TEMP"/found*; status=1; fi
           exit $status
 
-  # On what the archive is built with, glibc 2.28, GCC 13.3 and conda-forge's LLVM, with lld from the same release; run on a glibc 2.28 system.
+  # On what the archive is built with: glibc 2.28, GCC 13.3, conda-forge's LLVM and its lld. Run with glibc 2.28 and with a newer one.
   any-linux:
     name: any-linux (${{ matrix.arch }})
     strategy:
