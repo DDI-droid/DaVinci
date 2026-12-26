@@ -53,9 +53,11 @@ template <class T> struct ComponentTraits {
 // Write access that marks the component changed when it is written through.
 template <class T> class Mut {
 public:
-    // The value at an entity's place in the tables, or at an index in a pool.
-    Mut(T* p, Store* s, TypeId type, uint32_t place) : p_(p), store_(s), type_(type), at_(place) {}
-    Mut(T* p, Store* s, Pool* pool, uint32_t index) : p_(p), store_(s), pool_(pool), at_(index) {}
+    // The value in a row of a block, or at an index in a pool.
+    Mut(T* p, Store* s, TypeId type, uint32_t block, uint32_t row)
+        : p_(p), dirty_(s->meta.data[type].blocks[block].dirty), store_(s), type_(type), at_(row), block_(block) {}
+    Mut(T* p, Store* s, const Pool& pool, uint32_t index)
+        : p_(p), dirty_(pool.dirty), store_(s), type_(pool.type), at_(index), block_(index >> kRowBits) {}
     T* operator->() const {
         touch();
         return p_;
@@ -68,14 +70,14 @@ public:
 
 private:
     void touch() const {
-        if (pool_) store_->mark_member(*pool_, at_);
-        else store_->mark_placed(at_, type_);
+        set_bit(dirty_, at_);
+        store_->mark_block(block_, type_);
     }
     T* p_;
+    uint64_t* dirty_;
     Store* store_;
-    Pool* pool_ = nullptr;
-    TypeId type_ = kNoType;
-    uint32_t at_;
+    TypeId type_;
+    uint32_t at_, block_;
 };
 
 namespace detail {
@@ -103,10 +105,10 @@ template <class T> struct TableColumn {
         : values(reinterpret_cast<T*>(t.cols[column].elem ? t.cols[column].data : s.tag_dummy)), store(&s), table(&t), type(t.types[column]) {}
 
     DV_INLINE T& at(uint32_t row) const { return values[kTag ? 0 : row]; }
-    // The row's value as each_tracked hands it out.
-    DV_INLINE decltype(auto) tracked(uint32_t row, uint32_t place) const {
-        if constexpr (std::is_const_v<T>) return at(row);
-        else return Mut<T>(&at(row), store, type, place);
+    // A value as each_tracked hands it out, in a row of a block and that block's first row in the table.
+    DV_INLINE decltype(auto) tracked(uint32_t first, uint32_t block, uint32_t row) const {
+        if constexpr (std::is_const_v<T>) return at(first + row);
+        else return Mut<T>(&at(first + row), store, type, block, row);
     }
     void mark(uint32_t rows) const {
         if constexpr (kWrites<T>) store->mark_rows(*table, type, rows);
@@ -504,11 +506,12 @@ template <class T> Mut<T> World::write(Handle h) {
     const TypeId t = type<T>();
     DV_CHECK(t < s_->meta.n, "write: entity has no unbound type");
     const Store::Seat seat = s_->seat_of(h);
-    if (std::byte* v = s_->placed(*seat.place, t, detail::kStoredSize<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, *seat.place);
+    const uint32_t place = *seat.place;
+    if (std::byte* v = s_->placed(place, t, detail::kStoredSize<T>)) return Mut<T>(reinterpret_cast<T*>(v), s_, t, place >> kBlockShift, place & kRowMask);
     Pool* p = s_->meta[t].pool >= 0 ? &s_->pools[size_t(s_->meta[t].pool)] : nullptr;
     const int32_t at = p ? s_->pool_index_at(*p, seat.slot) : -1;
     DV_CHECK(at >= 0, "write: entity has no %s", s_->type(t).name.p);
-    return Mut<T>(reinterpret_cast<T*>(s_->pool_at(*p, uint32_t(at))), s_, p, uint32_t(at));
+    return Mut<T>(reinterpret_cast<T*>(s_->pool_at(*p, uint32_t(at))), s_, *p, uint32_t(at));
 }
 
 template <class... Ts> Query<Ts...> World::query() {
@@ -570,7 +573,8 @@ template <class... Ts> template <class F> void Query<Ts...>::each_tracked(F&& f)
     each_table([&](const Table& tb, uint32_t rows, detail::TableColumn<Ts>... cols) {
         const Id* ids = tb.ids;
         each_block(tb, rows, [&](uint32_t first, uint32_t place, uint32_t n) {
-            for (uint32_t i = 0; i < n; ++i) f(Handle(ids[first + i]), cols.tracked(first + i, place + i)...);
+            const uint32_t block = place >> kBlockShift;
+            for (uint32_t row = 0; row < n; ++row) f(Handle(ids[first + row]), cols.tracked(first, block, row)...);
         });
     });
 }
@@ -603,16 +607,16 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
         if (sparse_[k]) pools[k] = &s.pools[size_t(s.meta[ids_[k]].pool)];
 
     // Visits one entity, unless a sparse requirement or exclusion rules it out; inlined, since both walks below call it for every row.
-    auto visit = [&](Handle e, uint32_t place, uint32_t slot) __attribute__((always_inline)) {
-        // Each value, and what it is marked by: its index in a pool, or the entity's place.
+    auto visit = [&](Handle e, uint32_t block, uint32_t row, uint32_t slot) __attribute__((always_inline)) {
+        // Each value, and its index in its pool or block.
         std::array<std::byte*, N> ptr{};
         std::array<uint32_t, N> at{};
         for (TypeId t : sparse_excl_)
             if (s.pool_get_at(s.pools[size_t(s.meta[t].pool)], slot)) return;
         for (size_t k = 0; k < N; ++k) {
             if (!sparse_[k]) {
-                at[k] = place;
-                ptr[k] = values[k] + size_t(place & kRowMask) * sizes[k];
+                at[k] = row;
+                ptr[k] = values[k] + size_t(row) * sizes[k];
                 continue;
             }
             const int32_t i = s.pool_index_at(*pools[k], slot);
@@ -626,14 +630,14 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
                     using T = std::tuple_element_t<K, std::tuple<Ts...>>;
                     T* value = reinterpret_cast<T*>(ptr[K]);
                     if constexpr (std::is_const_v<T>) return static_cast<T&>(*value);
-                    else return sparse_[K] ? Mut<T>(value, &s, pools[K], at[K]) : Mut<T>(value, &s, ids_[K], at[K]);
+                    else return sparse_[K] ? Mut<T>(value, &s, *pools[K], at[K]) : Mut<T>(value, &s, ids_[K], block, at[K]);
                 };
                 f(e, arg(std::integral_constant<size_t, I>{})...);
             } else {
                 auto mark = [&]<class T>(size_t k) __attribute__((always_inline)) {
                     if constexpr (detail::kWrites<T>) {
                         if (sparse_[k]) s.mark_member(*pools[k], at[k]);
-                        else s.mark_placed(at[k], ids_[k]);
+                        else s.mark_row(block, at[k], ids_[k]);
                     }
                 };
                 const detail::AtEnd marks([&]() __attribute__((always_inline)) { (mark.template operator()<Ts>(I), ...); });
@@ -653,15 +657,17 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
         for (uint32_t i = 0; i < smallest->count; ++i) {
             const Id e = smallest->owner[i];
             const Store::Seat seat = seats(e);
-            if (matches(s.loc_of(*seat.place).table)) visit(e, *seat.place, seat.slot);
+            const uint32_t place = *seat.place;
+            if (matches(s.loc_of(place).table)) visit(e, place >> kBlockShift, place & kRowMask, seat.slot);
         }
     } else {
         for (uint32_t ti : matched_) {
             const Table& tb = s.tables[ti];
             each_block(tb, tb.rows, [&](uint32_t first, uint32_t place, uint32_t n) {
+                const uint32_t block = place >> kBlockShift;
                 for (size_t k = 0; k < N; ++k)
-                    if (!sparse_[k]) values[k] = s.meta[ids_[k]].blocks[place >> kBlockShift].values;
-                for (uint32_t i = 0; i < n; ++i) visit(tb.ids[first + i], place + i, seats(tb.ids[first + i]).slot);
+                    if (!sparse_[k]) values[k] = s.meta[ids_[k]].blocks[block].values;
+                for (uint32_t row = 0; row < n; ++row) visit(tb.ids[first + row], block, row, seats(tb.ids[first + row]).slot);
             });
         }
     }

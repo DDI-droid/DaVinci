@@ -518,9 +518,10 @@ struct Store {
 
     // Every write marks three things: the value, its block and its type.
     void mark(Id id, TypeId t);
-    DV_INLINE void mark_placed(uint32_t place, TypeId t) {
-        const uint32_t block = place >> kBlockShift;
-        set_bit(meta.data[t].blocks[block].dirty, place & kRowMask);
+    DV_INLINE void mark_placed(uint32_t place, TypeId t) { mark_row(place >> kBlockShift, place & kRowMask, t); }
+    // By block and row, for loops over the rows of a block.
+    DV_INLINE void mark_row(uint32_t block, uint32_t row, TypeId t) {
+        set_bit(meta.data[t].blocks[block].dirty, row);
         mark_block(block, t);
     }
     DV_INLINE void mark_member(Pool& p, uint32_t i) {
