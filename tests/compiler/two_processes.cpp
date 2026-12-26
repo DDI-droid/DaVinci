@@ -28,12 +28,14 @@ CodeProcess::CodeProcess() {
     int ends[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) != 0) throw std::runtime_error("no socket");
     const std::string end = std::to_string(ends[1]);
-    pid_ = fork();
-    if (pid_ == 0) {
+    // Not fork: that would first copy the page tables of all that Clang holds here.
+    const pid_t child = vfork();
+    if (child == 0) {
         fcntl(ends[1], F_SETFD, 0);
         execl(DV_CODE_PROCESS, DV_CODE_PROCESS, end.c_str(), nullptr);
         _exit(127);
     }
+    pid_ = child;
     close(ends[1]);
     socket_ = ends[0];
 }
