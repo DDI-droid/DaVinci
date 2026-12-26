@@ -315,7 +315,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
     }
     types.push(arena, ti);
     meta.push(arena, TypeMeta{d.size, ti.pool});
-    changed_types.resize(arena, align_up(meta.n, 8), false);
+    changed_types.resize(arena, bit_words(meta.n), 0);
     type_by_name.insert(arena, h, id);
     if (has_prev && types[prev].version < d.version) types[prev].next_version = id;
     ensure_stride(uint32_t(types.n));
@@ -381,8 +381,8 @@ void Store::ensure_block_cap(uint32_t n) {
 void Store::add_blocks(TypeMeta& m, uint32_t from, uint32_t to) {
     m.blocks = static_cast<TypeBlock*>(arena->realloc(m.blocks, to * sizeof(TypeBlock)));
     std::fill(m.blocks + from, m.blocks + to, TypeBlock{});
-    m.changed = static_cast<bool*>(arena->realloc(m.changed, to * sizeof(bool)));
-    std::fill(m.changed + from, m.changed + to, false);
+    m.changed = static_cast<uint64_t*>(arena->realloc(m.changed, bit_words(to) * sizeof(uint64_t)));
+    std::fill(m.changed + bit_words(from), m.changed + bit_words(to), 0);
 }
 
 uint32_t Store::table_for(const TypeId* sorted, uint32_t n) {
@@ -940,7 +940,8 @@ void Store::mark_rows(const Table& tb, TypeId t, uint32_t n) {
     each_block(tb, n, [&](uint32_t, uint32_t place, uint32_t rows) {
         const uint32_t block = place >> kBlockShift;
         uint64_t* dirty = meta[t].blocks[block].dirty;
-        for (uint32_t at = 0; at < rows; at += 64) dirty[at / 64] |= ~uint64_t(0) >> (64 - std::min(rows - at, 64u));
+        std::fill_n(dirty, rows / 64, ~uint64_t(0));
+        if (rows % 64) dirty[rows / 64] |= (uint64_t(1) << rows % 64) - 1;
         mark_block(block, t);
     });
 }
@@ -959,10 +960,6 @@ void Store::pool_set_index(Pool& p, uint32_t s, uint32_t i) {
     at = i;
 }
 
-namespace {
-size_t member_flags(uint32_t cap) { return align_up((size_t(cap) + kRowMask) >> kRowBits, 8); }
-} // namespace
-
 std::byte* Store::pool_append(Pool& p, Id id, uint32_t s) {
     if (p.count == p.cap) {
         uint32_t nc = p.cap ? p.cap * 2 : 64;
@@ -970,8 +967,10 @@ std::byte* Store::pool_append(Pool& p, Id id, uint32_t s) {
         p.owner = static_cast<Id*>(grow_array(p.owner, p.owner_reserved, size_t(p.count) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
         p.dirty = static_cast<uint64_t*>(arena->realloc(p.dirty, size_t(nc / 64) * sizeof(uint64_t)));
         std::memset(p.dirty + p.cap / 64, 0, size_t(nc / 64 - p.cap / 64) * sizeof(uint64_t));
-        p.changed = static_cast<bool*>(arena->realloc(p.changed, member_flags(nc)));
-        std::fill(p.changed + member_flags(p.cap), p.changed + member_flags(nc), false);
+        uint64_t*& changed = meta[p.type].changed;
+        const size_t was = bit_words(pool_blocks(p.cap)), now = bit_words(pool_blocks(nc));
+        changed = static_cast<uint64_t*>(arena->realloc(changed, now * sizeof(uint64_t)));
+        std::fill(changed + was, changed + now, 0);
         p.cap = nc;
         p.tail.ranged = any_range(p);
     }

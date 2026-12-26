@@ -85,12 +85,14 @@ template <class T> constexpr bool is_tag() {
     else return std::is_empty_v<T>;
 }
 template <class T> inline constexpr uint32_t kStoredSize = is_tag<T>() ? 0 : uint32_t(sizeof(T));
+// Whether a loop over T, as a query names it, may write a value.
+template <class T> inline constexpr bool kWrites = !std::is_const_v<T> && !is_tag<std::remove_const_t<T>>();
 
 // Runs f when a loop ends, also when code in it throws.
 template <class F> struct AtEnd {
     F f;
     explicit AtEnd(F run) : f(std::move(run)) {}
-    ~AtEnd() { f(); }
+    DV_INLINE ~AtEnd() { f(); }
 };
 
 // One component's column in a table, its address read once so that a loop over the rows can be inlined and vectorised.
@@ -107,7 +109,7 @@ template <class T> struct TableColumn {
         else return Mut<T>(&at(row), store, type, place);
     }
     void mark(uint32_t rows) const {
-        if constexpr (!std::is_const_v<T> && !kTag) store->mark_rows(*table, type, rows);
+        if constexpr (kWrites<T>) store->mark_rows(*table, type, rows);
     }
 
     T* values;
@@ -594,7 +596,6 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
         }
     } guard(w_);
     constexpr std::array<uint32_t, N> sizes{detail::kStoredSize<std::remove_const_t<Ts>>...};
-    constexpr std::array<bool, N> writes{(!std::is_const_v<Ts> && !detail::is_tag<std::remove_const_t<Ts>>())...};
     std::array<Pool*, N> pools{};
     // The values of each type in tables, in the block that is walked.
     std::array<std::byte*, N> values{};
@@ -629,13 +630,13 @@ template <class... Ts> template <bool Tracked, class F> void Query<Ts...>::run_s
                 };
                 f(e, arg(std::integral_constant<size_t, I>{})...);
             } else {
-                const detail::AtEnd marks([&] {
-                    for (size_t k = 0; k < N; ++k) {
-                        if (!writes[k]) continue;
+                auto mark = [&]<class T>(size_t k) __attribute__((always_inline)) {
+                    if constexpr (detail::kWrites<T>) {
                         if (sparse_[k]) s.mark_member(*pools[k], at[k]);
                         else s.mark_placed(at[k], ids_[k]);
                     }
-                });
+                };
+                const detail::AtEnd marks([&]() __attribute__((always_inline)) { (mark.template operator()<Ts>(I), ...); });
                 f(e, *reinterpret_cast<Ts*>(ptr[I])...);
             }
         }(std::index_sequence_for<Ts...>{});
