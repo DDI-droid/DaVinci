@@ -7,7 +7,7 @@ on:
 
 env:
   BEFORE: 48802e16cf07f5997e63fe439712d812cd8b7c5a
-  AFTER: b3afa4afee662b1aeac9a6e1234e26cf16787894
+  AFTER: b40216b8fc10ffdc07ab1d08ede115fbc68d187d
 
 jobs:
   time:
@@ -103,3 +103,31 @@ jobs:
           path: |
             out/*.txt
             report.md
+
+  asm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - run: |
+          mkdir -p asm
+          for v in before after; do
+            clang++-18 -std=c++20 -O2 -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -Iprobe/bench/store_2 -DXXH_INLINE_ALL \
+              -Rpass=vectorize -Rpass-missed=vectorize -Rpass-analysis=loop-vectorize -S probe/bench/store_2/asm.cpp -o asm/$v.s 2> asm/$v.remarks.txt
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asm
+          path: asm
