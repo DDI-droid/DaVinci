@@ -930,14 +930,13 @@ void Store::mark(Id id, TypeId t) {
 
 void Store::mark_rows(const Table& tb, TypeId t, uint32_t n) {
     const TypeMeta& m = meta[t];
-    for (uint32_t first = 0; first < n; first += kBlockRows) {
-        const uint32_t block = tb.blocks[first >> kRowBits], rows = std::min(n - first, kBlockRows);
+    each_block(tb, n, [&](uint32_t, uint32_t place, uint32_t rows) {
+        const uint32_t block = place >> kBlockShift;
         uint64_t* dirty = m.blocks[block].dirty;
-        std::fill_n(dirty, rows / 64, ~uint64_t(0));
-        if (rows & 63) dirty[rows / 64] |= (uint64_t(1) << (rows & 63)) - 1;
+        for (uint32_t at = 0; at < rows; at += 64) dirty[at / 64] |= ~uint64_t(0) >> (64 - std::min(rows - at, 64u));
         m.changed[block] = true;
         changed_in_tables[t] = true;
-    }
+    });
 }
 
 // Index + 1 of the entity's value in the pool, 0 when absent; a membership page is made on first use.
