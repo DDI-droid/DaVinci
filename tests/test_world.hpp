@@ -24,6 +24,15 @@ inline void recycle(dv::Store& s) {
     s.drain_changes([](dv::Id, dv::TypeId, const void*) {});
 }
 
+// What the arena's heap holds, and the pages by slot that used() leaves out because they stand in ranges.
+inline size_t held_bytes(const dv::Store& s) {
+    size_t n = s.arena->used();
+    for (const dv::RecPage* p : s.pages.at) n += p ? sizeof(*p) : 0;
+    for (size_t i = 0; i < s.pools.n; ++i)
+        for (const dv::MemberPage* m : s.pools[i].member.at) n += m ? sizeof(*m) : 0;
+    return n;
+}
+
 inline std::unique_ptr<dv::World> make_world(uint16_t device, size_t reserve, Slots slots) {
     auto w = dv::World::create(device, reserve);
     if (slots == Slots::Recycled) recycle(w->store());
