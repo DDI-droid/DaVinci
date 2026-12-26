@@ -40,6 +40,12 @@ for ((round = 0; round < ROUNDS; round++)); do
             done
         done
     fi
+    if [ "$WHAT" = large ]; then
+        for v in $(turns $round); do ./out/store-$v --mode main --n 1000000 --frames 100 > out/main-1000000-$v-$round.txt; done
+        for board in plain ink; do
+            for v in $(turns $round); do ./out/kinds-$v 1000000 $board 12 > out/$board-1000000-$v-$round.txt; done
+        done
+    fi
     if [ "$WHAT" = ids ]; then
         for n in 10000 100000 1000000; do
             for v in $(turns $round); do ./out/ids-$v --n $n --sustain 0 > out/ids-$n-$v-$round.txt; done
