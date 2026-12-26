@@ -4,6 +4,7 @@ name: store-2
 on:
   push:
     branches: [bench/store-2]
+  workflow_dispatch:
 
 env:
   BEFORE: 48802e16cf07f5997e63fe439712d812cd8b7c5a
@@ -11,6 +12,7 @@ env:
 
 jobs:
   time:
+    if: contains(github.event.head_commit.message, '[time]')
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +55,7 @@ jobs:
 
   # The same loops in the core and in Clang-REPL's code.
   repl:
+    if: contains(github.event.head_commit.message, '[time]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -121,11 +124,23 @@ jobs:
           path: after
           submodules: recursive
       - run: |
-          mkdir -p asm
-          for v in before after; do
-            clang++-18 -std=c++20 -O2 -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -Iprobe/bench/store_2 -DXXH_INLINE_ALL \
-              -Rpass=vectorize -Rpass-missed=vectorize -Rpass-analysis=loop-vectorize -S probe/bench/store_2/asm.cpp -o asm/$v.s 2> asm/$v.remarks.txt
+          mkdir -p asm out
+          python3 probe/bench/store_2/variants.py after/core/include variants
+          cp -r before after variants/ 2>/dev/null || true
+          for v in before after; do for f in arena store world payloads; do
+            g++ -std=c++20 -O3 -DNDEBUG -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -DXXH_INLINE_ALL -c $v/core/src/$f.cpp -o $v-$f.o
+          done; done
+          for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -c after/third_party/BLAKE3/c/$f.c -o b-$f.o; done
+          for v in $(ls variants); do
+            core=after; [ $v = before ] && core=before
+            flags="-std=c++20 -O2 -DNDEBUG -Ivariants/$v/core/include -I$core/third_party/xxhash -I$core/third_party/BLAKE3/c -Iprobe/bench/store_2 -DXXH_INLINE_ALL"
+            clang++-18 $flags -Rpass=vectorize -Rpass-missed=vectorize -Rpass-analysis=loop-vectorize -S probe/bench/store_2/asm.cpp -o asm/$v.s 2> asm/$v.remarks.txt
+            clang++-18 $flags probe/bench/store_2/kinds.cpp $core-*.o b-*.o -pthread -o kinds-$v
           done
+          for round in 0 1 2 3 4 5 6; do for n in 10000 100000; do for v in $(ls variants | { [ $((round % 2)) = 0 ] && cat || tac; }); do
+            ./kinds-$v $n plain 60 > out/kinds-$n-$v-$round.txt
+          done; done; done
+          python3 probe/bench/store_2/beside.py out | tee asm/report.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
