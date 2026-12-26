@@ -13,6 +13,7 @@ env:
 jobs:
   # A sync test that fails now and then on main: do the changes it misses after 50 steps come later, or never?
   late:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -80,6 +81,32 @@ jobs:
       - name: Agent code on recycled slots
         if: ${{ !cancelled() }}
         run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+
+  # What ink leaves, at sizes where main's id table is more and less full.
+  sizes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MAIN }}
+          path: main
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          path: now
+          submodules: recursive
+      - run: |
+          for v in main now; do
+            cp probe/bench/ids/lone_ids.cpp $v/bench/ids/store_ids.cpp
+            cmake -S $v -B $v/build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
+            cmake --build $v/build --target bench_store_ids -j 4
+          done
+          for v in main now; do echo "== $v"; ./$v/build/bench/bench_store_ids --ink; done
 
   compare:
     if: github.event_name == 'workflow_dispatch'

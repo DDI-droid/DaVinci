@@ -168,11 +168,17 @@ void peak(uint64_t keep, bool sparse) {
 
 } // namespace
 
-int main() {
+// With --ink, only what ink leaves, at more sizes.
+int main(int argc, char**) {
     setenv("DV_NO_HUGEPAGES", "1", 1);
     std::printf("page %zu, places page %zu, membership page %zu\n", Arena::page_bytes(), sizeof(**std::declval<Store&>().pages.at.data), sizeof(MemberPage));
     std::printf("%-68s %8s | %10s %10s %10s %10s %10s | %10s | %10s | %8s\n", "bytes per entity", "entities", "heap", "places", "members", "arrays", "id table", "total",
                 "resident", "total MB");
+    if (argc > 1) {
+        for (bool sparse : {false, true})
+            for (size_t n = 100000; n <= 1200000; n += 100000) churn(n, 9, sparse);
+        return 0;
+    }
     for (bool sparse : {false, true}) {
         scattered(sparse);
         for (size_t n : {10000, 100000})
