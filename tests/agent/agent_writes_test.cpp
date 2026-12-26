@@ -319,3 +319,48 @@ TEST_CASE("agent writes: a payload a once-action stores, and an event it sends, 
     REQUIRE(b.step_until([&] { return !heard.empty(); }));
     CHECK(heard == std::vector<int32_t>{7});
 }
+
+TEST_CASE("agent writes: loops over queries in agent code mark what they wrote, and the board collects each value once a step") {
+    struct Spin {
+        float rate;
+        int32_t turns;
+    };
+    std::vector<Id> all, every_third, spun, rated;
+    AgentBoard b;
+    World& w = *b.world;
+    const Store& s = w.store();
+    for (uint32_t i = 0; i < 2 * kBlockRows; ++i) w.set(w.create(b.root), StepRate{0});
+    w.query<const StepRate>().each([&](Id e, const StepRate&) { all.push_back(e); });
+    for (size_t i = 0; i < all.size(); i += 3) every_third.push_back(all[i]);
+    std::sort(all.begin(), all.end());
+    std::sort(every_third.begin(), every_third.end());
+    w.on_publish([&](World& wd, std::span<const Change> changes, std::span<const LoggedOp>) {
+        spun.clear();
+        rated.clear();
+        for (const Change& c : changes) {
+            if (c.type == wd.store().find_type("Spin")) spun.push_back(c.id);
+            if (c.type == wd.type<StepRate>()) rated.push_back(c.id);
+        }
+        std::sort(spun.begin(), spun.end());
+        std::sort(rated.begin(), rated.end());
+    });
+    REQUIRE(b.attach());
+    CompileResult r = b.compile(std::string(kHeaders) + "struct Spin { float rate; int turns; };\n"
+                                "dv::board_process::once([](dv::World& w) {\n"
+                                "    w.query<const dv::StepRate>().each([&](dv::Id e, const dv::StepRate&) { w.set(e, Spin{1.5f, 0}); });\n"
+                                "});\n"
+                                "dv::board_process::system(\"spin\", [](dv::World& w) {\n"
+                                "    w.query<Spin>().each([](dv::Id, Spin& s) { s.turns += 1; });\n"
+                                "    int n = 0;\n"
+                                "    w.query<dv::StepRate>().each_tracked([&](dv::Id, dv::Mut<dv::StepRate> rate) { if (n++ % 3 == 0) rate->hz += 1; });\n"
+                                "});\n");
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    for (int i = 0; i < 2; ++i) b.step();
+    CHECK(spun == all);
+    CHECK(rated == every_third);
+    const TypeId spin = s.find_type("Spin");
+    REQUIRE(spin != kNoType);
+    const int32_t turns = static_cast<const Spin*>(s.get(b.counted, spin))->turns;
+    CHECK(turns > 0);
+    for (Id e : all) REQUIRE(static_cast<const Spin*>(s.get(e, spin))->turns == turns);
+}
