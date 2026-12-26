@@ -422,3 +422,43 @@ jobs:
         with:
           name: bits-${{ matrix.os }}-${{ matrix.take }}
           path: report.md
+
+  # By id, many rounds on several machines.
+  ids:
+    if: contains(github.event.head_commit.message, '[ids]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, take: 1}
+          - {os: ubuntu-24.04, take: 2}
+          - {os: macos-latest, take: 1}
+          - {os: macos-latest, take: 2}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - run: if command -v lscpu >/dev/null; then lscpu | grep "Model name"; else sysctl -n machdep.cpu.brand_string; fi
+      - run: ROUNDS=21 bash probe/bench/store_2/run.sh ids
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: many-ids-${{ matrix.os }}-${{ matrix.take }}
+          path: |
+            out/*.txt
+            report.md
