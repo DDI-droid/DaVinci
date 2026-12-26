@@ -321,6 +321,8 @@ private:
 class Navigate : public Recognizer {
 public:
     GestureKind kind() const override { return GestureKind::Navigate; }
+    // Ink keeps a finger it draws with unless a pan or zoom begins.
+    uint32_t waits_for() const override { return engaged_ || active_ ? 0 : gesture_bit(GestureKind::Ink); }
 
     bool admit(const Input& down) override {
         std::optional<Source> category = source_category(router->world(), down.source);
