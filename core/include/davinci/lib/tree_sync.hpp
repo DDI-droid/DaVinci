@@ -51,6 +51,10 @@ struct Judged {
     uint64_t overlap_step = 0;
 };
 
+// Which id numbers of a machine's the main node holds back: as many ranges as the cursor has room for, the closest joined beyond that.
+void set_held(SyncCursor& cursor, std::vector<uint64_t> counters);
+bool is_held(const SyncCursor& cursor, uint64_t counter);
+
 // The library's sync: the system dv.sync applies what arrived, right after dv.network; an end-of-step hook sends this step's changes.
 class TreeSync {
 public:

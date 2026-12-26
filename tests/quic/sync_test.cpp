@@ -2434,6 +2434,34 @@ TEST_CASE("sync: deletes stick across the main node's restart from its save whil
     }
 }
 
+TEST_CASE("sync: a cursor says which ids the main node holds back, exactly in up to 8 ranges; beyond that the closest join, so none held back ever counts as deleted") {
+    auto held = [](const std::vector<uint64_t>& counters) {
+        dv::SyncCursor cursor;
+        dv::sync::set_held(cursor, counters);
+        for (uint64_t n : counters) {
+            INFO("held back: " << n);
+            CHECK(dv::sync::is_held(cursor, n));
+        }
+        return [cursor](uint64_t n) { return dv::sync::is_held(cursor, n); };
+    };
+    CHECK(!held({})(1));
+
+    const auto uploads = held({12, 31, 10, 30, 11});
+    for (uint64_t n : {1u, 9u, 13u, 29u, 32u}) CHECK(!uploads(n));
+
+    const auto eight = held({10, 20, 30, 40, 50, 60, 70, 80});
+    for (uint64_t n : {9u, 11u, 15u, 45u, 79u, 81u}) CHECK(!eight(n));
+
+    // Of these ten, 200 and 202 lie closest, then 400 and 405.
+    const auto ten = held({800, 100, 200, 202, 300, 400, 405, 500, 600, 700});
+    for (uint64_t n : {201u, 401u, 404u}) CHECK(ten(n));
+    for (uint64_t n : {99u, 101u, 199u, 203u, 299u, 301u, 399u, 406u, 499u, 501u, 799u, 801u}) CHECK(!ten(n));
+
+    std::vector<uint64_t> every_other;
+    for (uint64_t n = 1; n < 400; n += 2) every_other.push_back(n);
+    CHECK(!held(every_other)(400));
+}
+
 TEST_CASE("sync: deletes stick through a hold: a create held for its payload never shows once its maker deleted it, even arriving again; one held while later ones went in shows") {
     Start main_start;
     main_start.sync.timing.pull_wait = 10;
