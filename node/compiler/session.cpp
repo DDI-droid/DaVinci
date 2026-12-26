@@ -1,6 +1,7 @@
 #include "compiler/session.hpp"
 
 #include <clang/Basic/DiagnosticIDs.h>
+#include <clang/Basic/SourceManager.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/Lexer.h>
