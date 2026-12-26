@@ -487,6 +487,20 @@ INDEX_CASE("changes: a step's values come out type by type, and what was made, a
                                     {Op::Remove, b, pos}, {Op::Remove, c, sel}, {Op::Destroy, c, kNoType}});
 }
 
+INDEX_CASE("changes: a pool that empties in the step it was written in and fills again has each new value collected") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    const size_t many = size_t(64) * kBlockRows;
+    std::vector<Id> ids;
+    for (size_t i = 0; i <= many; ++i) ids.push_back(w->create());
+    for (Id e : ids) w->set(e, t::Selected{1});
+    for (Id e : ids) w->remove<t::Selected>(e);
+    CHECK(take_marks(*w).empty());
+    for (size_t i = 0; i < many; ++i) w->set(ids[i], t::Selected{1});
+    CHECK(take_marks(*w).size() == many);
+    w->set(ids[many], t::Selected{1});
+    CHECK(take_marks(*w) == Marks{{ids[many], w->type<t::Selected>()}});
+}
+
 INDEX_CASE("model check: a value written in a step, in whatever way, is collected once, and nothing else is") {
     auto w = make_world(0, size_t(1) << 30, ix);
     Store& s = w->store();
