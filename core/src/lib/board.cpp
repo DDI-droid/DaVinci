@@ -198,24 +198,25 @@ void Library::update_subtree(Id id) {
     while (!stack.empty()) {
         Handle e = stack.back();
         stack.pop_back();
-        if (!s.alive(e)) continue;
-        if (auto* local = static_cast<const Placement*>(s.get(e, t_place_))) {
-            Id parent = s.parent(e);
+        const Store::Seat seat = s.seat_of(e);
+        if (!*seat.place) continue;
+        if (auto* local = static_cast<const Placement*>(s.get(seat, t_place_))) {
+            Id parent = s.parent(seat);
             WorldPlacement base;
             if (parent)
                 if (auto* pw = static_cast<const WorldPlacement*>(s.get(parent, t_world_))) base = *pw;
-            WorldPlacement wp = compose(base, *local, static_cast<const Bounds*>(s.get(e, t_bounds_)));
-            auto* cur = static_cast<const WorldPlacement*>(s.get(e, t_world_));
+            WorldPlacement wp = compose(base, *local, static_cast<const Bounds*>(s.get(seat, t_bounds_)));
+            auto* cur = static_cast<const WorldPlacement*>(s.get(seat, t_world_));
             if (!cur || std::memcmp(cur, &wp, sizeof(wp)) != 0) {
                 std::optional<WorldPlacement> before = cur ? std::optional<WorldPlacement>(*cur) : std::nullopt;
-                s.add(e, t_world_, &wp);
+                s.add(e, seat, t_world_, &wp);
                 picking_->placed(e, wp, before ? &*before : nullptr, bulk_);
             }
-        } else if (s.get(e, t_world_)) {
-            s.remove(e, t_world_);
+        } else if (s.get(seat, t_world_)) {
+            s.remove(e, seat, t_world_);
             picking_->removed(e.id);
         }
-        for (Handle c : s.kids(e)) stack.push_back(c);
+        for (Handle c : s.kids(seat)) stack.push_back(c);
     }
 }
 
