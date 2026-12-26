@@ -59,10 +59,10 @@ jobs:
           "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
       - name: Build
         run: cmake --build build --target dv_compiler_tests -- -k 0
-      # The child that compiles has no terminal, so what a sanitizer finds goes to files.
+      # The child that compiles has no terminal, so what a sanitizer finds goes to files. LLVM's allocator marks memory from our code and unmarks it from its own, which isn't instrumented, so its marks are off.
       - name: Tests
         env:
-          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0:log_path=${{ runner.temp }}/found
+          ASAN_OPTIONS: allow_user_poisoning=0:detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0:log_path=${{ runner.temp }}/found
           UBSAN_OPTIONS: print_stacktrace=1:log_path=${{ runner.temp }}/found
         run: |
           status=0
