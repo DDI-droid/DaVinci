@@ -173,17 +173,28 @@ bool convert_by_name(const TypeInfo& from, const void* src, const TypeInfo& to, 
     return true;
 }
 
-void IdSlots::insert(Arena* a, uint64_t key, uint32_t slot) {
-    Tables t{a, *this};
-    SteadyCore::insert(t, key, slot);
+void IdRuns::start(Arena* a, uint32_t* no_places) {
+    none.places = no_places;
+    cap = kMinCap;
+    tab = Tables{a, *this}.make(cap);
 }
 
-void IdSlots::erase(Arena* a, uint64_t key) {
+const IdRuns::Entry& IdRuns::search(uint64_t key) const {
+    const Entry* e = entry(key);
+    return e ? *e : none;
+}
+
+const IdRuns::Entry& IdRuns::insert(Arena* a, uint64_t key, uint32_t* places, uint32_t run) {
+    Tables t{a, *this};
+    return SteadyCore::insert(t, key, places, run);
+}
+
+void IdRuns::erase(Arena* a, uint64_t key) {
     Tables t{a, *this};
     SteadyCore::erase(t, key);
 }
 
-Released IdSlots::release_dropped(Arena* a, uint64_t now, uint64_t wait, size_t& budget) {
+Released IdRuns::release_dropped(Arena* a, uint64_t now, uint64_t wait, size_t& budget) {
     for (size_t i = dropped.items.n; i-- > dropped.head && dropped.items.data[i].step == kUnstamped;) dropped.items.data[i].step = now;
     for (; !dropped.empty(); dropped.pop()) {
         Dropped& d = dropped.front();
@@ -200,7 +211,7 @@ Released IdSlots::release_dropped(Arena* a, uint64_t now, uint64_t wait, size_t&
     return Released::Done;
 }
 
-Released IdSlots::settle(Arena* a, size_t& budget) {
+Released IdRuns::settle(Arena* a, size_t& budget) {
     bool idle = changes == changes_seen;
     changes_seen = changes;
     if (!idle) return Released::Done;
@@ -211,9 +222,9 @@ Released IdSlots::settle(Arena* a, size_t& budget) {
 }
 
 // A table still waiting to go back is reused first; otherwise tables of a huge page or more get a range, reused by size.
-IdSlots::Entry* IdSlots::Tables::make(uint64_t n) {
+IdRuns::Entry* IdRuns::Tables::make(uint64_t n) {
     size_t bytes = n * sizeof(Entry);
-    void* p = slots.take_dropped(n);
+    void* p = runs.take_dropped(n);
     if (!p && bytes >= Arena::kHuge) p = a->reserve_range(bytes);
     if (!p) p = a->alloc(bytes, 64);
     a->zero(p, bytes);
@@ -221,15 +232,15 @@ IdSlots::Entry* IdSlots::Tables::make(uint64_t n) {
 }
 
 // Small tables go back to the heap at once; large ones wait their idle steps and go back within a step's budget.
-void IdSlots::Tables::drop(Entry* t, uint64_t n) {
+void IdRuns::Tables::drop(Entry* t, uint64_t n) {
     if (!t) return;
     size_t bytes = n * sizeof(Entry);
     if (bytes < Arena::kHuge) a->free(t);
-    else slots.dropped.push(a, Dropped{t, bytes, 0, kUnstamped});
+    else runs.dropped.push(a, Dropped{t, bytes, 0, kUnstamped});
 }
 
 // A dropped table of `n` buckets still waiting to go back is taken out of the wait, so a quick regrow reuses it.
-IdSlots::Entry* IdSlots::take_dropped(uint64_t n) {
+IdRuns::Entry* IdRuns::take_dropped(uint64_t n) {
     for (size_t i = dropped.head; i < dropped.items.n; ++i)
         if (Dropped& d = dropped.items.data[i]; d.t && d.bytes == n * sizeof(Entry)) return std::exchange(d.t, nullptr);
     return nullptr;
@@ -243,6 +254,11 @@ Store* Store::create(Arena* a, uint16_t device) {
     s->ensure_table_cap(16);
     s->tables.push(a, Table{});
     s->kid_lists.push(a, Vec<uint32_t>{});
+    s->runs.push(a, IdRun{});
+    s->blocks.push(a, RowBlock{0, 0, &s->no_link});
+    auto* no_places = static_cast<uint32_t*>(a->alloc(kRunSlots * sizeof(uint32_t)));
+    std::fill_n(no_places, kRunSlots, 0u);
+    s->id_table.start(a, no_places);
     uint32_t empty = s->table_for(nullptr, 0);
     DV_CHECK(empty == 1, "store: empty table must be table 1");
     return s;
@@ -426,6 +442,12 @@ uint32_t Store::table_without(uint32_t from, TypeId rem) {
 void Store::refresh_bases(uint32_t ti) {
     Table& t = tables[ti];
     for (uint32_t i = 0; i < t.ntypes; ++i) col_base[size_t(ti) * stride + t.types[i]] = t.cols[i].elem ? t.cols[i].data : tag_dummy;
+    for (uint32_t row = uint32_t(t.blocks.n) * kBlockRows; row < t.cap; row += kBlockRows) {
+        DV_CHECK(blocks.n <= UINT32_MAX >> kBlockShift, "store: out of row blocks");
+        t.blocks.push(arena, uint32_t(blocks.n));
+        blocks.push(arena, RowBlock{ti, row, nullptr});
+    }
+    for (uint32_t b : t.blocks) blocks[b].links = t.links + blocks[b].row;
 }
 
 // A heap block while small; past kHeapArray it moves once into a large range and from then on only commits pages.
@@ -452,13 +474,12 @@ namespace {
 // The arrays of a table or pool: base, bytes per entry, and the size of its range (0 in the heap).
 template <class F> void each_array(Table& t, F&& f) {
     f(static_cast<void*>(t.ids), sizeof(Id), t.ids_reserved);
-    f(static_cast<void*>(t.slots), sizeof(uint32_t), t.slots_reserved);
+    f(static_cast<void*>(t.links), sizeof(Link), t.links_reserved);
     for (uint32_t i = 0; i < t.ntypes; ++i) f(static_cast<void*>(t.cols[i].data), size_t(t.cols[i].elem), t.cols[i].reserved);
 }
 template <class F> void each_array(Pool& p, F&& f) {
     f(static_cast<void*>(p.data), size_t(p.elem), p.data_reserved);
     f(static_cast<void*>(p.owner), sizeof(Id), p.owner_reserved);
-    f(static_cast<void*>(p.owner_slot), sizeof(uint32_t), p.owner_slot_reserved);
 }
 
 // The whole huge pages of each array in a range from entry `from` to entry `to`.
@@ -620,7 +641,7 @@ template <class T> Released Store::release_tail(T& obj, uint32_t live, const Idl
 
 Released Store::release(const Idle& e, size_t& budget) {
     switch (e.kind) {
-    case Idle::Records: return release_unit(pages, e, budget);
+    case Idle::Places: return release_unit(pages, e, budget);
     case Idle::Members: return release_unit(pools[e.owner].member, e, budget);
     case Idle::TableTail: return release_tail(tables[e.owner], tables[e.owner].rows, e, budget);
     case Idle::PoolTail: return release_tail(pools[e.owner], pools[e.owner].count, e, budget);
@@ -630,8 +651,8 @@ Released Store::release(const Idle& e, size_t& budget) {
 
 void Store::give_back() {
     size_t budget = kGiveBackBytes;
-    if (index.release_dropped(arena, step, kIdleSteps, budget) == Released::Short) return;
-    if (index.settle(arena, budget) == Released::Short) return;
+    if (id_table.release_dropped(arena, step, kIdleSteps, budget) == Released::Short) return;
+    if (id_table.settle(arena, budget) == Released::Short) return;
     for (size_t looked = 0; !idle.empty() && looked < kGiveBackLooks; ++looked) {
         Idle e = idle.front();
         if (e.step + kIdleSteps > step || release(e, budget) == Released::Short) return;
@@ -639,13 +660,12 @@ void Store::give_back() {
     }
 }
 
-
 void Store::table_reserve(Table& t, uint32_t rows) {
     if (rows <= t.cap) return;
     uint32_t nc = t.cap ? t.cap : 64;
     while (nc < rows) nc *= 2;
     t.ids = static_cast<Id*>(grow_array(t.ids, t.ids_reserved, size_t(t.rows) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
-    t.slots = static_cast<uint32_t*>(grow_array(t.slots, t.slots_reserved, size_t(t.rows) * 4, size_t(nc) * 4, 16));
+    t.links = static_cast<Link*>(grow_array(t.links, t.links_reserved, size_t(t.rows) * sizeof(Link), size_t(nc) * sizeof(Link), 16));
     size_t ow = t.cap / 64, nw = nc / 64, os = (ow + 63) / 64, ns = (nw + 63) / 64;
     for (uint32_t i = 0; i < t.ntypes; ++i) {
         Column& c = t.cols[i];
@@ -659,7 +679,11 @@ void Store::table_reserve(Table& t, uint32_t rows) {
     t.tail.ranged = any_range(t);
 }
 
-uint32_t Store::table_push(uint32_t ti, uint32_t s) {
+namespace {
+uint32_t place_at_row(const Table& t, uint32_t row) { return t.blocks[row >> kRowBits] << kBlockShift | (row & kRowMask); }
+} // namespace
+
+uint32_t Store::table_push(uint32_t ti, Id id, Link link) {
     Table& t = tables[ti];
     if (t.rows == t.cap) {
         table_reserve(t, t.rows + 1);
@@ -667,11 +691,11 @@ uint32_t Store::table_push(uint32_t ti, uint32_t s) {
     }
     uint32_t row = t.rows++;
     grew(arena, t, t.rows);
-    t.ids[row] = id_at(s);
-    t.slots[row] = s;
+    t.ids[row] = id;
+    t.links[row] = link;
     uint64_t clear = ~(uint64_t(1) << (row & 63));
     for (uint32_t i = 0; i < t.ntypes; ++i) t.cols[i].dirty[row >> 6] &= clear;
-    return row;
+    return place_at_row(t, row);
 }
 
 void Store::table_remove_row(uint32_t ti, uint32_t row) {
@@ -685,8 +709,9 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
             else c.dirty[row >> 6] &= ~(uint64_t(1) << (row & 63));
         }
         t.ids[row] = t.ids[last];
-        t.slots[row] = t.slots[last];
-        loc_at(t.slots[row]).row = row;
+        t.links[row] = t.links[last];
+        uint32_t& place = *seat_of(t.ids[row]).place;
+        place = (place & kSparseMask) | place_at_row(t, row);
     }
     uint64_t clear = ~(uint64_t(1) << (last & 63));
     for (uint32_t i = 0; i < t.ntypes; ++i) t.cols[i].dirty[last >> 6] &= clear;
@@ -694,12 +719,12 @@ void Store::table_remove_row(uint32_t ti, uint32_t row) {
     shrank(t, Idle::TableTail, ti, last);
 }
 
-void Store::move_row(uint32_t s, uint32_t to) {
-    Loc& l = loc_at(s);
-    uint32_t from = l.table, srow = l.row;
-    uint32_t drow = table_push(to, s);
+void Store::move_row(Id id, Seat seat, uint32_t to) {
+    const auto [from, srow] = loc_of(*seat.place);
+    const uint32_t place = table_push(to, id, link_of(*seat.place));
     Table& src = tables[from];
     Table& dst = tables[to];
+    const uint32_t drow = dst.rows - 1;
     for (uint32_t i = 0; i < dst.ntypes; ++i) {
         TypeId t = dst.types[i];
         int16_t si = col_index[size_t(from) * stride + t];
@@ -714,39 +739,43 @@ void Store::move_row(uint32_t s, uint32_t to) {
         }
     }
     table_remove_row(from, srow);
-    l.table = to;
-    l.row = drow;
+    *seat.place = (*seat.place & kSparseMask) | place;
 }
 
-// The lowest free slot is reused first, so live elements pack low and the pages above them empty and go back.
-uint32_t Store::take_slot(Id id) {
-    uint32_t s;
-    if (uint64_t low = free_slots.lowest(); low != LowBits::kNone) {
-        s = uint32_t(low);
-        free_slots.erase(low);
+// The lowest free run is used again first, so live entities pack low and the pages above them empty and go back.
+const IdEntry& Store::start_run(Id id) {
+    uint32_t r;
+    if (uint64_t low = free_runs.lowest(); low != LowBits::kNone) {
+        r = uint32_t(low);
+        free_runs.erase(low);
     } else {
-        DV_CHECK(next_slot < UINT32_MAX, "store: out of slots");
-        s = next_slot++;
+        DV_CHECK(runs.n <= UINT32_MAX >> kRunBits, "store: out of slots");
+        r = uint32_t(runs.n);
+        runs.push(arena, IdRun{});
     }
-    uint32_t pg = s >> kPageBits;
-    RecPage* p = pages.get(pg);
-    if (!p) p = page_in(pages, pg);
+    const uint32_t s = r << kRunBits, pg = s >> kPageBits;
+    if (!pages.get(pg)) page_in(pages, pg);
     use(pages, pg);
-    uint32_t i = s & (kPageSlots - 1);
-    p->id[i] = id;
-    p->loc[i] = Loc{};
-    p->link[i] = Link{};
-    index.insert(arena, id.v, s);
-    return s;
+    runs[r].first = Id(id.v & ~uint64_t(kRunMask));
+    return id_table.insert(arena, IdRuns::key(id), &place_at(s), r);
 }
 
-// A freed slot no longer holds its id, so a handle that still names it falls back to the id table.
-void Store::free_slot(uint32_t s) {
-    index.erase(arena, id_at(s).v);
-    page(s).id[s & (kPageSlots - 1)] = Id{};
-    free_slots.insert(arena, s);
-    unuse(pages, s >> kPageBits, Idle::Records, 0);
+Store::Seat Store::take_seat(Id id) {
+    const IdEntry& known = id_table.find(IdRuns::key(id));
+    const IdEntry& e = known.run ? known : start_run(id);
+    ++runs[e.run].live;
+    return seat_in(e, id);
+}
+
+// A run whose last entity is gone leaves the id table.
+void Store::free_seat(Id id, Seat seat) {
+    const uint32_t r = seat.slot >> kRunBits;
+    *seat.place = 0;
     ++links_version;
+    if (--runs[r].live) return;
+    id_table.erase(arena, IdRuns::key(id));
+    free_runs.insert(arena, r);
+    unuse(pages, seat.slot >> kPageBits, Idle::Places, 0);
 }
 
 Id Store::new_id() {
@@ -773,40 +802,40 @@ Id Store::create_in(uint32_t table, Id parent) {
 
 bool Store::create_in_with_id(Id id, uint32_t table, Id parent) {
     DV_CHECK(id.counter() != 0 && table > 0 && table < tables.n, "store: bad create");
-    if (slot_of(id)) return false;
+    if (alive(id)) return false;
     set_next_counter(id.device(), id.counter() + 1);
     place(id, table, parent);
     return true;
 }
 
 void Store::place(Id id, uint32_t table, Id parent) {
-    uint32_t s = take_slot(id);
-    Loc& l = loc_at(s);
-    l.table = table;
-    l.row = table_push(table, s);
+    const Seat seat = take_seat(id);
+    *seat.place = table_push(table, id, Link{});
     Table& tb = tables[table];
+    const uint32_t row = tb.rows - 1;
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
         Column& c = tb.cols[i];
         if (!c.elem) continue;
-        std::memset(c.data + size_t(l.row) * c.elem, 0, c.elem);
-        mark_bit(c.dirty, c.summary, l.row);
+        std::memset(c.data + size_t(row) * c.elem, 0, c.elem);
+        mark_bit(c.dirty, c.summary, row);
         c.dirty_flag = 1;
     }
     if (tb.ntypes) {
         tb.dirty_flag = 1;
         any_dirty = 1;
     }
-    // A new element has no children, so no parent but itself can close a cycle.
-    uint32_t ps = parent == id ? 0 : slot_of(parent);
-    if (ps) attach(s, ps);
-    push_log(Op::Create, id, table, ps ? parent : Id{});
+    // A new entity has no children, so no parent but itself can close a cycle.
+    const Seat above = seat_of(parent);
+    const bool under = *above.place && parent != id;
+    if (under) attach(seat.slot, tb.links[row], above.slot, link_of(*above.place));
+    push_log(Op::Create, id, table, under ? parent : Id{});
 }
 
-void Store::destroy(Handle h) {
-    uint32_t s = slot_of(h);
-    if (!s) return;
-    Id id = id_at(s);
-    Link& k = link_at(s);
+void Store::destroy(Id id) {
+    const Seat seat = seat_of(id);
+    const uint32_t place = *seat.place;
+    if (!place) return;
+    Link& k = link_of(place);
     if (k.kids) {
         Vec<uint32_t>& v = kid_lists[k.kids];
         for (size_t i = 0; i < v.n; ++i) {
@@ -822,37 +851,34 @@ void Store::destroy(Handle h) {
         ++links_version;
     }
     Id parent = k.parent ? id_at(k.parent) : Id{};
-    if (k.parent) detach(s);
-    if (k.nsparse)
+    if (k.parent) detach(k);
+    if (place & kSparseMask)
         for (size_t i = 0; i < pools.n; ++i) {
-            int32_t at = pool_index_at(pools[i], s);
+            int32_t at = pool_index_at(pools[i], seat.slot);
             if (at < 0) continue;
-            pool_remove(pools[i], uint32_t(at));
+            pool_remove(pools[i], seat.slot, uint32_t(at));
             push_log(Op::Remove, id, pools[i].type);
         }
-    Loc& l = loc_at(s);
-    uint32_t table = l.table;
+    const Loc l = loc_of(place);
     table_remove_row(l.table, l.row);
-    push_log(Op::Destroy, id, table, parent);
-    free_slot(s);
+    push_log(Op::Destroy, id, l.table, parent);
+    free_seat(id, seat);
 }
 
-void* Store::add(Handle h, TypeId t, const void* value) {
-    uint32_t s = slot_of(h);
-    DV_CHECK(s, "store: add to a dead element");
-    Id id = id_at(s);
+void* Store::add(Id id, Seat seat, TypeId t, const void* value) {
+    DV_CHECK(*seat.place, "store: add to a dead entity");
     DV_CHECK(t < meta.n, "store: unknown type %u", t);
     const TypeMeta m = meta[t];
     TempValue tmp;
     if (value && m.size && arena->owns(value)) value = tmp.hold(value, m.size);
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
-        int32_t at = pool_index_at(p, s);
+        int32_t at = pool_index_at(p, seat.slot);
         bool had = at >= 0;
-        std::byte* d = had ? (p.elem ? p.data + size_t(at) * p.elem : nullptr) : pool_append(p, s);
+        std::byte* d = had ? (p.elem ? p.data + size_t(at) * p.elem : nullptr) : pool_append(p, id, seat.slot);
         if (!had) {
             at = int32_t(p.count - 1);
-            ++link_at(s).nsparse;
+            if ((*seat.place & kSparseMask) != kSparseMask) *seat.place += kOneSparse;
             push_log(Op::Add, id, t);
         }
         if (!p.elem) return tag_dummy;
@@ -863,9 +889,12 @@ void* Store::add(Handle h, TypeId t, const void* value) {
         any_dirty = 1;
         return d;
     }
-    Loc& l = loc_at(s);
+    Loc l = loc_of(*seat.place);
     bool had = table_has(l.table, t);
-    if (!had) move_row(s, table_with(l.table, t));
+    if (!had) {
+        move_row(id, seat, table_with(l.table, t));
+        l = loc_of(*seat.place);
+    }
     Table& tb = tables[l.table];
     Column& c = tb.cols[col_index[size_t(l.table) * stride + t]];
     if (!had) push_log(Op::Add, id, t);
@@ -880,41 +909,39 @@ void* Store::add(Handle h, TypeId t, const void* value) {
     return d;
 }
 
-void Store::remove(Handle h, TypeId t) {
-    uint32_t s = slot_of(h);
-    if (!s || t >= meta.n) return;
-    Id id = id_at(s);
+void Store::remove(Id id, Seat seat, TypeId t) {
+    if (!*seat.place || t >= meta.n) return;
     const TypeMeta m = meta[t];
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
-        int32_t at = pool_index_at(p, s);
+        int32_t at = pool_index_at(p, seat.slot);
         if (at < 0) return;
-        pool_remove(p, uint32_t(at));
-        --link_at(s).nsparse;
+        pool_remove(p, seat.slot, uint32_t(at));
+        if ((*seat.place & kSparseMask) != kSparseMask) *seat.place -= kOneSparse;
         push_log(Op::Remove, id, t);
         return;
     }
-    Loc& l = loc_at(s);
-    if (!table_has(l.table, t)) return;
-    move_row(s, table_without(l.table, t));
+    const uint32_t table = loc_of(*seat.place).table;
+    if (!table_has(table, t)) return;
+    move_row(id, seat, table_without(table, t));
     push_log(Op::Remove, id, t);
 }
 
-void Store::mark(Handle h, TypeId t) {
-    uint32_t s = slot_of(h);
-    if (!s || t >= meta.n) return;
+void Store::mark(Id id, TypeId t) {
+    const Seat seat = seat_of(id);
+    if (!*seat.place || t >= meta.n) return;
     const TypeMeta m = meta[t];
     if (!m.size) return;
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
-        int32_t at = pool_index_at(p, s);
+        int32_t at = pool_index_at(p, seat.slot);
         if (at < 0) return;
         mark_bit(p.dirty, p.summary, uint32_t(at));
         p.dirty_flag = 1;
         any_dirty = 1;
         return;
     }
-    const Loc& l = loc_at(s);
+    const Loc l = loc_of(*seat.place);
     int16_t ci = col_index[size_t(l.table) * stride + t];
     if (ci < 0) return;
     Table& tb = tables[l.table];
@@ -924,7 +951,7 @@ void Store::mark(Handle h, TypeId t) {
     any_dirty = 1;
 }
 
-// Index + 1 of the element's value in the pool, 0 when absent; a membership page is made on first use.
+// Index + 1 of the entity's value in the pool, 0 when absent; a membership page is made on first use.
 void Store::pool_set_index(Pool& p, uint32_t s, uint32_t i) {
     uint32_t pg = s >> kPageBits;
     MemberPage* m = p.member.get(pg);
@@ -938,12 +965,11 @@ void Store::pool_set_index(Pool& p, uint32_t s, uint32_t i) {
     at = i;
 }
 
-std::byte* Store::pool_append(Pool& p, uint32_t s) {
+std::byte* Store::pool_append(Pool& p, Id id, uint32_t s) {
     if (p.count == p.cap) {
         uint32_t nc = p.cap ? p.cap * 2 : 64;
         if (p.elem) p.data = static_cast<std::byte*>(grow_array(p.data, p.data_reserved, size_t(p.count) * p.elem, size_t(nc) * p.elem, 64));
         p.owner = static_cast<Id*>(grow_array(p.owner, p.owner_reserved, size_t(p.count) * sizeof(Id), size_t(nc) * sizeof(Id), 16));
-        p.owner_slot = static_cast<uint32_t*>(grow_array(p.owner_slot, p.owner_slot_reserved, size_t(p.count) * 4, size_t(nc) * 4, 16));
         p.dirty = static_cast<uint64_t*>(arena->realloc(p.dirty, size_t(nc / 64) * sizeof(uint64_t)));
         std::memset(p.dirty + p.cap / 64, 0, size_t(nc / 64 - p.cap / 64) * sizeof(uint64_t));
         size_t os = (p.cap / 64 + 63) / 64, ns = (nc / 64 + 63) / 64;
@@ -954,81 +980,76 @@ std::byte* Store::pool_append(Pool& p, uint32_t s) {
     }
     uint32_t i = p.count++;
     grew(arena, p, p.count);
-    p.owner[i] = id_at(s);
-    p.owner_slot[i] = s;
+    p.owner[i] = id;
     p.dirty[i >> 6] &= ~(uint64_t(1) << (i & 63));
     pool_set_index(p, s, i + 1);
     return p.elem ? p.data + size_t(i) * p.elem : nullptr;
 }
 
-void Store::pool_remove(Pool& p, uint32_t i) {
+void Store::pool_remove(Pool& p, uint32_t s, uint32_t i) {
     uint32_t last = p.count - 1;
-    uint32_t gone = p.owner_slot[i];
     if (i != last) {
         if (p.elem) std::memcpy(p.data + size_t(i) * p.elem, p.data + size_t(last) * p.elem, p.elem);
         p.owner[i] = p.owner[last];
-        p.owner_slot[i] = p.owner_slot[last];
         if (get_bit(p.dirty, last)) mark_bit(p.dirty, p.summary, i);
         else p.dirty[i >> 6] &= ~(uint64_t(1) << (i & 63));
-        pool_set_index(p, p.owner_slot[i], i + 1);
+        pool_set_index(p, seat_of(p.owner[i]).slot, i + 1);
     }
     p.dirty[last >> 6] &= ~(uint64_t(1) << (last & 63));
     p.count = last;
-    pool_set_index(p, gone, 0);
+    pool_set_index(p, s, 0);
     shrank(p, Idle::PoolTail, uint32_t(meta[p.type].pool), last);
 }
 
-void Store::attach(uint32_t s, uint32_t parent) {
-    Link& pk = link_at(parent);
-    if (!pk.kids) {
+void Store::attach(uint32_t s, Link& link, uint32_t parent, Link& parent_link) {
+    if (!parent_link.kids) {
         if (free_kid_lists.n) {
-            pk.kids = free_kid_lists.back();
+            parent_link.kids = free_kid_lists.back();
             free_kid_lists.pop();
         } else {
-            pk.kids = uint32_t(kid_lists.n);
+            parent_link.kids = uint32_t(kid_lists.n);
             kid_lists.push(arena, Vec<uint32_t>{});
         }
     }
-    Vec<uint32_t>& v = kid_lists[pk.kids];
-    Link& k = link_at(s);
-    k.parent = parent;
-    k.idx = uint32_t(v.n);
+    Vec<uint32_t>& v = kid_lists[parent_link.kids];
+    link.parent = parent;
+    link.idx = uint32_t(v.n);
     v.push(arena, s);
     ++links_version;
 }
 
-void Store::detach(uint32_t s) {
-    Link& k = link_at(s);
-    Link& pk = link_at(k.parent);
-    Vec<uint32_t>& v = kid_lists[pk.kids];
+void Store::detach(Link& link) {
+    Link& parent_link = link_at(link.parent);
+    Vec<uint32_t>& v = kid_lists[parent_link.kids];
     uint32_t last = v[v.n - 1];
-    v[k.idx] = last;
-    link_at(last).idx = k.idx;
+    v[link.idx] = last;
+    link_at(last).idx = link.idx;
     v.pop();
     if (!v.n) {
         v.free(arena);
-        free_kid_lists.push(arena, pk.kids);
-        pk.kids = 0;
+        free_kid_lists.push(arena, parent_link.kids);
+        parent_link.kids = 0;
     }
-    k.parent = 0;
-    k.idx = 0;
+    link.parent = 0;
+    link.idx = 0;
     ++links_version;
 }
 
-bool Store::set_parent(Handle h, Handle parent) {
-    uint32_t s = slot_of(h);
-    if (!s) return false;
-    uint32_t ps = parent.id ? slot_of(parent) : 0;
-    if (parent.id && (!ps || ps == s)) return false;
-    Link& k = link_at(s);
+bool Store::set_parent(Id id, Id parent) {
+    const Seat seat = seat_of(id);
+    if (!*seat.place) return false;
+    const Seat above = seat_of(parent);
+    const uint32_t ps = *above.place ? above.slot : 0;
+    if (parent && (!ps || ps == seat.slot)) return false;
+    Link& k = link_of(*seat.place);
     if (k.parent == ps) return true;
-    // Only an element with children can become its own ancestor.
+    // Only an entity with children can become its own ancestor.
     if (ps && k.kids)
         for (uint32_t a = ps; a; a = link_at(a).parent)
-            if (a == s) return false;
-    if (k.parent) detach(s);
-    if (ps) attach(s, ps);
-    push_log(Op::Parent, id_at(s), kNoType, parent.id);
+            if (a == seat.slot) return false;
+    if (k.parent) detach(k);
+    if (ps) attach(seat.slot, k, ps, link_of(*above.place));
+    push_log(Op::Parent, id, kNoType, parent);
     return true;
 }
 
@@ -1076,12 +1097,11 @@ Id Store::copy(Id src, Id parent, Id root) {
         Id s = order[i], n = fresh[i];
         Id p = i == 0 ? parent : mapped(this->parent(s));
         create_with_id(n, p);
-        uint32_t ss = slot_of(s);
-        const Table& st = tables[loc_at(ss).table];
+        const Table& st = tables[loc(s)->table];
         std::vector<TypeId> comps(st.types, st.types + st.ntypes);
-        if (link_at(ss).nsparse)
+        if (may_have_sparse(s))
             for (size_t pi = 0; pi < pools.n; ++pi)
-                if (pool_get_at(pools[pi], ss)) comps.push_back(pools[pi].type);
+                if (pool_get(pools[pi], s)) comps.push_back(pools[pi].type);
         for (TypeId t : comps) {
             if (types[t].flags & kTypeNoCopy) continue;
             const void* v = get(s, t);

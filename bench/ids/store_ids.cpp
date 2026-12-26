@@ -6,7 +6,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "davinci/arena.hpp"
@@ -60,7 +59,6 @@ struct Bench {
     uint32_t strokes, chunks;
     uint64_t next[kDevices] = {1, 1, 1, 1};
     std::vector<Id> surv;
-    std::vector<Handle> handles;
     std::vector<Id> last;
     std::vector<uint32_t> roots, cold, warm, pick, dirty, views;
 
@@ -133,7 +131,6 @@ struct Bench {
             Xf v{float(r.below(1000)), float(r.below(1000)), std::cos(a), std::sin(a)};
             std::memcpy(s->get(surv[i], pos), &v, sizeof(v));
         }
-        for (Id id : surv) handles.push_back(s->handle(id));
         // A forest of 1000 trees of 100, ten levels deep, members anywhere on the board.
         std::vector<uint8_t> used(surv.size(), 0);
         std::vector<uint32_t> members;
@@ -170,14 +167,14 @@ struct Bench {
         last.swap(made);
     }
 
-    template <class Key> uint64_t walk(const std::vector<Key>& tops) {
+    uint64_t walk(const std::vector<Id>& tops) {
         struct Fr {
-            Key k;
+            Id k;
             Xf w;
         };
         std::vector<Fr> stack;
         uint64_t visited = 0;
-        for (const Key& root : tops) {
+        for (Id root : tops) {
             Xf w = *static_cast<const Xf*>(s->get(root, pos));
             *static_cast<Xf*>(s->get(root, world)) = w;
             stack.push_back({root, w});
@@ -185,10 +182,7 @@ struct Bench {
                 Fr f = stack.back();
                 stack.pop_back();
                 ++visited;
-                for (Handle c : s->kids(f.k)) {
-                    Key k;
-                    if constexpr (std::is_same_v<Key, Handle>) k = c;
-                    else k = c.id;
+                for (Id k : s->kids(f.k)) {
                     Xf kw = compose(f.w, *static_cast<const Xf*>(s->get(k, pos)));
                     *static_cast<Xf*>(s->get(k, world)) = kw;
                     stack.push_back({k, kw});
@@ -198,31 +192,29 @@ struct Bench {
         return visited;
     }
 
+    // The way from an id to its row, its parent and its children, and to its sparse components.
     size_t index_bytes() const {
-        size_t b = s->index.bytes();
-        for (RecPage* p : s->pages.at) b += p ? sizeof(RecPage) : 0;
-        for (const Vec<uint64_t>& l : s->free_slots.level) b += l.cap * sizeof(uint64_t);
+        size_t b = s->id_table.bytes() + s->runs.cap * sizeof(IdRun) + s->blocks.cap * sizeof(RowBlock);
+        for (PlacePage* p : s->pages.at) b += p ? sizeof(PlacePage) : 0;
+        for (size_t i = 0; i < s->tables.n; ++i) b += s->tables[i].rows * sizeof(Link);
+        for (const Vec<uint64_t>& l : s->free_runs.level) b += l.cap * sizeof(uint64_t);
         for (size_t i = 0; i < s->pools.n; ++i)
             for (MemberPage* m : s->pools[i].member.at) b += m ? sizeof(MemberPage) : 0;
         return b;
     }
 };
 
-enum Work { kCold, kWarm, kHint, kViewport, kTreeHandles, kTreeIds, kAttach, kCollect, kChurn, kWorkCount };
-const char* kName[kWorkCount] = {"read 100k by id, cold", "read 100k by id, warm", "read 100k by handle", "viewport 64 x 3000",
-                                 "transforms by handle", "transforms by id", "attach+detach 10k sparse", "collect 10k changes",
-                                 "create+delete 10k"};
+enum Work { kCold, kWarm, kViewport, kTransforms, kAttach, kCollect, kChurn, kWorkCount };
+const char* kName[kWorkCount] = {"read 100k by id, cold",    "read 100k by id, warm", "viewport 64 x 3000", "transforms by id",
+                                 "attach+detach 10k sparse", "collect 10k changes",   "create+delete 10k"};
 
 double run(Bench& b, Work w) {
     Store& s = *b.s;
     if (w == kCollect)
         for (uint32_t i : b.dirty) s.mark(b.surv[i], b.pos);
-    std::vector<Handle> tops;
-    std::vector<Id> top_ids;
-    if (w == kTreeHandles)
-        for (uint32_t r : b.roots) tops.push_back(b.handles[r]);
-    if (w == kTreeIds)
-        for (uint32_t r : b.roots) top_ids.push_back(b.surv[r]);
+    std::vector<Id> tops;
+    if (w == kTransforms)
+        for (uint32_t r : b.roots) tops.push_back(b.surv[r]);
     std::vector<std::byte> out;
     out.reserve(b.dirty.size() * 24);
     Timer t;
@@ -234,12 +226,6 @@ double run(Bench& b, Work w) {
         g_sink = uint64_t(sum);
         break;
     }
-    case kHint: {
-        float sum = 0;
-        for (uint32_t i : b.cold) sum += static_cast<const Xf*>(s.get(b.handles[i], b.pos))->x;
-        g_sink = uint64_t(sum);
-        break;
-    }
     case kViewport: {
         float sum = 0;
         for (uint32_t v : b.views)
@@ -247,8 +233,7 @@ double run(Bench& b, Work w) {
         g_sink = uint64_t(sum);
         break;
     }
-    case kTreeHandles: g_sink = b.walk(tops); break;
-    case kTreeIds: g_sink = b.walk(top_ids); break;
+    case kTransforms: g_sink = b.walk(tops); break;
     case kAttach: {
         uint32_t v = 1;
         for (uint32_t i : b.pick) s.add(b.surv[i], b.sel, &v);
@@ -296,20 +281,20 @@ int main(int argc, char** argv) {
                 double us = run(b, Work(w));
                 if (f >= 2) t[size_t(w)].push_back(us);
             }
-        const double ops[kWorkCount] = {100000, 100000, 100000, 64.0 * kView, double(b.roots.size() * 100), double(b.roots.size() * 100),
-                                        2.0 * double(b.pick.size()), double(b.dirty.size()), 2.0 * kStepIds};
+        const double ops[kWorkCount] = {100000, 100000, 64.0 * kView, double(b.roots.size() * 100), 2.0 * double(b.pick.size()),
+                                        double(b.dirty.size()), 2.0 * kStepIds};
         std::printf("%-28s %10s\n", "p50 ns per op", "store");
         for (int w = 0; w < kWorkCount; ++w) std::printf("%-28s %10.1f\n", kName[w], median(t[size_t(w)]) * 1000 / ops[w]);
-        double live = double(b.s->index.live);
-        std::printf("index bytes per live element: %.1f", double(b.index_bytes()) / live);
+        auto bytes_each = [&] { return double(b.index_bytes()) / double(b.s->live_entities()); };
+        std::printf("index bytes per live entity: %.1f", bytes_each());
         Timer st;
         uint64_t done = 0;
         for (; done < sustain && st.us() < 120e6; done += kStepIds) {
             b.churn_step();
             b.quiet();
         }
-        std::printf(", after %llu more ids created and deleted: %.1f (slots in use %u, id table %.1f MB)\n", (unsigned long long)done,
-                    double(b.index_bytes()) / double(b.s->index.live), b.s->next_slot, double(b.s->index.bytes()) / 1e6);
+        std::printf(", after %llu more ids created and deleted: %.1f (runs in use %zu, id table %.2f MB)\n", (unsigned long long)done, bytes_each(),
+                    size_t(b.s->id_table.live), double(b.s->id_table.bytes()) / 1e6);
     }
     return 0;
 }

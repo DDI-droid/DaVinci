@@ -284,14 +284,14 @@ bool World::set_raw(Handle h, TypeId t, const void* value) {
         report("write of an unbound type to %llx ignored", (unsigned long long)h.id.v);
         return false;
     }
-    uint32_t s = s_->slot_of(h);
+    const Store::Seat seat = s_->seat_of(h);
     if (!deferred_ && !iterating_) {
-        if (!s) return false;
-        s_->add(Handle{h.id, s}, t, value);
+        if (!*seat.place) return false;
+        s_->add(h, seat, t, value);
         return true;
     }
-    if ((deferred_ || cmds_.empty()) && s_->get_at(s, t)) {
-        s_->add(Handle{h.id, s}, t, value);
+    if ((deferred_ || cmds_.empty()) && s_->get(seat, t)) {
+        s_->add(h, seat, t, value);
         return true;
     }
     const auto* bytes = static_cast<const std::byte*>(value);

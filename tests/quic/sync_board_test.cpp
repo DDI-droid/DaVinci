@@ -447,23 +447,29 @@ TEST_CASE("sync: an iPad follows its tree through a peak, a clear and growing ag
     const Id xe = join(forest, x);
     dv::Store& ipad = x.world->store();
     std::vector<Id> ids;
+    // As ink leaves them, one id in 16 stays: the peak's ids spread over 1,094 runs.
+    constexpr uint32_t kStayPerRun = dv::kRunSlots / 16;
     auto grow = [&](float tag) {
         for (int i = 0; i < 70000; ++i) {
+            const uint64_t next = w.store().next_counter(dv::kNodeDevice);
+            if (i % kStayPerRun == 0) w.store().set_next_counter(dv::kNodeDevice, (next | dv::kRunMask) + 1);
             const Id e = w.create(xe);
             w.set(e, dv::Placement{{double(tag), double(i), 0}});
             ids.push_back(e);
         }
     };
-    const uint64_t base = ipad.index.live;
+    const size_t base = ipad.live_entities();
     grow(1);
-    REQUIRE(forest.until([&] { return ipad.index.live == base + ids.size(); }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return ipad.live_entities() == base + ids.size(); }, 4 * kJoinMs));
+    // The entities from before the peak are in the first group of places; the peak filled a second and began a third.
+    REQUIRE(ipad.pages.units.n == 3);
     for (Id e : ids) w.destroy(e);
     ids.clear();
-    REQUIRE(forest.until([&] { return ipad.index.live == base; }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return ipad.live_entities() == base; }, 4 * kJoinMs));
     forest.run(int(dv::Store::kIdleSteps + (size_t(32) << 20) / dv::Store::kGiveBackBytes + 8));
-    CHECK(ipad.pages.units[1].given_back);
+    for (size_t group = 0; group < 3; ++group) CHECK(bool(ipad.pages.units[group].given_back) == (group > 0));
     grow(2);
-    REQUIRE(forest.until([&] { return ipad.index.live == base + ids.size(); }, 4 * kJoinMs));
+    REQUIRE(forest.until([&] { return ipad.live_entities() == base + ids.size(); }, 4 * kJoinMs));
     for (size_t i = 0; i < ids.size(); ++i) {
         const dv::Placement* p = x.world->get<dv::Placement>(ids[i]);
         REQUIRE(p);
