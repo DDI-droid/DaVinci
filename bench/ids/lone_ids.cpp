@@ -116,13 +116,13 @@ void scattered(bool sparse) {
     b.report(sparse ? "2,000 ids far apart, one sparse component each" : "2,000 ids far apart");
 }
 
-// Ids made in order while the board steps; 1 in `keep` stays and the others go a step later.
-void churn(uint64_t keep, bool sparse) {
+// Ids made in order while the board steps until `n` stay; 1 in `keep` stays and the others go a step later.
+void churn(size_t n, uint64_t keep, bool sparse) {
     Board b;
     std::vector<Id> last, now;
     size_t stay = 0;
-    for (uint64_t k = 1; stay < 20000;) {
-        for (int i = 0; i < 1000; ++i, ++k) {
+    for (uint64_t k = 1; stay < n;) {
+        for (int i = 0; i < 1000 && stay < n; ++i, ++k) {
             const bool stays = k % keep == 0;
             b.make(Id(0, k), sparse && stays);
             if (stays) ++stay;
@@ -135,7 +135,7 @@ void churn(uint64_t keep, bool sparse) {
     }
     for (Id id : last) b.gone(id);
     char what[80];
-    std::snprintf(what, sizeof(what), "while stepping, 1 in %llu stays%s", (unsigned long long)keep, sparse ? ", one sparse component" : "");
+    std::snprintf(what, sizeof(what), "%zu made while stepping, 1 in %llu stays%s", n, (unsigned long long)keep, sparse ? ", one sparse component" : "");
     b.report(what);
 }
 
@@ -162,7 +162,9 @@ int main() {
                 "resident", "total MB");
     for (bool sparse : {false, true}) {
         scattered(sparse);
-        for (uint64_t keep : {1, 9, 100, 1000}) churn(keep, sparse);
+        for (size_t n : {10000, 100000})
+            for (uint64_t keep : {1, 9, 100, 1000}) churn(n, keep, sparse);
+        for (uint64_t keep : {1, 9}) churn(1000000, keep, sparse);
         for (uint64_t keep : {9, 100, 1000, 10000, 0}) peak(keep, sparse);
     }
     return 0;

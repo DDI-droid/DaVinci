@@ -1,55 +1,21 @@
 name: store-1
 
-# Measurement only, never merged: main's store and the one of PR #39, timed by turns on one machine, and what lone entities hold in each.
+# Measurement only, never merged: main's store and the one of PR #39 by turns on one machine, and the steps ci leaves out.
 on:
   push:
     branches: [bench/store-1]
 
 env:
-  BEFORE: 678652d7a6a9ef13ffdbd86b9fbd1ebe96c45e10
-  AFTER: 25bbd89e59224801dea6190a6881187793eb7438
-  ALL: 2c2e4b87e8d1ee4c3060ccc907ad5c3b417ab38b
+  MAIN: 678652d7a6a9ef13ffdbd86b9fbd1ebe96c45e10
+  REVIEWED: 25bbd89e59224801dea6190a6881187793eb7438
 
 jobs:
-  # The steps of ci's linux job that don't run once its first test step is red, without the one test whose limit waits for an answer.
-  everything-else:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.AFTER }}
-          submodules: recursive
-      - name: Toolchain
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
-      - name: Build
-        run: |
-          git log --oneline -1
-          cmake --build build
-      - name: Test
-        run: ./build/tests/dv_tests -tce="records? scattered*"
-      - name: Test on recycled slots
-        if: ${{ !cancelled() }}
-        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests -tce="records? scattered*"
-      - name: Agent code
-        if: ${{ !cancelled() }}
-        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
-      - name: Agent code on recycled slots
-        if: ${{ !cancelled() }}
-        run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
-
   compare:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest]
-        what: [handles]
+        what: [moves, memory]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -61,46 +27,34 @@ jobs:
           path: probe
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.BEFORE }}
-          path: before
+          ref: ${{ env.MAIN }}
+          path: main
           submodules: recursive
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.AFTER }}
-          path: after
-          submodules: recursive
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.ALL }}
-          path: all
+          ref: ${{ env.REVIEWED }}
+          path: reviewed
           submodules: recursive
       - name: The commits and the machine
         run: |
-          git -C before log --oneline -1
-          git -C after log --oneline -1
-          [[ $(git -C before rev-parse HEAD) == "$BEFORE" && $(git -C after rev-parse HEAD) == "$AFTER" ]]
+          for v in main reviewed; do git -C $v log --oneline -1; done
           if command -v lscpu >/dev/null; then lscpu | grep -E "Model name|L2|L3"; else sysctl -n machdep.cpu.brand_string; fi
-      - name: Time by turns
-        if: matrix.what == 'time'
+      - name: A group moved, and World::set
+        if: matrix.what == 'moves'
         run: |
-          bash probe/bench/store_1/run.sh
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
-      - name: By handle, as main could
-        if: matrix.what == 'handles'
-        run: |
-          bash probe/bench/store_1/by_handle.sh
+          bash probe/bench/store_1/moves.sh main reviewed
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Bytes per entity
         if: matrix.what == 'memory'
         run: |
-          for v in before after; do
+          for v in main reviewed; do
             cp probe/bench/ids/lone_ids.cpp $v/bench/ids/store_ids.cpp
             cmake -S $v -B $v/build -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF -DDV_BUILD_NODE=OFF
             cmake --build $v/build --target bench_store_ids -j 4
           done
-          for v in before after; do echo "== $v"; ./$v/build/bench/bench_store_ids; done
+          for v in main reviewed; do echo "== $v"; ./$v/build/bench/bench_store_ids; done
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.what != 'memory'
+        if: always() && matrix.what == 'moves'
         with:
           name: store-1-${{ matrix.os }}
           path: |
