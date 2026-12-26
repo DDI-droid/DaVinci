@@ -512,14 +512,16 @@ struct Store {
     void remove(Id id, TypeId t) { remove(id, seat_of(id), t); }
     void remove(Id id, Seat seat, TypeId t);
 
-    // Every write ends in one of these three: the value's own mark, its block's and its type's.
+    // Every write sets three marks: the value's own, its block's and its type's.
     void mark(Id id, TypeId t);
-    DV_INLINE void mark_placed(uint32_t place, TypeId t) {
-        const TypeMeta& m = meta.data[t];
-        const uint32_t block = place >> kBlockShift;
-        set_bit(m.blocks[block].dirty, place & kRowMask);
-        m.changed[block] = true;
+    DV_INLINE void mark_block(uint32_t block, TypeId t) {
+        meta.data[t].changed[block] = true;
         changed_types.data[t] = true;
+    }
+    DV_INLINE void mark_placed(uint32_t place, TypeId t) {
+        const uint32_t block = place >> kBlockShift;
+        set_bit(meta.data[t].blocks[block].dirty, place & kRowMask);
+        mark_block(block, t);
     }
     DV_INLINE void mark_member(Pool& p, uint32_t i) {
         set_bit(p.dirty, i);
