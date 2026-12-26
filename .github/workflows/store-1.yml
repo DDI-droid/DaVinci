@@ -7,9 +7,41 @@ on:
 
 env:
   BEFORE: 678652d7a6a9ef13ffdbd86b9fbd1ebe96c45e10
-  AFTER: efb79ce87fbacf72ea15da60f718b956d1a1e898
+  AFTER: 254818395887b75f9ac33eb53d5042a4b63014dd
 
 jobs:
+  # The steps of ci's linux job that don't run once its first test step is red, without the one test whose limit waits for an answer.
+  everything-else:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: |
+          git log --oneline -1
+          cmake --build build
+      - name: Test
+        run: ./build/tests/dv_tests -tce="records? scattered*"
+      - name: Test on recycled slots
+        if: ${{ !cancelled() }}
+        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests -tce="records? scattered*"
+      - name: Agent code
+        if: ${{ !cancelled() }}
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+      - name: Agent code on recycled slots
+        if: ${{ !cancelled() }}
+        run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+
   compare:
     strategy:
       fail-fast: false
