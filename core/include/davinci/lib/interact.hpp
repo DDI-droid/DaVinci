@@ -154,7 +154,7 @@ template <class T> const T* active_tool(World& w, Id viewer) {
 // Whether a source draws with the active tool, given the person's "Pencil only draws" setting.
 bool draws_with(const RouterSettings& s, Source source);
 
-// An interaction phase on an element; a refusal is raised only here, so it reaches elements this iPad may not change.
+// An interaction phase on an entity; a refusal is raised also on one this iPad may not change.
 void raise_interaction(Router& r, Id element, GestureKind kind, Stage s, uint64_t hold, Id handle = {});
 
 // A tool used along the Pencil's path on Erasable elements: one hold per element it reaches.

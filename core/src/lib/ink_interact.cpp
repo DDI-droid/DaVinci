@@ -96,7 +96,7 @@ private:
     uint32_t samples_ = 0;
 };
 
-// The partial eraser: a cut event to each Erasable stroke it reaches, applied where the stroke's machine runs code.
+// The partial eraser: a cut event on each Erasable entity it reaches, which ink code applies.
 class CutEraser : public PathTool {
 public:
     using PathTool::PathTool;
