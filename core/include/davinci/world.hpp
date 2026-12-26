@@ -309,7 +309,10 @@ public:
     template <class... Ts> Query<Ts...> query();
 
     using SystemFn = std::function<void(World&)>;
+    enum class Phase : uint8_t { Receive, Systems, Observers, Publish };
     void system(std::string name, SystemFn fn, Author author = {});
+    void system(Phase phase, std::string name, SystemFn fn, Author author = {});
+    void agent_system(std::string name, SystemFn fn, Author author = {});
     void system_before(const std::string& before, std::string name, SystemFn fn, Author author = {});
     // After the named system, or first when no system has that name.
     void system_after(const std::string& after, std::string name, SystemFn fn, Author author = {});

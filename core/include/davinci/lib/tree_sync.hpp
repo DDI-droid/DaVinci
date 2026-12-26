@@ -95,6 +95,7 @@ public:
     void want(Hash128 h);
     // Returns once the session file is on disk.
     void flush_storage();
+    void publish();
     // What this side's sync knows of each peer, for reports.
     std::string describe() const;
     // What sync knows of one element: each peer's tree and held bit, an own change, a hold, and its bucket's cached and fresh hash sums.

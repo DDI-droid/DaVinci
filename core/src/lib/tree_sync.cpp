@@ -2142,6 +2142,8 @@ bool TreeSync::restored_names(Hash128 h) {
     return false;
 }
 
+void TreeSync::publish() { publish(w_.step_changes(), w_.step_ops()); }
+
 // End of step: this step's changes go to each peer whose tree they touch, then whatever waits to go out.
 void TreeSync::publish(std::span<const Change> changes, std::span<const LoggedOp> ops) {
     const uint64_t now = w_.step_number();

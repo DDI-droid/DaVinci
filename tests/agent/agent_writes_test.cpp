@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <sstream>
 
@@ -10,8 +11,13 @@
 #include "davinci/bytes.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
+#include "davinci/lib/order.hpp"
 #include "davinci/lib/text.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/render/gpu_scene.hpp"
+#include "davinci/save.hpp"
+#include "pairing.hpp"
+#include "quic/forest.hpp"
 #include "red_png.hpp"
 
 using namespace dv;
@@ -363,4 +369,181 @@ TEST_CASE("agent writes: loops over queries in agent code mark what they wrote, 
     const int32_t turns = static_cast<const Spin*>(s.get(b.counted, spin))->turns;
     CHECK(turns > 0);
     for (Id e : all) REQUIRE(static_cast<const Spin*>(s.get(e, spin))->turns == turns);
+}
+
+TEST_CASE("agent writes: boxes a once-action makes take their order keys before that step's systems run, each above the ones made before it") {
+    AgentBoard b;
+    World& w = *b.world;
+    const Id below = w.create(b.root);
+    w.set(below, Placement{});
+    std::vector<std::pair<Id, order::Key>> seen;
+    w.system("test.keys", [&](World& wd) {
+        wd.query<const Placement>().each([&](Id id, const Placement& p) {
+            const bool known = std::any_of(seen.begin(), seen.end(), [&](const auto& s) { return s.first == id; });
+            if (!known && wd.parent(id) == b.root) seen.emplace_back(id, order::key_of(p));
+        });
+    });
+    REQUIRE(b.attach());
+    REQUIRE(seen.size() == 1);
+    CompileResult r = b.compile(std::string(kHeaders) + "dv::board_process::once([](dv::World& w) {\n"
+                                "    for (int i = 0; i < 3; ++i) w.set(w.create(" + id_of(b.root) + "), dv::Placement{});\n"
+                                "});\n");
+    REQUIRE_MESSAGE(r.ok, r.diagnostics);
+    REQUIRE(seen.size() == 4);
+    std::sort(seen.begin(), seen.end());
+    order::Index made_before;
+    for (const auto& [id, key] : seen) {
+        CHECK(key == order::after_last(made_before, b.root, id));
+        CHECK(key == order::key_of(*w.get<Placement>(id)));
+        made_before.update(w, id);
+    }
+}
+
+TEST_CASE("agent writes: what an agent's system and observer write keeps that agent as its author") {
+    AgentBoard b;
+    World& w = *b.world;
+    std::vector<uint16_t> by_system, by_observer;
+    w.system(World::Phase::Publish, "test.authors", [&](World& wd) {
+        for (const Change& c : wd.step_changes()) {
+            if (c.type != wd.type<StepRate>()) continue;
+            if (c.id == b.counted) by_system.push_back(c.author.agent);
+            if (c.id == b.other) by_observer.push_back(c.author.agent);
+        }
+    });
+    REQUIRE(b.attach());
+    constexpr uint16_t kAgent = 7;
+    b.board_process_controller->host().compile(system_snippet("counts", b.counted, "r->hz += 1;") +
+                                                   "namespace writes_test { struct Ping { int n; }; }\n"
+                                                   "dv::board_process::on<writes_test::Ping>(\"hears\", [](dv::World& w, dv::Id, const writes_test::Ping&) {\n"
+                                                   "    w.write<dv::StepRate>(" + id_of(b.other) + ")->hz += 1;\n"
+                                                   "});\n",
+                                               kAgent);
+    REQUIRE(b.step_until([&] { return w.has_system("counts"); }));
+    by_system.clear();
+    by_observer.clear();
+    w.emit(b.other, Ping{1});
+    b.step();
+    CHECK(by_system == std::vector<uint16_t>{kAgent});
+    CHECK(by_observer == std::vector<uint16_t>{kAgent});
+}
+
+namespace {
+
+using Names = std::vector<std::string>;
+
+std::string joined(const Names& names) {
+    std::string out;
+    for (const std::string& name : names) out += (out.empty() ? "" : ", ") + name;
+    return out;
+}
+
+// The named systems in the order one step runs them; one that runs in several rounds counts once.
+Names order_of(World& w, Names names) {
+    std::sort(names.begin(), names.end());
+    Names ran;
+    for (const std::string& name : names) {
+        CHECK_MESSAGE(w.has_system(name), name);
+        w.system_before(name, "before " + name, [&ran, name](World&) {
+            if (std::find(ran.begin(), ran.end(), name) == ran.end()) ran.push_back(name);
+        });
+    }
+    w.step();
+    for (const std::string& name : names) w.remove_system("before " + name);
+    MESSAGE(joined(ran));
+    return ran;
+}
+
+// A main node's parts, each opened when the test says so.
+struct NodeParts {
+    ScratchDir dir;
+    std::unique_ptr<SharedWorld> shared = SharedWorld::create(kNodeDevice, test_place(), nullptr);
+    quic_test::Machine main;
+    std::unique_ptr<board::Library> library;
+    std::unique_ptr<save::Saver> saver;
+    std::unique_ptr<BoardProcessController> controller;
+    std::unique_ptr<pairing::Invitation> invitation;
+
+    NodeParts() {
+        quic_test::Start start;
+        start.world = board_world(*shared);
+        main = quic_test::main_node("phases-main", std::move(start));
+        main.sync.reset();
+        main.world->system("test.systems", [](World&) {});
+        main.world->system(World::Phase::Observers, "test.observers", [](World&) {});
+    }
+    ~NodeParts() {
+        invitation.reset();
+        controller.reset();
+        main.sync.reset();
+        saver.reset();
+        library.reset();
+    }
+    void open_library() {
+        library = std::make_unique<board::Library>(*main.world);
+        library->open();
+    }
+    void open_saver() { saver = std::make_unique<save::Saver>(*main.world, dir.path + "/board", 1); }
+    void open_sync() {
+        sync::SyncConfig config;
+        config.main = true;
+        main.sync = std::make_unique<sync::TreeSync>(*main.world, *main.network, config);
+    }
+    void open_code_process() {
+        std::string error;
+        controller = BoardProcessController::open(*shared, *main.world, library ? library->root() : kMainMachine, dir.path, test_settings(), &error);
+        REQUIRE_MESSAGE(controller, error);
+    }
+    void open_pairing() {
+        invitation = std::make_unique<pairing::Invitation>(*main.world, main.stack->key(), [] { return std::string(); }, [](const std::string&) {});
+    }
+};
+
+const Names kNodeOrder = {
+    "dv.code_process", "dv.pairing", "dv.order.made", "dv.network", "dv.sync", "test.systems", "dv.sync.stamp", "dv.code_process.observers", "test.observers",
+    "dv.payloads", "dv.text.changed", "dv.derive", "dv.save", "dv.sync.send",
+};
+const Names kPadOrder = {"dv.order.made", "dv.network", "dv.sync", "dv.payloads", "dv.text.changed", "dv.derive", "dv.sync.send", "dv.scene"};
+
+} // namespace
+
+TEST_CASE("phases: the parts of a node's step run in one order, whichever is opened first") {
+    NodeParts n;
+    SUBCASE("as the node opens them") {
+        n.open_library();
+        n.open_saver();
+        n.open_sync();
+        n.open_code_process();
+        n.open_pairing();
+    }
+    SUBCASE("as the tests open them: sync, then the saver, then the library") {
+        n.open_sync();
+        n.open_saver();
+        n.open_library();
+        n.open_pairing();
+        n.open_code_process();
+    }
+    SUBCASE("the other way round") {
+        n.open_pairing();
+        n.open_code_process();
+        n.open_sync();
+        n.open_saver();
+        n.open_library();
+    }
+    CHECK(joined(order_of(*n.main.world, kNodeOrder)) == joined(kNodeOrder));
+}
+
+TEST_CASE("phases: the parts of an iPad's step run in the node's order as its app opens them, the scene last; a second scene of the world follows it too") {
+    const std::string nowhere = "127.0.0.1:9#" + std::string(64, 'a');
+    quic_test::Machine pad = quic_test::joining("phases-pad", MachineKind::IPad, nowhere);
+    World& w = *pad.world;
+    board::Library library(w);
+    library.open();
+    render::GpuScene scene(w, library.order());
+    CHECK(joined(order_of(w, kPadOrder)) == joined(kPadOrder));
+    {
+        render::GpuScene second(w, library.order());
+        CHECK(w.has_system("dv.scene.2"));
+    }
+    CHECK_FALSE(w.has_system("dv.scene.2"));
+    CHECK(w.has_system("dv.scene"));
 }
