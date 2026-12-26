@@ -423,12 +423,22 @@ struct Store {
         uint32_t* place;
         uint32_t slot;
     };
-    // The place there is 0 when the entity is not alive.
-    DV_INLINE Seat seat_of(Id id) const {
-        const IdEntry& e = id_table.find(IdRuns::key(id));
+    static DV_INLINE Seat seat_in(const IdEntry& e, Id id) {
         const uint32_t low = uint32_t(id.v) & kRunMask;
         return {&e.places[low], e.run << kRunBits | low};
     }
+    // The place there is 0 when the entity is not alive.
+    DV_INLINE Seat seat_of(Id id) const { return seat_in(id_table.find(IdRuns::key(id)), id); }
+    // Seats of ids met one after another, where a run is looked up only when it changes; good until an entity is destroyed.
+    struct Seats {
+        const Store& s;
+        IdEntry last{};
+        DV_INLINE Seat operator()(Id id) {
+            const uint64_t key = IdRuns::key(id);
+            if (key != last.key) last = s.id_table.find(key);
+            return seat_in(last, id);
+        }
+    };
     DV_INLINE uint32_t place_of(Id id) const { return *seat_of(id).place; }
     // The slot of a live entity, or 0.
     DV_INLINE uint32_t slot_of(Id id) const {
