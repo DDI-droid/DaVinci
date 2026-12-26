@@ -510,6 +510,22 @@ TEST_CASE("navigation: one finger pans the viewer's camera, two zoom about the b
     CHECK(still.y == doctest::Approx(under.y));
 }
 
+TEST_CASE("navigation: with Pencil-only off two fingers still zoom, and no stroke is left when a finger comes back and lifts last") {
+    Board b;
+    b.let_fingers_draw();
+    b.feed(pointer(1, Phase::Down, 300, 300));
+    b.feed(pointer(2, Phase::Down, 500, 300));
+    CHECK(count_strokes(*b.w) == 0);
+    b.feed(pointer(1, Phase::Move, 200, 300));
+    b.feed(pointer(2, Phase::Move, 600, 300));
+    CHECK(b.w->get<ViewState>(b.viewer)->zoom == doctest::Approx(2));
+    b.feed(pointer(1, Phase::Up, 200, 300));
+    b.feed(pointer(3, Phase::Down, 200, 300));
+    b.feed(pointer(2, Phase::Up, 600, 300));
+    b.feed(pointer(3, Phase::Up, 200, 300));
+    CHECK(count_strokes(*b.w) == 0);
+}
+
 TEST_CASE("navigation: rotating a screen rebases an active pan without a jump") {
     Board b;
     Input down = pointer(1, Phase::Down, 400, 300);
@@ -616,6 +632,28 @@ TEST_CASE("gestures: a pinch on an element that keeps board navigation out repor
     CHECK(b.gestures.back().second.kind == GestureKind::Pinch);
     CHECK(b.gestures.back().second.scale == doctest::Approx(2));
     CHECK(b.w->get<ViewState>(b.viewer)->zoom == 1);
+}
+
+TEST_CASE("gestures: with Pencil-only off, two fingers' pinch on an entity that keeps board navigation out reports its scale and leaves no stroke") {
+    Board b;
+    b.let_fingers_draw();
+    Id e = b.box(0, 0, 400, 400);
+    Gestures g;
+    g.kinds = gesture_bit(GestureKind::Pinch);
+    b.w->set(e, g);
+    b.w->set(e, HandlesGestures{gesture_bit(GestureKind::Navigate)});
+    b.settle();
+    b.feed(pointer(1, Phase::Down, 100, 100));
+    b.feed(pointer(2, Phase::Down, 200, 100));
+    b.feed(pointer(2, Phase::Move, 300, 100));
+    b.feed(pointer(2, Phase::Up, 300, 100));
+    b.feed(pointer(1, Phase::Up, 100, 100));
+    REQUIRE(!b.gestures.empty());
+    CHECK(b.gestures.front().second.stage == Stage::Began);
+    CHECK(b.gestures.back().second.stage == Stage::Ended);
+    CHECK(b.gestures.back().second.scale == doctest::Approx(2));
+    CHECK(b.w->get<ViewState>(b.viewer)->zoom == 1);
+    CHECK(count_strokes(*b.w) == 0);
 }
 
 TEST_CASE("escape: a finger swiped in from the left edge leaves anything, raising Escape on the viewer; the Pencil still draws there") {
