@@ -2,12 +2,30 @@
 
 #include "index_cases.hpp"
 
+#include <csignal>
+#include <map>
+#include <random>
 #include <set>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "davinci/framework.hpp"
 #include "test_components.hpp"
 
 using namespace dv;
+
+// Two components without DV_FIELDS, whose layout the compiler reports.
+namespace plain {
+struct Speed {
+    double v;
+    uint32_t gear;
+};
+struct Still {};
+} // namespace plain
 
 INDEX_CASE("query: table and sparse components, exclusions") {
     auto w = make_world(0, size_t(1) << 30, ix);
@@ -168,7 +186,7 @@ Marks take_marks(World& w) {
     return out;
 }
 
-// Entities over several tables, one with more rows than a summary word covers, some deleted so rows and pool entries moved.
+// Entities over several tables, one with several blocks of rows, some deleted so rows and pool entries moved.
 std::unique_ptr<World> mixed_world(Slots ix) {
     auto w = make_world(0, size_t(1) << 30, ix);
     w->component<t::Mass>(Storage::Sparse);
@@ -211,6 +229,12 @@ template <class... Ts, class... Xs> std::vector<Id> matching(World& w, Without<X
 template <class T> const T* reach(const Mut<T>& m, bool write) { return write ? &*m : &m.get(); }
 template <class T> const T* reach(const T& v, bool) { return &v; }
 
+// Adds the marks a query leaves on an entity it wrote to.
+template <class... Ts> void add_marks(World& w, Id e, bool tags, Marks& marks) {
+    for (auto [type, writable] : {std::pair<TypeId, bool>(w.type<std::remove_const_t<Ts>>(), !std::is_const_v<Ts>)...})
+        if (writable && (tags || w.store().type(type).size)) marks.push_back({e, type});
+}
+
 // One query's visits and marks: each marks every value it may write, each_tracked what is written, here every third entity.
 template <class... Ts, class... Xs> void check_query(World& w, Without<Xs...> without) {
     Store& s = w.store();
@@ -221,15 +245,11 @@ template <class... Ts, class... Xs> void check_query(World& w, Without<Xs...> wi
     std::vector<Id> seen;
     Marks marks;
     size_t misplaced = 0;
-    auto expect_marks = [&](Id e, bool tags) {
-        for (auto [type, writable] : {std::pair<TypeId, bool>(w.type<std::remove_const_t<Ts>>(), !std::is_const_v<Ts>)...})
-            if (writable && (tags || s.type(type).size)) marks.push_back({e, type});
-    };
 
     take_marks(w);
     q.each([&](Handle h, Ts&... v) {
         misplaced += s.id_at(s.slot_of(h)) != h.id || ((&v != w.get<std::remove_const_t<Ts>>(h)) || ...);
-        expect_marks(h.id, false);
+        add_marks<Ts...>(w, h, false, marks);
         seen.push_back(h.id);
     });
     std::sort(marks.begin(), marks.end());
@@ -242,12 +262,45 @@ template <class... Ts, class... Xs> void check_query(World& w, Without<Xs...> wi
     q.each_tracked([&](Handle h, TrackedArg<Ts>... v) {
         const bool write = seen.size() % 3 == 0;
         misplaced += s.id_at(s.slot_of(h)) != h.id || ((reach(v, write) != w.get<std::remove_const_t<Ts>>(h)) || ...);
-        if (write) expect_marks(h.id, true);
+        if (write) add_marks<Ts...>(w, h, true, marks);
         seen.push_back(h.id);
     });
     std::sort(marks.begin(), marks.end());
     CHECK(seen == expected);
     CHECK(misplaced == 0);
+    CHECK(take_marks(w) == marks);
+}
+
+struct Stop {};
+
+// Both loops of a query stopped by a throw half way: marked is what they wrote until then, with the entity it threw at.
+template <class... Ts, class... Xs> void check_stopped(World& w, Without<Xs...> without) {
+    auto q = w.query<Ts...>();
+    (q.template without<Xs>(), ...);
+    const size_t half = matching<Ts...>(w, without).size() / 2;
+    REQUIRE(half > 1);
+    size_t seen = 0;
+    Marks marks;
+
+    take_marks(w);
+    CHECK_THROWS_AS(q.each([&](Handle h, Ts&...) {
+        add_marks<Ts...>(w, h, false, marks);
+        if (++seen == half) throw Stop{};
+    }), Stop);
+    std::sort(marks.begin(), marks.end());
+    CHECK(seen == half);
+    CHECK(take_marks(w) == marks);
+
+    seen = 0;
+    marks.clear();
+    CHECK_THROWS_AS(q.each_tracked([&](Handle h, TrackedArg<Ts>... v) {
+        const bool write = seen % 3 == 0;
+        (void(reach(v, write)), ...);
+        if (write) add_marks<Ts...>(w, h, true, marks);
+        if (++seen == half) throw Stop{};
+    }), Stop);
+    std::sort(marks.begin(), marks.end());
+    CHECK(seen == half);
     CHECK(take_marks(w) == marks);
 }
 } // namespace
@@ -274,6 +327,78 @@ INDEX_CASE("query: every kind visits the entities that match, in order, and mark
         check_query<t::Mass>(*w, Without<t::Selected>{});
         check_query<const t::Selected>(*w, Without<t::Pos>{});
     }
+}
+
+INDEX_CASE("query: a loop of any kind that throws leaves marked what it wrote until then") {
+    auto w = mixed_world(ix);
+    SUBCASE("tables only") {
+        check_stopped<t::Pos, const t::Vel>(*w, Without<>{});
+        check_stopped<t::Pos, t::Frozen>(*w, Without<>{});
+        check_stopped<t::Pos, t::Vel>(*w, Without<t::Frozen>{});
+    }
+    SUBCASE("tables and a sparse component, required or excluded") {
+        check_stopped<t::Pos, t::Selected>(*w, Without<>{});
+        check_stopped<t::Pos, const t::Vel>(*w, Without<t::Selected>{});
+    }
+    SUBCASE("sparse only") {
+        check_stopped<t::Selected>(*w, Without<>{});
+        check_stopped<const t::Selected, t::Mass>(*w, Without<t::Frozen>{});
+    }
+    SUBCASE("a table's chunk") {
+        const TypeId pos = w->type<t::Pos>();
+        size_t chunks = 0;
+        Marks marks;
+        take_marks(*w);
+        auto q = w->query<t::Pos, const t::Vel>();
+        CHECK_THROWS_AS(q.each_chunk([&](size_t n, const Id* ids, t::Pos* p, const t::Vel*) {
+            for (size_t i = 0; i < n; ++i) marks.push_back({ids[i], pos});
+            p[0].y = 5;
+            if (++chunks == 2) throw Stop{};
+        }), Stop);
+        std::sort(marks.begin(), marks.end());
+        CHECK(take_marks(*w) == marks);
+    }
+}
+
+INDEX_CASE("query: a component without DV_FIELDS is visited, written and marked like any other") {
+    static const std::map<std::string, TypeDesc, std::less<>> layouts = [] {
+        std::map<std::string, TypeDesc, std::less<>> m;
+        TypeDesc speed;
+        speed.name = "Speed";
+        speed.size = sizeof(plain::Speed);
+        speed.align = alignof(plain::Speed);
+        speed.fields = {{"v", 0, 8, 1, Scalar::F64}, {"gear", 8, 4, 1, Scalar::U32}};
+        TypeDesc still;
+        still.name = "Still";
+        still.flags = kTypeTag;
+        m.emplace(detail::cxx_name<plain::Speed>(), speed);
+        m.emplace(detail::cxx_name<plain::Still>(), still);
+        return m;
+    }();
+    struct Compiled {
+        Compiled() {
+            set_compiled_layouts([](std::string_view cxx_name) -> const TypeDesc* {
+                auto it = layouts.find(cxx_name);
+                return it == layouts.end() ? nullptr : &it->second;
+            });
+        }
+        ~Compiled() { set_compiled_layouts(nullptr); }
+    } compiled;
+
+    auto w = make_world(0, size_t(1) << 30, ix);
+    for (uint32_t i = 0; i < 3 * kBlockRows; ++i) {
+        const Id e = w->create();
+        if (i % 5) w->set(e, plain::Speed{double(i), i % 6});
+        if (i % 2) w->add<plain::Still>(e);
+        if (i % 3 == 0) w->set(e, t::Selected{i});
+    }
+    check_query<plain::Speed, const plain::Still>(*w, Without<>{});
+    check_query<plain::Speed>(*w, Without<plain::Still>{});
+    check_query<const plain::Speed, t::Selected>(*w, Without<>{});
+    w->query<plain::Speed, const plain::Still>().each([](Id, plain::Speed& s, const plain::Still&) { s.v = -double(s.gear); });
+    size_t wrong = 0;
+    w->query<const plain::Speed>().each([&](Id e, const plain::Speed& s) { wrong += (s.v == -double(s.gear)) != w->has<plain::Still>(e); });
+    CHECK(wrong == 0);
 }
 
 INDEX_CASE("query: over tables only, structural changes wait for the outermost iteration and are applied also when it throws") {
@@ -310,23 +435,20 @@ INDEX_CASE("query: over tables only, structural changes wait for the outermost i
     CHECK(!w->alive(still[1]));
     CHECK(w->has<t::Mass>(still[2]));
 
-    struct Stop {};
     const TypeId pos = w->type<t::Pos>();
-    Marks before_the_throw;
-    w->query<const t::Pos>().each([&](Id e, const t::Pos&) {
-        if (!w->has<t::Vel>(e) && !w->has<t::Mass>(e) && e != still[0]) before_the_throw.push_back({e, pos});
-    });
-    std::sort(before_the_throw.begin(), before_the_throw.end());
+    Marks written;
     take_marks(*w);
     CHECK_THROWS_AS(w->query<t::Pos>().each([&](Id e, t::Pos& p) {
         p.y = 1;
+        if (e != still[0]) written.push_back({e, pos});
         if (e == moving[0]) w->destroy(still[0]);
         if (e == moving[2]) throw Stop{};
     }), Stop);
     CHECK(!w->iterating());
     CHECK(!w->alive(still[0]));
     CHECK(w->get<t::Pos>(moving[2])->y == 1);
-    CHECK(take_marks(*w) == before_the_throw);
+    std::sort(written.begin(), written.end());
+    CHECK(take_marks(*w) == written);
 
     CHECK_THROWS_AS(w->query<t::Pos>().each_tracked([&](Id e, Mut<t::Pos> p) {
         if (e == moving[0] || e == moving[2]) p->y = 2;
@@ -336,6 +458,258 @@ INDEX_CASE("query: over tables only, structural changes wait for the outermost i
     CHECK(!w->iterating());
     CHECK(!w->alive(moving[3]));
     CHECK(take_marks(*w) == Marks{{moving[0], pos}, {moving[2], pos}});
+}
+
+INDEX_CASE("changes: a step's values come out type by type, and what was made, added, moved and removed in its exact order") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    const TypeId pos = w->type<t::Pos>(), vel = w->type<t::Vel>(), mass = w->type<t::Mass>(), sel = w->type<t::Selected>();
+    const Id a = w->create(), b = w->create(), c = w->create();
+    for (Id e : {a, b, c}) w->set(e, t::Pos{1, 2});
+    for (Id e : {b, c}) w->set(e, t::Vel{1, 2});
+    for (Id e : {a, c}) w->set(e, t::Selected{1});
+    w->set(c, t::Mass{1});
+    std::vector<TypeId> order;
+    for (const Change& change : w->step_changes())
+        if (order.empty() || order.back() != change.type) order.push_back(change.type);
+    CHECK(order == std::vector<TypeId>{pos, vel, mass, sel});
+
+    w->step();
+    const Id made = w->create();
+    w->set(made, t::Vel{3, 4});
+    w->set(a, t::Mass{2});
+    w->set_parent(made, a);
+    w->remove<t::Pos>(b);
+    w->destroy(c);
+    using Entry = std::tuple<Op, Id, TypeId>;
+    std::vector<Entry> log;
+    for (const LoggedOp& l : w->step_ops()) log.push_back({l.op.op, l.op.id, l.op.op == Op::Add || l.op.op == Op::Remove ? l.op.type : kNoType});
+    CHECK(log == std::vector<Entry>{{Op::Create, made, kNoType}, {Op::Add, made, vel}, {Op::Add, a, mass}, {Op::Parent, made, kNoType},
+                                    {Op::Remove, b, pos}, {Op::Remove, c, sel}, {Op::Destroy, c, kNoType}});
+}
+
+INDEX_CASE("model check: a value written in a step, in whatever way, is collected once, and nothing else is") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    Store& s = w->store();
+    const TypeId pos = w->type<t::Pos>(), vel = w->type<t::Vel>(), big = w->type<t::Big>(), frozen = w->type<t::Frozen>(),
+                 sel = w->type<t::Selected>(), hit = w->component<t::Hit>(Storage::Sparse);
+    const std::vector<TypeId> types{pos, vel, big, frozen, sel, hit};
+    std::mt19937_64 rng(2);
+    std::vector<Id> ids;
+    std::map<Id, std::set<TypeId>> has;
+    std::set<std::pair<Id, TypeId>> written;
+    auto wrote = [&](Id e, TypeId t) {
+        if (s.type(t).size) written.insert({e, t});
+    };
+    auto make = [&](std::vector<TypeId> in, bool in_one_go) {
+        std::sort(in.begin(), in.end());
+        const Id e = in_one_go ? s.create_in(s.table_for(in.data(), uint32_t(in.size()))) : w->create();
+        ids.push_back(e);
+        for (TypeId t : in) {
+            if (!in_one_go) w->set_raw(e, t, nullptr);
+            has[e].insert(t);
+            wrote(e, t);
+        }
+    };
+    auto destroy = [&](size_t i) {
+        for (TypeId t : types) written.erase({ids[i], t});
+        has.erase(ids[i]);
+        w->destroy(ids[i]);
+        ids[i] = ids.back();
+        ids.pop_back();
+    };
+    auto write_one = [&](Id e, TypeId t) {
+        static const t::Big value{};
+        switch (rng() % 4) {
+        case 0: w->set_raw(e, t, &value); break;
+        case 1: w->touch(e, t); break;
+        case 2: s.mark(e, t); break;
+        default:
+            if (t == pos) w->write<t::Pos>(e)->x += 1;
+            else if (t == vel) *w->write<t::Vel>(e) = {1, 2};
+            else if (t == big) w->write<t::Big>(e)->m[63] = 1;
+            else if (t == sel) w->write<t::Selected>(e)->by += 1;
+            else if (t == hit) w->write<t::Hit>(e)->force = 1;
+        }
+        wrote(e, t);
+    };
+    // One loop over a query, of a kind chosen at random.
+    auto write_many = [&] {
+        auto expect = [&](std::set<TypeId> named, std::set<TypeId> writable) {
+            for (const auto& [e, held] : has)
+                if (std::includes(held.begin(), held.end(), named.begin(), named.end()))
+                    for (TypeId t : writable) wrote(e, t);
+        };
+        size_t n = 0;
+        switch (rng() % 6) {
+        case 0:
+            w->query<t::Pos, const t::Vel>().each([](Id, t::Pos& p, const t::Vel& v) { p.x += v.x; });
+            return expect({pos, vel}, {pos});
+        case 1:
+            w->query<t::Vel>().each_chunk([](size_t, const Id*, t::Vel* v) { v->x = 1; });
+            return expect({vel}, {vel});
+        case 2:
+            w->query<t::Selected, t::Hit>().each([](Id, t::Selected& by, t::Hit& h) { h.force = float(++by.by); });
+            return expect({sel, hit}, {sel, hit});
+        case 3:
+            w->query<t::Big, const t::Selected>().each([](Id, t::Big& b, const t::Selected& by) { b.m[0] = float(by.by); });
+            return expect({big, sel}, {big});
+        case 4:
+            w->query<t::Pos, t::Selected>().each_tracked([&](Id e, Mut<t::Pos> p, Mut<t::Selected> by) {
+                if (n++ % 3 == 0) {
+                    p->x = 2;
+                    wrote(e, pos);
+                }
+                if (n % 5 == 0) {
+                    by->by = 2;
+                    wrote(e, sel);
+                }
+            });
+            return;
+        default:
+            const size_t last = 1 + rng() % 3000;
+            try {
+                w->query<t::Big>().each([&](Id e, t::Big& b) {
+                    b.m[1] = 3;
+                    wrote(e, big);
+                    if (++n == last) throw Stop{};
+                });
+            } catch (const Stop&) {
+            }
+        }
+    };
+    for (int round = 0; round < 48; ++round) {
+        CAPTURE(round);
+        if (ids.size() < 5000 && round % 4 == 0)
+            for (int i = 0; i < 4000; ++i) make({pos, vel, big}, true);
+        for (int i = 0; i < 60; ++i) make({types[rng() % types.size()], types[rng() % types.size()]}, false);
+        for (int i = 0; i < 400; ++i) {
+            const size_t at = rng() % ids.size();
+            const Id e = ids[at];
+            const TypeId t = types[rng() % types.size()];
+            const uint64_t what = rng() % 8;
+            if (what == 0) {
+                destroy(at);
+            } else if (what < 3 && has[e].count(t)) {
+                w->remove_raw(e, t);
+                has[e].erase(t);
+                written.erase({e, t});
+            } else if (has[e].count(t)) {
+                write_one(e, t);
+            } else {
+                w->set_raw(e, t, nullptr);
+                has[e].insert(t);
+                wrote(e, t);
+            }
+        }
+        for (uint64_t i = rng() % 3; i > 0; --i) write_many();
+        const bool shrink = round % 16 == 15;
+        while (shrink && ids.size() > 50) destroy(rng() % ids.size());
+
+        std::vector<std::pair<Id, TypeId>> collected;
+        for (const Change& c : w->step_changes()) collected.push_back({c.id, c.type});
+        std::sort(collected.begin(), collected.end());
+        REQUIRE(collected == std::vector<std::pair<Id, TypeId>>(written.begin(), written.end()));
+        written.clear();
+        // After a shrink the memory left over goes back.
+        for (uint64_t i = 0; i < (shrink ? Store::kIdleSteps + 10 : 1); ++i) w->step();
+        REQUIRE(w->step_changes().empty());
+    }
+}
+
+#if defined(__linux__)
+TEST_CASE("changes: what another process writes in a shared arena is collected here, each value once") {
+    void* addr = reinterpret_cast<void*>(uintptr_t(0x7c0000000000));
+    const size_t reserve = size_t(1) << 32;
+    int fd = -1;
+    Arena* a = Arena::create_shared(reserve, addr, &fd);
+    Store* store = Store::create(a, 0);
+    a->root = store;
+    {
+        World w(store);
+        std::vector<Id> ids;
+        Marks expected;
+        const TypeId pos = w.type<t::Pos>(), vel = w.type<t::Vel>(), sel = w.type<t::Selected>();
+        for (uint32_t i = 0; i < 3 * kBlockRows; ++i) {
+            ids.push_back(w.create());
+            w.set(ids.back(), t::Pos{0, 0});
+            if (i % 2) w.set(ids.back(), t::Vel{0, 0});
+            if (i % 3 == 0) w.set(ids.back(), t::Selected{0});
+            if (i % 2) expected.push_back({ids.back(), vel});
+            if (i % 3 == 0) expected.push_back({ids.back(), sel});
+        }
+        expected.push_back({ids[2], pos});
+        expected.push_back({ids[2 * kBlockRows + 5], pos});
+        std::sort(expected.begin(), expected.end());
+        take_marks(w);
+
+        const pid_t pid = fork();
+        if (pid == 0) {
+            munmap(addr, reserve);
+            Arena* b = Arena::attach(fd, addr, reserve);
+            if (!b) _exit(3);
+            World there(static_cast<Store*>(b->root));
+            there.query<t::Vel>().each([](Id, t::Vel& v) { v.x = 7; });
+            there.query<t::Selected>().each([](Id, t::Selected& by) { by.by = 7; });
+            there.write<t::Pos>(ids[2])->x = 7;
+            there.set(ids[2 * kBlockRows + 5], t::Pos{7, 0});
+            _exit(0);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        REQUIRE(WIFEXITED(status));
+        REQUIRE(WEXITSTATUS(status) == 0);
+        CHECK(take_marks(w) == expected);
+        CHECK(take_marks(w).empty());
+        CHECK(w.get<t::Pos>(ids[2])->x == 7);
+        CHECK(w.get<t::Vel>(ids[1])->x == 7);
+        CHECK(w.get<t::Selected>(ids[3])->by == 7);
+    }
+    Arena::destroy(a);
+    close(fd);
+}
+
+TEST_CASE("types: a process numbers 65,536 C++ component types and refuses the next with a clear message") {
+    int said[2];
+    REQUIRE(pipe(said) == 0);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        std::signal(SIGABRT, SIG_DFL);
+        dup2(said[1], STDERR_FILENO);
+        uint32_t last = 0;
+        for (int i = 0; i < 65537; ++i) {
+            last = detail::next_type_key();
+            if (last == 65535) std::fputs("all numbered\n", stderr);
+        }
+        _exit(0);
+    }
+    close(said[1]);
+    std::string text;
+    char buf[256];
+    for (ssize_t n; (n = read(said[0], buf, sizeof(buf))) > 0;) text.append(buf, size_t(n));
+    close(said[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFSIGNALED(status));
+    CHECK(text == "all numbered\ndavinci: fatal: more than 65536 C++ component types in one process\n");
+}
+#endif
+
+TEST_CASE("types: a layout queued by its description takes no C++ type's number") {
+    auto home = World::create(0, size_t(1) << 30);
+    World w(&home->store());
+    w.set_deferred(true);
+    TypeDesc d;
+    d.name = "t::Later";
+    d.size = d.align = 4;
+    d.fields = {{"v", 0, 4, 1, Scalar::F32}};
+    const uint32_t before = detail::next_type_key();
+    const TypeId first = w.component(d);
+    d.name = "t::Latest";
+    const TypeId second = w.component(d);
+    CHECK(detail::next_type_key() == before + 1);
+    CHECK(unbound(first));
+    CHECK(unbound(second));
+    CHECK(first != second);
 }
 
 INDEX_CASE("create: an id already in use is refused and changes nothing; a fresh id is past every one this device's ids reached") {
