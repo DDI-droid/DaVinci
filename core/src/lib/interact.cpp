@@ -661,7 +661,7 @@ void register_types(World& w) {
     w.component<Resizable>(Storage::Sparse);
     w.component<Rotatable>(Storage::Sparse);
     w.component<Inkable>(Storage::Sparse);
-    w.component<Erasable>(Storage::Sparse);
+    w.component<Erasable>(Storage::Table);
     w.component<ObjectEraser>(Storage::Sparse);
     w.component<ActiveTool>(Storage::Sparse);
 }
