@@ -14,6 +14,9 @@
 #include <doctest/doctest.h>
 
 #include "davinci/framework.hpp"
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/ink.hpp"
+#include "davinci/lib/interact.hpp"
 #include "davinci/save.hpp"
 #include "scratch_dir.hpp"
 #include "test_components.hpp"
@@ -205,6 +208,21 @@ TEST_CASE("memory: an entity takes half of what it took, no more than before whe
         steps(*w, 2 * settle_steps(size_t(64) << 20));
         CHECK(held_bytes(s) <= before + (size_t(1) << 20));
     }
+}
+
+TEST_CASE("memory: a finished stroke, which erasers may erase, has no sparse component, so no membership of its run stays") {
+    auto w = test_world(0);
+    board::Library lib(*w);
+    const Id stroke = ink::begin(*w, {}, {}, {}, lib.open());
+    const ink::Sample line[] = {{0, 0}, {10, 5}, {20, 5}};
+    ink::add(*w, stroke, line);
+    CHECK(w->store().may_have_sparse(stroke));
+    ink::end(*w, stroke);
+    steps(*w, 3);
+    REQUIRE(w->get<ink::Stroke>(stroke));
+    REQUIRE(w->get<ink::Stroke>(stroke)->complete);
+    CHECK(w->has<input::Erasable>(stroke));
+    CHECK(!w->store().may_have_sparse(stroke));
 }
 
 TEST_CASE("memory: a board cleared after a peak gives back places, memberships and tails, and grows again in the same place") {
