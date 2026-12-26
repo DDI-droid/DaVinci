@@ -505,6 +505,10 @@ class Continuous : public Recognizer {
 public:
     explicit Continuous(GestureKind kind) : kind_(kind) {}
     GestureKind kind() const override { return kind_; }
+    // Ink keeps the touch it draws with unless a pinch or rotation has both its pointers or has begun.
+    uint32_t waits_for() const override {
+        return kind_ == GestureKind::Drag || began_ || points_.size() == kTwoFingers ? 0 : gesture_bit(GestureKind::Ink);
+    }
 
     bool admit(const Input& down) override {
         size_t need = kind_ == GestureKind::Drag ? kOneFinger : kTwoFingers;
@@ -529,7 +533,7 @@ public:
 
     void won(PointerId pointer) override {
         if (active_ || !points_.count(pointer)) return;
-        active_ = true;
+        active_ = began_ = true;
         raise(Stage::Began, points_[pointer].second);
     }
 
@@ -562,7 +566,7 @@ private:
 
     GestureKind kind_;
     std::map<PointerId, std::pair<Input, Input>> points_;
-    bool active_ = false;
+    bool active_ = false, began_ = false;
 };
 
 // The library's escape: one finger swiped in from the left edge, which iPadOS leaves to apps (Moonlight, OpenParsec).
