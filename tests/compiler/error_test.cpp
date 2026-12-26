@@ -8,7 +8,7 @@ using namespace test;
 namespace {
 
 struct Failing {
-    const char* what;
+    std::string what;
     std::string source;
     // What the answer has to say.
     std::vector<std::string> said;
