@@ -2407,8 +2407,8 @@ bool TreeSync::encode_step(Peer& p, FrameWriter& f, uint64_t step, uint64_t appl
         return size_t(0);
     });
     if (config_.main) {
-        // While a change of the machine's is held the done mark stands before it, so with the main node's own changes goes how far it read the rest.
-        if (p.answers.empty() && p.untold && p.read != p.applied && f.w.size() > body) write_state(p, f);
+        // While a change of the machine's is held the done mark stands before it, so how far the main node read the rest goes once it decided more.
+        if (p.answers.empty() && p.untold && p.read != p.applied) write_state(p, f);
         // The main node's steps go even when empty: they carry the board step a machine's library reads, and what it did and saved.
         write_answers(p, f);
         f.begin(Msg::End);
