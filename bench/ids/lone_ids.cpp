@@ -14,8 +14,8 @@ using namespace dv;
 namespace {
 
 struct Held {
-    size_t heap = 0, places = 0, members = 0, arrays = 0, resident = 0;
-    size_t total() const { return heap + places + members + arrays; }
+    size_t heap = 0, places = 0, members = 0, arrays = 0, ids = 0, resident = 0;
+    size_t total() const { return heap + places + members + arrays + ids; }
 };
 
 size_t resident_in(const Arena* a) {
@@ -44,6 +44,18 @@ template <class T> size_t in_ranges(const T& t) {
     return b;
 }
 
+// The id table once it is large enough to stand in a range.
+template <class S> size_t id_table(S& s) {
+    auto in_range = [&](const auto& ids) {
+        size_t b = 0;
+        for (auto [t, cap] : {std::pair(ids.tab, ids.cap), std::pair(ids.old, ids.old_cap), std::pair(ids.next, ids.next_cap)})
+            b += t && s.arena->in_ranges(t) ? cap * sizeof(*t) : 0;
+        return b;
+    };
+    if constexpr (requires { s.id_table; }) return in_range(s.id_table);
+    else return in_range(s.index);
+}
+
 template <class S> Held held(S& s) {
     s.log.free(s.arena);
     Held h;
@@ -58,6 +70,7 @@ template <class S> Held held(S& s) {
         h.arrays += p.owner_reserved ? size_t(p.tail.high) * sizeof(Id) : 0;
         if constexpr (requires { p.owner_slot_reserved; }) h.arrays += p.owner_slot_reserved ? size_t(p.tail.high) * 4 : 0;
     }
+    h.ids = id_table(s);
     h.resident = resident_in(s.arena);
     return h;
 }
@@ -100,8 +113,8 @@ struct Board {
         for (int i = 0; i < 900; ++i) step();
         Held h = held(*s);
         const double n = double(live);
-        std::printf("%-58s %8zu | %10.1f %10.1f %10.1f %10.1f | %10.1f | %10.1f | %8.2f\n", what, live, double(h.heap - before.heap) / n,
-                    double(h.places) / n, double(h.members) / n, double(h.arrays) / n, double(h.total() - before.heap) / n,
+        std::printf("%-68s %8zu | %10.1f %10.1f %10.1f %10.1f %10.1f | %10.1f | %10.1f | %8.2f\n", what, live, double(h.heap - before.heap) / n,
+                    double(h.places) / n, double(h.members) / n, double(h.arrays) / n, double(h.ids) / n, double(h.total() - before.heap) / n,
                     double(h.resident - before.resident) / n, double(h.total() - before.heap) / 1e6);
     }
 };
@@ -158,7 +171,7 @@ void peak(uint64_t keep, bool sparse) {
 int main() {
     setenv("DV_NO_HUGEPAGES", "1", 1);
     std::printf("page %zu, places page %zu, membership page %zu\n", Arena::page_bytes(), sizeof(**std::declval<Store&>().pages.at.data), sizeof(MemberPage));
-    std::printf("%-58s %8s | %10s %10s %10s %10s | %10s | %10s | %8s\n", "bytes per entity", "entities", "heap", "places", "members", "arrays", "total",
+    std::printf("%-68s %8s | %10s %10s %10s %10s %10s | %10s | %10s | %8s\n", "bytes per entity", "entities", "heap", "places", "members", "arrays", "id table", "total",
                 "resident", "total MB");
     for (bool sparse : {false, true}) {
         scattered(sparse);
