@@ -107,9 +107,10 @@ TEST_CASE("quic reach: a dialer whose peer turns it away waits longer after each
         newer.network_version = kNetworkVersion + 1;
         Reaching r(make_config(make_identity("reach-listener"), {"127.0.0.1:0"}), std::move(newer), paired);
         r.dial({address_of(r.listener)});
-        std::string last_close;
+        std::string last_close, ends;
         int attempts = 0;
-        for (const auto until = Clock::now() + std::chrono::seconds(3); Clock::now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
+        const auto start = Clock::now();
+        for (const auto until = start + std::chrono::seconds(3); Clock::now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
             r.dialer_side.pump();
             r.listener_side.pump();
             const auto stats = r.dialer.link_stats(r.link);
@@ -118,8 +119,11 @@ TEST_CASE("quic reach: a dialer whose peer turns it away waits longer after each
             if (stats->last_close == last_close) continue;
             last_close = stats->last_close;
             ++attempts;
+            const auto at = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+            ends += "\n" + std::to_string(at.count()) + " ms: " + last_close;
         }
         MESSAGE("attempts in three seconds: " << attempts);
+        INFO("how each attempt ended:" << ends);
         CHECK(r.dialer_side.last_error == LinkError::VersionMismatch);
         CHECK(attempts >= 3);
         CHECK(attempts <= 12);
