@@ -8,14 +8,47 @@ on:
 env:
   MAIN: 678652d7a6a9ef13ffdbd86b9fbd1ebe96c45e10
   REVIEWED: 25bbd89e59224801dea6190a6881187793eb7438
+  NOW: 7226be21fdd5a7d1edc5d0c164d07b8b801a52bf
 
 jobs:
+  # The steps of ci's linux job that don't run once its first test step is red, without the one test whose limit waits for an answer.
+  everything-else:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          submodules: recursive
+      - name: Toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
+      - name: Build
+        run: |
+          git log --oneline -1
+          cmake --build build
+      - name: Test
+        run: ./build/tests/dv_tests -tce="records? scattered*"
+      - name: Test on recycled slots
+        if: ${{ !cancelled() }}
+        run: DV_TEST_SLOTS=recycled ./build/tests/dv_tests -tce="records? scattered*"
+      - name: Agent code
+        if: ${{ !cancelled() }}
+        run: timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+      - name: Agent code on recycled slots
+        if: ${{ !cancelled() }}
+        run: DV_TEST_SLOTS=recycled timeout 1200 stdbuf -oL ./build/tests/agent/dv_board_process_tests --duration=true
+
   compare:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest]
-        what: [memory]
+        what: [moves]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -35,14 +68,19 @@ jobs:
           ref: ${{ env.REVIEWED }}
           path: reviewed
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW }}
+          path: now
+          submodules: recursive
       - name: The commits and the machine
         run: |
-          for v in main reviewed; do git -C $v log --oneline -1; done
+          for v in main reviewed now; do git -C $v log --oneline -1; done
           if command -v lscpu >/dev/null; then lscpu | grep -E "Model name|L2|L3"; else sysctl -n machdep.cpu.brand_string; fi
       - name: A group moved, and World::set
         if: matrix.what == 'moves'
         run: |
-          bash probe/bench/store_1/moves.sh main reviewed
+          bash probe/bench/store_1/moves.sh main reviewed now
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Bytes per entity
         if: matrix.what == 'memory'
