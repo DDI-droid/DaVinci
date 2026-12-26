@@ -598,3 +598,68 @@ jobs:
         with:
           name: place-${{ matrix.os }}-${{ matrix.take }}
           path: report.md
+
+  # The raw loops over columns inlined into the bench, and as one function that is the same machine code in every version.
+  raw:
+    if: contains(github.event.head_commit.message, '[raw]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, take: 1}
+          - {os: ubuntu-24.04, take: 2}
+          - {os: ubuntu-24.04, take: 3}
+          - {os: ubuntu-24.04, take: 4}
+          - {os: macos-latest, take: 1}
+          - {os: macos-latest, take: 2}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: probe
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: 7e58905ac679c251e3b08d7057f7867c15ace094
+          path: middle
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          submodules: recursive
+      - run: |
+          if command -v lscpu >/dev/null; then lscpu | grep "Model name"; else sysctl -n machdep.cpu.brand_string; fi | tee report.md
+          mkdir -p code small
+          case $(uname -m) in
+            arm64) CXX=clang++ FLAGS="-O3 -mcpu=native" ;;
+            *) CXX=g++ FLAGS="-O3 -march=native" ;;
+          esac
+          for v in before middle after; do
+            objects=()
+            for f in blake3 blake3_dispatch blake3_portable; do cc -O3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -DBLAKE3_USE_NEON=0 -c $v/third_party/BLAKE3/c/$f.c -o code/$v-$f.o; objects+=("code/$v-$f.o"); done
+            I="-std=c++20 $FLAGS -DNDEBUG -pthread -I$v/core/include -I$v/third_party/xxhash -I$v/third_party/BLAKE3/c -DXXH_INLINE_ALL"
+            for f in arena store world payloads; do $CXX $I -c $v/core/src/$f.cpp -o code/$v-$f.o; objects+=("code/$v-$f.o"); done
+            $CXX $I -Iprobe/bench/store_2/ecs probe/bench/store_2/ecs/bench_store.cpp "${objects[@]}" -o code/$v-inlined
+            $CXX $I -DONE_FUNCTION -Iprobe/bench/store_2/ecs probe/bench/store_2/ecs/bench_store.cpp "${objects[@]}" -o code/$v-one
+          done
+          for round in $(seq 0 10); do for n in 10000 100000 1000000; do for how in inlined one; do
+            turns="before middle after"; [ $((round % 2)) = 0 ] || turns="after middle before"
+            for v in $turns; do
+              ./code/$v-$how --mode main --n $n --frames 60 | grep RESULT | grep -E "velocity|c_query" > small/r-$n-$v.$how-$round.txt
+            done
+          done; done; done
+          python3 probe/bench/store_2/beside.py small | tee -a report.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raw-${{ matrix.os }}-${{ matrix.take }}
+          path: report.md

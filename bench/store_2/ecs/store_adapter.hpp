@@ -145,15 +145,17 @@ struct V1Store {
                         (unsigned long long)(uintptr_t(col<Transform>(ti, cT)) % 16384), (unsigned long long)(uintptr_t(col<Velocity>(ti, cV)) % 16384));
     }
 
-    void sysVelocity() {
-        for (uint32_t ti : velTables) {
-            Transform* tr = col<Transform>(ti, cT);
-            const Velocity* v = col<Velocity>(ti, cV);
-            for (uint32_t i = 0, n = s->tables[ti].rows; i < n; ++i) {
-                tr[i].x += v[i].vx * kDt;
-                tr[i].y += v[i].vy * kDt;
-            }
+#ifdef ONE_FUNCTION
+    [[gnu::noinline]]
+#endif
+    static void moveRows(Transform* tr, const Velocity* v, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i) {
+            tr[i].x += v[i].vx * kDt;
+            tr[i].y += v[i].vy * kDt;
         }
+    }
+    void sysVelocity() {
+        for (uint32_t ti : velTables) moveRows(col<Transform>(ti, cT), col<Velocity>(ti, cV), s->tables[ti].rows);
     }
     void passAll() {
         for (uint32_t ti : passTables) {
@@ -167,8 +169,14 @@ struct V1Store {
             Transform* tr = col<Transform>(ti, cT);
             const Velocity* v = col<Velocity>(ti, cV);
             const Mass* m = col<Mass>(ti, cM);
-            for (uint32_t i = 0, n = s->tables[ti].rows; i < n; ++i) tr[i].x += v[i].vx * m[i].inv * kDt;
+            queryRows(tr, v, m, s->tables[ti].rows);
         }
+    }
+#ifdef ONE_FUNCTION
+    [[gnu::noinline]]
+#endif
+    static void queryRows(Transform* tr, const Velocity* v, const Mass* m, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i) tr[i].x += v[i].vx * m[i].inv * kDt;
     }
     void extraPerFrame(Stats& st, bool rec) {
         auto clear = [&] { s->drain_changes([](Id, TypeId, const void*) {}); };
