@@ -102,10 +102,10 @@ inline std::vector<std::string> exporting_files(const std::string& program) {
     return files;
 }
 
-inline std::vector<std::string> compiler_args(const std::string& program, bool object, bool library, bool once,
+inline std::vector<std::string> compiler_args(const std::string& program, bool object, bool library, const std::string& carry,
                                               const std::vector<std::string>& other_machine = {}) {
     std::vector<std::string> args;
-    if (once) args.push_back("--once");
+    if (!carry.empty()) args.push_back(carry);
     if (object) args.push_back("--object");
     if (library) args.push_back("--library");
     // ORC's linker has no thread-local storage of its own without LLVM's runtime library; today's JIT asks for the same.

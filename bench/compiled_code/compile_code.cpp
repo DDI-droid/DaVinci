@@ -37,6 +37,8 @@ struct Options {
     bool object = false, library = false, other_machine = false;
     // Leaves out what an earlier snippet or the running program defines already, as today's JIT does.
     bool once = false;
+    // Also calls the large ones there, unseen by the optimizer.
+    bool lean = false;
     std::string scratch;
 };
 
@@ -193,7 +195,7 @@ public:
         for (size_t i = 1; i < parts.size(); ++i)
             if (llvm::Linker::linkModules(m, std::move(parts[i]))) return failed(c);
         share_statics(m);
-        if (options_.once) leave_out_known(m, names);
+        if (options_.once) leave_out_known(m, names, options_.lean);
         c.start = add_start(m, s.number);
         backend(m, clang::Backend_EmitNothing, nullptr);
         c.stamps.optimized = now_ns();
@@ -280,7 +282,9 @@ private:
     }
 
     // Inline code that exists already is used from there; the optimizer still sees its body.
-    static void leave_out_known(llvm::Module& m, const Names& names) {
+    static void leave_out_known(llvm::Module& m, const Names& names, bool lean) {
+        // Before it is optimized, code this long is hardly ever inlined.
+        constexpr unsigned kLarge = 200;
         std::set<const llvm::GlobalObject*> aliased;
         for (const llvm::GlobalAlias& a : m.aliases()) aliased.insert(a.getAliaseeObject());
         for (llvm::GlobalObject& g : m.global_objects()) {
@@ -288,7 +292,9 @@ private:
             g.setComdat(nullptr);
             if (g.isDeclaration() || !g.isWeakForLinker() || !g.hasDefaultVisibility() || g.isThreadLocal() || aliased.contains(&g)) continue;
             if (!names.known(g.getName().str())) continue;
-            g.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+            auto* function = llvm::dyn_cast<llvm::Function>(&g);
+            if (lean && function && function->getInstructionCount() > kLarge) function->deleteBody();
+            else g.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
         }
     }
 
@@ -338,6 +344,7 @@ Options parse_options(int argc, char** argv) {
         if (a == "--object") o.object = true;
         else if (a == "--library") o.library = true;
         else if (a == "--once") o.once = true;
+        else if (a == "--lean") o.once = o.lean = true;
         else if (a == "--other-machine") o.other_machine = true;
         else if (a == "--clang") o.clang.push_back(argv[++i]);
         else if (a == "--exports") o.exports.push_back(argv[++i]);

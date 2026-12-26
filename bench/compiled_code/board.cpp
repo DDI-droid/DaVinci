@@ -26,11 +26,13 @@ using dv::Id;
 struct Variant {
     const char* name;
     Way way;
-    bool once;
+    // The compiling process's own argument for it.
+    const char* carry;
     bool today() const { return way == Way::Today; }
 };
-constexpr Variant kObject{"object", Way::Object, true}, kLibrary{"library", Way::Library, true}, kToday{"today", Way::Today, false};
-constexpr Variant kObjectWhole{"object_whole", Way::Object, false}, kLibraryWhole{"library_whole", Way::Library, false};
+constexpr Variant kObject{"object", Way::Object, "--once"}, kLibrary{"library", Way::Library, "--once"}, kToday{"today", Way::Today, ""};
+constexpr Variant kObjectWhole{"object_whole", Way::Object, ""}, kLibraryWhole{"library_whole", Way::Library, ""};
+constexpr Variant kLibraryLean{"library_lean", Way::Library, "--lean"};
 
 int g_failed = 0;
 
@@ -42,10 +44,10 @@ void check(bool ok, const std::string& what, bool needed = true) {
 
 class Compiler {
 public:
-    Compiler(bool object, bool library, bool once, const std::vector<std::string>& other_machine = {})
-        : child_(beside("compile_code"), compiler_args(beside("run_code"), object, library, once, other_machine), -1) {}
+    Compiler(bool object, bool library, const std::string& carry, const std::vector<std::string>& other_machine = {})
+        : child_(beside("compile_code"), compiler_args(beside("run_code"), object, library, carry, other_machine), -1) {}
     explicit Compiler(const Variant& v, const std::vector<std::string>& other_machine = {})
-        : Compiler(v.way == Way::Object, v.way == Way::Library, v.once, other_machine) {}
+        : Compiler(v.way == Way::Object, v.way == Way::Library, v.carry, other_machine) {}
 
     CompiledCode compile(const std::string& source) {
         Writer w;
@@ -415,7 +417,7 @@ void prove_unwinding(const Variant& v) {
 }
 
 int prove() {
-    for (const Variant& v : {kObject, kLibrary, kObjectWhole, kLibraryWhole}) {
+    for (const Variant& v : {kObject, kLibrary, kObjectWhole, kLibraryWhole, kLibraryLean}) {
         Compiler compiler(v);
         prove_running(v, compile_all(compiler, snippets::proofs()));
         prove_unwinding(v);
@@ -441,7 +443,7 @@ void measure_first_run(const char* what, std::string (*make)(int), int rounds) {
     };
     Board b(3);
     std::vector<Measured> all;
-    for (const Variant* v : {&kObject, &kLibrary, &kObjectWhole, &kLibraryWhole, &kToday})
+    for (const Variant* v : {&kObject, &kLibrary, &kObjectWhole, &kLibraryWhole, &kLibraryLean, &kToday})
         all.push_back({*v, v->today() ? nullptr : std::make_unique<Compiler>(*v), std::make_unique<CodeProcess>(v->way, b), {}});
     for (int i = 0; i < kWarm + rounds; ++i)
         for (Measured& m : all) {
@@ -501,7 +503,7 @@ void measure_restarts(int most) {
     Board b(3);
     std::vector<std::string> sources;
     for (int i = 0; i < most; ++i) sources.push_back(snippets::board(i));
-    Compiler compiler(true, true, true);
+    Compiler compiler(true, true, "--once");
     std::vector<CompiledCode> codes;
     std::vector<double> compile_ms, bytes_object, bytes_library;
     for (const std::string& s : sources) {
@@ -547,7 +549,7 @@ void measure_loops() {
     for (Id e : b.things) b.world->set(e, bench::Glide{1, 2, 3, 0});
     b.world->step();
     std::vector<std::pair<std::string, std::vector<double>>> rows;
-    for (const Variant& v : {kObject, kLibrary, kToday}) {
+    for (const Variant& v : {kObject, kLibrary, kLibraryLean, kToday}) {
         CodeProcess p(v.way, b);
         CompiledCode c;
         c.source = snippets::loops();
