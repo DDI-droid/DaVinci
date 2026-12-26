@@ -1713,7 +1713,7 @@ TEST_CASE("sync: while a machine's change waits for its bytes, the main node's d
         const Id group = make(xw, t.xe, 1), box = make(xw, t.xe, 2);
         REQUIRE(t.forest.until([&] { return note_of(w, group) == 1 && note_of(w, box) == 2; }));
 
-        // The machine makes two elements naming bytes it puts only later, one in the box, so the main node holds both.
+        // The machine makes two entities naming bytes it puts only later, one in the box, so the main node holds both.
         const std::vector<std::byte> first = bytes(3000, 1), second = bytes(3000, 2);
         const Id upload = xw.create(t.xe), boxed = xw.create(box);
         REQUIRE(upload);
@@ -1746,7 +1746,7 @@ TEST_CASE("sync: while a machine's change waits for its bytes, the main node's d
         CHECK(xw.parent(boxed) == box);
         CHECK(xw.alive(upload));
 
-        // The bytes come: one element goes in, the other's place is gone.
+        // The bytes come: one entity goes in, the other's place is gone.
         xw.payloads().put(first.data(), first.size(), xw.step_number());
         xw.payloads().put(second.data(), second.size(), xw.step_number());
         REQUIRE(t.forest.until([&] { return t.main.sync->held() == 0 && w.alive(upload) && !xw.alive(box) && !xw.alive(boxed); }));
@@ -1758,6 +1758,85 @@ TEST_CASE("sync: while a machine's change waits for its bytes, the main node's d
             CHECK(!xw.alive(id));
         }
     }
+}
+
+TEST_CASE("sync: while a machine's change waits for its bytes, what the main node moves out of a group it deletes in the same step stays on the machine, in its new place") {
+    // The main node ungroups after it took what the machine made in the group, then in the very step in which it takes it.
+    for (const bool same_step : {false, true}) {
+        CAPTURE(same_step);
+        Start main_start;
+        main_start.sync.timing.summary_every = 1000000;
+        Two t(std::move(main_start));
+        World& w = t.w();
+        World& xw = t.xw();
+        const Id group = make(xw, t.xe, 1), box = make(xw, t.xe, 2);
+        REQUIRE(t.forest.until([&] { return note_of(w, group) == 1 && note_of(w, box) == 2; }));
+        const std::vector<std::byte> data = bytes(3000, 1);
+        const Id upload = xw.create(t.xe);
+        REQUIRE(upload);
+        xw.set(upload, Shape{dv::content_hash(data.data(), data.size())});
+        REQUIRE(t.forest.until([&] { return t.main.sync->held() == 1; }));
+
+        // The outer one ends under the inner one, which was under it.
+        std::vector<Id> kids;
+        Id child, outer, inner;
+        bool ungrouped = false;
+        const auto ungroup = [&](World& world) {
+            for (Id kid : kids) world.set_parent(kid, box);
+            world.set_parent(inner, box);
+            world.set_parent(outer, inner);
+            ungrouped = world.destroy(group);
+        };
+        w.system("n4.ungroup", [&](World& world) {
+            if (same_step && !ungrouped && inner && note_of(world, inner) == 20) ungroup(world);
+        });
+        for (int i = 0; i < 4; ++i) kids.push_back(make(xw, group, 10 + i));
+        child = make(xw, kids.back(), 18);
+        outer = make(xw, group, 19);
+        inner = make(xw, outer, 20);
+        REQUIRE(t.forest.until([&] { return note_of(w, inner) == 20; }));
+        if (!same_step) ungroup(w);
+        REQUIRE(ungrouped);
+        REQUIRE(t.forest.until([&] { return !xw.alive(group); }));
+        for (Id kid : kids) CHECK((xw.alive(kid) && xw.parent(kid) == box));
+        CHECK((xw.alive(child) && xw.parent(child) == kids.back()));
+        CHECK((xw.alive(inner) && xw.parent(inner) == box));
+        CHECK((xw.alive(outer) && xw.parent(outer) == inner));
+        CHECK(xw.alive(upload));
+        CHECK(t.main.sync->held() == 1);
+    }
+}
+
+TEST_CASE("sync: while a machine's change waits for its bytes, an entity the main node moves live goes on moving on the machine that changed it too") {
+    Start main_start;
+    main_start.sync.timing.summary_every = 1000000;
+    Two t(std::move(main_start));
+    World& w = t.w();
+    World& xw = t.xw();
+    const Id ball = w.create(t.xe);
+    w.set(ball, dv::Placement{});
+    dv::live_sync(w, ball, 60);
+    REQUIRE(t.forest.until([&] { return xw.get<dv::LiveSync>(ball) && xw.get<dv::Placement>(ball); }));
+    const std::vector<std::byte> data = bytes(3000, 1);
+    const Id upload = xw.create(t.xe);
+    REQUIRE(upload);
+    xw.set(upload, Shape{dv::content_hash(data.data(), data.size())});
+    REQUIRE(t.forest.until([&] { return t.main.sync->held() == 1; }));
+
+    dv::Placement p;
+    p.pos = {-5, 0, 0};
+    xw.set(ball, p);
+    REQUIRE(t.forest.until([&] { return w.get<dv::Placement>(ball)->pos.x == -5; }));
+    t.forest.run(10);
+    double x_saw = -5;
+    for (int i = 1; i <= 60; ++i) {
+        p.pos = {100.0 + i, 0, 0};
+        w.set(ball, p);
+        t.forest.run(1);
+        x_saw = std::max(x_saw, xw.get<dv::Placement>(ball)->pos.x);
+    }
+    CHECK(x_saw >= 130);
+    CHECK(t.main.sync->held() == 1);
 }
 
 TEST_CASE("sync: a payload over the size limit does not cross and is reported once; the change naming it waits") {
