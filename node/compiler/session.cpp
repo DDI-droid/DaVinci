@@ -21,8 +21,8 @@ namespace dv::compiler {
 
 namespace {
 
-// What Clang says after the end of a snippet that isn't closed, again and again.
-constexpr std::string_view kPastTheEnd = "<<< inputs >>>:1:1: error:";
+// What Clang says after the end of a snippet that isn't closed, again and again, and about the brace after one that closes too much.
+constexpr std::string_view kPastTheEnd = "<<< inputs >>>:1:1: error:", kExtraBrace = "error: extraneous closing brace";
 
 void collect_statements(const clang::DeclContext* dc, std::vector<const clang::TopLevelStmtDecl*>& out) {
     for (const clang::Decl* d : dc->decls()) {
@@ -177,12 +177,12 @@ const clang::TranslationUnitDecl* Session::input(const std::string& code, Module
     return part->TUPart;
 }
 
-// What Clang said about the last snippet; past its end, which bracket isn't closed says more.
+// What Clang said about the last snippet; where its brackets don't pair up, which ones they are says more.
 std::string Session::messages() const {
-    const size_t end = said_.find(kPastTheEnd);
-    if (end == std::string::npos) return readable(said_);
-    const std::string within = said_.substr(0, end) + never_closed(split_.body, number_, clang_->getCompilerInstance()->getLangOpts());
-    return readable(within.empty() ? said_ : within);
+    const size_t at = std::min(said_.find(kPastTheEnd), said_.find(kExtraBrace));
+    if (at == std::string::npos) return readable(said_);
+    const std::string unpaired = unpaired_brackets(split_.body, number_, clang_->getCompilerInstance()->getLangOpts());
+    return readable(unpaired.empty() ? said_ : said_.substr(0, said_.rfind('\n', at) + 1) + unpaired);
 }
 
 } // namespace dv::compiler

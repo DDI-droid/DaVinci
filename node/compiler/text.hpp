@@ -36,7 +36,7 @@ std::string without_session(std::string_view name);
 // Mangled names demangled and the session's namespaces left out, so messages name what the agent wrote.
 std::string readable(std::string_view text);
 
-// An error for each brace, parenthesis or bracket the body opens and never closes.
-std::string never_closed(const std::string& body, uint32_t number, const clang::LangOptions& language);
+// An error for each brace, parenthesis or bracket the body opens and never closes, and for each brace that closes nothing.
+std::string unpaired_brackets(const std::string& body, uint32_t number, const clang::LangOptions& language);
 
 } // namespace dv::compiler
