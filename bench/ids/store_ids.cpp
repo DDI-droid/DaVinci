@@ -204,7 +204,7 @@ struct Bench {
     }
 };
 
-enum Work { kCold, kWarm, kViewport, kTree, kAttach, kCollect, kChurn, kWorkCount };
+enum Work { kCold, kWarm, kViewport, kTransforms, kAttach, kCollect, kChurn, kWorkCount };
 const char* kName[kWorkCount] = {"read 100k by id, cold",    "read 100k by id, warm", "viewport 64 x 3000", "transforms by id",
                                  "attach+detach 10k sparse", "collect 10k changes",   "create+delete 10k"};
 
@@ -213,7 +213,7 @@ double run(Bench& b, Work w) {
     if (w == kCollect)
         for (uint32_t i : b.dirty) s.mark(b.surv[i], b.pos);
     std::vector<Id> tops;
-    if (w == kTree)
+    if (w == kTransforms)
         for (uint32_t r : b.roots) tops.push_back(b.surv[r]);
     std::vector<std::byte> out;
     out.reserve(b.dirty.size() * 24);
@@ -233,7 +233,7 @@ double run(Bench& b, Work w) {
         g_sink = uint64_t(sum);
         break;
     }
-    case kTree: g_sink = b.walk(tops); break;
+    case kTransforms: g_sink = b.walk(tops); break;
     case kAttach: {
         uint32_t v = 1;
         for (uint32_t i : b.pick) s.add(b.surv[i], b.sel, &v);
