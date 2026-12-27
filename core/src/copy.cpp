@@ -64,7 +64,7 @@ struct Noted {
         keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
         left = keys.size();
     }
-    // What a system does between two pushes may take long.
+    // A system may work for long between two pushes.
     void thin_out() {
         if (keys.size() >= left * 2 + kThinOut) each_once();
     }
@@ -681,7 +681,8 @@ void Copy::place_the_rest() {
         moved = false;
         for (const auto& [id, parent] : std::exchange(unplaced_, {})) moved |= theirs_.alive(id) && move(id, parent);
     }
-    unplaced_.clear();
+    // The parents of the rest come with the next pull.
+    for (const auto& [id, parent] : std::exchange(unplaced_, {})) rest_.add(id);
 }
 
 void Copy::deliver() {
@@ -735,7 +736,7 @@ void Copy::push() {
 }
 
 void Copy::hand_payloads() {
-    for (const std::vector<std::byte>& p : std::exchange(payloads_, {}))
+    for (const std::vector<std::byte>& p : std::exchange(payloads_, {})) {
         for (size_t at = 0, n; at < p.size(); at += n) {
             n = std::min(kFrameBytes, p.size() - at);
             command(Handed::Payload, [&](Writer& w) {
@@ -743,6 +744,9 @@ void Copy::hand_payloads() {
                 w.bytes(p.data() + at, n);
             });
         }
+        // The board writes the next frame once it has this payload.
+        send_frame();
+    }
 }
 
 // New ones first, then who moved, then values, and last the deleted, whose children the board frees itself.

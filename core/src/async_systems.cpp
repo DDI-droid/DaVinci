@@ -390,7 +390,8 @@ TypeId AsyncSystems::type_of(Running& r, TypeId theirs) {
 bool AsyncSystems::write_payload(Running& r, Reader& in) {
     const uint64_t size = in.var();
     const auto [p, n] = in.bytes();
-    if (in.failed()) return false;
+    // The one before is still being hashed only when the system put both into one frame.
+    if (in.failed() || r.hash.valid()) return false;
     if (!r.payload) {
         r.payload = w_.payloads().new_bytes(size);
         r.filled = 0;
@@ -402,6 +403,7 @@ bool AsyncSystems::write_payload(Running& r, Reader& in) {
     // Where no thread is to be had it's hashed in the step.
     const auto how = size > kHashedInStep ? std::launch::async | std::launch::deferred : std::launch::deferred;
     r.hash = std::async(how, [all = r.payload.get()] { return content_hash(all->data(), all->size()); });
+    payload_stored(r);
     return true;
 }
 
