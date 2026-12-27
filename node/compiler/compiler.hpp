@@ -58,7 +58,7 @@ public:
 
     // Compiles one snippet, for a board with these components. It happens in a forked child, so whatever goes wrong there leaves the session as it was.
     Compiled compile(std::string_view source, const std::vector<Component>& components = {});
-    // Compiles again those of these snippets that use something changed by what was compiled last, and those without a library.
+    // Compiles again those of these snippets that use what was changed last or have no library; any other loaded one that uses it loses its own.
     Again again(std::span<const uint32_t> ids);
     // Whether the code compiled last has started: only then can later code use its names. The problem, or empty.
     std::string started(bool ok);
@@ -77,6 +77,7 @@ private:
     Compiled build_here(Code& code, const Outside& outside);
     bool freshen(uint32_t id, bool load);
     bool remake(Code code, bool load);
+    void rest_outdated();
     std::vector<Record> take_changes(const Code& code);
     bool move_definitions(uint32_t home, const std::vector<Record>& definitions, Code& from);
     void follow_components(Code& code) const;

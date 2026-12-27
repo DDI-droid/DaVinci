@@ -5,9 +5,13 @@
 #include <llvm/Support/MemoryBufferRef.h>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace dv::compiler {
+
+// What stands between a C name and the number of its snippet's compile, where that was compiled again.
+constexpr char kMark = '.';
 
 // What a program or library defines for others, and what it can't do without from them.
 struct Symbols {
@@ -23,9 +27,13 @@ public:
     // The problem, or empty.
     std::string add_exports(const std::string& file);
     void add(const std::vector<std::string>& names);
-    // Those of a C name's that had to take another, as its snippet was compiled again.
-    void add_renamed(const std::vector<std::string>& names);
-    // The name code calls so has in its library now; empty when it is that one.
+    // Of any snippet that is loaded, also one that this doesn't use.
+    void add_loaded(const std::vector<std::string>& names);
+    bool loaded(llvm::StringRef name) const { return loaded_.contains(name); }
+    // What a C name defined now gets behind it, where loaded code defines it too: that has to run on beside this.
+    void set_mark(std::string mark) { mark_ = std::move(mark); }
+    const std::string& mark() const { return mark_; }
+    // What the C name that code calls so is in its library; empty when it is that one.
     llvm::StringRef renamed(llvm::StringRef name) const {
         const auto now = renamed_.find(name);
         return now == renamed_.end() ? llvm::StringRef() : llvm::StringRef(now->second);
@@ -36,7 +44,8 @@ public:
     const std::vector<std::string>& libraries() const { return libraries_; }
 
 private:
-    llvm::StringSet<> exports_, names_;
+    llvm::StringSet<> exports_, names_, loaded_;
+    std::string mark_;
     llvm::StringMap<std::string> renamed_;
     std::vector<std::string> libraries_;
 };

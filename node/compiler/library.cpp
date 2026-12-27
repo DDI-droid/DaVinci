@@ -68,12 +68,12 @@ std::vector<Function> functions_in(const llvm::Module& m) {
     return all;
 }
 
-// A C name is the same in each compile of a snippet, so what is compiled beside code that runs already adds its number.
-void tell_c_names_apart(llvm::Module& m, const Code& code, const Names& names) {
+// A C name is the same in each compile of a snippet, so one that loaded code has already gets a mark.
+void tell_c_names_apart(llvm::Module& m, const Names& names) {
     for (llvm::GlobalObject& g : m.global_objects()) {
         const std::string name = g.getName().str();
         if (name.starts_with("_Z") || name.starts_with("llvm.") || !g.hasExternalLinkage()) continue;
-        if (!g.isDeclaration() && code.number != code.id) g.setName(name + kRenamed + std::to_string(code.number));
+        if (!g.isDeclaration()) g.setName(name + names.mark());
         if (g.isDeclaration() && !names.renamed(name).empty()) g.setName(names.renamed(name));
     }
 }
@@ -86,7 +86,7 @@ void leave_out_known(llvm::Module& m, const Names& names) {
         // The library is one object, so nothing needs a group.
         g.setComdat(nullptr);
         auto* variable = llvm::dyn_cast<llvm::GlobalVariable>(&g);
-        if (variable && variable->hasAvailableExternallyLinkage() && names.has(variable->getName())) {
+        if (variable && variable->hasAvailableExternallyLinkage() && (names.has(variable->getName()) || names.loaded(variable->getName()))) {
             // Of a variable made earlier only the name is right: Clang writes zero for a value it can't know.
             variable->setInitializer(nullptr);
             variable->setLinkage(llvm::GlobalValue::ExternalLinkage);
@@ -156,7 +156,7 @@ std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_pt
     // Clang's list of all it made unasked; what matters of it is known by name now.
     if (llvm::GlobalVariable* made = m.getGlobalVariable("llvm.compiler.used")) made->eraseFromParent();
     code.start = "dv_start_" + std::to_string(code.number);
-    tell_c_names_apart(m, code, names);
+    tell_c_names_apart(m, names);
     leave_out_known(m, names);
     code.functions = functions_in(m);
     add_start(m, code.start);
