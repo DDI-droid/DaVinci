@@ -36,6 +36,7 @@ add_executable(dv_tests
   save_test.cpp
   steady_test.cpp
   store_test.cpp
+  stream/format_test.cpp
   sync_units_test.cpp
   text_test.cpp
   world_test.cpp
