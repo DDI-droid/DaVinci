@@ -41,6 +41,16 @@ uint32_t usual_bits(uint32_t width, uint32_t height) {
     return uint32_t(full_hds <= 1 ? std::max(0.1, full_hds) * kAtFullHd : kAtFullHd + (full_hds - 1) * kMorePerFullHd);
 }
 
+uint32_t bits_for(const Sending& how, uint32_t width, uint32_t height) {
+    return how.bits_per_second ? how.bits_per_second : usual_bits(width, height);
+}
+
+// Whether a surface goes on in this video, which it does at a new scale, so that needs no new beginning.
+bool goes_on(const VideoFormat& f, const surface::Surface& s, const Sending& how) {
+    const bool fits = s.width <= f.width && s.height <= f.height && uint64_t(f.width) * f.height <= kMuchLarger * roomy(s.width) * roomy(s.height);
+    return fits && f.rate == how.rate && f.bits_per_second == bits_for(how, f.width, f.height);
+}
+
 Layout layout_of(const surface::Surface& s, bool first) {
     return {s.width, s.height, (s.width + surface::kSquare - 1) / surface::kSquare, uint32_t(first)};
 }
@@ -118,22 +128,17 @@ void Picture::drop_inputs() {
     video_.reset();
 }
 
-// Keeps the video while the surface fits it, so a new scale needs no new beginning.
 void Picture::fit_video(const surface::Surface& s, const Sending& how) {
     if (!how.encoder || !encoders_) return drop_inputs();
-    if (video_) {
-        const VideoFormat& f = video_->format;
-        const bool fits = s.width <= f.width && s.height <= f.height;
-        if (fits && uint64_t(f.width) * f.height <= kMuchLarger * roomy(s.width) * roomy(s.height)) return;
-        drop_inputs();
-    }
+    if (video_ && goes_on(video_->format, s, how)) return;
+    drop_inputs();
     auto video = std::make_shared<Video>();
     VideoFormat& f = video->format;
     f.width = roomy(s.width);
     f.height = roomy(s.height);
     f.stride = uint32_t(align_up(size_t(f.width) * surface::kPixelBytes, kStrideAlign));
     f.rate = how.rate;
-    f.bits_per_second = how.bits_per_second ? how.bits_per_second : usual_bits(f.width, f.height);
+    f.bits_per_second = bits_for(how, f.width, f.height);
     for (size_t i = 0; i < kShots; ++i) {
         std::unique_ptr<EncoderInput> input = encoders_->make_input(device_, uint64_t(f.stride) * f.height);
         if (!input) return drop_inputs();
@@ -202,7 +207,7 @@ void Picture::ask(Shot& shot) {
 bool Picture::take(DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error) {
     Shot* shot = next_shot();
     if (!shot) return false;
-    if (how.encoder != (video_ != nullptr) && idle()) fit_video(surface_, how);
+    if (idle()) fit_video(surface_, how);
     shot->drawn = true;
     shot->step = taken_at_ = step;
     shot->surface = surface_;
@@ -278,6 +283,7 @@ void Picture::process(Shot& shot) {
     if (!device_.wait(shot.sending)) return;
     std::vector<uint32_t> changed;
     bool video = false;
+    if (shot.drawn && !shot.video) stop_playing();
     if (shot.drawn) {
         std::lock_guard g(mu_);
         changed = changed_squares(shot);
