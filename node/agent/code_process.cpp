@@ -86,6 +86,11 @@ Answer show_systems(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     return Answer{kShowSystems, {}};
 }
 
+Answer take_over(std::span<const std::byte>) {
+    Behaviors::get().take_over();
+    return Answer{kTakeOver, {}};
+}
+
 } // namespace
 
 void run_code_process(int argc, char** argv, const std::function<void(CodeProcessRuntime&)>& install) {
@@ -95,6 +100,7 @@ void run_code_process(int argc, char** argv, const std::function<void(CodeProces
     rt.on(kShowSystems, [&rt](std::span<const std::byte> call) { return show_systems(rt, call); });
     rt.on(kRunSystem, [&rt](std::span<const std::byte> call) { return run_system(rt, call); });
     rt.on(kRunObservers, [&rt](std::span<const std::byte> call) { return run_observers(rt, call); });
+    rt.on(kTakeOver, take_over);
     if (install) install(rt);
     // The step waits for each turn.
     ask_for_short_slices();

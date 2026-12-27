@@ -143,6 +143,7 @@ void ObserverTurns::remove(const std::string& name) {
 }
 
 void ObserverTurns::loaded(const Registered& loaded) {
+    forget_ended();
     const std::set<uint64_t> here = loaded.behaviors();
     const std::vector<std::shared_ptr<Observer>> had = observers_;
     for (const auto& o : had) {

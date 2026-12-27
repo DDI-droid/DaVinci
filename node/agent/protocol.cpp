@@ -49,6 +49,32 @@ std::vector<std::pair<uint64_t, std::string>> get_said(Reader& r) {
     return said;
 }
 
+template <class T> void put_numbers(Writer& w, const std::vector<T>& all) {
+    w.var(all.size());
+    for (T n : all) w.put(n);
+}
+
+template <class T> void get_numbers(Reader& r, std::vector<T>& all) {
+    all.resize(count_of(r));
+    for (T& n : all) n = r.get<T>();
+}
+
+using Codes = std::vector<std::vector<std::byte>>;
+
+void put_codes(Writer& w, const Codes& all) {
+    w.var(all.size());
+    for (const std::vector<std::byte>& code : all) w.bytes(code.data(), code.size());
+}
+
+Codes get_codes(Reader& r) {
+    Codes all(count_of(r));
+    for (std::vector<std::byte>& code : all) {
+        const std::span<const std::byte> bytes = bytes_of(r);
+        code.assign(bytes.begin(), bytes.end());
+    }
+    return all;
+}
+
 } // namespace
 
 std::set<uint64_t> Registered::behaviors() const {
@@ -94,8 +120,13 @@ void put_registered(Writer& w, const Registered& m) {
     }
     w.var(m.observers.size());
     for (const ObserverEntry& o : m.observers) put_observer(w, o);
-    w.var(m.functions.size());
-    for (uint64_t behavior : m.functions) w.u64(behavior);
+    put_numbers(w, m.functions);
+    w.var(m.snippets.size());
+    for (const Brought& b : m.snippets) {
+        w.u32(b.snippet);
+        put_numbers(w, b.behaviors);
+        put_numbers(w, b.functions);
+    }
 }
 
 Registered get_registered(Reader& r) {
@@ -113,8 +144,13 @@ Registered get_registered(Reader& r) {
     }
     m.observers.resize(count_of(r));
     for (ObserverEntry& o : m.observers) o = get_observer(r);
-    m.functions.resize(count_of(r));
-    for (uint64_t& behavior : m.functions) behavior = r.u64();
+    get_numbers(r, m.functions);
+    m.snippets.resize(count_of(r));
+    for (Brought& b : m.snippets) {
+        b.snippet = r.u32();
+        get_numbers(r, b.behaviors);
+        get_numbers(r, b.functions);
+    }
     return m;
 }
 
@@ -199,6 +235,15 @@ std::vector<std::byte> encode(const CompiledCode& m) {
     w.str(m.diagnostics);
     w.bytes(m.code.data(), m.code.size());
     w.u8(m.lost);
+    put_codes(w, m.first);
+    put_codes(w, m.users);
+    w.var(m.changed.size());
+    for (const TypeDesc& d : m.changed) put_desc(w, d);
+    w.var(m.unfit.size());
+    for (const compiler::Unfit& u : m.unfit) {
+        w.u32(u.id);
+        w.str(u.diagnostics);
+    }
     return std::move(w.buf());
 }
 
@@ -210,6 +255,29 @@ bool decode(std::span<const std::byte> b, CompiledCode& m) {
     std::span<const std::byte> code = bytes_of(r);
     m.code.assign(code.begin(), code.end());
     m.lost = r.u8() != 0;
+    m.first = get_codes(r);
+    m.users = get_codes(r);
+    m.changed.resize(count_of(r));
+    for (TypeDesc& d : m.changed) d = get_desc(r);
+    m.unfit.resize(count_of(r));
+    for (compiler::Unfit& u : m.unfit) {
+        u.id = r.u32();
+        u.diagnostics = r.str();
+    }
+    return finished(r);
+}
+
+std::vector<std::byte> encode(const AgainRequest& m) {
+    Writer w;
+    w.u64(m.id);
+    put_numbers(w, m.snippets);
+    return std::move(w.buf());
+}
+
+bool decode(std::span<const std::byte> b, AgainRequest& m) {
+    Reader r = reader_of(b);
+    m.id = r.u64();
+    get_numbers(r, m.snippets);
     return finished(r);
 }
 
@@ -217,6 +285,8 @@ std::vector<std::byte> encode(const StartRequest& m) {
     Writer w;
     w.u64(m.id);
     w.bytes(m.code.data(), m.code.size());
+    put_codes(w, m.first);
+    put_codes(w, m.users);
     return std::move(w.buf());
 }
 
@@ -225,6 +295,8 @@ bool decode(std::span<const std::byte> b, StartRequest& m) {
     m.id = r.u64();
     std::span<const std::byte> code = bytes_of(r);
     m.code.assign(code.begin(), code.end());
+    m.first = get_codes(r);
+    m.users = get_codes(r);
     return finished(r);
 }
 
@@ -242,6 +314,12 @@ std::vector<std::byte> encode(const CompileRequest& m) {
     w.u64(m.id);
     w.u16(m.agent);
     w.str(m.source);
+    w.var(m.components.size());
+    for (const compiler::Component& c : m.components) {
+        w.str(c.name);
+        w.u64(c.layout);
+    }
+    put_numbers(w, m.running);
     return std::move(w.buf());
 }
 
@@ -270,6 +348,12 @@ bool decode(std::span<const std::byte> b, CompileRequest& m) {
     m.id = r.u64();
     m.agent = r.u16();
     m.source = r.str();
+    m.components.resize(count_of(r));
+    for (compiler::Component& c : m.components) {
+        c.name = r.str();
+        c.layout = r.u64();
+    }
+    get_numbers(r, m.running);
     return finished(r);
 }
 

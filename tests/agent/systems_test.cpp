@@ -27,6 +27,7 @@ TEST_CASE("agent system: staged while its snippet compiles, kept only if the sni
         Behaviors::Scope compiling("snippet that compiles");
         s.add_system("kept", SystemFn([](World&) { ++runs; }).plain());
         kept = s.commit();
+        s.take_over();
     }
     auto w = World::create(0, kTestReserve);
     CHECK_FALSE(s.run(behavior_of("snippet that fails", "ghost"), *w));

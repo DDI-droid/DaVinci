@@ -46,6 +46,8 @@ enum class Msg : uint32_t {
     Know = 22,
     // Board process to the agent process: whether the snippet compiled last has started (u8).
     Started = 23,
+    // Board process to the agent process: snippets to compile again for another build. Carries an AgainRequest.
+    Again = 24,
 };
 
 // The Clang CLI's socket, in a directory of the board's that only the node's user may enter.
@@ -72,6 +74,8 @@ constexpr uint64_t kOnceAction = uint64_t(1) << 63;
 constexpr uint64_t kBehaviorMask = kOnceAction - 1;
 // The turn that runs agent code's observers for what one round of the board's observers heard (an ObserverRound).
 constexpr uint32_t kRunObservers = 0xFFFFFFFBu;
+// The turn from which on the code that a Start brought runs, in place of what it replaces; empty, as its answer.
+constexpr uint32_t kTakeOver = 0xFFFFFFFAu;
 
 // One thing agent code asked of the board's systems.
 struct SystemEntry {
@@ -107,12 +111,19 @@ struct ObserverEntry {
     bool operator==(const ObserverEntry&) const = default;
 };
 
-// What a snippet, or a whole session, asked for, in the order it did.
+// The behaviors of all that one snippet registered, and of the functions it defines.
+struct Brought {
+    uint32_t snippet = 0;
+    std::vector<uint64_t> behaviors, functions;
+};
+
+// What a snippet, or a whole session, asked for, in the order it did, and which snippet brought which code.
 struct Registered {
     std::vector<SystemEntry> systems;
     std::vector<ObserverEntry> observers;
     // The behaviors of the functions it defines, which a turn can hand in as code.
     std::vector<uint64_t> functions;
+    std::vector<Brought> snippets;
     bool empty() const { return systems.empty() && observers.empty(); }
     // Everything it brings code for.
     std::set<uint64_t> behaviors() const;
@@ -166,12 +177,17 @@ struct KeptSnippet {
     std::string source;
     uint16_t agent = 0;
     std::vector<std::byte> code;
-    // Which snippet it is for the compiler, and the behaviors it registered.
+    // Which snippet it is for the compiler; 0 until it was compiled once.
     uint32_t id = 0;
-    std::vector<uint64_t> behaviors;
+    // The snippets its library needs, the behaviors it registered, and those of its functions, which a turn can hand in as code.
+    std::vector<uint32_t> needs;
+    std::vector<uint64_t> behaviors, functions;
+    // It has finished and nothing uses it, so it has no library and isn't loaded.
+    bool rests = false;
     bool operator==(const KeptSnippet&) const = default;
 };
 
+// An observer of agent code as the board runs it.
 struct KeptObserver {
     ObserverEntry entry;
     uint16_t agent = 0;
@@ -226,11 +242,23 @@ struct CompiledCode {
     std::vector<std::byte> code;
     // Nothing compiles any more: the compiler couldn't take in the session's code, which has to be compiled again.
     bool lost = false;
+    // Snippets of the board compiled again: those this one uses, which start before it, and those that use what it changes.
+    std::vector<std::vector<std::byte>> first, users;
+    // The board's components it gives other fields, and the code that doesn't fit them.
+    std::vector<TypeDesc> changed;
+    std::vector<compiler::Unfit> unfit;
 };
 
+struct AgainRequest {
+    uint64_t id = 0;
+    std::vector<uint32_t> snippets;
+};
+
+// The compiler::Code of a snippet, and of the board's snippets that start again before and after it.
 struct StartRequest {
     uint64_t id = 0;
     std::vector<std::byte> code;
+    std::vector<std::vector<std::byte>> first, users;
 };
 
 struct LoadResult {
@@ -245,6 +273,9 @@ struct CompileRequest {
     // Which agent sent it, for the history (Author::agent).
     uint16_t agent = 0;
     std::string source;
+    // From the board process: the components that agents' code gave the board, and the snippets that go on running.
+    std::vector<compiler::Component> components;
+    std::vector<uint32_t> running;
 };
 
 struct CompileResult {
@@ -274,6 +305,7 @@ std::vector<std::byte> encode(const AskRequest& m);
 std::vector<std::byte> encode(const Hello& m);
 std::vector<std::byte> encode(const OpenRequest& m);
 std::vector<std::byte> encode(const CompiledCode& m);
+std::vector<std::byte> encode(const AgainRequest& m);
 std::vector<std::byte> encode(const StartRequest& m);
 std::vector<std::byte> encode(const LoadResult& m);
 std::vector<std::byte> encode(const CompileRequest& m);
@@ -302,6 +334,7 @@ Registered get_registered(Reader& r);
 bool decode(std::span<const std::byte> b, Hello& m);
 bool decode(std::span<const std::byte> b, OpenRequest& m);
 bool decode(std::span<const std::byte> b, CompiledCode& m);
+bool decode(std::span<const std::byte> b, AgainRequest& m);
 bool decode(std::span<const std::byte> b, StartRequest& m);
 bool decode(std::span<const std::byte> b, LoadResult& m);
 bool decode(std::span<const std::byte> b, CompileRequest& m);

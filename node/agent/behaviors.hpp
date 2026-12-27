@@ -9,7 +9,7 @@
 #include "agent/protocol.hpp"
 #include "davinci/world.hpp"
 
-// Systems and observers agent code registers: staged while their snippet starts, kept once it did.
+// Systems and observers agent code registers: staged while their snippet starts, kept once it did, and run once it takes over.
 namespace dv::code_process {
 
 // The same name in the same snippet text is the same behavior, in every process that loads the session.
@@ -49,6 +49,10 @@ public:
     Registered commit(const std::vector<std::pair<std::string, PlainCode>>& functions = {});
     // The snippet failed: what it staged never runs.
     void drop();
+    // From now on all that was kept runs, in place of what it replaces.
+    void take_over();
+    // Nothing kept since the last take_over() ever runs.
+    void forget_kept();
 
     // The behavior of a function that a snippet defines, the same in every process; 0 for any other.
     uint64_t behavior(void* function);
@@ -69,11 +73,12 @@ private:
     };
     void stage(SystemEntry entry, PlainCode code = {});
 
-    // Only the load thread stages; the turn thread runs what was kept.
+    // Only the load thread stages; the turn thread runs what took over.
     std::vector<StagedSystem> staged_systems_;
     std::vector<StagedObserver> staged_observers_;
     std::mutex mu_;
-    std::unordered_map<uint64_t, PlainCode> code_;
+    // The code of each behavior: what runs, and what will once it takes over.
+    std::unordered_map<uint64_t, PlainCode> running_, kept_;
     std::unordered_map<void*, uint64_t> functions_;
 };
 

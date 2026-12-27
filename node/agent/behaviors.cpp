@@ -107,15 +107,15 @@ Registered Behaviors::commit(const std::vector<std::pair<std::string, PlainCode>
     std::lock_guard lock(mu_);
     for (const auto& [name, code] : functions) {
         const uint64_t behavior = functions_.try_emplace(code.at, function_behavior_of(t_snippet, name)).first->second;
-        code_[behavior] = code;
+        kept_[behavior] = code;
         out.functions.push_back(behavior);
     }
     for (StagedSystem& s : staged_systems_) {
-        if (s.code.at) code_[s.entry.behavior] = s.code;
+        if (s.code.at) kept_[s.entry.behavior] = s.code;
         out.systems.push_back(std::move(s.entry));
     }
     for (StagedObserver& o : staged_observers_) {
-        code_[o.entry.behavior] = o.code;
+        kept_[o.entry.behavior] = o.code;
         o.entry.type = o.describe();
         out.observers.push_back(std::move(o.entry));
     }
@@ -129,6 +129,17 @@ void Behaviors::drop() {
     staged_observers_.clear();
 }
 
+void Behaviors::take_over() {
+    std::lock_guard lock(mu_);
+    for (const auto& [behavior, code] : kept_) running_[behavior] = code;
+    kept_.clear();
+}
+
+void Behaviors::forget_kept() {
+    std::lock_guard lock(mu_);
+    kept_.clear();
+}
+
 uint64_t Behaviors::behavior(void* function) {
     std::lock_guard lock(mu_);
     const auto at = functions_.find(function);
@@ -140,8 +151,8 @@ bool Behaviors::run(uint64_t behavior, World& w, Id id, const void* value) {
     PlainCode code;
     {
         std::lock_guard lock(mu_);
-        const auto found = code_.find(behavior);
-        if (found == code_.end()) return false;
+        const auto found = running_.find(behavior);
+        if (found == running_.end()) return false;
         code = found->second;
     }
     if (code.takes == 1) reinterpret_cast<void (*)(World&)>(code.at)(w);

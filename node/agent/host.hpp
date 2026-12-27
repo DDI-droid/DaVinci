@@ -6,11 +6,13 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
 #include <sys/types.h>
 
+#include "agent/agent_components.hpp"
 #include "agent/agent_process.hpp"
 #include "agent/child_process.hpp"
 #include "agent/protocol.hpp"
@@ -88,7 +90,9 @@ public:
     uint64_t compile(std::string source, uint16_t agent);
     // What every new code process loads before it attaches, and the behaviors it must not run.
     const SessionState& session() const { return session_; }
-    void set_session(SessionState s) { session_ = std::move(s); }
+    void set_session(SessionState s);
+    // Those of the board, which a snippet can give other fields.
+    void set_components(AgentComponents* components) { components_ = components; }
     // A behavior that crashed the code process; it stays disabled until its code is handed in again.
     bool disabled(uint64_t behavior) const;
     void allow(uint64_t behavior) { std::erase(session_.disabled, behavior); }
@@ -138,6 +142,8 @@ private:
         std::optional<CompiledCode> code;
         // Since when the code process has it; it goes to the next one if that ends without being to blame.
         std::optional<Clock::time_point> sent;
+        // All of it is there, and runs once it takes over.
+        std::optional<CompileResult> started;
     };
     // Why the board process ended the code process, if it did.
     enum class Ending : uint8_t { Died, TurnOverdue, Broken, Oversize, LoadOverdue };
@@ -149,7 +155,7 @@ private:
     void read(Process& p);
     void meet(Process& p, const Hello& hello);
     void load(Process& p);
-    void recompiled(std::vector<CompiledCode> all);
+    void recompiled(CompiledCode all);
     void attach();
     void become_running(std::unique_ptr<Process> p);
     Waited turn(Process& p, uint32_t kind, size_t bytes, uint64_t until);
@@ -166,6 +172,10 @@ private:
     void go_on();
     void compiled(CompiledCode code);
     void started(CompileResult r);
+    void take_over();
+    // Why what has started can't take over; empty when it can.
+    std::string why_not() const;
+    std::string misfits(const std::vector<compiler::Unfit>& unfit) const;
     // The snippet under way comes to nothing, and its author learns why.
     void failed(const std::string& why, const std::string& output = {});
     // A snippet whose once() code has not all run: its answer goes back with what that prints.
@@ -175,6 +185,19 @@ private:
     };
     Awaiting* awaiting(uint64_t behavior);
     void answer_ran();
+
+    CompileRequest request() const;
+    KeptSnippet* snippet(uint32_t id);
+    // The behaviors the board runs, without those that `asked` replaces for this agent.
+    std::set<uint64_t> in_use(const Registered& asked = {}, uint16_t agent = 0) const;
+    void set_code(KeptSnippet& s, const compiler::Code& code, std::vector<std::byte> bytes);
+    void set_codes(std::vector<std::vector<std::byte>> codes);
+    // False when that is what it had.
+    bool set_behaviors(const Registered& registered);
+    void rest(KeptSnippet& s);
+    void rest_finished();
+    // Snippets with code, each after those it needs: all of them, or without what has finished.
+    std::vector<KeptSnippet*> to_load(bool finished_too);
 
     SharedWorld& world_;
     HostSettings settings_;
@@ -186,6 +209,7 @@ private:
     bool retiring_ = false;
     SessionState session_;
     AgentProcess agent_;
+    AgentComponents* components_ = nullptr;
     // The build the snippets are being compiled again for.
     std::string next_build_;
     struct Notice {

@@ -13,6 +13,9 @@
 
 namespace dv::code_process {
 
+// A snippet's compiled code without its library: what later code can use of it, or what it's compiled again from.
+std::vector<std::byte> without_library(const KeptSnippet& s);
+
 // The board process's side of the agent process, where agents' C++ is compiled: one session per board, one snippet after another.
 class AgentProcess {
 public:
@@ -26,12 +29,16 @@ public:
 
     // Compiles for a code process that exports these files, going on from the session's compiled code.
     void open(const std::vector<std::string>& exports);
-    // The same, but that code counts for nothing: every source is compiled again, then on_recompiled has an answer for each.
+    // The same, but that code counts for nothing: every snippet that is loaded is compiled again, and on_recompiled has them all.
     void recompile(const std::vector<std::string>& exports);
     bool recompiling() const { return recompiling_; }
 
     // One snippet, once it's known whether the one before started; on_compiled has the answer.
-    void compile(std::string source);
+    void compile(CompileRequest what);
+    // This snippet's code is another now, or it has no library any more.
+    void know(const std::vector<std::byte>& code);
+    // Whether something is compiled now, or not known to have started yet.
+    bool at_work() const { return starting_ || (asked_ && asked_->what.id); }
     // Whether the code compiled last has started: only then can later code use its names.
     void started(bool ok);
 
@@ -40,23 +47,22 @@ public:
     uint64_t compiles() const { return compiles_; }
 
     std::function<void(CompiledCode)> on_compiled;
-    std::function<void(std::vector<CompiledCode>)> on_recompiled;
+    // The snippets are its `users`.
+    std::function<void(CompiledCode)> on_recompiled;
     // It ended, and how.
     std::function<void(const std::string&)> on_crash;
 
 private:
     struct Asked {
-        std::string source;
-        uint64_t id = 0;
+        CompileRequest what;
         // It ended while it compiled this, which it is asked for once more.
         bool again = false;
     };
     void send_session();
-    uint64_t ask(const std::string& source);
+    void ask();
     // The number of the answer that comes next; 0 when none does.
     uint64_t awaited() const;
     void take(CompiledCode answer);
-    void all_recompiled();
     // It answers nothing any more, though each compile in there has its deadline.
     bool hangs();
     void ended(const std::string& how);
@@ -71,9 +77,8 @@ private:
     // Compiled, and not known to have started yet.
     bool starting_ = false;
     bool running_ = false, recompiling_ = false;
-    std::vector<CompiledCode> recompiled_;
-    // Compiles asked for, which number them, and the first one of the compiler that is open now.
-    uint64_t compiles_ = 0, first_ = 0;
+    // Compiles asked for, which number the answers, and the number of the one for all snippets again.
+    uint64_t compiles_ = 0, again_ = 0;
     // When it was last asked, answered, or took in more of what it was sent, and how much of that was left then.
     Clock::time_point went_on_{};
     size_t unsent_ = 0;

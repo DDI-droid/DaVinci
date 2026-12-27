@@ -1,5 +1,6 @@
 #include "agent/agent_process.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace dv::code_process {
@@ -15,6 +16,15 @@ std::span<const std::byte> yes_or_no(bool ok) {
 constexpr int kPatience = 2;
 
 } // namespace
+
+std::vector<std::byte> without_library(const KeptSnippet& s) {
+    compiler::Code code;
+    if (!compiler::decode(s.code, code)) code = {};
+    code.id = s.id;
+    code.source = s.source;
+    compiler::put_to_rest(code);
+    return compiler::encode(code);
+}
 
 AgentProcess::AgentProcess(std::vector<std::string> command, RestartSettings restart, std::chrono::milliseconds compile_deadline, const SessionState& session)
     : command_(std::move(command)), deadline_(compile_deadline), session_(session), restarts_(restart) {}
@@ -59,35 +69,39 @@ void AgentProcess::recompile(const std::vector<std::string>& exports) {
     starting_ = false;
     asked_.reset();
     send_session();
-    if (session_.snippets.empty()) all_recompiled();
+    recompiling_ = std::any_of(session_.snippets.begin(), session_.snippets.end(), [](const KeptSnippet& s) { return !s.rests; });
+    if (!recompiling_) on_recompiled({});
 }
 
 // To a new process, or for a new compiler: what it goes on from, then what it had been asked for.
 void AgentProcess::send_session() {
     if (!process_ || exports_.empty()) return;
     process_->send(Msg::Open, encode(OpenRequest{exports_, uint32_t(deadline_.count())}));
-    recompiled_.clear();
-    first_ = compiles_ + 1;
+    AgainRequest again;
     for (const KeptSnippet& s : session_.snippets) {
-        if (recompiling_) {
-            ask(s.source);
-            process_->send(Msg::Started, yes_or_no(true));
-        } else if (!s.code.empty()) {
-            process_->send(Msg::Know, s.code);
-        }
+        process_->send(Msg::Know, recompiling_ || s.code.empty() ? without_library(s) : s.code);
+        if (recompiling_ && !s.rests) again.snippets.push_back(s.id);
     }
-    if (asked_) asked_->id = ask(asked_->source);
-}
-
-uint64_t AgentProcess::ask(const std::string& source) {
-    process_->send(Msg::Compile, encode(CompileRequest{++compiles_, 0, source}));
+    compiles_ += again.snippets.size();
+    again_ = again.id = compiles_;
+    if (!again.snippets.empty()) process_->send(Msg::Again, encode(again));
     went_on_ = Clock::now();
-    return compiles_;
+    if (asked_) ask();
 }
 
-void AgentProcess::compile(std::string source) {
-    asked_ = Asked{std::move(source)};
-    if (process_ && !exports_.empty()) asked_->id = ask(asked_->source);
+void AgentProcess::ask() {
+    asked_->what.id = ++compiles_;
+    process_->send(Msg::Compile, encode(asked_->what));
+    went_on_ = Clock::now();
+}
+
+void AgentProcess::compile(CompileRequest what) {
+    asked_ = Asked{std::move(what)};
+    if (process_ && !exports_.empty()) ask();
+}
+
+void AgentProcess::know(const std::vector<std::byte>& code) {
+    if (process_ && !exports_.empty()) process_->send(Msg::Know, code);
 }
 
 void AgentProcess::started(bool ok) {
@@ -96,27 +110,18 @@ void AgentProcess::started(bool ok) {
 }
 
 uint64_t AgentProcess::awaited() const {
-    if (recompiling_) return first_ + recompiled_.size();
-    return asked_ ? asked_->id : 0;
+    if (recompiling_) return again_;
+    return asked_ ? asked_->what.id : 0;
 }
 
 void AgentProcess::take(CompiledCode answer) {
     // What nobody waits for counts for nothing, such as an answer from the compiler before this one.
     if (!answer.id || answer.id != awaited()) return;
     went_on_ = Clock::now();
-    if (recompiling_) {
-        recompiled_.push_back(std::move(answer));
-        if (recompiled_.size() == session_.snippets.size()) all_recompiled();
-        return;
-    }
+    if (std::exchange(recompiling_, false)) return on_recompiled(std::move(answer));
     asked_.reset();
     starting_ = answer.ok;
     on_compiled(std::move(answer));
-}
-
-void AgentProcess::all_recompiled() {
-    recompiling_ = false;
-    on_recompiled(std::exchange(recompiled_, {}));
 }
 
 bool AgentProcess::hangs() {
@@ -129,7 +134,7 @@ void AgentProcess::ended(const std::string& how) {
     restarts_.ended(process_->started());
     process_.reset();
     on_crash(how);
-    if (!asked_ || !asked_->id || !std::exchange(asked_->again, true)) return;
+    if (!asked_ || !asked_->what.id || !std::exchange(asked_->again, true)) return;
     asked_.reset();
     on_compiled(CompiledCode{0, false, "the agent process ended while compiling it: " + how + "\n", {}, false});
 }
