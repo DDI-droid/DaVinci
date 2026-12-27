@@ -223,8 +223,7 @@ void Share::copy_into(size_t tree, Id id) {
     const uint32_t* up = numbers_.find(w_.parent(id).v);
     if (!n || !up || trees_[tree].at[*n] || !trees_[tree].at[*up]) return;
     const uint32_t number = *n;
-    const Id made = w_.create(trees_[tree].at[*up]);
-    w_.set(made, Copy{originals_[number]});
+    const Id made = w_.create(trees_[tree].at[*up], Copy{originals_[number]});
     trees_[tree].at[number] = made;
     numbers_[made.v] = number;
     fresh_.push_back({id, made, w_.author()});
