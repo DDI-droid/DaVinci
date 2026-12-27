@@ -139,7 +139,8 @@ private:
     void restart();
     void pump_running();
     void pump_successor();
-    void read(Process& p, bool& ready, LoadResult& loaded);
+    void read(Process& p);
+    void attach();
     void become_running(std::unique_ptr<Process> p);
     Waited turn(Process& p, uint32_t kind, size_t bytes, uint64_t until);
     Waited ended(bool in_turn, Ending why);

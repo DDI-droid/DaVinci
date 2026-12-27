@@ -144,12 +144,13 @@ std::unique_ptr<Host::Process> Host::spawn() {
     return p;
 }
 
-void Host::read(Process& p, bool& ready, LoadResult& loaded) {
+void Host::read(Process& p) {
     Frame f;
     while (p.reader.next(f)) {
         if (f.kind == uint32_t(Msg::Ready)) {
-            ready = decode(f.body, loaded);
-            if (ready && loaded.failed) notice("loading the session, " + std::to_string(loaded.failed) + " snippets failed:\n" + loaded.diagnostics);
+            p.ready = decode(f.body, p.loaded);
+            if (p.ready && p.loaded.failed) notice("loading the session, " + std::to_string(p.loaded.failed) + " snippets failed:\n" + p.loaded.diagnostics);
+            if (p.ready && &p == now_.get()) attach();
             continue;
         }
         CompileResult r;
@@ -205,16 +206,16 @@ void Host::restart() {
     ++crashes_in_a_row_;
 }
 
+// What it loaded takes effect before what it compiled after that.
+void Host::attach() {
+    state_ = CodeProcessState::Attached;
+    if (on_loaded) on_loaded(now_->loaded);
+}
+
 // Its frames; it attaches once loaded, and its end or a compile past the deadline is handled.
 void Host::pump_running() {
     bool open = now_->pump();
-    bool ready = false;
-    read(*now_, ready, now_->loaded);
-    if (ready) {
-        now_->ready = true;
-        state_ = CodeProcessState::Attached;
-        if (on_loaded) on_loaded(now_->loaded);
-    }
+    read(*now_);
     if (!open || !now_->alive()) ended(false, Ending::Died);
     else if (compile_overdue(*now_)) ended(false, Ending::CompileOverdue);
 }
@@ -222,9 +223,7 @@ void Host::pump_running() {
 // It takes over once loaded, or is ended if it died or hung while loading.
 void Host::pump_successor() {
     bool open = next_->pump();
-    bool ready = false;
-    read(*next_, ready, next_->loaded);
-    next_->ready |= ready;
+    read(*next_);
     bool alive = open && next_->alive();
     bool overdue = alive && compile_overdue(*next_);
     if (!alive || overdue) successor_ended(overdue);
@@ -362,8 +361,8 @@ bool Host::compile_overdue(Process& p) {
 void Host::become_running(std::unique_ptr<Process> p) {
     now_ = std::move(p);
     retiring_ = false;
-    state_ = now_->ready ? CodeProcessState::Attached : CodeProcessState::Starting;
-    if (now_->ready && on_loaded) on_loaded(now_->loaded);
+    state_ = CodeProcessState::Starting;
+    if (now_->ready) attach();
     send_held();
 }
 
