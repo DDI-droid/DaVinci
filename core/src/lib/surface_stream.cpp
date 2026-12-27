@@ -95,7 +95,7 @@ bool read_head(Reader& r, Kind& kind, Head& h) {
 
 bool read_squares(Reader& r, uint32_t count, std::vector<Square>& out) {
     const uint64_t n = r.var();
-    if (n > count) return false;
+    if (r.failed() || n > count) return false;
     for (uint64_t i = 0; i < n; ++i) {
         const uint64_t index = r.var();
         const auto [bytes, size] = r.bytes();
