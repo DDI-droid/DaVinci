@@ -375,6 +375,8 @@ int main(int argc, char** argv) {
     // For the board process, which starts with them.
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
+    // A closed terminal; nohup has it ignored before the start, and it stays so.
+    if (std::signal(SIGHUP, on_signal) == SIG_IGN) std::signal(SIGHUP, SIG_IGN);
     std::string shown;
     return dv::node_process::run([&args](const dv::node_process::Tell& tell) { return run_board(args, tell); }, [&args, &shown](const std::string& told) {
         // The next board process listens where this one did, and a link is shown once.

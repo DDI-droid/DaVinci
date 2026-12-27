@@ -66,7 +66,10 @@ int run(const std::function<int(const Tell&)>& board, const std::function<void(c
     sigemptyset(&stop);
     sigaddset(&stop, SIGINT);
     sigaddset(&stop, SIGTERM);
-    sigaddset(&stop, SIGHUP);
+    // Under nohup SIGHUP is ignored, but a signalfd would still read it.
+    struct sigaction hangup;
+    sigaction(SIGHUP, nullptr, &hangup);
+    if (hangup.sa_handler != SIG_IGN) sigaddset(&stop, SIGHUP);
     sigprocmask(SIG_BLOCK, &stop, &before);
     const int stops = signalfd(-1, &stop, SFD_CLOEXEC);
     DV_CHECK(stops >= 0, "node process: signalfd failed (%s)", std::strerror(errno));
