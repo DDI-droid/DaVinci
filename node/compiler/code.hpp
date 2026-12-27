@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "davinci/bytes.hpp"
 #include "davinci/store.hpp"
 
 // What the process that compiles agents' C++ hands to the process that runs it.
@@ -34,5 +35,12 @@ struct Code {
 // As bytes, to send and to save.
 std::vector<std::byte> encode(const Code& code);
 bool decode(std::span<const std::byte> bytes, Code& code);
+
+// A component or event type's layout.
+void put_desc(Writer& w, const TypeDesc& d);
+TypeDesc get_desc(Reader& r);
+
+// Whether this processor has arm64's newer atomic instructions; code compiled here then uses them.
+bool has_lse();
 
 } // namespace dv::compiler

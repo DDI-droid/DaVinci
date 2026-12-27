@@ -11,6 +11,9 @@ namespace dv::compiler {
 // This program and the libraries it uses, for the compiler's Settings::exports.
 std::vector<std::string> exporting_files();
 
+// This build of this program, as its linker marked it, and what is special about the processor. Code compiled for another doesn't count.
+std::string build();
+
 // Makes compiled code part of this process, in the order it was compiled.
 class Loader {
 public:

@@ -104,7 +104,7 @@ std::vector<std::byte> Child::run(milliseconds deadline, const std::function<voi
     if (!read_all(ends[0], deadline, answer)) {
         kill(pid_, SIGKILL);
         answer.clear();
-        *problem = "the compiler didn't finish within " + std::to_string(deadline.count()) + " ms\n";
+        *problem = "the compiler ran past the compile deadline of " + std::to_string(deadline.count()) + " ms and was ended\n";
     } else if (answer.empty()) {
         const int status = wait();
         *problem = std::string("the compiler crashed on this code (") + (WIFSIGNALED(status) ? strsignal(WTERMSIG(status)) : "it gave up") + ")\n";
