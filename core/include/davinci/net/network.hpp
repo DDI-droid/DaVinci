@@ -58,6 +58,7 @@ private:
         std::string reason;
         bool hello_sent = false;
         LinkEpoch epoch = 0;
+        std::uint64_t connection = 0;
         std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
     };
     struct EndLink {
@@ -107,6 +108,7 @@ private:
     Id machine_;
     std::string error_;
     std::unordered_map<LinkId, LinkView> links_;
+    std::uint64_t connections_ = 0;
     std::unordered_map<LinkId, std::unique_ptr<Inbound>> inbound_;
     std::array<Handler, 3> handlers_;
     std::array<std::deque<Arrival>, 3> waiting_;

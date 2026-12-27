@@ -121,7 +121,10 @@ LinkEpoch Network::epoch(LinkId link) const {
     return found == links_.end() || found->second.status != ConnectionStatus::Up ? 0 : found->second.epoch;
 }
 
-std::uint64_t Network::connection(LinkId link) const { return epoch(link); }
+std::uint64_t Network::connection(LinkId link) const {
+    const auto found = links_.find(link);
+    return found == links_.end() || found->second.status != ConnectionStatus::Up ? 0 : found->second.connection;
+}
 
 void Network::handle(TrafficKind traffic, Handler handler) {
     const size_t kind = size_t(traffic);
@@ -181,6 +184,7 @@ void Network::poll() {
                 view.reason.clear();
                 view.hello_sent = false;
                 view.epoch = stats ? stats->peer_epoch : 0;
+                view.connection = ++connections_;
                 view.since = Clock::now();
             } else if (status.kind == LinkStatusKind::Down) {
                 view.status = ConnectionStatus::Down;
