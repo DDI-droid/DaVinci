@@ -1603,6 +1603,21 @@ TEST_CASE("observers: one on removed gets the last value, however the component 
     CHECK(b.step().empty());
 }
 
+TEST_CASE("observers: a last value stays as it is while its observers remove more and add observers") {
+    Placed b(40);
+    World& w = *b.w;
+    w.on_remove<t::Pos>("deletes the next", [&](World& wd, Id id, const t::Pos& p) {
+        if (p.x < 39) wd.destroy(b.ids[size_t(p.x) + 1]);
+        wd.on_add<t::Vel>([](World&, Id) {});
+        b.heard.push_back({id, p.x});
+    }, Author{0, 7});
+    w.on_remove<t::Pos>("of another author", b.note(), Author{0, 8});
+    w.destroy(b.ids[0]);
+    Heard all;
+    for (int i = 0; i < 40; ++i) all.insert(all.end(), 2, {b.ids[size_t(i)], float(i)});
+    CHECK(b.step() == all);
+}
+
 TEST_CASE("observers: added and removed are heard in the order they happened") {
     auto w = test_world(0, size_t(1) << 30);
     std::vector<std::string> order;
