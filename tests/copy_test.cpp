@@ -613,6 +613,21 @@ TEST_CASE("async: the list of systems shows its last pull and push, and dv.runni
     CHECK(info("worker").author == Author{kLocalDevice, 4});
 }
 
+TEST_CASE("async: one that can't start yet is asked again in every step") {
+    Board board;
+    int asked = 0;
+    async_system(*board.world, "later", [&](const CopyStart&) {
+        ++asked;
+        return std::unique_ptr<AsyncRun>();
+    });
+    for (int i = 0; i < 3; ++i) board->step();
+    CHECK(asked == 3);
+    CHECK(board->has_system("later"));
+    board->remove_system("later");
+    board->step();
+    CHECK(asked == 3);
+}
+
 TEST_CASE("async: one that throws ends alone, and its author is told") {
     Board board;
     Id other;

@@ -196,10 +196,12 @@ void AsyncSystems::start_new() {
         if (std::any_of(running_.begin(), running_.end(), [&](const Running& r) { return r.system == s; })) continue;
         // Numbers go round; 0 and the last are taken.
         last_number_ = uint16_t(last_number_ % (kFollows - 1) + 1);
-        CopyStart start{&w_.store(), steps_, block_of_ids(), last_number_};
-        Running r{s, last_number_, s->start, (*s->start)(start), {}, {}, {}};
-        r.run->block().next_ids.store(block_of_ids());
-        running_.push_back(std::move(r));
+        const uint64_t ids = w_.store().next_counter(w_.device());
+        std::unique_ptr<AsyncRun> run = (*s->start)({&w_.store(), steps_, ids, last_number_});
+        if (!run) continue;
+        block_of_ids();
+        run->block().next_ids.store(block_of_ids());
+        running_.push_back({s, last_number_, s->start, std::move(run), {}, {}, {}});
     }
 }
 
