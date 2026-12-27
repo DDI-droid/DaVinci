@@ -664,6 +664,17 @@ bool Supervisor::stop(Handle h, milliseconds grace) {
     return true;
 }
 
+void Supervisor::stop_all() {
+    Clock::time_point last{};
+    for (const auto& [v, p] : procs_) {
+        if (p->leftover) continue;
+        stop(p->handle);
+        last = std::max(last, p->deadline);
+    }
+    std::vector<Event> events;
+    while (live() && left_until(last).count() > 0) poll(int(left_until(last).count()), events);
+}
+
 bool Supervisor::kill(Handle h) {
     Proc* p = find(h);
     if (!p || !kill_all(*p)) return false;
@@ -920,6 +931,15 @@ std::optional<std::string> Supervisor::cgroup_path(Handle h) const {
     const Proc* p = find(h);
     if (!p) return std::nullopt;
     return p->group->path();
+}
+
+// The leaf's name is enough: a supervisor makes it, and only in a cgroup systemd delegated. The lock tells whether another one manages it now.
+void kill_trees_left_behind() {
+    const auto own = Cgroup::of();
+    if (!own || basename_of(*own) != kNodeLeaf) return;
+    const auto root = Cgroup::open(parent_of(*own));
+    if (!root || !root->lock()) return;
+    if (const auto apps = root->child(kAppsGroup)) apps->kill();
 }
 
 } // namespace dv::process

@@ -150,13 +150,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
           timeout 30 bash -c 'until test -S "/run/user/$(id -u)/systemd/private"; do sleep 0.2; done'
-          # Pads: uhid and joydev (in the runner kernel's extra modules), and what a node's udev rule grants its user.
+          # Pads: uhid and joydev (in the runner kernel's extra modules), and the README's rule.
           sudo modprobe uhid || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe uhid; }
           sudo modprobe joydev || true
-          printf '%s\n' 'KERNEL=="uhid", MODE="0666"' 'SUBSYSTEM=="input", KERNELS=="uhid", MODE="0666"' |
-            sudo tee /etc/udev/rules.d/70-davinci-pads.rules
+          printf '%s\n' "KERNEL==\"uhid\", OWNER=\"$USER\"" "SUBSYSTEM==\"input\", KERNELS==\"uhid\", OWNER=\"$USER\"" | sudo tee /etc/udev/rules.d/70-davinci.rules
           sudo udevadm control --reload-rules
-          sudo chmod 0666 /dev/uhid
+          sudo udevadm trigger --settle /dev/uhid
+          ls -l /dev/uhid
           # The hook tests: lavapipe exports dmabufs through udmabuf.
           sudo modprobe udmabuf || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe udmabuf; }
           sudo chmod 0666 /dev/udmabuf
@@ -479,7 +479,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: |
-          cmake --build build -j 4 --target davinci-node davinci-clang davinci-code-process dv_code_process_tests
+          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process dv_code_process_tests
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
           mkdir build/node/agent/lib
           cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
@@ -495,10 +495,9 @@ jobs:
           DV_REQUIRE_PROGRAMS=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
       - name: Gather the programs with what they read
-        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
-          cp build/node/davinci-node build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent/libdv_clang.so "$PROGRAMS"
+          cp build/node/davinci-node build/node/davinci-launch build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent/libdv_clang.so "$PROGRAMS"
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
@@ -519,7 +518,6 @@ jobs:
       - name: Every file asks only for what a glibc 2.28 system has
         run: python3 .github/any-linux/check_archive.py "$PROGRAMS"
       - name: The archive's node runs a program for agents' code, which reads its exit code
-        if: ${{ !cancelled() }}
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .github/any-linux/run_program.sh "$PROGRAMS"
       - name: A system with a much newer g++
         run: |

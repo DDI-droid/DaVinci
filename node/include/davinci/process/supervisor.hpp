@@ -88,6 +88,8 @@ public:
     bool stop(Handle h);
     bool stop(Handle h, std::chrono::milliseconds grace);
     bool kill(Handle h);
+    // Stops every tree, and returns once all have ended or their graces are over.
+    void stop_all();
     // Why the limits could not be applied, or nothing.
     std::optional<std::string> set_limits(Handle h, const Limits& limits);
 
@@ -153,5 +155,8 @@ private:
     std::map<int, uint64_t> watches_;
     std::vector<Event> pending_;
 };
+
+// Kills the trees of a supervisor whose process crashed, for a process it had moved into the node's leaf.
+void kill_trees_left_behind();
 
 } // namespace dv::process

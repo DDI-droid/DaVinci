@@ -79,3 +79,33 @@ On RHEL 9 and its relatives, and on openSUSE, the firewall keeps the iPad out un
 sudo firewall-cmd --permanent --add-port=7700/udp --add-port=5353/udp
 sudo firewall-cmd --reload
 ```
+
+## Programs on the board
+
+Agents' code can also start programs on this machine, such as a build or a training run. For that the node needs:
+
+- Linux 5.14 or newer, with cgroup v2 and systemd.
+- A cgroup of its own, which this start gives it. Ctrl-C stops it as before:
+
+  ```
+  systemd-run --user --scope -p Delegate=yes ./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces
+  ```
+- User namespaces for programs without root. Ubuntu 24.04 and newer refuse them until you allow them, once:
+
+  ```
+  echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-davinci.conf
+  sudo sysctl --system
+  ```
+- For gamepads that agents' code plugs into a program, the kernel's `uhid` and `joydev`, and a rule that lets you use what is made with them, once:
+
+  ```
+  printf '%s\n' uhid joydev | sudo tee /etc/modules-load.d/davinci.conf
+  sudo modprobe -a uhid joydev
+  printf '%s\n' "KERNEL==\"uhid\", OWNER=\"$USER\"" "SUBSYSTEM==\"input\", KERNELS==\"uhid\", OWNER=\"$USER\"" | sudo tee /etc/udev/rules.d/70-davinci.rules
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --settle /dev/uhid
+  ```
+
+Without these the node runs as before, and a program's entity says why it can't start. Programs with a window don't work from this archive yet.
+Stopping the node stops its programs: each gets SIGTERM, and what is left of it is killed after the grace its launch spec sets, 10 seconds if it sets none.
+If the board process crashes, its programs end at once. Nothing starts a program again by itself; agents' code does.
