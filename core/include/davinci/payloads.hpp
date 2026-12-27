@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,6 +27,11 @@ template <class F> void for_each_hash_in(const TypeInfo& t, const void* value, F
             if (h) f(h);
         }
     }
+}
+
+// Whether a value of this type can name payloads.
+inline bool names_payloads(const TypeInfo& t) {
+    return std::any_of(t.fields.begin(), t.fields.end(), [](const FieldInfo& f) { return f.kind == Scalar::Hash128; });
 }
 
 // Calls f(hash, delivery) for each non-empty Hash128 field of a value of type t.
@@ -70,6 +76,8 @@ public:
     // The newest version of h held here, `version` naming it; with ask, h itself is fetched.
     const std::vector<std::byte>* newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version);
     bool has(Hash128 h) const { return get(h) != nullptr; }
+    // Keeps a payload in memory as if it was stored in this step; false when it isn't there.
+    bool touch(Hash128 h, uint64_t step);
     void pin(Hash128 h, bool on);
     uint32_t refs(Hash128 h) const;
     // The step the payload was first stored here.

@@ -51,6 +51,13 @@ std::shared_ptr<const std::vector<std::byte>> Payloads::share(Hash128 h) const {
     return e && e->stored ? e->data : nullptr;
 }
 
+bool Payloads::touch(Hash128 h, uint64_t step) {
+    Entry* e = map_.find(h);
+    if (!e || !e->stored) return false;
+    e->touched = step;
+    return true;
+}
+
 const std::vector<std::byte>* Payloads::fetch(Hash128 h, uint64_t step) {
     if (const auto* d = get(h)) return d;
     std::vector<std::byte> data;

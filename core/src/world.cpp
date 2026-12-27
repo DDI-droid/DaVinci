@@ -646,6 +646,12 @@ void World::emit_raw(TypeId t, Id id, const void* data, size_t size, uint64_t st
     EventHdr h{t, uint32_t(size), id, step};
     std::memcpy(events_.data() + at, &h, sizeof(h));
     std::memcpy(events_.data() + at + sizeof(EventHdr), data, size);
+    if (t != raised_type_) {
+        raised_type_ = t;
+        raised_names_ = t < s_->type_count() && names_payloads(s_->type(t));
+    }
+    // The bytes an event names stay until it was heard and sent.
+    if (raised_names_ && payloads_) for_each_hash_in(s_->type(t), data, [this](Hash128 h) { payloads_->touch(h, step_number()); });
 }
 
 void World::collect(Author author) {
