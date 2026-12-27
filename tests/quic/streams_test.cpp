@@ -667,10 +667,11 @@ TEST_CASE("stream: beside a megabyte a frame at 60 a second taps take what they 
     std::atomic<bool> stop{false};
     uint64_t made = 0;
     std::vector<double> frames_ms;
+    // One that wakes late has made fewer frames, never several at once.
     std::thread encoder([&] {
-        for (auto next = std::chrono::steady_clock::now(); !stop; next += std::chrono::microseconds(int(16667 * kSlowdown))) {
-            std::this_thread::sleep_until(next);
+        while (!stop) {
             producer.put({filled(++made, kFrame), now_ns()});
+            std::this_thread::sleep_for(std::chrono::microseconds(int(16667 * kSlowdown)));
         }
     });
     std::thread decoder([&] {
