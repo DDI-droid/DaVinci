@@ -172,7 +172,7 @@ void steps_with_observers(uint32_t n) {
     step_over(n, n, "one of theirs", of_it);
 }
 
-// Steps that make and delete 10,000 entities on a board of n, observed as DaVinci's library does: who gets a Placement, and another component's changes.
+// Steps that make and delete 10,000 entities on a board of n, with observers as the library has: of new Placements, and of another component set and removed.
 void steps_that_make(uint32_t n) {
     constexpr uint32_t kSome = 10000;
     constexpr int kReps = 101;
@@ -183,6 +183,7 @@ void steps_that_make(uint32_t n) {
     size_t heard = 0;
     w->on_add<Placement>("order", [&](World&, Id) { ++heard; });
     w->on_set<Flag>([&](World&, Id, const Flag&) { ++heard; });
+    w->on_remove<Flag>([&](World&, Id, auto&&...) { ++heard; });
     std::vector<double> make, take;
     std::vector<Id> made(kSome);
     for (int rep = 0; rep < kReps; ++rep) {
