@@ -250,20 +250,20 @@ void Wires::queue(Event e) {
     for_each_hash_in(w_.store().type(e.type), e.bytes.data(), [&](Hash128 named) {
         if (link.crossed.insert(named).second && !(synced && w_.payloads().refs(named))) link.waiting.push_back(bytes_of(named, link));
     });
-    Event* last = link.waiting.empty() ? nullptr : std::get_if<Event>(&link.waiting.back());
-    if (!last || !merged(*last, e)) link.waiting.push_back(std::move(e));
+    if (!merged(link, e)) link.waiting.push_back(std::move(e));
 }
 
-// Hover, stick and mouse positions fold into the event right before them; Pencil and finger points never do.
-bool Wires::merged(Event& last, const Event& next) {
-    if (last.type != w_.type<input::Input>() || last.type != next.type || last.id != next.id || last.to != next.to) return false;
-    input::Input kept, in;
-    std::memcpy(&kept, last.bytes.data(), sizeof(kept));
+// Hover, stick and mouse positions fold into those that still wait; Pencil and finger points never do.
+bool Wires::merged(Link& link, const Event& next) {
+    if (next.type != w_.type<input::Input>()) return false;
+    const auto input_of = [&](auto& waiting) {
+        Event* e = std::get_if<Event>(&waiting);
+        return e && e->type == next.type && e->id == next.id && e->to == next.to ? reinterpret_cast<input::Input*>(e->bytes.data()) : nullptr;
+    };
+    input::Input in;
     std::memcpy(&in, next.bytes.data(), sizeof(in));
-    if (!input::mergeable(kept, in)) return false;
-    input::merge_into(kept, in);
-    std::memcpy(last.bytes.data(), &kept, sizeof(kept));
-    last.step = next.step;
+    if (!input::fold(link.waiting, in, input_of)) return false;
+    std::get<Event>(link.waiting.back()).step = next.step;
     return true;
 }
 
