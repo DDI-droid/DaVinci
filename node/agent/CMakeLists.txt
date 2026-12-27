@@ -18,6 +18,7 @@ add_library(dv_code_process STATIC
   program.cpp
   protocol.cpp
   session_record.cpp
+  shaders.cpp
   shared_world.cpp
   system_turns.cpp
   telling.cpp

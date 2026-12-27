@@ -8,6 +8,7 @@
 #include "agent/behaviors.hpp"
 #include "agent/compiled_types.hpp"
 #include "agent/once.hpp"
+#include "agent/shaders.hpp"
 #include "agent/wire.hpp"
 #include "compiler/loader.hpp"
 
@@ -61,6 +62,7 @@ Loader::Started start(Loader& loader, std::span<const std::byte> bytes, Register
     }
     keep_records(code.records);
     keep_records(code.used_records);
+    keep_shaders(std::move(code.shaders));
     Registered now = Behaviors::get().commit(functions_of(loader, code));
     registered.snippets.push_back(brought(code.id, now));
     for (SystemEntry& s : now.systems) registered.systems.push_back(std::move(s));

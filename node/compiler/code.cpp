@@ -47,6 +47,24 @@ void get_records(Reader& r, std::vector<Record>& all) {
     }
 }
 
+void put_shaders(Writer& w, const std::vector<Shader>& all) {
+    w.var(all.size());
+    for (const Shader& s : all) {
+        w.str(s.text);
+        w.var(s.payloads.size());
+        for (const std::vector<std::byte>& p : s.payloads) w.bytes(p.data(), p.size());
+    }
+}
+
+void get_shaders(Reader& r, std::vector<Shader>& all) {
+    all.resize(count_of(r));
+    for (Shader& s : all) {
+        s.text = r.str();
+        s.payloads.resize(count_of(r));
+        for (std::vector<std::byte>& p : s.payloads) p = bytes_of(r);
+    }
+}
+
 } // namespace
 
 void put_desc(Writer& w, const TypeDesc& d) {
@@ -144,6 +162,7 @@ std::vector<std::byte> encode(const Code& code) {
     }
     w.var(code.needs.size());
     for (uint32_t id : code.needs) w.u32(id);
+    put_shaders(w, code.shaders);
     return std::move(w.buf());
 }
 
@@ -183,6 +202,7 @@ bool decode(std::span<const std::byte> bytes, Code& code) {
     }
     code.needs.resize(count_of(r));
     for (uint32_t& id : code.needs) id = r.u32();
+    get_shaders(r, code.shaders);
     return !r.failed() && r.done();
 }
 

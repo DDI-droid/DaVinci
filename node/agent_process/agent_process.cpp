@@ -13,6 +13,7 @@
 #include "agent/program.hpp"
 #include "agent/protocol.hpp"
 #include "agent/wire.hpp"
+#include "agent_process/shaders.hpp"
 #include "compiler/compiler.hpp"
 
 namespace dv::agent_process {
@@ -23,8 +24,9 @@ using namespace code_process;
 
 constexpr const char* kHeaders = "include";
 constexpr const char* kClangHeaders = "headers/clang";
+constexpr const char* kShaders = "shaders";
 
-// The programs CI hands out carry Clang's headers and DaVinci's beside them; a build tree reads its LLVM's and the source's.
+// The programs CI hands out carry Clang's headers, DaVinci's and its shaders beside them; a build tree reads its LLVM's and the source's.
 std::string beside_program(const char* name) {
     char program[PATH_MAX];
     const ssize_t n = readlink("/proc/self/exe", program, sizeof(program));
@@ -34,9 +36,10 @@ std::string beside_program(const char* name) {
 
 compiler::Settings settings_for(const OpenRequest& request) {
     compiler::Settings s;
-    const std::string clang = beside_program(kClangHeaders), davinci = beside_program(kHeaders);
+    const std::string clang = beside_program(kClangHeaders), davinci = beside_program(kHeaders), shaders = beside_program(kShaders);
     s.resource_dir = access(clang.c_str(), R_OK) == 0 ? clang : DV_CLANG_RESOURCE_DIR;
     s.include_dirs = access(davinci.c_str(), R_OK) == 0 ? std::vector{davinci} : std::vector<std::string>{DV_CORE_INCLUDE_DIR, DV_NODE_INCLUDE_DIR};
+    s.shader = shader_compiler(access(shaders.c_str(), R_OK) == 0 ? std::vector{shaders} : std::vector<std::string>{DV_SHADERS_DIR, DV_HARFBUZZ_DIR});
     s.exports = request.exports;
     s.deadline = std::chrono::milliseconds(request.deadline_ms);
     s.first_number = request.first_number;
