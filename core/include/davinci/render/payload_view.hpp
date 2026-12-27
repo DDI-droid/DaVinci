@@ -21,6 +21,7 @@ struct GpuData {
     Format format = kWorkingFormat;
 };
 
+// Runs on the loader's threads, so it uses only what it is given.
 using PayloadView = std::function<bool(std::span<const std::byte> payload, GpuData& out, std::string& error)>;
 
 // "bytes" binds a payload as it is; "dv.image.rgba" decodes an image into a working-space texture, P3 tags honoured.

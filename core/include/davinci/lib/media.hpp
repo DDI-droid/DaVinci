@@ -27,6 +27,7 @@ bool bounds(World& w, Id id, Bounds& out);
 
 namespace dv::model {
 
+// The box and the counts are empty until the file has been read, some steps after the model is made.
 struct Model {
     Hash128 file;
     Vec3 bmin, bmax;
@@ -35,9 +36,9 @@ struct Model {
 };
 
 void register_types(World& w);
-// From a binary glTF (.glb) or a glTF with embedded buffers.
+// From a binary glTF (.glb) or a glTF with embedded buffers. Returns no entity if the bytes begin like neither.
 Id create(World& w, const void* data, size_t n, const Placement& at = {}, Id parent = {});
-// The box around its meshes.
+// The box around its meshes; false until the file has been read, which this asks for.
 bool bounds(World& w, Id id, Bounds& out);
 
 } // namespace dv::model

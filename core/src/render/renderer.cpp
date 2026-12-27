@@ -5,7 +5,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <tuple>
+
+#include "davinci/lib/loader.hpp"
+#include "davinci/step_reads.hpp"
 
 namespace dv::render {
 
@@ -140,6 +144,21 @@ bool drawn_before(const DrawKey& a, const DrawKey& b) {
 
 Renderer::Renderer(World& w, Device& d, const order::Index& order) : w_(w), d_(d), order_(order), scene_(std::make_unique<GpuScene>(w, order)) {
     add_ready_made_makers(*scene_);
+    scene_->image_here = [this](Id id) { return image_here(id); };
+}
+
+// GPU data a view makes of a payload, beside the steps where the world loads there.
+struct Renderer::Made {
+    enum class State { Working, Ready, Failed, Dropped } state = State::Working;
+    GpuData data;
+    std::string error;
+    // The entities to be made again once it is ready.
+    std::set<uint64_t> waiting;
+    uint64_t used = 0;
+};
+
+bool Renderer::PayloadKey::operator<(const PayloadKey& o) const {
+    return std::tie(payload.hi, payload.lo, view, usage) < std::tie(o.payload.hi, o.payload.lo, o.view, o.usage);
 }
 
 bool Renderer::PersistentKey::operator<(const PersistentKey& o) const {
@@ -284,6 +303,7 @@ void Renderer::sweep_payloads() {
             ++it;
         }
     }
+    std::erase_if(made_, [&](const auto& e) { return e.second->state != Made::State::Working && rendering_ - e.second->used > kKeepRenderings; });
     std::erase_if(shown_, [&](const auto& e) { return !w_.alive(Id(e.first)); });
 }
 
@@ -316,7 +336,7 @@ void Renderer::sweep_persistent() {
         Id id(it->first.element);
         const RenderDescription* rd = w_.alive(id) ? w_.get<RenderDescription>(id) : nullptr;
         const auto shown = shown_.find(id.v);
-        if (rd && (rd->description == it->first.description || (shown != shown_.end() && shown->second == it->first.description))) {
+        if (rd && (rd->description == it->first.description || (shown != shown_.end() && shown->second.description == it->first.description))) {
             ++it;
             continue;
         }
@@ -373,45 +393,95 @@ DeviceHandle Renderer::placeholder_texture() {
     return kept(constants_, "placeholder texture", [&] { return zeroed_texture({1, 1, kWorkingFormat, kUseSampled}); });
 }
 
-// The payload a component field of `element` names, through a view, made into GPU data once per payload, view and usage.
-bool Renderer::bind_payload(Id element, const Resource& r, uint32_t usage, Bound& b, std::string& error) {
-    const PayloadView* view = views_.find(r.world.view);
-    if (!view) {
+// The payload that the resource's component field names on the entity.
+bool Renderer::payload_of(Id entity, const Resource& r, Hash128& h, std::string& error) const {
+    const Store& s = w_.store();
+    TypeId t = s.find_type(r.world.type);
+    const void* v = t == kNoType ? nullptr : s.get(entity, t);
+    const FieldInfo* f = v ? hash_field(s.type(t), r.world.field) : nullptr;
+    if (f) std::memcpy(&h, static_cast<const std::byte*>(v) + f->offset, sizeof(h));
+    else error = "the entity has no payload " + r.world.type + "." + r.world.field;
+    return f != nullptr;
+}
+
+// What the view makes of the payload; null while the payload isn't here. Whoever asks is reached once it's done.
+Renderer::Made* Renderer::made(Id entity, Hash128 h, const std::string& view) {
+    using State = Made::State;
+    Payloads& payloads = w_.payloads();
+    const PayloadKey key{h, view, 0};
+    std::shared_ptr<Made> made;
+    if (const auto known = made_.find(key); known != made_.end() && known->second->state != State::Dropped) made = known->second;
+    if (!made && (!h || !payloads.fetch(h, w_.step_number()))) return nullptr;
+    const bool first = !made;
+    if (first) made_[key] = made = std::make_shared<Made>();
+    made->used = rendering_;
+    if (made->state != State::Working || !made->waiting.insert(entity.v).second) return made.get();
+
+    const bool beside = payloads.loader && view != kBytesView;
+    const auto work = [made, h, beside, make = *views_.find(view), bytes = payloads.share(h)]() -> Loader::Done {
+        auto data = std::make_shared<GpuData>();
+        std::string error;
+        const bool ok = make(*bytes, *data, error);
+        const auto finish = [made, h, beside, data, ok, error](World& w) {
+            const bool wanted = !beside || w.payloads().refs(h);
+            made->state = !wanted ? State::Dropped : ok ? State::Ready : State::Failed;
+            if (wanted) made->data = std::move(*data);
+            made->error = error;
+            for (uint64_t v : std::exchange(made->waiting, {})) w.payloads().reach(Id(v));
+        };
+        return {finish, data->bytes.size()};
+    };
+    const std::string name = hex(h) + "/" + view;
+    if (beside) payloads.loader->compute(content_hash(name.data(), name.size()), entity, work);
+    else work().finish(w_);
+    return made.get();
+}
+
+// Whether what the scene binds for the entity's image is made, or can't be.
+bool Renderer::image_here(Id entity) {
+    std::string error;
+    const std::shared_ptr<const Description> d = description(scene_description_, error);
+    if (!d) return true;
+    return std::all_of(d->resources.begin(), d->resources.end(), [&](const Resource& r) {
+        Hash128 h;
+        if (!is_world(r, Source::Payload) || !views_.find(r.world.view) || !payload_of(entity, r, h, error)) return true;
+        const auto on_device = payload_data_.lower_bound({h, r.world.view, 0});
+        if (on_device != payload_data_.end() && on_device->first.payload == h && on_device->first.view == r.world.view) return true;
+        const Made* m = made(entity, h, r.world.view);
+        return m && m->state != Made::State::Working;
+    });
+}
+
+// The payload a component field of the entity names, through a view, on the device once per payload, view and usage; until it can be, the one drawn before.
+bool Renderer::bind_payload(Id entity, const Resource& r, uint32_t usage, Bound& b, std::string& error) {
+    if (!views_.find(r.world.view)) {
         error = "this device has no payload view " + r.world.view;
         return false;
     }
-    const Store& s = w_.store();
-    TypeId t = s.find_type(r.world.type);
-    const void* v = t == kNoType ? nullptr : s.get(element, t);
-    const FieldInfo* f = v ? hash_field(s.type(t), r.world.field) : nullptr;
-    if (!f) {
-        error = "the element has no payload " + r.world.type + "." + r.world.field;
-        return false;
-    }
     Hash128 h;
-    std::memcpy(&h, static_cast<const std::byte*>(v) + f->offset, sizeof(h));
-    std::string key = hex(h) + "/" + r.world.view + "/" + std::to_string(usage);
-    auto it = payload_data_.find(key);
+    if (!payload_of(entity, r, h, error)) return false;
+    const Payloads::For look(w_.payloads(), entity);
+    Hash128& shown = shown_[entity.v].payloads[r.name];
+    auto it = payload_data_.find({h, r.world.view, usage});
     if (it == payload_data_.end()) {
-        const PayloadBytes* data = h ? w_.payloads().fetch(h, w_.step_number()) : nullptr;
-        if (!data) {
-            error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
+        const Made* m = made(entity, h, r.world.view);
+        if (!m || m->state == Made::State::Working) {
             to_come_ = true;
-            return false;
-        }
-        GpuData gpu;
-        if (!(*view)(*data, gpu, error)) return false;
-        if (gpu.kind != r.kind) {
+            it = payload_data_.find({shown, r.world.view, usage});
+            if (it == payload_data_.end()) error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
+        } else if (m->state == Made::State::Failed) {
+            error = m->error;
+        } else if (m->data.kind != r.kind) {
             error = "payload view " + r.world.view + " does not make a " + (r.kind == Kind::Texture ? "texture" : "buffer");
-            return false;
-        }
-        PayloadGpu made = upload_payload(gpu, usage);
-        if (!made.kept.handle) {
+        } else if (PayloadGpu gpu = upload_payload(m->data, usage); !gpu.kept.handle) {
             error = "the device could not hold the payload " + r.world.type + "." + r.world.field;
-            return false;
+        } else {
+            it = payload_data_.emplace(PayloadKey{h, r.world.view, usage}, gpu).first;
+            made_.erase({h, r.world.view, 0});
         }
-        it = payload_data_.emplace(key, made).first;
     }
+    if (it == payload_data_.end()) return false;
+    shown = it->first.payload;
     it->second.kept.used = rendering_;
     b.handle = it->second.kept.handle;
     b.size = it->second.size;
@@ -857,6 +927,7 @@ void Renderer::clear_target(DeviceHandle target, uint32_t width, uint32_t height
 
 // Cull and compact first; then segments draw between elements with their own descriptions, in draw order.
 RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options) {
+    const InStep in_step;
     // Entities drawn alone in one step are one rendering, or each would soon drop what the others are drawn with.
     if (!options.only || w_.step_number() != rendered_at_) ++rendering_;
     rendered_at_ = w_.step_number();
@@ -879,13 +950,14 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     std::vector<Prepared> ready;
     std::vector<DrawKey> keys;
     for (Id id : visible(view, options)) {
+        const Payloads::For look(w_.payloads(), id);
         Prepared p;
         std::string error;
         to_come_ = false;
         bool prepared = prepare(id, w_.get<RenderDescription>(id)->description, p, width, height, error);
         const bool failed = !prepared && !to_come_;
         result.to_come |= to_come_;
-        Hash128& shown = shown_[id.v];
+        Hash128& shown = shown_[id.v].description;
         // One whose new description isn't all here yet is drawn by the one before.
         if (!prepared && to_come_ && shown && shown != p.hash) {
             p = {};
