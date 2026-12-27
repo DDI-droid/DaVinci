@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <stdexcept>
 
@@ -63,6 +64,38 @@ void reopen(AgentBoard& b) {
     b.compiled.clear();
     b.open();
     REQUIRE(b.attach());
+}
+
+// The main node stops, and starts again from the disk; what it adds of its own is there before its agents' code opens.
+void restart_from_disk(AgentBoard& b, std::unique_ptr<save::Saver>& saver, const std::string& dir, const std::function<void()>& add_own = [] {}) {
+    b.code_process_controller.reset();
+    saver.reset();
+    b.library.reset();
+    b.world.reset();
+    b.shared.reset();
+    b.compiled.clear();
+    b.shared = SharedWorld::create(0, test_place(), nullptr);
+    REQUIRE(b.shared);
+    save::Loaded loaded = save::load(dir, [&] { return b.shared->make_world(); });
+    REQUIRE_MESSAGE(loaded.world, loaded.error);
+    CHECK(loaded.warning == "");
+    b.world = std::move(loaded.world);
+    b.world->payloads().backing = save::payload_reader(dir);
+    b.library = std::make_unique<board::Library>(*b.world);
+    b.root = b.library->open();
+    saver = std::make_unique<save::Saver>(*b.world, dir, 1);
+    add_own();
+    b.open();
+}
+
+// Waits while the board stands still.
+void attach_without_a_step(Host& host) {
+    const auto until = std::chrono::steady_clock::now() + kPatience;
+    while (!host.attached() && std::chrono::steady_clock::now() < until) {
+        host.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(host.attached());
 }
 
 World::SystemInfo info_of(World& w, const std::string& name) {
@@ -825,24 +858,7 @@ TEST_CASE("agent system: a board loaded from disk runs the systems it ran, with 
     const std::vector<World::SystemInfo> ran = running();
     CHECK(ran.size() == 3);
 
-    // As the main node stops, and starts from the disk.
-    b.code_process_controller.reset();
-    saver.reset();
-    b.library.reset();
-    b.world.reset();
-    b.shared.reset();
-    b.compiled.clear();
-    b.shared = SharedWorld::create(0, test_place(), nullptr);
-    REQUIRE(b.shared);
-    save::Loaded loaded = save::load(disk.path, [&] { return b.shared->make_world(); });
-    REQUIRE_MESSAGE(loaded.world, loaded.error);
-    CHECK(loaded.warning == "");
-    b.world = std::move(loaded.world);
-    b.world->payloads().backing = save::payload_reader(disk.path);
-    b.library = std::make_unique<board::Library>(*b.world);
-    b.root = b.library->open();
-    b.world->system("ours", own);
-    b.open();
+    restart_from_disk(b, saver, disk.path, [&] { b.world->system("ours", own); });
     REQUIRE(b.attach());
 
     CHECK((running() == ran));
@@ -852,4 +868,43 @@ TEST_CASE("agent system: a board loaded from disk runs the systems it ran, with 
     CHECK(b.count(clock) == clocked + 2);
     CHECK(b.count(later) == 0);
     CHECK(b.count(first) == 1);
+}
+
+TEST_CASE("agent system: counting goes on over a restart, so a system runs at the step it would have run at without it, and one that runs once does so once") {
+    AgentBoard b;
+    ScratchDir disk;
+    auto saver = std::make_unique<save::Saver>(*b.world, disk.path, 1);
+    bool main_node = false;
+    SUBCASE("of the main node") { main_node = true; }
+    SUBCASE("of the code process only") {}
+    REQUIRE(b.attach());
+    const Id clock = counter(b), later = counter(b);
+    const std::string body = "r->hz = float(w.step_number());";
+    compile_as(b, 7, call_snippet("system", "clock", clock, body, ", dv::every(1)") + call_with("system", "later", later, body, ", dv::once_after(2.5)"));
+    const uint64_t added = b.world->step_number() - 1;
+
+    std::map<std::string, std::vector<uint64_t>> ran;
+    const auto run_to = [&](uint64_t step) {
+        while (b.world->step_number() <= added + step) {
+            b.step();
+            for (const auto& [name, e] : {std::pair{"clock", clock}, std::pair{"later", later}})
+                if (const uint64_t at = uint64_t(b.count(e)); at && (ran[name].empty() || ran[name].back() != at - added)) ran[name].push_back(at - added);
+        }
+    };
+    for (const uint64_t restarted : {30, 100}) {
+        run_to(restarted);
+        if (main_node) {
+            restart_from_disk(b, saver, disk.path);
+        } else {
+            kill(b.code_process_controller->host().pid(), SIGKILL);
+            REQUIRE(b.step_until([&] { return !b.code_process_controller->host().attached(); }));
+        }
+        b.step();
+        attach_without_a_step(b.code_process_controller->host());
+        CHECK(b.world->step_number() < added + restarted + 20);
+    }
+    run_to(250);
+    CHECK(ran["clock"] == std::vector<uint64_t>{60, 120, 180, 240});
+    CHECK(ran["later"] == std::vector<uint64_t>{150});
+    CHECK_FALSE(b.world->has_system("later"));
 }

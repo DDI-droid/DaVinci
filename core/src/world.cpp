@@ -528,6 +528,10 @@ HowOften World::how_often(const std::string& name) const {
     return at == systems_->end() ? HowOften{} : (*at)->how_often;
 }
 
+uint64_t World::counts_from(const std::string&) const { return 0; }
+
+void World::set_counts_from(const std::string&, uint64_t) {}
+
 void World::set_crashed(const std::string& name, bool crashed) {
     const auto at = find_system(name);
     if (at == systems_->end() || (*at)->crashed == crashed) return;

@@ -370,6 +370,9 @@ public:
     void set_how_often(const std::string& name, HowOften how_often);
     // Every step for a name no system has.
     HowOften how_often(const std::string& name) const;
+    // The step its seconds count from: when it was added, set or last ran. A board that opens again puts it back.
+    uint64_t counts_from(const std::string& name) const;
+    void set_counts_from(const std::string& name, uint64_t step);
     void enable_system(const std::string& name, bool on);
     void remove_system(const std::string& name);
     bool has_system(const std::string& name) const;

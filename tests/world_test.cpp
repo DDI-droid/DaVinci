@@ -1473,6 +1473,23 @@ TEST_CASE("how often: set_how_often counts from then on, and a board that steps 
     CHECK(c.ran["clock"].size() == 6);
 }
 
+TEST_CASE("how often: a system put back with the step it counts from runs when it would have, and systems_version goes up when that step changes") {
+    Clocked c{60};
+    c.w->system("clock", c.note("clock"), every(1));
+    const uint64_t version = c.w->systems_version();
+    c.steps(60);
+    CHECK(c.w->systems_version() == version);
+    c.steps(1);
+    CHECK(c.w->systems_version() > version);
+    const uint64_t from = c.w->counts_from("clock");
+    c.w->remove_system("clock");
+    c.steps(30);
+    c.w->system("clock", c.note("clock"), every(1));
+    c.w->set_counts_from("clock", from);
+    c.steps(60);
+    CHECK(c.ran["clock"] == std::vector<int>{60, 120});
+}
+
 TEST_CASE("how often: a system that ran once is removed and its name is free, in every phase") {
     Ran b;
     b.w->system(Phase::Receive, "receive", b.note("receive"), once());
