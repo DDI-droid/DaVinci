@@ -149,7 +149,7 @@ TEST_CASE("device registration: agent code creates monitor and controller parts"
     const input::HidDescription* hid_description = w->get<input::HidDescription>(gamepad);
     REQUIRE(hid_description);
     CHECK((hid_description->vendor == 0x1209 && hid_description->product == 0x0001));
-    const std::vector<std::byte>* bytes = w->payloads().get(hid_description->descriptor);
+    const auto* bytes = w->payloads().get(hid_description->descriptor);
     REQUIRE(bytes);
     REQUIRE(bytes->size() == descriptor.size());
 

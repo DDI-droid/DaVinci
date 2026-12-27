@@ -298,7 +298,7 @@ Hash128 put(World& w, const Shader& s) {
 }
 
 std::optional<Shader> get_shader(World& w, Hash128 h, std::string* error) {
-    const std::vector<std::byte>* b = w.payloads().fetch(h, w.step_number());
+    const PayloadBytes* b = w.payloads().fetch(h, w.step_number());
     if (!b) {
         if (error) *error = "the shader is not here";
         return std::nullopt;

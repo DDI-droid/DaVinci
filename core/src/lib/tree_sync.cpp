@@ -91,7 +91,7 @@ net::RecordSourceHandle resident(std::shared_ptr<const std::vector<std::byte>> b
 // A payload record: its header, then the stored bytes past the base, viewed in place.
 class PayloadSource final : public net::RecordSource {
 public:
-    PayloadSource(const std::array<std::byte, kPayloadHeader>& header, std::shared_ptr<const std::vector<std::byte>> data, size_t from)
+    PayloadSource(const std::array<std::byte, kPayloadHeader>& header, std::shared_ptr<const PayloadBytes> data, size_t from)
         : header_(header), data_(std::move(data)), from_(from) {}
 
     uint64_t size() const noexcept override { return kPayloadHeader + data_->size() - from_; }
@@ -113,7 +113,7 @@ public:
 
 private:
     std::array<std::byte, kPayloadHeader> header_;
-    std::shared_ptr<const std::vector<std::byte>> data_;
+    std::shared_ptr<const PayloadBytes> data_;
     size_t from_;
 };
 
@@ -2129,13 +2129,13 @@ void TreeSync::on_payload(Peer& p, const std::vector<std::byte>& bytes) {
     const size_t n = bytes.size() - kPayloadHeader;
     std::vector<std::byte> data;
     if (from) {
-        const std::vector<std::byte>* held = base ? w_.payloads().held(base, w_.step_number()) : nullptr;
+        const PayloadBytes* held = base ? w_.payloads().held(base, w_.step_number()) : nullptr;
         if (!held || held->size() < from) {
             ask(p, h, {});
             return;
         }
         data.reserve(size_t(from) + n);
-        data.assign(held->begin(), held->begin() + std::ptrdiff_t(from));
+        data.assign(held->begin(), held->begin() + from);
     }
     data.insert(data.end(), tail, tail + n);
     payload_bytes_ += n;
@@ -2639,7 +2639,7 @@ void TreeSync::send_payloads(Peer& p) {
     while (!p.payloads.empty()) {
         const PayloadOut out = p.payloads.front();
         Payloads& pl = w_.payloads();
-        std::shared_ptr<const std::vector<std::byte>> data = pl.share(out.hash);
+        std::shared_ptr<const PayloadBytes> data = pl.share(out.hash);
         // Bytes this side lacks too are not asked for in turn: the other side asks again.
         if (!data && pl.held(out.hash, w_.step_number())) data = pl.share(out.hash);
         if (!data || over_limit(out.hash, data->size())) {
@@ -2650,7 +2650,7 @@ void TreeSync::send_payloads(Peer& p) {
         size_t from = 0;
         Hash128 base;
         if (out.base && p.has.count(out.base))
-            if (std::shared_ptr<const std::vector<std::byte>> b = pl.share(out.base)) {
+            if (const PayloadBytes* b = pl.get(out.base)) {
                 from = prefix_of(*b, *data);
                 if (from) base = out.base;
             }

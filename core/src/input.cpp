@@ -247,7 +247,7 @@ std::optional<Source> source_category(World& w, Id source_part) {
     }
     const HidDescription* description = w.get<HidDescription>(source_part);
     if (!description || !description->descriptor) return std::nullopt;
-    const std::vector<std::byte>* bytes = w.payloads().held(description->descriptor, w.step_number());
+    const PayloadBytes* bytes = w.payloads().held(description->descriptor, w.step_number());
     if (!bytes) return std::nullopt;
     auto descriptor = std::span(reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size());
     return category_from_hid(descriptor);

@@ -62,7 +62,7 @@ TEST_CASE("shader compiler: the stored record names the SPIR-V and each entry po
     REQUIRE(record);
     REQUIRE(w->payloads().get(record->spirv));
     for (size_t i = 0; i < record->entries.size(); ++i) {
-        const std::vector<std::byte>* msl = w->payloads().get(record->entries[i].msl);
+        const auto* msl = w->payloads().get(record->entries[i].msl);
         REQUIRE(msl);
         CHECK(std::string(reinterpret_cast<const char*>(msl->data()), msl->size()) == c->msl[i]);
     }

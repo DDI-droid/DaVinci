@@ -30,7 +30,7 @@ uint64_t glyph_detail(float weight, uint32_t glyph) { return (uint64_t(std::bit_
 
 // A font payload's HarfBuzz face, with one font per weight at the same variation coordinates shaping uses.
 struct Font {
-    std::shared_ptr<const std::vector<std::byte>> bytes;
+    std::shared_ptr<const PayloadBytes> bytes;
     hb_blob_t* blob = nullptr;
     hb_face_t* face = nullptr;
     std::map<float, hb_font_t*> by_weight;

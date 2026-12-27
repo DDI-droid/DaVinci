@@ -118,7 +118,7 @@ TEST_CASE("turn commands: a payload agent code stores reaches the board before t
     CommandsApplied r = apply_commands(home, p.commands.take());
     CHECK(r.error.empty());
     CHECK(r.refused == 0);
-    const std::vector<std::byte>* got = home.payloads().get(h);
+    const auto* got = home.payloads().get(h);
     REQUIRE(got);
     REQUIRE(got->size() == sizeof(text));
     CHECK(std::memcmp(got->data(), text, sizeof(text)) == 0);
@@ -320,7 +320,7 @@ TEST_CASE("agent writes: a payload a once-action stores, and an event it sends, 
     CompileResult r = b.compile(snippet);
     REQUIRE_MESSAGE(r.ok, r.diagnostics);
     REQUIRE(b.world->has<Note>(b.counted));
-    const std::vector<std::byte>* got = b.world->payloads().get(b.world->get<Note>(b.counted)->text);
+    const auto* got = b.world->payloads().get(b.world->get<Note>(b.counted)->text);
     REQUIRE(got);
     CHECK(std::string(reinterpret_cast<const char*>(got->data()), got->size()) == "hello from agent code");
     REQUIRE(b.step_until([&] { return !heard.empty(); }));

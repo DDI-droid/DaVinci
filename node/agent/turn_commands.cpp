@@ -195,16 +195,15 @@ private:
 
 TurnCommands::TurnCommands(World& w) : w_(w) {
     w_.set_deferred(true);
-    w_.payloads().on_put = [this](Hash128, const void* data, size_t n) {
-        auto* p = static_cast<const std::byte*>(data);
-        payloads_.emplace_back(p, p + n);
-    };
+    w_.payloads().on_put = [this](Hash128, const void* data, size_t n) { puts_.emplace_back(static_cast<const std::byte*>(data), n); };
 }
 
 std::vector<std::byte> TurnCommands::take() {
     CommandBuffer cb;
-    for (const std::vector<std::byte>& p : payloads_) add(cb, Command::Payload, [&](Writer& w) { w.bytes(p.data(), p.size()); });
-    payloads_.clear();
+    for (std::span<const std::byte> p : puts_) add(cb, Command::Payload, [&](Writer& w) { w.bytes(p.data(), p.size()); });
+    puts_.clear();
+    // From here on they are the board's.
+    w_.payloads().sweep(~uint64_t(0), 0);
     for (const StructChange& c : w_.take_structure()) put_change(cb, c);
     return cb.take();
 }

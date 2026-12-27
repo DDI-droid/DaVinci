@@ -469,7 +469,7 @@ Hash128 put(World& w, const Description& d) {
 }
 
 std::optional<Description> get(World& w, Hash128 h, std::string* error) {
-    const std::vector<std::byte>* b = w.payloads().fetch(h, w.step_number());
+    const PayloadBytes* b = w.payloads().fetch(h, w.step_number());
     if (!b) {
         if (error) *error = "the description is not here";
         return std::nullopt;

@@ -383,7 +383,7 @@ bool Renderer::bind_payload(Id element, const Resource& r, uint32_t usage, Bound
     std::string key = hex(h) + "/" + r.world.view + "/" + std::to_string(usage);
     auto it = payload_data_.find(key);
     if (it == payload_data_.end()) {
-        const std::vector<std::byte>* data = h ? w_.payloads().fetch(h, w_.step_number()) : nullptr;
+        const PayloadBytes* data = h ? w_.payloads().fetch(h, w_.step_number()) : nullptr;
         if (!data) {
             error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
             return false;

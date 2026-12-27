@@ -89,7 +89,7 @@ void Processes::ask(Id program) {
 
     Wish wish = anew ? Wish{wanted, ++askings_, {}, {}} : last->second;
     if (anew && wanted.wanted == Wanted::Running && wanted.launch) {
-        const std::vector<std::byte>* launch = w_.payloads().held(wanted.launch, w_.step_number());
+        const PayloadBytes* launch = w_.payloads().held(wanted.launch, w_.step_number());
         if (!launch) return;
         wish.spec = launch_spec(*launch).value_or(LaunchSpec{});
     }

@@ -154,7 +154,7 @@ Shape Picking::tested(Id id, const HitShape& shape, Vec2 local, float tolerance)
         return Shape::Unknown;
     }
     if (shape.kind == HitShapeKind::Custom) {
-        const std::vector<std::byte>* bytes = shape.shape ? w_.payloads().held(shape.shape, w_.step_number()) : nullptr;
+        const PayloadBytes* bytes = shape.shape ? w_.payloads().held(shape.shape, w_.step_number()) : nullptr;
         if (!bytes) return Shape::Unknown;
         if (bytes->empty() || bytes->size() % sizeof(Vec2)) return Shape::Miss;
         size_t count = bytes->size() / sizeof(Vec2);

@@ -99,9 +99,9 @@ std::vector<Vec3> points_of(std::span<const ink::Sample> s) {
     return out;
 }
 
-const std::vector<std::byte>* bytes_of(World& w, Hash128 h) { return w.payloads().get(h); }
+const PayloadBytes* bytes_of(World& w, Hash128 h) { return w.payloads().get(h); }
 
-bool starts_with(const std::vector<std::byte>& a, const std::vector<std::byte>& prefix) {
+bool starts_with(std::span<const std::byte> a, std::span<const std::byte> prefix) {
     return a.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), a.begin());
 }
 
@@ -267,11 +267,11 @@ TEST_CASE("ink: drawn live, settled points extend the outline payload in sealed 
         expect = reference.frame(std::span<const Vec3>(kept_pts.data(), std::min(i + 7, pts.size())));
         const ink::Stroke* st = b.w->get<ink::Stroke>(s);
         if (!st->outline) continue;
-        const std::vector<std::byte>* now = bytes_of(*b.w, st->outline);
+        const PayloadBytes* now = bytes_of(*b.w, st->outline);
         REQUIRE(now);
         CHECK(starts_with(*now, last));
         versions += *now != last;
-        last = *now;
+        last.assign(now->begin(), now->end());
     }
     CHECK(versions >= 3);
     CHECK(children_of(*b.w, s) == 0);
@@ -446,7 +446,8 @@ TEST_CASE("ink: the node finishes a stroke from the newest samples it keeps when
     b.w->step();
     ink::Stroke kept = *b.w->get<ink::Stroke>(s);
     REQUIRE(kept.nsamples == 2 * packed::kBlock);
-    std::vector<std::byte> on_disk = *b.w->payloads().get(kept.samples);
+    const auto* saved = b.w->payloads().get(kept.samples);
+    std::vector<std::byte> on_disk(saved->begin(), saved->end());
     ink::Stroke named = kept;
     named.samples = Hash128{7, 7};
     named.nsamples += packed::kBlock;

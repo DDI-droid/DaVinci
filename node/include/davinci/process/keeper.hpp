@@ -12,6 +12,7 @@
 
 #include "davinci/lib/input_device.hpp"
 #include "davinci/lib/process.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/process/fd.hpp"
 #include "davinci/process/supervisor.hpp"
 #include "davinci/process/uhid_device.hpp"
@@ -21,7 +22,7 @@ namespace dv::process {
 
 struct DeviceWish {
     input::HidDescription description;
-    std::shared_ptr<const std::vector<std::byte>> descriptor;
+    std::shared_ptr<const PayloadBytes> descriptor;
     bool operator==(const DeviceWish& o) const { return description == o.description; }
 };
 

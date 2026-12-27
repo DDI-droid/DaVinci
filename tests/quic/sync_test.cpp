@@ -1953,7 +1953,7 @@ TEST_CASE("sync: shaders and code travel as components that name payloads: a ren
     const Id script = xw.create(t.xe);
     xw.set(script, Script{code});
     REQUIRE(t.forest.until([&] { return w.alive(script) && w.get<Script>(script); }));
-    const std::vector<std::byte>* there = w.payloads().get(w.get<Script>(script)->code);
+    const auto* there = w.payloads().get(w.get<Script>(script)->code);
     REQUIRE(there);
     CHECK(std::string(reinterpret_cast<const char*>(there->data()), there->size()) == source);
 }

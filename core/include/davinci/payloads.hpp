@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -53,7 +55,30 @@ template <class F> void for_each_hash(const Store& s, Id id, TypeId t, F&& f) {
     if (const void* v = s.get(id, t)) for_each_hash_in(s.type(t), v, std::forward<F>(f));
 }
 
-// Heavy data stored once by content hash, refcounted from components' Hash128 fields.
+// A payload's bytes, which never change: stored once, and freed when the payloads and every share have let go of them.
+class alignas(Arena::kAlign) PayloadBytes {
+public:
+    const std::byte* data() const { return reinterpret_cast<const std::byte*>(this + 1); }
+    size_t size() const { return size_; }
+    bool empty() const { return !size_; }
+    const std::byte* begin() const { return data(); }
+    const std::byte* end() const { return data() + size_; }
+    const std::byte& operator[](size_t i) const { return data()[i]; }
+    friend bool operator==(const PayloadBytes& a, std::span<const std::byte> b) { return std::equal(a.begin(), a.end(), b.begin(), b.end()); }
+
+private:
+    friend class Payloads;
+    PayloadBytes(Arena* arena, size_t size) : arena_(arena), size_(size) {}
+    static const PayloadBytes* make(Arena* arena, const void* data, size_t n);
+    static void let_go(const PayloadBytes* b);
+
+    // Null when they stand on the heap.
+    Arena* arena_;
+    size_t size_;
+    mutable std::atomic<uint32_t> holders_{1};
+};
+
+// Heavy data stored once by content hash, refcounted from components' Hash128 fields; a board's stands in its arena, where agents' code reads it.
 class Payloads {
 public:
     Payloads() = default;
@@ -64,17 +89,18 @@ public:
     Hash128 put(const void* data, size_t n, uint64_t step = 0);
     // Hears each put of a payload new here; loads through fetch or held are not puts.
     std::function<void(Hash128, const void* data, size_t n)> on_put;
-    const std::vector<std::byte>* get(Hash128 h) const;
-    // The same bytes as get, shareable with other threads; payload bytes never change once stored.
-    std::shared_ptr<const std::vector<std::byte>> share(Hash128 h) const;
+    const PayloadBytes* get(Hash128 h) const;
+    // The same bytes as get, for other threads too; let go of before the world goes.
+    std::shared_ptr<const PayloadBytes> share(Hash128 h) const;
     // Like get, but loads from `backing` (such as the board's payload files) when the payload is not in memory.
-    const std::vector<std::byte>* fetch(Hash128 h, uint64_t step = 0);
-    std::function<bool(Hash128, std::vector<std::byte>&)> backing;
+    const PayloadBytes* fetch(Hash128 h, uint64_t step = 0);
+    using Source = std::function<bool(Hash128, std::vector<std::byte>&)>;
+    Source backing;
     // Like fetch, but only from what this device keeps (`local`), never asking a peer.
-    const std::vector<std::byte>* held(Hash128 h, uint64_t step = 0);
-    std::function<bool(Hash128, std::vector<std::byte>&)> local;
+    const PayloadBytes* held(Hash128 h, uint64_t step = 0);
+    Source local;
     // The newest version of h held here, `version` naming it; with ask, h itself is fetched.
-    const std::vector<std::byte>* newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version);
+    const PayloadBytes* newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version);
     bool has(Hash128 h) const { return get(h) != nullptr; }
     // Keeps a payload in memory as if it was stored in this step; false when it isn't there.
     bool touch(Hash128 h, uint64_t step);
@@ -84,10 +110,10 @@ public:
     uint64_t born(Hash128 h) const;
     // The payload h replaced in its component, when known, so h can go as an extension of it.
     Hash128 previous(Hash128 h) const;
-    size_t count() const { return map_.size(); }
-    size_t bytes() const { return bytes_; }
+    size_t count() const;
+    size_t bytes() const;
     // Payloads stored here so far; code waiting for one looks again only when this moves.
-    uint64_t arrivals() const { return arrivals_; }
+    uint64_t arrivals() const;
 
     // Counts every reference the world holds now, then keeps the counts in step with its changes.
     void track(World& w);
@@ -97,12 +123,13 @@ public:
     static constexpr uint64_t kSettleBuckets = 64;
 
 private:
-    struct Entry {
-        std::shared_ptr<const std::vector<std::byte>> data;
-        uint32_t refs = 0;
-        bool pinned = false, stored = false;
-        uint64_t touched = 0, born = 0;
-    };
+    struct Entry;
+    struct Table;
+    Table& own_table();
+    // The board's, as agents' code finds it; null anywhere else.
+    Table* board_table() const;
+    Entry* find(Hash128 h) const;
+    const PayloadBytes* bring(const Source& from, Hash128 h, uint64_t step);
     // Stores the bytes unless held already; true if they are new here.
     bool keep(Hash128 h, const void* data, size_t n, uint64_t step);
     void ref(Hash128 h, int delta, uint64_t step);
@@ -110,15 +137,14 @@ private:
     void observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void settle();
 
-    // Resized a few buckets per change, so no step pays for a whole rehash.
-    SteadyMap<Hash128, Entry, Hash128Hash> map_;
+    // Resized a few buckets per change, as the two below, so no step pays for a whole rehash.
+    Table* table_ = nullptr;
     SteadyMap<uint64_t, std::vector<std::pair<TypeId, Hash128>>> held_;
     SteadySet<Hash128, Hash128Hash> unreferenced_;
-    SteadyMap<Hash128, Hash128, Hash128Hash> previous_;
     std::vector<uint8_t> has_hash_fields_;
-    size_t bytes_ = 0;
-    uint64_t arrivals_ = 0;
     World* tracked_ = nullptr;
+    // The deferred world of agents' code, when these are its payloads.
+    World* agents_ = nullptr;
 };
 
 } // namespace dv

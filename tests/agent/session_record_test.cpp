@@ -18,11 +18,11 @@ namespace {
 
 constexpr uint64_t kBoardId = 0xB0A2D;
 
-const std::vector<std::byte>& snippets_payload(World& w) {
+const PayloadBytes& snippets_payload(World& w) {
     const AgentSession* a = nullptr;
     w.query<const AgentSession>().each([&](Handle, const AgentSession& s) { a = &s; });
     REQUIRE(a);
-    const std::vector<std::byte>* b = w.payloads().get(a->snippets);
+    const PayloadBytes* b = w.payloads().get(a->snippets);
     REQUIRE(b);
     return *b;
 }
@@ -91,10 +91,11 @@ TEST_CASE("session: a new snippet only appends to the snippets payload, so the o
     SessionRecord record(*w, lib.open());
     SessionState s{{"int a = 1;\n", "int b = 2;\n"}, {}};
     record.write(s);
-    std::vector<std::byte> before = snippets_payload(*w);
+    const PayloadBytes& first = snippets_payload(*w);
+    const std::vector<std::byte> before(first.begin(), first.end());
     s.snippets.push_back("int c = 3;\n");
     record.write(s);
-    const std::vector<std::byte>& after = snippets_payload(*w);
+    const PayloadBytes& after = snippets_payload(*w);
     REQUIRE(after.size() > before.size());
     CHECK(std::equal(before.begin(), before.end(), after.begin()));
 }

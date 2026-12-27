@@ -707,7 +707,7 @@ struct Saver::Disk {
         bool sync = false;
         Hash128 hash, base;
         size_t base_len = 0;
-        std::shared_ptr<const std::vector<std::byte>> payload;
+        std::shared_ptr<const PayloadBytes> payload;
         std::vector<std::byte> bytes;
         // Payloads the record names, and those of them this board does not hold, so never writes.
         std::vector<Hash128> refs, unheld;
@@ -1227,7 +1227,7 @@ void Saver::bind_types() {
 }
 
 // The payload h replaced, when it was stored and is a prefix of h: h can be kept as only its new bytes.
-void Saver::extension_base(Hash128 h, const std::vector<std::byte>& data, Hash128& base, size_t& base_len) {
+void Saver::extension_base(Hash128 h, const PayloadBytes& data, Hash128& base, size_t& base_len) {
     Hash128 prev = w_.payloads().previous(h);
     const auto* b = prev && stored_.count(prev) ? w_.payloads().get(prev) : nullptr;
     if (!b || b->size() > data.size() || !std::equal(b->begin(), b->end(), data.begin())) return;

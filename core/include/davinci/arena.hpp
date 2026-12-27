@@ -62,6 +62,8 @@ public:
     bool check() const;
 
     void* root = nullptr;
+    // The payloads of the board whose world this is, where both of its processes find them.
+    void* payloads = nullptr;
 
     struct Block;
 

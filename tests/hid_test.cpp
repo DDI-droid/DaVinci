@@ -136,7 +136,7 @@ TEST_CASE("input devices: an entity carries its descriptor as a payload, and a m
     REQUIRE(d);
     CHECK(w->has<input::InputDevice>(dev));
     CHECK((d->vendor == 0x1209 && d->product == 0x0001 && std::string(d->name) == "Player 2"));
-    const std::vector<std::byte>* bytes = w->payloads().get(d->descriptor);
+    const auto* bytes = w->payloads().get(d->descriptor);
     REQUIRE(bytes);
     CHECK((bytes->size() == pad.size() && std::memcmp(bytes->data(), pad.data(), pad.size()) == 0));
     const uint8_t unbalanced[] = {0xA1, 0x01};
