@@ -323,6 +323,7 @@ private:
     void drain(Peer& p);
     bool over_limit(Hash128 h, size_t size);
     void send_payloads(Peer& p);
+    void say_gone(Peer& p, Hash128 h);
     Sent send_record(Peer& p, net::ChannelId channel, net::DeliveryRule delivery, net::RecordKey key, uint8_t weight, net::RecordSourceHandle source);
 
     bool send_outbox(Peer& p);
@@ -391,7 +392,6 @@ private:
     std::unique_ptr<Disk> disk_;
     // The session file's error last reported; 0 once a write succeeds again.
     int disk_error_ = 0;
-    std::function<bool(Hash128, std::vector<std::byte>&)> local_backing_;
     Writer scratch_;
 };
 

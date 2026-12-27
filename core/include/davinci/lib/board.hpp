@@ -1,6 +1,4 @@
 #pragma once
-#include <unordered_set>
-
 #include "davinci/framework.hpp"
 #include "davinci/lib/ink.hpp"
 #include "davinci/lib/media.hpp"
@@ -65,7 +63,7 @@ public:
     order::Index& order() { return order_; }
     // Who may write an element's order key when new elements take theirs; any by default.
     order::MayChange may_change = order::any_may_change;
-    // How elements carrying a shape type get their bounds; the function returns false while the shape is not here yet.
+    // How entities carrying a shape type get their bounds; the function returns false while a payload it asked for isn't here, and is called again once it is.
     using TypeGetter = std::function<TypeId(World&)>;
     using BoundsFn = std::function<bool(World&, Id, Bounds&)>;
     void derive_bounds(TypeGetter shape, BoundsFn fn);
@@ -86,11 +84,8 @@ private:
     TypeId t_place_ = kNoType, t_world_ = kNoType, t_bounds_ = kNoType, t_drawing_ = kNoType;
     // Whether this library's systems are the world's, which a second library on it leaves alone.
     bool installed_ = false;
-    std::unordered_set<uint64_t> bounds_waiting_;
     // Entities whose bounds are the size their drawing gives.
     std::unordered_set<uint64_t> sized_;
-    // Payload arrivals when waiting bounds were last tried.
-    uint64_t arrivals_seen_ = 0;
     std::vector<std::pair<TypeGetter, BoundsFn>> bounds_from_;
     order::Index order_;
     std::unique_ptr<input::Picking> picking_;

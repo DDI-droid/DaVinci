@@ -21,6 +21,7 @@
 #include "davinci/lib/share.hpp"
 #include "davinci/net/sources.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/step_reads.hpp"
 
 namespace dv::sync {
 
@@ -31,6 +32,8 @@ constexpr size_t kReadChunk = size_t(64) << 10;
 constexpr uint8_t kStepWeight = 4, kLiveWeight = 2, kPayloadWeight = 1;
 // A payload record opens with its hash, the base it extends and how many of the base's bytes it keeps.
 constexpr size_t kPayloadHeader = 5 * sizeof(uint64_t);
+// Payloads to send that are read from the files at the same time.
+constexpr size_t kReadAhead = 64;
 // Steps not yet handed to the link are merged once this many wait.
 constexpr size_t kUnsentMerge = 64;
 // Step numbers a machine reserves in its session file at a time; it reserves the next block once half is used.
@@ -52,6 +55,7 @@ size_t depth(const World& w, Id id) {
 }
 
 bool read_all(const std::string& path, std::vector<std::byte>& out) {
+    reads_file(path.c_str());
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     std::vector<std::byte> buf(kReadChunk);
@@ -264,14 +268,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
         restore();
     }
     each_element(s_, [&](Id id) { index_.add(id); });
-    // A payload not here comes from this world's own store, else from the other side.
-    local_backing_ = w_.payloads().backing;
-    w_.payloads().local = local_backing_;
-    w_.payloads().backing = [this](Hash128 h, std::vector<std::byte>& out) {
-        if (local_backing_ && local_backing_(h, out)) return true;
-        want(h);
-        return false;
-    };
+    w_.payloads().ask_peers = [this](Hash128 h) { want(h); };
     links_.handle(net::TrafficKind::State, [this](net::Arrival&& a) { inbox_.push_back(std::move(a)); });
     library_system(w_, "dv.sync", [this, begin](World&) {
         begin();
@@ -283,8 +280,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
 TreeSync::~TreeSync() {
     for (const char* name : {"dv.sync", "dv.sync.stamp", "dv.share", "dv.sync.send"}) w_.remove_system(name);
     links_.handle(net::TrafficKind::State, {});
-    w_.payloads().backing = local_backing_;
-    w_.payloads().local = local_backing_;
+    w_.payloads().ask_peers = nullptr;
     flush_storage();
 }
 
@@ -498,7 +494,7 @@ void TreeSync::step() {
         return w_.payloads().get(e.first) || (now - e.second.at >= config_.timing.pull_wait && !e.second.read && !needed(e.first));
     });
     for (auto& [h, asked] : wanted_) {
-        if (now - asked.at < config_.timing.pull_wait) continue;
+        if (now - asked.at < config_.timing.pull_wait || w_.payloads().being_read(h)) continue;
         asked.at = now;
         for (Peer* p : joined_peers()) ask(*p, h, {});
     }
@@ -688,17 +684,6 @@ void TreeSync::frame(Peer& p, Msg kind, Reader& r, std::span<const std::byte> wh
         const Hash128 base{r.u64(), r.u64()};
         if (r.failed() || !h) break;
         if (base) p.has.insert(base);
-        // A machine that no longer has bytes its unsaved steps name says so, and the main node refuses what names them.
-        if (!config_.main && !w_.payloads().held(h, w_.step_number()) && restored_names(h)) {
-            FrameWriter f;
-            f.begin(Msg::PayloadGone);
-            f.w.u64(h.lo);
-            f.w.u64(h.hi);
-            f.end();
-            queue(p, f);
-            drain(p);
-            break;
-        }
         p.has.insert(h);
         push(p, h, base);
         break;
@@ -2181,7 +2166,7 @@ void TreeSync::on_payload(Peer& p, const std::vector<std::byte>& bytes) {
     const size_t n = bytes.size() - kPayloadHeader;
     std::vector<std::byte> data;
     if (from) {
-        const PayloadBytes* held = base ? w_.payloads().held(base, w_.step_number()) : nullptr;
+        const PayloadBytes* held = base ? w_.payloads().get(base) : nullptr;
         if (!held || held->size() < from) {
             ask(p, h, {});
             return;
@@ -2707,15 +2692,23 @@ void TreeSync::send_payloads(Peer& p) {
     // The version a payload extends is known once the world's step has published, so it is looked up as the payload goes.
     for (Hash128 h : p.offered) push(p, h, w_.payloads().previous(h));
     p.offered.clear();
-    while (!p.payloads.empty()) {
-        const PayloadOut out = p.payloads.front();
+    // Those behind one that is still being read from the files go ahead of it, and are read meanwhile.
+    for (size_t at = 0; at < std::min(p.payloads.size(), kReadAhead);) {
+        const PayloadOut out = p.payloads[at];
+        const auto taken = p.payloads.begin() + std::ptrdiff_t(at);
         Payloads& pl = w_.payloads();
         std::shared_ptr<const PayloadBytes> data = pl.share(out.hash);
         // Bytes this side lacks too are not asked for in turn: the other side asks again.
         if (!data && pl.held(out.hash, w_.step_number())) data = pl.share(out.hash);
+        if (!data && pl.being_read(out.hash)) {
+            ++at;
+            continue;
+        }
         if (!data || over_limit(out.hash, data->size())) {
+            // A machine that no longer has bytes its unsaved steps name says so, and the main node refuses what names them.
+            if (!data && !config_.main && restored_names(out.hash)) say_gone(p, out.hash);
             p.has.erase(out.hash);
-            p.payloads.pop_front();
+            p.payloads.erase(taken);
             continue;
         }
         size_t from = 0;
@@ -2731,8 +2724,18 @@ void TreeSync::send_payloads(Peer& p) {
         const Sent r = send_record(p, out.channel, net::DeliveryRule::Ordered, 0, kPayloadWeight, std::make_shared<PayloadSource>(header, std::move(data), from));
         if (r == Sent::Wait) break;
         if (r == Sent::Refused) p.has.erase(out.hash);
-        p.payloads.pop_front();
+        p.payloads.erase(taken);
     }
+}
+
+void TreeSync::say_gone(Peer& p, Hash128 h) {
+    FrameWriter f;
+    f.begin(Msg::PayloadGone);
+    f.w.u64(h.lo);
+    f.w.u64(h.hi);
+    f.end();
+    queue(p, f);
+    drain(p);
 }
 
 TreeSync::Sent TreeSync::send_record(Peer& p, net::ChannelId channel, net::DeliveryRule delivery, net::RecordKey key, uint8_t weight,

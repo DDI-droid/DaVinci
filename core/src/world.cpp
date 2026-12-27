@@ -10,6 +10,7 @@
 #include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
+#include "davinci/step_reads.hpp"
 
 namespace dv {
 
@@ -1098,6 +1099,7 @@ void World::run_phase(Phase phase) {
 
 // Changes made since the last step are the world's own author's.
 void World::step() {
+    const InStep in_step;
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     s_->step_seconds = stepped_at_ ? now - *stepped_at_ : 0;
     stepped_at_ = now;

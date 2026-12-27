@@ -12,6 +12,7 @@
 #include "davinci/lib/board.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
+#include "slow_files.hpp"
 #include "test_world.hpp"
 
 using namespace dv;
@@ -592,11 +593,11 @@ TEST_CASE("text: a saved board whose layout this build cannot read gets it laid 
     }
     save::Loaded l = save::load(dir.path);
     REQUIRE(l.world);
-    l.world->payloads().local = l.world->payloads().backing = save::payload_reader(dir.path);
+    l.world->payloads().backing = save::payload_reader(dir.path);
     REQUIRE(l.world->get<text::Text>(t)->layout_version == 0);
     board::Library lib(*l.world);
     lib.open();
-    l.world->step();
+    load_all(*l.world);
     CHECK(l.world->get<text::Text>(t)->layout_version == text::kLayoutVersion);
     CHECK(text::glyph_runs(*l.world, t).glyphs.size() == 5);
     CHECK(text::glyph_runs(*l.world, t).fonts.at(0).payload == font);

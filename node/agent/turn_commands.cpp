@@ -225,13 +225,7 @@ TurnCommands::TurnCommands(World& w) : w_(w) {
     w_.set_deferred(true);
     Payloads& p = w_.payloads();
     p.on_put = [this](Hash128, const void* data, size_t n) { puts_.emplace_back(static_cast<const std::byte*>(data), n); };
-    p.backing = [this](Hash128 h, std::vector<std::byte>&) { return miss(h, true); };
-    p.local = [this](Hash128 h, std::vector<std::byte>&) { return miss(h, false); };
-}
-
-bool TurnCommands::miss(Hash128 h, bool ask) {
-    missed_[h] |= ask;
-    return false;
+    p.on_miss = [this](Hash128 h, bool ask) { missed_[h] |= ask; };
 }
 
 std::vector<std::byte> TurnCommands::take() {

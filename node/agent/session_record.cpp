@@ -51,7 +51,8 @@ Hash128 store(World& w, const Writer& bytes) {
     return w.payloads().put(bytes.buf().data(), bytes.size(), w.board_step());
 }
 
-const PayloadBytes* fetch(World& w, Hash128 h) { return h ? w.payloads().fetch(h, w.board_step()) : nullptr; }
+// The session is brought back before the board's first step, so nothing waits for the read.
+const PayloadBytes* fetch(World& w, Hash128 h) { return h ? w.payloads().read_now(h, w.board_step()) : nullptr; }
 
 void put_systems(Writer& w, const SessionState& s) {
     if (s.systems.empty() && s.gone.empty() && s.gone_observers.empty() && s.observers.empty() && s.authors_off.empty()) return;

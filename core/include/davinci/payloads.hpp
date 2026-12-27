@@ -2,10 +2,14 @@
 #include <algorithm>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <memory>
+#include <set>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "davinci/steady.hpp"
@@ -109,23 +113,55 @@ public:
     const PayloadBytes* get(Hash128 h) const;
     // The bytes get finds, for other threads too, and in agents' code a copy of them; let go of before the world goes.
     std::shared_ptr<const PayloadBytes> share(Hash128 h) const;
-    // Like get, but loads from `backing` (such as the board's payload files) when the payload is not in memory.
+    // Like get, but what isn't here is loaded, from this machine's files or else from its peers, and is here some steps later.
     const PayloadBytes* fetch(Hash128 h, uint64_t step = 0);
-    using Source = std::function<bool(Hash128, std::vector<std::byte>&)>;
-    Source backing;
-    // Like fetch, but only from what this device keeps (`local`), never asking a peer.
+    // Like fetch, but never asks a peer.
     const PayloadBytes* held(Hash128 h, uint64_t step = 0);
-    Source local;
     // The newest version of h held here, `version` naming it; with ask, h itself is fetched.
     const PayloadBytes* newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version);
-    // Reads the files beside the steps.
+
+    // Reads this machine's files, such as the board's; set before the first step, since the loader calls it from its threads.
+    using Source = std::function<bool(Hash128, std::vector<std::byte>&)>;
+    Source backing;
+    // Reads them beside the steps; without one, fetch and held read them at once.
     std::shared_ptr<Loader> loader;
-    // While one stands, what is looked for is for this entity.
+    // Asks the other machines for bytes this one keeps nowhere.
+    std::function<void(Hash128)> ask_peers;
+    // Agents' code and copies: hears what isn't here, and whether peers may be asked, and has the board load it.
+    std::function<void(Hash128, bool ask)> on_miss;
+
+    // While one stands, what is looked for is for this entity: loaded by where that is, dropped if that is gone by then, and it wakes it.
     class For {
     public:
-        For(Payloads&, Id) {}
-        ~For() {}
+        For(Payloads& p, Id id) : p_(p), id_(id), outer_(std::exchange(p.asks_, this)) {}
+        ~For() { p_.asks_ = outer_; }
+        For(const For&) = delete;
+        For& operator=(const For&) = delete;
+        // Something it looked for may still be in this machine's files.
+        bool reading() const { return reading_; }
+
+    private:
+        friend class Payloads;
+        Payloads& p_;
+        Id id_;
+        bool reading_ = false;
+        For* outer_;
     };
+    // The entities something came for since the step before that they waited for; from dv.payloads on, for the rest of Publish.
+    const std::vector<Id>& reached() const { return reached_; }
+    // Has reached() name one that waits for something made of a payload.
+    void reach(Id id) { woken_.push_back(id); }
+    // Whether the loader is still looking for it in the files.
+    bool being_read(Hash128 h) const;
+    // Reads it from the files here and now, so never in a step.
+    const PayloadBytes* read_now(Hash128 h, uint64_t step = 0);
+    // For the loader's threads: the bytes in the files, checked and in the board's memory; null when they have none.
+    std::shared_ptr<const PayloadBytes> read_file(Hash128 h) const;
+    // Loads the pushed payloads of every entity, such as bindings and hit shapes: a board that opens again has them before the first input.
+    void load_pushed();
+    // The loader hands in what it read.
+    void arrive(Hash128 h, const std::shared_ptr<const PayloadBytes>& bytes, uint64_t step);
+
     bool has(Hash128 h) const { return get(h) != nullptr; }
     // Keeps a payload in memory as if it was stored in this step; false when it isn't there.
     bool touch(Hash128 h, uint64_t step);
@@ -159,14 +195,18 @@ private:
     // The board's, as agents' code finds it; null anywhere else.
     Table* board_table() const;
     Entry* find(Hash128 h) const;
-    const PayloadBytes* bring(const Source& from, Hash128 h, uint64_t step);
+    const PayloadBytes* bring(Hash128 h, uint64_t step, bool ask);
     // Stores the bytes unless held already, and counts what they name; true if they are new here.
     bool keep(Hash128 h, const void* data, size_t n, uint64_t step);
     template <class Make> bool keep(Hash128 h, uint64_t step, Make&& make);
+    void store(Table& t, Hash128 h, const PayloadBytes* bytes, uint64_t step);
+    // Whoever waits for h looks again; true if any of them is still alive.
+    bool wake(Hash128 h);
     void ref(Hash128 h, int delta, uint64_t step);
     // For a sweep to come to, unless it waits for one already.
     void list(Hash128 h, Entry& e);
     size_t free_due();
+    bool names_payloads(const Store& s, TypeId t);
     void refresh(Store& s, Id id, TypeId t, uint64_t step);
     void observe(World& w, std::span<const Change> changes, std::span<const LoggedOp> ops);
     void settle();
@@ -182,6 +222,15 @@ private:
     // Steps in a row that ended with something left to free.
     uint64_t behind_ = 0;
     std::vector<uint8_t> has_hash_fields_;
+    struct Wait {
+        Hash128 payload;
+        uint64_t entity = 0;
+        bool operator<(const Wait& o) const { return std::tie(payload.hi, payload.lo, entity) < std::tie(o.payload.hi, o.payload.lo, o.entity); }
+    };
+    std::set<Wait> waits_;
+    For* asks_ = nullptr;
+    // Those reached since dv.payloads last ran, and what reached() names.
+    std::vector<Id> woken_, reached_;
     World* tracked_ = nullptr;
     // The deferred world of agents' code, when these are its payloads.
     World* agents_ = nullptr;

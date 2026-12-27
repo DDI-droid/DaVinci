@@ -18,6 +18,7 @@
 
 #include "davinci/bytes.hpp"
 #include "davinci/render/shader.hpp"
+#include "davinci/step_reads.hpp"
 
 namespace dv::save {
 
@@ -112,6 +113,7 @@ bool write_file(const std::string& path, const void* p, size_t n) {
 }
 
 bool read_file(const std::string& path, std::vector<std::byte>& out) {
+    reads_file(path.c_str());
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     struct stat st {};
@@ -330,6 +332,7 @@ uint64_t seek_offset(const std::string& journal, uint64_t from) {
 }
 
 bool read_from(const std::string& path, uint64_t at, std::vector<std::byte>& out) {
+    reads_file(path.c_str());
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     struct stat st {};

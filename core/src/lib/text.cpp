@@ -12,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <unordered_set>
+#include <utility>
 
 namespace dv::text {
 
@@ -53,14 +54,14 @@ void note_changes(World& w, std::span<const Change> changes, std::span<const Log
             pending.insert(o.op.id.v);
 }
 
-// The pending texts of this world's own tree that need it are laid out; one whose font is not here yet waits.
+// The pending texts of this world's own tree that need it are laid out; one whose layout, words or font aren't here yet is reached once they are.
 void lay_out_pending(World& w, Pending& pending) {
-    std::vector<Id> due;
-    for (uint64_t v : pending)
-        if (w.has<Text>(Id(v)) && machines::in_own_tree(w, Id(v)) && needs_layout(w, Id(v))) due.push_back(Id(v));
-    pending.clear();
-    for (Id id : due)
-        if (!layout(w, id)) pending.insert(id.v);
+    for (uint64_t v : std::exchange(pending, {})) {
+        const Id id(v);
+        if (!w.has<Text>(id) || !machines::in_own_tree(w, id)) continue;
+        Payloads::For look(w.payloads(), id);
+        if (needs_layout(w, id) && !look.reading()) layout(w, id);
+    }
 }
 
 } // namespace
@@ -82,7 +83,10 @@ bool install(World& w) {
         note_changes(w, w.step_changes(), w.step_ops(), *pending);
         lay_out_pending(w, *pending);
     });
-    library_system(w, "dv.text.changed", [pending](World& w) { note_changes(w, w.step_changes(), w.step_ops(), *pending); });
+    library_system(w, "dv.text.changed", [pending](World& w) {
+        note_changes(w, w.step_changes(), w.step_ops(), *pending);
+        for (Id id : w.payloads().reached()) pending->insert(id.v);
+    });
     return true;
 }
 

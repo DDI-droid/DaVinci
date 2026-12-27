@@ -19,6 +19,7 @@
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/save.hpp"
+#include "slow_files.hpp"
 #include "test_components.hpp"
 #include "test_world.hpp"
 
@@ -672,7 +673,7 @@ TEST_CASE("ink: a stroke being drawn when its device stopped is finished from it
     board::Library again(*l.world);
     again.open();
     CHECK(l.world->has<ink::Unfinished>(s));
-    l.world->step();
+    load_all(*l.world);
     const ink::Stroke* st = l.world->get<ink::Stroke>(s);
     REQUIRE(st);
     CHECK(st->complete == 1);

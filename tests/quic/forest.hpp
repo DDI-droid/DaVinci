@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/tree_sync.hpp"
 #include "davinci/net/network.hpp"
@@ -81,6 +82,7 @@ inline Machine start(const std::string& name, NetworkConfig network, Start optio
     Machine m;
     m.world = options.world ? std::move(options.world) : test_world(network.main ? dv::kNodeDevice : uint16_t(900));
     dv::register_framework(*m.world);
+    dv::Loader::install(*m.world);
     QuicConfig config = make_config(options.identity.key.empty() ? make_identity(name) : options.identity, {options.listen});
     config.accept_peer = Network::peer_hook(network.main);
     config.network_version = options.version;
