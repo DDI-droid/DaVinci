@@ -287,20 +287,21 @@ void Picture::process(Shot& shot) {
     if (shot.drawn) {
         std::lock_guard g(mu_);
         changed = changed_squares(shot);
-        video = shot.video && squares_.as_video(changed, shot.step, shot.how.rule);
         for (uint32_t i : changed) squares_.changed(i, shot.step, shot.how.rule);
+        video = shot.video && !squares_.for_video(shot.step, shot.how.rule).empty();
     }
-    video = video && encode(shot);
+    const std::vector<uint32_t> moving = video ? encode(shot) : std::vector<uint32_t>{};
     std::vector<uint32_t> exact;
     size_t next = 0;
     for (uint32_t i = 0; i < shot.asked.size(); ++i) {
         const bool now = next < changed.size() && changed[next] == i;
         next += now;
-        if (now ? !video && shot.asked[i] != kNever : shot.asked[i] == kAlways) exact.push_back(i);
+        if (now ? shot.asked[i] != kNever : shot.asked[i] == kAlways) exact.push_back(i);
     }
+    std::erase_if(exact, [&](uint32_t i) { return std::binary_search(moving.begin(), moving.end(), i); });
     // From where the last one stopped, so that none waits forever when more changes than goes out.
     std::rotate(exact.begin(), std::lower_bound(exact.begin(), exact.end(), turn_), exact.end());
-    pack(shot, exact, video ? kBytesBesideVideo : kShotBytes);
+    pack(shot, exact, moving.empty() ? kShotBytes : kBytesBesideVideo);
 }
 
 bool Picture::has_encoder(const Shot& shot) {
@@ -326,8 +327,9 @@ bool Picture::has_encoder(const Shot& shot) {
     return false;
 }
 
-bool Picture::encode(const Shot& shot) {
-    if (!has_encoder(shot)) return false;
+// Sends what moves as one picture of the video, and says which squares those were.
+std::vector<uint32_t> Picture::encode(const Shot& shot) {
+    if (!has_encoder(shot)) return {};
     bool from_nothing = false;
     uint32_t lost = 0;
     {
@@ -340,21 +342,23 @@ bool Picture::encode(const Shot& shot) {
     if (!picture) {
         encoding_ = false;
         playing_->encoder.reset();
-        return false;
+        return {};
     }
     std::lock_guard g(mu_);
     // Someone who came meanwhile cannot use a picture that builds on others; the next one is for them.
-    const bool usable = !begins_ || picture->after == 0;
-    surface::Head head{usable && begins_, true, true, shot.step, shot.surface};
+    if (begins_ && picture->after) return {};
+    const std::vector<uint32_t> squares = squares_.for_video(shot.step, shot.how.rule);
+    Squares after = squares_;
+    after.sent_as_video(squares);
+    surface::Head head{begins_, after.whole(), after.current(), shot.step, shot.surface};
     head.surface.alpha = alpha_;
-    std::vector<uint32_t> squares = squares_.owed();
     if (!put(surface::write_video(head, {pictures_, picture->after, squares, picture->hevc}), shot.step, head.begins, pictures_, squares)) {
         from_nothing_ = true;
-        return true;
+        return {};
     }
     if (picture->after == 0) from_nothing_ = false;
-    if (usable) squares_.sent_as_video(squares);
-    return true;
+    squares_ = std::move(after);
+    return squares;
 }
 
 // Packs the squares one after another; a record goes out as soon as it is full.
@@ -392,7 +396,7 @@ bool Picture::put_squares(const Shot& shot, std::span<const surface::Square> squ
     std::lock_guard g(mu_);
     Squares after = squares_;
     for (uint32_t i : indices) after.sent_exactly(i);
-    surface::Head head{begins_, after.whole(), true, shot.step, shot.surface};
+    surface::Head head{begins_, after.whole(), after.current(), shot.step, shot.surface};
     head.surface.alpha = alpha_;
     if (!put(surface::write_squares(head, squares), shot.step, head.begins, 0, std::move(indices))) return false;
     squares_ = std::move(after);

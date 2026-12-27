@@ -1,16 +1,18 @@
 #include "squares.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 namespace dv::stream {
 
 void Squares::reset(uint32_t count) {
     squares_.assign(count, {});
-    missing_ = inexact_ = count;
+    missing_ = owed_ = inexact_ = count;
 }
 
 void Squares::set(Square& s, Has has) {
     missing_ += uint32_t(has == Has::Nothing) - uint32_t(s.has == Has::Nothing);
+    owed_ += uint32_t(has < Has::Video) - uint32_t(s.has < Has::Video);
     inexact_ += uint32_t(has != Has::Exact) - uint32_t(s.has != Has::Exact);
     s.has = has;
 }
@@ -24,8 +26,10 @@ void Squares::lose(std::span<const uint32_t> squares) {
         if (i < count()) set(squares_[i], Has::Nothing);
 }
 
-void Squares::changed(uint32_t square, uint64_t step, const SwitchRule&) {
+void Squares::changed(uint32_t square, uint64_t step, const SwitchRule& rule) {
     Square& s = squares_[square];
+    s.moves = keeps_changing(square, step, rule);
+    if (s.moves) moved_at_ = step;
     s.changed = step;
     s.drawn = true;
     if (s.has != Has::Nothing) set(s, Has::Older);
@@ -42,11 +46,12 @@ bool Squares::keeps_changing(uint32_t square, uint64_t step, const SwitchRule& r
     return s.drawn && step - s.changed <= rule.still_steps;
 }
 
-bool Squares::as_video(std::span<const uint32_t> changed, uint64_t step, const SwitchRule& rule) const {
-    return changed.size() > rule.few_squares || std::any_of(changed.begin(), changed.end(), [&](uint32_t i) { return keeps_changing(i, step, rule); });
+std::vector<uint32_t> Squares::for_video(uint64_t step, const SwitchRule& rule) const {
+    const std::vector<uint32_t> all = owed();
+    std::vector<uint32_t> moving;
+    std::copy_if(all.begin(), all.end(), std::back_inserter(moving), [&](uint32_t i) { return squares_[i].moves && keeps_changing(i, step, rule); });
+    return all.size() - moving.size() > rule.few_squares ? all : moving;
 }
-
-std::vector<uint32_t> Squares::for_video(uint64_t, const SwitchRule&) const { return {}; }
 
 std::vector<uint32_t> Squares::owed() const {
     std::vector<uint32_t> out;
