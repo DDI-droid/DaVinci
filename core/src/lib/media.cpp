@@ -16,10 +16,7 @@ void register_types(World& w) { w.component<Image>(Storage::Table); }
 Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) {
     int iw = 0, ih = 0, comp = 0;
     if (!stbi_info_from_memory(static_cast<const stbi_uc*>(data), int(n), &iw, &ih, &comp)) return Id{};
-    Id id = w.create(parent);
-    w.set(id, at);
-    w.set(id, Image{w.payloads().put(data, n, w.step_number()), uint32_t(iw), uint32_t(ih), uint32_t(comp), 0});
-    return id;
+    return w.create(parent, at, Image{w.payloads().put(data, n, w.step_number()), uint32_t(iw), uint32_t(ih), uint32_t(comp), 0});
 }
 
 bool bounds(World& w, Id id, Bounds& out) {
@@ -84,10 +81,7 @@ Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) 
     uint32_t meshes = uint32_t(gl->meshes_count);
     cgltf_free(gl);
     if (lo.x > hi.x) lo = hi = Vec3{};
-    Id id = w.create(parent);
-    w.set(id, at);
-    w.set(id, Model{w.payloads().put(data, n, w.step_number()), lo, hi, meshes, tris});
-    return id;
+    return w.create(parent, at, Model{w.payloads().put(data, n, w.step_number()), lo, hi, meshes, tris});
 }
 
 bool bounds(World& w, Id id, Bounds& out) {
@@ -134,14 +128,11 @@ void install(World& w) {
 }
 
 Id create(World& w, const void* data, size_t n, const Placement& at, Id parent) {
-    Id id = w.create(parent);
-    w.set(id, at);
     Video v;
     v.source = w.payloads().put(data, n, w.step_number());
     v.anchor_step = w.board_step();
     v.anchor_hz = float(step_rate(w));
-    w.set(id, v);
-    return id;
+    return w.create(parent, at, v);
 }
 
 double position(World& w, Id id) {

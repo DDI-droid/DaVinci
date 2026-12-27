@@ -89,15 +89,13 @@ bool install(World& w) {
 Hash128 add_font(World& w, const void* data, size_t n) { return w.payloads().put(data, n, w.step_number()); }
 
 Id create(World& w, std::string_view utf8, Hash128 font, const Style& style, const Placement& at, Id parent) {
-    Id id = w.create(parent);
-    w.set(id, at);
     Text t;
     t.utf8 = w.payloads().put(utf8.data(), utf8.size(), w.step_number());
     t.nbytes = uint32_t(utf8.size());
     t.font = font;
     t.style = style;
     t.version = 1;
-    w.set(id, t);
+    const Id id = w.create(parent, at, t);
     layout(w, id);
     return id;
 }
