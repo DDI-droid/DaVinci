@@ -44,6 +44,22 @@ struct Restart {
         const Record event = event_record();
         pair.client->send(Pair::kLink, std::span<const Record>(&event, 1));
     }
+
+    // The stranger knows nobody, so what it sends are resets, the answer to a connection it does not know.
+    void outlives_resets_of(const QuicStack& stranger) {
+        REQUIRE(pair.wait(
+            [&] {
+                send_event();
+                return stranger.totals().segments_sent > 0;
+            },
+            10000));
+        CHECK_FALSE(pair.wait(
+            [&] {
+                send_event();
+                return pair.client_side->downs > 0;
+            },
+            2000));
+    }
 };
 
 bool server_holds(Pair& pair, std::uint64_t connections) {
@@ -243,22 +259,19 @@ TEST_CASE("quic: a listener killed and at once started again on the same port wi
     REQUIRE(stats.has_value());
     std::printf("RECONNECT %s: connected again %.0f ms after the listener started again; what ended the connection: %s\n", sends ? "sending" : "silent", away_ms, stats->last_close.c_str());
     CHECK(away_ms < within_ms);
+    CHECK(stats->last_close.find("remote=0x41e") != std::string::npos); // picoquic's code for a stateless reset.
 }
 
 TEST_CASE("quic: a listener started on the same port with another key cannot end the connection its dialer had") {
     Restart restart;
     restart.listener("stranger");
-    // It knows nobody, so what it sends are resets, the answer to a connection it does not know.
-    REQUIRE(restart.pair.wait(
-        [&] {
-            restart.send_event();
-            return restart.pair.server->totals().segments_sent > 0;
-        },
-        10000));
-    CHECK_FALSE(restart.pair.wait(
-        [&] {
-            restart.send_event();
-            return restart.pair.client_side->downs > 0;
-        },
-        2000));
+    restart.outlives_resets_of(*restart.pair.server);
+}
+
+TEST_CASE("quic: a listener with the same key on another port, as another board has, cannot end the connection a dialer has to this one") {
+    Restart restart;
+    const QuicStack other(make_config(make_identity("server"), {profile().server_host + ":0"}));
+    REQUIRE(other.error().empty());
+    restart.relay.point_at(address_of(other));
+    restart.outlives_resets_of(other);
 }
