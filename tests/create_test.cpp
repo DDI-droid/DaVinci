@@ -14,6 +14,11 @@
 #include <vector>
 
 #include "davinci/framework.hpp"
+#include "davinci/hid.hpp"
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/device.hpp"
+#include "davinci/lib/interact.hpp"
+#include "davinci/lib/machines.hpp"
 #include "davinci/save.hpp"
 #include "index_cases.hpp"
 #include "scratch_dir.hpp"
@@ -25,8 +30,12 @@ namespace create_test {
 struct Unknown {
     int32_t n;
 };
+struct Shape {
+    Id y;
+};
 } // namespace create_test
 DV_FIELDS(create_test::Unknown, n)
+DV_FIELDS(create_test::Shape, y)
 
 namespace {
 
@@ -153,6 +162,15 @@ Id make_raw(World& w, Way way, std::span<const ComponentValue> values) {
 
 struct Stop {};
 
+// The tables that had a row and have none, by how many types they have: the ones an entity only passed through.
+std::vector<uint32_t> passed_through(const World& w) {
+    const Store& s = w.store();
+    std::vector<uint32_t> types;
+    for (size_t ti = 1; ti < s.tables.n; ++ti)
+        if (s.tables[ti].cap && !s.tables[ti].rows) types.push_back(s.tables[ti].ntypes);
+    return types;
+}
+
 std::string file_bytes(const std::filesystem::path& p) {
     std::ifstream in(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
@@ -232,6 +250,20 @@ INDEX_CASE("create: an observer hears each component of an entity made in one ca
     CHECK(std::vector<Heard>(heard.begin(), heard.begin() + 4) == std::vector<Heard>{{"add", sel, e}, {"add", vel, e}, {"add", frozen, e}, {"add", pos, e}});
     std::sort(heard.begin() + 4, heard.end());
     CHECK(std::vector<Heard>(heard.begin() + 4, heard.end()) == set);
+}
+
+INDEX_CASE("create: an observer of removals is told what a component held, also when entities were made in one call in that step") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    const Id e = w->create({}, t::Pos{1, 2}, t::Vel{3, 4});
+    w->step();
+    std::vector<std::pair<Id, float>> gone;
+    w->on_remove<t::Pos>([&](World&, Id id, const t::Pos& p) { gone.push_back({id, p.y}); });
+    w->create({}, t::Vel{5, 6}, t::Mass{7});
+    w->remove<t::Pos>(e);
+    const Id brief = w->create({}, t::Pos{8, 9}, t::Selected{10});
+    w->destroy(brief);
+    w->step();
+    CHECK(gone == std::vector<std::pair<Id, float>>{{e, 2.f}, {brief, 9.f}});
 }
 
 TEST_CASE("create: with its values in one call an entity's row is written once, in the table it stays in") {
@@ -412,4 +444,151 @@ TEST_CASE("create: a board made with values in one call is saved in the same byt
     for (const Rows& r : rows_of(*opened.world))
         for (Id e : r.ids) saved[e] += r.types.size();
     CHECK(saved == components);
+}
+
+TEST_CASE("create: an entity made with its values takes one entry of the log, however many components it has") {
+    auto w = World::create(0, size_t(1) << 30);
+    w->create();
+    CHECK(w->store().log.n == 1);
+    w->create({}, t::Pos{1, 2});
+    CHECK(w->store().log.n == 2);
+    for (int i = 0; i < 3; ++i) w->create({}, t::Selected{1}, t::Vel{2, 3}, t::Frozen{}, t::Pos{4, 5}, t::Mass{6}, t::Hit{7});
+    CHECK(w->store().log.n == 5);
+}
+
+INDEX_CASE("create: a C++ type that a newer layout unbinds is reported and left out, also of a list met before") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    const TypeId was = w->component<create_test::Shape>(Storage::Table);
+    const auto create = [&] { return w->create({}, t::Pos{1, 2}, create_test::Shape{Id(3)}); };
+    for (int i = 0; i < 2; ++i) CHECK(w->store().has(create(), was));
+    TypeDesc newer;
+    newer.name = "create_test::Shape";
+    newer.size = 16;
+    newer.align = 8;
+    newer.fields = {{"y", 0, 8, 1, Scalar::Id}, {"z", 8, 8, 1, Scalar::F64}};
+    REQUIRE(w->component(newer) != was);
+    w->component<create_test::Shape>(Storage::Table);
+    errors.clear();
+    const Id after = create();
+    CHECK_FALSE(w->store().has(after, was));
+    CHECK(w->has<t::Pos>(after));
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].find("unbound type") != std::string::npos);
+}
+
+INDEX_CASE("create: a layout that dies after entities were made with it is reported and left out of the next") {
+    TypeDesc number;
+    number.name = "create_test::Shape";
+    number.size = 8;
+    number.align = 8;
+    number.fields = {{"y", 0, 8, 1, Scalar::F64}};
+    auto w = make_world(0, size_t(1) << 30, ix);
+    const TypeId pos = w->type<t::Pos>(), was = w->component(number), now = w->type<create_test::Shape>();
+    const t::Pos at{1, 2};
+    const create_test::Shape shape{Id(3)};
+    const ComponentValue values[] = {{pos, &at}, {now, &shape}};
+    const std::function<Id()> ways[] = {[&] { return w->create_raw({}, values); }, [&] { return w->create({}, at, shape); }};
+    for (int i = 0; i < 2; ++i)
+        for (const auto& create : ways) CHECK(w->store().has(create(), now));
+    std::vector<std::string> errors;
+    w->on_error = [&](const std::string& m) { errors.push_back(m); };
+    const double y = 3;
+    w->set_raw(w->create(), was, &y);
+    REQUIRE(!w->convert_values(was, now));
+    for (const auto& create : ways) {
+        errors.clear();
+        const Id after = create();
+        CHECK_FALSE(w->store().has(after, now));
+        REQUIRE(w->has<t::Pos>(after));
+        CHECK(w->get<t::Pos>(after)->y == 2);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].find("unbound type") != std::string::npos);
+    }
+}
+
+TEST_CASE("create: DaVinci's own strokes, texts, pictures, devices and machines are each made in one call") {
+    const std::vector<ink::Sample> line{{0, 0}, {20, 0}, {40, 0}, {60, 0}};
+    const std::string pixel = "P6 1 1 255\nrgb", shape = R"({"asset":{"version":"2.0"}})";
+    MachineArrived ipad;
+    ipad.kind = MachineKind::IPad;
+    ipad.key[0] = 1;
+    const std::pair<std::string, std::function<bool(World&, Id)>> makers[] = {
+        {"a stroke", [&](World& w, Id board) { return bool(ink::create(w, line, {}, {}, {}, board)); }},
+        {"a stroke being drawn", [](World& w, Id board) { return bool(ink::begin(w, {}, {}, {}, board)); }},
+        {"a stroke cut in two", [&](World& w, Id board) { return ink::cut(w, ink::create(w, line, {}, {}, {}, board), {30, -50}, {30, 50}, 1) && w.kids(board).size() == 2; }},
+        {"a text", [](World& w, Id board) { return bool(text::create(w, "Hi", {}, {}, {}, board)); }},
+        {"a picture", [&](World& w, Id board) { return bool(image::create(w, pixel.data(), pixel.size(), {}, board)); }},
+        {"a model", [&](World& w, Id board) { return bool(model::create(w, shape.data(), shape.size(), {}, board)); }},
+        {"a video", [&](World& w, Id board) { return bool(video::create(w, pixel.data(), pixel.size(), {}, board)); }},
+        {"a gamepad", [](World& w, Id board) { return bool(input::create_device(w, board, "pad", 1, 1, hid::gamepad({.buttons = 4}))); }},
+        {"a screen with a gamepad",
+         [](World& w, Id board) {
+             const std::vector<uint8_t> descriptor = hid::gamepad({.buttons = 4});
+             device::Part screen, pad;
+             screen.screen = Screen{};
+             screen.view = w.create(board, ViewState{});
+             pad.hid = device::HidDescriptor{"pad", 1, 1, descriptor, 0};
+             const device::Part parts[] = {screen, pad};
+             return device::register_device(w, parts).parts.size() == 2;
+         }},
+        {"a machine", [&](World& w, Id) { return bool(machines::pair(w, ipad)); }},
+    };
+    for (const auto& maker : makers) {
+        CAPTURE(maker.first);
+        auto w = World::create(kNodeDevice, size_t(1) << 30);
+        REQUIRE(w->create_with_id(kMainMachine));
+        board::Library library(*w);
+        const Id board = library.open();
+        const Store& s = w->store();
+        const size_t entries = s.log.n, entities = s.live_entities();
+        REQUIRE(maker.second(*w, board));
+        CHECK(s.live_entities() > entities);
+        CHECK(s.log.n - entries == s.live_entities() - entities);
+    }
+}
+
+TEST_CASE("create: a board's root is made in one call, in the table of its components; only its place in the world moves it on") {
+    auto w = World::create(kNodeDevice, size_t(1) << 30);
+    board::Library library(*w);
+    const Id board = library.open();
+    CHECK(w->has<Root>(board));
+    CHECK(w->has<input::Inkable>(board));
+    CHECK(w->has<Placement>(board));
+    REQUIRE(w->has<StepRate>(board));
+    CHECK(w->get<StepRate>(board)->hz == StepRate{}.hz);
+    CHECK(passed_through(*w) == std::vector<uint32_t>{1});
+}
+
+TEST_CASE("create: opening a board writes each entity's row once, in the table it stays in, from a snapshot and from the steps after it") {
+    ScratchDir dir;
+    auto w = World::create(0, size_t(1) << 30);
+    register_framework(*w);
+    std::vector<Id> made;
+    const auto add = [&] {
+        const float x = float(made.size());
+        made.push_back(w->create({}, t::Pos{x, 2}, t::Vel{3, x}, t::Mass{x}, t::Selected{6}));
+        made.push_back(w->create(made.back(), t::Big{{x}}, t::Pos{x, 9}, t::Frozen{}, t::Vel{x, 1}));
+        w->step();
+    };
+    add();
+    {
+        save::Saver saver(*w, dir.path, 1);
+        add();
+    }
+    save::Loaded opened = save::load(dir.path);
+    REQUIRE(opened.world);
+    CHECK(passed_through(*opened.world) == std::vector<uint32_t>{});
+    CHECK(opened.world->store().live_entities() == made.size());
+    for (Id e : made) {
+        CAPTURE(e.v);
+        REQUIRE(opened.world->has<t::Pos>(e));
+        CHECK(opened.world->get<t::Pos>(e)->y == w->get<t::Pos>(e)->y);
+        REQUIRE(opened.world->has<t::Vel>(e));
+        CHECK(opened.world->get<t::Vel>(e)->x == w->get<t::Vel>(e)->x);
+        CHECK(opened.world->has<t::Selected>(e) == w->has<t::Selected>(e));
+        CHECK(opened.world->has<t::Frozen>(e) == w->has<t::Frozen>(e));
+        CHECK(opened.world->parent(e) == w->parent(e));
+    }
 }
