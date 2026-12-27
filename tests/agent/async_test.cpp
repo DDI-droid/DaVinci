@@ -2,9 +2,11 @@
 #include <signal.h>
 #include <sys/resource.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -134,6 +136,30 @@ TEST_CASE("agent system: an asynchronous one that is removed ends, after a grace
     CHECK(b.step_until([&] { return !runs(stubborn); }));
     CHECK(Clock::now() - removed > std::chrono::seconds(1));
     CHECK(b.told.empty());
+}
+
+TEST_CASE("agent system: an asynchronous one gets on while something else keeps every core busy") {
+    std::atomic<bool> done{false};
+    std::vector<std::thread> busy;
+    for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i)
+        busy.emplace_back([&] { while (!done.load(std::memory_order_relaxed)) {} });
+    for (const int entities : {1, 100000}) {
+        CAPTURE(entities);
+        Board b;
+        b.world->system("test.fill", [&](World& w) { for (int i = 1; i < entities; ++i) w.set(w.create(b.id), Counter{uint64_t(i)}); }, once());
+        b.world->step();
+        const auto from = Clock::now();
+        b.add("counter", "counts to 50");
+        double pulled = 0;
+        for (auto next = from; b.value() < 50 && Clock::now() < from + kSoon; std::this_thread::sleep_until(next += std::chrono::microseconds(16667))) {
+            b.world->step();
+            if (!pulled && b.info("counter").last_pull) pulled = std::chrono::duration<double>(Clock::now() - from).count();
+        }
+        MESSAGE("with ", entities, " entities: its first pull ended after ", pulled, " s, its 50th push after ", std::chrono::duration<double>(Clock::now() - from).count(), " s");
+        CHECK(b.value() == 50);
+    }
+    done = true;
+    for (std::thread& t : busy) t.join();
 }
 
 TEST_CASE("agent system: an asynchronous one that there is no memory for ends alone, and its author is told") {
