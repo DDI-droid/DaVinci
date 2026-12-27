@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -613,6 +614,27 @@ TEST_CASE("async: the list of systems shows its last pull and push, and dv.runni
     CHECK(info("worker").author == Author{kLocalDevice, 4});
 }
 
+TEST_CASE("async: new code for one that runs starts once the old one ended, and changes nothing else") {
+    Board board;
+    std::atomic<int> before{0}, after{0};
+    std::atomic<bool> ended{false};
+    async_system(*board.world, "train", [&](World& w) {
+        ++before;
+        while (wait(w)) {}
+        ended = true;
+    });
+    REQUIRE(board.step_until([&] { return before == 1; }));
+    async_system(*board.world, "train", [&](World& w) {
+        CHECK(ended);
+        ++after;
+        while (wait(w)) {}
+    }, Author{0, 7});
+    CHECK(board.step_until([&] { return after == 1; }));
+    CHECK(before == 1);
+    const std::vector<World::SystemInfo> systems = board->systems();
+    CHECK(std::count_if(systems.begin(), systems.end(), [](const World::SystemInfo& s) { return s.name == "train" && s.author.agent == 7; }) == 1);
+}
+
 TEST_CASE("async: one that can't start yet is asked again in every step") {
     Board board;
     int asked = 0;
@@ -633,7 +655,7 @@ TEST_CASE("async: one that throws ends alone, and its author is told") {
     Id other;
     board.in_step([&](World& w) { other = w.create(); });
     std::vector<std::pair<uint16_t, std::string>> told;
-    on_async_crash(*board.world, [&](Author a, const std::string& text) { told.push_back({a.agent, text}); });
+    on_async_crash(*board.world, [&](const std::string& system, Author a, const std::string& why) { told.push_back({a.agent, system + ": " + why}); });
     async_system(*board.world, "faulty", [](World&) { throw std::runtime_error("no such file"); }, Author{kLocalDevice, 6});
     async_system(*board.world, "sound", [other](World& w) {
         while (pull(w)) {
@@ -644,8 +666,7 @@ TEST_CASE("async: one that throws ends alone, and its author is told") {
     CHECK(board.step_until([&] { return !told.empty() && board->has<t::Mass>(other); }));
     REQUIRE(told.size() == 1);
     CHECK(told[0].first == 6);
-    CHECK(told[0].second.find("faulty") != std::string::npos);
-    CHECK(told[0].second.find("no such file") != std::string::npos);
+    CHECK(told[0].second == "faulty: it threw: no such file");
     for (const World::SystemInfo& s : board->systems()) CHECK(s.crashed == (s.name == "faulty"));
 }
 

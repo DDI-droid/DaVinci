@@ -75,7 +75,7 @@ public:
     void after_step() override;
     void describe(const World::System& s, World::SystemInfo& info) const override;
 
-    std::function<void(Author, const std::string&)> tell;
+    AsyncCrashFn tell;
 
 private:
     // One that runs, for as long as its system is on the list and on.
@@ -148,9 +148,18 @@ AsyncSystems& AsyncSystems::of(World& w) {
 }
 
 void AsyncSystems::add(const std::string& name, AsyncStart start, Author author) {
+    auto code = std::make_shared<const AsyncStart>(std::move(start));
+    if (const auto at = w_.find_system(name); at != w_.systems_->end() && (*at)->start) {
+        World::System& s = **at;
+        s.start = std::move(code);
+        s.author = author;
+        s.crashed = false;
+        ++w_.systems_version_;
+        return;
+    }
     World::System s{name, author};
     s.agents = true;
-    s.start = std::make_shared<const AsyncStart>(std::move(start));
+    s.start = std::move(code);
     w_.add_system(w_.find_system(World::kRunning), std::move(s), {});
 }
 
@@ -366,9 +375,8 @@ bool AsyncSystems::ended(Running& r) {
     }
     r.system->crashed = true;
     ++w_.systems_version_;
-    const std::string text = "system " + r.system->name + " crashed: " + why;
-    if (tell) tell(r.system->author, text);
-    else w_.report("%s", text.c_str());
+    if (tell) tell(r.system->name, r.system->author, why);
+    else w_.report("system %s crashed: %s", r.system->name.c_str(), why.c_str());
     return true;
 }
 
@@ -454,6 +462,6 @@ void async_system(World& w, const std::string& name, World::SystemFn fn, Author 
 
 void async_system(World& w, const std::string& name, AsyncStart start, Author author) { AsyncSystems::of(w).add(name, std::move(start), author); }
 
-void on_async_crash(World& w, std::function<void(Author, const std::string&)> tell) { AsyncSystems::of(w).tell = std::move(tell); }
+void on_async_crash(World& w, AsyncCrashFn tell) { AsyncSystems::of(w).tell = std::move(tell); }
 
 } // namespace dv
