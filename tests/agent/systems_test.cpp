@@ -428,48 +428,60 @@ TEST_CASE("agent system: a crash or a turn over its deadline switches off the co
     CHECK(b.count() == then + 50);
 }
 
-TEST_CASE("agent system: agent code replaces one of DaVinci's own in its place; its own code runs while the agent's can't, and is back once the agent's is gone") {
+TEST_CASE("agent system: agents' code replaces one of DaVinci's own in its place; while that code can't run nothing runs there, and the board's step goes on") {
     AgentBoard b;
     std::vector<std::string> order;
     World& w = *b.world;
-    w.system("ours", [&](World&) { order.push_back("ours"); });
     w.system("after ours", [&](World&) { order.push_back("after " + std::to_string(int(b.count()))); });
+    const auto add_ours = [&] { w.system_before("after ours", "ours", [&](World&) { order.push_back("ours"); }); };
+    add_ours();
     REQUIRE(b.attach());
     compile_as(b, 7, call_snippet("replace_system", "ours", b.counted, "r->hz += 1;"));
+    using Order = std::vector<std::string>;
     const auto one_step = [&] {
         order.clear();
         b.step();
         return order;
     };
-    const auto after = [&](int more) { return "after " + std::to_string(int(b.count()) + more); };
-    std::vector<std::string> agents{after(1)};
-    CHECK(one_step() == agents);
+    const auto after = [&](int more) { return Order{"after " + std::to_string(int(b.count()) + more)}; };
+    const auto runs = [&] {
+        const Order agents = after(1);
+        CHECK(one_step() == agents);
+    };
+    const auto nothing_runs = [&] {
+        const Order rest = after(0);
+        CHECK(one_step() == rest);
+    };
+    runs();
     CHECK(info_of(w, "ours").author.agent == 7);
 
-    // While the code process is away, and while the agent's code is off.
-    kill(b.code_process_controller->host().pid(), SIGKILL);
-    REQUIRE(b.step_until([&] { return !b.code_process_controller->host().attached(); }));
-    std::vector<std::string> own{"ours", after(0)};
-    CHECK(one_step() == own);
+    // While the code process is away, and while the agent is off.
+    kill_between_steps(b.code_process_controller->host());
+    nothing_runs();
     REQUIRE(b.attach());
-    agents = {after(1)};
-    CHECK(one_step() == agents);
+    runs();
     w.enable_author(7, false);
-    own = {"ours", after(0)};
-    CHECK(one_step() == own);
+    nothing_runs();
     w.enable_author(7, true);
-    agents = {after(1)};
-    CHECK(one_step() == agents);
+    runs();
 
+    // The main node starts again and adds its own first.
     b.code_process_controller.reset();
-    own = {"ours", after(0)};
-    CHECK(one_step() == own);
-    CHECK(info_of(w, "ours").author == Author{});
+    CHECK_FALSE(w.has_system("ours"));
+    add_ours();
     b.compiled.clear();
     b.open();
+    order.clear();
     REQUIRE(b.attach());
-    agents = {after(1)};
-    CHECK(one_step() == agents);
+    CHECK(std::count(order.begin(), order.end(), "ours") == 0);
+    runs();
+
+    compile_as(b, 7, "#include <cstdlib>\n" + call_snippet("replace_system", "ours", b.counted, "std::abort();"));
+    REQUIRE(b.step_until([&] { return info_of(w, "ours").crashed; }));
+    nothing_runs();
+    CHECK(b.notices("for agent 7: system ours: its code crashed") == 1);
+    REQUIRE(b.attach());
+    nothing_runs();
 }
 
 TEST_CASE("agent system: agents' code can't replace or slow down a system that has to see every step or one that runs agents' code, and is told why; DaVinci's own C++ can") {
@@ -484,7 +496,7 @@ TEST_CASE("agent system: agents' code can't replace or slow down a system that h
         steps(b, 3);
         CHECK(b.count() == 0);
         CHECK(w.has_system(name));
-        CHECK_FALSE(w.replaced(name));
+        CHECK(info_of(w, name).author == Author{});
         CHECK(w.how_often(name) == HowOften{});
         CHECK(b.notices("for agent 7: agents' code can't change system " + name + ": " + why) == 2);
     };
@@ -498,7 +510,7 @@ TEST_CASE("agent system: any other of DaVinci's own can still be replaced and sl
     AgentBoard b;
     REQUIRE(b.attach());
     compile_as(b, 7, call_snippet("replace_system", "dv.lifetime", b.counted, "r->hz += 1;") + top_level("set_how_often(\"dv.lifetime\", dv::every(0.5))"));
-    CHECK(b.world->replaced("dv.lifetime"));
+    CHECK(info_of(*b.world, "dv.lifetime").author.agent == 7);
     steps(b, 60);
     CHECK(b.count() == 2);
     CHECK(b.notices("dv.lifetime") == 0);
@@ -782,13 +794,13 @@ TEST_CASE("agent system: one of DaVinci's own that is added after the board's ag
     add_ours();
     REQUIRE(b.attach());
     compile_as(b, 7, call_snippet("replace_system", "late", b.counted, "r->hz += 1;"));
+    const int ran = ours;
     b.code_process_controller.reset();
     w.remove_system("late");
 
     b.open();
     add_ours();
     REQUIRE(b.attach());
-    const int ran = ours;
     const float was = b.count();
     steps(b, 5);
     CHECK(b.count() == was + 5);
