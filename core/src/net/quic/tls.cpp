@@ -223,8 +223,8 @@ std::string certificate_key(const std::string& certificate_file) {
     return fingerprint;
 }
 
-std::optional<ResetSeed> reset_seed(const std::string& key_file) {
-    static constexpr unsigned char kLabel[] = "davinci stateless reset";
+std::optional<ResetSeed> reset_seed(const std::string& key_file, std::uint16_t port) {
+    const std::string label = "davinci stateless reset, port " + std::to_string(port);
     FILE* file = std::fopen(key_file.c_str(), "r");
     if (file == nullptr) return {};
     EVP_PKEY* key = PEM_read_PrivateKey(file, nullptr, nullptr, nullptr);
@@ -235,7 +235,7 @@ std::optional<ResetSeed> reset_seed(const std::string& key_file) {
     EVP_PKEY_free(key);
     if (length <= 0) return {};
     unsigned char digest[SHA256_DIGEST_LENGTH];
-    const bool made = HMAC(EVP_sha256(), der, length, kLabel, sizeof(kLabel) - 1, digest, nullptr) != nullptr;
+    const bool made = HMAC(EVP_sha256(), der, length, reinterpret_cast<const unsigned char*>(label.data()), label.size(), digest, nullptr) != nullptr;
     OPENSSL_clear_free(der, static_cast<std::size_t>(length));
     if (!made) return {};
     ResetSeed seed;
