@@ -21,16 +21,6 @@ namespace {
 // The session's namespace as it stands in a mangled name.
 constexpr llvm::StringLiteral kMangledSession = "4__dv";
 
-// A snippet's variables are known by name to all other parts, and one that several parts make alike, as a class's vtable, is kept once.
-void share_variables(llvm::Module& m) {
-    for (llvm::GlobalVariable& g : m.globals()) {
-        if (g.isDeclarationForLinker() || !g.getName().contains(kMangledSession)) continue;
-        if (!g.hasInternalLinkage() && !g.hasExternalLinkage()) continue;
-        g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
-        g.setDSOLocal(false);
-    }
-}
-
 // Inline code that exists already is used from there; the optimizer still sees its body.
 void leave_out_known(llvm::Module& m, const Names& names) {
     std::set<const llvm::GlobalObject*> aliased;
@@ -90,8 +80,17 @@ std::string link(int object, int library, const std::vector<std::string>& agains
 
 } // namespace
 
+void share_variables(llvm::Module& part, llvm::StringSet<>& made) {
+    for (llvm::GlobalVariable& g : part.globals()) {
+        if (g.isDeclarationForLinker() || !g.getName().contains(kMangledSession)) continue;
+        if (!g.hasInternalLinkage() && !g.hasExternalLinkage()) continue;
+        g.setLinkage(llvm::GlobalValue::WeakODRLinkage);
+        g.setDSOLocal(false);
+        made.insert(g.getName());
+    }
+}
+
 std::string make_library(clang::CompilerInstance& ci, std::vector<std::unique_ptr<llvm::Module>> parts, const Names& names, Code& code) {
-    for (const std::unique_ptr<llvm::Module>& part : parts) share_variables(*part);
     llvm::Module& m = *parts.front();
     for (size_t i = 1; i < parts.size(); ++i)
         if (llvm::Linker::linkModules(m, std::move(parts[i]))) return "error: the snippet's parts don't fit together\n";
