@@ -13,7 +13,7 @@ namespace dv::share {
 
 namespace {
 
-// Filling a new iPad's tree is nobody's change, so what that iPad does meanwhile still counts.
+// Giving an iPad what the others have is nobody's change, so what that iPad does meanwhile still counts.
 constexpr Author kFilling{kNodeDevice, sync::kSyncAgent};
 // How many components' past is kept for iPads that may not know it yet, and at most how many bytes of each: a second of a drag.
 constexpr size_t kMostPast = 8192;
@@ -260,15 +260,15 @@ void Share::follow(std::span<const LoggedOp> ops, std::span<const Change> change
         std::erase_if(moves, [&](const auto& m) { return move(m.first, m.second); });
     }
     // With other components kept, or none any more, the entity takes the others' for the rest.
-    const auto again = [&](Id id, const Author& by) {
+    const auto again = [&](Id id) {
         const std::optional<Spot> at = spot_of(id);
         for (size_t k = 0; at && k < trees_.size(); ++k)
-            if (const Id there = trees_[k].at[at->number]; there && k != at->tree) return fresh_.push_back({there, id, by, true});
+            if (const Id there = trees_[k].at[at->number]; there && k != at->tree) return fresh_.push_back({there, id, kFilling, true});
     };
     for (const Change& c : changes)
-        if (c.type == mark) again(c.id, c.author);
+        if (c.type == mark) again(c.id);
     for (const LoggedOp& o : ops)
-        if (o.op.op == Op::Remove && o.op.type == mark) again(o.op.id, o.author);
+        if (o.op.op == Op::Remove && o.op.type == mark) again(o.op.id);
 }
 
 // Shares an entity now under a board with what is under it, and takes one that left its board from the others; true for one that was shared in this tree already.
@@ -292,7 +292,7 @@ bool Share::place(Id id) {
         const uint32_t n = enter(tree, e);
         for (size_t k = 0; k < trees_.size(); ++k) {
             if (k == tree) continue;
-            if (const Id there = trees_[k].at[n]) fresh_.push_back({there, e, w_.author(), true});
+            if (const Id there = trees_[k].at[n]) fresh_.push_back({there, e, kFilling, true});
             else copy_into(k, e);
         }
     }
