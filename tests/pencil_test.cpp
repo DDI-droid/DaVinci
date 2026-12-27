@@ -48,11 +48,15 @@ struct Desk : Rig {
         settle();
     }
     // A step's samples of one contact, moving to the right by one each; the first of all goes down.
-    void draw(PointerId id, int& sample, Source source = Source::Pencil) {
-        for (int i = 0; i < kSamplesAStep; ++i, ++sample) router->feed(pointer(id, sample ? Phase::Move : Phase::Down, kLeft + sample, 50, source));
+    void sample(PointerId id, int& number, Source source = Source::Pencil) {
+        for (int i = 0; i < kSamplesAStep; ++i, ++number) router->feed(pointer(id, number ? Phase::Move : Phase::Down, kLeft + number, 50, source));
+    }
+    void draw(PointerId id, int& number, Source source = Source::Pencil) {
+        sample(id, number, source);
         step();
     }
     const PencilPosition* position() { return w->get<PencilPosition>(pencil); }
+    double at() { return position() ? position()->at.x : -1; }
     size_t strokes() { return w->query<const ink::Stroke>().count(); }
 };
 
@@ -108,8 +112,12 @@ TEST_CASE("pencil: at 240 samples a second a system sees the newest position in 
     });
     int sample = 0;
     for (int step = 0; step < 60; ++step) {
-        d.draw(1, sample);
+        const double before = d.at();
+        d.sample(1, sample);
+        CHECK(d.at() == before);
+        d.step();
         newest.push_back(kLeft + sample - 1);
+        CHECK(d.at() == newest.back());
     }
     CHECK(sample == 240);
     CHECK(seen == newest);
