@@ -27,16 +27,7 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* kNoBoardProcess = "the node process has no board process";
 constexpr const char* kCrashed = "the board process crashed";
 
-// How the kernel maps the board's world in a process; empty where it isn't mapped.
-std::string world_flags(pid_t pid) {
-    std::ifstream smaps("/proc/" + std::to_string(pid) + "/smaps");
-    bool world = false;
-    for (std::string line; std::getline(smaps, line);) {
-        if (line.find("davinci-world") != std::string::npos) world = true;
-        else if (world && line.starts_with("VmFlags:")) return line + " ";
-    }
-    return {};
-}
+bool has_world(pid_t pid) { return text_of("/proc/" + std::to_string(pid) + "/maps").find("davinci-world") != std::string::npos; }
 
 // The memory a process holds for itself, as the kernel counts it.
 std::string own_memory(pid_t pid) {
@@ -62,11 +53,11 @@ std::vector<std::string> listened_on(const std::string& log) {
     return out;
 }
 
-// A node that ends by itself: its exit code, and everything it said.
+// A node that ends by itself: its exit code, -1 if it doesn't, and everything it said.
 Run ends_by_itself(const std::string& board, const std::string& log, std::vector<std::string> extra = {}) {
     Node node(board, log, kCompileMs, std::move(extra));
     int status = 0;
-    waitpid(node.pid, &status, 0);
+    if (!within(kPatience, [&] { return waitpid(node.pid, &status, WNOHANG) == node.pid; })) return {-1, text_of(log)};
     node.pid = 0;
     return {WIFEXITED(status) ? WEXITSTATUS(status) : -1, text_of(log)};
 }
@@ -106,9 +97,10 @@ TEST_CASE("node process: it has no world and runs no agents' code; its one child
     REQUIRE_MESSAGE(its_board > 0, kNoBoardProcess);
     CHECK(children_of(node.pid) == std::vector<pid_t>{its_board});
     CHECK(children_of(its_board) == std::vector<pid_t>{code_process});
-    CHECK(world_flags(node.pid).empty());
-    // Its terabyte of address space stays out of a core dump, which the next start would wait for.
-    CHECK(world_flags(its_board).find(" dd ") != std::string::npos);
+    CHECK_FALSE(has_world(node.pid));
+    CHECK(has_world(its_board));
+    // Private memory and ELF headers only, so the next start never waits for a core dump of the world.
+    CHECK(text_of("/proc/" + std::to_string(its_board) + "/coredump_filter") == "00000031\n");
     std::printf("node process: its own memory, %s; the board process's, %s\n", own_memory(node.pid).c_str(), own_memory(its_board).c_str());
 }
 
@@ -145,6 +137,13 @@ TEST_CASE("node process: a board that cannot be opened ends it with its message 
     const Run unreadable = ends_by_itself(broken, dir.path + "/unreadable.log");
     CHECK(unreadable.code == 1);
     CHECK(unreadable.output == "cannot load the board in " + broken + ": cannot read the snapshot in " + broken + "\n");
+
+    const std::string file = dir.path + "/file";
+    std::ofstream(file) << "no folder";
+    const Run no_folder = ends_by_itself(file, dir.path + "/no-folder.log");
+    CHECK(no_folder.code == 1);
+    CHECK_MESSAGE(count_of(no_folder.output, "cannot make " + dv::code_process::cli_dir(file) + ": Not a directory\n") == 1, no_folder.output);
+    CHECK_MESSAGE(count_of(no_folder.output, kCrashed) == 0, no_folder.output);
 
     const Run wrong = ends_by_itself(dir.path + "/none", dir.path + "/wrong.log", {"--no-such-option"});
     CHECK(wrong.code == 2);

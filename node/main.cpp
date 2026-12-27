@@ -3,7 +3,6 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -14,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <random>
 #include <string>
@@ -34,7 +34,6 @@
 #include "agent/code_process_controller.hpp"
 #endif
 #if DV_SHADER_COMPILER
-#include <fstream>
 #include <iterator>
 #include <optional>
 
@@ -238,6 +237,8 @@ bool share_scene(dv::World& w, std::string* why) {
 // The board process: it opens the board, which it owns until it is asked to stop.
 int run_board(const Args& args, const dv::node_process::Tell& tell) {
     using namespace dv;
+    // Core dumps leave out shared memory: the world's terabyte of addresses would hold up the next start.
+    std::ofstream("/proc/self/coredump_filter") << "0x31";
 #if DV_CODE_PROCESS
     // The board's world sits in memory the code process maps too; where it cannot, the board runs without agent code.
     std::string why;
@@ -250,9 +251,6 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
         agent_off = "agent code is off on this board: its world cannot be placed for the code process: " + why +
                     "; start davinci-node with --code-process-world-address HEX for a free, 2 MB aligned address in range";
         std::fprintf(stderr, "%s\n", agent_off.c_str());
-    } else {
-        // A core dump of the world's terabyte of address space would hold up the next start.
-        madvise(reinterpret_cast<void*>(place.address), place.reserve, MADV_DONTDUMP);
     }
     auto make_world = [&] { return shared ? shared->make_world() : World::create(0); };
 #else
