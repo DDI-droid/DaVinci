@@ -85,6 +85,8 @@ public:
     std::span<std::byte> message();
     // Hands a turn to the code process and takes its whole answer; on Gone or Overdue it has ended and been handled.
     Waited call(uint32_t kind, size_t bytes);
+    // How many events of an observers' turn had begun when the code process ended in it.
+    size_t begun() const { return begun_; }
     uint32_t answer_kind() const;
     std::span<const std::byte> answer() const;
 
@@ -96,6 +98,8 @@ public:
     // A behavior that crashed the code process; it stays disabled until its code is handed in again.
     bool disabled(uint64_t behavior) const;
     void allow(uint64_t behavior) { std::erase(session_.disabled, behavior); }
+    // An observer the board took in, and the agent that wrote it.
+    void keep_observer(uint64_t behavior, uint16_t agent);
     // What the board runs of the session now; saved when it differs from what was kept.
     void keep(std::vector<KeptSystem> systems, std::vector<std::string> gone, std::vector<uint16_t> authors_off);
 
@@ -188,6 +192,7 @@ private:
     bool in_parts_ = false, answered_ = false;
     // Whether there was a turn since the last wake().
     bool had_turn_ = false;
+    size_t begun_ = 0;
     // Sent to the running process and not answered yet, then held while retiring, in order.
     std::deque<Pending> sent_, held_;
     // How many at the front of held_ were sent once already, to a process that did not compile them.

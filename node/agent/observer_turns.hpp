@@ -18,7 +18,7 @@ public:
     ObserverTurns(const ObserverTurns&) = delete;
     ObserverTurns& operator=(const ObserverTurns&) = delete;
 
-    // A compile's observers: a new name hears from now on, a known one that hears the same runs its new behavior.
+    // A compile's observers: a new name hears from now on, the agent's own that hears the same runs its new behavior, another agent's name is refused.
     void add(const std::vector<ObserverEntry>& observers, uint16_t agent);
     // What a process that loaded the session registered: those observers stay or join, any other goes.
     void loaded(const std::vector<ObserverEntry>& observers);
@@ -40,22 +40,26 @@ private:
         std::string error;
     };
     struct Heard {
-        uint16_t agent;
+        std::shared_ptr<Observer> by;
         HeardEvent event;
     };
 
     bool gone(Id entity) const { return entity && !w_.alive(entity); }
+    const Observer* named(const std::string& name) const;
     void listen(const ObserverEntry& e, uint16_t agent);
     void remove(const std::string& name);
-    void hear(const Observer& o, Id id, const void* value);
-    void tell(const std::vector<Heard>& heard, uint16_t agent);
-    bool turn(const ObserverRound& call, uint16_t agent);
+    void forget_ended();
+    void hear(const std::shared_ptr<Observer>& o, Id id, const void* value);
+    bool too_late(const Heard& h) const;
+    std::vector<Heard> next(uint16_t agent);
+    void turn(std::vector<Heard> told, uint16_t agent);
     void finish(const ObserverRound& call, uint16_t agent, std::span<const std::byte> answer);
 
     World& w_;
     Host& host_;
     // Shared with the board's observer of each.
     std::vector<std::shared_ptr<Observer>> observers_;
+    // What is still to be told, in order.
     std::vector<Heard> heard_;
 };
 

@@ -62,8 +62,10 @@ Answer run_observers(CodeProcessRuntime& rt, std::span<const std::byte> call) {
     World& w = rt.world();
     auto failed = [&](uint64_t b) { return std::any_of(out.errors.begin(), out.errors.end(), [&](const auto& e) { return e.first == b; }); };
     out.commands = run_agent_code(rt, [&] {
+        uint32_t begun = 0;
         for (const HeardEvent& e : round.events) {
             rt.turns().set_running(e.behavior);
+            rt.turns().set_begun(++begun);
             w.set_event_step(e.step);
             const void* event = e.event.empty() ? kTagEvent : e.event.data();
             std::string error = guarded([&] { return Behaviors::get().run_observer(e.behavior, w, e.id, event); });

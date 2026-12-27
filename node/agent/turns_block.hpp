@@ -22,7 +22,7 @@ struct Turns::Block {
     WaitSettings wait;
     TurnSignal to_code_process, to_board_process;
     std::atomic<uint64_t> running{0}, compiling{0};
-    std::atomic<uint32_t> faulted{0};
+    std::atomic<uint32_t> faulted{0}, begun{0};
     std::atomic<uint64_t> resident{0};
     uint32_t kind = 0;
     uint32_t continues = 0;

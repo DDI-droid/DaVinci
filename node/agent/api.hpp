@@ -30,7 +30,7 @@ void set_how_often(std::string name, HowOften how_often);
 // Switches everything this agent wrote on or off, systems and observers. The list of systems is World::systems(), in a turn.
 void enable_author(uint16_t agent, bool on);
 
-// What the calls below register, with E or T known only by how to describe it.
+// What the calls below register, with E or T known only by how to describe it. A name that another agent has is refused, with a notice.
 void observe(World::Hears what, Id entity, std::string name, TypeDesc (*describe)(), World::ObserverFn fn, Existing existing = Existing::Skip);
 
 // An observer of one entity, which it goes away with: fn(World&, Id, const E&) per event of type E that the entity gets.

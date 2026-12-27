@@ -191,6 +191,10 @@ void Turns::set_running(uint64_t behavior) { b_->running.store(behavior, std::me
 
 uint64_t Turns::running() const { return b_->running.load(std::memory_order_acquire); }
 
+void Turns::set_begun(uint32_t events) { b_->begun.store(events, std::memory_order_release); }
+
+uint32_t Turns::begun() const { return b_->begun.load(std::memory_order_acquire); }
+
 void Turns::set_compiling(uint64_t what) { b_->compiling.store(what, std::memory_order_release); }
 
 uint64_t Turns::compiling() const { return b_->compiling.load(std::memory_order_acquire); }
