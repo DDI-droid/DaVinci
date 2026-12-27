@@ -659,29 +659,55 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     it is kept only if the snippet compiled and started. Its behavior is its name in its snippet's text, the same in every process
     that loads the session. On the main node each is a system of the board's world whose run is one turn of the code
     process, last in Systems. One that throws is told once, and so is a turn that takes longer than a whole step.
+  - A turn is given the `World`, with the same calls, names and results as in DaVinci's own C++: `system`,
+    `system_before`, `system_after`, `replace_system`, `set_how_often`, `enable_system`, `remove_system`,
+    `enable_author`, `on`, `on_add`, `on_set`, `on_remove` and `remove_observer` too, by the rules below. The board does
+    what a turn asked of its systems and observers when the turn is over, and tells the author what it refused.
+  - The code of a system or an observer is a plain function, or a lambda that captures nothing: a code process that
+    starts again finds functions by name, but not what a lambda had captured. One that captures doesn't compile, and the
+    message says what to do instead: keep the value in a component, or find the entity in the function.
+  - What a turn makes (entities, new components, copies, a new order among siblings) is there to read from the next turn
+    on. A value written to a component that is there already can be read at once.
+  - `w.try_write<T>(id)` gives nothing to write when the entity or the component is gone, where `w.write<T>(id)` ends the
+    process; `w.single<T>()` is the one entity with a `T`, none if there are none or several; `w.step_seconds()` is the
+    measured time since the machine's last step; `dv::describe(w, id)` is an entity's components and values as text.
+  - `dv::order::to_front(w, id)`, `to_back` and `place_above` need no index in agent code: they go to the board process
+    as commands, which finds the key among that one parent's children. `dv::order::children(w, parent, f)` gives them in
+    their order.
+  - What a finger or the pen holds is left alone with `.without<dv::input::Held>()` in the query, not with an `if` in the
+    loop: held entities are then never visited, so nothing about them is written or marked as changed.
   - How often a system runs, the same call for DaVinci's own and for agent code: every step unless it says otherwise,
     `once()`, `every(seconds)` or `once_after(seconds)`, and `set_how_often(name, how_often)` later. Seconds are counted in
     board steps at the machine's own step rate, from when the system was added, set or last ran. Counting goes on over a
     restart; time while the main node is off doesn't count. One that couldn't run when it was due runs once when it can.
     One that runs once is removed after it ran and its name is free. Agent code can't tell a system of DaVinci's own that
     no agent replaced to run once.
-    `dv::code_process::once(fn)` is such a system without a name; what it prints comes back with its snippet's answer.
+    `dv::code_process::once(fn)` is such a system without a name. A snippet's answer waits for all the code it runs once
+    now, named or not, and brings what that printed, that it threw, or why it won't run. What other code prints is told
+    to its agent: when it ran once later, and else when it is something new, at most once a second.
   - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
     `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
     often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
     too, which is that agent's from then on. DaVinci's own code never runs in its place: not while no code process is
     attached, not after a crash, not while its author is off, and not after it ran once, also not when the board opens again.
+  - DaVinci's library is all of its own systems and observers by name, each with its phase and its place in the step,
+    whether it runs or not: `World::library()`. One leaves the step when agent code removes or replaces it, and never comes
+    back by itself. `w.system("dv.ink.shape")`, a name without code, starts it again at its place, as DaVinci adds it.
+    What agent code stopped stays stopped when the board opens again, and what it set on one of DaVinci's own, such as how
+    often it runs, stays set.
   - Agent code can't change six of DaVinci's own in any way, and its author is told why: `dv.save`, `dv.payloads`,
     `dv.derive` and `dv.text.changed` have to see every step, and `dv.code_process` and `dv.code_process.observers` run
     agent code. DaVinci's own C++ can change them.
   - A crash, or a turn past its deadline, switches off that code and not the system: new code for it runs at once.
   - `enable_author(agent, on)` switches everything with one author, systems and observers. Agent 0 is DaVinci itself and
     can't be switched off. `World::systems()` lists the systems of all four phases with how often they run, whether they
-    are on, their author, and whether their code crashed; agent code reads the list as it was when the step began.
+    are on, their author, and whether their code crashed; agent code reads that list, and the library, as they were when
+    the step began.
   - The board's session keeps the snippets, which give the code back, and the systems the board runs of them: name,
     behavior, author, how often and from which step its seconds count, on or off, and whether it replaced one of
-    DaVinci's own. A board that opens again runs exactly those, so nothing that ran once runs again. It also keeps which of
-    DaVinci's own are gone, its observers' authors and the authors that are off.
+    DaVinci's own; and in the same way its observers, wherever code added them. A board that opens again runs exactly
+    those, so nothing that ran once runs again, and what was removed stays removed. It also keeps which of DaVinci's own
+    are gone and the authors that are off.
   - Agent code's world is deferred (provisional decision 1, on the core's deferred mode): it reads and writes the values
     of components elements already carry in place; creates, deletes, adds, removes, reparenting, copies, types new to the
     board, payloads it stores, routed writes and events go back with the turn's answer as commands, payloads first,
@@ -692,20 +718,21 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     board process trusts nothing it is sent: ids the code process never reserved, wrong sizes and unsound layouts are
     refused.
   - Observers of agent code: a snippet's top level registers one by name with `dv::code_process::on<E>`, `on_add<T>`,
-    `on_set<T>` or `on_remove<T>`, for every entity or, with an entity first, for that one, whose end it doesn't outlive;
-    `system` takes an entity in the same way. An observer is kept only if the snippet compiled and started; its type is described from
-    the compiler once the snippet compiled and registered on the board as agent code's types are. `on_set` hears a value
-    only when it is new or really different, `on_remove` hears the last one, and `also_existing` has an observer hear
-    what is already there when it is added, not when its code loads again. On the node each is an observer of the board's
-    own world, and what one round of them heard goes to the code process as one turn at the round's end (the
-    system `dv.code_process.observers`), one turn for each agent whose observers hear it, written as that agent, so what the
-    observers change or send is heard in the next round of the same step. Each observer runs named as running, so a crash
-    or a missed deadline switches it off and its agent is told, with event_step() the step the event was sent at; one that
-    throws is told once. Once the code has loaded for the first time after the board opened, what happens while there is no
-    code process waits, and is told in order when there is one again; after a crash that is also what came after the event
-    that crashed, but nothing for the observer that is off. So by the time an observer runs, the component or the entity
-    can be gone. A name belongs to the agent that has it: another agent's observer of that name is refused and its author
-    is told, while the same agent gives its own observer new code. Notices such as WriteDropped are ordinary events to it.
+    `on_set<T>` or `on_remove<T>`, and a turn with the `World`'s calls of the same names, for every entity or, with an
+    entity first, for that one, whose end it doesn't outlive; `system` takes an entity in the same way. An observer
+    is kept only if the snippet compiled and started; its type is described from the compiler once the snippet compiled and registered
+    on the board as agent code's types are. `on_set` hears a value only when it is new or really different, `on_remove`
+    hears the last one, and `also_existing` has an observer hear what is already there when it is added, not when its code
+    loads again. On the node each is an observer of the board's own world, and what one round of them heard goes to the
+    code process as one turn at the round's end (the system `dv.code_process.observers`), one turn for each agent whose
+    observers hear it, written as that agent, so what the observers change or send is heard in the next round of the same
+    step. Each observer runs named as running, so a crash or a missed deadline switches it off and its agent is told, with
+    event_step() the step the event was sent at; one that throws is told once. What happens while there is no code process
+    waits, also while the board opens again, and is told in order once there is one; after a crash that is also what came
+    after the event that crashed, but nothing for the observer that is off. So by the time an observer runs, the component
+    or the entity can be gone. A name belongs to the agent that has it: another agent's observer of that name is refused
+    and its author is told, while the same agent gives its own observer new code. `w.remove_observer(name)` takes one away,
+    for good. Notices such as WriteDropped are ordinary events to it.
   - The code process and the agent process end with the board process through a pidfd on it, watched by a thread of their
     own, so which node thread started them no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request
