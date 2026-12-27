@@ -1,5 +1,4 @@
-// A snippet's variable is made exactly once, with its own body and before its statements; everything else only refers to it.
-// A template's variable is made once too, by the first part that uses it.
+// A snippet's variable is made exactly once, with its own body and before its statements, or a template's by its first user; all else only refers to it.
 #include <doctest/doctest.h>
 
 #include <stdexcept>
