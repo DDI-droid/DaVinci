@@ -49,6 +49,7 @@ World::World(Store* s) : s_(s) {
 }
 
 World::~World() {
+    beside_.reset();
     payloads_.reset();
     if (owned_arena_) Arena::destroy(owned_arena_);
 }
@@ -505,7 +506,7 @@ void World::system(Phase phase, std::string name, SystemFn fn, HowOften how_ofte
 }
 
 void World::agent_system(std::string name, SystemFn fn, HowOften how_often, Author author) {
-    add_system(systems_->end(), {std::move(name), author, how_often, Phase::Systems, true}, std::move(fn));
+    add_system(find_system(kRunning), {std::move(name), author, how_often, Phase::Systems, true}, std::move(fn));
 }
 
 void World::system(Id entity, std::string name, std::function<void(World&, Id)> fn, HowOften how_often, Author author) {
@@ -534,6 +535,7 @@ void World::system_after(const std::string& after, std::string name, SystemFn fn
 void World::replace_system(const std::string& name, SystemFn fn) {
     System& s = system_named(name);
     s.code = std::make_shared<const SystemFn>(std::move(fn));
+    s.start = nullptr;
     s.crashed = false;
     ++systems_version_;
 }
@@ -613,14 +615,18 @@ std::vector<World::SystemInfo> World::systems() const {
     if (deferred_) return mirrored_;
     std::vector<SystemInfo> out;
     out.reserve(systems_->size());
-    for (const auto& s : *systems_) out.push_back({s->name, s->phase, s->how_often, s->enabled, author_enabled(s->author.agent), s->author, s->crashed, s->entity});
+    for (const auto& s : *systems_) {
+        out.push_back({s->name, s->phase, s->how_often, s->enabled, author_enabled(s->author.agent), s->author, s->crashed, s->entity});
+        out.back().asynchronous = s->start != nullptr;
+        if (s->start) beside_->describe(*s, out.back());
+    }
     std::stable_sort(out.begin(), out.end(), [](const SystemInfo& a, const SystemInfo& b) { return a.phase < b.phase; });
     return out;
 }
 
 void World::run_system(const std::string& name) {
     const auto at = find_system(name);
-    if (at == systems_->end() || !(*at)->enabled) return;
+    if (at == systems_->end() || !(*at)->enabled || (*at)->start) return;
     const std::shared_ptr<System> s = *at;
     const Author prev = author_;
     run_one(*s);
@@ -741,13 +747,14 @@ void World::run_phase(Phase phase) {
         return double(step_number() - s.since) >= std::round(s.how_often.seconds * rate);
     };
     for (const auto& s : *run)
-        if (s->phase == phase && s->enabled && due(*s)) run_one(*s);
+        if (s->phase == phase && s->enabled && !s->start && due(*s)) run_one(*s);
     write_as(own);
 }
 
 // Changes made since the last step are the world's own author's.
 void World::step() {
     const Author own = author_;
+    if (beside_) beside_->before_step();
     run_phase(Phase::Receive);
     collect(own);
     run_phase(Phase::Systems);
@@ -767,9 +774,10 @@ void World::step() {
     publishing_ = true;
     run_phase(Phase::Publish);
     publishing_ = false;
-    heard_.clear();
     s_->give_back();
     ++s_->step;
+    if (beside_) beside_->after_step();
+    heard_.clear();
 }
 
 namespace {
