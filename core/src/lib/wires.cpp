@@ -32,8 +32,29 @@ Event event_to(Id machine, const RaisedEvent& e) {
     return {machine, e.type, e.id, e.step, std::vector<std::byte>(e.bytes.begin(), e.bytes.end())};
 }
 
+// Delivered on the connection it was sent on or not at all: the network reads an event again only to send it on the next connection.
+class SentEvent final : public net::RecordSource {
+public:
+    SentEvent(net::BufferHandle bytes, std::shared_ptr<std::atomic<bool>> lost) : bytes_(std::move(bytes)), lost_(std::move(lost)) {}
+
+    std::uint64_t size() const noexcept override { return bytes_.size(); }
+    std::uint64_t retained_bytes(std::size_t window) const noexcept override { return bytes_.retained_bytes(window); }
+
+    net::BufferHandle read_chunk(std::uint64_t offset, std::size_t max_bytes) const override {
+        if (offset < read_) *lost_ = true;
+        if (*lost_) return {};
+        read_ = offset + max_bytes;
+        return bytes_.read_chunk(offset, max_bytes);
+    }
+
+private:
+    net::ResidentSource bytes_;
+    std::shared_ptr<std::atomic<bool>> lost_;
+    mutable std::uint64_t read_ = 0;
+};
+
 // The type goes by its name, since each machine numbers event types on its own; its length comes first, so this is never the network's first message.
-net::Record record_of(const Store& s, const Event& e) {
+net::Record record_of(const Store& s, const Event& e, std::shared_ptr<std::atomic<bool>> lost) {
     Writer out;
     out.str(s.type(e.type).name.view());
     out.id(e.id);
@@ -43,7 +64,7 @@ net::Record record_of(const Store& s, const Event& e) {
     const std::span<const std::byte> view(bytes->data(), bytes->size());
     net::Record record;
     record.traffic = net::TrafficKind::Event;
-    record.source = std::make_shared<net::ResidentSource>(std::make_shared<const net::Buffer>(std::move(bytes), view));
+    record.source = std::make_shared<SentEvent>(std::make_shared<const net::Buffer>(std::move(bytes), view), std::move(lost));
     return record;
 }
 
@@ -101,6 +122,7 @@ void Wires::receive() {
 }
 
 void Wires::send() {
+    drop_lost();
     for (Event& e : passing_) queue(std::move(e));
     passing_.clear();
     const Store& s = w_.store();
@@ -113,13 +135,22 @@ void Wires::send() {
         const Id to = named_by(s, e.id, wire);
         if (to && to != links_.machine()) queue(event_to(to, e));
     });
-    for (auto& [link, waiting] : waiting_) flush(link, waiting);
+    for (auto& [link, out] : sending_) flush(link, out);
+}
+
+// Once a link has gone down, the events it hasn't delivered are lost.
+void Wires::drop_lost() {
+    std::erase_if(sending_, [this](const auto& sending) {
+        std::atomic<bool>& lost = *sending.second.lost;
+        if (!links_.epoch(sending.first)) lost = true;
+        return lost.load();
+    });
 }
 
 // Every event goes over the link to the main node, which has one to each machine.
 void Wires::queue(Event e) {
     const net::LinkId main = links_.main_link();
-    std::deque<Event>& waiting = waiting_[main ? main : links_.link_of(machines::end_to(w_, kMainMachine, e.to))];
+    std::deque<Event>& waiting = sending_[main ? main : links_.link_of(machines::end_to(w_, kMainMachine, e.to))].waiting;
     if (waiting.empty() || !merged(waiting.back(), e)) waiting.push_back(std::move(e));
 }
 
@@ -137,11 +168,11 @@ bool Wires::merged(Event& last, const Event& next) {
 }
 
 // Only a full send queue keeps events for the next step; what a link that is down does not take is lost.
-void Wires::flush(net::LinkId link, std::deque<Event>& waiting) {
-    while (!waiting.empty()) {
-        const net::Record record = record_of(w_.store(), waiting.front());
+void Wires::flush(net::LinkId link, Sending& out) {
+    while (!out.waiting.empty()) {
+        const net::Record record = record_of(w_.store(), out.waiting.front(), out.lost);
         if (links_.stack().send(link, std::span<const net::Record>(&record, 1)).code == net::SendCode::Backpressured) return;
-        waiting.pop_front();
+        out.waiting.pop_front();
     }
 }
 
