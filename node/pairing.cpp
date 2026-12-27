@@ -54,7 +54,25 @@ std::string reachable(const std::string& listening) {
     return {};
 }
 
-std::string link(const std::string& address, const std::string& key) { return "davinci://join?address=" + address + "&key=" + key; }
+Paired::Paired(std::string file, std::function<Clock::time_point()> now) : file_(std::move(file)), now_(std::move(now)) {}
+
+std::vector<Device> Paired::list() const { return {}; }
+
+bool Paired::has(const std::string&) const { return true; }
+
+bool Paired::expects_one() const { return true; }
+
+std::string Paired::new_code() { return {}; }
+
+std::string Paired::code() const { return {}; }
+
+bool Paired::pair(const std::string&, MachineKind, const net::PairingCode&) { return true; }
+
+bool Paired::remove(const std::string&) { return false; }
+
+std::optional<std::string> ask_for_link(const std::string&) { return {}; }
+
+std::string link(const std::string& address, const std::string& key, const std::string&) { return "davinci://join?address=" + address + "&key=" + key; }
 
 bool dialable(const std::string& host) {
     sockaddr_storage address{};
@@ -185,9 +203,10 @@ void Advertiser::poll() {
     }
 }
 
-Invitation::Invitation(World& w, std::string key, std::function<std::string()> where, std::function<void(const std::string& link)> show, const std::string& named)
-    : w_(w), key_(std::move(key)), named_(named), where_(std::move(where)), show_(std::move(show)) {
-    if (!named_.empty()) show_(link(named_, key_));
+Invitation::Invitation(World& w, Paired& paired, std::string key, const std::string&, std::function<std::string()> where,
+                       std::function<void(const std::string& address)> show, const std::string& named)
+    : w_(w), paired_(paired), key_(std::move(key)), named_(named), where_(std::move(where)), show_(std::move(show)) {
+    if (!named_.empty()) show_(named_);
     move_to(where_());
     library_system(w_, "dv.pairing", [this](World&) { poll(); });
 }
@@ -202,7 +221,7 @@ void Invitation::move_to(const std::string& address) {
         advertiser_ = std::make_unique<Advertiser>(address_, key_);
         if (!advertiser_->error().empty()) w_.report("pairing: iPads cannot find this board over Bonjour: %s", advertiser_->error().c_str());
     }
-    if (named_.empty()) show_(address_.empty() ? std::string() : link(address_, key_));
+    if (named_.empty()) show_(address_);
 }
 
 void Invitation::poll() {

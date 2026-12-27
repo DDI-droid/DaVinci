@@ -463,6 +463,7 @@ struct NodeParts {
     std::unique_ptr<save::Saver> saver;
     std::unique_ptr<wires::Wires> event_wires;
     std::unique_ptr<CodeProcessController> controller;
+    pairing::Paired paired{dir.path + "/paired"};
     std::unique_ptr<pairing::Invitation> invitation;
 
     explicit NodeParts(bool saver_before_payloads = false) {
@@ -502,7 +503,8 @@ struct NodeParts {
         REQUIRE_MESSAGE(controller, error);
     }
     void open_pairing() {
-        invitation = std::make_unique<pairing::Invitation>(*main.world, main.stack->key(), [] { return std::string(); }, [](const std::string&) {});
+        invitation = std::make_unique<pairing::Invitation>(*main.world, paired, main.stack->key(), dir.path + "/node.sock", [] { return std::string(); },
+                                                           [](const std::string&) {});
     }
 };
 

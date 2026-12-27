@@ -12,8 +12,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "agent/protocol.hpp"
@@ -122,10 +124,7 @@ struct Run {
     std::string output;
 };
 
-inline Run clang(const std::string& board, const std::string& args, const std::string& source = {}) {
-    std::string file = board + "/../snippet.cpp";
-    std::ofstream(file) << source;
-    std::string cmd = std::string(DV_CLANG_CLI) + " --board " + board + " " + args + " < " + file + " 2>&1";
+inline Run run(const std::string& cmd) {
     Run r;
     FILE* p = popen(cmd.c_str(), "r");
     char buf[4096];
@@ -133,6 +132,45 @@ inline Run clang(const std::string& board, const std::string& args, const std::s
     int status = p ? pclose(p) : -1;
     r.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     return r;
+}
+
+inline Run clang(const std::string& board, const std::string& args, const std::string& source = {}) {
+    std::string file = board + "/../snippet.cpp";
+    std::ofstream(file) << source;
+    return run(std::string(DV_CLANG_CLI) + " --board " + board + " " + args + " < " + file + " 2>&1");
+}
+
+// A command of davinci-node, such as pair, which ends by itself.
+inline Run node_command(const std::string& args) { return run(std::string(DV_NODE) + " " + args + " 2>&1"); }
+
+// An environment variable with another value, or none, for the programs started while this lives.
+struct Variable {
+    std::string name;
+    std::optional<std::string> was;
+    Variable(std::string n, const std::optional<std::string>& value) : name(std::move(n)) {
+        if (const char* now = std::getenv(name.c_str())) was = now;
+        put(value);
+    }
+    ~Variable() { put(was); }
+    Variable(const Variable&) = delete;
+    Variable& operator=(const Variable&) = delete;
+    void put(const std::optional<std::string>& value) const {
+        if (value) setenv(name.c_str(), value->c_str(), 1);
+        else unsetenv(name.c_str());
+    }
+};
+
+// What a pairing link says after `name=`; empty if it doesn't have it.
+inline std::string part_of(const std::string& link, const std::string& name) {
+    const size_t at = link.find(name + "=");
+    if (at == std::string::npos) return {};
+    const size_t from = at + name.size() + 1;
+    return link.substr(from, link.find_first_of("&\r\n ", from) - from);
+}
+
+inline bool only_its_owner_reads(const std::string& path) {
+    using std::filesystem::perms;
+    return (std::filesystem::status(path).permissions() & (perms::group_all | perms::others_all)) == perms::none;
 }
 
 // Waits until the code process has attached, by asking the Clang CLI.
@@ -165,6 +203,15 @@ inline std::string said(const std::string& log, const std::string& start) {
     }
     FAIL("the node never said \"" << start << "\": " << text);
     return {};
+}
+
+// The link of a main node that runs, with a new code, as its user gets it.
+inline std::string new_link() {
+    const Run asked = node_command("pair");
+    REQUIRE_MESSAGE(asked.code == 0, asked.output);
+    const size_t at = asked.output.find("davinci://join?");
+    REQUIRE_MESSAGE(at != std::string::npos, asked.output);
+    return asked.output.substr(at, asked.output.find_first_of("\r\n", at) - at);
 }
 
 } // namespace node_run

@@ -41,22 +41,18 @@ const std::vector<std::string> kForIPads = {"--all-interfaces"};
 
 // What an iPad reads from the pairing link.
 struct Pairing {
-    std::string address, key;
+    std::string address, key, code;
 };
 
+Pairing read_link(const std::string& link) { return {part_of(link, "address"), part_of(link, "key"), part_of(link, "code")}; }
+
+// Where a paired iPad finds the node, as its log says.
+Pairing found_in(const std::string& log) { return read_link(said(log, "find it at ")); }
+
+// The same with a new code, for an iPad that may not be paired yet.
 Pairing pairing_in(const std::string& log) {
-    const std::string start = "davinci://join?address=", middle = "&key=";
-    const auto until = std::chrono::steady_clock::now() + kPatience;
-    std::string said;
-    while (std::chrono::steady_clock::now() < until) {
-        said = text_of(log);
-        const size_t at = said.find(start), key = said.find(middle, at), end = said.find('\n', key);
-        if (at != std::string::npos && key != std::string::npos && end != std::string::npos)
-            return {said.substr(at + start.size(), key - at - start.size()), said.substr(key + middle.size(), end - key - middle.size())};
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    FAIL("the node printed no pairing link: " << said);
-    return {};
+    found_in(log);
+    return read_link(new_link());
 }
 
 // The iPad: its own world and library, or a world kept from before and its board, joined to the node the link names, with the same key each time.
@@ -64,17 +60,18 @@ struct Pad {
     quic_test::Machine machine;
     std::unique_ptr<dv::board::Library> library;
 
-    explicit Pad(const Pairing& pairing, std::unique_ptr<World> world = {}, uint64_t board = 0) {
+    explicit Pad(const Pairing& pairing, std::unique_ptr<World> world = {}, uint64_t board = 0, const std::string& name = "n7-app-pad") {
         dv::net::NetworkConfig network;
         network.kind = dv::MachineKind::IPad;
         network.commit = "n7-pad";
         network.main_endpoint = pairing.address + "#" + pairing.key;
+        network.code = pairing.code;
         quic_test::Start options;
         options.listen = "0.0.0.0:0";
         options.tune = [](dv::net::QuicConfig& config) { config.limits = dv::net::default_limits(); };
         options.world = std::move(world);
         options.sync.board = board;
-        machine = quic_test::start("n7-app-pad", network, std::move(options));
+        machine = quic_test::start(name, network, std::move(options));
         library = std::make_unique<dv::board::Library>(w());
         library->open();
     }
@@ -397,9 +394,9 @@ TEST_CASE("app: an iPad paired once reaches every board of the main node with th
     }
     const std::string log = dir.path + "/second.log";
     Node node(dir.path + "/second", log, kCompileMs, kForIPads);
-    const Pairing now = pairing_in(log);
+    const Pairing now = found_in(log);
     REQUIRE(now.key == paired.key);
-    const Pairing same_pairing{now.address, paired.key};
+    const Pairing same_pairing{now.address, paired.key, {}};
     {
         Pad pad(same_pairing, std::move(world), board);
         REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->other_board() || pad.machine.sync->joined(); }), text_of(log));
@@ -410,6 +407,67 @@ TEST_CASE("app: an iPad paired once reaches every board of the main node with th
     Pad pad(same_pairing);
     REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->joined(); }), text_of(log));
     CHECK(pad.machine.sync->board() == new_board(log));
+}
+
+TEST_CASE("app: a new iPad gets in with the code davinci-node pair gives, once; then it needs none, not after the main node starts again either, until davinci-node unpair takes it off") {
+    ScratchDir dir;
+    const Variable data("XDG_DATA_HOME", dir.path + "/data");
+    const std::string board = dir.path + "/board", first_log = dir.path + "/first.log", list = dir.path + "/data/davinci/paired";
+    const auto joined = [](Pad& pad) { return pad.until([&] { return pad.machine.sync->joined() && pad.board() != Id{}; }); };
+    // Turned away, it is told why and has nothing of the board.
+    const auto turned_away = [](Pad& pad) {
+        return pad.until([&] { return pad.machine.network->not_paired(); }) && !pad.machine.network->machine() && pad.machine.sync->board() == 0;
+    };
+    std::string code, key;
+    {
+        Node node(board, first_log, kCompileMs, kForIPads);
+        Pad stranger(found_in(first_log), {}, 0, "app-stranger");
+        CHECK_MESSAGE(turned_away(stranger), text_of(first_log));
+        const Pairing pairing = pairing_in(first_log);
+        code = pairing.code;
+        Pad pad(pairing);
+        REQUIRE_MESSAGE(joined(pad), text_of(first_log));
+        key = pad.machine.stack->key();
+        CHECK(text_of(list).find(key + " iPad ") == 0);
+        CHECK(only_its_owner_reads(list));
+        CHECK(text_of(first_log).find("paired: iPad " + key.substr(0, 12)) != std::string::npos);
+        Pad second(pairing, {}, 0, "app-second");
+        CHECK_MESSAGE(turned_away(second), text_of(first_log));
+        CHECK(text_of(list).find('\n') == text_of(list).size() - 1);
+        pad.library.reset();
+        pad.machine.stop();
+        node.stop();
+    }
+    const std::string log = dir.path + "/second.log";
+    Node node(board, log, kCompileMs, kForIPads);
+    const Pairing known = found_in(log);
+    {
+        Pad pad(known);
+        REQUIRE_MESSAGE(joined(pad), text_of(log));
+        const Run off = node_command("unpair " + key.substr(0, 12));
+        CHECK_MESSAGE(off.code == 0, off.output);
+        CHECK_MESSAGE(pad.until([&] { return pad.machine.network->not_paired(); }), text_of(log));
+    }
+    {
+        Pad back(known);
+        CHECK_MESSAGE(turned_away(back), text_of(log));
+    }
+    {
+        Pad again(pairing_in(log));
+        CHECK_MESSAGE(joined(again), text_of(log));
+    }
+
+    // Neither the code nor its bytes are in anything the node wrote.
+    std::string bytes;
+    for (size_t i = 0; i < code.size(); i += 2) bytes += char(std::stoul(code.substr(i, 2), nullptr, 16));
+    REQUIRE(bytes.size() == 16);
+    for (const auto& file : std::filesystem::recursive_directory_iterator(dir.path)) {
+        if (!file.is_regular_file()) continue;
+        CAPTURE(file.path().string());
+        const std::string text = text_of(file.path().string());
+        CHECK(text.find(code) == std::string::npos);
+        CHECK(text.find(bytes) == std::string::npos);
+    }
 }
 
 TEST_CASE("app: a finger taps a button agent code made on the iPad's board and wired to the main node, and agent code on the main node starts its game, once a tap") {
