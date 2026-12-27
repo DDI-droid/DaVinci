@@ -11,7 +11,7 @@
 #include "agent/protocol.hpp"
 #include "davinci/world.hpp"
 
-// Systems and observers agent code registers: staged while their snippet compiles, kept once it compiled.
+// Systems and observers agent code registers: staged while their snippet starts, kept once it did.
 namespace dv::code_process {
 
 // The same name in the same snippet text is the same behavior, in every process that loads the session.
@@ -25,7 +25,7 @@ public:
     using ObserverFn = World::ObserverFn;
     static Behaviors& get();
 
-    // While a scope lives on a thread, registrations stage for the snippet compiling there, whose text names them.
+    // While a scope lives on a thread, registrations stage for the snippet starting there, whose text names them.
     class Scope {
     public:
         explicit Scope(std::string_view snippet);
@@ -44,10 +44,10 @@ public:
     void replace_system(std::string name, SystemFn fn);
     void set_how_often(std::string name, HowOften how_often);
     void enable_author(uint16_t agent, bool on);
-    // `describe` is called once the snippet compiled, when the layouts of the structs it defined are known.
+    // `describe` is called once the snippet started, when the layouts of the structs it defined are known.
     void add_observer(ObserverEntry entry, TypeDesc (*describe)(), ObserverFn fn);
 
-    // The snippet compiled: what it staged is kept and returned, in order, for the board process.
+    // The snippet started: what it staged is kept and returned, in order, for the board process.
     Registered commit();
     // The snippet failed: what it staged never runs.
     void drop();
@@ -70,7 +70,7 @@ private:
     void stage(SystemEntry entry, SystemFn fn = {});
     template <class Fn> std::shared_ptr<const Fn> kept(const std::unordered_map<uint64_t, std::shared_ptr<const Fn>>& from, uint64_t behavior);
 
-    // Only the compile thread stages; the turn thread runs what was kept.
+    // Only the load thread stages; the turn thread runs what was kept.
     std::vector<StagedSystem> staged_systems_;
     std::vector<StagedObserver> staged_observers_;
     std::mutex mu_;
