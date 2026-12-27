@@ -4,6 +4,7 @@
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/input_device.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/lib/wires.hpp"
 #include "davinci/render/description.hpp"
 #include "davinci/save.hpp"
@@ -98,12 +99,9 @@ bool Library::update_bounds(Id id) {
     for (auto& [shape, fn] : bounds_from_) {
         TypeId t = shape(w_);
         if (t >= s.meta.n || !s.has(id, t)) continue;
+        Payloads::For look(w_.payloads(), id);
         Bounds b;
-        if (!fn(w_, id, b)) {
-            bounds_waiting_.insert(id.v);
-            return false;
-        }
-        bounds_waiting_.erase(id.v);
+        if (!fn(w_, id, b)) return false;
         sized_.erase(id.v);
         return set_bounds(id, b);
     }
@@ -136,7 +134,6 @@ bool Library::drop_bounds(Id id) {
         TypeId t = shape(w_);
         if (t < s.meta.n && s.has(id, t)) return false;
     }
-    bounds_waiting_.erase(id.v);
     if (!s.has(id, t_bounds_)) return false;
     s.remove(id, t_bounds_);
     return true;
@@ -197,6 +194,8 @@ Id Library::open() {
     ink_input::register_hits(*picking_);
     library_system(w_, "dv.derive", [this](World& w) { publish(w.step_changes(), w.step_ops()); });
     installed_ = true;
+    Loader::install(w_);
+    w_.payloads().load_pushed();
     update_all();
     return root_;
 }
@@ -205,6 +204,7 @@ Library::~Library() {
     if (!installed_) return;
     for (const char* name : kSystems) w_.remove_system(name);
     for (const char* name : kObservers) w_.remove_observer(name);
+    Loader::remove(w_);
 }
 
 void Library::update_subtree(Id id) {
@@ -250,6 +250,7 @@ void Library::update_all() {
     picking_->rebuilt();
     order_.rebuild(w_);
     order::key_unkeyed(w_, order_, may_change);
+    if (w_.payloads().loader) w_.payloads().loader->hand_over();
 }
 
 // A new element takes a key above its last sibling before sync sends it, whatever made it: one made between two steps as the next begins, one made in a step at its end.
@@ -267,11 +268,7 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
     bind_types();
     Store& s = w_.store();
     std::unordered_set<uint64_t> dirty, shaped, unshaped;
-    // Bounds waiting for a shape's payload are tried again only once a payload has arrived.
-    if (uint64_t now = w_.payloads().arrivals(); now != arrivals_seen_) {
-        arrivals_seen_ = now;
-        shaped.insert(bounds_waiting_.begin(), bounds_waiting_.end());
-    }
+    for (Id id : w_.payloads().reached()) shaped.insert(id.v);
     for (const Change& c : changes) {
         if (c.type == t_place_) order_.update(w_, c.id);
         if (c.type == t_place_ || c.type == t_bounds_) dirty.insert(c.id.v);
@@ -289,10 +286,8 @@ void Library::publish(std::span<const Change> changes, std::span<const LoggedOp>
         if (lo.op.op == Op::Create || ((lo.op.op == Op::Add || lo.op.op == Op::Remove) && is_shape(lo.op.type))) shaped.insert(lo.op.id.v);
         if (lo.op.op == Op::Remove && lo.op.type != t_drawing_ && is_shape(lo.op.type)) unshaped.insert(lo.op.id.v);
     }
-    for (uint64_t v : shaped) {
-        if (!s.alive(Id(v))) bounds_waiting_.erase(v);
-        else if (update_bounds(Id(v))) dirty.insert(v);
-    }
+    for (uint64_t v : shaped)
+        if (s.alive(Id(v)) && update_bounds(Id(v))) dirty.insert(v);
     for (uint64_t v : unshaped)
         if (s.alive(Id(v)) && drop_bounds(Id(v))) dirty.insert(v);
     std::vector<Id> roots;

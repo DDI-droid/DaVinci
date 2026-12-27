@@ -198,7 +198,7 @@ TEST_CASE("programs: a board saved with a running program loads with it stopped,
     REQUIRE_MESSAGE(loaded.world, loaded.error);
     REQUIRE(loaded.world->get<DaVinciProcess>(program));
     CHECK(loaded.world->get<DaVinciProcess>(program)->wanted == Wanted::Running);
-    loaded.world->payloads().local = save::payload_reader(saved.path + "/board");
+    loaded.world->payloads().backing = save::payload_reader(saved.path + "/board");
 
     BoardRig b(std::move(loaded.world));
     CHECK(b.wanted(program) == Wanted::Stopped);

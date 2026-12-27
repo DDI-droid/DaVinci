@@ -26,11 +26,10 @@ public:
 
     // Everything the turn left for the board process, leaving none.
     std::vector<std::byte> take();
+    // How many payloads the turn looked for in vain; the board process has them loaded.
+    size_t missed() const { return missed_.size(); }
 
 private:
-    // Notes a payload that is not here, for the board process to bring; `ask` lets it ask a peer.
-    bool miss(Hash128 h, bool ask);
-
     World& w_;
     std::vector<std::span<const std::byte>> puts_;
     std::unordered_map<Hash128, bool, Hash128Hash> missed_;

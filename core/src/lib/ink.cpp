@@ -400,6 +400,16 @@ void note(World& w, Cache& cache, Id id, const char* what) {
 
 bool is_node(World& w) { return !w.follows_registry(); }
 
+// Whether this machine's files may still have what the stroke is finished from.
+bool being_read(World& w, Id id) {
+    const Stroke s = *w.get<Stroke>(id);
+    Payloads::For look(w.payloads(), id);
+    Hash128 version;
+    for (Hash128 h : {s.samples, s.outline})
+        if (h) w.payloads().newest_held(h, w.step_number(), true, version);
+    return look.reading();
+}
+
 // Finishes an unfinished stroke in this machine's tree that it does not draw, from its samples once this machine holds them.
 void recover_stroke(World& w, Id id, Cache& cache) {
     Stroke s = *w.get<Stroke>(id);
@@ -463,7 +473,7 @@ void install(World& w) {
         for (Id id : ids) {
             if (!w.has<Stroke>(id) || !machines::in_own_tree(w, id)) continue;
             if (w.has<Input>(id)) step_stroke(w, id, *cache);
-            else recover_stroke(w, id, *cache);
+            else if (!being_read(w, id)) recover_stroke(w, id, *cache);
         }
         std::erase_if(cache->shaping, [&](const auto& e) { return !w.has<Input>(Id(e.first)); });
         std::erase_if(cache->noted, [&](uint64_t v) { return !w.has<Unfinished>(Id(v)); });

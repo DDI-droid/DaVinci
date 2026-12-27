@@ -5,6 +5,7 @@
 
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/picking.hpp"
+#include "davinci/payloads.hpp"
 
 namespace dv::ink_input {
 
@@ -137,12 +138,30 @@ float local_radius(const WorldPlacement& wp, double radius) {
     return float(radius / std::max({std::abs(wp.scale.x), std::abs(wp.scale.y), kLeastScale}));
 }
 
-// Reshapes the stroke from its pen samples; a cut that cannot be applied yet is reported.
-void apply_cut(World& w, Id stroke, const Cut& c) {
+// Reshapes the stroke from its pen samples; false while they are still being read, and one that can't be cut is reported.
+bool apply_cut(World& w, Id stroke, const Cut& c) {
     const WorldPlacement* wp = w.get<WorldPlacement>(stroke);
-    if (!w.has<ink::Stroke>(stroke) || !wp) return;
-    if (!ink::cut(w, stroke, to_local(*wp, c.from), to_local(*wp, c.to), local_radius(*wp, c.radius)))
-        w.report("ink: stroke %llx was not cut: it is still being drawn or its samples are not here", (unsigned long long)stroke.v);
+    if (!w.has<ink::Stroke>(stroke) || !wp) return true;
+    Payloads::For look(w.payloads(), stroke);
+    if (ink::cut(w, stroke, to_local(*wp, c.from), to_local(*wp, c.to), local_radius(*wp, c.radius))) return true;
+    if (look.reading()) return false;
+    w.report("ink: stroke %llx was not cut: it is still being drawn or its samples are not here", (unsigned long long)stroke.v);
+    return true;
+}
+
+using Cuts = std::deque<std::pair<Id, Cut>>;
+
+// Cuts are applied in the order they came, so one waits for its stroke's samples and for the cuts before it.
+void cut_in_order(World& w, const std::shared_ptr<Cuts>& cuts, Id stroke, const Cut& c) {
+    constexpr const char* kWaiting = "dv.ink.cut.waiting";
+    if (cuts->empty() && apply_cut(w, stroke, c)) return;
+    cuts->push_back({stroke, c});
+    if (w.has_system(kWaiting)) return;
+    const auto apply = [cuts](World& w) {
+        while (!cuts->empty() && apply_cut(w, cuts->front().first, cuts->front().second)) cuts->pop_front();
+        if (!cuts->empty()) w.still_due();
+    };
+    w.system(kWaiting, apply, once());
 }
 
 // Ink's own use of a settled value: the sample takes it while it waits unsealed.
@@ -169,7 +188,8 @@ void install(Router& router, Holds& holds, Settings settings) {
                      [brush = settings.brush, estimates](Router&, Handle) { return std::make_unique<InkStroke>(brush, estimates); });
     router.recognize("dv.ink.cut", machines::own_board_type, [&holds](Router&, Handle) { return std::make_unique<CutEraser>(holds); });
     World& w = router.world();
-    if (!w.has_observer("dv.ink.cut.apply")) w.on<Cut>("dv.ink.cut.apply", apply_cut);
+    if (!w.has_observer("dv.ink.cut.apply"))
+        w.on<Cut>("dv.ink.cut.apply", [cuts = std::make_shared<Cuts>()](World& w, Id stroke, const Cut& c) { cut_in_order(w, cuts, stroke, c); });
     SettleFn settle = settings.settle ? settings.settle : SettleFn(settle_ink);
     router.hook(Hook::Intercept, "dv.ink.settle", [estimates, settle](World& w, const Input& in) {
         if (in.kind != Kind::Settle) return Flow::Pass;

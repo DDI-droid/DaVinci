@@ -256,17 +256,23 @@ TEST_CASE("payloads in agents' code: one that is not here is asked for once a tu
     CHECK(p.commands.take().empty());
 }
 
-TEST_CASE("payloads in agents' code: held asks only what this machine keeps") {
+TEST_CASE("payloads in agents' code: held asks only what this machine keeps, and fetch then asks the peers") {
     BothWorlds p;
-    OnDisk kept{"kept on this machine"}, peers{"kept by a peer"};
-    p.board->payloads().local = kept.files();
-    p.board->payloads().backing = peers.files();
+    OnDisk kept{"kept on this machine"}, elsewhere{"kept by a peer"};
+    std::vector<Hash128> asked;
+    p.board->payloads().backing = kept.files();
+    p.board->payloads().ask_peers = [&](Hash128 h) { asked.push_back(h); };
     CHECK_FALSE(p.agents.payloads().held(kept.hash));
-    CHECK_FALSE(p.agents.payloads().held(peers.hash));
+    CHECK_FALSE(p.agents.payloads().held(elsewhere.hash));
     p.end_turn();
     CHECK(p.agents.payloads().held(kept.hash));
-    CHECK_FALSE(p.agents.payloads().held(peers.hash));
-    CHECK(peers.asked == 0);
+    CHECK_FALSE(p.agents.payloads().held(elsewhere.hash));
+    CHECK(asked.empty());
+    p.end_turn();
+    CHECK(p.agents.payloads().fetch(kept.hash));
+    CHECK_FALSE(p.agents.payloads().fetch(elsewhere.hash));
+    p.end_turn();
+    CHECK((asked == std::vector<Hash128>{elsewhere.hash}));
 }
 
 TEST_CASE("payloads in agents' code: bytes the board has are not sent to it again, and putting them keeps them") {

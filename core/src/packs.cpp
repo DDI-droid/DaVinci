@@ -17,6 +17,7 @@
 #include <string_view>
 
 #include "davinci/bytes.hpp"
+#include "davinci/step_reads.hpp"
 
 namespace dv::save {
 
@@ -108,6 +109,7 @@ bool write_at(int fd, const void* p, size_t n, uint64_t at) {
 }
 
 bool read_at(int fd, void* p, size_t n, uint64_t at) {
+    reads_file("a payload file");
     auto* b = static_cast<std::byte*>(p);
     while (n) {
         ssize_t got = ::pread(fd, b, n, off_t(at));

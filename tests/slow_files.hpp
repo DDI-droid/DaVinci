@@ -65,3 +65,11 @@ struct Longest {
 };
 
 inline bool nothing_loads(dv::World& w) { return !w.payloads().loader || w.payloads().loader->idle(); }
+
+// Steps until all that was asked for has come, and what came asks for nothing more.
+inline void load_all(dv::World& w) {
+    for (int quiet = 0; quiet < 3; quiet = nothing_loads(w) ? quiet + 1 : 0) {
+        w.step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}

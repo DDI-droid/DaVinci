@@ -248,7 +248,8 @@ private:
     void place_the_rest();
     void deliver();
 
-    bool read_payload(Hash128 h, bool ask, std::vector<std::byte>& out);
+    bool read_payload(Hash128 h, std::vector<std::byte>& out);
+    void ask_for(Hash128 h, bool ask);
     void hand_payloads();
     void hand_entities();
     bool hand_parent(Id id);
@@ -326,8 +327,8 @@ Copy::Copy(CopyBlock& b)
     mine_.set_next_counter(mine_.device, b.start.first_id);
     w_->payloads_ = std::make_unique<Payloads>();
     w_->payloads_->on_put = [this](Hash128, const void* data, size_t n) { payloads_.emplace_back(static_cast<const std::byte*>(data), n); };
-    w_->payloads_->backing = [this](Hash128 h, std::vector<std::byte>& out) { return read_payload(h, true, out); };
-    w_->payloads_->local = [this](Hash128 h, std::vector<std::byte>& out) { return read_payload(h, false, out); };
+    w_->payloads_->backing = [this](Hash128 h, std::vector<std::byte>& out) { return read_payload(h, out); };
+    w_->payloads_->on_miss = [this](Hash128 h, bool ask) { ask_for(h, ask); };
 }
 
 // Marks and structural changes, also those that code on the copy had the world collect.
@@ -764,7 +765,7 @@ void Copy::push() {
 }
 
 // Found in a pause and copied while steps go on; the board may let go of the bytes meanwhile, which their hash shows.
-bool Copy::read_payload(Hash128 h, bool ask, std::vector<std::byte>& out) {
+bool Copy::read_payload(Hash128 h, std::vector<std::byte>& out) {
     const std::byte* at = nullptr;
     size_t size = 0;
     b_.asleep.store(Asleep::ForPause);
@@ -773,20 +774,21 @@ bool Copy::read_payload(Hash128 h, bool ask, std::vector<std::byte>& out) {
         if (steps_.turn.load() % 2) sleep_on(b_, bell, kForever);
     }
     b_.asleep.store(Asleep::No);
-    if (at) {
-        out.resize(size);
-        read_shared(at, out.data(), size);
-        return true;
-    }
+    if (!at) return false;
+    out.resize(size);
+    read_shared(at, out.data(), size);
+    return true;
+}
+
+// The board loads what it doesn't have, once a pull.
+void Copy::ask_for(Hash128 h, bool ask) {
     const auto [asked, first] = asked_.try_emplace(h, ask);
-    if (first || (ask && !std::exchange(asked->second, true))) {
-        command(Handed::Fetch, [&](Writer& w) {
-            w.put(h);
-            w.u8(ask);
-        });
-        send_frame();
-    }
-    return false;
+    if (!first && (!ask || std::exchange(asked->second, true))) return;
+    command(Handed::Fetch, [&](Writer& w) {
+        w.put(h);
+        w.u8(ask);
+    });
+    send_frame();
 }
 
 void Copy::hand_payloads() {

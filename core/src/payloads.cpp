@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "board_reader.hpp"
+#include "davinci/lib/loader.hpp"
 #include "davinci/render/shader.hpp"
 
 namespace dv {
@@ -64,6 +65,12 @@ struct Payloads::Entry {
     bool pinned = false;
     // In `unreferenced_`, where it also stays when it is referred to again, until a sweep comes to it.
     bool listed = false;
+    // This machine's files turned out not to have it.
+    bool not_in_files = false;
+    // Whether peers are asked for it then.
+    bool ask = false;
+    // Looked for without an entity, so it's kept whoever is gone.
+    bool for_code = false;
 };
 
 // Payloads by hash, with their bytes and buckets where the table itself stands.
@@ -217,18 +224,23 @@ template <class Make> bool Payloads::keep(Hash128 h, uint64_t step, Make&& make)
     }
     Table& t = own_table();
     Entry& e = t.at(h);
-    bool fresh = !e.bytes;
-    if (fresh) {
-        e.bytes = make(t.arena);
-        e.born = step;
-        t.bytes += e.bytes->size();
-        ++t.arrivals;
-    }
     e.touched = step;
     if (!e.refs) list(h, e);
-    if (fresh && !agents_)
-        for (Hash128 named : render::named_payloads(*e.bytes)) ref(named, +1, step);
-    return fresh;
+    if (e.bytes) return false;
+    store(t, h, make(t.arena), step);
+    wake(h);
+    return true;
+}
+
+// Bytes that are new here also count what they name, such as a drawing's shader and its code.
+void Payloads::store(Table& t, Hash128 h, const PayloadBytes* bytes, uint64_t step) {
+    Entry& e = t.at(h);
+    e.bytes = bytes;
+    e.born = e.touched = step;
+    t.bytes += bytes->size();
+    ++t.arrivals;
+    if (agents_) return;
+    for (Hash128 named : render::named_payloads(*bytes)) ref(named, +1, step);
 }
 
 const PayloadBytes* Payloads::get(Hash128 h) const {
@@ -252,25 +264,83 @@ bool Payloads::touch(Hash128 h, uint64_t step) {
     return true;
 }
 
-const PayloadBytes* Payloads::fetch(Hash128 h, uint64_t step) { return bring(backing, h, step); }
+const PayloadBytes* Payloads::fetch(Hash128 h, uint64_t step) { return bring(h, step, true); }
 
-const PayloadBytes* Payloads::held(Hash128 h, uint64_t step) { return bring(local, h, step); }
+const PayloadBytes* Payloads::held(Hash128 h, uint64_t step) { return bring(h, step, false); }
 
-// The one place where bytes come in from the disk or a peer, while the step waits.
-const PayloadBytes* Payloads::bring(const Source& from, Hash128 h, uint64_t step) {
+// The one place where bytes that aren't here are asked for.
+const PayloadBytes* Payloads::bring(Hash128 h, uint64_t step, bool ask) {
+    if (const PayloadBytes* here = get(h)) return here;
+    if (!loader)
+        if (const PayloadBytes* read = read_now(h, step)) return read;
+    if (on_miss) {
+        on_miss(h, ask);
+        return nullptr;
+    }
+    Entry& e = own_table().at(h);
+    e.touched = step;
+    e.ask |= ask;
+    e.for_code |= !asks_;
+    if (!e.refs) list(h, e);
+    const bool newly = asks_ && waits_.insert({h, asks_->id_.v}).second;
+    if (e.not_in_files || !loader || !backing) {
+        if (ask && ask_peers) ask_peers(h);
+        return nullptr;
+    }
+    if (newly || !loader->reads(h)) loader->read(h, asks_ ? asks_->id_ : Id{});
+    if (asks_) asks_->reading_ = true;
+    return nullptr;
+}
+
+bool Payloads::wake(Hash128 h) {
+    bool any = false;
+    for (auto at = waits_.lower_bound({h, 0}); at != waits_.end() && at->payload == h; at = waits_.erase(at)) {
+        if (!tracked_ || !tracked_->alive(Id(at->entity))) continue;
+        woken_.push_back(Id(at->entity));
+        any = true;
+    }
+    return any;
+}
+
+bool Payloads::being_read(Hash128 h) const { return loader && loader->reads(h); }
+
+const PayloadBytes* Payloads::read_now(Hash128 h, uint64_t step) {
     if (const PayloadBytes* here = get(h)) return here;
     std::vector<std::byte> data;
-    if (!from || !from(h, data) || content_hash(data.data(), data.size()) != h) return nullptr;
+    if (!backing || !backing(h, data) || content_hash(data.data(), data.size()) != h) return nullptr;
     keep(h, data.data(), data.size(), step);
     return get(h);
 }
 
+std::shared_ptr<const PayloadBytes> Payloads::read_file(Hash128 h) const {
+    std::vector<std::byte> data;
+    if (!backing(h, data) || content_hash(data.data(), data.size()) != h) return nullptr;
+    return {PayloadBytes::make(table_->arena, data.data(), data.size()), &PayloadBytes::let_go};
+}
+
+// Bytes that came another way meanwhile stay; what only entities that are gone waited for is dropped.
+void Payloads::arrive(Hash128 h, const std::shared_ptr<const PayloadBytes>& bytes, uint64_t step) {
+    const bool waited = wake(h);
+    Entry& e = table_->at(h);
+    if (!e.refs) list(h, e);
+    e.not_in_files = !bytes;
+    if (e.bytes) return;
+    if (!bytes) {
+        if (e.ask && ask_peers) ask_peers(h);
+        return;
+    }
+    if (!e.refs && !e.for_code && !waited) return;
+    bytes->holders_.fetch_add(1, std::memory_order_relaxed);
+    store(*table_, h, bytes.get(), step);
+}
+
+// Older versions are looked for in the files only once those turn out not to have h itself.
 const PayloadBytes* Payloads::newest_held(Hash128 h, uint64_t step, bool ask, Hash128& version) {
     constexpr int kVersions = 64;
     version = h;
     if (const auto* d = ask ? fetch(h, step) : held(h, step)) return d;
     for (int k = 0; k < kVersions && (version = previous(version)); ++k)
-        if (const auto* d = held(version, step)) return d;
+        if (const auto* d = being_read(h) ? get(version) : held(version, step)) return d;
     version = {};
     return nullptr;
 }
@@ -341,6 +411,19 @@ size_t Payloads::free_due() {
     return freed;
 }
 
+namespace {
+
+// Calls f(id, type) for every component there is.
+template <class F> void each_component(Store& s, F&& f) {
+    for (uint32_t ti = 1; ti < s.tables.n; ++ti)
+        for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
+            for (uint32_t c = 0; c < s.tables[ti].ntypes; ++c) f(s.tables[ti].ids[r], s.tables[ti].types[c]);
+    for (size_t pi = 0; pi < s.pools.n; ++pi)
+        for (uint32_t i = 0; i < s.pools[pi].count; ++i) f(s.pools[pi].owner[i], s.pools[pi].type);
+}
+
+} // namespace
+
 // A board's go with its arena.
 Payloads::~Payloads() {
     if (tracked_) tracked_->remove_system("dv.payloads");
@@ -358,26 +441,42 @@ void Payloads::track(World& w) {
     if (!table_) s.arena->payloads = table_ = Table::make(s.arena);
     held_.clear();
     table_->core.each([](Table::Bucket& b) { b.item().second.refs = 0; });
-    for (uint32_t ti = 1; ti < s.tables.n; ++ti)
-        for (uint32_t r = 0; r < s.tables[ti].rows; ++r)
-            for (uint32_t c = 0; c < s.tables[ti].ntypes; ++c) refresh(s, s.tables[ti].ids[r], s.tables[ti].types[c], w.step_number());
-    for (size_t pi = 0; pi < s.pools.n; ++pi)
-        for (uint32_t i = 0; i < s.pools[pi].count; ++i) refresh(s, s.pools[pi].owner[i], s.pools[pi].type, w.step_number());
+    each_component(s, [&](Id id, TypeId t) { refresh(s, id, t, w.step_number()); });
     table_->core.each([&](Table::Bucket& b) {
         if (auto& [h, e] = b.item(); !e.refs) list(h, e);
     });
-    library_system(w, "dv.payloads", [this](World& wd) { observe(wd, wd.step_changes(), wd.step_ops()); });
+    library_system(w, "dv.payloads", [this](World& wd) {
+        observe(wd, wd.step_changes(), wd.step_ops());
+        if (loader) loader->step();
+        reached_.clear();
+        std::swap(reached_, woken_);
+    });
 }
 
-// Allocates nothing when the element's references of type t did not change.
-void Payloads::refresh(Store& s, Id id, TypeId t, uint64_t step) {
+void Payloads::load_pushed() {
+    Store& s = tracked_->store();
+    each_component(s, [&](Id id, TypeId t) {
+        if (!names_payloads(s, t)) return;
+        For look(*this, id);
+        for_each_payload(s.type(t), s.get(id, t), [&](Hash128 h, Delivery d) {
+            if (d == Delivery::Pushed) held(h, tracked_->step_number());
+        });
+    });
+}
+
+bool Payloads::names_payloads(const Store& s, TypeId t) {
     if (has_hash_fields_.size() < s.type_count()) {
         size_t from = has_hash_fields_.size();
         has_hash_fields_.resize(s.type_count(), 0);
         for (size_t k = from; k < s.type_count(); ++k)
-            for (const FieldInfo& f : s.type(TypeId(k)).fields) has_hash_fields_[k] |= f.kind == Scalar::Hash128;
+            has_hash_fields_[k] = dv::names_payloads(s.type(TypeId(k)));
     }
-    if (t >= has_hash_fields_.size() || !has_hash_fields_[t]) return;
+    return t < has_hash_fields_.size() && has_hash_fields_[t];
+}
+
+// Allocates nothing when the entity's references of type t did not change.
+void Payloads::refresh(Store& s, Id id, TypeId t, uint64_t step) {
+    if (!names_payloads(s, t)) return;
     constexpr size_t kInline = 16;
     Hash128 inline_now[kInline];
     std::vector<Hash128> many;

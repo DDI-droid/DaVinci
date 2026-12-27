@@ -7,6 +7,7 @@
 
 #include "assets.hpp"
 #include "scratch_dir.hpp"
+#include "slow_files.hpp"
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/freehand.hpp"
 #include "davinci/payloads.hpp"
@@ -19,7 +20,7 @@
 using namespace dv;
 
 namespace libtest {
-// A shape whose bounds code waits, as one waits for its payload.
+// A shape whose bounds code waits for its payload.
 struct Waiting {
     float size = 1;
 };
@@ -210,15 +211,15 @@ TEST_CASE("ink: a partial erase reshapes a stroke from its samples into the piec
     }
 }
 
-TEST_CASE("bounds: a shape waiting for its payload is tried again only once a payload arrives, never every step") {
+TEST_CASE("bounds: a shape waiting for its payload is tried again only once that arrives, never every step") {
     Board b;
     b.w->component<libtest::Waiting>(Storage::Sparse);
+    const char awaited[] = "its payload", another[] = "another payload";
     int tries = 0;
-    bool ready = false;
-    b.lib.derive_bounds([](World& w) { return w.type<libtest::Waiting>(); }, [&](World&, Id, Bounds& out) {
+    b.lib.derive_bounds([](World& w) { return w.type<libtest::Waiting>(); }, [&](World& w, Id, Bounds& out) {
         ++tries;
-        if (ready) out = Bounds{{0, 0, 0}, {1, 1, 0}};
-        return ready;
+        out = Bounds{{0, 0, 0}, {1, 1, 0}};
+        return w.payloads().fetch(content_hash(awaited, sizeof(awaited)), w.step_number()) != nullptr;
     });
     Id e = b.w->create(b.root);
     b.w->set(e, Placement{});
@@ -226,11 +227,11 @@ TEST_CASE("bounds: a shape waiting for its payload is tried again only once a pa
     b.w->step();
     CHECK(tries == 1);
     for (int k = 0; k < 5; ++k) b.w->step();
+    b.w->payloads().put(another, sizeof(another), b.w->step_number());
+    b.w->step();
     CHECK(tries == 1);
     CHECK(!b.w->has<Bounds>(e));
-    ready = true;
-    const char arrived[] = "a payload";
-    b.w->payloads().put(arrived, sizeof(arrived), b.w->step_number());
+    b.w->payloads().put(awaited, sizeof(awaited), b.w->step_number());
     b.w->step();
     CHECK(tries == 2);
     CHECK(b.w->has<Bounds>(e));
@@ -456,12 +457,12 @@ TEST_CASE("ink: the node finishes a stroke from the newest samples it keeps when
     b.w->remove<ink::Input>(s);
     b.w->payloads().sweep(b.w->step_number(), 0);
     REQUIRE(!b.w->payloads().get(kept.samples));
-    b.w->payloads().local = [&](Hash128 h, std::vector<std::byte>& out) {
+    b.w->payloads().backing = [&](Hash128 h, std::vector<std::byte>& out) {
         if (h != kept.samples) return false;
         out = on_disk;
         return true;
     };
-    b.w->step();
+    load_all(*b.w);
     const ink::Stroke* done = b.w->get<ink::Stroke>(s);
     REQUIRE(done);
     CHECK(done->complete == 1);
@@ -585,10 +586,28 @@ TEST_CASE("image and model: created from their files, sized from them") {
       "nodes":[{"mesh":0,"translation":[10,0,0]}],"scenes":[{"nodes":[0]}],"scene":0})";
     Id m = model::create(*b.w, gltf.data(), gltf.size(), Placement{}, b.root);
     REQUIRE(m);
+    CHECK(b.w->get<model::Model>(m)->meshes == 0);
+    load_all(*b.w);
     const model::Model* mm = b.w->get<model::Model>(m);
+    CHECK(mm->meshes == 1);
     CHECK(mm->triangles == 1);
     CHECK(mm->bmin.x == 10);
     CHECK(mm->bmax.y == 2);
+    CHECK(b.w->get<Bounds>(m)->max.x == 11);
+}
+
+TEST_CASE("model: bytes that aren't a glTF make none, and one that can't be read is told once") {
+    Board b;
+    std::vector<std::string> said;
+    b.w->on_error = [&](const std::string& what) { said.push_back(what); };
+    CHECK(!model::create(*b.w, "nope", 4));
+    const std::string broken = "{\"asset\":";
+    const Id m = model::create(*b.w, broken.data(), broken.size(), Placement{}, b.root);
+    REQUIRE(m);
+    load_all(*b.w);
+    CHECK(said.size() == 1);
+    CHECK(said.at(0).find("can't be read") != std::string::npos);
+    CHECK(b.w->get<model::Model>(m)->meshes == 0);
 }
 
 TEST_CASE("video: playback follows the board's step rate, and loops or stops at the end") {
