@@ -156,7 +156,8 @@ private:
     World& w_;
     Device& d_;
     const order::Index& order_;
-    uint64_t rendering_ = 0;
+    // Counts renderings, and the board step of the last one.
+    uint64_t rendering_ = 0, rendered_at_ = 0;
     std::unordered_map<Hash128, CachedDescription, Hash128Hash> descriptions_;
     std::unordered_map<Hash128, ShaderEntry, Hash128Hash> shaders_;
     std::map<std::string, Kept> pipelines_, samplers_, constants_;

@@ -837,7 +837,9 @@ void Renderer::clear_target(DeviceHandle target, uint32_t width, uint32_t height
 
 // Cull and compact first; then segments draw between elements with their own descriptions, in draw order.
 RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint32_t width, uint32_t height, const RenderOptions& options) {
-    ++rendering_;
+    // Entities drawn alone in one step are one rendering, or each would soon drop what the others are drawn with.
+    if (!options.only || w_.step_number() != rendered_at_) ++rendering_;
+    rendered_at_ = w_.step_number();
     RenderResult result;
     target_ = {target, Load::Keep, {}};
     staged_.clear();
