@@ -52,11 +52,19 @@ Share::Share(World& w) : w_(w), s_(w.store()) {
 }
 
 void Share::run() {
-    const uint64_t now = w_.step_number();
     // What changed while it was off is not known, so it starts again from the trees as they are.
-    if (now > ran_ + 1) forget();
-    if (now != ran_) ops_read_ = changes_read_ = 0;
-    ran_ = now;
+    if (w_.step_number() > turn_ + 1) forget();
+    turn_ = w_.step_number();
+    copy_changes();
+}
+
+void Share::keep_up() {
+    if (trees_.size() > 1 && w_.step_number() <= turn_ + 1) copy_changes();
+}
+
+void Share::copy_changes() {
+    if (read_step_ != w_.step_number()) ops_read_ = changes_read_ = 0;
+    read_step_ = w_.step_number();
     if (boards_of(w_).count < 2) return forget();
     const Author own_author = w_.author();
     const std::span<const LoggedOp> all_ops = w_.step_ops().subspan(ops_read_);

@@ -1756,7 +1756,7 @@ void TreeSync::update_done(Peer& p) {
 
 // Each iPad's changes reach the others' trees before the next one's are judged, so of two at the same moment the last to arrive counts.
 void TreeSync::share_changes() {
-    if (share_ && share_->on()) share_->run();
+    if (share_) share_->keep_up();
 }
 
 // Main-node changes to the machines' trees, stamped with their step as they are made, so a machine's change made before it had them is refused; saved with the forest in that step. What a returning machine catches up on is noted here too, also of a step that isn't sent.

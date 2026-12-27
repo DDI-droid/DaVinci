@@ -35,10 +35,10 @@ class Share {
 public:
     explicit Share(World& w);
 
-    // What dv.share runs: what changed since it last ran, as whoever changed it.
+    // What dv.share does in its turn of each step: whatever changed since it last looked, as whoever changed it.
     void run();
-    // Whether dv.share is at work between several iPads, so sync has it run after each one's changes too.
-    bool on() const { return trees_.size() > 1 && w_.step_number() <= ran_ + 1; }
+    // The same after each iPad's changes arrived, while dv.share has its turns and there are several iPads.
+    void keep_up();
     // The step an iPad has to have applied to know what dv.share last brought to a component from another one, 0 for nothing; kNoType is the entity's place.
     uint64_t brought(Id id, TypeId t) const;
     // Puts only the fields an iPad changed itself, which had applied less than that, onto what is there now; null is a component it removed. False if it changed none.
@@ -76,6 +76,7 @@ private:
     };
     enum class Where : uint8_t { Outside, Own, Shared };
 
+    void copy_changes();
     bool shares(Id board) const;
     void drop_trees();
     void find_trees();
@@ -113,9 +114,9 @@ private:
     std::vector<Fresh> fresh_;
     std::unordered_map<Part, std::vector<Past>, PartHash> past_;
     std::deque<Part> oldest_;
-    // How much of this step's changes it has read, and the step it last ran in.
+    // How much it has read of the changes of which step, and the step it last had its turn in.
     size_t ops_read_ = 0, changes_read_ = 0;
-    uint64_t ran_ = 0;
+    uint64_t read_step_ = 0, turn_ = 0;
     TypeId unfinished_ = kNoType;
     sync::ListCache lists_;
     std::vector<std::byte> value_;

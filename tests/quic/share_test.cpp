@@ -178,15 +178,21 @@ struct Shared {
                     return "for iPad " + std::to_string(p->machine.device()) + (world == &w() ? " on the main node " : " itself ") + how;
         return {};
     }
-    // Steps until all trees are the same, and past the hash check, which must have found nothing to repair.
-    void settle() {
-        const bool alike = forest.until([&] {
-            return std::all_of(pads.begin(), pads.end(), [](const auto& p) { return p->m.sync->outbox() == 0; }) && unlike().empty();
-        });
+    bool all_sent() {
+        return std::all_of(pads.begin(), pads.end(), [](const auto& p) { return p->m.sync->joined() && p->m.sync->outbox() == 0; });
+    }
+    uint64_t repairs() {
+        uint64_t n = 0;
+        for (const auto& p : pads) n += p->m.sync->repairs();
+        return n;
+    }
+    // Steps until all trees are the same, and past the hash check, which must find nothing more to repair.
+    void settle(uint64_t repaired = 0) {
+        const bool alike = forest.until([&] { return all_sent() && unlike().empty(); });
         CHECK_MESSAGE(alike, unlike());
         forest.run(150);
         CHECK(unlike() == "");
-        for (const auto& p : pads) CHECK(p->m.sync->repairs() == 0);
+        CHECK(repairs() == repaired);
     }
     // An entity an iPad makes on its board, once every iPad has it.
     Id make(Pad& p, const Paint& paint, Id parent = {}) {
@@ -405,19 +411,13 @@ TEST_CASE("sync: sharing: when two iPads grab the same box before hearing of eac
 }
 
 TEST_CASE("sync: sharing: an iPad that was away gets what it missed, and the others get what it did meanwhile") {
-    Start quick;
-    quick.tune = kDropsSoon;
-    Shared s(2, std::move(quick));
-    UdpRelay relay(address_of(*s.main.stack));
-    Start over_relay;
-    over_relay.tune = kDropsSoon;
-    over_relay.main_address = relay.address();
+    Shared s(3);
     Pad& a = s.pad(0);
-    Pad& c = s.add(kNames[2], std::move(over_relay));
+    Pad& c = s.pad(2);
     const Id box = s.make(a, Paint{1, 1, 1}), gone_here = s.make(a, Paint{2, 2, 2}), gone_there = s.make(a, Paint{3, 3, 3});
     const std::vector<Id> gone = s.all_of(gone_here), also_gone = s.all_of(gone_there);
 
-    relay.block(true);
+    c.m.stack->pause();
     REQUIRE(s.until_among({&s.pad(0), &s.pad(1)}, [&] { return !up(s.w(), kMainMachine, c.machine); }));
     const Id made_here = a.w().create(a.board), made_there = c.w().create(c.board);
     a.w().set(made_here, Paint{4, 4, 4});
@@ -431,9 +431,10 @@ TEST_CASE("sync: sharing: an iPad that was away gets what it missed, and the oth
     c.w().destroy(s.at(c, gone_there));
     s.forest.run(20);
     CHECK(Shared::paint_of(c.w(), s.at(c, box)) == Paint{1, 150, 1});
+    CHECK(Shared::paint_of(s.w(), s.at(c, box)) == Paint{50, 1, 1});
     CHECK(Shared::paint_of(s.pad(1).w(), s.at(s.pad(1), box)) == Paint{50, 1, 1});
 
-    relay.block(false);
+    c.m.stack->unpause();
     CHECK(s.forest.until([&] { return s.painted(box, {50, 150, 1}) && s.painted(made_here, {4, 4, 4}) && s.painted(made_there, {5, 5, 5}); }, 4 * kJoinMs));
     CHECK(s.forest.until([&] { return s.nowhere(gone) && s.nowhere(also_gone); }));
     s.settle();
@@ -722,7 +723,7 @@ TEST_CASE("sync: sharing: after the main node starts again from its save the iPa
     CHECK(pads[0]->w().alive(taken));
 }
 
-// Three iPads and now and then the main node change the board at random, each iPad behind the others by its own time.
+// Three iPads and now and then the main node change the board at random, each iPad behind the others by its own time or away for a while.
 class Play {
 public:
     explicit Play(uint64_t seed) : rng_(seed) {
@@ -748,13 +749,21 @@ public:
                 if (!blocked_)
                     for (const auto& relay : relays_) relay->block(false);
             }
+            if (one_in(60)) {
+                if (away_) away_->unpause();
+                away_ = away_ ? nullptr : shared_->pad(below(3)).m.stack.get();
+                if (away_) away_->pause();
+            }
             if (one_in(2)) shared_->w().step();
             for (const auto& p : shared_->pads)
                 if (one_in(2)) p->w().step();
             if (one_in(3)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         for (const auto& relay : relays_) relay->block(false);
-        shared_->settle();
+        if (away_) away_->unpause();
+        // While changes are on their way the hash check may bring one early, so only what it finds from here on counts.
+        REQUIRE(shared_->forest.until([&] { return shared_->all_sent(); }, 4 * kJoinMs));
+        shared_->settle(shared_->repairs());
     }
     size_t entities() { return texts_of(shared_->w(), shared_->w(), shared_->pad(0).board).size(); }
 
@@ -795,6 +804,7 @@ private:
     std::unique_ptr<Shared> shared_;
     std::vector<std::unique_ptr<UdpRelay>> relays_;
     bool blocked_ = false;
+    QuicStack* away_ = nullptr;
 };
 
 TEST_CASE("sync: sharing: random changes on three iPads and the main node, each late by its own time, end the same everywhere") {
