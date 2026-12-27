@@ -1,6 +1,7 @@
 // Agents' code compiled by davinci-clang on the davinci-node the user runs, with a real device of this machine's kernel.
 #include <doctest/doctest.h>
 
+#include <memory>
 #include <string>
 
 #include "agent/node_support.hpp"
@@ -49,11 +50,11 @@ dv::code_process::once([](dv::World& w) {
 
 } // namespace
 
-TEST_CASE("node: agents' code finds a controller plugged into the machine, binds it and hears it") {
+TEST_CASE("node: agents' code finds a controller plugged into the machine, binds it and hears it, and goes on hearing it once the node is started again") {
     if (!devices_test::has_uhid()) return;
     ScratchDir dir;
     const std::string board = dir.path + "/board", log = dir.path + "/node.log";
-    Node node(board, log);
+    auto node = std::make_unique<Node>(board, log);
     REQUIRE_MESSAGE(attached(board), text_of(log));
     devices_test::Plugged controller("DaVinci agent pad", dv::hid::gamepad({.buttons = 12}));
     controller.file();
@@ -68,11 +69,20 @@ TEST_CASE("node: agents' code finds a controller plugged into the machine, binds
             return said.find(what) != std::string::npos;
         });
     };
-    REQUIRE_MESSAGE(says("plugged in"), said);
-    for (int press = 0; press < 3; ++press) {
-        controller.now({{devices_test::button(1), 1}});
-        controller.now({});
-    }
+    const auto press = [&](int times) {
+        REQUIRE_MESSAGE(says("plugged in"), said);
+        for (int i = 0; i < times; ++i) {
+            controller.now({{devices_test::button(1), 1}});
+            controller.now({});
+        }
+    };
+    press(3);
     CHECK_MESSAGE(says("down 3 up 3"), said);
     MESSAGE("agents' code says: " << said);
+
+    node->stop();
+    node = std::make_unique<Node>(board, log);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    press(2);
+    CHECK_MESSAGE(says("down 5 up 5"), said);
 }

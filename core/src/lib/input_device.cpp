@@ -35,7 +35,8 @@ void register_device_types(World& w) {
     w.component<HidDescription>(Storage::Sparse);
     w.component<OutputReport>(Storage::Sparse, kTypeNoSync | kTypeNoSave);
     w.component<device::Hardware>(Storage::Sparse);
-    w.component<device::HardwareState>(Storage::Sparse, kTypeNoCopy);
+    // Neither a copy of a part nor a board that opens again knows yet what is plugged in.
+    w.component<device::HardwareState>(Storage::Sparse, kTypeNoCopy | kTypeNoSave);
 }
 
 std::optional<hid::Value> control_of(const Input& in) {
