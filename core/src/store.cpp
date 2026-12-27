@@ -27,6 +27,22 @@ struct TempValue {
     }
 };
 
+// A component's first value, zeros when none is given. Most are 8 to 32 bytes: two moves that may overlap, sooner done than a call of memcpy.
+DV_INLINE void put(std::byte* to, const void* value, size_t size) {
+    const auto* from = static_cast<const std::byte*>(value);
+    if (!from) {
+        std::memset(to, 0, size);
+    } else if (size >= 16 && size <= 32) {
+        std::memcpy(to, from, 16);
+        if (size > 16) std::memcpy(to + size - 16, from + size - 16, 16);
+    } else if (size >= 8 && size < 16) {
+        std::memcpy(to, from, 8);
+        std::memcpy(to + size - 8, from + size - 8, 8);
+    } else {
+        std::memcpy(to, from, size);
+    }
+}
+
 } // namespace
 
 uint64_t layout_hash(const TypeDesc& d) {
@@ -261,6 +277,7 @@ Store* Store::create(Arena* a, uint16_t device) {
     s->id_table.start(a, no_places);
     uint32_t empty = s->table_for(nullptr, 0);
     DV_CHECK(empty == 1, "store: empty table must be table 1");
+    s->lists.resize(a, 2, ComponentList{});
     return s;
 }
 
@@ -817,6 +834,12 @@ Id Store::create(Id parent, std::span<const ComponentValue> values) {
     return id;
 }
 
+Id Store::create(Id parent, uint32_t list, const ComponentValue* values) {
+    const Id id = new_id();
+    place(id, parent, list, values);
+    return id;
+}
+
 bool Store::create_with_id(Id id, Id parent, std::span<const ComponentValue> values) {
     if (!claim(id)) return false;
     place(id, parent, values);
@@ -845,7 +868,7 @@ bool Store::claim(Id id) {
 }
 
 void Store::place(Id id, uint32_t table, Id parent) {
-    const uint32_t at = *place_row(id, table, parent, table).place;
+    const uint32_t at = *place_row(id, table, parent, Op::Create, table).place;
     const Table& tb = tables[table];
     const uint32_t row = tb.rows - 1;
     for (uint32_t i = 0; i < tb.ntypes; ++i) {
@@ -857,35 +880,67 @@ void Store::place(Id id, uint32_t table, Id parent) {
     }
 }
 
-uint32_t Store::table_of(std::span<const ComponentValue> values) {
-    uint32_t table = 1;
-    for (const ComponentValue& v : values) {
-        DV_CHECK(v.type < meta.n, "store: unknown type %u", v.type);
-        const TypeMeta& m = meta[v.type];
-        if (m.pool >= 0) continue;
-        if ((m.size && !v.value) || table_has(table, v.type)) return 1;
-        table = table_with(table, v.type);
+uint32_t Store::find_list(std::span<const ComponentValue> values) {
+    if (values.empty()) return 1;
+    uint64_t key = 0;
+    for (const ComponentValue& v : values) key = (std::rotl(key, 5) ^ v.type) * IdEntry::kGolden;
+    uint32_t found;
+    if (list_by_key.find(key, [&](uint32_t l) { return lists[l].of(values); }, found)) return last_list = found;
+    for (auto v = values.begin(); v != values.end(); ++v) {
+        const bool twice = std::any_of(values.begin(), v, [&](const ComponentValue& before) { return before.type == v->type; });
+        if (twice || v->type >= meta.n || (types[v->type].flags & kTypeDead)) return 0;
     }
-    return table;
+    ComponentList list;
+    for (const ComponentValue& v : values) {
+        list.types.push(arena, v.type);
+        if (meta[v.type].pool < 0) list.table = table_with(list.table, v.type);
+    }
+    for (uint32_t i = 0; i < list.types.n; ++i) {
+        const TypeId t = list.types[i];
+        if (meta[t].pool >= 0) list.sparse.push(arena, i);
+        else if (meta[t].size) list.cells.push(arena, {&tables[list.table].cols[col_index[size_t(list.table) * stride + t]], i, meta[t].size});
+    }
+    list_by_key.insert(arena, key, uint32_t(lists.n));
+    lists.push(arena, list);
+    return last_list = uint32_t(lists.n - 1);
+}
+
+void Store::forget_lists() {
+    list_by_key.free(arena);
+    last_list = 1;
 }
 
 void Store::place(Id id, Id parent, std::span<const ComponentValue> values) {
-    const uint32_t table = table_of(values);
-    const Seat seat = place_row(id, table, parent, 1);
-    for (const ComponentValue& v : values) {
-        if (table != 1 && meta[v.type].pool < 0) push_log(Op::Add, id, v.type);
-        add(id, seat, v.type, v.value);
-    }
+    if (const uint32_t list = list_of(values)) return place(id, parent, list, values.data());
+    place(id, parent, 1, nullptr);
+    for (const ComponentValue& v : values) add(id, v.type, v.value);
 }
 
-Store::Seat Store::place_row(Id id, uint32_t table, Id parent, uint32_t made_in) {
+void Store::place(Id id, Id parent, uint32_t list, const ComponentValue* values) {
+    ComponentList& made = lists[list];
+    const Seat seat = place_row(id, made.table, parent, kMadeWith, list);
+    adds_in_log += made.types.n;
+    const uint32_t row = tables[made.table].rows - 1, block = *seat.place >> kBlockShift;
+    for (const ComponentList::Cell& c : made.cells) {
+        put(c.column->data + size_t(row) * c.size, values[c.value].value, c.size);
+        set_bit(c.column->dirty, row);
+    }
+    if (made.marked_block != block || made.marked_for != drains) {
+        for (const ComponentList::Cell& c : made.cells) mark_block(block, made.types[c.value]);
+        made.marked_block = block;
+        made.marked_for = drains;
+    }
+    for (uint32_t i : made.sparse) join(pools[size_t(meta[made.types[i]].pool)], id, seat, values[i].value);
+}
+
+Store::Seat Store::place_row(Id id, uint32_t table, Id parent, Op op, TypeId type) {
     const Seat seat = take_seat(id);
     *seat.place = table_push(table, id, Link{});
     // A new entity has no children, so no parent but itself can close a cycle.
     const Seat above = seat_of(parent);
     const bool under = *above.place && parent != id;
     if (under) attach(seat.slot, link_of(*seat.place), above.slot, link_of(*above.place));
-    push_log(Op::Create, id, made_in, under ? parent : Id{});
+    push_log(op, id, type, under ? parent : Id{});
     return seat;
 }
 
@@ -937,17 +992,14 @@ void* Store::add(Id id, Seat seat, TypeId t, const void* value) {
     if (value && m.size && arena->owns(value)) value = tmp.hold(value, m.size);
     if (m.pool >= 0) {
         Pool& p = pools[m.pool];
-        int32_t at = pool_index_at(p, seat.slot);
-        bool had = at >= 0;
-        std::byte* d = had ? (p.elem ? p.data + size_t(at) * p.elem : nullptr) : pool_append(p, id, seat.slot);
-        if (!had) {
-            at = int32_t(p.count - 1);
-            if ((*seat.place & kSparseMask) != kSparseMask) *seat.place += kOneSparse;
+        const int32_t at = pool_index_at(p, seat.slot);
+        if (at < 0) {
             push_log(Op::Add, id, t);
+            return join(p, id, seat, value);
         }
         if (!p.elem) return tag_dummy;
+        std::byte* d = pool_at(p, uint32_t(at));
         if (value) std::memcpy(d, value, p.elem);
-        else if (!had) std::memset(d, 0, p.elem);
         mark_member(p, uint32_t(at));
         return d;
     }
@@ -962,6 +1014,15 @@ void* Store::add(Id id, Seat seat, TypeId t, const void* value) {
     if (value) std::memcpy(d, value, m.size);
     else if (!had) std::memset(d, 0, m.size);
     mark_placed(*seat.place, t);
+    return d;
+}
+
+std::byte* Store::join(Pool& p, Id id, Seat seat, const void* value) {
+    std::byte* d = pool_append(p, id, seat.slot);
+    if ((*seat.place & kSparseMask) != kSparseMask) *seat.place += kOneSparse;
+    if (!p.elem) return tag_dummy;
+    put(d, value, p.elem);
+    mark_member(p, p.count - 1);
     return d;
 }
 
@@ -1197,7 +1258,7 @@ void Store::note_last(TypeId t, const void* value) {
     last_bytes.reserve(arena, at + size);
     std::memcpy(last_bytes.data + at, value, size);
     last_bytes.n = at + size;
-    last_values.push(arena, {log.n, t, at});
+    last_values.push(arena, {log.n + adds_in_log, t, at});
 }
 
 } // namespace dv
