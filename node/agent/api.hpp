@@ -40,7 +40,7 @@ template <class E, class F> void on(Id entity, std::string name, F&& fn) {
 // An observer of all of the main node's entities. An agent's observers, of whatever they hear, take one turn per round.
 template <class E, class F> void on(std::string name, F&& fn) { on<E>(Id{}, std::move(name), std::forward<F>(fn)); }
 
-// fn(World&, Id) when an entity gets a T; with also_existing also for each that has one already.
+// fn(World&, Id) when an entity gets a T, with also_existing also if it has one. The T or the entity can be gone by then: check what get gives.
 template <class T, class F> void on_add(Id entity, std::string name, F&& fn, Existing existing = Existing::Skip) {
     observe(World::Hears::Added, entity, std::move(name), &describe_registered<T>, dv::detail::with_entity(std::forward<F>(fn)), existing);
 }
