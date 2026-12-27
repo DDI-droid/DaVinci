@@ -214,6 +214,7 @@ private:
         TypeId type;
         Id id;
         uint64_t step;
+        bool others;
         std::vector<std::byte> bytes;
     };
 
@@ -229,6 +230,7 @@ private:
     bool read_changes(Id waits_on);
     bool read_events(Id waits_on);
     void look_again();
+    bool do_part();
     void begin_part();
     bool caught_up();
     bool learn_types();
@@ -284,6 +286,8 @@ private:
     std::vector<Listed> changes_;
     std::vector<ListedEvent> events_;
     std::vector<Heard> heard_;
+    // How many of these are about what the copy has by the end of the pull.
+    size_t ready_ = 0;
     // What a pull looks at now, and how far that is done.
     std::vector<Key> looks_;
     size_t looked_ = 0;
@@ -293,6 +297,8 @@ private:
     Noted landed_;
     // A copy of everything: how far the tables are read, and who is still to be looked at.
     bool everything_ = false;
+    // It may pass over who moves meanwhile, so whoever changes is read whole in that part (2) and in the one after (1).
+    int whole_parts_ = 0;
     uint32_t table_ = 1, row_ = UINT32_MAX;
     std::vector<Id> everyone_;
     // By the board's type numbers, the copy's, and the other way round; and how many of them are needed.
@@ -396,12 +402,8 @@ bool Copy::pull() {
     const uint64_t next = mine_.next_counter(mine_.device);
     b_.asleep.store(Asleep::ForPause);
     look_again();
-    read_changes({});
-    // After a copy of everything comes what changed meanwhile, such as who went over to a table that was read already.
-    for (int parts = behind_ ? 2 : 1; parts--;) {
-        begin_part();
-        while (!stopped() && !caught_up()) {}
-    }
+    // After a copy of everything comes what changed meanwhile.
+    if (do_part()) do_part();
     b_.asleep.store(Asleep::No);
     place_the_rest();
     forget_marks(mine_);
@@ -411,7 +413,8 @@ bool Copy::pull() {
     next_ids();
     if (stopped()) return false;
     b_.last_pull.store(steps_.steps_done.load());
-    if (std::exchange(missed_events_, false)) lines_.push_back("it missed events, as more came than are kept while it worked");
+    if (std::exchange(missed_events_, false) && !observed(World::Hears::Event).empty())
+        lines_.push_back("it missed events, as more came than are kept while it worked");
     hand_lines();
     send_frame();
     deliver();
@@ -428,11 +431,23 @@ void Copy::look_again() {
     });
 }
 
-// What is listed by now is what this part of the pull is about, so it ends however much changes meanwhile.
+// What is listed by now is what this part of the pull is about, so it ends however much changes meanwhile. True for a copy of everything.
+bool Copy::do_part() {
+    // In this order, as a step lists its changes before its events: what these are about comes with this part.
+    read_events({});
+    ready_ = heard_.size();
+    read_changes({});
+    begin_part();
+    const bool everything = everything_;
+    while (!stopped() && !caught_up()) {}
+    return everything;
+}
+
 void Copy::begin_part() {
     looks_.clear();
     looked_ = 0;
     everything_ = std::exchange(behind_, false);
+    whole_parts_ = everything_ ? 2 : std::max(whole_parts_ - 1, 0);
     if (everything_) {
         table_ = 1;
         row_ = UINT32_MAX;
@@ -499,7 +514,7 @@ bool Copy::read_events(Id waits_on) {
         news |= by_others(e.from) && (!waits_on || waits_on.v == e.id);
         if (e.type < type_of_.size() && !observed(World::Hears::Event).contains(type_of_[e.type])) continue;
         const auto* bytes = reinterpret_cast<const std::byte*>(events_.data() + i + 1);
-        heard_.push_back({e.type, Id(e.id), e.step, {bytes, bytes + e.size}});
+        heard_.push_back({e.type, Id(e.id), e.step, by_others(e.from), {bytes, bytes + e.size}});
         types_needed_ = std::max(types_needed_, size_t(e.type) + 1);
     }
     return news;
@@ -523,10 +538,10 @@ bool Copy::look() {
     for (; !everyone_.empty(); everyone_.pop_back())
         if (!look_at({everyone_.back()}, true)) return false;
     for (; looked_ < looks_.size(); ++looked_)
-        if (!look_at(looks_[looked_], false)) return false;
+        if (!look_at(looks_[looked_], whole_parts_ == 1)) return false;
     for (Noted* since : {&news_, &rest_})
         for (; !since->keys.empty(); since->keys.pop_back())
-            if (!look_at(since->keys.back(), false)) return true;
+            if (!look_at(since->keys.back(), whole_parts_ > 0)) return true;
     return true;
 }
 
@@ -693,7 +708,10 @@ void Copy::place_the_rest() {
 }
 
 void Copy::deliver() {
-    for (const Heard& h : std::exchange(heard_, {})) {
+    const auto ready = heard_.begin() + ptrdiff_t(std::exchange(ready_, 0));
+    const std::vector<Heard> now(std::move_iterator(heard_.begin()), std::move_iterator(ready));
+    heard_.erase(heard_.begin(), ready);
+    for (const Heard& h : now) {
         w_->set_event_step(h.step);
         w_->tell(World::Hears::Event, type_of_[h.type], h.id, h.bytes.data(), ~uint64_t(0));
     }
@@ -705,7 +723,9 @@ void Copy::deliver() {
 bool Copy::wait(Id entity, double seconds) {
     const auto from = Clock::now();
     // Something the last pull had no time for.
-    bool news = std::any_of(news_.keys.begin(), news_.keys.end(), [&](const Key& k) { return !entity || k.id == entity; });
+    const auto matches = [&](Id id) { return !entity || id == entity; };
+    bool news = std::any_of(news_.keys.begin(), news_.keys.end(), [&](const Key& k) { return matches(k.id); }) ||
+                std::any_of(heard_.begin(), heard_.end(), [&](const Heard& h) { return h.others && matches(h.id); });
     b_.waits_on.store(entity.v);
     b_.news.store(false);
     b_.asleep.store(Asleep::ForChange);
@@ -717,8 +737,11 @@ bool Copy::wait(Id entity, double seconds) {
         const double left = seconds - std::chrono::duration<double>(Clock::now() - from).count();
         news = b_.news.load() || stopped() || left <= 0;
         if (!news) sleep_on(b_, bell, left);
-        // It also wakes everyone before the list of events has gone round, or some would be lost.
+        // It also wakes everyone before a list has gone round, or events would be lost and everything copied again.
+        if (!behind_) read_changes(entity);
         news |= read_events(entity);
+        news_.thin_out();
+        rest_.thin_out();
     }
     return pull();
 }

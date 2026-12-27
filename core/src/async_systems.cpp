@@ -20,7 +20,7 @@ using Clock = std::chrono::steady_clock;
 
 // How long a step that comes late still leaves a waiting copy.
 constexpr auto kPause = std::chrono::milliseconds(1);
-// What a step has room for of all pushes, about 0.5 ms on CI; the rest waits for the next.
+// What a step has room for of all pushes, about 0.5 ms on CI; it stops after the frame that goes past this, and the rest waits for the next.
 struct Room {
     size_t commands = 5000, bytes = size_t(1) << 20;
     explicit operator bool() const { return commands && bytes; }
@@ -33,6 +33,7 @@ struct Room {
 constexpr size_t kHashedInStep = size_t(256) << 10;
 // How long a system that should stop has, before it's ended.
 constexpr auto kGrace = std::chrono::seconds(2);
+constexpr const char* kNoCommands = "it broke the way changes are handed in";
 
 void nobody_takes(CopyBlock& b) {
     b.stop.store(Stop::NobodyTakes);
@@ -117,7 +118,8 @@ private:
         size_t filled = 0;
         std::future<Hash128> hash;
         std::optional<Clock::time_point> stopped;
-        bool broken = false;
+        // Why nothing more is taken from it.
+        std::string broken;
 
         bool replaced() const { return start != system->start; }
     };
@@ -222,10 +224,15 @@ void AsyncSystems::run() {
     start_new();
     stop_the_rest();
     Room room;
-    for (Running& r : running_) take(r, room);
+    size_t next = 0;
+    for (size_t i = 0; i < running_.size(); ++i) {
+        const bool had_room(room);
+        take(running_[i], room);
+        if (had_room && !room) next = i + 1;
+    }
+    // The next step begins after the one that used the room up, so each large push holds up the others by one step.
+    std::rotate(running_.begin(), running_.begin() + ptrdiff_t(next), running_.end());
     std::erase_if(running_, [&](Running& r) { return ended(r); });
-    // The next step begins with another one, so none waits for the others for good.
-    if (running_.size() > 1) std::rotate(running_.begin(), running_.begin() + 1, running_.end());
     show_times();
 }
 
@@ -242,7 +249,7 @@ void AsyncSystems::start_new() {
         // Numbers go round; 0 and the last are taken.
         last_number_ = uint16_t(last_number_ % (kFollows - 1) + 1);
         const uint64_t ids = w_.store().next_counter(w_.device());
-        Running r{s, last_number_, s->start, s->author, {}, {}, {}, {}, {}, {}};
+        Running r{s, last_number_, s->start, s->author, {}, {}, {}, {}, {}, {}, {}};
         try {
             r.run = (*s->start)({&w_.store(), steps_, ids, last_number_});
         } catch (const std::exception& e) {
@@ -258,7 +265,7 @@ void AsyncSystems::start_new() {
 
 void AsyncSystems::stop_the_rest() {
     for (Running& r : running_) {
-        const bool goes_on = listed(r) && on(*r.system) && !r.replaced() && !r.broken;
+        const bool goes_on = listed(r) && on(*r.system) && !r.replaced() && r.broken.empty();
         if (!goes_on && !r.stopped) {
             r.stopped = Clock::now();
             r.run->block().stop.store(Stop::Asked);
@@ -281,7 +288,7 @@ void AsyncSystems::take(Running& r, Room& room) {
     CopyBlock& b = r.run->block();
     const uint64_t handed = b.handed.load();
     uint64_t taken = b.taken.load();
-    if (r.broken || !w_.author_enabled(r.author.agent) || (listed(r) && !r.system->enabled)) {
+    if (!r.broken.empty() || !w_.author_enabled(r.author.agent) || (listed(r) && !r.system->enabled)) {
         b.taken.store(handed);
         return;
     }
@@ -290,14 +297,16 @@ void AsyncSystems::take(Running& r, Room& room) {
     w_.author_ = r.author;
     Pushed p{r.number, w_.changes_.size(), 0, w_.ops_.size(), 0, w_.heard_.size() + w_.events_.size(), 0};
     std::vector<std::byte> frame;
-    while (taken != handed && room && !r.broken && payload_stored(r)) {
+    while (taken != handed && room && r.broken.empty() && payload_stored(r)) {
         const uint64_t at = taken % kPushBytes, behind = kPushBytes - at;
         uint32_t size = 0;
         std::memcpy(&size, b.pushes + at, sizeof(size));
         const uint64_t whole = size == kFromTheStart ? behind : align_up(sizeof(size) + size, 8);
         // Another process wrote this, so none of it is taken for granted.
-        r.broken = whole > behind || whole > handed - taken;
-        if (r.broken) break;
+        if (whole > behind || whole > handed - taken) {
+            r.broken = kNoCommands;
+            break;
+        }
         if (size != kFromTheStart) {
             frame.assign(b.pushes + at + sizeof(size), b.pushes + at + sizeof(size) + size);
             room.use(write_frame(r, frame), size);
@@ -315,8 +324,9 @@ void AsyncSystems::take(Running& r, Room& room) {
 size_t AsyncSystems::write_frame(Running& r, const std::vector<std::byte>& frame) {
     Reader in(frame);
     size_t n = 0;
-    while (!in.done() && write(r, in)) ++n;
-    r.broken |= in.failed() || !in.done();
+    bool read = true;
+    for (; read && !in.done(); ++n) read = write(r, in);
+    if (!read && r.broken.empty()) r.broken = kNoCommands;
     return n;
 }
 
@@ -403,6 +413,7 @@ bool AsyncSystems::write_payload(Running& r, Reader& in) {
         r.payload = w_.payloads().new_bytes(size);
         r.filled = 0;
     }
+    if (!r.payload) r.broken = "there is no memory for its payload of " + std::to_string(size) + " bytes";
     if (!r.payload || n > r.payload->size() - r.filled) return false;
     if (n) std::memcpy(r.payload->data() + r.filled, p, n);
     r.filled += n;
@@ -452,10 +463,10 @@ bool AsyncSystems::ended(Running& r) {
     if (b.returned.load()) r.run->end();
     if (!r.run->gone(why)) return false;
     // It may have handed in more just before; that is taken first.
-    if (!r.broken && (b.taken.load() != b.handed.load() || !payload_stored(r))) return false;
+    if (r.broken.empty() && (b.taken.load() != b.handed.load() || !payload_stored(r))) return false;
     // One that was asked to stop did.
-    if (!listed(r) || r.replaced() || (r.stopped && !r.broken)) return true;
-    if (r.broken) crash(*r.system, "it broke the way changes are handed in");
+    if (!listed(r) || r.replaced() || (r.stopped && r.broken.empty())) return true;
+    if (!r.broken.empty()) crash(*r.system, r.broken);
     else if (b.returned.load()) w_.drop_system(*r.system);
     else crash(*r.system, why);
     return true;
@@ -530,9 +541,11 @@ void AsyncSystems::wake(uint64_t changes, uint64_t events) {
     const uint64_t changes_end = steps_->changes.end.load(), events_end = steps_->events.end.load();
     // Everyone reads the events on before their list has gone round, or some would be lost.
     constexpr uint64_t kEvents = decltype(StepList::events)::kEntries, kHalf = kEvents / 2;
-    const bool everyone = events / kHalf != events_end / kHalf;
+    // Of the changes too, so one that slept doesn't need to copy everything before it answers.
+    constexpr uint64_t kChanges = decltype(StepList::changes)::kEntries, kHalfOfChanges = kChanges / 2;
+    const bool everyone = events / kHalf != events_end / kHalf || changes / kHalfOfChanges != changes_end / kHalfOfChanges;
     // A step that did more than there is room for is news for everyone.
-    const bool not_listed = changes_end - changes > decltype(StepList::changes)::kEntries || events_end - events > kEvents;
+    const bool not_listed = changes_end - changes > kChanges || events_end - events > kEvents;
     std::vector<std::pair<CopyBlock*, uint64_t>> waiting;
     // Most entities are on nobody's mind, which a bit for each of 64 groups of them says at once.
     uint64_t groups = 0;
