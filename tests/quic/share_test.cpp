@@ -806,6 +806,40 @@ TEST_CASE("sync: sharing: with one iPad nothing is copied, and dv.share is a sys
     CHECK_FALSE(s.at(b, unshared));
 }
 
+TEST_CASE("sync: sharing: what was made and deleted while dv.share was off is the same on every iPad once it is on again") {
+    Shared s(2);
+    Pad &a = s.pad(0), &b = s.pad(1);
+    const Id group = s.make(a, Paint{1, 1, 1});
+    const Id inside = s.make(b, Paint{2, 2, 2}, s.at(b, group));
+    const Id taken_out = s.make(a, Paint{3, 3, 3}, group);
+    const std::vector<Id> gone = s.all_of(group), gone_with_it = s.all_of(inside);
+    const Id kept = s.make(a, Paint{8, 8, 8});
+    share::keep_own(s.w(), s.at(b, kept));
+
+    s.w().enable_system("dv.share", false);
+    const Id by_a = a.w().create(a.board);
+    a.w().set(by_a, Paint{4, 4, 4});
+    const Id by_b = b.w().create(b.board);
+    b.w().set(by_b, Paint{5, 5, 5});
+    a.w().set_parent(taken_out, by_a);
+    a.w().destroy(group);
+    REQUIRE(s.forest.until([&] { return Shared::paint_of(s.w(), by_a) && Shared::paint_of(s.w(), by_b) && !s.w().alive(group); }));
+    CHECK_FALSE(s.at(b, by_a));
+    CHECK(s.w().alive(s.at(b, group)));
+
+    s.w().enable_system("dv.share", true);
+    CHECK(s.forest.until([&] { return s.painted(by_a, {4, 4, 4}) && s.painted(by_b, {5, 5, 5}); }));
+    CHECK(s.forest.until([&] { return s.nowhere(gone) && s.nowhere(gone_with_it); }));
+    CHECK(s.painted(taken_out, {3, 3, 3}));
+    a.w().write<Paint>(by_a)->red = 6;
+    const Id child = a.w().create(by_a);
+    a.w().set(child, Paint{7, 7, 7});
+    CHECK(s.forest.until([&] { return s.painted(by_a, {6, 4, 4}) && s.painted(child, {7, 7, 7}); }));
+    CHECK(s.w().kids(a.board).size() == s.w().kids(b.board).size());
+    s.w().remove<share::NotShared>(s.at(b, kept));
+    s.settle();
+}
+
 TEST_CASE("sync: sharing: after the main node starts again from its save the iPads' trees are still copies of each other, and what was kept from one iPad stays away") {
     ScratchDir dir;
     std::string address;
