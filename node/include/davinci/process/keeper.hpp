@@ -1,0 +1,104 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "davinci/lib/input_device.hpp"
+#include "davinci/lib/process.hpp"
+#include "davinci/process/fd.hpp"
+#include "davinci/process/supervisor.hpp"
+#include "davinci/process/uhid_device.hpp"
+
+// The thread that has every program and its input devices follow what their entities ask for, so no step waits for a launch.
+namespace dv::process {
+
+struct DeviceWish {
+    input::HidDescription description;
+    std::shared_ptr<const std::vector<std::byte>> descriptor;
+    bool operator==(const DeviceWish& o) const { return description == o.description; }
+};
+
+// What a program's entity asks for.
+struct Wish {
+    DaVinciProcess program;
+    // Rises each time the program itself is asked for anew; a program is started at most once per asking.
+    uint64_t asking = 0;
+    LaunchSpec spec;
+    std::map<Id, DeviceWish> devices;
+};
+
+// A change in what a program does.
+struct RunNews {
+    Id program;
+    ProcessState state;
+    // The asking it followed, and whether it is used up: the program ended by itself, or could not start.
+    uint64_t asking = 0;
+    bool used_up = false;
+};
+
+struct News {
+    std::vector<RunNews> runs;
+    std::vector<std::pair<Id, std::weak_ptr<UhidDevice>>> plugged;
+    // Input devices that could not be plugged into a running program, or taken from it.
+    std::vector<std::string> problems;
+};
+
+class Keeper {
+public:
+    explicit Keeper(SupervisorSettings settings);
+    // Stops every program.
+    ~Keeper();
+    Keeper(const Keeper&) = delete;
+    Keeper& operator=(const Keeper&) = delete;
+
+    // The program follows this wish, after those before it.
+    void ask(Id program, Wish wish);
+    // What happened since the last call.
+    News news();
+
+private:
+    struct Plugged {
+        DeviceWish wish;
+        std::shared_ptr<UhidDevice> device; // null when it could not be plugged in
+    };
+    struct Run {
+        Wish wish;
+        Handle handle; // none while the program doesn't run
+        Hash128 launched;
+        bool used_up = false;
+        std::map<Id, Plugged> devices;
+    };
+
+    void keep();
+    void wait();
+    bool open(std::string* error);
+    void hear(const Event& event);
+    void follow(Id program, Run& run);
+    void start(Id program, Run& run);
+    std::optional<std::string> launch(Run& run);
+    void match_devices(Run& run);
+    std::shared_ptr<UhidDevice> plug(Handle handle, Id device, const DeviceWish& wish);
+    void tell(Id program, const Run& run, const ProcessState& state);
+    void tell_plugged(Id device, const std::shared_ptr<UhidDevice>& plugged);
+    void tell_problem(const std::optional<std::string>& why);
+
+    SupervisorSettings settings_;
+    Fd wake_;
+    std::mutex mutex_; // For the three below, which both threads touch.
+    std::vector<std::pair<Id, Wish>> wishes_;
+    News news_;
+    bool closing_ = false;
+    // Only the keeper's own thread touches these.
+    std::unique_ptr<Supervisor> supervisor_;
+    std::map<Id, Run> runs_;
+    std::thread thread_;
+};
+
+} // namespace dv::process

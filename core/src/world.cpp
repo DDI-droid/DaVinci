@@ -412,6 +412,7 @@ constexpr std::pair<World::Phase, const char*> kLibraryOrder[] = {
     {World::Phase::Receive, "dv.network"},
     {World::Phase::Receive, "dv.sync"},
     {World::Phase::Receive, "dv.receive_events"},
+    {World::Phase::Receive, "dv.processes"},
     {World::Phase::Observers, "dv.sync.stamp"},
     {World::Phase::Observers, "dv.code_process.observers"},
     {World::Phase::Publish, "dv.payloads"},

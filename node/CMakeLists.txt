@@ -30,6 +30,7 @@ add_library(dv_process STATIC
   src/process/cgroup.cpp
   src/process/display.cpp
   src/process/hook.cpp
+  src/process/keeper.cpp
   src/process/launch.cpp
   src/process/processes.cpp
   src/process/start.cpp

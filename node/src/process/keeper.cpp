@@ -1,0 +1,182 @@
+#include "davinci/process/keeper.hpp"
+
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdio>
+
+namespace dv::process {
+
+Keeper::Keeper(SupervisorSettings settings)
+    : settings_(std::move(settings)), wake_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this] { keep(); }) {}
+
+Keeper::~Keeper() {
+    {
+        const std::lock_guard lock(mutex_);
+        closing_ = true;
+    }
+    ::eventfd_write(wake_.get(), 1);
+    thread_.join();
+}
+
+void Keeper::ask(Id program, Wish wish) {
+    {
+        const std::lock_guard lock(mutex_);
+        wishes_.push_back({program, std::move(wish)});
+    }
+    ::eventfd_write(wake_.get(), 1);
+}
+
+News Keeper::news() {
+    const std::lock_guard lock(mutex_);
+    return std::exchange(news_, {});
+}
+
+void Keeper::keep() {
+    // Programs that outlived a crash of the node are stopped now, not at the first launch.
+    open(nullptr);
+    std::vector<Event> events;
+    for (;;) {
+        std::vector<std::pair<Id, Wish>> wishes;
+        {
+            const std::lock_guard lock(mutex_);
+            if (closing_) break;
+            wishes.swap(wishes_);
+        }
+        for (auto& [program, wish] : wishes) {
+            Run& run = runs_[program];
+            if (wish.asking != run.wish.asking) run.used_up = false;
+            run.wish = std::move(wish);
+            follow(program, run);
+        }
+        events.clear();
+        if (supervisor_) supervisor_->poll(0, events);
+        for (const Event& event : events) hear(event);
+        std::erase_if(runs_, [](const auto& entry) { return !entry.second.handle && entry.second.wish.program.wanted != Wanted::Running; });
+        if (events.empty()) wait();
+    }
+    supervisor_.reset();
+}
+
+void Keeper::wait() {
+    pollfd sources[] = {{wake_.get(), POLLIN, 0}, {supervisor_ ? supervisor_->fd() : -1, POLLIN, 0}};
+    ::poll(sources, 2, -1);
+    eventfd_t count;
+    ::eventfd_read(wake_.get(), &count);
+}
+
+bool Keeper::open(std::string* error) {
+    if (!supervisor_) supervisor_ = Supervisor::open(settings_, error);
+    return supervisor_ != nullptr;
+}
+
+void Keeper::hear(const Event& event) {
+    const auto at = std::find_if(runs_.begin(), runs_.end(), [&](const auto& entry) { return entry.second.handle == event.process; });
+    if (at == runs_.end()) return;
+    auto& [program, run] = *at;
+    ProcessState state;
+    switch (event.kind) {
+    case Event::Kind::Paused: state.doing = Doing::Paused; break;
+    case Event::Kind::Resumed: state.doing = Doing::Running; break;
+    case Event::Kind::Ended:
+        state.exit_code = event.status.code;
+        state.signal = event.status.signal;
+        run.handle = {};
+        run.devices.clear();
+        run.used_up = !event.requested;
+        break;
+    case Event::Kind::MainExited:
+    case Event::Kind::OutOfMemory: return;
+    }
+    tell(program, run, state);
+    follow(program, run);
+}
+
+// Moves the program one change toward what its entity asks for; the supervisor's event about it brings the next.
+void Keeper::follow(Id program, Run& run) {
+    const Wanted wanted = run.wish.program.wanted;
+    if (!run.handle) {
+        if (wanted == Wanted::Running && !run.used_up) start(program, run);
+        return;
+    }
+    const State state = supervisor_->state(run.handle);
+    if (state == State::Stopping) return;
+    if (wanted == Wanted::Stopped || run.wish.program.launch != run.launched) supervisor_->stop(run.handle);
+    else if (wanted == Wanted::Paused && state != State::Paused) supervisor_->pause(run.handle);
+    else if (wanted == Wanted::Running && state != State::Running) supervisor_->resume(run.handle);
+    else match_devices(run);
+}
+
+void Keeper::start(Id program, Run& run) {
+    ProcessState state;
+    if (const auto why = launch(run)) {
+        run.used_up = true;
+        run.devices.clear();
+        std::snprintf(state.why, sizeof(state.why), "%s", why->c_str());
+    } else {
+        state.doing = Doing::Running;
+    }
+    tell(program, run, state);
+}
+
+// Why the program could not start, or nothing.
+std::optional<std::string> Keeper::launch(Run& run) {
+    std::string why;
+    if (!open(&why)) return why;
+    std::vector<std::shared_ptr<UhidDevice>> devices;
+    for (const auto& [device, wish] : run.wish.devices) {
+        devices.push_back(UhidDevice::create(wish.description, *wish.descriptor, &why));
+        if (!devices.back()) return why;
+        run.devices[device] = {wish, devices.back()};
+    }
+    const Launched launched = supervisor_->launch(run.wish.spec, devices);
+    if (!launched.handle) return launched.error;
+    run.handle = launched.handle;
+    run.launched = run.wish.program.launch;
+    for (const auto& [device, plugged] : run.devices) tell_plugged(device, plugged.device);
+    return std::nullopt;
+}
+
+// Unplugs the devices whose entity is gone or describes another one now, then plugs in the new ones.
+void Keeper::match_devices(Run& run) {
+    std::erase_if(run.devices, [&](const auto& entry) {
+        const auto& [device, plugged] = entry;
+        const auto wish = run.wish.devices.find(device);
+        if (wish != run.wish.devices.end() && wish->second == plugged.wish) return false;
+        if (plugged.device) tell_problem(supervisor_->unplug(run.handle, *plugged.device));
+        return true;
+    });
+    for (const auto& [device, wish] : run.wish.devices)
+        if (!run.devices.contains(device)) run.devices[device] = {wish, plug(run.handle, device, wish)};
+}
+
+// The device, plugged into the running program; none when that fails, which is not tried again until its entity changes.
+std::shared_ptr<UhidDevice> Keeper::plug(Handle handle, Id device, const DeviceWish& wish) {
+    std::string why;
+    std::shared_ptr<UhidDevice> plugged = UhidDevice::create(wish.description, *wish.descriptor, &why);
+    const std::optional<std::string> problem = plugged ? supervisor_->plug(handle, plugged) : why;
+    tell_problem(problem);
+    if (problem) return nullptr;
+    tell_plugged(device, plugged);
+    return plugged;
+}
+
+void Keeper::tell(Id program, const Run& run, const ProcessState& state) {
+    const std::lock_guard lock(mutex_);
+    news_.runs.push_back({program, state, run.wish.asking, run.used_up});
+}
+
+void Keeper::tell_plugged(Id device, const std::shared_ptr<UhidDevice>& plugged) {
+    const std::lock_guard lock(mutex_);
+    news_.plugged.push_back({device, plugged});
+}
+
+void Keeper::tell_problem(const std::optional<std::string>& why) {
+    if (!why) return;
+    const std::lock_guard lock(mutex_);
+    news_.problems.push_back(*why);
+}
+
+} // namespace dv::process

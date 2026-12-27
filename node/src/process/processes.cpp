@@ -1,9 +1,128 @@
 #include "davinci/process/processes.hpp"
 
+#include <cstdio>
+#include <utility>
+
+#include "davinci/framework.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/payloads.hpp"
+
 namespace dv::process {
 
-Processes::Processes(World& w, SupervisorSettings) { register_types(w); }
+namespace {
 
-Processes::~Processes() = default;
+constexpr const char* kSystem = "dv.processes";
+constexpr const char* kInput = "dv.processes.input";
+constexpr const char* kStoppedByRestart = "its node started again, which stops every program";
+
+} // namespace
+
+Processes::Processes(World& w, SupervisorSettings settings) : w_(w), keeper_(std::move(settings)) {
+    register_types(w);
+    for (Id program : programs()) reset(program);
+    library_system(w, kSystem, [this](World&) { step(); });
+    w.on<input::Input>(kInput, [this](World&, Id device, const input::Input& in) { move_control(device, in); });
+}
+
+Processes::~Processes() {
+    w_.remove_observer(kInput);
+    w_.remove_system(kSystem);
+}
+
+bool Processes::runs_here(Id program) { return w_.has<DaVinciProcess>(program) && machines::in_own_tree(w_, program); }
+
+std::vector<Id> Processes::programs() {
+    std::vector<Id> here;
+    w_.query<const DaVinciProcess>().each([&](Id program, const DaVinciProcess&) {
+        if (runs_here(program)) here.push_back(program);
+    });
+    return here;
+}
+
+void Processes::reset(Id program) {
+    want(program, Wanted::Stopped);
+    const ProcessState* state = w_.get<ProcessState>(program);
+    if (!state || state->doing == Doing::Ended) return;
+    ProcessState stopped;
+    std::snprintf(stopped.why, sizeof(stopped.why), "%s", kStoppedByRestart);
+    w_.set(program, stopped);
+}
+
+void Processes::want(Id program, Wanted wanted) {
+    DaVinciProcess asked = *w_.get<DaVinciProcess>(program);
+    if (asked.wanted == wanted) return;
+    asked.wanted = wanted;
+    w_.set(program, asked);
+}
+
+void Processes::step() {
+    std::erase_if(asked_, [&](const auto& asked) {
+        if (runs_here(asked.first)) return false;
+        keeper_.ask(asked.first, {});
+        return true;
+    });
+    const News news = keeper_.news();
+    for (const RunNews& run : news.runs) take(run);
+    for (const auto& [device, plugged] : news.plugged) plugged_[device] = plugged;
+    for (const std::string& problem : news.problems) w_.report("%s", problem.c_str());
+    for (Id program : programs()) ask(program);
+    read_devices();
+}
+
+void Processes::take(const RunNews& run) {
+    const auto asked = asked_.find(run.program);
+    if (asked == asked_.end()) return;
+    w_.set(run.program, run.state);
+    // Only code starts it again, unless it asked for something else in the meantime.
+    const bool latest = run.asking == asked->second.asking && *w_.get<DaVinciProcess>(run.program) == asked->second.program;
+    if (run.used_up && latest) want(run.program, Wanted::Stopped);
+}
+
+// Sends the keeper what the program's entity asks for, when that changed and everything it names is here.
+void Processes::ask(Id program) {
+    const DaVinciProcess& wanted = *w_.get<DaVinciProcess>(program);
+    std::map<Id, DeviceWish> devices = devices_under(program);
+    const auto last = asked_.find(program);
+    const bool anew = last == asked_.end() || last->second.program != wanted;
+    if (!anew && last->second.devices == devices) return;
+
+    Wish wish = anew ? Wish{wanted, ++askings_, {}, {}} : last->second;
+    if (anew && wanted.wanted == Wanted::Running && wanted.launch) {
+        const std::vector<std::byte>* launch = w_.payloads().held(wanted.launch, w_.step_number());
+        if (!launch) return;
+        wish.spec = launch_spec(*launch).value_or(LaunchSpec{});
+    }
+    wish.devices = std::move(devices);
+    asked_[program] = wish;
+    keeper_.ask(program, std::move(wish));
+}
+
+std::map<Id, DeviceWish> Processes::devices_under(Id program) {
+    std::map<Id, DeviceWish> devices;
+    w_.children(program, [&](Id child) {
+        const input::HidDescription* description = w_.get<input::HidDescription>(child);
+        if (!description || !w_.has<input::InputDevice>(child) || !w_.payloads().held(description->descriptor, w_.step_number())) return;
+        devices[child] = {*description, w_.payloads().share(description->descriptor)};
+    });
+    return devices;
+}
+
+// What the programs sent their devices, as events on the devices' entities.
+void Processes::read_devices() {
+    std::erase_if(plugged_, [&](const auto& entry) {
+        const auto device = entry.second.lock();
+        if (!device || !w_.alive(entry.first)) return true;
+        while (const auto report = device->read()) w_.emit(entry.first, *report);
+        return false;
+    });
+}
+
+void Processes::move_control(Id device, const input::Input& in) {
+    const auto plugged = plugged_.find(device);
+    if (plugged == plugged_.end()) return;
+    const auto control = input::control_of(in);
+    const auto to = plugged->second.lock();
+    if (control && to) to->set(*control);
+}
 
 } // namespace dv::process
