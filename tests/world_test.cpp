@@ -539,12 +539,18 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
     auto wrote = [&](Id e, TypeId t) {
         if (s.type(t).size) written.insert({e, t});
     };
-    auto make = [&](std::vector<TypeId> in, bool in_one_go) {
+    enum class How { InTable, SetEach, WithValues };
+    auto make = [&](std::vector<TypeId> in, How how) {
         std::sort(in.begin(), in.end());
-        const Id e = in_one_go ? s.create_in(s.table_for(in.data(), uint32_t(in.size()))) : w->create();
+        in.erase(std::unique(in.begin(), in.end()), in.end());
+        static const t::Big value{};
+        std::vector<ComponentValue> values;
+        if (how == How::WithValues)
+            for (TypeId t : in) values.push_back({t, &value});
+        const Id e = how == How::InTable ? s.create_in(s.table_for(in.data(), uint32_t(in.size()))) : w->create_raw({}, values);
         ids.push_back(e);
         for (TypeId t : in) {
-            if (!in_one_go) w->set_raw(e, t, nullptr);
+            if (how == How::SetEach) w->set_raw(e, t, nullptr);
             has[e].insert(t);
             wrote(e, t);
         }
@@ -648,8 +654,8 @@ INDEX_CASE("model check: a value written in a step, in whatever way, is collecte
     for (int round = 0; round < 48; ++round) {
         CAPTURE(round);
         if (ids.size() < 5000 && round % 4 == 0)
-            for (int i = 0; i < 4000; ++i) make({pos, vel, big}, true);
-        for (int i = 0; i < 60; ++i) make({types[rng() % types.size()], types[rng() % types.size()]}, false);
+            for (int i = 0; i < 4000; ++i) make({pos, vel, big}, How::InTable);
+        for (int i = 0; i < 60; ++i) make({types[rng() % types.size()], types[rng() % types.size()]}, i % 2 ? How::SetEach : How::WithValues);
         for (int i = 0; i < 400; ++i) {
             const size_t at = rng() % ids.size();
             const Id e = ids[at];
