@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -10,7 +11,7 @@ namespace dv::stream {
 struct SwitchRule {
     // A square that changes again within this many steps keeps changing; after as many without a change it is still.
     uint32_t still_steps = 6;
-    // More squares than this that change at once go as video, also the first time.
+    // Those that change only once go as video too when they are more than this.
     uint32_t few_squares = 32;
 };
 
@@ -29,8 +30,8 @@ public:
     uint32_t count() const { return uint32_t(squares_.size()); }
     // Whether a change at this step would be one of many.
     bool keeps_changing(uint32_t square, uint64_t step, const SwitchRule& rule) const;
-    // Whether the squares that changed at a step go as video, by the rule; ask before telling of the changes.
-    bool as_video(std::span<const uint32_t> changed, uint64_t step, const SwitchRule& rule) const;
+    // Whether any square kept changing until now; a new surface goes on where the last one was.
+    bool moving(uint64_t step, const SwitchRule& rule) const { return moved_at_ && step - *moved_at_ <= rule.still_steps; }
     // The squares to bring as video at a step whose changes are told: those that keep changing, and the others only when they are many.
     std::vector<uint32_t> for_video(uint64_t step, const SwitchRule& rule) const;
     // The squares the iPad has not got as they are now, not even as video.
@@ -40,7 +41,7 @@ public:
     // Whether every square came at least once, so the surface can be shown.
     bool whole() const { return missing_ == 0; }
     // Whether the iPad lacks none as it is now, be it as video.
-    bool current() const { return false; }
+    bool current() const { return owed_ == 0; }
     // Whether the iPad has every square exactly, so nothing is left to send.
     bool exact() const { return inexact_ == 0; }
 
@@ -49,12 +50,14 @@ private:
     struct Square {
         uint64_t changed = 0;
         Has has = Has::Nothing;
-        bool drawn = false;
+        // Whether it was drawn at all, and whether its last change came soon after the one before.
+        bool drawn = false, moves = false;
     };
     void set(Square& s, Has has);
 
     std::vector<Square> squares_;
-    uint32_t missing_ = 0, inexact_ = 0;
+    std::optional<uint64_t> moved_at_;
+    uint32_t missing_ = 0, owed_ = 0, inexact_ = 0;
 };
 
 } // namespace dv::stream

@@ -102,7 +102,7 @@ private:
     void stop_playing();
     void process(Shot& shot);
     std::vector<uint32_t> changed_squares(const Shot& shot);
-    bool encode(const Shot& shot);
+    std::vector<uint32_t> encode(const Shot& shot);
     bool has_encoder(const Shot& shot);
     void pack(const Shot& shot, const std::vector<uint32_t>& squares, size_t most);
     bool put_squares(const Shot& shot, std::span<const surface::Square> squares);

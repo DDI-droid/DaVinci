@@ -18,7 +18,7 @@ struct PictureStream {
     bool unseen = false;
     // A square that changes again within this many steps keeps changing; after as many without a change it is still, and goes exactly.
     uint16_t still_steps = 6;
-    // More squares than this that change at once go as video, also the first time.
+    // Those that change only once go as video too when they are more than this; fewer go exactly, beside whatever moves.
     uint32_t few_squares = 32;
     // The most pictures a second while no encoder takes them.
     float exact_rate = 10;
