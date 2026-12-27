@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 #include "agent/turn_commands.hpp"
@@ -31,22 +32,41 @@ ObserverTurns::~ObserverTurns() {
     for (const auto& o : observers_) w_.remove_observer(board_name(o->name));
 }
 
-uint64_t ObserverTurns::behavior(const std::string& name) const {
+const ObserverTurns::Observer* ObserverTurns::named(const std::string& name) const {
     for (const auto& o : observers_)
-        if (o->name == name) return o->behavior;
-    return 0;
+        if (o->name == name) return o.get();
+    return nullptr;
+}
+
+uint64_t ObserverTurns::behavior(const std::string& name) const {
+    const Observer* o = named(name);
+    return o ? o->behavior : 0;
 }
 
 void ObserverTurns::add(const std::vector<ObserverEntry>& observers, uint16_t agent) {
-    std::erase_if(observers_, [&](const auto& o) { return gone(o->entity); });
+    forget_ended();
     for (const ObserverEntry& e : observers) {
+        if (const Observer* had = named(e.name); had && had->agent != agent) {
+            host_.tell(agent, "an observer named " + e.name + " already runs on the board: it is agent " + std::to_string(had->agent) +
+                                  "'s. This one is not added; give it another name");
+            continue;
+        }
         if (gone(e.entity)) {
             host_.tell(agent, "observer " + e.name + ": its entity is not on the board, so it is not added");
             continue;
         }
         host_.allow(e.behavior);
+        host_.keep_observer(e.behavior, agent);
         listen(e, agent);
     }
+}
+
+// One of an entity went with it, also when that entity is back under its own id since.
+void ObserverTurns::forget_ended() {
+    std::erase_if(observers_, [&](const auto& o) {
+        if (gone(o->entity)) w_.remove_observer(board_name(o->name));
+        return !w_.has_observer(board_name(o->name));
+    });
 }
 
 void ObserverTurns::listen(const ObserverEntry& e, uint16_t agent) {
@@ -67,7 +87,7 @@ void ObserverTurns::listen(const ObserverEntry& e, uint16_t agent) {
     }
     remove(e.name);
     const auto o = observers_.emplace_back(std::make_shared<Observer>(next));
-    w_.observe(e.hears, t, board_name(e.name), [this, o](World&, Id id, const void* value) { hear(*o, id, value); },
+    w_.observe(e.hears, t, board_name(e.name), [this, o](World&, Id id, const void* value) { hear(o, id, value); },
                {e.entity, e.existing, Author{kLocalDevice, agent}});
 }
 
@@ -76,83 +96,87 @@ void ObserverTurns::remove(const std::string& name) {
     std::erase_if(observers_, [&](const auto& o) { return o->name == name; });
 }
 
-// What the session already heard of isn't told again. A name it has more than once has its newest code last.
+// What the session already heard of isn't told again. A name it has more than once has its newest code last; one it doesn't keep was refused.
 void ObserverTurns::loaded(const std::vector<ObserverEntry>& observers) {
+    forget_ended();
+    const auto& agents = host_.session().observers;
+    const auto kept = [&](const ObserverEntry& e) { return std::find_if(agents.begin(), agents.end(), [&](const auto& o) { return o.first == e.behavior; }); };
     const auto names = [&](auto from, const std::string& name) {
-        return std::any_of(from, observers.end(), [&](const ObserverEntry& e) { return e.name == name; });
+        return std::any_of(from, observers.end(), [&](const ObserverEntry& e) { return e.name == name && kept(e) != agents.end(); });
     };
     const std::vector<std::shared_ptr<Observer>> had = observers_;
     for (const auto& o : had)
         if (!names(observers.begin(), o->name)) remove(o->name);
-    const auto& agents = host_.session().observers;
     for (auto e = observers.begin(); e != observers.end(); ++e) {
-        if (gone(e->entity) || names(std::next(e), e->name)) continue;
-        const auto by = std::find_if(agents.begin(), agents.end(), [&](const auto& o) { return o.first == e->behavior; });
+        const auto by = kept(*e);
+        if (by == agents.end() || gone(e->entity) || names(std::next(e), e->name)) continue;
         ObserverEntry again = *e;
         again.existing = Existing::Skip;
-        listen(again, by == agents.end() ? uint16_t(0) : by->second);
+        listen(again, by->second);
     }
 }
 
-void ObserverTurns::hear(const Observer& o, Id id, const void* value) {
+// One whose code is off hears nothing, also not later.
+void ObserverTurns::hear(const std::shared_ptr<Observer>& o, Id id, const void* value) {
+    if (host_.disabled(o->behavior)) return;
     const auto* bytes = static_cast<const std::byte*>(value);
-    const size_t size = o.hears == World::Hears::Added ? 0 : w_.store().type(o.type).size;
-    heard_.push_back({o.agent, {id, w_.event_step(), o.behavior, {bytes, bytes + size}}});
+    const size_t size = o->hears == World::Hears::Added ? 0 : w_.store().type(o->type).size;
+    heard_.push_back({o, {id, w_.event_step(), o->behavior, {bytes, bytes + size}}});
 }
 
-// What an agent's observers leave is written as that agent. Without a code process observers go on without agent code's.
+// By the time its turn comes: its author is off, it went with its entity, or the entity no longer has what changed.
+bool ObserverTurns::too_late(const Heard& h) const {
+    const Observer& o = *h.by;
+    if (!w_.author_enabled(o.agent)) return true;
+    return o.hears != World::Hears::Removed && (gone(o.entity) || (o.hears == World::Hears::Changed && !w_.store().has(h.event.id, o.type)));
+}
+
+// What an agent's observers leave is written as that agent. What can't be told while there is no code process waits for the next one.
 void ObserverTurns::round() {
-    if (heard_.empty()) return;
-    const std::vector<Heard> heard = std::exchange(heard_, {});
-    std::vector<uint16_t> agents;
-    for (const Heard& h : heard)
-        if (std::find(agents.begin(), agents.end(), h.agent) == agents.end()) agents.push_back(h.agent);
+    if (heard_.empty() || !host_.attached()) return;
     const Author own = w_.author();
     w_.collect(own);
-    for (uint16_t agent : agents) {
-        if (!host_.attached()) break;
-        const Author author{kLocalDevice, agent};
+    while (!heard_.empty() && host_.attached()) {
+        const Author author{kLocalDevice, heard_.front().by->agent};
         w_.set_author(author);
-        tell(heard, agent);
+        turn(next(author.agent), author.agent);
         w_.collect(author);
     }
     w_.set_author(own);
 }
 
-// A round too big for one message goes in several.
-void ObserverTurns::tell(const std::vector<Heard>& heard, uint16_t agent) {
-    ObserverRound call;
+// What an agent's observers are told in one turn: as much as fits its message, in order.
+std::vector<ObserverTurns::Heard> ObserverTurns::next(uint16_t agent) {
+    std::vector<Heard> told, rest;
     size_t bytes = kRoundOverhead;
-    for (const auto& [by, e] : heard) {
-        if (by != agent || host_.disabled(e.behavior)) continue;
-        if (!call.events.empty() && bytes + wire_size(e) > host_.message().size()) {
-            if (!turn(call, agent)) return;
-            call.events.clear();
-            bytes = kRoundOverhead;
-        }
-        bytes += wire_size(e);
-        call.events.push_back(e);
+    bool full = false;
+    for (Heard& h : heard_) {
+        const bool theirs = h.by->agent == agent;
+        if (theirs && too_late(h)) continue;
+        full = full || (theirs && !told.empty() && bytes + wire_size(h.event) > host_.message().size());
+        if (theirs && !full) bytes += wire_size(h.event);
+        (theirs && !full ? told : rest).push_back(std::move(h));
     }
-    if (!call.events.empty()) turn(call, agent);
+    heard_ = std::move(rest);
+    return told;
 }
 
-// False when the turn ended the code process, so the rest of the round goes unheard.
-bool ObserverTurns::turn(const ObserverRound& call, uint16_t agent) {
+// When the code process ends in it, what comes after the one that ran then waits, except what is for code that is off now.
+void ObserverTurns::turn(std::vector<Heard> told, uint16_t agent) {
+    if (told.empty()) return;
+    ObserverRound call;
+    for (const Heard& h : told) call.events.push_back(h.event);
     std::vector<std::byte> body = encode(call);
     std::span<std::byte> message = host_.message();
-    if (body.size() > message.size()) {
-        host_.tell(agent, "an event bigger than a turn's message was not heard by agent code's observers");
-        return true;
-    }
+    if (body.size() > message.size()) return host_.tell(agent, "an event bigger than a turn's message was not heard by agent code's observers");
     std::memcpy(message.data(), body.data(), body.size());
-    if (host_.call(kRunObservers, body.size()) == Waited::Answered) {
-        finish(call, agent, host_.answer());
-        return true;
-    }
+    if (host_.call(kRunObservers, body.size()) == Waited::Answered) return finish(call, agent, host_.answer());
     for (const auto& o : observers_)
         if (heard_by(call, o->behavior) && host_.disabled(o->behavior))
             host_.tell(agent, "observer " + o->name + ": its code crashed or ran past its deadline, so it is off");
-    return false;
+    const auto left = told.begin() + ptrdiff_t(std::min(host_.begun(), told.size()));
+    heard_.insert(heard_.begin(), std::make_move_iterator(left), std::make_move_iterator(told.end()));
+    std::erase_if(heard_, [&](const Heard& h) { return host_.disabled(h.event.behavior); });
 }
 
 // What the observers left is applied before the round's changes are collected; a failure is told once per observer.

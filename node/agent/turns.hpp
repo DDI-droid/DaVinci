@@ -66,6 +66,9 @@ public:
     // What each code process thread runs now, so a crash names it; 0 when nothing.
     void set_running(uint64_t behavior);
     uint64_t running() const;
+    // How many events of an observers' turn have begun; the board process starts it at 0.
+    void set_begun(uint32_t events);
+    uint32_t begun() const;
     void set_compiling(uint64_t what);
     uint64_t compiling() const;
     // The code process's fault handler records which thread faulted, so the board process need not wait for a core dump.

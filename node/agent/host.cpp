@@ -171,10 +171,6 @@ void Host::read(Process& p) {
         if (r.ok && r.once) awaiting_once_.push_back({r, r.once});
         if (r.ok) {
             session_.snippets.push_back(std::move(done.source));
-            for (const ObserverEntry& o : r.registered.observers) {
-                std::erase_if(session_.observers, [&](const auto& had) { return had.first == o.behavior; });
-                session_.observers.emplace_back(o.behavior, done.agent);
-            }
             if (!r.registered.empty() && on_registered) on_registered(r.registered, done.agent);
             session_changed();
         }
@@ -324,6 +320,11 @@ void Host::session_changed() {
     if (on_session) on_session(session_);
 }
 
+void Host::keep_observer(uint64_t behavior, uint16_t agent) {
+    std::erase_if(session_.observers, [&](const auto& had) { return had.first == behavior; });
+    session_.observers.emplace_back(behavior, agent);
+}
+
 void Host::keep(std::vector<KeptSystem> systems, std::vector<std::string> gone, std::vector<uint16_t> authors_off) {
     if (session_.systems == systems && session_.gone == gone && session_.authors_off == authors_off) return;
     session_.systems = std::move(systems);
@@ -387,6 +388,7 @@ Waited Host::call(uint32_t kind, size_t bytes) {
     DV_CHECK(attached(), "code process: a turn needs an attached code process");
     Process& p = *now_;
     had_turn_ = true;
+    p.turns->set_begun(0);
     answered_ = in_parts_ = false;
     whole_answer_.clear();
     uint64_t until = Turns::clock_ns() + settings_.wait.deadline_ns;
@@ -439,6 +441,7 @@ Waited Host::ended(bool in_turn, Ending why) {
     Crash c;
     c.in_turn = in_turn;
     c.running = now_->turns->running();
+    begun_ = now_->turns->begun();
     c.compiling = now_->turns->compiling();
     c.faulted = now_->turns->faulted();
     Clock::time_point started = now_->started;
