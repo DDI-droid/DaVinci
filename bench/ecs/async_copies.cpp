@@ -135,11 +135,18 @@ void copies(int n) {
                 median(slowest));
 }
 
+bool all_have_a_copy(const World& board) {
+    for (const World::SystemInfo& s : board.systems())
+        if (s.asynchronous && !s.last_pull) return false;
+    return true;
+}
+
 double step_us(int changed, bool listed) {
     auto board = World::create(0, kReserve);
     const std::vector<Id> ids = fill(*board, std::max(changed, 1));
     if (changed) board->system("changes", [&](World& w) { change(w, ids, 1); });
     if (listed) board->system("waits", [](World& w) { while (wait(w, Id(1, 1))) {} }, asynchronous);
+    while (!all_have_a_copy(*board)) board->step();
     // The list's memory is used for the first time in here, so that isn't measured.
     for (int i = 0; i < 20; ++i) board->step();
     std::vector<double> t;
@@ -172,12 +179,7 @@ void many_wait(int systems, int entities) {
     });
     for (int i = 0; i < systems; ++i)
         board->system("waits " + std::to_string(i), [](World& w) { while (wait(w, Id(1, 1))) {} }, asynchronous);
-    const auto all_have_a_copy = [&] {
-        for (const World::SystemInfo& s : board->systems())
-            if (s.asynchronous && !s.last_pull) return false;
-        return true;
-    };
-    while (!all_have_a_copy()) board->step();
+    while (!all_have_a_copy(*board)) board->step();
     std::printf("\n%d systems with a copy of %d entities, all waiting: %zu MB for the board, %zu MB for each copy\n", systems, entities, with_board - before,
                 (resident_mb() - with_board) / size_t(systems));
     std::printf("%7s  %10s  %10s\n", "changed", "step", "longest");

@@ -851,9 +851,10 @@ void Copy::hand_events() {
 }
 
 void Copy::hand_lines() {
-    using enum World::Hears;
-    if (!w_->systems_->empty() || !observed(Added).empty() || !observed(Changed).empty() || !observed(Removed).empty())
-        say("systems and observers of components don't run on a copy, only observers of events do");
+    // Those named dv. are the library's, such as the one that counts who refers to a payload.
+    bool idle = std::any_of(w_->systems_->begin(), w_->systems_->end(), [](const auto& s) { return !s->name.starts_with("dv."); });
+    for (const World::Hears what : {World::Hears::Added, World::Hears::Changed, World::Hears::Removed}) idle |= !observed(what).empty();
+    if (idle) say("systems and observers of components don't run on a copy, only observers of events do");
     for (const std::string& line : std::exchange(lines_, {})) command(Handed::Line, [&](Writer& w) { w.str(line); });
 }
 
