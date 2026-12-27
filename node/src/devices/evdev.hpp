@@ -36,7 +36,7 @@ private:
     };
 
     void take(const input_event& e, std::vector<input::Input>& done);
-    void catch_up(uint64_t time, std::vector<input::Input>& done);
+    void catch_up(std::vector<input::Input>& done);
     void press(uint16_t code, bool down, uint64_t time, std::vector<input::Input>& done);
     void move(uint16_t code, int32_t at, uint64_t time, std::vector<input::Input>& done);
     int32_t hat() const;
@@ -46,8 +46,6 @@ private:
     std::vector<uint8_t> descriptor_;
     std::map<uint16_t, Axis> axes_;
     std::set<uint16_t> held_;
-    // The kernel had no room for some events, and what comes before its next whole report is worth nothing.
-    bool missed_ = false;
 };
 
 } // namespace dv::device

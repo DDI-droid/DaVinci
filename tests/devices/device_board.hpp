@@ -35,7 +35,10 @@ struct DeviceBoard {
     std::vector<std::pair<Id, input::Input>> heard;
 
     DeviceBoard() {
-        world->on<input::Input>([this](World&, Id target, const input::Input& in) { heard.push_back({target, in}); });
+        world->on<input::Input>([this](World& w, Id target, const input::Input& in) {
+            CHECK(in.step == w.step_number());
+            heard.push_back({target, in});
+        });
     }
 
     // A part that is this device, as agents' code makes it, its input bound to the target if there is one.
@@ -72,7 +75,7 @@ struct DeviceBoard {
     }
     // The next input heard, which must come.
     input::Input next() {
-        REQUIRE(until([&] { return read_ < heard.size(); }));
+        REQUIRE((read_ < heard.size() || until([&] { return read_ < heard.size(); })));
         return heard[read_++].second;
     }
 

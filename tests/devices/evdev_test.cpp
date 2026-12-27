@@ -33,7 +33,10 @@ TEST_CASE("evdev: when the kernel had no room for all that was done, the reader 
         return now[button(3)] == 1;
     };
     REQUIRE(within(kSoon, read_all));
-    const std::map<uint32_t, float> expected = {{button(1), 0}, {button(2), 0}, {button(3), 1}, {desktop(hid::kX), 0}, {desktop(hid::kY), 15000},
-                                                {desktop(hid::kHatSwitch), 6}};
-    CHECK(now == expected);
+    CHECK(now[button(1)] == 0);
+    CHECK(now[button(2)] == 0);
+    CHECK(now[desktop(hid::kX)] == 0);
+    CHECK(now[desktop(hid::kY)] == 15000);
+    CHECK(now[desktop(hid::kHatSwitch)] == 6);
+    CHECK(now.size() == 6);
 }
