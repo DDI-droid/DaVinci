@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_QUIC=ON
       - name: Build
@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
       - name: Build
@@ -71,10 +71,12 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev clang-18 libclang-rt-18-dev
+      # With GCC 13's and 14's ASan, a child forked beside other threads can wait forever for a lock of its allocator.
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_BUILD_BENCH=OFF -DDV_BUILD_NODE=ON -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON
+          -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
           "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
           "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
           "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
@@ -82,14 +84,15 @@ jobs:
           "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=address,undefined"
       - name: Build
         run: cmake --build build --target dv_code_process_tests
+      # LLVM's marks on its memory are only half there, so they are off.
       - name: Agent code
         env:
-          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
+          ASAN_OPTIONS: allow_user_poisoning=0:detect_leaks=0:abort_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
           UBSAN_OPTIONS: print_stacktrace=1
         # No stdbuf here: its preloaded library would come before the ASan runtime.
         run: timeout 3600 ./build/tests/agent/dv_code_process_tests --duration=true
 
-  # Turns and the compile thread under TSan, with the world moved to its high range off TSan's shadow memory.
+  # Turns and the load thread under TSan, with the world moved to its high range off TSan's shadow memory.
   code-process-threads:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -101,7 +104,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+          sudo apt-get install -y -qq ninja-build libssl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
       - name: Address randomness the thread sanitizer supports
         run: sudo sysctl -w vm.mmap_rnd_bits=28
       - name: Configure
@@ -118,7 +121,7 @@ jobs:
         env:
           DV_TEST_WORLD_ADDRESS: "7e8000000000"
           TSAN_OPTIONS: halt_on_error=1:handle_segv=0:handle_sigbus=0:handle_sigill=0:handle_sigfpe=0
-        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=turns:*,code process:*,agent system:*,agent observer:*,agent writes:*,commands:*"
+        run: timeout 3600 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true "-tc=turns:*,code process:*,compiled code:*,agent system:*,agent observer:*,agent writes:*,commands:*"
 
   # Real process trees in a cgroup systemd delegates to the runner's user, as built and under the sanitizers.
   process:
@@ -573,10 +576,11 @@ jobs:
           -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: |
-          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process dv_code_process_tests
+          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process davinci-agent-process dv_code_process_tests
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
           mkdir build/node/agent/lib
           cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
+          cp -r build/node/agent/lib build/node/agent_process
           ldd build/tests/agent/dv_agent_test_code_process | grep "$PWD/build/node/agent/lib/libstdc++.so.6"
       - name: What programs on the board need of a machine
         run: |
@@ -591,7 +595,7 @@ jobs:
       - name: Gather the programs with what they read
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
-          cp build/node/davinci-node build/node/davinci-launch build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent/libdv_clang.so "$PROGRAMS"
+          cp build/node/davinci-node build/node/davinci-launch build/node/agent/davinci-clang build/node/agent/davinci-code-process build/node/agent_process/davinci-agent-process "$PROGRAMS"
           cp -P "$RUNNER_TEMP"/slang/lib/libslang-compiler.so* "$RUNNER_TEMP"/slang/lib/libslang-rt.so* "$RUNNER_TEMP"/slang/lib/libslang-glslang-*.so "$PROGRAMS"
           cp build/node/agent/lib/* "$PROGRAMS/lib"
           cp -r "$RUNNER_TEMP/base/headers" "$PROGRAMS"
@@ -606,7 +610,7 @@ jobs:
             if [ -f "$f" ]; then cp "$f" "$PROGRAMS/licenses/$(basename "$(dirname "$f")")-$(basename "$f")"; fi
           done
           find "$PROGRAMS" "$PROGRAMS/lib" -maxdepth 1 -type f -exec strip --strip-debug {} +
-          strip --strip-unneeded "$PROGRAMS/libdv_clang.so"
+          strip --strip-unneeded "$PROGRAMS/davinci-agent-process"
           tar czf "$PROGRAMS.tar.gz" "$PROGRAMS"
           ls -l "$PROGRAMS" "$PROGRAMS.tar.gz"
       - name: Every file asks only for what a glibc 2.28 system has

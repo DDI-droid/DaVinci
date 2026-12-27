@@ -10,7 +10,7 @@ on:
         default: true
   push:
     branches: [main]
-    paths: ['node/agent/**', 'bench/agent/**', '.github/workflows/code-process-bench.yml']
+    paths: ['node/agent/**', 'node/agent_process/**', 'node/compiler/**', 'bench/agent/**', '.github/workflows/code-process-bench.yml']
 
 jobs:
   handoff:
@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev
+          sudo apt-get install -y -qq ninja-build llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDV_BUILD_BENCH=ON -DDV_BUILD_TESTS=OFF
       - name: Build
@@ -41,11 +41,11 @@ jobs:
       - name: Code process handoff
         run: |
           set -o pipefail
-          ./build/bench/bench_code_process_handoff --engine build/node/agent/libdv_clang.so | tee code-process-handoff-${{ matrix.os }}.txt
+          ./build/bench/bench_code_process_handoff --agent-process build/node/agent_process/davinci-agent-process | tee code-process-handoff-${{ matrix.os }}.txt
       - name: Agent systems at 60 steps a second
         run: |
           set -o pipefail
-          ./build/bench/bench_code_process_handoff --engine build/node/agent/libdv_clang.so --paced ${{ inputs.all && '--all' || '' }} | tee code-process-paced-${{ matrix.os }}.txt
+          ./build/bench/bench_code_process_handoff --agent-process build/node/agent_process/davinci-agent-process --paced ${{ inputs.all && '--all' || '' }} | tee code-process-paced-${{ matrix.os }}.txt
           cat code-process-paced-${{ matrix.os }}.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

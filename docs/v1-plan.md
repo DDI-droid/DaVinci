@@ -16,7 +16,7 @@ This file turns it into milestones. Each milestone ends with its tests passing, 
 core/      shared C++20: world, ids, types, sync protocol, input routing, board streaming,
            ready-made elements, render descriptions, bulk operations
 node/      Linux only: node process, board process, saving, Vulkan backend, streams (NVENC), DaVinciProcess
-           and its compositor, the code process with Clang-REPL, connectors
+           and its compositor, the agent process with Clang-REPL, the code process, connectors
 shaders/   Slang sources (SPIR-V for the node, Metal source for the iPad)
 tests/     unit and scenario tests (one node and several simulated iPads in one process)
 bench/     benchmarks (the 15 store workloads and the rest of the Speed section)
@@ -648,8 +648,15 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
 - [ ] **M9 Agent code.** The world in shared memory; one code process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the code-process API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
   - AI agents and the harness are not built yet.
+  - Agents' C++ is compiled in the agent process (`davinci-agent-process`, one per board), which never runs any of it. The
+    code process loads what is compiled and runs it, and holds neither Clang nor LLVM. Every snippet is compiled in a
+    forked child, so an error, a missing brace or a crash of Clang costs only that compile. Later snippets know a
+    snippet's names once it has started. One that throws or crashes as it starts leaves nothing behind.
+  - Compiled code is saved beside its source and counts for one build of DaVinci and one kind of processor. A code process
+    that starts loads it and compiles nothing. For another build the sources are compiled again while the board steps,
+    and a source that no longer compiles gives its author a notice. If the agent process dies, agents' systems run on.
   - Systems of agent code: a snippet's top level adds one with `dv::code_process::system(name, fn, how_often)`;
-    it is kept only if the snippet compiled. Its behavior is its name in its snippet's text, the same in every process
+    it is kept only if the snippet compiled and started. Its behavior is its name in its snippet's text, the same in every process
     that loads the session. On the main node each is a system of the board's world whose run is one turn of the code
     process, last in Systems. One that throws is told once, and so is a turn that takes longer than a whole step.
   - How often a system runs, the same call for DaVinci's own and for agent code: every step unless it says otherwise,
@@ -686,7 +693,7 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     refused.
   - Observers of agent code: a snippet's top level registers one by name with `dv::code_process::on<E>`, `on_add<T>`,
     `on_set<T>` or `on_remove<T>`, for every entity or, with an entity first, for that one, whose end it doesn't outlive;
-    `system` takes an entity in the same way. An observer is kept only if the snippet compiled; its type is described from
+    `system` takes an entity in the same way. An observer is kept only if the snippet compiled and started; its type is described from
     the compiler once the snippet compiled and registered on the board as agent code's types are. `on_set` hears a value
     only when it is new or really different, `on_remove` hears the last one, and `also_existing` has an observer hear
     what is already there when it is added, not when its code loads again. On the node each is an observer of the board's
@@ -699,8 +706,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     that crashed, but nothing for the observer that is off. So by the time an observer runs, the component or the entity
     can be gone. A name belongs to the agent that has it: another agent's observer of that name is refused and its author
     is told, while the same agent gives its own observer new code. Notices such as WriteDropped are ordinary events to it.
-  - The code process ends with the board process through a pidfd on it, watched by its own thread, so which node thread
-    started it no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
+  - The code process and the agent process end with the board process through a pidfd on it, watched by a thread of their
+    own, so which node thread started them no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request
     at a time. The node raises its soft limit on open files to the hard limit at start, as Redis does, and serves fewer
     clients, logging why, where the limit cannot hold them beside the node's own 256.
@@ -708,8 +715,8 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     already held), the node opens the board without agent code, logs it, and answers every Clang CLI client with the
     cause and `--code-process-world-address`.
   - Known limit (review L8): each snippet nests in the last one's namespace, so lookups and mangled names grow with the
-    session, and a retire replays every snippet at the same depth. Flattening needs to know which earlier names a
-    snippet hides; it waits for the reshape work, which recompiles dependents anyway.
+    session. Flattening needs to know which earlier names a snippet hides; it waits for the reshape work, which
+    recompiles dependents anyway.
 - [~] **M10 DaVinciProcess.** Launch specs; cgroup and pidfd supervision; pause and resume through the freezer; environment, preload and channel primitives; a wlroots compositor per app (xdg-shell, keyboard, pointer, relative pointer and locking, tablet-v2 pen, text-input-v3, dmabuf and shm buffers, Xwayland); app frames into M8 surfaces; input from M7; gamepads through uhid; the Vulkan hook layer rewritten.
   - Supervisor built (`node/include/davinci/process`; survey in the session scratchpad, survey-process.md). The node
     takes over a cgroup systemd delegates to it (checked by systemd's delegate attribute, one node per cgroup through
