@@ -167,9 +167,11 @@ void Wires::store(Link& link, Reader& in) {
     if (stored != named && !link.behind.empty()) link.behind.pop_front();
 }
 
-net::Record Wires::bytes_of(Hash128 named, const Link& link) {
-    w_.payloads().held(named, w_.step_number());
-    return record_of(named, w_.payloads().share(named), link.lost);
+// Only their name while they are still being read, so what follows them waits too.
+Wires::Sent Wires::bytes_of(Hash128 named, const Link& link) {
+    Payloads& p = w_.payloads();
+    if (!p.held(named, w_.step_number()) && p.being_read(named)) return named;
+    return record_of(named, p.share(named), link.lost);
 }
 
 void Wires::receive() {
@@ -197,7 +199,7 @@ bool Wires::ahead_of_state(const RaisedEvent& e, bool shared) const {
     return read && sync::is_held(*read, e.id.counter());
 }
 
-// False while the event waits for the state it was raised in or for bytes it names; where it goes on from the main node is up to the wire on the main node's own copy of the entity.
+// False while the event waits for the state it was raised in or for bytes it names, which are asked for once this machine's files turn out not to have them; where it goes on from the main node is up to the wire on the main node's own copy of the entity.
 bool Wires::raise(Link& link, const net::Arrival& a) {
     const Store& s = w_.store();
     const auto [e, shared] = event_in(s, a.bytes);
@@ -215,6 +217,7 @@ bool Wires::raise(Link& link, const net::Arrival& a) {
         if (!p.touch(named, w_.step_number()) && !p.held(named, w_.step_number())) missing = named;
     });
     if (missing) {
+        if (w_.payloads().being_read(missing)) return false;
         if (link.asked != missing) link.waiting.push_back(record_of(headed(Kind::Ask, missing), link.lost));
         link.asked = missing;
         return false;
@@ -292,11 +295,14 @@ bool Wires::merged(Link& link, const Event& next) {
     return true;
 }
 
-// Only a full send queue keeps anything for the next step; what a link that is down does not take is lost.
+// Only a full send queue and bytes still being read keep anything for the next step; what a link that is down does not take is lost.
 void Wires::flush(net::LinkId id, Link& link) {
     while (!link.waiting.empty()) {
-        const Event* e = std::get_if<Event>(&link.waiting.front());
-        const net::Record record = e ? record_of(w_.store(), *e, link.lost) : std::get<net::Record>(link.waiting.front());
+        Sent& next = link.waiting.front();
+        if (const Hash128* read = std::get_if<Hash128>(&next)) next = bytes_of(*read, link);
+        if (std::holds_alternative<Hash128>(next)) return;
+        const Event* e = std::get_if<Event>(&next);
+        const net::Record record = e ? record_of(w_.store(), *e, link.lost) : std::get<net::Record>(next);
         if (links_.stack().send(id, std::span<const net::Record>(&record, 1)).code == net::SendCode::Backpressured) return;
         link.waiting.pop_front();
     }
