@@ -648,12 +648,27 @@ adopted into the doc (rev 151); the sync rebuild builds them.
 - [ ] **M8 Node-rendered elements reach the iPad.** Surfaces per element; changed regions through NVENC (HEVC, with alpha); still regions as lossless tiles; encoder session budget and atlas packing; only the visible part; fixed encode size across zoom; temporal layers; reference invalidation and intra refresh; frames tagged with their step.
 - [ ] **M9 Agent code.** The world in shared memory; one code process per board (the harness stays outside and sends C++ through the Clang CLI); the step handoff (measured); the code-process API (handles); Clang-REPL at -O2; components registered with layouts from the compiler; systems and observers from agent code; reshaping a component (convert by field name, background recompile, swap at a step boundary); retiring a session; crash and restart; agent code compiled to WebAssembly for the iPad; the Clang CLI tool.
   - AI agents and the harness are not built yet.
-  - Systems of agent code (provisional decision 2): a snippet's top level registers one with `dv::code_process::system(name, fn)`;
+  - Systems of agent code: a snippet's top level adds one with `dv::code_process::system(name, fn, how_often)`;
     it is kept only if the snippet compiled. Its behavior is its name in its snippet's text, the same in every process
-    that loads the session. On the node each is a system of the board's world whose run is one turn of the code
-    process, at its place in the order; a later snippet's code for the same name takes over at the next turn, and a
-    session that loads sets exactly the systems the node runs. Skipped while no code process is attached or its
-    behavior is disabled; one that throws is reported to the Clang CLI once.
+    that loads the session. On the main node each is a system of the board's world whose run is one turn of the code
+    process, last in Systems. One that throws is told once, and so is a turn that takes longer than a whole step.
+  - How often a system runs, the same call for DaVinci's own and for agent code: every step unless it says otherwise,
+    `once()`, `every(seconds)` or `once_after(seconds)`, and `set_how_often(name, how_often)` later. Seconds are counted in
+    board steps at the machine's own step rate, from when the system was added, set or last ran. One that couldn't run
+    when it was due runs once when it can. One that runs once is removed after it ran and its name is free.
+    `dv::code_process::once(fn)` is such a system without a name; what it prints comes back with its snippet's answer.
+  - A name belongs to one system. `system` with a taken name is refused, and its author is told who has it.
+    `replace_system(name, fn)` gives a system new code, which runs from the next time it is due: it keeps its place, how
+    often it runs and whether it is on, and its author is the new code's. Agent code can replace one of DaVinci's own
+    too, except the two that run agent code (`dv.code_process`, `dv.code_process.observers`). DaVinci's own code stays beside
+    it and runs whenever the agent's can't: while no code process is attached, after a crash, or while its author is off.
+  - A crash, or a turn past its deadline, switches off that code and not the system: new code for it runs at once.
+  - `enable_author(agent, on)` switches everything with one author, systems and observers. Agent 0 is DaVinci itself and
+    can't be switched off. `World::systems()` lists the systems of all four phases with how often they run, whether they
+    are on, their author, and whether their code crashed; agent code reads the list as it was when the step began.
+  - The board's session keeps the snippets, which give the code back, and the systems the board runs of them: name,
+    behavior, author, how often, on or off, and whether one stands in for one of DaVinci's own. A board that opens again
+    runs exactly those, so nothing that ran once runs again. It also keeps its observers' authors and the authors that are off.
   - Agent code's world is deferred (provisional decision 1, on the core's deferred mode): it reads and writes the values
     of components elements already carry in place; creates, deletes, adds, removes, reparenting, copies, types new to the
     board, payloads it stores, routed writes and events go back with the turn's answer as commands, payloads first,
@@ -667,9 +682,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     kept only if the snippet compiled; its event type is described from the compiler once the snippet compiled and
     registered on the board as agent code's types are. On the node, the board's world observes each such type, and
     what one round of the board's observers heard goes to the code process as one turn at the round's end (the
-    system `dv.code_process.observers`), so what the observers change or send is heard in the next round of the same step. Each
-    observer runs named as running, so a crash disables it, with event_step() the step the event was sent at; one
-    that throws is told once. Notices such as WriteDropped are ordinary events to it.
+    system `dv.code_process.observers`), one turn for each agent whose observers hear it, written as that agent, so what the
+    observers change or send is heard in the next round of the same step. Each observer runs named as running, so a crash
+    disables it, with event_step() the step the event was sent at; one that throws is told once. Notices such as WriteDropped are ordinary events to it.
   - The code process ends with the board process through a pidfd on it, watched by its own thread, so which node thread
     started it no longer matters (review L5; PR_SET_PDEATHSIG followed that thread).
   - Clang CLI limits decided by the user: 1024 clients at once, 64 MB a request, 256 MB of unread answers, one request

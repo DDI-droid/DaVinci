@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "agent/cli_server.hpp"
 #include "agent/host.hpp"
@@ -17,7 +18,7 @@ public:
     static std::unique_ptr<CodeProcessController> open(SharedWorld& shared, World& w, Id board, const std::string& dir, HostSettings settings,
                                             std::string* error);
     ~CodeProcessController();
-    // The system dv.code_process runs this as each step begins, so what a compile added runs in that step's Systems.
+    // The system dv.code_process runs this as each step begins, so what a compile added runs in that step's Systems, and agents' code sees the systems as they are then.
     void poll();
     Host& host() { return host_; }
     const SystemTurns& systems() const { return systems_; }
@@ -25,6 +26,8 @@ public:
 
 private:
     CodeProcessController(SharedWorld& shared, World& w, Id board, HostSettings settings);
+    void keep_session();
+    void show_systems();
 
     World& w_;
     SessionRecord record_;
@@ -32,6 +35,9 @@ private:
     SystemTurns systems_;
     ObserverTurns observers_;
     std::unique_ptr<CliServer> cli_;
+    // World::systems_version() as the session last kept the list, and as which code process was last shown it.
+    uint64_t kept_ = 0;
+    std::pair<pid_t, uint64_t> shown_;
 };
 
 } // namespace dv::code_process

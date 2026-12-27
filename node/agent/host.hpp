@@ -93,8 +93,11 @@ public:
     // What every new code process loads before it attaches, and the behaviors it must not run.
     const SessionState& session() const { return session_; }
     void set_session(SessionState s) { session_ = std::move(s); }
-    // A behavior that crashed the code process; it stays disabled until the session says otherwise.
+    // A behavior that crashed the code process; it stays disabled until its code is handed in again.
     bool disabled(uint64_t behavior) const;
+    void allow(uint64_t behavior) { std::erase(session_.disabled, behavior); }
+    // What the board runs of the session now; saved when it differs from what was kept.
+    void keep(std::vector<KeptSystem> systems, std::vector<uint16_t> authors_off);
 
     // A fresh code process loads the session beside the running one and takes over at a step boundary.
     void retire();
@@ -104,12 +107,17 @@ public:
     StatusReport look(uint16_t agent = 0);
     // Something the Clang CLI reads at its next look.
     void notice(std::string text);
+    // A problem with the code of `agent`, for the agent; every one goes through here.
+    void tell(uint16_t agent, const std::string& text);
+
+    // A once() behavior ran, with what it printed: its snippet is answered once all of them have. False when no snippet waits for it.
+    bool once_ran(uint64_t behavior, const std::string& output);
+    // ... or ended the code process: its snippet's answer fails.
+    bool once_failed(uint64_t behavior);
 
     std::function<void(const CompileResult&)> on_compiled;
-    // The behaviors a snippet from `agent` registered, as soon as its compile is answered, before its once-actions run.
+    // What a snippet from `agent` asked for, as soon as it compiled.
     std::function<void(const Registered&, uint16_t agent)> on_registered;
-    // What once-actions left for the board process to apply to the board's world (TurnCommands), before their results.
-    std::function<void(std::span<const std::byte> commands)> on_commands;
     // Every code process that becomes the running one, with what its load did.
     std::function<void(const LoadResult&)> on_loaded;
     std::function<void(const Crash&)> on_crash;
@@ -149,9 +157,13 @@ private:
     void send_held();
     void requeue(Pending p);
     void no_successor();
-    // The turn that runs queued once-actions, at the start of a step, as incoming changes are.
-    void run_once();
-    void fail_awaiting(const std::string& why);
+    // A snippet whose once() code has not all run: its answer goes back with what that prints.
+    struct Awaiting {
+        CompileResult result;
+        uint32_t left = 0;
+    };
+    Awaiting* awaiting(uint64_t behavior);
+    void answer_ran();
     std::chrono::milliseconds restart_delay() const;
 
     SharedWorld& world_;
@@ -179,8 +191,9 @@ private:
     std::deque<Pending> sent_, held_;
     // How many at the front of held_ were sent once already, to a process that did not compile them.
     size_t requeued_ = 0;
-    // Results of compiles whose once-actions have not run yet; they go back with what those actions printed.
-    std::vector<CompileResult> awaiting_once_;
+    std::vector<Awaiting> awaiting_once_;
+    // How the last code process ended.
+    std::string last_end_;
     uint64_t next_compile_ = 1;
     size_t starts_ = 0;
     uint32_t crashes_in_a_row_ = 0;

@@ -7,7 +7,7 @@ Short current summary. The design doc has the detail: https://claude.ai/artifact
 **Agent code (provisional in the doc)**
 - Each named agent system is one ordered board turn; an observer round with agent observers is another turn.
 - The board saves ordered Clang-REPL snippets in a hidden, unsynced session payload and recompiles them on load.
-- Once-actions run on the next turn and do not repeat after a session reload.
+- `once(fn)` is a system that runs once: it runs in the step its snippet arrives in, is removed, and does not repeat after a session reload.
 - Q13: confirm the node-configured turn deadline that kills an overdue code process.
 
 **D-A renderer design**

@@ -1,5 +1,7 @@
 #include "agent/session_record.hpp"
 
+#include <algorithm>
+
 #include "davinci/bytes.hpp"
 #include "davinci/framework.hpp"
 #include "davinci/payloads.hpp"
@@ -14,6 +16,47 @@ Hash128 store(World& w, const Writer& bytes) {
 }
 
 const std::vector<std::byte>* fetch(World& w, Hash128 h) { return h ? w.payloads().fetch(h, w.board_step()) : nullptr; }
+
+void put_systems(Writer& w, const SessionState& s) {
+    if (s.systems.empty() && s.observers.empty() && s.authors_off.empty()) return;
+    w.var(s.systems.size());
+    for (const KeptSystem& k : s.systems) {
+        w.str(k.name);
+        w.u64(k.behavior);
+        w.u16(k.agent);
+        put_how_often(w, k.how_often);
+        w.u8(k.on);
+        w.u8(k.stands_in);
+    }
+    w.var(s.observers.size());
+    for (const auto& [behavior, agent] : s.observers) {
+        w.u64(behavior);
+        w.u16(agent);
+    }
+    w.var(s.authors_off.size());
+    for (uint16_t agent : s.authors_off) w.u16(agent);
+}
+
+bool get_systems(Reader r, SessionState& s) {
+    const auto count = [&] { return size_t(std::min<uint64_t>(r.var(), r.left())); };
+    s.systems.resize(count());
+    for (KeptSystem& k : s.systems) {
+        k.name = r.str();
+        k.behavior = r.u64();
+        k.agent = r.u16();
+        k.how_often = get_how_often(r);
+        k.on = r.u8() != 0;
+        k.stands_in = r.u8() != 0;
+    }
+    s.observers.resize(count());
+    for (auto& [behavior, agent] : s.observers) {
+        behavior = r.u64();
+        agent = r.u16();
+    }
+    s.authors_off.resize(count());
+    for (uint16_t& agent : s.authors_off) agent = r.u16();
+    return !r.failed() && r.done();
+}
 
 } // namespace
 
@@ -33,7 +76,8 @@ std::optional<SessionState> SessionRecord::read() {
     const AgentSession* a = w_.get<AgentSession>(e);
     const std::vector<std::byte>* snippets = fetch(w_, a->snippets);
     const std::vector<std::byte>* disabled = fetch(w_, a->disabled);
-    if ((a->snippets && !snippets) || (a->disabled && !disabled)) return std::nullopt;
+    const std::vector<std::byte>* systems = fetch(w_, a->systems);
+    if ((a->snippets && !snippets) || (a->disabled && !disabled) || (a->systems && !systems)) return std::nullopt;
     if (snippets)
         for (Reader r(*snippets); !r.done();) {
             std::string src = r.str();
@@ -46,17 +90,19 @@ std::optional<SessionState> SessionRecord::read() {
             if (r.failed()) return std::nullopt;
             s.disabled.push_back(behavior);
         }
+    if (systems && !get_systems(Reader(*systems), s)) return std::nullopt;
     return s;
 }
 
 void SessionRecord::write(const SessionState& s) {
-    Writer snippets, disabled;
+    Writer snippets, disabled, systems;
     for (const std::string& src : s.snippets) snippets.str(src);
     for (uint64_t b : s.disabled) disabled.u64(b);
+    put_systems(systems, s);
     Id e = find();
     // Under the board's root, in the main node's own tree, which no machine's sync carries.
     if (!e) e = w_.create(board_);
-    w_.set(e, AgentSession{store(w_, snippets), store(w_, disabled)});
+    w_.set(e, AgentSession{store(w_, snippets), store(w_, disabled), store(w_, systems)});
 }
 
 } // namespace dv::code_process

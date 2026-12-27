@@ -1,6 +1,7 @@
 #include "davinci/world.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -435,86 +436,143 @@ World::SystemList::const_iterator World::find_system(const std::string& name) co
     return std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->name == name; });
 }
 
-void World::add_system(SystemList::const_iterator at, System s) {
+World::System& World::system_named(const std::string& name) const {
+    const auto at = find_system(name);
+    DV_CHECK(at != systems_->end(), "no system named %s", name.c_str());
+    return **at;
+}
+
+void World::add_system(SystemList::const_iterator at, System s, SystemFn fn) {
     DV_CHECK(!has_system(s.name), "system %s already exists", s.name.c_str());
+    s.since = step_number();
+    s.code = std::make_shared<const SystemFn>(std::move(fn));
     auto next = std::make_shared<SystemList>(systems_->begin(), at);
     next->push_back(std::make_shared<System>(std::move(s)));
     next->insert(next->end(), at, systems_->end());
     systems_ = std::move(next);
+    ++systems_version_;
 }
 
-void World::system(std::string name, SystemFn fn, HowOften how_often, Author author) { system(Phase::Systems, std::move(name), std::move(fn), how_often, author); }
+void World::system(std::string name, SystemFn fn, HowOften how_often, Author author) {
+    system(Phase::Systems, std::move(name), std::move(fn), how_often, author);
+}
 
-void World::system(Phase phase, std::string name, SystemFn fn, HowOften, Author author) {
+void World::system(Phase phase, std::string name, SystemFn fn, HowOften how_often, Author author) {
     const auto agents = std::find_if(systems_->begin(), systems_->end(), [&](const auto& s) { return s->agents && s->phase == phase; });
-    add_system(agents, {std::move(name), std::move(fn), author, phase});
+    add_system(agents, {std::move(name), author, how_often, phase}, std::move(fn));
 }
 
-void World::agent_system(std::string name, SystemFn fn, HowOften, Author author) {
-    add_system(systems_->end(), {std::move(name), std::move(fn), author, Phase::Systems, true});
+void World::agent_system(std::string name, SystemFn fn, HowOften how_often, Author author) {
+    add_system(systems_->end(), {std::move(name), author, how_often, Phase::Systems, true}, std::move(fn));
 }
 
-void World::system_before(const std::string& before, std::string name, SystemFn fn, HowOften, Author author) {
+void World::system_before(const std::string& before, std::string name, SystemFn fn, HowOften how_often, Author author) {
     const auto at = find_system(before);
-    if (at == systems_->end()) return system(std::move(name), std::move(fn), author);
-    add_system(at, {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
+    if (at == systems_->end()) return system(std::move(name), std::move(fn), how_often, author);
+    add_system(at, {std::move(name), author, how_often, (*at)->phase, (*at)->agents}, std::move(fn));
 }
 
-void World::system_after(const std::string& after, std::string name, SystemFn fn, HowOften, Author author) {
+void World::system_after(const std::string& after, std::string name, SystemFn fn, HowOften how_often, Author author) {
     const auto at = find_system(after);
-    if (at == systems_->end()) return add_system(systems_->begin(), {std::move(name), std::move(fn), author});
-    add_system(std::next(at), {std::move(name), std::move(fn), author, (*at)->phase, (*at)->agents});
+    if (at == systems_->end()) return add_system(systems_->begin(), {std::move(name), author, how_often}, std::move(fn));
+    add_system(std::next(at), {std::move(name), author, how_often, (*at)->phase, (*at)->agents}, std::move(fn));
 }
 
 void World::replace_system(const std::string& name, SystemFn fn) {
-    const auto at = find_system(name);
-    DV_CHECK(at != systems_->end(), "no system named %s", name.c_str());
-    auto replaced = std::make_shared<System>(**at);
-    replaced->fn = std::move(fn);
-    auto next = std::make_shared<SystemList>(*systems_);
-    (*next)[size_t(at - systems_->begin())] = std::move(replaced);
-    systems_ = std::move(next);
+    System& s = system_named(name);
+    s.code = std::make_shared<const SystemFn>(std::move(fn));
+    s.crashed = false;
+    ++systems_version_;
 }
 
-void World::replace_system(const std::string& name, SystemFn fn, Author) { replace_system(name, std::move(fn)); }
+void World::replace_system(const std::string& name, SystemFn fn, Author author) {
+    System& s = system_named(name);
+    if (!s.own && !s.agents && !s.author.agent) s.own = s.code;
+    s.author = author;
+    replace_system(name, std::move(fn));
+}
 
-bool World::restore_system(const std::string&) { return false; }
+bool World::restore_system(const std::string& name) {
+    const auto at = find_system(name);
+    if (at == systems_->end() || !(*at)->own) return false;
+    System& s = **at;
+    s.code = std::exchange(s.own, nullptr);
+    s.author = {};
+    s.crashed = false;
+    ++systems_version_;
+    return true;
+}
 
-void World::set_how_often(const std::string&, HowOften) {}
+void World::set_how_often(const std::string& name, HowOften how_often) {
+    const auto at = find_system(name);
+    if (at == systems_->end()) return;
+    (*at)->how_often = how_often;
+    (*at)->since = step_number();
+    (*at)->set_again = true;
+    ++systems_version_;
+}
 
-HowOften World::how_often(const std::string&) const { return {}; }
+HowOften World::how_often(const std::string& name) const {
+    const auto at = find_system(name);
+    return at == systems_->end() ? HowOften{} : (*at)->how_often;
+}
 
-void World::enable_author(uint16_t, bool) {}
-
-std::vector<World::SystemInfo> World::systems() const { return std::vector<SystemInfo>(systems_->size()); }
-
-void World::set_crashed(const std::string&, bool) {}
+void World::set_crashed(const std::string& name, bool crashed) {
+    const auto at = find_system(name);
+    if (at == systems_->end() || (*at)->crashed == crashed) return;
+    (*at)->crashed = crashed;
+    ++systems_version_;
+}
 
 void World::enable_system(const std::string& name, bool on) {
-    if (const auto at = find_system(name); at != systems_->end()) (*at)->enabled = on;
+    const auto at = find_system(name);
+    if (at == systems_->end() || (*at)->enabled == on) return;
+    (*at)->enabled = on;
+    ++systems_version_;
+}
+
+void World::enable_author(uint16_t agent, bool on) {
+    if (author_enabled(agent) == on) return;
+    if (!agent) return report("agent 0 is DaVinci itself and can't be switched off");
+    if (on) std::erase(authors_off_, agent);
+    else authors_off_.push_back(agent);
+    ++systems_version_;
 }
 
 // Off as well, so a step that is running skips it.
-void World::remove_system(const std::string& name) {
-    enable_system(name, false);
+void World::drop_system(System& s) {
+    s.enabled = false;
     auto next = std::make_shared<SystemList>(*systems_);
-    std::erase_if(*next, [&](const auto& s) { return s->name == name; });
+    std::erase_if(*next, [&](const auto& other) { return other.get() == &s; });
     systems_ = std::move(next);
+    ++systems_version_;
+}
+
+void World::remove_system(const std::string& name) {
+    if (const auto at = find_system(name); at != systems_->end()) {
+        const std::shared_ptr<System> removed = *at;
+        drop_system(*removed);
+    }
 }
 
 bool World::has_system(const std::string& name) const { return find_system(name) != systems_->end(); }
 
+std::vector<World::SystemInfo> World::systems() const {
+    if (deferred_) return mirrored_;
+    std::vector<SystemInfo> out;
+    out.reserve(systems_->size());
+    for (const auto& s : *systems_) out.push_back({s->name, s->phase, s->how_often, s->enabled, author_enabled(s->author.agent), s->author, s->crashed});
+    std::stable_sort(out.begin(), out.end(), [](const SystemInfo& a, const SystemInfo& b) { return a.phase < b.phase; });
+    return out;
+}
+
 void World::run_system(const std::string& name) {
     const auto at = find_system(name);
     if (at == systems_->end() || !(*at)->enabled) return;
-    const std::shared_ptr<System> sys = *at;
-    Author prev = author_;
-    collect(prev);
-    author_ = sys->author;
-    sys->fn(*this);
-    flush();
-    collect(sys->author);
-    author_ = prev;
+    const std::shared_ptr<System> s = *at;
+    const Author prev = author_;
+    run_one(*s);
+    write_as(prev);
 }
 
 void World::remove_observer(const std::string& name) {
@@ -574,16 +632,35 @@ void World::write_as(Author author) {
     author_ = author;
 }
 
+// Its code, or DaVinci's own that it stands in for while it can't run. A system whose work wasn't done stays due.
+void World::run_one(System& s) {
+    const auto run = [&](std::shared_ptr<const SystemFn> code, Author author) {
+        write_as(author);
+        still_due_ = false;
+        (*code)(*this);
+        flush();
+        return !still_due_;
+    };
+    s.set_again = false;
+    const bool ran = !s.crashed && author_enabled(s.author.agent) && run(s.code, s.author);
+    if (!ran && !(s.own && run(s.own, {}))) return;
+    if (s.set_again) return;
+    s.since = step_number();
+    if (s.how_often.once) drop_system(s);
+}
+
 // A system added meanwhile waits for the phase to run again; one removed or switched off is skipped.
 void World::run_phase(Phase phase) {
     const std::shared_ptr<const SystemList> run = systems_;
     const Author own = author_;
-    for (const auto& s : *run) {
-        if (s->phase != phase || !s->enabled) continue;
-        write_as(s->author);
-        s->fn(*this);
-        flush();
-    }
+    double rate = 0;
+    const auto due = [&](const System& s) {
+        if (s.how_often.seconds <= 0) return true;
+        if (!rate) rate = steps_per_second(*this);
+        return double(step_number() - s.since) >= std::round(s.how_often.seconds * rate);
+    };
+    for (const auto& s : *run)
+        if (s->phase == phase && s->enabled && due(*s)) run_one(*s);
     write_as(own);
 }
 
@@ -612,7 +689,7 @@ void World::step() {
 void World::run_list(std::deque<Observer>& list, Id id, const void* data) {
     for (size_t i = 0, n = list.size(); i < n; ++i) {
         const Observer& o = list[i];
-        if (!o.fn) continue;
+        if (!o.fn || !author_enabled(o.author.agent)) continue;
         write_as(o.author);
         ObserverFn fn = o.fn;
         fn(*this, id, data);
@@ -670,7 +747,7 @@ void World::dispatch_observers() {
                     const void* d = s_->get(c.id, c.type);
                     if (!d) break;
                     const Observer& o = list[i];
-                    if (!o.fn) continue;
+                    if (!o.fn || !author_enabled(o.author.agent)) continue;
                     write_as(o.author);
                     ObserverFn fn = o.fn;
                     fn(*this, c.id, d);
