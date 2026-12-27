@@ -244,11 +244,13 @@ net::LinkId Wires::link_to(Id machine) {
     return machine == kMainMachine ? links_.main_link() : links_.link_of(machines::route(w_, links_.machine(), machine));
 }
 
-// Bytes the other machine has had aren't sent again, nor those a component here names, which sync takes across; it asks for any it lacks.
+// Bytes that crossed the link stay out, and to the main node those a component here names, as sync takes them there; it asks for any it lacks.
 void Wires::queue(Event e) {
-    Link& link = on(link_to(e.to));
+    const net::LinkId id = link_to(e.to);
+    Link& link = on(id);
+    const bool synced = id == links_.main_link();
     for_each_hash_in(w_.store().type(e.type), e.bytes.data(), [&](Hash128 named) {
-        if (link.crossed.insert(named).second && !w_.payloads().refs(named)) link.waiting.push_back(bytes_of(named, link));
+        if (link.crossed.insert(named).second && !(synced && w_.payloads().refs(named))) link.waiting.push_back(bytes_of(named, link));
     });
     Event* last = link.waiting.empty() ? nullptr : std::get_if<Event>(&link.waiting.back());
     if (!last || !merged(*last, e)) link.waiting.push_back(std::move(e));
