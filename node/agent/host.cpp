@@ -422,7 +422,7 @@ void Host::started(CompileResult r) {
     session_.snippets.push_back({std::move(done.what.source), done.what.agent, std::move(done.code->code)});
     agent_.started(true);
     if (!r.registered.empty() && on_registered) on_registered(r.registered, done.what.agent);
-    session_changed(SessionPart::Snippets);
+    session_changed(SessionPart::LastSnippet);
     if (!r.registered.observers.empty()) session_changed(SessionPart::Systems);
     if (!r.once && on_compiled) on_compiled(r);
 }

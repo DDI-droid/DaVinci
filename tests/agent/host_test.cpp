@@ -157,7 +157,7 @@ TEST_CASE("code process: an unreadable saved agent-code session is never saved o
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     REQUIRE(controller->host().session().snippets.size() == 1);
-    CHECK(w.get<AgentSession>(holder)->snippets == unreadable.snippets);
+    CHECK(w.get<AgentSession>(holder)->disabled == unreadable.disabled);
     size_t holders = 0;
     w.query<const AgentSession>().each([&](Handle, const AgentSession&) { ++holders; });
     CHECK(holders == 1);

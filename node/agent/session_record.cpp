@@ -10,26 +10,14 @@ namespace dv::code_process {
 
 namespace {
 
-void put_snippets(Writer& w, const SessionState& s) {
-    if (s.snippets.empty()) return;
-    w.str(s.build);
-    for (const KeptSnippet& k : s.snippets) {
-        w.str(k.source);
-        w.u16(k.agent);
-        w.bytes(k.code.data(), k.code.size());
-    }
-}
-
-bool get_snippets(Reader r, SessionState& s) {
+bool get_snippet(Reader r, SessionState& s) {
     s.build = r.str();
-    while (!r.done()) {
-        KeptSnippet& k = s.snippets.emplace_back();
-        k.source = r.str();
-        k.agent = r.u16();
-        const auto [code, size] = r.bytes();
-        k.code.assign(code, code + size);
-    }
-    return !r.failed();
+    KeptSnippet& k = s.snippets.emplace_back();
+    k.source = r.str();
+    k.agent = r.u16();
+    const auto [code, size] = r.bytes();
+    k.code.assign(code, code + size);
+    return !r.failed() && r.done();
 }
 
 Hash128 store(World& w, const Writer& bytes) {
@@ -104,11 +92,16 @@ std::optional<SessionState> SessionRecord::read() {
     Id e = find();
     if (!e) return s;
     const AgentSession* a = w_.get<AgentSession>(e);
-    const PayloadBytes* snippets = fetch(w_, a->snippets);
     const PayloadBytes* disabled = fetch(w_, a->disabled);
     const PayloadBytes* systems = fetch(w_, a->systems);
-    if ((a->snippets && !snippets) || (a->disabled && !disabled) || (a->systems && !systems)) return std::nullopt;
-    if (snippets && !get_snippets(Reader(*snippets), s)) return std::nullopt;
+    if ((a->disabled && !disabled) || (a->systems && !systems)) return std::nullopt;
+    std::vector<AgentSnippet> snippets;
+    w_.query<const AgentSnippet>().each([&](Handle, const AgentSnippet& k) { snippets.push_back(k); });
+    std::sort(snippets.begin(), snippets.end(), [](const AgentSnippet& x, const AgentSnippet& y) { return x.place < y.place; });
+    for (const AgentSnippet& k : snippets) {
+        const PayloadBytes* snippet = fetch(w_, k.snippet);
+        if (!snippet || !get_snippet(Reader(*snippet), s)) return std::nullopt;
+    }
     if (disabled)
         for (Reader r(*disabled); !r.done();) {
             uint64_t behavior = r.u64();
@@ -119,16 +112,28 @@ std::optional<SessionState> SessionRecord::read() {
     return s;
 }
 
+void SessionRecord::keep_snippet(Id session, const SessionState& s, size_t place) {
+    const KeptSnippet& k = s.snippets[place];
+    Writer bytes;
+    bytes.str(s.build);
+    bytes.str(k.source);
+    bytes.u16(k.agent);
+    bytes.bytes(k.code.data(), k.code.size());
+    w_.set(w_.create(session), AgentSnippet{store(w_, bytes), uint32_t(place)});
+}
+
 void SessionRecord::write(const SessionState& s, SessionPart part) {
     Id e = find();
-    AgentSession kept = e ? *w_.get<AgentSession>(e) : AgentSession{};
+    // Under the board's root, in the main node's own tree, which no machine's sync carries.
+    if (!e) w_.set(e = w_.create(board_), AgentSession{});
+    AgentSession kept = *w_.get<AgentSession>(e);
     Writer bytes;
     switch (part) {
     case SessionPart::Snippets:
-    case SessionPart::LastSnippet:
-        put_snippets(bytes, s);
-        kept.snippets = store(w_, bytes);
-        break;
+        w_.query<const AgentSnippet>().each([&](Handle h, const AgentSnippet&) { w_.destroy(h); });
+        for (size_t i = 0; i < s.snippets.size(); ++i) keep_snippet(e, s, i);
+        return;
+    case SessionPart::LastSnippet: return keep_snippet(e, s, s.snippets.size() - 1);
     case SessionPart::Disabled:
         for (uint64_t b : s.disabled) bytes.u64(b);
         kept.disabled = store(w_, bytes);
@@ -138,8 +143,6 @@ void SessionRecord::write(const SessionState& s, SessionPart part) {
         kept.systems = store(w_, bytes);
         break;
     }
-    // Under the board's root, in the main node's own tree, which no machine's sync carries.
-    if (!e) e = w_.create(board_);
     w_.set(e, kept);
 }
 
