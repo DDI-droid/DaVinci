@@ -313,10 +313,11 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     sync_config.main = true;
     sync_config.board = board_id;
     sync_config.timing.steps_per_second = rate();
+    // Outlives the saver, so programs get their grace once the save is closed.
+    process::Processes processes(*world);
     save::Saver saver(*world, args.board, board_id);
     sync::TreeSync tree_sync(*world, network, sync_config);
     wires::Wires event_wires(*world, network);
-    process::Processes processes(*world);
 #if DV_SHADER_COMPILER
     std::string shader_error;
     if (!share_scene(*world, &shader_error)) {

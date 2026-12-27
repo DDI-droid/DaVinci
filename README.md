@@ -91,13 +91,21 @@ Agents' code can also start programs on this machine, such as a build or a train
   ```
   systemd-run --user --scope -p Delegate=yes ./davinci-node-linux-x64/davinci-node --board ~/board --all-interfaces
   ```
+
+  Started over SSH, it stops when you log out, as that closes its terminal. To keep it running, start it in `tmux`, or with `nohup` in front of the command,
+  and run this once, as systemd otherwise ends what it started for you soon after your last logout:
+
+  ```
+  sudo loginctl enable-linger "$USER"
+  ```
 - User namespaces for programs without root. Ubuntu 24.04 and newer refuse them until you allow them, once:
 
   ```
   echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-davinci.conf
   sudo sysctl --system
   ```
-- For gamepads that agents' code plugs into a program, the kernel's `uhid` and `joydev`, and a rule that lets you use what is made with them, once:
+- For gamepads that agents' code plugs into a program, the kernel's `uhid` and `joydev`, and a rule that lets you use what is made with them, once.
+  On Ubuntu's cloud kernels `uhid` is in a package of its own: `sudo apt install "linux-modules-extra-$(uname -r)"` first.
 
   ```
   printf '%s\n' uhid joydev | sudo tee /etc/modules-load.d/davinci.conf
@@ -109,4 +117,5 @@ Agents' code can also start programs on this machine, such as a build or a train
 
 Without these the node runs as before, and a program's entity says why it can't start. Programs with a window don't work from this archive yet.
 Stopping the node stops its programs: each gets SIGTERM, and what is left of it is killed after the grace its launch spec sets, 10 seconds if it sets none.
+The board is saved before that wait, and the terminal says how long it can take.
 If the board process crashes, its programs end at once. Nothing starts a program again by itself; agents' code does.
