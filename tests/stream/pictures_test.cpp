@@ -908,6 +908,7 @@ TEST_CASE("node picture: a payload that arrives draws only what lacked one") {
     ink::Brush brush;
     brush.size = 16;
     const Id drawn = ink::create(*elsewhere.w, path, brush, {}, {}, elsewhere.lib.root());
+    elsewhere.step();
     const ink::Stroke stroke = *elsewhere.w->get<ink::Stroke>(drawn);
     const PayloadBytes& outline = *elsewhere.w->payloads().get(stroke.outline);
 

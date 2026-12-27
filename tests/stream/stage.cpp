@@ -242,9 +242,7 @@ void Follower::take(std::span<const std::byte> bytes) {
 }
 
 void Follower::show() {
-    if (!whole_) return;
-    shown_ = next_;
-    shown_at_ = step_;
+    if (whole_) shown_ = next_;
 }
 
 std::unique_ptr<stream::EncoderInput> RawEncoders::make_input(VulkanDevice& device, uint64_t bytes) {
