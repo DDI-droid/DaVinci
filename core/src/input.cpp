@@ -37,11 +37,8 @@ constexpr float kNoPressure = -1;
 uint64_t zigzag(int64_t v) { return (uint64_t(v) << 1) ^ uint64_t(v >> 63); }
 int64_t unzigzag(uint64_t v) { return int64_t(v >> 1) ^ -int64_t(v & 1); }
 
-// Not a hat's, whose positions are a D-pad's presses.
-bool is_axis_move(const Input& in) { return in.kind == Kind::Axis && in.code != hid::usage(hid::kGenericDesktop, hid::kHatSwitch); }
-
 // Hover and axis positions merge; contact samples are never dropped.
-bool is_absolute_move(const Input& in) { return is_axis_move(in) || (in.kind == Kind::Pointer && in.phase == Phase::Hover); }
+bool is_absolute_move(const Input& in) { return moves_axis(in) || (in.kind == Kind::Pointer && in.phase == Phase::Hover); }
 
 bool is_summed(const Input& in) { return in.kind == Kind::Motion || in.kind == Kind::Scroll; }
 
@@ -100,6 +97,9 @@ bool narrow(Reader& r, uint32_t& out) {
 
 } // namespace
 
+// A hat's positions are a D-pad's presses.
+bool moves_axis(const Input& in) { return in.kind == Kind::Axis && in.code != hid::usage(hid::kGenericDesktop, hid::kHatSwitch); }
+
 bool mergeable(const Input& prev, const Input& next) {
     if (prev.kind != next.kind || prev.source != next.source || prev.phase != next.phase || prev.pointer != next.pointer) return false;
     if (prev.target != next.target || ((prev.flags | next.flags) & kEstimated) || prev.code != next.code || prev.mods != next.mods) return false;
@@ -112,10 +112,6 @@ void merge_into(Input& prev, const Input& next) {
     prev = next;
     prev.seq = seq;
     if (is_summed(next)) prev.delta = sum;
-}
-
-bool beside(const Input& prev, const Input& next) {
-    return is_axis_move(prev) && is_axis_move(next) && prev.source == next.source && prev.code != next.code;
 }
 
 uint64_t Stream::push(const Input& in) {

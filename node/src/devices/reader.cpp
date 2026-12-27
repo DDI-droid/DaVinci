@@ -177,7 +177,8 @@ void Reader::hand_over(Id part, std::vector<input::Input>& done) {
     for (input::Input& in : done) {
         in.source = part;
         in.time_ns -= std::min(in.time_ns, began_);
-        if (!input::fold(unread, in, [](input::Input& before) { return &before; })) unread.push_back(in);
+        const bool folded = input::fold(unread, in, [](input::Input& before) { return &before; }, [](const input::Input&) { return true; });
+        if (!folded) unread.push_back(in);
     }
 }
 

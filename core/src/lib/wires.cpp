@@ -258,11 +258,15 @@ bool Wires::merged(Link& link, const Event& next) {
     if (next.type != w_.type<input::Input>()) return false;
     const auto input_of = [&](auto& waiting) {
         Event* e = std::get_if<Event>(&waiting);
-        return e && e->type == next.type && e->id == next.id && e->to == next.to ? reinterpret_cast<input::Input*>(e->bytes.data()) : nullptr;
+        return e && e->type == next.type ? reinterpret_cast<input::Input*>(e->bytes.data()) : nullptr;
+    };
+    const auto same_way = [&](const auto& waiting) {
+        const Event& e = std::get<Event>(waiting);
+        return e.id == next.id && e.to == next.to;
     };
     input::Input in;
     std::memcpy(&in, next.bytes.data(), sizeof(in));
-    if (!input::fold(link.waiting, in, input_of)) return false;
+    if (!input::fold(link.waiting, in, input_of, same_way)) return false;
     std::get<Event>(link.waiting.back()).step = next.step;
     return true;
 }
