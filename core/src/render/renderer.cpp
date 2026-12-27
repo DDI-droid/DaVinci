@@ -842,7 +842,6 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     rendered_at_ = w_.step_number();
     if (options.shown_at) scene_->show_at(*options.shown_at);
     RenderResult result;
-    result.step = scene_->shown_step();
     target_ = {target, Load::Keep, {}};
     staged_.clear();
     ViewData vd = view_data(view, width, height, d_.clip_y_down());

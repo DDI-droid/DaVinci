@@ -954,7 +954,7 @@ TEST_CASE("scene: strokes draw in tree order around an element with a descriptio
     check_clean();
 }
 
-TEST_CASE("scene: what another machine moves is drawn on its way, alike by a description of its own and by the GPU scene, and the frame says which step it shows") {
+TEST_CASE("scene: what another machine moves is drawn on its way, alike by a description of its own and by the GPU scene, and the scene says which step it shows") {
     Device* d = scene_device();
     if (!d) return;
     constexpr float kFrom = 10, kTo = 50;
@@ -968,19 +968,18 @@ TEST_CASE("scene: what another machine moves is drawn on its way, alike by a des
     DeviceHandle target = d->create_texture({kSize, kSize, kWorkingFormat, kUseAttachment | kUseSampled});
     s.w->step();
     s.w->follow_registry(true);
-    // A frame at this time, in steps of the main node, shows both at x; the step it says it shows.
+    // A frame at this time, in steps of the main node, shows both at x; the step it shows.
     const auto shows = [&](double time, uint32_t x) {
         RenderOptions options;
         options.shown_at = time / 60;
         s.w->step();
-        const RenderResult res = r.render(unit_view(), target, kSize, kSize, options);
-        check_drew(res, 1, 1);
+        check_drew(r.render(unit_view(), target, kSize, kSize, options), 1, 1);
         const Image img = read_image(*d, target);
         for (uint32_t at = 2; at < kSize; at += 8) {
             check_pixel(img, at, 16, at == x ? kBlue : kClear);
             check_pixel(img, at, 44, at == x ? red : kClear);
         }
-        return res.step;
+        return r.scene().shown_step();
     };
     s.w->set_board_step(1);
     CHECK(shows(6000, 10) == 1);

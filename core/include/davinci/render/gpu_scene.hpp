@@ -82,7 +82,7 @@ public:
     void show_at(double seconds);
     // Where an entity is drawn: at its place on the board or on its way there; null without one.
     const WorldPlacement* drawn_at(Id id) const;
-    // The board step that is drawn.
+    // The board step that is drawn, for the input made on what it shows.
     uint64_t shown_step() const;
 
     // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
