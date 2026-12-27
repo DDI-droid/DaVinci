@@ -13,7 +13,7 @@ if(TARGET dv_quic)
   target_link_libraries(dv_pairing PUBLIC dv_quic PRIVATE dv_warnings)
 
   add_executable(davinci-node main.cpp node_process.cpp)
-  target_link_libraries(davinci-node PRIVATE dv_pairing dv_process dv_quic dv_core dv_warnings)
+  target_link_libraries(davinci-node PRIVATE dv_devices dv_pairing dv_process dv_quic dv_core dv_warnings)
   # Its C++ library is linked in and hidden: a graphics driver loaded into the node must find the machine's own, as Slang does.
   if(DV_CARRY_LIBRARIES)
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exports-nothing.map "{ local: *; };\n")
@@ -40,6 +40,11 @@ add_library(dv_process STATIC
 target_include_directories(dv_process PUBLIC include)
 target_link_libraries(dv_process PUBLIC dv_core Threads::Threads PRIVATE dv_warnings)
 add_dependencies(dv_process davinci-launch)
+
+# Controllers, keyboards and mice plugged into this machine, read through evdev.
+add_library(dv_devices STATIC src/devices/devices.cpp src/devices/evdev.cpp)
+target_include_directories(dv_devices PUBLIC src include)
+target_link_libraries(dv_devices PUBLIC dv_core Threads::Threads PRIVATE dv_warnings)
 
 add_executable(davinci-launch src/process/launcher_main.cpp)
 target_include_directories(davinci-launch PRIVATE include)

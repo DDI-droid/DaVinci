@@ -8,6 +8,8 @@
 
 namespace dv::device {
 
+std::map<std::string, Hardware> plugged_in() { return {}; }
+
 Registration register_device(World& w, std::span<const Part> parts) {
     if (w.device() != kNodeDevice || parts.empty()) return {};
     std::vector<uint8_t> input_reports(parts.size()), output_reports(parts.size());
@@ -50,13 +52,8 @@ Registration register_device(World& w, std::span<const Part> parts) {
         if (input_reports[i] && categories[i] && !w.set(part, InputCategory{*categories[i]})) return rollback();
         if (spec.screen && (!w.set(part, *spec.screen) || !w.set(part, ScreenView{spec.view}))) return rollback();
         if (spec.hid) {
-            input::HidDescription description;
-            description.descriptor = w.payloads().put(spec.hid->descriptor.data(), spec.hid->descriptor.size(), w.step_number());
-            description.version = spec.hid->version;
-            description.vendor = spec.hid->vendor;
-            description.product = spec.hid->product;
-            std::memcpy(description.name, spec.hid->name.data(), std::min(spec.hid->name.size(), input::kDeviceNameBytes - 1));
-            if (!w.set(part, description)) return rollback();
+            const HidDescriptor& given = *spec.hid;
+            if (!w.set(part, input::describe(w, given.name, given.vendor, given.product, given.descriptor, given.version))) return rollback();
         }
         if ((spec.output || spec.screen || output_reports[i]) && !w.add<OutputPort>(part)) return rollback();
     }

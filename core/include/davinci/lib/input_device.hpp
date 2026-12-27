@@ -7,7 +7,7 @@
 #include "davinci/framework.hpp"
 #include "davinci/hid.hpp"
 
-// App-facing virtual HID devices and the shared HID description for real or virtual parts.
+// Input devices, real ones plugged into a machine and virtual ones made for programs, and the HID description both have.
 namespace dv::input {
 
 constexpr size_t kDeviceNameBytes = 64;
@@ -21,8 +21,11 @@ struct HidDescription {
     bool operator==(const HidDescription&) const = default;
 };
 
-// Marks a virtual HID device for an app: a child of the program's entity, plugged in for that program alone while it runs.
+// Marks an input device: a real one under its machine's entity, or a virtual one under a program's, plugged in for that program alone while it runs.
 struct InputDevice {};
+
+// The port of every virtual device, by which it is told from the devices plugged into the machine.
+constexpr const char* kVirtualPort = "davinci";
 
 constexpr size_t kOutputReportBytes = 128;
 
@@ -39,6 +42,9 @@ std::optional<hid::Value> control_of(const Input& in);
 
 // The input category declared by a HID application collection, or none for an unknown descriptor.
 std::optional<Source> category_from_hid(std::span<const uint8_t> descriptor);
+
+// The description of a device with this descriptor, which is kept as a payload.
+HidDescription describe(World& w, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor, uint32_t version);
 
 // A new input device entity under parent; none when hid::read refuses the descriptor.
 Id create_device(World& w, Id parent, std::string_view name, uint16_t vendor, uint16_t product, std::span<const uint8_t> descriptor,
