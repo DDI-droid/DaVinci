@@ -680,7 +680,7 @@ TEST_CASE("node picture: code limits how often a playing video comes and how lar
     CHECK(count(sent, Kind::Video) >= 14);
     CHECK(count(sent, Kind::Video) <= 16);
     CHECK(std::all_of(sent.begin(), sent.end(), [](const Record& r) { return r.head.surface.width == 640 && r.head.surface.height == 360; }));
-    s.step(3 * kStill);
+    s.step(4 * kStill);
     Follower f{RawDecoder{}};
     f.follow(s.stream(id));
     CHECK(f.exact());

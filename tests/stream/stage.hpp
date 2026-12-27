@@ -18,7 +18,7 @@
 // What the picture tests share: a board with a view on it, streams in memory, a reader as an iPad is one, and a stand-in for NVENC.
 namespace streamtest {
 
-// What shader spot.slang draws: a pattern in one colour, and two rectangles of another in it, in the entity's own space.
+// What shader spot.slang draws: a pattern in one colour, and in it a rectangle of another and a white one, in the entity's own space.
 struct Spot {
     dv::Vec4 ground{0, 0, 1, 1};
     dv::Vec4 rect;
