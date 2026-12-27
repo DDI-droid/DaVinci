@@ -78,6 +78,10 @@ if(TARGET dv_quic)
   add_executable(quic_bench quic/quic_bench.cpp quic/wires_bench.cpp)
   target_link_libraries(quic_bench PRIVATE dv_quic)
   target_compile_options(quic_bench PRIVATE -O2)
+  # Several iPads on one board, over loopback.
+  add_executable(bench_share quic/share_bench.cpp)
+  target_link_libraries(bench_share PRIVATE dv_quic)
+  target_compile_options(bench_share PRIVATE -O2)
   # Raw picoquic on its own loop built for select, R11c's CPU yardstick, run on the same path in the same job.
   find_package(OpenSSL REQUIRED)
   add_executable(rt_picoquic_select quic/reference/rt_picoquic.c quic/reference/no_qlog.c ${PROJECT_SOURCE_DIR}/third_party/picoquic/picoquic/sockloop.c)

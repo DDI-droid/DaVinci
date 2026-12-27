@@ -1,6 +1,14 @@
 #pragma once
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <optional>
 #include <span>
+#include <unordered_map>
+#include <vector>
 
+#include "davinci/steady.hpp"
+#include "davinci/sync.hpp"
 #include "davinci/world.hpp"
 
 // Several iPads on one board: what is under one iPad's board entity is kept the same under the others' by dv.share, on the main node.
@@ -16,11 +24,102 @@ struct NotShared {
     Hash128 types;
 };
 
-// Keeps these components of an entity that iPad's own, or with none named the entity and everything under it.
+// Keeps these components of an entity, and no others, that iPad's own, or with none named the entity and everything under it; deleting it then deletes it on that iPad only.
 void keep_own(World& w, Id entity, std::span<const TypeId> types = {});
 
 // The same entity in that machine's tree; null if it has none there.
 Id in_tree(World& w, Id entity, Id machine);
+
+// Gives each iPad's tree what changed in the others'. With one iPad there is nothing to do.
+class Share {
+public:
+    explicit Share(World& w);
+
+    // What dv.share runs: what changed since it last ran, as whoever changed it.
+    void run();
+    // Whether dv.share is at work between several iPads, so sync has it run after each one's changes too.
+    bool on() const { return trees_.size() > 1 && w_.step_number() <= ran_ + 1; }
+    // The step an iPad has to have applied to know what dv.share last brought to a component from another one, 0 for nothing; kNoType is the entity's place.
+    uint64_t brought(Id id, TypeId t) const;
+    // Puts only the fields an iPad changed itself, which had applied less than that, onto what is there now; null is a component it removed. False if it changed none.
+    bool merge(Id id, TypeId t, uint64_t applied, std::vector<std::byte>* value);
+
+private:
+    // One iPad's tree: what stands in it for each shared entity, by number.
+    struct Tree {
+        Id machine, board;
+        std::vector<Id> at;
+    };
+    struct Spot {
+        uint32_t number = 0;
+        size_t tree = 0;
+    };
+    // An entity that is to be what another one is, whose change that is, and whether its iPad knew it before.
+    struct Fresh {
+        Id from, to;
+        Author by;
+        bool known = false;
+    };
+    // What an iPad had in a component until dv.share brought another iPad's change, and the step it knows that from.
+    struct Past {
+        uint64_t step = 0;
+        bool had = false;
+        std::vector<std::byte> value;
+    };
+    struct Part {
+        uint64_t id = 0;
+        TypeId type = kNoType;
+        bool operator==(const Part&) const = default;
+    };
+    struct PartHash {
+        size_t operator()(const Part& p) const { return size_t(steady_mix(p.id ^ uint64_t(p.type) << 40)); }
+    };
+    enum class Where : uint8_t { Outside, Own, Shared };
+
+    bool shares(Id board) const;
+    void drop_trees();
+    void find_trees();
+    void add_tree(Id board, bool fill);
+    void forget();
+
+    void follow(std::span<const LoggedOp> ops, std::span<const Change> changes);
+    bool place(Id id);
+    bool move(Id id, const Author& by);
+    void leave(Id id);
+    void take_away(Id id);
+    void spread(std::span<const LoggedOp> ops, std::span<const Change> changes);
+    void level(const Fresh& f);
+    void give(Id from, Id to, TypeId t, const Author& by, bool known);
+    void name_own(const TypeInfo& type, size_t tree);
+    void remember(Id id, TypeId t, const void* had);
+
+    std::optional<Spot> spot_of(Id id) const;
+    Where where_is(Id id, size_t& tree) const;
+    bool own(Id id) const;
+    bool own(Id id, TypeId t);
+    std::vector<Id> under(Id top, bool with_own) const;
+    uint32_t enter(size_t tree, Id id);
+    void copy_into(size_t tree, Id id);
+    void clear(size_t tree, uint32_t number);
+    void write_as(const Author& by);
+
+    World& w_;
+    Store& s_;
+    std::vector<Tree> trees_;
+    // Each shared entity's number, also by the original its copies name, and each number's original.
+    SteadyMap<uint64_t, uint32_t> numbers_;
+    std::vector<Id> originals_;
+    std::vector<uint32_t> free_;
+    std::vector<Fresh> fresh_;
+    std::unordered_map<Part, std::vector<Past>, PartHash> past_;
+    std::deque<Part> oldest_;
+    // How much of this step's changes it has read, and the step it last ran in.
+    size_t ops_read_ = 0, changes_read_ = 0;
+    uint64_t ran_ = 0;
+    TypeId unfinished_ = kNoType;
+    sync::ListCache lists_;
+    std::vector<std::byte> value_;
+};
 
 } // namespace dv::share
 

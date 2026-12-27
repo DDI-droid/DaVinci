@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "davinci/lib/machines.hpp"
+#include "davinci/lib/share.hpp"
 #include "davinci/net/sources.hpp"
 #include "davinci/payloads.hpp"
 
@@ -250,6 +251,8 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
             begin();
             stamp_main();
         });
+        share_ = std::make_unique<share::Share>(w_);
+        library_system(w_, "dv.share", [this](World&) { share_->run(); });
     } else {
         w_.follow_registry(true);
         s_.wire_mapped = true;
@@ -278,7 +281,7 @@ TreeSync::TreeSync(World& w, net::Links& links, SyncConfig config) : w_(w), s_(w
 }
 
 TreeSync::~TreeSync() {
-    for (const char* name : {"dv.sync", "dv.sync.stamp", "dv.sync.send"}) w_.remove_system(name);
+    for (const char* name : {"dv.sync", "dv.sync.stamp", "dv.share", "dv.sync.send"}) w_.remove_system(name);
     links_.handle(net::TrafficKind::State, {});
     w_.payloads().backing = local_backing_;
     w_.payloads().local = local_backing_;
@@ -439,6 +442,7 @@ void TreeSync::step() {
     if (!config_.main) step_seen_ = seen();
     forget_waits(w_.step_ops());
     if (config_.main) {
+        share_changes();
         stamp_main();
         find_peers();
     } else {
@@ -461,6 +465,7 @@ void TreeSync::step() {
         arrive(*p, a);
         w_.collect(author_of(*p));
         w_.set_author(was);
+        share_changes();
     }
     if (types_changed_) {
         types_changed_ = false;
@@ -1560,6 +1565,8 @@ void TreeSync::take_move(Peer& p, uint64_t step, uint64_t applied, Id id, Id par
         judged(p, step, applied, Msg::Parent, id, Judged::Why::Loop, parent);
         return answer(p, id, false);
     }
+    // Made before the machine had another iPad's move of it: this one counts, and what the machine kept of the other goes.
+    if (share_->brought(id, kNoType) > applied) answer(p, id, false);
     judged(p, step, applied, Msg::Parent, id, Judged::Why::Taken, parent);
 }
 
@@ -1569,9 +1576,18 @@ void TreeSync::take_value(Peer& p, uint64_t step, uint64_t applied, Id id, TypeI
         judged(p, step, applied, kind, id, Judged::Why::Tie, {}, t, id, at);
         return answer(p, id, false);
     }
-    if (value) {
+    // Made before the machine had another iPad's change to it: what it changed itself goes on top, and it is told what came of both.
+    std::vector<std::byte> merged;
+    bool changed = true;
+    if (share_->brought(id, t) > applied) {
+        answer(p, id, false);
+        if (value) merged = *value;
+        changed = share_->merge(id, t, applied, value ? &merged : nullptr);
+        if (value) value = &merged;
+    }
+    if (changed && value) {
         if (value_steps_.state(id, t, step)) put_value(id, t, *value);
-    } else if (!live_policy(id) || value_steps_.live(id, t, step)) {
+    } else if (changed && (!live_policy(id) || value_steps_.live(id, t, step))) {
         // A live value older than its removal that comes after it does not bring it back.
         s_.remove(id, t);
     }
@@ -1629,6 +1645,9 @@ void TreeSync::take_deletes(Peer& p, uint64_t step, std::vector<std::pair<Id, ui
             continue;
         }
         for (Id e : members) judged(p, step, applied, Msg::Destroy, e, Judged::Why::Taken, id);
+        // What another iPad put under it meanwhile goes too, and the machine is told.
+        for (Id e : subtree)
+            if (!asked.count(e.v)) answer(p, e, false);
         for (auto it = subtree.rbegin(); it != subtree.rend(); ++it) {
             waiting_.erase(it->v);
             p.held.set(*it, false);
@@ -1735,6 +1754,11 @@ void TreeSync::update_done(Peer& p) {
     if (!had || *had != cursor) w_.set(p.machine, cursor);
 }
 
+// Each iPad's changes reach the others' trees before the next one's are judged, so of two at the same moment the last to arrive counts.
+void TreeSync::share_changes() {
+    if (share_ && share_->on()) share_->run();
+}
+
 // Main-node changes to the machines' trees, stamped with their step as they are made, so a machine's change made before it had them is refused; saved with the forest in that step. What a returning machine catches up on is noted here too, also of a step that isn't sent.
 void TreeSync::stamp_main() { stamp(w_.step_changes(), w_.step_ops()); }
 
@@ -1818,7 +1842,7 @@ void TreeSync::apply_live(Peer& p, Reader& r) {
             continue;
         }
         if (!unpack_value(r, s_.meta[t].size, v)) continue;
-        if (config_.main ? value_step(h.id, t) > h.applied : own_value(h.id, wire) != 0) continue;
+        if (config_.main ? std::max(value_step(h.id, t), share_->brought(h.id, t)) > h.applied : own_value(h.id, wire) != 0) continue;
         values.emplace_back(t, std::move(v));
     }
     if (r.failed()) return;
@@ -2018,6 +2042,7 @@ bool TreeSync::let_go(uint64_t v, bool all, std::unordered_set<uint64_t>& touche
     if (config_.main && ended && s_.alive(Id(v))) answer(*p, Id(v), true);
     w_.collect(author_of(*p));
     w_.set_author(was);
+    share_changes();
     return true;
 }
 
