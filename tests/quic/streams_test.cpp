@@ -79,10 +79,7 @@ void shipped_limits(QuicConfig& config) { config.limits = default_limits(); }
 struct Rig {
     explicit Rig(int count, bool relayed = false) : relay(relayed ? std::make_unique<UdpRelay>(address_of(*main.machine.stack)) : nullptr) {
         for (int i = 0; i < count; ++i) {
-            Start start;
-            start.tune = shipped_limits;
-            if (relay && i == 0) start.main_address = relay->address();
-            pads.push_back(std::make_unique<Party>(joining("streams-pad" + std::to_string(i), dv::MachineKind::IPad, main.machine, std::move(start))));
+            pads.push_back(dialing(i));
             forest.machines.push_back(&pads.back()->machine);
             machines.push_back(join(forest, pads.back()->machine));
         }
@@ -92,6 +89,22 @@ struct Rig {
         Start start;
         start.tune = shipped_limits;
         return Party(main_node("streams-main", std::move(start)));
+    }
+
+    std::unique_ptr<Party> dialing(int pad) {
+        Start start;
+        start.tune = shipped_limits;
+        if (relay && pad == 0) start.main_address = relay->address();
+        return std::make_unique<Party>(joining("streams-pad" + std::to_string(pad), dv::MachineKind::IPad, main.machine, std::move(start)));
+    }
+    // The iPad's app stops and starts again, with nothing it held before.
+    void restart(int pad) {
+        std::unique_ptr<Party>& party = pads[size_t(pad)];
+        std::erase(forest.machines, &party->machine);
+        party.reset();
+        party = dialing(pad);
+        forest.machines.push_back(&party->machine);
+        CHECK(join(forest, party->machine) == machines[size_t(pad)]);
     }
 
     World& w() { return main.world(); }
@@ -449,6 +462,29 @@ TEST_CASE("stream: after the link dropped and came back an Ordered stream goes o
         r.w().destroy(stream);
         r.w().destroy(sink);
     }
+}
+
+TEST_CASE("stream: an iPad that starts again is given a record to begin with, though the stream is still") {
+    Rig r(1);
+    const Id stream = r.stream(kNewest);
+    const Id sink = r.shown(0, stream);
+    Producer producer = r.main.streams.producer(stream);
+    uint64_t made = 0;
+    // The producer makes a record only when a consumer needs one to begin with.
+    const auto is_shown = [&] {
+        Consumer consumer = r.pads[0]->streams.consumer(sink);
+        std::optional<StreamRecord> got;
+        const bool came = r.forest.until([&] {
+            if (producer.beginning_wanted()) CHECK(producer.put(record(++made, 1000, true, true)));
+            got = consumer.next();
+            return got.has_value();
+        });
+        REQUIRE(came);
+        CHECK(got->time == made);
+    };
+    is_shown();
+    r.restart(0);
+    is_shown();
 }
 
 TEST_CASE("stream: between two iPads records go straight over their own connection, and without one nothing goes") {
