@@ -227,13 +227,19 @@ TEST_CASE("real changes: a box follows the finger while an agent's loop over 1,0
 
 TEST_CASE("real changes: what agents' code wrote before the code process crashed stays, and the main node, the iPad and the saved board agree on it") {
     Boxes b(3 * int(kBlockRows));
-    // The boxes in the order a loop meets them, three blocks of them.
+    // The table of the boxes, and of the board they lie on, in the order a loop meets them.
     Store& s = b.w().store();
-    const Table& boxes = s.tables[s.loc(b.ids[0])->table];
-    REQUIRE(boxes.rows == b.ids.size());
-    const Id boom = boxes.ids[kBlockRows + 500], last = boxes.ids[boxes.rows - 1];
-    Ids counted(boxes.ids, boxes.ids + 2 * kBlockRows), changed;
-    counted.insert(last);
+    const Table& table = s.tables[s.loc(b.ids[0])->table];
+    REQUIRE(table.rows > 2 * kBlockRows);
+    const Id boom = table.ids[kBlockRows + 500], last = table.ids[table.rows - 1];
+    Ids handed(table.ids, table.ids + 2 * kBlockRows), changed;
+    handed.insert(last);
+    const auto boxes_of = [&](const Ids& from) {
+        Ids out;
+        for (Id e : b.ids)
+            if (from.count(e)) out.insert(e);
+        return out;
+    };
     record_changes<Placement>(b.w(), changed);
 
     const size_t starts = b.code->host().starts();
@@ -242,14 +248,8 @@ TEST_CASE("real changes: what agents' code wrote before the code process crashed
     CHECK(b.at(b.w(), boom).y == 7);
     CHECK(b.at(b.w(), last).y == 0);
     CHECK(b.at(b.w(), last).z == 7);
-    const auto boxes_of = [&](const Ids& from) {
-        Ids out;
-        for (Id e : b.ids)
-            if (from.count(e)) out.insert(e);
-        return out;
-    };
     // Of the blocks the loop had been handed every box counts, of the others only the one written by id.
-    CHECK(boxes_of(changed) == counted);
+    CHECK(boxes_of(changed) == boxes_of(handed));
 
     const auto same = [&](World& other) {
         return std::all_of(b.ids.begin(), b.ids.end(), [&](Id e) {
