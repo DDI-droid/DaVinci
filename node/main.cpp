@@ -338,6 +338,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
                     args.board.c_str());
     }
 
+    world->set_threads(threads_for_systems());
     std::string dir = args.board;
     world->payloads().backing = save::payload_reader(dir);
     world->payloads().local = world->payloads().backing;
