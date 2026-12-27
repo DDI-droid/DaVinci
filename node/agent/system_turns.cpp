@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <string_view>
+#include <utility>
 
 #include "agent/turn_commands.hpp"
 #include "davinci/bytes.hpp"
@@ -14,7 +17,14 @@ namespace {
 
 constexpr double kNsPerSecond = 1e9;
 constexpr double kNsPerMs = 1e6;
-constexpr const char* kOwnSystems = "dv.code_process";
+
+// DaVinci's own systems that agents' code can't change in any way, and why; DaVinci's own C++ can.
+constexpr const char* kSeesEveryStep = "it has to see every step";
+constexpr const char* kRunsAgentsCode = "it runs agents' code";
+constexpr std::pair<std::string_view, const char*> kFixedSystems[] = {
+    {"dv.code_process", kRunsAgentsCode}, {"dv.code_process.observers", kRunsAgentsCode}, {"dv.payloads", kSeesEveryStep},
+    {"dv.text.changed", kSeesEveryStep},  {"dv.derive", kSeesEveryStep},                  {"dv.save", kSeesEveryStep},
+};
 
 Author agent_author(uint16_t agent) { return Author{kLocalDevice, agent}; }
 
@@ -104,10 +114,11 @@ void SystemTurns::set_how_often(const SystemEntry& s, uint16_t agent) {
     w_.set_how_often(s.name, s.how_often);
 }
 
-// Agents' code can change every system there is but the ones it runs through itself.
+// Whether agents' code can change this system; its author is told why not.
 bool SystemTurns::changeable(const std::string& name, uint16_t agent) {
+    const auto* fixed = std::find_if(std::begin(kFixedSystems), std::end(kFixedSystems), [&](const auto& s) { return s.first == name; });
     if (!w_.has_system(name)) host_.tell(agent, "there is no system named " + name + " on the board to change");
-    else if (name.starts_with(kOwnSystems)) host_.tell(agent, "system " + name + " runs agents' code, so agents' code can't change it");
+    else if (fixed != std::end(kFixedSystems)) host_.tell(agent, "agents' code can't change system " + name + ": " + fixed->second);
     else return true;
     return false;
 }
