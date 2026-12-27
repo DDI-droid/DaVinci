@@ -494,28 +494,36 @@ void Store::refresh_bases(uint32_t ti) {
     }
 }
 
+namespace {
+
+// Arrays that all start where a huge page does have the same row in the same few places of the L2 cache, so each starts some small pages in; one page apart, long loops got slower.
+constexpr size_t kApart = 8192, kStarts = 64;
+size_t start_in(const void* range, size_t size) { return uintptr_t(range) / size % kStarts * kApart; }
+size_t start_of(const void* array) { return uintptr_t(array) % Arena::kHuge; }
+
+} // namespace
+
 // A heap block while small; past kHeapArray it moves once into a large range and from then on only commits pages.
 void* Store::grow_array(void* p, uint64_t& reserved, size_t used, size_t need, size_t align) {
     if (reserved && need <= reserved) return p;
     if (!reserved && need <= kHeapArray) return arena->realloc(p, need, align);
-    size_t want = std::max({need, arena->reserved() / 256, size_t(reserved) * 4});
-    void* q = arena->reserve_range(want);
-    if (!q) q = arena->reserve_range(want = need);
-    bool range = q != nullptr;
-    if (!range) {
-        if (!reserved) return arena->realloc(p, need, align);
-        q = arena->alloc(need, align);
-    }
+    const size_t least = need + kStarts * kApart;
+    size_t want = std::max({least, arena->reserved() / 256, size_t(reserved) * 4});
+    void* range = arena->reserve_range(want);
+    if (!range) range = arena->reserve_range(want = least);
+    if (!range && !reserved) return arena->realloc(p, need, align);
+    const size_t size = Arena::range_size(want), start = range ? start_in(range, size) : 0;
+    void* q = range ? static_cast<std::byte*>(range) + start : arena->alloc(need, align);
     if (used) std::memcpy(q, p, used);
-    if (reserved) arena->release_range(p, reserved);
+    if (reserved) arena->release_range(static_cast<std::byte*>(p) - start_of(p), reserved);
     else arena->free(p);
-    reserved = range ? Arena::range_size(want) : 0;
+    reserved = range ? size - start : 0;
     return q;
 }
 
 namespace {
 
-// The arrays of a table or pool: base, bytes per entry, and the size of its range (0 in the heap).
+// The arrays of a table or pool: base, bytes per entry, and the room for it in its range (0 in the heap).
 template <class F> void each_array(Table& t, F&& f) {
     f(static_cast<void*>(t.ids), sizeof(Id), t.ids_reserved);
     f(static_cast<void*>(t.links), sizeof(Link), t.links_reserved);
@@ -526,12 +534,15 @@ template <class F> void each_array(Pool& p, F&& f) {
     f(static_cast<void*>(p.owner), sizeof(Id), p.owner_reserved);
 }
 
+// How much of its range an array of n entries takes, in whole huge pages.
+size_t taken(const void* base, uint64_t n, size_t elem) { return n ? align_up(start_of(base) + n * elem, Arena::kHuge) : 0; }
+
 // The whole huge pages of each array in a range from entry `from` to entry `to`.
 template <class T, class F> void each_span(T& obj, uint32_t from, uint32_t to, F&& f) {
     each_array(obj, [&](void* base, size_t elem, uint64_t reserved) {
         if (!reserved || !elem) return;
-        size_t a = align_up(size_t(from) * elem, Arena::kHuge), b = std::min<size_t>(align_up(size_t(to) * elem, Arena::kHuge), reserved);
-        if (b > a) f(static_cast<std::byte*>(base) + a, b - a);
+        size_t a = taken(base, from, elem), b = std::min<size_t>(taken(base, to, elem), start_of(base) + reserved);
+        if (b > a) f(static_cast<std::byte*>(base) - start_of(base) + a, b - a);
     });
 }
 
@@ -571,9 +582,9 @@ template <class T> Released release_above_peak(Arena* a, T& obj, size_t& budget)
     Released r = Released::Done;
     each_array(obj, [&](void* base, size_t elem, uint64_t reserved) {
         uint32_t i = k++;
-        if (r == Released::Short || i < t.array) return;
-        uint64_t lo = align_up(uint64_t(t.peak) * elem, Arena::kHuge);
-        uint64_t hi = std::min<uint64_t>(i == t.array && t.cut ? t.cut : align_up(uint64_t(t.high) * elem, Arena::kHuge), reserved);
+        if (r == Released::Short || i < t.array || !reserved) return;
+        uint64_t lo = taken(base, t.peak, elem);
+        uint64_t hi = std::min<uint64_t>(i == t.array && t.cut ? t.cut : taken(base, t.high, elem), start_of(base) + reserved);
         for (; hi > lo; hi -= Arena::kHuge) {
             if (budget < Arena::kHuge) {
                 t.array = i;
@@ -582,7 +593,7 @@ template <class T> Released release_above_peak(Arena* a, T& obj, size_t& budget)
                 return;
             }
             budget -= Arena::kHuge;
-            a->decommit(static_cast<std::byte*>(base) + hi - Arena::kHuge, Arena::kHuge);
+            a->decommit(static_cast<std::byte*>(base) - start_of(base) + hi - Arena::kHuge, Arena::kHuge);
         }
     });
     if (r == Released::Short) return r;
