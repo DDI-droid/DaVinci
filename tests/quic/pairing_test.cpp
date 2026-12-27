@@ -1,4 +1,5 @@
 // Whom the main node lets in, over real QUIC: a device on its list, or one that shows the code that waits.
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -179,6 +180,21 @@ TEST_CASE("network: a device taken off the list loses its link within a second a
 
     list.put(pad.stack->key());
     CHECK(forest.until([&] { return pad.world->alive(later) && up(*main.world, kMainMachine, entity); }));
+}
+
+TEST_CASE("network: a device taken off the list just as its addresses change loses its link all the same") {
+    List list;
+    Machine main = main_with(list);
+    list.expect_one(true);
+    Machine pad = pad_with(kRight, main);
+    Forest forest{main, {&pad}};
+    const Id entity = join(forest, pad), end = dv::machines::end_to(*main.world, kMainMachine, entity);
+    dv::Connection moved = *main.world->get<dv::Connection>(end);
+    moved.addresses[0] = dv::machines::parse("192.0.2.7:7700").value();
+    moved.address_count = std::max<uint8_t>(moved.address_count, 1);
+    main.world->set(end, moved);
+    list.take_off(pad.stack->key());
+    CHECK(forest.until([&] { return pad.network->not_paired(); }));
 }
 
 TEST_CASE("network: what a device sends ahead of its first message waits until its code proves right, and is dropped when it is wrong") {
