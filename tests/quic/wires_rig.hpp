@@ -1,5 +1,5 @@
 #pragma once
-// What the tests of events between machines share: a machine with its library, its wires and what it heard, and the main node with one iPad joined.
+// What the tests of events between machines share: a machine with its library, its wires and what it heard, and the main node with one iPad or two machines joined.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -115,6 +115,27 @@ struct Rig {
     template <class Predicate> void settled(Predicate&& done) {
         REQUIRE(forest.until(done));
         forest.run(kSettle);
+    }
+};
+
+// The main node and two machines, with a direct connection between those.
+struct DirectRig {
+    DirectRig() {
+        REQUIRE(forest.until([&] { return up(x.world(), xe, ye) && up(y.world(), ye, xe); }));
+    }
+
+    Wired main{main_node("wires-main")};
+    Wired x{joining("wires-x", dv::MachineKind::Node, main.machine)}, y{joining("wires-y", dv::MachineKind::Node, main.machine)};
+    Forest forest{main.machine, {&x.machine, &y.machine}};
+    Id xe = join(forest, x.machine), ye = join(forest, y.machine);
+    Id direct = dv::machines::connect(main.world(), xe, ye);
+
+    // An entity in the first machine's tree whose events of type E also go to the second, once the first has its wire.
+    template <class E> Id wired(Wired& from, Id tree, Id to) {
+        const Id id = main.world().create(tree);
+        main.world().set(id, SendTo<E>{to});
+        REQUIRE(forest.until([&] { return from.world().has<SendTo<E>>(id); }));
+        return id;
     }
 };
 
