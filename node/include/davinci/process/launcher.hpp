@@ -14,7 +14,7 @@ constexpr const char* kRuntimeDirVar = "XDG_RUNTIME_DIR";
 constexpr const char* kSessionBusVar = "DBUS_SESSION_BUS_ADDRESS";
 // Where X servers put their path sockets; each tree gets its own.
 constexpr const char* kX11SocketDir = "/tmp/.X11-unix";
-// The tree's own pads: their device nodes, one host path per line; davinci-launch shows the tree only these.
+// The tree's own input devices: their nodes, one host path per line; davinci-launch shows the tree only these.
 constexpr const char* kDevicesVar = "DAVINCI_LAUNCH_DEVICES";
 constexpr const char* kInputDir = "/dev/input";
 constexpr const char* kUdevDir = "/run/udev";

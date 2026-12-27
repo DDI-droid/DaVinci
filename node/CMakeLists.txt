@@ -13,7 +13,7 @@ if(TARGET dv_quic)
   target_link_libraries(dv_pairing PUBLIC dv_quic PRIVATE dv_warnings)
 
   add_executable(davinci-node main.cpp node_process.cpp)
-  target_link_libraries(davinci-node PRIVATE dv_pairing dv_quic dv_core dv_warnings)
+  target_link_libraries(davinci-node PRIVATE dv_pairing dv_process dv_quic dv_core dv_warnings)
   # Its C++ library is linked in and hidden: a graphics driver loaded into the node must find the machine's own, as Slang does.
   if(DV_CARRY_LIBRARIES)
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exports-nothing.map "{ local: *; };\n")
@@ -24,23 +24,28 @@ endif()
 
 # Each part is built when what it needs is there; nothing here stops the parts after it.
 
-# DaVinciProcess: programs as entities, launch specs, cgroup and pidfd supervision, the freezer (needs glibc 2.39 and Linux 5.14).
+# DaVinciProcess: programs as entities, launch specs, cgroup and pidfd supervision, the freezer (needs Linux 5.14).
+find_package(Threads REQUIRED)
 add_library(dv_process STATIC
   src/process/cgroup.cpp
   src/process/display.cpp
   src/process/hook.cpp
   src/process/launch.cpp
-  src/process/pad.cpp
   src/process/processes.cpp
+  src/process/start.cpp
   src/process/supervisor.cpp
+  src/process/uhid_device.cpp
 )
 target_include_directories(dv_process PUBLIC include)
-target_link_libraries(dv_process PUBLIC dv_core PRIVATE dv_warnings)
+target_link_libraries(dv_process PUBLIC dv_core Threads::Threads PRIVATE dv_warnings)
 add_dependencies(dv_process davinci-launch)
 
 add_executable(davinci-launch src/process/launcher_main.cpp)
 target_include_directories(davinci-launch PRIVATE include)
 target_link_libraries(davinci-launch PRIVATE dv_warnings)
+if(DV_CARRY_LIBRARIES)
+  target_link_options(davinci-launch PRIVATE -static-libstdc++ -static-libgcc)
+endif()
 
 # The Vulkan hook layer (davinci/process/hook.hpp): needs only the Vulkan headers; its manifest sits beside it.
 find_package(Vulkan)

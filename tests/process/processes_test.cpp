@@ -3,7 +3,6 @@
 
 #include <unistd.h>
 
-#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -177,17 +176,11 @@ TEST_CASE("programs: a launch that takes a second holds up no step") {
 
     const auto asked = Clock::now();
     const Id program = b.program(b.shell(kStaysUp, "slow.log"));
-    Clock::duration longest{0};
-    const bool started = b.until([&] {
-        const auto before = Clock::now();
-        b.world->step();
-        longest = std::max(longest, Clock::now() - before);
-        return b.state(program) != nullptr;
-    });
-    REQUIRE(started);
-    CHECK(b.state(program)->doing == Doing::Running);
+    REQUIRE(b.reaches(program, Doing::Running));
     CHECK(Clock::now() - asked >= 1s);
-    CHECK_MESSAGE(longest < kLongestStep, std::chrono::duration<double, std::milli>(longest).count() << " ms");
+    const double longest = std::chrono::duration<double, std::milli>(b.longest_step).count();
+    MESSAGE("the longest step took " << longest << " ms");
+    CHECK(b.longest_step < kLongestStep);
 }
 
 TEST_CASE("programs: a launch spec reads back from its payload as it was") {

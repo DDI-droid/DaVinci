@@ -7,6 +7,8 @@
 #include <cerrno>
 #include <cstring>
 
+#include "davinci/process/launch.hpp"
+
 namespace dv::process::hook {
 
 namespace {

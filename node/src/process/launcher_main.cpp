@@ -1,6 +1,5 @@
 // davinci-launch isolates app trees and updates their private input devices.
 #include <fcntl.h>
-#include <linux/mount.h>
 #include <sched.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
@@ -37,6 +36,8 @@ constexpr mode_t kSharedFileMode = 0644;
 constexpr mode_t kMountPointMode = 0600;
 constexpr const char* kUdevDataDir = "/run/udev/data";
 constexpr const char* kUdevControl = "/run/udev/control";
+// The flags of open_tree and move_mount, which an older C library's headers don't name.
+constexpr unsigned kCloneTree = 1, kFromEmptyPath = 4;
 
 [[noreturn]] void fail(int report, const std::string& what) {
     std::string msg = std::to_string(errno) + " " + what;
@@ -138,7 +139,7 @@ void mount_tmpfs(int report, const char* dir, const char* what) {
     if (::mount("tmpfs", dir, "tmpfs", kRuntimeMountFlags, kSharedDirOptions) != 0) fail_namespace(report, std::string("cannot give the tree its own ") + what);
 }
 
-// Only the tree's own pads in /dev/input: an empty tmpfs, each pad's node bound onto a file of its name.
+// Only the tree's own input devices in /dev/input: an empty tmpfs, each node bound onto a file of its name.
 void show_input_devices(int report, const std::vector<Device>& devices) {
     mount_tmpfs(report, kInputDir, kInputDir);
     for (const auto& d : devices) {
@@ -162,7 +163,7 @@ std::string udev_data_path(int report, const Device& d) {
     return std::string(kUdevDataDir) + "/c" + std::to_string(major(st.st_rdev)) + ":" + std::to_string(minor(st.st_rdev));
 }
 
-// A udev database holding only the tree's pads, each marked a joystick, so libudev and SDL list exactly those.
+// A udev database holding only the tree's input devices, each marked a joystick, so libudev and SDL list exactly those.
 void show_udev_entries(int report, const std::vector<Device>& devices) {
     mount_tmpfs(report, kUdevDir, kUdevDir);
     if (::mkdir(kUdevDataDir, kSharedDirMode) != 0) fail(report, "cannot make the tree's udev database");
@@ -245,7 +246,7 @@ void isolate_helper_mount_namespace(int report) {
 
 void prepare_device_mounts(int report, std::vector<Device>& devices) {
     for (auto& d : devices) {
-        long fd = ::syscall(SYS_open_tree, AT_FDCWD, d.path.c_str(), OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+        long fd = ::syscall(SYS_open_tree, AT_FDCWD, d.path.c_str(), kCloneTree | O_CLOEXEC);
         if (fd < 0) fail(report, "cannot prepare the device " + d.path + " for the tree");
         d.mount_fd = int(fd);
     }
@@ -276,7 +277,7 @@ void add_input_devices(int report, const std::vector<Device>& devices) {
             break;
         }
         ::close(file);
-        if (::syscall(SYS_move_mount, d.mount_fd, "", AT_FDCWD, target.c_str(), MOVE_MOUNT_F_EMPTY_PATH) != 0) {
+        if (::syscall(SYS_move_mount, d.mount_fd, "", AT_FDCWD, target.c_str(), kFromEmptyPath) != 0) {
             failure = "cannot show the tree the device " + d.path;
             failure_errno = errno;
             ::unlink(target.c_str());

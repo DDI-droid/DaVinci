@@ -10,6 +10,7 @@
 #include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,15 +21,12 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <set>
 
 #include "davinci/process/launcher.hpp"
-
-// glibc 2.39's header lacks C linkage.
-extern "C" {
-#include <sys/pidfd.h>
-}
+#include "davinci/process/start.hpp"
 
 extern char** environ;
 
@@ -49,7 +47,6 @@ using std::chrono::milliseconds;
 
 constexpr const char* kControllers[] = {"cpu", "memory", "pids"};
 constexpr const char* kProcName = "p";
-constexpr const char* kDevNull = "/dev/null";
 constexpr mode_t kLogMode = 0644;
 constexpr int kMaxEpollEvents = 64;
 constexpr int kInotifyBuffer = 4096;
@@ -58,6 +55,8 @@ constexpr int kDefaultWeight = 100;
 constexpr size_t kReportMax = 512;
 constexpr size_t kAnswerMax = 64;
 constexpr milliseconds kInputUpdateFreezeWait{1000};
+// waitid's way to name a process by its pidfd, which an older C library's headers don't name.
+constexpr idtype_t kByPidfd = idtype_t(3);
 // A main process held by a tracer is tried again at this pace instead of on every wakeup.
 constexpr milliseconds kReapRetry{50};
 constexpr const char* kDelegateYes = "yes\n";
@@ -90,6 +89,16 @@ std::string parent_of(const std::string& path) {
 }
 
 std::string errno_text(const std::string& what) { return what + ": " + std::strerror(errno); }
+
+void send_signal(const Fd& pidfd, int sig) { ::syscall(SYS_pidfd_send_signal, pidfd.get(), sig, nullptr, 0); }
+
+int wait_for_exit(const Fd& pidfd, siginfo_t& info, int options = 0) {
+    int rc;
+    do {
+        rc = ::waitid(kByPidfd, id_t(pidfd.get()), &info, WEXITED | options);
+    } while (rc != 0 && errno == EINTR);
+    return rc;
+}
 
 milliseconds left_until(Clock::time_point deadline) {
     return std::max(milliseconds(0), std::chrono::duration_cast<milliseconds>(deadline - Clock::now()));
@@ -222,51 +231,6 @@ std::string default_launcher() {
     return n > 0 ? parent_of(std::string(exe, size_t(n))) + "/" + kLauncherName : kLauncherName;
 }
 
-// The posix_spawn objects for one launch, remembering the first call that failed.
-struct SpawnPlan {
-    posix_spawn_file_actions_t actions;
-    posix_spawnattr_t attr;
-    int rc = 0;
-    SpawnPlan() {
-        step(posix_spawn_file_actions_init(&actions));
-        step(posix_spawnattr_init(&attr));
-    }
-    ~SpawnPlan() {
-        posix_spawn_file_actions_destroy(&actions);
-        posix_spawnattr_destroy(&attr);
-    }
-    void step(int r) {
-        if (rc == 0) rc = r;
-    }
-};
-
-// Child-side setup: fds in place, default signals, a new session, the tree's cgroup.
-void plan_spawn(SpawnPlan& s, const LaunchSpec& spec, const std::vector<Fd>& app_ends, const Fd& log, const Fd& report,
-                int report_fd, int cgroup_fd) {
-    if (!spec.cwd.empty()) s.step(posix_spawn_file_actions_addchdir_np(&s.actions, spec.cwd.c_str()));
-    s.step(posix_spawn_file_actions_addopen(&s.actions, STDIN_FILENO, kDevNull, O_RDONLY, 0));
-    if (log) {
-        s.step(posix_spawn_file_actions_adddup2(&s.actions, log.get(), STDOUT_FILENO));
-        s.step(posix_spawn_file_actions_adddup2(&s.actions, log.get(), STDERR_FILENO));
-    }
-    for (size_t i = 0; i < app_ends.size(); ++i) {
-        s.step(posix_spawn_file_actions_adddup2(&s.actions, app_ends[i].get(), kFirstChannelFd + int(i)));
-    }
-    s.step(posix_spawn_file_actions_adddup2(&s.actions, report.get(), report_fd));
-    s.step(posix_spawn_file_actions_addclosefrom_np(&s.actions, report_fd + 1));
-
-    sigset_t none, all;
-    sigemptyset(&none);
-    sigfillset(&all);
-    sigdelset(&all, SIGKILL);
-    sigdelset(&all, SIGSTOP);
-    s.step(posix_spawnattr_setsigmask(&s.attr, &none));
-    s.step(posix_spawnattr_setsigdefault(&s.attr, &all));
-    s.step(posix_spawnattr_setcgroup_np(&s.attr, cgroup_fd));
-    s.step(posix_spawnattr_setflags(&s.attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSID |
-                                                 POSIX_SPAWN_SETCGROUP));
-}
-
 // Loader variables travel under davinci-launch's prefix; it puts them back just before the app starts.
 void stash_loader_variables(std::vector<std::string>& env) {
     size_t n = std::strlen(kLoaderPrefix);
@@ -305,17 +269,15 @@ bool wait_for_frozen(const Cgroup& group, bool frozen) {
     return group.events().frozen == frozen;
 }
 
-bool thaw_after_input_update(Cgroup& group, bool thaw, std::string& error) {
-    if (!thaw) return true;
-    if (!group.freeze(false)) {
-        error = errno_text("cannot resume the process tree after a pad update");
-        return false;
-    }
-    if (!wait_for_frozen(group, false)) {
-        error = "timed out resuming the process tree after a pad update";
-        return false;
-    }
-    return true;
+// Holds a running tree still while its input devices change; one that is paused already stays so.
+std::optional<std::string> while_frozen(Cgroup& group, const std::function<std::optional<std::string>()>& change) {
+    if (group.events().frozen) return change();
+    if (!group.freeze(true)) return errno_text("cannot freeze the process tree to change its input devices");
+    std::optional<std::string> why;
+    if (wait_for_frozen(group, true)) why = change();
+    else why = "timed out freezing the process tree to change its input devices";
+    if (group.freeze(false) && wait_for_frozen(group, false)) return why;
+    return (why ? *why + "; " : "") + "cannot resume the process tree after changing its input devices";
 }
 
 } // namespace
@@ -329,12 +291,12 @@ struct Supervisor::Proc {
     Fd timer;
     Fd reap_timer;
     Clock::time_point deadline{};
-    struct PadSlot {
-        std::unique_ptr<Pad> pad;
+    struct Plugged {
+        std::shared_ptr<UhidDevice> device;
         std::vector<std::string> nodes;
     };
     std::map<std::string, Fd> channels;
-    std::vector<PadSlot> pads;
+    std::vector<Plugged> devices;
     std::vector<int> watches;
     bool leftover = false;
     bool outlives_main = false;
@@ -397,7 +359,7 @@ Supervisor::~Supervisor() {
     drain_all();
     for (auto& [v, p] : procs_) {
         siginfo_t info{};
-        if (p->pidfd) ::waitid(P_PIDFD, p->pidfd.get(), &info, WEXITED | WNOHANG);
+        if (p->pidfd) wait_for_exit(p->pidfd, info, WNOHANG);
         release(*p);
     }
     g_lock_fd = -1;
@@ -405,7 +367,7 @@ Supervisor::~Supervisor() {
 
 // Every process of the tree by its cgroup, and the main process by its pidfd wherever it went.
 bool Supervisor::kill_all(Proc& p) {
-    if (p.pidfd) ::pidfd_send_signal(p.pidfd.get(), SIGKILL, nullptr, 0);
+    if (p.pidfd) send_signal(p.pidfd, SIGKILL);
     return p.group->kill();
 }
 
@@ -480,7 +442,7 @@ std::unique_ptr<Supervisor::Proc> Supervisor::new_proc(std::string& error) {
     return p;
 }
 
-Launched Supervisor::launch(const LaunchSpec& spec) {
+Launched Supervisor::launch(const LaunchSpec& spec, const std::vector<std::shared_ptr<UhidDevice>>& devices) {
     if (auto why = invalid(spec)) return {{}, *why};
     std::string error;
     auto p = new_proc(error);
@@ -493,7 +455,10 @@ Launched Supervisor::launch(const LaunchSpec& spec) {
     };
     if (auto why = apply_limits(*p->group, spec.limits)) return fail(*why);
     if (!watch(*p)) return fail("cannot watch " + p->group->path());
-    if (auto why = make_pads(*p, spec)) return fail(*why);
+    // Its devices have usable nodes before the app starts, so it finds them as it would plugged-in ones.
+    for (const auto& device : devices) {
+        if (auto why = ready(*p, device)) return fail(*why);
+    }
     if (auto why = spawn(*p, spec)) return fail(*why);
     Handle h = p->handle;
     bool watched = epoll_add(epoll_.get(), p->pidfd.get(), tag(h.v, kTagPidfd));
@@ -507,103 +472,41 @@ Launched Supervisor::launch(const LaunchSpec& spec) {
     return {h, {}};
 }
 
-// The pads exist, with usable device nodes, before the app starts, so it finds them as it would plugged-in pads.
-std::optional<std::string> Supervisor::make_pads(Proc& p, const LaunchSpec& spec) {
-    for (size_t slot = 0; slot < spec.pads.size(); ++slot) {
-        std::string unique = std::string(kLauncherName) + "-" + std::to_string(::getpid()) + "-" + p.name + "-" + std::to_string(slot);
-        std::string error;
-        auto pad = Pad::create(*find_pad_kind(spec.pads[slot]), unique, &error);
-        if (!pad) return error;
-        p.pads.push_back({std::move(pad), {}});
-    }
-    for (auto& slot : p.pads) {
-        slot.nodes = slot.pad->wait_for_nodes(kPadReadyTimeout);
-        if (slot.nodes.empty()) return "pad " + slot.pad->unique() + " got no device node its tree may open (the node's user needs a udev rule for its pads)";
-    }
+std::optional<std::string> Supervisor::ready(Proc& p, const std::shared_ptr<UhidDevice>& device) {
+    auto nodes = device->wait_for_nodes(kDeviceReadyTimeout);
+    if (nodes.empty()) return "input device " + device->unique() + " got no node its tree may open (the node's user needs a udev rule for its input devices)";
+    p.devices.push_back({device, std::move(nodes)});
     return std::nullopt;
 }
 
-std::optional<size_t> Supervisor::add_pad(Handle h, const PadKind& kind, std::string* error) {
-    auto fail = [&](const std::string& why) -> std::optional<size_t> {
-        if (error) *error = why;
-        return std::nullopt;
-    };
-    Proc* p = find(h);
-    if (!p || !p->pidfd || p->main_reaped || p->state == State::Stopping || p->state == State::Ended) {
-        return fail("the process tree has no running main process");
-    }
-    if (p->state == State::Pausing || p->state == State::Resuming) return fail("the process tree is changing pause state");
-    size_t slot = p->pads.size();
-    std::string unique = std::string(kLauncherName) + "-" + std::to_string(::getpid()) + "-" + p->name + "-" + std::to_string(slot);
-    std::string why;
-    auto pad = Pad::create(kind, unique, &why);
-    if (!pad) return fail(why);
-    auto nodes = pad->wait_for_nodes(kPadReadyTimeout);
-    if (nodes.empty()) return fail("pad " + pad->unique() + " got no device node its tree may open (the node's user needs a udev rule for its pads)");
-
-    bool thaw = p->state == State::Running && !p->group->events().frozen;
-    if (thaw) {
-        if (!p->group->freeze(true)) return fail(errno_text("cannot freeze the process tree for a pad update"));
-        if (!wait_for_frozen(*p->group, true)) {
-            std::string message = "timed out freezing the process tree for a pad update";
-            if (!p->group->freeze(false)) message += "; " + errno_text("cannot resume the process tree");
-            return fail(message);
-        }
-    }
-    p->pads.push_back({std::move(pad), std::move(nodes)});
-    auto update = update_input_devices(*p, true, p->pads.back().nodes);
-    if (update) p->pads.pop_back();
-    std::string resume_error;
-    bool resumed = thaw_after_input_update(*p->group, thaw, resume_error);
-    if (update) return fail(resume_error.empty() ? *update : *update + "; " + resume_error);
-    if (!resumed) {
-        if (error) *error = resume_error;
-        return slot;
-    }
-    if (error) error->clear();
-    return slot;
+// Why the tree's input devices can't change now, or nothing.
+std::optional<std::string> Supervisor::refuses_devices(const Proc* p) const {
+    if (!p || !p->pidfd || p->main_reaped || p->state == State::Stopping || p->state == State::Ended) return "the process tree has no running main process";
+    if (p->state == State::Pausing || p->state == State::Resuming) return "the process tree is changing pause state";
+    return std::nullopt;
 }
 
-bool Supervisor::remove_pad(Handle h, size_t slot, std::string* error) {
-    auto fail = [&](const std::string& why) {
-        if (error) *error = why;
-        return false;
-    };
+std::optional<std::string> Supervisor::plug(Handle h, const std::shared_ptr<UhidDevice>& device) {
     Proc* p = find(h);
-    if (!p || !p->pidfd || p->main_reaped || p->state == State::Stopping || p->state == State::Ended) {
-        return fail("the process tree has no running main process");
-    }
-    if (p->state == State::Pausing || p->state == State::Resuming) return fail("the process tree is changing pause state");
-    if (slot >= p->pads.size() || !p->pads[slot].pad) return fail("no pad in that process-tree slot");
-    bool thaw = p->state == State::Running && !p->group->events().frozen;
-    if (thaw) {
-        if (!p->group->freeze(true)) return fail(errno_text("cannot freeze the process tree for a pad update"));
-        if (!wait_for_frozen(*p->group, true)) {
-            std::string message = "timed out freezing the process tree for a pad update";
-            if (!p->group->freeze(false)) message += "; " + errno_text("cannot resume the process tree");
-            return fail(message);
-        }
-    }
-    auto update = update_input_devices(*p, false, p->pads[slot].nodes);
-    if (update) {
-        std::string resume_error;
-        thaw_after_input_update(*p->group, thaw, resume_error);
-        return fail(resume_error.empty() ? *update : *update + "; " + resume_error);
-    }
-    p->pads[slot].pad.reset();
-    p->pads[slot].nodes.clear();
-    std::string resume_error;
-    if (!thaw_after_input_update(*p->group, thaw, resume_error)) {
-        if (error) *error = resume_error;
-        return true;
-    }
-    if (error) error->clear();
-    return true;
+    if (auto why = refuses_devices(p)) return why;
+    if (auto why = ready(*p, device)) return why;
+    auto why = while_frozen(*p->group, [&] { return update_input_devices(*p, true, p->devices.back().nodes); });
+    if (why) p->devices.pop_back();
+    return why;
+}
+
+std::optional<std::string> Supervisor::unplug(Handle h, const UhidDevice& device) {
+    Proc* p = find(h);
+    if (auto why = refuses_devices(p)) return why;
+    const auto at = std::find_if(p->devices.begin(), p->devices.end(), [&](const auto& d) { return d.device.get() == &device; });
+    if (at == p->devices.end()) return "the process tree has no such input device";
+    auto why = while_frozen(*p->group, [&] { return update_input_devices(*p, false, at->nodes); });
+    p->devices.erase(at);
+    return why;
 }
 
 std::optional<std::string> Supervisor::update_input_devices(Proc& p, bool add, const std::vector<std::string>& nodes) {
     if (!p.pidfd || p.main_reaped) return "the process tree has no live pidfd";
-    if (nodes.empty()) return "the pad has no device nodes";
     int pipe_fds[2];
     if (::pipe2(pipe_fds, O_CLOEXEC) != 0) return errno_text("pipe");
     Fd report_read(pipe_fds[0]), report_write_low(pipe_fds[1]);
@@ -612,41 +515,25 @@ std::optional<std::string> Supervisor::update_input_devices(Proc& p, bool add, c
     Fd report_write(::fcntl(report_write_low.get(), F_DUPFD_CLOEXEC, kInputDeviceHelperArgs));
     if (!report_write) return errno_text("cannot place the input-helper report pipe");
 
-    SpawnPlan plan;
-    plan.step(posix_spawn_file_actions_adddup2(&plan.actions, tree_fd.get(), kInputDeviceHelperPidfd));
-    plan.step(posix_spawn_file_actions_adddup2(&plan.actions, report_write.get(), kInputDeviceHelperReport));
-    plan.step(posix_spawn_file_actions_addclosefrom_np(&plan.actions, kInputDeviceHelperArgs));
-    if (plan.rc != 0) return std::string("cannot prepare the input-device helper: ") + std::strerror(plan.rc);
-
-    std::vector<std::string> args = {settings_.launcher, kInputDeviceHelperMode, std::to_string(kInputDeviceHelperReport),
-                                     std::to_string(kInputDeviceHelperPidfd), add ? "add" : "remove"};
-    args.insert(args.end(), nodes.begin(), nodes.end());
-    std::vector<char*> argv;
-    for (auto& arg : args) argv.push_back(arg.data());
-    argv.push_back(nullptr);
-
-    int child_pidfd = -1;
-    int rc = pidfd_spawn(&child_pidfd, settings_.launcher.c_str(), &plan.actions, &plan.attr, argv.data(), environ);
-    if (rc != 0) return std::string("cannot run ") + settings_.launcher + ": " + std::strerror(rc);
-    Fd helper(child_pidfd);
+    Start child;
+    child.args = {settings_.launcher, kInputDeviceHelperMode, std::to_string(kInputDeviceHelperReport), std::to_string(kInputDeviceHelperPidfd),
+                  add ? "add" : "remove"};
+    child.args.insert(child.args.end(), nodes.begin(), nodes.end());
+    child.env = current_environment();
+    child.fds = {{tree_fd.get(), kInputDeviceHelperPidfd}};
+    child.report = report_write.get();
+    child.report_as = kInputDeviceHelperReport;
+    const Started helper = start(child);
+    if (!helper.pidfd) return errno_text("cannot start " + settings_.launcher);
     report_write.reset();
     report_write_low.reset();
     tree_fd.reset();
     auto why = read_report(report_read.get(), settings_.launch_wait);
-    if (why) {
-        ::pidfd_send_signal(helper.get(), SIGKILL, nullptr, 0);
-        siginfo_t info{};
-        while (::waitid(P_PIDFD, helper.get(), &info, WEXITED) != 0 && errno == EINTR) {}
-        return why;
-    }
+    if (why) send_signal(helper.pidfd, SIGKILL);
     siginfo_t info{};
-    int waited;
-    do {
-        waited = ::waitid(P_PIDFD, helper.get(), &info, WEXITED);
-    } while (waited != 0 && errno == EINTR);
-    if (waited != 0) return errno_text("cannot wait for the input-device helper");
-    if (info.si_code != CLD_EXITED || info.si_status != 0) return "davinci-launch input-device helper failed";
-    return std::nullopt;
+    if (wait_for_exit(helper.pidfd, info) != 0 && !why) return errno_text("cannot wait for the input-device helper");
+    if (!why && (info.si_code != CLD_EXITED || info.si_status != 0)) return "davinci-launch input-device helper failed";
+    return why;
 }
 
 bool Supervisor::watch(Proc& p) {
@@ -665,6 +552,7 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
     int report_fd = kFirstChannelFd + int(spec.channels.size());
     int high = report_fd + 1;
     std::vector<Fd> app_ends;
+    Start child;
     for (const auto& c : spec.channels) {
         int type = (c.kind == ChannelKind::Stream ? SOCK_STREAM : SOCK_SEQPACKET) | SOCK_CLOEXEC;
         int sv[2];
@@ -674,6 +562,7 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
         p.channels[c.name] = std::move(node);
         app_ends.emplace_back(::fcntl(app.get(), F_DUPFD_CLOEXEC, high));
         if (!app_ends.back()) return errno_text("cannot place a channel");
+        child.fds.push_back({app_ends.back().get(), kFirstChannelFd + int(app_ends.size()) - 1});
     }
     Fd log;
     if (!spec.log.empty()) {
@@ -681,6 +570,8 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
         if (!opened) return errno_text("cannot open the log " + spec.log);
         log.reset(::fcntl(opened.get(), F_DUPFD_CLOEXEC, high));
         if (!log) return errno_text("cannot place the log");
+        child.fds.push_back({log.get(), STDOUT_FILENO});
+        child.fds.push_back({log.get(), STDERR_FILENO});
     }
     int pipe_fds[2];
     if (::pipe2(pipe_fds, O_CLOEXEC) != 0) return errno_text("pipe");
@@ -689,37 +580,31 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
     report_write_low.reset();
     if (!report_write) return errno_text("cannot place the report pipe");
 
-    SpawnPlan plan;
-    plan_spawn(plan, spec, app_ends, log, report_write, report_fd, p.group->dir_fd());
-    if (plan.rc != 0) return std::string("cannot prepare the launch: ") + std::strerror(plan.rc);
-
-    auto env = build_environment(spec, current_environment());
-    stash_loader_variables(env);
-    std::string devices;
-    for (const auto& slot : p.pads) {
-        for (const auto& node : slot.nodes) devices += node + "\n";
+    child.env = build_environment(spec, current_environment());
+    stash_loader_variables(child.env);
+    std::string nodes;
+    for (const auto& plugged : p.devices) {
+        for (const auto& node : plugged.nodes) nodes += node + "\n";
     }
-    env.push_back(std::string(kDevicesVar) + "=" + devices);
-    std::vector<std::string> args = {settings_.launcher, std::to_string(report_fd)};
-    args.insert(args.end(), spec.argv.begin(), spec.argv.end());
-    std::vector<char*> argv, envp;
-    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
-    for (const auto& e : env) envp.push_back(const_cast<char*>(e.c_str()));
-    envp.push_back(nullptr);
+    child.env.push_back(std::string(kDevicesVar) + "=" + nodes);
+    child.args = {settings_.launcher, std::to_string(report_fd)};
+    child.args.insert(child.args.end(), spec.argv.begin(), spec.argv.end());
+    child.cwd = spec.cwd;
+    child.report = report_write.get();
+    child.report_as = report_fd;
+    child.cgroup = p.group->dir_fd();
 
-    int pidfd = -1;
-    int rc = pidfd_spawn(&pidfd, settings_.launcher.c_str(), &plan.actions, &plan.attr, argv.data(), envp.data());
-    if (rc != 0) return "cannot run " + settings_.launcher + ": " + std::strerror(rc);
-    p.pidfd.reset(pidfd);
-    p.pid = pidfd_getpid(pidfd);
+    Started started = start(child);
+    if (!started.pidfd) return errno_text("cannot start " + settings_.launcher);
+    p.pidfd = std::move(started.pidfd);
+    p.pid = started.pid;
     report_write.reset();
     auto why = read_report(report_read.get(), settings_.launch_wait);
     if (why) {
         // davinci-launch exits right after reporting; one that never answered is killed.
         p.group->kill();
         siginfo_t info{};
-        ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED);
+        wait_for_exit(p.pidfd, info);
         p.pidfd.reset();
     }
     return why;
@@ -729,7 +614,7 @@ std::optional<std::string> Supervisor::spawn(Proc& p, const LaunchSpec& spec) {
 void Supervisor::abandon(Proc& p) {
     kill_all(p);
     siginfo_t info{};
-    ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED);
+    wait_for_exit(p.pidfd, info);
     p.pidfd.reset();
     p.main_reaped = true;
     p.leftover = true;
@@ -823,8 +708,8 @@ bool Supervisor::arm_grace(Proc& p, milliseconds grace) {
 void Supervisor::signal_tree(Proc& p, int sig) {
     // The main process is reached by its pidfd even if it left the tree.
     if (p.pidfd && !in_cgroup(p.pid, p.group->path())) {
-        ::pidfd_send_signal(p.pidfd.get(), sig, nullptr, 0);
-        ::pidfd_send_signal(p.pidfd.get(), SIGCONT, nullptr, 0);
+        send_signal(p.pidfd, sig);
+        send_signal(p.pidfd, SIGCONT);
     }
     std::set<pid_t> done;
     for (int pass = 0; pass < kSignalPasses; ++pass) {
@@ -832,10 +717,10 @@ void Supervisor::signal_tree(Proc& p, int sig) {
         for (pid_t pid : p.group->procs_below()) {
             if (!done.insert(pid).second) continue;
             any = true;
-            Fd fd(::pidfd_open(pid, 0));
+            Fd fd(int(::syscall(SYS_pidfd_open, pid, 0)));
             if (!fd || !in_cgroup(pid, p.group->path())) continue;
-            ::pidfd_send_signal(fd.get(), sig, nullptr, 0);
-            ::pidfd_send_signal(fd.get(), SIGCONT, nullptr, 0);
+            send_signal(fd, sig);
+            send_signal(fd, SIGCONT);
         }
         if (!any) return;
     }
@@ -933,7 +818,7 @@ void Supervisor::read_inotify(std::vector<uint64_t>& changed) {
 
 void Supervisor::on_pidfd(Proc& p, std::vector<Event>& out) {
     siginfo_t info{};
-    int rc = ::waitid(P_PIDFD, p.pidfd.get(), &info, WEXITED | WNOHANG);
+    int rc = wait_for_exit(p.pidfd, info, WNOHANG);
     if (rc != 0 && errno != ECHILD) return;
     if (rc == 0 && info.si_pid == 0) {
         retry_reap_later(p);
@@ -995,7 +880,7 @@ void Supervisor::release(Proc& p) {
     p.timer.reset();
     p.reap_timer.reset();
     p.channels.clear();
-    p.pads.clear();
+    p.devices.clear();
     if (p.group) {
         p.group.reset();
         remove_tree(apps_, p.name);
@@ -1005,11 +890,6 @@ void Supervisor::release(Proc& p) {
 State Supervisor::state(Handle h) const {
     const Proc* p = find(h);
     return p ? p->state : State::Ended;
-}
-
-Pad* Supervisor::pad(Handle h, size_t slot) const {
-    const Proc* p = find(h);
-    return p && slot < p->pads.size() ? p->pads[slot].pad.get() : nullptr;
 }
 
 std::optional<Usage> Supervisor::usage(Handle h) const {

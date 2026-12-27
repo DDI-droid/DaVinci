@@ -4,7 +4,10 @@
 
 #include "davinci/process/display.hpp"
 #include "davinci/process/fd.hpp"
-#include "davinci/process/launch.hpp"
+
+namespace dv::process {
+struct LaunchSpec;
+}
 
 // The Vulkan hook: each presenting process opens its own connection over the shared channel and sends Frames.
 namespace dv::process::hook {

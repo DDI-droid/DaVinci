@@ -14,7 +14,7 @@ using namespace dv;
 
 namespace {
 
-// The plain gamepad the node's pads have used (node/src/process/pad.cpp), written by hand.
+// A plain gamepad, written by hand.
 const std::vector<uint8_t> kPlainGamepad = {
     0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x10,
     0x81, 0x02, 0x05, 0x01, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07, 0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14, 0x75, 0x04, 0x95,
@@ -34,7 +34,7 @@ std::vector<hid::Field> fields_of(const std::vector<uint8_t>& descriptor) {
 
 } // namespace
 
-TEST_CASE("hid: the gamepad builder writes the node's plain gamepad byte for byte") {
+TEST_CASE("hid: the gamepad builder writes a plain gamepad byte for byte") {
     CHECK(hid::gamepad({.buttons = 16, .hat = true, .sticks = 2, .triggers = 2}) == kPlainGamepad);
 }
 
@@ -52,13 +52,13 @@ TEST_CASE("hid: reading a descriptor places each field in its report") {
     CHECK(hid::report_bytes(f, hid::Field::Kind::Input, 0) == 13);
 }
 
-TEST_CASE("hid: packing values gives the report the node's plain gamepad sends") {
+TEST_CASE("hid: packing values gives the report a plain gamepad sends") {
     std::vector<hid::Field> f = fields_of(kPlainGamepad);
     std::vector<hid::Value> pressed = {{button(1), 1},          {button(16), 1},          {desktop(hid::kHatSwitch), 2},
                                        {desktop(hid::kX), -32768}, {desktop(hid::kY), 32767}, {desktop(hid::kRy), -1},
                                        {desktop(hid::kZ), 255}};
     CHECK(hid::pack(f, 0, pressed) == std::vector<uint8_t>{0x01, 0x80, 0x02, 0x00, 0x80, 0xFF, 0x7F, 0, 0, 0xFF, 0xFF, 0xFF, 0});
-    // At rest the hat sends its null value, as the node's pad sends kHatCentred.
+    // At rest the hat sends its null value.
     CHECK(hid::pack(f, 0, {}) == std::vector<uint8_t>{0, 0, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
     std::vector<hid::Value> out_of_range = {{desktop(hid::kX), 40000}, {desktop(hid::kHatSwitch), 9}};
     std::vector<uint8_t> clamped = hid::pack(f, 0, out_of_range);
