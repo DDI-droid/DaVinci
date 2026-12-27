@@ -50,24 +50,22 @@ bool Squares::keeps_changing(uint32_t square, uint64_t step, const SwitchRule& r
 std::vector<uint32_t> Squares::for_video(uint64_t step, const SwitchRule& rule) const {
     const std::vector<uint32_t> all = owed();
     std::vector<uint32_t> moving;
-    std::copy_if(all.begin(), all.end(), std::back_inserter(moving), [&](uint32_t i) { return squares_[i].moves && keeps_changing(i, step, rule); });
+    std::copy_if(all.begin(), all.end(), std::back_inserter(moving), [&](uint32_t i) { return moves(i, step, rule); });
     return all.size() - moving.size() > rule.few_squares ? all : moving;
 }
 
 std::vector<uint32_t> Squares::owed() const {
     std::vector<uint32_t> out;
     for (uint32_t i = 0; i < count(); ++i)
-        if (squares_[i].has < Has::Video) out.push_back(i);
+        if (lacks(i)) out.push_back(i);
     return out;
 }
 
 std::vector<uint32_t> Squares::due(uint64_t step, const SwitchRule& rule) const {
-    std::vector<uint32_t> out;
-    if (exact()) return out;
-    for (uint32_t i = 0; i < count(); ++i) {
-        const Square& s = squares_[i];
-        if (s.has < Has::Video || (s.has == Has::Video && step - s.changed > rule.still_steps)) out.push_back(i);
-    }
+    if (exact()) return {};
+    std::vector<uint32_t> out = owed();
+    for (uint32_t i = 0; i < count(); ++i)
+        if (squares_[i].has == Has::Video && step - squares_[i].changed > rule.still_steps) out.push_back(i);
     return out;
 }
 

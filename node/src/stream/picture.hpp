@@ -27,9 +27,11 @@ struct Sending {
     float rate = 60;
     // 0: by the video's size.
     uint32_t bits_per_second = 0;
-    // The most pixels along a side of a surface that has a video; 0: any.
+    // The most pixels along a side of a surface while something moves in it; 0: any.
     uint32_t video_side = 0;
     SwitchRule rule;
+    // The step as the rule counts, without those in which a change waited to be drawn.
+    uint64_t counted = 0;
 };
 
 class Picture {
@@ -54,11 +56,11 @@ public:
     // Takes what was drawn into the top left of `drawn` as the surface's pixels at this step, and sends what changed.
     bool take(render::DeviceHandle drawn, uint64_t step, const Sending& how, std::string* error);
     // Sends exactly what is still by now, and what the iPad lacks.
-    void sharpen(uint64_t step, const Sending& how);
+    void sharpen(const Sending& how);
     // Whether what keeps changing goes as video, so it is sent at the video's rate.
     bool plays(const Sending& how) const { return how.encoder && !refused_.load(std::memory_order_relaxed); }
-    // Whether something plays in it just now.
-    bool moves(uint64_t step, const Sending& how) const;
+    // Whether something moves in it that goes as video, or would if an encoder were free.
+    bool moves(const Sending& how) const;
     // The video it goes on in, or null while it has none.
     const VideoFormat* video() const { return video_ ? &video_->format : nullptr; }
     // Gives back what it has on the GPU; it goes on with a new surface. Only while idle.
@@ -116,6 +118,7 @@ private:
     void process(Shot& shot);
     std::vector<uint32_t> changed_squares(const Shot& shot);
     std::vector<uint32_t> encode(const Shot& shot);
+    std::vector<uint32_t> exact_squares(const Shot& shot, const std::vector<uint32_t>& changed, const std::vector<uint32_t>& moving);
     bool has_encoder(const Shot& shot);
     void pack(const Shot& shot, const std::vector<uint32_t>& squares, size_t most);
     bool put_squares(const Shot& shot, std::span<const surface::Square> squares);

@@ -16,7 +16,7 @@ struct PictureStream {
     bool encoder = false;
     // It is drawn and sent also while no iPad's view shows it.
     bool unseen = false;
-    // A square that changes again within this many steps keeps changing; after as many without a change it is still, and goes exactly.
+    // A square that changes again within this many steps keeps changing, after as many it is still; none count while a change waits to be drawn.
     uint16_t still_steps = 6;
     // Those that change only once go as video too when they are more than this; fewer go exactly, beside whatever moves.
     uint32_t few_squares = 32;
@@ -26,7 +26,7 @@ struct PictureStream {
     uint32_t bits_per_second = 0;
     // The most pictures a second of the video; 0 is one with each step.
     float video_rate = 0;
-    // The most pixels along a side of it while it plays, which the iPad scales up; 0 is as many as the view shows.
+    // The most pixels along a side of it while something moves in it, which the iPad scales up; 0 is as many as the view shows.
     uint32_t video_side = 0;
 };
 
@@ -73,7 +73,7 @@ struct Head {
     bool begins = false;
     // Every square of the surface has come once this record is in, so it can be shown.
     bool whole = false;
-    // Nothing of this step's picture is left to come: a reader shows what it has now, or once a record of a later step comes.
+    // All of this step's picture has come, so it is shown now, or else once a record of a later step comes; sharper squares may follow, each last too.
     bool last = false;
     // The board step the pixels show.
     uint64_t step = 0;

@@ -73,6 +73,8 @@ private:
         bool lacks = false;
         // The last steps it was drawn at, was in a view, and could not be drawn.
         uint64_t step = 0, seen = 0, failed_at = 0;
+        // The steps in which a change waited for room, for its turn or for the last surface to be out.
+        uint64_t waited = 0;
     };
 
     Pictures(World& w, const order::Index& order, PicturesConfig config);

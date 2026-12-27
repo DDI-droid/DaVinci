@@ -91,9 +91,9 @@ bool Picture::idle() const {
     return std::none_of(shots_.begin(), shots_.end(), [](const Shot& s) { return s.busy.load(std::memory_order_acquire); });
 }
 
-bool Picture::moves(uint64_t step, const Sending& how) const {
+bool Picture::moves(const Sending& how) const {
     std::lock_guard g(mu_);
-    return plays(how) && squares_.moving(step, how.rule);
+    return how.encoder && squares_.moving(how.counted, how.rule);
 }
 
 std::string Picture::problem() {
@@ -237,10 +237,12 @@ bool Picture::send_shot(Shot& shot, const Layout& layout, DeviceHandle drawn, st
 // What keeps changing goes as video, so its pixels stay on the GPU; what is still by now goes exactly, whatever moves beside it.
 void Picture::ask(Shot& shot) {
     std::lock_guard g(mu_);
-    std::vector<uint32_t> due = squares_.due(shot.step, shot.how.rule);
+    const Sending& how = shot.how;
+    std::vector<uint32_t> due = squares_.due(how.counted, how.rule);
     if (encoding_) {
         for (uint32_t i = 0; i < shot.asked.size(); ++i)
-            if (squares_.keeps_changing(i, shot.step, shot.how.rule)) shot.asked[i] = kNever;
+            if (squares_.keeps_changing(i, how.counted, how.rule)) shot.asked[i] = kNever;
+        std::erase_if(due, [&](uint32_t i) { return squares_.moves(i, how.counted, how.rule); });
         due.resize(std::min(due.size(), kSquaresBesideVideo));
     }
     for (uint32_t i : due) shot.asked[i] = kAlways;
@@ -262,12 +264,12 @@ bool Picture::take(DeviceHandle drawn, uint64_t step, const Sending& how, std::s
     return sent;
 }
 
-void Picture::sharpen(uint64_t step, const Sending& how) {
+void Picture::sharpen(const Sending& how) {
     if (first_ || !idle() || !records_->ready()) return;
     std::vector<uint32_t> due;
     {
         std::lock_guard g(mu_);
-        due = squares_.due(step, how.rule);
+        due = squares_.due(how.counted, how.rule);
     }
     if (due.empty()) return;
     Shot* shot = next_shot();
@@ -329,11 +331,15 @@ void Picture::process(Shot& shot) {
     if (shot.drawn) {
         std::lock_guard g(mu_);
         changed = changed_squares(shot);
-        for (uint32_t i : changed) squares_.changed(i, shot.step, shot.how.rule);
-        // After a refusal any change asks again, because what is sent less often may never change twice in a row.
-        video = shot.video && (refused_ ? !changed.empty() : !squares_.for_video(shot.step, shot.how.rule).empty());
+        for (uint32_t i : changed) squares_.changed(i, shot.how.counted, shot.how.rule);
+        video = shot.video && !squares_.for_video(shot.how.counted, shot.how.rule).empty();
     }
     const std::vector<uint32_t> moving = video ? encode(shot) : std::vector<uint32_t>{};
+    pack(shot, exact_squares(shot, changed, moving), moving.empty() ? kShotBytes : kBytesBesideVideo);
+}
+
+// What this shot sends besides its video, the most urgent first.
+std::vector<uint32_t> Picture::exact_squares(const Shot& shot, const std::vector<uint32_t>& changed, const std::vector<uint32_t>& moving) {
     std::vector<uint32_t> exact;
     size_t next = 0;
     for (uint32_t i = 0; i < shot.asked.size(); ++i) {
@@ -344,7 +350,10 @@ void Picture::process(Shot& shot) {
     std::erase_if(exact, [&](uint32_t i) { return std::binary_search(moving.begin(), moving.end(), i); });
     // From where the last one stopped, so that none waits forever when more changes than goes out.
     std::rotate(exact.begin(), std::lower_bound(exact.begin(), exact.end(), turn_), exact.end());
-    pack(shot, exact, moving.empty() ? kShotBytes : kBytesBesideVideo);
+    // The newest image at once: what only gets sharper goes after what the iPad lacks.
+    std::lock_guard g(mu_);
+    std::stable_partition(exact.begin(), exact.end(), [&](uint32_t i) { return squares_.lacks(i); });
+    return exact;
 }
 
 bool Picture::has_encoder(const Shot& shot) {
@@ -376,7 +385,6 @@ std::vector<uint32_t> Picture::encode(const Shot& shot) {
     uint32_t lost = 0;
     {
         std::lock_guard g(mu_);
-        if (squares_.for_video(shot.step, shot.how.rule).empty()) return {};
         from_nothing = from_nothing_;
         lost = std::exchange(lost_picture_, 0);
     }
@@ -392,7 +400,7 @@ std::vector<uint32_t> Picture::encode(const Shot& shot) {
     told_ = false;
     // Someone who came meanwhile cannot use a picture that builds on others; the next one is for them.
     if (begins_ && picture->after) return {};
-    const std::vector<uint32_t> squares = squares_.for_video(shot.step, shot.how.rule);
+    const std::vector<uint32_t> squares = squares_.for_video(shot.how.counted, shot.how.rule);
     Squares after = squares_;
     after.sent_as_video(squares);
     surface::Head head{begins_, after.whole(), after.current(), shot.step, shot.surface};

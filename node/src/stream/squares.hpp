@@ -30,13 +30,17 @@ public:
     uint32_t count() const { return uint32_t(squares_.size()); }
     // Whether a change at this step would be one of many.
     bool keeps_changing(uint32_t square, uint64_t step, const SwitchRule& rule) const;
+    // Whether it keeps changing until now, so its changes go as video.
+    bool moves(uint32_t square, uint64_t step, const SwitchRule& rule) const { return squares_[square].moves && keeps_changing(square, step, rule); }
+    // Whether the iPad has not got it as it is now, not even as video.
+    bool lacks(uint32_t square) const { return squares_[square].has < Has::Video; }
     // Whether any square kept changing until now; a new surface goes on where the last one was.
     bool moving(uint64_t step, const SwitchRule& rule) const { return moved_at_ && step - *moved_at_ <= rule.still_steps; }
     // The squares to bring as video at a step whose changes are told: those that keep changing, and the others only when they are many.
     std::vector<uint32_t> for_video(uint64_t step, const SwitchRule& rule) const;
-    // The squares the iPad has not got as they are now, not even as video.
+    // The squares the iPad lacks.
     std::vector<uint32_t> owed() const;
-    // The squares to send exactly at this step: those owed, and those that went as video and are still now.
+    // The squares to send exactly at this step: first those owed, then those that went as video and are still now.
     std::vector<uint32_t> due(uint64_t step, const SwitchRule& rule) const;
     // Whether every square came at least once, so the surface can be shown.
     bool whole() const { return missing_ == 0; }
