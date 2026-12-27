@@ -142,7 +142,7 @@ private:
     size_t count_ = 0;
 };
 
-inline bool synced(const Store& s, TypeId t) { return !(s.type(t).flags & kTypeNoSync); }
+inline bool synced(const Store& s, TypeId t) { return !(s.type(t).flags & (kTypeNoSync | kTypeAskedSync)); }
 
 // Calls f(id) for every element, table by table.
 template <class F> void each_element(const Store& s, F&& f) {
