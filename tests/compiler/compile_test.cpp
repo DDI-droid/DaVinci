@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 
@@ -145,6 +146,22 @@ TEST_CASE("compile: a component's layout is read from the compiler and matches t
     want.name = got->name;
     CHECK(layout_hash(*got) == layout_hash(want));
     CHECK(record(c.code, "ProbeInner"));
+}
+
+TEST_CASE("compile: a member that keeps its data in a base class is reported as bytes, as a union is") {
+    const Compiled c = open_compiler()->compile(
+        "#include <optional>\n#include \"davinci/base.hpp\"\nstruct Timer { float left; };\nstruct Cooldown : Timer {};\n"
+        "struct Gun { int ammo; Cooldown cooldown; std::optional<dv::Id> target; };\n");
+    REQUIRE_MESSAGE(c.ok, c.diagnostics);
+    const TypeDesc* gun = record(c.code, "Gun");
+    REQUIRE(gun);
+    const auto has_bytes = [&](const std::string& name, uint32_t offset, uint32_t size) {
+        return std::any_of(gun->fields.begin(), gun->fields.end(), [&](const dv::FieldDesc& f) {
+            return f.name == name && f.offset == offset && f.size == size && f.count == 1 && f.kind == dv::Scalar::Bytes;
+        });
+    };
+    CHECK(has_bytes("cooldown", 4, 4));
+    CHECK(has_bytes("target", 8, 16));
 }
 
 TEST_CASE("compile: only plain data can be a component; an empty struct is a tag; names keep their own namespaces") {
