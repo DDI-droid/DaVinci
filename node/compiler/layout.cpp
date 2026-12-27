@@ -47,7 +47,7 @@ std::optional<Scalar> scalar_of(const clang::ASTContext& c, clang::QualType t) {
     return std::nullopt;
 }
 
-// A record's fields named as DV_FIELDS names them: nested structs flattened as "a.b", scalar arrays counted.
+// A record's fields named as DV_FIELDS names them: nested structs flattened as "a.b", one with base classes as bytes, scalar arrays counted.
 class LayoutReader {
 public:
     explicit LayoutReader(const clang::ASTContext& c) : c_(c) {}
@@ -75,7 +75,7 @@ private:
             out.push_back({name, off, size_of(t), 1, *k});
             return;
         }
-        if (const clang::RecordDecl* r = t->getAsRecordDecl(); r && r->isCompleteDefinition() && !r->isUnion()) {
+        if (const clang::CXXRecordDecl* r = t->getAsCXXRecordDecl(); r && r->isCompleteDefinition() && !r->isUnion() && r->getNumBases() == 0) {
             fields(r, name + ".", off, out);
             return;
         }
