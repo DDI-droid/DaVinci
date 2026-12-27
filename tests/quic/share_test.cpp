@@ -170,6 +170,13 @@ struct Shared {
             },
             kJoinMs);
     }
+    // Changes a world in one step of its own, as a system there does.
+    static void in_a_step(World& world, const World::SystemFn& change) {
+        world.system("test.change", change, dv::once());
+        world.step();
+    }
+    // Until what was sent is at the other side, which reads it in its next step.
+    static void travel() { std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
     // How the iPads' trees differ from the first one's on the main node; empty when they are all the same.
     std::string unlike() {
         const Texts first = texts_of(w(), w(), pads.front()->board);
@@ -560,6 +567,82 @@ TEST_CASE("sync: sharing: what one iPad moves out of something while another del
     b.w().write<Paint>(under_there)->red = 40;
     CHECK(s.forest.until([&] { return s.painted(other, {30, 3, 3}) && s.painted(under, {40, 4, 4}); }));
     s.settle();
+}
+
+TEST_CASE("sync: sharing: a delete the main node refuses gives back all it took, also what is somewhere else by then") {
+    Shared s(2);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id box = s.make(a, Paint{1, 1, 1}), inner = s.make(a, Paint{2, 2, 2}, box), other = s.make(a, Paint{3, 3, 3}), shelf = s.make(a, Paint{4, 4, 4});
+    const Id box_b = s.at(b, box), inner_b = s.at(b, inner), other_b = s.at(b, other), shelf_b = s.at(b, shelf);
+    b.m.stack->pause();
+    Shared::in_a_step(b.w(), [&](World& w) { w.destroy(box_b); });
+    Shared::in_a_step(b.w(), [&](World& w) { w.set_parent(other_b, shelf_b); });
+    REQUIRE(a.w().set_parent(other, box));
+    REQUIRE(s.until_among({&a}, [&] { return s.w().parent(other_b) == box_b; }));
+    s.w().write<Paint>(box_b)->red = 10;
+    REQUIRE(s.w().set_parent(inner_b, other_b));
+    b.m.stack->unpause();
+    CHECK(s.forest.until([&] { return s.painted(box, {10, 1, 1}) && s.painted(inner, {2, 2, 2}) && b.w().parent(other_b) == shelf_b; }));
+    s.settle();
+}
+
+TEST_CASE("sync: sharing: an entity two iPads moved at once stays where the last one put it when the other's place comes free") {
+    Shared s(2);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id box = s.make(a, Paint{1, 1, 1}), shelf = s.make(a, Paint{2, 2, 2}), other = s.make(a, Paint{3, 3, 3});
+    const Id box_b = s.at(b, box), shelf_b = s.at(b, shelf), other_b = s.at(b, other);
+    REQUIRE(a.w().set_parent(box, other));
+    REQUIRE(s.until_among({&a}, [&] { return s.w().parent(box_b) == other_b; }));
+    Shared::travel();
+    REQUIRE(b.w().set_parent(box_b, shelf_b));
+    REQUIRE(b.w().set_parent(other_b, box_b));
+    REQUIRE(s.forest.until([&] { return a.w().parent(box) == shelf && a.w().parent(other) == box; }));
+    s.forest.run(10);
+    REQUIRE(a.w().set_parent(other, a.board));
+    REQUIRE(s.forest.until([&] { return b.w().parent(other_b) == b.board; }));
+    s.settle();
+    CHECK(b.w().parent(box_b) == shelf_b);
+}
+
+TEST_CASE("sync: sharing: what one iPad takes out of something it deletes stays on another that had moved its new place into it") {
+    Shared s(2);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id old = s.make(a, Paint{1, 1, 1}), other = s.make(a, Paint{2, 2, 2}, old), inner = s.make(a, Paint{3, 3, 3}, other), box = s.make(a, Paint{4, 4, 4});
+    const Id old_b = s.at(b, old), inner_b = s.at(b, inner), box_b = s.at(b, box);
+    Shared::in_a_step(a.w(), [&](World& w) {
+        w.set_parent(other, box);
+        w.destroy(old);
+    });
+    REQUIRE(s.until_among({&a}, [&] { return !s.w().alive(old_b); }));
+    Shared::travel();
+    REQUIRE(b.w().set_parent(box_b, inner_b));
+    REQUIRE(s.forest.until([&] { return !b.w().alive(old_b); }));
+    CHECK(s.forest.until([&] { return s.painted(other, {2, 2, 2}) && s.painted(inner, {3, 3, 3}) && s.painted(box, {4, 4, 4}); }));
+    s.settle();
+}
+
+TEST_CASE("sync: sharing: what an iPad made is not lost when another moves its place into something it had deleted") {
+    Shared s(2);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id box = s.make(a, Paint{1, 1, 1}), shelf = s.make(a, Paint{2, 2, 2}), drawer = s.make(a, Paint{3, 3, 3}, shelf), toy = s.make(a, Paint{4, 4, 4});
+    const Id box_b = s.at(b, box), drawer_b = s.at(b, drawer), toy_b = s.at(b, toy);
+    Shared::in_a_step(a.w(), [&](World& w) {
+        w.set_parent(shelf, box);
+        w.destroy(drawer);
+    });
+    REQUIRE(s.until_among({&a}, [&] { return !s.w().alive(drawer_b); }));
+    Shared::travel();
+    REQUIRE(b.w().set_parent(toy_b, drawer_b));
+    const Id made = b.w().create(toy_b);
+    b.w().set(made, Paint{5, 5, 5});
+    b.w().destroy(box_b);
+    CHECK(s.forest.until([&] { return s.painted(toy, {4, 4, 4}) && s.painted(made, {5, 5, 5}) && !a.w().alive(box); }));
+    s.settle();
+    CHECK(s.painted(made, {5, 5, 5}));
 }
 
 TEST_CASE("sync: sharing: an entity moved under another moves on every iPad, and when two iPads move it at the same moment it ends in one place") {
