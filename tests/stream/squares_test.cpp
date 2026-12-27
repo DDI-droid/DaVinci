@@ -111,6 +111,13 @@ TEST_CASE("squares: what went as video goes exactly once it is still, and only t
     CHECK(s.due(1000, kRule).empty());
 }
 
+TEST_CASE("squares: of what is due, those the iPad has older pixels of come before those it has as video") {
+    Squares s = drawn();
+    for (uint32_t i : {1, 2, 8}) s.changed(i, 200, kRule);
+    s.sent_as_video(List{1, 2});
+    CHECK(s.due(207, kRule) == List{8, 1, 2});
+}
+
 TEST_CASE("squares: those that got lost are owed again, whatever they were") {
     Squares s = drawn();
     s.lose(List{2, 7});

@@ -59,6 +59,8 @@ Bytes at(const Follower::Image& image, float x, float y) {
     return {p[0], p[1], p[2], p[3]};
 }
 
+bool at_white(const Follower::Image& image, float x, float y) { return at(image, x, y) == Bytes{255, 255, 255, 255}; }
+
 } // namespace
 
 TEST_CASE("node picture: a still entity arrives exactly, and then nothing is drawn or sent") {
@@ -742,29 +744,202 @@ TEST_CASE("node picture: one that only changes now and then gives its encoder ba
 
 TEST_CASE("node picture: one that waits for an encoder gets it once one is free, however seldom it is sent") {
     if (!device()) return;
+    // An entity within the video's limit, and one that has to be drawn smaller to play.
+    for (const uint32_t side : {0u, 640u}) {
+        CAPTURE(side);
+        RawEncoders encoders;
+        encoders.most = 0;
+        Stage s(&encoders, {1280, 720});
+        const Id id = s.spot({0, 0, 0}, side ? Vec2{1280, 720} : Vec2{kWidth, kHeight});
+        s.w->set(id, PictureStream{.encoder = true, .exact_rate = 4, .video_side = side});
+        int at = 0;
+        const auto play = [&] {
+            s.w->set(id, moving(at++));
+            s.step();
+        };
+        for (int i = 0; i < 40; ++i) play();
+        CHECK(std::exchange(s.reports, {}).size() == 1);
+        CHECK(count(s.records(id), Kind::Video) == 0);
+        encoders.most = 1;
+        const Clock::time_point enough = Clock::now() + std::chrono::seconds(8);
+        while (!encoders.opened && Clock::now() < enough) {
+            play();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(encoders.opened == 1);
+        s.records(id);
+        for (int i = 0; i < 20; ++i) play();
+        CHECK(count(s.records(id), Kind::Video) >= 18);
+    }
+}
+
+TEST_CASE("node picture: what keeps changing goes as video also when the stream seldom has room") {
+    if (!device()) return;
+    for (const uint32_t side : {0u, 640u}) {
+        CAPTURE(side);
+        RawEncoders encoders;
+        Stage s(&encoders, {1280, 720});
+        const Id id = s.spot({0, 0, 0}, side ? Vec2{1280, 720} : Vec2{kWidth, kHeight});
+        s.w->set(id, PictureStream{.encoder = true, .video_side = side});
+        s.step(3 * kStill);
+        int at = 0;
+        // Room in every so many steps.
+        const auto play = [&](int steps, int every) {
+            for (int i = 0; i < steps; ++i) {
+                s.stream(id).room = i % every == every - 1;
+                s.w->set(id, moving(at++));
+                s.step();
+            }
+        };
+        if (side) play(20, 1);
+        s.records(id);
+        play(200, 10);
+        const std::vector<Record> sent = s.records(id);
+        CHECK(count(sent, Kind::Video) >= 18);
+        CHECK(encoders.opened == 1);
+        if (side) CHECK(std::all_of(sent.begin(), sent.end(), [&](const Record& r) { return r.head.surface.width == side; }));
+    }
+}
+
+TEST_CASE("node picture: beside a playing video the newest change goes ahead of squares that only get sharper") {
+    if (!device()) return;
     RawEncoders encoders;
-    encoders.most = 0;
+    Stage s(&encoders, {1280, 720});
+    const Id id = s.spot({0, 0, 0}, {1280, 720});
+    s.w->set(id, PictureStream{.encoder = true});
+    Follower f{RawDecoder{}};
+    Spot look;
+    look.rect = {-640, -360, -600, -320};
+    int at = 0;
+    const auto play = [&](int steps, bool everywhere) {
+        for (int i = 0; i < steps; ++i, ++at) {
+            look.colour = {1, 0.02f * float(at % 50), 0, 1};
+            if (everywhere) look.ground = {0.9f, 0.8f, 0.2f + 0.05f * float(i), 1};
+            s.w->set(id, look);
+            s.step();
+        }
+    };
+    play(10, true);
+    play(kStill + 8, false);
+    f.follow(s.stream(id));
+    REQUIRE(std::count(f.shown().squares.begin(), f.shown().squares.end(), Follower::Has::Video) > 40);
+    s.records(id);
+    // The last of 20 by 12 squares: 1216 to 1280 across, 704 to 720 down.
+    constexpr uint32_t kLast = 239;
+    look.mark = {600, 348, 620, 356};
+    play(1, false);
+    const std::vector<Record> sent = s.records(id);
+    CHECK(std::any_of(sent.begin(), sent.end(), [](const Record& r) {
+        return std::any_of(r.squares.begin(), r.squares.end(), [](const surface::Square& q) { return q.index == kLast; });
+    }));
+    f.follow(s.stream(id));
+    CHECK(at_white(f.shown(), 610, 352));
+}
+
+TEST_CASE("node picture: what changed once and was too much for one picture comes with the next ones, however slow the encoder") {
+    if (!device()) return;
+    RawEncoders encoders;
+    encoders.takes_ms = 25;
+    Stage s(&encoders, {1280, 720});
+    const Id id = s.spot({0, 0, 0}, {1280, 720});
+    s.w->set(id, PictureStream{.encoder = true});
+    // 40 squares that keep changing, above 7 by 4 that are white first.
+    Spot look;
+    look.ground = {0.9f, 0.8f, 0.2f, 1};
+    look.rect = {-640, -360, 0, -104};
+    look.mark = {-640, 88, -192, 344};
+    int at_step = 0;
+    const auto play = [&](size_t pictures) {
+        size_t videos = 0;
+        const Clock::time_point enough = Clock::now() + std::chrono::seconds(20);
+        for (; videos < pictures && Clock::now() < enough; videos += count(s.records(id), Kind::Video)) {
+            look.colour = {1, 0.02f * float(at_step++ % 50), 0, 1};
+            s.w->set(id, look);
+            s.run();
+        }
+        REQUIRE(videos >= pictures);
+    };
+    play(5);
+    look.mark = {};
+    play(12);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(id));
+    size_t white = 0;
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 7; ++column) white += at_white(f.shown(), -608 + 64 * float(column), 120 + 64 * float(row));
+    CHECK(white == 0);
+}
+
+TEST_CASE("node picture: readers who come while a slow encoder works get a beginning, and those before them go on") {
+    if (!device()) return;
+    RawEncoders encoders;
+    encoders.takes_ms = 25;
     Stage s(&encoders);
     const Id id = s.spot({0, 0, 0}, {kWidth, kHeight});
-    s.w->set(id, PictureStream{.encoder = true, .exact_rate = 4});
-    int at = 0;
-    const auto play = [&] {
-        s.w->set(id, moving(at++));
-        s.step();
-    };
-    for (int i = 0; i < 40; ++i) play();
-    CHECK(std::exchange(s.reports, {}).size() == 1);
-    CHECK(count(s.records(id), Kind::Video) == 0);
-    encoders.most = 1;
-    const Clock::time_point enough = Clock::now() + std::chrono::seconds(8);
-    while (!encoders.opened && Clock::now() < enough) {
-        play();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    s.w->set(id, PictureStream{.encoder = true});
+    std::vector<Follower> readers;
+    readers.emplace_back(RawDecoder{});
+    for (int i = 0; i < 160; ++i) {
+        if (i % 40 == 39) readers.emplace_back(RawDecoder{}).join(s.stream(id));
+        s.w->set(id, moving(i));
+        s.run();
     }
-    CHECK(encoders.opened == 1);
-    s.records(id);
-    for (int i = 0; i < 20; ++i) play();
-    CHECK(count(s.records(id), Kind::Video) >= 18);
+    s.step(3 * kStill);
+    CHECK(beginnings(s.records(id)) == readers.size());
+    for (Follower& f : readers) {
+        f.follow(s.stream(id));
+        CHECK(f.unusable() == 0);
+        CHECK(f.exact());
+        CHECK(f.shown().rgba == s.pixels(id));
+    }
+}
+
+TEST_CASE("node picture: a payload that arrives draws only what lacked one") {
+    if (!device()) return;
+    // What this board gets later is made on another one.
+    Stage s, elsewhere;
+    std::vector<ink::Sample> path;
+    for (int i = 0; i <= 40; ++i) {
+        ink::Sample p;
+        p.x = -60 + 3 * float(i);
+        p.t = 8 * float(i);
+        path.push_back(p);
+    }
+    ink::Brush brush;
+    brush.size = 16;
+    const Id drawn = ink::create(*elsewhere.w, path, brush, {}, {}, elsewhere.lib.root());
+    const ink::Stroke stroke = *elsewhere.w->get<ink::Stroke>(drawn);
+    const PayloadBytes& outline = *elsewhere.w->payloads().get(stroke.outline);
+
+    s.spot({0, -60, 0}, {60, 60});
+    s.step(5);
+    REQUIRE(s.pictures->drawings() == 1);
+    s.w->payloads().put("nobody's", 8);
+    s.step(2);
+    CHECK(s.pictures->drawings() == 1);
+
+    const Id ink = s.w->create(s.lib.root()), other = s.spot({0, 60, 0}, {60, 60});
+    s.w->set(ink, Placement{});
+    s.w->set(ink, *elsewhere.w->get<Bounds>(drawn));
+    s.w->set(ink, stroke);
+    s.w->set(ink, RenderOn{RenderMethod::NodeEncode});
+    render::Description description = *render::get(*s.w, s.w->get<RenderDescription>(other)->description);
+    description.passes[0].name = "another";
+    s.w->set(other, RenderDescription{render::put(*elsewhere.w, description)});
+    s.step(5);
+    CHECK(std::exchange(s.reports, {}).size() == 1);
+    s.records(ink);
+    s.w->payloads().put(outline.data(), outline.size());
+    s.step(2);
+    CHECK(s.records(ink).size() == 1);
+    Follower f{RawDecoder{}};
+    f.follow(s.stream(ink));
+    CHECK(at(f.shown(), 0, 0)[3] == 255);
+    const uint64_t before = s.pictures->drawings();
+    render::put(*s.w, description);
+    s.step(2);
+    CHECK(s.records(other).size() == 1);
+    CHECK(s.pictures->drawings() == before + 1);
 }
 
 TEST_CASE("node picture: an encoder that fails is left alone for a while, and what moves goes exactly meanwhile") {

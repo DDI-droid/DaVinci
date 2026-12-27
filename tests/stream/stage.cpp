@@ -18,8 +18,8 @@ using namespace dv::render;
 
 namespace {
 
-// Pictures a stand-in keeps to build on, as NVENC does.
-constexpr size_t kReferences = 4;
+// Pictures a stand-in keeps to build on, as NVENC does, and those its decoder keeps.
+constexpr size_t kReferences = 4, kDecoded = 16;
 constexpr std::chrono::seconds kPatience{60};
 
 std::unique_ptr<VulkanDevice> open_device() {
@@ -119,9 +119,10 @@ public:
         }
         kept_.emplace_back(number, std::move(picture));
         if (kept_.size() > kReferences) kept_.pop_front();
-        out.hevc.resize(sizeof(uint32_t) + sent.size());
-        std::memcpy(out.hevc.data(), &format_.width, sizeof(uint32_t));
-        std::memcpy(out.hevc.data() + sizeof(uint32_t), sent.data(), sent.size());
+        const uint32_t size[] = {format_.width, format_.height};
+        out.hevc.resize(sizeof(size));
+        std::memcpy(out.hevc.data(), size, sizeof(size));
+        surface::pack(sent.data(), row, format_.width, format_.height, out.hevc);
         return out;
     }
     void lost(uint32_t number) override {
@@ -168,12 +169,12 @@ Compiled compiled(const std::string& directory, const std::string& name) {
 }
 
 const Raw* RawDecoder::operator()(const surface::Video& v) {
-    Raw raw;
-    std::memcpy(&raw.width, v.hevc.data(), sizeof(uint32_t));
-    const std::span<const std::byte> bytes = v.hevc.subspan(sizeof(uint32_t));
-    raw.rgba.resize(bytes.size());
-    std::memcpy(raw.rgba.data(), bytes.data(), bytes.size());
+    uint32_t size[2] = {};
+    std::memcpy(size, v.hevc.data(), sizeof(size));
+    Raw raw{size[0], size[1], std::vector<uint8_t>(size_t(size[0]) * size[1] * surface::kPixelBytes)};
+    REQUIRE(surface::unpack(v.hevc.subspan(sizeof(size)), raw.width, raw.height, raw.rgba.data(), size_t(raw.width) * surface::kPixelBytes));
     if (v.after) difference(raw.rgba, pictures_.at(v.after).rgba);
+    if (pictures_.size() == kDecoded) pictures_.erase(pictures_.begin());
     return &(pictures_[v.number] = std::move(raw));
 }
 
@@ -188,9 +189,17 @@ void Follower::skip(Stream& s) {
     at_ = s.puts.size();
 }
 
+void Follower::join(Stream& s) {
+    skip(s);
+    joins_ = true;
+    s.wanted = true;
+}
+
 void Follower::follow(Stream& s, uint64_t step) {
     std::lock_guard g(s.mu);
     for (; at_ < s.puts.size() && s.puts[at_].step <= step; ++at_) {
+        joins_ = joins_ && !s.puts[at_].begins;
+        if (joins_) continue;
         if (to_lose_) --to_lose_;
         else take(s.puts[at_].bytes);
     }
@@ -233,7 +242,9 @@ void Follower::take(std::span<const std::byte> bytes) {
 }
 
 void Follower::show() {
-    if (whole_) shown_ = next_;
+    if (!whole_) return;
+    shown_ = next_;
+    shown_at_ = step_;
 }
 
 std::unique_ptr<stream::EncoderInput> RawEncoders::make_input(VulkanDevice& device, uint64_t bytes) {
