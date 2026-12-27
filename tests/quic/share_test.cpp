@@ -1,0 +1,810 @@
+// Several iPads on one board, over real stacks: each has its own tree, and dv.share on the main node keeps what is under their boards the same.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/interact.hpp"
+#include "davinci/lib/share.hpp"
+#include "davinci/save.hpp"
+#include "scratch_dir.hpp"
+#include "sync_rig.hpp"
+
+namespace sharetest {
+struct Paint {
+    int32_t red = 0, green = 0, blue = 0;
+    bool operator==(const Paint&) const = default;
+};
+// Names another entity of the board.
+struct Link {
+    dv::Id to;
+};
+} // namespace sharetest
+
+DV_FIELDS(sharetest::Paint, red, green, blue)
+DV_FIELDS(sharetest::Link, to)
+
+namespace quic_test {
+namespace {
+
+using dv::Placement;
+using dv::Vec2d;
+using dv::input::Held;
+using dv::input::Phase;
+using dv::input::Stage;
+using sharetest::Link;
+using sharetest::Paint;
+namespace ink = dv::ink;
+namespace input = dv::input;
+namespace share = dv::share;
+
+constexpr std::array<const char*, 3> kNames = {"share-a", "share-b", "share-c"};
+constexpr float kBox = 100;
+constexpr uint16_t kAgent = 3;
+const Tune kDropsSoon = [](QuicConfig& config) { config.idle_timeout_ms = std::uint32_t(2000 * kSlowdown); };
+
+// One iPad: its machine with the board library open.
+struct Pad {
+    Pad(const std::string& name, const Machine& main, Start options) : m(joining(name, dv::MachineKind::IPad, main, std::move(options))), library(*m.world) {
+        library.open();
+    }
+    World& w() { return *m.world; }
+
+    Machine m;
+    dv::board::Library library;
+    Id machine, board;
+};
+
+// The entity its copies are copies of, by which the same one is told in every tree.
+Id original(World& main, Id id) {
+    const share::Copy* copy = main.alive(id) ? main.get<share::Copy>(id) : nullptr;
+    return copy ? copy->of : id;
+}
+
+// What a world holds of one entity, field by field; an entity it names is told by its original, one that is gone as gone.
+std::string text_of(World& main, World& w, Id id) {
+    std::string out = "under " + std::to_string(original(main, w.parent(id)).v);
+    dv::sync::each_component(w, id, [&](dv::TypeId t, const void* value, size_t) {
+        const dv::TypeInfo& type = w.store().type(t);
+        out += "; " + std::string(type.name.view());
+        for (const dv::FieldInfo& f : type.fields)
+            for (uint32_t i = 0; i < f.count; ++i) {
+                const std::byte* at = static_cast<const std::byte*>(value) + f.offset + size_t(i) * f.size;
+                if (f.kind == dv::Scalar::Id) {
+                    Id named;
+                    std::memcpy(&named, at, sizeof(named));
+                    out += main.alive(named) ? " " + std::to_string(original(main, named).v) : named ? " gone" : " none";
+                } else {
+                    uint64_t bits = 0;
+                    for (size_t b = 0; b < f.size; ++b) bits = bits * 31 + uint8_t(at[b]);
+                    out += " " + std::to_string(bits);
+                }
+            }
+    });
+    return out;
+}
+
+using Texts = std::map<uint64_t, std::string>;
+
+// Everything a world holds under an iPad's board, by original.
+Texts texts_of(World& main, World& w, Id board) {
+    Texts out;
+    std::vector<Id> below{board};
+    for (size_t i = 0; i < below.size(); ++i) {
+        for (dv::Handle kid : w.kids(below[i])) below.push_back(kid.id);
+        out[original(main, below[i]).v] = i ? text_of(main, w, below[i]) : "board";
+    }
+    return out;
+}
+
+std::string first_difference(const Texts& a, const Texts& b) {
+    for (const auto& [v, text] : a) {
+        const auto other = b.find(v);
+        if (other == b.end()) return std::to_string(v) + " is missing";
+        if (other->second != text) return std::to_string(v) + " is '" + other->second + "', not '" + text + "'";
+    }
+    for (const auto& [v, text] : b)
+        if (!a.count(v)) return std::to_string(v) + " is there too: " + text;
+    return {};
+}
+
+// The main node with its board open, and the iPads on it.
+struct Shared {
+    explicit Shared(size_t count, Start options = {}) : main(main_node("share-main", std::move(options))), library(*main.world), forest{main, {}} {
+        library.open();
+        w().type<Paint>();
+        w().type<Link>();
+        for (size_t i = 0; i < count; ++i) add(kNames[i]);
+    }
+    World& w() { return *main.world; }
+    Pad& pad(size_t i) { return *pads[i]; }
+
+    Pad& add(const std::string& name, Start options = {}) {
+        pads.push_back(std::make_unique<Pad>(name, main, std::move(options)));
+        Pad& p = *pads.back();
+        forest.machines.push_back(&p.m);
+        p.machine = join(forest, p.m);
+        REQUIRE(forest.until([&] { return bool(p.board = machines::own_board(p.w())); }));
+        return p;
+    }
+    // The same entity in that iPad's tree.
+    Id at(const Pad& p, Id id) { return share::in_tree(w(), id, p.machine); }
+    // Whether it holds for the entity in every iPad's tree, on the main node and on the iPad.
+    bool everywhere(Id id, const std::function<bool(World&, Id)>& holds) {
+        return std::all_of(pads.begin(), pads.end(), [&](const auto& p) {
+            const Id there = at(*p, id);
+            return there && p->w().alive(there) && holds(w(), there) && holds(p->w(), there);
+        });
+    }
+    bool nowhere(const std::vector<Id>& ids) {
+        return std::all_of(ids.begin(), ids.end(), [&](Id id) {
+            return !w().alive(id) && std::none_of(pads.begin(), pads.end(), [&](const auto& p) { return p->w().alive(id); });
+        });
+    }
+    // The entity's ids in all trees.
+    std::vector<Id> all_of(Id id) {
+        std::vector<Id> out;
+        for (const auto& p : pads) out.push_back(at(*p, id));
+        return out;
+    }
+    // Steps only the main node and these iPads, until the condition holds.
+    bool until_among(std::initializer_list<Pad*> stepping, const std::function<bool()>& done) {
+        return wait_until(
+            [&] {
+                w().step();
+                for (Pad* p : stepping) p->w().step();
+                return done();
+            },
+            kJoinMs);
+    }
+    // How the iPads' trees differ from the first one's on the main node; empty when they are all the same.
+    std::string unlike() {
+        const Texts first = texts_of(w(), w(), pads.front()->board);
+        for (const auto& p : pads)
+            for (World* world : {&w(), &p->w()})
+                if (const std::string how = first_difference(first, texts_of(w(), *world, p->board)); !how.empty())
+                    return "for iPad " + std::to_string(p->machine.device()) + (world == &w() ? " on the main node " : " itself ") + how;
+        return {};
+    }
+    // Steps until all trees are the same, and past the hash check, which must have found nothing to repair.
+    void settle() {
+        const bool alike = forest.until([&] {
+            return std::all_of(pads.begin(), pads.end(), [](const auto& p) { return p->m.sync->outbox() == 0; }) && unlike().empty();
+        });
+        CHECK_MESSAGE(alike, unlike());
+        forest.run(150);
+        CHECK(unlike() == "");
+        for (const auto& p : pads) CHECK(p->m.sync->repairs() == 0);
+    }
+    // An entity an iPad makes on its board, once every iPad has it.
+    Id make(Pad& p, const Paint& paint, Id parent = {}) {
+        const Id id = p.w().create(parent ? parent : p.board);
+        p.w().set(id, Placement{});
+        p.w().set(id, paint);
+        const bool there = forest.until([&] { return everywhere(id, [&](World& world, Id e) { return paint_of(world, e) == paint; }); });
+        REQUIRE(there);
+        return id;
+    }
+    static std::optional<Paint> paint_of(World& w, Id id) { return w.alive(id) ? w.read<Paint>(id) : std::nullopt; }
+    bool painted(Id id, const Paint& paint) {
+        return everywhere(id, [&](World& world, Id e) { return paint_of(world, e) == paint; });
+    }
+
+    Machine main;
+    dv::board::Library library;
+    std::vector<std::unique_ptr<Pad>> pads;
+    Forest forest;
+};
+
+// An iPad's finger and the view it looks through; the board is shown one to one.
+struct Finger {
+    explicit Finger(Pad& pad) : w(pad.w()), holds(w), view(w.create(pad.machine)), part(w.create(pad.machine)) {
+        w.set(view, dv::ViewState{});
+        w.add<dv::InputSource>(part);
+        w.set(part, dv::InputCategory{input::Source::Finger});
+        w.set(part, dv::InputBinding{{}, dv::InputBindingTarget::UnderPointer});
+        router = std::make_unique<input::Router>(w, pad.library.picking(), view);
+        input::install(*router, holds);
+        w.on<input::Interaction>([this](World&, Id, const input::Interaction& i) { stages.push_back(i.stage); });
+    }
+    void touch(Phase phase, Vec2d where) {
+        router->on_screen(w.board_step(), 1);
+        input::Input in;
+        in.phase = phase;
+        in.pointer = pointer;
+        in.source = part;
+        in.at = where;
+        in.screen = {float(where.x), float(where.y)};
+        router->feed(in);
+        router->tick(0);
+        w.dispatch();
+    }
+    void down(Vec2d where) {
+        ++pointer;
+        touch(Phase::Down, where);
+    }
+
+    World& w;
+    input::LocalHolds holds;
+    Id view, part;
+    std::unique_ptr<input::Router> router;
+    input::PointerId pointer = 0;
+    std::vector<Stage> stages;
+};
+
+// A box that fingers drag, on every iPad; bounds never sync, so each iPad's own is given its.
+Id draggable(Shared& s) {
+    const Id box = s.make(s.pad(0), Paint{1, 1, 1});
+    s.pad(0).w().set(box, input::Draggable{});
+    REQUIRE(s.forest.until([&] { return s.everywhere(box, [](World& w, Id id) { return w.has<input::Draggable>(id); }); }));
+    for (const auto& p : s.pads) p->w().set(s.at(*p, box), dv::Bounds{{0, 0, 0}, {kBox, kBox, 0}});
+    s.forest.run(5);
+    return box;
+}
+
+double x_of(World& w, Id id) { return w.get<Placement>(id)->pos.x; }
+
+// The view whose finger holds the entity; none when nobody does.
+Id holder(World& w, Id id) {
+    const Held* held = w.get<Held>(id);
+    return held ? held->viewer : Id{};
+}
+
+std::vector<ink::Sample> pen(int n) {
+    std::vector<ink::Sample> out;
+    for (int i = 0; i < n; ++i)
+        out.push_back({float(i) * 3.0f, std::sin(float(i) * 0.2f) * 20.0f, 0.4f + 0.3f * std::sin(float(i) * 0.05f), float(i) * 1000.f / 240.f});
+    return out;
+}
+
+bool same(const std::vector<dv::Vec2>& a, const std::vector<dv::Vec2>& b) {
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(dv::Vec2)) == 0;
+}
+
+TEST_CASE("sync: sharing: a stroke drawn on one iPad shows on the others while it is drawn, and finished it is exactly the same on all") {
+    Shared s(3);
+    World& w = s.pad(0).w();
+    const std::vector<ink::Sample> points = pen(180);
+    const Id stroke = ink::begin(w, ink::Brush{}, ink::Pen{}, Placement{}, s.pad(0).board);
+    for (size_t i = 0; i < points.size(); i += 6) {
+        ink::add(w, stroke, std::span<const ink::Sample>(points).subspan(i, 6));
+        s.forest.run(1);
+    }
+    REQUIRE(s.forest.until([&] {
+        return s.everywhere(stroke, [&](World& world, Id id) { return world.has<ink::Stroke>(id) && same(ink::outline(world, id), ink::outline(w, stroke)); });
+    }));
+    CHECK_FALSE(ink::outline(w, stroke).empty());
+    CHECK(w.get<ink::Stroke>(stroke)->complete == 0);
+
+    ink::end(w, stroke);
+    REQUIRE(s.forest.until([&] {
+        return s.everywhere(stroke, [&](World& world, Id id) {
+            const ink::Stroke* there = world.get<ink::Stroke>(id);
+            return there && there->complete == 1 && there->samples == w.get<ink::Stroke>(stroke)->samples && same(ink::outline(world, id), ink::outline(w, stroke));
+        });
+    }));
+    for (const auto& p : s.pads) {
+        const Id there = s.at(*p, stroke);
+        CHECK(p->w().parent(there) == p->board);
+        CHECK(machines::machine_of(s.w(), there) == p->machine);
+        CHECK(original(s.w(), there) == stroke);
+    }
+    s.settle();
+}
+
+TEST_CASE("sync: sharing: two iPads that change different fields of one component before hearing of each other both keep theirs, on every iPad") {
+    Shared s(3);
+    const Id box = s.make(s.pad(0), Paint{1, 1, 1});
+    s.pad(0).w().write<Paint>(box)->red = 2;
+    s.pad(1).w().write<Paint>(s.at(s.pad(1), box))->green = 3;
+    CHECK(s.forest.until([&] { return s.painted(box, {2, 3, 1}); }));
+    s.settle();
+    CHECK(s.painted(box, {2, 3, 1}));
+
+    // One keeps changing a field while another changes a second one.
+    for (int i = 1; i <= 90; ++i) {
+        s.pad(0).w().write<Paint>(box)->red = 100 + i;
+        if (i == 40) s.pad(2).w().write<Paint>(s.at(s.pad(2), box))->blue = 9;
+        s.forest.run(1);
+    }
+    CHECK(s.forest.until([&] { return s.painted(box, {190, 3, 9}); }));
+    s.settle();
+    CHECK(s.painted(box, {190, 3, 9}));
+}
+
+TEST_CASE("sync: sharing: when two iPads change the same field before hearing of each other, the last to reach the main node wins on all three") {
+    Shared s(3);
+    const Id box = s.make(s.pad(0), Paint{1, 1, 1});
+    for (const auto& [first, last] : {std::pair(0, 1), std::pair(1, 0), std::pair(2, 1)}) {
+        Pad& early = s.pad(size_t(first));
+        Pad& late = s.pad(size_t(last));
+        const int32_t value = 10 * (first + 1) + 100 * (last + 1);
+        early.w().write<Paint>(s.at(early, box))->red = value;
+        late.w().write<Paint>(s.at(late, box))->red = value + 1;
+        // The first one's is in the last one's tree on the main node before the last one's leaves its iPad.
+        REQUIRE(s.until_among({&early}, [&] { return Shared::paint_of(s.w(), s.at(late, box))->red == value; }));
+        CHECK(s.forest.until([&] { return s.painted(box, {value + 1, 1, 1}); }));
+        s.settle();
+        CHECK(s.painted(box, {value + 1, 1, 1}));
+    }
+}
+
+TEST_CASE("sync: sharing: a change the main node makes in one iPad's tree beats what another iPad changed before hearing of it, on all three") {
+    Shared s(3);
+    const Id box = s.make(s.pad(0), Paint{1, 1, 1});
+    s.pad(0).w().write<Paint>(box)->red = 10;
+    s.w().write<Paint>(s.at(s.pad(2), box))->red = 5;
+    REQUIRE(s.until_among({}, [&] { return Shared::paint_of(s.w(), box)->red == 5; }));
+    CHECK(s.forest.until([&] { return s.painted(box, {5, 1, 1}); }));
+    s.settle();
+    CHECK(s.painted(box, {5, 1, 1}));
+}
+
+TEST_CASE("sync: sharing: what a finger holds on one iPad nobody else can grab until it lets go") {
+    Shared s(3);
+    const Id box = draggable(s);
+    Finger a(s.pad(0)), b(s.pad(1));
+    a.down({50, 50});
+    a.touch(Phase::Move, {90, 50});
+    REQUIRE(s.forest.until([&] { return s.everywhere(box, [&](World& w, Id id) { return holder(w, id) == a.view && x_of(w, id) == 40; }); }));
+
+    b.down({60, 50});
+    b.touch(Phase::Move, {60, 90});
+    CHECK(b.stages == std::vector<Stage>{Stage::Refused});
+    b.touch(Phase::Up, {60, 90});
+    a.touch(Phase::Move, {150, 50});
+    CHECK(s.forest.until([&] { return s.everywhere(box, [&](World& w, Id id) { return holder(w, id) == a.view && x_of(w, id) == 100; }); }));
+
+    a.touch(Phase::Up, {150, 50});
+    REQUIRE(s.forest.until([&] { return s.everywhere(box, [&](World& w, Id id) { return !holder(w, id); }); }));
+    b.stages.clear();
+    b.down({150, 50});
+    b.touch(Phase::Move, {190, 50});
+    CHECK(s.forest.until([&] { return s.everywhere(box, [&](World& w, Id id) { return holder(w, id) == b.view && x_of(w, id) == 140; }); }));
+    b.touch(Phase::Up, {190, 50});
+    CHECK(b.stages.back() == Stage::Ended);
+    s.settle();
+    CHECK(s.everywhere(box, [](World& w, Id id) { return !holder(w, id) && x_of(w, id) == 140; }));
+}
+
+TEST_CASE("sync: sharing: when two iPads grab the same box before hearing of each other the last to reach the main node holds it, and the other's finger lets go") {
+    Shared s(3);
+    const Id box = draggable(s);
+    Finger a(s.pad(0)), b(s.pad(1));
+    a.down({50, 50});
+    a.touch(Phase::Move, {90, 50});
+    b.down({60, 50});
+    b.touch(Phase::Move, {60, 90});
+    CHECK(a.stages.front() == Stage::Began);
+    CHECK(b.stages.front() == Stage::Began);
+    REQUIRE(s.until_among({&s.pad(0)}, [&] { return holder(s.w(), s.at(s.pad(1), box)) == a.view; }));
+    REQUIRE(s.forest.until([&] { return s.everywhere(box, [&](World& w, Id id) { return holder(w, id) == b.view; }); }));
+
+    a.touch(Phase::Move, {300, 300});
+    CHECK(a.stages.back() == Stage::Cancelled);
+    b.touch(Phase::Move, {60, 120});
+    s.forest.run(20);
+    CHECK(s.everywhere(box, [&](World& w, Id id) { return holder(w, id) == b.view && w.get<Placement>(id)->pos.y == 70 && x_of(w, id) < 50; }));
+    a.touch(Phase::Up, {300, 300});
+    b.touch(Phase::Up, {60, 120});
+    CHECK(b.stages.back() == Stage::Ended);
+    s.settle();
+    CHECK(s.everywhere(box, [](World& w, Id id) { return !holder(w, id) && w.get<Placement>(id)->pos.y == 70; }));
+}
+
+TEST_CASE("sync: sharing: an iPad that was away gets what it missed, and the others get what it did meanwhile") {
+    Start quick;
+    quick.tune = kDropsSoon;
+    Shared s(2, std::move(quick));
+    UdpRelay relay(address_of(*s.main.stack));
+    Start over_relay;
+    over_relay.tune = kDropsSoon;
+    over_relay.main_address = relay.address();
+    Pad& a = s.pad(0);
+    Pad& c = s.add(kNames[2], std::move(over_relay));
+    const Id box = s.make(a, Paint{1, 1, 1}), gone_here = s.make(a, Paint{2, 2, 2}), gone_there = s.make(a, Paint{3, 3, 3});
+    const std::vector<Id> gone = s.all_of(gone_here), also_gone = s.all_of(gone_there);
+
+    relay.block(true);
+    REQUIRE(s.until_among({&s.pad(0), &s.pad(1)}, [&] { return !up(s.w(), kMainMachine, c.machine); }));
+    const Id made_here = a.w().create(a.board), made_there = c.w().create(c.board);
+    a.w().set(made_here, Paint{4, 4, 4});
+    c.w().set(made_there, Paint{5, 5, 5});
+    for (int i = 1; i <= 50; ++i) {
+        a.w().write<Paint>(box)->red = i;
+        c.w().write<Paint>(s.at(c, box))->green = 100 + i;
+        s.forest.run(1);
+    }
+    a.w().destroy(gone_here);
+    c.w().destroy(s.at(c, gone_there));
+    s.forest.run(20);
+    CHECK(Shared::paint_of(c.w(), s.at(c, box)) == Paint{1, 150, 1});
+    CHECK(Shared::paint_of(s.pad(1).w(), s.at(s.pad(1), box)) == Paint{50, 1, 1});
+
+    relay.block(false);
+    CHECK(s.forest.until([&] { return s.painted(box, {50, 150, 1}) && s.painted(made_here, {4, 4, 4}) && s.painted(made_there, {5, 5, 5}); }, 4 * kJoinMs));
+    CHECK(s.forest.until([&] { return s.nowhere(gone) && s.nowhere(also_gone); }));
+    s.settle();
+    CHECK(s.painted(box, {50, 150, 1}));
+}
+
+TEST_CASE("sync: sharing: an iPad that joins a board of 100,000 entities gets them all, and takes part from then on") {
+    const int32_t many = int32_t(100000 / kSlowdown);
+    Shared s(1);
+    Pad& a = s.pad(0);
+    std::vector<Id> made;
+    for (int32_t i = 0; i < many; ++i) {
+        made.push_back(s.w().create(i % 10 ? made[size_t(i - i % 10)] : a.board));
+        s.w().set(made.back(), Placement{});
+        s.w().set(made.back(), Paint{i, 1, 1});
+    }
+    const auto count = [](World& w) {
+        size_t n = 0;
+        w.query<const Paint>().each([&](Id, const Paint&) { ++n; });
+        return n;
+    };
+    REQUIRE(s.forest.until([&] { return count(a.w()) == size_t(many); }, 4 * kJoinMs));
+    size_t copies = 0;
+    s.w().query<const share::Copy>().each([&](Id, const share::Copy&) { ++copies; });
+    CHECK(copies == 0);
+
+    const auto began = std::chrono::steady_clock::now();
+    Pad& b = s.add(kNames[1]);
+    REQUIRE(s.forest.until([&] { return count(b.w()) == size_t(many); }, 4 * kJoinMs));
+    MESSAGE("an iPad that joins ", many, " entities has them after ",
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count(), " ms");
+    CHECK(s.unlike() == "");
+
+    const Id one = made[made.size() / 2];
+    b.w().write<Paint>(s.at(b, one))->green = 7;
+    a.w().write<Paint>(made.front())->blue = 8;
+    CHECK(s.forest.until([&] { return s.painted(one, {int32_t(made.size() / 2), 7, 1}) && s.painted(made.front(), {0, 1, 8}); }));
+    CHECK(b.m.sync->repairs() == 0);
+}
+
+TEST_CASE("sync: sharing: an entity deleted on one iPad is gone from all with what is under it, also when another iPad changed it, or put something under it, at the same moment") {
+    Shared s(3);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    for (const bool deleted_last : {false, true}) {
+        CAPTURE(deleted_last);
+        const Id box = s.make(a, Paint{1, 1, 1}), inside = s.make(b, Paint{2, 2, 2}, s.at(b, box)), other = s.make(a, Paint{3, 3, 3});
+        const std::vector<Id> boxes = s.all_of(box), insides = s.all_of(inside), others = s.all_of(other);
+        a.w().destroy(box);
+        b.w().write<Paint>(s.at(b, inside))->red = 20;
+        const Id late = b.w().create(s.at(b, box));
+        b.w().set(late, Paint{4, 4, 4});
+        // Moved into what the other one deletes, it goes with it.
+        REQUIRE(b.w().set_parent(s.at(b, other), s.at(b, box)));
+        // Which of the two arrives first.
+        if (deleted_last) {
+            REQUIRE(s.until_among({&b}, [&] { return s.w().alive(late) && s.w().parent(other) == box; }));
+        } else {
+            REQUIRE(s.until_among({&a}, [&] { return !s.w().alive(boxes[1]); }));
+        }
+        CHECK(s.forest.until([&] { return s.nowhere(boxes) && s.nowhere(insides) && s.nowhere({late}) && (!deleted_last || s.nowhere(others)); }));
+        s.settle();
+        CHECK(s.nowhere(boxes));
+        CHECK(s.nowhere(insides));
+        CHECK(s.nowhere({late}));
+        size_t left = 0;
+        s.w().query<const Paint>().each([&](Id, const Paint& p) { left += p.red == 4; });
+        CHECK(left == 0);
+    }
+}
+
+TEST_CASE("sync: sharing: an entity moved under another moves on every iPad, and when two iPads move it at the same moment it ends in one place") {
+    Shared s(3);
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id left = s.make(a, Paint{1, 0, 0}), right = s.make(b, Paint{2, 0, 0}), box = s.make(a, Paint{3, 0, 0});
+    const auto under = [&](Id parent) {
+        return std::all_of(s.pads.begin(), s.pads.end(), [&](const auto& p) {
+            return s.w().parent(s.at(*p, box)) == s.at(*p, parent) && p->w().parent(s.at(*p, box)) == s.at(*p, parent);
+        });
+    };
+    REQUIRE(a.w().set_parent(box, left));
+    CHECK(s.forest.until([&] { return under(left); }));
+
+    REQUIRE(a.w().set_parent(box, a.board));
+    REQUIRE(b.w().set_parent(s.at(b, box), s.at(b, right)));
+    REQUIRE(s.until_among({&a}, [&] { return s.w().parent(s.at(b, box)) == b.board; }));
+    CHECK(s.forest.until([&] { return under(right); }));
+    s.settle();
+    CHECK(under(right));
+
+    // Each into the other: whichever arrives first, all agree.
+    REQUIRE(a.w().set_parent(left, s.at(a, right)));
+    REQUIRE(b.w().set_parent(s.at(b, right), s.at(b, left)));
+    s.settle();
+    CHECK(s.w().parent(left) != s.w().parent(s.at(a, right)));
+}
+
+TEST_CASE("sync: sharing: a component that names another entity of the board names each iPad's own copy of it") {
+    Shared s(3);
+    Pad& b = s.pad(1);
+    const Id target = s.make(s.pad(0), Paint{1, 1, 1});
+    const Id from = b.w().create(b.board);
+    b.w().set(from, Link{s.at(b, target)});
+    CHECK(s.forest.until([&] {
+        return std::all_of(s.pads.begin(), s.pads.end(), [&](const auto& p) {
+            const Id there = s.at(*p, from);
+            const Link* link = there && p->w().alive(there) ? p->w().template get<Link>(there) : nullptr;
+            return link && link->to == s.at(*p, target);
+        });
+    }));
+    s.settle();
+}
+
+TEST_CASE("sync: sharing: a component kept from one iPad, and an entity kept for one, differ there and nowhere else") {
+    Shared s(3);
+    World& w = s.w();
+    Pad& a = s.pad(0);
+    Pad& b = s.pad(1);
+    const Id box = draggable(s);
+    const Id there = s.at(b, box);
+    const std::array<dv::TypeId, 1> own{w.type<input::Draggable>()};
+    share::keep_own(w, there, own);
+    w.remove<input::Draggable>(there);
+    REQUIRE(s.forest.until([&] { return !b.w().has<input::Draggable>(there); }));
+    input::Draggable sideways;
+    sideways.axes = input::kAxisX;
+    a.w().set(box, sideways);
+    a.w().write<Paint>(box)->red = 6;
+    CHECK(s.forest.until([&] { return s.painted(box, {6, 1, 1}); }));
+    s.forest.run(30);
+    CHECK_FALSE(b.w().has<input::Draggable>(there));
+    CHECK_FALSE(w.has<input::Draggable>(there));
+    REQUIRE(s.pad(2).w().has<input::Draggable>(s.at(s.pad(2), box)));
+    CHECK(s.pad(2).w().get<input::Draggable>(s.at(s.pad(2), box))->axes == input::kAxisX);
+
+    // Made for one iPad only.
+    const Id only = w.create(a.board);
+    w.set(only, Paint{7, 7, 7});
+    share::keep_own(w, only);
+    const Id inside = w.create(only);
+    w.set(inside, Paint{8, 8, 8});
+    REQUIRE(s.forest.until([&] { return Shared::paint_of(a.w(), inside) == Paint{8, 8, 8}; }));
+    s.forest.run(30);
+    CHECK_FALSE(s.at(b, only));
+    CHECK_FALSE(s.at(b, inside));
+    size_t painted = 0;
+    b.w().query<const Paint>().each([&](Id, const Paint& p) { painted += p.red == 7 || p.red == 8; });
+    CHECK(painted == 0);
+
+    // Taken from one iPad, the others keep it and go on sharing it.
+    share::keep_own(w, there);
+    w.destroy(there);
+    CHECK(s.forest.until([&] { return !b.w().alive(there); }));
+    a.w().write<Paint>(box)->green = 9;
+    CHECK(s.forest.until([&] { return Shared::paint_of(s.pad(2).w(), s.at(s.pad(2), box)) == Paint{6, 9, 1}; }));
+    CHECK(Shared::paint_of(a.w(), box) == Paint{6, 9, 1});
+    s.forest.run(30);
+    CHECK_FALSE(s.at(b, box));
+}
+
+TEST_CASE("sync: sharing: an iPad's view, camera, parts and connections stay its own") {
+    Shared s(3);
+    Pad& a = s.pad(0);
+    const Id view = a.w().create(a.machine);
+    a.w().set(view, dv::ViewState{});
+    REQUIRE(s.forest.until([&] { return s.w().has<dv::ViewState>(view); }));
+    s.forest.run(20);
+    const auto parts = [&](const Pad& p) {
+        size_t n = 0;
+        s.w().children(p.machine, [&](Id) { ++n; });
+        return n;
+    };
+    const size_t before = parts(s.pad(1));
+    for (int i = 1; i <= 30; ++i) {
+        a.w().write<dv::ViewState>(view)->camera.x = i;
+        s.forest.run(1);
+    }
+    REQUIRE(s.forest.until([&] { return s.w().get<dv::ViewState>(view)->camera.x == 30; }));
+    s.forest.run(20);
+    CHECK_FALSE(s.at(s.pad(1), view));
+    CHECK(parts(s.pad(1)) == before);
+    size_t views = 0;
+    s.w().query<const dv::ViewState>().each([&](Id, const dv::ViewState&) { ++views; });
+    CHECK(views == 1);
+}
+
+TEST_CASE("sync: sharing: what agents' code makes in one iPad's tree appears on all, and each change's author stays with its copies") {
+    Shared s(3);
+    World& w = s.w();
+    Pad& a = s.pad(0);
+    std::map<uint64_t, std::vector<dv::Author>> by;
+    w.system(World::Phase::Publish, "test.authors", [&](World& world) {
+        for (const dv::Change& c : world.step_changes())
+            if (c.type == world.type<Paint>()) by[c.id.v].push_back(c.author);
+    });
+    Id made;
+    w.system("test.agent", [&](World& world) {
+        made = world.create(a.board);
+        world.set(made, Paint{1, 1, 1});
+    }, dv::once(), dv::Author{dv::kLocalDevice, kAgent});
+    REQUIRE(s.forest.until([&] { return made && s.painted(made, {1, 1, 1}); }));
+    for (const Id id : s.all_of(made)) {
+        REQUIRE_FALSE(by[id.v].empty());
+        CHECK(by[id.v].back().agent == kAgent);
+    }
+
+    s.pad(2).w().write<Paint>(s.at(s.pad(2), made))->red = 2;
+    REQUIRE(s.forest.until([&] { return s.painted(made, {2, 1, 1}); }));
+    for (const Id id : s.all_of(made)) CHECK(by[id.v].back() == dv::Author{s.pad(2).machine.device(), dv::sync::kSyncAgent});
+    s.settle();
+}
+
+TEST_CASE("sync: sharing: with one iPad nothing is copied, and dv.share is a system code can replace") {
+    Shared s(1);
+    Pad& a = s.pad(0);
+    const Id alone = s.make(a, Paint{1, 1, 1});
+    size_t copies = 0;
+    s.w().query<const share::Copy>().each([&](Id, const share::Copy&) { ++copies; });
+    CHECK(copies == 0);
+
+    Pad& b = s.add(kNames[1]);
+    REQUIRE(s.forest.until([&] { return s.painted(alone, {1, 1, 1}); }));
+    REQUIRE(s.w().has_system("dv.share"));
+    s.w().replace_system("dv.share", [](World&) {});
+    const Id unshared = a.w().create(a.board);
+    a.w().set(unshared, Paint{2, 2, 2});
+    REQUIRE(s.forest.until([&] { return Shared::paint_of(s.w(), unshared) == Paint{2, 2, 2}; }));
+    s.forest.run(30);
+    CHECK_FALSE(s.at(b, unshared));
+}
+
+TEST_CASE("sync: sharing: after the main node starts again from its save the iPads' trees are still copies of each other, and what was kept from one iPad stays away") {
+    ScratchDir dir;
+    std::string address;
+    Machine main = main_node("share-main", Start{.tune = kDropsSoon});
+    std::unique_ptr<dv::board::Library> library;
+    std::array<std::unique_ptr<Pad>, 2> pads;
+    Id box, there, kept, taken;
+    {
+        dv::save::Saver saver(*main.world, dir.path, 5);
+        library = std::make_unique<dv::board::Library>(*main.world);
+        library->open();
+        main.world->type<Paint>();
+        address = address_of(*main.stack);
+        Forest forest{main, {}};
+        for (size_t i = 0; i < pads.size(); ++i) {
+            pads[i] = std::make_unique<Pad>(kNames[i], main, Start{.tune = kDropsSoon});
+            forest.machines.push_back(&pads[i]->m);
+            pads[i]->machine = join(forest, pads[i]->m);
+            REQUIRE(forest.until([&] { return bool(pads[i]->board = machines::own_board(pads[i]->w())); }));
+        }
+        World& a = pads[0]->w();
+        box = a.create(pads[0]->board);
+        a.set(box, Paint{1, 1, 1});
+        taken = a.create(pads[0]->board);
+        a.set(taken, Paint{2, 2, 2});
+        const auto at_b = [&](Id id) { return share::in_tree(*main.world, id, pads[1]->machine); };
+        REQUIRE(forest.until([&] { return at_b(box) && at_b(taken) && pads[1]->w().alive(at_b(taken)); }));
+        there = at_b(box);
+        kept = at_b(taken);
+        share::keep_own(*main.world, kept);
+        main.world->destroy(kept);
+        REQUIRE(forest.until([&] { return !pads[1]->w().alive(kept); }));
+        forest.run(10);
+        saver.flush();
+        library.reset();
+    }
+    main.stop();
+
+    dv::save::Loaded loaded = dv::save::load(dir.path);
+    REQUIRE(loaded.world);
+    Start again{.listen = address, .tune = kDropsSoon};
+    again.world = std::move(loaded.world);
+    main = main_node("share-main", std::move(again));
+    library = std::make_unique<dv::board::Library>(*main.world);
+    library->open();
+    Forest forest{main, {&pads[0]->m, &pads[1]->m}};
+    REQUIRE(forest.until([&] { return main.sync->joined(pads[0]->machine) && main.sync->joined(pads[1]->machine) && pads[0]->m.sync->joined() && pads[1]->m.sync->joined(); },
+                         4 * kJoinMs));
+    CHECK(share::in_tree(*main.world, box, pads[1]->machine) == there);
+    pads[1]->w().write<Paint>(there)->green = 5;
+    CHECK(forest.until([&] { return Shared::paint_of(pads[0]->w(), box) == Paint{1, 5, 1}; }));
+    forest.run(30);
+    CHECK_FALSE(share::in_tree(*main.world, taken, pads[1]->machine));
+    CHECK(pads[0]->w().alive(taken));
+}
+
+// Three iPads and now and then the main node change the board at random, each iPad behind the others by its own time.
+class Play {
+public:
+    explicit Play(uint64_t seed) : rng_(seed) {
+        Start quick;
+        quick.tune = kDropsSoon;
+        shared_ = std::make_unique<Shared>(0, std::move(quick));
+        for (const char* name : kNames) {
+            relays_.push_back(std::make_unique<UdpRelay>(address_of(*shared_->main.stack)));
+            Start start;
+            start.tune = kDropsSoon;
+            start.main_address = relays_.back()->address();
+            shared_->add(name, std::move(start));
+        }
+    }
+    void run(int rounds) {
+        for (int round = 0; round < rounds; ++round) {
+            for (const auto& p : shared_->pads)
+                if (one_in(3)) change(p->w(), p->board);
+            if (one_in(20)) change(shared_->w(), shared_->pad(below(3)).board);
+            if (one_in(25)) {
+                blocked_ = !blocked_;
+                relays_[below(3)]->block(blocked_);
+                if (!blocked_)
+                    for (const auto& relay : relays_) relay->block(false);
+            }
+            if (one_in(2)) shared_->w().step();
+            for (const auto& p : shared_->pads)
+                if (one_in(2)) p->w().step();
+            if (one_in(3)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        for (const auto& relay : relays_) relay->block(false);
+        shared_->settle();
+    }
+    size_t entities() { return texts_of(shared_->w(), shared_->w(), shared_->pad(0).board).size(); }
+
+private:
+    size_t below(size_t n) { return size_t(rng_() % n); }
+    bool one_in(size_t n) { return below(n) == 0; }
+
+    // One change in a world to something under this board.
+    void change(World& w, Id board) {
+        std::vector<Id> ids{board};
+        for (size_t i = 0; i < ids.size(); ++i)
+            for (dv::Handle kid : w.kids(ids[i])) ids.push_back(kid.id);
+        const size_t what = below(20);
+        if (ids.size() < 8 || what < 4) {
+            const Id made = w.create(ids[below(ids.size())]);
+            w.set(made, Paint{value(), value(), value()});
+            return;
+        }
+        const Id id = ids[1 + below(ids.size() - 1)];
+        if (what < 13 && w.has<Paint>(id)) {
+            const auto paint = w.write<Paint>(id);
+            (one_in(3) ? paint->red : one_in(2) ? paint->green : paint->blue) = value();
+        } else if (what < 15) {
+            w.set_parent(id, ids[below(ids.size())]);
+        } else if (what < 16) {
+            w.destroy(id);
+        } else if (what < 17) {
+            w.remove<Paint>(id);
+        } else if (what < 18) {
+            w.set(id, Link{ids[below(ids.size())]});
+        } else {
+            w.set(id, Paint{value(), value(), value()});
+        }
+    }
+    int32_t value() { return int32_t(below(1000)); }
+
+    std::mt19937_64 rng_;
+    std::unique_ptr<Shared> shared_;
+    std::vector<std::unique_ptr<UdpRelay>> relays_;
+    bool blocked_ = false;
+};
+
+TEST_CASE("sync: sharing: random changes on three iPads and the main node, each late by its own time, end the same everywhere") {
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+        CAPTURE(seed);
+        Play play(seed);
+        play.run(int(600 / kSlowdown));
+        CHECK(play.entities() > 4);
+    }
+}
+
+} // namespace
+} // namespace quic_test
