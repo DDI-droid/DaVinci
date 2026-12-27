@@ -29,6 +29,7 @@
 #include "davinci/net/limits.hpp"
 #include "davinci/net/network.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
+#include "davinci/net/streams.hpp"
 #include "davinci/process/processes.hpp"
 #include "davinci/save.hpp"
 #include "devices/devices.hpp"
@@ -383,6 +384,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     save::Saver saver(*world, args.board, board_id);
     sync::TreeSync tree_sync(*world, network, sync_config);
     wires::Wires event_wires(*world, network);
+    streams::Streams record_streams(*world, network);
 #if DV_SHADER_COMPILER
     std::string shader_error;
     if (!share_scene(*world, &shader_error)) {
