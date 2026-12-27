@@ -122,6 +122,8 @@ struct KeptSystem {
     bool on = true;
     // It stands in for one of DaVinci's own.
     bool stands_in = false;
+    // The step its seconds count from, for one that has any.
+    uint64_t counts_from = 0;
     bool operator==(const KeptSystem&) const = default;
 };
 

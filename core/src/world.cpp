@@ -528,9 +528,17 @@ HowOften World::how_often(const std::string& name) const {
     return at == systems_->end() ? HowOften{} : (*at)->how_often;
 }
 
-uint64_t World::counts_from(const std::string&) const { return 0; }
+uint64_t World::counts_from(const std::string& name) const {
+    const auto at = find_system(name);
+    return at == systems_->end() ? 0 : (*at)->since;
+}
 
-void World::set_counts_from(const std::string&, uint64_t) {}
+void World::set_counts_from(const std::string& name, uint64_t step) {
+    const auto at = find_system(name);
+    if (at == systems_->end()) return;
+    (*at)->since = step;
+    ++systems_version_;
+}
 
 void World::set_crashed(const std::string& name, bool crashed) {
     const auto at = find_system(name);
@@ -662,6 +670,7 @@ void World::run_one(System& s) {
     if (!ran && !(s.own && run(s.own, {}))) return;
     if (s.set_again) return;
     s.since = step_number();
+    if (s.how_often.seconds > 0) ++systems_version_;
     if (!s.how_often.once) return;
     if (!s.own) drop_system(s);
     else if (ran) give_back(s);

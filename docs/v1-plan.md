@@ -654,8 +654,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     process, last in Systems. One that throws is told once, and so is a turn that takes longer than a whole step.
   - How often a system runs, the same call for DaVinci's own and for agent code: every step unless it says otherwise,
     `once()`, `every(seconds)` or `once_after(seconds)`, and `set_how_often(name, how_often)` later. Seconds are counted in
-    board steps at the machine's own step rate, from when the system was added, set or last ran. One that couldn't run
-    when it was due runs once when it can. One that runs once is removed after it ran and its name is free.
+    board steps at the machine's own step rate, from when the system was added, set or last ran. Counting goes on over a
+    restart; time while the main node is off doesn't count. One that couldn't run when it was due runs once when it can.
+    One that runs once is removed after it ran and its name is free.
     When an agent's code for one of DaVinci's own ran once, DaVinci's own code runs again, as often as before; agent code
     can't tell a system of DaVinci's own that no agent replaced to run once.
     `dv::code_process::once(fn)` is such a system without a name; what it prints comes back with its snippet's answer.
@@ -672,8 +673,9 @@ adopted into the doc (rev 151); the sync rebuild builds them.
     can't be switched off. `World::systems()` lists the systems of all four phases with how often they run, whether they
     are on, their author, and whether their code crashed; agent code reads the list as it was when the step began.
   - The board's session keeps the snippets, which give the code back, and the systems the board runs of them: name,
-    behavior, author, how often, on or off, and whether one stands in for one of DaVinci's own. A board that opens again
-    runs exactly those, so nothing that ran once runs again. It also keeps its observers' authors and the authors that are off.
+    behavior, author, how often and from which step its seconds count, on or off, and whether one stands in for one of
+    DaVinci's own. A board that opens again runs exactly those, so nothing that ran once runs again. It also keeps its
+    observers' authors and the authors that are off.
   - Agent code's world is deferred (provisional decision 1, on the core's deferred mode): it reads and writes the values
     of components elements already carry in place; creates, deletes, adds, removes, reparenting, copies, types new to the
     board, payloads it stores, routed writes and events go back with the turn's answer as commands, payloads first,
