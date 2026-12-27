@@ -117,6 +117,10 @@ jobs:
           "-DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread"
       - name: Build
         run: cmake --build build --target dv_tests dv_code_process_tests
+      - name: Systems at the same time
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: timeout 1200 stdbuf -oL ./build/tests/dv_tests --duration=true "-tc=plan:*,par_each:*,commands:*"
       - name: Turns and code processes
         env:
           DV_TEST_WORLD_ADDRESS: "7e8000000000"
