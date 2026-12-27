@@ -31,6 +31,11 @@ uint32_t next_type_key() {
     DV_CHECK(key < kMaxTypeKeys, "more than %u C++ component types in one process", kMaxTypeKeys);
     return key;
 }
+
+uint32_t next_list_key() {
+    static std::atomic<uint32_t> n{0};
+    return n.fetch_add(1, std::memory_order_relaxed);
+}
 } // namespace detail
 
 std::unique_ptr<World> World::create(uint16_t device, size_t reserve) {
@@ -135,7 +140,9 @@ bool World::sized(TypeId t, uint32_t& size) const {
 
 void World::remember(uint32_t key, TypeDesc (*describe_fn)(), TypeId t) {
     if (key >= describers_.size()) describers_.resize(key + 1, nullptr);
-    type_cache_[key] = t == kNoType ? placeholder(key) : t;
+    const TypeId now = t == kNoType ? placeholder(key) : t;
+    if (type_cache_[key] != now) list_cache_.clear();
+    type_cache_[key] = now;
     describers_[key] = describe_fn;
 }
 
@@ -233,7 +240,7 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         report("type %s: values cannot be converted to the new layout; nothing was changed", a.name.p);
         s_->types[from].next_version = kNoType;
         s_->types[to].flags |= kTypeDead;
-        s_->forget_lists();
+        forget_lists();
         for (uint32_t key = 0; key < describers_.size(); ++key)
             if (type_cache_[key] == to) type_cache_[key] = placeholder(key);
         return false;
@@ -243,6 +250,19 @@ bool World::reshape(TypeId from, TypeId to, const std::vector<std::byte>& defaul
         s_->remove(ids[i], from);
     }
     return true;
+}
+
+void World::forget_lists() {
+    s_->forget_lists();
+    list_cache_.clear();
+}
+
+Id World::create_raw(Id parent, std::span<const ComponentValue> values, uint32_t list_key) {
+    const uint32_t list = deferred_ || iterating_ ? 0 : s_->list_of(values);
+    if (!list) return create_raw(parent, values);
+    if (list_key >= list_cache_.size()) list_cache_.resize(list_key + 1);
+    list_cache_[list_key] = list;
+    return s_->create(parent, list, values.data());
 }
 
 Id World::create_raw(Id parent, std::span<const ComponentValue> values) {
