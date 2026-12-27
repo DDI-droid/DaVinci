@@ -385,7 +385,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq ninja-build mesa-vulkan-drivers libvulkan-dev vulkan-validationlayers
+          sudo apt-get install -y -qq ninja-build mesa-vulkan-drivers libvulkan-dev vulkan-validationlayers llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-common-18-dev liblld-18-dev zlib1g-dev libzstd-dev
       - name: Slang
         run: |
           curl -sSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64-glibc-2.28.tar.gz"
@@ -394,7 +394,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
-        run: cmake --build build --target dv_gpu_tests dv-shaderc
+        run: cmake --build build --target dv_gpu_tests dv-shaderc dv_agent_shader_tests
       - name: GPU tests on lavapipe
         env:
           DV_REQUIRE_GPU: "1"
@@ -405,6 +405,21 @@ jobs:
           dpkg-query -W mesa-vulkan-drivers vulkan-validationlayers
           if [ "${{ matrix.vector_width }}" = "256" ]; then export DV_GPU_EXPORT="$RUNNER_TEMP/lavapipe"; fi
           ./build/tests/dv_gpu_tests
+      - name: Agents' own shaders, from a snippet to the screen
+        env:
+          DV_REQUIRE_GPU: "1"
+          DV_VULKAN_VALIDATION: "1"
+          LP_NATIVE_VECTOR_WIDTH: ${{ matrix.vector_width }}
+        run: |
+          export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" DV_GPU_EXPORT="$RUNNER_TEMP/agent-shaders"
+          timeout 600 stdbuf -oL ./build/tests/agent_shaders/dv_agent_shader_tests --duration=true
+      - name: Keep pictures of agents' shaders
+        if: matrix.vector_width == '256'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-shaders
+          path: ${{ runner.temp }}/agent-shaders
+          if-no-files-found: error
       - name: The R3 gate's own code on a few strokes, with validation; lavapipe's timings mean nothing
         if: matrix.vector_width == '256'
         env:
@@ -581,8 +596,9 @@ jobs:
           -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDV_WERROR=ON -DDV_BUILD_BENCH=OFF -DDV_BUILD_CODE_PROCESS=ON -DDV_BUILD_QUIC=ON "-DDV_SLANG_DIR=$RUNNER_TEMP/slang"
       - name: Build
         run: |
-          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process davinci-agent-process dv_code_process_tests
+          cmake --build build -j 4 --target davinci-node davinci-launch davinci-clang davinci-code-process davinci-agent-process dv_code_process_tests dv_agent_shader_tests
           cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node
+          cp -P "$RUNNER_TEMP"/slang/lib/libslang*.so* build/node/agent_process
           mkdir build/node/agent/lib
           cp -L "$RUNNER_TEMP"/base/lib/libstdc++.so.6 "$RUNNER_TEMP"/base/lib/libgcc_s.so.1 build/node/agent/lib
           cp -r build/node/agent/lib build/node/agent_process
@@ -597,6 +613,8 @@ jobs:
         run: >
           DV_REQUIRE_PROGRAMS=1 XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemd-run --user --scope --quiet -p Delegate=yes timeout 900 stdbuf -oL ./build/tests/agent/dv_code_process_tests --duration=true
+      - name: Agents' shaders
+        run: timeout 600 stdbuf -oL ./build/tests/agent_shaders/dv_agent_shader_tests --duration=true
       - name: Gather the programs with what they read
         run: |
           mkdir -p "$PROGRAMS/include/agent" "$PROGRAMS/fonts" "$PROGRAMS/licenses" "$PROGRAMS/lib"
@@ -642,7 +660,9 @@ jobs:
       - name: Agent code compiles and runs there
         run: |
           printf '%s\n' '#include "agent/api.hpp"' '#include "davinci/lib/ink.hpp"' '#include "davinci/lib/text.hpp"' \
-            'dv::code_process::once([](dv::World&) { dv::code_process::print("hello from the code process\n"); });' > hello.cpp
+            'dv::code_process::once([](dv::World& w) {' \
+            '    if (dv::code_process::shader(w, R"(import davinci; [shader("compute")] [numthreads(1, 1, 1)] void nothing() {})")) dv::code_process::print("hello from the code process\n");' \
+            '});' > hello.cpp
           docker exec -i clean "./$PROGRAMS/davinci-clang" --board board < hello.cpp | tee hello.txt
           grep "hello from the code process" hello.txt
       - name: A scanner reads the QR code, and another Bonjour implementation finds the node
