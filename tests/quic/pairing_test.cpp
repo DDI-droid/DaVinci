@@ -84,6 +84,9 @@ std::uint64_t dials(const Machine& m, const Machine& main) {
     return stats ? stats->connections : 0;
 }
 
+// Whether the main node has made an entity for the machine.
+bool known(Machine& main, const Machine& m) { return bool(dv::machines::find(*main.world, std::span<const uint8_t, 32>(key_of(*m.stack)))); }
+
 Record first_message(const std::string& code) {
     auto bytes = std::make_shared<std::vector<std::byte>>(kFirstMessageBytes);
     (*bytes)[0] = std::byte('M');
@@ -130,7 +133,7 @@ TEST_CASE("network: a device with a wrong code or none is told that it isn't pai
         // It dials again, and it is no different.
         CHECK(forest.until([&] { return dials(pad, main) >= 2; }));
         CHECK(arrived == 0);
-        CHECK(!forest.element(pad));
+        CHECK_FALSE(known(main, pad));
         CHECK(!pad.network->machine());
         CHECK(pad.sync->board() == 0);
         CHECK(pad.sync->run() == 0);
@@ -145,7 +148,7 @@ TEST_CASE("network: while no code waits the main node refuses a device's key, wh
     Machine pad = pad_with(kRight, main);
     Forest forest{main, {&pad}};
     CHECK(forest.until([&] { return pad.network->not_paired(); }));
-    CHECK(!forest.element(pad));
+    CHECK_FALSE(known(main, pad));
     CHECK(!main.stack->link_stats(QuicStack::reach_link(pad.stack->key(), false)));
     // Once a code waits, the one it has is the right one.
     list.expect_one(true);
