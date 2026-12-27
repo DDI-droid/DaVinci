@@ -100,12 +100,12 @@ TEST_CASE("session: one saved but unreadable is told apart from none, whatever p
     AgentSession good = *w->get<AgentSession>(holder);
     auto put = [&](std::vector<std::byte> bytes) { return w->payloads().put(bytes.data(), bytes.size(), w->board_step()); };
 
+    std::vector<std::byte> short_bytes = snippets_payload(*w);
+    short_bytes.pop_back();
     // A payload the board names but does not have.
     w->set(holder, AgentSession{Hash128{0x1234, 0x5678}, good.disabled});
     CHECK_FALSE(record.read().has_value());
     // A snippet cut short: its length promises more bytes than there are.
-    std::vector<std::byte> short_bytes = snippets_payload(*w);
-    short_bytes.pop_back();
     w->set(holder, AgentSession{put(short_bytes), good.disabled});
     CHECK_FALSE(record.read().has_value());
     // Behavior ids are eight bytes each.
