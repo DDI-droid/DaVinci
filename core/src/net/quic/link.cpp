@@ -202,6 +202,10 @@ void QuicStack::Impl::on_connection_end(Link& link, picoquic_cnx_t* cnx) {
                       link.incoming_errors, static_cast<unsigned>(link.last_incoming_error), static_cast<unsigned long long>(verifier->undecided()));
         link.stats.last_close += handshake;
     }
+    link.stats.key_refused = !link.inbound && (remote_application == kRefusedClose || (!link.session_confirmed && remote == kRefusedHandshake));
+    if (!link.stats.key_refused) return;
+    link.ended_error = LinkError::KeyProofFailed;
+    link.stats.last_failure = "the peer refused this machine's key: this machine is not paired with it";
 }
 
 // What a dialer reports when a listener turned it away for its network version: the listener's version and commit from its close reason, then its own.
@@ -221,7 +225,8 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
         verifier->forget(ended);
         if (!link.inbound) picoquic_delete_cnx(ended);
     }
-    const bool established = link.session_confirmed;
+    const bool refused = link.session_confirmed && link.stats.key_refused;
+    const bool established = link.session_confirmed && !refused;
     link.connection_ready = false;
     link.closing = false;
     link.session_confirmed = false;
@@ -253,9 +258,9 @@ void QuicStack::Impl::end_connection(Link& link, std::uint64_t now_us) {
         link.backoff_ms = config.reconnect_min_ms; // A key hook still deciding is no failure: the next attempt takes its answer.
         if (established) link.failure_reported = false;
     } else {
-        if (!link.failure_reported) push_error(link, link.ended_error);
+        if (!link.failure_reported || link.stats.key_refused) push_error(link, link.ended_error);
         link.failure_reported = true;
-        link.backoff_ms = std::min<std::uint32_t>(std::max<std::uint32_t>(link.backoff_ms, 1) * 2, config.reconnect_max_ms);
+        link.backoff_ms = refused ? config.reconnect_max_ms : std::min<std::uint32_t>(std::max<std::uint32_t>(link.backoff_ms, 1) * 2, config.reconnect_max_ms);
     }
     if (link.handshake_rejected && !link.reach) link.phase = Phase::Failed; // A reach keeps trying: another of the peer's addresses may be the peer.
     link.dial_at_us = now_us + std::uint64_t(link.backoff_ms) * 1000;
@@ -608,7 +613,7 @@ void QuicStack::Impl::teardown_retired(std::uint64_t now_us) {
             if (!link.close_sent) {
                 link.close_sent = true;
                 link.retired_at_us = now_us;
-                picoquic_close(link.cnx, 0);
+                picoquic_close(link.cnx, link.close_code);
             } else if (now_us - link.retired_at_us > kRetireGraceUs) {
                 picoquic_close_immediate(link.cnx);
                 link.retired_at_us = now_us;

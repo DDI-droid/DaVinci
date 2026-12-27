@@ -110,6 +110,15 @@ std::string QuicStack::warning() const {
 bool QuicStack::send_probe(const std::string& peer, std::span<const std::byte> packet) { return impl_->send_probe(peer, packet); }
 IntentResult QuicStack::reach(const std::string& key, std::span<const std::string> endpoints, bool dial) { return impl_->reach(key, endpoints, dial); }
 const std::string& QuicStack::key() const { return impl_->own_key; }
+
+void QuicStack::refuse(LinkId link) {
+    const Impl::Lock lock(impl_->mutex);
+    const auto found = impl_->links.find(link);
+    if (found == impl_->links.end()) return;
+    found->second->close_code = kRefusedClose;
+    impl_->apply(LinkIntent{LinkIntentKind::Abandon, link, {}});
+}
+
 const QueueLimits& QuicStack::limits() const { return impl_->config.limits; }
 std::vector<std::string> QuicStack::addresses() const { return impl_->addresses(); }
 
