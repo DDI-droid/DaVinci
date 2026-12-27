@@ -201,6 +201,42 @@ TEST_CASE("variable: a template's variables are made once, also for a type in an
     CHECK(both.code->call("dv_made") == 3);
 }
 
+TEST_CASE("variable: a template's variable over a lambda's type is one variable, in its own snippet, a later one and after a new compiler") {
+    TwoProcesses both;
+    REQUIRE(both.add("template <class T> struct Of { static inline long all = 0; };\nauto first = [] {};\nauto second = [] {};\n"
+                     "extern \"C\" long dv_first() { return ++Of<decltype(first)>::all; }\n"
+                     "extern \"C\" long dv_second() { return Of<decltype(second)>::all; }\n++Of<decltype(first)>::all;\n") == "");
+    CHECK(both.code->call("dv_first") == 2);
+    const auto uses = [](const std::string& name) {
+        return "extern \"C\" long " + name + "() { return ++Of<decltype(first)>::all * 10 + Of<decltype(second)>::all; }\n";
+    };
+    REQUIRE(both.add(uses("dv_later")) == "");
+    CHECK(both.code->call("dv_later") == 30);
+    both.compiler = open_compiler();
+    REQUIRE(both.compiler->know(both.kept) == "");
+    REQUIRE(both.add(uses("dv_new_compiler")) == "");
+    CHECK(both.code->call("dv_new_compiler") == 40);
+    CHECK(both.code->call("dv_first") == 5);
+    CHECK(both.code->call("dv_second") == 0);
+}
+
+TEST_CASE("variable: a thread_local that has to be constructed is refused, with its line and why; a plain one, or one inside a function, isn't") {
+    TwoProcesses both;
+    for (const std::string& declared : {"thread_local std::string name;", "static thread_local std::vector<int> list{1, 2};", "thread_local int seen = std::rand();",
+                                        "struct Seen { static inline thread_local std::string last; };",
+                                        "template <class T> struct Of { static inline thread_local std::string last; };\nsize_t used = Of<int>::last.size();"}) {
+        CAPTURE(declared);
+        const std::string problem = both.add("#include <cstdlib>\n#include <string>\n#include <vector>\n" + declared + "\n");
+        CHECK_MESSAGE(problem.find(":4:") != std::string::npos, problem);
+        CHECK_MESSAGE(problem.find("thread_local") != std::string::npos, problem);
+        CHECK_MESSAGE(problem.find("constructor") != std::string::npos, problem);
+    }
+    REQUIRE(both.add("#include <string>\nthread_local long counted = 3;\n"
+                     "extern \"C\" long dv_counted() {\n    static thread_local std::string text;\n    text += 'x';\n    return ++counted * 10 + long(text.size());\n}\n") == "");
+    CHECK(both.code->call("dv_counted") == 41);
+    CHECK(both.code->call("dv_counted") == 52);
+}
+
 TEST_CASE("variable: a class with a virtual function defined outside it works in statements and later code") {
     TwoProcesses both;
     REQUIRE(both.add("#include <memory>\n#include <vector>\nstruct Behavior { virtual ~Behavior() = default; virtual int tick(int dt) = 0; };\n"

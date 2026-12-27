@@ -11,6 +11,7 @@ add_executable(dv_code_process_tests
   app_test.cpp
   cli_test.cpp
   commands_test.cpp
+  compiled_code_test.cpp
   create_test.cpp
   engine_test.cpp
   host_test.cpp
