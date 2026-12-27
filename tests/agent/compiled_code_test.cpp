@@ -333,7 +333,7 @@ TEST_CASE("compiled code: a full board is back at once after a crash, and after 
     sent_to_run_ms(b, for_agents(snippets::small(1000)));
     size_t code = 0;
     for (const KeptSnippet& s : host(b).session().snippets) code += s.code.size();
-    std::printf("RESULT %d snippets: their %.1f MB of compiled code took %.1f ms to save\n", kBoard, double(code) / 1e6, saving);
+    std::printf("RESULT %d snippets of %.1f MB: one more took %.2f ms to save\n", kBoard, double(code) / 1e6, saving);
     sent_to_run_ms(b, for_agents(snippets::large(2000)));
     const double ten = sent_to_run_ms(b, for_agents(snippets::small(1010))), two_hundred = sent_to_run_ms(b, for_agents(snippets::large(2001)));
     std::printf("RESULT %d snippets: 10 lines run %.0f ms after they were sent, 200 lines %.0f ms\n", kBoard, ten, two_hundred);
