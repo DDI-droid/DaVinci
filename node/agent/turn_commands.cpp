@@ -45,6 +45,7 @@ void put_change(CommandBuffer& cb, const StructChange& c) {
         add(cb, Command::Create, [&](Writer& w) {
             w.id(c.id);
             w.id(c.parent);
+            w.raw(c.value.data(), c.value.size());
         });
         return;
     case K::Destroy: add(cb, Command::Destroy, [&](Writer& w) { w.id(c.id); }); return;
@@ -107,7 +108,12 @@ public:
         });
         on(Command::Create, [this](Reader& r) {
             Id id = r.id(), parent = r.id();
-            return [this, id, parent] { done(reserved(id) && w_.create_with_id(id, parent)); };
+            Given values;
+            while (!r.done()) {
+                const TypeId t = r.u32();
+                values.emplace_back(t, bytes_of(r));
+            }
+            return [this, id, parent, values = std::move(values)] { create(id, parent, values); };
         });
         on(Command::Destroy, [this](Reader& r) {
             Id id = r.id();
@@ -148,6 +154,7 @@ public:
     }
 
 private:
+    using Given = std::vector<std::pair<TypeId, std::span<const std::byte>>>;
     template <class F> void on(Command kind, F&& read) {
         applier_.on(uint16_t(kind), [read = std::forward<F>(read)](Reader& r) -> CommandApplier::Action { return read(r); });
     }
@@ -167,9 +174,15 @@ private:
         done(t != kNoType);
         return t;
     }
-    void set(Id id, TypeId t, const void* value, size_t n) {
-        bool fits = known(t) && (!value || n == w_.store().type(t).size);
-        done(fits && w_.set_raw(id, t, value));
+    bool fits(TypeId t, const void* value, size_t n) const { return known(t) && (!value || n == w_.store().type(t).size); }
+    void set(Id id, TypeId t, const void* value, size_t n) { done(fits(t, value, n) && w_.set_raw(id, t, value)); }
+    void create(Id id, Id parent, const Given& given) {
+        std::vector<ComponentValue> values;
+        for (const auto& [t, v] : given) {
+            if (fits(type(t), v.data(), v.size())) values.push_back({type(t), v.data()});
+            else done(false);
+        }
+        done(reserved(id) && w_.create_with_id(id, parent, values));
     }
 
     World& w_;
