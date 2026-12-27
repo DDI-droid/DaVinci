@@ -175,6 +175,15 @@ double median(std::vector<double> values) {
 
 double ms_since(std::uint64_t began_ns) { return double(now_ns() - began_ns) / 1e6; }
 
+// How a link is doing, for a test that fails.
+std::string health(const Party& party, LinkId link) {
+    const auto s = party.machine.stack->link_stats(link);
+    if (!s) return "no link";
+    return s->state + "; connections " + std::to_string(s->connections) + ", held " + std::to_string(s->held_records) + ", round trip " + std::to_string(s->rtt_us) + " us, window " +
+           std::to_string(s->cwin_bytes) + ", in flight " + std::to_string(s->in_flight_bytes) + ", packets " + std::to_string(s->packets_sent) + " of which lost " +
+           std::to_string(s->lost_packets) + "; " + s->last_failure + "; " + s->last_close;
+}
+
 TEST_CASE("stream: one source feeds two iPads, each machine has its half in its own tree, and every record arrives there once and in order") {
     Rig r(2);
     const Id stream = r.stream(kOrdered);
@@ -249,6 +258,7 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
     constexpr size_t kBytes = 400000, kBytesPerSecond = 2000000;
     constexpr double kRecordMs = 200;
     r.relay->limit(kBytesPerSecond);
+    const LinkId link = r.main.machine.network->link_of(dv::machines::end_to(r.w(), kMainMachine, r.machines[0]));
     std::vector<StreamRecord> got;
     uint64_t made = 0;
     for (int turn = 0; turn < 40; ++turn) {
@@ -260,6 +270,8 @@ TEST_CASE("stream: behind a slow link older records are dropped, those on their 
         const std::uint64_t until = raised_ns + std::uint64_t(50e6 * kSlowdown);
         std::uint64_t next_put = raised_ns;
         while (now_ns() < until || events_ms.size() < size_t(raised) || !state_there) {
+            INFO("turn " << turn << ", events " << events_ms.size() << ", state " << state_there << ", records " << got.size() << "; main: " << health(r.main, link)
+                         << "; iPad: " << health(*r.pads[0], r.pads[0]->machine.network->main_link()));
             REQUIRE(ms_since(raised_ns) < double(kPatience.count()));
             if (now_ns() >= next_put) {
                 ++made;
