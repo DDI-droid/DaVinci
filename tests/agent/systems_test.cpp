@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 #include <signal.h>
+#include <sys/wait.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <stdexcept>
 
@@ -545,6 +547,60 @@ TEST_CASE("agent system: every change keeps the agent that wrote its code, run-o
     CHECK(authors_of_a_step() == expected);
     CHECK(info_of(w, "7").author.agent == 7);
     CHECK(info_of(w, "8").author.agent == 8);
+}
+
+namespace {
+
+// Takes no step until the snippet's answer is on its way: the next one compiles after it, and leaves a file.
+void compile_between_steps(AgentBoard& b, uint16_t agent, const std::string& source) {
+    const std::string answered = b.dir.path + "/answered";
+    Host& host = b.code_process_controller->host();
+    host.compile(source, agent);
+    host.compile("#include <fstream>\nstd::ofstream(\"" + answered + "\") << 1;\n", agent);
+    const auto until = std::chrono::steady_clock::now() + kPatience;
+    while (!std::filesystem::exists(answered) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(std::filesystem::exists(answered));
+}
+
+} // namespace
+
+TEST_CASE("agent system: a system and an observer sent while the code process loads the session run, also when their answer comes in the step it attaches in") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    const Id heard = counter(b);
+    compile_as(b, 7, system_snippet("saved", b.other, "r->hz += 1;"));
+    Host* host = &b.code_process_controller->host();
+    SUBCASE("the board opens") {
+        b.code_process_controller.reset();
+        b.open();
+        host = &b.code_process_controller->host();
+    }
+    SUBCASE("a successor takes over while it loads, because the retired code process died") {
+        const pid_t retired = host->pid();
+        const size_t starts = host->starts();
+        host->retire();
+        REQUIRE(b.step_until([&] { return host->starts() > starts; }));
+        REQUIRE(host->pid() == retired);
+        kill(retired, SIGKILL);
+        siginfo_t ended;
+        REQUIRE(waitid(P_PID, id_t(retired), &ended, WEXITED | WNOWAIT) == 0);
+        b.step();
+    }
+    REQUIRE(host->state() == CodeProcessState::Starting);
+    compile_between_steps(b, 7, system_snippet("new", b.counted, "r->hz += 1;") + hears("new hears", heard));
+    b.step();
+    REQUIRE(host->attached());
+
+    const float was = b.count(), was_saved = b.count(b.other), was_heard = b.count(heard);
+    for (int i = 0; i < 3; ++i) {
+        b.world->emit(b.counted, systems_test::Knock{1});
+        b.step();
+    }
+    CHECK(b.count() == was + 3);
+    CHECK(b.count(heard) == was_heard + 3);
+    CHECK(b.count(b.other) == was_saved + 3);
+    CHECK_FALSE(info_of(*b.world, "new").crashed);
+    CHECK(b.notices("no longer loads") == 0);
 }
 
 TEST_CASE("agent system: a turn longer than a whole step gives one notice naming the system over 100 steps, and one more once its code is replaced") {
