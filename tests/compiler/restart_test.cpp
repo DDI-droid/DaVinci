@@ -42,7 +42,7 @@ TEST_CASE("restart: 100 kept snippets start in a fresh process, and a fresh comp
 
 TEST_CASE("restart: code that no longer compiles is said") {
     Code gone;
-    gone.number = 1;
+    gone.id = gone.number = 1;
     gone.source = "#include <no_such_header.h>\n";
     const std::vector<Code> earlier = {gone};
     CHECK(open_compiler()->know(earlier).find("'no_such_header.h' file not found") != std::string::npos);

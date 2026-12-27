@@ -46,22 +46,25 @@ std::unique_ptr<Compiler> Compiler::open(const Settings& settings, std::string* 
     return std::unique_ptr<Compiler>(new Compiler(std::move(names), std::move(session), settings.deadline));
 }
 
-Compiled Compiler::compile(std::string_view source) {
+Compiled Compiler::compile(std::string_view source, const std::vector<Component>&) {
     const uint32_t number = next_++;
     last_.reset();
     std::string problem;
     const std::vector<std::byte> answer = child_.run(
         deadline_,
         [&](const Child::Answer& tell) {
-            session_->at_error_limit([&](const std::string& said) { tell(encode(Compiled{false, said, {}})); });
+            session_->at_error_limit([&](const std::string& said) { tell(encode(Compiled{false, said, {}, {}, {}, {}, false})); });
             tell(encode(session_->compile(number, source, *names_)));
         },
         &problem);
     Compiled c;
-    if (!decode(answer, c)) return {false, problem, {}};
+    if (!decode(answer, c)) return {false, problem, {}, {}, {}, {}, false};
+    c.code.id = number;
     if (c.ok) last_ = c.code;
     return c;
 }
+
+Again Compiler::again(std::span<const uint32_t>) { return {}; }
 
 std::string Compiler::started(bool ok) {
     const std::optional<Code> last = std::exchange(last_, std::nullopt);
