@@ -108,8 +108,8 @@ TEST_CASE("review: dispatch outside a step does not replay what it already handl
 TEST_CASE("review: deleting an element tells on_remove about each of its components") {
     auto w = test_world(0, size_t(1) << 30);
     int pos_removed = 0, sel_removed = 0;
-    w->on_remove<t::Pos>([&](World&, Id) { ++pos_removed; });
-    w->on_remove<t::Selected>([&](World&, Id) { ++sel_removed; });
+    w->on_remove<t::Pos>([&](World&, Id, const t::Pos&) { ++pos_removed; });
+    w->on_remove<t::Selected>([&](World&, Id, const t::Selected&) { ++sel_removed; });
     Id e = w->create();
     w->set(e, t::Pos{1, 1});
     w->set(e, t::Selected{2});
