@@ -89,6 +89,7 @@ struct QuicStack::Impl {
     enum class Phase : std::uint8_t { Idle, Dialing, Connected, Failed };
     enum class RxStage : std::uint8_t { Preface, Frames, Control };
     enum class Resolution : std::uint8_t { Idle, Pending, Ready, Failed };
+    enum class RxRead : std::uint8_t { Dry, More, Ended, Broken }; // What a read left of a record's stream.
 
     // One unit staged for a stream: its framing bytes, then a view of the payload that is copied once, into the packet.
     struct TxUnit {
@@ -191,6 +192,9 @@ struct QuicStack::Impl {
         bool dead = false; // Reset and fully handed up, to be erased.
         bool fin = false; // The peer ended the stream.
         bool current = false; // The oldest stream of its channel, the only one the upper stack reads.
+        bool sorted = false; // Its header has said whether the carrier takes it, on this channel, or the step.
+        bool carried = false;
+        ChannelId carried_channel = 0;
     };
 
     // A latest-only record that arrived whole, held until the upper stack reads it.
@@ -296,6 +300,7 @@ struct QuicStack::Impl {
         std::unordered_map<std::uint64_t, std::unique_ptr<RxStream>> rx_streams;
         std::uint64_t event_rx = kNoStream; // The peer's events stream, once it has opened one.
         std::deque<std::uint64_t> ready_streams; // Channel streams holding bytes, in the order the upper stack reads them.
+        std::vector<std::uint64_t> arrived; // With a carrier: those not sorted yet, and those it has no room for.
         std::vector<std::uint64_t> next_seq; // The place of the stream each channel slot reads next.
         std::unordered_map<std::uint64_t, std::uint64_t> parked; // Streams that wait for an older one of their channel, by slot and place.
         std::vector<std::uint64_t> slot_window; // The credit window a channel's last stream grew to, which its next one starts from.
@@ -394,6 +399,13 @@ struct QuicStack::Impl {
     IntentResult report_error(LinkId id, LinkError error);
     void retire(std::unordered_map<LinkId, std::unique_ptr<Link>>::iterator found);
 
+    // Streams' records on the network thread, in carry.cpp.
+    void carry_streams(StreamCarrier* taker);
+    void feed_streams();
+    static bool sort_stream(RxStream& stream);
+    void sort_arrived(Link& link, bool carrying);
+    bool carry_record(Link& link, RxStream& stream);
+
     // The loop, its sockets and the connections, in loop.cpp.
     void start();
     void shutdown();
@@ -486,6 +498,7 @@ struct QuicStack::Impl {
     bool pull(Link& link, RxStream& stream, std::span<RecordFragment> into, std::size_t& produced, std::size_t limit);
     bool handle_header(Link& link, RxStream& stream);
     void drop_front(RxStream& stream, std::size_t bytes);
+    RxRead read_stream(Link& link, RxStream& stream, std::span<RecordFragment> into, std::size_t& produced);
     void make_ready(Link& link, RxStream& stream);
     void make_current(Link& link, RxStream& stream);
     void finish_rx_stream(Link& link, std::uint64_t stream_id);
@@ -528,6 +541,7 @@ struct QuicStack::Impl {
     std::uint32_t room_cap = 0;
     mutable SpinningMutex mutex;
     UnlockedReader reader{mutex};
+    StreamCarrier* carrier = nullptr; // Used under the lock.
     std::vector<Link*> planning; // The links of one planning pass, since a source read lets the upper stack open and close links meanwhile.
     picoquic_quic_t* quic = nullptr;
     std::unique_ptr<quic::PeerVerifier> verifier;

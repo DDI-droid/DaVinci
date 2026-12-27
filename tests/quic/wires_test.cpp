@@ -174,6 +174,8 @@ struct Unread final : Stack, Links {
     LinkEpoch epoch(LinkId) const override { return connected ? 1 : 0; }
     std::uint64_t connection(LinkId) const override { return connected; }
     void handle(TrafficKind, Handler) override {}
+    void carry_streams(StreamCarrier*) override {}
+    void wake() override {}
 
     QueueLimits queues = quic_test::limits();
     std::uint64_t connected = 1;

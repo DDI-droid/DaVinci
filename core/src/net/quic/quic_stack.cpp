@@ -100,6 +100,8 @@ QuicTotals QuicStack::totals() const { return impl_->totals(); }
 std::vector<QuicSocketStats> QuicStack::socket_stats() const { return impl_->socket_stats(); }
 bool QuicStack::migrate(LinkId link, const std::string& local_ip) { return impl_->migrate(link, local_ip); }
 void QuicStack::step(std::chrono::microseconds max_wait) { impl_->step(max_wait.count()); }
+void QuicStack::carry_streams(StreamCarrier* carrier) { impl_->carry_streams(carrier); }
+void QuicStack::wake() { impl_->wake(); }
 void QuicStack::pause() { impl_->pause(); }
 void QuicStack::unpause() { impl_->unpause(); }
 const std::string& QuicStack::error() const { return impl_->failure; }
@@ -435,29 +437,12 @@ ReceiveResult QuicStack::Impl::receive(LinkId id, std::span<RecordFragment> into
             link.datagram_turn = true;
             RxStream* stream = stream_of(stream_id);
             if (stream == nullptr) continue;
-            stream->ready = false;
-            unaccount(link, *stream);
-            const bool parsed = pull(link, *stream, into, produced, 16);
-            account(link, *stream);
-            note_credit(link, *stream);
-            if (!parsed) {
-                request_violation(link, "the peer's channel stream held bytes that are not records");
-                break;
-            }
-            if (stream->queued == 0) {
-                const std::uint64_t emptied = picoquic_current_time(); // How often the reader empties the stream, which the window must also cover.
-                if (stream->read_us != 0) stream->read_gap_us = stream->read_gap_us == 0 ? emptied - stream->read_us : (7 * stream->read_gap_us + (emptied - stream->read_us)) / 8;
-                stream->read_us = emptied;
-            }
-            const bool ended = stream->fin && stream->queued == 0 && !stream->reset_pending;
-            if (ended && (stream->in_payload || !stream->carry.empty())) {
-                request_violation(link, "a record's stream ended before its record did");
-                break;
-            }
-            if (stream->dead || ended) {
-                finish_rx_stream(link, stream_id);
+            const RxRead read = read_stream(link, *stream, into, produced);
+            if (read == RxRead::Broken) break;
+            if (read == RxRead::Ended) {
                 finished = true;
-            } else if (stream->queued > 0 || stream->reset_pending) {
+                sort_arrived(link, false);
+            } else if (read == RxRead::More) {
                 stream->ready = true;
                 link.ready_streams.push_back(stream_id);
             }

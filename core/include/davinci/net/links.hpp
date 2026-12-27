@@ -19,6 +19,18 @@ struct Arrival {
     std::vector<std::byte> bytes;
 };
 
+// Moves streams' records on the network thread, so that they skip the step. The stack holds its lock meanwhile: calling it back is fine, waiting is not.
+class StreamCarrier {
+public:
+    virtual ~StreamCarrier() = default;
+    // Whether the channel's next record can be taken now; one that can't stays with its sender until wake().
+    virtual bool ready(LinkId link, ChannelId channel) = 0;
+    // The next bytes of a record, as they arrive.
+    virtual void arrived(LinkId link, const RecordFragment& fragment) = 0;
+    // Before the network sends and after: hands the stack what it can take now.
+    virtual void feed() = 0;
+};
+
 class Links {
 public:
     using Handler = std::function<void(Arrival&&)>;
@@ -38,6 +50,10 @@ public:
     virtual std::uint64_t connection(LinkId link) const = 0;
     // Records of one traffic kind go to the handler in arrival order; those that came before it was set go first.
     virtual void handle(TrafficKind traffic, Handler handler) = 0;
+    // Streams' records go to the carrier from now on; null takes it away, and once this returns the network thread is done with it. Set before a link is up.
+    virtual void carry_streams(StreamCarrier* carrier) = 0;
+    // From any thread: has the network thread look at its carrier.
+    virtual void wake() = 0;
 };
 
 } // namespace dv::net
