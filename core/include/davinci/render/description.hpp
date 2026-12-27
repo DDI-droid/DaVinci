@@ -207,10 +207,12 @@ namespace dv {
 // The element's render description; without one, the description registered for its kind draws it.
 struct RenderDescription {
     Hash128 description;
+    // How far the drawing reaches from its origin, which gives its entity's Bounds; zero leaves them to whoever sets them.
+    Vec2 size;
 };
 
 } // namespace dv
 
-DV_FIELDS(dv::RenderDescription, description)
+DV_FIELDS(dv::RenderDescription, description, size)
 DV_DELIVERY(dv::RenderDescription, ::dv::Delivery::Pushed, description)
 DV_SPARSE(dv::RenderDescription)

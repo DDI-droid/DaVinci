@@ -42,6 +42,7 @@ public:
     LinkId link_of(Id end) const override;
     LinkId main_link() const override { return main_link_; }
     LinkEpoch epoch(LinkId link) const override;
+    std::uint64_t connection(LinkId link) const override;
     void handle(TrafficKind traffic, Handler handler) override;
     // The main node is reached at another address from now on, "host:port#key"; false, and nothing changes, unless the key is the one it had.
     bool set_main_endpoint(const std::string& endpoint);
