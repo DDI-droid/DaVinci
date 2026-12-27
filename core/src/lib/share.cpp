@@ -25,6 +25,11 @@ const Pool& boards_of(World& w) {
     return s.pools[size_t(s.meta[w.type<machines::Board>()].pool)];
 }
 
+Id original_of(World& w, Id entity) {
+    const Copy* copy = w.get<Copy>(entity);
+    return copy ? copy->of : entity;
+}
+
 // The component's field that this one is, or is a part of.
 std::string_view field_of(const FieldInfo& f) {
     const std::string_view name = f.name.view();
@@ -42,8 +47,7 @@ void keep_own(World& w, Id entity, std::span<const TypeId> types) {
 }
 
 Id in_tree(World& w, Id entity, Id machine) {
-    const Copy* copy = w.get<Copy>(entity);
-    const Id original = copy ? copy->of : entity;
+    const Id original = original_of(w, entity);
     const auto there = [&](Id id) { return w.alive(id) && machines::machine_of(w, id) == machine; };
     if (there(original)) return original;
     Id found;
@@ -53,23 +57,24 @@ Id in_tree(World& w, Id entity, Id machine) {
     return found;
 }
 
-Share::Share(World& w) : w_(w), s_(w.store()) {
+Share::Share(World& w) : w_(w), s_(w.store()), turn_(w.step_number()) {
     w_.type<Copy>();
     w_.type<NotShared>();
 }
 
 void Share::run() {
+    const bool again = w_.step_number() > turn_ + 1;
     // What changed while it was off is not known, so it starts again from the trees as they are.
-    if (w_.step_number() > turn_ + 1) forget();
+    if (again) forget();
     turn_ = w_.step_number();
-    copy_changes();
+    copy_changes(again);
 }
 
 void Share::keep_up() {
-    if (trees_.size() > 1 && w_.step_number() <= turn_ + 1) copy_changes();
+    if (trees_.size() > 1 && w_.step_number() <= turn_ + 1) copy_changes(false);
 }
 
-void Share::copy_changes() {
+void Share::copy_changes(bool again) {
     if (read_step_ != w_.step_number()) ops_read_ = changes_read_ = 0;
     read_step_ = w_.step_number();
     if (boards_of(w_).count < 2) return forget();
@@ -82,7 +87,7 @@ void Share::copy_changes() {
     unfinished_ = s_.find_type(Reflect<ink::Unfinished>::name);
     drop_trees();
     follow(ops, changes);
-    find_trees();
+    find_trees(again);
     // Once everything has its place, so that what a value names is there to be named.
     for (const Fresh& f : fresh_) level(f);
     fresh_.clear();
@@ -98,6 +103,8 @@ void Share::forget() {
     numbers_.clear();
     originals_.clear();
     free_.clear();
+    past_.clear();
+    oldest_.clear();
 }
 
 void Share::write_as(const Author& by) {
@@ -159,7 +166,7 @@ void Share::drop_trees() {
 }
 
 // Boards that were shared before come first, as they are; each new one is filled from those.
-void Share::find_trees() {
+void Share::find_trees(bool again) {
     const Pool& pool = boards_of(w_);
     const std::vector<Id> boards(pool.owner, pool.owner + pool.count);
     std::vector<std::pair<bool, Id>> found;
@@ -173,7 +180,37 @@ void Share::find_trees() {
         found.emplace_back(!before, board);
     }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return std::pair(a.first, a.second.v) < std::pair(b.first, b.second.v); });
-    for (const auto& [fresh, board] : found) add_tree(board, fresh && !trees_.empty());
+    const auto fresh = std::find_if(found.begin(), found.end(), [](const auto& f) { return f.first; });
+    for (auto f = found.begin(); f != fresh; ++f) add_tree(f->second, false);
+    if (again) catch_up();
+    for (auto f = fresh; f != found.end(); ++f) add_tree(f->second, !trees_.empty());
+}
+
+// What was made or deleted while it was off; what was taken out of something deleted goes where it stands on the other iPads.
+void Share::catch_up() {
+    write_as(kFilling);
+    // What each iPad has, also what is its own.
+    std::vector<std::vector<bool>> has;
+    for (const Tree& t : trees_) {
+        has.emplace_back(originals_.size());
+        for (Id id : under(t.board, true))
+            if (const uint32_t* n = numbers_.find(original_of(w_, id).v)) has.back()[*n] = true;
+    }
+    for (uint32_t n = 0; n < originals_.size(); ++n) {
+        if (s_.alive(originals_[n]) || std::all_of(has.begin(), has.end(), [&](const auto& there) { return there[n]; })) continue;
+        const Id copy = std::find_if(trees_.begin(), trees_.end(), [&](const Tree& t) { return bool(t.at[n]); })->at[n];
+        take_away(copy);
+        w_.destroy(copy);
+    }
+    for (const Tree& t : trees_)
+        for (Id id : under(t.board, false))
+            for (size_t k = 0; k < trees_.size(); ++k)
+                if (!has[k][*numbers_.find(id.v)]) copy_into(k, id);
+    for (uint32_t n = 0; n < originals_.size(); ++n) {
+        const auto stands = [&](const Tree& t) { return t.at[n] && w_.parent(t.at[n]); };
+        const auto placed = std::find_if(trees_.begin(), trees_.end(), stands);
+        if (placed != trees_.end() && std::any_of(trees_.begin(), trees_.end(), [&](const Tree& t) { return t.at[n] && !stands(t); })) move(placed->at[n], kFilling);
+    }
 }
 
 void Share::add_tree(Id board, bool fill) {
@@ -196,8 +233,7 @@ void Share::add_tree(Id board, bool fill) {
 
 // The entity's number, that of the one it is a copy of if there is one.
 uint32_t Share::enter(size_t tree, Id id) {
-    const Copy* copy = w_.get<Copy>(id);
-    const Id original = copy ? copy->of : id;
+    const Id original = original_of(w_, id);
     uint32_t n = 0;
     if (const uint32_t* known = numbers_.find(original.v)) {
         n = *known;
