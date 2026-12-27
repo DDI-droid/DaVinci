@@ -124,11 +124,7 @@ double x_of(World& w, Id id) {
     return place ? place->pos.x : 0;
 }
 
-size_t placed(World& w) {
-    size_t n = 0;
-    w.query<const Placement>().each([&](Id, const Placement&) { ++n; });
-    return n;
-}
+size_t on_board(const Machine& m) { return m.board ? m.world->kids(m.board).n : 0; }
 
 struct Bench {
     explicit Bench(const std::vector<Identity>& ids) : identities(ids), main(ids[0]) {}
@@ -145,11 +141,11 @@ struct Bench {
         }
         return false;
     }
-    // Another iPad joins; true once it has this many placed entities.
+    // Another iPad joins; true once it has this many entities on its board.
     bool add(size_t has) {
         pads.push_back(std::make_unique<Machine>(identities[pads.size() + 1], main.stack.local_addresses().front() + "#" + main.stack.key()));
         Machine& p = *pads.back();
-        return until([&] { return p.tree_sync.joined() && (p.board = dv::machines::own_board(*p.world)) && placed(*p.world) >= has; });
+        return until([&] { return p.tree_sync.joined() && (p.board = dv::machines::own_board(*p.world)) && on_board(p) >= has; });
     }
 
     // The median time of a main node's step in which one thing on the board changes, with dv.share off and on in turn, in ns.
@@ -273,7 +269,7 @@ int main(int argc, char** argv) {
         World& first = *b.pads.front()->world;
         const Id box = first.create(b.pads.front()->board);
         first.set(box, Placement{});
-        if (!b.until([&] { return std::all_of(b.pads.begin(), b.pads.end(), [](const auto& p) { return placed(*p->world) > 0; }); })) return failed("the entity did not reach all iPads");
+        if (!b.until([&] { return std::all_of(b.pads.begin(), b.pads.end(), [](const auto& p) { return on_board(*p) > 0; }); })) return failed("the entity did not reach all iPads");
         if (!drag(b, box)) return failed("the drag did not reach all iPads");
     }
     Bench b(identities);
@@ -289,7 +285,7 @@ int main(int argc, char** argv) {
                     double(now_ns() - began) / 1e6, b.longest_step_ms);
         return ok;
     };
-    if (!joining(kFull, [&] { return b.until([&] { return placed(*b.pads.front()->world) >= size_t(kFull); }); })) return failed("the first iPad did not get the board");
+    if (!joining(kFull, [&] { return b.until([&] { return on_board(*b.pads.front()) >= size_t(kFull); }); })) return failed("the first iPad did not get the board");
     for (int i = 0; i < 2; ++i)
         if (!joining(kFull, [&] { return b.add(kFull); })) return failed("a joining iPad did not get the board");
     return 0;
