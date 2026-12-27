@@ -12,9 +12,11 @@ namespace dv::streams {
 
 namespace {
 
-// As much as the network holds for one stream itself.
+// How far a taker may fall behind before it loses what waits for it.
 constexpr size_t kMostRecords = 32;
 constexpr size_t kMostBytes = size_t(4) << 20;
+// How many of a stream's records may wait in the network itself, so that it never runs out between two looks at the stream.
+constexpr size_t kMostUnsent = 4;
 // A step's changes have four times this share of a link.
 constexpr net::ChannelWeight kShare = 1;
 
@@ -61,8 +63,17 @@ uint32_t new_run() {
 // The record's own bytes stay in the producer's buffer; only the first packet's worth is copied, to go behind the head.
 class Sent final : public net::RecordSource {
 public:
-    Sent(const Head& head, net::BufferHandle body, size_t most_retained, std::shared_ptr<std::atomic<uint64_t>> copied)
-        : head_(written(head)), body_(std::move(body)), most_retained_(most_retained), copied_(std::move(copied)) {}
+    Sent(const Head& head, net::BufferHandle body, size_t most_retained, std::shared_ptr<Held> held, std::shared_ptr<std::atomic<uint64_t>> copied)
+        : head_(written(head)), body_(std::move(body)), most_retained_(most_retained), held_(std::move(held)), copied_(std::move(copied)) {
+        ++held_->records;
+        ++held_->unsent;
+        held_->bytes += retained_bytes(0);
+    }
+    ~Sent() override {
+        --held_->records;
+        if (!begun_) --held_->unsent;
+        held_->bytes -= retained_bytes(0);
+    }
 
     uint64_t size() const noexcept override { return kHeadBytes + body(); }
     // What a channel may hold bounds how many records wait there, not how large one may be.
@@ -71,7 +82,7 @@ public:
     bool begun() const { return begun_; }
 
     net::BufferHandle read_chunk(uint64_t offset, size_t max_bytes) const override {
-        begun_ = true;
+        if (!begun_.exchange(true)) --held_->unsent;
         const size_t amount = size_t(std::min<uint64_t>(size() - offset, max_bytes));
         if (offset >= kHeadBytes) return std::make_shared<const net::Buffer>(body_, body_->bytes().subspan(size_t(offset) - kHeadBytes, amount));
         auto bytes = std::make_shared<std::vector<std::byte>>(amount);
@@ -89,6 +100,7 @@ private:
     std::vector<std::byte> head_;
     net::BufferHandle body_;
     size_t most_retained_;
+    std::shared_ptr<Held> held_;
     std::shared_ptr<std::atomic<uint64_t>> copied_;
     mutable std::atomic<bool> begun_{false};
 };
@@ -144,12 +156,22 @@ void Waiting::start_over() {
 Flows::Flows(net::Links& links) : links_(&links), packet_bytes_(links.limits().max_send_unit_bytes) {}
 
 void Flows::wake() {
+    pending_ = true;
     if (links_) links_->wake();
 }
 
 template <class F> void Flows::each_inbox(Id stream, F&& f) {
     for (const std::weak_ptr<Inbox>& known : inboxes_)
         if (const std::shared_ptr<Inbox> inbox = known.lock(); inbox && inbox->stream == stream) f(*inbox);
+}
+
+// The machines and the consumers here that take the stream's records, those of its relays too.
+template <class F> void Flows::each_taker(Id stream, F&& f) {
+    const auto found = flows_.find(stream);
+    if (found == flows_.end()) return;
+    for (Path& path : found->second.paths) f(path);
+    each_inbox(stream, f);
+    for (Id relay : found->second.relays) each_taker(relay, f);
 }
 
 // A stream keeps its records and numbers as long as it is wired here; an end keeps what waits for it unless its link is another one.
@@ -203,15 +225,12 @@ void Flows::wire(const Wiring& wiring) {
         if (stream != inbox->stream) inbox->waiting.start_over();
         inbox->stream = stream;
     }
-    pending_ = true;
     wake();
 }
 
 void Flows::close() {
     const std::lock_guard lock(mutex_);
     links_ = nullptr;
-    for (const std::weak_ptr<Inbox>& known : inboxes_)
-        if (const std::shared_ptr<Inbox> inbox = known.lock()) inbox->came.notify_all();
 }
 
 std::vector<std::pair<Id, StreamState>> Flows::states(double seconds) {
@@ -233,43 +252,26 @@ std::vector<std::pair<Id, StreamState>> Flows::states(double seconds) {
         report(shows.first, flows_[shows.second].tally, dropped);
     }
     reported_.swap(reported);
+    // A stream that no sink here names any more is forgotten once nothing comes of it.
+    for (auto known = flows_.begin(); known != flows_.end();) {
+        const bool lively = std::exchange(known->second.lively, false);
+        const bool named = std::ranges::any_of(sinks_, [&](const auto& shows) { return shows.second == known->first; });
+        known = known->second.made_here || named || lively ? std::next(known) : flows_.erase(known);
+    }
     return states;
 }
 
-// One taker whose link is down holds a stream back only when it is the only one; it starts over when it is full.
-bool Flows::room(Id id, Flow& flow) {
+// Nobody waits for another's slow link or slow code: there is room while any taker has some, or when nobody takes the stream.
+bool Flows::room(Id stream) {
     bool some = false, full = false;
-    for (const Path& path : flow.paths) {
-        if (path.waiting.room()) some = true;
-        else if (path.open()) return false;
-        else full = true;
-    }
-    each_inbox(id, [&](const Inbox& inbox) { (inbox.waiting.room() ? some : full) = true; });
-    for (Id relay : flow.relays) (room(relay, flows_[relay]) ? some : full) = true;
+    each_taker(stream, [&](const auto& taker) { (taker.room() ? some : full) = true; });
     return some || !full;
 }
 
-bool Flows::goes_at_once(Id id, Flow& flow) {
-    for (const Path& path : flow.paths) {
-        const std::shared_ptr<const Sent> last = path.large.sent.lock();
-        if (path.open() && path.waiting.empty() && (!last || last->begun())) return true;
-    }
-    bool free = false;
-    each_inbox(id, [&](const Inbox& inbox) { free |= inbox.waiting.empty(); });
-    return free || std::ranges::any_of(flow.relays, [&](Id relay) { return goes_at_once(relay, flows_[relay]); });
-}
-
-// A machine that is away asks for nothing until it is back.
-bool Flows::wants_beginning(Id id, Flow& flow) {
-    bool wants = std::ranges::any_of(flow.paths, [](const Path& path) { return path.open() && path.waiting.needs_beginning(); });
-    each_inbox(id, [&](const Inbox& inbox) { wants |= inbox.waiting.needs_beginning(); });
-    return wants || std::ranges::any_of(flow.relays, [&](Id relay) { return wants_beginning(relay, flows_[relay]); });
-}
-
-void Flows::need_beginning(Id id, Flow& flow) {
-    for (Path& path : flow.paths) path.waiting.need_beginning();
-    each_inbox(id, [](Inbox& inbox) { inbox.waiting.need_beginning(); });
-    for (Id relay : flow.relays) need_beginning(relay, flows_[relay]);
+bool Flows::wants_beginning(Id stream) {
+    bool wants = false;
+    each_taker(stream, [&](const auto& taker) { wants |= taker.wants_beginning(); });
+    return wants;
 }
 
 // Gives the record to everything on this machine that takes the stream's records; they all share its buffer.
@@ -278,11 +280,16 @@ void Flows::pass(Id id, Flow& flow, const Record& record) {
     flow.tally.bytes += record.bytes->size();
     flow.tally.newest = record.number;
     for (Path& path : flow.paths) {
-        if (record.begins) path.beginning = record.number;
+        if (record.begins) {
+            path.beginning = record.number;
+            path.asked = false;
+        }
         path.waiting.add(record, flow.newest_only);
     }
     each_inbox(id, [&](Inbox& inbox) {
+        const bool kept_up = inbox.waiting.room();
         inbox.waiting.add(record, flow.newest_only);
+        inbox.away |= !kept_up && inbox.waiting.empty();
         inbox.came.notify_one();
     });
     for (Id id_of_relay : flow.relays) {
@@ -298,25 +305,24 @@ bool Flows::put(Id stream, Record record) {
     const auto found = flows_.find(stream);
     if (!links_ || found == flows_.end() || !found->second.made_here) return true;
     Flow& flow = found->second;
-    if (!flow.newest_only && !room(stream, flow)) return false;
+    if (!flow.newest_only && !room(stream)) return false;
     if (!record.bytes) record.bytes = std::make_shared<const net::Buffer>(nullptr, std::span<const std::byte>());
     record.number = ++flow.newest;
     pass(stream, flow, record);
-    pending_ = true;
     wake();
     return true;
 }
 
 bool Flows::ready(Id stream) {
     const std::lock_guard lock(mutex_);
-    const auto found = flows_.find(stream);
-    return found != flows_.end() && goes_at_once(stream, found->second);
+    bool free = false;
+    each_taker(stream, [&](const auto& taker) { free |= taker.free(); });
+    return free;
 }
 
 bool Flows::beginning_wanted(Id stream) {
     const std::lock_guard lock(mutex_);
-    const auto found = flows_.find(stream);
-    return found != flows_.end() && wants_beginning(stream, found->second);
+    return wants_beginning(stream);
 }
 
 std::shared_ptr<Inbox> Flows::open(Id sink) {
@@ -325,14 +331,17 @@ std::shared_ptr<Inbox> Flows::open(Id sink) {
     const std::lock_guard lock(mutex_);
     if (const auto found = sinks_.find(sink); found != sinks_.end()) inbox->stream = found->second;
     inboxes_.push_back(inbox);
-    pending_ = true;
     wake();
     return inbox;
 }
 
 std::optional<Record> Flows::take(Inbox& inbox, std::chrono::microseconds wait, bool newest) {
     std::unique_lock lock(mutex_);
-    if (inbox.waiting.empty() && wait.count() > 0) inbox.came.wait_for(lock, wait, [&] { return !inbox.waiting.empty() || !links_; });
+    const auto there = [&] {
+        if (inbox.waiting.empty() && std::exchange(inbox.away, false)) wake(); // It can take a beginning again.
+        return !inbox.waiting.empty();
+    };
+    if (!there() && wait.count() > 0) inbox.came.wait_for(lock, wait, there);
     if (newest) inbox.waiting.skip();
     if (inbox.waiting.empty()) return std::nullopt;
     Record record = inbox.waiting.take();
@@ -343,7 +352,7 @@ std::optional<Record> Flows::take(Inbox& inbox, std::chrono::microseconds wait, 
 void Flows::begin_again(Inbox& inbox) {
     const std::lock_guard lock(mutex_);
     inbox.waiting.start_over();
-    pending_ = true;
+    inbox.away = false;
     wake();
 }
 
@@ -354,18 +363,32 @@ void Flows::feed() {
     bool left = false;
     for (auto& [id, flow] : flows_) {
         for (Path& path : flow.paths) left |= !send(id, flow, path);
-        if (!flow.from || flow.asked || !wants_beginning(id, flow)) continue;
+        if (!flow.from || flow.asked || !wants_beginning(id)) continue;
         flow.asked = ask(id, flow);
         left |= !flow.asked;
     }
     if (left) pending_ = true;
 }
 
-// Gives the network what it has room for; false while records still wait. Of the large records of a stream that wants the newest only one waits there, whose place a newer one can take; one on its way always arrives.
+// Room for another record of the stream on its link. All streams together hold at most three quarters of what a link can, and each at most as much as they leave free of that, so neither state nor another stream waits for one whose consumer takes nothing.
+bool Flows::fits(const Path& path) const {
+    size_t records = links_->limits().data.records_per_link * 3 / 4;
+    size_t bytes = links_->limits().data.bytes_per_link * 3 / 4;
+    for (const auto& known : flows_)
+        for (const Path& other : known.second.paths) {
+            if (other.link != path.link) continue;
+            records -= std::min<size_t>(records, other.held->records);
+            bytes -= std::min<size_t>(bytes, other.held->bytes);
+        }
+    return path.held->unsent < kMostUnsent && path.held->records < records && path.held->bytes < bytes;
+}
+
+// Gives the network what it has room for; false while records wait, or a beginning would have to. Of the large records of a stream that wants the newest only one waits there, whose place a newer one can take; one on its way always arrives.
 bool Flows::send(Id id, Flow& flow, Path& path) {
+    if (!path.link) return true;
     if (path.down) path.down = links_->stack().send(path.link, {}).code != net::SendCode::Accepted;
     if (path.down) return false;
-    while (path.link && !path.waiting.empty()) {
+    while (!path.waiting.empty()) {
         const Record& next = path.waiting.front();
         const bool small = kHeadBytes + next.bytes->size() <= packet_bytes_;
         const std::shared_ptr<const Sent> last = path.large.sent.lock();
@@ -373,14 +396,16 @@ bool Flows::send(Id id, Flow& flow, Path& path) {
         // A small one goes as a datagram, which may overtake others, so only if it needs none and none needs it.
         const bool latest = flow.newest_only && (!small || (next.begins && !next.needed));
         const bool replaces = one_waits && latest && (next.begins || !path.large.needed);
-        if (one_waits && !replaces && !small) return false;
+        // One that needs the large one that waits stays behind it, as that one's place may go to a newer one.
+        if (one_waits && !replaces && (!small || (path.large.needed && !next.begins))) return false;
+        if (!replaces && !fits(path)) return false;
 
         Given given;
         given.key = replaces ? path.large.key : small ? 0 : next.number;
         given.bytes = next.bytes->size();
         given.needed = others_need(next);
         const uint8_t flags = uint8_t((next.begins ? kBegins : 0) | (next.needed ? kNeeded : 0) | (flow.newest_only ? kNewestOnly : 0));
-        const auto sent = std::make_shared<const Sent>(Head{flags, flow.run, next.number, next.time}, next.bytes, links_->limits().data.bytes_per_channel, copied_);
+        const auto sent = std::make_shared<const Sent>(Head{flags, flow.run, next.number, next.time}, next.bytes, links_->limits().data.bytes_per_channel, path.held, copied_);
         given.sent = sent;
         if (next.begins) path.beginning_sent = sent;
         net::Record record;
@@ -409,7 +434,7 @@ bool Flows::send(Id id, Flow& flow, Path& path) {
         path.waiting.take();
         if (std::exchange(held_, false)) wake(); // A relay has room again.
     }
-    return true;
+    return !path.waiting.needs_beginning() || path.free();
 }
 
 bool Flows::ask(Id id, const Flow& flow) {
@@ -417,7 +442,7 @@ bool Flows::ask(Id id, const Flow& flow) {
     record.traffic = net::TrafficKind::Stream;
     record.delivery = net::DeliveryRule::LatestOnly;
     record.channel = id.v;
-    record.source = std::make_shared<const Sent>(Head{kAsks, flow.run, flow.newest, 0}, nullptr, packet_bytes_, copied_);
+    record.source = std::make_shared<const Sent>(Head{kAsks, flow.run, flow.newest, 0}, nullptr, packet_bytes_, std::make_shared<Held>(), copied_);
     return links_->stack().send(flow.from, std::span<const net::Record>(&record, 1)).code == net::SendCode::Accepted;
 }
 
@@ -426,16 +451,20 @@ void Flows::asked_for(Flow& flow, net::LinkId link, bool same_run, uint64_t seen
     for (Path& path : flow.paths) {
         if (path.link != link) continue;
         const bool coming = same_run ? path.beginning > seen : path.waiting.has_beginning() || !path.beginning_sent.expired();
-        if (!coming) path.waiting.need_beginning();
+        path.asked |= !coming;
     }
 }
 
 bool Flows::ready(net::LinkId, net::ChannelId channel) {
     const std::lock_guard lock(mutex_);
     const auto found = flows_.find(Id(channel));
-    if (found == flows_.end() || found->second.newest_only || room(found->first, found->second)) return true;
+    if (found == flows_.end() || found->second.newest_only || room(found->first)) return true;
     held_ = true;
     return false;
+}
+
+void Flows::gone(net::LinkId link) {
+    std::erase_if(assembling_, [&](const auto& part) { return part.first.first == link; });
 }
 
 void Flows::arrived(net::LinkId link, const net::RecordFragment& fragment) {
@@ -471,14 +500,18 @@ void Flows::whole(net::LinkId link, Id stream, const net::BufferHandle& bytes) {
     pending_ = true;
     if (head->flags & kAsks) return asked_for(flow, link, head->run == flow.run, head->number);
     if (flow.made_here) return;
+    flow.lively = true;
     if (head->run != flow.run) {
         flow.run = head->run;
         flow.newest = 0;
         flow.asked = false;
-        need_beginning(stream, flow);
+        each_taker(stream, [](auto& taker) { taker.waiting.need_beginning(); });
     }
     if (head->flags & kBegins) flow.asked = false;
-    if (head->number <= flow.newest) return; // A newer one overtook it.
+    if (head->number <= flow.newest) { // A newer one overtook it.
+        ++flow.tally.dropped;
+        return;
+    }
     flow.newest = head->number;
     flow.newest_only = (head->flags & kNewestOnly) != 0;
     Record record;

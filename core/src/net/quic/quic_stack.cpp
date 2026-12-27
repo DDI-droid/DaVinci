@@ -10,6 +10,7 @@
 #include <random>
 
 #include "davinci/base.hpp"
+#include "davinci/net/links.hpp"
 #include "quic_impl.hpp"
 
 namespace dv::net {
@@ -301,6 +302,7 @@ void QuicStack::Impl::retire(std::unordered_map<LinkId, std::unique_ptr<Link>>::
     if (found->second->reach && verifier) verifier->untrust(found->second->pin);
     found->second->close_requested = true;
     found->second->up = false;
+    if (carrier != nullptr) carrier->gone(found->first);
     retired.push_back(std::move(found->second));
     links.erase(found);
     wake();

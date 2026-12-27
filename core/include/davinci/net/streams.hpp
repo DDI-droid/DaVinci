@@ -13,7 +13,7 @@ namespace dv {
 
 // On a stream's entity, a child of what produces it, in the tree of the machine its records are made on.
 struct StreamSource {
-    // Ordered: every record arrives. LatestOnly: a record that is not on its way yet when a newer one comes is dropped.
+    // Ordered: whoever keeps up gets every record, and one that falls 32 records or 4 MiB behind loses what waits for it and goes on at the next that begins. LatestOnly: a record that isn't on its way yet when a newer one comes is dropped.
     net::DeliveryRule delivery = net::DeliveryRule::Ordered;
     // A relay, whose entity also has a StreamSink: that stream's records go straight on as this one's, neither decoded nor copied.
     uint8_t passes_on = 0;
@@ -63,11 +63,11 @@ struct Inbox;
 class Producer {
 public:
     Producer() = default;
-    // False takes nothing: the stream is Ordered and a consumer has no room yet, so put it again later. With no consumer it takes the record and drops it.
+    // False takes nothing: the stream is Ordered and no consumer has room yet, so put it again later. With no consumer it takes the record and drops it.
     bool put(Record record);
-    // Whether a record put now would go to some consumer at once; code that makes records on demand waits until then.
+    // Whether a record put now would go to some consumer at once, and then put takes it; code that makes records on demand waits until then.
     bool ready() const;
-    // Whether a consumer waits for a record that begins: a new one, or one that lost records it needed. It gets nothing before one.
+    // Whether a consumer waits for a record that begins: a new one, or one that lost records it needed and could take one now. It gets nothing before one.
     bool beginning_wanted() const;
 
 private:

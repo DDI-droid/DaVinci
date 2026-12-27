@@ -19,7 +19,7 @@ namespace dv::streams {
 class Waiting {
 public:
     bool empty() const { return records_.empty(); }
-    // Room for one more, which a full one makes only by starting over.
+    // Whether the taker keeps up; one more record for one that doesn't makes it start over.
     bool room() const;
     // Drops what the record makes useless, or the record itself while the taker needs one that begins.
     void add(const Record& record, bool newest_only);
@@ -46,9 +46,16 @@ private:
 
 // What a consumer takes from; its stream is the one its sink names now.
 struct Inbox {
+    bool room() const { return waiting.room() && !away; }
+    // Whether a record put now is the next one taken.
+    bool free() const { return waiting.empty() && !away; }
+    bool wants_beginning() const { return free() && waiting.needs_beginning(); }
+
     Id sink;
     Id stream;
     Waiting waiting;
+    // It fell behind and lost all that waited, and its code hasn't come back for more since.
+    bool away = false;
     std::condition_variable came;
 };
 
@@ -73,6 +80,13 @@ struct Wiring {
     };
     std::vector<Source> sources;
     std::vector<Sink> sinks;
+};
+
+// What the network holds of a stream's records for one machine.
+struct Held {
+    std::atomic<size_t> records{0}, bytes{0};
+    // Those of which nothing has gone out yet.
+    std::atomic<size_t> unsent{0};
 };
 
 // A record as the network takes it.
@@ -105,6 +119,7 @@ public:
     bool ready(net::LinkId link, net::ChannelId channel) override;
     void arrived(net::LinkId link, const net::RecordFragment& fragment) override;
     void feed() override;
+    void gone(net::LinkId link) override;
 
 private:
     struct Tally {
@@ -120,14 +135,22 @@ private:
     // The way to one other machine that shows the stream.
     struct Path {
         bool open() const { return link && !down; }
+        bool room() const { return waiting.room(); }
+        // Whether a record put now goes out next.
+        bool free() const { return open() && waiting.empty() && !held->unsent; }
+        // A machine that is away asks for nothing until it is back.
+        bool wants_beginning() const { return open() && (asked || (free() && waiting.needs_beginning())); }
 
         Id end;
         net::LinkId link = 0;
         bool down = false;
+        // A consumer there needs a record that begins, and none has been put since it said so.
+        bool asked = false;
         // The last record that begins: its number, and what the network holds of it until it has arrived.
         uint64_t beginning = 0;
         std::weak_ptr<const Sent> beginning_sent;
         Waiting waiting;
+        std::shared_ptr<Held> held = std::make_shared<Held>();
         Given large, small;
         Tally tally;
     };
@@ -140,9 +163,10 @@ private:
         Tally tally;
         std::vector<Path> paths;
         std::vector<Id> relays;
-        // For a stream made elsewhere: where it comes from, and whether a beginning was asked for and has not come.
+        // For a stream made elsewhere: where it comes from, whether a beginning was asked for and has not come, and whether any record has come lately.
         net::LinkId from = 0;
         bool asked = false;
+        bool lively = false;
     };
     // A record that has arrived in part, on one of the sender's channel slots.
     struct Assembly {
@@ -154,11 +178,11 @@ private:
 
     // All below are called with the lock held, but whole().
     template <class F> void each_inbox(Id stream, F&& f);
-    bool room(Id id, Flow& flow);
-    bool goes_at_once(Id id, Flow& flow);
-    bool wants_beginning(Id id, Flow& flow);
-    void need_beginning(Id id, Flow& flow);
+    template <class F> void each_taker(Id stream, F&& f);
+    bool room(Id stream);
+    bool wants_beginning(Id stream);
     void pass(Id id, Flow& flow, const Record& record);
+    bool fits(const Path& path) const;
     bool send(Id id, Flow& flow, Path& path);
     bool ask(Id id, const Flow& flow);
     static void asked_for(Flow& flow, net::LinkId link, bool same_run, uint64_t seen);
@@ -177,7 +201,7 @@ private:
     // A record stayed with its sender because a consumer had no room.
     bool held_ = false;
     std::shared_ptr<std::atomic<uint64_t>> copied_ = std::make_shared<std::atomic<uint64_t>>(0);
-    // Only the network thread uses these.
+    // Used under the network's own lock only.
     std::map<std::pair<net::LinkId, uint32_t>, Assembly> assembling_;
 };
 

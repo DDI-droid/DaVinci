@@ -1,5 +1,6 @@
 #include "davinci/net/streams.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <set>
@@ -58,10 +59,14 @@ Streams::Streams(World& w, net::Links& links)
     w_.on_add<ConnectionState>([changed = changed_](World&, Id) { *changed = true; });
     links_.carry_streams(flows_.get());
     w_.system_after("dv.connection_ends", "dv.streams", [this](World&) { step(); });
+    // An entity that moves, perhaps to another machine's tree, changes no component.
+    w_.system(World::Phase::Publish, "dv.streams.moved", [changed = changed_](World& w) {
+        if (std::ranges::any_of(w.step_ops(), [](const LoggedOp& done) { return done.op.op == Op::Parent; })) *changed = true;
+    });
 }
 
 Streams::~Streams() {
-    w_.remove_system("dv.streams");
+    for (const char* name : {"dv.streams", "dv.streams.moved"}) w_.remove_system(name);
     links_.carry_streams(nullptr);
     flows_->close();
 }
