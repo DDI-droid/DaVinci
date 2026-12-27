@@ -214,12 +214,7 @@ private:
     Query(World* w, std::vector<TypeId> table_req, std::vector<TypeId> sparse_req, std::array<TypeId, N> ids, std::array<bool, N> sparse)
         : QueryBase(w, std::move(table_req), std::move(sparse_req)), ids_(ids), sparse_(sparse) {}
     // In agents' code, before a loop's first row; out of line, so that the loops stay as they are and compile fast.
-    void keep() {
-        if constexpr ((detail::kWrites<Ts> || ...)) {
-            static constexpr std::array<bool, N> written{detail::kWrites<Ts>...};
-            if (Kept* kept = w_->kept()) keep_matches(*kept, ids_.data(), written.data(), N);
-        }
-    }
+    void keep();
     // f(table, rows, detail::TableColumn<Ts>...) for each matching table that has rows.
     template <class F> void each_table(F&& f);
     template <bool Tracked, class F> void run_sparse(F&& f);
@@ -573,6 +568,13 @@ template <class... Ts> template <class F> void Query<Ts...>::each_table(F&& f) {
         [&]<size_t... I>(std::index_sequence<I...>) {
             f(tb, tb.rows, detail::TableColumn<Ts>(s, tb, uint32_t(at[ids_[I]]))...);
         }(std::index_sequence_for<Ts...>{});
+    }
+}
+
+template <class... Ts> void Query<Ts...>::keep() {
+    if constexpr ((detail::kWrites<Ts> || ...)) {
+        static constexpr std::array<bool, N> written{detail::kWrites<Ts>...};
+        if (Kept* kept = w_->kept()) keep_matches(*kept, ids_.data(), written.data(), N);
     }
 }
 
