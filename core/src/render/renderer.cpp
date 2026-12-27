@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <tuple>
 
 namespace dv::render {
@@ -188,7 +189,10 @@ std::shared_ptr<const Description> Renderer::description(Hash128 h, std::string&
     auto it = descriptions_.find(h);
     if (it == descriptions_.end()) {
         std::optional<Description> d = get(w_, h, &error);
-        if (!d) return nullptr;
+        if (!d) {
+            to_come_ |= !w_.payloads().has(h);
+            return nullptr;
+        }
         it = descriptions_.emplace(h, CachedDescription{std::make_shared<const Description>(std::move(*d)), 0}).first;
     }
     it->second.used = rendering_;
@@ -203,7 +207,10 @@ const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
         return &it->second;
     }
     std::optional<Shader> s = get_shader(w_, h, &error);
-    if (!s) return nullptr;
+    if (!s) {
+        to_come_ |= !w_.payloads().has(h);
+        return nullptr;
+    }
     ShaderEntry entry;
     std::vector<Hash128> wanted;
     if (d_.code() == Code::Spirv) wanted.push_back(s->spirv);
@@ -212,6 +219,7 @@ const Renderer::ShaderEntry* Renderer::shader(Hash128 h, std::string& error) {
     for (Hash128 code : wanted) {
         if (!code || !w_.payloads().fetch(code, w_.step_number())) {
             error = "the shader's code for this device is not here";
+            to_come_ = true;
             return nullptr;
         }
         entry.code.push_back(w_.payloads().share(code));
@@ -276,6 +284,7 @@ void Renderer::sweep_payloads() {
             ++it;
         }
     }
+    std::erase_if(shown_, [&](const auto& e) { return !w_.alive(Id(e.first)); });
 }
 
 DeviceHandle Renderer::persistent_resource(const Prepared& p, const std::string& name, const std::function<DeviceHandle()>& make) {
@@ -306,7 +315,8 @@ void Renderer::sweep_persistent() {
     for (auto it = persistent_.begin(); it != persistent_.end();) {
         Id id(it->first.element);
         const RenderDescription* rd = w_.alive(id) ? w_.get<RenderDescription>(id) : nullptr;
-        if (rd && rd->description == it->first.description) {
+        const auto shown = shown_.find(id.v);
+        if (rd && (rd->description == it->first.description || (shown != shown_.end() && shown->second == it->first.description))) {
             ++it;
             continue;
         }
@@ -386,6 +396,7 @@ bool Renderer::bind_payload(Id element, const Resource& r, uint32_t usage, Bound
         const PayloadBytes* data = h ? w_.payloads().fetch(h, w_.step_number()) : nullptr;
         if (!data) {
             error = "the payload " + r.world.type + "." + r.world.field + " is not here yet";
+            to_come_ = true;
             return false;
         }
         GpuData gpu;
@@ -735,10 +746,9 @@ bool Renderer::prepare_described(Prepared& p, uint32_t width, uint32_t height, s
     return bind_resources(p, width, height, error) && check_commands(p, width, height, error) && make_pipelines(p, error);
 }
 
-bool Renderer::prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std::string& error) {
-    const RenderDescription* rd = w_.get<RenderDescription>(id);
+bool Renderer::prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_t height, std::string& error) {
     p.id = id;
-    p.hash = rd->description;
+    p.hash = with;
     p.at = *scene_->drawn_at(id);
     if (const Bounds* b = w_.get<Bounds>(id)) p.local = *b;
     p.d = description(p.hash, error);
@@ -748,6 +758,14 @@ bool Renderer::prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std:
         return false;
     }
     return prepare_described(p, width, height, error);
+}
+
+// Once for each description, whichever machine is first.
+void Renderer::tell_failure(Id id, const std::string& why) {
+    RenderFailure failure{w_.get<RenderDescription>(id)->description.lo, {}};
+    if (const RenderFailure* told = w_.get<RenderFailure>(id); told && told->description == failure.description) return;
+    std::strncpy(failure.why, why.c_str(), sizeof(failure.why) - 1);
+    w_.set(id, failure);
 }
 
 bool Renderer::prepare_scene(Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error) {
@@ -861,10 +879,25 @@ RenderResult Renderer::render(const ViewParams& view, DeviceHandle target, uint3
     for (Id id : visible(view, options)) {
         Prepared p;
         std::string error;
-        if (!prepare(id, p, width, height, error)) {
+        to_come_ = false;
+        bool prepared = prepare(id, w_.get<RenderDescription>(id)->description, p, width, height, error);
+        const bool failed = !prepared && !to_come_;
+        result.to_come |= to_come_;
+        Hash128& shown = shown_[id.v];
+        // One whose new description isn't all here yet is drawn by the one before.
+        if (!prepared && to_come_ && shown && shown != p.hash) {
+            p = {};
+            prepared = prepare(id, shown, p, width, height, error);
+        }
+        // Without any it shows its plain look.
+        scene_->set_plain(id, !prepared);
+        if (failed) tell_failure(id, error);
+        if (!prepared) {
+            shown = {};
             result.refused.push_back({id, error});
             continue;
         }
+        shown = p.hash;
         bind_frame(p);
         keys.push_back(draw_key(p.at, p.id, order_));
         ready.push_back(std::move(p));
