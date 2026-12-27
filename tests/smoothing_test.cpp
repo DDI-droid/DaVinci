@@ -356,6 +356,16 @@ TEST_CASE("smoothing: in a group that turns, a child that moves and one that doe
     for (size_t i = kFirstStep; i < outwards.size(); ++i) CHECK(outwards[i] == doctest::Approx(1).epsilon(0.01));
 }
 
+TEST_CASE("smoothing: a ball that grows with every step grows evenly") {
+    Pad pad;
+    const Id ball = pad.ball(pad.root);
+    std::vector<double> sizes{1};
+    play(pad, 60, even, [&](World& w, int step) { place(w, ball, at(0, 0, 1 + 0.1f * float(step))); }, [&] { sizes.push_back(double(pad.record(ball).scale.x)); });
+    const std::vector<double> by = moves(sizes);
+    REQUIRE(by.size() > 2 * kFirstStep);
+    for (size_t i = kFirstStep; i < by.size(); ++i) CHECK(by[i] == doctest::Approx(0.05).epsilon(0.001));
+}
+
 TEST_CASE("smoothing: a ball keeps its way while the main node puts it into another group") {
     constexpr int kSteps = 60, kMoved = 20;
     constexpr float kScale = 2;
