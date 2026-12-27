@@ -398,8 +398,13 @@ def peer_certs(out: pathlib.Path, peers: int) -> list[dict]:
     return certs
 
 
+def median_ms(times_us: list[float]) -> float | None:
+    """None when a link has no figure: the recorded commit's program doesn't print them all."""
+    return round(budgets.median(times_us) / 1000.0, 3) if min(times_us) > 0 else None
+
+
 def gate_figures(links: list[dict], peers: int) -> dict:
-    """One run of the perf gate, from the receiver: the links' median added event p50, the worst link's absolute steady p99, and goodput over the whole span."""
+    """One run of the perf gate, from the receiver: the links' median event p50 idle, loaded and added, the worst link's steady p99, and goodput over the whole span."""
     done = [link for link in links if link["done"] and link["steady"] and link["baseline"]]
     if len(done) < peers:
         return {"links_done": len(done), "why": f"{len(done)} of {peers} links finished with events measured"}
@@ -408,6 +413,8 @@ def gate_figures(links: list[dict], peers: int) -> dict:
     span = (max(link["end"] for link in done) - min(link["first"] for link in done)) / 1e9
     total = sum(link["bytes"] for link in done)
     return {"links_done": len(done), "event_p50_added_ms": round(added[middle] if len(added) % 2 else (added[middle - 1] + added[middle]) / 2, 3),
+            "event_idle_p50_ms": median_ms([link["idle_arrival_us"] for link in done]),
+            "event_loaded_p50_ms": median_ms([link["loaded_arrival_us"] for link in done]),
             "steady_p99_ms": round(max(link["steady_p99_us"] for link in done) / 1000.0, 3), "goodput_mbit": round(total * 8 / span / 1e6, 2) if span > 0 else None,
             "bytes": total}
 
@@ -431,7 +438,8 @@ def gate_ours(binary: str, certs: dict, out: pathlib.Path, case: dict, label: st
     rows = json_lines(receiver_out)
     links = [{"first": row.get("bulk_first_ns", 0), "end": row.get("bulk_done_ns", 0), "bytes": row.get("bulk_bytes", 0), "done": bool(row.get("bulk_done_ns")),
               "baseline": row.get("baseline_events", 0), "steady": row.get("steady_events", 0), "baseline_p50_us": row.get("baseline_p50_us", 0),
-              "steady_p50_us": row.get("steady_p50_us", 0), "steady_p99_us": row.get("steady_p99_us", 0)} for row in rows if row.get("role") == "receiver"]
+              "steady_p50_us": row.get("steady_p50_us", 0), "steady_p99_us": row.get("steady_p99_us", 0), "idle_arrival_us": row.get("idle_before_p50_us", 0),
+              "loaded_arrival_us": row["before_p50_us"]} for row in rows if row.get("role") == "receiver"]
     figures = gate_figures(links, peers)
     totals = next((row for row in rows if row.get("role") == "receiver_totals"), {})
     sent = [last_json(client_out) for client_out, _ in outputs]
@@ -504,6 +512,7 @@ def gate_raw(reference: str, certs: dict, out: pathlib.Path, case: dict, label: 
         links.append({"first": first, "end": end, "bytes": row.get("bulk_bytes", 0), "done": row.get("done") is True, "baseline": len(baseline), "steady": len(steady),
                       "baseline_p50_us": baseline[len(baseline) // 2] if baseline else 0, "steady_p50_us": steady[len(steady) // 2] if steady else 0,
                       "steady_p99_us": steady[min(len(steady) - 1, len(steady) * 99 // 100)] if steady else 0})
+        links[-1].update({"idle_arrival_us": links[-1]["baseline_p50_us"], "loaded_arrival_us": links[-1]["steady_p50_us"]})
     figures = gate_figures(links, peers)
     kib = figures.get("bytes", 0) / 1024.0
     started = [row["rx_cpu0_ns"] for row in rows if row.get("rx_cpu0_ns")]
