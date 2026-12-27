@@ -440,14 +440,16 @@ void Host::retire() {
 Waited Host::ended(bool in_turn, Ending why) {
     Crash c;
     c.in_turn = in_turn;
-    c.running = now_->turns->running();
-    begun_ = now_->turns->begun();
-    c.compiling = now_->turns->compiling();
-    c.faulted = now_->turns->faulted();
+    const std::unique_ptr<Turns> turns = std::move(now_->turns);
+    c.compiling = turns->compiling();
+    c.faulted = turns->faulted();
     Clock::time_point started = now_->started;
     std::vector<std::string> loading = std::move(now_->loading);
     if (c.faulted != Faulted::None) why = Ending::Died;
     c.what = finish(now_, c.faulted, c.status);
+    // A turn past its deadline goes on until the process is killed.
+    c.running = turns->running();
+    begun_ = turns->begun();
     // A process that died of its own signal crashed, even if a deadline came while it was still dying.
     if (why != Ending::Died && !(WIFSIGNALED(c.status) && WTERMSIG(c.status) == SIGKILL)) why = Ending::Died;
     c.overdue = why == Ending::TurnOverdue;
