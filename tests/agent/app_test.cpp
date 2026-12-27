@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -13,9 +15,11 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/ink.hpp"
+#include "davinci/lib/interact.hpp"
 #include "davinci/lib/machines.hpp"
 #include "davinci/lib/media.hpp"
 #include "davinci/lib/text.hpp"
+#include "davinci/lib/wires.hpp"
 #include "davinci/net/limits.hpp"
 #include "davinci/payloads.hpp"
 #include "davinci/render/gpu_scene.hpp"
@@ -31,6 +35,7 @@ namespace {
 using dv::Id;
 using dv::World;
 namespace ink = dv::ink;
+namespace input = dv::input;
 
 const std::vector<std::string> kForIPads = {"--all-interfaces"};
 
@@ -144,6 +149,92 @@ dv::code_process::once([](dv::World& w) {
     });
 });
 )cpp";
+
+// What agent code raises and keeps in the case below, as the iPad reads both by name.
+struct Cheer {
+    int32_t loud = 0;
+};
+struct Game {
+    int32_t started = 0;
+};
+
+// Agent code that makes a button on the one iPad's board and wires its taps, and an event of its own, to the main node, where it hears both.
+std::string make_button(const std::string& picture) {
+    return R"cpp(
+#include <fstream>
+#include <iterator>
+#include <vector>
+#include "agent/api.hpp"
+#include "davinci/lib/machines.hpp"
+#include "davinci/lib/media.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/wires.hpp"
+struct Cheer {
+    int32_t loud = 0;
+};
+struct Game {
+    int32_t started = 0;
+};
+dv::board_process::once([](dv::World& w) {
+    dv::Id board;
+    w.query<const dv::machines::Board>().each([&](dv::Id id, const dv::machines::Board&) { board = id; });
+    std::ifstream in(")cpp" + picture + R"cpp(", std::ios::binary);
+    const std::vector<char> picture((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const dv::Id button = dv::image::create(w, picture.data(), picture.size(), dv::Placement{}, board);
+    w.set(button, dv::input::Gestures{dv::input::gesture_bit(dv::input::GestureKind::Tap)});
+    w.set(button, dv::SendTo<dv::input::Tap>{dv::kMainMachine});
+    w.set(button, dv::SendTo<Cheer>{dv::kMainMachine});
+});
+dv::board_process::on<dv::input::Tap>("start_game", [](dv::World& w, dv::Id button, const dv::input::Tap&) {
+    const Game* game = w.get<Game>(button);
+    w.set(button, Game{game ? game->started + 1 : 1});
+});
+dv::board_process::on<Cheer>("cheer", [](dv::World& w, dv::Id button, const Cheer& cheer) { w.set(button, cheer); });
+)cpp";
+}
+
+// A value of a type only the board's registry knows here, read by the type's name; nothing while the entity has none.
+template <class T> std::optional<T> value_of(World& w, Id id, const std::string& type) {
+    const dv::TypeId t = w.store().find_type(type);
+    if (t == dv::kNoType || !w.alive(id) || w.store().type(t).size != sizeof(T)) return {};
+    const void* bytes = w.store().get(id, t);
+    if (!bytes) return {};
+    T value;
+    std::memcpy(&value, bytes, sizeof(T));
+    return value;
+}
+
+// One finger on the iPad's screen, which shows the board one to one, and what follows its touches, as in the app.
+struct Finger {
+    explicit Finger(Pad& pad) : w(pad.w()), holds(w) {
+        const Id machine = pad.machine.network->machine();
+        const Id view = w.create(machine);
+        w.set(view, dv::ViewState{});
+        source = w.create(machine);
+        w.add<dv::InputSource>(source);
+        w.set(source, dv::InputCategory{input::Source::Finger});
+        w.set(source, dv::InputBinding{{}, dv::InputBindingTarget::UnderPointer});
+        router = std::make_unique<input::Router>(w, pad.library->picking(), view);
+        input::install(*router, holds);
+    }
+    void tap(dv::Vec2d at) {
+        for (input::Phase phase : {input::Phase::Down, input::Phase::Up}) {
+            router->on_screen(w.board_step(), 1);
+            input::Input in;
+            in.phase = phase;
+            in.pointer = 1;
+            in.source = source;
+            in.at = at;
+            in.screen = {float(at.x), float(at.y)};
+            router->feed(in);
+            w.dispatch();
+        }
+    }
+    World& w;
+    input::LocalHolds holds;
+    std::unique_ptr<input::Router> router;
+    Id source;
+};
 
 #if DV_NODE_SCENE
 // The iPad builds the scene's description from the shaders its board element names, and holds every byte it needs to draw with them.
@@ -273,4 +364,37 @@ TEST_CASE("app: an iPad paired once reaches every board of the main node with th
     Pad pad(same_pairing);
     REQUIRE_MESSAGE(pad.until([&] { return pad.machine.sync->joined(); }), text_of(log));
     CHECK(pad.machine.sync->board() == new_board(log));
+}
+
+TEST_CASE("app: a finger taps a button agent code made on the iPad's board and wired to the main node, and agent code on the main node starts its game, once a tap") {
+    ScratchDir dir;
+    const std::string board = dir.path + "/board", picture = dir.path + "/red.png", log = dir.path + "/node.log";
+    std::ofstream(picture, std::ios::binary).write(reinterpret_cast<const char*>(kRedPng), sizeof(kRedPng));
+    Node node(board, log, kCompileMs, kForIPads);
+    REQUIRE_MESSAGE(attached(board), text_of(log));
+    Pad pad(pairing_in(log));
+    World& w = pad.w();
+    const dv::wires::Wires wires(w, *pad.machine.network);
+    REQUIRE_MESSAGE(pad.until([&] { return pad.board() != Id{}; }), text_of(log));
+
+    const Run made = clang(board, "", make_button(picture));
+    REQUIRE_MESSAGE(made.code == 0, made.output);
+    REQUIRE_MESSAGE(pad.until([&] { return pad.on_board<dv::image::Image>().size() == 1; }), text_of(log));
+    const Id button = pad.on_board<dv::image::Image>().front();
+    REQUIRE_MESSAGE(pad.until([&] {
+        return w.has<dv::SendTo<input::Tap>>(button) && value_of<Id>(w, button, "dv::SendTo<Cheer>") && w.has<input::Gestures>(button) && w.has<dv::Bounds>(button);
+    }), text_of(log));
+    pad.run(1);
+
+    Finger finger(pad);
+    for (int32_t taps = 1; taps <= 2; ++taps) {
+        finger.tap({2, 1.5});
+        CHECK_MESSAGE(pad.until([&] { return value_of<Game>(w, button, "Game").value_or(Game{}).started == taps; }), text_of(log));
+        pad.run(50);
+        CHECK(value_of<Game>(w, button, "Game").value_or(Game{}).started == taps);
+    }
+
+    const Cheer cheer{3};
+    w.emit_raw(w.store().find_type("Cheer"), button, &cheer, sizeof(cheer));
+    CHECK_MESSAGE(pad.until([&] { return value_of<Cheer>(w, button, "Cheer").value_or(Cheer{}).loud == 3; }), text_of(log));
 }

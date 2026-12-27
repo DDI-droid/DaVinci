@@ -21,6 +21,7 @@
 
 #include "davinci/lib/board.hpp"
 #include "davinci/lib/tree_sync.hpp"
+#include "davinci/lib/wires.hpp"
 #include "davinci/net/limits.hpp"
 #include "davinci/net/network.hpp"
 #include "davinci/net/quic/quic_stack.hpp"
@@ -309,6 +310,7 @@ int main(int argc, char** argv) {
     sync_config.timing.steps_per_second = rate();
     save::Saver saver(*world, args.board, board_id);
     sync::TreeSync tree_sync(*world, network, sync_config);
+    wires::Wires event_wires(*world, network);
 #if DV_SHADER_COMPILER
     std::string shader_error;
     if (!share_scene(*world, &shader_error)) {
