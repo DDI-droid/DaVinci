@@ -3,7 +3,6 @@
 #include <signal.h>
 #include <sys/wait.h>
 
-#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -43,13 +42,14 @@ size_t count_of(const std::string& text, const std::string& part) {
     return n;
 }
 
-// The address and key of every start in the log, in order.
-std::vector<std::string> listened_on(const std::string& log) {
-    const std::string start = "listening on ";
-    std::istringstream lines(text_of(log));
+// What stands between the two texts, each time they are in the log.
+std::vector<std::string> each_said(const std::string& log, const std::string& before, const std::string& after) {
+    const std::string text = text_of(log);
     std::vector<std::string> out;
-    for (std::string line; std::getline(lines, line);)
-        if (line.starts_with(start)) out.push_back(line.substr(start.size(), line.find(',') - start.size()));
+    for (size_t at = text.find(before); at != std::string::npos; at = text.find(before, at + 1)) {
+        const size_t from = at + before.size();
+        out.push_back(text.substr(from, text.find(after, from) - from));
+    }
     return out;
 }
 
@@ -123,7 +123,7 @@ TEST_CASE("node process: when the board process crashes the board comes back fro
     REQUIRE_MESSAGE(attached(board), text_of(log));
     CHECK(code_process_pid(board) != code_process);
     CHECK_MESSAGE(within(kPatience, [&] { return counted(board) > steps; }), text_of(log));
-    const std::vector<std::string> starts = listened_on(log);
+    const std::vector<std::string> starts = each_said(log, "listening on ", ",");
     REQUIRE_MESSAGE(starts.size() == 2, text_of(log));
     CHECK(starts[0] == starts[1]);
     CHECK_MESSAGE(count_of(text_of(log), kCrashed) == 1, text_of(log));
@@ -164,22 +164,19 @@ TEST_CASE("node process: a board that crashes each time it opens is started agai
     Node node(dir.path + "/board", log);
     pid_t opening = next_board_process(node.pid);
     REQUIRE_MESSAGE(opening > 0, kNoBoardProcess);
-    std::vector<Clock::duration> pauses;
-    for (int i = 0; i < 4; ++i) {
+    for (const std::chrono::milliseconds pause : {0ms, 500ms, 1000ms, 2000ms}) {
         const auto crashed = Clock::now();
         kill(opening, SIGSEGV);
         opening = next_board_process(node.pid, opening);
         REQUIRE_MESSAGE(opening > 0, text_of(log));
-        pauses.push_back(Clock::now() - crashed);
-        std::printf("node process: started again %.0f ms after crash %d\n", std::chrono::duration<double, std::milli>(pauses.back()).count(), i + 1);
+        const Clock::duration away = Clock::now() - crashed;
+        std::printf("node process: started again %.0f ms after a crash\n", std::chrono::duration<double, std::milli>(away).count());
+        CHECK(away >= pause);
     }
-    CHECK(std::is_sorted(pauses.begin(), pauses.end()));
-    CHECK(pauses[1] >= 500ms);
-    CHECK(pauses[2] >= 1s);
-    CHECK(pauses[3] >= 2s);
 
     kill(opening, SIGSEGV);
     REQUIRE(within(10s, [&] { return count_of(text_of(log), kCrashed) == 5; }));
+    CHECK(each_said(log, "starting it again from its save in ", "\n") == std::vector<std::string>{"0.0 s", "0.5 s", "1.0 s", "2.0 s", "4.0 s"});
     const auto asked = Clock::now();
     const int status = node.stop();
     CHECK(Clock::now() - asked < 2s);
