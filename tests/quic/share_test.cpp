@@ -181,18 +181,13 @@ struct Shared {
     bool all_sent() {
         return std::all_of(pads.begin(), pads.end(), [](const auto& p) { return p->m.sync->joined() && p->m.sync->outbox() == 0; });
     }
-    uint64_t repairs() {
-        uint64_t n = 0;
-        for (const auto& p : pads) n += p->m.sync->repairs();
-        return n;
-    }
-    // Steps until all trees are the same, and past the hash check, which must find nothing more to repair.
-    void settle(uint64_t repaired = 0) {
-        const bool alike = forest.until([&] { return all_sent() && unlike().empty(); });
+    // Steps until all trees are the same, and past the hash check, which must have found nothing to repair.
+    void settle(int timeout_ms = kJoinMs) {
+        const bool alike = forest.until([&] { return all_sent() && unlike().empty(); }, timeout_ms);
         CHECK_MESSAGE(alike, unlike());
         forest.run(150);
         CHECK(unlike() == "");
-        CHECK(repairs() == repaired);
+        for (const auto& p : pads) CHECK(p->m.sync->repairs() == 0);
     }
     // An entity an iPad makes on its board, once every iPad has it.
     Id make(Pad& p, const Paint& paint, Id parent = {}) {
@@ -727,13 +722,10 @@ TEST_CASE("sync: sharing: after the main node starts again from its save the iPa
 class Play {
 public:
     explicit Play(uint64_t seed) : rng_(seed) {
-        Start quick;
-        quick.tune = kDropsSoon;
-        shared_ = std::make_unique<Shared>(0, std::move(quick));
+        shared_ = std::make_unique<Shared>(0, unaided());
         for (const char* name : kNames) {
             relays_.push_back(std::make_unique<UdpRelay>(address_of(*shared_->main.stack)));
-            Start start;
-            start.tune = kDropsSoon;
+            Start start = unaided();
             start.main_address = relays_.back()->address();
             shared_->add(name, std::move(start));
         }
@@ -761,13 +753,18 @@ public:
         }
         for (const auto& relay : relays_) relay->block(false);
         if (away_) away_->unpause();
-        // While changes are on their way the hash check may bring one early, so only what it finds from here on counts.
-        REQUIRE(shared_->forest.until([&] { return shared_->all_sent(); }, 4 * kJoinMs));
-        shared_->settle(shared_->repairs());
+        shared_->settle(4 * kJoinMs);
     }
     size_t entities() { return texts_of(shared_->w(), shared_->w(), shared_->pad(0).board).size(); }
 
 private:
+    // Without the hash check, which would put right what the steps left different.
+    static Start unaided() {
+        Start start;
+        start.tune = kDropsSoon;
+        start.sync.timing.summary_every = 1000000;
+        return start;
+    }
     size_t below(size_t n) { return size_t(rng_() % n); }
     bool one_in(size_t n) { return below(n) == 0; }
 
@@ -808,7 +805,7 @@ private:
 };
 
 TEST_CASE("sync: sharing: random changes on three iPads and the main node, each late by its own time, end the same everywhere") {
-    for (uint64_t seed = 1; seed <= 6; ++seed) {
+    for (uint64_t seed = 1; seed <= (kSlowdown > 1 ? 4 : 20); ++seed) {
         CAPTURE(seed);
         Play play(seed);
         play.run(int(600 / kSlowdown));
