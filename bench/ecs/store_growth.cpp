@@ -172,6 +172,56 @@ void steps_with_observers(uint32_t n) {
     step_over(n, n, "one of theirs", of_it);
 }
 
+// Steps that make and delete 10,000 entities on a board of n, observed as DaVinci's library does: who gets a Placement, and another component's changes.
+void steps_that_make(uint32_t n) {
+    constexpr uint32_t kSome = 10000;
+    constexpr int kReps = 101;
+    auto w = World::create(0);
+    const uint32_t table = table_of<Placement, Pos, Vel>(*w);
+    for (uint32_t i = 0; i < n; ++i) w->store().create_in(table);
+    w->step();
+    size_t heard = 0;
+    w->on_add<Placement>("order", [&](World&, Id) { ++heard; });
+    w->on_set<Flag>([&](World&, Id, const Flag&) { ++heard; });
+    std::vector<double> make, take;
+    std::vector<Id> made(kSome);
+    for (int rep = 0; rep < kReps; ++rep) {
+        for (Id& id : made) id = w->store().create_in(table);
+        Timer m;
+        w->step();
+        make.push_back(m.us());
+        for (const Id id : made) w->destroy(id);
+        Timer t;
+        w->step();
+        take.push_back(t.us());
+    }
+    std::printf("the step after 10000 of %u entities were made: %.1f us, deleted: %.1f us (medians of %d), %zu heard a step\n", n, median(make), median(take),
+                kReps, heard / kReps);
+}
+
+// Everything on a board is deleted, with an observer of a component that goes with it.
+void clearing(uint32_t n) {
+    constexpr int kReps = 21;
+    auto w = World::create(0);
+    const uint32_t table = table_of<Placement, Pos, Vel>(*w);
+    size_t heard = 0;
+    w->on_remove<Placement>([&](World&, Id, auto&&...) { ++heard; });
+    std::vector<double> deleting, stepping;
+    std::vector<Id> all(n);
+    for (int rep = 0; rep < kReps; ++rep) {
+        for (Id& id : all) id = w->store().create_in(table);
+        w->step();
+        Timer d;
+        for (const Id id : all) w->destroy(id);
+        deleting.push_back(d.us());
+        Timer s;
+        w->step();
+        stepping.push_back(s.us());
+    }
+    std::printf("%u entities deleted, one observer of what goes: %.1f us to delete, %.1f us for the step (medians of %d), %zu heard a step\n", n, median(deleting),
+                median(stepping), kReps, heard / kReps);
+}
+
 // A board of `n` entities, 10,000 of them moving; 10,000 more are created and destroyed, every other time by ids looked up first.
 void board(uint32_t n) {
     constexpr uint32_t kSome = 10000, kParents = 1000;
@@ -275,6 +325,8 @@ int main(int argc, char** argv) {
     w.reset();
     for (uint32_t n : {1000u, 10000u}) loops_of_agents(n);
     steps_with_observers(100000);
+    steps_that_make(1000000);
+    clearing(100000);
     board(1000000);
     return 0;
 }
