@@ -358,6 +358,56 @@ TEST_CASE("agent calls: an observer added in a turn takes the place of the one w
     CHECK(b.count() == 10);
 }
 
+TEST_CASE("agent calls: what happens while a board that opens again is still loading its agents' code reaches its observers once, when that is there") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    compile_as(b, 7, kHeaders + kTypes + top_level("on<calls_test::Knock>(\"hears\", [](dv::World& w, dv::Id, const calls_test::Knock& k) " + plus(b.counted, "k.n") + ")"));
+    b.code_process_controller.reset();
+    b.open();
+    for (const int32_t n : {1, 10, 100}) {
+        REQUIRE_FALSE(b.code_process_controller->host().attached());
+        b.world->emit(b.counted, Knock{n});
+        b.step();
+    }
+    CHECK(b.count() == 0);
+    REQUIRE(b.attach());
+    steps(b, 3);
+    CHECK(b.count() == 111);
+}
+
+TEST_CASE("agent calls: an observer's name stays with the agent that has it, also after a restart when another agent's earlier snippet had it before") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id knocked = w.create(b.root), first = counter(b), second = counter(b), gone = counter(b);
+    const auto hears = [&](const std::string& of, const std::string& name, Id counts) {
+        return top_level("on<calls_test::Knock>(" + of + "\"" + name + "\", [](dv::World& w, dv::Id, const calls_test::Knock&) " + plus(counts, "1") + ")");
+    };
+    const std::string of_the_entity = kHeaders + kTypes + hears(id_of(knocked) + ", ", "x", first);
+    const auto knock = [&] {
+        w.emit(knocked, Knock{1});
+        b.step();
+    };
+    compile_as(b, 7, of_the_entity);
+    compile_as(b, 7, kHeaders + kTypes + hears(id_of(knocked) + ", ", "went with it", gone));
+    knock();
+    CHECK(b.count(first) == 1);
+    w.destroy(knocked);
+    b.step();
+    compile_as(b, 8, kHeaders + kTypes + hears("", "x", second));
+    REQUIRE(w.create_with_id(knocked, b.root));
+    compile_as(b, 7, of_the_entity);
+    CHECK(b.notices("for agent 7: an observer named x already runs on the board: it is agent 8's") == 1);
+    knock();
+    reload(b);
+    knock();
+    reopen(b);
+    knock();
+    CHECK(b.count(first) == 1);
+    CHECK(b.count(second) == 3);
+    CHECK(b.count(gone) == 1);
+}
+
 TEST_CASE("agent calls: a name of DaVinci's own is refused for an agent's observer as for its system, and for an observer also while DaVinci's is stopped") {
     AgentBoard b;
     World& w = *b.world;

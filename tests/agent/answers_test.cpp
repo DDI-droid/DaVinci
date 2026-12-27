@@ -172,6 +172,38 @@ TEST_CASE("answers: a system whose turn is refused the same thing in every step 
     CHECK(told("already runs") == 1);
 }
 
+TEST_CASE("answers: an observer's new code that the board refuses like the code before it is told again") {
+    AgentBoard b;
+    World& w = *b.world;
+    REQUIRE(b.attach());
+    const Id inner = w.create(b.other);
+    w.set(b.counted, Placement{});
+    w.set(inner, Placement{});
+    for (const std::string version : {"the first", "the corrected one"}) {
+        compile_as(b, 7, kOrder + "namespace answers_test { struct Knock { int n; }; }\n// " + version + "\n" +
+                             top_level("on<answers_test::Knock>(\"hears\", [](dv::World& w, dv::Id, const answers_test::Knock&) { " + misplaces(b.counted, inner) + " })"));
+        for (int knocks = 0; knocks < 2; ++knocks) {
+            w.emit(b.counted, Knock{1});
+            steps(b, 70);
+        }
+        CHECK_MESSAGE(b.notices("not placed above") == 1, version);
+    }
+}
+
+TEST_CASE("answers: an agent whose system prints something new every second pushes out only its own notices") {
+    AgentBoard b;
+    REQUIRE(b.attach());
+    // Each step counts as a second.
+    b.world->set(b.root, StepRate{1});
+    b.code_process_controller->host().tell(8, "told before");
+    compile_as(b, 7, kHeaders + top_level("system(\"counts\", [](dv::World& w) { dv::code_process::print(\"step \" + std::to_string(w.step_number()) + \"\\n\"); })"));
+    steps(b, 200);
+    const auto notices = b.code_process_controller->host().look().notices;
+    const auto told = [&](const std::string& what) { return std::count_if(notices.begin(), notices.end(), [&](const std::string& s) { return says(s, what); }); };
+    CHECK(told("for agent 8: told before") == 1);
+    CHECK(told("for agent 7: system counts printed: step ") == 64);
+}
+
 TEST_CASE("answers: a component whose layout the board refuses is told to whoever sent the code") {
     AgentBoard b;
     REQUIRE(b.attach());
