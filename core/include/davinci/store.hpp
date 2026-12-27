@@ -337,6 +337,30 @@ struct LastValue {
     size_t at;
 };
 
+// The components of entities made alike, in the order given, and where the values of the next one go.
+struct ComponentList {
+    // A column of their table that takes a value, and which of the values given that is.
+    struct Cell {
+        Column* column;
+        uint32_t value, size;
+    };
+    Vec<TypeId> types;
+    Vec<Cell> cells;
+    // Which of the components are sparse.
+    Vec<uint32_t> sparse;
+    uint32_t table = 1;
+    // The block of rows where every one of these columns is marked, for the drain with this number.
+    uint32_t marked_block = 0;
+    uint64_t marked_for = 0;
+
+    DV_INLINE bool of(std::span<const ComponentValue> values) const {
+        if (types.n != values.size()) return false;
+        for (size_t i = 0; i < types.n; ++i)
+            if (types.data[i] != values[i].type) return false;
+        return true;
+    }
+};
+
 // A type's values in one block of rows and the marks of those rows; both null when the block's table has no such type.
 struct TypeBlock {
     std::byte* values;
@@ -392,9 +416,15 @@ struct Store {
     Vec<TypeMeta> meta;
     // A bit for each type with a value written this step.
     Vec<uint64_t> changed_types;
+    // How often the marks were taken and cleared.
+    uint64_t drains = 0;
     HashIndex type_by_name;
     StableVec<Table> tables;
     HashIndex table_by_key;
+    // Every list of components that an entity was made with, by number: 0 is none, 1 the one of no components.
+    Vec<ComponentList> lists;
+    HashIndex list_by_key;
+    uint32_t last_list = 1;
     StableVec<Pool> pools;
     PlacePages pages;
     Vec<IdRun> runs;
@@ -412,6 +442,8 @@ struct Store {
     int16_t* col_index = nullptr;
     uint32_t stride = 0, table_cap = 0;
     Vec<StructOp> log;
+    // How many components the entities in it were made with; it reads as one op more for each.
+    size_t adds_in_log = 0;
     // The last step whose log was longer than kLogKeep.
     uint64_t long_log_step = 0;
     Vec<LastValue> last_values;
@@ -453,6 +485,12 @@ struct Store {
     Id new_id();
     // With values its one row goes straight into the table of all their types; the log reads as if each had been added.
     Id create(Id parent = {}, std::span<const ComponentValue> values = {});
+    // The same for a list whose number is known, with a value for each of its components.
+    Id create(Id parent, uint32_t list, const ComponentValue* values);
+    // The number of these components' list, looked up when it isn't the last one's; 0 if a type is unknown, dead or there twice.
+    DV_INLINE uint32_t list_of(std::span<const ComponentValue> values) { return DV_LIKELY(lists.data[last_list].of(values)) ? last_list : find_list(values); }
+    // After a type died, so that each list is checked again before it is used.
+    void forget_lists();
     bool create_with_id(Id id, Id parent = {}, std::span<const ComponentValue> values = {});
     // Creates an element directly in a table (from table_for), components zeroed and marked changed.
     Id create_in(uint32_t table, Id parent = {});
@@ -599,11 +637,20 @@ struct Store {
 
     Id copy(Id src, Id parent, Id root = {});
 
-    // Calls f(id, type, value) for every value written since the last drain, type by type, and clears the marks.
+    // Calls f(id, type, value) for every value written since the last drain, type by type, and clears the marks; f writes nothing.
     template <class F> void drain_changes(F&& f);
     template <class F> void drain_log(F&& f) {
-        for (size_t i = 0; i < log.n; ++i) f(log.data[i]);
+        for (size_t i = 0; i < log.n; ++i) {
+            const StructOp op = log.data[i];
+            if (op.op != kMadeWith) {
+                f(op);
+                continue;
+            }
+            f(StructOp{Op::Create, 1, op.id, op.other});
+            for (TypeId t : lists[op.type].types) f(StructOp{Op::Add, t, op.id, {}});
+        }
         empty(log);
+        adds_in_log = 0;
         empty(last_values);
         empty(last_bytes);
     }
@@ -671,15 +718,20 @@ struct Store {
     void note_last(TypeId t, const void* value);
 
 private:
+    // Only in the log, one entry for an entity made with a list of components: type is the list, other the parent.
+    static constexpr Op kMadeWith = Op(uint8_t(Op::Parent) + 1);
+
+    uint32_t find_list(std::span<const ComponentValue> values);
     // Takes an id made elsewhere; false when it is alive.
     bool claim(Id id);
     // Puts an entity in a table under an id nothing holds: one just made, or one claimed.
     void place(Id id, uint32_t table, Id parent);
     void place(Id id, Id parent, std::span<const ComponentValue> values);
-    // The table with all their types; the empty one if a component comes twice or without a value, so that add() takes each in turn.
-    uint32_t table_of(std::span<const ComponentValue> values);
-    // Its row there, whose values are still to be written; the log says it was made in the table `made_in`.
-    Seat place_row(Id id, uint32_t table, Id parent, uint32_t made_in);
+    void place(Id id, Id parent, uint32_t list, const ComponentValue* values);
+    // Its row there, whose values are still to be written, and its entry in the log.
+    Seat place_row(Id id, uint32_t table, Id parent, Op op, TypeId type);
+    // Its value in a pool that it isn't in yet.
+    std::byte* join(Pool& p, Id id, Seat seat, const void* value);
     // Room for the blocks from one count to another, those of tables without the type.
     void add_blocks(TypeMeta& m, uint32_t from, uint32_t to);
     const IdEntry& start_run(Id id);
@@ -720,6 +772,7 @@ DV_INLINE uint32_t rows_in_block(uint32_t n, uint32_t first) { return n > first 
 } // namespace detail
 
 template <class F> void Store::drain_changes(F&& f) {
+    ++drains;
     detail::take_bits(changed_types.data, meta.n, [&](TypeId t) {
         const TypeMeta m = meta[t];
         if (m.pool >= 0) {
