@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "davinci/lib/interact.hpp"
+#include "davinci/sync.hpp"
 
 namespace dv::machines {
 
@@ -109,12 +110,20 @@ void unask(World& w, Id pencil) {
     if (!in_own_tree(w, pencil)) w.remove<PencilPosition>(pencil);
 }
 
+// LiveSync whose list doesn't name the position asks for something else.
+void ask_anew(World& w, Id pencil, const LiveSync& live) {
+    if (!w.has<PencilPosition>(pencil) || in_own_tree(w, pencil)) return;
+    sync::ListCache lists;
+    if (!sync::live_type(w.store(), lists.get(w, live.types), w.type<PencilPosition>())) w.remove<PencilPosition>(pencil);
+}
+
 } // namespace
 
 void install(World& w) {
     if (!w.has_observer("dv.pairing")) w.on<MachineArrived>("dv.pairing", [](World& w, Id, const MachineArrived& arrival) { pair(w, arrival); });
     if (!w.has_system("dv.connection_ends")) w.system("dv.connection_ends", keep_ends);
     w.on_set<ConnectionState>(let_go);
+    w.on_set<LiveSync>(ask_anew);
     w.on_remove<LiveSync>(unask);
 }
 
