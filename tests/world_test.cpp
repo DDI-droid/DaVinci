@@ -1660,6 +1660,36 @@ TEST_CASE("systems: an agent's code stands in for one of DaVinci's own, which ru
     CHECK_FALSE(w.restore_system("first"));
 }
 
+TEST_CASE("systems: an agent's code for one of DaVinci's own that runs once gives it back after it ran, running as often as before") {
+    Clocked c{60};
+    World& w = *c.w;
+    w.system("clock", c.note("ours"), every(1));
+    bool ready = false;
+    w.replace_system("clock", [&](World& wd) { ready ? c.ran["agent's"].push_back(c.step) : wd.still_due(); }, Author{0, 7});
+    w.set_how_often("clock", once());
+    c.steps(2);
+    ready = true;
+    c.steps(61);
+    CHECK(c.ran["agent's"] == std::vector<int>{2});
+    CHECK(c.ran["ours"] == std::vector<int>{0, 1, 62});
+    REQUIRE(w.has_system("clock"));
+    CHECK(w.how_often("clock") == every(1));
+    CHECK(w.systems().at(0).author == Author{});
+    CHECK_FALSE(w.restore_system("clock"));
+}
+
+TEST_CASE("systems: new code for a system whose turn is still to come runs in the same step, and for one that ran in the next") {
+    Ran b;
+    b.w->system("first", b.note("first"));
+    b.w->system("changes", [&](World& w) {
+        w.replace_system("first", b.note("new first"));
+        w.replace_system("last", b.note("new last"));
+    });
+    b.w->system("last", b.note("last"));
+    CHECK(b.step() == Names{"first", "new last"});
+    CHECK(b.step() == Names{"new first", "new last"});
+}
+
 TEST_CASE("how often: a system that says it is still due runs again in the next step, and only then counts as run") {
     Clocked c{60};
     int away = 5;
