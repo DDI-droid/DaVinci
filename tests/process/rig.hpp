@@ -54,8 +54,8 @@ struct Rig {
         return s;
     }
 
-    Handle launch(const LaunchSpec& s) {
-        auto r = sup->launch(s);
+    Handle launch(const LaunchSpec& s, const std::vector<std::shared_ptr<UhidDevice>>& devices = {}) {
+        auto r = sup->launch(s, devices);
         REQUIRE_MESSAGE(r.handle, r.error);
         return r.handle;
     }

@@ -2,6 +2,7 @@
 // A board with dv.processes on it, as the board process sets it up.
 #include <signal.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <functional>
@@ -29,6 +30,7 @@ struct BoardRig {
     Id root = library.open();
     ScratchDir dir;
     std::unique_ptr<Processes> processes;
+    std::chrono::steady_clock::duration longest_step{0};
 
     explicit BoardRig(std::unique_ptr<World> w = test_world(0, size_t(1) << 30), SupervisorSettings settings = Rig::settings())
         : world(std::move(w)), processes(std::make_unique<Processes>(*world, std::move(settings))) {}
@@ -37,7 +39,9 @@ struct BoardRig {
         const auto deadline = std::chrono::steady_clock::now() + limit;
         while (!done()) {
             if (std::chrono::steady_clock::now() > deadline) return false;
+            const auto before = std::chrono::steady_clock::now();
             world->step();
+            longest_step = std::max(longest_step, std::chrono::steady_clock::now() - before);
             std::this_thread::sleep_for(kBetweenSteps);
         }
         return true;
