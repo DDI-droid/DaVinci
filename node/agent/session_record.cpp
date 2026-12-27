@@ -27,6 +27,7 @@ void put_systems(Writer& w, const SessionState& s) {
         put_how_often(w, k.how_often);
         w.u8(k.on);
         w.u8(k.stands_in);
+        w.u64(k.counts_from);
     }
     w.var(s.observers.size());
     for (const auto& [behavior, agent] : s.observers) {
@@ -47,6 +48,7 @@ bool get_systems(Reader r, SessionState& s) {
         k.how_often = get_how_often(r);
         k.on = r.u8() != 0;
         k.stands_in = r.u8() != 0;
+        k.counts_from = r.u64();
     }
     s.observers.resize(count());
     for (auto& [behavior, agent] : s.observers) {

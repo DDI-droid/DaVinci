@@ -64,6 +64,7 @@ void SystemTurns::open(const std::vector<KeptSystem>& kept) {
         } else {
             w_.agent_system(k.name, turn_of(k.name), k.how_often, agent_author(k.agent));
         }
+        w_.set_counts_from(k.name, k.counts_from);
         w_.enable_system(k.name, k.on);
     }
 }
@@ -146,9 +147,12 @@ void SystemTurns::loaded(const std::vector<SystemEntry>& loaded) {
 std::vector<KeptSystem> SystemTurns::kept() {
     forget_ended();
     std::vector<KeptSystem> out;
-    for (World::SystemInfo& s : w_.systems())
-        if (const auto e = systems_.find(s.name); e != systems_.end())
-            out.push_back({std::move(s.name), e->second.behavior, e->second.agent, s.how_often, s.on, e->second.stands_in});
+    for (World::SystemInfo& s : w_.systems()) {
+        const auto e = systems_.find(s.name);
+        if (e == systems_.end()) continue;
+        const uint64_t from = s.how_often.seconds > 0 ? w_.counts_from(s.name) : 0;
+        out.push_back({std::move(s.name), e->second.behavior, e->second.agent, s.how_often, s.on, e->second.stands_in, from});
+    }
     return out;
 }
 

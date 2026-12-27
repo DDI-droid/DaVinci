@@ -396,7 +396,7 @@ public:
     };
     // Every system in the order a step runs them.
     std::vector<SystemInfo> systems() const;
-    // Goes up whenever that list, or a system's code, changes.
+    // Goes up whenever that list, a system's code, or the step that one's seconds count from changes.
     uint64_t systems_version() const { return systems_version_; }
     // What systems() gives in a world that runs none itself, as agents' code's.
     void mirror_systems(std::vector<SystemInfo> systems) { mirrored_ = std::move(systems); }
