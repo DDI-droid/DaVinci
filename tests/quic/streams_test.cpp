@@ -315,6 +315,10 @@ TEST_CASE("stream: a consumer that comes later, or lost its way, is given nothin
     REQUIRE(producer.put(record(1, 1000, true, true)));
     CHECK(!producer.beginning_wanted());
     REQUIRE(producer.put(record(2, 1000, false, true)));
+    REQUIRE(r.forest.until([&] {
+        const StreamState* state = r.pads[0]->world().get<StreamState>(sink);
+        return state && state->newest == 2;
+    }));
     Consumer consumer = r.pads[0]->streams.consumer(sink);
     const auto begins_at = [&](uint64_t mark) {
         REQUIRE(wait_until([&] { return producer.beginning_wanted(); }, int(kPatience.count())));
