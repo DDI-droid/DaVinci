@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -22,6 +23,12 @@ constexpr size_t kPastBytes = 8192;
 const Pool& boards_of(World& w) {
     Store& s = w.store();
     return s.pools[size_t(s.meta[w.type<machines::Board>()].pool)];
+}
+
+// The component's field that this one is, or is a part of.
+std::string_view field_of(const FieldInfo& f) {
+    const std::string_view name = f.name.view();
+    return name.substr(0, name.find('.'));
 }
 
 } // namespace
@@ -433,11 +440,18 @@ bool Share::merge(Id id, TypeId t, uint64_t applied, std::vector<std::byte>* val
     const auto* now = static_cast<const std::byte*>(s_.get(id, t));
     std::vector<std::byte> merged(now ? now : value->data(), (now ? now : value->data()) + type.size);
     bool changed = false;
-    for (const FieldInfo& f : type.fields) {
-        const size_t size = size_t(f.size) * f.count;
-        if (!std::memcmp(base.value.data() + f.offset, value->data() + f.offset, size)) continue;
-        std::memcpy(merged.data() + f.offset, value->data() + f.offset, size);
-        changed = true;
+    // A field with parts, as a position, is changed as a whole.
+    for (size_t from = 0, to = 0; from < type.fields.size(); from = to) {
+        bool mine = false;
+        for (; to < type.fields.size() && field_of(type.fields[to]) == field_of(type.fields[from]); ++to) {
+            const FieldInfo& f = type.fields[to];
+            mine = mine || std::memcmp(base.value.data() + f.offset, value->data() + f.offset, size_t(f.size) * f.count);
+        }
+        for (size_t i = from; mine && i < to; ++i) {
+            const FieldInfo& f = type.fields[i];
+            std::memcpy(merged.data() + f.offset, value->data() + f.offset, size_t(f.size) * f.count);
+        }
+        changed = changed || mine;
     }
     *value = std::move(merged);
     return changed;
