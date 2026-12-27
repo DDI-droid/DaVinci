@@ -23,6 +23,6 @@ if(DV_BUILD_CODE_PROCESS AND TARGET davinci-node)
   target_link_libraries(dv_devices_tests PRIVATE dv_code_process)
   target_compile_definitions(dv_devices_tests PRIVATE
     DV_NODE="$<TARGET_FILE:davinci-node>" DV_CODE_PROCESS_BIN="$<TARGET_FILE:davinci-code-process>" DV_CLANG_CLI="$<TARGET_FILE:davinci-clang>"
-    DV_TEST_CODE_PROCESS="$<TARGET_FILE:davinci-code-process>" DV_CLANG_ENGINE="$<TARGET_FILE:dv_clang>")
-  add_dependencies(dv_devices_tests davinci-node davinci-code-process davinci-clang dv_clang)
+    DV_TEST_CODE_PROCESS="$<TARGET_FILE:davinci-code-process>" DV_AGENT_PROCESS_BIN="$<TARGET_FILE:davinci-agent-process>")
+  add_dependencies(dv_devices_tests davinci-node davinci-code-process davinci-clang davinci-agent-process)
 endif()
