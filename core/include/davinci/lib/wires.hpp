@@ -6,9 +6,13 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <variant>
 #include <vector>
 
+#include "davinci/bytes.hpp"
 #include "davinci/net/links.hpp"
+#include "davinci/payloads.hpp"
 #include "davinci/world.hpp"
 
 // Events between machines: one stays on the machine where it was raised, unless its entity carries the wire for its type.
@@ -36,7 +40,7 @@ struct Event {
     std::vector<std::byte> bytes;
 };
 
-// Takes wired events across: dv.send_events sends this step's, dv.receive_events raises those that arrived, right after dv.sync.
+// Takes wired events across, after the bytes they name: dv.send_events sends this step's, dv.receive_events raises those that arrived, right after dv.sync.
 class Wires {
 public:
     Wires(World& w, net::Links& links);
@@ -49,27 +53,39 @@ public:
     void send();
 
 private:
-    // What goes out on one link while its connection lasts.
-    struct Sending {
-        // Set once the connection is gone, and then the network can read none of its events any more.
+    // What goes over one link while its connection lasts.
+    struct Link {
+        std::uint64_t connection = 0;
+        // Set once the connection is gone, and then the network can read none of its records any more.
         std::shared_ptr<std::atomic<bool>> lost = std::make_shared<std::atomic<bool>>(false);
-        // What its send queue has not taken yet.
-        std::deque<Event> waiting;
+        // What its send queue has not taken yet: events, and between them bytes or a request for some.
+        std::deque<std::variant<Event, net::Record>> waiting;
+        // The bytes that crossed it, whichever way, so the other machine has had them.
+        std::unordered_set<Hash128, Hash128Hash> crossed;
+        // Events that arrived and wait, the first of them for the bytes asked for.
+        std::deque<net::Arrival> behind;
+        Hash128 asked;
     };
 
     void drop_lost();
+    Link& on(net::LinkId id);
+    net::LinkId link_to(Id machine);
+    void arrived(net::Arrival&& a);
+    void store(Link& link, Reader& in);
+    net::Record bytes_of(Hash128 named, const Link& link);
+    bool raise(Link& link, const net::Arrival& a);
     void queue(Event e);
     bool merged(Event& last, const Event& next);
-    void flush(net::LinkId link, Sending& out);
+    void flush(net::LinkId id, Link& link);
 
     World& w_;
     net::Links& links_;
-    // What arrived in one step; if dv.receive_events did not run in it, it is lost.
+    // The events that arrived in one step; if dv.receive_events did not run in it, they are lost.
     std::vector<net::Arrival> arrived_;
     uint64_t arrived_in_ = 0;
     // On the main node: what this step's arrivals hold for other machines.
     std::vector<Event> passing_;
-    std::unordered_map<net::LinkId, Sending> sending_;
+    std::unordered_map<net::LinkId, Link> links_in_use_;
 };
 
 } // namespace wires
