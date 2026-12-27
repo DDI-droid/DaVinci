@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -143,6 +144,13 @@ void check_same(const Made& a, const Made& b) {
     CHECK(a.ops == b.ops);
 }
 
+Id make_raw(World& w, Way way, std::span<const ComponentValue> values) {
+    if (way == Way::OneCall) return w.create_raw({}, values);
+    const Id e = w.create();
+    for (const ComponentValue& v : values) w.set_raw(e, v.type, v.value);
+    return e;
+}
+
 struct Stop {};
 
 std::string file_bytes(const std::filesystem::path& p) {
@@ -193,6 +201,24 @@ INDEX_CASE("create: so is one made inside a loop over a query, whether the loop 
     }
 }
 
+INDEX_CASE("create: when a table that an entity only passed through gets a row, the log is the same, and the changed values are but for their order") {
+    auto made = [&](Way way) {
+        auto w = make_world(0, size_t(1) << 30, ix);
+        return step_of(*w, [&](World& wd) {
+            make(wd, way, {}, t::Pos{1, 2}, t::Vel{3, 4});
+            make(wd, way, {}, t::Pos{5, 6});
+        });
+    };
+    Made each = made(Way::SetEach), one = made(Way::OneCall);
+    CHECK(one.ops == each.ops);
+    for (Made* m : {&each, &one}) {
+        std::sort(m->changes.begin(), m->changes.end());
+        std::sort(m->heard.begin(), m->heard.end());
+    }
+    REQUIRE(each.changes.size() == 3);
+    check_same(one, each);
+}
+
 INDEX_CASE("create: an observer hears each component of an entity made in one call once, in the order they were given") {
     auto w = make_world(0, size_t(1) << 30, ix);
     Id e;
@@ -241,6 +267,57 @@ INDEX_CASE("create: values read from the store keep what they were, also when th
     CHECK(same == ids.size());
 }
 
+INDEX_CASE("create: a component given without a value is zero, also in the row a deleted entity left") {
+    auto w = make_world(0, size_t(1) << 30, ix);
+    w->create({}, t::Hit{1});
+    const t::Vel speed{5, 6};
+    const ComponentValue values[] = {{w->type<t::Pos>(), nullptr}, {w->type<t::Vel>(), &speed}, {w->type<t::Selected>(), nullptr}};
+    const std::function<Id()> ways[] = {
+        [&] { return w->create_raw({}, values); },
+        [&] { return w->store().create({}, values); },
+        [&] {
+            Id e;
+            w->query<const t::Hit>().each([&](Id, const t::Hit&) { e = w->create_raw({}, values); });
+            return e;
+        },
+    };
+    for (const auto& create : ways) {
+        w->create({}, t::Pos{1, 2}, t::Vel{3, 4});
+        w->destroy(w->create({}, t::Pos{1, 2}, t::Vel{3, 4}));
+        const Id e = create();
+        REQUIRE(w->has<t::Pos>(e));
+        CHECK(w->get<t::Pos>(e)->x == 0);
+        CHECK(w->get<t::Pos>(e)->y == 0);
+        REQUIRE(w->has<t::Vel>(e));
+        CHECK(w->get<t::Vel>(e)->y == 6);
+        REQUIRE(w->has<t::Selected>(e));
+        CHECK(w->get<t::Selected>(e)->by == 0);
+    }
+}
+
+INDEX_CASE("create: a component given twice is added once and has its last value, as after two sets") {
+    auto made = [&](Way way, bool in_loop) {
+        auto w = make_world(0, size_t(1) << 30, ix);
+        w->set(w->create(), t::Link{});
+        w->step();
+        return step_of(*w, [&](World& wd) {
+            const t::Pos first{1, 2}, last{3, 4};
+            const t::Selected by{5}, by_last{6};
+            const t::Frozen frozen{};
+            const TypeId pos = wd.type<t::Pos>(), selected = wd.type<t::Selected>(), tag = wd.type<t::Frozen>();
+            const ComponentValue values[] = {{pos, &first}, {tag, &frozen}, {selected, &by}, {pos, &last}, {tag, &frozen}, {selected, &by_last}};
+            if (in_loop) wd.query<const t::Link>().each([&](Id, const t::Link&) { make_raw(wd, way, values); });
+            else make_raw(wd, way, values);
+        });
+    };
+    for (bool in_loop : {false, true}) {
+        CAPTURE(in_loop);
+        const Made each = made(Way::SetEach, in_loop), one = made(Way::OneCall, in_loop);
+        CHECK(std::count_if(one.ops.begin(), one.ops.end(), [](const auto& op) { return std::get<0>(op) == Op::Add; }) == 3);
+        check_same(one, each);
+    }
+}
+
 INDEX_CASE("create: a value of a type this world doesn't know is reported as a set of it is, and the entity has the others") {
     auto made = [&](Way way, bool in_loop) {
         auto w = make_world(0, size_t(1) << 30, ix);
@@ -264,6 +341,49 @@ INDEX_CASE("create: a value of a type this world doesn't know is reported as a s
         CHECK(errors[0].find("unbound type") != std::string::npos);
         CHECK(std::tuple(errors, rows, e) == made(Way::SetEach, in_loop));
     }
+}
+
+INDEX_CASE("create: a component whose layout can't be installed when the loop ends is reported and left out, and the next entity has its own value") {
+    TypeDesc number, id;
+    number.name = id.name = "create_test::Shape";
+    number.size = id.size = 8;
+    number.align = id.align = 8;
+    number.fields = {{"y", 0, 8, 1, Scalar::F64}};
+    id.fields = {{"y", 0, 8, 1, Scalar::Id}};
+    auto made = [&](Way way) {
+        auto w = make_world(0, size_t(1) << 30, ix);
+        w->create({}, t::Hit{1});
+        const TypeId pos = w->type<t::Pos>(), vel = w->type<t::Vel>();
+        const double y = 3;
+        w->set_raw(w->create(), w->component(number), &y);
+        std::vector<std::string> errors;
+        w->on_error = [&](const std::string& m) { errors.push_back(m); };
+        TypeId dead = kNoType;
+        Id first, second;
+        w->query<const t::Hit>().each([&](Id, const t::Hit&) {
+            const t::Pos at{1, 2}, next{5, 6};
+            const t::Vel speed{3, 4};
+            dead = w->component(id);
+            const ComponentValue three[] = {{pos, &at}, {dead, &y}, {vel, &speed}}, one[] = {{pos, &next}};
+            first = make_raw(*w, way, three);
+            second = make_raw(*w, way, one);
+        });
+        REQUIRE(dead != kNoType);
+        CHECK_FALSE(w->store().has(first, dead));
+        REQUIRE(w->has<t::Pos>(first));
+        CHECK(w->get<t::Pos>(first)->y == 2);
+        REQUIRE(w->has<t::Vel>(first));
+        CHECK(w->get<t::Vel>(first)->y == 4);
+        REQUIRE(w->has<t::Pos>(second));
+        CHECK(w->get<t::Pos>(second)->y == 6);
+        CHECK_FALSE(w->has<t::Vel>(second));
+        return std::tuple(errors, rows_of(*w));
+    };
+    const auto [errors, rows] = made(Way::OneCall);
+    REQUIRE(errors.size() == 2);
+    CHECK(errors[0].find("cannot be converted") != std::string::npos);
+    CHECK(errors[1].find("could not be installed") != std::string::npos);
+    CHECK(std::tuple(errors, rows) == made(Way::SetEach));
 }
 
 TEST_CASE("create: a board made with values in one call is saved in the same bytes, and opens as it was") {
