@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -23,6 +24,13 @@ public:
     void* native_device() const;
     // An outside id<MTLTexture>, such as a drawable, held until destroy(); kNoHandle unless it matches info.
     DeviceHandle adopt_texture(void* texture, const TextureInfo& info);
+
+    // While held, a submit sends nothing, so that a rendering can go to the GPU by send().
+    void hold(bool on);
+    // Hands the GPU what was recorded and goes on; false, saying why, when the GPU failed something since the last report.
+    bool send(std::string* error);
+    // Whether the GPU is still at something it was sent, after waiting for it this long.
+    bool busy(std::chrono::microseconds patience = {});
 
     uint32_t features() const override;
     Limits limits() const override;

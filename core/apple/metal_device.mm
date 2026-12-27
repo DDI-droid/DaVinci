@@ -633,6 +633,12 @@ void MetalDevice::execute(const Call& call) {
     }
 }
 
+void MetalDevice::hold(bool) {}
+
+bool MetalDevice::send(std::string* error) { return submit(error); }
+
+bool MetalDevice::busy(std::chrono::microseconds) { return false; }
+
 bool MetalDevice::submit(std::string* error) {
     @autoreleasepool {
         return impl_->finish(error);
