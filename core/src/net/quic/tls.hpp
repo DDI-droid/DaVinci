@@ -2,9 +2,11 @@
 
 #include <picoquic.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -47,5 +49,9 @@ private:
 
 // The hex SHA-256 of the public key in a PEM certificate file, or empty when it cannot be read.
 std::string certificate_key(const std::string& certificate_file);
+
+// Signs a stack's stateless resets: made one way from its private key, so it is the same after a restart; none when the key cannot be read.
+using ResetSeed = std::array<std::uint8_t, PICOQUIC_RESET_SECRET_SIZE>;
+std::optional<ResetSeed> reset_seed(const std::string& key_file);
 
 } // namespace dv::net::quic

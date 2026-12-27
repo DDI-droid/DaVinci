@@ -1,12 +1,15 @@
 #include "tls.hpp"
 
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/pem.h>
 #include <openssl/sha.h>
 #include <openssl/x509.h>
 #include <picotls.h>
 #include <picotls/openssl.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -218,6 +221,26 @@ std::string certificate_key(const std::string& certificate_file) {
     OPENSSL_free(der);
     X509_free(certificate);
     return fingerprint;
+}
+
+std::optional<ResetSeed> reset_seed(const std::string& key_file) {
+    static constexpr unsigned char kLabel[] = "davinci stateless reset";
+    FILE* file = std::fopen(key_file.c_str(), "r");
+    if (file == nullptr) return {};
+    EVP_PKEY* key = PEM_read_PrivateKey(file, nullptr, nullptr, nullptr);
+    std::fclose(file);
+    if (key == nullptr) return {};
+    unsigned char* der = nullptr;
+    const int length = i2d_PrivateKey(key, &der);
+    EVP_PKEY_free(key);
+    if (length <= 0) return {};
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    const bool made = HMAC(EVP_sha256(), der, length, kLabel, sizeof(kLabel) - 1, digest, nullptr) != nullptr;
+    OPENSSL_clear_free(der, static_cast<std::size_t>(length));
+    if (!made) return {};
+    ResetSeed seed;
+    std::copy_n(digest, seed.size(), seed.begin());
+    return seed;
 }
 
 } // namespace dv::net::quic
