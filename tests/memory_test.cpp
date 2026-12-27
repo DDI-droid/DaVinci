@@ -225,6 +225,39 @@ TEST_CASE("memory: a finished stroke, which erasers may erase, has no sparse com
     CHECK(!w->store().may_have_sparse(stroke));
 }
 
+TEST_CASE("memory: a step that logs much leaves its log's memory to the next steps; it goes back once they needed none of it for a while") {
+    auto w = test_world(0, size_t(1) << 30);
+    Store& s = w->store();
+    for (size_t i = 0; i <= Store::kLogKeep; ++i) w->create();
+    w->step();
+    const size_t held = s.log.cap;
+    CHECK(held > Store::kLogKeep);
+    steps(*w, Store::kIdleSteps - 1);
+    CHECK(s.log.cap == held);
+    steps(*w, 1);
+    CHECK(s.log.cap <= Store::kLogKeep);
+    CHECK(s.log.n == 0);
+}
+
+TEST_CASE("memory: each array of a large table starts elsewhere in its huge page, so a row's values don't share places in the caches") {
+    auto w = test_world(0);
+    Store& s = w->store();
+    std::vector<TypeId> types{w->type<t::Pos>(), w->type<t::Vel>(), w->type<t::Mass>(), w->type<t::Hit>(), w->type<t::Link>(), w->type<t::Big>()};
+    std::sort(types.begin(), types.end());
+    const uint32_t table = s.table_for(types.data(), uint32_t(types.size()));
+    for (int i = 0; i < 100000; ++i) s.create_in(table);
+    const Table& t = s.tables[table];
+    REQUIRE(t.ids_reserved > 0);
+    REQUIRE(t.links_reserved > 0);
+    std::vector<uintptr_t> starts{uintptr_t(t.ids) % Arena::kHuge, uintptr_t(t.links) % Arena::kHuge};
+    for (uint32_t i = 0; i < t.ntypes; ++i) {
+        REQUIRE(t.cols[i].reserved > 0);
+        starts.push_back(uintptr_t(t.cols[i].data) % Arena::kHuge);
+    }
+    std::sort(starts.begin(), starts.end());
+    CHECK(std::adjacent_find(starts.begin(), starts.end()) == starts.end());
+}
+
 TEST_CASE("memory: a board cleared after a peak gives back places, memberships and tails, and grows again in the same place") {
     auto w = test_world(0);
     Store& s = w->store();
