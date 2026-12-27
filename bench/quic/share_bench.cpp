@@ -124,7 +124,7 @@ double x_of(World& w, Id id) {
     return place ? place->pos.x : 0;
 }
 
-size_t on_board(const Machine& m) { return m.board ? m.world->kids(m.board).n : 0; }
+size_t on_board(const Machine& m) { return m.board ? m.world->kids(m.board).size() : 0; }
 
 struct Bench {
     explicit Bench(const std::vector<Identity>& ids) : identities(ids), main(ids[0]) {}
