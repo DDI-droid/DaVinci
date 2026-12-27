@@ -47,6 +47,8 @@ struct RenderResult {
     uint32_t drawn = 0;
     uint32_t scene_items = 0;
     std::vector<Refusal> refused;
+    // Whether part of a description is still on its way here.
+    bool to_come = false;
     // Why the device failed the whole rendering; empty when it did not.
     std::string failed;
 };
@@ -124,7 +126,8 @@ private:
     };
     const ShaderEntry* shader(Hash128 h, std::string& error);
     std::vector<StageCode> stages(const ShaderEntry& s, const Pipeline& pl) const;
-    bool prepare(Id id, Prepared& p, uint32_t width, uint32_t height, std::string& error);
+    bool prepare(Id id, Hash128 with, Prepared& p, uint32_t width, uint32_t height, std::string& error);
+    void tell_failure(Id id, const std::string& why);
     bool prepare_scene(Prepared& p, uint32_t width, uint32_t height, std::vector<Refusal>& refused, std::string& error);
     bool prepare_described(Prepared& p, uint32_t width, uint32_t height, std::string& error);
     bool sync_scene(std::string& error);
@@ -166,6 +169,10 @@ private:
     std::map<std::string, Kept> pipelines_, samplers_, constants_;
     std::map<PersistentKey, DeviceHandle> persistent_;
     std::map<std::string, PayloadGpu> payload_data_;
+    // The description an entity was last drawn by, which it keeps until the one it changed to is here.
+    std::unordered_map<uint64_t, Hash128> shown_;
+    // Whether what is being prepared lacks something that is still to come.
+    bool to_come_ = false;
     PayloadViews views_;
     std::vector<Pooled> pool_;
     std::vector<std::byte> staged_;

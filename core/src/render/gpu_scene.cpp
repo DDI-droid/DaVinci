@@ -82,9 +82,14 @@ const ItemMaker* GpuScene::maker_for(Id id) const {
     return nullptr;
 }
 
-// Elements with a description of their own are drawn by it, never by the scene.
+void GpuScene::set_plain(Id id, bool on) {
+    if (on ? plain_.insert(id.v).second : plain_.erase(id.v) != 0) to_make_.insert(id.v);
+}
+
+// An entity with a description of its own is drawn by it, and here only while it shows its plain look.
 bool GpuScene::drawn_here(Id id) {
-    if (!w_.alive(id) || !w_.get<WorldPlacement>(id) || w_.has<RenderDescription>(id) || w_.has<Root>(id)) return false;
+    if (!w_.alive(id) || !w_.get<WorldPlacement>(id) || w_.has<Root>(id)) return false;
+    if (w_.has<RenderDescription>(id) && !plain_.count(id.v)) return false;
     const RenderOn* on = w_.get<RenderOn>(id);
     return (methods_ & (1u << uint32_t(on ? on->method : RenderMethod::IPadNative))) != 0;
 }
@@ -99,6 +104,7 @@ const WorldPlacement* GpuScene::drawn_at(Id id) const { return smoothing_ ? smoo
 uint64_t GpuScene::shown_step() const { return smoothing_ ? smoothing_->step() : w_.board_step(); }
 
 void GpuScene::update(uint32_t methods) {
+    std::erase_if(plain_, [&](uint64_t v) { return !w_.alive(Id(v)); });
     if (!started_ || methods != methods_) {
         methods_ = methods;
         started_ = true;

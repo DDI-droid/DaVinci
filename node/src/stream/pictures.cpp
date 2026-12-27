@@ -282,9 +282,12 @@ void Pictures::draw(Id id, Drawn& d, const WorldPlacement& at, const Sending& ho
     const RenderResult r = renderer_.render(view, target_, s.width, s.height, {true, kDrawnHere, id});
     device_.hold(false);
     d.changed = false;
-    d.lacks = !r.refused.empty() || renderer_.scene().waits(id);
+    const bool waits = renderer_.scene().waits(id);
+    d.lacks = !r.refused.empty() || r.to_come || waits;
     std::string why = r.failed;
-    if (!r.refused.empty()) {
+    // One that can't be drawn by its description goes out with its plain look, once that is whole.
+    const bool plain = w_.has<RenderDescription>(id) && r.refused.size() == 1 && r.scene_items && !waits;
+    if (!r.refused.empty() && !plain) {
         // Nothing half drawn goes out; a payload that arrives or a change brings it back here.
         device_.submit(nullptr);
         if (!std::exchange(d.refused, true)) tell(id, r.refused.front().reason);

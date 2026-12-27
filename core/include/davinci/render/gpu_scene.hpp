@@ -85,6 +85,9 @@ public:
     // The board step that is drawn, for the input made on what it shows.
     uint64_t shown_step() const;
 
+    // Draws an entity as its kind is, although it has a description of its own; for one that can't be drawn by it.
+    void set_plain(Id id, bool on);
+
     // Brings items, element records and draw order up to date for the elements drawn by `methods`, one bit per RenderMethod.
     void update(uint32_t methods);
     // The draw order cut into runs, around every key in `others` (sorted in draw order) and around each image.
@@ -143,6 +146,7 @@ private:
     std::unordered_set<TypeId> watched_;
     std::unordered_map<uint64_t, Member> members_;
     std::unordered_set<uint64_t> to_make_, to_refresh_, moved_, waiting_;
+    std::unordered_set<uint64_t> plain_;
     std::vector<Item> items_;
     std::vector<ElementData> elements_;
     std::vector<uint32_t> order_;
