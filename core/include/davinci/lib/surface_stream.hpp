@@ -69,6 +69,8 @@ struct Head {
     bool begins = false;
     // Every square of the surface has come once this record is in, so it can be shown.
     bool whole = false;
+    // Nothing of this step's picture is left to come: a reader shows what it has now, or once a record of a later step comes.
+    bool last = false;
     // The board step the pixels show.
     uint64_t step = 0;
     Surface surface;

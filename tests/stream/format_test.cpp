@@ -88,7 +88,7 @@ Head some_head() {
 
 bool same(const Head& a, const Head& b) {
     const Surface &s = a.surface, &t = b.surface;
-    return a.begins == b.begins && a.whole == b.whole && a.step == b.step && s.number == t.number && s.width == t.width && s.height == t.height &&
+    return a.begins == b.begins && a.whole == b.whole && a.last == b.last && a.step == b.step && s.number == t.number && s.width == t.width && s.height == t.height &&
            s.min.x == t.min.x && s.min.y == t.min.y && s.max.x == t.max.x && s.max.y == t.max.y && s.turn.x == t.turn.x && s.turn.y == t.turn.y &&
            s.turn.z == t.turn.z && s.turn.w == t.turn.w && s.alpha == t.alpha && s.colours == t.colours;
 }
@@ -200,7 +200,8 @@ TEST_CASE("surface: a record of squares reads back as it was written") {
 }
 
 TEST_CASE("surface: a record of video reads back as it was written") {
-    const Head h = some_head();
+    Head h = some_head();
+    h.last = true;
     const std::vector<std::byte> hevc = bytes_of(5000, 3);
     const std::vector<std::byte> bytes = write_video(h, {42, 40, {0, 5, 11}, hevc});
     const std::optional<Record> r = read(bytes);
