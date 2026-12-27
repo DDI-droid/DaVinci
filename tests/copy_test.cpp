@@ -58,6 +58,12 @@ constexpr auto kPatience = std::chrono::seconds(10);
 constexpr size_t kReserve = size_t(4) << 30;
 // More changes than the board's list of them holds.
 constexpr size_t kMoreThanListed = size_t(300) << 10;
+// The sanitizers make every read and write several times slower.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr bool kSanitized = true;
+#else
+constexpr bool kSanitized = false;
+#endif
 
 double seconds_since(Clock::time_point t) { return duration<double>(Clock::now() - t).count(); }
 
@@ -743,10 +749,7 @@ TEST_CASE("async: a payload of 30 megabytes makes no step longer than an ordinar
         least = std::min(least, longest - ordinary[ordinary.size() / 2]);
     }
     MESSAGE("the longest step took ", least, " ms more than an ordinary one");
-    // The sanitizers make every write slower than this is about.
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
-    CHECK(least < 1);
-#endif
+    if (!kSanitized) CHECK(least < 1);
 }
 
 TEST_CASE("async: what the board drops of a push is on the copy as it is on the board, once the push is through") {
@@ -899,7 +902,7 @@ TEST_CASE("async: a pull of a big board ends, also when every step runs late") {
     struct Each {
         size_t changed, made;
     };
-    for (const Each each : {Each{0, 0}, Each{10000, 0}, Each{0, 30000}}) {
+    for (const Each each : {Each{0, 0}, Each{kSanitized ? 1000 : 10000, 0}, Each{0, kSanitized ? 1000 : 30000}}) {
         const size_t changed = each.changed, made = each.made;
         CAPTURE(changed);
         CAPTURE(made);

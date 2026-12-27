@@ -26,6 +26,12 @@ using Clock = std::chrono::steady_clock;
 constexpr Author kAgent{kLocalDevice, 7};
 // A process starts and answers well within this; the steps go on meanwhile.
 constexpr auto kSoon = std::chrono::seconds(20);
+// The sanitizers make every read and write several times slower.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr int kMany = 10000;
+#else
+constexpr int kMany = 100000;
+#endif
 
 struct Board {
     std::string error;
@@ -143,7 +149,7 @@ TEST_CASE("agent system: an asynchronous one gets on while something else keeps 
     std::vector<std::thread> busy;
     for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i)
         busy.emplace_back([&] { while (!done.load(std::memory_order_relaxed)) {} });
-    for (const int entities : {1, 100000}) {
+    for (const int entities : {1, kMany}) {
         CAPTURE(entities);
         Board b;
         b.world->system("test.fill", [&](World& w) { for (int i = 1; i < entities; ++i) w.set(w.create(b.id), Counter{uint64_t(i)}); }, once());
