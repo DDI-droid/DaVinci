@@ -583,6 +583,9 @@ private:
     std::vector<std::pair<TypeId, size_t>> queued_types_;
     std::vector<std::vector<std::byte>> reshape_defaults_;
     std::vector<std::byte> events_, events_work_, heard_;
+    // The type of the last event raised, and whether it names payloads.
+    TypeId raised_type_ = kNoType;
+    bool raised_names_ = false;
     uint64_t event_step_ = kNoEventStep;
     std::vector<Change> changes_, published_changes_;
     std::vector<LoggedOp> ops_, published_ops_;
