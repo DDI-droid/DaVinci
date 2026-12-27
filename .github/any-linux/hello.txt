@@ -1,8 +1,0 @@
-hello from the code process
-caught: thrown in agent code
-a third from a thread: 0.333, font read whole: true
-the node's open file reached agent code: false
-headers: GCC 13, glibc 2.28
-C++ library: lib/libstdc++.so.6
-ink on the board: 31 samples, outlined: true
-text on the board: 5 letters, laid out: true
