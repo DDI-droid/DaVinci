@@ -534,7 +534,7 @@ void Host::blame(const Crash& c, const std::vector<std::string>& loaded) {
     if (!(c.loading & kLoadingSnippet) || which >= loaded.size()) return;
     auto it = std::find_if(session_.snippets.begin(), session_.snippets.end(), [&](const KeptSnippet& s) { return s.source == loaded[size_t(which)]; });
     if (it == session_.snippets.end()) return;
-    notice("a snippet left the session: the code process ended while loading it:\n" + it->source);
+    tell(it->agent, "a snippet left the session: the code process ended while loading it:\n" + it->source);
     session_.snippets.erase(it);
     // The names of all that was compiled after it contain its place, so no code counts any more.
     session_.build.clear();
