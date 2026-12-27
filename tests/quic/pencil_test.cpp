@@ -186,6 +186,9 @@ TEST_CASE("sync: when an iPad's link goes down its Pencil's position goes from t
         kJoinMs));
     d.pad.stack->unpause();
     REQUIRE(d.forest.until([&] { return up(d.pw(), d.machine, kMainMachine) && up(d.w(), kMainMachine, d.machine); }));
+    // The iPad's own stands: what the main node did to its copy is nothing the iPad hears of.
+    d.forest.run(kSettle);
+    CHECK(d.at(d.pw()) == 10);
     d.feed(Phase::Hover, 20);
     d.step();
     CHECK(d.forest.until([&] { return d.at(d.w()) == 20; }));
