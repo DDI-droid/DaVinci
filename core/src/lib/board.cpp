@@ -4,6 +4,7 @@
 #include "davinci/lib/picking.hpp"
 #include "davinci/lib/ink_interact.hpp"
 #include "davinci/lib/input_device.hpp"
+#include "davinci/lib/wires.hpp"
 #include "davinci/save.hpp"
 
 #include <algorithm>
@@ -143,6 +144,7 @@ Id Library::open() {
     input::register_types(w_);
     input::register_device_types(w_);
     ink_input::register_types(w_);
+    wires::register_types(w_);
     bind_types();
 
     root_ = dv::root(w_);

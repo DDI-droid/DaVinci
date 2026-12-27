@@ -17,6 +17,7 @@ add_executable(dv_quic_tests
   sync_test.cpp
   udp_test.cpp
   wire_test.cpp
+  wires_test.cpp
 )
 target_link_libraries(dv_quic_tests PRIVATE dv_quic dv_doctest dv_warnings)
 target_include_directories(dv_quic_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -65,6 +65,7 @@ add_library(dv_core STATIC
   src/lib/text_payload.cpp
   src/lib/tree_sync.cpp
   src/lib/vendor_impl.cpp
+  src/lib/wires.cpp
   src/render/description.cpp
   src/render/image_tags.cpp
   src/render/shader.cpp

@@ -1,0 +1,293 @@
+// Events between machines over explicit wires, on real stacks: two or three worlds with the library, stepped in turn.
+#include <cstdint>
+#include <memory>
+#include <numeric>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "davinci/lib/board.hpp"
+#include "davinci/lib/routing.hpp"
+#include "davinci/lib/wires.hpp"
+#include "davinci/save.hpp"
+#include "forest.hpp"
+#include "scratch_dir.hpp"
+
+namespace wires_test {
+// Which of many events of one kind this is.
+struct Ping {
+    uint32_t number = 0;
+};
+// As agent code defines a type: without DV_FIELDS, its layout known from the compiler alone.
+struct Score {
+    int32_t points = 0;
+};
+} // namespace wires_test
+
+DV_FIELDS(wires_test::Ping, number)
+
+namespace quic_test {
+namespace {
+
+using dv::Id;
+using dv::kMainMachine;
+using dv::SendTo;
+using dv::World;
+using dv::input::Input;
+using dv::input::Kind;
+using dv::input::Phase;
+using dv::input::Tap;
+using wires_test::Ping;
+using wires_test::Score;
+
+// Steps after the last event a test waits for, in which one too many would arrive.
+constexpr int kSettle = int(30 * kSlowdown);
+
+// A machine with the library and its wires, and the events its world heard.
+struct Wired {
+    explicit Wired(Machine started) : machine(std::move(started)) {
+        library.open();
+        world().on<Tap>([this](World&, Id id, const Tap&) { taps.push_back(id); });
+        world().on<Ping>([this](World&, Id, const Ping& ping) { pings.push_back(ping.number); });
+    }
+    World& world() { return *machine.world; }
+
+    Machine machine;
+    dv::board::Library library{*machine.world};
+    dv::wires::Wires wires{*machine.world, *machine.network};
+    std::vector<Id> taps;
+    std::vector<uint32_t> pings;
+};
+
+// The main node and one iPad.
+struct Rig {
+    Wired main{main_node("wires-main")};
+    Wired pad{joining("wires-pad", dv::MachineKind::IPad, main.machine)};
+    Forest forest{main.machine, {&pad.machine}};
+    Id pad_machine = join(forest, pad.machine);
+
+    World& w() { return main.world(); }
+    World& pw() { return pad.world(); }
+    // An entity on the iPad's board whose events of type E also go to that machine, once the iPad has its wire.
+    template <class E> Id wired(Id machine) {
+        const Id id = w().create(dv::machines::board_of(w(), pad_machine));
+        w().set(id, SendTo<E>{machine});
+        REQUIRE(forest.until([&] { return pw().has<SendTo<E>>(id); }));
+        return id;
+    }
+    template <class Predicate> void settled(Predicate&& done) {
+        REQUIRE(forest.until(done));
+        forest.run(kSettle);
+    }
+};
+
+TEST_CASE("wire: a tap on a wired entity is heard once on the iPad and once on the main node") {
+    Rig r;
+    const Id button = r.wired<Tap>(kMainMachine);
+    std::vector<Tap> arrived;
+    r.w().on<Tap>([&](World&, Id, const Tap& tap) { arrived.push_back(tap); });
+    r.pw().emit(button, Tap{7, r.pad_machine, {12, 34}});
+    r.settled([&] { return !r.main.taps.empty(); });
+    CHECK(r.pad.taps == std::vector<Id>{button});
+    CHECK(r.main.taps == std::vector<Id>{button});
+    REQUIRE(arrived.size() == 1);
+    CHECK(arrived[0].step == 7);
+    CHECK(arrived[0].viewer == r.pad_machine);
+    CHECK(arrived[0].at.x == 12);
+    CHECK(arrived[0].at.y == 34);
+}
+
+TEST_CASE("wire: a tap on an entity without a wire, or wired for another kind of event, is heard only on the iPad") {
+    Rig r;
+    const Id button = r.wired<Tap>(kMainMachine);
+    const Id plain = r.w().create(dv::machines::board_of(r.w(), r.pad_machine));
+    const Id other = r.wired<Ping>(kMainMachine);
+    REQUIRE(r.pw().alive(plain));
+    for (Id id : {plain, other, button}) r.pw().emit(id, Tap{});
+    r.settled([&] { return !r.main.taps.empty(); });
+    CHECK(r.pad.taps == std::vector<Id>{plain, other, button});
+    CHECK(r.main.taps == std::vector<Id>{button});
+}
+
+TEST_CASE("wire: an event raised on the main node is heard once there and once on the iPad its entity is wired to") {
+    Rig r;
+    const Id entity = r.wired<Ping>(r.pad_machine);
+    r.w().emit(entity, Ping{1});
+    r.settled([&] { return !r.pad.pings.empty(); });
+    CHECK(r.main.pings == std::vector<uint32_t>{1});
+    CHECK(r.pad.pings == std::vector<uint32_t>{1});
+}
+
+TEST_CASE("wire: an event goes from one iPad to another through the main node, which does not hear it") {
+    Rig r;
+    Wired other{joining("wires-other", dv::MachineKind::IPad, r.main.machine)};
+    r.forest.machines.push_back(&other.machine);
+    const Id button = r.wired<Tap>(join(r.forest, other.machine));
+    r.pw().emit(button, Tap{});
+    r.settled([&] { return !other.taps.empty(); });
+    CHECK(r.pad.taps == std::vector<Id>{button});
+    CHECK(other.taps == std::vector<Id>{button});
+    CHECK(r.main.taps.empty());
+}
+
+TEST_CASE("wire: a tap on its way does nothing once the main node has deleted its entity or taken the wire off it") {
+    Rig r;
+    const Id deleted = r.wired<Tap>(kMainMachine);
+    const Id unwired = r.wired<Tap>(kMainMachine);
+    const Id button = r.wired<Tap>(kMainMachine);
+    for (Id id : {deleted, unwired, button}) r.pw().emit(id, Tap{});
+    r.pw().step();
+    r.w().destroy(deleted);
+    r.w().remove<SendTo<Tap>>(unwired);
+    r.settled([&] { return !r.main.taps.empty(); });
+    CHECK(r.pad.taps == std::vector<Id>{deleted, unwired, button});
+    CHECK(r.main.taps == std::vector<Id>{button});
+}
+
+TEST_CASE("wire: an event raised while the link is down does nothing on the main node, also when the link is back") {
+    Rig r;
+    const Id entity = r.wired<Ping>(kMainMachine);
+    r.pad.machine.stack->pause();
+    REQUIRE(r.forest.until([&] { return !up(r.pw(), r.pad_machine, kMainMachine); }));
+    r.pw().emit(entity, Ping{1});
+    r.forest.run(5);
+    r.pad.machine.stack->unpause();
+    REQUIRE(r.forest.until([&] { return up(r.pw(), r.pad_machine, kMainMachine) && up(r.w(), kMainMachine, r.pad_machine); }));
+    r.forest.run(kSettle);
+    r.pw().emit(entity, Ping{2});
+    r.settled([&] { return !r.main.pings.empty(); });
+    CHECK(r.pad.pings == std::vector<uint32_t>{1, 2});
+    CHECK(r.main.pings == std::vector<uint32_t>{2});
+}
+
+TEST_CASE("wire: 1,000 events of one machine, over several steps, arrive in the order they were raised") {
+    Rig r;
+    const Id entity = r.wired<Ping>(kMainMachine);
+    std::vector<uint32_t> raised(1000);
+    std::iota(raised.begin(), raised.end(), 0u);
+    for (uint32_t number : raised) {
+        r.pw().emit(entity, Ping{number});
+        if (number % 100 == 99) r.pw().step();
+    }
+    r.settled([&] { return r.main.pings.size() >= raised.size(); });
+    CHECK(r.main.pings == raised);
+}
+
+// What the compiler of agent code reports for its types.
+const dv::TypeDesc* score_layout(std::string_view cxx_name) {
+    static const dv::TypeDesc score = [] {
+        dv::TypeDesc d;
+        d.name = "Score";
+        d.size = sizeof(Score);
+        d.align = alignof(Score);
+        d.fields.push_back({"points", 0, sizeof(int32_t), 1, dv::Scalar::I32});
+        return d;
+    }();
+    return cxx_name == dv::detail::cxx_name<Score>() ? &score : nullptr;
+}
+
+struct AgentTypes {
+    AgentTypes() { dv::set_compiled_layouts(score_layout); }
+    ~AgentTypes() { dv::set_compiled_layouts(nullptr); }
+};
+
+TEST_CASE("wire: an event of a type agent code defined while the board runs crosses like any other") {
+    const AgentTypes types;
+    Rig r;
+    std::vector<int32_t> heard;
+    r.w().on<Score>([&](World&, Id, const Score& score) { heard.push_back(score.points); });
+    const Id entity = r.wired<Score>(kMainMachine);
+    CHECK(r.w().store().find_type("dv::SendTo<Score>") != dv::kNoType);
+    const dv::TypeId score = r.pw().store().find_type("Score");
+    REQUIRE(score != dv::kNoType);
+    const Score sent{42};
+    r.pw().emit_raw(score, entity, &sent, sizeof(sent));
+    r.settled([&] { return !heard.empty(); });
+    CHECK(heard == std::vector<int32_t>{42});
+}
+
+TEST_CASE("wire: code switches either system off by name and what is raised meanwhile is lost, or puts its own in its place") {
+    Rig r;
+    const Id entity = r.wired<Ping>(kMainMachine);
+    uint32_t number = 0;
+    const std::vector<std::pair<World*, std::string>> systems{{&r.pw(), "dv.send_events"}, {&r.w(), "dv.receive_events"}};
+    for (const auto& system : systems) {
+        CAPTURE(system.second);
+        r.main.pings.clear();
+        system.first->enable_system(system.second, false);
+        r.pw().emit(entity, Ping{++number});
+        r.forest.run(kSettle);
+        system.first->enable_system(system.second, true);
+        r.pw().emit(entity, Ping{++number});
+        r.settled([&] { return !r.main.pings.empty(); });
+        CHECK(r.main.pings == std::vector<uint32_t>{number});
+    }
+    int ran = 0;
+    r.w().replace_system("dv.receive_events", [&](World&) {
+        ++ran;
+        r.main.wires.receive();
+    });
+    r.main.pings.clear();
+    r.pw().emit(entity, Ping{++number});
+    r.settled([&] { return !r.main.pings.empty(); });
+    CHECK(ran > 0);
+    CHECK(r.main.pings == std::vector<uint32_t>{number});
+}
+
+TEST_CASE("wire: hover, stick and mouse positions that wait to be sent merge; Pencil and finger points all arrive") {
+    Rig r;
+    const Id entity = r.wired<Input>(kMainMachine);
+    std::vector<Input> heard;
+    r.w().on<Input>([&](World&, Id, const Input& in) { heard.push_back(in); });
+    const auto raise = [&](Kind kind, Phase phase) {
+        for (int i = 1; i <= 3; ++i) {
+            Input in;
+            in.kind = kind;
+            in.phase = phase;
+            in.at = {double(i), 0};
+            in.delta = {1, 0};
+            r.pw().emit(entity, in);
+        }
+    };
+    raise(Kind::Pointer, Phase::Hover);
+    raise(Kind::Axis, Phase::Move);
+    raise(Kind::Motion, Phase::Move);
+    raise(Kind::Pointer, Phase::Move);
+    r.settled([&] { return heard.size() >= 6; });
+    REQUIRE(heard.size() == 6);
+    CHECK(heard[0].phase == Phase::Hover);
+    CHECK(heard[0].at.x == 3);
+    CHECK(heard[1].kind == Kind::Axis);
+    CHECK(heard[1].at.x == 3);
+    CHECK(heard[2].kind == Kind::Motion);
+    CHECK(heard[2].delta.x == 3);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(heard[3 + i].kind == Kind::Pointer);
+        CHECK(heard[3 + i].at.x == double(i + 1));
+    }
+}
+
+TEST_CASE("wire: a wire is saved with its entity") {
+    ScratchDir dir;
+    const std::string folder = dir.path + "/board";
+    const Id machine(7, 1);
+    Id button;
+    {
+        std::unique_ptr<World> w = test_world(dv::kNodeDevice);
+        dv::board::Library library(*w);
+        const Id root = library.open();
+        dv::save::Saver saver(*w, folder, 0xB0A2D);
+        button = w->create(root);
+        w->set(button, SendTo<Tap>{machine});
+        w->step();
+    }
+    dv::save::Loaded loaded = dv::save::load(folder, [] { return test_world(dv::kNodeDevice); });
+    REQUIRE_MESSAGE(loaded.error.empty(), loaded.error);
+    const SendTo<Tap>* wire = loaded.world->get<SendTo<Tap>>(button);
+    REQUIRE(wire);
+    CHECK(wire->machine == machine);
+}
+
+} // namespace
+} // namespace quic_test
