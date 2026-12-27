@@ -284,6 +284,21 @@ void Store::adopt_deliveries(TypeId t, const TypeDesc& d) {
             }
 }
 
+// The runs of bytes between the fields, before the first and after the last.
+static std::vector<Gap> gaps_of(const TypeDesc& d) {
+    std::vector<Gap> gaps;
+    if (d.fields.empty()) return gaps;
+    std::vector<std::pair<uint32_t, uint32_t>> used{{d.size, d.size}};
+    for (const FieldDesc& f : d.fields) used.push_back({f.offset, f.offset + f.size * f.count});
+    std::sort(used.begin(), used.end());
+    uint32_t at = 0;
+    for (const auto& [from, to] : used) {
+        if (from > at) gaps.push_back({at, from - at});
+        at = std::max(at, to);
+    }
+    return gaps;
+}
+
 TypeId Store::register_type(const TypeDesc& desc) {
     uint64_t h = XXH3_64bits(desc.name.data(), desc.name.size());
     uint64_t lh = layout_hash(desc);
@@ -304,6 +319,7 @@ TypeId Store::register_type(const TypeDesc& desc) {
     ti.storage = d.storage;
     ti.layout_hash = lh;
     for (const FieldDesc& f : d.fields) ti.fields.push(arena, FieldInfo{Str::make(arena, f.name), f.offset, f.size, f.count, f.kind, f.delivery});
+    for (const Gap& g : gaps_of(d)) ti.gaps.push(arena, g);
     if (d.defaults.size() == d.size)
         for (std::byte b : d.defaults) ti.defaults.push(arena, b);
     if (d.storage == Storage::Sparse) {

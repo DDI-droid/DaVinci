@@ -126,6 +126,7 @@ void CodeProcessRuntime::serve() {
         call.assign(req.begin(), req.end());
         auto it = handlers_.find(kind);
         Answer a = it == handlers_.end() ? Answer{} : it->second(call);
+        world_->end_turn();
         turns_->set_running(0);
         reply(a);
         // Non-dumpable, this process is closed to the board process's reads of /proc; it says how much memory it holds.

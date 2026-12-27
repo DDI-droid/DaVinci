@@ -35,6 +35,7 @@ add_library(dv_core STATIC
   src/crc32c.cpp
   src/hid.cpp
   src/input.cpp
+  src/kept.cpp
   src/net/loopback.cpp
   src/net/reassembly.cpp
   src/net/scheduler.cpp
