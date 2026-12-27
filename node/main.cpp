@@ -222,6 +222,13 @@ void show_link(const std::string& link) {
     std::fflush(stdout);
 }
 
+// Without its list, a main node would turn every paired iPad away, and a change would lose the others.
+bool can_read(dv::pairing::Paired& paired, const Args& args) {
+    if (paired.refresh()) return true;
+    std::fprintf(stderr, "cannot read the list of paired devices %s: %s\n", beside_key(args, kPaired).c_str(), std::strerror(errno));
+    return false;
+}
+
 int pair(const Args& args) {
     const std::optional<std::string> link = dv::pairing::ask_for_link(beside_key(args, kSocket));
     if (link && !link->empty()) {
@@ -235,6 +242,7 @@ int pair(const Args& args) {
 
 int unpair(const Args& args, const std::string& device) {
     dv::pairing::Paired paired(beside_key(args, kPaired));
+    if (!can_read(paired, args)) return 1;
     std::vector<dv::pairing::Device> found = paired.list();
     std::erase_if(found, [&](const dv::pairing::Device& d) { return !d.key.starts_with(device); });
     if (device.empty() || found.size() > 1) {
@@ -331,6 +339,7 @@ int run_board(const Args& args, const dv::node_process::Tell& tell) {
     std::error_code made;
     std::filesystem::create_directories(dir, made);
     pairing::Paired paired(beside_key(args, kPaired));
+    if (!can_read(paired, args)) return 1;
     net::QuicConfig quic;
     quic.limits = net::default_limits();
     quic.identity.key_file = args.key;
